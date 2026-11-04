@@ -36,6 +36,7 @@ import type { WorkflowRun } from "../state/workflow-run-store.js";
 import { resumeSimpleRun, resumeTransports, type ResumeOptions } from "./resume.js";
 import { storedGitHubComment } from "../notify/transport-for.js";
 import { logger } from "../logging/logger.js";
+export { nextNotBefore } from "./usage-wait.js";
 
 const log = logger("admission");
 
@@ -109,8 +110,11 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
     for (;;) {
       if ((await db.runs.countRunning()) >= cap) break;
       const queued = await db.runs.listQueued();
-      if (queued.length === 0) break;
-      const next = queued[0];
+      // A run waiting for a usage-limit reset stays queued until its
+      // `notBefore`, and does not hold up the runs behind it.
+      const nowIso = new Date().toISOString();
+      const next = queued.find((r) => !r.notBefore || r.notBefore <= nowIso);
+      if (!next) break;
       const changes = await db.runs.admitRun(next.id);
       if (changes !== 1) {
         // CAS lost — another admitter won this row; re-check from scratch.
@@ -176,8 +180,12 @@ async function expireStaleRuns(
   for (const run of queued) {
     // The enqueue clock, not the run's start — split in #519 so a requeue no
     // longer rewrites `startedAt`. Falls back to `startedAt` for rows predating
-    // `enqueuedAt`, which is exactly the pre-split behaviour.
-    const enqueuedAt = Date.parse(run.enqueuedAt ?? run.startedAt);
+    // `enqueuedAt`. A run waiting for a usage reset starts its queue wait at
+    // that reset.
+    const enqueuedAt = Math.max(
+      Date.parse(run.enqueuedAt ?? run.startedAt),
+      run.notBefore ? Date.parse(run.notBefore) || 0 : 0,
+    );
     if (now - enqueuedAt > maxQueueWaitMs) {
       const reason = "dropped from queue after waiting too long";
       const changed = await db.runs.expireQueued(run.id, reason);

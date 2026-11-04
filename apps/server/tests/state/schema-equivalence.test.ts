@@ -30,13 +30,13 @@ const MIGRATIONS_FOLDER = fileURLToPath(new URL("../../drizzle/sqlite", import.m
  * Migrations in `drizzle/sqlite`: the baseline, the #279 repo-ref backfill, the
  * #206 `activity_log` table, the sandbox resource-usage columns, the run
  * `engine` column, the session-index columns (`transcript_path`, `model`)
- * with their indexes, the #519 `enqueued_at` admission-clock column, and the
- * `harness_settings` table. Bump it
+ * with their indexes, the #519 `enqueued_at` admission-clock column, the
+ * `harness_settings` table, and the run `not_before` column. Bump it
  * when one is added — deliberately not derived from the journal, so a migration
  * that fails to record itself shows up here as a diff rather than agreeing with
  * whatever happened.
  */
-const MIGRATION_COUNT = 8;
+const MIGRATION_COUNT = 9;
 
 const LEGACY_SCHEMA = readFileSync(
   fileURLToPath(new URL("./fixtures/legacy-schema.sql", import.meta.url)),
