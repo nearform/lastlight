@@ -29,6 +29,14 @@ const BUDGET: AutonomyBudgetConfig = {
   maxBuildsPerRepoPerDay: 3,
   dailyUsd: 25,
   repoDailyUsd: 10,
+  usage: {
+    source: null,
+    maxPercent: 80,
+    windows: ["five_hour", "weekly"],
+    staleAfterSeconds: 600,
+    onUnavailable: "allow",
+    enabled: true,
+  },
 };
 
 /** `resolveBuildTrigger` with the packaged budget, unless a case varies it. */
@@ -321,6 +329,13 @@ describe("resolveBuildTrigger — the budget ceilings", () => {
     expect(decide(inputs({ buildsForRepoToday: 2 })).decision).toBe("dispatch");
   });
 
+  it("never refuses on spend when the dollar caps are null (no dollar cap)", () => {
+    const uncapped = { ...BUDGET, dailyUsd: null, repoDailyUsd: null };
+    const d = decide(inputs({ spendTodayUsd: 10_000, repoSpendTodayUsd: 10_000 }), uncapped);
+    expect(d.decision).toBe("dispatch");
+    expect(d.budgetExhausted).toBeUndefined();
+  });
+
   it("refuses at the HARNESS spend ceiling, scoped `harness`", () => {
     const d = decide(inputs({ spendTodayUsd: 25 }));
     expect(d.decision).toBe("skip");
@@ -366,7 +381,7 @@ describe("resolveBuildTrigger — the budget ceilings", () => {
  * different files, which is exactly why this is pinned here as behaviour.
  */
 describe("resolveBuildTrigger — a budget of 0 refuses everything", () => {
-  const zero = { maxConcurrentBuilds: 0, maxBuildsPerRepoPerDay: 0, dailyUsd: 0, repoDailyUsd: 0 };
+  const zero = { maxConcurrentBuilds: 0, maxBuildsPerRepoPerDay: 0, dailyUsd: 0, repoDailyUsd: 0, usage: BUDGET.usage };
 
   it("refuses a completely idle harness when every ceiling is 0", () => {
     // Nothing running, nothing built, nothing spent — and still refused.
