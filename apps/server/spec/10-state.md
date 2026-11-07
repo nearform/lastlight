@@ -27,8 +27,8 @@ into the resume state read by every dashboard query.
 ## State tables
 
 The schema is **declared in Drizzle**, not in DDL: `src/state/schema/sqlite.ts`
-is the source of truth for twenty-one tables, with `src/state/schema/pg.ts` as its
-name-parity Postgres mirror (see "Dialect posture" below). Seventeen are Last
+is the source of truth for twenty-two tables, with `src/state/schema/pg.ts` as its
+name-parity Postgres mirror (see "Dialect posture" below). Eighteen are Last
 Light's; the other four (`ow_workflow_runs`, `ow_step_attempts`,
 `ow_workflow_signals`, `ow_workflow_schedules`) belong to OpenWorkflow, the
 durable-workflow engine (#435) — see "The `ow_*` tables" below. The per-table stores
@@ -607,6 +607,23 @@ is managed in git. Keys:
   `isManagedRepo` stays synchronous. Boot logs a `warn` when the row overrides
   a non-empty YAML `managedRepos` or `requireRepoApproval: true`;
   `POST /admin/api/managed-repos/reset` deletes it.
+
+### `usage_gate_overrides`
+
+```sql
+CREATE TABLE IF NOT EXISTS usage_gate_overrides (
+  name TEXT PRIMARY KEY,        -- always 'default'
+  enabled INTEGER,              -- null = config's autonomy.budget.usage.enabled
+  max_percent INTEGER,          -- null = config's autonomy.budget.usage.maxPercent
+  updated_by TEXT,
+  updated_at TEXT NOT NULL
+);
+```
+
+The dashboard's runtime override of the usage gate (`POST /admin/api/usage/settings`,
+`DELETE /admin/api/usage/override`). At most one row. Absence = the config
+values apply. Read by the build gate on every autonomous dispatch. Mutable and
+deletable, like `cron_overrides`.
 
 ### `workflow_overrides`
 
@@ -1347,8 +1364,8 @@ precisely because of that.
   `executions` row that ran an agent has one; matching the JSONL
   filename joins them, and `transcript_path` records where that file is so
   the join never needs a directory walk.
-- **Append-only by default.** Only `cron_overrides` and
-  `workflow_overrides` permit deletion; everything else accumulates.
+- **Append-only by default.** Only `cron_overrides`,
+  `workflow_overrides` and `usage_gate_overrides` permit deletion; everything else accumulates.
   Audit trail trumps disk usage.
 - **JSONL truncation is for display, not retention.** The raw output
   is still on disk somewhere (workspace, stdout). A re-implementation

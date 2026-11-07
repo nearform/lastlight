@@ -33,13 +33,14 @@ const MIGRATIONS_FOLDER = fileURLToPath(new URL("../../drizzle/sqlite", import.m
  * with their indexes, the #519 `enqueued_at` admission-clock column, the
  * `harness_settings` table, the #435 durable-workflow columns on
  * `workflow_runs` plus OpenWorkflow's four `ow_*` tables, and the
- * `admitted_at` first-admission column with its backfill, and the second
- * backfill for runs requeued after their first admission. Bump it
+ * `admitted_at` first-admission column with its backfill, the second
+ * backfill for runs requeued after their first admission, and the
+ * `usage_gate_overrides` table. Bump it
  * when one is added — deliberately not derived from the journal, so a migration
  * that fails to record itself shows up here as a diff rather than agreeing with
  * whatever happened.
  */
-const MIGRATION_COUNT = 12;
+const MIGRATION_COUNT = 13;
 
 const LEGACY_SCHEMA = readFileSync(
   fileURLToPath(new URL("./fixtures/legacy-schema.sql", import.meta.url)),

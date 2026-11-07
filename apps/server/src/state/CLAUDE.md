@@ -1,6 +1,6 @@
 # State layer — schema, migrations, and the two dialects
 
-This is the harness's own database: seventeen tables holding workflow runs,
+This is the harness's own database: eighteen tables holding workflow runs,
 executions, approvals, cron history, users, chat sessions, feedback signals,
 live operator settings and the activity log — plus OpenWorkflow's four `ow_*`
 tables for durable workflows (#435), which we declare but never touch.
