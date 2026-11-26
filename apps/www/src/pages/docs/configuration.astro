@@ -575,6 +575,16 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		<a href="/docs/autonomous-mode">Autonomous mode</a>.
 	</p>
 
+	<p>
+		<code>autonomy.repos</code> is the one key under <code>autonomy</code> the
+		dashboard can override: the per-repo <strong>Builds</strong> toggle in Config →
+		Managed repos. Once used, the stored list wins over the YAML until you click
+		<strong>Reset Builds to config</strong>, and the server warns at boot while it
+		overrides a non-empty <code>autonomy.repos</code>. Everything else under
+		<code>autonomy:</code> stays YAML-only. See
+		<a href="/docs/autonomous-mode#from-the-dashboard">Autonomous mode → From the dashboard</a>.
+	</p>
+
 	<h2 id="workflow-policy">Workflow policy — <code>fix</code>, <code>gate</code>, <code>dependencies</code>, <code>review</code></h2>
 
 	<p>
