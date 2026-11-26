@@ -527,13 +527,19 @@ CREATE TABLE harness_settings (
 ```
 
 Live operator settings the dashboard writes, one JSON value per key. Mutable
-(upsert per key). Absence of a row means "use the YAML config value". Keys:
+(upsert per key). Absence of a row means "use the YAML config value", and
+deleting the row is how a key goes back to YAML (`resetHarnessSetting`,
+`src/harness-settings.ts`; recorded as `harness-settings.reset`). Every key
+needs that way back, because a row otherwise silently outranks an overlay that
+is managed in git. Keys:
 
 - `managed-repos` — `{ requireApproval: boolean, approved: string[] }`, written
   by Config → Managed repos. Once present it wins over the overlay's
   `managedRepos` / `requireRepoApproval`; `src/managed-repos.ts` holds an
   in-memory copy (loaded at boot, refreshed every 60 s and on every write) so
-  `isManagedRepo` stays synchronous.
+  `isManagedRepo` stays synchronous. Boot logs a `warn` when the row overrides
+  a non-empty YAML `managedRepos` or `requireRepoApproval: true`;
+  `POST /admin/api/managed-repos/reset` deletes it.
 
 ### `workflow_overrides`
 

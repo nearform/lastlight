@@ -218,7 +218,8 @@ written the state), `gap` (repos the App can see that are not approved; `null`
 before installation discovery), `approvedNoAccess`, `yamlDiffers`,
 `discoveryFailedAccounts` (accounts whose repo list failed to load at boot) and
 `showApprovalLists`. Three writes change it live, each recorded in the activity
-log and answering with the same view:
+log (only when they change something; a no-op writes no row and logs nothing)
+and answering with the same view:
 
 - `POST /admin/api/managed-repos/approve` `{ repos }` — only repos in the App
   grant (400 otherwise; 409 before discovery).
@@ -231,6 +232,14 @@ log and answering with the same view:
 - `POST /admin/api/managed-repos/require-approval` `{ enabled, confirm? }` —
   turning approval off with nothing approved is refused with 409
   `{ error: "would-follow-app", installationCount }` unless `confirm: true`.
+
+Once any of those writes a row, the row wins over YAML. The pane always says so
+while it does (`stored`), and `POST /admin/api/managed-repos/reset` ("Reset to
+config", with a confirm) deletes the row so the overlay's `managedRepos` /
+`requireRepoApproval` apply again; it is logged as `harness-settings.reset`
+(`targetId: "managed-repos"`). The server also logs a `warn` at boot when a
+stored row overrides a non-empty YAML `managedRepos` or
+`requireRepoApproval: true`.
 
 Writes read the stored row (not the in-memory copy) and run one at a time per
 process; a stored row that does not parse fails closed (approval required).
