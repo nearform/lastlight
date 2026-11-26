@@ -412,8 +412,9 @@ async function main() {
   // Inert without config. Wired as store observers for the same reason as the
   // two projections above: every path into those transitions goes through the
   // store, so no dispatch path can be added without its event.
-  const webhookEmitter = installWebhooks(db, config, process.env, logger("webhooks"));
-  if (webhookEmitter) logger("webhooks").info("Outgoing webhooks enabled", { endpoints: config.webhooks.length });
+  const webhookLog = logger("webhooks");
+  const webhookEmitter = installWebhooks(db, config, process.env, webhookLog);
+  if (webhookEmitter) webhookLog.info("Outgoing webhooks enabled", { endpoints: config.webhooks.length });
 
   // Feedback signals recorded while telemetry was off carry no export watermark
   // (issue #255), so enabling OTel later can still put them on the traces they

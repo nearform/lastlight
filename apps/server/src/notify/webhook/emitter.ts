@@ -155,8 +155,7 @@ function numberField(v: unknown): number | undefined {
 
 /**
  * Boot wiring: with no `webhooks:` configured nothing is installed and `null`
- * comes back; otherwise the emitter (which the build gate also uses for
- * `autonomy.held`) is returned with the run observers wired.
+ * comes back; otherwise the emitter is returned with the run observers wired.
  */
 export function installWebhooks(
   db: { runs: ObservableRuns },
