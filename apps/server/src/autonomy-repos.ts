@@ -67,6 +67,14 @@ export function normalizeAutonomyRepos(raw: unknown): AutonomyReposState {
   return { repos: list.filter((r): r is string => typeof r === "string" && !!r.trim()).map((r) => r.trim()) };
 }
 
+/**
+ * True when the stored row overrides a non-empty YAML `autonomy.repos`, which
+ * is then ignored. Logged at boot, like the managed-repos override.
+ */
+export function yamlAutonomyOverridden(): boolean {
+  return stored && yamlAutonomyRepos().length > 0;
+}
+
 /** Test-only: forget the stored row. */
 export function resetAutonomyReposForTests(): void {
   generation = 0;

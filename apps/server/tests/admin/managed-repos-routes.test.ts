@@ -374,4 +374,61 @@ describe("Managed repos — autonomous builds", () => {
     expect(res.body).toEqual({ error: "not a managed repo: a/nine" });
     expect((await db.activity.list()).total).toBe(0);
   });
+
+  it("autonomy toggle logs and invalidates with the stored spelling, not the typed one", async () => {
+    config(["a/one", "a/two"], []);
+    const res = await send("POST", "/managed-repos/autonomy", {
+      token: GITHUB_TOKEN,
+      body: { repo: "A/TWO", enabled: true },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.autonomous).toEqual(["a/two"]);
+    const { activity } = await db.activity.list();
+    expect(activity[0].detail).toEqual({ repo: "a/two", enabled: true });
+  });
+
+  it("autonomy toggle that changes nothing logs nothing", async () => {
+    config(["a/one"], ["a/one"]);
+    const res = await send("POST", "/managed-repos/autonomy", { token: GITHUB_TOKEN, body: { repo: "a/one", enabled: true } });
+    expect(res.status).toBe(200);
+    expect((await db.activity.list()).total).toBe(0);
+  });
+
+  it("turning builds on while following the App grant is 409", async () => {
+    config([], []);
+    const res = await send("POST", "/managed-repos/autonomy", { token: GITHUB_TOKEN, body: { repo: "a/one", enabled: true } });
+    expect(res.status).toBe(409);
+    expect((await db.activity.list()).total).toBe(0);
+  });
+
+  it("a removal that drops a repo's builds logs that as its own autonomy entry", async () => {
+    config(["a/one", "a/two"], ["a/one", "a/two"]);
+    const res = await send("POST", "/managed-repos/remove", { token: GITHUB_TOKEN, body: { repos: ["a/two"] } });
+    expect(res.status).toBe(200);
+    expect(res.body.autonomous).toEqual(["a/one"]);
+    const { activity } = await db.activity.list();
+    const actions = activity.map((a) => [a.action, a.detail]);
+    expect(actions).toContainEqual(["managed-repos.remove", { repos: "a/two" }]);
+    expect(actions).toContainEqual(["managed-repos.autonomy", { repo: "a/two", enabled: false, reason: "unmanaged" }]);
+  });
+
+  it("reset deletes the stored Builds list, returns the YAML view and logs it", async () => {
+    config(["a/one", "a/two"], ["a/one"]);
+    await send("POST", "/managed-repos/autonomy", { token: GITHUB_TOKEN, body: { repo: "a/two", enabled: true } });
+    const res = await send("POST", "/managed-repos/autonomy/reset", { token: GITHUB_TOKEN });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ autonomous: ["a/one"], autonomyStored: false, yamlAutonomous: ["a/one"] });
+    const { activity } = await db.activity.list();
+    expect(activity[0]).toMatchObject({
+      action: "harness-settings.reset",
+      targetType: "harness-setting",
+      targetId: "autonomy-repos",
+    });
+    expect(activity[0].detail).toEqual({ existed: true });
+  });
+
+  it("autonomy reset requires authentication", async () => {
+    const res = await send("POST", "/managed-repos/autonomy/reset", {});
+    expect(res.status).toBe(401);
+  });
 });
