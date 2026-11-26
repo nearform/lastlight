@@ -60,11 +60,13 @@ import {
   getInstallationDiscoveryFailures,
   getRepoApprovalState,
   isManagedRepo,
+  REPO_APPROVAL_SETTING_KEY,
   sameRepo,
 } from "../managed-repos.js";
 import {
   approveRepos,
   removeRepos,
+  resetRepoApproval,
   setRequireApproval,
   type ApprovalResult,
   type WhenEmpty,
@@ -888,6 +890,7 @@ export function createAdminRoutes(
       approved: approval.approved,
       requireApproval: approval.requireApproval,
       stored,
+      yamlRequireApproval: cfg?.requireRepoApproval ?? false,
       gap,
       approvedNoAccess,
       yamlDiffers,
@@ -926,7 +929,7 @@ export function createAdminRoutes(
     const repos = repoList(body?.repos);
     if (!repos) return c.json({ error: "repos must be a non-empty array of owner/repo" }, 400);
     const res = await approveRepos(db, repos, actorFromContext(c));
-    if (res.ok) {
+    if (res.ok && res.changed) {
       await recordActivityFor(c, db, {
         action: "managed-repos.approve",
         targetType: "managed-repos",
@@ -946,7 +949,7 @@ export function createAdminRoutes(
     }
     const whenEmpty = raw as WhenEmpty | undefined;
     const res = await removeRepos(db, repos, { whenEmpty }, actorFromContext(c));
-    if (res.ok) {
+    if (res.ok && res.changed) {
       await recordActivityFor(c, db, {
         action: "managed-repos.remove",
         targetType: "managed-repos",
@@ -961,7 +964,7 @@ export function createAdminRoutes(
     const enabled = body?.enabled;
     if (typeof enabled !== "boolean") return c.json({ error: "enabled must be true or false" }, 400);
     const res = await setRequireApproval(db, enabled, actorFromContext(c), { confirm: body?.confirm === true });
-    if (res.ok) {
+    if (res.ok && res.changed) {
       await recordActivityFor(c, db, {
         action: "managed-repos.require-approval",
         targetType: "managed-repos",
@@ -969,6 +972,20 @@ export function createAdminRoutes(
       });
     }
     return answer(c, res);
+  });
+
+  // "Reset to config": delete the stored row so the overlay's managedRepos /
+  // requireRepoApproval apply again. The one way back from a dashboard write
+  // short of SQL; logged like every other write, even when there was no row.
+  app.post("/managed-repos/reset", async (c) => {
+    const { existed } = await resetRepoApproval(db);
+    await recordActivityFor(c, db, {
+      action: "harness-settings.reset",
+      targetType: "harness-setting",
+      targetId: REPO_APPROVAL_SETTING_KEY,
+      detail: { existed },
+    });
+    return c.json(managedReposView());
   });
 
   // The managed repos THIS user should see by default, from their GitHub team

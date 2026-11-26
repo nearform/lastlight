@@ -58,6 +58,7 @@ import {
   isManagedRepo,
   unmanagedReposInContext,
   refreshRepoApproval,
+  overriddenYamlApprovalKeys,
   setInstallationDiscoveryError,
 } from "./managed-repos.js";
 import { screenForInjection, flagPrefix } from "./engine/screen/screen.js";
@@ -281,11 +282,16 @@ async function main() {
   // fatal on purpose (the db is unusable). Re-read every minute so a second
   // process sharing the db picks up changes; a failed re-read keeps the last copy.
   await refreshRepoApproval(db);
+  const overriddenApprovalKeys = overriddenYamlApprovalKeys();
+  if (overriddenApprovalKeys) {
+    configLog.warn(
+      "Managed repos are set from the dashboard; the overlay's values are ignored until Config → Managed repos → Reset to config",
+      { ignored: overriddenApprovalKeys },
+    );
+  }
   setInterval(() => {
     refreshRepoApproval(db).catch((err: unknown) =>
-      configLog.warn("Repo approval refresh failed; keeping the last copy", {
-        error: err instanceof Error ? err.message : String(err),
-      }),
+      configLog.warn("Repo approval refresh failed; keeping the last copy", { err }),
     );
   }, 60_000).unref();
 

@@ -98,6 +98,12 @@ export const ACTIVITY_ACTIONS = [
   "managed-repos.approve",
   "managed-repos.remove",
   "managed-repos.require-approval",
+  /**
+   * A dashboard-stored setting was deleted so its YAML applies again
+   * (src/harness-settings.ts). `targetType: "harness-setting"`, `targetId` is
+   * the key (`managed-repos`); `detail.existed` is false when there was no row.
+   */
+  "harness-settings.reset",
 ] as const;
 
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];

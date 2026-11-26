@@ -255,5 +255,37 @@ describe("POST /managed-repos/*", () => {
   it("requires authentication", async () => {
     const res = await send("POST", "/managed-repos/require-approval", { body: { enabled: true } });
     expect(res.status).toBe(401);
+    const reset = await send("POST", "/managed-repos/reset", {});
+    expect(reset.status).toBe(401);
+  });
+
+  it("a switch click that changes nothing logs no activity and stores no row", async () => {
+    const res = await send("POST", "/managed-repos/require-approval", { token: GITHUB_TOKEN, body: { enabled: false } });
+    expect(res.status).toBe(200);
+    expect((await db.activity.list()).total).toBe(0);
+    expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).toBeNull();
+  });
+
+  it("removing a repo that is not approved logs no activity and stores no row", async () => {
+    const res = await send("POST", "/managed-repos/remove", { token: GITHUB_TOKEN, body: { repos: ["a/two"] } });
+    expect(res.status).toBe(200);
+    expect((await db.activity.list()).total).toBe(0);
+    expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).toBeNull();
+  });
+
+  it("reset deletes the stored row, returns the YAML view and logs it", async () => {
+    await send("POST", "/managed-repos/approve", { token: GITHUB_TOKEN, body: { repos: ["a/two"] } });
+    const res = await send("POST", "/managed-repos/reset", { token: GITHUB_TOKEN });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ stored: false, approved: ["a/one"], effective: ["a/one"], yamlRequireApproval: false });
+    expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).toBeNull();
+    const { activity } = await db.activity.list();
+    expect(activity[0]).toMatchObject({
+      action: "harness-settings.reset",
+      targetType: "harness-setting",
+      targetId: "managed-repos",
+      actorLogin: "octocat",
+    });
+    expect(activity[0].detail).toEqual({ existed: true });
   });
 });

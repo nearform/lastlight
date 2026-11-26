@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { approveRepos, removeRepos, setRequireApproval } from "#src/managed-repo-approvals.js";
+import { approveRepos, removeRepos, resetRepoApproval, setRequireApproval } from "#src/managed-repo-approvals.js";
 import {
   getManagedRepos,
   getRepoApprovalState,
@@ -7,6 +7,7 @@ import {
   resetInstallationReposForTests,
   REPO_APPROVAL_SETTING_KEY,
   setInstallationDiscoveryError,
+  overriddenYamlApprovalKeys,
 } from "#src/managed-repos.js";
 import { setRuntimeConfig, resetRuntimeConfigForTests, type LastLightConfig } from "#src/config/config.js";
 import type { StateDb } from "#src/state/db.js";
@@ -32,7 +33,7 @@ describe("managed-repo approvals", () => {
   it("first approve seeds from YAML then adds", async () => {
     yaml(["a/one"]);
     const res = await approveRepos(db, ["a/two"], "octocat");
-    expect(res).toEqual({ ok: true, state: { requireApproval: false, approved: ["a/one", "a/two"] } });
+    expect(res).toEqual({ ok: true, state: { requireApproval: false, approved: ["a/one", "a/two"] }, changed: true });
     const row = await db.getSetting(REPO_APPROVAL_SETTING_KEY);
     expect(row?.value).toEqual({ requireApproval: false, approved: ["a/one", "a/two"] });
     expect(row?.updatedBy).toBe("octocat");
@@ -85,13 +86,13 @@ describe("managed-repo approvals", () => {
   it("remove of one of two needs no whenEmpty", async () => {
     yaml(["a/one", "a/two"]);
     const res = await removeRepos(db, ["a/one"], {});
-    expect(res).toEqual({ ok: true, state: { requireApproval: false, approved: ["a/two"] } });
+    expect(res).toEqual({ ok: true, state: { requireApproval: false, approved: ["a/two"] }, changed: true });
   });
 
   it("whenEmpty follow-app leaves the flag off and the list empty; effective = grant", async () => {
     yaml(["a/one"]);
     const res = await removeRepos(db, ["a/one"], { whenEmpty: "follow-app" });
-    expect(res).toEqual({ ok: true, state: { requireApproval: false, approved: [] } });
+    expect(res).toEqual({ ok: true, state: { requireApproval: false, approved: [] }, changed: true });
     expect(getManagedRepos()).toEqual(["a/one", "a/two", "a/three"]);
     expect(getRepoApprovalState().stored).toBe(true);
   });
@@ -99,20 +100,20 @@ describe("managed-repo approvals", () => {
   it("whenEmpty require-approval turns the flag on; effective = []", async () => {
     yaml(["a/one"]);
     const res = await removeRepos(db, ["a/one"], { whenEmpty: "require-approval" });
-    expect(res).toEqual({ ok: true, state: { requireApproval: true, approved: [] } });
+    expect(res).toEqual({ ok: true, state: { requireApproval: true, approved: [] }, changed: true });
     expect(getManagedRepos()).toEqual([]);
   });
 
   it("remove with the flag on may empty the list without whenEmpty", async () => {
     yaml(["a/one"], true);
     const res = await removeRepos(db, ["a/one"], {});
-    expect(res).toEqual({ ok: true, state: { requireApproval: true, approved: [] } });
+    expect(res).toEqual({ ok: true, state: { requireApproval: true, approved: [] }, changed: true });
   });
 
   it("setRequireApproval to the value already in effect writes nothing", async () => {
     yaml(["a/one"]);
     const res = await setRequireApproval(db, false);
-    expect(res).toEqual({ ok: true, state: { requireApproval: false, approved: ["a/one"] } });
+    expect(res).toEqual({ ok: true, state: { requireApproval: false, approved: ["a/one"] }, changed: false });
     expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).toBeNull();
     expect(getRepoApprovalState().stored).toBe(false);
   });
@@ -120,7 +121,7 @@ describe("managed-repo approvals", () => {
   it("setRequireApproval stores the flag and keeps the list", async () => {
     yaml(["a/one"]);
     const res = await setRequireApproval(db, true, "octocat");
-    expect(res).toEqual({ ok: true, state: { requireApproval: true, approved: ["a/one"] } });
+    expect(res).toEqual({ ok: true, state: { requireApproval: true, approved: ["a/one"] }, changed: true });
     expect(getRepoApprovalState()).toEqual({ state: { requireApproval: true, approved: ["a/one"] }, stored: true });
   });
 });
@@ -144,7 +145,7 @@ describe("managed-repo approvals — no silent widening", () => {
     expect(res).toEqual({ ok: false, status: 409, error: "would-follow-app", installationCount: 3 });
     expect(getManagedRepos()).toEqual([]);
     const ok = await setRequireApproval(db, false, "octocat", { confirm: true });
-    expect(ok).toEqual({ ok: true, state: { requireApproval: false, approved: [] } });
+    expect(ok).toEqual({ ok: true, state: { requireApproval: false, approved: [] }, changed: true });
   });
 
   it("writes start from the stored row, not a stale in-memory copy", async () => {
@@ -152,7 +153,7 @@ describe("managed-repo approvals — no silent widening", () => {
     // Another process stored a different state; this process's copy is stale.
     await db.setSetting(REPO_APPROVAL_SETTING_KEY, { requireApproval: true, approved: ["a/two"] });
     const res = await approveRepos(db, ["a/three"]);
-    expect(res).toEqual({ ok: true, state: { requireApproval: true, approved: ["a/two", "a/three"] } });
+    expect(res).toEqual({ ok: true, state: { requireApproval: true, approved: ["a/two", "a/three"] }, changed: true });
   });
 
   it("concurrent writes do not lose updates", async () => {
@@ -164,5 +165,41 @@ describe("managed-repo approvals — no silent widening", () => {
       requireApproval: false,
       approved: ["a/two", "a/three"],
     });
+  });
+
+  it("approving only already-approved repos writes no row", async () => {
+    yaml(["a/one"]);
+    const res = await approveRepos(db, ["A/ONE"]);
+    expect(res).toMatchObject({ ok: true, changed: false });
+    expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).toBeNull();
+  });
+
+  it("removing a repo that is not approved writes no row", async () => {
+    yaml(["a/one"]);
+    const res = await removeRepos(db, ["a/two"], {});
+    expect(res).toMatchObject({ ok: true, changed: false, state: { approved: ["a/one"] } });
+    expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).toBeNull();
+  });
+
+  it("reset deletes the row and the YAML applies again", async () => {
+    yaml(["a/one"]);
+    await approveRepos(db, ["a/two"]);
+    expect(getRepoApprovalState().stored).toBe(true);
+    expect(await resetRepoApproval(db)).toEqual({ existed: true });
+    expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).toBeNull();
+    expect(getRepoApprovalState()).toEqual({ state: { requireApproval: false, approved: ["a/one"] }, stored: false });
+    expect(getManagedRepos()).toEqual(["a/one"]);
+    expect(await resetRepoApproval(db)).toEqual({ existed: false });
+  });
+
+  it("names the YAML keys a stored row overrides, only when YAML set them", async () => {
+    yaml([]);
+    expect(overriddenYamlApprovalKeys()).toBeNull();
+    await approveRepos(db, ["a/one"]);
+    expect(overriddenYamlApprovalKeys()).toBeNull(); // empty YAML: nothing is being ignored
+    yaml(["a/two"], true);
+    expect(overriddenYamlApprovalKeys()).toEqual(["managedRepos", "requireRepoApproval"]);
+    await resetRepoApproval(db);
+    expect(overriddenYamlApprovalKeys()).toBeNull();
   });
 });

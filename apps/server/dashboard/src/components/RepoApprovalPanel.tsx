@@ -29,6 +29,7 @@ export function RepoApprovalPanel({
   const [pendingRemove, setPendingRemove] = useState<string[] | null>(null);
   /** The switch position waiting on its confirm. */
   const [pendingToggle, setPendingToggle] = useState<boolean | null>(null);
+  const [pendingReset, setPendingReset] = useState(false);
 
   /**
    * Send a write and adopt the view it answers with. A 409 means this pane was
@@ -36,11 +37,15 @@ export function RepoApprovalPanel({
    * question the server asked — the same confirm the pane would have shown had
    * it been current.
    */
-  async function run(write: () => Promise<ManagedRepos>, retry?: { remove?: string[]; toggle?: boolean }) {
+  async function run(
+    write: () => Promise<ManagedRepos>,
+    retry?: { remove?: string[]; toggle?: boolean; approve?: boolean },
+  ) {
     setBusy(true);
     setError(null);
     setPendingRemove(null);
     setPendingToggle(null);
+    setPendingReset(false);
     try {
       const next = await write();
       onChange(next);
@@ -52,6 +57,12 @@ export function RepoApprovalPanel({
         if (err.message === "would-empty" && retry?.remove) setPendingRemove(retry.remove);
         else if (err.message === "would-follow-app" && retry?.toggle === false) setPendingToggle(false);
         else setError(err.message);
+      } else if (err instanceof ApiError && err.status === 400 && retry?.approve) {
+        // The App's grant changed since this list was fetched: reload it so a
+        // retry sends the current gap rather than failing the same way again.
+        const fresh = await api.managedRepos().catch(() => null);
+        if (fresh) onChange(fresh);
+        setError(`${err.message}. The list was ${fresh ? "reloaded" : "out of date; reload the page"}, try again.`);
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -95,11 +106,17 @@ export function RepoApprovalPanel({
         </span>
       </div>
 
-      {data.yamlDiffers && (
-        <p className="text-xs text-muted">
-          Managed from the dashboard; the config file's <code>managedRepos</code> /{" "}
-          <code>requireRepoApproval</code> are no longer used.
-        </p>
+      {data.stored && (
+        <div className="rounded border border-info/30 bg-info/10 p-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-info">
+          <span className="min-w-0 flex-1">
+            Managed from the dashboard: the config file's <code>managedRepos</code> and{" "}
+            <code>requireRepoApproval</code> are ignored
+            {data.yamlDiffers ? " (and differ from what is shown here)" : ""}.
+          </span>
+          <button className="btn btn-xs btn-ghost" disabled={busy} onClick={() => setPendingReset(true)}>
+            Reset to config
+          </button>
+        </div>
       )}
 
       {data.discoveryFailedAccounts.length > 0 && (
@@ -150,14 +167,14 @@ export function RepoApprovalPanel({
                     <button
                       className="btn btn-xs btn-ghost"
                       disabled={busy || selected.length === 0}
-                      onClick={() => void run(() => api.approveManagedRepos(selected))}
+                      onClick={() => void run(() => api.approveManagedRepos(selected), { approve: true })}
                     >
                       Approve selected
                     </button>
                     <button
                       className="btn btn-xs btn-primary"
                       disabled={busy}
-                      onClick={() => void run(() => api.approveManagedRepos(gap))}
+                      onClick={() => void run(() => api.approveManagedRepos(gap), { approve: true })}
                     >
                       Approve all ({gap.length})
                     </button>
@@ -202,6 +219,20 @@ export function RepoApprovalPanel({
             { label: "Cancel", className: "btn-ghost", onClick: () => setPendingRemove(null) },
             { label: "No", className: "btn-ghost", onClick: () => removeWith("require-approval") },
             { label: "Yes", className: "btn-primary", onClick: () => removeWith("follow-app") },
+          ]}
+        />
+      )}
+
+      {pendingReset && (
+        <Confirm
+          title="Reset managed repos to the config file?"
+          body={`The dashboard's approval list is deleted and the config file applies again: ${
+            data.configured.length > 0 ? `managedRepos (${data.configured.length})` : "an empty managedRepos, so the bot follows the App's repo grant"
+          }, requireRepoApproval ${data.yamlRequireApproval ? "on" : "off"}.`}
+          busy={busy}
+          actions={[
+            { label: "Cancel", className: "btn-ghost", onClick: () => setPendingReset(false) },
+            { label: "Reset to config", className: "btn-primary", onClick: () => void run(() => api.resetManagedRepos()) },
           ]}
         />
       )}

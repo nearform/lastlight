@@ -156,6 +156,22 @@ export function getRepoApprovalState(): { state: RepoApprovalState; stored: bool
 }
 
 /**
+ * When the stored row overrides YAML the operator actually set (a non-empty
+ * `managedRepos`, or `requireRepoApproval: true`), the YAML keys that are
+ * being ignored; otherwise null. Logged at boot so an overlay managed in git
+ * does not silently stop applying.
+ */
+export function overriddenYamlApprovalKeys(): string[] | null {
+  if (!storedRepoApproval) return null;
+  const cfg = getRuntimeConfig();
+  const keys = [
+    ...((cfg?.managedRepos ?? []).length > 0 ? ["managedRepos"] : []),
+    ...(cfg?.requireRepoApproval ? ["requireRepoApproval"] : []),
+  ];
+  return keys.length > 0 ? keys : null;
+}
+
+/**
  * Re-read the stored row into the in-memory copy. Called at boot and on a
  * timer, so a second process sharing the database picks up dashboard changes;
  * the process that made a change updates its copy directly.

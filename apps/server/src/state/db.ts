@@ -421,6 +421,16 @@ export class StateDb {
       });
   }
 
+  /** Delete `key`'s row; true when there was one. The YAML value applies again. */
+  async deleteSetting(key: string): Promise<boolean> {
+    const { harnessSettings } = this.t;
+    const rows = await this._client
+      .delete(harnessSettings)
+      .where(eq(harnessSettings.key, key))
+      .returning({ key: harnessSettings.key });
+    return rows.length > 0;
+  }
+
   /**
    * Async by contract: libsql's `close()` is synchronous, but a Postgres pool's
    * is not — `pool.end()` is what drains the connections, and not awaiting it

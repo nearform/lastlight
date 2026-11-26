@@ -1,4 +1,5 @@
 import type { StateDb } from "./state/db.js";
+import { resetHarnessSetting } from "./harness-settings.js";
 import {
   REPO_APPROVAL_SETTING_KEY,
   getInstallationDiscoveryFailures,
@@ -24,16 +25,23 @@ import {
 /** What to do when a removal would leave no approved repo with the flag off. */
 export type WhenEmpty = "follow-app" | "require-approval";
 
+/** `changed: false` = nothing to do: no row written, nothing to log. */
 export type ApprovalResult =
-  | { ok: true; state: RepoApprovalState }
+  | { ok: true; state: RepoApprovalState; changed: boolean }
   | { ok: false; status: 400 | 409; error: string; installationCount?: number };
 
 type SettingsDb = Pick<StateDb, "getSetting" | "setSetting">;
 
+/**
+ * A write that changes nothing must not store a row: that would detach the
+ * deployment from its YAML values for nothing.
+ */
+const unchanged = (state: RepoApprovalState): ApprovalResult => ({ ok: true, state, changed: false });
+
 async function save(db: SettingsDb, state: RepoApprovalState, actor?: string): Promise<ApprovalResult> {
   await db.setSetting(REPO_APPROVAL_SETTING_KEY, state, actor);
   setStoredRepoApproval(state);
-  return { ok: true, state };
+  return { ok: true, state, changed: true };
 }
 
 /**
@@ -82,6 +90,7 @@ async function approveNow(db: SettingsDb, repos: string[], actor?: string): Prom
     if (approved.some((a) => sameRepo(a, r))) continue;
     approved.push(grant.find((g) => sameRepo(g, r))!);
   }
+  if (approved.length === state.approved.length) return unchanged(state);
   return save(db, { ...state, approved }, actor);
 }
 
@@ -108,6 +117,7 @@ async function removeNow(
 ): Promise<ApprovalResult> {
   const state = await current(db);
   const approved = state.approved.filter((a) => !repos.some((r) => sameRepo(a, r)));
+  if (approved.length === state.approved.length) return unchanged(state);
   let requireApproval = state.requireApproval;
   if (approved.length === 0 && !requireApproval && state.approved.length > 0) {
     if (!opts.whenEmpty) {
@@ -135,9 +145,15 @@ export function setRequireApproval(
     if (!enabled && state.requireApproval && state.approved.length === 0 && !opts.confirm) {
       return { ok: false, status: 409, error: "would-follow-app", installationCount: getInstallationRepos().length };
     }
-    // A no-op click must not store a row: that would detach the deployment
-    // from its YAML values for nothing.
-    if (state.requireApproval === enabled) return { ok: true, state };
+    if (state.requireApproval === enabled) return unchanged(state);
     return save(db, { ...state, requireApproval: enabled }, actor);
   });
+}
+
+/**
+ * Delete the stored row, so the YAML `managedRepos` / `requireRepoApproval`
+ * apply again ("Reset to config"). Queued with the other writes.
+ */
+export function resetRepoApproval(db: Pick<StateDb, "deleteSetting">): Promise<{ existed: boolean }> {
+  return serialized(() => resetHarnessSetting(db, REPO_APPROVAL_SETTING_KEY, () => setStoredRepoApproval(null)));
 }

@@ -22,6 +22,7 @@ function view(over: Partial<ManagedRepos>): ManagedRepos {
     approved: [],
     requireApproval: false,
     stored: false,
+    yamlRequireApproval: false,
     gap: [],
     approvedNoAccess: [],
     yamlDiffers: false,

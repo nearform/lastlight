@@ -169,8 +169,10 @@ export interface ManagedRepos {
   approved: string[];
   /** When true only approved repos get work, even with an empty list. */
   requireApproval: boolean;
-  /** Whether the dashboard has stored the approval state (it then wins over YAML). */
+  /** Whether the dashboard has stored the approval state (it then wins over YAML until reset). */
   stored: boolean;
+  /** The YAML `requireRepoApproval`, ignoring any stored row (what a reset returns to). */
+  yamlRequireApproval: boolean;
   /** Repos the App can see that are not approved; null before installation discovery. */
   gap: string[] | null;
   /** Approved repos the App can no longer see. */
@@ -1600,6 +1602,8 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(whenEmpty ? { repos, whenEmpty } : { repos }),
     }),
+  /** Delete the stored approval state so the YAML `managedRepos` / `requireRepoApproval` apply again. */
+  resetManagedRepos: () => reqAction<ManagedRepos>("/managed-repos/reset", { method: "POST" }),
   /** `confirm` is required to turn approval off with nothing approved (409 `would-follow-app` otherwise). */
   setRequireRepoApproval: (enabled: boolean, confirm = false) =>
     reqAction<ManagedRepos>("/managed-repos/require-approval", {

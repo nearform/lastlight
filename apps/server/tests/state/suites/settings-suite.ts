@@ -33,5 +33,14 @@ export function runSettingsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       expect(row?.value).toEqual({ approved: [] });
       expect(row?.updatedBy).toBeNull();
     });
+
+    it("deleteSetting removes the row and says whether there was one", async () => {
+      await db.setSetting("managed-repos", { approved: ["a/b"] });
+      await db.setSetting("other", { x: 1 });
+      expect(await db.deleteSetting("managed-repos")).toBe(true);
+      expect(await db.getSetting("managed-repos")).toBeNull();
+      expect(await db.deleteSetting("managed-repos")).toBe(false);
+      expect((await db.getSetting("other"))?.value).toEqual({ x: 1 });
+    });
   });
 }
