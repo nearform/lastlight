@@ -37,7 +37,8 @@ export function RepoApprovalPanel({
   const [pendingRemove, setPendingRemove] = useState<string[] | null>(null);
   /** The switch position waiting on its confirm. */
   const [pendingToggle, setPendingToggle] = useState<boolean | null>(null);
-  const [pendingReset, setPendingReset] = useState(false);
+  /** Which stored setting's "Reset to config" is waiting on its confirm. */
+  const [pendingReset, setPendingReset] = useState<"approval" | "autonomy" | null>(null);
   /** The repo whose autonomous builds are waiting on the enable confirm. */
   const [pendingAutonomy, setPendingAutonomy] = useState<string | null>(null);
 
@@ -55,7 +56,7 @@ export function RepoApprovalPanel({
     setError(null);
     setPendingRemove(null);
     setPendingToggle(null);
-    setPendingReset(false);
+    setPendingReset(null);
     setPendingAutonomy(null);
     try {
       const next = await write();
@@ -129,8 +130,19 @@ export function RepoApprovalPanel({
             <code>requireRepoApproval</code> are ignored
             {data.yamlDiffers ? " (and differ from what is shown here)" : ""}.
           </span>
-          <button className="btn btn-xs btn-ghost" disabled={busy} onClick={() => setPendingReset(true)}>
+          <button className="btn btn-xs btn-ghost" disabled={busy} onClick={() => setPendingReset("approval")}>
             Reset to config
+          </button>
+        </div>
+      )}
+
+      {data.autonomyStored && (
+        <div className="rounded border border-info/30 bg-info/10 p-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-info">
+          <span className="min-w-0 flex-1">
+            Builds are managed from the dashboard: the config file's <code>autonomy.repos</code> is ignored.
+          </span>
+          <button className="btn btn-xs btn-ghost" disabled={busy} onClick={() => setPendingReset("autonomy")}>
+            Reset Builds to config
           </button>
         </div>
       )}
@@ -229,6 +241,9 @@ export function RepoApprovalPanel({
                           }
                         />
                         <span className="font-mono text-base-content break-all">{r}</span>
+                        {/* On the autonomy list already (autonomy.repos in config): approving
+                            starts its builds with no Builds confirm, so say so up front. */}
+                        {isAutonomous(data, r) && <span className="text-warning">Builds on when approved</span>}
                       </label>
                     </li>
                   ))}
@@ -252,7 +267,7 @@ export function RepoApprovalPanel({
         />
       )}
 
-      {pendingReset && (
+      {pendingReset === "approval" && (
         <Confirm
           title="Reset managed repos to the config file?"
           body={`The dashboard's approval list is deleted and the config file applies again: ${
@@ -260,8 +275,22 @@ export function RepoApprovalPanel({
           }, requireRepoApproval ${data.yamlRequireApproval ? "on" : "off"}.`}
           busy={busy}
           actions={[
-            { label: "Cancel", className: "btn-ghost", onClick: () => setPendingReset(false) },
+            { label: "Cancel", className: "btn-ghost", onClick: () => setPendingReset(null) },
             { label: "Reset to config", className: "btn-primary", onClick: () => void run(() => api.resetManagedRepos(true)) },
+          ]}
+        />
+      )}
+
+      {pendingReset === "autonomy" && (
+        <Confirm
+          title="Reset Builds to the config file?"
+          body={`The dashboard's Builds list is deleted and the config file's autonomy.repos applies again: ${
+            data.yamlAutonomous.length > 0 ? data.yamlAutonomous.join(", ") : "none, so no repo gets autonomous builds"
+          }. Builds still need the repo to be managed.`}
+          busy={busy}
+          actions={[
+            { label: "Cancel", className: "btn-ghost", onClick: () => setPendingReset(null) },
+            { label: "Reset Builds to config", className: "btn-primary", onClick: () => void run(() => api.resetRepoAutonomy()) },
           ]}
         />
       )}

@@ -94,7 +94,9 @@ export const ACTIVITY_ACTIONS = [
    * "managed-repos"`, no `targetId`; `detail.repos` is the comma-joined list
    * (approve / remove, plus `whenEmpty` when the request named one), or
    * `detail.enabled` for the require-approval switch. `managed-repos.autonomy`
-   * (the per-repo Builds toggle) carries `detail.repo` and `detail.enabled`.
+   * (the per-repo Builds toggle) carries `detail.repo` and `detail.enabled`,
+   * plus `detail.reason: "unmanaged"` when a removal or turning approval on
+   * dropped the repo from the autonomy list.
    */
   "managed-repos.approve",
   "managed-repos.remove",
@@ -103,7 +105,8 @@ export const ACTIVITY_ACTIONS = [
   /**
    * A dashboard-stored setting was deleted so its YAML applies again
    * (src/harness-settings.ts). `targetType: "harness-setting"`, `targetId` is
-   * the key (`managed-repos`); `detail.existed` is false when there was no row.
+   * the key (`managed-repos`, `autonomy-repos`); `detail.existed` is false when
+   * there was no row.
    */
   "harness-settings.reset",
 ] as const;

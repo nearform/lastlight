@@ -1,6 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { approveRepos, removeRepos, resetRepoApproval, setRepoAutonomy, setRequireApproval } from "#src/managed-repo-approvals.js";
-import { AUTONOMY_REPOS_SETTING_KEY, resetAutonomyReposForTests } from "#src/autonomy-repos.js";
+import {
+  approveRepos,
+  removeRepos,
+  resetAutonomyRepos,
+  resetRepoApproval,
+  setRepoAutonomy,
+  setRequireApproval,
+} from "#src/managed-repo-approvals.js";
+import { AUTONOMY_REPOS_SETTING_KEY, resetAutonomyReposForTests, yamlAutonomyOverridden } from "#src/autonomy-repos.js";
 import {
   getInstallationRepos,
   getManagedRepos,
@@ -259,7 +266,7 @@ describe("managed-repo approvals — autonomy toggle", () => {
   it("enable seeds from YAML and adds", async () => {
     config(["a/one", "a/two"], ["a/one"]);
     const res = await setRepoAutonomy(db, "a/two", true, "octocat");
-    expect(res).toEqual({ ok: true, repos: ["a/one", "a/two"] });
+    expect(res).toEqual({ ok: true, repos: ["a/one", "a/two"], repo: "a/two", changed: true });
     const row = await db.getSetting(AUTONOMY_REPOS_SETTING_KEY);
     expect(row?.value).toEqual({ repos: ["a/one", "a/two"] });
     expect(row?.updatedBy).toBe("octocat");
@@ -269,7 +276,7 @@ describe("managed-repo approvals — autonomy toggle", () => {
   it("enable stores the approved spelling", async () => {
     config(["a/one"], []);
     const res = await setRepoAutonomy(db, "A/One", true);
-    expect(res).toEqual({ ok: true, repos: ["a/one"] });
+    expect(res).toEqual({ ok: true, repos: ["a/one"], repo: "a/one", changed: true });
     expect(isAutonomousRepo("a/one")).toBe(true);
   });
 
@@ -282,11 +289,11 @@ describe("managed-repo approvals — autonomy toggle", () => {
 
   it("disable removes it; disabling an absent repo writes nothing", async () => {
     config(["a/one", "a/two"], []);
-    expect(await setRepoAutonomy(db, "a/two", false)).toEqual({ ok: true, repos: [] });
+    expect(await setRepoAutonomy(db, "a/two", false)).toEqual({ ok: true, repos: [], repo: "a/two", changed: false });
     expect(await db.getSetting(AUTONOMY_REPOS_SETTING_KEY)).toBeNull();
     await setRepoAutonomy(db, "a/one", true);
     await setRepoAutonomy(db, "a/two", true);
-    expect(await setRepoAutonomy(db, "A/Two", false)).toEqual({ ok: true, repos: ["a/one"] });
+    expect(await setRepoAutonomy(db, "A/Two", false)).toEqual({ ok: true, repos: ["a/one"], repo: "a/two", changed: true });
     expect(isAutonomousRepo("a/two")).toBe(false);
   });
 
@@ -316,14 +323,14 @@ describe("managed-repo approvals — autonomy toggle", () => {
     config(["a/one"], ["A/One"]);
     expect(isAutonomousRepo("a/one")).toBe(false);
     const res = await setRepoAutonomy(db, "a/one", true);
-    expect(res).toEqual({ ok: true, repos: ["a/one"] });
+    expect(res).toEqual({ ok: true, repos: ["a/one"], repo: "a/one", changed: true });
     expect(isAutonomousRepo("a/one")).toBe(true);
   });
 
   it("enable stores the App grant's spelling over an approved spelling typed differently", async () => {
     config(["a/One"], []);
     const res = await setRepoAutonomy(db, "a/One", true);
-    expect(res).toEqual({ ok: true, repos: ["a/one"] });
+    expect(res).toEqual({ ok: true, repos: ["a/one"], repo: "a/one", changed: true });
     expect(isAutonomousRepo("a/one")).toBe(true);
   });
 
@@ -341,5 +348,54 @@ describe("managed-repo approvals — autonomy toggle", () => {
     config(["a/one", "a/two"], []);
     await Promise.all([setRepoAutonomy(db, "a/one", true), setRepoAutonomy(db, "a/two", true)]);
     expect((await db.getSetting(AUTONOMY_REPOS_SETTING_KEY))?.value).toEqual({ repos: ["a/one", "a/two"] });
+  });
+
+  it("enable is refused while the bot follows the App grant (no approved list)", async () => {
+    config([], []);
+    const res = await setRepoAutonomy(db, "a/one", true);
+    expect(res).toMatchObject({ ok: false, status: 409 });
+    expect(await db.getSetting(AUTONOMY_REPOS_SETTING_KEY)).toBeNull();
+  });
+
+  it("enabling a repo that is already on reports no change and writes nothing", async () => {
+    config(["a/one"], ["a/one"]);
+    expect(await setRepoAutonomy(db, "a/one", true)).toMatchObject({ ok: true, changed: false });
+    expect(await db.getSetting(AUTONOMY_REPOS_SETTING_KEY)).toBeNull();
+  });
+
+  it("remove reports the autonomy entries it dropped", async () => {
+    config(["a/one", "a/two"], ["a/one", "a/two"]);
+    const res = await removeRepos(db, ["a/two"], {});
+    expect(res).toMatchObject({ ok: true, autonomyPruned: ["a/two"] });
+  });
+
+  it("drops autonomy BEFORE saving approval, so a failed approval save leaves builds off", async () => {
+    config(["a/one", "a/two"], ["a/one", "a/two"]);
+    const failing = {
+      getSetting: db.getSetting.bind(db),
+      setSetting: async (key: string, value: unknown, actor?: string) => {
+        if (key === REPO_APPROVAL_SETTING_KEY) throw new Error("db down");
+        return db.setSetting(key, value, actor);
+      },
+    };
+    await expect(removeRepos(failing, ["a/two"], {})).rejects.toThrow("db down");
+    expect(getManagedRepos()).toEqual(["a/one", "a/two"]); // approval unchanged
+    expect(isAutonomousRepo("a/two")).toBe(false); // but builds are off
+  });
+
+  it("reset deletes the autonomy row and the YAML autonomy.repos applies again", async () => {
+    config(["a/one", "a/two"], ["a/one"]);
+    await setRepoAutonomy(db, "a/two", true);
+    expect(yamlAutonomyOverridden()).toBe(true);
+    expect(await resetAutonomyRepos(db)).toEqual({ existed: true });
+    expect(await db.getSetting(AUTONOMY_REPOS_SETTING_KEY)).toBeNull();
+    expect(getAutonomyRepos()).toEqual(["a/one"]);
+    expect(yamlAutonomyOverridden()).toBe(false);
+  });
+
+  it("an override of an empty YAML autonomy.repos is not reported", async () => {
+    config(["a/one"], []);
+    await setRepoAutonomy(db, "a/one", true);
+    expect(yamlAutonomyOverridden()).toBe(false);
   });
 });

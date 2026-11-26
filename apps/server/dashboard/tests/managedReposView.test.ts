@@ -38,6 +38,7 @@ function view(over: Partial<ManagedRepos>): ManagedRepos {
     discoveryFailedAccounts: [],
     autonomous: [],
     autonomyStored: false,
+    yamlAutonomous: [],
     ...over,
   };
 }

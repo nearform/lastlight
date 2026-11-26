@@ -66,6 +66,7 @@ import {
 import {
   approveRepos,
   removeRepos,
+  resetAutonomyRepos,
   resetRepoApproval,
   setRepoAutonomy,
   setRequireApproval,
@@ -202,7 +203,7 @@ import { issueTriggerId } from "../engine/build-decisions.js";
 import { applyBuildDispatchGate } from "../engine/build-gate.js";
 import { buildBoard, type BoardStage, type BoardDegradation } from "./board.js";
 import { getBoardItems, invalidateBoard, onBoardRevisionChange, BOARD_TTL_MS } from "./board-cache.js";
-import { getAutonomyReposState } from "../autonomy-repos.js";
+import { AUTONOMY_REPOS_SETTING_KEY, getAutonomyReposState, yamlAutonomyRepos } from "../autonomy-repos.js";
 import { boardSignature, BOARD_HEARTBEAT_MS } from "./board-stream.js";
 import { runChangeDrivenStream } from "./change-stream.js";
 import { reapSandboxWorkspace } from "../sandbox/reap.js";
@@ -903,6 +904,8 @@ export function createAdminRoutes(
       // list once the pane writes it, else YAML `autonomy.repos`.
       autonomous: autonomy.state.repos,
       autonomyStored: autonomy.stored,
+      // What "Reset to config" for the Builds toggles returns to.
+      yamlAutonomous: yamlAutonomyRepos(),
       stored,
       yamlRequireApproval: cfg?.requireRepoApproval ?? false,
       gap,
@@ -928,6 +931,20 @@ export function createAdminRoutes(
     raw.every((r) => typeof r === "string" && /^[^/\s]+\/[^/\s]+$/.test(r))
       ? (raw as string[])
       : null;
+  // A removal or turning approval on also drops the un-managed repos from the
+  // autonomy list. That is a Builds change in its own right, so it gets its
+  // own `managed-repos.autonomy` row rather than hiding inside the other one.
+  const logAutonomyPruned = async (c: Context, res: ApprovalResult) => {
+    if (!res.ok || !res.autonomyPruned?.length) return;
+    for (const repo of res.autonomyPruned) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.autonomy",
+        targetType: "managed-repos",
+        detail: { repo, enabled: false, reason: "unmanaged" },
+      });
+      invalidateBoard(repo);
+    }
+  };
   const answer = (c: Context, res: ApprovalResult) =>
     res.ok
       ? c.json(managedReposView())
@@ -970,6 +987,7 @@ export function createAdminRoutes(
         detail: whenEmpty ? { repos: repos.join(","), whenEmpty } : { repos: repos.join(",") },
       });
     }
+    await logAutonomyPruned(c, res);
     return answer(c, res);
   });
 
@@ -982,12 +1000,30 @@ export function createAdminRoutes(
     }
     const res = await setRepoAutonomy(db, repo, enabled, actorFromContext(c));
     if (!res.ok) return c.json({ error: res.error }, res.status);
+    if (res.changed) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.autonomy",
+        targetType: "managed-repos",
+        detail: { repo: res.repo, enabled },
+      });
+      invalidateBoard(res.repo);
+    }
+    return c.json(managedReposView());
+  });
+
+  // "Reset to config" for the Builds toggles: delete the stored autonomy row so
+  // the overlay's `autonomy.repos` applies again. Same generic reset as
+  // /managed-repos/reset; the board's universe is the autonomy list, so it is
+  // invalidated whole.
+  app.post("/managed-repos/autonomy/reset", async (c) => {
+    const { existed } = await resetAutonomyRepos(db);
     await recordActivityFor(c, db, {
-      action: "managed-repos.autonomy",
-      targetType: "managed-repos",
-      detail: { repo, enabled },
+      action: "harness-settings.reset",
+      targetType: "harness-setting",
+      targetId: AUTONOMY_REPOS_SETTING_KEY,
+      detail: { existed },
     });
-    invalidateBoard(repo);
+    invalidateBoard();
     return c.json(managedReposView());
   });
 
@@ -1003,6 +1039,7 @@ export function createAdminRoutes(
         detail: { enabled },
       });
     }
+    await logAutonomyPruned(c, res);
     return answer(c, res);
   });
 

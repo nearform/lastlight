@@ -239,6 +239,7 @@ describe("activity log — the write side", () => {
       "POST /managed-repos/require-approval",
       "POST /managed-repos/reset",
       "POST /managed-repos/autonomy",
+      "POST /managed-repos/autonomy/reset",
     ]);
 
     /** Deliberately unlogged, with the reason. */

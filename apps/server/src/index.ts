@@ -86,7 +86,7 @@ import {
 } from "./engine/review-check.js";
 import { installStageObserver } from "./engine/stage-observer.js";
 import { invalidateBoard } from "./admin/board-cache.js";
-import { refreshAutonomyRepos } from "./autonomy-repos.js";
+import { refreshAutonomyRepos, yamlAutonomyOverridden } from "./autonomy-repos.js";
 import { noteBoardRunChange } from "./admin/board-stream.js";
 import { runDashboardUrl } from "./notify/model.js";
 import { harvestFixMarkers } from "./engine/fix-harvest.js";
@@ -284,6 +284,12 @@ async function main() {
     configLog.warn(
       "Managed repos are set from the dashboard; the overlay's values are ignored until Config → Managed repos → Reset to config",
       { ignored: overriddenApprovalKeys },
+    );
+  }
+  if (yamlAutonomyOverridden()) {
+    configLog.warn(
+      "Autonomous builds are set from the dashboard; the overlay's autonomy.repos is ignored until Config → Managed repos → Reset to config",
+      { ignored: ["autonomy.repos"] },
     );
   }
   setInterval(() => {

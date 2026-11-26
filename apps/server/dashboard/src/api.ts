@@ -186,8 +186,10 @@ export interface ManagedRepos {
    * once this pane writes it, else the config file's `autonomy.repos`.
    */
   autonomous: string[];
-  /** The autonomy list comes from the stored setting, not the config file. */
+  /** The autonomy list comes from the stored setting, not the config file (until reset). */
   autonomyStored: boolean;
+  /** The config file's `autonomy.repos`, ignoring any stored row (what a reset returns to). */
+  yamlAutonomous: string[];
   /** Accounts whose installation repo list failed to load; their repos are missing from `gap`. */
   discoveryFailedAccounts: string[];
 }
@@ -1614,6 +1616,8 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ repos }),
     }),
+  /** Delete the stored autonomy list so the config file's `autonomy.repos` applies again. */
+  resetRepoAutonomy: () => reqAction<ManagedRepos>("/managed-repos/autonomy/reset", { method: "POST" }),
   setRepoAutonomy: (repo: string, enabled: boolean) =>
     reqAction<ManagedRepos>("/managed-repos/autonomy", {
       method: "POST",
