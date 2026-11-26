@@ -54,10 +54,6 @@ export function redactEnvValues(payload: WebhookPayload, env: NodeJS.ProcessEnv,
 export interface PayloadExtra {
   approval?: { gate: string; summary: string };
   result?: { status: "succeeded" | "failed" | "cancelled"; prUrl?: string; error?: string };
-  hold?: { provider: string; window: string; usedPct: number; maxPercent: number; resetsAt: string | null };
-  /** `autonomy.held` only: the issue that was held (there is no run yet). */
-  repo?: string;
-  issueNumber?: number;
 }
 
 export interface PayloadContext {
@@ -102,14 +98,6 @@ export function buildRunPayload(
       ...(run.triggerActorType ? { trigger: run.triggerActorType } : {}),
     };
     where = repo ? ` on ${repo}${run.issueNumber ? `#${run.issueNumber}` : ""}` : "";
-  } else if (extra.repo) {
-    const issueUrl = extra.issueNumber ? `https://github.com/${extra.repo}/issues/${extra.issueNumber}` : undefined;
-    payload.subject = {
-      repo: extra.repo,
-      ...(extra.issueNumber ? { issueNumber: extra.issueNumber } : {}),
-      ...(issueUrl ? { issueUrl } : {}),
-    };
-    where = ` on ${extra.repo}${extra.issueNumber ? `#${extra.issueNumber}` : ""}`;
   }
 
   const workflow = run ? `${run.workflowName} ` : "";
@@ -136,14 +124,6 @@ export function buildRunPayload(
         ...(extra.result?.error ? { error: extra.result.error } : {}),
       };
       payload.text = `[run.finished] ${workflow}run${where} ${status}.${payload.result.prUrl ? ` PR: ${payload.result.prUrl}` : ""}`;
-      break;
-    }
-    case "autonomy.held": {
-      if (extra.hold) payload.hold = { ...extra.hold };
-      const h = extra.hold;
-      payload.text = h
-        ? `[autonomy.held] Autonomous build${where} held: ${h.provider} ${h.window} at ${Math.round(h.usedPct)}% (limit ${h.maxPercent}%)${h.resetsAt ? `, resets ${h.resetsAt}` : ""}.`
-        : `[autonomy.held] Autonomous build${where} held.`;
       break;
     }
   }

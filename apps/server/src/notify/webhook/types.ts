@@ -1,7 +1,6 @@
 /**
  * Outgoing webhooks: Last Light POSTs a signed JSON payload to operator-listed
- * endpoints when a run starts, waits for an approval, finishes, or when an
- * autonomous dispatch is held. See spec/03-integrations.md ("Outgoing webhooks").
+ * endpoints when a run starts, waits for an approval, or finishes. See spec/03-integrations.md ("Outgoing webhooks").
  *
  * Operator config only: the key is top-level `webhooks:`, which is not in
  * `repoConfig.allowKeys`, so a repo's `.lastlight/` can neither add an endpoint
@@ -15,7 +14,6 @@ export const WEBHOOK_EVENT_TYPES = [
   "run.started",
   "run.approval_requested",
   "run.finished",
-  "autonomy.held",
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
@@ -52,9 +50,6 @@ export interface WebhookPayload {
   approval?: { gate: string; summary: string; approveCommand: string; rejectCommand: string };
   /** `error` is untrusted text, truncated. */
   result?: { status: "succeeded" | "failed" | "cancelled"; prUrl?: string; error?: string };
-  hold?: { provider: string; window: string; usedPct: number; maxPercent: number; resetsAt: string | null };
-  /** For `autonomy.held`, which has no run yet: the held issue. */
-  subject?: { repo: string; issueNumber?: number; issueUrl?: string };
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {

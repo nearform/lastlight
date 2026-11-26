@@ -8,7 +8,7 @@ import type { WorkflowApproval } from "#src/state/approval-store.js";
 const ep = (over: Partial<WebhookEndpointConfig> = {}): WebhookEndpointConfig => ({
   url: "https://hooks.example.com/services/abc/SECRETPATH",
   secretEnv: "HOOK_SECRET",
-  events: ["run.started", "run.approval_requested", "run.finished", "autonomy.held"],
+  events: ["run.started", "run.approval_requested", "run.finished"],
   repos: [],
   ...over,
 });

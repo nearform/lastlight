@@ -114,21 +114,4 @@ describe("buildRunPayload", () => {
     expect(safe.run).toEqual(p.run);
   });
 
-  it("describes a hold", () => {
-    const p = buildRunPayload(
-      "autonomy.held",
-      undefined,
-      {
-        hold: { provider: "commandcode", window: "five_hour", usedPct: 85, maxPercent: 80, resetsAt: "2026-11-07T13:00:00Z" },
-        repo: "acme/widgets",
-        issueNumber: 9,
-      },
-      ctx,
-    );
-    expect(p.run).toBeUndefined();
-    expect(p.hold?.window).toBe("five_hour");
-    expect(p.text).toContain("five_hour");
-    expect(p.text).toContain("85%");
-    expect(p.text).toContain("acme/widgets#9");
-  });
 });
