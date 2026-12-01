@@ -12,8 +12,22 @@ import type { AdfDoc } from "./adf.js";
 
 const log = logger("jira");
 
-/** The longest one call waits out 429s before giving up (same bound as elsewhere). */
-const MAX_RETRY_WAIT_MS = 5 * 60 * 1000;
+/**
+ * How long one call waits out 429s before giving up, by DEFAULT. Deliberately
+ * SMALL: most callers are on a run's path, where the notifier transports are
+ * serialized, so a long backoff would freeze checklist updates behind a single
+ * rate-limited request (#517 review). The `webhook sync` CLI — not on a run's
+ * path, and happier to wait than to fail — passes a larger `maxRetryWaitMs`.
+ */
+const DEFAULT_MAX_RETRY_WAIT_MS = 10_000;
+
+/**
+ * Per-request timeout. A hung Jira must never STALL a run (spec decision 8: a
+ * Jira outage never fails *or stalls* a run), so every attempt carries an
+ * `AbortSignal.timeout` — without it a `fetch` that never resolves hangs the
+ * awaiting call forever. Injectable via `JiraClientDeps.requestTimeoutMs`.
+ */
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * Exponential-backoff base and per-step cap for a 429 wait. The wait is
@@ -31,6 +45,14 @@ export class JiraRateLimitError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "JiraRateLimitError";
+  }
+}
+
+/** A Jira request that didn't respond within the per-request timeout. */
+export class JiraTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JiraTimeoutError";
   }
 }
 
@@ -99,6 +121,8 @@ export interface JiraClientDeps {
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   maxRetryWaitMs?: number;
+  /** Per-request timeout in ms (default 15s) — a hung request aborts rather than stalling the run. */
+  requestTimeoutMs?: number;
 }
 
 type JiraCreds = Pick<JiraConfig, "siteUrl" | "cloudId" | "email" | "apiToken">;
@@ -109,6 +133,7 @@ export class JiraClient {
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly maxWaitMs: number;
+  private readonly requestTimeoutMs: number;
 
   constructor(creds: JiraCreds, deps: JiraClientDeps = {}) {
     this.base = creds.cloudId
@@ -117,7 +142,8 @@ export class JiraClient {
     this.authHeader = "Basic " + Buffer.from(`${creds.email}:${creds.apiToken}`).toString("base64");
     this.fetchImpl = deps.fetch ?? fetch;
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
-    this.maxWaitMs = deps.maxRetryWaitMs ?? MAX_RETRY_WAIT_MS;
+    this.maxWaitMs = deps.maxRetryWaitMs ?? DEFAULT_MAX_RETRY_WAIT_MS;
+    this.requestTimeoutMs = deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   }
 
   // --- REST v3 ---------------------------------------------------------------
@@ -238,10 +264,22 @@ export class JiraClient {
     };
 
     // Exponential backoff on 429, bounded by total wait — see the backoff note.
+    // Each attempt carries its OWN timeout signal so a retry isn't bounded by a
+    // consumed one, and a hung request aborts instead of stalling the run.
     let waited = 0;
     let attempt = 0;
     for (;;) {
-      const res = await this.fetchImpl(url, init);
+      let res: Response;
+      try {
+        res = await this.fetchImpl(url, { ...init, signal: AbortSignal.timeout(this.requestTimeoutMs) });
+      } catch (err) {
+        if (isAbortTimeout(err)) {
+          throw new JiraTimeoutError(
+            `Jira ${method} ${path} timed out after ${Math.round(this.requestTimeoutMs / 1000)}s`,
+          );
+        }
+        throw err;
+      }
       if (res.status !== 429) return res;
       attempt += 1;
       const backoff = Math.min(RETRY_BACKOFF_BASE_MS * 2 ** (attempt - 1), RETRY_BACKOFF_STEP_CAP_MS);
@@ -271,6 +309,16 @@ function retryAfterMs(header: string | null, now: number = Date.now()): number {
   if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
   const at = Date.parse(header);
   return Number.isNaN(at) ? 60_000 : Math.max(0, at - now);
+}
+
+/**
+ * True when an error is an `AbortSignal.timeout` abort (the request didn't
+ * respond in time). `AbortSignal.timeout` aborts with a `TimeoutError`
+ * DOMException; a caller-triggered abort would be `AbortError`. Both mean "the
+ * request did not complete", which is what the per-request timeout guards.
+ */
+function isAbortTimeout(err: unknown): boolean {
+  return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
 }
 
 function webhookBody(spec: JiraWebhookSpec): Record<string, unknown> {

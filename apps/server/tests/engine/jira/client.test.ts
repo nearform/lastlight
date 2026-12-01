@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { JiraClient, JiraApiError, JiraRateLimitError } from "#src/engine/jira/client.js";
+import { JiraClient, JiraApiError, JiraRateLimitError, JiraTimeoutError } from "#src/engine/jira/client.js";
 
 const myselfFixture = JSON.parse(
   readFileSync(resolve("tests/engine/jira/fixtures/myself.json"), "utf-8"),
@@ -185,12 +185,13 @@ describe("JiraClient error + rate-limit handling", () => {
   });
 
   it("backs off exponentially rather than hammering when 429 persists", async () => {
-    // With a flat 1s wait a persistent 429 would mean ~300 requests over the
-    // 5-min bound; exponential backoff (1s, 2s, 4s… capped) keeps it to ~10.
+    // Over a LONG (CLI) bound a flat 1s wait would mean ~300 requests;
+    // exponential backoff (1s, 2s, 4s… capped) keeps it to ~10. The long bound is
+    // now opt-in (the default is small for the run path — #517 review).
     const sleep = vi.fn(async () => {});
     const f = stubFetch([{ status: 429, headers: { "retry-after": "0" } }]);
     await expect(
-      new JiraClient(CREDS, { fetch: f.impl, sleep }).myself(), // default 5-min bound
+      new JiraClient(CREDS, { fetch: f.impl, sleep, maxRetryWaitMs: 5 * 60 * 1000 }).myself(),
     ).rejects.toBeInstanceOf(JiraRateLimitError);
     expect(f.calls.length).toBeLessThanOrEqual(12);
   });
@@ -198,8 +199,22 @@ describe("JiraClient error + rate-limit handling", () => {
   it("honours a genuine Retry-After over the backoff floor", async () => {
     const sleep = vi.fn(async (_ms: number) => {});
     const f = stubFetch([{ status: 429, headers: { "retry-after": "30" } }, { json: myselfFixture }]);
-    await new JiraClient(CREDS, { fetch: f.impl, sleep }).myself();
+    // A 30s hint only fits under a bound larger than the small run-path default.
+    await new JiraClient(CREDS, { fetch: f.impl, sleep, maxRetryWaitMs: 60_000 }).myself();
     expect(sleep).toHaveBeenCalledWith(30_000); // the 30s hint wins over the 1s first backoff
+  });
+
+  it("aborts a hung request with JiraTimeoutError instead of stalling (#517 review)", async () => {
+    // A fetch that never resolves on its own but honours the abort signal — the
+    // shape of a hung Jira. The per-request timeout must abort it so the run
+    // doesn't stall (spec decision 8: a Jira outage never fails *or stalls* a run).
+    const hangingFetch = ((_url: string, init: RequestInit) =>
+      new Promise<Response>((_res, reject) => {
+        init.signal?.addEventListener("abort", () => reject((init.signal as AbortSignal).reason));
+      })) as unknown as typeof fetch;
+    await expect(
+      new JiraClient(CREDS, { fetch: hangingFetch, requestTimeoutMs: 20 }).myself(),
+    ).rejects.toBeInstanceOf(JiraTimeoutError);
   });
 
   it("gives up with JiraRateLimitError when 429 exceeds the wait bound", async () => {
