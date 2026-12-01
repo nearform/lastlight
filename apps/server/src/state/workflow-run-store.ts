@@ -90,6 +90,23 @@ export class ForeignEngineRunError extends Error {
   }
 }
 
+/**
+ * Thrown by the gate-resolution ops when the approval/reply gate is no longer
+ * `pending` — a racing responder (a second approve, or a reject) won the CAS
+ * first. Callers distinguish this expected race from a real failure with
+ * `instanceof`, which is sturdier than matching the message text (#519 review).
+ * The message still contains "not pending" for existing substring assertions.
+ */
+export class ApprovalNotPendingError extends Error {
+  constructor(
+    readonly approvalId: string,
+    kind: "approval" | "reply gate" = "approval",
+  ) {
+    super(`${kind} ${approvalId} is not pending (already resolved?)`);
+    this.name = "ApprovalNotPendingError";
+  }
+}
+
 /** The SQL twin of {@link isOwnedRun}, ANDed into every lifecycle statement. */
 function ownedRunSql({ workflowRuns }: StateTables): SQL {
   return KNOWN_RUN_ENGINES.length
@@ -1466,7 +1483,7 @@ export class WorkflowRunStore {
         // approve, or a reject that won the race) — that path still throws.
         const changed = await this.approvals.respond(approvalId, "approved", responder, undefined, tx);
         if (changed !== 1) {
-          throw new Error(`approval ${approvalId} is not pending (already resolved?)`);
+          throw new ApprovalNotPendingError(approvalId);
         }
         // Won the CAS, so the approval WAS pending — enqueue the run for the
         // admission controller to promote (it owns the cap and does the resume).
@@ -1517,7 +1534,7 @@ export class WorkflowRunStore {
         await this.assertOwned(approval.workflowRunId, tx);
         const changed = await this.approvals.respond(approvalId, "rejected", responder, reason, tx);
         if (changed !== 1) {
-          throw new Error(`approval ${approvalId} is not pending (already resolved?)`);
+          throw new ApprovalNotPendingError(approvalId);
         }
         await this.flipFinished(
           approval.workflowRunId,
@@ -1542,7 +1559,7 @@ export class WorkflowRunStore {
         await this.assertOwned(runId, tx);
         const changed = await this.approvals.resolveReplyGate(approvalId, replyText, responder, tx);
         if (changed !== 1) {
-          throw new Error(`reply gate ${approvalId} is not pending (already resolved?)`);
+          throw new ApprovalNotPendingError(approvalId, "reply gate");
         }
         await this.mergeScratch(runId, scratchPatch, tx);
         await this.setRunning(runId, tx);

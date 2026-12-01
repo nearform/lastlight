@@ -21,7 +21,7 @@ import {
   getInstallationDirectory,
   initInstallationDirectory,
 } from "./engine/github/installations.js";
-import { StateDb, isTriggerActorType, type TriggerActorType, type WorkflowRun } from "./state/db.js";
+import { StateDb, ApprovalNotPendingError, isTriggerActorType, type TriggerActorType, type WorkflowRun } from "./state/db.js";
 import { redactDbUrl } from "lastlight-shared/database-url";
 import { CronScheduler, type WorkflowRunner } from "./cron/scheduler.js";
 import { getJobs } from "./cron/jobs.js";
@@ -1937,7 +1937,9 @@ async function main() {
         // A racing responder resolved this gate between the dispatcher's
         // pre-read and the serialized respond CAS — the loser. Report it so the
         // approver gets a reply rather than a swallowed "Dispatch threw" (#519 review).
-        if (err instanceof Error && /not pending/.test(err.message)) return "already-resolved";
+        // A typed error, not a message match, so a reworded message can't silently
+        // turn this expected race back into a crash (#519 review).
+        if (err instanceof ApprovalNotPendingError) return "already-resolved";
         throw err;
       }
       if (!resolved) return "inactive";

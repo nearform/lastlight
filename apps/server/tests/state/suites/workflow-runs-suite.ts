@@ -15,7 +15,7 @@ import type { StateDb } from "#src/state/db.js";
 import { makeOpSerializer } from "#src/state/client.js";
 import { run as runSql } from "#src/state/dialect.js";
 import type { ApprovalStore } from "#src/state/approval-store.js";
-import { ForeignEngineRunError, WorkflowRunStore, isOwnedRun } from "#src/state/workflow-run-store.js";
+import { ApprovalNotPendingError, ForeignEngineRunError, WorkflowRunStore, isOwnedRun } from "#src/state/workflow-run-store.js";
 import type { MakeDb, SuiteOpts } from "../store-suite.js";
 
 export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
@@ -754,7 +754,11 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
 
         await db.runs.resolveGateAndFail(approvalId, "carol", "plan incomplete");
 
-        await expect(db.runs.resolveGateAndResume(approvalId, "bob")).rejects.toThrow("not pending");
+        // A TYPED error, so the dispatcher distinguishes this expected race via
+        // instanceof rather than a brittle message match (#519 review).
+        await expect(db.runs.resolveGateAndResume(approvalId, "bob")).rejects.toBeInstanceOf(
+          ApprovalNotPendingError,
+        );
         expect((await db.runs.getRun(runId))!.status).toBe("failed");
         expect((await db.approvals.getById(approvalId))!.status).toBe("rejected");
       });
