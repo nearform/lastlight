@@ -187,6 +187,44 @@ describe("resolveRunBranch", () => {
     });
     expect(prePopulateBranch).toBeUndefined();
   });
+
+  it("suffixes the no-issue-number fallback with the run id so builds don't share one branch", () => {
+    // A run with no GitHub issue number (a Slack-thread build, a Jira ticket
+    // soon) used to collapse to `lastlight/build`, so a second build on a repo
+    // landed on the first's branch/PR. The run id disambiguates it, mirroring
+    // workflowScopedTaskId.
+    const { branch } = resolveRunBranch({ workflowName: "build", workflowId: "abcdef12-3456-7890-abcd-ef1234567890" });
+    expect(branch).toBe("lastlight/build-abcdef12");
+  });
+
+  it("gives two no-issue-number builds DIFFERENT branches (the collision fix)", () => {
+    const a = resolveRunBranch({ workflowName: "build", workflowId: "11111111-aaaa-bbbb-cccc-dddddddddddd" }).branch;
+    const b = resolveRunBranch({ workflowName: "build", workflowId: "22222222-aaaa-bbbb-cccc-dddddddddddd" }).branch;
+    expect(a).toBe("lastlight/build-11111111");
+    expect(b).toBe("lastlight/build-22222222");
+    expect(a).not.toBe(b);
+  });
+
+  it("ignores workflowId when an issue number is present (that branch is already unique)", () => {
+    const { branch } = resolveRunBranch({
+      issueNumber: 7,
+      issueTitle: "Make it red",
+      workflowName: "build",
+      workflowId: "99999999-aaaa-bbbb-cccc-dddddddddddd",
+    });
+    expect(branch).toBe("lastlight/7-make-it-red");
+  });
+
+  it("pins the stored branch on resume even with a workflowId (never re-suffixes a pushed name)", () => {
+    // A run that already pushed `lastlight/build-orig1234` must keep it on
+    // resume, not get a new suffix from the resuming id.
+    const { branch } = resolveRunBranch({
+      stored: { branch: "lastlight/build-orig1234" },
+      workflowName: "build",
+      workflowId: "ffffffff-aaaa-bbbb-cccc-dddddddddddd",
+    });
+    expect(branch).toBe("lastlight/build-orig1234");
+  });
 });
 
 describe("prepopulate_synth_branch", () => {

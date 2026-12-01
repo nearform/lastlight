@@ -791,8 +791,20 @@ export function resolveRunBranch(args: {
   issueNumber?: number;
   issueTitle?: string;
   workflowName: string;
+  /**
+   * The run id. Only used to disambiguate the NO-issue-number fallback branch
+   * (a Slack-thread build, a forthcoming Jira-ticket build): without it every
+   * such run on a repo collapses to `lastlight/<workflow>` and the second build
+   * lands on the first's branch/PR. Mirrors `workflowScopedTaskId`, which
+   * already suffixes a missing issue number with the run id so WORKSPACES stay
+   * unique — the branch simply never did. A subject-keyed branch (§6) will
+   * replace this suffix with a meaningful key. Ignored when an issue number is
+   * present (that path is already unique) and on resume (the stored branch wins,
+   * so the name the executor already pushed is preserved).
+   */
+  workflowId?: string;
 }): { branch: string; prePopulateBranch: string | undefined } {
-  const { stored, requestPrePopulateBranch, issueNumber, issueTitle, workflowName } = args;
+  const { stored, requestPrePopulateBranch, issueNumber, issueTitle, workflowName, workflowId } = args;
 
   const storedBranch = typeof stored?.branch === "string" && stored.branch ? stored.branch : undefined;
   const storedPrePopulate =
@@ -800,11 +812,14 @@ export function resolveRunBranch(args: {
       ? stored.prePopulateBranch
       : undefined;
 
+  const noIssueBranch = workflowId
+    ? `lastlight/${workflowName}-${workflowId.slice(0, 8)}`
+    : `lastlight/${workflowName}`;
   const branch = storedBranch
     ?? requestPrePopulateBranch
     ?? (issueNumber !== undefined
       ? `lastlight/${issueNumber}-${slugify(issueTitle || `issue-${issueNumber}`)}`
-      : `lastlight/${workflowName}`);
+      : noIssueBranch);
 
   // Pre-populate (clone into the sandbox, cwd = repo root) for a workflow that
   // declares `prepopulate_synth_branch: true` even though it synthesizes a
@@ -1263,6 +1278,11 @@ async function runSimpleWorkflowBody(
   // ref, so the prompt should reflect reality rather than a lastlight/N-slug
   // name that doesn't exist. Build-style workflows still get the synthesized
   // lastlight/N-slug branch they create themselves.
+  // Minted here so the NO-issue-number fallback branch can carry it (keeping two
+  // such builds on a repo off one shared `lastlight/<workflow>` branch). Reused
+  // as the run id on the fresh path below; the reuse path overrides with the
+  // existing run's id and pins the stored branch, so this value is discarded there.
+  const freshWorkflowId = randomUUID();
   // `let`, not `const`: when we reuse an existing run below the resolution is
   // redone with the run's stored context so the branch can't drift off the
   // already-pushed name on resume — see `resolveRunBranch`.
@@ -1271,6 +1291,7 @@ async function runSimpleWorkflowBody(
     issueNumber: number,
     issueTitle: request.issueTitle,
     workflowName,
+    workflowId: freshWorkflowId,
   });
 
   // ── Resume handling ────────────────────────────────────────────────────────
@@ -1333,11 +1354,14 @@ async function runSimpleWorkflowBody(
       issueNumber: number,
       issueTitle: request.issueTitle,
       workflowName,
+      // Stored branch wins on resume; this only matters for a legacy row that
+      // never stored one, where the run's own id disambiguates as on a fresh run.
+      workflowId,
     }));
     const handled = await handleExistingRun(existingRun, definition, notify, db);
     if (handled) return handled;
   } else {
-    workflowId = randomUUID();
+    workflowId = freshWorkflowId;
     // A fresh id cannot be live anywhere yet; register it before `createRun`
     // makes the row visible to `getByTrigger`, so a duplicate trigger that
     // finds the row always finds it live.
