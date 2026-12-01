@@ -1157,7 +1157,8 @@ async function handleApprovalResponse(
         await envelope.reply(`Approved by ${sender}. Resuming \`${workflowRun.workflowName}\`...`);
       } else if (outcome === "queued") {
         await envelope.reply(
-          `Approved by ${sender}. \`${workflowRun.workflowName}\` is queued — it will resume when a run slot frees.`,
+          `Approved by ${sender}. \`${workflowRun.workflowName}\` is queued — it will resume when a run slot frees. ` +
+            `If the queue stays full past the wait limit it may be dropped; retry the run to requeue it.`,
         );
       } else if (outcome === "already-resolved") {
         await envelope.reply("This approval gate was already resolved by another response.");
@@ -1165,11 +1166,24 @@ async function handleApprovalResponse(
         await envelope.reply(`Approval noted, but \`${workflowRun.workflowName}\` is no longer active — not resumed.`);
       }
     } else {
-      // No workflow run for this approval (cancelled/removed), or no resume
-      // wiring — record the decision and tell the approver it won't resume,
-      // rather than leaving them to guess from silence (issue #518).
+      // Record the decision, then explain ACCURATELY why it won't resume — the
+      // two causes are different and an approver told the wrong one can't act on
+      // it (issue #518; #519 review).
       await deps.db.approvals.respond(approval.id, "approved", sender, reason);
-      await envelope.reply("Approval recorded, but the run could not be resumed — it may have been cancelled or removed.");
+      if (!workflowRun) {
+        await envelope.reply(
+          "Approval recorded, but its run could not be found — it may have been cancelled or removed.",
+        );
+      } else {
+        // The run exists but this dispatcher has no resume wiring. NOT reachable
+        // in production — `index.ts` sets `github` and `resumeGatedRun` together,
+        // so this only fires in a partial build / tests. Kept distinct from the
+        // "run not found" case so the reply never misreports the cause, and
+        // phrased for a human in case the wiring ever diverges.
+        await envelope.reply(
+          `Approval recorded for \`${workflowRun.workflowName}\`, but this server can't resume it automatically — it will stay paused.`,
+        );
+      }
     }
   } else {
     // One transaction: respond 'rejected' + fail the run (a no-op if the run

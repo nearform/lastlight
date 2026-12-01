@@ -435,7 +435,11 @@ describe('dispatch — approval-response handler', () => {
     await dispatch(envelope, deps);
 
     expect(resumeGatedRun).toHaveBeenCalledWith('appr-q', 'maintainer');
-    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/queued/i));
+    const queuedReply = (envelope.reply as any).mock.calls[0][0] as string;
+    expect(queuedReply).toMatch(/queued/i);
+    // #519 review: a queued approval can be TTL-dropped, so the reply says so and
+    // points at retry as the recovery.
+    expect(queuedReply).toMatch(/retry/i);
   });
 
   it("approves but the run is gone: records and tells the approver it won't resume", async () => {
@@ -454,7 +458,30 @@ describe('dispatch — approval-response handler', () => {
 
     expect(resumeRun).not.toHaveBeenCalled();
     expect(db.approvals.respond).toHaveBeenCalledWith('appr-x', 'approved', 'maintainer', undefined);
-    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/could not be resumed/i));
+    // The run is GONE — the reply says so, distinct from the no-wiring case below.
+    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/could not be found|cancelled or removed/i));
+  });
+
+  it("approves a live run with no resume wiring: records it and says resume isn't available (#519 review)", async () => {
+    // The run exists but this dispatcher has no resumeGatedRun (chat-only build,
+    // tests). The reply must NOT claim the run was cancelled/removed — that is a
+    // different cause the approver can't act on (cliftonc #519 review).
+    const envelope = makeEnvelope({ type: 'comment.created' });
+    const db = mockDb({
+      getPendingByTrigger: vi.fn().mockReturnValue({ id: 'appr-w', workflowRunId: 'run-w' }),
+      getRun: vi.fn().mockReturnValue({ id: 'run-w', workflowName: 'build', triggerId: 'o/r#9', issueNumber: 9 }),
+    });
+    const deps = makeDeps(
+      approvalRoute({ decision: 'approved', repo: 'o/r', issueNumber: 9 }),
+      { db: db as any, github: {} as any }, // github present, but no resumeGatedRun wired
+    );
+
+    await dispatch(envelope, deps);
+
+    expect(db.approvals.respond).toHaveBeenCalledWith('appr-w', 'approved', 'maintainer', undefined);
+    const reply = (envelope.reply as any).mock.calls[0][0] as string;
+    expect(reply).toMatch(/can't resume it automatically|stay paused/i);
+    expect(reply).not.toMatch(/cancelled or removed|could not be found/i);
   });
 
   it('approving a cancelled gated run reports it inactive (regression for #518 review)', async () => {
