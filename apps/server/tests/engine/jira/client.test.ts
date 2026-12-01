@@ -217,6 +217,24 @@ describe("JiraClient error + rate-limit handling", () => {
     ).rejects.toBeInstanceOf(JiraTimeoutError);
   });
 
+  it("types a timeout during the BODY read as JiraTimeoutError too (#517 review)", async () => {
+    // The fetch resolves, but reading the response body hangs — the same abort
+    // signal covers it, so this must surface JiraTimeoutError, not a raw
+    // TimeoutError DOMException, for callers that branch on the type.
+    const bodyHangFetch = ((_url: string, init: RequestInit) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        text: () =>
+          new Promise<string>((_res, reject) => {
+            init.signal?.addEventListener("abort", () => reject((init.signal as AbortSignal).reason));
+          }),
+      } as unknown as Response)) as unknown as typeof fetch;
+    await expect(
+      new JiraClient(CREDS, { fetch: bodyHangFetch, requestTimeoutMs: 20 }).myself(),
+    ).rejects.toBeInstanceOf(JiraTimeoutError);
+  });
+
   it("gives up with JiraRateLimitError when 429 exceeds the wait bound", async () => {
     const sleep = vi.fn(async () => {});
     const f = stubFetch([{ status: 429, headers: { "retry-after": "600" } }]);

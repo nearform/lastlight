@@ -247,7 +247,20 @@ export class JiraClient {
       throw new JiraApiError(`Jira ${method} ${path} failed: ${res.status}`, res.status, text);
     }
     if (res.status === 204) return undefined as T;
-    const text = await res.text();
+    // The per-request timeout also covers streaming the body, so a hang HERE
+    // aborts too — type it like the fetch so a caller branching on
+    // JiraTimeoutError still catches it (#517 review).
+    let text: string;
+    try {
+      text = await res.text();
+    } catch (err) {
+      if (isAbortTimeout(err)) {
+        throw new JiraTimeoutError(
+          `Jira ${method} ${path} timed out reading the response after ${Math.round(this.requestTimeoutMs / 1000)}s`,
+        );
+      }
+      throw err;
+    }
     return (text ? JSON.parse(text) : undefined) as T;
   }
 
@@ -301,7 +314,11 @@ export class JiraClient {
  * The server's `Retry-After` in ms, or 0 when it gives no usable guidance (a
  * zero, a past HTTP date, or an unparseable value). The caller takes the max of
  * this and its exponential backoff, so 0 means "no hint — use backoff". Absent
- * stays a minute: the server said nothing, so don't retry eagerly.
+ * stays a minute: the server said nothing, so don't retry eagerly. Note this
+ * 60s floor exceeds the small run-path wait bound (10s default), so a 429 with
+ * no `Retry-After` fails on the first attempt on a run's path — acceptable
+ * because Jira is best-effort there; the `webhook sync` CLI's larger bound
+ * absorbs it (#517 review).
  */
 function retryAfterMs(header: string | null, now: number = Date.now()): number {
   if (!header) return 60_000;
