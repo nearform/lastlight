@@ -57,7 +57,7 @@ import type { TemplateContext } from "./templates.js";
 import { slugify } from "./templates.js";
 import { wrapUntrusted } from "../engine/screen/screen.js";
 import { buildProgressModel, runDashboardUrl } from "../notify/model.js";
-import { buildAssetIssueKey } from "../state/build-assets.js";
+import { buildAssetIssueKey, shortRunId } from "../state/build-assets.js";
 import {
   isPerTargetWorkspace,
   prepopulatesSynthBranch,
@@ -722,7 +722,7 @@ export function workflowScopedTaskId(
   if (number !== undefined && isPerTargetWorkspace(workflowName)) {
     return `${repo}-${number}-${workflowName}`;
   }
-  const suffix = workflowId.slice(0, 8);
+  const suffix = shortRunId(workflowId);
   return number !== undefined
     ? `${repo}-${number}-${workflowName}-${suffix}`
     : `${repo}-${workflowName}-${suffix}`;
@@ -797,10 +797,13 @@ export function resolveRunBranch(args: {
    * such run on a repo collapses to `lastlight/<workflow>` and the second build
    * lands on the first's branch/PR. Mirrors `workflowScopedTaskId`, which
    * already suffixes a missing issue number with the run id so WORKSPACES stay
-   * unique — the branch simply never did. A subject-keyed branch (§6) will
-   * replace this suffix with a meaningful key. Ignored when an issue number is
-   * present (that path is already unique) and on resume (the stored branch wins,
-   * so the name the executor already pushed is preserved).
+   * unique — the branch simply never did. It is a per-RUN suffix: a stand-in
+   * until a run carries a stable subject ref (see `docs/plans/jira-connector.md`
+   * → "Runs without a GitHub issue number"), at which point the fallback should
+   * key on the subject so re-triggers of the same ticket reuse one branch, as
+   * issue-numbered runs already do. Ignored when an issue number is present
+   * (that path is already unique) and on resume (the stored branch wins, so the
+   * name the executor already pushed is preserved).
    */
   workflowId?: string;
 }): { branch: string; prePopulateBranch: string | undefined } {
@@ -813,7 +816,7 @@ export function resolveRunBranch(args: {
       : undefined;
 
   const noIssueBranch = workflowId
-    ? `lastlight/${workflowName}-${workflowId.slice(0, 8)}`
+    ? `lastlight/${workflowName}-${shortRunId(workflowId)}`
     : `lastlight/${workflowName}`;
   const branch = storedBranch
     ?? requestPrePopulateBranch

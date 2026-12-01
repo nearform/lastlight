@@ -20,6 +20,7 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { workflowScopedTaskId, resolveRunBranch, artifactIssueDir, reapOnSuccess, prepopulatesSynthBranch, prepopulatesPrHeadRef } from "#src/workflows/simple.js";
+import { buildAssetIssueKey, shortRunId } from "#src/state/build-assets.js";
 
 // Policy is now derived from each workflow's own YAML keys (issue #368), so
 // these are the built-in members spelled out rather than an imported Set. That
@@ -224,6 +225,52 @@ describe("resolveRunBranch", () => {
       workflowId: "ffffffff-aaaa-bbbb-cccc-dddddddddddd",
     });
     expect(branch).toBe("lastlight/build-orig1234");
+  });
+
+  it("falls back to the run-id branch on resume when a legacy row stored no branch", () => {
+    // The only case where the resume-path workflowId matters: a pre-fix row that
+    // never persisted a branch. With no stored branch to pin, it disambiguates
+    // with the run id exactly as a fresh run would — not the bare `lastlight/build`.
+    const { branch } = resolveRunBranch({
+      stored: {},
+      workflowName: "build",
+      workflowId: "legacy12-0000-0000-0000-000000000000",
+    });
+    expect(branch).toBe("lastlight/build-legacy12");
+  });
+});
+
+describe("run-identity consistency — no-issue derivations must not drift (#501)", () => {
+  // The branch-collision bug was one run-naming derivation (the branch) dropping
+  // the run-id disambiguator while the others (taskId, asset key) kept it. This
+  // locks all three together: a no-issue run's taskId, asset key AND branch must
+  // each be run-unique, so if any one later forgets the suffix, this fails.
+  // When §6 keys these on a stable subject ref instead, re-parameterize this to
+  // vary the subject rather than the run id (same-subject re-triggers then share).
+  const derive = (id: string) => ({
+    task: workflowScopedTaskId("acme/widget", undefined, "build", id),
+    asset: buildAssetIssueKey("build", undefined, id),
+    branch: resolveRunBranch({ workflowName: "build", workflowId: id }).branch,
+  });
+
+  it("gives two no-issue runs a distinct taskId, asset key, AND branch", () => {
+    const a = derive("aaaaaaaa-1111-2222-3333-444444444444");
+    const b = derive("bbbbbbbb-1111-2222-3333-444444444444");
+    expect(a.task).not.toBe(b.task);
+    expect(a.asset).not.toBe(b.asset);
+    expect(a.branch).not.toBe(b.branch); // the derivation that regressed
+  });
+
+  it("derives all three from the SAME run-id slice, not just distinct values", () => {
+    // Distinctness alone would still pass if one derivation used a different
+    // slice (e.g. slice(0,4)); pin that taskId, asset key AND branch all carry
+    // the one shared `shortRunId` token, so they can't diverge on the token itself.
+    const id = "abcdef12-3456-7890-abcd-ef1234567890";
+    const slice = shortRunId(id);
+    const d = derive(id);
+    expect(d.task).toContain(slice);
+    expect(d.asset).toContain(slice);
+    expect(d.branch).toContain(slice);
   });
 });
 

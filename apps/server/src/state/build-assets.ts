@@ -88,6 +88,19 @@ interface KeyScanRow {
 const CACHE_TTL_MS = 5_000;
 
 /**
+ * A short, fixed-length slice of the run id — the shared unit the run-naming
+ * derivations use to keep a run's generated names unique: the workspace taskId
+ * and this build-asset key when a workflow is per-run, and `resolveRunBranch`'s
+ * fallback branch when a run has no issue number. Extracted so those few places
+ * agree on one definition and can't drift (`resolveRunBranch` once omitted it
+ * and two no-issue builds shared a branch). Keep every per-run disambiguator
+ * going through here.
+ */
+export function shortRunId(workflowId: string): string {
+  return workflowId.slice(0, 8);
+}
+
+/**
  * Derive the stable per-run key used both as the store sub-path and (with a
  * `.lastlight/` prefix) as the in-repo `issueDir`. Issue-scoped runs share a
  * key by issue number; non-issue runs (explore, health, …) get a run-scoped
@@ -101,7 +114,7 @@ export function buildAssetIssueKey(
 ): string {
   return issueNumber !== undefined
     ? `issue-${issueNumber}`
-    : `${workflowName}-${workflowId.slice(0, 8)}`;
+    : `${workflowName}-${shortRunId(workflowId)}`;
 }
 
 /**
