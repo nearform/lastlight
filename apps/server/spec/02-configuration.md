@@ -657,6 +657,16 @@ required and a missing one fails the boot.
 `jira.enabled` gates the `jira` config sub-object; with it off, no
 `/webhooks/jira` route is mounted and no Jira API call is made.
 
+The `routes.jira.*` map mirrors the classifier intents a ticket comment resolves
+to, exactly as `routes.slack` does. Two entries — `ticket_labeled` and `triage` —
+default to **`answer`** (assess + reply) rather than `issue-triage`, because
+`issue-triage` assumes a GitHub-issue subject and a Jira ticket has none until the
+Jira-triage phase lands. Every `routes.jira.*` **target is validated at boot**, so
+an overlay that disables a referenced workflow (e.g. `demo`, `qa-test`) must also
+remap `routes.jira` for that key, or boot fails. A route pointed at a PR-scoped
+workflow that drops the `pr_scoped` gate warns rather than fails (`jira.review` is
+in the PR-scoped route set, in parity with `slack.review`).
+
 ### Models and reasoning
 
 | Var | Purpose | Default |

@@ -617,6 +617,7 @@ const PR_SCOPED_ROUTE_KEYS: ReadonlySet<string> = new Set([
   "github.pr_fix",
   "github.pr_review",
   "slack.review",
+  "jira.review",
 ]);
 
 /**

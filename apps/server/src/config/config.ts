@@ -2126,13 +2126,14 @@ export function defaultRouteConfig(): RouteConfig {
       explore_reply: "explore-reply",
     },
     // Jira ticket routes (issue #501). `ticket_labeled` is the trigger-label
-    // entry — it defaults to `answer` (assess + reply) until the Jira-triage
-    // phase lands. The rest mirror the classifier intents a `ticket.comment`
-    // resolves to, exactly as `slack` does.
+    // entry; it and `triage` both default to `answer` (assess + reply) until the
+    // Jira-triage phase lands — `issue-triage` assumes a GitHub issue subject, so
+    // a Jira comment classified `triage` would run it without one. The rest
+    // mirror the classifier intents a `ticket.comment` resolves to, like `slack`.
     jira: {
       ticket_labeled: "answer",
       build: "build",
-      triage: "issue-triage",
+      triage: "answer",
       review: "pr-review",
       security: "security-review",
       verify: "verify",

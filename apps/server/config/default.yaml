@@ -959,12 +959,13 @@ routes:
     explore_reply: explore-reply
   # Jira ticket routes (issue #501). Must stay identical to defaultRouteConfig()
   # in src/config/config.ts — tests/config pins the two together. `ticket_labeled`
-  # defaults to `answer` until the Jira-triage phase lands; the rest mirror the
+  # and `triage` both default to `answer` until the Jira-triage phase lands
+  # (`issue-triage` assumes a GitHub issue subject); the rest mirror the
   # classifier intents a ticket comment resolves to, exactly as `slack` does.
   jira:
     ticket_labeled: answer
     build: build
-    triage: issue-triage
+    triage: answer
     review: pr-review
     security: security-review
     verify: verify
