@@ -150,6 +150,14 @@ export const workflowRuns = sqliteTable(
     // (`KNOWN_RUN_ENGINES`), so an older image rolled back over a newer
     // engine's runs leaves them alone instead of re-running them.
     engine: text("engine"),
+    // The admission queue clock (#519): when this run last entered the `queued`
+    // state, re-stamped on every enqueue so the TTL sweep gives a freshly-queued
+    // run a full `maxQueueWaitMs` window. Split from `started_at` so a requeue
+    // (retry, k8s backpressure, approval-at-cap) no longer corrupts the run's
+    // real start time, which drives durations and feedback attribution. NULL for
+    // a run that never queued, and for rows predating this column — readers fall
+    // back to `started_at`, which is exactly the pre-split behaviour.
+    enqueuedAt: text("enqueued_at"),
   },
   (t) => [
     index("idx_workflow_runs_trigger").on(t.triggerId, t.status),

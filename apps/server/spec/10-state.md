@@ -122,12 +122,13 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   scratch TEXT,                                -- mutable phase-to-phase state (JSON)
   node_statuses TEXT,                          -- DAG node status map (JSON)
   restart_count INTEGER NOT NULL DEFAULT 0,
-  started_at TEXT NOT NULL,
+  started_at TEXT NOT NULL,                     -- the run's REAL start (durations, feedback attribution)
   updated_at TEXT NOT NULL,
   finished_at TEXT,
   triggered_by TEXT,                           -- ORIGINAL trigger's actor (joins users.login)
   trigger_actor_type TEXT,                      -- github | slack | cli | cron | admin | system
-  engine TEXT                                  -- owning workflow engine; NULL = the YAML engine
+  engine TEXT,                                 -- owning workflow engine; NULL = the YAML engine
+  enqueued_at TEXT                             -- admission queue clock; re-stamped on every enqueue, read by the TTL sweep (NULL = never queued / pre-#519)
 );
 
 CREATE INDEX idx_workflow_runs_trigger      ON workflow_runs(trigger_id, status);
@@ -327,12 +328,27 @@ created `queued` instead of `running` (the column is untyped `TEXT`, so no
 migration is needed). The admission controller promotes queued rows FIFO
 via a compare-and-set (`admitRun`: `UPDATE … WHERE id = ? AND status =
 'queued'`), so the event-driven and periodic-sweep admission paths can race
-safely — only the first writer wins a row. Queued rows older than
-`concurrency.maxQueueWaitMs` are transitioned to `cancelled` by the sweep.
+safely — only the first writer wins a row. Queued rows whose **enqueue clock**
+(`enqueued_at`, falling back to `started_at` for rows predating that column) is
+older than `concurrency.maxQueueWaitMs` are transitioned to `cancelled` by the
+sweep.
+
+**The enqueue clock is `enqueued_at`, not `started_at` (#519).** The TTL sweep
+needs a clock that restarts every time a run (re-)enters the queue, but
+`started_at` is the run's *real* start — read for dashboard durations and the
+feedback-attribution boundary (`discoverRunAnchors`). Re-stamping `started_at`
+on enqueue corrupted both: a human-gated build approved at the cap showed a
+duration counted from the approval, and its pre-gate comments fell outside the
+attribution window. So the queue clock lives in its own `enqueued_at` column; a
+requeue re-stamps only that, and `started_at` is never rewritten after creation.
+Readers that want the real start (durations, attribution, the run-list orderings)
+read `started_at`; the two that want the queue clock — the TTL sweep and the
+`listQueued` FIFO that `admitNext` consumes — read `enqueued_at` (COALESCE to
+`started_at` for pre-column rows).
 
 **Boot recovery of queued runs.** A run left `queued` when the harness died
-carries a stale `started_at` that the sweep would instantly TTL-reap. On boot,
-`resumeOrphanedWorkflows` re-stamps each queued orphan's enqueue clock
+carries a stale enqueue clock that the sweep would instantly TTL-reap. On boot,
+`resumeOrphanedWorkflows` re-stamps each queued orphan's `enqueued_at`
 (`requeue`, a CAS on `status = 'queued'`) so the admission controller promotes
 it normally instead of dropping it. (`running` orphans are re-dispatched;
 `paused` are left for the approval flow.)
@@ -340,8 +356,9 @@ it normally instead of dropping it. (`running` orphans are re-dispatched;
 Every path that puts a run into the admission queue — `requeue` (re-queue an
 orphan), `requeueRunning` (k8s backpressure), and the approval enqueue — goes
 through one private `markQueued(id, fromStatus)` that always re-stamps
-`started_at`. Keeping the enqueue-clock re-stamp in a single primitive is what
-stops a new queue path from forgetting it and having its run TTL-reaped.
+`enqueued_at` (and never `started_at`). Keeping the enqueue-clock re-stamp in a
+single primitive is what stops a new queue path from forgetting it and having
+its run TTL-reaped.
 
 **Retrying a stopped run.** `restartRun` (CAS on `status IN ('failed',
 'cancelled')`) flips the row back to `running`, clears `finished_at` and the
@@ -390,8 +407,9 @@ gates across all runs.
 Approving resolves the gate atomically (`resolveGateAndResume`): it wins the
 compare-and-set over any racing responder (a second approve, or a reject), then —
 **only while the run is still `paused`** — moves it into the admission queue,
-**re-stamping the enqueue clock** (`startedAt`, as `requeue` does) so a gate open
-past `maxQueueWaitMs` isn't expired by the TTL sweep. The **admission controller
+**re-stamping the enqueue clock** (`enqueued_at`, as `requeue` does — never
+`started_at`, so the gated build's displayed duration is unaffected) so a gate
+open past `maxQueueWaitMs` isn't expired by the TTL sweep. The **admission controller
 owns the cap and the resume**: its serialized `admitNext` promotes the run (via
 `resumeSimpleRun`) when a slot is free, so an approval can't overrun
 `maxWorkflows` (issue #519 review). A run cancelled while its approval sat pending

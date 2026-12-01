@@ -148,6 +148,14 @@ export interface WorkflowRun {
    */
   restartCount?: number;
   startedAt: string;
+  /**
+   * When the run last entered the admission `queued` state (#519). Re-stamped on
+   * every enqueue (retry, k8s backpressure, approval-at-cap) so the TTL sweep
+   * reads it — NOT `startedAt` — as the queue-wait clock, which is why a requeue
+   * no longer rewrites the run's real start time. Absent for a run that never
+   * queued and for rows predating the column; readers fall back to `startedAt`.
+   */
+  enqueuedAt?: string;
   updatedAt: string;
   finishedAt?: string;
   /**
@@ -406,6 +414,9 @@ export class WorkflowRunStore {
       context: run.context ?? null,
       scratch: run.scratch ?? null,
       startedAt: run.startedAt,
+      // A fresh run created over-cap enters the queue at its start, so the TTL
+      // clock begins there too; a run created `running` has no queue clock yet.
+      enqueuedAt: run.enqueuedAt ?? (run.status === "queued" ? run.startedAt : null),
       updatedAt: now,
       triggeredBy: run.triggeredBy ?? null,
       triggerActorType: run.triggerActorType ?? null,
@@ -888,7 +899,12 @@ export class WorkflowRunStore {
       .select()
       .from(workflowRuns)
       .where(and(eq(workflowRuns.status, "queued"), ownedRunSql(this.t)))
-      .orderBy(asc(workflowRuns.startedAt));
+      // FIFO on the ENQUEUE clock, not the run's start — `admitNext` promotes
+      // `queued[0]`, so ordering by `started_at` (now preserved across requeues)
+      // would let a requeued run with an old start jump ahead of runs queued
+      // earlier. COALESCE falls back to `started_at` for rows predating the
+      // column, matching the pre-split order.
+      .orderBy(asc(sql`COALESCE(${workflowRuns.enqueuedAt}, ${workflowRuns.startedAt})`));
     return rows.map((r) => this.deserialize(r));
   }
 
@@ -1260,11 +1276,14 @@ export class WorkflowRunStore {
 
   /**
    * The ONE place a run (re-)enters the admission queue. Always sets `queued`
-   * and RE-STAMPS `startedAt` — the enqueue clock the admission TTL sweep reads
-   * against `maxQueueWaitMs` — so no caller has to remember it (forgetting it was
-   * the #519 review bug). CAS-guarded on `fromStatus`, so it's a safe no-op (0
-   * rows) when the run already moved on. `dbc` lets a caller run it inside its
-   * own transaction.
+   * and RE-STAMPS `enqueuedAt` — the enqueue clock the admission TTL sweep reads
+   * against `maxQueueWaitMs` — so a freshly-queued run gets a full wait window
+   * and no caller has to remember it (forgetting it was the #519 review bug).
+   * It deliberately leaves `startedAt` alone: that is the run's real start, read
+   * for durations and feedback attribution, and re-stamping it here corrupted
+   * both (cliftonc #519 review). CAS-guarded on `fromStatus`, so it's a safe
+   * no-op (0 rows) when the run already moved on. `dbc` lets a caller run it
+   * inside its own transaction.
    */
   private async markQueued(
     id: string,
@@ -1275,16 +1294,16 @@ export class WorkflowRunStore {
     const now = new Date().toISOString();
     const result = await dbc
       .update(workflowRuns)
-      .set({ status: "queued", startedAt: now, updatedAt: now })
+      .set({ status: "queued", enqueuedAt: now, updatedAt: now })
       .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, fromStatus), ownedRunSql(this.t)));
     return changes(result);
   }
 
   /**
    * Refresh a QUEUED run's enqueue clock. Used by boot recovery: a run that was
-   * `queued` when the harness died carries a stale `started_at`, so the admission
-   * TTL sweep would immediately expire it to `cancelled` instead of admitting it.
-   * Returns rows changed.
+   * `queued` when the harness died carries a stale `enqueued_at`, so the
+   * admission TTL sweep would immediately expire it to `cancelled` instead of
+   * admitting it. Returns rows changed.
    */
   async requeue(id: string): Promise<number> {
     return this.markQueued(id, "queued");
@@ -1295,8 +1314,9 @@ export class WorkflowRunStore {
    * enqueue clock. Used by the k8s backend when a pod-create is rejected by the
    * namespace `ResourceQuota` (spec/09-sandbox.md (Concurrency)) — the run isn't failed, it's waiting
    * for capacity, and the AdmissionController promotes it again as slots free.
-   * Re-stamping `started_at` gives it a fresh `maxQueueWaitMs` window so the TTL
-   * sweep doesn't instantly expire a run that had been running for a while.
+   * Re-stamping `enqueued_at` (not `started_at`) gives it a fresh `maxQueueWaitMs`
+   * window so the TTL sweep doesn't instantly expire a run that had been running
+   * for a while, while the run's real start time is preserved.
    * CAS-guarded on `status = 'running'`; returns rows changed (0 = safe no-op,
    * e.g. the run already finished or was cancelled between phases).
    */
