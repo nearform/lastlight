@@ -184,16 +184,16 @@ describe("JiraClient error + rate-limit handling", () => {
     expect(sleep).toHaveBeenCalledTimes(1); // floored to 1s, so the 1.5s bound trips on the 2nd 429
   });
 
-  it("backs off exponentially rather than hammering when 429 persists", async () => {
-    // Over a LONG (CLI) bound a flat 1s wait would mean ~300 requests;
-    // exponential backoff (1s, 2s, 4s… capped) keeps it to ~10. The long bound is
-    // now opt-in (the default is small for the run path — #517 review).
+  it("backs off exponentially (1s, 2s, 4s…) rather than hammering a flat floor", async () => {
+    // The waits DOUBLE (capped), so a persistent 429 is retried a handful of
+    // times, not ~once a second. A flat floor would be [1000, 1000, 1000, 1000].
+    // `sleep` is mocked, so the bound is pure arithmetic — nothing actually waits.
     const sleep = vi.fn(async () => {});
     const f = stubFetch([{ status: 429, headers: { "retry-after": "0" } }]);
     await expect(
-      new JiraClient(CREDS, { fetch: f.impl, sleep, maxRetryWaitMs: 5 * 60 * 1000 }).myself(),
+      new JiraClient(CREDS, { fetch: f.impl, sleep, maxRetryWaitMs: 60_000 }).myself(),
     ).rejects.toBeInstanceOf(JiraRateLimitError);
-    expect(f.calls.length).toBeLessThanOrEqual(12);
+    expect(sleep.mock.calls.slice(0, 4).map((c) => c[0])).toEqual([1000, 2000, 4000, 8000]);
   });
 
   it("honours a genuine Retry-After over the backoff floor", async () => {
