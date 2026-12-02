@@ -20,7 +20,7 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { workflowScopedTaskId, resolveRunBranch, artifactIssueDir, reapOnSuccess, prepopulatesSynthBranch, prepopulatesPrHeadRef } from "#src/workflows/simple.js";
-import { buildAssetIssueKey, shortRunId } from "#src/state/build-assets.js";
+import { buildAssetIssueKey, noIssueStem, shortRunId } from "#src/state/build-assets.js";
 
 // Policy is now derived from each workflow's own YAML keys (issue #368), so
 // these are the built-in members spelled out rather than an imported Set. That
@@ -282,6 +282,17 @@ describe("run-identity consistency — no-issue derivations must not drift (#501
     expect(d.task).toContain(slice);
     expect(d.asset).toContain(slice);
     expect(d.branch).toContain(slice);
+  });
+
+  it("builds the branch and the asset key from the ONE shared no-issue stem", () => {
+    // Stronger than the slice check: the branch suffix IS the asset key, because
+    // `resolveRunBranch` and `buildAssetIssueKey` both call `noIssueStem`. A
+    // future edit to one stem that forgets the other (the drift the extraction
+    // closes) breaks this, not just the distinctness above.
+    const id = "abcdef12-3456-7890-abcd-ef1234567890";
+    const d = derive(id);
+    expect(d.asset).toBe(noIssueStem("build", id));
+    expect(d.branch).toBe(`lastlight/${d.asset}`);
   });
 });
 

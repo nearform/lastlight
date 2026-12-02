@@ -57,7 +57,7 @@ import type { TemplateContext } from "./templates.js";
 import { slugify } from "./templates.js";
 import { wrapUntrusted } from "../engine/screen/screen.js";
 import { buildProgressModel, runDashboardUrl } from "../notify/model.js";
-import { buildAssetIssueKey, shortRunId } from "../state/build-assets.js";
+import { buildAssetIssueKey, noIssueStem, shortRunId } from "../state/build-assets.js";
 import {
   isPerTargetWorkspace,
   prepopulatesSynthBranch,
@@ -820,7 +820,7 @@ export function resolveRunBranch(args: {
       ? stored.prePopulateBranch
       : undefined;
 
-  const noIssueBranch = `lastlight/${workflowName}-${shortRunId(workflowId)}`;
+  const noIssueBranch = `lastlight/${noIssueStem(workflowName, workflowId)}`;
   const branch = storedBranch
     ?? requestPrePopulateBranch
     ?? (issueNumber !== undefined

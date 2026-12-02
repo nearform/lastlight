@@ -101,6 +101,19 @@ export function shortRunId(workflowId: string): string {
 }
 
 /**
+ * The per-run naming stem for a run with **no issue number** (a Slack-thread
+ * build, a forthcoming Jira-ticket build): `<workflow>-<runId8>`. The single
+ * expression of that unit — `resolveRunBranch` prefixes it with `lastlight/`
+ * for the branch and `buildAssetIssueKey` prefixes it with `.lastlight/` (via
+ * the key below) for the `issueDir`, so the branch and the artifact dir can't
+ * drift to different suffixes (that divergence was the #524 collision class).
+ * Both read the run's own id, so a fresh dispatch and every resume of it agree.
+ */
+export function noIssueStem(workflowName: string, workflowId: string): string {
+  return `${workflowName}-${shortRunId(workflowId)}`;
+}
+
+/**
  * Derive the stable per-run key used both as the store sub-path and (with a
  * `.lastlight/` prefix) as the in-repo `issueDir`. Issue-scoped runs share a
  * key by issue number; non-issue runs (explore, health, …) get a run-scoped
@@ -114,7 +127,7 @@ export function buildAssetIssueKey(
 ): string {
   return issueNumber !== undefined
     ? `issue-${issueNumber}`
-    : `${workflowName}-${shortRunId(workflowId)}`;
+    : noIssueStem(workflowName, workflowId);
 }
 
 /**
