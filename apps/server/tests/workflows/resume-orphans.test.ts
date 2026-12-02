@@ -50,10 +50,12 @@ describe("resumeOrphanedWorkflows — queued orphans", () => {
     await resumeOrphanedWorkflows(makeResumeOpts(db));
 
     const r = (await db.runs.getRun("q1"))!;
-    // Still queued (not dropped to cancelled) with a fresh enqueue clock, so the
-    // next admission sweep won't instantly TTL-expire it.
+    // Still queued (not dropped to cancelled) with a fresh ENQUEUE clock, so the
+    // next admission sweep won't instantly TTL-expire it...
     expect(r.status).toBe("queued");
-    expect(Date.parse(r.startedAt)).toBeGreaterThan(Date.parse(stale));
+    expect(Date.parse(r.enqueuedAt!)).toBeGreaterThan(Date.parse(stale));
+    // ...while the run's real start is preserved (#519 — durations read it).
+    expect(r.startedAt).toBe(stale);
   });
 
   it("leaves paused runs untouched (they await human approval)", async () => {
