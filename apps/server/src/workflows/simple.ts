@@ -792,20 +792,25 @@ export function resolveRunBranch(args: {
   issueTitle?: string;
   workflowName: string;
   /**
-   * The run id. Only used to disambiguate the NO-issue-number fallback branch
-   * (a Slack-thread build, a forthcoming Jira-ticket build): without it every
-   * such run on a repo collapses to `lastlight/<workflow>` and the second build
-   * lands on the first's branch/PR. Mirrors `workflowScopedTaskId`, which
-   * already suffixes a missing issue number with the run id so WORKSPACES stay
-   * unique — the branch simply never did. It is a per-RUN suffix: a stand-in
-   * until a run carries a stable subject ref (see `docs/plans/jira-connector.md`
-   * → "Runs without a GitHub issue number"), at which point the fallback should
-   * key on the subject so re-triggers of the same ticket reuse one branch, as
-   * issue-numbered runs already do. Ignored when an issue number is present
-   * (that path is already unique) and on resume (the stored branch wins, so the
-   * name the executor already pushed is preserved).
+   * The run id, **always required** (every caller mints or carries one:
+   * `freshWorkflowId`, `existingRun.id`, `run.id`). It disambiguates the
+   * NO-issue-number fallback branch (a Slack-thread build, a forthcoming
+   * Jira-ticket build): the fallback suffixes it so two no-issue runs on a repo
+   * never collapse to one `lastlight/<workflow>` and land on each other's
+   * branch/PR. It is required rather than optional precisely so that collision
+   * can't come back through a caller that forgot to pass it — there is no
+   * unsuffixed fallback to escape to. Mirrors `workflowScopedTaskId` /
+   * `buildAssetIssueKey`, which already take the run id as a required arg so
+   * WORKSPACES and build-asset keys stay unique. It is a per-RUN suffix: a
+   * stand-in until a run carries a stable subject ref (see
+   * `docs/plans/jira-connector.md` → "Runs without a GitHub issue number"), at
+   * which point the fallback should key on the subject so re-triggers of the
+   * same ticket reuse one branch, as issue-numbered runs already do. Ignored
+   * when an issue number is present (that path is already unique) and on resume
+   * (the stored branch wins, so the name the executor already pushed is
+   * preserved).
    */
-  workflowId?: string;
+  workflowId: string;
 }): { branch: string; prePopulateBranch: string | undefined } {
   const { stored, requestPrePopulateBranch, issueNumber, issueTitle, workflowName, workflowId } = args;
 
@@ -815,9 +820,7 @@ export function resolveRunBranch(args: {
       ? stored.prePopulateBranch
       : undefined;
 
-  const noIssueBranch = workflowId
-    ? `lastlight/${workflowName}-${shortRunId(workflowId)}`
-    : `lastlight/${workflowName}`;
+  const noIssueBranch = `lastlight/${workflowName}-${shortRunId(workflowId)}`;
   const branch = storedBranch
     ?? requestPrePopulateBranch
     ?? (issueNumber !== undefined

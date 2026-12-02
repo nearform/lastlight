@@ -118,11 +118,17 @@ describe("artifactIssueDir", () => {
 });
 
 describe("resolveRunBranch", () => {
+  // workflowId is required by the signature but IGNORED on every issue-numbered
+  // / stored-branch / prePopulate path below (it only disambiguates the
+  // no-issue fallback). A fixed placeholder keeps those cases readable.
+  const IGNORED_ID = "00000000-1111-2222-3333-444444444444";
+
   it("derives lastlight/N-<title-slug> from the issue title on a fresh dispatch", () => {
     const { branch, prePopulateBranch } = resolveRunBranch({
       issueNumber: 3,
       issueTitle: "I want to make the todos header red",
       workflowName: "build",
+      workflowId: IGNORED_ID,
     });
     expect(branch).toBe("lastlight/3-i-want-to-make-the-todos-header-red");
     // build pre-populates, so prePopulateBranch tracks the synthesized branch.
@@ -143,6 +149,7 @@ describe("resolveRunBranch", () => {
       issueNumber: 3,
       issueTitle: "", // resume events carry no issue title
       workflowName: "build",
+      workflowId: IGNORED_ID,
     });
     expect(branch).toBe("lastlight/3-i-want-to-make-the-todos-header-red");
     expect(prePopulateBranch).toBe("lastlight/3-i-want-to-make-the-todos-header-red");
@@ -155,6 +162,7 @@ describe("resolveRunBranch", () => {
       issueNumber: 3,
       issueTitle: "",
       workflowName: "build",
+      workflowId: IGNORED_ID,
     });
     expect(branch).toBe("lastlight/3-issue-3");
   });
@@ -165,6 +173,7 @@ describe("resolveRunBranch", () => {
       issueNumber: 918,
       issueTitle: "unused when prePopulateBranch is set",
       workflowName: "pr-review",
+      workflowId: IGNORED_ID,
     });
     expect(branch).toBe("feature/some-pr-head");
     expect(prePopulateBranch).toBe("feature/some-pr-head");
@@ -176,6 +185,7 @@ describe("resolveRunBranch", () => {
       issueNumber: 3,
       issueTitle: "Make it red",
       workflowName: "build",
+      workflowId: IGNORED_ID,
     });
     expect(branch).toBe("lastlight/3-make-it-red");
   });
@@ -185,6 +195,7 @@ describe("resolveRunBranch", () => {
       issueNumber: 5,
       issueTitle: "scan request",
       workflowName: "triage",
+      workflowId: IGNORED_ID,
     });
     expect(prePopulateBranch).toBeUndefined();
   });
