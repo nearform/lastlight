@@ -4,6 +4,21 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { loadConfig, resetRuntimeConfigForTests } from "#src/config/config.js";
 
+// config.ts warns through the pino logger; mock it so stderr stays quiet and the
+// warning can be inspected (same pattern as policy-blocks-boot.test.ts).
+const { warnSpy } = vi.hoisted(() => ({ warnSpy: vi.fn() }));
+vi.mock("#src/logging/logger.js", () => {
+  const noopLogger = {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: warnSpy,
+    error: vi.fn(),
+    fatal: vi.fn(),
+    child: () => noopLogger,
+  };
+  return { logger: () => noopLogger };
+});
+
 // The Jira connector config (issue #501): non-secret behaviour from the YAML
 // `jira:` block (fail-soft), credentials from `JIRA_*` env (fail-hard when
 // enabled). Default is inert.
@@ -59,7 +74,7 @@ describe("loadConfig — jira", () => {
           "  projects:\n" +
           "    PROJ: { repo: acme/api, components: { Backend: acme/svc } }\n" +
           "  transitions: { started: In Progress, merged: Done }\n" +
-          "  webhook: { url: https://ll.example/webhooks/jira, autoSync: true }\n",
+          "  webhook: { url: https://ll.example/webhooks/jira, name: ll-prod }\n",
       ),
     );
     const jira = loadConfig().jira;
@@ -72,7 +87,10 @@ describe("loadConfig — jira", () => {
     expect(jira!.allowedAccountIds).toEqual(["acc-1", "acc-2"]);
     expect(jira!.projects).toEqual({ PROJ: { repo: "acme/api", components: { Backend: "acme/svc" } } });
     expect(jira!.transitions).toEqual({ started: "In Progress", merged: "Done" });
-    expect(jira!.webhook).toEqual({ url: "https://ll.example/webhooks/jira", autoSync: true });
+    expect(jira!.webhook).toEqual({
+      url: "https://ll.example/webhooks/jira",
+      name: "ll-prod",
+    });
     // cloudId is only for the scoped-token gateway path — absent here.
     expect(jira!.cloudId).toBeUndefined();
   });
@@ -97,6 +115,77 @@ describe("loadConfig — jira", () => {
     // JIRA_WEBHOOK_SECRET deliberately unset.
     vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith("jira:\n  enabled: true\n"));
     expect(() => loadConfig()).toThrow(/JIRA_WEBHOOK_SECRET/);
+  });
+
+  describe("webhook: url + name are set together", () => {
+    function withWebhook(webhookYaml: string, enabled = true): void {
+      stubCreds();
+      vi.stubEnv(
+        "LASTLIGHT_OVERLAY_DIR",
+        overlayWith(`jira:\n  enabled: ${enabled}\n  webhook: ${webhookYaml}\n`),
+      );
+    }
+
+    it("loads with neither set — no managed webhook (e.g. registered in the Jira UI)", () => {
+      withWebhook("{}");
+      expect(loadConfig().jira!.webhook).toEqual({ url: null, name: null });
+    });
+
+    it("loads with both set", () => {
+      withWebhook("{ url: https://ll.example/webhooks/jira, name: ll-prod }");
+      const wh = loadConfig().jira!.webhook;
+      expect(wh.url).toBe("https://ll.example/webhooks/jira");
+      expect(wh.name).toBe("ll-prod");
+    });
+
+    it("fails the boot on a url without a name", () => {
+      withWebhook("{ url: https://ll.example/webhooks/jira }");
+      expect(() => loadConfig()).toThrow(/jira\.webhook\.name is required/);
+    });
+
+    it("treats a blank name as missing", () => {
+      withWebhook("{ url: https://ll.example/webhooks/jira, name: '   ' }");
+      expect(() => loadConfig()).toThrow(/jira\.webhook\.name is required/);
+    });
+
+    it("fails the boot on a non-https url", () => {
+      withWebhook("{ url: http://ll.example/webhooks/jira, name: ll-prod }");
+      expect(() => loadConfig()).toThrow(/must be https/);
+    });
+
+    it("fails the boot on a malformed url", () => {
+      withWebhook("{ url: not-a-url, name: ll-prod }");
+      expect(() => loadConfig()).toThrow(/not a valid URL/);
+    });
+
+    it("ignores a name without a url", () => {
+      withWebhook("{ name: ll-prod }");
+      expect(loadConfig().jira!.webhook).toEqual({ url: null, name: "ll-prod" });
+    });
+
+    it("warns that autoSync is not yet implemented when an overlay still sets it", () => {
+      warnSpy.mockClear();
+      withWebhook("{ url: https://ll.example/webhooks/jira, name: ll-prod, autoSync: true }");
+      const wh = loadConfig().jira!.webhook;
+      expect(wh).toEqual({ url: "https://ll.example/webhooks/jira", name: "ll-prod" });
+      const said = warnSpy.mock.calls.find(
+        (c) => typeof c[0] === "string" && c[0].includes("jira.webhook.autoSync"),
+      );
+      expect(said?.[0]).toMatch(/not yet implemented and is ignored/);
+    });
+
+    it("says nothing about autoSync when the overlay doesn't set it", () => {
+      warnSpy.mockClear();
+      withWebhook("{ url: https://ll.example/webhooks/jira, name: ll-prod }");
+      loadConfig();
+      expect(warnSpy.mock.calls.some((c) => String(c[0]).includes("autoSync"))).toBe(false);
+    });
+
+    it("doesn't validate the webhook block while jira is disabled", () => {
+      withWebhook("{ url: https://ll.example/webhooks/jira }", false);
+      expect(() => loadConfig()).not.toThrow();
+      expect(loadConfig().jira).toBeUndefined();
+    });
   });
 
   it("drops malformed non-secret entries rather than failing boot (fail-soft)", () => {

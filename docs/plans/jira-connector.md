@@ -116,7 +116,7 @@ This was expected to be the hard part. Choosing admin webhooks over OAuth makes 
 
 **What we do instead.** Admin webhooks (`/rest/webhooks/1.0/webhook`) don't expire and accept a `secret`. Jira signs each delivery with `X-Hub-Signature: sha256=<hmac>`. Registration becomes a desired-state reconcile from config:
 
-- `lastlight jira webhook sync` is a host-local CLI command, like the `server` commands. Optionally it also runs at boot when `jira.webhook.autoSync: true`. It:
+- `lastlight jira webhook sync` is a host-local CLI command, like the `server` commands — it shells into the agent container (the `lastlight-jira` bin in core), run by an **admin directly** with a transient `JIRA_ADMIN_*` credential that the deployment never stores (see the credential split in the Verified note above). It:
   1. computes the desired webhook:
      - name `lastlight:<instance>`;
      - url `jira.webhook.url`;
@@ -129,6 +129,7 @@ This was expected to be the hard part. Choosing admin webhooks over OAuth makes 
   Running it twice gives one webhook. Running it again after adding a project updates the JQL.
 - `lastlight jira webhook status` reports drift without changing anything: missing, extra, or stale events/JQL.
 - The JQL is deliberately *not* filtered on the trigger label. Comment-driven runs must work on tickets that don't carry it, and the connector filters cheaply anyway.
+- **`jira.webhook.autoSync` (reconcile at boot) is DEFERRED, not built in 1b.** Boot only has the scoped runtime token in the container env, which can't manage webhooks — so auto-sync requires a *stored* admin credential (the constant-admin posture). Keeping it would contradict the default "admin runs it directly, never stored" model, so registration is an explicit operator command. autoSync is a later, opt-in, constant-admin convenience. The inert `jira.webhook.autoSync` key #517 shipped was removed rather than left as a switch that does nothing; an overlay that still sets it gets a "not yet implemented and is ignored" warning at boot. **When autoSync is built:** remove that warning, and either give it a new key/shape (likely anyway — it'll need its own stored-credential config) or call out in the release notes that a leftover `jira.webhook.autoSync: true` now takes effect.
 
 **Fallback when nobody has site admin:** a Jira Automation rule ("When: issue created/updated/commented → Send web request") posting to the same endpoint with an `X-Lastlight-Secret` header. A project admin can set this up. The connector accepts either form of authentication. The www setup page documents both.
 

@@ -1031,10 +1031,19 @@ jira:
   #   transitions: { started: "In Progress", prOpened: "In Review", merged: "Done" }
   transitions: {}
   webhook:
-    # Public URL of /webhooks/jira (used by `lastlight jira webhook sync`).
+    # NOT YET: this release mounts no /webhooks/jira route (it lands with #501
+    # phase 1c), so a webhook registered now — by `sync` or by hand — gets an
+    # error back for every Jira event. Leave this unset until then.
+    #
+    # For `lastlight jira webhook sync|status` — set url AND name together (boot
+    # fails on a url without a name). The url is the webhook's identity: sync
+    # manages only the webhook at this url, and adopts one already made there by
+    # hand in the Jira UI. Leave both unset if you don't want sync involved.
+    # Public https URL of /webhooks/jira.
     url: null
-    # Reconcile the webhook at boot (needs a site-admin token).
-    autoSync: false
+    # What sync names the webhook when it CREATES one. Not used to find it, and
+    # a rename in Jira is left alone.
+    name: null
 
 # The weekly repo digest — what happened in a repo, and what Last Light did
 # about it, posted to that repo's Slack channel.
