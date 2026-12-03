@@ -64,6 +64,7 @@ describe("jira help", () => {
     expect(stdout).toMatch(/the url is its whole identity/);
     expect(stdout).toMatch(/adopting a webhook made by hand at that url/);
     expect(stdout).toMatch(/jira\.webhook\.name is only what a NEW webhook is called/);
+    expect(stdout).toMatch(/Make it distinctive \(e\.g\. lastlight:<deployment>\)/);
     expect(stdout).toMatch(/Changing the url creates a new webhook[\s\S]*delete it in Jira yourself/);
   });
 });

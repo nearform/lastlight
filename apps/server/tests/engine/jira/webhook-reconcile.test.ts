@@ -398,6 +398,8 @@ describe("renderPlan", () => {
     expect(lines[2]).toBe("delete  duplicate b at this url (id 8)");
     expect(lines[3]).toMatch(/^note {4}"c" is at this url but Jira gave no id/);
     expect(lines[4]).toMatch(/^note {4}"e" points at http:\/\/ll\.example\.com\/webhooks\/jira — same endpoint, different scheme/);
-    expect(lines[5]).toMatch(/^note {4}"ll-prod" at https:\/\/old\.example\.com\/webhooks\/jira has this deployment's configured name/);
+    expect(lines[5]).toMatch(/^note {4}"ll-prod" at https:\/\/old\.example\.com\/webhooks\/jira has the configured name but another url/);
+    // It may be another tool's webhook: never an unconditional "delete it".
+    expect(lines[5]).toMatch(/if it belongs to another tool, ignore this$/);
   });
 });

@@ -353,6 +353,7 @@ describe("refusals before any Jira call", () => {
     expect(code).toBe(2);
     expect(text).toMatch(/`jira\.webhook\.url` is not set/);
     expect(text).toMatch(/jira\.webhook\.url .*\n.*jira\.webhook\.name/);
+    expect(text).toMatch(/something distinctive,\n.*e\.g\. lastlight:<deployment>/);
     expect(text).toMatch(/made one by hand in Jira.*\n.*exact url and `sync` adopts it/);
     expect(runWebhookSyncMock).not.toHaveBeenCalled();
   });

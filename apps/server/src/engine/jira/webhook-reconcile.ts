@@ -33,7 +33,7 @@ export interface WebhookPlan {
   unmanageable: ReportedWebhook[];
   /** Our endpoint under a different scheme (e.g. `http://`) — reported, not adopted. */
   nearMisses: ReportedWebhook[];
-  /** The configured name at another url (e.g. a previous endpoint) — reported, never touched. */
+  /** The configured name at another url — maybe our old endpoint, maybe another tool's. Reported, never touched. */
   sameNameElsewhere: ReportedWebhook[];
   /**
    * Our webhook is disabled in Jira, so nothing is delivered. Report-only —
@@ -221,7 +221,10 @@ export function renderPlan(plan: WebhookPlan, desired: JiraWebhookSpec): string[
     lines.push(`note    "${w.name}" points at ${w.url} — same endpoint, different scheme; not adopted. Delete it in Jira if it's stale`);
   }
   for (const w of plan.sameNameElsewhere) {
-    lines.push(`note    "${w.name}" at ${w.url} has this deployment's configured name — if that's a previous endpoint, delete it in Jira (left untouched)`);
+    lines.push(
+      `note    "${w.name}" at ${w.url} has the configured name but another url (left untouched) — ` +
+        "if it's this deployment's old endpoint, delete it in Jira; if it belongs to another tool, ignore this",
+    );
   }
   return lines;
 }

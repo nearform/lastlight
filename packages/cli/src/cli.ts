@@ -445,9 +445,10 @@ Which webhook: the one at ${chalk.bold("jira.webhook.url")} — the url is its w
 sync manages only that one (adopting a webhook made by hand at that url, and
 giving it the secret if it has none) and never touches a webhook at any other
 url. jira.webhook.name is only what a NEW webhook is called; a rename in Jira is
-left alone. Changing the url creates a new webhook and leaves the old one
-delivering: delete it in Jira yourself (status can't always tell it was yours —
-it flags one that still has the configured name).
+left alone. Make it distinctive (e.g. lastlight:<deployment>): status flags other
+webhooks with the same name. Changing the url creates a new webhook and leaves
+the old one delivering: delete it in Jira yourself (status can't always tell it
+was yours — it flags one that still has the configured name).
 
 Webhook management needs a ${chalk.bold("Jira-admin")} account, which the deployment never
 stores. Supply a classic admin token at invocation — it's forwarded into the
