@@ -47,6 +47,15 @@ export function projectSlugForCwd(cwd: string): string {
   return cwd.replace(/\//g, "-");
 }
 
+/**
+ * Where a session's transcript lives, relative to the sessions dir's
+ * `projects/` — the value the ledger stores in `executions.transcript_path`
+ * so the dashboard resolves a session to its file without a directory scan.
+ */
+export function transcriptRelativePath(projectSlug: string, sessionId: string): string {
+  return `${projectSlug}/${sessionId}.jsonl`;
+}
+
 export class SessionLog {
   private homeDir: string;
 
@@ -110,13 +119,52 @@ export class SessionLog {
     return entries;
   }
 
-  relatedFilesForSession(
-    scope: SessionLogScope,
-    sessionId: string,
-    opts: { includeAgents?: boolean } = {},
-  ): string[] {
-    const entry = this.findSession(scope, sessionId);
-    if (!entry) return [];
+  /**
+   * Resolve a stored `transcript_path` (see {@link transcriptRelativePath}) to
+   * its file — O(1), no directory walk. Null when the value is malformed or the
+   * file is gone.
+   */
+  entryForRelativePath(transcriptPath: string): SessionLogEntry | null {
+    const parts = transcriptPath.split("/");
+    if (parts.length !== 2 || !parts[1]!.endsWith(".jsonl")) return null;
+    const [projectSlug, file] = parts as [string, string];
+    const id = file.slice(0, -".jsonl".length);
+    const filePath = this.pathForProject(projectSlug, id, { requireExists: true });
+    return filePath ? { id, filePath, mtimeMs: 0, projectSlug } : null;
+  }
+
+  /**
+   * Every sandbox-scope transcript as `sessionId → transcriptRelativePath`,
+   * walked with NON-blocking reads (names only, no stat). For the one-off boot
+   * backfill — never a request path.
+   */
+  async indexSandboxTranscripts(): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const projectsDir = path.join(this.homeDir, "projects");
+    let slugs: fs.Dirent[];
+    try {
+      slugs = await fsp.readdir(projectsDir, { withFileTypes: true });
+    } catch {
+      return out;
+    }
+    for (const slug of slugs) {
+      if (!slug.isDirectory() || slug.name === CHAT_PROJECT_SLUG) continue;
+      let files: string[];
+      try {
+        files = await fsp.readdir(path.join(projectsDir, slug.name));
+      } catch {
+        continue;
+      }
+      for (const f of files) {
+        if (!f.endsWith(".jsonl") || f.startsWith("agent-")) continue;
+        out.set(f.slice(0, -".jsonl".length), transcriptRelativePath(slug.name, f.slice(0, -".jsonl".length)));
+      }
+    }
+    return out;
+  }
+
+  /** A session's main file plus, optionally, its legacy `agent-*` sidechains. */
+  relatedFilesForEntry(entry: SessionLogEntry, opts: { includeAgents?: boolean } = {}): string[] {
     const files = [entry.filePath];
     if (!opts.includeAgents) return files;
 
@@ -132,6 +180,15 @@ export class SessionLog {
       }
     }
     return files;
+  }
+
+  relatedFilesForSession(
+    scope: SessionLogScope,
+    sessionId: string,
+    opts: { includeAgents?: boolean } = {},
+  ): string[] {
+    const entry = this.findSession(scope, sessionId);
+    return entry ? this.relatedFilesForEntry(entry, opts) : [];
   }
 
   async appendEnvelopeLines(ref: SessionLogRef, lines: object[]): Promise<void> {
@@ -172,8 +229,17 @@ export class SessionLog {
     sessionId: string,
     opts: { includeAgents?: boolean; skipEmptySystem?: boolean } = {},
   ): Promise<Array<{ index: number; msg: JsonlMessage }>> {
+    const entry = this.findSession(scope, sessionId);
+    return entry ? this.readNormalizedEntry(entry, opts) : [];
+  }
+
+  /** Read one resolved session (and its sidechains), interleaved by timestamp. */
+  async readNormalizedEntry(
+    entry: SessionLogEntry,
+    opts: { includeAgents?: boolean; skipEmptySystem?: boolean } = {},
+  ): Promise<Array<{ index: number; msg: JsonlMessage }>> {
     const allMessages: NormalizedLogRecord[] = [];
-    for (const file of this.relatedFilesForSession(scope, sessionId, { includeAgents: opts.includeAgents })) {
+    for (const file of this.relatedFilesForEntry(entry, { includeAgents: opts.includeAgents })) {
       allMessages.push(...await this.readNormalizedFile(file, { skipEmptySystem: opts.skipEmptySystem }));
     }
     allMessages.sort((a, b) => a.timestamp.localeCompare(b.timestamp));

@@ -99,6 +99,8 @@ import {
 } from "./notify/index.js";
 import type { EventEnvelope } from "./connectors/types.js";
 import { logger } from "./logging/logger.js";
+import { indexTranscripts } from "./admin/transcript-index.js";
+import { SessionLog } from "./session-log.js";
 import { logPhaseEnd, logPhaseStart } from "./logging/phase-log.js";
 
 /**
@@ -2168,6 +2170,12 @@ async function main() {
   // were persisted before the harness restarted (e.g. a queued run survived
   // a crash; the sweeper picks it up on the first tick).
   admissionController.start();
+
+  // Record transcript_path for sessions that predate the column (or whose
+  // transcripts were restored from an archive), so the dashboard never has to
+  // walk the transcript tree. Background, never awaited — see transcript-index.ts.
+  indexTranscripts(db.executions, new SessionLog(config.sessionsDir), logger("sessions"))
+    .catch((err) => mainLog.warn("Transcript index backfill failed", { err }));
 
   mainLog.info("Ready to receive events");
 

@@ -1,8 +1,11 @@
 import {
   SessionLog,
+  transcriptRelativePath,
   type JsonlMessage,
+  type SessionLogEntry,
   type SessionLogScope,
 } from "../session-log.js";
+import type { ExecutionStore, SessionSummary } from "../state/execution-store.js";
 
 export type { JsonlMessage } from "../session-log.js";
 
@@ -32,30 +35,37 @@ export interface SessionMeta {
    * and null sessions are never filtered out.
    */
   repo?: string | null;
+  /**
+   * Whether the session's phase is still running, when the source knows —
+   * the ledger does (`finished_at` is null). Liveness uses it ahead of the
+   * recent-activity heuristic.
+   */
+  running?: boolean;
 }
 
 /**
- * Detect session type from the first user message (prompt).
- * Matches against known orchestrator prompt patterns.
+ * The dashboard's session-type key (see `dashboard/src/sessionTypes.ts`) for a
+ * ledger `skill` — `<workflow>:<phase>`, or a bare name for non-workflow rows.
+ *
+ * Read off the ledger rather than sniffed from the transcript's first prompt,
+ * which is what this used to do: the skill is the authoritative name of what
+ * ran, and reading it costs nothing.
  */
-function detectSessionType(firstUserMessage: string): string {
-  if (!firstUserMessage) return "agent";
-  const msg = firstUserMessage.slice(0, 500); // Only need the start
-  // Build cycle phases
-  if (msg.includes("PRE-FLIGHT GUARDRAILS CHECK")) return "guardrails";
-  if (msg.includes("You are the ARCHITECT")) return "architect";
-  if (msg.includes("You are the EXECUTOR (fix cycle")) return "fix";
-  if (msg.includes("You are the EXECUTOR")) return "executor";
-  if (msg.includes("You are the CODE REVIEWER")) return "reviewer";
-  if (msg.includes("Create a pull request for the work on branch")) return "pr";
-  if (msg.includes("You are fixing a PR based on")) return "pr-fix";
-  if (msg.includes("Check if a build cycle already exists")) return "resume";
-  // Skills
-  if (msg.includes("issue-triage")) return "triage";
-  if (msg.includes("pr-review")) return "review";
-  if (msg.includes("repo-health")) return "health";
-  // Chat (handled by chat.ts, not executor)
-  if (msg.includes("You are Last Light") && msg.includes("chat")) return "chat";
+export function sessionTypeForSkill(skill: string): string {
+  const [workflow = "", phase = ""] = skill.split(":");
+  if (workflow === "pr-review") return "review";
+  if (workflow === "pr-fix") return "pr-fix";
+  if (workflow.includes("triage")) return "triage";
+  if (workflow.includes("health")) return "health";
+  if (workflow === "chat") return "chat";
+  const p = phase || workflow;
+  if (p.startsWith("guardrails")) return "guardrails";
+  if (p.startsWith("architect")) return "architect";
+  if (p.startsWith("executor")) return "executor";
+  if (p.startsWith("reviewer")) return "reviewer";
+  if (p.startsWith("fix")) return "fix";
+  if (p === "pr" || p.startsWith("pr_") || p.startsWith("pr-")) return "pr";
+  if (p.startsWith("resume")) return "resume";
   return "agent";
 }
 
@@ -80,7 +90,11 @@ export type SessionReaderScope = SessionLogScope;
  * caring where the data lives.
  */
 export interface SessionSource {
-  listSessionIds(): Promise<string[]>;
+  /**
+   * The newest `limit` sessions, newest first, with their meta. One query —
+   * the list must never cost a directory walk or a transcript parse per row.
+   */
+  listSessions(limit: number): Promise<SessionMeta[]>;
   exists(sessionId: string): Promise<boolean>;
   getSessionMeta(sessionId: string): Promise<SessionMeta | null>;
   read(sessionId: string): Promise<Array<{ index: number; msg: JsonlMessage }>>;
@@ -89,206 +103,106 @@ export interface SessionSource {
 }
 
 /**
- * Resolve a session id to the `owner/repo` it ran against, or null.
- *
- * Injected as a function rather than handing {@link SessionReader} a `StateDb`
- * on purpose: the reader's whole job is the on-disk jsonl tree, and the repo is
- * a single scalar lookup from an unrelated table. A one-function seam keeps the
- * DB out of this module's type surface and makes the repo behaviour testable
- * with a closure instead of a migrated database.
+ * The slice of the `executions` ledger a {@link SessionReader} reads. A narrow
+ * port rather than the whole `StateDb`, so the reader is testable with a
+ * migrated test DB or a stub alike.
  */
-export type RepoForSession = (sessionId: string) => Promise<string | null>;
+export type SessionLedger = Pick<
+  ExecutionStore,
+  "listSessions" | "sessionById" | "setTranscriptPath"
+>;
 
+/** Map a ledger {@link SessionSummary} to the dashboard's {@link SessionMeta}. */
+export function metaFromSummary(s: SessionSummary): SessionMeta {
+  const started = Date.parse(s.startedAt) / 1000;
+  const finished = s.finishedAt ? Date.parse(s.finishedAt) / 1000 : NaN;
+  return {
+    id: s.sessionId,
+    source: "agent",
+    sessionType: sessionTypeForSkill(s.skill),
+    model: s.model,
+    started_at: Number.isNaN(started) ? 0 : started,
+    last_message_at: Number.isNaN(finished) ? null : finished,
+    // The ledger counts turns, not messages. The list shows it as a size hint;
+    // nothing filters on it for this source (see `hasContent` in routes.ts).
+    message_count: s.turns ?? 0,
+    tool_call_count: 0,
+    conversation_message_count: s.turns ?? 0,
+    last_assistant_content: s.outputSnippet,
+    agentIds: [],
+    repo: s.repo,
+    running: s.finishedAt === null,
+  };
+}
+
+/**
+ * The workflow "Sessions" tab: sandbox-run transcripts, LISTED from the
+ * `executions` ledger and READ from disk.
+ *
+ * Every session the dashboard can show has a ledger row (each phase records its
+ * session id there), so the list, its ordering and every field it renders come
+ * from one indexed query. Only opening a session touches the filesystem — and
+ * then through the row's `transcript_path`, an O(1) lookup. This replaced a
+ * reader that walked the whole transcript tree and parsed hundreds of files on
+ * every 3 s stream tick, which pinned the agent's event loop on a host with
+ * tens of thousands of transcripts.
+ */
 export class SessionReader implements SessionSource {
-  private sessionLog: SessionLog;
-  private scope: SessionLogScope;
-  private repoForSession?: RepoForSession;
-  private metaCache = new Map<string, { meta: SessionMeta; cachedAt: number }>();
-  private static CACHE_TTL_MS = 10_000; // 10s cache for session metadata
-
-  constructor(sessionsHomeDir: string, scope?: SessionReaderScope, repoForSession?: RepoForSession);
-  constructor(sessionLog: SessionLog, scope?: SessionReaderScope, repoForSession?: RepoForSession);
   constructor(
-    sessionsHomeDirOrLog: string | SessionLog,
-    scope: SessionReaderScope = "sandbox",
-    repoForSession?: RepoForSession,
-  ) {
-    this.sessionLog = typeof sessionsHomeDirOrLog === "string"
-      ? new SessionLog(sessionsHomeDirOrLog)
-      : sessionsHomeDirOrLog;
-    this.scope = scope;
-    this.repoForSession = repoForSession;
+    private readonly sessionLog: SessionLog,
+    private readonly ledger: SessionLedger,
+  ) {}
+
+  async listSessions(limit: number): Promise<SessionMeta[]> {
+    return (await this.ledger.listSessions(limit)).map(metaFromSummary);
   }
 
-  // `async` on a synchronous body: this reader is filesystem-backed, but its
-  // DB-backed sibling is not, and both satisfy one SessionSource.
   async exists(sessionId: string): Promise<boolean> {
-    return this.sessionLog.findSession(this.scope, sessionId) !== null;
-  }
-
-  /** Return all session IDs across all project directories, sorted
-   *  newest-first by file mtime.
-   *
-   *  Filters out agent sub-sessions (agent-xxx) — those are included
-   *  in their parent session's view.
-   *
-   *  The newest-first ordering matters: callers (the `/sessions` list +
-   *  SSE handlers) slice this to a `limit * 2` window BEFORE loading and
-   *  date-sorting each session's meta. With raw `readdir` order that window
-   *  could omit the most recent sessions entirely — e.g. today's runs living
-   *  in repo-suffixed project dirs read after a large generic dir — so the
-   *  list silently showed only older sessions. mtime is a cheap, reliable
-   *  recency proxy (it tracks the last appended message) that keeps the
-   *  freshest sessions inside the window; the handler then refines ordering
-   *  by parsed `started_at`. Mirrors the DB-backed chat reader, which
-   *  already returns threads newest-first. */
-  async listSessionIds(): Promise<string[]> {
-    return this.sessionLog.listSessions(this.scope).map((e) => e.id);
+    return (await this.resolve(sessionId)) !== null;
   }
 
   async getSessionMeta(sessionId: string): Promise<SessionMeta | null> {
-    const cached = this.metaCache.get(sessionId);
-    if (cached && Date.now() - cached.cachedAt < SessionReader.CACHE_TTL_MS) {
-      return cached.meta;
-    }
-
-    const meta = await this._readSessionMeta(sessionId);
-    if (meta) {
-      this.metaCache.set(sessionId, { meta, cachedAt: Date.now() });
-    }
-    return meta;
-  }
-
-  private async _readSessionMeta(sessionId: string): Promise<SessionMeta | null> {
-    const entry = this.sessionLog.findSession(this.scope, sessionId);
-    if (!entry) return null;
-
-    const filesToScan = this.sessionLog.relatedFilesForSession(this.scope, sessionId, { includeAgents: true });
-
-    let source = "agent";
-    let model: string | null = null;
-    let startedAt: number | null = null;
-    let lastMessageAt: number | null = null;
-    let messageCount = 0;
-    let toolCallCount = 0;
-    let conversationMessageCount = 0;
-    let lastAssistantContent: string | null = null;
-    let firstUserMessage: string | null = null;
-    const agentIds: string[] = [];
-
-    for (const scanFile of filesToScan) {
-      const records = await this.sessionLog.readNormalizedFile(scanFile);
-      for (const { raw, msg } of records) {
-        // Track agent sub-sessions
-        const agentId = raw.agentId as string | undefined;
-        if (agentId && !agentIds.includes(agentId)) {
-          agentIds.push(agentId);
-        }
-
-        // Extract source from userType field
-        if (raw.userType === "external") source = "agent";
-
-        // Extract model from first assistant message
-        if (msg.role === "assistant" && msg.model && !model) {
-          model = msg.model as string;
-        }
-
-        // Handle session_meta (Hermes format)
-        if (msg.role === "session_meta") {
-          source = (msg.platform as string) ?? (msg.source as string) ?? source;
-          model = (msg.model as string) ?? model;
-          if (msg.timestamp) {
-            startedAt = new Date(msg.timestamp as string).getTime() / 1000;
-          }
-          continue;
-        }
-
-        if (msg.timestamp) {
-          const ts = new Date(msg.timestamp as string).getTime() / 1000;
-          if (!Number.isNaN(ts)) {
-            // True min/max across the main session AND every agent sub-
-            // session file. The previous "first / last seen" logic broke
-            // when multiple files were scanned in non-chronological
-            // readdir order — `lastMessageAt` ended up being the final
-            // timestamp of whichever file was scanned last, which could
-            // easily be older than the real most recent message.
-            if (startedAt === null || ts < startedAt) startedAt = ts;
-            if (lastMessageAt === null || ts > lastMessageAt) lastMessageAt = ts;
-          }
-        }
-
-        if (msg.role === "user" || msg.role === "assistant" || msg.role === "tool") {
-          messageCount++;
-          conversationMessageCount++;
-        }
-        // Capture first user message for type detection
-        if (msg.role === "user" && firstUserMessage === null && msg.content) {
-          firstUserMessage = typeof msg.content === "string"
-            ? msg.content
-            : Array.isArray(msg.content)
-              ? (msg.content as Array<Record<string, unknown>>)
-                  .filter((b) => b.type === "text")
-                  .map((b) => b.text as string)
-                  .join(" ")
-              : JSON.stringify(msg.content);
-        }
-        if (msg.role === "assistant") {
-          if (msg.tool_calls && Array.isArray(msg.tool_calls)) {
-            toolCallCount += msg.tool_calls.length;
-          }
-          if (typeof msg.content === "string" && msg.content) {
-            lastAssistantContent = msg.content;
-          }
-        }
-      }
-    }
-
-    if (startedAt === null) {
-      // No parseable timestamps (empty or malformed file). Fall back to the
-      // file's mtime — its real last-write time — NOT Date.now(). Using "now"
-      // made a zero-byte/timestamp-less session masquerade as freshly active:
-      // it sorted to the top of the list and tripped the 5-minute liveness
-      // check, surfacing dead runs as live sessions.
-      startedAt = entry.mtimeMs > 0 ? entry.mtimeMs / 1000 : Date.now() / 1000;
-    }
-
-    const sessionType = detectSessionType(firstUserMessage ?? "");
-
-    return {
-      id: sessionId,
-      source,
-      sessionType,
-      model,
-      started_at: startedAt,
-      last_message_at: lastMessageAt,
-      message_count: messageCount,
-      tool_call_count: toolCallCount,
-      conversation_message_count: conversationMessageCount,
-      last_assistant_content: lastAssistantContent,
-      agentIds,
-      // Best-effort: a session whose repo we can't resolve stays visible.
-      repo: (await this.repoForSession?.(sessionId)) ?? null,
-    };
+    const summary = await this.ledger.sessionById(sessionId);
+    return summary ? metaFromSummary(summary) : null;
   }
 
   /**
-   * Read all messages from a session, unwrapping Claude Code envelope format.
-   * Also includes messages from agent sub-sessions (agent-xxx.jsonl) that
-   * belong to this session, interleaved by timestamp.
+   * Read all messages from a session, including legacy `agent-*` sidechains,
+   * interleaved by timestamp.
    */
   async read(sessionId: string): Promise<Array<{ index: number; msg: JsonlMessage }>> {
-    return this.sessionLog.readNormalizedSession(this.scope, sessionId, {
-      includeAgents: true,
-      skipEmptySystem: true,
-    });
+    const entry = await this.resolve(sessionId);
+    return entry
+      ? this.sessionLog.readNormalizedEntry(entry, { includeAgents: true, skipEmptySystem: true })
+      : [];
   }
 
-  /** Get the file path for a session (needed by the tailer) */
+  /** Get the file path for a session (needed by the tailer). */
   async getFilePath(sessionId: string): Promise<string | null> {
-    return this.sessionLog.findSession(this.scope, sessionId)?.filePath ?? null;
+    return (await this.resolve(sessionId))?.filePath ?? null;
   }
 
   normalizeRawLine(raw: Record<string, unknown>): JsonlMessage[] {
     return this.sessionLog.normalizeLine(raw);
+  }
+
+  /**
+   * Session id → its transcript. The ledger's `transcript_path` makes this one
+   * point lookup. A row written before that column existed (and not yet
+   * backfilled) falls back to ONE scan for this id, then records what it found
+   * so the next open is direct.
+   */
+  private async resolve(sessionId: string): Promise<SessionLogEntry | null> {
+    const summary = await this.ledger.sessionById(sessionId);
+    if (!summary) return null;
+    if (summary.transcriptPath) {
+      const entry = this.sessionLog.entryForRelativePath(summary.transcriptPath);
+      if (entry) return entry;
+    }
+    const found = this.sessionLog.findSession("sandbox", sessionId);
+    if (found) {
+      await this.ledger.setTranscriptPath(sessionId, transcriptRelativePath(found.projectSlug, found.id));
+    }
+    return found;
   }
 }
