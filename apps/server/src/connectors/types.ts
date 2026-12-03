@@ -60,6 +60,8 @@ export interface EventEnvelope {
   labels?: string[];
   /** GitHub author association (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE) */
   authorAssociation?: string;
+  /** The Jira ticket, on `ticket.*` events. `site` is the host, e.g. `acme.atlassian.net`. */
+  jira?: { site: string; key: string; url: string; accountId: string; commentId?: string };
   /** Original platform payload (for connector-specific logic) */
   raw: unknown;
   /** Reply on the same platform/thread */
@@ -121,7 +123,13 @@ export type EventType =
   | "comment.created"
   | "pr_review.submitted"
   | "pr_review_comment.created"
-  | "message"; // generic message from chat platforms (Slack, Discord)
+  | "message" // generic message from chat platforms (Slack, Discord)
+  /**
+   * Jira (issue #501). Their own types rather than `"message"`, so the
+   * Slack-specific `"message"` branches and the message batcher never catch them.
+   */
+  | "ticket.labeled" // the trigger label was added to a ticket
+  | "ticket.comment"; // a comment that mentions the bot
 
 /**
  * Connector interface — all event sources implement this.

@@ -411,7 +411,7 @@ export interface WorkflowRun {
   /** Who ORIGINALLY triggered the run — a GitHub login / Slack handle / cli / cron (issue #205). */
   triggeredBy?: string;
   /** Coarse actor category for {@link triggeredBy}. */
-  triggerActorType?: "github" | "slack" | "cli" | "cron" | "admin" | "system";
+  triggerActorType?: "github" | "slack" | "jira" | "cli" | "cron" | "admin" | "system";
   /** Roll-up totals across the run's executions — present on the runs list. */
   totalCostUsd?: number;
   totalTokens?: number;
@@ -713,7 +713,7 @@ export interface ActivityRecord {
   id: string;
   createdAt: string;
   actorLogin?: string;
-  actorType?: "github" | "slack" | "cli" | "cron" | "admin" | "system";
+  actorType?: "github" | "slack" | "jira" | "cli" | "cron" | "admin" | "system";
   action: string;
   targetType?: string;
   targetId?: string;
