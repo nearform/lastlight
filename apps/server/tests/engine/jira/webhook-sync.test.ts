@@ -93,6 +93,12 @@ describe("runWebhookSync", () => {
     expect(client.createWebhook).not.toHaveBeenCalled();
   });
 
+  it("sync rewrites an inexact url (trailing slash) to the configured one", async () => {
+    const { client } = await run([ours({ url: `${WH_URL}/` })], true);
+    expect(client.updateWebhook).toHaveBeenCalledOnce();
+    expect(client.updateWebhook.mock.calls[0]![1].url).toBe(WH_URL);
+  });
+
   it("sync is a no-op when already in sync", async () => {
     const { client, res } = await run([ours()], true);
     expect(client.createWebhook).not.toHaveBeenCalled();

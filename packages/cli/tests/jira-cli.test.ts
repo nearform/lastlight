@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
-import { jiraWebhookArgv, JIRA_CLI_PATH } from "../src/jira-cli.js";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { jiraCommand, jiraWebhookArgv, JIRA_CLI_PATH } from "../src/jira-cli.js";
+import { runStepExit } from "../src/cli-server.js";
 
 describe("jiraWebhookArgv", () => {
   it("runs the core bin in a one-off container, admin creds forwarded by name", () => {
@@ -66,5 +67,39 @@ describe("jira help", () => {
     expect(stdout).toMatch(/jira\.webhook\.name is only what a NEW webhook is called/);
     expect(stdout).toMatch(/Make it distinctive \(e\.g\. lastlight:<deployment>\)/);
     expect(stdout).toMatch(/Changing the url creates a new webhook[\s\S]*delete it in Jira yourself/);
+  });
+});
+
+describe("`lastlight jira webhook help`", () => {
+  it("prints the jira help (exit 0) rather than a usage error", async () => {
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const { fileURLToPath } = await import("node:url");
+    const { join } = await import("node:path");
+    const root = fileURLToPath(new URL("..", import.meta.url));
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [join(root, "node_modules", "tsx", "dist", "cli.mjs"), join(root, "src", "cli.ts"), "jira", "webhook", "help"],
+      { env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" } },
+    );
+    expect(stdout).toMatch(/lastlight jira webhook status/);
+  });
+});
+
+describe("exit codes pass through — status's exit 3 is an answer, not a failure", () => {
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  it.each([0, 1, 2, 3])("the bin exits %i ⇒ lastlight exits the same, without throwing", async (code) => {
+    const run = vi.fn(async () => code);
+    await expect(jiraCommand(["webhook", "status"], { home: "/srv/ll" }, run)).resolves.toBeUndefined();
+    expect(process.exitCode).toBe(code);
+    expect(run).toHaveBeenCalledWith("/srv/ll", "Checking the Jira webhook", jiraWebhookArgv("status"));
+  });
+
+  it("runStepExit resolves with a real child's exit code", async () => {
+    await expect(runStepExit("t", process.execPath, ["-e", "process.exit(3)"])).resolves.toBe(3);
+    await expect(runStepExit("t", process.execPath, ["-e", ""])).resolves.toBe(0);
   });
 });

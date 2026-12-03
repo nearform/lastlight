@@ -5,7 +5,7 @@
  * value never reaches the args line. (The help's `printf …; read -rs` keeps the
  * token out of shell history; `read`'s own prompt flag differs in bash and zsh.)
  */
-import { composeRun, type ServerOpts } from "./cli-server.js";
+import { composeRunExit, type ServerOpts } from "./cli-server.js";
 import { resolveServerHome } from "./cli-config.js";
 
 /** Where `lastlight-jira` lives inside the agent image (see apps/server package.json bin). */
@@ -34,8 +34,16 @@ export function jiraWebhookArgv(sub: "sync" | "status"): string[] {
   ];
 }
 
-/** `lastlight jira webhook sync|status`. */
-export async function jiraCommand(args: string[], opts: ServerOpts): Promise<void> {
+/**
+ * `lastlight jira webhook sync|status`. The bin's exit code is passed through
+ * as-is (0 ok, 1 Jira failure, 2 usage/config, 3 drift) — it's the answer, so
+ * a non-zero one isn't a CLI failure.
+ */
+export async function jiraCommand(
+  args: string[],
+  opts: ServerOpts,
+  run: typeof composeRunExit = composeRunExit,
+): Promise<void> {
   const [group, sub] = args;
   if (group !== "webhook" || (sub !== "sync" && sub !== "status")) {
     console.error("Usage: lastlight jira webhook sync|status");
@@ -44,5 +52,5 @@ export async function jiraCommand(args: string[], opts: ServerOpts): Promise<voi
   }
   const home = resolveServerHome(opts.home);
   const label = sub === "sync" ? "Reconciling the Jira webhook" : "Checking the Jira webhook";
-  await composeRun(home, label, jiraWebhookArgv(sub));
+  process.exitCode = await run(home, label, jiraWebhookArgv(sub));
 }

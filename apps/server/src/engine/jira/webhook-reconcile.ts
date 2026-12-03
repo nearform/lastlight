@@ -25,7 +25,7 @@ export interface WebhookPlan {
   id?: string;
   /** Our webhook's current name — an update sends this, so a UI rename stays. */
   name?: string;
-  /** Which fields differ (update only): `"events"`, `"jql"`, `"secret"`. */
+  /** Which fields differ (update only): `"events"`, `"jql"`, `"url"`, `"secret"`. */
   changed: string[];
   /** Extra webhooks at our url — unambiguously ours, deleted on sync. */
   duplicates: Array<{ id: string; name: string }>;
@@ -47,7 +47,8 @@ export interface WebhookPlan {
  * The desired webhook, from config. `name` is only used on create; the JQL
  * scopes deliveries to the mapped projects. Jira never returns the secret, so a
  * ROTATED `JIRA_WEBHOOK_SECRET` isn't detected (only a missing one, via
- * `isSigned`) — rotating needs the webhook deleted in Jira, then a re-sync.
+ * `isSigned`). Every update re-sends it, so a rotation lands with the next one;
+ * with nothing else to change, delete the webhook in Jira and re-sync.
  */
 export function desiredWebhook(args: {
   name: string;
@@ -110,6 +111,9 @@ function drift(w: JiraWebhook, desired: JiraWebhookSpec): string[] {
   const changed: string[] = [];
   if (!sameEvents(w.events ?? [], desired.events)) changed.push("events");
   if ((w.filters?.[WEBHOOK_JQL_FILTER_KEY] ?? undefined) !== (desired.jql ?? undefined)) changed.push("jql");
+  // Normalisation decides whose webhook it is, not whether it's right: the
+  // server routes strictly, so `…/jira/` 404s where `…/jira` doesn't.
+  if (w.url.trim() !== desired.url.trim()) changed.push("url");
   // An unsigned webhook (e.g. adopted from the UI) would fail the connector's
   // HMAC check on every delivery; an update sets the secret. Absent ⇒ signed.
   if (desired.secret && w.isSigned === false) changed.push("secret");
@@ -201,6 +205,7 @@ export function renderPlan(plan: WebhookPlan, desired: JiraWebhookSpec): string[
     lines.push(`update  ${plan.name ?? desired.name}  (changed: ${plan.changed.join(", ")})`);
     if (plan.changed.includes("events")) lines.push(`        events → ${desired.events.join(", ")}`);
     if (plan.changed.includes("jql")) lines.push(`        jql    → ${desired.jql ?? "(none)"}`);
+    if (plan.changed.includes("url")) lines.push(`        url    → ${desired.url}`);
     if (plan.changed.includes("secret")) lines.push("        secret → set from JIRA_WEBHOOK_SECRET (it had none, so deliveries were unsigned)");
   } else {
     lines.push(`ok      ${plan.name ?? desired.name}  (up to date)`);

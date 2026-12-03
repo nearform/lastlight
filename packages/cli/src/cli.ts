@@ -1472,6 +1472,11 @@ async function cmdOAuth(): Promise<void> {
 // ── jira (host-local; shells into the container) ─────────────────────────────
 
 async function cmdJira(): Promise<void> {
+  // `lastlight jira webhook help` too, not just `lastlight jira help`.
+  if (positionals.at(-1) === "help") {
+    console.log(HELP_TOPICS.jira);
+    return;
+  }
   const { jiraCommand } = await import("./jira-cli.js");
   await jiraCommand(positionals.slice(1), {
     home: typeof flags.home === "string" ? flags.home : undefined,

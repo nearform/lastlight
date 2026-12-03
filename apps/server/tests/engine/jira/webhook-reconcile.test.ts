@@ -149,10 +149,13 @@ describe("reconcileWebhooks", () => {
     expect(plan).toMatchObject({ duplicates: [], ...noReports });
   });
 
-  it("matches on the normalised url (trailing slash, host case)", () => {
+  it("finds ours by the normalised url, but an inexact url is drift that sync rewrites", () => {
+    // Hono routes strictly: `…/jira/` 404s where `…/jira` doesn't, so adopting it
+    // as "in sync" would leave every delivery failing behind a green status.
     const plan = reconcileWebhooks(desired(), [existing({ url: "https://LL.example.com/webhooks/jira/" })]);
-    expect(plan.action).toBe("noop");
+    expect(plan.action).toBe("update");
     expect(plan.id).toBe("42");
+    expect(plan.changed).toEqual(["url"]);
   });
 
   it("adopts a webhook at our url whatever it's called — a different name isn't drift", () => {
@@ -364,6 +367,13 @@ describe("renderPlan", () => {
   it("update names the webhook by its CURRENT name and shows only what changed", () => {
     const lines = renderPlan(plan({ action: "update", name: "renamed-in-ui", changed: ["jql"] }), d);
     expect(lines).toEqual(["update  renamed-in-ui  (changed: jql)", "        jql    → project in (KAN, OPS)"]);
+  });
+
+  it("an inexact url shows what it's rewritten to", () => {
+    expect(renderPlan(plan({ action: "update", changed: ["url"] }), d)).toEqual([
+      `update  ${NAME}  (changed: url)`,
+      `        url    → ${URL}`,
+    ]);
   });
 
   it("update lists events and secret when those changed", () => {
