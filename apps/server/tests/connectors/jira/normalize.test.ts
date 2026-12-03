@@ -1,0 +1,147 @@
+import { describe, it, expect } from "vitest";
+import {
+  buildJiraEnvelopeFields,
+  resolveJiraRepo,
+  screenJiraDelivery,
+  type JiraCandidate,
+  type JiraScreenContext,
+} from "#src/connectors/jira/normalize.js";
+import type { JiraIssue } from "#src/engine/jira/client.js";
+import { ALICE, BOT, MALLORY, commentCreated, issueCreated, issueUpdated } from "./fixtures.js";
+
+const ctx: JiraScreenContext = {
+  botAccountId: BOT,
+  botName: "last-light",
+  allowedAccountIds: [ALICE],
+  projects: { KAN: { repo: "acme/api", components: { Web: "acme/web" } } },
+  triggerLabel: "lastlight",
+};
+
+function reason(payload: unknown, c = ctx): string {
+  const r = screenJiraDelivery(payload, c);
+  if (r.ok) throw new Error("expected a drop");
+  return r.reason;
+}
+
+describe("screenJiraDelivery — comments", () => {
+  it("takes a real mention and rewrites it to @<handle>", () => {
+    const r = screenJiraDelivery(commentCreated({ body: `[~accountid:${BOT}] what does auth do?` }), ctx);
+    expect(r).toEqual({
+      ok: true,
+      candidate: {
+        type: "ticket.comment",
+        key: "KAN-1",
+        accountId: ALICE,
+        displayName: "Alice Example",
+        commentId: "10100",
+        commentText: "@last-light what does auth do?",
+      },
+    });
+  });
+
+  it("takes a typed @<handle>, case-insensitively", () => {
+    const r = screenJiraDelivery(commentCreated({ body: "@Last-Light explain this" }), ctx);
+    expect(r.ok && r.candidate.commentText).toBe("@Last-Light explain this");
+  });
+
+  it("drops a comment that doesn't mention the bot", () => {
+    expect(reason(commentCreated({ body: "looks good to me" }))).toMatch(/doesn't mention/);
+    expect(reason(commentCreated({ body: "@last-lightning hi" }))).toMatch(/doesn't mention/);
+  });
+
+  it("drops the bot's own comment before anything else", () => {
+    expect(reason(commentCreated({ body: "@last-light hi", author: BOT }))).toBe("own event");
+  });
+
+  it("drops a non-allowlisted author, and everyone when the allowlist is empty", () => {
+    expect(reason(commentCreated({ body: "@last-light hi", author: MALLORY }))).toMatch(/allowedAccountIds/);
+    expect(reason(commentCreated({ body: "@last-light hi" }), { ...ctx, allowedAccountIds: [] })).toMatch(
+      /allowedAccountIds/,
+    );
+  });
+
+  it("drops an unmapped project", () => {
+    expect(reason(commentCreated({ body: "@last-light hi", key: "SEC-1" }))).toBe("unmapped project SEC");
+  });
+});
+
+describe("screenJiraDelivery — the trigger label", () => {
+  it("fires when the changelog adds the label", () => {
+    const r = screenJiraDelivery(issueUpdated({ from: "bug", to: "bug lastlight" }), ctx);
+    expect(r.ok && r.candidate.type).toBe("ticket.labeled");
+  });
+
+  it("ignores removing it, keeping it, and other fields", () => {
+    expect(reason(issueUpdated({ from: "lastlight", to: "" }))).toMatch(/not added/);
+    expect(reason(issueUpdated({ from: "lastlight", to: "lastlight bug" }))).toMatch(/not added/);
+    expect(reason(issueUpdated({ from: "a", to: "lastlight", field: "summary" }))).toMatch(/not added/);
+  });
+
+  it("doesn't mistake a missing toString for Object.prototype.toString", () => {
+    const p = issueUpdated({ from: "", to: "" });
+    Reflect.deleteProperty((p.changelog as { items: object[] }).items[0], "toString");
+    expect(reason(p)).toMatch(/not added/);
+  });
+
+  it("defers an issue_created's label check to the fetched ticket", () => {
+    const r = screenJiraDelivery(issueCreated(), ctx);
+    expect(r.ok && r.candidate.needsTriggerLabel).toBe(true);
+  });
+
+  it("gates label events on the actor, too", () => {
+    expect(reason(issueUpdated({ from: "", to: "lastlight", user: MALLORY }))).toMatch(/allowedAccountIds/);
+  });
+
+  it("drops other events", () => {
+    expect(reason({ webhookEvent: "jira:issue_deleted", user: { accountId: ALICE }, issue: { key: "KAN-1" } })).toMatch(
+      /unhandled event/,
+    );
+  });
+});
+
+describe("resolveJiraRepo", () => {
+  it("prefers a mapped component, else the project default", () => {
+    expect(resolveJiraRepo(ctx.projects, "KAN-1", ["Other", "Web"])).toBe("acme/web");
+    expect(resolveJiraRepo(ctx.projects, "KAN-1", ["Other"])).toBe("acme/api");
+    expect(resolveJiraRepo(ctx.projects, "SEC-1", [])).toBeUndefined();
+  });
+});
+
+describe("buildJiraEnvelopeFields", () => {
+  const issue: JiraIssue = {
+    key: "KAN-1",
+    summary: "Login is slow",
+    description: { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: "It takes 9s." }] }] },
+    labels: ["lastlight"],
+    components: ["Web"],
+    status: "To Do",
+    comments: [],
+  };
+  const opts = { siteUrl: "https://acme.atlassian.net", projects: ctx.projects, triggerLabel: "lastlight" };
+  const labeled: JiraCandidate = { type: "ticket.labeled", key: "KAN-1", accountId: ALICE, displayName: "Alice" };
+
+  it("builds a labeled ticket from the description, with the ticket handle", () => {
+    expect(buildJiraEnvelopeFields(labeled, issue, opts)).toEqual({
+      type: "ticket.labeled",
+      repo: "acme/web",
+      sender: "Alice",
+      title: "Login is slow",
+      body: "It takes 9s.",
+      labels: ["lastlight"],
+      jira: { site: "acme.atlassian.net", key: "KAN-1", url: "https://acme.atlassian.net/browse/KAN-1", accountId: ALICE },
+    });
+  });
+
+  it("uses the comment text for a comment", () => {
+    const c: JiraCandidate = { ...labeled, type: "ticket.comment", commentId: "7", commentText: "@last-light hi" };
+    const f = buildJiraEnvelopeFields(c, issue, opts)!;
+    expect(f.body).toBe("@last-light hi");
+    expect(f.jira.commentId).toBe("7");
+  });
+
+  it("drops an issue created without the trigger label", () => {
+    const c = { ...labeled, needsTriggerLabel: true };
+    expect(buildJiraEnvelopeFields(c, issue, opts)).not.toBeNull();
+    expect(buildJiraEnvelopeFields(c, { ...issue, labels: [] }, opts)).toBeNull();
+  });
+});

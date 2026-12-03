@@ -91,6 +91,8 @@ import type { RunnerCallbacks } from "./workflows/runner.js";
 import { resumeOrphanedWorkflows, resumeSimpleRun, type ResumeOptions } from "./workflows/resume.js";
 import { createAdmissionController, type AdmissionController } from "./workflows/admission.js";
 import type { EventEnvelope } from "./connectors/types.js";
+import { JiraWebhookConnector } from "./connectors/jira/connector.js";
+import { JiraClient } from "./engine/jira/client.js";
 import { logger } from "./logging/logger.js";
 import { indexTranscripts } from "./admin/transcript-index.js";
 import { SessionLog } from "./session-log.js";
@@ -1351,6 +1353,16 @@ async function main() {
       });
     }
 
+  }
+
+  // Jira connector (issue #501) — only when `jira.enabled`; otherwise no route
+  // is mounted and no Jira call is made.
+  let jiraClient: JiraClient | null = null;
+  if (config.jira) {
+    jiraClient = new JiraClient(config.jira);
+    registry.register(
+      new JiraWebhookConnector({ jira: config.jira, client: jiraClient, botName: config.botName, honoApp: app }),
+    );
   }
 
   // Host-side cron handlers — what a `cron-*.yaml` may name in `handler:`.

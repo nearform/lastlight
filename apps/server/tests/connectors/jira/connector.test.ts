@@ -1,0 +1,148 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createHmac } from "crypto";
+import { Hono } from "hono";
+
+vi.mock("#src/logging/logger.js", () => {
+  const noopLogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => noopLogger };
+  return { logger: () => noopLogger };
+});
+
+import { JiraWebhookConnector, verifyJiraSignature } from "#src/connectors/jira/connector.js";
+import type { JiraConfig } from "#src/config/config.js";
+import type { JiraClient, JiraIssue } from "#src/engine/jira/client.js";
+import type { EventEnvelope } from "#src/connectors/types.js";
+import { ALICE, BOT, commentCreated } from "./fixtures.js";
+
+const SECRET = "whsecret";
+
+const jira: JiraConfig = {
+  siteUrl: "https://acme.atlassian.net",
+  email: "bot@acme.com",
+  apiToken: "tok",
+  webhookSecret: SECRET,
+  triggerLabel: "lastlight",
+  allowedAccountIds: [ALICE],
+  projects: { KAN: { repo: "acme/api" } },
+  transitions: {},
+  webhook: { url: null, name: null },
+};
+
+const issue: JiraIssue = {
+  key: "KAN-1",
+  summary: "Login is slow",
+  description: null,
+  labels: ["hold"],
+  components: [],
+  status: "To Do",
+  comments: [],
+};
+
+function sign(body: string | Buffer): string {
+  return "sha256=" + createHmac("sha256", SECRET).update(body).digest("hex");
+}
+
+describe("verifyJiraSignature", () => {
+  const body = Buffer.from('{"a":"café"}');
+  it("accepts the HMAC of the raw bytes, rejects anything else", () => {
+    expect(verifyJiraSignature(body, sign(body), SECRET)).toBe(true);
+    expect(verifyJiraSignature(body, sign("x"), SECRET)).toBe(false);
+    expect(verifyJiraSignature(body, "", SECRET)).toBe(false);
+    expect(verifyJiraSignature(body, "sha256=short", SECRET)).toBe(false);
+  });
+});
+
+describe("JiraWebhookConnector", () => {
+  let app: Hono;
+  let client: { myself: ReturnType<typeof vi.fn>; getIssue: ReturnType<typeof vi.fn>; addComment: ReturnType<typeof vi.fn> };
+  let events: EventEnvelope[];
+
+  beforeEach(() => {
+    app = new Hono();
+    client = {
+      myself: vi.fn().mockResolvedValue({ accountId: BOT }),
+      getIssue: vi.fn().mockResolvedValue(issue),
+      addComment: vi.fn().mockResolvedValue("1"),
+    };
+    events = [];
+    const connector = new JiraWebhookConnector({
+      jira,
+      client: client as unknown as JiraClient,
+      botName: "last-light",
+      honoApp: app,
+    });
+    connector.on("event", (e: EventEnvelope) => events.push(e));
+  });
+
+  function post(payload: unknown, headers: Record<string, string> = {}) {
+    const body = JSON.stringify(payload);
+    return app.request("/webhooks/jira", {
+      method: "POST",
+      headers: { "x-hub-signature": sign(body), "x-atlassian-webhook-identifier": "d-1", ...headers },
+      body,
+    });
+  }
+
+  const mention = () => commentCreated({ body: `[~accountid:${BOT}] why is login slow?` });
+
+  it("401s a missing or bad signature, and emits nothing", async () => {
+    expect((await post(mention(), { "x-hub-signature": "" })).status).toBe(401);
+    expect((await post(mention(), { "x-hub-signature": sign("other") })).status).toBe(401);
+    await new Promise((r) => setImmediate(r));
+    expect(events).toHaveLength(0);
+  });
+
+  it("acks a signed delivery and emits a ticket.comment envelope", async () => {
+    expect((await post(mention())).status).toBe(200);
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    const e = events[0];
+    expect(e).toMatchObject({
+      id: "jira-d-1",
+      source: "jira",
+      type: "ticket.comment",
+      repo: "acme/api",
+      sender: "Alice Example",
+      body: "@last-light why is login slow?",
+      title: "Login is slow",
+      labels: ["hold"],
+      authorAssociation: "MEMBER",
+      jira: { site: "acme.atlassian.net", key: "KAN-1", accountId: ALICE, commentId: "10100" },
+    });
+    expect(e.issueNumber).toBeUndefined();
+  });
+
+  it("treats a repeated delivery id as a no-op", async () => {
+    await post(mention());
+    await post(mention());
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(events).toHaveLength(1);
+    expect(client.getIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it("reply() posts an ADF comment and never throws", async () => {
+    await post(mention());
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    await events[0].reply("**done**");
+    expect(client.addComment).toHaveBeenCalledWith("KAN-1", expect.objectContaining({ type: "doc" }));
+    client.addComment.mockRejectedValueOnce(new Error("jira down"));
+    await expect(events[0].reply("again")).resolves.toBeUndefined();
+  });
+
+  it("drops everything while the bot's accountId is unknown, and retries it", async () => {
+    client.myself.mockRejectedValueOnce(new Error("401"));
+    await post(mention(), { "x-atlassian-webhook-identifier": "d-a" });
+    await vi.waitFor(() => expect(client.myself).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(events).toHaveLength(0);
+    await post(mention(), { "x-atlassian-webhook-identifier": "d-b" });
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+  });
+
+  it("drops the event when the ticket can't be read", async () => {
+    client.getIssue.mockRejectedValueOnce(new Error("timeout"));
+    await post(mention());
+    await vi.waitFor(() => expect(client.getIssue).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 10));
+    expect(events).toHaveLength(0);
+  });
+});
