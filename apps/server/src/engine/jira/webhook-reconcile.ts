@@ -101,9 +101,9 @@ export function webhookId(w: Pick<JiraWebhook, "id" | "self">): string | undefin
 }
 
 function sameEvents(a: string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) return false;
+  const sa = new Set(a);
   const sb = new Set(b);
-  return a.every((e) => sb.has(e));
+  return sa.size === sb.size && [...sa].every((e) => sb.has(e));
 }
 
 /** Fields that differ between an existing webhook and the desired one. Name is NOT compared. */

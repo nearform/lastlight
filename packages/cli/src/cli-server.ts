@@ -419,9 +419,15 @@ function compose(): { cmd: string; pre: string[] } {
  * build layers, git transfer). Prints a labelled header + the exact argv first.
  * Rejects with a clear message on non-zero exit.
  */
-function runStep(label: string, cmd: string, args: string[], cwd?: string): Promise<void> {
-  return runStepExit(label, cmd, args, cwd).then((code) => {
-    if (code !== 0) throw new Error(`${label} failed (exit ${code})`);
+export function runStep(label: string, cmd: string, args: string[], cwd?: string): Promise<void> {
+  p.log.step(chalk.bold(label));
+  console.log(chalk.dim(`  $ ${cmd} ${args.join(" ")}`));
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: "inherit", cwd });
+    child.on("error", reject);
+    child.on("exit", (code) =>
+      code === 0 ? resolve() : reject(new Error(`${label} failed (exit ${code ?? "signal"})`)),
+    );
   });
 }
 
@@ -469,7 +475,7 @@ export function composeArgv(home: string, args: string[], pre: string[] = ["comp
 }
 
 /** Run a `docker compose` subcommand in `home` with inherited stdio. */
-export function composeRun(home: string, label: string, args: string[]): Promise<void> {
+function composeRun(home: string, label: string, args: string[]): Promise<void> {
   const c = compose();
   return runStep(label, c.cmd, composeArgv(home, args, c.pre), home);
 }

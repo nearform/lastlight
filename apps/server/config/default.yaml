@@ -1035,8 +1035,8 @@ jira:
     # phase 1c), so a webhook registered now — by `sync` or by hand — gets an
     # error back for every Jira event. Leave this unset until then.
     #
-    # For `lastlight jira webhook sync|status` — set url AND name together (boot
-    # fails on a url without a name). The url is the webhook's identity: sync
+    # For `lastlight jira webhook sync|status` — set url AND name together (with
+    # jira enabled, boot fails on a url without a name). The url is the webhook's identity: sync
     # manages only the webhook at this url, and adopts one already made there by
     # hand in the Jira UI. Leave both unset if you don't want sync involved.
     # Public https URL of /webhooks/jira.

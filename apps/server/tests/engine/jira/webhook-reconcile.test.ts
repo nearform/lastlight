@@ -188,6 +188,14 @@ describe("reconcileWebhooks", () => {
     expect(plan.changed).toEqual(["jql"]);
   });
 
+  it("a repeated event can't stand in for a missing one", () => {
+    const plan = reconcileWebhooks(desired(), [
+      existing({ events: ["jira:issue_created", "jira:issue_created", "jira:issue_updated"] }),
+    ]);
+    expect(plan.action).toBe("update");
+    expect(plan.changed).toEqual(["events"]);
+  });
+
   it("events compare set-wise, not order-wise", () => {
     const plan = reconcileWebhooks(desired(), [
       existing({ events: ["comment_created", "jira:issue_updated", "jira:issue_created"] }),

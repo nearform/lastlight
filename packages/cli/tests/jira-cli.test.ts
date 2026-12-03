@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { jiraCommand, jiraWebhookArgv, JIRA_CLI_PATH } from "../src/jira-cli.js";
-import { runStepExit } from "../src/cli-server.js";
+import { runStep, runStepExit } from "../src/cli-server.js";
 
 describe("jiraWebhookArgv", () => {
   it("runs the core bin in a one-off container, admin creds forwarded by name", () => {
@@ -96,6 +96,14 @@ describe("exit codes pass through — status's exit 3 is an answer, not a failur
     await expect(jiraCommand(["webhook", "status"], { home: "/srv/ll" }, run)).resolves.toBeUndefined();
     expect(process.exitCode).toBe(code);
     expect(run).toHaveBeenCalledWith("/srv/ll", "Checking the Jira webhook", jiraWebhookArgv("status"));
+  });
+
+  it("…while runStep (every `lastlight server` command) still rejects on non-zero, naming a signal", async () => {
+    await expect(runStep("Build", process.execPath, ["-e", "process.exit(2)"])).rejects.toThrow("Build failed (exit 2)");
+    await expect(
+      runStep("Build", process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"]),
+    ).rejects.toThrow("Build failed (exit signal)");
+    await expect(runStep("Build", process.execPath, ["-e", ""])).resolves.toBeUndefined();
   });
 
   it("runStepExit resolves with a real child's exit code", async () => {
