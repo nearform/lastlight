@@ -435,6 +435,39 @@ ${chalk.bold("OAuth")} (host-local — subscription logins for the model provide
   lastlight oauth test <provider>    Verify a stored login still refreshes
   lastlight oauth logout [provider]  Remove one (or all) stored logins
                                      Writes auth.json under $STATE_DIR; restart the agent after.`,
+
+  jira: `
+${chalk.bold("Jira")} (host-local — runs inside the agent container)
+  lastlight jira webhook status      Report webhook drift against config (no writes)
+  lastlight jira webhook sync        Reconcile the admin webhook to match config
+
+Which webhook: the one at ${chalk.bold("jira.webhook.url")} — the url is its whole identity.
+sync manages only that one (adopting a webhook made by hand at that url, and
+giving it the secret if it has none) and never touches a webhook at any other
+url. jira.webhook.name is only what a NEW webhook is called; a rename in Jira is
+left alone. Changing the url creates a new webhook and leaves the old one
+delivering: delete it in Jira yourself (status can't always tell it was yours —
+it flags one that still has the configured name).
+
+Webhook management needs a ${chalk.bold("Jira-admin")} account, which the deployment never
+stores. Supply a classic admin token at invocation — it's forwarded into the
+container by name, never stored. Read the token without echoing it, so it stays
+out of your shell history:
+  export JIRA_ADMIN_EMAIL=admin@acme.com
+  printf 'Jira admin token: '; read -rs JIRA_ADMIN_TOKEN; echo
+  export JIRA_ADMIN_TOKEN
+  lastlight jira webhook sync
+  unset JIRA_ADMIN_TOKEN
+
+On the deploy host, become the service user FIRST (sudo -u lastlight -i) and run
+these inside that shell — sudo -i starts a clean environment, so anything
+exported before it never reaches lastlight.
+
+No admin? Register the webhook in the Jira UI (System → Webhooks) instead.
+
+${chalk.yellow("Not yet:")} this release has no /webhooks/jira endpoint (it lands with #501
+phase 1c), so a webhook registered now gets an error back for every Jira event.
+\`status\` is safe to run; hold off on \`sync\` until then.`,
 };
 // The seven trigger commands get a topic each, built from the same tables the
 // dispatcher validates against. Without an entry here `lastlight review help`
@@ -1435,6 +1468,15 @@ async function cmdOAuth(): Promise<void> {
   });
 }
 
+// ── jira (host-local; shells into the container) ─────────────────────────────
+
+async function cmdJira(): Promise<void> {
+  const { jiraCommand } = await import("./jira-cli.js");
+  await jiraCommand(positionals.slice(1), {
+    home: typeof flags.home === "string" ? flags.home : undefined,
+  });
+}
+
 // ── facts (host-local) ───────────────────────────────────────────────────────
 
 /**
@@ -1523,6 +1565,7 @@ async function main() {
     case "oauth":
     case "auth": return cmdOAuth();
     case "server": return cmdServer();
+    case "jira": return cmdJira();
     case "stats": return cmdStats();
     case "activity": return cmdActivity();
     case "chat": return cmdChat();

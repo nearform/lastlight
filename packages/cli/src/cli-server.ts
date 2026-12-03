@@ -459,7 +459,7 @@ export function composeArgv(home: string, args: string[], pre: string[] = ["comp
 }
 
 /** Run a `docker compose` subcommand in `home` with inherited stdio. */
-function composeRun(home: string, label: string, args: string[]): Promise<void> {
+export function composeRun(home: string, label: string, args: string[]): Promise<void> {
   const c = compose();
   return runStep(label, c.cmd, composeArgv(home, args, c.pre), home);
 }
