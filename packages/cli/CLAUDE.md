@@ -37,6 +37,8 @@ repo-cli.ts       `lastlight repo` — a managed repo's own `.lastlight/` config
                   (fork prompts/skills into it, validate it offline, show the server's
                   effective view). Reuses fork-cli's copy + core-root helpers.
 oauth-cli.ts      `lastlight oauth login|list|status|test|logout` (subscription logins).
+jira-cli.ts       `lastlight jira webhook sync|status` — runs core's `lastlight-jira` in
+                  the agent container (see "Jira webhook" below).
 skills-install.ts `lastlight skills install` — install the Claude Code skills/plugin.
 ```
 
@@ -161,9 +163,10 @@ lastlight server db migrate            # copy the SQLite state into Postgres —
                                         #  --dry-run --truncate --yes]
 ```
 
-`server db` is the only pair here that does **not** run on the host: both shell
-out to `docker compose run --rm --no-deps --entrypoint node agent
-/app/dist/state/state-cli.js …`, so the work happens inside the agent image.
+`server db` does **not** run on the host (nor does `lastlight jira webhook`,
+below): both `db` commands shell out to `docker compose run --rm --no-deps
+--entrypoint node agent /app/dist/state/state-cli.js …`, so the work happens
+inside the agent image.
 That is forced rather than chosen — `pg`, `@libsql/client` and the two Drizzle
 schemas live in `lastlight-core`, and the CLI may never gain an edge to it — but
 it is also the right answer: the probe then runs from the network the harness
@@ -200,6 +203,22 @@ The CLI is the **control plane** — npm-versioned and separate from the agent i
 it builds, so it survives the agent container recreating itself. For the full
 release→deploy flow see [`docs/RELEASING.md`](../../docs/RELEASING.md) and
 `apps/server/CLAUDE.md` → Deployment.
+
+## Jira webhook (`jira-cli.ts`, #501)
+
+```bash
+lastlight jira webhook status          # report drift against config (no writes); exit 3 on drift
+lastlight jira webhook sync            # create / update / de-duplicate the admin webhook
+```
+
+Like `server db`, the work runs inside the agent image (`lastlight-jira`, in core)
+via `docker compose run --rm --no-deps --entrypoint node agent …`, because the
+Jira client and config loader live in core. Webhook management needs a Jira-admin
+credential the deployment never stores: the operator sets `JIRA_ADMIN_EMAIL` /
+`JIRA_ADMIN_TOKEN` in their shell (the help shows a `read -rs` prompt so the token
+stays out of history) and the CLI forwards them **by name** (`-e NAME`), so the
+value never appears in the args. `sudo -u lastlight -i` clears the environment,
+so set them inside that shell. `jiraWebhookArgv` is pure and unit-tested.
 
 ## Fork built-in assets (`fork-cli.ts`)
 

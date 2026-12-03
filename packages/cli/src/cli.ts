@@ -517,7 +517,7 @@ ${chalk.bold("Server")} (host-local docker stack)   ${chalk.dim("→ lastlight s
   setup · build · list · logs · start · stop · restart · update · status
 
 ${chalk.bold("Overlay / host-local")}   ${chalk.dim("→ lastlight <cmd> help")}
-  fork · skills · oauth
+  fork · skills · oauth · jira
 
 ${chalk.bold("Repo")} (your code repo's own .lastlight/ layer)   ${chalk.dim("→ lastlight repo help")}
   repo fork · repo config validate · repo config show
