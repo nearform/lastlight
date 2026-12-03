@@ -426,7 +426,7 @@ describe("renderPlan", () => {
 
   it("disabled adds a note that sync won't re-enable it", () => {
     const lines = renderPlan(plan({ disabled: true }), d);
-    expect(lines[1]).toMatch(/^note {4}".*" is DISABLED in Jira .*sync won't$/);
+    expect(lines[1]).toMatch(/^note {4}".*" is DISABLED in Jira .*sync won't re-enable it\.$/);
   });
 
   it("each duplicate and each report-only webhook gets its own line, never silently dropped", () => {

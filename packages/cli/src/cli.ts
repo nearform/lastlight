@@ -1472,8 +1472,10 @@ async function cmdOAuth(): Promise<void> {
 // ── jira (host-local; shells into the container) ─────────────────────────────
 
 async function cmdJira(): Promise<void> {
-  // `lastlight jira webhook help` too, not just `lastlight jira help`.
-  if (positionals.at(-1) === "help") {
+  // Exactly `lastlight jira help` or `lastlight jira webhook help` — a trailing
+  // `help` after a real subcommand is an unknown argument, not a help request.
+  const rest = positionals.slice(1);
+  if ((rest.length === 1 && rest[0] === "help") || (rest.length === 2 && rest[0] === "webhook" && rest[1] === "help")) {
     console.log(HELP_TOPICS.jira);
     return;
   }

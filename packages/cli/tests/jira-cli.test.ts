@@ -86,6 +86,39 @@ describe("`lastlight jira webhook help`", () => {
   });
 });
 
+describe("argument handling", () => {
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  it("an extra argument is a usage error — nothing runs", async () => {
+    const run = vi.fn(async () => 0);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await jiraCommand(["webhook", "sync", "foo"], { home: "/srv/ll" }, run);
+    expect(run).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(2);
+    err.mockRestore();
+  });
+
+  it("`jira webhook sync help` is a usage error, not help that silently drops the sync", async () => {
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const { fileURLToPath } = await import("node:url");
+    const { join } = await import("node:path");
+    const root = fileURLToPath(new URL("..", import.meta.url));
+    const res = await promisify(execFile)(
+      process.execPath,
+      [join(root, "node_modules", "tsx", "dist", "cli.mjs"), join(root, "src", "cli.ts"), "jira", "webhook", "sync", "help", "--home", "/nonexistent"],
+      { env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" } },
+    ).then(
+      () => ({ code: 0, stderr: "" }),
+      (e: { code: number; stderr: string }) => ({ code: e.code, stderr: e.stderr }),
+    );
+    expect(res.code).toBe(2);
+    expect(res.stderr).toMatch(/Usage: lastlight jira webhook sync\|status/);
+  });
+});
+
 describe("exit codes pass through — status's exit 3 is an answer, not a failure", () => {
   afterEach(() => {
     process.exitCode = undefined;

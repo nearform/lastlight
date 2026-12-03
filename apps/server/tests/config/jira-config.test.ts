@@ -153,6 +153,16 @@ describe("loadConfig — jira", () => {
       expect(() => loadConfig()).toThrow(/must be https/);
     });
 
+    it("fails the boot on a trailing slash — the strict route would 404 every delivery", () => {
+      withWebhook("{ url: https://ll.example/webhooks/jira/, name: ll-prod }");
+      expect(() => loadConfig()).toThrow(/must not end with "\/"/);
+    });
+
+    it("a bare origin isn't a trailing-slash error", () => {
+      withWebhook("{ url: https://ll.example, name: ll-prod }");
+      expect(loadConfig().jira!.webhook.url).toBe("https://ll.example");
+    });
+
     it("fails the boot on a malformed url", () => {
       withWebhook("{ url: not-a-url, name: ll-prod }");
       expect(() => loadConfig()).toThrow(/not a valid URL/);

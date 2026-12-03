@@ -1039,7 +1039,7 @@ jira:
     # jira enabled, boot fails on a url without a name). The url is the webhook's identity: sync
     # manages only the webhook at this url, and adopts one already made there by
     # hand in the Jira UI. Leave both unset if you don't want sync involved.
-    # Public https URL of /webhooks/jira.
+    # Public https URL of /webhooks/jira (no trailing slash — boot rejects it).
     url: null
     # What sync names the webhook when it CREATES one. Not used to find it, and
     # a rename in Jira is left alone. Pick something distinctive, e.g.

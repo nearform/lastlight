@@ -44,8 +44,8 @@ export async function jiraCommand(
   opts: ServerOpts,
   run: typeof composeRunExit = composeRunExit,
 ): Promise<void> {
-  const [group, sub] = args;
-  if (group !== "webhook" || (sub !== "sync" && sub !== "status")) {
+  const [group, sub, ...extra] = args;
+  if (group !== "webhook" || (sub !== "sync" && sub !== "status") || extra.length > 0) {
     console.error("Usage: lastlight jira webhook sync|status");
     process.exitCode = 2;
     return;

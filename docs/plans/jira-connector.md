@@ -298,7 +298,7 @@ original "Phase 1" bundled the whole reply-only path into one PR; it's split
 below, and the ✅/⬜ markers track which phase has landed.
 
 - **1a. Foundations** — client (§3), ADF, config (§1). ✅ **#517 (merged).**
-- **1b. Webhook registration (§2)** — the pure reconcile + `lastlight jira webhook sync|status` CLI. Independent tooling; registers/reconciles the admin webhook from config. ✅ **this PR** (`feat/jira-webhook-sync`). Its help warns not to `sync` until 1c mounts `/webhooks/jira` — **1c removes that warning** (CLI help, `lastlight-jira` usage, `default.yaml`, and the core help test).
+- **1b. Webhook registration (§2)** — the pure reconcile + `lastlight jira webhook sync|status` CLI. Independent tooling; registers/reconciles the admin webhook from config. ✅ **#528** — a draft, to merge together with 1c. Its help warns not to `sync` until 1c mounts `/webhooks/jira` — **1c removes that warning** (CLI help, `lastlight-jira` usage, `default.yaml`, and the core help test).
 - **1c. Inbound reply path** — connector (§4) + the `/webhooks/jira` route + router branch (§5) + the `answer` / `explore` routes + `jiraPost` so replies land on the ticket. These workflows already tolerate a missing issue number, so this does **not** depend on §6. ⬜
 - **2. Runs without an issue number (§6).** Subject, enrichment, naming, prompts, and approval / reply resume through `resumeSimpleRun`. Then turn on `build` from Jira. Slack benefits too. **Depends on the §6 groundwork (#525 + #519) landing first.** ⬜
 - **3. Notifier and lifecycle.** The `JiraTransport` checklist, re-attach on resume, and §8. ⬜

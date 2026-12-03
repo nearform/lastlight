@@ -1243,14 +1243,19 @@ export function loadConfig(): LastLightConfig {
           if (!webhookName) {
             throw new Error("jira.webhook.url is set, so jira.webhook.name is required too");
           }
-          let protocol: string;
+          let parsed: URL;
           try {
-            protocol = new URL(webhookUrl).protocol;
+            parsed = new URL(webhookUrl);
           } catch {
             throw new Error(`jira.webhook.url is not a valid URL: ${webhookUrl}`);
           }
-          if (protocol !== "https:") {
+          if (parsed.protocol !== "https:") {
             throw new Error(`jira.webhook.url must be https: ${webhookUrl}`);
+          }
+          // The server routes strictly, so `…/jira/` 404s every delivery — and
+          // sync treats config as the truth, so status would read "in sync".
+          if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) {
+            throw new Error(`jira.webhook.url must not end with "/": ${webhookUrl}`);
           }
         }
         return {

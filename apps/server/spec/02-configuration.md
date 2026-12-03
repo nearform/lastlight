@@ -661,7 +661,8 @@ required and a missing one fails the boot.
 Jira admin webhook from config. `url` is the webhook's identity (a webhook already
 at that url, even one made by hand, is adopted; nothing at another url is
 touched); `name` is only what a newly created one is called. Set both or neither:
-with Jira enabled, a url without a name, or a non-https url, fails the boot. Unset means no managed
+with Jira enabled, a url without a name, a non-https url, or one ending in `/`
+(the route is strict, so it would 404 every delivery) fails the boot. Unset means no managed
 webhook. (The `autoSync` key #517 shipped was removed; an overlay that still sets
 it gets a boot warning.)
 

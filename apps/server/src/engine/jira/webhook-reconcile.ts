@@ -229,7 +229,7 @@ export function renderPlan(plan: WebhookPlan, desired: JiraWebhookSpec): string[
   if (plan.disabled) {
     lines.push(
       `note    "${plan.name ?? desired.name}" is DISABLED in Jira — no events are being delivered. ` +
-        "Re-enable it in Jira (Settings → System → WebHooks) if that isn't intentional; sync won't",
+        "Re-enable it in Jira (Settings → System → WebHooks) if that isn't intentional; sync won't re-enable it.",
     );
   }
   for (const d of plan.duplicates) {
