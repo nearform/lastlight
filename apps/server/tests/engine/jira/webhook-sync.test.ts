@@ -42,7 +42,7 @@ function ours(over: Partial<JiraWebhook> = {}): JiraWebhook {
     url: WH_URL,
     events: [...WEBHOOK_EVENTS],
     self: "https://site/rest/webhooks/1.0/webhook/42",
-    filters: { "issue-related-events-section": "project in (KAN)" },
+    filters: { "issue-related-events-section": 'project in ("KAN")' },
     ...over,
   };
 }
@@ -76,7 +76,7 @@ describe("runWebhookSync", () => {
     expect(spec).toMatchObject({
       name: NAME,
       url: WH_URL,
-      jql: "project in (KAN)",
+      jql: 'project in ("KAN")',
       secret: "s3cr3t",
     });
     expect(res.applied).toBe(true);

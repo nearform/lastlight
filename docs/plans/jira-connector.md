@@ -120,15 +120,15 @@ This was expected to be the hard part. Choosing admin webhooks over OAuth makes 
   1. computes the desired webhook:
      - url `jira.webhook.url`;
      - events `jira:issue_created`, `jira:issue_updated`, `comment_created`;
-     - JQL `project in (<mapped keys, sorted>)`;
+     - JQL `project in ("<KEY>", …)` — mapped keys sorted and quoted (a key can be a JQL reserved word, e.g. `GO`);
      - the secret, from `JIRA_WEBHOOK_SECRET`;
   2. lists the existing webhooks and finds ours **by url only** (normalised). A webhook at that url is ours whatever it's called, so one made by hand in the Jira UI is adopted; nothing at any other url is ever changed;
-  3. creates it (named `jira.webhook.name`), updates it (events, JQL, a missing secret, or a url that matched only after normalising, e.g. a trailing slash — keeping its current name), or deletes duplicates at our url;
+  3. creates it (named `jira.webhook.name`), updates it (events, JQL, a missing secret, "Exclude body" ticked in the UI, or a url that matched only after normalising, e.g. a trailing slash — keeping its current name), or deletes duplicates at our url;
   4. prints the plan before writing, then each write as it lands.
 
   Running it twice gives one webhook. Running it again after adding a project updates the JQL. Changing the url creates a new webhook; the old one must be deleted in Jira by hand (`status` flags one that still has the configured name). A webhook disabled in Jira is reported, never re-enabled.
 
-- `lastlight jira webhook status` reports drift without changing anything — missing, stale events/JQL, an inexact url, no secret, duplicates, or disabled — and exits 3 on drift (`lastlight` passes the exit code through).
+- `lastlight jira webhook status` reports drift without changing anything — missing, stale events/JQL, an inexact url, an excluded body, no secret, duplicates, or disabled — and exits 3 on drift (`lastlight` passes the exit code through).
 - The JQL is deliberately *not* filtered on the trigger label. Comment-driven runs must work on tickets that don't carry it, and the connector filters cheaply anyway.
 - **`jira.webhook.autoSync` (reconcile at boot) is DEFERRED, not built in 1b.** Boot only has the scoped runtime token in the container env, which can't manage webhooks — so auto-sync requires a *stored* admin credential (the constant-admin posture). Keeping it would contradict the default "admin runs it directly, never stored" model, so registration is an explicit operator command. autoSync is a later, opt-in, constant-admin convenience. The inert `jira.webhook.autoSync` key #517 shipped was removed rather than left as a switch that does nothing; an overlay that still sets it gets a "not yet implemented and is ignored" warning at boot. **When autoSync is built:** remove that warning, and either give it a new key/shape (likely anyway — it'll need its own stored-credential config) or call out in the release notes that a leftover `jira.webhook.autoSync: true` now takes effect.
 

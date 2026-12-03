@@ -25,7 +25,7 @@ function existing(over: Partial<JiraWebhook> = {}): JiraWebhook {
     url: URL,
     events: [...WEBHOOK_EVENTS],
     self: "https://site.atlassian.net/rest/webhooks/1.0/webhook/42",
-    filters: { "issue-related-events-section": "project in (KAN, OPS)" },
+    filters: { "issue-related-events-section": 'project in ("KAN", "OPS")' },
     ...over,
   };
 }
@@ -38,18 +38,28 @@ describe("desiredWebhook", () => {
     expect(d.name).toBe("ll-prod");
     expect(d.url).toBe(URL);
     expect(d.events).toEqual(["jira:issue_created", "jira:issue_updated", "comment_created"]);
-    expect(d.jql).toBe("project in (KAN, OPS)");
+    expect(d.jql).toBe('project in ("KAN", "OPS")');
     expect(d.secret).toBe("s3cr3t");
+  });
+});
+
+describe("desiredWebhook — project keys are quoted", () => {
+  it("so a key that's a JQL reserved word (GO) still makes valid JQL", () => {
+    expect(desired({ GO: {}, KAN: {} }).jql).toBe('project in ("GO", "KAN")');
+  });
+
+  it("escapes a quote or backslash inside a key", () => {
+    expect(desired({ 'A"B': {}, "C\\D": {} }).jql).toBe('project in ("A\\"B", "C\\\\D")');
   });
 });
 
 describe("desiredWebhook — project order", () => {
   it("sorts the project keys, so overlay order doesn't change the JQL", () => {
-    expect(desired({ OPS: {}, KAN: {}, ABC: {} }).jql).toBe("project in (ABC, KAN, OPS)");
+    expect(desired({ OPS: {}, KAN: {}, ABC: {} }).jql).toBe('project in ("ABC", "KAN", "OPS")');
   });
 
   it("reordering the overlay's projects is not drift", () => {
-    const stored = existing(); // JQL "project in (KAN, OPS)", as a sync would have written
+    const stored = existing(); // JQL 'project in ("KAN", "OPS")', as a sync would have written
     expect(reconcileWebhooks(desired({ OPS: {}, KAN: {} }), [stored]).action).toBe("noop");
     expect(reconcileWebhooks(desired({ KAN: {}, OPS: {} }), [stored]).action).toBe("noop");
   });
@@ -194,6 +204,20 @@ describe("reconcileWebhooks", () => {
     ]);
     expect(plan.action).toBe("update");
     expect(plan.changed).toEqual(["events"]);
+  });
+
+  it("host case, a default port and an IDN host in punycode aren't url drift", () => {
+    expect(reconcileWebhooks(desired(), [existing({ url: "https://LL.Example.com:443/webhooks/jira" })]).action).toBe("noop");
+    const idn = desiredWebhook({ name: NAME, url: "https://bücher.example/webhooks/jira", projects: { KAN: {}, OPS: {} }, secret: "s3cr3t" });
+    const stored = existing({ url: "https://xn--bcher-kva.example/webhooks/jira" });
+    expect(reconcileWebhooks(idn, [stored]).action).toBe("noop");
+  });
+
+  it('"Exclude body" set in the UI is drift — deliveries would be empty', () => {
+    const plan = reconcileWebhooks(desired(), [existing({ excludeBody: true })]);
+    expect(plan.action).toBe("update");
+    expect(plan.changed).toEqual(["body"]);
+    expect(reconcileWebhooks(desired(), [existing({ excludeBody: false })]).action).toBe("noop");
   });
 
   it("events compare set-wise, not order-wise", () => {
@@ -368,13 +392,13 @@ describe("renderPlan", () => {
       `create  ${NAME}`,
       `        url    ${URL}`,
       "        events jira:issue_created, jira:issue_updated, comment_created",
-      "        jql    project in (KAN, OPS)",
+      '        jql    project in ("KAN", "OPS")',
     ]);
   });
 
   it("update names the webhook by its CURRENT name and shows only what changed", () => {
     const lines = renderPlan(plan({ action: "update", name: "renamed-in-ui", changed: ["jql"] }), d);
-    expect(lines).toEqual(["update  renamed-in-ui  (changed: jql)", "        jql    → project in (KAN, OPS)"]);
+    expect(lines).toEqual(["update  renamed-in-ui  (changed: jql)", '        jql    → project in ("KAN", "OPS")']);
   });
 
   it("an inexact url shows what it's rewritten to", () => {
@@ -382,6 +406,10 @@ describe("renderPlan", () => {
       `update  ${NAME}  (changed: url)`,
       `        url    → ${URL}`,
     ]);
+  });
+
+  it("an excluded body says it'll be included", () => {
+    expect(renderPlan(plan({ action: "update", changed: ["body"] }), d)[1]).toMatch(/^ {8}body {3}→ included/);
   });
 
   it("update lists events and secret when those changed", () => {

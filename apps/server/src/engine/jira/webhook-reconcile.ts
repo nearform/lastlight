@@ -25,7 +25,7 @@ export interface WebhookPlan {
   id?: string;
   /** Our webhook's current name — an update sends this, so a UI rename stays. */
   name?: string;
-  /** Which fields differ (update only): `"events"`, `"jql"`, `"url"`, `"secret"`. */
+  /** Which fields differ (update only): `"events"`, `"jql"`, `"url"`, `"body"`, `"secret"`. */
   changed: string[];
   /** Extra webhooks at our url — unambiguously ours, deleted on sync. */
   duplicates: Array<{ id: string; name: string }>;
@@ -56,8 +56,11 @@ export function desiredWebhook(args: {
   projects: Record<string, unknown>;
   secret?: string;
 }): JiraWebhookSpec {
-  // Sorted, so reordering the overlay's projects isn't drift.
-  const keys = Object.keys(args.projects).sort();
+  // Sorted, so reordering the overlay's projects isn't drift. Quoted, because a
+  // key can be a JQL reserved word (GO, SET, ADD…) that Jira rejects bare.
+  const keys = Object.keys(args.projects)
+    .sort()
+    .map((k) => `"${k.replace(/["\\]/g, "\\$&")}"`);
   return {
     name: args.name,
     url: args.url,
@@ -100,6 +103,14 @@ export function webhookId(w: Pick<JiraWebhook, "id" | "self">): string | undefin
   return seg || undefined;
 }
 
+function canonicalUrl(raw: string): string {
+  try {
+    return new URL(raw.trim()).href;
+  } catch {
+    return raw.trim();
+  }
+}
+
 function sameEvents(a: string[], b: readonly string[]): boolean {
   const sa = new Set(a);
   const sb = new Set(b);
@@ -112,8 +123,12 @@ function drift(w: JiraWebhook, desired: JiraWebhookSpec): string[] {
   if (!sameEvents(w.events ?? [], desired.events)) changed.push("events");
   if ((w.filters?.[WEBHOOK_JQL_FILTER_KEY] ?? undefined) !== (desired.jql ?? undefined)) changed.push("jql");
   // Normalisation decides whose webhook it is, not whether it's right: the
-  // server routes strictly, so `…/jira/` 404s where `…/jira` doesn't.
-  if (w.url.trim() !== desired.url.trim()) changed.push("url");
+  // server routes strictly, so `…/jira/` 404s where `…/jira` doesn't. Compared
+  // in URL's canonical form — host case, default port and IDN punycode don't
+  // affect delivery, and Jira may store them canonicalised — path kept exact.
+  if (canonicalUrl(w.url) !== canonicalUrl(desired.url)) changed.push("url");
+  // "Exclude body" (a UI checkbox) would deliver empty requests.
+  if (w.excludeBody === true) changed.push("body");
   // An unsigned webhook (e.g. adopted from the UI) would fail the connector's
   // HMAC check on every delivery; an update sets the secret. Absent ⇒ signed.
   if (desired.secret && w.isSigned === false) changed.push("secret");
@@ -206,6 +221,7 @@ export function renderPlan(plan: WebhookPlan, desired: JiraWebhookSpec): string[
     if (plan.changed.includes("events")) lines.push(`        events → ${desired.events.join(", ")}`);
     if (plan.changed.includes("jql")) lines.push(`        jql    → ${desired.jql ?? "(none)"}`);
     if (plan.changed.includes("url")) lines.push(`        url    → ${desired.url}`);
+    if (plan.changed.includes("body")) lines.push("        body   → included (it was excluded, so deliveries were empty)");
     if (plan.changed.includes("secret")) lines.push("        secret → set from JIRA_WEBHOOK_SECRET (it had none, so deliveries were unsigned)");
   } else {
     lines.push(`ok      ${plan.name ?? desired.name}  (up to date)`);

@@ -99,8 +99,8 @@ export interface JiraTransition {
 
 /**
  * An admin webhook as `/rest/webhooks/1.0/webhook` returns it (shape verified
- * on Cloud; the list also carries description / excludeBody / lastUpdated*,
- * unused here). The create response has `self` but no `id`.
+ * on Cloud; the list also carries description / lastUpdated*, unused here).
+ * The create response has `self` but no `id`.
  */
 export interface JiraWebhook {
   name: string;
@@ -113,6 +113,8 @@ export interface JiraWebhook {
   enabled?: boolean;
   /** Whether a secret is set (deliveries HMAC-signed). The secret itself is never returned. */
   isSigned?: boolean;
+  /** The UI's "Exclude body" checkbox — true means deliveries carry no payload. */
+  excludeBody?: boolean;
   filters?: Record<string, string>;
 }
 
@@ -232,7 +234,12 @@ export class JiraClient {
   // --- Admin webhooks (`/rest/webhooks/1.0/`) --------------------------------
 
   async listWebhooks(): Promise<JiraWebhook[]> {
-    return this.json<JiraWebhook[]>("GET", "/rest/webhooks/1.0/webhook");
+    const list: unknown = await this.json<unknown>("GET", "/rest/webhooks/1.0/webhook");
+    if (!Array.isArray(list)) {
+      throw new Error(`Jira's webhook list wasn't a list (got ${list === null ? "null" : typeof list})`);
+    }
+    // An entry with no url can't be ours; keep it (as "") rather than crash on it.
+    return list.map((w: JiraWebhook) => (typeof w?.url === "string" ? w : { ...w, url: "" }));
   }
 
   async createWebhook(spec: JiraWebhookSpec): Promise<{ self?: string }> {
