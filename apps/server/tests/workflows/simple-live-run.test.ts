@@ -200,3 +200,88 @@ describe("runSimpleWorkflow — duplicate trigger before the new run's scheduler
     expect(mockRunWorkflow).toHaveBeenCalledOnce();
   });
 });
+
+/**
+ * End-to-end guard for the no-issue branch collision (#524). The unit tests on
+ * `resolveRunBranch` prove the FUNCTION, but the bug lived in the CALL SITES:
+ * resume.ts derived the branch inline and never called the function at all, and
+ * a call site that forgets to thread the run id silently falls back to a shared
+ * `lastlight/<workflow>`. Only driving `runSimpleWorkflow` itself and reading
+ * the branch it actually hands the scheduler catches that class — a unit test
+ * can't. This asserts the real dispatch entry point threads the run id through,
+ * and reproduces the collision: two sequential no-issue builds on one repo.
+ */
+describe("runSimpleWorkflow — no-issue branch is run-id-suffixed end-to-end (#524)", () => {
+  let db: StateDb;
+
+  beforeEach(async () => {
+    db = await makeTestDb();
+  });
+
+  afterEach(() => {
+    __resetLiveRunsForTest();
+    vi.clearAllMocks();
+  });
+
+  // No issueNumber: a Slack-thread / forthcoming Jira build. triggerId falls to
+  // `acme/widgets::explore` (repo-wide) — the precondition for the collision.
+  function dispatchNoIssue() {
+    return runSimpleWorkflow(
+      "explore",
+      { owner: "acme", repo: "widgets", sender: "alice" },
+      {
+        model: "test-model",
+        maxTurns: 3,
+        stateDir: "/tmp",
+        sandboxDir: "/tmp/sandboxes",
+        sessionsDir: "/tmp/sessions",
+        sandbox: "none" as const,
+        buildAssets: "repo" as const,
+        buildAssetsDir: "/tmp/build-assets",
+      },
+      { postComment: vi.fn(async () => {}), onRunStart: vi.fn(async () => {}) },
+      db,
+      undefined,
+      undefined,
+      "lastlight:bootstrap",
+      undefined,
+      { maxWorkflows: 4, maxQueueWaitMs: 1_800_000 },
+    );
+  }
+
+  // runWorkflow(definition, ctx, config, callbacks, db, models, approval, workflowId, …)
+  function branchAndIdFromLastCall(): { branch: unknown; workflowId: string } {
+    const call = mockRunWorkflow.mock.calls.at(-1)!;
+    return { branch: (call[1] as { branch?: unknown }).branch, workflowId: call[7] as string };
+  }
+
+  it("a fresh no-issue dispatch hands the scheduler lastlight/<workflow>-<runId8>", async () => {
+    await dispatchNoIssue();
+
+    expect(mockRunWorkflow).toHaveBeenCalledOnce();
+    const { branch, workflowId } = branchAndIdFromLastCall();
+    // The branch is the ACTUAL minted run id's suffix — proving the call site
+    // threaded the id through, not a bare `lastlight/explore`.
+    expect(branch).toBe(`lastlight/explore-${workflowId.slice(0, 8)}`);
+  });
+
+  it("two sequential no-issue builds on ONE repo get DISTINCT branches (the collision)", async () => {
+    await dispatchNoIssue();
+    const first = branchAndIdFromLastCall();
+
+    // The first run goes terminal, so the repo-wide triggerId no longer dedups
+    // the second (getByTrigger sees active runs only) — a fresh dispatch.
+    await db.runs.finishRun(first.workflowId, "succeeded");
+    mockRunWorkflow.mockClear();
+
+    await dispatchNoIssue();
+    const second = branchAndIdFromLastCall();
+
+    expect(second.workflowId).not.toBe(first.workflowId);
+    // Pre-fix both were `lastlight/explore`, so the second build cloned, pushed
+    // and opened its PR on the FIRST build's branch. Distinct suffixes fix it.
+    expect(first.branch).toBe(`lastlight/explore-${first.workflowId.slice(0, 8)}`);
+    expect(second.branch).toBe(`lastlight/explore-${second.workflowId.slice(0, 8)}`);
+    expect(second.branch).not.toBe(first.branch);
+  });
+});
