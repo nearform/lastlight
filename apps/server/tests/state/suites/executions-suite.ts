@@ -246,7 +246,7 @@ export function runExecutionsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
           id, triggerType: "webhook", triggerId: "o/r#1", skill: extra.skill ?? "build:architect",
           owner: "o", repo: "r", startedAt, ...(extra.model ? { model: extra.model } : {}),
         });
-        await db.executions.recordSessionId(id, sessionId, extra.transcriptPath);
+        await db.executions.recordSessionId(id, sessionId, extra.transcriptPath ?? `p/${sessionId}.jsonl`);
         if (extra.output) await db.executions.recordOutputText(id, extra.output);
         if (extra.finish !== false) await db.executions.recordFinish(id, { success: true, turns: 4 });
       }
@@ -274,13 +274,19 @@ export function runExecutionsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
 
       it("setTranscriptPath fills every row of a session and clears it from the backfill list", async () => {
-        await phase("e1", "s1", "2026-12-01T09:00:00.000Z");
-        await phase("e2", "s1", "2026-12-01T10:00:00.000Z");
-        await phase("e3", "s2", "2026-12-01T11:00:00.000Z", { transcriptPath: "p/s2.jsonl" });
-        await phase("e4", "s3", "2026-12-01T12:00:00.000Z", { skill: "chat" });
+        for (const [id, sid, at, skill] of [
+          ["e1", "s1", "2026-12-01T09:00:00.000Z", "build:architect"],
+          ["e2", "s1", "2026-12-01T10:00:00.000Z", "build:architect"],
+          ["e4", "s3", "2026-12-01T12:00:00.000Z", "chat"],
+        ] as const) {
+          await db.executions.recordStart({ id, triggerType: "webhook", triggerId: "o/r#1", skill, startedAt: at });
+          await db.executions.recordSessionId(id, sid);
+        }
+        await phase("e3", "s2", "2026-12-01T11:00:00.000Z");
         expect(await db.executions.sessionIdsMissingTranscriptPath()).toEqual(["s1"]);
         await db.executions.setTranscriptPath("s1", "p/s1.jsonl");
         expect(await db.executions.sessionIdsMissingTranscriptPath()).toEqual([]);
+        expect((await db.executions.listSessions(10)).map((s) => s.sessionId).sort()).toEqual(["s1", "s2"]);
         expect((await db.executions.sessionById("s1"))?.transcriptPath).toBe("p/s1.jsonl");
       });
 

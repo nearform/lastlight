@@ -54,7 +54,8 @@ async function recordPhase(opts: {
   session: string;
   skill?: string;
   startedAt: string;
-  transcriptPath?: string;
+  /** Defaults to a recorded path; `null` = a legacy row with none. */
+  transcriptPath?: string | null;
   finished?: boolean;
   owner?: string;
   repo?: string;
@@ -72,7 +73,10 @@ async function recordPhase(opts: {
     startedAt: opts.startedAt,
     model: opts.model,
   });
-  await db.executions.recordSessionId(opts.exec, opts.session, opts.transcriptPath);
+  const transcriptPath = opts.transcriptPath === undefined
+    ? transcriptRelativePath("-home-agent-workspace", opts.session)
+    : opts.transcriptPath ?? undefined;
+  await db.executions.recordSessionId(opts.exec, opts.session, transcriptPath);
   if (opts.output) await db.executions.recordOutputText(opts.exec, opts.output);
   if (opts.finished !== false) {
     await db.executions.recordFinish(opts.exec, { success: true, turns: opts.turns ?? 3 });
@@ -91,6 +95,30 @@ describe("SessionReader.listSessions — from the ledger", () => {
     const reader = new SessionReader(log, db.executions);
     expect((await reader.listSessions(10)).map((s) => s.id)).toEqual(["new", "mid", "old"]);
     expect((await reader.listSessions(2)).map((s) => s.id)).toEqual(["new", "mid"]);
+  });
+
+  it("fills the list when sessions span several rows each", async () => {
+    // A resumed session writes a row per attempt; a fixed over-fetch then
+    // under-filled (300 sessions × 3 rows, limit 200 → 134).
+    let n = 0;
+    for (let s = 0; s < 300; s++) {
+      for (let r = 0; r < 3; r++) {
+        await recordPhase({
+          exec: `e-${s}-${r}`,
+          session: `s-${s}`,
+          startedAt: new Date(Date.UTC(2026, 11, 1, 0, 0, n++)).toISOString(),
+        });
+      }
+    }
+    const list = await new SessionReader(log, db.executions).listSessions(200);
+    expect(list).toHaveLength(200);
+    expect(new Set(list.map((s) => s.id)).size).toBe(200);
+  });
+
+  it("omits a session with no recorded transcript — it would 404 when opened", async () => {
+    await recordPhase({ exec: "e1", session: "with", startedAt: "2026-12-01T09:00:00.000Z" });
+    await recordPhase({ exec: "e2", session: "without", startedAt: "2026-12-01T10:00:00.000Z", transcriptPath: null });
+    expect((await new SessionReader(log, db.executions).listSessions(10)).map((s) => s.id)).toEqual(["with"]);
   });
 
   it("carries type, repo, model, preview and running state straight off the row", async () => {
@@ -136,7 +164,7 @@ describe("SessionReader — opening one session", () => {
 
   it("finds a legacy row's transcript once, then records the path", async () => {
     writeTranscript("-app-data-sandboxes-task-9-lastlight", "legacy");
-    await recordPhase({ exec: "e1", session: "legacy", startedAt: "2026-12-01T10:00:00.000Z" });
+    await recordPhase({ exec: "e1", session: "legacy", startedAt: "2026-12-01T10:00:00.000Z", transcriptPath: null });
     expect((await db.executions.sessionById("legacy"))?.transcriptPath).toBeNull();
 
     const reader = new SessionReader(log, db.executions);

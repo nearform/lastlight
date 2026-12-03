@@ -575,21 +575,36 @@ export class ExecutionStore {
    */
   async listSessions(limit: number): Promise<SessionSummary[]> {
     const { executions } = this.t;
-    // Over-fetch a little: a session written by more than one row (a resumed
-    // phase) collapses to its newest below.
-    const found = await this.client
-      .select(sessionSummaryColumns(this.t))
-      .from(executions)
-      .where(and(isNotNull(executions.sessionId), sql`${executions.skill} <> 'chat'`))
-      .orderBy(desc(executions.startedAt), desc(executions.id))
-      .limit(limit * 2);
     const seen = new Set<string>();
     const out: SessionSummary[] = [];
-    for (const r of found) {
-      if (seen.has(r.sessionId!)) continue;
-      seen.add(r.sessionId!);
-      out.push(toSessionSummary(r));
-      if (out.length >= limit) break;
+    // A session written by several rows (a resumed phase) collapses to its
+    // newest, so `limit` rows can hold fewer than `limit` sessions. Page down
+    // the started_at index until the list is full or the ledger runs out —
+    // usually one page.
+    //
+    // Only rows with a recorded transcript are listed: a row whose file was
+    // never found (deleted, or archived) would 404 when opened. Pre-column rows
+    // gain their path from the boot backfill (`admin/transcript-index.ts`).
+    const page = Math.max(limit * 2, 50);
+    for (let offset = 0; out.length < limit; offset += page) {
+      const found = await this.client
+        .select(sessionSummaryColumns(this.t))
+        .from(executions)
+        .where(and(
+          isNotNull(executions.sessionId),
+          isNotNull(executions.transcriptPath),
+          sql`${executions.skill} <> 'chat'`,
+        ))
+        .orderBy(desc(executions.startedAt), desc(executions.id))
+        .limit(page)
+        .offset(offset);
+      for (const r of found) {
+        if (seen.has(r.sessionId!)) continue;
+        seen.add(r.sessionId!);
+        out.push(toSessionSummary(r));
+        if (out.length >= limit) break;
+      }
+      if (found.length < page) break;
     }
     return out;
   }

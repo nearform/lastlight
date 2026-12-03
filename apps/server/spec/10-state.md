@@ -89,7 +89,8 @@ CREATE INDEX idx_executions_started_at   ON executions(started_at DESC);
 
 **The dashboard's session list is a query, not a directory walk.** The
 Sessions tab lists from `executions` (`listSessions`: one row per
-`session_id`, newest first, chat excluded) and opens a transcript through the
+`session_id`, newest first, chat excluded, only rows with a recorded
+transcript — a NULL one would 404 when opened) and opens a transcript through the
 row's `transcript_path`, so no request path ever lists `projects/`. It used to:
 every 3 s per open tab it `readdir`+`stat`-ed every transcript and parsed
 hundreds of them, which at ~39k transcripts in ~700 project dirs pinned the

@@ -412,10 +412,13 @@ function hasContent(meta: SessionMeta): boolean {
 function isSessionLive(meta: SessionMeta, liveTaskIds: Set<string | null>): boolean {
   // The ledger knows outright: a finished phase is not live, whatever its age.
   if (meta.running === false) return false;
-  // Stale sessions are never live, regardless of containers.
+  // A ledger-backed session with `running: true` is mid-phase, however long
+  // the phase has been going — its last_message_at is the (still null) finish
+  // time, so the recency guard below would wrongly retire a long phase at 5 min.
+  // Stale sessions from a source that can't say are never live.
   const lastActivity = meta.last_message_at ?? meta.started_at;
   const fiveMinAgo = Date.now() / 1000 - 300;
-  if (lastActivity < fiveMinAgo) return false;
+  if (meta.running !== true && lastActivity < fiveMinAgo) return false;
 
   // Fallback-named sessions encode their taskId as `exec-<taskId>`, and that
   // taskId is exactly what listRunningContainers parses from the sandbox
@@ -445,7 +448,10 @@ function mountSessionRoutes(
 ): void {
   /** The list as rendered: one source query plus `docker ps`, no file reads. */
   const snapshot = async (limit: number) => {
-    const [metas, containers] = await Promise.all([sessions.listSessions(limit), listRunningContainers()]);
+    // Over-fetch the candidate pool, as the scan-based list did: the chat source
+    // orders by last activity while the list sorts by start, so a pool of
+    // exactly `limit` could drop a recently-started but quiet thread.
+    const [metas, containers] = await Promise.all([sessions.listSessions(limit * 2), listRunningContainers()]);
     const liveTaskIds = new Set(containers.map((c) => c.taskId).filter(Boolean));
     const valid = metas
       .filter(hasContent)

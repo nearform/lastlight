@@ -43,26 +43,32 @@ export async function runChangeDrivenStream(
 
   let stopped = false;
   let changed = false;
+  // The pending sleep's early-exit. A change ends only an IDLE sleep; the
+  // debounce sleep ignores changes (so a burst settles into one refresh) and
+  // is cut short only by the client going away.
   let wake: (() => void) | null = null;
+  let wakeOnChange = false;
 
   const unsubscribe = opts.subscribe(() => {
     changed = true;
-    wake?.();
+    if (wakeOnChange) wake?.();
   });
   stream.onAbort(() => {
     stopped = true;
     wake?.();
   });
 
-  const sleep = (ms: number) =>
+  const sleep = (ms: number, onChange: boolean) =>
     new Promise<void>((resolve) => {
       const timer = setTimeout(done, Math.max(0, ms));
       function done() {
         clearTimeout(timer);
         wake = null;
+        wakeOnChange = false;
         resolve();
       }
       wake = done;
+      wakeOnChange = onChange;
     });
 
   try {
@@ -73,13 +79,13 @@ export async function runChangeDrivenStream(
     while (!stopped) {
       if (!changed) {
         const now = Date.now();
-        await sleep(Math.min(lastFrame + heartbeatMs, lastRefresh + safetyMs) - now);
+        await sleep(Math.min(lastFrame + heartbeatMs, lastRefresh + safetyMs) - now, true);
       }
       if (stopped) break;
 
       if (changed) {
         // Let the rest of the burst land, then read once.
-        await sleep(debounceMs);
+        await sleep(debounceMs, false);
         if (stopped) break;
         changed = false;
         lastRefresh = Date.now();

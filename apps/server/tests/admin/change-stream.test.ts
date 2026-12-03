@@ -72,6 +72,20 @@ describe("runChangeDrivenStream", () => {
     await h.stop();
   });
 
+  it("does not let writes landing during the debounce cut it short", async () => {
+    const h = harness();
+    await vi.advanceTimersByTimeAsync(0);
+    h.signal.emit("executions");
+    await vi.advanceTimersByTimeAsync(100);
+    h.signal.emit("executions");
+    await vi.advanceTimersByTimeAsync(100);
+    h.signal.emit("executions");
+    expect(h.refreshes).toHaveLength(1); // still settling
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.refreshes).toHaveLength(2); // one refresh for the whole burst
+    await h.stop();
+  });
+
   it("sends heartbeats while idle and re-checks on the safety interval", async () => {
     const h = harness();
     await vi.advanceTimersByTimeAsync(0);
