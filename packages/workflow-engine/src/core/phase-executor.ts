@@ -319,11 +319,13 @@ export async function runLedgeredPhase(
     repo?: string;
     owner?: string;
     workflowRunId?: string;
+    /** The model the phase runs on — recorded on the ledger row. */
+    model?: string;
   },
   deps: LedgerDeps,
-  run: (onSessionId: (sessionId: string) => void) => Promise<ExecutionResult>,
+  run: (onSessionId: (sessionId: string, transcriptPath?: string) => void) => Promise<ExecutionResult>,
 ): Promise<RunPhaseResult> {
-  const { dedupKey, phaseName, taskId, triggerId, repo, owner, workflowRunId } = meta;
+  const { dedupKey, phaseName, taskId, triggerId, repo, owner, workflowRunId, model } = meta;
   const { store: db, liveness, observability } = deps;
   const log = deps.logger ?? noopLogger;
   return observability.withSpan("lastlight.workflow.phase", attrs, async (span) => {
@@ -356,17 +358,18 @@ export async function runLedgeredPhase(
         issueNumber: issueNumberFromTrigger(triggerId),
         startedAt: new Date().toISOString(),
         workflowRunId,
+        ...(model ? { model } : {}),
       });
 
       try {
-        const result = await run((sessionId) => {
+        const result = await run((sessionId, transcriptPath) => {
           // Deliberate fire-and-forget: this callback is invoked mid-stream
           // from a synchronous context that threads through the whole executor
           // stack, so it cannot be awaited. Best-effort by design — the id is
           // re-recorded when the phase finishes. Note the handler had to move
           // from `catch` to `.catch`: the write is a promise now, so a
           // surrounding try/catch would no longer see its rejection.
-          void db.executions.recordSessionId(executionId, sessionId).catch((err: unknown) => {
+          void db.executions.recordSessionId(executionId, sessionId, transcriptPath).catch((err: unknown) => {
             log.warn("failed to persist session id mid-run", { phase: phaseName, err });
           });
         });
@@ -463,7 +466,8 @@ export async function runPhase(
     ...phaseConfigBase,
     telemetry: { workflowName, phaseName, triggerId, workflowRunId },
   };
-  return runLedgeredPhase(attrs, { dedupKey, phaseName, taskId, triggerId, repo: githubAccess?.repo, owner: githubAccess?.owner, workflowRunId }, deps, (onSessionId) =>
+  const model = modelOverride || config.model || undefined;
+  return runLedgeredPhase(attrs, { dedupKey, phaseName, taskId, triggerId, repo: githubAccess?.repo, owner: githubAccess?.owner, workflowRunId, model }, deps, (onSessionId) =>
     deps.agent.runAgent(prompt, phaseConfig, {
       taskId,
       githubAccess,

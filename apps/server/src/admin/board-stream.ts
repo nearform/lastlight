@@ -17,20 +17,17 @@
  * way: the moment this frame grows a repo list it stops being safe to send to
  * everyone.
  *
- * The tick is shared — one signature computation for the whole process,
- * however many tabs are connected.
+ * The stream is pushed, not polled: it recomputes the signature when a run or
+ * ledger write lands, or another tab's refetch moves the cache revision (see
+ * `change-stream.ts`), plus a slow safety refresh.
  */
 import type { StateDb } from "../state/db.js";
 import { boardRevision } from "./board-cache.js";
 
-/** How often the signature is recomputed. */
-export const BOARD_TICK_MS = 3000;
-
 /**
  * A board can sit unchanged for hours, so a SILENT stream is its normal state —
- * and an idle reverse proxy will close one. The heartbeat is what makes this
- * endpoint different from the session stream it is otherwise modelled on, which
- * changes often enough to keep itself alive.
+ * and an idle reverse proxy will close one, hence the heartbeat. The session
+ * streams share it now that they are pushed too and can sit just as quiet.
  */
 export const BOARD_HEARTBEAT_MS = 25_000;
 

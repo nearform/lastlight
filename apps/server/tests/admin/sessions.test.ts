@@ -1,89 +1,204 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { SessionReader } from "#src/admin/sessions.js";
+import type { StateDb } from "#src/state/db.js";
+import { SessionLog, transcriptRelativePath } from "#src/session-log.js";
+import { SessionReader, sessionTypeForSkill } from "#src/admin/sessions.js";
+import { makeTestDb } from "../helpers/state-db.js";
 
 /**
- * Regression coverage for the sandbox "Sessions" tab silently hiding the
- * newest sessions. The list handler slices `listSessionIds()` to a
- * `limit * 2` window BEFORE loading + date-sorting each session's meta, so
- * `listSessionIds()` must return ids newest-first (by mtime). When it
- * returned raw readdir order, today's runs — written to repo-suffixed
- * project dirs read after a large generic dir — fell outside the window and
- * never appeared until "Load more" pushed the limit past the backlog.
+ * The workflow "Sessions" tab is LISTED from the `executions` ledger and READ
+ * from disk through each row's `transcript_path`.
+ *
+ * It used to walk the whole transcript tree (`readdirSync` + `statSync` of every
+ * file) and parse hundreds of transcripts on every 3 s stream tick. With ~39k
+ * transcripts in ~700 project dirs that pinned the agent's event loop — `/health`
+ * took 11 s. The guard at the bottom pins that listing touches the filesystem
+ * not at all, however many transcripts exist.
  */
-describe("SessionReader.listSessionIds ordering", () => {
-  let home: string;
 
-  beforeEach(() => {
-    home = fs.mkdtempSync(path.join(os.tmpdir(), "ll-sessions-"));
-    fs.mkdirSync(path.join(home, "projects"), { recursive: true });
+let db: StateDb;
+let home: string;
+let log: SessionLog;
+
+beforeEach(async () => {
+  db = await makeTestDb();
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "ll-sessions-"));
+  fs.mkdirSync(path.join(home, "projects"), { recursive: true });
+  log = new SessionLog(home);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+/** Write a transcript the way the shim does: `projects/<slug>/<id>.jsonl`. */
+function writeTranscript(slug: string, id: string, text = `hello from ${id}`): string {
+  const dir = path.join(home, "projects", slug);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, `${id}.jsonl`),
+    [
+      { type: "user", timestamp: "2026-12-01T10:00:00.000Z", message: { role: "user", content: "go" } },
+      { type: "assistant", timestamp: "2026-12-01T10:00:01.000Z", message: { role: "assistant", content: text } },
+    ].map((l) => JSON.stringify(l)).join("\n") + "\n",
+  );
+  return transcriptRelativePath(slug, id);
+}
+
+/** Record one phase on the ledger, as `runLedgeredPhase` does. */
+async function recordPhase(opts: {
+  exec: string;
+  session: string;
+  skill?: string;
+  startedAt: string;
+  transcriptPath?: string;
+  finished?: boolean;
+  owner?: string;
+  repo?: string;
+  model?: string;
+  output?: string;
+  turns?: number;
+}): Promise<void> {
+  await db.executions.recordStart({
+    id: opts.exec,
+    triggerType: "webhook",
+    triggerId: "nearform/lastlight#1",
+    skill: opts.skill ?? "build:architect",
+    owner: opts.owner,
+    repo: opts.repo,
+    startedAt: opts.startedAt,
+    model: opts.model,
   });
-
-  afterEach(() => {
-    fs.rmSync(home, { recursive: true, force: true });
-  });
-
-  /** Create a session jsonl in `projectDir` and stamp its mtime. */
-  function writeSession(projectDir: string, id: string, mtimeMs: number): void {
-    const dir = path.join(home, "projects", projectDir);
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${id}.jsonl`);
-    fs.writeFileSync(file, JSON.stringify({ type: "user", message: { role: "user", content: id } }) + "\n");
-    const t = new Date(mtimeMs);
-    fs.utimesSync(file, t, t);
+  await db.executions.recordSessionId(opts.exec, opts.session, opts.transcriptPath);
+  if (opts.output) await db.executions.recordOutputText(opts.exec, opts.output);
+  if (opts.finished !== false) {
+    await db.executions.recordFinish(opts.exec, { success: true, turns: opts.turns ?? 3 });
   }
+}
 
-  it("returns ids newest-first by mtime across project dirs", async () => {
-    // An old session in the big generic dir, and a newer one in a
-    // repo-suffixed dir — the exact shape that used to hide today's runs.
-    writeSession("-home-agent-workspace", "old-session", 1_000_000);
-    writeSession("-home-agent-workspace-lastlight", "new-session", 9_000_000);
-    writeSession("-home-agent-workspace", "mid-session", 5_000_000);
+describe("SessionReader.listSessions — from the ledger", () => {
+  it("lists newest-first, one entry per session, chat excluded", async () => {
+    await recordPhase({ exec: "e1", session: "old", startedAt: "2026-12-01T09:00:00.000Z" });
+    await recordPhase({ exec: "e2", session: "new", startedAt: "2026-12-01T11:00:00.000Z" });
+    await recordPhase({ exec: "e3", session: "mid", startedAt: "2026-12-01T10:00:00.000Z" });
+    // A resumed phase re-recording the same session collapses to one entry.
+    await recordPhase({ exec: "e4", session: "mid", startedAt: "2026-12-01T10:30:00.000Z" });
+    await recordPhase({ exec: "e5", session: "chat-1", skill: "chat", startedAt: "2026-12-01T12:00:00.000Z" });
 
-    const reader = new SessionReader(home, "sandbox");
-    expect(await reader.listSessionIds()).toEqual(["new-session", "mid-session", "old-session"]);
+    const reader = new SessionReader(log, db.executions);
+    expect((await reader.listSessions(10)).map((s) => s.id)).toEqual(["new", "mid", "old"]);
+    expect((await reader.listSessions(2)).map((s) => s.id)).toEqual(["new", "mid"]);
   });
 
-  it("keeps the newest session inside a limit*2 window (handler slice semantics)", async () => {
-    // 60 old sessions in the generic dir + 1 fresh session in a repo dir.
-    for (let i = 0; i < 60; i++) {
-      writeSession("-home-agent-workspace", `old-${String(i).padStart(3, "0")}`, 1_000_000 + i);
+  it("carries type, repo, model, preview and running state straight off the row", async () => {
+    await recordPhase({
+      exec: "e1",
+      session: "s1",
+      skill: "pr-review:review",
+      startedAt: "2026-12-01T10:00:00.000Z",
+      owner: "nearform",
+      repo: "lastlight",
+      model: "anthropic/claude-sonnet",
+      output: "Looks good to me.",
+      turns: 7,
+    });
+    await recordPhase({ exec: "e2", session: "s2", startedAt: "2026-12-01T11:00:00.000Z", finished: false });
+
+    const [running, done] = await new SessionReader(log, db.executions).listSessions(10);
+    expect(done).toMatchObject({
+      id: "s1",
+      sessionType: "review",
+      repo: "nearform/lastlight",
+      model: "anthropic/claude-sonnet",
+      last_assistant_content: "Looks good to me.",
+      message_count: 7,
+      running: false,
+    });
+    expect(done!.last_message_at).not.toBeNull();
+    expect(running).toMatchObject({ id: "s2", running: true, last_message_at: null });
+  });
+});
+
+describe("SessionReader — opening one session", () => {
+  it("reads through the recorded transcript_path", async () => {
+    const rel = writeTranscript("-home-agent-workspace-lastlight", "s1", "the architect's plan");
+    await recordPhase({ exec: "e1", session: "s1", startedAt: "2026-12-01T10:00:00.000Z", transcriptPath: rel });
+
+    const reader = new SessionReader(log, db.executions);
+    expect(await reader.exists("s1")).toBe(true);
+    expect(await reader.getFilePath("s1")).toBe(path.join(home, "projects", rel));
+    const msgs = (await reader.read("s1")).map((m) => m.msg);
+    expect(msgs.some((m) => m.content === "the architect's plan")).toBe(true);
+  });
+
+  it("finds a legacy row's transcript once, then records the path", async () => {
+    writeTranscript("-app-data-sandboxes-task-9-lastlight", "legacy");
+    await recordPhase({ exec: "e1", session: "legacy", startedAt: "2026-12-01T10:00:00.000Z" });
+    expect((await db.executions.sessionById("legacy"))?.transcriptPath).toBeNull();
+
+    const reader = new SessionReader(log, db.executions);
+    expect(await reader.exists("legacy")).toBe(true);
+    expect((await db.executions.sessionById("legacy"))?.transcriptPath).toBe(
+      "-app-data-sandboxes-task-9-lastlight/legacy.jsonl",
+    );
+  });
+
+  it("does not know a session the ledger never recorded", async () => {
+    writeTranscript("-home-agent-workspace", "orphan");
+    const reader = new SessionReader(log, db.executions);
+    expect(await reader.exists("orphan")).toBe(false);
+    expect(await reader.getSessionMeta("orphan")).toBeNull();
+  });
+});
+
+describe("SessionReader — no filesystem walk on the hot path", () => {
+  it("lists without touching the filesystem, and opens a session with one existence check", async () => {
+    // The production shape: many project dirs, many transcripts each.
+    let n = 0;
+    for (let d = 0; d < 50; d++) {
+      for (let s = 0; s < 6; s++) {
+        const id = `s-${d}-${s}`;
+        const rel = writeTranscript(`-app-data-sandboxes-task-${d}-repo`, id);
+        await recordPhase({
+          exec: `e-${n}`,
+          session: id,
+          startedAt: new Date(Date.UTC(2026, 11, 1, 0, 0, n++)).toISOString(),
+          transcriptPath: rel,
+        });
+      }
     }
-    writeSession("-home-agent-workspace-lastlight", "todays-run", 9_000_000);
+    const reader = new SessionReader(log, db.executions);
+    const readdir = vi.spyOn(fs, "readdirSync");
+    const stat = vi.spyOn(fs, "statSync");
+    const exists = vi.spyOn(fs, "existsSync");
 
-    const reader = new SessionReader(home, "sandbox");
-    const limit = 25; // window = 50, smaller than the 61-session backlog
-    const windowed = (await reader.listSessionIds()).slice(0, limit * 2);
-    expect(windowed).toContain("todays-run");
-    expect(windowed[0]).toBe("todays-run");
+    expect(await reader.listSessions(200)).toHaveLength(200);
+    expect(readdir).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+    expect(exists).not.toHaveBeenCalled();
+
+    expect(await reader.getFilePath("s-3-2")).toBeTruthy();
+    expect(readdir).not.toHaveBeenCalled();
+    expect(exists).toHaveBeenCalledTimes(1);
   });
+});
 
-  it("uses file mtime (not now) as started_at for an empty/timestamp-less file", async () => {
-    const mtime = 1_700_000_000_000; // fixed past instant
-    writeSession("-home-agent-workspace", "empty-run", mtime);
-    // Zero it out so there are no parseable timestamps inside.
-    const file = path.join(home, "projects", "-home-agent-workspace", "empty-run.jsonl");
-    fs.writeFileSync(file, "");
-    const t = new Date(mtime);
-    fs.utimesSync(file, t, t);
-
-    const reader = new SessionReader(home, "sandbox");
-    const meta = await reader.getSessionMeta("empty-run");
-    expect(meta).not.toBeNull();
-    // started_at should track the real mtime, not Date.now()
-    expect(meta!.started_at).toBeCloseTo(mtime / 1000, 0);
-    expect(meta!.message_count).toBe(0);
-  });
-
-  it("excludes the -app (chat) project dir under the sandbox scope", async () => {
-    writeSession("-app", "chat-session", 9_000_000);
-    writeSession("-home-agent-workspace", "sandbox-session", 1_000_000);
-
-    const reader = new SessionReader(home, "sandbox");
-    const ids = await reader.listSessionIds();
-    expect(ids).toContain("sandbox-session");
-    expect(ids).not.toContain("chat-session");
+describe("sessionTypeForSkill", () => {
+  it("maps the ledger's real skill keys onto the dashboard's session types", () => {
+    expect(sessionTypeForSkill("build:guardrails")).toBe("guardrails");
+    expect(sessionTypeForSkill("build:guardrails_gate")).toBe("guardrails");
+    expect(sessionTypeForSkill("build:architect")).toBe("architect");
+    expect(sessionTypeForSkill("build:executor")).toBe("executor");
+    expect(sessionTypeForSkill("build:reviewer")).toBe("reviewer");
+    expect(sessionTypeForSkill("build:fix_1")).toBe("fix");
+    expect(sessionTypeForSkill("build:pr")).toBe("pr");
+    expect(sessionTypeForSkill("pr-review:site-review_branch_site-001")).toBe("review");
+    expect(sessionTypeForSkill("pr-review:facts")).toBe("review");
+    expect(sessionTypeForSkill("issue-triage:triage")).toBe("triage");
+    expect(sessionTypeForSkill("repo-health")).toBe("health");
+    expect(sessionTypeForSkill("answer:answer")).toBe("agent");
   });
 });

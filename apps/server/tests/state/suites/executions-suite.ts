@@ -238,6 +238,65 @@ export function runExecutionsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
     });
 
+    describe("session listing — the dashboard's Sessions tab (no transcript walk)", () => {
+      async function phase(id: string, sessionId: string, startedAt: string, extra: {
+        skill?: string; transcriptPath?: string; model?: string; output?: string; finish?: boolean;
+      } = {}) {
+        await db.executions.recordStart({
+          id, triggerType: "webhook", triggerId: "o/r#1", skill: extra.skill ?? "build:architect",
+          owner: "o", repo: "r", startedAt, ...(extra.model ? { model: extra.model } : {}),
+        });
+        await db.executions.recordSessionId(id, sessionId, extra.transcriptPath);
+        if (extra.output) await db.executions.recordOutputText(id, extra.output);
+        if (extra.finish !== false) await db.executions.recordFinish(id, { success: true, turns: 4 });
+      }
+
+      it("lists newest-first, one row per session, chat excluded, limited", async () => {
+        await phase("e1", "a", "2026-12-01T09:00:00.000Z");
+        await phase("e2", "b", "2026-12-01T11:00:00.000Z");
+        await phase("e3", "a", "2026-12-01T12:00:00.000Z"); // resumed: newest row wins
+        await phase("e4", "c", "2026-12-01T13:00:00.000Z", { skill: "chat" });
+        expect((await db.executions.listSessions(10)).map((s) => s.sessionId)).toEqual(["a", "b"]);
+        expect((await db.executions.listSessions(1)).map((s) => s.sessionId)).toEqual(["a"]);
+      });
+
+      it("carries model, transcript path, repo and a bounded output snippet", async () => {
+        await phase("e1", "s1", "2026-12-01T09:00:00.000Z", {
+          transcriptPath: "-home-agent-workspace/s1.jsonl", model: "openai/gpt", output: "x".repeat(1000),
+        });
+        const s = await db.executions.sessionById("s1");
+        expect(s).toMatchObject({
+          sessionId: "s1", repo: "o/r", model: "openai/gpt", turns: 4, success: true,
+          transcriptPath: "-home-agent-workspace/s1.jsonl",
+        });
+        expect(s!.outputSnippet).toHaveLength(300);
+        expect(await db.executions.sessionById("nope")).toBeNull();
+      });
+
+      it("setTranscriptPath fills every row of a session and clears it from the backfill list", async () => {
+        await phase("e1", "s1", "2026-12-01T09:00:00.000Z");
+        await phase("e2", "s1", "2026-12-01T10:00:00.000Z");
+        await phase("e3", "s2", "2026-12-01T11:00:00.000Z", { transcriptPath: "p/s2.jsonl" });
+        await phase("e4", "s3", "2026-12-01T12:00:00.000Z", { skill: "chat" });
+        expect(await db.executions.sessionIdsMissingTranscriptPath()).toEqual(["s1"]);
+        await db.executions.setTranscriptPath("s1", "p/s1.jsonl");
+        expect(await db.executions.sessionIdsMissingTranscriptPath()).toEqual([]);
+        expect((await db.executions.sessionById("s1"))?.transcriptPath).toBe("p/s1.jsonl");
+      });
+
+      it("announces ledger writes on the executions change topic", async () => {
+        let n = 0;
+        const off = db.changes.subscribe(["executions"], () => n++);
+        await phase("e1", "s1", "2026-12-01T09:00:00.000Z");
+        off();
+        expect(n).toBe(3); // start, session id, finish
+        const again = db.changes.subscribe(["executions"], () => n++);
+        await db.executions.setTranscriptPath("s1", "p/s1.jsonl");
+        again();
+        expect(n).toBe(4);
+      });
+    });
+
     describe("consecutiveFailures — the cron failure alert's only input", () => {
       // The single most dangerous line in the sqlite→drizzle port: `success` is a
       // boolean-mode column now, so the old `=== 0` compare is never true and this

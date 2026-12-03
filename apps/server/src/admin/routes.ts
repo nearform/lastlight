@@ -187,8 +187,9 @@ import {
 import { issueTriggerId } from "../engine/build-decisions.js";
 import { applyBuildDispatchGate } from "../engine/build-gate.js";
 import { buildBoard, type BoardStage, type BoardDegradation } from "./board.js";
-import { getBoardItems, invalidateBoard, BOARD_TTL_MS } from "./board-cache.js";
-import { boardSignature, BOARD_TICK_MS, BOARD_HEARTBEAT_MS } from "./board-stream.js";
+import { getBoardItems, invalidateBoard, onBoardRevisionChange, BOARD_TTL_MS } from "./board-cache.js";
+import { boardSignature, BOARD_HEARTBEAT_MS } from "./board-stream.js";
+import { runChangeDrivenStream } from "./change-stream.js";
 import { reapSandboxWorkspace } from "../sandbox/reap.js";
 import { artifactStore } from "../sandbox/artifact-store.js";
 import { reclaimSandbox } from "../sandbox/k8s/reclaim.js";
@@ -401,10 +402,16 @@ export interface AdminConfig {
  * they keep a non-zero count and remain visible.
  */
 function hasContent(meta: SessionMeta): boolean {
+  // A ledger-backed session (it knows `running`) always has a transcript —
+  // every row with a session id wrote one — and a command phase legitimately
+  // runs zero turns, so its turn count is no measure of content.
+  if (meta.running !== undefined) return true;
   return meta.message_count > 0;
 }
 
 function isSessionLive(meta: SessionMeta, liveTaskIds: Set<string | null>): boolean {
+  // The ledger knows outright: a finished phase is not live, whatever its age.
+  if (meta.running === false) return false;
   // Stale sessions are never live, regardless of containers.
   const lastActivity = meta.last_message_at ?? meta.started_at;
   const fiveMinAgo = Date.now() / 1000 - 300;
@@ -430,66 +437,52 @@ function isSessionLive(meta: SessionMeta, liveTaskIds: Set<string | null>): bool
  * "Sessions" tab (sandbox-scoped reader at `/sessions`) and the chat tab
  * (in-process Agent SDK runs at `/chat-sessions`).
  */
-function mountSessionRoutes(app: Hono, sessions: SessionSource, prefix: string): void {
-  // Session list — enriched with live container status
-  app.get(`${prefix}`, async (c) => {
-    const limit = Number(c.req.query("limit") ?? 200);
-    const allIds = await sessions.listSessionIds();
-    const [metas, containers] = await Promise.all([
-      Promise.all(allIds.slice(0, limit * 2).map((id) => sessions.getSessionMeta(id))),
-      listRunningContainers(),
-    ]);
+function mountSessionRoutes(
+  app: Hono,
+  sessions: SessionSource,
+  prefix: string,
+  subscribe: (listener: () => void) => () => void,
+): void {
+  /** The list as rendered: one source query plus `docker ps`, no file reads. */
+  const snapshot = async (limit: number) => {
+    const [metas, containers] = await Promise.all([sessions.listSessions(limit), listRunningContainers()]);
     const liveTaskIds = new Set(containers.map((c) => c.taskId).filter(Boolean));
     const valid = metas
-      .filter((m): m is SessionMeta => m !== null)
       .filter(hasContent)
       .sort((a, b) => b.started_at - a.started_at)
       .slice(0, limit)
       .map((m) => ({ ...m, live: liveTaskIds.size > 0 && isSessionLive(m, liveTaskIds) }));
-    return c.json({ sessions: valid, liveCount: containers.length });
+    return { sessions: valid, liveCount: containers.length };
+  };
+
+  // Session list — enriched with live container status
+  app.get(`${prefix}`, async (c) => {
+    const limit = Number(c.req.query("limit") ?? 200);
+    return c.json(await snapshot(limit));
   });
 
-  // Session list SSE stream
+  // Session list SSE stream — pushed when the ledger changes, not polled.
   app.get(`${prefix}/stream`, (c) => {
     const limit = Number(c.req.query("limit") ?? 200);
 
     return streamSSE(c, async (stream) => {
       let prevSig: string | null = null; // null = nothing sent yet (covers empty-list initial push)
-      let stopped = false;
-
-      stream.onAbort(() => { stopped = true; });
-
-      const push = async () => {
-        const [allIds, containers] = await Promise.all([
-          sessions.listSessionIds(),
-          listRunningContainers(),
-        ]);
-        const liveTaskIds = new Set(containers.map((c) => c.taskId).filter(Boolean));
-        const metas = await Promise.all(
-          allIds.slice(0, limit * 2).map((id) => sessions.getSessionMeta(id)),
-        );
-        const valid = metas
-          .filter((m): m is SessionMeta => m !== null)
-          .filter(hasContent)
-          .sort((a, b) => b.started_at - a.started_at)
-          .slice(0, limit)
-          .map((m) => ({ ...m, live: liveTaskIds.size > 0 && isSessionLive(m, liveTaskIds) }));
-
-        const sig = valid
-          .map((s) => `${s.id}:${s.last_message_at ?? s.started_at}:${s.message_count}:${s.live}`)
-          .join("|");
-        if (sig !== prevSig) {
+      await runChangeDrivenStream(stream, {
+        subscribe,
+        refresh: async () => {
+          const snap = await snapshot(limit);
+          const sig = snap.sessions
+            .map((s) => `${s.id}:${s.last_message_at ?? s.started_at}:${s.message_count}:${s.live}`)
+            .join("|");
+          if (sig === prevSig) return false;
           prevSig = sig;
-          await stream.writeSSE({ event: "sessions", data: JSON.stringify({ sessions: valid, liveCount: containers.length }) });
-        }
-      };
-
-      await push();
-      while (!stopped) {
-        await stream.sleep(3000);
-        if (stopped) break;
-        await push();
-      }
+          await stream.writeSSE({ event: "sessions", data: JSON.stringify(snap) });
+          return true;
+        },
+        // An SSE comment: keeps proxies from closing an idle stream, and an
+        // EventSource ignores it.
+        heartbeat: () => stream.write(": heartbeat\n\n").then(() => undefined),
+      });
     });
   });
 
@@ -1420,8 +1413,9 @@ export function createAdminRoutes(
   // Workflow / sandbox sessions and chat (in-process Agent SDK) sessions both
   // expose the same five endpoints, just under different prefixes and backed
   // by different on-disk slices.
-  mountSessionRoutes(app, sessions, "/sessions");
-  mountSessionRoutes(app, chatSessions, "/chat-sessions");
+  const onExecutionChange = (listener: () => void) => db.changes.subscribe(["executions"], listener);
+  mountSessionRoutes(app, sessions, "/sessions", onExecutionChange);
+  mountSessionRoutes(app, chatSessions, "/chat-sessions", onExecutionChange);
 
   // Stats — running count uses live Docker containers, not stale DB records
   app.get("/stats", async (c) => {
@@ -1644,7 +1638,7 @@ export function createAdminRoutes(
     if (scope === "messages" || scope === "all") {
       const needle = q.toLowerCase();
       const maxSessions = 200; // newest-first cap on transcripts scanned
-      const ids = (await sessions.listSessionIds()).slice(0, maxSessions);
+      const ids = (await sessions.listSessions(maxSessions)).map((s) => s.id);
       outer: for (const id of ids) {
         let msgs: Array<{ index: number; msg: Record<string, unknown> }>;
         try {
@@ -2485,36 +2479,36 @@ export function createAdminRoutes(
   app.get("/board/stream", (c) => {
     return streamSSE(c, async (stream) => {
       let prev: string | null = null; // null = nothing sent yet
-      let lastBeat = Date.now();
-      let stopped = false;
-
-      stream.onAbort(() => {
-        stopped = true;
-      });
-
-      const push = async () => {
-        const revision = await boardSignature(db);
-        const now = Date.now();
-        const changed = revision !== prev;
-        // The heartbeat is not decoration here — see BOARD_HEARTBEAT_MS.
-        if (!changed && now - lastBeat < BOARD_HEARTBEAT_MS) return;
-        prev = revision;
-        lastBeat = now;
+      const send = async (revision: string, changed: boolean) => {
         await stream.writeSSE({
           event: "board",
-          data: JSON.stringify({ revision, changed, at: new Date(now).toISOString() }),
+          data: JSON.stringify({ revision, changed, at: new Date().toISOString() }),
         });
       };
-
-      // The handshake frame: `prev` is null, so this always sends. It is what
-      // tells the client the stream is live, and the client skips it rather
-      // than treating it as news.
-      await push();
-      while (!stopped) {
-        await stream.sleep(BOARD_TICK_MS);
-        if (stopped) break;
-        await push();
-      }
+      // Pushed, not polled: a run or ledger write, or another tab's refetch
+      // moving the GitHub cache revision, wakes the stream. The handshake frame
+      // (`prev` is null, so it always sends) tells the client the stream is
+      // live; the client skips it rather than treating it as news.
+      await runChangeDrivenStream(stream, {
+        subscribe: (listener) => {
+          const offDb = db.changes.subscribe(["runs", "executions"], listener);
+          const offCache = onBoardRevisionChange(listener);
+          return () => {
+            offDb();
+            offCache();
+          };
+        },
+        refresh: async () => {
+          const revision = await boardSignature(db);
+          if (revision === prev) return false;
+          prev = revision;
+          await send(revision, true);
+          return true;
+        },
+        // The heartbeat is not decoration here — see BOARD_HEARTBEAT_MS.
+        heartbeat: () => send(prev ?? "", false),
+        heartbeatMs: BOARD_HEARTBEAT_MS,
+      });
     });
   });
 

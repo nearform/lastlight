@@ -125,7 +125,7 @@ const mockDb = {
 } as unknown as StateDb;
 
 const mockSessions = {
-  listSessionIds: vi.fn(() => []),
+  listSessions: vi.fn(async () => []),
   getSessionMeta: vi.fn(async () => null),
   exists: vi.fn(() => false),
   read: vi.fn(async () => []),
@@ -1180,7 +1180,7 @@ describe("GET /sessions — content filter + liveness", () => {
   function appWith(metas: Array<Record<string, unknown>>) {
     const sessions = {
       ...mockSessions,
-      listSessionIds: vi.fn(() => metas.map((m) => m.id as string)),
+      listSessions: vi.fn(async () => metas),
       getSessionMeta: vi.fn(async (id: string) => metas.find((m) => m.id === id) ?? null),
     } as unknown as SessionReader;
     return createAdminRoutes(mockDb, sessions, mockSessions, makeConfig({ adminPassword: "" }));
