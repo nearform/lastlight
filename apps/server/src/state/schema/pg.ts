@@ -88,11 +88,20 @@ export const executions = pgTable(
     cpuSeconds: doublePrecision("cpu_seconds"),
     peakMemoryBytes: bigint("peak_memory_bytes", { mode: "number" }),
     memoryLimitBytes: bigint("memory_limit_bytes", { mode: "number" }),
+    // The transcript's location relative to the sessions dir
+    // (`<projectSlug>/<sessionId>.jsonl`), recorded when the session id is, so
+    // the dashboard never has to scan the transcript tree to find one. NULL on
+    // rows written before it existed until the boot backfill indexes them.
+    transcriptPath: text("transcript_path"),
+    // The model the phase ran on, resolved before it started.
+    model: text("model"),
   },
   (t) => [
     index("idx_executions_trigger").on(t.triggerType, t.triggerId),
     index("idx_executions_skill").on(t.skill, t.startedAt),
     index("idx_executions_workflow_run").on(t.workflowRunId, t.skill),
+    index("idx_executions_session").on(t.sessionId),
+    index("idx_executions_started_at").on(t.startedAt.desc()),
   ],
 );
 

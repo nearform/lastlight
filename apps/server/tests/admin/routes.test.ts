@@ -125,7 +125,7 @@ const mockDb = {
 } as unknown as StateDb;
 
 const mockSessions = {
-  listSessionIds: vi.fn(() => []),
+  listSessions: vi.fn(async () => []),
   getSessionMeta: vi.fn(async () => null),
   exists: vi.fn(() => false),
   read: vi.fn(async () => []),
@@ -1180,7 +1180,7 @@ describe("GET /sessions — content filter + liveness", () => {
   function appWith(metas: Array<Record<string, unknown>>) {
     const sessions = {
       ...mockSessions,
-      listSessionIds: vi.fn(() => metas.map((m) => m.id as string)),
+      listSessions: vi.fn(async () => metas),
       getSessionMeta: vi.fn(async (id: string) => metas.find((m) => m.id === id) ?? null),
     } as unknown as SessionReader;
     return createAdminRoutes(mockDb, sessions, mockSessions, makeConfig({ adminPassword: "" }));
@@ -1196,6 +1196,22 @@ describe("GET /sessions — content filter + liveness", () => {
     const res = await request(app, "/sessions");
     const body = await res.json() as { sessions: Array<{ id: string }> };
     expect(body.sessions.map((s) => s.id)).toEqual(["real"]);
+  });
+
+  it("keeps a running ledger session live past five minutes — a long phase is still live", async () => {
+    const dockerMod = await import("#src/admin/docker.js");
+    vi.mocked(dockerMod.listRunningContainers).mockResolvedValueOnce([
+      { id: "c1", name: "lastlight-sandbox-task-xyz-aaaaaaaa", taskId: "task-xyz", status: "running", created: "", image: "" },
+    ]);
+    const anHourAgo = now - 3600;
+    const app = appWith([
+      meta({ id: "long", started_at: anHourAgo, last_message_at: null, running: true }),
+      meta({ id: "done", started_at: anHourAgo, last_message_at: anHourAgo, running: false }),
+    ]);
+    const res = await request(app, "/sessions");
+    const body = await res.json() as { sessions: Array<{ id: string; live: boolean }> };
+    const byId = Object.fromEntries(body.sessions.map((s) => [s.id, s.live]));
+    expect(byId).toEqual({ long: true, done: false });
   });
 
   it("marks an exec-<taskId> session live only when its container is running", async () => {

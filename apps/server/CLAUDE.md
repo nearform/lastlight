@@ -94,7 +94,8 @@ Two execution surfaces:
 Both surfaces write a Claude-SDK-style envelope jsonl to
 `$STATE_DIR/agent-sessions/projects/<slug>/<sessionId>.jsonl` (the
 "shim") so the dashboard's `SessionReader` keeps working unchanged. The
-shim is `src/engine/event-shim.ts`.
+shim is `src/engine/event-shim.ts`. The writer records each file's relative
+path on the `executions` row, so the dashboard opens it without a scan.
 
 ## Repo layout
 
@@ -341,9 +342,12 @@ src/
                         the sandbox. Implementation detail of `sandbox/`.
   admin/                Admin dashboard API (Hono) + SessionReader /
                         ChatSessionReader / auth / Slack OAuth login.
-                        SessionReader scans agent-sessions/projects/-<cwd>/
-                        for sandbox runs; ChatSessionReader is DB-backed
-                        and groups by Slack thread.
+                        Both readers are DB-backed: SessionReader lists from
+                        `executions` and opens a transcript via its
+                        `transcript_path` (no directory walk; boot backfill
+                        in transcript-index.ts); ChatSessionReader groups by
+                        Slack thread. Live streams are change-driven
+                        (change-stream.ts + StateDb.changes), not polled.
   state/
     db.ts               `StateDb` — the ASYNC factory (`await StateDb.open(url)`
                         / `StateDb.fromClient(client, dialect)`; no public
