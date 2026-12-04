@@ -308,7 +308,19 @@ There are also two posting systems: `NotifierTransport` for the workflows with `
   - `jira` (site, key).
 
   This is §6's `context.subject`, introduced here for delivery. §6 later adds what prompts and naming need.
-- **One resolver.** `transportFor(subject)` returns the subject's `NotifierTransport`. Fresh dispatch, resume and admission all call it, and nothing else picks a surface.
+- **Subject and requester are different things.** The **subject** is the work item the run is about: it keys the run and receives its output. The **requester** is where the ask came from, when that's somewhere else, and it is owed only "started" and "done". A Jira ticket plays the role a GitHub issue plays today:
+
+  | Started from | Subject | Requester |
+  |---|---|---|
+  | a mention on GitHub issue #42 | the issue | (same) |
+  | Slack, "build issue #42" | the issue | the Slack thread |
+  | Slack, "review PR #12" | the PR | the Slack thread |
+  | Slack, a question or explore with no issue | the Slack thread | (same) |
+  | a Jira ticket (a mention, or a build in phase 2) | the ticket; a PR it opens is an artefact §8 links back | (same) |
+  | a Jira ticket, "review PR #12" | the PR | the ticket |
+
+  Today these are conflated. A Slack review passes no thread trigger id, so it keys on the PR (correctly), but its thread hears only the dispatcher's "Starting… / completed" messages; `slack.answer` and `slack.explore` pass the thread as both. The resolver takes both, and the run stores both.
+- **One resolver.** `transportFor(subject)` returns the subject's `NotifierTransport`, and the requester's transport (when there is one) gets the acknowledgements. Fresh dispatch, resume and admission all call it, and nothing else picks a surface.
 - **One transport per run, in either of two modes.** The checklist (`publish`) or plain messages (`note`). The mode stays a per-workflow choice (`status_checklist`), never a per-surface one. `postComment` becomes the transport's `note`.
 - **What the bare callback does today moves into the transport interface.** The enqueue ack is a message the harness later rewrites or deletes, so `note` returns an optional handle and the interface gains optional `edit(handle, markdown)` and `remove(handle)`. A surface that can't edit or delete leaves them out.
 - **Surface quirks stay inside their transport.**
