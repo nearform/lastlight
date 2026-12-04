@@ -1,6 +1,6 @@
 # Jira Cloud connector + notifier
 
-Status: **in progress** — see Phasing below. Tracking: https://github.com/nearform/lastlight/issues/501. Paths under `src/`, `config/` and `workflows/` are relative to `apps/server/`. Line numbers are from `main` at 25818b18.
+Status: proposed, not started. Tracking: https://github.com/nearform/lastlight/issues/501. Paths under `src/`, `config/` and `workflows/` are relative to `apps/server/`. Line numbers are from `main` at 25818b18.
 
 > This replaces the earlier draft (`jira-front-door.md`). That draft mirrored every Jira ticket into a GitHub issue, and its text is still in the body of #501. This design makes the ticket itself the subject of the run, as a Slack thread already is.
 
@@ -85,9 +85,9 @@ jira:
   projects: {}                 # PROJ: { repo: owner/repo, components: { Backend: owner/api } }
   transitions: {}              # target STATUS names, all optional:
                                #   started: "In Progress"   prOpened: "In Review"   merged: "Done"
-  webhook:                     # only if `lastlight jira webhook sync` manages it; set both or neither
-    url: null                  # public https URL of /webhooks/jira — the webhook's identity
-    name: null                 # what sync calls it on create, e.g. lastlight:<deployment>
+  webhook:
+    url: null                  # public URL of /webhooks/jira (defaults from the server's public URL)
+    autoSync: false            # reconcile the webhook at boot (needs a site-admin token)
 ```
 
 A ticket's repo is resolved in this order:
@@ -116,38 +116,26 @@ This was expected to be the hard part. Choosing admin webhooks over OAuth makes 
 
 **What we do instead.** Admin webhooks (`/rest/webhooks/1.0/webhook`) don't expire and accept a `secret`. Jira signs each delivery with `X-Hub-Signature: sha256=<hmac>`. Registration becomes a desired-state reconcile from config:
 
-- `lastlight jira webhook sync` is a host-local CLI command, like the `server` commands — it shells into the agent container (the `lastlight-jira` bin in core), run by an **admin directly** with a transient `JIRA_ADMIN_*` credential that the deployment never stores (see the credential split in the Verified note below). It:
+- `lastlight jira webhook sync` is a host-local CLI command, like the `server` commands. Optionally it also runs at boot when `jira.webhook.autoSync: true`. It:
   1. computes the desired webhook:
+     - name `lastlight:<instance>`;
      - url `jira.webhook.url`;
      - events `jira:issue_created`, `jira:issue_updated`, `comment_created`;
-     - JQL `project in ("<KEY>", …)` — mapped keys sorted and quoted (a key can be a JQL reserved word, e.g. `GO`);
-     - the secret, from `JIRA_WEBHOOK_SECRET`;
-  2. lists the existing webhooks and finds ours **by url only** (normalised). A webhook at that url is ours whatever it's called, so one made by hand in the Jira UI is adopted; nothing at any other url is ever changed;
-  3. creates it (named `jira.webhook.name`), updates it (events, JQL, a missing secret, "Exclude body" ticked in the UI, or a url that matched only after normalising, e.g. a trailing slash — keeping its current name), or deletes duplicates at our url;
-  4. prints the plan before writing, then each write as it lands.
+     - JQL `project in (<mapped keys>)`;
+  2. lists the existing webhooks and matches ours by name and url;
+  3. creates, updates (events, JQL, url) or deletes duplicates to match;
+  4. prints the diff it applied.
 
-  Running it twice gives one webhook. Running it again after adding a project updates the JQL. Changing the url creates a new webhook; the old one must be deleted in Jira by hand (`status` flags one that still has the configured name). A webhook disabled in Jira is reported, never re-enabled.
-
-- `lastlight jira webhook status` reports drift without changing anything — missing, stale events/JQL, an inexact url, an excluded body, no secret, duplicates, or disabled — and exits 3 on drift (`lastlight` passes the exit code through).
+  Running it twice gives one webhook. Running it again after adding a project updates the JQL.
+- `lastlight jira webhook status` reports drift without changing anything: missing, extra, or stale events/JQL.
 - The JQL is deliberately *not* filtered on the trigger label. Comment-driven runs must work on tickets that don't carry it, and the connector filters cheaply anyway.
-- **`jira.webhook.autoSync` (reconcile at boot) is DEFERRED, not built in 1b.** Boot only has the scoped runtime token in the container env, which can't manage webhooks — so auto-sync requires a *stored* admin credential (the constant-admin posture). Keeping it would contradict the default "admin runs it directly, never stored" model, so registration is an explicit operator command. autoSync is a later, opt-in, constant-admin convenience. The inert `jira.webhook.autoSync` key #517 shipped was removed rather than left as a switch that does nothing; an overlay that still sets it gets a "not yet implemented and is ignored" warning at boot. **When autoSync is built:** remove that warning, and either give it a new key/shape (likely anyway — it'll need its own stored-credential config) or call out in the release notes that a leftover `jira.webhook.autoSync: true` now takes effect.
-
-**Setup guidance** (for §9's www page):
-
-- **One deployment per Jira project.** Two deployments mapping the same project both act on every ticket, and nothing detects it.
-- **Give the bot account access to its mapped projects only.** The runtime token isn't project-scoped, so the account's project permissions are the boundary.
-- **The admin running `sync` needs site admin** (unavoidable for admin webhooks) but only briefly: a short-lived classic token is enough, supplied at the prompt and never stored. `sync` only ever touches the webhook at this deployment's url.
-- **Pick a distinctive webhook name** (e.g. `lastlight:<deployment>`) — `status` flags other webhooks with the same name.
 
 **Fallback when nobody has site admin:** a Jira Automation rule ("When: issue created/updated/commented → Send web request") posting to the same endpoint with an `X-Lastlight-Secret` header. A project admin can set this up. The connector accepts either form of authentication. The www setup page documents both.
 
-**Verified (December 2026, test board `nearform-test.atlassian.net`, project KAN)** — this resolves both "verify before building" questions (does REST accept `secret`; is `comment_created` rich enough):
+**To verify against a live site before building:**
 
-- **`secret` IS honored over REST.** A webhook created via `POST /rest/webhooks/1.0/webhook` with a `secret` signs each delivery `X-Hub-Signature: sha256=HMAC-SHA256(rawBody, secret)` — recomputed and matched to the byte. So `sync` can set the secret over REST; no manual UI step. **The connector must HMAC the raw request bytes** (a re-serialized body won't match).
-- **`comment_created` carries key + project + author, but NOT labels.** The payload has `issue.key`, `issue.fields.project.key` and `comment.author.accountId` — enough for the cheap drops (unmapped project, non-allowlisted / own account) with no follow-up `GET`. But it ships a **reduced** field set (`summary`, `issuetype`, `project`, `assignee`, `priority`, `status`) — **no `labels`/components/description** — and the **comment body is plain-text v2, not ADF**. So label checks (hold / trigger label) and reliable accountId-mention detection need a `getIssue` (v3) enrichment of the survivors, which §3 already does. The label *trigger* rides `jira:issue_updated` + its `changelog`, a separate event.
-- **Webhook management needs a Jira-admin account, so `sync`/`status` use an elevated credential — not the least-privilege runtime token.** The admin webhook API is gated on the "Administer Jira" global *permission*, which [scopes do not override](https://developer.atlassian.com/cloud/jira/platform/scopes-for-oauth-2-3LO-and-forge-apps/). Our scoped runtime token (`read/write:jira-work` + `read:jira-user`, non-admin) 401s "scope does not match" on both the gateway and the site URL. (There *is* a `manage:jira-webhook` scope, but it's documented for the *dynamic* webhook API — `/rest/api/3/webhook`, the 30-day one §2 rejects — and it's **unconfirmed** whether it reaches the classic `/rest/webhooks/1.0/` API; we did **not** test a scoped token carrying it.) Either way we wouldn't grant the runtime token admin, so registration takes a separate elevated credential, **transient/operator-supplied**, never stored (provisioning creds ≠ runtime creds). `status` is the dry-run sibling of `sync`, not a token-free check.
-- **The list shape `sync` relies on:** each item carries a numeric `id` (a create response has only `self`), `enabled` (flips with the UI toggle; a PUT without it keeps the current state), and `isSigned` (the secret itself is never returned, so a *rotated* secret can't be detected — only a missing one). The JQL filter comes back verbatim. Classic API tokens now expire (an expired one 401s "Client must be authenticated").
-- **The JQL scopes `comment_created` too, not just issue events.** With `project = KAN`, a comment on a KAN issue was delivered and one on an issue in a second project (SEC) was not. So comments on unmapped projects never reach the endpoint; 1c's project check is defence in depth, not the only filter.
+- Whether the admin-webhook REST API accepts `secret` (the UI does). If it doesn't, `sync` prints the one manual step needed to set the secret in the UI.
+- Whether `comment_created` payloads carry enough issue fields (key, project, labels) to filter without a follow-up `GET`.
 
 **Reusable from guidemode** (copy and adapt, not a dependency):
 
@@ -292,18 +280,11 @@ This is the core engineering work. It also fixes Slack: a Slack-keyed run that h
 
 ## Phasing (one PR each)
 
-**Design §1–§9 are *components*; Phasing 1a–5 are *PRs*** — one phase pulls from
-several §-sections, so "§2" is a slice of Phase 1, **not** "Phase 2". The
-original "Phase 1" bundled the whole reply-only path into one PR; it's split
-below, and the ✅/⬜ markers track which phase has landed.
-
-- **1a. Foundations** — client (§3), ADF, config (§1). ✅ **#517 (merged).**
-- **1b. Webhook registration (§2)** — the pure reconcile + `lastlight jira webhook sync|status` CLI. Independent tooling; registers/reconciles the admin webhook from config. ✅ **#528** — a draft, to merge together with 1c. Its help warns not to `sync` until 1c mounts `/webhooks/jira` — **1c removes that warning** (CLI help, `lastlight-jira` usage, `default.yaml`, and the core help test).
-- **1c. Inbound reply path** — connector (§4) + the `/webhooks/jira` route + router branch (§5) + the `answer` / `explore` routes + `jiraPost` so replies land on the ticket. These workflows already tolerate a missing issue number, so this does **not** depend on §6. ⬜
-- **2. Runs without an issue number (§6).** Subject, enrichment, naming, prompts, and approval / reply resume through `resumeSimpleRun`. Then turn on `build` from Jira. Slack benefits too. **Depends on the §6 groundwork (#525 + #519) landing first.** ⬜
-- **3. Notifier and lifecycle.** The `JiraTransport` checklist, re-attach on resume, and §8. ⬜
-- **4. Jira triage.** `routes.jira.ticket_labeled` defaults to a triage variant whose agent returns a structured verdict. The harness applies that verdict as Jira labels and a comment, so the sandbox still gets no Jira credentials. Until this phase lands, `ticket_labeled` defaults to `answer`, which assesses the ticket and replies. ⬜
-- **5. Docs (§9).** ⬜
+1. **Reply-only runs end to end.** Client, ADF, config, connector, router branch, the `webhook sync|status` CLI, and the `answer` / `explore` routes. These workflows already tolerate a missing issue number, plus `jiraPost` so replies land on the ticket.
+2. **Runs without an issue number (§6).** Subject, enrichment, naming, prompts, and approval / reply resume through `resumeSimpleRun`. Then turn on `build` from Jira. Slack benefits from this phase too.
+3. **Notifier and lifecycle.** The `JiraTransport` checklist, re-attach on resume, and §8.
+4. **Jira triage.** `routes.jira.ticket_labeled` defaults to a triage variant whose agent returns a structured verdict. The harness applies that verdict as Jira labels and a comment, so the sandbox still gets no Jira credentials. Until this phase lands, `ticket_labeled` defaults to `answer`, which assesses the ticket and replies.
+5. **Docs (§9).**
 
 ## Acceptance criteria
 
