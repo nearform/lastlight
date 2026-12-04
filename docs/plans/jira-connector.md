@@ -2,6 +2,15 @@
 
 Status: **in progress** — see Phasing below. Tracking: https://github.com/nearform/lastlight/issues/501. Paths under `src/`, `config/` and `workflows/` are relative to `apps/server/`. Line numbers are from `main` at 25818b18.
 
+**What's settled and what's proposed.** Settled: the design as merged in #516, and phase 1a (#517, merged). Everything else in this revision is proposed in #529, and is settled only once #529 merges:
+
+- the 1b choices in §2, implemented in #528 (a draft, not merged);
+- 1c's scope (§5, and 1c under Phasing);
+- one reply process for mentions on GitHub and Jira (§10a, phase 1c-0a);
+- one delivery path for every surface (§10, phase 1c-0b).
+
+§5, §7 and the 1c entry are written assuming these proposals are accepted. If §10 is rejected, §7's wiring goes back to #516's (Jira branches next to Slack's). If §10a is rejected, a Jira mention needs a reply workflow of its own.
+
 > This replaces the earlier draft (`jira-front-door.md`). That draft mirrored every Jira ticket into a GitHub issue, and its text is still in the body of #501. This design makes the ticket itself the subject of the run, as a Slack thread already is.
 
 ## Summary
@@ -102,7 +111,7 @@ The repo must also pass the existing `requireManagedRepo` / `isManagedRepo` gate
 
 ### 2. Webhook registration: an idempotent reconcile, with no renewal
 
-This was expected to be the hard part. Choosing admin webhooks over OAuth makes most of it go away.
+This was expected to be the hard part. Choosing admin webhooks over OAuth makes most of it go away. The registration below is proposed for 1b and implemented in #528 (a draft, not merged).
 
 **Why we don't copy guidemode.** guidemode (`~/work/guidemode/apps/server`) uses OAuth 3LO *dynamic* webhooks:
 
@@ -116,13 +125,13 @@ This was expected to be the hard part. Choosing admin webhooks over OAuth makes 
 
 **What we do instead.** Admin webhooks (`/rest/webhooks/1.0/webhook`) don't expire and accept a `secret`. Jira signs each delivery with `X-Hub-Signature: sha256=<hmac>`. Registration becomes a desired-state reconcile from config:
 
-- `lastlight jira webhook sync` is a host-local CLI command, like the `server` commands — it shells into the agent container (the `lastlight-jira` bin in core), run by an **admin directly** with a transient `JIRA_ADMIN_*` credential that the deployment never stores (see the credential split in the Verified note below). It:
+- `lastlight jira webhook sync` is a host-local CLI command, like the `server` commands — it shells into the agent container (the `lastlight-jira` bin in core), run by an admin directly with a transient `JIRA_ADMIN_*` credential that the deployment never stores (see the credential split in the Verified note below). It:
   1. computes the desired webhook:
      - url `jira.webhook.url`;
      - events `jira:issue_created`, `jira:issue_updated`, `comment_created`;
      - JQL `project in ("<KEY>", …)` — mapped keys sorted and quoted (a key can be a JQL reserved word, e.g. `GO`);
      - the secret, from `JIRA_WEBHOOK_SECRET`;
-  2. lists the existing webhooks and finds ours **by url only** (normalised). A webhook at that url is ours whatever it's called, so one made by hand in the Jira UI is adopted; nothing at any other url is ever changed;
+  2. lists the existing webhooks and finds ours by url only (normalised). A webhook at that url is ours whatever it's called, so one made by hand in the Jira UI is adopted; nothing at any other url is ever changed;
   3. creates it (named `jira.webhook.name`), updates it (events, JQL, a missing secret, "Exclude body" ticked in the UI, or a url that matched only after normalising, e.g. a trailing slash — keeping its current name), or deletes duplicates at our url;
   4. prints the plan before writing, then each write as it lands.
 
@@ -130,7 +139,7 @@ This was expected to be the hard part. Choosing admin webhooks over OAuth makes 
 
 - `lastlight jira webhook status` reports drift without changing anything — missing, stale events/JQL, an inexact url, an excluded body, no secret, duplicates, or disabled — and exits 3 on drift (`lastlight` passes the exit code through).
 - The JQL is deliberately *not* filtered on the trigger label. Comment-driven runs must work on tickets that don't carry it, and the connector filters cheaply anyway.
-- **`jira.webhook.autoSync` (reconcile at boot) is DEFERRED, not built in 1b.** Boot only has the scoped runtime token in the container env, which can't manage webhooks — so auto-sync requires a *stored* admin credential (the constant-admin posture). Keeping it would contradict the default "admin runs it directly, never stored" model, so registration is an explicit operator command. autoSync is a later, opt-in, constant-admin convenience. The inert `jira.webhook.autoSync` key #517 shipped was removed rather than left as a switch that does nothing; an overlay that still sets it gets a "not yet implemented and is ignored" warning at boot. **When autoSync is built:** remove that warning, and either give it a new key/shape (likely anyway — it'll need its own stored-credential config) or call out in the release notes that a leftover `jira.webhook.autoSync: true` now takes effect.
+- **`jira.webhook.autoSync` (reconcile at boot) is deferred: the proposal is not to build it in 1b.** Boot only has the scoped runtime token in the container env, which can't manage webhooks, so auto-sync would need a stored admin credential (the constant-admin posture). Keeping it would contradict the default "admin runs it directly, never stored" model, so registration is an explicit operator command. autoSync is a later, opt-in, constant-admin convenience. The inert `jira.webhook.autoSync` key #517 shipped was removed rather than left as a switch that does nothing; an overlay that still sets it gets a "not yet implemented and is ignored" warning at boot. When autoSync is built, remove that warning, and either give it a new key/shape (likely anyway — it'll need its own stored-credential config) or call out in the release notes that a leftover `jira.webhook.autoSync: true` now takes effect.
 
 **Setup guidance** (for §9's www page):
 
@@ -143,9 +152,9 @@ This was expected to be the hard part. Choosing admin webhooks over OAuth makes 
 
 **Verified (December 2026, test board `nearform-test.atlassian.net`, project KAN)** — this resolves both "verify before building" questions (does REST accept `secret`; is `comment_created` rich enough):
 
-- **`secret` IS honored over REST.** A webhook created via `POST /rest/webhooks/1.0/webhook` with a `secret` signs each delivery `X-Hub-Signature: sha256=HMAC-SHA256(rawBody, secret)` — recomputed and matched to the byte. So `sync` can set the secret over REST; no manual UI step. **The connector must HMAC the raw request bytes** (a re-serialized body won't match).
-- **`comment_created` carries key + project + author, but NOT labels.** The payload has `issue.key`, `issue.fields.project.key` and `comment.author.accountId` — enough for the cheap drops (unmapped project, non-allowlisted / own account) with no follow-up `GET`. But it ships a **reduced** field set (`summary`, `issuetype`, `project`, `assignee`, `priority`, `status`) — **no `labels`/components/description** — and the **comment body is plain-text v2, not ADF**. So label checks (hold / trigger label) and reliable accountId-mention detection need a `getIssue` (v3) enrichment of the survivors, which §3 already does. The label *trigger* rides `jira:issue_updated` + its `changelog`, a separate event.
-- **Webhook management needs a Jira-admin account, so `sync`/`status` use an elevated credential — not the least-privilege runtime token.** The admin webhook API is gated on the "Administer Jira" global *permission*, which [scopes do not override](https://developer.atlassian.com/cloud/jira/platform/scopes-for-oauth-2-3LO-and-forge-apps/). Our scoped runtime token (`read/write:jira-work` + `read:jira-user`, non-admin) 401s "scope does not match" on both the gateway and the site URL. (There *is* a `manage:jira-webhook` scope, but it's documented for the *dynamic* webhook API — `/rest/api/3/webhook`, the 30-day one §2 rejects — and it's **unconfirmed** whether it reaches the classic `/rest/webhooks/1.0/` API; we did **not** test a scoped token carrying it.) Either way we wouldn't grant the runtime token admin, so registration takes a separate elevated credential, **transient/operator-supplied**, never stored (provisioning creds ≠ runtime creds). `status` is the dry-run sibling of `sync`, not a token-free check.
+- **REST honours `secret`.** A webhook created via `POST /rest/webhooks/1.0/webhook` with a `secret` signs each delivery `X-Hub-Signature: sha256=HMAC-SHA256(rawBody, secret)` — recomputed and matched to the byte. So `sync` can set the secret over REST; no manual UI step. The connector must compute the HMAC over the raw request bytes (a re-serialized body won't match).
+- **`comment_created` carries the key, project and author, but not labels.** The payload has `issue.key`, `issue.fields.project.key` and `comment.author.accountId` — enough for the cheap drops (unmapped project, non-allowlisted / own account) with no follow-up `GET`. But it ships a reduced field set (`summary`, `issuetype`, `project`, `assignee`, `priority`, `status`), with no labels, components or description, and the comment body is plain-text v2, not ADF. So label checks (hold / trigger label) and reliable accountId-mention detection need a `getIssue` (v3) enrichment of the survivors, which §3 already does. The label *trigger* rides `jira:issue_updated` + its `changelog`, a separate event.
+- **Webhook management needs a Jira-admin account, so `sync` and `status` use an elevated credential, not the least-privilege runtime token.** The admin webhook API is gated on the "Administer Jira" global *permission*, which [scopes do not override](https://developer.atlassian.com/cloud/jira/platform/scopes-for-oauth-2-3LO-and-forge-apps/). Our scoped runtime token (`read/write:jira-work` + `read:jira-user`, non-admin) 401s "scope does not match" on both the gateway and the site URL. (There is a `manage:jira-webhook` scope, but it's documented for the dynamic webhook API, `/rest/api/3/webhook`, the 30-day one §2 rejects. Whether it reaches the classic `/rest/webhooks/1.0/` API is unconfirmed; we didn't test a scoped token carrying it.) Either way we wouldn't grant the runtime token admin, so registration takes a separate elevated credential, supplied by the operator for the one command and never stored (provisioning creds ≠ runtime creds). `status` is the dry-run sibling of `sync`, not a token-free check.
 - **The list shape `sync` relies on:** each item carries a numeric `id` (a create response has only `self`), `enabled` (flips with the UI toggle; a PUT without it keeps the current state), and `isSigned` (the secret itself is never returned, so a *rotated* secret can't be detected — only a missing one). The JQL filter comes back verbatim. Classic API tokens now expire (an expired one 401s "Client must be authenticated").
 - **The JQL scopes `comment_created` too, not just issue events.** With `project = KAN`, a comment on a KAN issue was delivered and one on an issue in a second project (SEC) was not. So comments on unmapped projects never reach the endpoint; 1c's project check is defence in depth, not the only filter.
 
@@ -211,10 +220,10 @@ Add a `jira` branch to the router modelled on the Slack one (`router.ts:1014-139
 - **Pending gates are checked first, before classification.**
   - A pending reply gate is looked up with `getPendingReplyGateByTrigger(triggerId)`, as in `router.ts:1029`. A match routes the comment as the gate's answer.
   - Otherwise an `approve` / `reject` comment is looked up with `getPendingByTrigger(triggerId)` and routed to the approval handler **with the `workflowRunId`**.
-- In 1c there are no gates to check: only `answer` and the shared subject reply process (Open questions) are reachable. Gates arrive with phase 2.
+- In 1c there are no gates to check: only `answer` and the shared reply process (§10a) are reachable. Gates arrive with phase 2.
 - If no gate is pending:
   - `ticket.labeled` goes to `routes.jira.ticket_labeled`.
-  - `ticket.comment` goes through `classifyComment`, mapped through `routes.jira.*`. `chat`, `question` and `status` all go to the shared subject reply process, as on a GitHub issue; Jira has no chat mode. Build / explore / approve / reject arrive with phase 2.
+  - `ticket.comment` goes through `classifyComment`, mapped through `routes.jira.*`. `chat`, `question` and `status` all go to the shared reply process (§10a), as on a GitHub issue; Jira has no chat mode. Build / explore / approve / reject arrive with phase 2.
 - **Hold gate** (`router.ts:248`): extend it to Jira. A `hold` label on the *ticket* stops Jira-started work, just as the hold label on a GitHub issue does.
 - **Disabled-workflow reply** (`dispatcher.ts:244`): Jira gets the reply, the same as Slack.
 - **Ack reaction** (`dispatcher.ts:727`): this stays GitHub-only. Jira has no reactions API worth using.
@@ -227,7 +236,7 @@ Add a `jira` branch to the router modelled on the Slack one (`router.ts:1014-139
 
 This is the core engineering work. It also fixes Slack: a Slack-keyed run that hits an approval gate today records the approval and never resumes.
 
-- **Subject.** `dispatchWorkflow` (`src/index.ts:467`) sets `context.subject = { kind: "github-issue" | "jira" | "slack-thread", ref, url, title }`.
+- **Subject.** `dispatchWorkflow` (`src/index.ts:467`) sets `context.subject` as §10 defines it (a GitHub issue or PR, a Slack thread or a Jira ticket, plus the requester when that's somewhere else), adding `ref`, `url` and `title` for prompts and naming.
   - A `jira:` trigger id waives the issue requirement the same way `slack:` does (`index.ts:476-485`).
   - The dispatcher's build path (`dispatcher.ts:453`) accepts `issueNumber` **or** a `jira` subject.
 - **Context enrichment** (`index.ts:1023-1070`, `ENRICH_WORKFLOWS`). For a Jira subject:
@@ -284,12 +293,12 @@ This is the core engineering work. It also fixes Slack: a Slack-keyed run that h
 - `packages/cli/CLAUDE.md`: `lastlight jira webhook sync|status`.
 - A new `apps/www` page for Jira setup:
   1. Create the bot account and its API token.
-  2. Set up the webhook: run `webhook sync`, or use the Automation fallback.
+  2. Set up the webhook with `webhook sync`. (The Automation fallback is added in phase 6.)
   3. Map projects (and optionally components) to repos.
   4. Fill the allowlist.
   5. Set the status names.
 
-### 10. Delivery: one path from a run to its surface (DRAFT, 2026-12-04)
+### 10. Delivery: one path from a run to its surface (proposed in #529)
 
 **Problem.** "Where does this run's output go?" is answered in at least four places, each with its own Slack special case:
 
@@ -317,7 +326,7 @@ There are also two posting systems: `NotifierTransport` for the workflows with `
   | Slack, "review PR #12" | the PR | the Slack thread |
   | Slack, a question or explore with no issue | the Slack thread | (same) |
   | a Jira ticket (a mention, or a build in phase 2) | the ticket; a PR it opens is an artefact §8 links back | (same) |
-  | a Jira ticket, "review PR #12" | the PR | the ticket |
+  | a Jira ticket, "review PR #12" (later: no phase enables this yet) | the PR | the ticket |
 
   Today these are conflated. A Slack review passes no thread trigger id, so it keys on the PR (correctly), but its thread hears only the dispatcher's "Starting… / completed" messages; `slack.answer` and `slack.explore` pass the thread as both. The resolver takes both, and the run stores both.
 - **One resolver.** `transportFor(subject)` returns the subject's `NotifierTransport`, and the requester's transport (when there is one) gets the acknowledgements. Fresh dispatch, resume and admission all call it, and nothing else picks a surface.
@@ -337,7 +346,7 @@ There are also two posting systems: `NotifierTransport` for the workflows with `
 | Conversation memory | none | the bot's messages are recorded into the thread's chat history | none | inside `SlackTransport` |
 | An expired queued run | rewrite the queued ack in place (no new notification) | post a new message | rewrite in place | a declared expiry behaviour (today an `if slack` in `admission.ts`) |
 
-The table test pins each row per surface, so the refactor can't settle on a lowest common denominator. *What* to say stays outside §10: Slack's dispatcher "Starting… / completed" messages, and the mention-reply handler (see Open questions).
+The table test pins each row per surface, so the refactor can't settle on a lowest common denominator. *What* to say stays outside §10: Slack's dispatcher "Starting… / completed" messages, and the reply to a mention (§10a).
 
 **Not part of this.**
 
@@ -351,19 +360,35 @@ The table test pins each row per surface, so the refactor can't settle on a lowe
 1. A refactor with **no behaviour change for GitHub or Slack**. A table test pins each subject kind through fresh dispatch, queued-then-admitted, expiry and restart-resume.
 2. Jira is then one `JiraTransport` (the §7 component), reached through the same resolver.
 
-The overlap with #519 and #525 is the same files (`index.ts`, `admission.ts`, `resume.ts`, `dispatcher.ts`), so this starts once both have merged.
+This is phase 1c-0b. The overlap with #519 and #525 is the same files (`index.ts`, `admission.ts`, `resume.ts`, `dispatcher.ts`), so it starts once both have merged.
+
+### 10a. One reply process for mentions on GitHub and Jira (proposed in #529)
+
+**This changes GitHub workflows.** Two skills and two workflow files change; what GitHub shows should not.
+
+- **Today.** A mention on a GitHub issue runs `issue-comment` (on a PR, `pr-comment`), and its agent posts its own reply through GitHub tools. `answer` works differently: its agent returns its reply and the harness posts it (`on_success: "{{answerResult}}"`), which is how the same `answer` reaches a GitHub issue or a Slack thread. A Jira run can't post for itself, since the sandbox gets no Jira credentials.
+- **Proposed.** `issue-comment` and `pr-comment` follow `answer`: the skill makes its final message the reply and doesn't post it, and the workflow posts it through the subject's transport. GitHub and Jira mentions then share one process.
+  - GitHub runs keep `issues-write`, so labelling, closing and reopening stay with the agent.
+  - On Jira the reply is all there is, until actions arrive through the phase-4 pattern (structured output the harness applies).
+- **To confirm before building:** that a comment posted by the harness shows the same author as one the agent posts.
+- **Choices this makes explicit:**
+  - an empty final message posts nothing;
+  - whether a failed run posts an `on_failure` note (today it posts nothing).
+- **Slack chat stays separate,** deliberately. Slack is a conversation surface whose memory is a session; a GitHub issue or Jira ticket keeps its memory in its comment thread. So a Jira mention needs no chat session: the ticket's latest comments are its context.
+- **How it lands.** Phase 1c-0a. It touches no file #519 or #525 changes, so it isn't blocked, and it is the next piece of work.
 
 ## Phasing (one PR each)
 
-**Design §1–§10 are *components*; Phasing 1a–6 (with 1c-0) are *PRs*** — one phase pulls from
-several §-sections, so "§2" is a slice of Phase 1, **not** "Phase 2". The
-original "Phase 1" bundled the whole reply-only path into one PR; it's split
-below, and the ✅/⬜ markers track which phase has landed.
+**Design §1–§10a are *components*; phases 1a–6 (including 1c-0a and 1c-0b) are *PRs*.** One phase pulls from several sections, so "§2" is a slice of phase 1, not "phase 2". The original phase 1 bundled the whole reply-only path into one PR; it's split below. ✅ means merged. ⬜ means not merged, whether or not a PR exists.
 
 - **1a. Foundations** — client (§3), ADF, config (§1). ✅ **#517 (merged).**
-- **1b. Webhook registration (§2)** — the pure reconcile + `lastlight jira webhook sync|status` CLI. Independent tooling; registers/reconciles the admin webhook from config. ✅ **#528** — a draft, to merge together with 1c. Its help warns not to `sync` until 1c mounts `/webhooks/jira` — **1c removes that warning** (CLI help, `lastlight-jira` usage, `default.yaml`, and the core help test).
-- **1c-0. One delivery path (§10).** DRAFT. The subject + `transportFor` refactor, GitHub and Slack only, no behaviour change. **Depends on #519 and #525 merging** (same files). ⬜
-- **1c. Inbound reply path** — connector (§4) + the `/webhooks/jira` route + router branch (§5) + the `answer` route and the shared subject reply process + a `JiraTransport` reached through §10's resolver, so replies land on the ticket, including after a queue or a restart. **Depends on 1c-0.** `answer` already tolerates a missing issue number, so this does **not** depend on §6. Jira is modelled on GitHub rather than Slack, without copying it: a ticket, like an issue, is a subject whose comments notify watchers, where Slack messages are cheap. It isn't GitHub either (the sandbox gets no Jira credentials), and earlier drafts leaned on Slack only because Slack was the first surface with no issue number. So a mention that asks or discusses (`chat` / `question` / `status`) gets one reply from the shared subject reply process (`issue-comment` returning its reply; see Open questions), with the ticket's text and latest comments as its context; the trigger label runs `answer`, as a newly opened question issue does (its "Researching…" comment, then the answer). Any other ask from Jira gets a "not available from Jira yet" comment; no dispatcher "Starting…" comment. ⬜
+- **1b. Webhook registration (§2).** The pure reconcile and the `lastlight jira webhook sync|status` CLI: independent tooling that registers and reconciles the admin webhook from config. ⬜ Proposed; implemented in #528 (a draft), to merge together with 1c. Its help warns not to `sync` until 1c mounts `/webhooks/jira`, and 1c removes that warning (CLI help, `lastlight-jira` usage, `default.yaml`, and the core help test).
+- **1c-0a. One reply process (§10a).** `issue-comment` and `pr-comment` return their reply for the harness to post, as `answer` does. A GitHub-only change, not blocked: the next piece of work. ⬜
+- **1c-0b. One delivery path (§10).** The subject and `transportFor` refactor, GitHub and Slack only, no behaviour change. Depends on #519 and #525 merging (same files). ⬜
+- **1c. Inbound reply path.** ⬜
+  - **Scope:** the connector (§4), the `/webhooks/jira` route, the router branch (§5), and a `JiraTransport` reached through §10's resolver, so replies land on the ticket, including after a queue or a restart. A mention that asks or discusses (`chat` / `question` / `status`) gets one reply from the shared reply process (§10a), with the ticket's text and latest comments as its context. The trigger label runs `answer`, as a newly opened question issue does (its "Researching…" comment, then the answer). Any other ask gets a "not available from Jira yet" comment, and there's no dispatcher "Starting…" comment.
+  - **Depends on:** 1c-0a and 1c-0b. Not on §6: `answer` already tolerates a missing issue number, and the reply process gets the ticket as its context.
+  - **Why this shape:** Jira is modelled on GitHub rather than Slack, without copying it. A ticket, like an issue, is a subject whose comments notify watchers, while Slack messages are cheap. It isn't GitHub either (the sandbox gets no Jira credentials). Earlier drafts leaned on Slack only because Slack was the first surface with no issue number.
 - **2. Runs without an issue number (§6).** Subject, enrichment, naming, prompts, and approval / reply resume through `resumeSimpleRun`. Then turn on `build` and `explore` from Jira (`explore` moved here from 1c: its reply-gate resume and restart poster are Slack-only today, and with no issue its publish step creates a GitHub issue, which a Jira run must not). Slack benefits too. **Depends on the §6 groundwork (#525 + #519) landing first.** ⬜
 - **3. Notifier and lifecycle.** The `JiraTransport` checklist, re-attach on resume, and §8. ⬜
 - **4. Jira triage.** `routes.jira.ticket_labeled` defaults to a triage variant whose agent returns a structured verdict. The harness applies that verdict as Jira labels and a comment, so the sandbox still gets no Jira credentials. Until this phase lands, `ticket_labeled` defaults to `answer`, which assesses the ticket and replies. ⬜
@@ -376,6 +401,10 @@ below, and the ✅/⬜ markers track which phase has landed.
 - [ ] Events from non-allowlisted accounts, from the bot's own account, and from unmapped projects are dropped with a log line. An empty allowlist triggers nothing.
 - [ ] Adding the trigger label starts exactly one run keyed `jira:{site}:{KEY}`. Re-labelling while that run is active starts no second run.
 - [ ] An allowlisted "@last-light what does X do?" comment is answered on the ticket.
+- [ ] In 1c, any other ask from a ticket (build, explore, review…) gets one "not available from Jira yet" comment.
+- [ ] A Jira run that is queued at the concurrency cap, or caught by a restart, still replies on its ticket.
+- [ ] A mention on a GitHub issue or PR still gets exactly one reply from the bot, now posted by the harness (1c-0a).
+- [ ] Every subject kind delivers through `transportFor` on fresh dispatch, queued-then-admitted, expiry and restart-resume, with GitHub and Slack behaviour unchanged (1c-0b).
 - [ ] "@last-light build this" opens a PR in the mapped repo:
   - its branch is `lastlight/jira-…` and its title includes the key;
   - its body links the ticket;
@@ -404,7 +433,10 @@ Tests check mechanism, not prompt wording.
   - pending gates are checked before classification;
   - approve carries the `workflowRunId`;
   - the hold gate applies to Jira;
-  - the disabled-workflow reply.
+  - the disabled-workflow reply;
+  - a ticket ask with no 1c route gets the "not available from Jira yet" reply.
+- **Reply process (§10a):** `issue-comment` / `pr-comment` output is posted once by the harness; an empty final message posts nothing; a failed run behaves as decided.
+- **Delivery (§10):** the table test, with each subject kind through fresh dispatch, queued-then-admitted, expiry and restart-resume; `transportFor` for each subject and requester; each row of the per-surface behaviours table.
 - **Dispatch and resume:**
   - the build path accepts a Jira subject;
   - approval resume through `resumeSimpleRun` for `jira:` and `slack:` triggers (a regression test for Slack);
@@ -439,9 +471,4 @@ Tests check mechanism, not prompt wording.
 - Should closing the ticket in Jira cancel an active run? (Proposed: no in v1, just log it.)
 - Should Jira priority or issue type feed triage? (Proposed: pass them into the triage context, nothing more.)
 - How should the bot be mentioned: a real Jira user mention (an ADF mention node with the bot's accountId), a plain-text prefix, or both? (Proposed: accept both.)
-- **How does a mention get its one reply (§10)?** Proposed: one reply process for every subject surface (GitHub and Jira), posted by the harness through the subject's transport.
-  - **Today** GitHub's `issue-comment` / `pr-comment` agents post their own reply through GitHub tools, while `answer`'s agent returns its reply and the harness posts it (`on_success: "{{answerResult}}"`), on GitHub and Slack alike. A Jira run can't post for itself (the sandbox gets no Jira credentials).
-  - **Proposed:** `issue-comment` and `pr-comment` follow `answer`: the skill makes its final message the reply and doesn't post it, and the workflow posts it through the subject's transport. That unifies the process rather than changing what GitHub sees: still one comment from the bot (to confirm: the harness and the agent post under the same author). GitHub runs keep `issues-write`, so labelling, closing and reopening stay with the agent. On Jira the reply is all there is until actions arrive through the phase-4 pattern (structured output the harness applies).
-  - **Choices this makes explicit:** an empty final message posts nothing; whether a failed run posts an `on_failure` note (today it posts nothing).
-  - **Slack chat stays separate**, deliberately: a conversation surface whose memory is a session, where a subject surface's memory is its comment thread. So a Jira mention needs no chat session; the ticket's latest comments are its context.
 - Is one Jira site per instance enough? (Proposed: yes for v1. The `site` is already in the trigger id, so more than one can come later.)
