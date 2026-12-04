@@ -280,6 +280,14 @@ src/
                         with no core edit — the router's getWorkflowByIntent
                         fallback routes it. `lastlight fork classifier` forks
                         the base prompt. (issue #164)
+    jira/               Jira Cloud connector (#501). client.ts (REST client,
+                        incl. admin-webhook CRUD), webhook-reconcile.ts (PURE:
+                        config → desired webhook, diffed against Jira's list —
+                        identity is the url), webhook-sync.ts (the executor +
+                        credential choice), jira-cli.ts (the `lastlight-jira`
+                        bin that `lastlight jira webhook sync|status` runs in
+                        the agent container, as `server db` runs
+                        `lastlight-state`).
   workflows/            See src/workflows/CLAUDE.md for the full runner
                         story. Loads YAML definitions and executes them as
                         a DAG (a workflow declaring no `depends_on` gets a

@@ -122,7 +122,11 @@ export interface JiraConfig {
   allowedAccountIds: string[];
   projects: Record<string, JiraProjectMapping>;
   transitions: { started?: string; prOpened?: string; merged?: string };
-  webhook: { url: string | null; autoSync: boolean };
+  /**
+   * The webhook `lastlight jira webhook sync` manages — the one at `url` (its
+   * identity). `name` is only used on create. Both set, or neither.
+   */
+  webhook: { url: string | null; name: string | null };
 }
 
 /** The weekly Slack repo digest. Operator-only — see {@link RuntimeConfig.digest}. */
@@ -1232,6 +1236,28 @@ export function loadConfig(): LastLightConfig {
           throw new Error("jira.enabled requires JIRA_EMAIL and JIRA_API_TOKEN");
         }
         if (!webhookSecret) throw new Error("jira.enabled requires JIRA_WEBHOOK_SECRET");
+        // A url needs a name (what sync creates it as) — fail here rather than at
+        // the first sync. No url at all is fine: no managed webhook.
+        const { url: webhookUrl, name: webhookName } = fileCfg.jira.webhook;
+        if (webhookUrl) {
+          if (!webhookName) {
+            throw new Error("jira.webhook.url is set, so jira.webhook.name is required too");
+          }
+          let parsed: URL;
+          try {
+            parsed = new URL(webhookUrl);
+          } catch {
+            throw new Error(`jira.webhook.url is not a valid URL: ${webhookUrl}`);
+          }
+          if (parsed.protocol !== "https:") {
+            throw new Error(`jira.webhook.url must be https: ${webhookUrl}`);
+          }
+          // The server routes strictly, so `…/jira/` 404s every delivery — and
+          // sync treats config as the truth, so status would read "in sync".
+          if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) {
+            throw new Error(`jira.webhook.url must not end with "/": ${webhookUrl}`);
+          }
+        }
         return {
           siteUrl: siteUrl.replace(/\/+$/, ""),
           // Optional — only a scoped token needs the gateway base. A classic
@@ -1358,7 +1384,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     allowedAccountIds: string[];
     projects: Record<string, JiraProjectMapping>;
     transitions: { started?: string; prOpened?: string; merged?: string };
-    webhook: { url: string | null; autoSync: boolean };
+    webhook: { url: string | null; name: string | null };
   };
   teamVisibility: TeamVisibilityConfig;
   repoConfig: RepoConfigPolicy;
@@ -1767,8 +1793,19 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
       typeof jiraWebhookRaw.url === "string" && jiraWebhookRaw.url.trim()
         ? jiraWebhookRaw.url.trim()
         : null,
-    autoSync: jiraWebhookRaw.autoSync === true,
+    name:
+      typeof jiraWebhookRaw.name === "string" && jiraWebhookRaw.name.trim()
+        ? jiraWebhookRaw.name.trim()
+        : null,
   };
+  // `autoSync` shipped inert in #517 and was removed (it would need a stored
+  // admin credential); warn if an overlay still sets it.
+  if (jiraWebhookRaw.autoSync !== undefined) {
+    log.warn("jira.webhook.autoSync is not yet implemented and is ignored", {
+      detail:
+        "reconcile the webhook with `lastlight jira webhook sync` instead — remove the key from your overlay",
+    });
+  }
 
   const digestRaw = isPlainObject(raw.digest) ? raw.digest : {};
   const digest: DigestConfig = {

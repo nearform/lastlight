@@ -5,7 +5,8 @@
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "lastlight-state": "dist/state/state-cli.js"
+    "lastlight-state": "dist/state/state-cli.js",
+    "lastlight-jira": "dist/engine/jira/jira-cli.js"
   },
   "exports": {
     ".": "./dist/index.js",

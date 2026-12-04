@@ -141,6 +141,21 @@ describe("JiraClient admin webhooks", () => {
   });
 });
 
+describe("JiraClient listWebhooks — response shape", () => {
+  it("a non-list response fails with a clear message, not deep inside the reconcile", async () => {
+    const f = stubFetch([{ json: { values: [] } }]);
+    await expect(new JiraClient(CREDS, { fetch: f.impl }).listWebhooks()).rejects.toThrow(
+      "Jira's webhook list wasn't a list (got object)",
+    );
+  });
+
+  it("an entry with no url is kept with url \"\" instead of crashing later", async () => {
+    const f = stubFetch([{ json: [{ name: "odd", id: 5 }, { name: "ok", url: "https://x/hook", id: 6 }] }]);
+    const list = await new JiraClient(CREDS, { fetch: f.impl }).listWebhooks();
+    expect(list.map((w) => w.url)).toEqual(["", "https://x/hook"]);
+  });
+});
+
 describe("JiraClient error + rate-limit handling", () => {
   it("throws JiraApiError on a non-2xx", async () => {
     const f = stubFetch([{ status: 404, json: { message: "no" } }]);
