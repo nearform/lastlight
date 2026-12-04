@@ -211,10 +211,10 @@ Add a `jira` branch to the router modelled on the Slack one (`router.ts:1014-139
 - **Pending gates are checked first, before classification.**
   - A pending reply gate is looked up with `getPendingReplyGateByTrigger(triggerId)`, as in `router.ts:1029`. A match routes the comment as the gate's answer.
   - Otherwise an `approve` / `reject` comment is looked up with `getPendingByTrigger(triggerId)` and routed to the approval handler **with the `workflowRunId`**.
-- In 1c there are no gates to check (only `answer` and `chat` are reachable); they arrive with phase 2.
+- In 1c there are no gates to check: only `answer` and the shared subject reply process (Open questions) are reachable. Gates arrive with phase 2.
 - If no gate is pending:
   - `ticket.labeled` goes to `routes.jira.ticket_labeled`.
-  - `ticket.comment` goes through `classifyComment` to build / answer / explore / approve / reject / chat, mapped through `routes.jira.*`.
+  - `ticket.comment` goes through `classifyComment`, mapped through `routes.jira.*`. `chat`, `question` and `status` all go to the shared subject reply process, as on a GitHub issue; Jira has no chat mode. Build / explore / approve / reject arrive with phase 2.
 - **Hold gate** (`router.ts:248`): extend it to Jira. A `hold` label on the *ticket* stops Jira-started work, just as the hold label on a GitHub issue does.
 - **Disabled-workflow reply** (`dispatcher.ts:244`): Jira gets the reply, the same as Slack.
 - **Ack reaction** (`dispatcher.ts:727`): this stays GitHub-only. Jira has no reactions API worth using.
