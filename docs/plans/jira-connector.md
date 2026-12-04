@@ -139,7 +139,7 @@ This was expected to be the hard part. Choosing admin webhooks over OAuth makes 
 - **The admin running `sync` needs site admin** (unavoidable for admin webhooks) but only briefly: a short-lived classic token is enough, supplied at the prompt and never stored. `sync` only ever touches the webhook at this deployment's url.
 - **Pick a distinctive webhook name** (e.g. `lastlight:<deployment>`) — `status` flags other webhooks with the same name.
 
-**Fallback when nobody has site admin:** a Jira Automation rule ("When: issue created/updated/commented → Send web request") posting to the same endpoint with an `X-Lastlight-Secret` header. A project admin can set this up. The connector accepts either form of authentication. The www setup page documents both.
+**Fallback when nobody has site admin (phase 6, not built yet):** a Jira Automation rule ("When: issue created/updated/commented → Send web request") posting to the same endpoint with an `X-Lastlight-Secret` header. A project admin can set this up. The connector will accept either form of authentication. An Automation rule doesn't send the webhook payload (no `webhookEvent`, changelog or comment), so this needs a defined body shape the connector can read, not just the header. The www setup page documents both once it lands.
 
 **Verified (December 2026, test board `nearform-test.atlassian.net`, project KAN)** — this resolves both "verify before building" questions (does REST accept `secret`; is `comment_created` rich enough):
 
@@ -180,7 +180,7 @@ Its OAuth, tenant, permission and DB layers are not reused.
 
 Gates, in order:
 
-1. Verify `X-Hub-Signature` (or the Automation header) over the raw body. A missing or bad signature gets a 401.
+1. Verify `X-Hub-Signature` over the raw body. A missing or bad signature gets a 401. (The Automation header joins in phase 6.)
 2. Dedup on `X-Atlassian-Webhook-Identifier`, using a bounded in-memory LRU.
 3. Drop events from the bot's own `accountId`, from accounts not in `allowedAccountIds`, and from unmapped projects. Each drop gets one `info` log line.
 
@@ -211,6 +211,7 @@ Add a `jira` branch to the router modelled on the Slack one (`router.ts:1014-139
 - **Pending gates are checked first, before classification.**
   - A pending reply gate is looked up with `getPendingReplyGateByTrigger(triggerId)`, as in `router.ts:1029`. A match routes the comment as the gate's answer.
   - Otherwise an `approve` / `reject` comment is looked up with `getPendingByTrigger(triggerId)` and routed to the approval handler **with the `workflowRunId`**.
+- In 1c there are no gates to check (only `answer` and `chat` are reachable); they arrive with phase 2.
 - If no gate is pending:
   - `ticket.labeled` goes to `routes.jira.ticket_labeled`.
   - `ticket.comment` goes through `classifyComment` to build / answer / explore / approve / reject / chat, mapped through `routes.jira.*`.
@@ -299,11 +300,12 @@ below, and the ✅/⬜ markers track which phase has landed.
 
 - **1a. Foundations** — client (§3), ADF, config (§1). ✅ **#517 (merged).**
 - **1b. Webhook registration (§2)** — the pure reconcile + `lastlight jira webhook sync|status` CLI. Independent tooling; registers/reconciles the admin webhook from config. ✅ **#528** — a draft, to merge together with 1c. Its help warns not to `sync` until 1c mounts `/webhooks/jira` — **1c removes that warning** (CLI help, `lastlight-jira` usage, `default.yaml`, and the core help test).
-- **1c. Inbound reply path** — connector (§4) + the `/webhooks/jira` route + router branch (§5) + the `answer` / `explore` routes + `jiraPost` so replies land on the ticket. These workflows already tolerate a missing issue number, so this does **not** depend on §6. ⬜
-- **2. Runs without an issue number (§6).** Subject, enrichment, naming, prompts, and approval / reply resume through `resumeSimpleRun`. Then turn on `build` from Jira. Slack benefits too. **Depends on the §6 groundwork (#525 + #519) landing first.** ⬜
+- **1c. Inbound reply path** — connector (§4) + the `/webhooks/jira` route + router branch (§5) + the `answer` and `chat` routes + `jiraPost` so replies land on the ticket. `answer` already tolerates a missing issue number, so this does **not** depend on §6. Jira is modelled on GitHub rather than Slack, without copying it: a ticket, like an issue, is a subject whose comments notify watchers, where Slack messages are cheap. It isn't GitHub either (the sandbox gets no Jira credentials, and there's no `issue-comment` equivalent), and earlier drafts leaned on Slack only because Slack was the first surface with no issue number. So a mention that asks or discusses (`chat` / `question` / `status`) gets one reply from `chat`, as an issue mention gets one `issue-comment` reply; the trigger label runs `answer`, as a newly opened question issue does (its "Researching…" comment, then the answer). `chat` needs a messaging session per ticket and user (`SessionManager`, platform `jira`; no schema change), the ticket's text and latest comments in the message (it has no Jira tools), a Jira variant of the chat prompt that lists only what works from Jira, and the actor type passed through `runChatTurn`. Any other ask from Jira gets a "not available from Jira yet" comment; no dispatcher "Starting…" comment. ⬜
+- **2. Runs without an issue number (§6).** Subject, enrichment, naming, prompts, and approval / reply resume through `resumeSimpleRun`. Then turn on `build` and `explore` from Jira (`explore` moved here from 1c: its reply-gate resume and restart poster are Slack-only today, and with no issue its publish step creates a GitHub issue, which a Jira run must not). Slack benefits too. **Depends on the §6 groundwork (#525 + #519) landing first.** ⬜
 - **3. Notifier and lifecycle.** The `JiraTransport` checklist, re-attach on resume, and §8. ⬜
 - **4. Jira triage.** `routes.jira.ticket_labeled` defaults to a triage variant whose agent returns a structured verdict. The harness applies that verdict as Jira labels and a comment, so the sandbox still gets no Jira credentials. Until this phase lands, `ticket_labeled` defaults to `answer`, which assesses the ticket and replies. ⬜
 - **5. Docs (§9).** ⬜
+- **6. Automation fallback (§2).** For sites where nobody can run `sync`: accept `X-Lastlight-Secret`, define the body an Automation rule sends and teach the connector to read it, and document the rule setup. Verify on the test board. ⬜
 
 ## Acceptance criteria
 
@@ -329,7 +331,7 @@ below, and the ✅/⬜ markers track which phase has landed.
 Tests check mechanism, not prompt wording.
 
 - **Connector:**
-  - HMAC and Automation-header verification;
+  - HMAC verification (and the Automation header, phase 6);
   - delivery-id dedup;
   - label *added* detection from the `changelog`;
   - own-account and allowlist gates;
