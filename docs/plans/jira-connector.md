@@ -343,7 +343,7 @@ The overlap with #519 and #525 is the same files (`index.ts`, `admission.ts`, `r
 
 ## Phasing (one PR each)
 
-**Design §1–§9 are *components*; Phasing 1a–5 are *PRs*** — one phase pulls from
+**Design §1–§10 are *components*; Phasing 1a–6 (with 1c-0) are *PRs*** — one phase pulls from
 several §-sections, so "§2" is a slice of Phase 1, **not** "Phase 2". The
 original "Phase 1" bundled the whole reply-only path into one PR; it's split
 below, and the ✅/⬜ markers track which phase has landed.
