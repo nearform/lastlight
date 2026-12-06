@@ -40,8 +40,15 @@
     {
       "idx": 5,
       "version": "6",
-      "when": 1796118117421,
-      "tag": "0005_curly_fantastic_four",
+      "when": 1796281421715,
+      "tag": "0005_cynical_whistler",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796557308673,
+      "tag": "0006_smart_chronomancer",
       "breakpoints": true
     }
   ]

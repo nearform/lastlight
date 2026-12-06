@@ -1,4 +1,5 @@
 import { drizzle } from "drizzle-orm/libsql";
+import { ChangeSignal } from "./change-signal.js";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { eq } from "drizzle-orm";
 import { fileURLToPath } from "node:url";
@@ -166,6 +167,12 @@ export class StateDb {
    */
   private readonly t: StateTables;
 
+  /**
+   * Emitted after every write the dashboard's live views care about — the
+   * session list (`executions`) and the board (`runs`). See `change-signal.ts`.
+   */
+  readonly changes = new ChangeSignal();
+
   private constructor(
     private readonly _client: StateClient,
     private readonly _dialect: Dialect,
@@ -178,9 +185,9 @@ export class StateDb {
     // ops racing TeamStore's four on this same client — see makeOpSerializer.
     const serialize = makeOpSerializer();
 
-    this.executions = new ExecutionStore(_client);
+    this.executions = new ExecutionStore(_client, this.changes);
     this.approvals = new ApprovalStore(_client);
-    this.runs = new WorkflowRunStore(_client, { approvals: this.approvals, serialize });
+    this.runs = new WorkflowRunStore(_client, { approvals: this.approvals, serialize, signal: this.changes });
     this.users = new UserStore(_client);
     this.teams = new TeamStore(_client, { serialize });
     this.feedback = new FeedbackStore(_client);

@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import type { StateDb } from "#src/state/db.js";
 import { executions } from "#src/state/schema/sqlite.js";
 import { SessionReader } from "#src/admin/sessions.js";
+import { SessionLog } from "#src/session-log.js";
 import { ChatSessionReader } from "#src/admin/chat-session-reader.js";
 import { makeTestDb } from "../helpers/state-db.js";
 
@@ -38,7 +39,7 @@ function writeSandboxSession(sessionId: string): void {
   );
 }
 
-describe("ExecutionStore.repoForSessionId", () => {
+describe("ExecutionStore.sessionById — the repo a session ran against", () => {
   it("resolves a session id to the repo its execution ran against", async () => {
     await db.executions.recordStart({
       id: "e1",
@@ -50,7 +51,7 @@ describe("ExecutionStore.repoForSessionId", () => {
       startedAt: "2026-08-06T10:00:00.000Z",
     });
     await db.executions.recordSessionId("e1", "sess-1");
-    expect(await db.executions.repoForSessionId("sess-1")).toBe("nearform/lastlight");
+    expect((await db.executions.sessionById("sess-1"))?.repo ?? null).toBe("nearform/lastlight");
   });
 
   it("qualifies a BARE repo name from the row's own owner column", async () => {
@@ -76,7 +77,7 @@ describe("ExecutionStore.repoForSessionId", () => {
       workflowRunId: "run-1",
     });
     await db.executions.recordSessionId("e1", "sess-1");
-    expect(await db.executions.repoForSessionId("sess-1")).toBe("nearform/lastlight");
+    expect((await db.executions.sessionById("sess-1"))?.repo ?? null).toBe("nearform/lastlight");
   });
 
   it("splits a qualified repo handed to recordStart rather than storing a second shape", async () => {
@@ -98,7 +99,7 @@ describe("ExecutionStore.repoForSessionId", () => {
       .from(executions)
       .where(eq(executions.id, "e1"));
     expect(row).toEqual({ owner: "nearform", repo: "lastlight" });
-    expect(await db.executions.repoForSessionId("sess-1")).toBe("nearform/lastlight");
+    expect((await db.executions.sessionById("sess-1"))?.repo ?? null).toBe("nearform/lastlight");
   });
 
   it("returns null — not a bare name — when there is no owner to qualify with", async () => {
@@ -114,11 +115,11 @@ describe("ExecutionStore.repoForSessionId", () => {
       startedAt: "2026-08-06T10:00:00.000Z",
     });
     await db.executions.recordSessionId("e1", "sess-1");
-    expect(await db.executions.repoForSessionId("sess-1")).toBeNull();
+    expect((await db.executions.sessionById("sess-1"))?.repo ?? null).toBeNull();
   });
 
   it("returns null for a session with no execution row", async () => {
-    expect(await db.executions.repoForSessionId("unknown")).toBeNull();
+    expect((await db.executions.sessionById("unknown"))?.repo ?? null).toBeNull();
   });
 
   it("returns null when the execution carries no repo (a cron/Slack run)", async () => {
@@ -132,24 +133,40 @@ describe("ExecutionStore.repoForSessionId", () => {
       startedAt: "2026-08-06T10:00:00.000Z",
     });
     await db.executions.recordSessionId("e1", "sess-1");
-    expect(await db.executions.repoForSessionId("sess-1")).toBeNull();
+    expect((await db.executions.sessionById("sess-1"))?.repo ?? null).toBeNull();
   });
 });
 
 describe("SessionReader repo resolution", () => {
-  it("carries the repo from the executions join onto SessionMeta", async () => {
+  it("carries the qualified repo from the ledger onto SessionMeta", async () => {
     writeSandboxSession("sess-1");
-    const reader = new SessionReader(dir, "sandbox", async () => "nearform/lastlight");
-    const meta = await reader.getSessionMeta("sess-1");
-    expect(meta?.repo).toBe("nearform/lastlight");
+    await db.executions.recordStart({
+      id: "e1",
+      triggerType: "webhook",
+      triggerId: "nearform/lastlight#7",
+      skill: "build:architect",
+      owner: "nearform",
+      repo: "lastlight",
+      startedAt: "2026-08-06T10:00:00.000Z",
+    });
+    await db.executions.recordSessionId("e1", "sess-1", "-home-agent-workspace/sess-1.jsonl");
+    const reader = new SessionReader(new SessionLog(dir), db.executions);
+    expect((await reader.getSessionMeta("sess-1"))?.repo).toBe("nearform/lastlight");
   });
 
-  it("reports null — never throws — when no lookup is wired in", async () => {
+  it("reports null — never throws — for a repo-less row", async () => {
     writeSandboxSession("sess-1");
-    const reader = new SessionReader(dir, "sandbox");
-    const meta = await reader.getSessionMeta("sess-1");
+    await db.executions.recordStart({
+      id: "e1",
+      triggerType: "cron",
+      triggerId: "t1",
+      skill: "repo-health",
+      startedAt: "2026-08-06T10:00:00.000Z",
+    });
+    await db.executions.recordSessionId("e1", "sess-1");
+    const reader = new SessionReader(new SessionLog(dir), db.executions);
     // Null means "unfilterable", and the dashboard keeps such rows visible.
-    expect(meta?.repo).toBeNull();
+    expect((await reader.getSessionMeta("sess-1"))?.repo).toBeNull();
   });
 });
 

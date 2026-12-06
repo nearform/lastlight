@@ -45,3 +45,20 @@ describe("runPhase — provisioning throw finishes the ledger row failed", () =>
     expect(await store.executions.shouldRunPhase("build:architect", "trigger-1", "run-1")).toBe("run");
   });
 });
+
+describe("runPhase — the ledger row learns where the transcript is and which model ran", () => {
+  it("passes the agent port's transcript path to recordSessionId and the resolved model to recordStart", async () => {
+    const store = new InMemoryStateStore("run-1");
+    const recordStart = vi.spyOn(store.executions, "recordStart");
+    const recordSessionId = vi.spyOn(store.executions, "recordSessionId");
+    const agent = new FakeAgentPort({ success: true, output: "ok", turns: 1, durationMs: 1, sessionId: "ses-1" });
+    agent.transcriptPathFor = (id) => `-home-agent-workspace/${id}.jsonl`;
+    const deps = { store, agent, liveness: noopLiveness, observability: noopObservability };
+    const config = { sandbox: "none", model: "anthropic/default" } as unknown as ExecutorConfig;
+
+    await runPhase("build", "architect", "task-1", "trigger-1", "p", config, deps, "openai/override", "run-1");
+
+    expect(recordStart).toHaveBeenCalledWith(expect.objectContaining({ model: "openai/override" }));
+    expect(recordSessionId).toHaveBeenCalledWith(expect.any(String), "ses-1", "-home-agent-workspace/ses-1.jsonl");
+  });
+});

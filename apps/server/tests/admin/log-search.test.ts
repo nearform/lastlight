@@ -26,7 +26,7 @@ function makeSessions(opts: {
   read?: (id: string) => Promise<Array<{ index: number; msg: Record<string, unknown> }>>;
 } = {}) {
   return {
-    listSessionIds: vi.fn(() => opts.ids ?? []),
+    listSessions: vi.fn(async () => (opts.ids ?? []).map((id) => ({ id }))),
     read: vi.fn(opts.read ?? (async () => [])),
     getSessionMeta: vi.fn(async () => null),
     exists: vi.fn(() => false),

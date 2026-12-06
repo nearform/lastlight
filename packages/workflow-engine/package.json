@@ -1,6 +1,6 @@
 {
   "name": "lastlight-workflow-engine",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/nearform/lastlight.git",
@@ -37,7 +37,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   }
 }

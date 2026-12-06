@@ -1,4 +1,5 @@
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { emitAfter, type ChangeSignal } from "./change-signal.js";
 import type { ApprovalStore } from "./approval-store.js";
 import type { TriggerActorType } from "./user-store.js";
 import {
@@ -338,11 +339,33 @@ export class WorkflowRunStore {
 
   constructor(
     private client: StateClient,
-    deps: { approvals: ApprovalStore; serialize: OpSerializer },
+    deps: { approvals: ApprovalStore; serialize: OpSerializer; signal?: ChangeSignal },
   ) {
     this.approvals = deps.approvals;
     this.serialize = deps.serialize;
     this.t = tablesOf(client);
+    // Every transition the board shows: a run appearing, moving phase,
+    // pausing, resuming or finishing.
+    if (deps.signal) {
+      emitAfter(this, [
+        "createRun",
+        "appendPhase",
+        "admitRun",
+        "expireQueued",
+        "finishRun",
+        "cancelRun",
+        "setPaused",
+        "restorePaused",
+        "setRunning",
+        "restartRun",
+        "requeue",
+        "requeueRunning",
+        "pauseForApproval",
+        "resolveGateAndResume",
+        "resolveGateAndFail",
+        "resolveReplyGateAndResume",
+      ], deps.signal, "runs");
+    }
   }
 
   /** Add a {@link TerminalRunObserver}. Wired at boot; order is registration order. */

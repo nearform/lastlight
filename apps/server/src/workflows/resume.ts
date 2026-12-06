@@ -5,12 +5,14 @@ import type { ModelConfig, VariantConfig } from "../config/config.js";
 import { runWorkflow, type ApprovalGateConfig, type RunnerCallbacks } from "./runner.js";
 import { getWorkflow } from "./loader.js";
 import {
+  resolveRunBranch,
   restoreRepoRunConfig,
   workflowScopedTaskId,
   type RepoConfigRunRecord,
   type RunRepoConfig,
 } from "./simple.js";
-import { slugify, type TemplateContext } from "./templates.js";
+import { buildAssetIssueKey } from "../state/build-assets.js";
+import { type TemplateContext } from "./templates.js";
 import { harvestFixMarkers } from "../engine/fix-harvest.js";
 import { harvestReviewTriage } from "../engine/review-triage.js";
 import {
@@ -345,14 +347,26 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
   // Reconstruct the template context using the bits we stored on creation +
   // refreshed issue data. taskId/branch/issueDir were saved on the original
   // row, fall back to deterministic defaults if the row is older.
+  // All three fall through the SAME run-naming derivations the fresh dispatch
+  // uses, so a run whose row stored none (older rows) reconstructs the exact
+  // name the executor would have pushed — not a drifted copy. For the no-issue
+  // case that means the run-id suffix (`workflowScopedTaskId` /
+  // `resolveRunBranch` / `buildAssetIssueKey` all share `shortRunId`); resume's
+  // own inline fallbacks used to omit it on the branch and issueDir and so
+  // pointed a legacy resume at `lastlight/<workflow>` while the run lived on
+  // `lastlight/<workflow>-<runId8>`. `resolveRunBranch` pins `stored.branch`
+  // when present, so the name already on the remote still wins.
   const taskId = (stored.taskId as string | undefined) ??
     workflowScopedTaskId(repo, issueNumber, run.workflowName, run.id);
-  const branch = (stored.branch as string | undefined) ??
-    (issueNumber
-      ? `lastlight/${issueNumber}-${slugify(issue.title || `issue-${issueNumber}`)}`
-      : `lastlight/${run.workflowName}`);
+  const { branch } = resolveRunBranch({
+    stored,
+    issueNumber,
+    issueTitle: issue.title,
+    workflowName: run.workflowName,
+    workflowId: run.id,
+  });
   const issueDir = (stored.issueDir as string | undefined)
-    ?? (issueNumber ? `.lastlight/issue-${issueNumber}` : `.lastlight/${run.workflowName}`);
+    ?? `.lastlight/${buildAssetIssueKey(run.workflowName, issueNumber, run.id)}`;
 
   const ctx: TemplateContext = {
     // FIRST, so every field below — the ones resume owns — wins over it. See

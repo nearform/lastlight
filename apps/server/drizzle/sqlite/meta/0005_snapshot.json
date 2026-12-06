@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "7e6acee5-7be6-4552-942c-09e027f952f6",
+  "id": "d0899024-3c31-4130-948b-18596332594e",
   "prevId": "bd7637a5-91fe-4356-a966-bcf1311155e0",
   "tables": {
     "activity_log": {
@@ -484,6 +484,20 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "transcript_path": {
+          "name": "transcript_path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "model": {
+          "name": "model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {
@@ -508,6 +522,20 @@
           "columns": [
             "workflow_run_id",
             "skill"
+          ],
+          "isUnique": false
+        },
+        "idx_executions_session": {
+          "name": "idx_executions_session",
+          "columns": [
+            "session_id"
+          ],
+          "isUnique": false
+        },
+        "idx_executions_started_at": {
+          "name": "idx_executions_started_at",
+          "columns": [
+            "\"started_at\" DESC"
           ],
           "isUnique": false
         }
@@ -1629,13 +1657,6 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
-        },
-        "enqueued_at": {
-          "name": "enqueued_at",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -1700,6 +1721,13 @@
         }
       },
       "idx_cron_runs_name_started": {
+        "columns": {
+          "\"started_at\" DESC": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_executions_started_at": {
         "columns": {
           "\"started_at\" DESC": {
             "isExpression": true

@@ -1,5 +1,5 @@
 {
-  "id": "97a9a4cf-9f8f-4e2c-9136-1ccb97fc2ff2",
+  "id": "1619813f-d4b1-42ba-b59a-f7bcfd2b7785",
   "prevId": "08a00379-89d5-483d-9d27-bd8b75f7f21f",
   "version": "7",
   "dialect": "postgresql",
@@ -482,6 +482,18 @@
           "type": "bigint",
           "primaryKey": false,
           "notNull": false
+        },
+        "transcript_path": {
+          "name": "transcript_path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "model": {
+          "name": "model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -540,6 +552,36 @@
               "expression": "skill",
               "isExpression": false,
               "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_executions_session": {
+          "name": "idx_executions_session",
+          "columns": [
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_executions_started_at": {
+          "name": "idx_executions_started_at",
+          "columns": [
+            {
+              "expression": "started_at",
+              "isExpression": false,
+              "asc": false,
               "nulls": "last"
             }
           ],
@@ -1799,12 +1841,6 @@
         },
         "engine": {
           "name": "engine",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "enqueued_at": {
-          "name": "enqueued_at",
           "type": "text",
           "primaryKey": false,
           "notNull": false

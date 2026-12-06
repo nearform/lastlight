@@ -110,7 +110,13 @@ export interface PhaseOutcome {
 export interface AgentRunOpts {
   taskId?: string;
   githubAccess?: GitSandboxAccess;
-  onSessionId?: (sessionId: string) => void;
+  /**
+   * Called once the run's session id is known. `transcriptPath` is where its
+   * transcript lives, relative to the embedder's sessions dir, when the agent
+   * port writes one — the ledger stores it so a session resolves to its file
+   * without a directory scan.
+   */
+  onSessionId?: (sessionId: string, transcriptPath?: string) => void;
   timeoutSeconds?: number;
   sandboxEnv?: Record<string, string>;
   writeSession?: boolean;
@@ -185,6 +191,8 @@ export interface NewExecution {
   issueNumber?: number;
   startedAt: string;
   workflowRunId?: string;
+  /** The model the phase runs on, as resolved before it starts. */
+  model?: string;
 }
 
 /** The fields the engine records when a phase finishes. */
@@ -237,7 +245,8 @@ export interface ExecutionLedger {
   markLatestAsFailed(dedupKey: string, triggerId: string, reason: string, workflowRunId?: string): Promise<number>;
   recordStart(row: NewExecution): Promise<void>;
   recordFinish(id: string, result: ExecutionFinish): Promise<void>;
-  recordSessionId(id: string, sessionId: string): Promise<void>;
+  /** `transcriptPath` — see {@link AgentRunOpts.onSessionId}. */
+  recordSessionId(id: string, sessionId: string, transcriptPath?: string): Promise<void>;
   recordOutputText(id: string, text: string): Promise<void>;
   /** `repo` is the BARE name and `owner` its account — see {@link NewExecution}. */
   recordSkippedPhase(dedupKey: string, triggerId: string, workflowRunId?: string, repo?: string, owner?: string): Promise<void>;

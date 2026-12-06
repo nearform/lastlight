@@ -210,6 +210,19 @@ describe("validateAssets warns when a PR route loses the gate", () => {
     expect(msg).toContain("pr_scoped: true");
   });
 
+  it("covers jira.review too, in parity with slack.review (#517 review)", () => {
+    // Without `jira.review` in PR_SCOPED_ROUTE_KEYS, an overlay remapping the
+    // Jira review route to a non-`pr_scoped` workflow would lose the warning.
+    const log = captureLogger();
+    write("my-jira-review.yaml", wf("my-jira-review")); // a fork, no key
+
+    validateAssets({ jira: { review: "my-jira-review" } } as never, log);
+
+    const scoped = log.warn.mock.calls.filter((c) => "routeKey" in (c[1] as object));
+    expect(scoped).toHaveLength(1);
+    expect(scoped[0]![1]).toMatchObject({ routeKey: "jira.review", target: "my-jira-review" });
+  });
+
   it("stays quiet when the remapped target declares the key", () => {
     const log = captureLogger();
     write("my-review.yaml", wf("my-review", true));

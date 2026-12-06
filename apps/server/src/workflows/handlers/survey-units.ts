@@ -33,7 +33,7 @@ import { AgenticShim } from "../../engine/event-shim.js";
 import { resolveSessionsDir } from "../../engine/executors/shared.js";
 import { OAUTH_ONLY_PROVIDERS, oauthProviderIdForModel, resolveOAuthApiKey } from "../../engine/oauth.js";
 import { logger } from "../../logging/logger.js";
-import { CHAT_PROJECT_SLUG, projectSlugForCwd } from "../../session-log.js";
+import { CHAT_PROJECT_SLUG, projectSlugForCwd, transcriptRelativePath } from "../../session-log.js";
 import { HOST_READABLE_WORKSPACE, resolveHostRepoDir } from "./host-repo-dir.js";
 
 const log = logger("survey-units");
@@ -595,9 +595,12 @@ function previousBadRequests(prDir: string, phase: string): Set<string> {
 class UnitSurveyTranscript {
   private readonly shim: AgenticShim;
   readonly sessionId = randomUUID();
+  /** Where this transcript lands, relative to the sessions dir — recorded on the ledger row. */
+  readonly transcriptPath: string;
   private opened = false;
 
   constructor(opts: { sessionsDir: string; projectSlug: string; model: string; phase: string; initialPrompt: string }) {
+    this.transcriptPath = transcriptRelativePath(opts.projectSlug, this.sessionId);
     this.shim = new AgenticShim({
       homeDir: opts.sessionsDir,
       projectSlug: opts.projectSlug,
@@ -1209,7 +1212,7 @@ export class SurveyUnitsHandler implements PhaseTypeHandler {
   private async survey(
     phase: PhaseDefinition,
     model: string | undefined,
-    onSessionId: (sessionId: string) => void,
+    onSessionId: (sessionId: string, transcriptPath?: string) => void,
   ): Promise<ExecutionResult> {
     const startedAt = Date.now();
     const repo = String(this.run.ctx.repo ?? this.run.githubAccess.repo);
@@ -1231,7 +1234,7 @@ export class SurveyUnitsHandler implements PhaseTypeHandler {
       if (!transcript) {
         transcript = this.transcript(phase, model ?? "", hostRepoDir, (opening || reason).trim());
         transcript.open();
-        onSessionId(transcript.sessionId);
+        onSessionId(transcript.sessionId, transcript.transcriptPath);
       }
       transcript.say(text);
       await transcript.close({ text, turns, usage: totals, durationMs: Date.now() - startedAt, stopReason: "success" });
@@ -1297,7 +1300,7 @@ export class SurveyUnitsHandler implements PhaseTypeHandler {
 
     transcript = this.transcript(phase, model, hostRepoDir, `${systemPrompt.trimEnd()}\n\n${manifest(units, doc, !!splitPrefix)}`);
     transcript.open();
-    onSessionId(transcript.sessionId);
+    onSessionId(transcript.sessionId, transcript.transcriptPath);
 
     if (units.length === 0) {
       const reasons = (doc.degraded ?? []).map((d) => d.reason).filter((r): r is string => typeof r === "string" && r.length > 0);
