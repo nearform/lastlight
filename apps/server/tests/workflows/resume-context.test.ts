@@ -62,7 +62,7 @@ describe("resumeSimpleRun — the dispatch's template context survives", () => {
     const builtIn = mkdtempSync(join(tmpdir(), "lastlight-resume-ctx-"));
     mkdirSync(join(builtIn, "workflows", "prompts"), { recursive: true });
     writeFileSync(join(builtIn, "workflows", "pr-review.yaml"), YAML);
-    writeFileSync(join(builtIn, "workflows", "prompts", "analysis.md"), "HEAD {{headSha}} · COMMENT {{commentBody}} · REPO {{repo}}");
+    writeFileSync(join(builtIn, "workflows", "prompts", "analysis.md"), "HEAD {{headSha}} · COMMENT {{commentBody}} · REPO {{repo}} · BRANCH {{branch}} · DIR {{issueDir}}");
     configureWorkflowAssets({ builtInRoot: builtIn });
     clearWorkflowCache();
     db = await makeTestDb();
@@ -112,9 +112,47 @@ describe("resumeSimpleRun — the dispatch's template context survives", () => {
 
     expect(mockExecuteAgent).toHaveBeenCalledOnce();
     // `repo` stays the BARE name resume derives — the dispatch's full name
-    // would break every path built from it.
-    expect(mockExecuteAgent.mock.calls[0]![0]).toBe("HEAD abc1234 · COMMENT @bot review please · REPO widgets");
+    // would break every path built from it. `branch`/`issueDir` are the stored
+    // ones verbatim: `resolveRunBranch` pins `stored.branch`, so a resumed run
+    // lands on the name the executor already pushed, never a re-derived one.
+    expect(mockExecuteAgent.mock.calls[0]![0]).toBe(
+      "HEAD abc1234 · COMMENT @bot review please · REPO widgets · BRANCH feature · DIR .lastlight/pr-7",
+    );
     expect((await db.runs.getRun("run-1"))?.status).toBe("succeeded");
+  });
+
+  it("a legacy no-issue row with no stored branch/issueDir reconstructs the run-id-SUFFIXED names", async () => {
+    // Pre-#524 rows didn't persist branch/issueDir, and a no-issue run has no
+    // issue number to key on. Resume must fall through the SAME derivations the
+    // fresh dispatch uses (`resolveRunBranch` / `buildAssetIssueKey`, both
+    // sharing `shortRunId`), not its own inline copy — which omitted the suffix
+    // and pointed the resume at `lastlight/<workflow>` while the run lived on
+    // `lastlight/<workflow>-<runId8>`.
+    await db.runs.createRun({
+      id: "run-legacy-noissue",
+      workflowName: "pr-review",
+      // A Slack-originated no-issue run: owner/repo are empty, issueNumber unset.
+      triggerId: "slack:T1/C1/1700000000.0001",
+      status: "running",
+      currentPhase: "analysis",
+      context: {
+        kind: "agent",
+        // taskId was stored (it always has been); branch + issueDir were NOT.
+        taskId: "pr-review-run-lega",
+        analysisEnabled: "true",
+        headSha: "def5678",
+        commentBody: "@bot review please",
+      },
+      startedAt: new Date().toISOString(),
+    });
+
+    await resumeSimpleRun((await db.runs.getRun("run-legacy-noissue"))!, opts());
+
+    expect(mockExecuteAgent).toHaveBeenCalledOnce();
+    // shortRunId("run-legacy-noissue") === "run-lega".
+    expect(mockExecuteAgent.mock.calls[0]![0]).toContain("BRANCH lastlight/pr-review-run-lega");
+    expect(mockExecuteAgent.mock.calls[0]![0]).toContain("DIR .lastlight/pr-review-run-lega");
+    expect((await db.runs.getRun("run-legacy-noissue"))?.status).toBe("succeeded");
   });
 
   it("restoredDispatchContext keeps the template keys and drops what resume owns", () => {
