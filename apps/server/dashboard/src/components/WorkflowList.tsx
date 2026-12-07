@@ -30,6 +30,7 @@ import {
 import { useVisibleRepos, repoScopeParam } from "../hooks/useVisibleRepos";
 import { timeRangeToSince } from "../lib/timeRange";
 import { repoUrl, issueUrl, runRepoPath } from "../lib/githubLinks";
+import { liveElapsedMs } from "../lib/run-duration";
 import { GhLink } from "./GhLink";
 
 function timeAgo(iso: string): string {
@@ -41,8 +42,9 @@ function timeAgo(iso: string): string {
 }
 
 function elapsed(run: WorkflowRun): string {
-  const end = run.finishedAt ?? run.updatedAt;
-  const secs = Math.floor((new Date(end).getTime() - new Date(run.startedAt).getTime()) / 1000);
+  // Measured from the run's real start (never the enqueue clock), so a requeue
+  // doesn't collapse it — see lib/run-duration.ts (#519).
+  const secs = Math.floor(liveElapsedMs(run) / 1000);
   if (secs < 60) return `${secs}s`;
   const m = Math.floor(secs / 60);
   const s = secs % 60;

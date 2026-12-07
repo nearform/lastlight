@@ -91,6 +91,23 @@ export class ForeignEngineRunError extends Error {
   }
 }
 
+/**
+ * Thrown by the gate-resolution ops when the approval/reply gate is no longer
+ * `pending` — a racing responder (a second approve, or a reject) won the CAS
+ * first. Callers distinguish this expected race from a real failure with
+ * `instanceof`, which is sturdier than matching the message text (#519 review).
+ * The message still contains "not pending" for existing substring assertions.
+ */
+export class ApprovalNotPendingError extends Error {
+  constructor(
+    readonly approvalId: string,
+    kind: "approval" | "reply gate" = "approval",
+  ) {
+    super(`${kind} ${approvalId} is not pending (already resolved?)`);
+    this.name = "ApprovalNotPendingError";
+  }
+}
+
 /** The SQL twin of {@link isOwnedRun}, ANDed into every lifecycle statement. */
 function ownedRunSql({ workflowRuns }: StateTables): SQL {
   return KNOWN_RUN_ENGINES.length
@@ -149,6 +166,14 @@ export interface WorkflowRun {
    */
   restartCount?: number;
   startedAt: string;
+  /**
+   * When the run last entered the admission `queued` state (#519). Re-stamped on
+   * every enqueue (retry, k8s backpressure, approval-at-cap) so the TTL sweep
+   * reads it — NOT `startedAt` — as the queue-wait clock, which is why a requeue
+   * no longer rewrites the run's real start time. Absent for a run that never
+   * queued and for rows predating the column; readers fall back to `startedAt`.
+   */
+  enqueuedAt?: string;
   updatedAt: string;
   finishedAt?: string;
   /**
@@ -429,6 +454,9 @@ export class WorkflowRunStore {
       context: run.context ?? null,
       scratch: run.scratch ?? null,
       startedAt: run.startedAt,
+      // A fresh run created over-cap enters the queue at its start, so the TTL
+      // clock begins there too; a run created `running` has no queue clock yet.
+      enqueuedAt: run.enqueuedAt ?? (run.status === "queued" ? run.startedAt : null),
       updatedAt: now,
       triggeredBy: run.triggeredBy ?? null,
       triggerActorType: run.triggerActorType ?? null,
@@ -911,7 +939,12 @@ export class WorkflowRunStore {
       .select()
       .from(workflowRuns)
       .where(and(eq(workflowRuns.status, "queued"), ownedRunSql(this.t)))
-      .orderBy(asc(workflowRuns.startedAt));
+      // FIFO on the ENQUEUE clock, not the run's start — `admitNext` promotes
+      // `queued[0]`, so ordering by `started_at` (now preserved across requeues)
+      // would let a requeued run with an old start jump ahead of runs queued
+      // earlier. COALESCE falls back to `started_at` for rows predating the
+      // column, matching the pre-split order.
+      .orderBy(asc(sql`COALESCE(${workflowRuns.enqueuedAt}, ${workflowRuns.startedAt})`));
     return rows.map((r) => this.deserialize(r));
   }
 
@@ -1282,21 +1315,38 @@ export class WorkflowRunStore {
   }
 
   /**
-   * Refresh a QUEUED run's enqueue clock to now. Used by boot recovery: a run
-   * that was `queued` when the harness died carries a stale `started_at`, so the
-   * admission TTL sweep would immediately expire it to `cancelled` on the next
-   * tick instead of admitting it. Re-stamping the clock gives it a fresh
-   * `maxQueueWaitMs` window so the AdmissionController admits it normally as
-   * slots free. CAS-guarded on `status = 'queued'`; returns rows changed.
+   * The ONE place a run (re-)enters the admission queue. Always sets `queued`
+   * and RE-STAMPS `enqueuedAt` — the enqueue clock the admission TTL sweep reads
+   * against `maxQueueWaitMs` — so a freshly-queued run gets a full wait window
+   * and no caller has to remember it (forgetting it was the #519 review bug).
+   * It deliberately leaves `startedAt` alone: that is the run's real start, read
+   * for durations and feedback attribution, and re-stamping it here corrupted
+   * both (cliftonc #519 review). CAS-guarded on `fromStatus`, so it's a safe
+   * no-op (0 rows) when the run already moved on. `dbc` lets a caller run it
+   * inside its own transaction.
    */
-  async requeue(id: string): Promise<number> {
+  private async markQueued(
+    id: string,
+    fromStatus: "queued" | "running" | "paused",
+    dbc: StateDbc = this.client,
+  ): Promise<number> {
     const { workflowRuns } = this.t;
     const now = new Date().toISOString();
-    const result = await this.client
+    const result = await dbc
       .update(workflowRuns)
-      .set({ startedAt: now, updatedAt: now })
-      .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, "queued"), ownedRunSql(this.t)));
+      .set({ status: "queued", enqueuedAt: now, updatedAt: now })
+      .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, fromStatus), ownedRunSql(this.t)));
     return changes(result);
+  }
+
+  /**
+   * Refresh a QUEUED run's enqueue clock. Used by boot recovery: a run that was
+   * `queued` when the harness died carries a stale `enqueued_at`, so the
+   * admission TTL sweep would immediately expire it to `cancelled` instead of
+   * admitting it. Returns rows changed.
+   */
+  async requeue(id: string): Promise<number> {
+    return this.markQueued(id, "queued");
   }
 
   /**
@@ -1304,19 +1354,14 @@ export class WorkflowRunStore {
    * enqueue clock. Used by the k8s backend when a pod-create is rejected by the
    * namespace `ResourceQuota` (spec/09-sandbox.md (Concurrency)) — the run isn't failed, it's waiting
    * for capacity, and the AdmissionController promotes it again as slots free.
-   * Re-stamping `started_at` gives it a fresh `maxQueueWaitMs` window so the TTL
-   * sweep doesn't instantly expire a run that had been running for a while.
+   * Re-stamping `enqueued_at` (not `started_at`) gives it a fresh `maxQueueWaitMs`
+   * window so the TTL sweep doesn't instantly expire a run that had been running
+   * for a while, while the run's real start time is preserved.
    * CAS-guarded on `status = 'running'`; returns rows changed (0 = safe no-op,
    * e.g. the run already finished or was cancelled between phases).
    */
   async requeueRunning(id: string): Promise<number> {
-    const { workflowRuns } = this.t;
-    const now = new Date().toISOString();
-    const result = await this.client
-      .update(workflowRuns)
-      .set({ status: "queued", startedAt: now, updatedAt: now })
-      .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, "running"), ownedRunSql(this.t)));
-    return changes(result);
+    return this.markQueued(id, "running");
   }
 
   /**
@@ -1457,13 +1502,41 @@ export class WorkflowRunStore {
         const approval = await this.approvals.getById(approvalId, tx);
         if (!approval) throw new Error(`approval ${approvalId} not found`);
         await this.assertOwned(approval.workflowRunId, tx);
+        // Lose the compare-and-set to any other responder FIRST (a second
+        // approve, or a reject that won the race) — that path still throws.
         const changed = await this.approvals.respond(approvalId, "approved", responder, undefined, tx);
         if (changed !== 1) {
-          throw new Error(`approval ${approvalId} is not pending (already resolved?)`);
+          throw new ApprovalNotPendingError(approvalId);
         }
-        await this.setRunning(approval.workflowRunId, tx);
+        // Won the CAS, so the approval WAS pending — enqueue the run for the
+        // admission controller to promote (it owns the cap and does the resume).
+        // Returns null for a run cancelled while the approval sat pending.
+        if (!(await this.enqueuePausedLocked(approval.workflowRunId, tx))) return null;
         return this.getRun(approval.workflowRunId, tx);
       }),
+    );
+  }
+
+  /**
+   * Move a PAUSED run into the admission queue (via {@link markQueued}, in `tx`).
+   * Returns false when the run is NOT paused — cancelled/ended while the approval
+   * sat pending — so the caller reports it inactive instead of reviving it
+   * (`cancelRun` leaves the approval pending; issue #518 review). The cap and the
+   * actual resume stay with the admission controller (serialized, so an approval
+   * can't overrun `maxWorkflows` — issue #519 review).
+   */
+  private async enqueuePausedLocked(runId: string, tx: StateDbc): Promise<boolean> {
+    return (await this.markQueued(runId, "paused", tx)) === 1;
+  }
+
+  /**
+   * The dashboard variant: the approval is already recorded (the route responds
+   * before this), so just enqueue the paused run for admission. Returns whether
+   * it was enqueued (false = no longer paused). See {@link enqueuePausedLocked}.
+   */
+  async enqueuePausedRun(runId: string): Promise<boolean> {
+    return this.serialize(() =>
+      this.client.transaction((tx) => this.enqueuePausedLocked(runId, tx)),
     );
   }
 
@@ -1484,7 +1557,7 @@ export class WorkflowRunStore {
         await this.assertOwned(approval.workflowRunId, tx);
         const changed = await this.approvals.respond(approvalId, "rejected", responder, reason, tx);
         if (changed !== 1) {
-          throw new Error(`approval ${approvalId} is not pending (already resolved?)`);
+          throw new ApprovalNotPendingError(approvalId);
         }
         await this.flipFinished(
           approval.workflowRunId,
@@ -1509,7 +1582,7 @@ export class WorkflowRunStore {
         await this.assertOwned(runId, tx);
         const changed = await this.approvals.resolveReplyGate(approvalId, replyText, responder, tx);
         if (changed !== 1) {
-          throw new Error(`reply gate ${approvalId} is not pending (already resolved?)`);
+          throw new ApprovalNotPendingError(approvalId, "reply gate");
         }
         await this.mergeScratch(runId, scratchPatch, tx);
         await this.setRunning(runId, tx);
