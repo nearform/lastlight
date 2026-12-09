@@ -132,12 +132,14 @@ This was expected to be the hard part. Choosing admin webhooks over OAuth makes 
      - JQL `project in ("<KEY>", …)` — mapped keys sorted and quoted (a key can be a JQL reserved word, e.g. `GO`);
      - the secret, from `JIRA_WEBHOOK_SECRET`;
   2. lists the existing webhooks and finds ours by url only (normalised). A webhook at that url is ours whatever it's called, so one made by hand in the Jira UI is adopted; nothing at any other url is ever changed;
-  3. creates it (named `jira.webhook.name`), updates it (events, JQL, a missing secret, "Exclude body" ticked in the UI, or a url that matched only after normalising, e.g. a trailing slash — keeping its current name), or deletes duplicates at our url;
-  4. prints the plan before writing, then each write as it lands.
+  3. plans to create it (named `jira.webhook.name`) or update it, keeping its current name. The plan lists what differs (events, JQL, no secret at all, "Exclude body" ticked in the UI, or a url that matched only after normalising, e.g. a trailing slash). It also plans to delete duplicates at our url;
+  4. prints the plan, then asks "Apply these changes? [y/N]" before writing, and prints each write as it lands. `--yes` applies without asking; with no terminal to ask on (a script, or ssh without `-t`) it refuses and points at `--yes`. Verified through `docker compose run`, the way `lastlight` launches it.
+
+  The plan always includes setting the secret from `JIRA_WEBHOOK_SECRET`. Jira never returns the secret, so `sync` can't compare it; instead it always writes it, and says so in the plan, so the overwrite is visible and confirmed rather than silent. There's no "nothing to do" shortcut: a confirmed run always writes the webhook. `sync` never sends an empty secret: it refuses to run when `JIRA_WEBHOOK_SECRET` is empty or only whitespace.
 
   Running it twice gives one webhook. Running it again after adding a project updates the JQL. Changing the url creates a new webhook; the old one must be deleted in Jira by hand (`status` flags one that still has the configured name). A webhook disabled in Jira is reported, never re-enabled.
 
-- `lastlight jira webhook status` reports drift without changing anything — missing, stale events/JQL, an inexact url, an excluded body, no secret, duplicates, or disabled — and exits 3 on drift (`lastlight` passes the exit code through).
+- `lastlight jira webhook status` computes the same plan as `sync` (shared code) and writes nothing. It reports drift — missing, stale events/JQL, an inexact url, an excluded body, no secret, duplicates, or disabled — and exits 3 on drift (`lastlight` passes the exit code through).
 - The JQL is deliberately *not* filtered on the trigger label. Comment-driven runs must work on tickets that don't carry it, and the connector filters cheaply anyway.
 - **`jira.webhook.autoSync` (reconcile at boot) is deferred: the proposal is not to build it in 1b.** Boot only has the scoped runtime token in the container env, which can't manage webhooks, so auto-sync would need a stored admin credential (the constant-admin posture). Keeping it would contradict the default "admin runs it directly, never stored" model, so registration is an explicit operator command. autoSync is a later, opt-in, constant-admin convenience. The inert `jira.webhook.autoSync` key #517 shipped was removed rather than left as a switch that does nothing; an overlay that still sets it gets a "not yet implemented and is ignored" warning at boot. When autoSync is built, remove that warning, and either give it a new key/shape (likely anyway — it'll need its own stored-credential config) or call out in the release notes that a leftover `jira.webhook.autoSync: true` now takes effect.
 
@@ -360,7 +362,7 @@ The table test pins each row per surface, so the refactor can't settle on a lowe
 1. A refactor with **no behaviour change for GitHub or Slack**. A table test pins each subject kind through fresh dispatch, queued-then-admitted, expiry and restart-resume.
 2. Jira is then one `JiraTransport` (the §7 component), reached through the same resolver.
 
-This is phase 1c-0b. The overlap with #519 and #525 is the same files (`index.ts`, `admission.ts`, `resume.ts`, `dispatcher.ts`), so it starts once both have merged.
+This is phase 1c-0b. It touches the same files as #519 and #525 (`index.ts`, `admission.ts`, `resume.ts`, `dispatcher.ts`), so it waited for both; they have now merged.
 
 ### 10a. One reply process for mentions on GitHub and Jira (proposed in #529)
 
@@ -370,21 +372,38 @@ This is phase 1c-0b. The overlap with #519 and #525 is the same files (`index.ts
 - **Proposed.** `issue-comment` and `pr-comment` follow `answer`: the skill makes its final message the reply and doesn't post it, and the workflow posts it through the subject's transport. GitHub and Jira mentions then share one process.
   - GitHub runs keep `issues-write`, so labelling, closing and reopening stay with the agent.
   - On Jira the reply is all there is, until actions arrive through the phase-4 pattern (structured output the harness applies).
-- **To confirm before building:** that a comment posted by the harness shows the same author as one the agent posts.
+- **Condition: GitHub's output doesn't change.** Still a single comment, under the same author as when the agent posted it, pinned by a test.
 - **Choices this makes explicit:**
   - an empty final message posts nothing;
-  - whether a failed run posts an `on_failure` note (today it posts nothing).
+  - a failed run posts a short `on_failure` note, so it never fails silently (today it posts nothing).
 - **Slack chat stays separate,** deliberately. Slack is a conversation surface whose memory is a session; a GitHub issue or Jira ticket keeps its memory in its comment thread. So a Jira mention needs no chat session: the ticket's latest comments are its context.
 - **How it lands.** Phase 1c-0a. It touches no file #519 or #525 changes, so it isn't blocked, and it is the next piece of work.
 
+### 11. Detecting failures that would otherwise be silent
+
+Two credential failures would otherwise look like Jira simply going quiet. Each gets a specific message and a place an operator will see it.
+
+- **The signing secret doesn't match.** Jira never returns the secret (the list API only says `isSigned`), so `sync` and `status` can't tell when the secret in Jira differs from `JIRA_WEBHOOK_SECRET`. Every delivery then fails the signature check and is rejected.
+  - The connector counts deliveries rejected for a missing or bad signature, with the time of the last one.
+  - It logs at `warn` on the first rejection and then at most once every 15 minutes, naming the fix, so a mismatched webhook can't flood the log.
+  - The count is shown in the admin dashboard, from a small endpoint on the server. `status` runs in a one-off container, so it can't see the server's count; it says where to look instead.
+  - The fix: re-run `sync`. Its plan always includes setting the secret from `JIRA_WEBHOOK_SECRET`, and it asks before writing (§2).
+  - Optional extra, proposed for discussion, not part of the base design or of 1b: before writing, `sync` could check that its `JIRA_WEBHOOK_SECRET` matches the running server's (a challenge and response over the CLI's authenticated API, so neither secret is sent) and refuse on a mismatch. That would catch a stale local secret before it overwrites a working one. Without it, the base design relies on the operator confirming the plan, and on the count above to catch a mistake.
+- **Jira rejects the runtime token.** Classic API tokens now expire, and Jira answers an expired, revoked or wrong token (or a wrong `JIRA_EMAIL`) with the same 401, on the site url and the gateway alike (probed on the test board).
+  - `JiraClient` turns a 401 into a typed `JiraAuthError`, so callers can tell it from any other failure.
+  - It's reported as "Jira rejected the runtime token: it may be expired, revoked or wrong. Check `JIRA_EMAIL` and update `JIRA_API_TOKEN`, issuing a new token if necessary, then recreate the container", logged at `error` once and then at most every 15 minutes, never as a per-run failure.
+  - Jira stays best effort (decision 8): runs still don't fail on it.
+
+**How it lands.** The signature count, its dashboard surface and `JiraAuthError` come with the connector in 1c. The confirmation prompt, always setting the secret, and refusing an empty one are changes to 1b's `sync`, in #528.
+
 ## Phasing (one PR each)
 
-**Design §1–§10a are *components*; phases 1a–6 (including 1c-0a and 1c-0b) are *PRs*.** One phase pulls from several sections, so "§2" is a slice of phase 1, not "phase 2". The original phase 1 bundled the whole reply-only path into one PR; it's split below. ✅ means merged. ⬜ means not merged, whether or not a PR exists.
+**Design §1–§11 (with §10a) are *components*; phases 1a–6 (including 1c-0a and 1c-0b) are *PRs*.** One phase pulls from several sections, so "§2" is a slice of phase 1, not "phase 2". The original phase 1 bundled the whole reply-only path into one PR; it's split below. ✅ means merged. ⬜ means not merged, whether or not a PR exists.
 
 - **1a. Foundations** — client (§3), ADF, config (§1). ✅ **#517 (merged).**
 - **1b. Webhook registration (§2).** The pure reconcile and the `lastlight jira webhook sync|status` CLI: independent tooling that registers and reconciles the admin webhook from config. ⬜ Proposed; implemented in #528 (a draft), to merge together with 1c. Its help warns not to `sync` until 1c mounts `/webhooks/jira`, and 1c removes that warning (CLI help, `lastlight-jira` usage, `default.yaml`, and the core help test).
 - **1c-0a. One reply process (§10a).** `issue-comment` and `pr-comment` return their reply for the harness to post, as `answer` does. A GitHub-only change, not blocked: the next piece of work. ⬜
-- **1c-0b. One delivery path (§10).** The subject and `transportFor` refactor, GitHub and Slack only, no behaviour change. Depends on #519 and #525 merging (same files). ⬜
+- **1c-0b. One delivery path (§10).** The subject and `transportFor` refactor, GitHub and Slack only, no behaviour change. It touches the same files as #519 and #525, both now merged. ⬜
 - **1c. Inbound reply path.** ⬜
   - **Scope:** the connector (§4), the `/webhooks/jira` route, the router branch (§5), and a `JiraTransport` reached through §10's resolver, so replies land on the ticket, including after a queue or a restart. A mention that asks or discusses (`chat` / `question` / `status`) gets one reply from the shared reply process (§10a), with the ticket's text and latest comments as its context. The trigger label runs `answer`, as a newly opened question issue does (its "Researching…" comment, then the answer). Any other ask gets a "not available from Jira yet" comment, and there's no dispatcher "Starting…" comment.
   - **Depends on:** 1c-0a and 1c-0b. Not on §6: `answer` already tolerates a missing issue number, and the reply process gets the ticket as its context.
@@ -403,7 +422,7 @@ This is phase 1c-0b. The overlap with #519 and #525 is the same files (`index.ts
 - [ ] An allowlisted "@last-light what does X do?" comment is answered on the ticket.
 - [ ] In 1c, any other ask from a ticket (build, explore, review…) gets one "not available from Jira yet" comment.
 - [ ] A Jira run that is queued at the concurrency cap, or caught by a restart, still replies on its ticket.
-- [ ] A mention on a GitHub issue or PR still gets exactly one reply from the bot, now posted by the harness (1c-0a).
+- [ ] A mention on a GitHub issue or PR still gets exactly one reply from the bot, under the same author, now posted by the harness (1c-0a). A failed run posts a short note.
 - [ ] Every subject kind delivers through `transportFor` on fresh dispatch, queued-then-admitted, expiry and restart-resume, with GitHub and Slack behaviour unchanged (1c-0b).
 - [ ] "@last-light build this" opens a PR in the mapped repo:
   - its branch is `lastlight/jira-…` and its title includes the key;
@@ -415,6 +434,8 @@ This is phase 1c-0b. The overlap with #519 and #525 is the same files (`index.ts
 - [ ] A hold label on the ticket stops Jira-started work.
 - [ ] Running `lastlight jira webhook sync` twice leaves exactly one webhook. After a project is added to config, it updates the JQL. `status` reports drift.
 - [ ] A Jira outage never fails or stalls a run.
+- [ ] Deliveries rejected for a bad signature are counted, logged at `warn` (rate-limited) and shown in the dashboard. Re-running `sync` fixes a mismatch.
+- [ ] A rejected runtime token is reported once (rate-limited) with what to check, not as a per-run failure.
 - [ ] `jira.enabled: false` (the default) mounts no route and makes no Jira API call.
 - [ ] GitHub-issue and Slack flows behave exactly as before. The existing suites pass.
 
@@ -435,7 +456,8 @@ Tests check mechanism, not prompt wording.
   - the hold gate applies to Jira;
   - the disabled-workflow reply;
   - a ticket ask with no 1c route gets the "not available from Jira yet" reply.
-- **Reply process (§10a):** `issue-comment` / `pr-comment` output is posted once by the harness; an empty final message posts nothing; a failed run behaves as decided.
+- **Reply process (§10a):** `issue-comment` / `pr-comment` output is posted once by the harness, under the same author; an empty final message posts nothing; a failed run posts a short note.
+- **Silent failures (§11):** the bad-signature count and its rate-limited warning; a 401 becoming `JiraAuthError`; `sync` always setting the secret and showing it in the plan; refusing an empty or whitespace-only secret; the prompt (yes, no, Enter defaults to no, no terminal refuses, `--yes`).
 - **Delivery (§10):** the table test, with each subject kind through fresh dispatch, queued-then-admitted, expiry and restart-resume; `transportFor` for each subject and requester; each row of the per-surface behaviours table.
 - **Dispatch and resume:**
   - the build path accepts a Jira subject;
@@ -456,7 +478,7 @@ Tests check mechanism, not prompt wording.
 ## Manual verification
 
 1. Run `pnpm dev` behind a tunnel, with a Jira Cloud test site and a scratch repo mapped to a test project.
-2. Run `lastlight jira webhook sync` and confirm one webhook. Run it again and confirm it reports no change.
+2. Run `lastlight jira webhook sync`, confirm the prompt, and check there's one webhook. Run it again and check the plan shows nothing to change except setting the secret.
 3. Walk the acceptance criteria:
    1. label → answer reply;
    2. "@last-light build this" → checklist comment and `In Progress`;
