@@ -99,11 +99,20 @@ describe("runWebhookSync", () => {
     expect(client.updateWebhook.mock.calls[0]![1].url).toBe(WH_URL);
   });
 
-  it("sync is a no-op when already in sync", async () => {
+  it("sync still updates a matching webhook, to set the secret (Jira can't show it to compare)", async () => {
     const { client, res } = await run([ours()], true);
+    expect(res.plan.changed).toEqual([]);
+    expect(client.updateWebhook).toHaveBeenCalledOnce();
+    expect(client.updateWebhook.mock.calls[0][0]).toBe("42");
+    expect(client.updateWebhook.mock.calls[0][1]).toMatchObject({ secret: "s3cr3t" });
     expect(client.createWebhook).not.toHaveBeenCalled();
-    expect(client.updateWebhook).not.toHaveBeenCalled();
     expect(client.deleteWebhook).not.toHaveBeenCalled();
+    expect(res.applied).toBe(true);
+  });
+
+  it("status writes nothing, even though sync would set the secret", async () => {
+    const { client, res } = await run([ours()], false);
+    expect(client.updateWebhook).not.toHaveBeenCalled();
     expect(res.applied).toBe(false);
   });
 });
@@ -132,10 +141,17 @@ describe("runWebhookSync — our webhook has no id", () => {
     expect(res.applied).toBe(false);
   });
 
-  it("no id is fine when nothing needs changing", async () => {
-    const { client, res } = await run([noId()], true);
-    expect(res.plan.action).toBe("noop");
+  it("sync refuses even when nothing else differs — it can't set the secret", async () => {
+    const client = fakeClient([noId()]);
+    await expect(
+      runWebhookSync(jiraConfig(), { apply: true }, { client: client as unknown as JiraClient }),
+    ).rejects.toThrow(/needs an update to set the secret but Jira returned no id/);
     expect(client.updateWebhook).not.toHaveBeenCalled();
+  });
+
+  it("status is fine with no id when nothing differs", async () => {
+    const { res } = await run([noId()], false);
+    expect(res.plan.changed).toEqual([]);
     expect(res.applied).toBe(false);
   });
 });
@@ -162,9 +178,12 @@ describe("runWebhookSync — progress callbacks", () => {
     const client = fakeClient([ours({ events: [] }), dup]);
     const { events, opts } = track(client);
     await runWebhookSync(jiraConfig(), { apply: true, ...opts }, { client: client as unknown as JiraClient });
-    // The enabled+matching dup is kept; the drifted 42 is the duplicate.
+    // The enabled+matching dup is kept (and updated, to set the secret); the
+    // drifted 42 is the duplicate.
     expect(events).toEqual([
-      "plan:noop",
+      "plan:update",
+      "call:updateWebhook",
+      "wrote:update:99",
       "call:deleteWebhook",
       "wrote:delete:42",
     ]);

@@ -175,7 +175,7 @@ export async function runJiraCli(argv: string[]): Promise<number> {
       // The plan before any write, so a failed sync still shows what it meant to do.
       onPlan: (p, desired) => {
         gap();
-        for (const line of renderPlan(p, desired)) out(line);
+        for (const line of renderPlan(p, desired, sub)) out(line);
       },
       // Each write as it lands, so a failure part-way shows what already changed.
       onWrite: (w) => {
@@ -184,10 +184,11 @@ export async function runJiraCli(argv: string[]): Promise<number> {
         out(renderWrite(w));
       },
     });
-    // Only a disabled webhook left: drift `sync` won't fix (report-only), so
-    // don't tell the operator to run it, or that everything's in sync.
-    const onlyDisabled = plan.disabled && plan.action === "noop" && plan.duplicates.length === 0;
     if (sub === "status") {
+      // Only a disabled webhook left: drift `sync` won't fix (report-only), so
+      // don't tell the operator to run it.
+      const onlyDisabled =
+        plan.disabled && plan.action === "update" && plan.changed.length === 0 && plan.duplicates.length === 0;
       gap();
       if (!hasDrift(plan)) {
         out("in sync.");
@@ -202,8 +203,7 @@ export async function runJiraCli(argv: string[]): Promise<number> {
     }
     gap();
     if (applied) out("applied.");
-    else if (onlyDisabled) out("nothing for sync to change — but the webhook is disabled in Jira (see note).");
-    else out("already in sync — nothing to do.");
+    if (plan.disabled) out("the webhook is still disabled in Jira (see note) — sync doesn't re-enable it.");
     return 0;
   } catch (err) {
     gap();

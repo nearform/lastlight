@@ -122,11 +122,12 @@ export async function runWebhookSync(
 
   let applied = false;
   if (opts.apply) {
-    // Refuse before any write: skipping an update we can't address would report
-    // "in sync" while the webhook stays wrong.
+    // Refuse before any write: an existing webhook is always updated (at least
+    // to set the secret), and one with no id can't be addressed.
     if (plan.action === "update" && !plan.id) {
+      const what = plan.changed.length > 0 ? ` (${plan.changed.join(", ")})` : " to set the secret";
       throw new Error(
-        `the webhook at ${desired.url} needs an update (${plan.changed.join(", ")}) but Jira ` +
+        `the webhook at ${desired.url} needs an update${what} but Jira ` +
           "returned no id for it, so it can't be changed — fix or delete it in Jira, then re-run",
       );
     }

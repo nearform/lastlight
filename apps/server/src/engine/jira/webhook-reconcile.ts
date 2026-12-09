@@ -19,13 +19,20 @@ export interface ReportedWebhook {
 }
 
 export interface WebhookPlan {
-  /** What `sync` does to our webhook (the one at the configured url). */
-  action: "create" | "update" | "noop";
+  /**
+   * What `sync` does to our webhook (the one at the configured url). An existing
+   * one is always updated: the secret can't be compared, so `sync` always sets it.
+   */
+  action: "create" | "update";
   /** Our webhook's id (see `webhookId`). */
   id?: string;
   /** Our webhook's current name — an update sends this, so a UI rename stays. */
   name?: string;
-  /** Which fields differ (update only): `"events"`, `"jql"`, `"url"`, `"body"`, `"secret"`. */
+  /**
+   * Which fields can be seen to differ (update only): `"events"`, `"jql"`, `"url"`,
+   * `"body"`, or `"secret"` when the webhook has none at all. Empty ⇒ only the
+   * secret is (re)set — not drift.
+   */
   changed: string[];
   /** Extra webhooks at our url — unambiguously ours, deleted on sync. */
   duplicates: Array<{ id: string; name: string }>;
@@ -45,10 +52,8 @@ export interface WebhookPlan {
 
 /**
  * The desired webhook, from config. `name` is only used on create; the JQL
- * scopes deliveries to the mapped projects. Jira never returns the secret, so a
- * ROTATED `JIRA_WEBHOOK_SECRET` isn't detected (only a missing one, via
- * `isSigned`). Every update re-sends it, so a rotation lands with the next one;
- * with nothing else to change, delete the webhook in Jira and re-sync.
+ * scopes deliveries to the mapped projects. Jira never returns the secret (only
+ * `isSigned`), so `sync` always sets it rather than compare it.
  */
 export function desiredWebhook(args: {
   name: string;
@@ -188,7 +193,7 @@ export function reconcileWebhooks(desired: JiraWebhookSpec, existing: JiraWebhoo
 
   const changed = drift(keep, desired);
   return {
-    action: changed.length > 0 ? "update" : "noop",
+    action: "update",
     id: webhookId(keep),
     name: keep.name,
     changed,
@@ -199,32 +204,42 @@ export function reconcileWebhooks(desired: JiraWebhookSpec, existing: JiraWebhoo
 }
 
 /**
- * Whether Jira doesn't match config — `status`'s exit code. Includes a webhook
- * disabled in Jira (it delivers nothing) even though `sync` won't fix that.
- * Report-only notes (near-misses, same name elsewhere, unmanageable) aren't
- * drift: they're about webhooks that aren't ours to manage.
+ * Whether Jira can be seen not to match config — `status`'s exit code. Includes
+ * a webhook disabled in Jira (it delivers nothing) even though `sync` won't fix
+ * that. Setting the secret isn't drift: `sync` always does it. Report-only notes
+ * (near-misses, same name elsewhere, unmanageable) aren't drift either: they're
+ * about webhooks that aren't ours to manage.
  */
 export function hasDrift(plan: WebhookPlan): boolean {
-  return plan.action !== "noop" || plan.duplicates.length > 0 || plan.disabled;
+  return plan.action === "create" || plan.changed.length > 0 || plan.duplicates.length > 0 || plan.disabled;
 }
 
-/** Human-readable diff lines for the CLI (and, later, the boot log). */
-export function renderPlan(plan: WebhookPlan, desired: JiraWebhookSpec): string[] {
+/**
+ * Human-readable plan lines for the CLI. `status` shows what can be seen to
+ * differ; `sync` shows what it will write, which always includes the secret.
+ */
+export function renderPlan(plan: WebhookPlan, desired: JiraWebhookSpec, mode: "status" | "sync"): string[] {
   const lines: string[] = [];
   if (plan.action === "create") {
     lines.push(`create  ${desired.name}`);
     lines.push(`        url    ${desired.url}`);
     lines.push(`        events ${desired.events.join(", ")}`);
     lines.push(`        jql    ${desired.jql ?? "(none)"}`);
-  } else if (plan.action === "update") {
-    lines.push(`update  ${plan.name ?? desired.name}  (changed: ${plan.changed.join(", ")})`);
+    if (desired.secret) lines.push("        secret from JIRA_WEBHOOK_SECRET");
+  } else if (plan.changed.length === 0 && (mode === "status" || !desired.secret)) {
+    lines.push(`ok      ${plan.name ?? desired.name}  (up to date)`);
+  } else {
+    const what = plan.changed.length > 0 ? `changed: ${plan.changed.join(", ")}` : "nothing else differs";
+    lines.push(`update  ${plan.name ?? desired.name}  (${what})`);
     if (plan.changed.includes("events")) lines.push(`        events → ${desired.events.join(", ")}`);
     if (plan.changed.includes("jql")) lines.push(`        jql    → ${desired.jql ?? "(none)"}`);
     if (plan.changed.includes("url")) lines.push(`        url    → ${desired.url}`);
     if (plan.changed.includes("body")) lines.push("        body   → included (it was excluded, so deliveries were empty)");
-    if (plan.changed.includes("secret")) lines.push("        secret → set from JIRA_WEBHOOK_SECRET (it had none, so deliveries were unsigned)");
-  } else {
-    lines.push(`ok      ${plan.name ?? desired.name}  (up to date)`);
+    if (plan.changed.includes("secret")) {
+      lines.push("        secret → set from JIRA_WEBHOOK_SECRET (it had none, so deliveries were unsigned)");
+    } else if (mode === "sync" && desired.secret) {
+      lines.push("        secret → set from JIRA_WEBHOOK_SECRET (Jira can't show the current one, so sync always sets it)");
+    }
   }
   if (plan.disabled) {
     lines.push(

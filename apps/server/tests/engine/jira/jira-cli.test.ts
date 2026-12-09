@@ -51,7 +51,7 @@ function jira(over: Partial<JiraConfig> = {}): JiraConfig {
 
 function plan(over: Partial<WebhookPlan> = {}): WebhookPlan {
   return {
-    action: "noop",
+    action: "update",
     id: "42",
     name: "ll-test",
     changed: [],
@@ -104,10 +104,12 @@ afterEach(() => {
 });
 
 describe("status — exit codes", () => {
-  it("0 when in sync", async () => {
+  it("0 when in sync — the secret sync always sets isn't drift", async () => {
     returns(plan());
     const { code, text } = await cli("webhook", "status");
     expect(code).toBe(0);
+    expect(text).toMatch(/ok {6}ll-test {2}\(up to date\)/);
+    expect(text).not.toMatch(/secret/);
     expect(text).toMatch(/in sync\./);
   });
 
@@ -145,19 +147,21 @@ describe("sync — exit codes", () => {
     expect(text).toMatch(/applied\./);
   });
 
-  it("0 when there's nothing to do", async () => {
-    returns(plan());
+  it("with nothing else differing, still sets the secret — and the plan says so", async () => {
+    returns(plan(), true);
     const { code, text } = await cli("webhook", "sync");
     expect(code).toBe(0);
-    expect(text).toMatch(/already in sync/);
+    expect(text).toMatch(/update {2}ll-test {2}\(nothing else differs\)/);
+    expect(text).toMatch(/secret → set from JIRA_WEBHOOK_SECRET \(Jira can't show the current one, so sync always sets it\)/);
+    expect(text).toMatch(/applied\./);
   });
 
-  it("0 with only a disabled webhook left, and says so rather than 'in sync'", async () => {
-    returns(plan({ disabled: true }));
+  it("a disabled webhook is still updated, and the output says sync doesn't re-enable it", async () => {
+    returns(plan({ disabled: true }), true);
     const { code, text } = await cli("webhook", "sync");
     expect(code).toBe(0);
-    expect(text).toMatch(/nothing for sync to change — but the webhook is disabled in Jira/);
-    expect(text).not.toMatch(/already in sync/);
+    expect(text).toMatch(/applied\./);
+    expect(text).toMatch(/still disabled in Jira \(see note\) — sync doesn't re-enable it/);
   });
 });
 

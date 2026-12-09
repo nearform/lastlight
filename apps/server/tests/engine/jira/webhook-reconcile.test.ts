@@ -3,6 +3,7 @@ import type { JiraWebhook } from "#src/engine/jira/client.js";
 import {
   desiredWebhook,
   endpointKey,
+  hasDrift,
   normaliseUrl,
   reconcileWebhooks,
   renderPlan,
@@ -60,8 +61,8 @@ describe("desiredWebhook — project order", () => {
 
   it("reordering the overlay's projects is not drift", () => {
     const stored = existing(); // JQL 'project in ("KAN", "OPS")', as a sync would have written
-    expect(reconcileWebhooks(desired({ OPS: {}, KAN: {} }), [stored]).action).toBe("noop");
-    expect(reconcileWebhooks(desired({ KAN: {}, OPS: {} }), [stored]).action).toBe("noop");
+    expect(reconcileWebhooks(desired({ OPS: {}, KAN: {} }), [stored]).changed).toEqual([]);
+    expect(reconcileWebhooks(desired({ KAN: {}, OPS: {} }), [stored]).changed).toEqual([]);
   });
 });
 
@@ -150,9 +151,9 @@ describe("reconcileWebhooks", () => {
     });
   });
 
-  it("noop when the webhook at our url already matches config", () => {
+  it("an existing webhook that matches config is still an update — nothing changed, the secret is set", () => {
     const plan = reconcileWebhooks(desired(), [existing()]);
-    expect(plan.action).toBe("noop");
+    expect(plan.action).toBe("update");
     expect(plan.id).toBe("42");
     expect(plan.name).toBe(NAME);
     expect(plan.changed).toEqual([]);
@@ -170,7 +171,7 @@ describe("reconcileWebhooks", () => {
 
   it("adopts a webhook at our url whatever it's called — a different name isn't drift", () => {
     const plan = reconcileWebhooks(desired(), [existing({ name: "Last Light (made by hand)" })]);
-    expect(plan.action).toBe("noop");
+    expect(plan.changed).toEqual([]);
     expect(plan.id).toBe("42");
     expect(plan.name).toBe("Last Light (made by hand)");
   });
@@ -207,24 +208,24 @@ describe("reconcileWebhooks", () => {
   });
 
   it("host case, a default port and an IDN host in punycode aren't url drift", () => {
-    expect(reconcileWebhooks(desired(), [existing({ url: "https://LL.Example.com:443/webhooks/jira" })]).action).toBe("noop");
+    expect(reconcileWebhooks(desired(), [existing({ url: "https://LL.Example.com:443/webhooks/jira" })]).changed).toEqual([]);
     const idn = desiredWebhook({ name: NAME, url: "https://bücher.example/webhooks/jira", projects: { KAN: {}, OPS: {} }, secret: "s3cr3t" });
     const stored = existing({ url: "https://xn--bcher-kva.example/webhooks/jira" });
-    expect(reconcileWebhooks(idn, [stored]).action).toBe("noop");
+    expect(reconcileWebhooks(idn, [stored]).changed).toEqual([]);
   });
 
   it('"Exclude body" set in the UI is drift — deliveries would be empty', () => {
     const plan = reconcileWebhooks(desired(), [existing({ excludeBody: true })]);
     expect(plan.action).toBe("update");
     expect(plan.changed).toEqual(["body"]);
-    expect(reconcileWebhooks(desired(), [existing({ excludeBody: false })]).action).toBe("noop");
+    expect(reconcileWebhooks(desired(), [existing({ excludeBody: false })]).changed).toEqual([]);
   });
 
   it("events compare set-wise, not order-wise", () => {
     const plan = reconcileWebhooks(desired(), [
       existing({ events: ["comment_created", "jira:issue_updated", "jira:issue_created"] }),
     ]);
-    expect(plan.action).toBe("noop");
+    expect(plan.changed).toEqual([]);
   });
 
   describe("an unsigned webhook (no secret)", () => {
@@ -235,13 +236,13 @@ describe("reconcileWebhooks", () => {
     });
 
     it("isSigned true or absent is not drift", () => {
-      expect(reconcileWebhooks(desired(), [existing({ isSigned: true })]).action).toBe("noop");
-      expect(reconcileWebhooks(desired(), [existing({ isSigned: undefined })]).action).toBe("noop");
+      expect(reconcileWebhooks(desired(), [existing({ isSigned: true })]).changed).toEqual([]);
+      expect(reconcileWebhooks(desired(), [existing({ isSigned: undefined })]).changed).toEqual([]);
     });
 
     it("isn't drift when we have no secret to set", () => {
       const noSecret = desiredWebhook({ name: NAME, url: URL, projects: { KAN: {}, OPS: {} } });
-      expect(reconcileWebhooks(noSecret, [existing({ isSigned: false })]).action).toBe("noop");
+      expect(reconcileWebhooks(noSecret, [existing({ isSigned: false })]).changed).toEqual([]);
     });
 
     it("prefers a signed webhook over an unsigned one at our url", () => {
@@ -249,7 +250,7 @@ describe("reconcileWebhooks", () => {
       const signed = existing({ self: self("8") });
       const plan = reconcileWebhooks(desired(), [unsigned, signed]);
       expect(plan.id).toBe("8");
-      expect(plan.action).toBe("noop");
+      expect(plan.changed).toEqual([]);
       expect(plan.duplicates).toEqual([{ id: "7", name: NAME }]);
     });
   });
@@ -257,7 +258,7 @@ describe("reconcileWebhooks", () => {
   describe("a webhook disabled in Jira (report-only)", () => {
     it("is reported, not treated as an update (sync won't re-enable it)", () => {
       const plan = reconcileWebhooks(desired(), [existing({ enabled: false })]);
-      expect(plan.action).toBe("noop");
+      expect(plan.changed).toEqual([]);
       expect(plan.changed).toEqual([]);
       expect(plan.disabled).toBe(true);
     });
@@ -297,7 +298,7 @@ describe("reconcileWebhooks", () => {
   describe("several webhooks at our url (all ours)", () => {
     it("keeps one and deletes the rest", () => {
       const plan = reconcileWebhooks(desired(), [existing(), existing({ self: self("99") })]);
-      expect(plan.action).toBe("noop");
+      expect(plan.changed).toEqual([]);
       expect(plan.id).toBe("42");
       expect(plan.duplicates).toEqual([{ id: "99", name: NAME }]);
     });
@@ -307,7 +308,7 @@ describe("reconcileWebhooks", () => {
       const good = existing({ self: self("8") });
       const plan = reconcileWebhooks(desired(), [stale, good]);
       // Delete the stale one rather than rewrite it and delete the good one.
-      expect(plan.action).toBe("noop");
+      expect(plan.changed).toEqual([]);
       expect(plan.id).toBe("8");
       expect(plan.duplicates).toEqual([{ id: "7", name: NAME }]);
     });
@@ -370,7 +371,7 @@ describe("reconcileWebhooks", () => {
 
 function plan(over: Partial<WebhookPlan> = {}): WebhookPlan {
   return {
-    action: "noop",
+    action: "update",
     id: "42",
     name: NAME,
     changed: [],
@@ -388,44 +389,75 @@ describe("renderPlan", () => {
   const d = desired();
 
   it("create shows everything the new webhook gets, under the configured name", () => {
-    expect(renderPlan(plan({ action: "create", id: undefined, name: undefined }), d)).toEqual([
+    expect(renderPlan(plan({ action: "create", id: undefined, name: undefined }), d, "status")).toEqual([
       `create  ${NAME}`,
       `        url    ${URL}`,
       "        events jira:issue_created, jira:issue_updated, comment_created",
       '        jql    project in ("KAN", "OPS")',
+      "        secret from JIRA_WEBHOOK_SECRET",
     ]);
   });
 
   it("update names the webhook by its CURRENT name and shows only what changed", () => {
-    const lines = renderPlan(plan({ action: "update", name: "renamed-in-ui", changed: ["jql"] }), d);
+    const lines = renderPlan(plan({ action: "update", name: "renamed-in-ui", changed: ["jql"] }), d, "status");
     expect(lines).toEqual(["update  renamed-in-ui  (changed: jql)", '        jql    → project in ("KAN", "OPS")']);
   });
 
   it("an inexact url shows what it's rewritten to", () => {
-    expect(renderPlan(plan({ action: "update", changed: ["url"] }), d)).toEqual([
+    expect(renderPlan(plan({ action: "update", changed: ["url"] }), d, "status")).toEqual([
       `update  ${NAME}  (changed: url)`,
       `        url    → ${URL}`,
     ]);
   });
 
   it("an excluded body says it'll be included", () => {
-    expect(renderPlan(plan({ action: "update", changed: ["body"] }), d)[1]).toMatch(/^ {8}body {3}→ included/);
+    expect(renderPlan(plan({ action: "update", changed: ["body"] }), d, "status")[1]).toMatch(/^ {8}body {3}→ included/);
   });
 
   it("update lists events and secret when those changed", () => {
-    const lines = renderPlan(plan({ action: "update", changed: ["events", "secret"] }), d);
+    const lines = renderPlan(plan({ action: "update", changed: ["events", "secret"] }), d, "status");
     expect(lines[0]).toBe(`update  ${NAME}  (changed: events, secret)`);
     expect(lines[1]).toMatch(/^ {8}events → jira:issue_created/);
     expect(lines[2]).toMatch(/^ {8}secret → set from JIRA_WEBHOOK_SECRET/);
     expect(lines.join("\n")).not.toMatch(/jql/);
   });
 
-  it("noop says up to date", () => {
-    expect(renderPlan(plan(), d)).toEqual([`ok      ${NAME}  (up to date)`]);
+  it("status: nothing visible differs says up to date", () => {
+    expect(renderPlan(plan(), d, "status")).toEqual([`ok      ${NAME}  (up to date)`]);
+  });
+
+  describe("sync mode always shows the secret being set", () => {
+    it("when nothing else differs", () => {
+      expect(renderPlan(plan(), d, "sync")).toEqual([
+        `update  ${NAME}  (nothing else differs)`,
+        "        secret → set from JIRA_WEBHOOK_SECRET (Jira can't show the current one, so sync always sets it)",
+      ]);
+    });
+
+    it("after the fields that do differ", () => {
+      const lines = renderPlan(plan({ changed: ["jql"] }), d, "sync");
+      expect(lines).toEqual([
+        `update  ${NAME}  (changed: jql)`,
+        '        jql    → project in ("KAN", "OPS")',
+        "        secret → set from JIRA_WEBHOOK_SECRET (Jira can't show the current one, so sync always sets it)",
+      ]);
+    });
+
+    it("once, as the fix, when the webhook had no secret", () => {
+      const lines = renderPlan(plan({ changed: ["secret"] }), d, "sync");
+      expect(lines.filter((l) => l.includes("secret →"))).toEqual([
+        "        secret → set from JIRA_WEBHOOK_SECRET (it had none, so deliveries were unsigned)",
+      ]);
+    });
+
+    it("not at all when there's no secret to set", () => {
+      const noSecret = desiredWebhook({ name: NAME, url: URL, projects: { KAN: {}, OPS: {} } });
+      expect(renderPlan(plan(), noSecret, "sync")).toEqual([`ok      ${NAME}  (up to date)`]);
+    });
   });
 
   it("disabled adds a note that sync won't re-enable it", () => {
-    const lines = renderPlan(plan({ disabled: true }), d);
+    const lines = renderPlan(plan({ disabled: true }), d, "status");
     expect(lines[1]).toMatch(/^note {4}".*" is DISABLED in Jira .*sync won't re-enable it\.$/);
   });
 
@@ -438,6 +470,7 @@ describe("renderPlan", () => {
         sameNameElsewhere: [{ name: NAME, url: "https://old.example.com/webhooks/jira" }],
       }),
       d,
+      "status",
     );
     expect(lines).toHaveLength(6);
     expect(lines[1]).toBe("delete  duplicate a at this url (id 7)");
@@ -447,5 +480,21 @@ describe("renderPlan", () => {
     expect(lines[5]).toMatch(/^note {4}"ll-prod" at https:\/\/old\.example\.com\/webhooks\/jira has the configured name but another url/);
     // It may be another tool's webhook: never an unconditional "delete it".
     expect(lines[5]).toMatch(/if it belongs to another tool, ignore this$/);
+  });
+});
+
+describe("hasDrift — what status counts", () => {
+  it("setting the secret alone is not drift", () => {
+    expect(hasDrift(plan())).toBe(false);
+  });
+
+  it.each([
+    ["a webhook to create", plan({ action: "create", id: undefined })],
+    ["a visible difference", plan({ changed: ["jql"] })],
+    ["no secret at all", plan({ changed: ["secret"] })],
+    ["a duplicate", plan({ duplicates: [{ id: "7", name: NAME }] })],
+    ["a disabled webhook", plan({ disabled: true })],
+  ])("%s is drift", (_l, p) => {
+    expect(hasDrift(p)).toBe(true);
   });
 });
