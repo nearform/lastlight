@@ -651,14 +651,18 @@ required and a missing one fails the boot.
 |---|---|---|
 | `JIRA_SITE_URL` | the site, e.g. `https://acme.atlassian.net` | — |
 | `JIRA_EMAIL` / `JIRA_API_TOKEN` | basic auth for the bot account | — |
-| `JIRA_WEBHOOK_SECRET` | HMAC secret the inbound webhook is signed with | — |
+| `JIRA_WEBHOOK_SECRET` | HMAC secret the inbound webhook is signed with; empty or only whitespace fails the boot. Used as given (not trimmed), like every other secret | — |
 | `JIRA_CLOUD_ID` | gateway cloudId — **only** a scoped token needs it; a classic token uses the site URL | none |
 
 `jira.enabled` gates the `jira` config sub-object; with it off, no
 `/webhooks/jira` route is mounted and no Jira API call is made.
 
 `jira.webhook` is for `lastlight jira webhook sync|status`, which reconciles the
-Jira admin webhook from config. `url` is the webhook's identity (a webhook already
+Jira admin webhook from config. `sync` shows its plan, then asks before writing
+(`--yes` skips the question; with no terminal it refuses). It always sets the
+webhook's secret from `JIRA_WEBHOOK_SECRET`: Jira never returns the secret, so it
+can't be compared. `status` shows the same plan, writes nothing, and never counts
+that secret write as drift. `url` is the webhook's identity (a webhook already
 at that url, even one made by hand, is adopted; nothing at another url is
 touched); `name` is only what a newly created one is called. Set both or neither:
 with Jira enabled, a url without a name, a non-https url, or one ending in `/`

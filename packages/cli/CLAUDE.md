@@ -208,7 +208,8 @@ release→deploy flow see [`docs/RELEASING.md`](../../docs/RELEASING.md) and
 
 ```bash
 lastlight jira webhook status          # report drift against config (no writes); exit 3 on drift
-lastlight jira webhook sync            # create / update / de-duplicate the admin webhook
+lastlight jira webhook sync [--yes]    # show the plan, ask, then create / update / de-duplicate
+                                       # the admin webhook; always sets its secret
 ```
 
 Like `server db`, the work runs inside the agent image (`lastlight-jira`, in core)
@@ -219,6 +220,13 @@ credential the deployment never stores: the operator sets `JIRA_ADMIN_EMAIL` /
 stays out of history) and the CLI forwards them **by name** (`-e NAME`), so the
 value never appears in the args. `sudo -u lastlight -i` clears the environment,
 so set them inside that shell. `jiraWebhookArgv` is pure and unit-tested.
+
+`sync` asks "Apply these changes? [y/N]" in the container; the prompt works because
+`runStepExit` inherits stdio and `compose run` (no `-T`) gives the container a
+terminal. `--yes` is the global boolean flag, forwarded as an argument; with no
+terminal and no `--yes` the bin refuses (exit 2). A decline exits 0. `sync` always
+sets the secret (Jira can't show it to compare), and `status` never counts that
+as drift.
 
 ## Fork built-in assets (`fork-cli.ts`)
 

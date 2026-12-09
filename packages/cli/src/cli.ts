@@ -438,13 +438,18 @@ ${chalk.bold("OAuth")} (host-local — subscription logins for the model provide
 
   jira: `
 ${chalk.bold("Jira")} (host-local — runs inside the agent container)
-  lastlight jira webhook status      Report webhook drift against config (no writes)
-  lastlight jira webhook sync        Reconcile the admin webhook to match config
+  lastlight jira webhook status        Report webhook drift against config (no writes)
+  lastlight jira webhook sync [--yes]  Show the changes, then reconcile the admin
+                                       webhook to match config once confirmed
+
+sync asks before writing; --yes skips the question (needed in a script: with no
+terminal it refuses). It always sets the webhook's secret from JIRA_WEBHOOK_SECRET:
+Jira never shows the current one, so it can't be compared, and status doesn't
+count that as drift.
 
 Which webhook: the one at ${chalk.bold("jira.webhook.url")} — the url is its whole identity.
-sync manages only that one (adopting a webhook made by hand at that url, and
-giving it the secret if it has none) and never touches a webhook at any other
-url. jira.webhook.name is only what a NEW webhook is called; a rename in Jira is
+sync manages only that one (adopting a webhook made by hand at that url) and
+never touches a webhook at any other url. jira.webhook.name is only what a NEW webhook is called; a rename in Jira is
 left alone. Make it distinctive (e.g. lastlight:<deployment>): status flags other
 webhooks with the same name. Changing the url creates a new webhook and leaves
 the old one delivering: delete it in Jira yourself (status can't always tell it

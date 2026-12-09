@@ -30,6 +30,11 @@ The webhook is the one at jira.webhook.url (adopted if made by hand); no other
 is ever changed. The name is only used when creating it. A url change creates a
 new webhook — delete the old one in Jira.
 
+sync shows its plan, then asks before writing; --yes skips the question (needed
+in a script: with no terminal it refuses). It always sets the secret from
+JIRA_WEBHOOK_SECRET, because Jira never shows the current one to compare;
+status doesn't count that as drift.
+
 Webhook management needs a Jira-ADMIN account. Supply a classic admin token as
 JIRA_ADMIN_EMAIL / JIRA_ADMIN_TOKEN (forwarded in by \`lastlight jira webhook\`);
 it falls back to the configured JIRA_* creds only if those are themselves admin.
@@ -39,8 +44,9 @@ Not yet: this release has no /webhooks/jira endpoint (it lands with #501
 phase 1c), so a webhook registered now gets an error back for every Jira event.
 \`status\` is safe to run; hold off on \`sync\` until then.
 
-Exit codes: 0 ok / in sync · 1 Jira call failed · 2 usage or config error ·
-3 \`status\` found drift (scriptable, like \`terraform plan -detailed-exitcode\`).
+Exit codes: 0 ok / in sync / declined · 1 Jira call failed · 2 usage or config
+error, or sync with no terminal and no --yes · 3 \`status\` found drift
+(scriptable, like \`terraform plan -detailed-exitcode\`).
 `;
 
 /** Shown when `jira.webhook.url` is unset — `sync` never guesses an endpoint. */
