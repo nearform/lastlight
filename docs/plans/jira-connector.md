@@ -137,9 +137,11 @@ This was expected to be the hard part. Choosing admin webhooks over OAuth makes 
 
   The plan always includes setting the secret from `JIRA_WEBHOOK_SECRET`. Jira never returns the secret, so `sync` can't compare it; instead it always writes it, and says so in the plan, so the overwrite is visible and confirmed rather than silent. There's no "nothing to do" shortcut: a confirmed run always writes the webhook. `sync` never sends an empty secret: it refuses to run when `JIRA_WEBHOOK_SECRET` is empty or only whitespace.
 
+  Setting the secret is an action, not drift. `status` never counts it, so it exits 0 when nothing it can see differs. Drift is only what `status` can see: events, JQL, url, an excluded body, no secret at all (`isSigned: false`), duplicates, or a disabled webhook.
+
   Running it twice gives one webhook. Running it again after adding a project updates the JQL. Changing the url creates a new webhook; the old one must be deleted in Jira by hand (`status` flags one that still has the configured name). A webhook disabled in Jira is reported, never re-enabled.
 
-- `lastlight jira webhook status` computes the same plan as `sync` (shared code) and writes nothing. It reports drift — missing, stale events/JQL, an inexact url, an excluded body, no secret, duplicates, or disabled — and exits 3 on drift (`lastlight` passes the exit code through).
+- `lastlight jira webhook status` computes the same plan as `sync` (shared code) and writes nothing. It reports drift (missing, stale events/JQL, an inexact url, an excluded body, no secret at all, duplicates, or disabled, but never the secret write `sync` always makes) and exits 3 on drift (`lastlight` passes the exit code through).
 - The JQL is deliberately *not* filtered on the trigger label. Comment-driven runs must work on tickets that don't carry it, and the connector filters cheaply anyway.
 - **`jira.webhook.autoSync` (reconcile at boot) is deferred: the proposal is not to build it in 1b.** Boot only has the scoped runtime token in the container env, which can't manage webhooks, so auto-sync would need a stored admin credential (the constant-admin posture). Keeping it would contradict the default "admin runs it directly, never stored" model, so registration is an explicit operator command. autoSync is a later, opt-in, constant-admin convenience. The inert `jira.webhook.autoSync` key #517 shipped was removed rather than left as a switch that does nothing; an overlay that still sets it gets a "not yet implemented and is ignored" warning at boot. When autoSync is built, remove that warning, and either give it a new key/shape (likely anyway — it'll need its own stored-credential config) or call out in the release notes that a leftover `jira.webhook.autoSync: true` now takes effect.
 
@@ -457,7 +459,7 @@ Tests check mechanism, not prompt wording.
   - the disabled-workflow reply;
   - a ticket ask with no 1c route gets the "not available from Jira yet" reply.
 - **Reply process (§10a):** `issue-comment` / `pr-comment` output is posted once by the harness, under the same author; an empty final message posts nothing; a failed run posts a short note.
-- **Silent failures (§11):** the bad-signature count and its rate-limited warning; a 401 becoming `JiraAuthError`; `sync` always setting the secret and showing it in the plan; refusing an empty or whitespace-only secret; the prompt (yes, no, Enter defaults to no, no terminal refuses, `--yes`).
+- **Silent failures (§11):** the bad-signature count and its rate-limited warning; a 401 becoming `JiraAuthError`; `sync` always setting the secret and showing it in the plan; `status` exiting 0 on a healthy webhook although `sync`'s plan includes the secret; refusing an empty or whitespace-only secret; the prompt (yes, no, Enter defaults to no, no terminal refuses, `--yes`).
 - **Delivery (§10):** the table test, with each subject kind through fresh dispatch, queued-then-admitted, expiry and restart-resume; `transportFor` for each subject and requester; each row of the per-surface behaviours table.
 - **Dispatch and resume:**
   - the build path accepts a Jira subject;
