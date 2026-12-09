@@ -66,26 +66,49 @@ function plan(over: Partial<WebhookPlan> = {}): WebhookPlan {
 
 const DESIRED = { name: "ll-test", url: URL, events: [], jql: "project in (KAN)", secret: "s3cr3t" };
 
-type SyncOpts = { onPlan?: (p: WebhookPlan, d: typeof DESIRED) => void; onWrite?: (w: WebhookWrite) => void };
+type SyncOpts = {
+  apply: boolean;
+  onPlan?: (p: WebhookPlan, d: typeof DESIRED) => void;
+  onWrite?: (w: WebhookWrite) => void;
+  confirm?: (p: WebhookPlan, d: typeof DESIRED) => Promise<boolean>;
+};
 
-/** Like the real executor: report the plan, then each write, then fail (if `fail`) or return. */
+/**
+ * Like the real executor: report the plan, ask (sync only), then each write,
+ * then fail (if `fail`) or return.
+ */
 function returns(p: WebhookPlan, applied = false, writes: WebhookWrite[] = [], fail?: Error): void {
   runWebhookSyncMock.mockImplementation(async (_jira: unknown, opts: SyncOpts) => {
     opts.onPlan?.(p, DESIRED);
+    if (opts.apply && opts.confirm && !(await opts.confirm(p, DESIRED))) {
+      return { plan: p, desired: DESIRED, applied: false, declined: true };
+    }
     for (const w of writes) opts.onWrite?.(w);
     if (fail) throw fail;
     return { plan: p, desired: DESIRED, applied };
   });
 }
 
+/** A terminal that answers `answer` — `sync` tests default to one that says yes. */
+function terminal(answer = "y"): { isTTY: boolean; ask: ReturnType<typeof vi.fn> } {
+  return { isTTY: true, ask: vi.fn(async () => answer) };
+}
+
 async function cli(...argv: string[]): Promise<{ code: number; text: string }> {
+  return cliWith(terminal(), ...argv);
+}
+
+async function cliWith(
+  io: { isTTY: boolean; ask: (q: string) => Promise<string> },
+  ...argv: string[]
+): Promise<{ code: number; text: string }> {
   const chunks: string[] = [];
   const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
     chunks.push(String(chunk));
     return true;
   });
   try {
-    const code = await runJiraCli(argv);
+    const code = await runJiraCli(argv, io);
     return { code, text: chunks.join("") };
   } finally {
     spy.mockRestore();
@@ -402,7 +425,7 @@ describe("dispatch", () => {
   it.each([[[]], [["create"]], [["SYNC"]]])("`webhook %j` ⇒ exit 2", async (rest) => {
     const { code, text } = await cli("webhook", ...rest);
     expect(code).toBe(2);
-    expect(text).toMatch(/Usage: lastlight-jira webhook sync\|status/);
+    expect(text).toMatch(/Usage: lastlight-jira webhook sync \[--yes\] \| status/);
   });
 
   it("no usage error reaches config or Jira", async () => {
@@ -457,6 +480,84 @@ describe("credential choice", () => {
     const { code, text } = await cli("webhook", "sync");
     expect(code).toBe(2);
     expect(text).toMatch(/JIRA_ADMIN_EMAIL is set but JIRA_ADMIN_TOKEN isn't/);
+    expect(runWebhookSyncMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("sync asks before writing", () => {
+  const writes: WebhookWrite[] = [{ op: "update", name: "ll-test", id: "42" }];
+
+  it.each(["y", "Y", "yes", " yes "])("%j applies", async (answer) => {
+    returns(plan({ changed: ["jql"] }), true, writes);
+    const io = terminal(answer);
+    const { code, text } = await cliWith(io, "webhook", "sync");
+    expect(io.ask).toHaveBeenCalledWith("Apply these changes? [y/N] ");
+    expect(code).toBe(0);
+    expect(text).toMatch(/✓ updated ll-test/);
+    expect(text).toMatch(/applied\./);
+  });
+
+  it("shows the plan before asking", async () => {
+    returns(plan({ changed: ["jql"] }), true, writes);
+    const chunks: string[] = [];
+    const io = terminal();
+    io.ask.mockImplementation(async () => {
+      chunks.push("<asked>");
+      return "y";
+    });
+    const spy = vi.spyOn(process.stdout, "write").mockImplementation((c) => (chunks.push(String(c)), true));
+    try {
+      await runJiraCli(["webhook", "sync"], io);
+    } finally {
+      spy.mockRestore();
+    }
+    const text = chunks.join("");
+    expect(text.indexOf("update  ll-test")).toBeLessThan(text.indexOf("<asked>"));
+    expect(text.indexOf("<asked>")).toBeLessThan(text.indexOf("✓ updated"));
+  });
+
+  it.each(["n", "no", "", "maybe"])("%j writes nothing", async (answer) => {
+    returns(plan({ changed: ["jql"] }), true, writes);
+    const { code, text } = await cliWith(terminal(answer), "webhook", "sync");
+    expect(code).toBe(0);
+    expect(text).toMatch(/Not applied — nothing written\./);
+    expect(text).not.toMatch(/✓ updated|applied\./);
+  });
+
+  it("with no terminal, refuses and points at --yes — exit 2, nothing written, never asks", async () => {
+    returns(plan({ changed: ["jql"] }), true, writes);
+    const io = { isTTY: false, ask: vi.fn() };
+    const { code, text } = await cliWith(io, "webhook", "sync");
+    expect(code).toBe(2);
+    expect(text).toMatch(/No terminal to confirm on — re-run with --yes to apply without asking\. Nothing written\./);
+    expect(text).not.toMatch(/✓ updated/);
+    expect(io.ask).not.toHaveBeenCalled();
+  });
+
+  it("--yes applies without asking, even with no terminal", async () => {
+    returns(plan({ changed: ["jql"] }), true, writes);
+    const io = { isTTY: false, ask: vi.fn() };
+    const { code, text } = await cliWith(io, "webhook", "sync", "--yes");
+    expect(code).toBe(0);
+    expect(io.ask).not.toHaveBeenCalled();
+    expect(text).toMatch(/✓ updated ll-test/);
+  });
+
+  it("status never asks", async () => {
+    returns(plan({ changed: ["jql"] }));
+    const io = terminal();
+    await cliWith(io, "webhook", "status");
+    expect(io.ask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["--yes on status", ["webhook", "status", "--yes"]],
+    ["an unknown flag", ["webhook", "sync", "--force"]],
+    ["--yes twice", ["webhook", "sync", "--yes", "--yes"]],
+  ])("%s is a usage error, before config or Jira", async (_l, argv) => {
+    const { code, text } = await cli(...argv);
+    expect(code).toBe(2);
+    expect(text).toMatch(/Usage: lastlight-jira webhook sync \[--yes\] \| status/);
     expect(runWebhookSyncMock).not.toHaveBeenCalled();
   });
 });

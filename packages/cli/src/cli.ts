@@ -1482,6 +1482,7 @@ async function cmdJira(): Promise<void> {
   const { jiraCommand } = await import("./jira-cli.js");
   await jiraCommand(positionals.slice(1), {
     home: typeof flags.home === "string" ? flags.home : undefined,
+    yes: flags.yes === true,
   });
 }
 

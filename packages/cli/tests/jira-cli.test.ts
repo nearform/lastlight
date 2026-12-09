@@ -30,6 +30,11 @@ describe("jiraWebhookArgv", () => {
     expect(argv.some((a) => a.includes("="))).toBe(false);
   });
 
+  it("ends with --yes only when asked", () => {
+    expect(jiraWebhookArgv("sync", true).slice(-2)).toEqual(["sync", "--yes"]);
+    expect(jiraWebhookArgv("sync")).not.toContain("--yes");
+  });
+
   it("carries the invariant flags and the right subcommand", () => {
     for (const sub of ["sync", "status"] as const) {
       const argv = jiraWebhookArgv(sub);
@@ -115,7 +120,47 @@ describe("argument handling", () => {
       (e: { code: number; stderr: string }) => ({ code: e.code, stderr: e.stderr }),
     );
     expect(res.code).toBe(2);
-    expect(res.stderr).toMatch(/Usage: lastlight jira webhook sync\|status/);
+    expect(res.stderr).toMatch(/Usage: lastlight jira webhook sync \[--yes\] \| status/);
+  });
+
+  it("`sync --yes` forwards --yes into the container", async () => {
+    const run = vi.fn(async () => 0);
+    await jiraCommand(["webhook", "sync"], { home: "/srv/ll", yes: true }, run);
+    expect((run.mock.calls[0] as unknown as [string, string, string[]])[2].slice(-3)).toEqual(["webhook", "sync", "--yes"]);
+  });
+
+  it("plain `sync` forwards no --yes, so the bin asks", async () => {
+    const run = vi.fn(async () => 0);
+    await jiraCommand(["webhook", "sync"], { home: "/srv/ll" }, run);
+    expect((run.mock.calls[0] as unknown as [string, string, string[]])[2]).not.toContain("--yes");
+  });
+
+  it("`status --yes` is a usage error — nothing runs", async () => {
+    const run = vi.fn(async () => 0);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await jiraCommand(["webhook", "status"], { home: "/srv/ll", yes: true }, run);
+    expect(run).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(2);
+    err.mockRestore();
+  });
+
+  it("the real CLI hands its --yes flag to the jira command", async () => {
+    // `status --yes` is refused only if cli.ts passes the parsed flag through.
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const { fileURLToPath } = await import("node:url");
+    const { join } = await import("node:path");
+    const root = fileURLToPath(new URL("..", import.meta.url));
+    const res = await promisify(execFile)(
+      process.execPath,
+      [join(root, "node_modules", "tsx", "dist", "cli.mjs"), join(root, "src", "cli.ts"), "jira", "webhook", "status", "--yes", "--home", "/nonexistent"],
+      { env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" } },
+    ).then(
+      () => ({ code: 0, stderr: "" }),
+      (e: { code: number; stderr: string }) => ({ code: e.code, stderr: e.stderr }),
+    );
+    expect(res.code).toBe(2);
+    expect(res.stderr).toMatch(/Usage: lastlight jira webhook sync \[--yes\] \| status/);
   });
 });
 

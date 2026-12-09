@@ -16,7 +16,7 @@ export const JIRA_CLI_PATH = "/app/dist/engine/jira/jira-cli.js";
  * (don't start the egress sidecars), `--entrypoint node` (don't boot the
  * harness), `-e JIRA_ADMIN_*` by name only (value inherited from the host env).
  */
-export function jiraWebhookArgv(sub: "sync" | "status"): string[] {
+export function jiraWebhookArgv(sub: "sync" | "status", yes = false): string[] {
   return [
     "run",
     "--rm",
@@ -31,6 +31,7 @@ export function jiraWebhookArgv(sub: "sync" | "status"): string[] {
     JIRA_CLI_PATH,
     "webhook",
     sub,
+    ...(yes ? ["--yes"] : []),
   ];
 }
 
@@ -41,16 +42,16 @@ export function jiraWebhookArgv(sub: "sync" | "status"): string[] {
  */
 export async function jiraCommand(
   args: string[],
-  opts: ServerOpts,
+  opts: ServerOpts & { yes?: boolean },
   run: typeof composeRunExit = composeRunExit,
 ): Promise<void> {
   const [group, sub, ...extra] = args;
-  if (group !== "webhook" || (sub !== "sync" && sub !== "status") || extra.length > 0) {
-    console.error("Usage: lastlight jira webhook sync|status");
+  if (group !== "webhook" || (sub !== "sync" && sub !== "status") || extra.length > 0 || (opts.yes && sub !== "sync")) {
+    console.error("Usage: lastlight jira webhook sync [--yes] | status");
     process.exitCode = 2;
     return;
   }
   const home = resolveServerHome(opts.home);
   const label = sub === "sync" ? "Reconciling the Jira webhook" : "Checking the Jira webhook";
-  process.exitCode = await run(home, label, jiraWebhookArgv(sub));
+  process.exitCode = await run(home, label, jiraWebhookArgv(sub, opts.yes === true));
 }

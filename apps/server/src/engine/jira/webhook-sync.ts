@@ -73,6 +73,8 @@ export interface WebhookSyncResult {
   plan: WebhookPlan;
   desired: JiraWebhookSpec;
   applied: boolean;
+  /** `confirm` said no, so nothing was written. */
+  declined?: boolean;
 }
 
 /** One write `sync` made, reported as it lands. */
@@ -93,6 +95,8 @@ export async function runWebhookSync(
     onPlan?: (plan: WebhookPlan, desired: JiraWebhookSpec) => void;
     /** Called after each write succeeds, so a mid-way failure shows what landed. */
     onWrite?: (write: WebhookWrite) => void;
+    /** Asked after the plan, before any write; false ⇒ nothing is written. Absent ⇒ apply. */
+    confirm?: (plan: WebhookPlan, desired: JiraWebhookSpec) => Promise<boolean>;
   },
   deps: {
     /** A ready client (tests). Skips credential selection entirely. */
@@ -130,6 +134,9 @@ export async function runWebhookSync(
         `the webhook at ${desired.url} needs an update${what} but Jira ` +
           "returned no id for it, so it can't be changed — fix or delete it in Jira, then re-run",
       );
+    }
+    if (opts.confirm && !(await opts.confirm(plan, desired))) {
+      return { plan, desired, applied: false, declined: true };
     }
     if (plan.action === "create") {
       const created = await client.createWebhook(desired);

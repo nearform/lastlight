@@ -6,6 +6,7 @@
  * may never import core. Writes to stdout: a foreground tool for a human.
  */
 import { realpathSync } from "node:fs";
+import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { JiraApiError } from "./client.js";
 import { hasDrift, renderPlan } from "./webhook-reconcile.js";
@@ -21,8 +22,9 @@ import { loadConfig } from "../../config/config.js";
 const USAGE = `lastlight-jira — Last Light Jira webhook tools
 
 Usage:
-  lastlight-jira webhook status    Report drift against config (no writes)
-  lastlight-jira webhook sync      Reconcile the admin webhook to match config
+  lastlight-jira webhook status        Report drift against config (no writes)
+  lastlight-jira webhook sync [--yes]  Show the changes, then reconcile the admin
+                                       webhook to match config once confirmed
 
 The webhook is the one at jira.webhook.url (adopted if made by hand); no other
 is ever changed. The name is only used when creating it. A url change creates a
@@ -56,6 +58,25 @@ const NO_WEBHOOK_URL = [
 
 /** `status` found drift. 1 and 2 are taken (failure / usage-config). */
 export const EXIT_DRIFT = 3;
+
+/** How `sync` asks before writing — injectable so tests need no terminal. */
+export interface PromptIO {
+  /** Whether there's a terminal to ask on. */
+  isTTY: boolean;
+  ask(question: string): Promise<string>;
+}
+
+const terminalIO: PromptIO = {
+  isTTY: process.stdin.isTTY === true,
+  async ask(question) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return await rl.question(question);
+    } finally {
+      rl.close();
+    }
+  },
+};
 
 /** How much of Jira's error body to show. */
 const ERROR_BODY_MAX = 500;
@@ -111,9 +132,9 @@ function renderWrite(w: WebhookWrite): string {
   return `✓ ${WRITE_VERB[w.op]} ${w.name}${w.id ? ` (id ${w.id})` : ""}`;
 }
 
-export async function runJiraCli(argv: string[]): Promise<number> {
+export async function runJiraCli(argv: string[], io: PromptIO = terminalIO): Promise<number> {
   lastBlank = true;
-  const [command, sub] = argv;
+  const [command, sub, ...flags] = argv;
   if (command === "help" || command === undefined) {
     out(USAGE);
     return command ? 0 : 2;
@@ -123,8 +144,9 @@ export async function runJiraCli(argv: string[]): Promise<number> {
     out(USAGE);
     return 2;
   }
-  if (sub !== "sync" && sub !== "status") {
-    out("Usage: lastlight-jira webhook sync|status");
+  const yes = sub === "sync" && flags.length === 1 && flags[0] === "--yes";
+  if ((sub !== "sync" && sub !== "status") || (flags.length > 0 && !yes)) {
+    out("Usage: lastlight-jira webhook sync [--yes] | status");
     return 2;
   }
 
@@ -169,13 +191,25 @@ export async function runJiraCli(argv: string[]): Promise<number> {
 
   try {
     let wrote = false;
-    const { plan, applied } = await runWebhookSync(jira, {
+    let noTerminal = false;
+    const { plan, applied, declined } = await runWebhookSync(jira, {
       apply: sub === "sync",
       creds,
       // The plan before any write, so a failed sync still shows what it meant to do.
       onPlan: (p, desired) => {
         gap();
         for (const line of renderPlan(p, desired, sub)) out(line);
+      },
+      // Ask before writing, unless --yes. With no terminal, refuse rather than
+      // hang or assume yes.
+      confirm: async () => {
+        if (yes) return true;
+        gap();
+        if (!io.isTTY) {
+          noTerminal = true;
+          return false;
+        }
+        return /^y(es)?$/i.test((await io.ask("Apply these changes? [y/N] ")).trim());
       },
       // Each write as it lands, so a failure part-way shows what already changed.
       onWrite: (w) => {
@@ -200,6 +234,14 @@ export async function runJiraCli(argv: string[]): Promise<number> {
           : "drift — run `lastlight jira webhook sync` to reconcile.",
       );
       return EXIT_DRIFT;
+    }
+    if (declined) {
+      if (noTerminal) {
+        out("No terminal to confirm on — re-run with --yes to apply without asking. Nothing written.");
+        return 2;
+      }
+      out("Not applied — nothing written.");
+      return 0;
     }
     gap();
     if (applied) out("applied.");

@@ -317,3 +317,51 @@ describe("webhookCreds — which credential manages the webhook", () => {
   });
 });
 
+
+describe("runWebhookSync — confirm", () => {
+  it("is asked after the plan and before any write; no ⇒ nothing written", async () => {
+    const client = fakeClient([ours({ events: [] })]);
+    const order: string[] = [];
+    const res = await runWebhookSync(
+      jiraConfig(),
+      {
+        apply: true,
+        onPlan: () => order.push("plan"),
+        confirm: async () => (order.push("confirm"), false),
+      },
+      { client: client as unknown as JiraClient },
+    );
+    expect(order).toEqual(["plan", "confirm"]);
+    expect(res).toMatchObject({ applied: false, declined: true });
+    expect(client.createWebhook).not.toHaveBeenCalled();
+    expect(client.updateWebhook).not.toHaveBeenCalled();
+    expect(client.deleteWebhook).not.toHaveBeenCalled();
+  });
+
+  it("yes ⇒ the writes go ahead", async () => {
+    const client = fakeClient([ours({ events: [] })]);
+    const res = await runWebhookSync(
+      jiraConfig(),
+      { apply: true, confirm: async () => true },
+      { client: client as unknown as JiraClient },
+    );
+    expect(res.applied).toBe(true);
+    expect(client.updateWebhook).toHaveBeenCalledOnce();
+  });
+
+  it("isn't asked for status", async () => {
+    const client = fakeClient([ours()]);
+    const confirm = vi.fn(async () => true);
+    await runWebhookSync(jiraConfig(), { apply: false, confirm }, { client: client as unknown as JiraClient });
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("isn't asked when sync can't address the webhook — it refuses first", async () => {
+    const client = fakeClient([ours({ self: undefined })]);
+    const confirm = vi.fn(async () => true);
+    await expect(
+      runWebhookSync(jiraConfig(), { apply: true, confirm }, { client: client as unknown as JiraClient }),
+    ).rejects.toThrow(/returned no id/);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
