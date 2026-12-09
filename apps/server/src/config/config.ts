@@ -1235,7 +1235,9 @@ export function loadConfig(): LastLightConfig {
         if (!email || !apiToken) {
           throw new Error("jira.enabled requires JIRA_EMAIL and JIRA_API_TOKEN");
         }
-        if (!webhookSecret) throw new Error("jira.enabled requires JIRA_WEBHOOK_SECRET");
+        // Checked trimmed but used as given: an all-whitespace secret is a mistake,
+        // and `sync` would set it on the webhook.
+        if (!webhookSecret?.trim()) throw new Error("jira.enabled requires JIRA_WEBHOOK_SECRET");
         // A url needs a name (what sync creates it as) — fail here rather than at
         // the first sync. No url at all is fine: no managed webhook.
         const { url: webhookUrl, name: webhookName } = fileCfg.jira.webhook;

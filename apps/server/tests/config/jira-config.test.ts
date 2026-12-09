@@ -117,6 +117,20 @@ describe("loadConfig — jira", () => {
     expect(() => loadConfig()).toThrow(/JIRA_WEBHOOK_SECRET/);
   });
 
+  it("fails the boot when the webhook secret is only whitespace", () => {
+    stubCreds();
+    vi.stubEnv("JIRA_WEBHOOK_SECRET", "   ");
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith("jira:\n  enabled: true\n"));
+    expect(() => loadConfig()).toThrow(/JIRA_WEBHOOK_SECRET/);
+  });
+
+  it("uses the webhook secret as given, untrimmed", () => {
+    stubCreds();
+    vi.stubEnv("JIRA_WEBHOOK_SECRET", " s3cret ");
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith("jira:\n  enabled: true\n"));
+    expect(loadConfig().jira!.webhookSecret).toBe(" s3cret ");
+  });
+
   describe("webhook: url + name are set together", () => {
     function withWebhook(webhookYaml: string, enabled = true): void {
       stubCreds();
