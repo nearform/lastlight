@@ -2,6 +2,10 @@
   "$schema": "https://turbo.build/schema.json",
   "tasks": {
     "build": { "dependsOn": ["^build"], "outputs": ["dist/**", "dashboard/dist/**"] },
+    "lastlight-evals#build": {
+      "dependsOn": ["^build", "@lastlight/evals-dashboard#build"],
+      "outputs": ["dist/**", "dashboard/dist/**"]
+    },
     "typecheck": { "dependsOn": ["^build"] },
     "test": { "dependsOn": ["^build"], "env": ["VITEST_MAX_WORKERS"] }
   }
