@@ -173,7 +173,10 @@ async function expireStaleRuns(
   const queued = await db.runs.listQueued();
   const now = Date.now();
   for (const run of queued) {
-    const enqueuedAt = Date.parse(run.startedAt);
+    // The enqueue clock, not the run's start — split in #519 so a requeue no
+    // longer rewrites `startedAt`. Falls back to `startedAt` for rows predating
+    // `enqueuedAt`, which is exactly the pre-split behaviour.
+    const enqueuedAt = Date.parse(run.enqueuedAt ?? run.startedAt);
     if (now - enqueuedAt > maxQueueWaitMs) {
       const reason = "dropped from queue after waiting too long";
       const changed = await db.runs.expireQueued(run.id, reason);

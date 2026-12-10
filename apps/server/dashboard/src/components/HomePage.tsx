@@ -18,6 +18,7 @@ import { useStatsSeries } from "../hooks/useDailyStats";
 import { useTheme } from "../hooks/useTheme";
 import { STATUS } from "../lib/status-colors";
 import { formatBytes, formatCpuSeconds } from "../lib/resource-format";
+import { finishedDurationMs } from "../lib/run-duration";
 import { repoUrl, issueUrl, runRepoPath } from "../lib/githubLinks";
 import { useVisibleRepos, repoScopeParam } from "../hooks/useVisibleRepos";
 import { GhLink } from "./GhLink";
@@ -529,9 +530,8 @@ function RecentWorkflowsSection({
         ) : (
           <div className="space-y-1">
             {runs.map((run) => {
-              const durationMs = run.finishedAt
-                ? new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime()
-                : null;
+              // Anchored on the real start, never the enqueue clock — lib/run-duration.ts (#519).
+              const durationMs = finishedDurationMs(run);
               const duration = durationMs
                 ? durationMs < 60000
                   ? `${Math.round(durationMs / 1000)}s`

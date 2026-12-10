@@ -270,6 +270,58 @@ describe("createAdmissionController", () => {
     expect((await db.runs.getRun("fresh-run"))!.status).toBe("queued");
   });
 
+  it("sweep: reads the ENQUEUE clock, not started_at — an old run freshly enqueued survives (#519)", async () => {
+    // The run's real start was an hour ago, but it only entered the queue a
+    // minute ago (e.g. a build paused at a gate, then approved). The TTL must
+    // measure from the enqueue, so it is NOT reaped — the started_at/enqueued_at
+    // split is what makes that true without rewriting the real start.
+    const anHourAgo = new Date(Date.now() - 3_600_000).toISOString();
+    const aMinuteAgo = new Date(Date.now() - 60_000).toISOString();
+    await db.runs.createRun({
+      id: "old-start-fresh-queue",
+      workflowName: "build",
+      triggerId: "acme/widgets#77",
+      currentPhase: "executor",
+      status: "queued",
+      startedAt: anHourAgo,
+      enqueuedAt: aMinuteAgo,
+    });
+    // Fill the cap so admitNext leaves it queued for the sweep to judge.
+    await makeRunningRun(db, "blocker");
+
+    const ctrl = createAdmissionController({
+      db,
+      resumeOpts: makeResumeOpts(db),
+      maxWorkflows: 1, // blocker holds the one slot
+      maxQueueWaitMs: 1_800_000, // 30 min — the 60-min START would expire, the 1-min ENQUEUE must not
+    });
+    await ctrl.sweep();
+
+    const run = (await db.runs.getRun("old-start-fresh-queue"))!;
+    expect(run.status).toBe("queued");
+    expect(run.startedAt).toBe(anHourAgo); // and the real start is still the real start
+  });
+
+  it("sweep: falls back to started_at when enqueued_at is NULL (pre-#519 rows)", async () => {
+    // A queued row written before the column exists has NULL enqueued_at; the TTL
+    // must fall back to started_at so legacy queued orphans still expire as before.
+    const oldTime = new Date(Date.now() - 3_600_000).toISOString();
+    await makeQueuedRun(db, "legacy-stale", oldTime);
+    await runSql(db.client, sql`UPDATE workflow_runs SET enqueued_at = NULL WHERE id = 'legacy-stale'`);
+
+    const ctrl = createAdmissionController({
+      db,
+      resumeOpts: makeResumeOpts(db),
+      maxWorkflows: 4,
+      maxQueueWaitMs: 1_800_000,
+    });
+    await ctrl.sweep();
+
+    const run = (await db.runs.getRun("legacy-stale"))!;
+    expect(run.status).toBe("cancelled");
+    expect(run.context?.error).toMatch(/waiting too long/);
+  });
+
   it("sweep: expires a github-triggered run WITHOUT posting a PR comment", async () => {
     // The "dropped from queue" comment used to flood dependency PRs on every
     // TTL expiry. Expiry must still transition the row (visible in the
