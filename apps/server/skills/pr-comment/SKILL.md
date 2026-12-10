@@ -9,9 +9,13 @@ tags: [github, pr, comments, qa]
 
 A maintainer @mentioned the bot on a PR with a *question* (not a request to
 write code, and not "review this"). The question is the entire job — answer it
-with evidence, in one comment. Examples: "does this consider X?", "why did we
+with evidence, in one reply. Examples: "does this consider X?", "why did we
 change Y?", "is the new function thread-safe?", "regression risk for existing
 callers?".
+
+Your **final message is the reply** — the harness posts it for you as one comment
+on the PR. **Do NOT post it yourself** with `github_add_issue_comment`; posting it
+too would double-post.
 
 For general issue questions use `issue-comment`; for a full review use
 `pr-review`.
@@ -40,9 +44,9 @@ thread-safety or regression risk needs the surrounding code, not just the hunk.
   no MCP tool can give — most don't. If it truly needs a full audit, say so and
   recommend `<botMention> review` (which routes to `pr-review`) rather than blowing the cap.
 
-### 3. Reply with one comment
+### 3. Write the reply as your final message
 
-`github_add_issue_comment` (PRs accept issue comments here). Keep it tight:
+The harness posts it as a comment on the PR. Keep it tight:
 
 - **Lead with the answer** — yes / no / it depends. Don't bury it.
 - **Cite `path:line`** — clickable in the GitHub UI.
@@ -87,7 +91,8 @@ handle; use it in every command you suggest, never a hardcoded name.
 
 - Post a formal review (`github_create_pull_request_review`) — that's
   `pr-review`'s job and would collide with its blocking check.
-- Modify code, push, or add labels. One comment, nothing else.
+- Modify code, push, or add labels. One reply (your final message), nothing else.
+- Post the reply yourself — the harness delivers it.
 - Answer a tangent you noticed — note it in at most one trailing sentence.
 
 ## Tool usage

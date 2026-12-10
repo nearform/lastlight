@@ -6,8 +6,15 @@ description: |
   evidence. The PR-side counterpart to `issue-comment`, separate because PR
   questions need the diff and a higher file-read cap.
 
+  The harness posts the agent's final message (`commentReply`) as one comment, as
+  `answer` does; the skill never posts it. An empty reply posts nothing.
+
 phases:
   - name: respond
     label: Respond
     skill: pr-comment
     model: "{{models.comment}}"
+    output_var: commentReply
+    messages:
+      on_success: "{{commentReply}}"
+      on_failure: "I couldn't put together a reply — see the logs for details."
