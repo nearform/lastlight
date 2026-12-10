@@ -34,6 +34,7 @@ export type { WorkflowApproval } from "./approval-store.js";
 export type { WorkflowRun, PhaseHistoryEntry, PhaseMarker } from "./workflow-run-store.js";
 export {
   ForeignEngineRunError,
+  ApprovalNotPendingError,
   KNOWN_RUN_ENGINES,
   foreignEngineMessage,
   isOwnedRun,

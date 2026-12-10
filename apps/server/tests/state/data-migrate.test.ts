@@ -86,6 +86,8 @@ async function seed(db: StateDb): Promise<void> {
     status: "running",
     context: { plan: { steps: ["a", "b"] }, depth: 3, flag: false, note: "café ☕" },
     startedAt: now,
+    // Non-null so the sqlite→pg copy actually moves the #519 admission clock.
+    enqueuedAt: now,
     updatedAt: now,
     restartCount: 0,
   });

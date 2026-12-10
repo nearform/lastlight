@@ -834,6 +834,64 @@ describe("runWorkflow — approval gate", () => {
     expect(mockExecuteAgent).toHaveBeenCalledTimes(2);
   });
 
+  it("full chain: pause → approve (enqueue) → admit → resume past the gate, no re-pause (#519)", async () => {
+    // The behaviour this PR exists for, end to end against a REAL db so the
+    // approval row, the queue transition and the executions ledger are all
+    // genuine — only the agent executor is faked. `admitNext` (tested in
+    // admission.test.ts) wraps the `admitRun` CAS + `resumeSimpleRun`; here we
+    // drive those two directly so the real runner resumes in-process.
+    const db = await makeTestDb();
+    const now = new Date().toISOString();
+    await db.runs.createRun({
+      id: "wf-chain",
+      workflowName: "gated",
+      triggerId: "acme/widget#42",
+      owner: "acme",
+      repo: "widget",
+      issueNumber: 42,
+      currentPhase: "phase_0",
+      status: "running",
+      startedAt: now,
+    });
+    const approvalConfig: ApprovalGateConfig = { post_architect: true };
+    const run = () =>
+      runWorkflow(WORKFLOW_WITH_APPROVAL_GATE, BASE_CTX, {} as never, {}, db, undefined, approvalConfig, "wf-chain");
+
+    // 1) First pass runs architect and PAUSES at the gate — a real approval row.
+    mockExecuteAgent.mockResolvedValueOnce(makeSuccessResult("architect plan done"));
+    const paused = await run();
+    expect(paused.paused).toBe(true);
+    expect((await db.runs.getRun("wf-chain"))!.status).toBe("paused");
+    const approval = await db.approvals.getPendingForWorkflow("wf-chain");
+    expect(approval).not.toBeNull();
+
+    // 2) Approve → the gate resolves and the run is ENQUEUED (queued, not a flip
+    //    straight to running), its real start preserved.
+    const enqueued = await db.runs.resolveGateAndResume(approval!.id, "approver");
+    expect(enqueued!.status).toBe("queued");
+    expect(enqueued!.startedAt).toBe(now);
+
+    // 3) Admission's CAS promotes it to running (what admitNext does per slot).
+    expect(await db.runs.admitRun("wf-chain")).toBe(1);
+    expect((await db.runs.getRun("wf-chain"))!.status).toBe("running");
+
+    // 4) Resume: the runner re-runs from the top; architect is deduped by the
+    //    ledger, so the gate is NOT re-hit — executor + pr run to completion.
+    mockExecuteAgent
+      .mockResolvedValueOnce(makeSuccessResult("executor done"))
+      .mockResolvedValueOnce(makeSuccessResult("PR #42 created"));
+    const resumed = await run();
+
+    expect(resumed.paused).toBeUndefined();
+    expect(resumed.success).toBe(true);
+    expect(resumed.prNumber).toBe(42);
+    // No NEW pending approval — the gate was not re-hit.
+    expect(await db.approvals.getPendingForWorkflow("wf-chain")).toBeNull();
+    // architect (1) + executor + pr (2) across the whole chain = 3; architect
+    // was not re-run on resume.
+    expect(mockExecuteAgent).toHaveBeenCalledTimes(3);
+  });
+
   it("pauses at a custom-named gate when that gate is enabled", async () => {
     const workflow: AgentWorkflowDefinition = {
       kind: "agent",
