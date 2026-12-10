@@ -271,9 +271,9 @@ chat runtime:
 | Skill | Purpose | Used by |
 |---|---|---|
 | `issue-triage` | Label, deduplicate, request info, manage stale issues | `issue-triage.yaml`, `cron-triage.yaml`, chat |
-| `issue-comment` | Handle non-build maintainer comments on issues | `issue-comment.yaml` |
+| `issue-comment` | Handle non-build maintainer comments on issues: do the one bounded action asked for (close, label, dedupe, a brief answer) and reply. Does **not** post the reply itself — its final message is the reply, which `issue-comment.yaml` posts as one comment (`on_success: "{{commentReply}}"`), as `answer.yaml` does; an empty reply posts nothing, and a failed run posts a short `on_failure` note | `issue-comment.yaml` |
 | `pr-review` | Precision-first PR review: advance the discussion, keep only Critical / Important findings past a confidence gate. A **pure code review — no building** (CI validates the change builds/runs). Does **not** post the review itself — it writes review *content only* (`{ skip?, summary, event, findings[] }`) to `.lastlight/pr-review/findings.json` (schema in `references/findings-schema.md`); `pr-review.yaml`'s first-class `type: post-review` action reads that, supplies the PR number / base ref / head SHA / diff from the harness itself, and posts one formal review with the findings as line-anchored inline comments (demoting any off-diff finding to the body). A finding is anchored by its verbatim `existingCode` excerpt, not by a line number the model counted — `line`/`side` are advisory and get overwritten | `pr-review.yaml`, `cron-review.yaml`, chat |
-| `pr-comment` | Answer maintainer questions on open PRs | `pr-comment.yaml` |
+| `pr-comment` | Answer maintainer questions on open PRs, with code-cited evidence. Like `issue-comment`, its final message is the reply and `pr-comment.yaml` posts it as one comment on the PR; a failed run posts a short note | `pr-comment.yaml` |
 | `repo-health` | Weekly health report (open / stale / velocity / labels) | `repo-health.yaml`, `cron-health.yaml`, chat |
 | `security-review` | Diff-based security scan since last review | `security-review.yaml`, `cron-security.yaml` |
 | `security-feedback` | Break out scan findings into individual issues | `security-feedback.yaml` |
