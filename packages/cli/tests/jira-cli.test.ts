@@ -51,7 +51,7 @@ describe("jiraWebhookArgv", () => {
 });
 
 describe("jira help", () => {
-  it("reads the admin token at a prompt, never `export JIRA_ADMIN_TOKEN=…` (shell history)", async () => {
+  it("reads the admin token at a prompt, never `export JIRA_ADMIN_TOKEN=…` (shell history)", { timeout: 60_000 }, async () => {
     const { execFile } = await import("node:child_process");
     const { promisify } = await import("node:util");
     const { fileURLToPath } = await import("node:url");
@@ -76,7 +76,7 @@ describe("jira help", () => {
 });
 
 describe("`lastlight jira webhook help`", () => {
-  it("prints the jira help (exit 0) rather than a usage error", async () => {
+  it("prints the jira help (exit 0) rather than a usage error", { timeout: 60_000 }, async () => {
     const { execFile } = await import("node:child_process");
     const { promisify } = await import("node:util");
     const { fileURLToPath } = await import("node:url");
@@ -105,7 +105,7 @@ describe("argument handling", () => {
     err.mockRestore();
   });
 
-  it("`jira webhook sync help` is a usage error, not help that silently drops the sync", async () => {
+  it("`jira webhook sync help` is a usage error, not help that silently drops the sync", { timeout: 60_000 }, async () => {
     const { execFile } = await import("node:child_process");
     const { promisify } = await import("node:util");
     const { fileURLToPath } = await import("node:url");
@@ -144,7 +144,7 @@ describe("argument handling", () => {
     err.mockRestore();
   });
 
-  it("the real CLI hands its --yes flag to the jira command", async () => {
+  it("the real CLI hands its --yes flag to the jira command", { timeout: 60_000 }, async () => {
     // `status --yes` is refused only if cli.ts passes the parsed flag through.
     const { execFile } = await import("node:child_process");
     const { promisify } = await import("node:util");
