@@ -17,11 +17,13 @@ import { harvestFixMarkers } from "../engine/fix-harvest.js";
 import { harvestReviewTriage } from "../engine/review-triage.js";
 import {
   ProgressNotifier,
-  GitHubTransport,
   buildProgressModel,
   runDashboardUrl,
   type NotifierState,
 } from "../notify/index.js";
+import { runSubject } from "../notify/run-subject.js";
+import { transportFor } from "../notify/transport-for.js";
+import type { SlackConnector, SessionManager } from "../connectors/index.js";
 import { logger } from "../logging/logger.js";
 import { logPhaseEnd, logPhaseStart } from "../logging/phase-log.js";
 
@@ -37,6 +39,10 @@ export interface ResumeOptions {
   bootstrapLabel?: string;
   /** Post a message to a Slack channel/thread. Used to resume Slack-originated workflows. */
   slackPoster?: (channelId: string, threadId: string, msg: string) => Promise<void>;
+  /** Delivers a resumed Slack run's messages to its thread (see `notify/transport-for.ts`). */
+  slackConnector?: SlackConnector | null;
+  /** Records a resumed Slack run's messages into its thread's conversation. */
+  sessionManager?: SessionManager;
   /** Public base URL of the admin dashboard — for the checklist's live-run link. */
   publicUrl?: string;
 }
@@ -106,44 +112,6 @@ async function refetchIssue(
     log.warn("Could not refetch issue", { repo: `${owner}/${repo}`, issueNumber, err });
     return fallback;
   }
-}
-
-/**
- * Build the standard postComment callback for a resumed workflow. Comments
- * land on the originating GitHub issue so the maintainer sees the resume
- * progress alongside the original run.
- */
-function makeCallbacks(
-  github: GitHubClient | null,
-  owner: string,
-  repo: string,
-  issueNumber: number | undefined,
-  workflowName: string,
-  db: StateDb,
-  runId: string,
-): RunnerCallbacks {
-  return {
-    postComment: github && issueNumber
-      ? async (msg: string) => {
-          try {
-            await github.postComment(owner, repo, issueNumber, msg);
-          } catch (err: unknown) {
-            log.warn("Failed to post comment", { err });
-          }
-        }
-      : undefined,
-    onPhaseStart: async (phase) => logPhaseStart(log, workflowName, phase),
-    onPhaseEnd: async (phase, result) => {
-      logPhaseEnd(log, workflowName, phase, result);
-      // The marker harvest has to be wired on the RESUME paths too, not only on
-      // the fresh dispatch in `index.ts`. A fix run that paused for an approval
-      // gate or was picked back up after a harness restart completes its
-      // `diagnose`/`fix` phases HERE — harvesting only in `index.ts` would lose
-      // every marker on exactly the runs whose attempt counter matters most.
-      await harvestFixMarkers(db, runId, workflowName, phase, result.output);
-      await harvestReviewTriage(db, runId, phase, result.output);
-    },
-  };
 }
 
 /** A JSON-decoded `Record<string, string>` off a run row, or undefined. */
@@ -409,48 +377,56 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     currentPhase: run.currentPhase,
   });
 
-  // For Slack-originated runs, post progress to the Slack thread instead
-  // of GitHub. The channelId/threadId were stored in context by the
-  // original dispatch.
-  let slackCallbacks: RunnerCallbacks | null = null;
-  if (isSlack && opts.slackPoster) {
-    const ch = stored.channelId as string | undefined;
-    const th = stored.threadId as string | undefined;
-    if (ch && th) {
-      const poster = opts.slackPoster;
-      slackCallbacks = {
-        postComment: async (msg: string) => {
-          try { await poster(ch, th, msg); }
-          catch (err: unknown) {
-            log.warn("Failed to post to Slack thread", { err });
-          }
-        },
-        onPhaseStart: async (phase) => logPhaseStart(log, run.workflowName, phase),
-        onPhaseEnd: async (phase, result) => {
-          logPhaseEnd(log, run.workflowName, phase, result);
-          await harvestFixMarkers(opts.db, run.id, run.workflowName, phase, result.output);
-          await harvestReviewTriage(opts.db, run.id, phase, result.output);
-        },
-      };
-    }
-  }
+  // Where this resumed run's output goes: the same resolver as a fresh
+  // dispatch, on its resume rules (see `notify/transport-for.ts`) — a Slack
+  // run's thread (from the channel/thread the original dispatch stored), else
+  // the GitHub issue.
+  const transports = transportFor(
+    runSubject({
+      owner,
+      repo,
+      issueNumber,
+      triggerId: run.triggerId,
+      channelId: stored.channelId,
+      threadId: stored.threadId,
+    }),
+    {
+      github: opts.github,
+      slackConnector: opts.slackConnector ?? null,
+      db: opts.db,
+      sessionManager: opts.sessionManager,
+      feedbackEnabled: false,
+    },
+    { workflowName: run.workflowName, runId: () => run.id },
+    "resume",
+  );
 
-  let callbacks: RunnerCallbacks =
-    slackCallbacks ||
-    makeCallbacks(opts.github, owner, repo, issueNumber, run.workflowName, opts.db, run.id);
+  let callbacks: RunnerCallbacks = {
+    postComment: transports.plain ? (msg: string) => transports.plain!.post(msg) : undefined,
+    onPhaseStart: async (phase) => logPhaseStart(log, run.workflowName, phase),
+    onPhaseEnd: async (phase, result) => {
+      logPhaseEnd(log, run.workflowName, phase, result);
+      // The marker harvest has to be wired on the RESUME paths too, not only on
+      // the fresh dispatch. A fix run that paused for an approval gate or was
+      // picked back up after a harness restart completes its `diagnose`/`fix`
+      // phases HERE — harvesting only on dispatch would lose every marker on
+      // exactly the runs whose attempt counter matters most.
+      await harvestFixMarkers(opts.db, run.id, run.workflowName, phase, result.output);
+      await harvestReviewTriage(opts.db, run.id, phase, result.output);
+    },
+  };
 
-  // Re-attach the in-place checklist on GitHub boot-recovery so a run that was
-  // mid-flight when the harness died keeps editing its original status comment
-  // instead of posting a fresh one. The stored comment id lives in
-  // scratch.notifier; completed phases are re-seeded from phase_history.
-  // (The Slack boot-recovery path only has a post function here — no
-  // chat.update — so it stays on legacy comments.)
-  if (!slackCallbacks && definition.status_checklist && opts.github && issueNumber) {
+  // Re-attach the in-place checklist so a run that was mid-flight when the
+  // harness died keeps editing its original status comment instead of posting
+  // a fresh one. The stored comment id lives in scratch.notifier; completed
+  // phases are re-seeded from phase_history. (On resume only a GitHub checklist
+  // re-attaches — see the resume rules in `transport-for.ts`.)
+  if (definition.status_checklist) {
     try {
       const saved = ((run.scratch?.notifier) ?? {}) as NotifierState;
-      const github = opts.github;
       // Fire-and-forget from the transport's synchronous `save` hook — see the
-      // twin in index.ts. A lost handle only costs a fresh status comment.
+      // twin in `notify/run-delivery.ts`. A lost handle only costs a fresh
+      // status comment.
       const persist = (patch: Partial<NotifierState>) => {
         void (async () => {
           const cur = (((await opts.db.runs.getRun(run.id))?.scratch?.notifier) ??
@@ -460,29 +436,24 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
           log.warn("Failed to persist notifier handle", { runId: run.id, err });
         });
       };
-      const transport = new GitHubTransport({
-        github,
-        owner,
-        repo,
-        issueNumber,
-        commentId: saved.githubCommentId,
-        save: (id) => persist({ githubCommentId: id }),
-      });
-      const notifier = new ProgressNotifier([transport]);
-      const completed = new Set(run.phaseHistory.map((h) => h.phase));
-      await notifier.start(
-        buildProgressModel(definition, {
-          workflowName: run.workflowName,
-          number: issueNumber,
-          issueTitle: issue.title,
-          owner,
-          repo,
-          branch,
-          completed,
-          runUrl: runDashboardUrl(opts.publicUrl, run.id, run.workflowName),
-        }),
-      );
-      callbacks = { ...callbacks, reporter: notifier };
+      const list = transports.checklist({ runId: run.id, saved, save: persist });
+      if (list.length > 0) {
+        const notifier = new ProgressNotifier(list);
+        const completed = new Set(run.phaseHistory.map((h) => h.phase));
+        await notifier.start(
+          buildProgressModel(definition, {
+            workflowName: run.workflowName,
+            number: issueNumber,
+            issueTitle: issue.title,
+            owner,
+            repo,
+            branch,
+            completed,
+            runUrl: runDashboardUrl(opts.publicUrl, run.id, run.workflowName),
+          }),
+        );
+        callbacks = { ...callbacks, reporter: notifier };
+      }
     } catch (err: unknown) {
       log.warn("Notifier setup failed", { err });
     }

@@ -8,6 +8,13 @@
  *   trigger, else to the GitHub issue/PR if its number is truthy, else nowhere.
  * - **The checklist** goes to every surface the subject names (both, if it
  *   names both), whether or not the thread came with a `slack:` trigger.
+ *
+ * A run resumed after a restart, an approval or the queue (`path: "resume"`)
+ * differs in three ways, also today's:
+ * - its Slack messages register no feedback anchor;
+ * - it has no Slack checklist, and a GitHub checklist only with a truthy number
+ *   and only when plain messages aren't going to Slack;
+ * - an empty stored channel or thread counts as none.
  */
 import type { SlackConnector, SessionManager } from "../connectors/index.js";
 import { recordThreadMessageForThread } from "../connectors/index.js";
@@ -24,9 +31,13 @@ export interface TransportDeps {
   github: GitHubClient | null;
   slackConnector: SlackConnector | null;
   db: StateDb;
-  sessionManager: SessionManager;
+  /** Where a Slack thread's conversation is recorded; absent ⇒ not recorded. */
+  sessionManager?: SessionManager;
   feedbackEnabled: boolean;
 }
+
+/** Which path is delivering: a fresh dispatch, or a run picked back up. */
+export type DeliveryPath = "dispatch" | "resume";
 
 /** The run the output belongs to. `runId` is a getter: the id exists only once the run starts. */
 export interface RunRef {
@@ -50,9 +61,18 @@ export interface SubjectTransports {
   checklist(handles: { runId: string; saved: NotifierState; save: (patch: Partial<NotifierState>) => void }): NotifierTransport[];
 }
 
-export function transportFor(subject: RunSubject, deps: TransportDeps, run: RunRef): SubjectTransports {
-  const { github, slackConnector, db, sessionManager, feedbackEnabled } = deps;
-  const thread = subject.slackThread;
+export function transportFor(
+  subject: RunSubject,
+  deps: TransportDeps,
+  run: RunRef,
+  path: DeliveryPath = "dispatch",
+): SubjectTransports {
+  const { github, slackConnector, db, sessionManager } = deps;
+  const resume = path === "resume";
+  const feedbackEnabled = deps.feedbackEnabled && !resume;
+  const thread = resume && !(subject.slackThread?.channel && subject.slackThread?.thread)
+    ? undefined
+    : subject.slackThread;
   const issue = subject.github;
 
   let plain: PlainPoster | undefined;
@@ -86,7 +106,9 @@ export function transportFor(subject: RunSubject, deps: TransportDeps, run: RunR
           // failure, so recording outside it would write a message the user
           // never saw and have the next chat turn rehydrate it as fact —
           // the exact context drift the transcript exists to prevent.
-          await recordThreadMessageForThread(sessionManager, "slack", thread.channel, thread.thread, "assistant", msg);
+          if (sessionManager) {
+            await recordThreadMessageForThread(sessionManager, "slack", thread.channel, thread.thread, "assistant", msg);
+          }
         } catch (err: unknown) {
           log.warn("Failed to post to Slack thread", { err });
         }
@@ -108,8 +130,8 @@ export function transportFor(subject: RunSubject, deps: TransportDeps, run: RunR
     };
   }
 
-  const githubChecklist = !!(github && issue);
-  const slackChecklist = !!(slackConnector && thread);
+  const githubChecklist = resume ? !!(github && issue?.number && !plain?.slack) : !!(github && issue);
+  const slackChecklist = !resume && !!(slackConnector && thread);
 
   return {
     plain,

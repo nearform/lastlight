@@ -295,7 +295,6 @@ phases:
     mockExecuteAgent.mockResolvedValue({ success: true, output: "done", error: undefined, turns: 1, durationMs: 1 });
   });
 
-  const slackPoster = vi.fn(async () => {});
   const opts = (): ResumeOptions => ({
     db,
     github: f.github as unknown as GitHubClient,
@@ -303,8 +302,16 @@ phases:
     models: { default: "m" },
     variants: {},
     approvalConfig: {},
-    slackPoster,
+    slackConnector: f.slack as unknown as SlackConnector,
+    sessionManager: f.sessionManager as unknown as SessionManager,
   });
+
+  /** A message in the stored thread, recorded into its conversation — no feedback anchor on resume. */
+  function expectThreadMessage(text: string) {
+    expect(f.slack.sendMessage).toHaveBeenCalledWith("C1", "111.222", text);
+    expect(f.sessionManager.findActiveThreadSession).toHaveBeenCalledWith("slack", "C1", "111.222", { includeStale: true });
+    expect(mockAnchor).not.toHaveBeenCalled();
+  }
 
   /** The fields a row varies on; the rest is a running row at phase `respond`. */
   interface Seed {
@@ -319,7 +326,6 @@ phases:
   }
 
   async function resume(run: Seed) {
-    slackPoster.mockClear();
     await db.runs.createRun({
       currentPhase: "respond",
       status: "running",
@@ -333,18 +339,18 @@ phases:
   it("GitHub issue: posts on the issue", async () => {
     await resume({ id: "gh", workflowName: "reply-once", triggerId: "acme/widgets#7", owner: "acme", repo: "widgets", issueNumber: 7 });
     expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 7, "reply: done");
-    expect(slackPoster).not.toHaveBeenCalled();
+    expect(f.slack.sendMessage).not.toHaveBeenCalled();
   });
 
-  it("Slack thread: posts in the stored thread through slackPoster", async () => {
+  it("Slack thread: posts in the stored thread and records it, with no feedback anchor", async () => {
     await resume({ id: "sl", workflowName: "reply-once", triggerId: "slack:T1:C1:111.222", context: { channelId: "C1", threadId: "111.222" } });
-    expect(slackPoster).toHaveBeenCalledWith("C1", "111.222", "reply: done");
+    expectThreadMessage("reply: done");
     expect(f.github.postComment).not.toHaveBeenCalled();
   });
 
   it("QUIRK — Slack run with no stored channel/thread and no issue: posts nowhere", async () => {
     await resume({ id: "sl-bare", workflowName: "reply-once", triggerId: "slack:T1:C1:111.222" });
-    expect(slackPoster).not.toHaveBeenCalled();
+    expect(f.slack.sendMessage).not.toHaveBeenCalled();
     expect(f.github.postComment).not.toHaveBeenCalled();
   });
 
@@ -363,7 +369,7 @@ phases:
     expect(f.github.postComment).not.toHaveBeenCalled();
   });
 
-  it("QUIRK — Slack thread + checklist workflow: no checklist on resume, plain messages through slackPoster", async () => {
+  it("QUIRK — Slack thread + checklist workflow: no checklist on resume, plain thread messages instead", async () => {
     await resume({
       id: "sl-ck",
       workflowName: "tracked",
@@ -371,8 +377,8 @@ phases:
       context: { channelId: "C1", threadId: "111.222" },
     });
     expect(f.slack.updateMessage).not.toHaveBeenCalled();
-    expect(f.slack.sendMessage).not.toHaveBeenCalled();
-    expect(slackPoster).toHaveBeenCalledWith("C1", "111.222", "step done");
+    expect(f.slack.sendMessage).toHaveBeenCalledOnce();
+    expectThreadMessage("step done");
     expect(f.github.postComment).not.toHaveBeenCalled();
   });
 });

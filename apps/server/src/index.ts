@@ -1497,6 +1497,9 @@ async function main() {
             recordThreadMessageForThread(sessionManager, "slack", channelId, threadId, "assistant", msg),
           )
       : undefined,
+    // A resumed run's delivery (`notify/transport-for.ts`, resume rules).
+    slackConnector,
+    sessionManager,
   };
 
   // Construct the admission controller now that resumeOpts is ready.
