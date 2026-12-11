@@ -330,6 +330,19 @@ interface PullRequest {
   autoMerge?: { method: string; enabledAt: string };
 }
 
+export interface CheckRun {
+  id: number;
+  name: string;
+  head_sha: string;
+  status: string;
+  conclusion: string | null;
+  details_url?: string;
+  output?: unknown;
+  app: { slug: string; name: string };
+  started_at: string;
+  completed_at: string | null;
+}
+
 /** How the create-review `event` maps to a review `state`. */
 function eventToState(event: string | undefined): Review["state"] {
   switch (event) {
@@ -440,6 +453,11 @@ export interface FakeGitHub {
    */
   setOutdatedResolver: (resolve: ((anchor: ThreadAnchor) => boolean) | null) => void;
   /**
+   * Serve `GET /compare/:base...:head` from a resolver (a caller with a real
+   * git remote answers it from `git diff`). Unset → the route 404s, as before.
+   */
+  setCompareResolver: (resolve: ((base: string, head: string) => PullFile[]) | null) => void;
+  /**
    * The `GitHubClient.fetchRepoConfigTree` seam — the repo's committed
    * `.lastlight/` subtree, always "from the default branch" (there is only one
    * ref here, which is exactly the production trust rule). Serves whatever
@@ -464,6 +482,8 @@ export interface FakeGitHub {
   /** How many times {@link FakeGitHub.fetchRepoConfigTree} was called — a
    * mechanism signal (>0 proves the harness actually consulted the seam). */
   repoConfigFetches: () => number;
+  /** Check runs created on this repo (e.g. the `last-light/review` projection), in creation order. */
+  checkRuns: () => CheckRun[];
   /** The merge a run performed on a PR, if it merged one outright. */
   mergeOf: (prNumber: number) => { method: string } | undefined;
   /** The auto-merge a run enabled on a PR, if it took the gated route. */
@@ -577,6 +597,9 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
     }
   };
   let reviewSeq = 5000;
+  const checkRuns: CheckRun[] = [];
+  let compareResolver: ((base: string, head: string) => PullFile[]) | null = null;
+  let checkRunSeq = 7000;
 
   // Changed files per PR, served at GET /pulls/:n/files. Populated after seeding
   // via setPullFiles (the diff isn't known when the fake is constructed).
@@ -1020,6 +1043,77 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
       return true;
     }
 
+    // ── Check runs + commit statuses (the `last-light/review` check) ────
+    //
+    // Created/updated by the harness, listed back per ref. A ref with nothing
+    // recorded answers an empty, settled list — CI "green with no checks".
+    if (method === "POST" && path === `${repoBase}/check-runs`) {
+      const b = (body ?? {}) as Record<string, unknown>;
+      const run: CheckRun = {
+        id: checkRunSeq++,
+        name: String(b.name ?? "check"),
+        head_sha: String(b.head_sha ?? ""),
+        status: String(b.status ?? "queued"),
+        conclusion: (b.conclusion as string | undefined) ?? null,
+        details_url: b.details_url as string | undefined,
+        output: b.output,
+        app: { slug: "last-light", name: "last-light" },
+        started_at: now(),
+        completed_at: null,
+      };
+      checkRuns.push(run);
+      json(201, run);
+      return true;
+    }
+    const checkRunMatch = path.match(new RegExp(`^${escapeRe(repoBase)}/check-runs/(\\d+)$`));
+    if (checkRunMatch && method === "PATCH") {
+      const run = checkRuns.find((r) => r.id === Number(checkRunMatch[1]));
+      if (!run) {
+        json(404, { message: `check run ${checkRunMatch[1]} not found` });
+        return true;
+      }
+      const b = (body ?? {}) as Record<string, unknown>;
+      if (typeof b.status === "string") run.status = b.status;
+      if (typeof b.conclusion === "string") {
+        run.conclusion = b.conclusion;
+        run.status = "completed";
+        run.completed_at = now();
+      }
+      if (b.output !== undefined) run.output = b.output;
+      json(200, run);
+      return true;
+    }
+    const refChecks = path.match(new RegExp(`^${escapeRe(repoBase)}/commits/([^/]+)/(check-runs|status)$`));
+    if (refChecks && method === "GET") {
+      const ref = decodeURIComponent(refChecks[1]!);
+      if (refChecks[2] === "status") {
+        json(200, { state: "success", statuses: [], sha: ref, total_count: 0 });
+      } else {
+        const runs = checkRuns.filter((r) => r.head_sha === ref);
+        json(200, { total_count: runs.length, check_runs: runs });
+      }
+      return true;
+    }
+
+    // Compare two refs — only when a caller installed a resolver.
+    const compareMatch = path.match(new RegExp(`^${escapeRe(repoBase)}/compare/(.+)$`));
+    if (compareMatch && method === "GET" && compareResolver) {
+      const [base, head] = decodeURIComponent(compareMatch[1]!).split("...") as [string, string];
+      const files = compareResolver(base, head);
+      json(200, { status: files.length ? "ahead" : "identical", ahead_by: files.length ? 1 : 0, behind_by: 0, total_commits: files.length ? 1 : 0, commits: [], files });
+      return true;
+    }
+
+    // A single commit (the harness reads the head commit's author name).
+    const commitMatch = path.match(new RegExp(`^${escapeRe(repoBase)}/commits/([^/]+)$`));
+    if (commitMatch && method === "GET") {
+      const sha = decodeURIComponent(commitMatch[1]!);
+      const pr = pulls.find((p) => p.head.sha === sha);
+      const login = pr?.user.login ?? owner;
+      json(200, { sha, commit: { author: { name: login, date: now() }, message: "" }, author: { login, type: "User" } });
+      return true;
+    }
+
     // Edit an issue comment in place (the harness's status checklist).
     const editComment = path.match(new RegExp(`^${escapeRe(repoBase)}/issues/comments/(\\d+)$`));
     if (editComment && method === "PATCH") {
@@ -1380,6 +1474,10 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
     },
     fetchRepoConfigTree,
     repoConfigFetches: () => repoConfigFetches,
+    checkRuns: () => checkRuns,
+    setCompareResolver: (resolve) => {
+      compareResolver = resolve;
+    },
     mergeOf: (n) => pulls.find((p) => p.number === n)?.mergedBy,
     autoMergeOf: (n) => pulls.find((p) => p.number === n)?.autoMerge,
   };

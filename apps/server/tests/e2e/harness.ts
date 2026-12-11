@@ -41,6 +41,7 @@ import {
   startFakeGitHub,
   type FakeGitHub,
   type FakeGitHubOptions,
+  type PullFile,
 } from "lastlight-shared/test-support";
 import { startServer, type ServerHandle } from "#src/server.js";
 import type { StateDb, WorkflowRun } from "#src/state/db.js";
@@ -95,8 +96,14 @@ export interface HarnessOptions {
 export interface TraceRun {
   workflow: string;
   status: WorkflowRun["status"];
-  /** `executions.skill` values, in start order — one per agent/bash session. */
+  /** `executions.skill` values, in start order — one per phase that actually ran. */
   executions: { skill: string; success: boolean | null }[];
+  /**
+   * Phases recorded as skipped (`skip_if` / trigger rule), SORTED: a skip
+   * cascade lands several rows in one scheduler tick, so their relative order
+   * is timing, not behaviour.
+   */
+  skipped: string[];
   /** The run's phase ledger (`phaseHistory`) — phase name + outcome, no timestamps. */
   phases: { phase: string; success: boolean }[];
   approvals: { gate: string; status: string }[];
@@ -124,6 +131,18 @@ export interface Harness {
   remoteDir: string;
   /** Run git with the harness's private global config (the URL rewrite). */
   git: (args: string[], cwd?: string) => string;
+  /**
+   * Commit `files` onto `branch` (created from `from`, default `main`, when it
+   * does not exist yet) and push it to the remote — a contributor's push.
+   * Returns the new head SHA.
+   */
+  pushCommit: (branch: string, files: Record<string, string>, message: string, from?: string) => string;
+  /** The changed files between two refs on the remote, in `GET /pulls/:n/files` shape. */
+  diffFiles: (base: string, head: string) => PullFile[];
+  /** Point `refs/pull/<n>/head` at `sha` on the remote, as GitHub does for every PR. */
+  setPullRef: (prNumber: number, sha: string) => void;
+  /** `main`'s SHA on the remote. */
+  mainSha: () => string;
   deliverWebhook: (event: string, payload: Record<string, unknown>) => Promise<{ status: number; body: unknown }>;
   /** Close the server and boot a fresh one on the same state dir + DB — exercises boot recovery. */
   restartServer: () => Promise<void>;
@@ -326,6 +345,54 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
 
   const base = () => `http://127.0.0.1:${server.port}`;
 
+  const pushCommit: Harness["pushCommit"] = (branch, changes, message, from = "main") => {
+    git(["fetch", "-q", "origin"], seedDir);
+    const exists = git(["ls-remote", "--heads", "origin", branch], seedDir) !== "";
+    git(["checkout", "-q", "-B", branch, exists ? `origin/${branch}` : `origin/${from}`], seedDir);
+    for (const [path, content] of Object.entries(changes)) {
+      mkdirSync(dirname(join(seedDir, path)), { recursive: true });
+      writeFileSync(join(seedDir, path), content);
+    }
+    git(["add", "-A"], seedDir);
+    git(["commit", "-q", "-m", message], seedDir);
+    git(["push", "-q", "origin", `HEAD:refs/heads/${branch}`], seedDir);
+    return git(["rev-parse", "HEAD"], seedDir);
+  };
+  const diffFiles = (base: string, head: string): PullFile[] => {
+    const range = `${base}...${head}`;
+    const out = git(["diff", "--name-status", range], remoteDir);
+    return out
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [st, filename] = line.split("\t") as [string, string];
+        const [adds, dels] = git(["diff", "--numstat", range, "--", filename], remoteDir).split("\t");
+        const patch = git(["diff", range, "--", filename], remoteDir);
+        const additions = Number(adds) || 0;
+        const deletions = Number(dels) || 0;
+        return {
+          sha: head,
+          filename,
+          status: st === "A" ? "added" : st === "D" ? "removed" : "modified",
+          additions,
+          deletions,
+          changes: additions + deletions,
+          patch: patch.slice(patch.indexOf("@@")),
+        } satisfies PullFile;
+      });
+  };
+  github.setCompareResolver((base, head) => {
+    try {
+      return diffFiles(base, head);
+    } catch {
+      return []; // an unknown ref: answer "identical" rather than crash the fake
+    }
+  });
+  const setPullRef = (prNumber: number, sha: string) => {
+    git(["update-ref", `refs/pull/${prNumber}/head`, sha], remoteDir);
+  };
+  const mainSha = () => git(["rev-parse", "main"], remoteDir);
+
   const deliverWebhook: Harness["deliverWebhook"] = async (event, payload) => {
     const body = JSON.stringify(payload);
     const sig = `sha256=${createHmac("sha256", WEBHOOK_SECRET).update(body).digest("hex")}`;
@@ -398,7 +465,13 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
       out.push({
         workflow: run.workflowName,
         status: run.status,
-        executions: execs.map((e) => ({ skill: e.skill, success: e.success ?? null })),
+        executions: execs
+          .filter((e) => e.stopReason !== "skipped")
+          .map((e) => ({ skill: e.skill, success: e.success ?? null })),
+        skipped: execs
+          .filter((e) => e.stopReason === "skipped")
+          .map((e) => e.skill)
+          .sort(),
         phases: run.phaseHistory.map((p) => ({ phase: p.phase, success: p.success })),
         approvals: approvals.map((a) => ({ gate: a.gate, status: a.status })),
       });
@@ -454,6 +527,10 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     },
     remoteDir,
     git,
+    pushCommit,
+    setPullRef,
+    diffFiles,
+    mainSha,
     deliverWebhook,
     restartServer: async () => {
       await server.close();

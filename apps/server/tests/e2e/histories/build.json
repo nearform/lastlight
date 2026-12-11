@@ -38,6 +38,7 @@
           "success": true
         }
       ],
+      "skipped": [],
       "phases": [
         {
           "phase": "phase_0",
@@ -112,6 +113,9 @@
     "POST /repos/acme/widgets/issues/12/comments",
     "POST /repos/acme/widgets/issues/12/comments",
     "POST /repos/acme/widgets/pulls",
-    "POST /repos/acme/widgets/issues/12/labels"
+    "POST /repos/acme/widgets/issues/12/labels",
+    "DELETE /repos/acme/widgets/issues/12/labels/agent-building",
+    "POST /repos/acme/widgets/issues/12/labels",
+    "DELETE /repos/acme/widgets/issues/12/labels/agent-building"
   ]
 }
