@@ -49,7 +49,7 @@ What exists today, and what this design leans on:
 - **Thread-scoped runs already exist.**
   - A `slack:` trigger id waives the "needs an issue" requirement in `dispatchWorkflow` (`src/index.ts:467`, `:476-485`).
   - The thread handle is persisted on `context` (`index.ts:829-834`).
-  - `slackPost` takes the place of the GitHub comment poster (`index.ts:1077`).
+  - A Slack thread takes the place of the GitHub issue as the place output goes (`src/notify/transport-for.ts`).
   - Pending reply gates are found by trigger id (`router.ts:1029`).
 
   Jira follows the same pattern.
@@ -302,9 +302,11 @@ This is the core engineering work. It also fixes Slack: a Slack-keyed run that h
   4. Fill the allowlist.
   5. Set the status names.
 
-### 10. Delivery: one path from a run to its surface (proposed in #529)
+### 10. Delivery: one path from a run to its surface (accepted in #529; built in 1c-0b)
 
-**Problem.** "Where does this run's output go?" is answered in at least four places, each with its own Slack special case:
+**As built (1c-0b).** One resolver now serves fresh dispatch, resume and admission: `runSubject` (`src/notify/run-subject.ts`) and `transportFor` (`src/notify/transport-for.ts`). It encodes **today's** rules, quirks included, pinned by `tests/workflows/delivery-characterisation.test.ts`. So the subject-versus-requester model below is the *direction*, not yet the behaviour: today a Slack-started run on a GitHub issue posts its plain messages to the Slack thread, not the issue. Moving to the model is a later, deliberate change to `transport-for.ts`, with the characterisation diff showing exactly what moves.
+
+**Problem (before 1c-0b).** "Where does this run's output go?" was answered in at least four places, each with its own Slack special case:
 
 - fresh dispatch (`dispatchWorkflow`, `src/index.ts`): `slackPost`, else a GitHub `postComment`;
 - the checklist next to it: `ghChecklist` / `slackChecklist` pick `GitHubTransport` / `SlackTransport`, with handles in `scratch.notifier`;
@@ -404,7 +406,7 @@ Two credential failures would otherwise look like Jira simply going quiet. Each 
 - **1a. Foundations** — client (§3), ADF, config (§1). ✅ **#517 (merged).**
 - **1b. Webhook registration (§2).** The pure reconcile and the `lastlight jira webhook sync|status` CLI: independent tooling that registers and reconciles the admin webhook from config. ⬜ Proposed; implemented in #528 (a draft), to merge together with 1c. Its help warns not to `sync` until 1c mounts `/webhooks/jira`, and 1c removes that warning (CLI help, `lastlight-jira` usage, `default.yaml`, and the core help test).
 - **1c-0a. One reply process (§10a).** `issue-comment` and `pr-comment` return their reply for the harness to post, as `answer` does. A GitHub-only change, not blocked: the next piece of work. ⬜
-- **1c-0b. One delivery path (§10).** The subject and `transportFor` refactor, GitHub and Slack only, no behaviour change. It touches the same files as #519 and #525, both now merged. ⬜
+- **1c-0b. One delivery path (§10).** The subject and `transportFor` refactor, GitHub and Slack only, no behaviour change. It touches the same files as #519 and #525, both now merged. ⬜ Built, stacked on 1c-0a; it encodes today's rules (see §10's "As built"). One deliberate difference: a non-number issue number from an untyped `/api/run` context no longer gets a GitHub poster, matching the rest of the run.
 - **1c. Inbound reply path.** ⬜
   - **Scope:** the connector (§4), the `/webhooks/jira` route, the router branch (§5), and a `JiraTransport` reached through §10's resolver, so replies land on the ticket, including after a queue or a restart. A mention that asks or discusses (`chat` / `question` / `status`) gets one reply from the shared reply process (§10a), with the ticket's text and latest comments as its context. The trigger label runs `answer`, as a newly opened question issue does (its "Researching…" comment, then the answer). Any other ask gets a "not available from Jira yet" comment, and there's no dispatcher "Starting…" comment.
   - **Depends on:** 1c-0a and 1c-0b. Not on §6: `answer` already tolerates a missing issue number, and the reply process gets the ticket as its context.

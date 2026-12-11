@@ -373,6 +373,26 @@ full reports in `output_var`s; a terminal `synthesize` phase (which depends only
 on the always-run text phase, so it still runs when the browser phase is gated
 out) folds them into one verdict that `final_message` drops into the footer.
 
+**Where output goes.** Every path that delivers a run's output (a fresh
+dispatch, a resume after a restart or an approval, the admission queue) asks one
+resolver: `runSubject` (`src/notify/run-subject.ts`) reads which surfaces the
+run's context names (a GitHub issue/PR, a Slack thread), and `transportFor`
+(`src/notify/transport-for.ts`) decides from that, in one place:
+
+- **Plain messages** go to the Slack thread if it came with a `slack:` trigger,
+  else to the GitHub issue/PR, else nowhere. A Slack message is recorded into
+  the thread's conversation ([Chat](/spec/11-chat)); on a fresh dispatch it also
+  registers a feedback anchor.
+- **The checklist** goes to every surface the subject names on a fresh
+  dispatch. A resumed run re-attaches only a GitHub checklist.
+- **The "queued" notice** a GitHub run posts is deleted on admission and
+  rewritten in place on expiry, through the same poster; an expired Slack run
+  gets a new thread message instead.
+
+These are the rules as they stood when they were consolidated, quirks included
+(`tests/workflows/delivery-characterisation.test.ts` pins each one); changing
+where something goes is a change to `transport-for.ts`.
+
 ## Prompt vs skill — when to pick which
 
 They serve different purposes and can coexist on the same phase:
