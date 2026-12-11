@@ -39,7 +39,7 @@ import {
   isMisconfigurationSkip as isFileSearchMisconfig,
 } from "./extensions/file-search/index.js";
 import { loadSkillsExtension, buildSkillsStatusEvent } from "./extensions/skills/index.js";
-import { registerProviderOverrides, resolveModel } from "./models.js";
+import { parseModelSpec, registerProviderOverrides, resolveModel } from "./models.js";
 import { resolveRetrySettings } from "./retry.js";
 import { cacheWarmingVeto } from "./cache-warming.js";
 import { applyGateTimeout } from "./gate-timeout.js";
@@ -86,6 +86,13 @@ export async function runOnce(
   // already-moved provider rather than the vendor default (lastlight#373).
   const providerOverrides = config.providers ?? {};
   registerProviderOverrides(modelRegistry, providerOverrides, config.model, warn);
+  // Test-only scripted provider (`scripted/<key>`, see src/testing/): imported
+  // lazily so a production run never loads the testing module.
+  const runModel = parseModelSpec(config.model);
+  if (runModel.provider === "scripted") {
+    const { createScriptedProvider } = await import("./testing/scripted-provider.js");
+    modelRegistry.registerProvider(createScriptedProvider(runModel.modelId));
+  }
   await modelRegistry.refresh();
   const model = resolveModel(config.model, modelRegistry, providerOverrides);
 
