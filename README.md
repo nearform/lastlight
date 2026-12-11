@@ -70,7 +70,7 @@ webhooks. Everything deployment-specific lives in `instance/`, which is mounted
 read-only and never baked into the image; edit it and `docker compose restart agent`
 to apply (no rebuild). See [Deployment overlay](#deployment-overlay) for the model.
 
-> **Requires:** Node.js 22.19+ (the repo pins 22 in `.nvmrc`), Docker, and a
+> **Requires:** Node.js 22.23.4+ (the repo pins 22 in `.nvmrc`), Docker, and a
 > GitHub App already created
 > (see [Create a GitHub App](#1-create-a-github-app) below).
 
@@ -82,7 +82,7 @@ For a Docker-free production install (systemd unit, gondolin sandbox), see [Nati
 
 ### Prerequisites
 
-- Node.js 22.19+ (`engines.node`; the repo pins 22 in `.nvmrc`)
+- Node.js 22.23.4+ (`engines.node`; the repo pins 22 in `.nvmrc`)
 - Docker Desktop (or compatible) — only needed for `LASTLIGHT_SANDBOX=docker`; gondolin runs without it on macOS/Linux
 - A GitHub App (see [Create a GitHub App](#1-create-a-github-app) below)
 - An API key for whichever provider your chosen `LASTLIGHT_MODEL` uses.
