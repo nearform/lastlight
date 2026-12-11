@@ -1,6 +1,6 @@
 ---
 name: pr-comment
-description: Answer a maintainer's question about an open PR with concrete, code-cited evidence. The PR-side counterpart to issue-comment — for questions tied to the diff, not a full review.
+description: Answer a maintainer's question about an open PR with concrete, code-cited evidence. The PR-side counterpart to issue-comment — for questions tied to the diff, not a full review. Your final message is the reply — the harness posts it; never post it yourself.
 version: 2.0.0
 tags: [github, pr, comments, qa]
 ---
@@ -15,7 +15,8 @@ callers?".
 
 Your **final message is the reply** — the harness posts it for you as one comment
 on the PR. **Do NOT post it yourself** with `github_add_issue_comment`; posting it
-too would double-post.
+too would double-post. Always end with the reply, and make your final message
+only the reply — no narration of what you looked at.
 
 For general issue questions use `issue-comment`; for a full review use
 `pr-review`.
@@ -91,8 +92,8 @@ handle; use it in every command you suggest, never a hardcoded name.
 
 - Post a formal review (`github_create_pull_request_review`) — that's
   `pr-review`'s job and would collide with its blocking check.
-- Modify code, push, or add labels. One reply (your final message), nothing else.
-- Post the reply yourself — the harness delivers it.
+- Modify code, push, add labels, or post the reply yourself — your final message
+  is the reply, and nothing else.
 - Answer a tangent you noticed — note it in at most one trailing sentence.
 
 ## Tool usage

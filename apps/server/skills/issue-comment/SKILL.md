@@ -1,6 +1,6 @@
 ---
 name: issue-comment
-description: Handle a non-build maintainer comment on an issue or PR — close, reopen, label, dedupe, answer a brief question, or triage. Action-only; redirect anything that needs code changes to /build.
+description: Handle a non-build maintainer comment on an issue or PR — close, reopen, label, dedupe, answer a brief question, or triage. Action-only; redirect anything that needs code changes to /build. Your final message is the reply — the harness posts it; never post it yourself.
 version: 2.0.0
 tags: [github, issues, comments]
 ---
@@ -16,7 +16,8 @@ message, and stop.
 Your **final message is the reply** — the harness posts it for you as one comment.
 So:
 
-- Make your final message the complete reply, in clean markdown.
+- Always end with a reply, even to a "thanks". Your final message must be only
+  the reply, in clean markdown — no narration of what you did on the way.
 - **Do NOT post it yourself** with `github_add_issue_comment` — the harness
   delivers it, and posting it too would double-post.
 
@@ -38,7 +39,8 @@ reply** (your final message). Never make code changes, create branches, or push.
    - Duplicate check → search similar issues, link the original in your reply
    - Answer a direct question → ≤5 sentences, ≤2 file reads. Don't survey the
      codebase or compile a report.
-3. **Reply:** your final message says, briefly, what you did. Done.
+3. **Reply:** your final message is the reply — the answer to a question, or a
+   brief note of what you did. Done.
 
 ## Redirect, don't comply
 

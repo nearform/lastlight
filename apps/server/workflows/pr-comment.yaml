@@ -7,7 +7,7 @@ description: |
   questions need the diff and a higher file-read cap.
 
   The harness posts the agent's final message (`commentReply`) as one comment, as
-  `answer` does; the skill never posts it. An empty reply posts nothing.
+  `answer` does; the skill never posts it. A failed run posts a short note.
 
 phases:
   - name: respond
