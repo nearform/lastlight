@@ -1,0 +1,361 @@
+/**
+ * Characterisation of WHERE a run's output is delivered today, for each kind of
+ * subject (GitHub issue, GitHub PR, Slack thread, none) on each path that
+ * decides it: a fresh dispatch (`buildRunDelivery`), queue expiry (admission)
+ * and restart-resume (`resumeSimpleRun`).
+ *
+ * These pin current behaviour, quirks included — rows marked QUIRK are not
+ * endorsements. They exist so the delivery refactor (#501 plan §10, phase
+ * 1c-0b) can prove it changed nothing: a row changes only on purpose, in a
+ * commit that says so. (The admission ack's delete-on-admit and rewrite-on-
+ * expiry for GitHub are already pinned in `admission.test.ts`.)
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, mkdirSync, writeFileSync } from "fs";
+import { join } from "path";
+import { tmpdir } from "os";
+
+vi.mock("#src/engine/agent-executor.js", () => ({
+  executeAgent: vi.fn(),
+  executeCommand: vi.fn(),
+}));
+vi.mock("#src/admin/docker.js", () => ({
+  listRunningContainers: vi.fn(async () => []),
+}));
+vi.mock("#src/engine/feedback/slack.js", async (orig) => ({
+  ...(await orig<typeof import("#src/engine/feedback/slack.js")>()),
+  registerSlackAnchor: vi.fn(async () => {}),
+}));
+
+import { executeAgent } from "#src/engine/agent-executor.js";
+import { registerSlackAnchor } from "#src/engine/feedback/slack.js";
+import type { StateDb } from "#src/state/db.js";
+import type { GitHubClient } from "#src/engine/github/github.js";
+import type { SlackConnector, SessionManager } from "#src/connectors/index.js";
+import { buildRunDelivery, type RunDeliveryTarget } from "#src/notify/run-delivery.js";
+import { createAdmissionController } from "#src/workflows/admission.js";
+import { resumeSimpleRun, type ResumeOptions } from "#src/workflows/resume.js";
+import { configureWorkflowAssets, clearWorkflowCache } from "#src/workflows/loader.js";
+import { makeTestDb } from "../helpers/state-db.js";
+
+const mockExecuteAgent = vi.mocked(executeAgent);
+const mockAnchor = vi.mocked(registerSlackAnchor);
+
+function fakes() {
+  return {
+    github: {
+      postComment: vi.fn(async () => 101),
+      updateComment: vi.fn(async (_owner: string, _repo: string, _commentId: number, _body: string) => {}),
+      deleteComment: vi.fn(async (_owner: string, _repo: string, _commentId: number) => {}),
+    },
+    slack: {
+      sendMessage: vi.fn(async () => "ts-1"),
+      updateMessage: vi.fn(async () => {}),
+      showTyping: vi.fn(async () => {}),
+    },
+    sessionManager: { findActiveThreadSession: vi.fn(async () => null) },
+  };
+}
+type Fakes = ReturnType<typeof fakes>;
+
+const SLACK = { slackTriggerId: "slack:T1:C1:111.222", channelId: "C1", threadId: "111.222" };
+const MODEL = { title: "run", steps: [{ key: "a", label: "A", status: "pending" as const }] };
+
+let db: StateDb;
+let f: Fakes;
+
+beforeEach(async () => {
+  configureWorkflowAssets();
+  clearWorkflowCache();
+  db = await makeTestDb();
+  f = fakes();
+  mockAnchor.mockClear();
+});
+
+afterEach(() => {
+  configureWorkflowAssets();
+  clearWorkflowCache();
+  vi.clearAllMocks();
+});
+
+describe("fresh dispatch — buildRunDelivery", () => {
+  function deliver(target: Partial<RunDeliveryTarget>, opts: { feedback?: boolean } = {}) {
+    return buildRunDelivery(
+      {
+        github: f.github as unknown as GitHubClient,
+        slackConnector: f.slack as unknown as SlackConnector,
+        db,
+        sessionManager: f.sessionManager as unknown as SessionManager,
+        feedbackEnabled: opts.feedback ?? true,
+      },
+      {
+        workflowName: "answer",
+        owner: "acme",
+        repo: "widgets",
+        issueNumber: undefined,
+        slackTriggerId: undefined,
+        channelId: undefined,
+        threadId: undefined,
+        ...target,
+      },
+    );
+  }
+
+  async function startChecklist(d: ReturnType<typeof deliver>) {
+    await db.runs.createRun({
+      id: "run-1",
+      workflowName: "build",
+      triggerId: "acme/widgets#42",
+      currentPhase: "a",
+      status: "running",
+      startedAt: new Date().toISOString(),
+    });
+    await d.onRunStart("run-1");
+    await d.reporter!.start(MODEL);
+  }
+
+  it("GitHub issue: posts on the issue and returns the comment id", async () => {
+    const d = deliver({ issueNumber: 42 });
+    expect(await d.postComment!("hello")).toBe(101);
+    expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 42, "hello");
+    expect(f.slack.sendMessage).not.toHaveBeenCalled();
+    expect(d.reporter).toBeUndefined(); // answer has no status checklist
+  });
+
+  it("GitHub issue + checklist workflow: the checklist is one GitHub comment, its id kept in scratch", async () => {
+    const d = deliver({ workflowName: "build", issueNumber: 42 });
+    await startChecklist(d);
+    expect(f.github.postComment).toHaveBeenCalledOnce();
+    expect(f.github.postComment.mock.calls[0]!.slice(0, 3)).toEqual(["acme", "widgets", 42]);
+    await vi.waitFor(async () =>
+      expect((await db.runs.getRun("run-1"))?.scratch?.notifier).toEqual({ githubCommentId: 101 }),
+    );
+    expect(f.slack.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("QUIRK — GitHub PR with only prNumber: no poster and no checklist", async () => {
+    const d = deliver({ workflowName: "pr-fix" });
+    expect(d.postComment).toBeUndefined();
+    expect(d.reporter).toBeUndefined();
+  });
+
+  it("Slack thread: posts in the thread, returns no id, registers a feedback anchor, records the transcript", async () => {
+    const d = deliver(SLACK);
+    await d.onRunStart("run-9");
+    expect(await d.postComment!("hello")).toBeUndefined();
+    expect(f.slack.sendMessage).toHaveBeenCalledWith("C1", "111.222", "hello");
+    expect(mockAnchor).toHaveBeenCalledWith(db, {
+      channelId: "C1",
+      threadId: "111.222",
+      messageId: "ts-1",
+      workflowRunId: "run-9",
+      workflowName: "answer",
+    });
+    expect(f.sessionManager.findActiveThreadSession).toHaveBeenCalledWith("slack", "C1", "111.222", {
+      includeStale: true,
+    });
+    expect(f.github.postComment).not.toHaveBeenCalled();
+  });
+
+  it("Slack thread with feedback off: no anchor", async () => {
+    const d = deliver(SLACK, { feedback: false });
+    await d.postComment!("hello");
+    expect(mockAnchor).not.toHaveBeenCalled();
+  });
+
+  it("Slack thread: a failed send is swallowed, and nothing is recorded", async () => {
+    f.slack.sendMessage.mockRejectedValueOnce(new Error("slack down"));
+    const d = deliver(SLACK);
+    await expect(d.postComment!("hello")).resolves.toBeUndefined();
+    expect(mockAnchor).not.toHaveBeenCalled();
+    expect(f.sessionManager.findActiveThreadSession).not.toHaveBeenCalled();
+  });
+
+  it("Slack thread + GitHub issue: plain posts go to Slack only", async () => {
+    const d = deliver({ ...SLACK, issueNumber: 42 });
+    await d.postComment!("hello");
+    expect(f.slack.sendMessage).toHaveBeenCalledOnce();
+    expect(f.github.postComment).not.toHaveBeenCalled();
+  });
+
+  it("QUIRK — Slack thread + GitHub issue + checklist workflow: the checklist goes to BOTH", async () => {
+    const d = deliver({ ...SLACK, workflowName: "build", issueNumber: 42 });
+    await startChecklist(d);
+    expect(f.github.postComment).toHaveBeenCalledOnce();
+    expect(f.slack.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("QUIRK — Slack channel/thread WITHOUT a slack: trigger id: plain posts go to GitHub, the checklist to both", async () => {
+    const plain = deliver({ channelId: "C1", threadId: "111.222", issueNumber: 42 });
+    await plain.postComment!("hello");
+    expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 42, "hello");
+    expect(f.slack.sendMessage).not.toHaveBeenCalled();
+
+    f = fakes();
+    const checklist = deliver({ channelId: "C1", threadId: "111.222", issueNumber: 42, workflowName: "build" });
+    await startChecklist(checklist);
+    expect(f.github.postComment).toHaveBeenCalledOnce();
+    expect(f.slack.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("no subject: no poster and no checklist", () => {
+    const d = deliver({ workflowName: "build" });
+    expect(d.postComment).toBeUndefined();
+    expect(d.reporter).toBeUndefined();
+  });
+
+  it("typing indicator: only when posting to a Slack thread", () => {
+    deliver(SLACK).onPhaseStart();
+    expect(f.slack.showTyping).toHaveBeenCalledWith("C1", "111.222", "111.222");
+
+    f.slack.showTyping.mockClear();
+    deliver({ channelId: "C1", threadId: "111.222", issueNumber: 42 }).onPhaseStart();
+    expect(f.slack.showTyping).not.toHaveBeenCalled();
+  });
+});
+
+describe("queue expiry — admission sweep", () => {
+  it("Slack-triggered run: a new thread message through slackPoster", async () => {
+    await db.runs.createRun({
+      id: "slack-q",
+      workflowName: "explore",
+      triggerId: "slack:T1:C1:111.222",
+      currentPhase: "socratic",
+      status: "queued",
+      context: { channelId: "C1", threadId: "111.222" },
+      startedAt: new Date(Date.now() - 3_600_000).toISOString(),
+    });
+    const slackPoster = vi.fn(async () => {});
+    const ctrl = createAdmissionController({
+      db,
+      resumeOpts: {
+        db,
+        github: f.github as unknown as GitHubClient,
+        config: { model: "m", stateDir: "/tmp", sandboxDir: "/tmp", sessionsDir: "/tmp", sandbox: "none", buildAssets: "repo" },
+        slackPoster,
+      },
+      maxWorkflows: 4,
+      maxQueueWaitMs: 1_800_000,
+    });
+    await ctrl.sweep();
+    expect(slackPoster).toHaveBeenCalledWith("C1", "111.222", "Workflow `explore` was dropped from queue after waiting too long.");
+    expect(f.github.postComment).not.toHaveBeenCalled();
+    expect(f.github.updateComment).not.toHaveBeenCalled();
+  });
+});
+
+describe("restart-resume — resumeSimpleRun", () => {
+  const PLAIN = `
+kind: agent
+name: reply-once
+phases:
+  - name: respond
+    prompt: prompts/p.md
+    output_var: out
+    messages:
+      on_success: "reply: {{out}}"
+`;
+  const CHECKLIST = `
+kind: agent
+name: tracked
+status_checklist: true
+phases:
+  - name: respond
+    label: Respond
+    prompt: prompts/p.md
+    messages:
+      on_success: "step done"
+`;
+
+  beforeEach(() => {
+    const root = mkdtempSync(join(tmpdir(), "lastlight-delivery-"));
+    mkdirSync(join(root, "workflows", "prompts"), { recursive: true });
+    writeFileSync(join(root, "workflows", "reply-once.yaml"), PLAIN);
+    writeFileSync(join(root, "workflows", "tracked.yaml"), CHECKLIST);
+    writeFileSync(join(root, "workflows", "prompts", "p.md"), "go");
+    configureWorkflowAssets({ builtInRoot: root });
+    clearWorkflowCache();
+    mockExecuteAgent.mockResolvedValue({ success: true, output: "done", error: undefined, turns: 1, durationMs: 1 });
+  });
+
+  const slackPoster = vi.fn(async () => {});
+  const opts = (): ResumeOptions => ({
+    db,
+    github: f.github as unknown as GitHubClient,
+    config: { model: "m", stateDir: "/tmp", sandboxDir: "/tmp/sb", sessionsDir: "/tmp/s", sandbox: "none", buildAssets: "repo" },
+    models: { default: "m" },
+    variants: {},
+    approvalConfig: {},
+    slackPoster,
+  });
+
+  /** The fields a row varies on; the rest is a running row at phase `respond`. */
+  interface Seed {
+    id: string;
+    workflowName: string;
+    triggerId: string;
+    owner?: string;
+    repo?: string;
+    issueNumber?: number;
+    context?: Record<string, unknown>;
+    scratch?: Record<string, unknown>;
+  }
+
+  async function resume(run: Seed) {
+    slackPoster.mockClear();
+    await db.runs.createRun({
+      currentPhase: "respond",
+      status: "running",
+      startedAt: new Date().toISOString(),
+      ...run,
+      context: { kind: "agent", taskId: `t-${run.id}`, ...(run.context ?? {}) },
+    } as Parameters<StateDb["runs"]["createRun"]>[0]);
+    await resumeSimpleRun((await db.runs.getRun(run.id))!, opts());
+  }
+
+  it("GitHub issue: posts on the issue", async () => {
+    await resume({ id: "gh", workflowName: "reply-once", triggerId: "acme/widgets#7", owner: "acme", repo: "widgets", issueNumber: 7 });
+    expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 7, "reply: done");
+    expect(slackPoster).not.toHaveBeenCalled();
+  });
+
+  it("Slack thread: posts in the stored thread through slackPoster", async () => {
+    await resume({ id: "sl", workflowName: "reply-once", triggerId: "slack:T1:C1:111.222", context: { channelId: "C1", threadId: "111.222" } });
+    expect(slackPoster).toHaveBeenCalledWith("C1", "111.222", "reply: done");
+    expect(f.github.postComment).not.toHaveBeenCalled();
+  });
+
+  it("QUIRK — Slack run with no stored channel/thread and no issue: posts nowhere", async () => {
+    await resume({ id: "sl-bare", workflowName: "reply-once", triggerId: "slack:T1:C1:111.222" });
+    expect(slackPoster).not.toHaveBeenCalled();
+    expect(f.github.postComment).not.toHaveBeenCalled();
+  });
+
+  it("GitHub issue + checklist workflow: re-attaches to the stored checklist comment", async () => {
+    await resume({
+      id: "gh-ck",
+      workflowName: "tracked",
+      triggerId: "acme/widgets#7",
+      owner: "acme",
+      repo: "widgets",
+      issueNumber: 7,
+      scratch: { notifier: { githubCommentId: 555 } },
+    });
+    expect(f.github.updateComment.mock.calls.some((c) => c[2] === 555)).toBe(true);
+    // The step message lands in the checklist, not in a comment of its own.
+    expect(f.github.postComment).not.toHaveBeenCalled();
+  });
+
+  it("QUIRK — Slack thread + checklist workflow: no checklist on resume, plain messages through slackPoster", async () => {
+    await resume({
+      id: "sl-ck",
+      workflowName: "tracked",
+      triggerId: "slack:T1:C1:111.222",
+      context: { channelId: "C1", threadId: "111.222" },
+    });
+    expect(f.slack.updateMessage).not.toHaveBeenCalled();
+    expect(f.slack.sendMessage).not.toHaveBeenCalled();
+    expect(slackPoster).toHaveBeenCalledWith("C1", "111.222", "step done");
+    expect(f.github.postComment).not.toHaveBeenCalled();
+  });
+});
