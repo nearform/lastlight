@@ -768,6 +768,17 @@ export interface Health {
   stateDir: string;
 }
 
+/** A Jira credential failure counted since the server started (#501 §11). */
+export interface JiraFailureCount {
+  count: number;
+  lastAt: string | null;
+}
+
+/** Response of `GET /jira/health`. */
+export type JiraHealth =
+  | { enabled: false }
+  | { enabled: true; signatureRejected: JiraFailureCount; tokenRejected: JiraFailureCount };
+
 export interface RepoVersion {
   current: string | null;
   latest: string | null;
@@ -1263,6 +1274,7 @@ export const api = {
     }),
   health: () => req<Health>("/health"),
   serverInfo: () => req<ServerInfo>("/server/info"),
+  jiraHealth: () => req<JiraHealth>("/jira/health"),
   serverContainers: () => req<{ containers: ServerContainer[] }>("/server/containers"),
   /** One-shot `docker logs` snapshot for a container (time-windowed via `since`). */
   serverLogs: (opts: { container?: string; tail?: number; since?: string } = {}) => {
