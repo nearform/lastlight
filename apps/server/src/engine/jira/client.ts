@@ -77,6 +77,7 @@ export interface JiraMyself {
 export interface JiraComment {
   id: string;
   authorAccountId?: string;
+  authorName?: string;
   body: AdfDoc;
   created?: string;
 }
@@ -179,6 +180,7 @@ export class JiraClient {
       comments: (f.comment?.comments ?? []).map((c) => ({
         id: c.id,
         authorAccountId: c.author?.accountId,
+        authorName: c.author?.displayName,
         body: c.body,
         created: c.created,
       })),
@@ -380,7 +382,7 @@ interface RawIssue {
     labels?: string[];
     components?: Array<{ name?: string }>;
     status?: { name?: string };
-    comment?: { comments?: Array<{ id: string; author?: { accountId?: string }; body: AdfDoc; created?: string }> };
+    comment?: { comments?: Array<{ id: string; author?: { accountId?: string; displayName?: string }; body: AdfDoc; created?: string }> };
   };
 }
 

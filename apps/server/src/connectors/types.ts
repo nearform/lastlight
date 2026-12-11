@@ -60,8 +60,12 @@ export interface EventEnvelope {
   labels?: string[];
   /** GitHub author association (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE) */
   authorAssociation?: string;
-  /** The Jira ticket, on `ticket.*` events. `site` is the host, e.g. `acme.atlassian.net`. */
-  jira?: { site: string; key: string; url: string; accountId: string; commentId?: string };
+  /**
+   * The Jira ticket, on `ticket.*` events. `site` is the host, e.g. `acme.atlassian.net`;
+   * `description` is the ticket's, as markdown (a comment's `body` is the comment);
+   * `comments` are its latest comments, oldest first, without the triggering one.
+   */
+  jira?: JiraTicketHandle;
   /** Original platform payload (for connector-specific logic) */
   raw: unknown;
   /** Reply on the same platform/thread */
@@ -130,6 +134,16 @@ export type EventType =
    */
   | "ticket.labeled" // the trigger label was added to a ticket
   | "ticket.comment"; // a comment that mentions the bot
+
+export interface JiraTicketHandle {
+  site: string;
+  key: string;
+  url: string;
+  accountId: string;
+  commentId?: string;
+  description: string;
+  comments: Array<{ author: string; fromBot: boolean; body: string }>;
+}
 
 /**
  * Connector interface — all event sources implement this.

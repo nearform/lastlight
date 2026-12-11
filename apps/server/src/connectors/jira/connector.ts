@@ -103,6 +103,7 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
       siteUrl: jira.siteUrl,
       projects: jira.projects,
       triggerLabel: jira.triggerLabel,
+      botAccountId,
     });
     if (!fields) {
       log.info("Dropped Jira event", { deliveryId, reason: "created without the trigger label" });

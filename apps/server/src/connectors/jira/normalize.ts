@@ -3,6 +3,7 @@
 // HTTP, the dedup and the one `getIssue` between the two stages.
 
 import type { JiraProjectMapping } from "../../config/config.js";
+import type { JiraTicketHandle } from "../types.js";
 import { adfToMarkdown } from "../../engine/jira/adf.js";
 import type { JiraIssue } from "../../engine/jira/client.js";
 
@@ -97,8 +98,11 @@ export interface JiraEnvelopeFields {
   title: string;
   body: string;
   labels: string[];
-  jira: { site: string; key: string; url: string; accountId: string; commentId?: string };
+  jira: JiraTicketHandle;
 }
+
+/** How many of the ticket's latest comments travel with an event. */
+export const JIRA_CONTEXT_COMMENTS = 10;
 
 /**
  * Second stage, on the fetched ticket (the comment payload carries no labels or
@@ -107,16 +111,25 @@ export interface JiraEnvelopeFields {
 export function buildJiraEnvelopeFields(
   candidate: JiraCandidate,
   issue: JiraIssue,
-  opts: { siteUrl: string; projects: Record<string, JiraProjectMapping>; triggerLabel: string },
+  opts: { siteUrl: string; projects: Record<string, JiraProjectMapping>; triggerLabel: string; botAccountId: string },
 ): JiraEnvelopeFields | null {
   if (candidate.needsTriggerLabel && !issue.labels.includes(opts.triggerLabel)) return null;
   const site = new URL(opts.siteUrl);
+  const description = adfToMarkdown(issue.description);
+  const comments = issue.comments
+    .filter((c) => c.id !== candidate.commentId)
+    .slice(-JIRA_CONTEXT_COMMENTS)
+    .map((c) => ({
+      author: c.authorName || c.authorAccountId || "unknown",
+      fromBot: c.authorAccountId === opts.botAccountId,
+      body: adfToMarkdown(c.body),
+    }));
   return {
     type: candidate.type,
     repo: resolveJiraRepo(opts.projects, candidate.key, issue.components),
     sender: candidate.displayName,
     title: issue.summary,
-    body: candidate.type === "ticket.comment" ? candidate.commentText ?? "" : adfToMarkdown(issue.description),
+    body: candidate.type === "ticket.comment" ? candidate.commentText ?? "" : description,
     labels: issue.labels,
     jira: {
       site: site.host,
@@ -124,6 +137,8 @@ export function buildJiraEnvelopeFields(
       url: `${site.origin}/browse/${candidate.key}`,
       accountId: candidate.accountId,
       ...(candidate.commentId ? { commentId: candidate.commentId } : {}),
+      description,
+      comments,
     },
   };
 }

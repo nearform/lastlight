@@ -64,7 +64,7 @@ describe("JiraClient issue reads/writes", () => {
         labels: ["lastlight"],
         components: [{ name: "Backend" }, {}],
         status: { name: "To Do" },
-        comment: { comments: [{ id: "100", author: { accountId: "acc-1" }, body: { type: "doc", version: 1, content: [] }, created: "t" }] },
+        comment: { comments: [{ id: "100", author: { accountId: "acc-1", displayName: "Ada" }, body: { type: "doc", version: 1, content: [] }, created: "t" }] },
       },
     };
     const f = stubFetch([{ json: raw }]);
@@ -76,7 +76,7 @@ describe("JiraClient issue reads/writes", () => {
       labels: ["lastlight"],
       components: ["Backend"],
       status: "To Do",
-      comments: [{ id: "100", authorAccountId: "acc-1", body: { type: "doc", version: 1, content: [] }, created: "t" }],
+      comments: [{ id: "100", authorAccountId: "acc-1", authorName: "Ada", body: { type: "doc", version: 1, content: [] }, created: "t" }],
     });
     expect(f.calls[0].url).toContain("/rest/api/3/issue/PROJ-1?fields=summary,description,labels,components,status,comment");
   });

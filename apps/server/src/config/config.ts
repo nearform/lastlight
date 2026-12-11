@@ -2167,10 +2167,14 @@ export function defaultRouteConfig(): RouteConfig {
     // Jira ticket routes (issue #501). `ticket_labeled` is the trigger-label
     // entry; it and `triage` both default to `answer` (assess + reply) until the
     // Jira-triage phase lands — `issue-triage` assumes a GitHub issue subject, so
-    // a Jira comment classified `triage` would run it without one. The rest
-    // mirror the classifier intents a `ticket.comment` resolves to, like `slack`.
+    // a Jira comment classified `triage` would run it without one.
+    // `ticket_comment` is the reply to a mention that asks or discusses (chat /
+    // question / status), as `issue_comment` is on GitHub; Jira has no chat mode.
+    // The rest mirror the classifier intents a `ticket.comment` resolves to,
+    // reachable from phase 2.
     jira: {
       ticket_labeled: "answer",
+      ticket_comment: "issue-comment",
       build: "build",
       triage: "answer",
       review: "pr-review",
@@ -2180,7 +2184,6 @@ export function defaultRouteConfig(): RouteConfig {
       demo: "demo",
       explore: "explore",
       answer: "answer",
-      chat: "chat",
       approve: "approval-response",
       reject: "approval-response",
       explore_reply: "explore-reply",
