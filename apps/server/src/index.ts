@@ -21,7 +21,7 @@ import {
   getInstallationDirectory,
   initInstallationDirectory,
 } from "./engine/github/installations.js";
-import { StateDb, ApprovalNotPendingError, isTriggerActorType, type TriggerActorType, type WorkflowRun } from "./state/db.js";
+import { StateDb, ApprovalNotPendingError, type TriggerActorType, type WorkflowRun } from "./state/db.js";
 import { redactDbUrl } from "lastlight-shared/database-url";
 import { CronScheduler, type WorkflowRunner } from "./cron/scheduler.js";
 import { getJobs } from "./cron/jobs.js";
@@ -97,6 +97,7 @@ import { logger } from "./logging/logger.js";
 import { indexTranscripts } from "./admin/transcript-index.js";
 import { SessionLog } from "./session-log.js";
 import { logPhaseEnd, logPhaseStart } from "./logging/phase-log.js";
+import { triggerActorTypeFor } from "./engine/trigger-actor.js";
 
 /**
 /**
@@ -813,20 +814,12 @@ async function main() {
     const triggeredBy =
       (typeof ctxTriggeredBy === "string" && ctxTriggeredBy) ||
       (typeof sender === "string" ? sender : undefined);
-    const triggerActorType: TriggerActorType =
-      // Membership-checked, not a bare cast: `ctxTriggerActorType` is untrusted
-      // `unknown` from the spread context, so an unrecognised value falls
-      // through to the derived default rather than being persisted verbatim.
-      (isTriggerActorType(ctxTriggerActorType) ? ctxTriggerActorType : undefined) ??
-      (slackTriggerId || ctxSource === "slack"
-        ? "slack"
-        : _triggerType === "cron"
-        ? "cron"
-        : _triggerType === "api"
-        ? "cli"
-        : _triggerType === "chat"
-        ? "slack"
-        : "github");
+    const triggerActorType: TriggerActorType = triggerActorTypeFor({
+      explicit: ctxTriggerActorType,
+      triggerId: slackTriggerId ?? jiraTriggerId,
+      source: ctxSource,
+      triggerType: _triggerType,
+    });
 
     // Preserve channelId/threadId in extra so they're stored on the
     // workflow run context — needed by boot-time resume to rebuild the
