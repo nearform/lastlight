@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { loadConfig, resolveModel, resolveVariant, resolveGithubAuth } from "./config/config.js";
-import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager, recordThreadMessageForThread } from "./connectors/index.js";
+import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager } from "./connectors/index.js";
 import {
   dispatch,
   applyPrDispatchGate,
@@ -1488,16 +1488,10 @@ async function main() {
     approvalConfig: config.approval,
     bootstrapLabel: config.bootstrapLabel,
     publicUrl: config.publicUrl,
-    // Boot-recovery's Slack transport. Records into the thread's conversation
-    // for the same reason the live `slackPost` above does — a run that finished
-    // after a restart still owes its thread a transcript.
-    slackPoster: slackConnector
-      ? (channelId, threadId, msg) =>
-          slackConnector!.sendMessage(channelId, threadId, msg).then(() =>
-            recordThreadMessageForThread(sessionManager, "slack", channelId, threadId, "assistant", msg),
-          )
-      : undefined,
-    // A resumed run's delivery (`notify/transport-for.ts`, resume rules).
+    // A resumed or queued run's delivery (`notify/transport-for.ts`, resume
+    // rules): a Slack run's messages go to its thread and are recorded into
+    // its conversation, since a run that finished after a restart still owes
+    // its thread a transcript.
     slackConnector,
     sessionManager,
   };

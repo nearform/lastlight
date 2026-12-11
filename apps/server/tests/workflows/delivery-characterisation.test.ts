@@ -232,32 +232,46 @@ describe("fresh dispatch — buildRunDelivery", () => {
 });
 
 describe("queue expiry — admission sweep", () => {
-  it("Slack-triggered run: a new thread message through slackPoster", async () => {
+  async function expire(run: { id: string; triggerId: string; issueNumber?: number; context?: Record<string, unknown>; scratch?: Record<string, unknown> }) {
     await db.runs.createRun({
-      id: "slack-q",
       workflowName: "explore",
-      triggerId: "slack:T1:C1:111.222",
       currentPhase: "socratic",
       status: "queued",
-      context: { channelId: "C1", threadId: "111.222" },
       startedAt: new Date(Date.now() - 3_600_000).toISOString(),
-    });
-    const slackPoster = vi.fn(async () => {});
+      owner: "acme",
+      repo: "widgets",
+      ...run,
+    } as Parameters<StateDb["runs"]["createRun"]>[0]);
     const ctrl = createAdmissionController({
       db,
       resumeOpts: {
         db,
         github: f.github as unknown as GitHubClient,
         config: { model: "m", stateDir: "/tmp", sandboxDir: "/tmp", sessionsDir: "/tmp", sandbox: "none", buildAssets: "repo" },
-        slackPoster,
+        slackConnector: f.slack as unknown as SlackConnector,
+        sessionManager: f.sessionManager as unknown as SessionManager,
       },
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
     });
     await ctrl.sweep();
-    expect(slackPoster).toHaveBeenCalledWith("C1", "111.222", "Workflow `explore` was dropped from queue after waiting too long.");
+    // The expiry notice is fire-and-forget.
+    await new Promise((r) => setTimeout(r, 20));
+  }
+
+  it("Slack-triggered run: a new message in its stored thread, recorded into the conversation", async () => {
+    await expire({ id: "slack-q", triggerId: "slack:T1:C1:111.222", context: { channelId: "C1", threadId: "111.222" } });
+    expect(f.slack.sendMessage).toHaveBeenCalledWith("C1", "111.222", "Workflow `explore` was dropped from queue after waiting too long.");
+    expect(f.sessionManager.findActiveThreadSession).toHaveBeenCalledWith("slack", "C1", "111.222", { includeStale: true });
     expect(f.github.postComment).not.toHaveBeenCalled();
     expect(f.github.updateComment).not.toHaveBeenCalled();
+  });
+
+  it("QUIRK — Slack-triggered run with no stored thread: silent, even with a GitHub queued notice to rewrite", async () => {
+    await expire({ id: "slack-q2", triggerId: "slack:T1:C1:111.222", issueNumber: 7, scratch: { queuedAck: { commentId: 77 } } });
+    expect(f.slack.sendMessage).not.toHaveBeenCalled();
+    expect(f.github.updateComment).not.toHaveBeenCalled();
+    expect(f.github.postComment).not.toHaveBeenCalled();
   });
 });
 

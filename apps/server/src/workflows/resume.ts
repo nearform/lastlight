@@ -37,8 +37,6 @@ export interface ResumeOptions {
   variants?: VariantConfig;
   approvalConfig?: ApprovalGateConfig;
   bootstrapLabel?: string;
-  /** Post a message to a Slack channel/thread. Used to resume Slack-originated workflows. */
-  slackPoster?: (channelId: string, threadId: string, msg: string) => Promise<void>;
   /** Delivers a resumed Slack run's messages to its thread (see `notify/transport-for.ts`). */
   slackConnector?: SlackConnector | null;
   /** Records a resumed Slack run's messages into its thread's conversation. */

@@ -23,7 +23,7 @@ import type { GitHubClient } from "../engine/github/github.js";
 import { logger } from "../logging/logger.js";
 import type { StateDb } from "../state/db.js";
 import type { RunSubject } from "./run-subject.js";
-import { GitHubTransport, SlackTransport, type NotifierState, type NotifierTransport } from "./index.js";
+import { GitHubTransport, SlackTransport, type NoteHandle, type NotifierState, type NotifierTransport } from "./index.js";
 
 const log = logger("dispatch");
 
@@ -48,6 +48,10 @@ export interface RunRef {
 export interface PlainPoster {
   /** Post one message. Returns the GitHub comment id (for a transient notice to retract); nothing for Slack. */
   post(markdown: string): Promise<number | void>;
+  /** Rewrite a message `post` returned a handle for (the "queued" notice). */
+  edit?(handle: NoteHandle, markdown: string): Promise<void>;
+  /** Delete a message `post` returned a handle for. */
+  remove?(handle: NoteHandle): Promise<void>;
   /** Whether it posts to a Slack thread (which also gets a typing indicator). */
   slack: boolean;
 }
@@ -118,6 +122,8 @@ export function transportFor(
     const transport = new GitHubTransport({ github, owner: issue.owner, repo: issue.repo, issueNumber: issue.number });
     plain = {
       slack: false,
+      edit: (handle, markdown) => transport.edit(handle, markdown),
+      remove: (handle) => transport.remove(handle),
       post: async (msg: string) => {
         try {
           // Return the new comment id: a transient comment (the enqueue
