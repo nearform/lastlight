@@ -108,7 +108,7 @@ pnpm dev                           # → pnpm --filter lastlight-core dev
 pnpm --filter <pkg> <script>       # run a script in one package
 ```
 
-Node is pinned to 22 (`.nvmrc`, `engines.node >= 22.12`). Per-package commands
+Node is pinned to 22 (`.nvmrc`, `engines.node >= 22.19`). Per-package commands
 (`npm run dev` etc.) referenced in `apps/server/CLAUDE.md` become
 `pnpm --filter lastlight-core <script>` at the workspace level.
 
