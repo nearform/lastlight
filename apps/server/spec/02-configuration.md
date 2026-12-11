@@ -679,7 +679,11 @@ container by name; it is not read from `secrets/.env`:
 | `JIRA_ADMIN_EMAIL` / `JIRA_ADMIN_TOKEN` | classic API token of a Jira site admin, used against the site URL. Set both or neither; neither falls back to the runtime credential, which only works if that account is itself an admin | none |
 
 The `routes.jira.*` map mirrors the classifier intents a ticket comment resolves
-to, exactly as `routes.slack` does. Two entries — `ticket_labeled` and `triage` —
+to, as `routes.slack` does. `ticket_comment` is the reply to a mention that asks
+or discusses (chat / question / status): **`ticket-comment`**, the `issue-comment`
+skill with read-only GitHub access, as `issue_comment` is on GitHub. Jira has no
+chat mode, so there is no `chat` entry (an inert one shipped before the connector
+did). Two entries — `ticket_labeled` and `triage` —
 default to **`answer`** (assess + reply) rather than `issue-triage`, because
 `issue-triage` assumes a GitHub-issue subject and a Jira ticket has none until the
 Jira-triage phase lands. Every `routes.jira.*` **target is validated at boot**, so

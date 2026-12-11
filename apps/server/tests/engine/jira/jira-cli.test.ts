@@ -387,14 +387,6 @@ describe("refusals before any Jira call", () => {
 });
 
 describe("help", () => {
-  // Remove with the warning when 1c mounts /webhooks/jira.
-  it("warns not to sync before the /webhooks/jira endpoint exists (#501 1c)", async () => {
-    const { code, text } = await cli("help");
-    expect(code).toBe(0);
-    expect(text).toMatch(/no \/webhooks\/jira endpoint \(it lands with #501\nphase 1c\)/);
-    expect(text).toMatch(/hold off on `sync`/);
-  });
-
   it("says the url is the identity, the name is for create only", async () => {
     const { text } = await cli("help");
     expect(text).toMatch(/one at jira\.webhook\.url \(adopted if made by hand\); no other\nis ever changed/);

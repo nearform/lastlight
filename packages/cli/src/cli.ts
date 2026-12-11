@@ -469,11 +469,7 @@ On the deploy host, become the service user FIRST (sudo -u lastlight -i) and run
 these inside that shell — sudo -i starts a clean environment, so anything
 exported before it never reaches lastlight.
 
-No admin? Register the webhook in the Jira UI (System → Webhooks) instead.
-
-${chalk.yellow("Not yet:")} this release has no /webhooks/jira endpoint (it lands with #501
-phase 1c), so a webhook registered now gets an error back for every Jira event.
-\`status\` is safe to run; hold off on \`sync\` until then.`,
+No admin? Register the webhook in the Jira UI (System → Webhooks) instead.`,
 };
 // The seven trigger commands get a topic each, built from the same tables the
 // dispatcher validates against. Without an entry here `lastlight review help`

@@ -200,16 +200,15 @@ Gates, in order:
 Then the connector emits one of two event types:
 
 - **`ticket.labeled`.** Emitted for `jira:issue_created` carrying the trigger label, or for `jira:issue_updated` whose `changelog` shows the trigger label being *added*. Removing the label does nothing.
-- **`ticket.comment`.** Emitted for `comment_created` when either:
-  - the comment mentions the bot (an ADF `mention` node with the bot's accountId, or a plain-text `@<botName>` prefix); or
-  - the ticket has an active or paused run (a lookup by trigger id).
+- **`ticket.comment`.** Emitted for `comment_created` when the comment mentions the bot anywhere in it: a mention of the bot's account (delivered as `[~accountid:<id>]`) or a typed `@<botName>`. Jira's comment Reply fills in a mention of the comment being answered (verified on the test board), so replying to the bot addresses it. A reply with that mention deleted is deliberately not addressed to the bot and is dropped, as a comment without a mention is on GitHub.
+  - From phase 2, a comment without a mention is also emitted when the ticket has a **pending reply gate**, as GitHub does for `explore`. Not for every active run: an active run takes no input from comments. (This needs the connector to look the gate up by trigger id.)
 
-  Comments the bot posted itself are already dropped by the own-account gate.
+  Other comments are dropped before the ticket is read, so people talking on a ticket cost nothing. They still reach a later run as context: each event reads the ticket's latest comments. Comments the bot posted itself are already dropped by the own-account gate.
 
 The envelope:
 
 - `source: "jira"`, with `repo` resolved per §1 and `issueNumber` unset;
-- a new optional field `jira?: { site: string; key: string; url: string; commentId?: string; accountId: string }`;
+- a new optional field `jira?: { site, key, url, accountId, commentId?, description, comments }`: `description` is the ticket's text, and `comments` its latest 10, oldest first, with `parentId` for a reply (Jira threads are one level deep). They are the reply's context (§10a). The router passes on only `{ key, url, commentId }`, since every context key reaches the skill's prompt and the run row; the ticket's text travels once, as the issue body;
 - `title` set to the ticket summary, and `body` to the comment text (or the description, for `ticket.labeled`);
 - `sender` set to the Jira display name, and `authorAssociation: "MEMBER"`, since the sender already passed the allowlist;
 - `reply` posts a Jira comment.
@@ -233,8 +232,8 @@ Add a `jira` branch to the router modelled on the Slack one (`router.ts:1014-139
 - **Ack reaction** (`dispatcher.ts:727`): this stays GitHub-only. Jira has no reactions API worth using.
 - **Types and filters:**
   - `TriggerActorType` (`src/state/user-store.ts:11`) gains `"jira"`.
-  - The dispatcher's actor-type branches (`dispatcher.ts:876, 888, 1183, 1254`) and `index.ts:819` learn about `jira`.
-  - The admin source filter (`src/admin/routes.ts:1466`) accepts `jira`.
+  - A run's recorded actor type is `jira` for a Jira trigger (`triggerActorTypeFor`, from `index.ts`; 1c). The dispatcher's other actor-type branches (the build-cycle and approval activity rows) are reached only by builds and approvals from Jira, so they learn about `jira` in phase 2.
+  - The admin source filter at `routes.ts:1466` is the feedback-signals filter (👍/👎 reactions, from Slack and GitHub only). It accepts `jira` when Jira has a feedback source, which no phase adds yet.
 
 ### 6. Runs without a GitHub issue number
 
@@ -410,9 +409,10 @@ Two credential failures would otherwise look like Jira simply going quiet. Each 
 - **1c. Inbound reply path.** ⬜
   - **Scope:** the connector (§4), the `/webhooks/jira` route, the router branch (§5), and a `JiraTransport` reached through §10's resolver, so replies land on the ticket, including after a queue or a restart. A mention that asks or discusses (`chat` / `question` / `status`) gets one reply from the shared reply process (§10a), with the ticket's text and latest comments as its context. The trigger label runs `answer`, as a newly opened question issue does (its "Researching…" comment, then the answer). Any other ask gets a "not available from Jira yet" comment, and there's no dispatcher "Starting…" comment.
   - **Depends on:** 1c-0a and 1c-0b. Not on §6: `answer` already tolerates a missing issue number, and the reply process gets the ticket as its context.
-  - **Still to do in 1c:** 1c-0a makes the *posting* shareable, not the *skill*. `issue-comment` reads its subject through GitHub tools and its actions (close, label, dedupe) are GitHub actions, so 1c makes it subject-aware — the ticket passed in as context, GitHub actions only on a GitHub subject — or gives Jira a thin variant of it.
+  - **The skill, as built:** `issue-comment` is subject-aware (a `jira` value in the context means a Jira ticket: answer from the ticket text, decline close / label / de-dupe), and Jira mentions run it through **`ticket-comment`**, a thin workflow with read-only GitHub access, so the GitHub actions are out of reach rather than merely discouraged. `routes.jira.ticket_comment` points there; the inert `routes.jira.chat` that shipped with 1a is gone. `issue-answer` handles a Jira ticket too.
+  - **Also in 1c:** a queued Jira run's "queued" notice is deleted on admission and rewritten on expiry, as on GitHub (#244), since the stored notice now records its surface; a resumed Jira run re-reads its ticket; and a queued run keeps its triggering comment, which fixes queued GitHub `issue-comment` / `pr-comment` mentions too, which ran without it.
   - **Why this shape:** Jira is modelled on GitHub rather than Slack, without copying it. A ticket, like an issue, is a subject whose comments notify watchers, while Slack messages are cheap. It isn't GitHub either (the sandbox gets no Jira credentials). Earlier drafts leaned on Slack only because Slack was the first surface with no issue number.
-- **2. Runs without an issue number (§6).** Subject, enrichment, naming, prompts, and approval / reply resume through `resumeSimpleRun`. Switch delivery to §10's subject/requester model; the characterisation rows labelled QUIRK show what moves, and their Slack changes are behaviour changes to call out. Then turn on `build` and `explore` from Jira (`explore` moved here from 1c: its reply-gate resume and restart poster are Slack-only today, and with no issue its publish step creates a GitHub issue, which a Jira run must not). Slack benefits too. **Depends on the §6 groundwork (#525 + #519) landing first.** ⬜
+- **2. Runs without an issue number (§6).** Subject, enrichment, naming, prompts, and approval / reply resume through `resumeSimpleRun`. A comment without a mention reaches the router when the ticket has a pending reply gate (§4). The dispatcher's build and approval actor-type branches learn about `jira` (§5). Switch delivery to §10's subject/requester model; the characterisation rows labelled QUIRK show what moves, and their Slack changes are behaviour changes to call out. Then turn on `build` and `explore` from Jira (`explore` moved here from 1c: its reply-gate resume and restart poster are Slack-only today, and with no issue its publish step creates a GitHub issue, which a Jira run must not). Slack benefits too. **Depends on the §6 groundwork (#525 + #519) landing first.** ⬜
 - **3. Notifier and lifecycle.** The `JiraTransport` checklist, re-attach on resume, and §8. ⬜
 - **4. Jira triage.** `routes.jira.ticket_labeled` defaults to a triage variant whose agent returns a structured verdict. The harness applies that verdict as Jira labels and a comment, so the sandbox still gets no Jira credentials. Until this phase lands, `ticket_labeled` defaults to `answer`, which assesses the ticket and replies. ⬜
 - **5. Docs (§9).** ⬜
