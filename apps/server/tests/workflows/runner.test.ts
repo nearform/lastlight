@@ -295,6 +295,60 @@ describe("runWorkflow — backpressure", () => {
     expect(result.backpressure).toBe(true);
   });
 
+  it("posts no on_failure message on backpressure — the re-queued run posts the real result", async () => {
+    const def: AgentWorkflowDefinition = {
+      kind: "agent",
+      name: "respond-once",
+      phases: [
+        { name: "respond", type: "agent", prompt: "prompts/x.md", messages: { on_failure: "it failed" } },
+      ],
+    };
+    const comments: string[] = [];
+    const callbacks = { postComment: async (msg: string) => { comments.push(msg); } };
+
+    mockExecuteAgent.mockResolvedValue({
+      success: false, output: "", turns: 0, durationMs: 1,
+      error: "exceeded quota: pods", stopReason: "error_quota",
+    });
+    expect((await runWorkflow(def, BASE_CTX, {} as never, callbacks)).backpressure).toBe(true);
+    expect(comments).toEqual([]);
+
+    // An ordinary failure still posts it.
+    mockExecuteAgent.mockResolvedValue({ success: false, output: "", turns: 1, durationMs: 1, error: "boom" });
+    await runWorkflow(def, BASE_CTX, {} as never, callbacks);
+    expect(comments).toEqual(["it failed"]);
+  });
+
+  it("on backpressure the checklist still records the failed step (guards the guard from going too broad)", async () => {
+    const def: AgentWorkflowDefinition = {
+      kind: "agent",
+      name: "respond-once",
+      phases: [
+        { name: "respond", type: "agent", prompt: "prompts/x.md", messages: { on_failure: "it failed" } },
+      ],
+    };
+    const steps: Array<[string, StepStatus]> = [];
+    const notes: string[] = [];
+    const reporter: ProgressReporter = {
+      start: async () => {},
+      step: async (k, s) => { steps.push([k, s]); },
+      insertStep: async () => {},
+      note: async (m) => { notes.push(m); },
+      noteApproval: async () => {},
+      footer: async () => {},
+      noteTerminal: async () => {},
+    };
+    mockExecuteAgent.mockResolvedValue({
+      success: false, output: "", turns: 0, durationMs: 1,
+      error: "exceeded quota: pods", stopReason: "error_quota",
+    });
+
+    const result = await runWorkflow(def, BASE_CTX, {} as never, { reporter });
+    expect(result.backpressure).toBe(true);
+    expect(steps).toContainEqual(["respond", "failed"]);
+    expect(notes).toEqual([]);
+  });
+
   it("does not set backpressure for a normal phase failure", async () => {
     mockExecuteAgent.mockResolvedValue({
       success: false,

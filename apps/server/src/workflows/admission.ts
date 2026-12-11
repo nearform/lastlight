@@ -33,7 +33,8 @@
 import { makeOpSerializer } from "../state/client.js";
 import type { StateDb } from "../state/db.js";
 import type { WorkflowRun } from "../state/workflow-run-store.js";
-import { resumeSimpleRun, type ResumeOptions } from "./resume.js";
+import { resumeSimpleRun, resumeTransports, type ResumeOptions } from "./resume.js";
+import { storedGitHubComment } from "../notify/transport-for.js";
 import { logger } from "../logging/logger.js";
 
 const log = logger("admission");
@@ -215,9 +216,7 @@ function queuedAckCommentId(run: WorkflowRun): number | undefined {
 async function retractQueuedAck(run: WorkflowRun, resumeOpts: ResumeOptions): Promise<void> {
   const commentId = queuedAckCommentId(run);
   if (commentId === undefined) return;
-  const { github } = resumeOpts;
-  if (!github || !run.owner || !run.repo) return;
-  await github.deleteComment(run.owner, run.repo, commentId);
+  await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.remove();
 }
 
 /**
@@ -226,7 +225,8 @@ async function retractQueuedAck(run: WorkflowRun, resumeOpts: ResumeOptions): Pr
  * gap, not a data hazard.
  *
  * **Slack** runs get a thread reply: a Slack run is a human explicitly asking
- * for work, so an "it didn't run" message is useful.
+ * for work, so an "it didn't run" message is useful. Any enqueue ack it left on
+ * GitHub is rewritten too, as below.
  *
  * **GitHub** runs get no NEW comment — these are mostly automated dependency-PR
  * / review webhooks, and a fresh "dropped from queue" comment on every TTL
@@ -243,21 +243,23 @@ async function postExpiryAck(
 ): Promise<void> {
   const msg = `Workflow \`${run.workflowName}\` was ${reason}.`;
 
-  // Slack-originated run: use slackPoster (channel/thread stored in context).
-  if (run.triggerId.startsWith("slack:")) {
-    const stored = (run.context || {}) as Record<string, unknown>;
-    const channelId = stored.channelId as string | undefined;
-    const threadId = stored.threadId as string | undefined;
-    if (resumeOpts.slackPoster && channelId && threadId) {
-      await resumeOpts.slackPoster(channelId, threadId, msg);
+  // A queued notice we left is now false, whatever the trigger: rewrite it in
+  // place. (A slack: run queued while Slack was unconfigured left one on
+  // GitHub.) A failed edit is logged here so it can't stop the Slack message.
+  const commentId = queuedAckCommentId(run);
+  if (commentId !== undefined) {
+    try {
+      await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.edit(msg);
+    } catch (err: unknown) {
+      log.warn("Failed to rewrite the queued notice", { runId: run.id, commentId, err });
     }
-    return;
   }
 
-  // GitHub-originated run: rewrite the stale ack if we left one, else stay quiet.
-  const commentId = queuedAckCommentId(run);
-  if (commentId === undefined) return;
-  const { github } = resumeOpts;
-  if (!github || !run.owner || !run.repo) return;
-  await github.updateComment(run.owner, run.repo, commentId, msg);
+  // Slack-originated run: also a new message in its stored thread. Keyed on
+  // the trigger, so a slack: run whose thread wasn't stored adds nothing, even
+  // where its plain messages fell back to a GitHub issue.
+  if (run.triggerId.startsWith("slack:")) {
+    const poster = resumeTransports(run, resumeOpts, log).plain;
+    if (poster?.slack) await poster.post(msg);
+  }
 }

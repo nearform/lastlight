@@ -54,6 +54,11 @@ describe("GitHubTransport", () => {
     expect(postComment).toHaveBeenCalledWith("o", "r", 7, "ping");
   });
 
+  it("note returns the new comment's id (so a transient notice can be retracted)", async () => {
+    const github = { postComment: vi.fn(async () => 99), updateComment: vi.fn() } as unknown as GitHubClient;
+    expect(await new GitHubTransport({ github, owner: "o", repo: "r", issueNumber: 7 }).note("queued")).toBe(99);
+  });
+
   it("ignores the structured model — posts markdown only", async () => {
     const postComment = vi.fn(async () => 1);
     const updateComment = vi.fn(async () => {});
@@ -115,6 +120,16 @@ describe("SlackTransport", () => {
     const gh = new GitHubTransport({ github: {} as unknown as GitHubClient, owner: "o", repo: "r", issueNumber: 1 });
     expect(slack.terminalPing).toBe(true);
     expect(gh.terminalPing).toBeFalsy();
+  });
+
+  it("note returns the message ts", async () => {
+    const slack = { sendMessage: vi.fn(async () => "123.4"), updateMessage: vi.fn() } as unknown as SlackConnector;
+    expect(await new SlackTransport({ slack, channel: "C", thread: "T" }).note("queued")).toBe("123.4");
+  });
+
+  it("note returns nothing when Slack gives no ts", async () => {
+    const slack = { sendMessage: vi.fn(async () => undefined), updateMessage: vi.fn() } as unknown as SlackConnector;
+    expect(await new SlackTransport({ slack, channel: "C", thread: "T" }).note("x")).toBeUndefined();
   });
 
   it("re-attaches to an existing ts (resume) and only updates", async () => {

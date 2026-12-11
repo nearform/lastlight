@@ -27,7 +27,7 @@
   "author": "Clifton Cunningham",
   "license": "MIT",
   "engines": {
-    "node": ">=22.12"
+    "node": ">=22.19"
   },
   "scripts": {
     "prepare": "node scripts/copy-plugin.mjs",
