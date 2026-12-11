@@ -171,6 +171,23 @@ describe("fresh dispatch — buildRunDelivery", () => {
     expect(f.sessionManager.findActiveThreadSession).not.toHaveBeenCalled();
   });
 
+  it("Slack thread: a failed feedback anchor also skips the transcript record", async () => {
+    mockAnchor.mockRejectedValueOnce(new Error("db busy"));
+    const d = deliver(SLACK);
+    await d.onRunStart("run-9");
+    await expect(d.postComment!("hello")).resolves.toBeUndefined();
+    expect(f.slack.sendMessage).toHaveBeenCalledOnce();
+    expect(f.sessionManager.findActiveThreadSession).not.toHaveBeenCalled();
+  });
+
+  it("CHANGED (1c-0b) — a non-number issue number (an untyped /api/run context) posts nowhere", async () => {
+    // The run request already drops it (index.ts keeps issueNumber only when
+    // it's a number), so the run is a no-issue run everywhere else; the old
+    // plain poster alone still posted to the issue.
+    const d = deliver({ issueNumber: "42" });
+    expect(d.postComment).toBeUndefined();
+  });
+
   it("Slack thread + GitHub issue: plain posts go to Slack only", async () => {
     const d = deliver({ ...SLACK, issueNumber: 42 });
     await d.postComment!("hello");

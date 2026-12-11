@@ -1,26 +1,19 @@
 /**
- * Where a fresh dispatch's output goes: the Slack thread poster or the GitHub
- * issue/PR comment poster, and the in-place status checklist. Moved verbatim
- * out of `dispatchWorkflow` (`src/index.ts`) so it can be tested; resume
- * (`workflows/resume.ts`) and admission (`workflows/admission.ts`) still build
- * their own.
+ * Where a fresh dispatch's output goes: the run's plain-message poster, its
+ * in-place status checklist, and the Slack typing indicator — all from the
+ * run's subject (`run-subject.ts`) and today's delivery rules
+ * (`transport-for.ts`). Resume (`workflows/resume.ts`) and admission
+ * (`workflows/admission.ts`) still build their own.
  */
 import type { SlackConnector, SessionManager } from "../connectors/index.js";
-import { recordThreadMessageForThread } from "../connectors/index.js";
-import { registerSlackAnchor } from "../engine/feedback/slack.js";
 import type { GitHubClient } from "../engine/github/github.js";
 import { logger } from "../logging/logger.js";
 import type { StateDb } from "../state/db.js";
 import { getWorkflow } from "../workflows/loader.js";
 import type { RunnerCallbacks } from "../workflows/runner.js";
-import {
-  ProgressNotifier,
-  GitHubTransport,
-  SlackTransport,
-  type NotifierTransport,
-  type NotifierState,
-  type ProgressReporter,
-} from "./index.js";
+import { ProgressNotifier, type NotifierState, type ProgressReporter } from "./index.js";
+import { runSubject } from "./run-subject.js";
+import { transportFor } from "./transport-for.js";
 
 const log = logger("dispatch");
 
@@ -54,79 +47,37 @@ export interface RunDelivery {
 }
 
 export function buildRunDelivery(deps: RunDeliveryDeps, target: RunDeliveryTarget): RunDelivery {
-  const { github, slackConnector, db, sessionManager, feedbackEnabled } = deps;
-  const { workflowName, owner, repo, issueNumber, slackTriggerId, channelId, threadId } = target;
+  const { db, slackConnector } = deps;
+  const { workflowName } = target;
 
   // Set by `onRunStart` below, read by the Slack poster's feedback anchor.
   let harvestRunId: string | undefined;
 
-  const slackPost = slackTriggerId && slackConnector && typeof channelId === "string" && typeof threadId === "string"
-    ? async (msg: string) => {
-        try {
-          const ts = await slackConnector!.sendMessage(channelId, threadId, msg);
-          // This message IS the run's answer, so it is the one most worth a
-          // 👍/👎 (issue #255). Registering it here — with the run id — is
-          // what lets a reaction minutes later resolve to this exact run
-          // rather than merely to the thread.
-          if (typeof ts === "string" && feedbackEnabled) {
-            await registerSlackAnchor(db, {
-              channelId,
-              threadId,
-              messageId: ts,
-              workflowRunId: harvestRunId,
-              workflowName,
-            });
-          }
-          // This is the workflow's ANSWER — the substantive thing the thread
-          // will be asked follow-up questions about — so it belongs in the
-          // thread's conversation alongside the turns `ChatRunner` records.
-          // Addressed by thread because the runner never sees a messaging
-          // session id; a thread with no live session records nothing.
-          //
-          // INSIDE the try, after the await: this transport swallows a send
-          // failure, so recording outside it would write a message the user
-          // never saw and have the next chat turn rehydrate it as fact —
-          // the exact context drift the transcript exists to prevent.
-          await recordThreadMessageForThread(
-            sessionManager,
-            "slack",
-            channelId,
-            threadId,
-            "assistant",
-            msg,
-          );
-        } catch (err: unknown) {
-          log.warn("Failed to post to Slack thread", { err });
-        }
-      }
-    : undefined;
+  const subject = runSubject({
+    owner: target.owner,
+    repo: target.repo,
+    issueNumber: target.issueNumber,
+    triggerId: target.slackTriggerId,
+    channelId: target.channelId,
+    threadId: target.threadId,
+  });
+  const transports = transportFor(subject, deps, { workflowName, runId: () => harvestRunId });
 
   // In-place "task list" progress checklist — opt-in per workflow via
-  // `status_checklist: true` in the YAML. Build a transport for whichever
-  // surface triggered the run (GitHub comment and/or Slack thread) and hand
-  // the runner a ProgressNotifier instead of letting it post a comment per
-  // phase. The notifier is created inside onRunStart because it needs the
-  // workflow-run id (only known once simple.ts creates the row) to persist
-  // its in-place update handles to scratch.notifier. It is ready in time
-  // because **simple.ts AWAITS onRunStart** before dispatching — the
-  // guarantee used to come from the driver being synchronous, which it no
-  // longer is, so the ordering is now explicit rather than incidental. The
-  // proxy still guards the brief window before assignment.
-  // Which in-place surface(s) can the checklist edit? Knowable synchronously
-  // (transport existence needs only github/issue or slack/channel/thread —
-  // the run id is needed solely for persistence + resume handles).
-  const ghChecklist = !!(github && typeof issueNumber === "number");
-  const slackChecklist = !!(
-    slackConnector && typeof channelId === "string" && typeof threadId === "string"
-  );
+  // `status_checklist: true` in the YAML — on whichever surfaces the subject
+  // names, instead of letting the runner post a comment per phase. The
+  // notifier is created inside onRunStart because it needs the workflow-run id
+  // (only known once simple.ts creates the row) to persist its in-place update
+  // handles to scratch.notifier. It is ready in time because **simple.ts
+  // AWAITS onRunStart** before dispatching; the proxy still guards the brief
+  // window before assignment.
   let statusChecklist = false;
   try {
     // Only activate the checklist when the workflow opts in AND there's a
     // surface to render it on — otherwise leave `reporter` undefined so the
     // runner keeps its legacy per-phase comment behavior instead of going
     // silent.
-    statusChecklist =
-      getWorkflow(workflowName).status_checklist === true && (ghChecklist || slackChecklist);
+    statusChecklist = getWorkflow(workflowName).status_checklist === true && transports.checklistAvailable;
   } catch {
     /* unknown workflow — surfaced downstream by runSimpleWorkflow */
   }
@@ -157,76 +108,22 @@ export function buildRunDelivery(deps: RunDeliveryDeps, target: RunDeliveryTarge
             const cur = (((await db.runs.getRun(runId))?.scratch?.notifier) ?? {}) as NotifierState;
             await db.runs.mergeScratch(runId, { notifier: { ...cur, ...patch } });
           };
-          const persistHandle = (patch: Partial<NotifierState>) => {
+          const save = (patch: Partial<NotifierState>) => {
             void persist(patch).catch((err: unknown) => {
               log.warn("Failed to persist notifier handle", { runId, err });
             });
           };
-          const transports: NotifierTransport[] = [];
-          if (ghChecklist && github && typeof issueNumber === "number") {
-            transports.push(
-              new GitHubTransport({
-                github,
-                owner,
-                repo,
-                issueNumber,
-                commentId: saved.githubCommentId,
-                save: (id) => persistHandle({ githubCommentId: id }),
-              }),
-            );
-          }
-          if (slackChecklist && slackConnector && typeof channelId === "string" && typeof threadId === "string") {
-            transports.push(
-              new SlackTransport({
-                slack: slackConnector,
-                channel: channelId,
-                thread: threadId,
-                ts: saved.slackTs,
-                save: (ts) =>
-                  persistHandle({ slackTs: ts, slackChannel: channelId, slackThread: threadId }),
-                // Every message the notifier posts is reactable: the status
-                // checklist, the terminal summary, an approval prompt
-                // (issue #255).
-                onPost: feedbackEnabled
-                  ? (ts) => {
-                      // Synchronous hook (nothing awaits it), so the anchor
-                      // write is fired and its failure logged here.
-                      void registerSlackAnchor(db, {
-                        channelId,
-                        threadId,
-                        messageId: ts,
-                        workflowRunId: runId,
-                        workflowName,
-                      }).catch((err: unknown) => {
-                        log.warn("Failed to register a Slack feedback anchor", { runId, err });
-                      });
-                    }
-                  : undefined,
-              }),
-            );
-          }
-          if (transports.length > 0) notifier = new ProgressNotifier(transports);
+          const list = transports.checklist({ runId, saved, save });
+          if (list.length > 0) notifier = new ProgressNotifier(list);
         } catch (err: unknown) {
           log.warn("Notifier setup failed", { err });
         }
       }
     : undefined;
 
-  const postComment: RunnerCallbacks["postComment"] = slackPost
-      ?? (github && issueNumber
-        ? async (msg: string) => {
-            try {
-              // Return the new comment id: a transient comment (the enqueue
-              // ack) needs a handle to retract itself with later (#244).
-              return await github.postComment(owner, repo, issueNumber as number, msg);
-            } catch (err: unknown) {
-              log.warn("Failed to post comment", { err });
-            }
-          }
-        : undefined);
-
+  const thread = subject.slackThread;
   return {
-    postComment,
+    postComment: transports.plain ? (msg: string) => transports.plain!.post(msg) : undefined,
     reporter: reporterProxy,
     onRunStart: async (runId: string) => {
       harvestRunId = runId;
@@ -236,8 +133,8 @@ export function buildRunDelivery(deps: RunDeliveryDeps, target: RunDeliveryTarge
       // Refresh the Slack thinking indicator so long-running phases
       // don't leave the thread looking dead. threadId doubles as both
       // the message anchor and the thread root for DM threads.
-      if (slackPost && slackConnector && typeof channelId === "string" && typeof threadId === "string") {
-        slackConnector.showTyping(channelId as string, threadId as string, threadId as string).catch(() => {});
+      if (transports.plain?.slack && slackConnector && thread) {
+        slackConnector.showTyping(thread.channel, thread.thread, thread.thread).catch(() => {});
       }
     },
   };
