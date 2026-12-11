@@ -11,7 +11,6 @@ export type {
   ProgressReporter,
   NotifierTransport,
   NotifierState,
-  NoteHandle,
 } from "./types.js";
 export { ProgressNotifier } from "./notifier.js";
 export { renderProgress, STATUS_EMOJI } from "./render.js";

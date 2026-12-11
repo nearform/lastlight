@@ -380,7 +380,8 @@ run's context names (a GitHub issue/PR, a Slack thread), and `transportFor`
 (`src/notify/transport-for.ts`) decides from that, in one place:
 
 - **Plain messages** go to the Slack thread if it came with a `slack:` trigger
-  and Slack is configured, else to the GitHub issue/PR, else nowhere. A Slack
+  and Slack is configured, else to the GitHub issue/PR if its number is truthy
+  (so #0 gets none), else nowhere. A Slack
   message is recorded into the thread's conversation ([Chat](/spec/11-chat)); on
   a fresh dispatch it also registers a feedback anchor. A fresh PR-only dispatch
   carries no issue number, so it has no poster; a resumed one does, because the
@@ -388,10 +389,11 @@ run's context names (a GitHub issue/PR, a Slack thread), and `transportFor`
 - **The checklist** goes to every surface the subject names on a fresh
   dispatch. A resumed run re-attaches only a GitHub checklist, and none when its
   plain messages go to Slack (so a Slack-delivered run on an issue loses it).
-- **The "queued" notice** is a GitHub comment, addressed by its stored id: it
-  is deleted on admission and rewritten in place on expiry, whichever surface
-  the run's messages now go to. An expired Slack run gets a new thread message
-  instead.
+- **The "queued" notice** is a GitHub comment, addressed by its stored id. It
+  is deleted on admission, whichever surface the run's messages now go to, and
+  rewritten in place on expiry for a GitHub-triggered run. An expired `slack:`
+  run instead gets a new thread message, or nothing if no thread was stored;
+  any GitHub notice it left stays.
 
 These are the rules as they stood when they were consolidated, quirks included
 (`tests/workflows/delivery-characterisation.test.ts` pins each one); changing

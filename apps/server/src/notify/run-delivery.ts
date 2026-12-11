@@ -75,14 +75,14 @@ export function buildRunDelivery(deps: TransportDeps, target: RunDeliveryTarget)
           const list = transports.checklist(runId, saved);
           if (list.length > 0) notifier = new ProgressNotifier(list);
         } catch (err: unknown) {
-          log.warn("Notifier setup failed", { err });
+          log.warn("Notifier setup failed", { runId, err });
         }
       }
     : undefined;
 
   const thread = subject.slackThread;
   return {
-    postComment: transports.plain ? (msg: string) => transports.plain!.post(msg) : undefined,
+    postComment: transports.plain?.post,
     reporter: reporterProxy,
     onRunStart: async (runId: string) => {
       harvestRunId = runId;

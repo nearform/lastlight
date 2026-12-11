@@ -141,9 +141,9 @@ export function transportFor(
     };
   }
 
-  const resumeChecklistIsGitHubOnly = resume;
   const githubChecklist = resume ? !!(github && issue?.number && !plain?.slack) : !!(github && issue);
-  const slackChecklist = !resumeChecklistIsGitHubOnly && !!(slackConnector && thread);
+  // A resumed run re-attaches no Slack checklist.
+  const slackChecklist = !resume && !!(slackConnector && thread);
 
   return {
     plain,

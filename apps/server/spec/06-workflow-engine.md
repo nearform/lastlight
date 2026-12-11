@@ -1092,15 +1092,15 @@ at an approval gate stays `paused` — the runner reports a gate stop as
 
 Both exits resolve the enqueue ack, so it never lingers as a stale promise:
 
-- **Admitted** → `retractQueuedAck` **deletes** the ack comment, through the
-  run's poster (`src/notify/transport-for.ts`). It has been
-  honoured, and whatever the run itself posts is now the real answer.
-- **TTL-expired** → `postExpiryAck` **rewrites the ack in place** (through the
-  same poster) to the drop
-  notice. Editing adds nothing to the thread and GitHub does not notify
+- **Admitted** → `retractQueuedAck` **deletes** the ack comment by its stored
+  GitHub comment id (`storedGitHubComment`, `src/notify/transport-for.ts`). It
+  has been honoured, and whatever the run itself posts is now the real answer.
+- **TTL-expired** → `postExpiryAck` **rewrites the ack in place** (by the same
+  stored id) to the drop notice. Editing adds nothing to the thread and GitHub does not notify
   watchers on edits, so this does not reintroduce the comment flood that made
   expiry silent on GitHub in the first place. A **Slack**-originated run
-  instead gets a normal thread reply (a human explicitly asked for the work);
+  instead gets a normal thread reply (a human explicitly asked for the work),
+  or nothing if no thread was stored; any GitHub ack it left stays as it is;
   a GitHub run that left no ack stays silent, its drop visible only in the
   dashboard and `lastlight workflow list`.
 

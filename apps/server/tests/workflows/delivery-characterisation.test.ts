@@ -133,6 +133,20 @@ describe("fresh dispatch — buildRunDelivery", () => {
     expect(f.slack.sendMessage).not.toHaveBeenCalled();
   });
 
+  it("Slack thread + checklist workflow: the checklist is one Slack message, its ts and thread kept in scratch", async () => {
+    const d = deliver({ workflowName: "build", ...SLACK });
+    await startChecklist(d);
+    expect(f.slack.sendMessage).toHaveBeenCalledOnce();
+    await vi.waitFor(async () =>
+      expect((await db.runs.getRun("run-1"))?.scratch?.notifier).toEqual({
+        slackTs: "ts-1",
+        slackChannel: "C1",
+        slackThread: "111.222",
+      }),
+    );
+    expect(f.github.postComment).not.toHaveBeenCalled();
+  });
+
   it("QUIRK — GitHub PR with only prNumber: no poster and no checklist", async () => {
     const d = deliver({ workflowName: "pr-fix" });
     expect(d.postComment).toBeUndefined();
@@ -451,6 +465,13 @@ phases:
     expect(f.github.updateComment.mock.calls.some((c) => c[2] === 555)).toBe(true);
     // The step message lands in the checklist, not in a comment of its own.
     expect(f.github.postComment).not.toHaveBeenCalled();
+  });
+
+  it("QUIRK — issue number 0 on resume: no poster and no checklist (a fresh dispatch does post the #0 checklist)", async () => {
+    await resume({ id: "gh-0", workflowName: "tracked", triggerId: "acme/widgets#0", owner: "acme", repo: "widgets", issueNumber: 0 });
+    expect(f.github.postComment).not.toHaveBeenCalled();
+    expect(f.github.updateComment).not.toHaveBeenCalled();
+    expect(f.slack.sendMessage).not.toHaveBeenCalled();
   });
 
   it("QUIRK — Slack thread + checklist workflow: no checklist on resume, plain thread messages instead", async () => {

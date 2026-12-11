@@ -417,7 +417,7 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
   const transports = resumeTransports(run, opts, log, { owner, repo });
 
   let callbacks: RunnerCallbacks = {
-    postComment: transports.plain ? (msg: string) => transports.plain!.post(msg) : undefined,
+    postComment: transports.plain?.post,
     onPhaseStart: async (phase) => logPhaseStart(log, run.workflowName, phase),
     onPhaseEnd: async (phase, result) => {
       logPhaseEnd(log, run.workflowName, phase, result);
