@@ -1414,8 +1414,8 @@ const JIRA_REPLY_INTENTS = new Set(["chat", "question", "status"]);
  * is the subject, so the trigger is `jira:{site}:{KEY}` and the repo is the one
  * the connector mapped from the project/component — the classifier's repo is
  * not consulted. A comment that asks or discusses gets one reply from the
- * shared reply process (`ticket_comment`, `issue-comment` — plan §10a), as an
- * issue mention does; any other ask gets one comment saying it isn't available
+ * shared reply process (`ticket_comment` → `ticket-comment`, the `issue-comment`
+ * skill with read-only GitHub access — plan §10a), as an issue mention does; any other ask gets one comment saying it isn't available
  * from Jira yet. The trigger label is the newly-opened-question case:
  * `ticket_labeled` (`answer`), unclassified.
  */
@@ -1460,7 +1460,12 @@ async function routeJiraTicket(
     sender: envelope.sender,
     source: envelope.source,
     triggerId: `jira:${jira.site}:${jira.key}`,
-    jira,
+    // What the run needs of the ticket beyond its text (which travels in
+    // `body`/`commentBody`): which ticket it is, for the skill, and the
+    // triggering comment's id, so a resumed run's re-read leaves it out. Every
+    // context key reaches the skill's prompt and the run row, so the handle's
+    // description and comments stay out of it.
+    jira: { key: jira.key, url: jira.url, ...(jira.commentId ? { commentId: jira.commentId } : {}) },
   };
 
   if (intent === undefined) {
@@ -1476,7 +1481,7 @@ async function routeJiraTicket(
     // the issue (no issue number), its earlier comments carried in `body`.
     return {
       action: "handler",
-      handler: jiraRoutes.ticket_comment || "issue-comment",
+      handler: jiraRoutes.ticket_comment || "ticket-comment",
       context: {
         ...base,
         _routeKey: "jira.ticket_comment",

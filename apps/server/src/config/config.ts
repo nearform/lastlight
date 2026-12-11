@@ -2169,12 +2169,13 @@ export function defaultRouteConfig(): RouteConfig {
     // Jira-triage phase lands — `issue-triage` assumes a GitHub issue subject, so
     // a Jira comment classified `triage` would run it without one.
     // `ticket_comment` is the reply to a mention that asks or discusses (chat /
-    // question / status), as `issue_comment` is on GitHub; Jira has no chat mode.
+    // question / status): `issue-comment`'s skill with read-only GitHub access
+    // (`ticket-comment`), as `issue_comment` is on GitHub; Jira has no chat mode.
     // The rest mirror the classifier intents a `ticket.comment` resolves to,
     // reachable from phase 2.
     jira: {
       ticket_labeled: "answer",
-      ticket_comment: "issue-comment",
+      ticket_comment: "ticket-comment",
       build: "build",
       triage: "answer",
       review: "pr-review",

@@ -1894,7 +1894,8 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     sender: 'Ada',
     source: 'jira',
     triggerId: 'jira:acme.atlassian.net:KAN-1',
-    jira: ticket,
+    // Which ticket, not its text: that travels in body / commentBody.
+    jira: { key: 'KAN-1', url: 'https://acme.atlassian.net/browse/KAN-1' },
   };
 
   const ticketText =
@@ -1913,7 +1914,7 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     async (intent) => {
       mockClassifyComment.mockResolvedValue({ intent, repo: 'cliftonc/lastlight' });
       const result = await routeEvent(jiraEnvelope({}), makeDeps());
-      expect(result).toEqual({ action: 'handler', handler: 'issue-comment', context: replyContext });
+      expect(result).toEqual({ action: 'handler', handler: 'ticket-comment', context: replyContext });
       expect(mockClassifyComment).toHaveBeenCalledWith('@last-light why is login slow?', { issueTitle: 'Login is slow' });
     },
   );

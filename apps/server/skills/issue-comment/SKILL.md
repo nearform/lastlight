@@ -1,7 +1,7 @@
 ---
 name: issue-comment
-description: Handle a non-build maintainer comment on an issue or PR — close, reopen, label, dedupe, answer a brief question, or triage. Action-only; redirect anything that needs code changes to /build. Your final message is the reply — the harness posts it; never post it yourself.
-version: 2.0.0
+description: Handle a non-build maintainer comment on an issue, PR or Jira ticket — close, reopen, label, dedupe, answer a brief question, or triage (GitHub actions on GitHub only). Action-only; redirect anything that needs code changes to /build. Your final message is the reply — the harness posts it; never post it yourself.
+version: 2.1.0
 tags: [github, issues, comments]
 ---
 
@@ -20,6 +20,23 @@ So:
   the reply, in clean markdown — no narration of what you did on the way.
 - **Do NOT post it yourself** with `github_add_issue_comment` — the harness
   delivers it, and posting it too would double-post.
+
+## When the subject is a Jira ticket
+
+If the context has a `jira` value (`key`, `url`), the mention came from Jira
+ticket `jira.key`, not from a GitHub issue:
+
+- **The ticket is in your context, and that's all of it you can see.**
+  `issueTitle` is its summary, `issueBody` its text and latest comments (each
+  reply under the comment that started its thread), and `commentBody` the
+  mention. You have no Jira tools, so don't look for the ticket on GitHub.
+  Ignore `issueNumber`: it is `0`, not a GitHub issue.
+- **You can read the mapped repo** (`repo`) to answer: its code, docs, and its
+  GitHub issues (to point at a related one, or a likely duplicate).
+- **You can't change anything.** Closing, reopening, labelling or marking a
+  duplicate isn't available from Jira yet. If that's what was asked, say so in
+  your reply, and what you would have done if it helps.
+- **Call the ticket by its key** (`KAN-1`), never by an issue number.
 
 ## Hard caps
 
@@ -58,4 +75,4 @@ or to use the right command. Do nothing else.
 
 GitHub operations via `github_*` MCP tools only — never `gh` CLI, `curl`, or raw
 HTTP. They're for the action (closing, labelling, searching); the reply is your
-final message.
+final message. On a Jira ticket only the read tools are available.

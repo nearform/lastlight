@@ -28,7 +28,6 @@ import type { SlackConnector, SessionManager } from "../connectors/index.js";
 import type { JiraClient } from "../engine/jira/client.js";
 import { logger } from "../logging/logger.js";
 import { logPhaseEnd, logPhaseStart } from "../logging/phase-log.js";
-import type { JiraTicketHandle } from "../connectors/types.js";
 import { adfToMarkdown } from "../engine/jira/adf.js";
 import { formatTicketContext, toTicketComments, JIRA_CONTEXT_COMMENTS } from "../engine/jira/ticket-context.js";
 
@@ -123,8 +122,8 @@ async function refetchIssue(
  * A Jira run's ticket, read afresh as the router first read it (#501, 1c): the
  * summary as the title and the ticket text plus its latest comments as the
  * body, as GitHub's `refetchIssue` does for an issue. The triggering comment
- * stays out (it is the run's `commentBody`). Falls back to the ticket text the
- * first dispatch stored when the ticket can't be read.
+ * (the stored `jira.commentId`) stays out: it is the run's `commentBody`. When
+ * the ticket can't be read, the body is just the ticket's header and link.
  */
 async function refetchJiraTicket(
   client: JiraClient | null | undefined,
@@ -132,18 +131,11 @@ async function refetchJiraTicket(
   repo: string,
   stored: Record<string, unknown>,
 ): Promise<{ title: string; body: string; labels: string[] }> {
-  const handle = stored.jira as Partial<JiraTicketHandle> | undefined;
+  const commentId = (stored.jira as { commentId?: unknown } | undefined)?.commentId;
   const url = `https://${ticket.site}/browse/${ticket.key}`;
   const fallback = {
     title: `Jira ticket ${ticket.key}`,
-    body: formatTicketContext({
-      key: ticket.key,
-      url,
-      repo,
-      title: "",
-      description: typeof handle?.description === "string" ? handle.description : "",
-      comments: Array.isArray(handle?.comments) ? handle.comments : [],
-    }),
+    body: formatTicketContext({ key: ticket.key, url, repo, title: "", description: "", comments: [] }),
     labels: [] as string[],
   };
   if (!client) return fallback;
@@ -161,12 +153,15 @@ async function refetchJiraTicket(
         repo,
         title: issue.summary,
         description: adfToMarkdown(issue.description),
-        comments: toTicketComments(recent, { botAccountId: me.accountId, excludeId: handle?.commentId }),
+        comments: toTicketComments(recent, {
+          botAccountId: me.accountId,
+          excludeId: typeof commentId === "string" ? commentId : undefined,
+        }),
       }),
       labels: issue.labels,
     };
   } catch (err) {
-    log.warn("Could not re-read the Jira ticket; using what the first dispatch stored", { key: ticket.key, err });
+    log.warn("Could not re-read the Jira ticket", { key: ticket.key, err });
     return fallback;
   }
 }

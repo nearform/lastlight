@@ -460,7 +460,7 @@ Tests check mechanism, not prompt wording.
   - the hold gate applies to Jira;
   - the disabled-workflow reply;
   - a ticket ask with no 1c route gets the "not available from Jira yet" reply.
-- **Reply process (§10a):** `issue-comment` / `pr-comment` output is posted once by the harness, under the same author; a failed run, including one whose final message is empty, posts a short note.
+- **Reply process (§10a):** `issue-comment` / `pr-comment` / `ticket-comment` output is posted once by the harness, under the same author; a failed run, including one whose final message is empty, posts a short note. `ticket-comment` runs with read-only GitHub access.
 - **Silent failures (§11):** the bad-signature count and its rate-limited warning; a 401 becoming `JiraAuthError`; `sync` always setting the secret and showing it in the plan; `status` exiting 0 on a healthy webhook although `sync`'s plan includes the secret; refusing an empty or whitespace-only secret; the prompt (yes, no, Enter defaults to no, no terminal refuses, `--yes`).
 - **Delivery (§10):** the table test, with each subject kind through fresh dispatch, queued-then-admitted, expiry and restart-resume; `transportFor` for each subject and requester; each row of the per-surface behaviours table.
 - **Dispatch and resume:**
@@ -478,6 +478,8 @@ Tests check mechanism, not prompt wording.
   - transition lookup by name, and a missing transition doing nothing;
   - finding the key from the marker and from the branch;
   - the lifecycle callback firing for bot-authored PRs.
+
+**Evals: a follow-up, outside these phases.** What an agent does with the skill instructions is eval territory, not unit-test territory: that a Jira mention is answered from the ticket context, that close / label / de-dupe are declined on a Jira ticket, and that `issue-comment` / `pr-comment` replies come back as the final message since 1c-0a. The eval harness has no case for either the harness-posted comment reply (its adaptation was dropped from 1c-0a) or a Jira subject. Until it does, the test-board run under Manual verification is where that behaviour is checked.
 
 ## Manual verification
 

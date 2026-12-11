@@ -180,7 +180,7 @@ describe("resumeSimpleRun — a Jira run re-reads its ticket (#501, 1c)", () => 
       join(builtIn, "workflows", "ticket-reply.yaml"),
       "kind: agent\nname: ticket-reply\nphases:\n  - name: respond\n    prompt: prompts/p.md\n",
     );
-    writeFileSync(join(builtIn, "workflows", "prompts", "p.md"), "TITLE {{issueTitle}}\nBODY {{issueBody}}");
+    writeFileSync(join(builtIn, "workflows", "prompts", "p.md"), "TICKET {{jira.key}}\nTITLE {{issueTitle}}\nBODY {{issueBody}}");
     configureWorkflowAssets({ builtInRoot: builtIn });
     clearWorkflowCache();
     db = await makeTestDb();
@@ -196,8 +196,8 @@ describe("resumeSimpleRun — a Jira run re-reads its ticket (#501, 1c)", () => 
       context: {
         kind: "agent",
         taskId: "widgets-ticket-reply",
-        // The handle the router passed, as the first dispatch stored it.
-        jira: { site: "acme.atlassian.net", key: "KAN-1", url: "u", accountId: "acc-ada", commentId: "105", description: "Stored description.", comments: [] },
+        // What the router passed, as the first dispatch stored it.
+        jira: { key: "KAN-1", url: "https://acme.atlassian.net/browse/KAN-1", commentId: "105" },
       },
       startedAt: new Date().toISOString(),
     } as Parameters<StateDb["runs"]["createRun"]>[0]);
@@ -231,6 +231,8 @@ describe("resumeSimpleRun — a Jira run re-reads its ticket (#501, 1c)", () => 
     };
     await resumeSimpleRun((await db.runs.getRun("jira-run"))!, opts(client));
     const prompt = mockExecuteAgent.mock.calls[0]![0];
+    // The run still knows which ticket it's about.
+    expect(prompt).toContain("TICKET KAN-1");
     expect(prompt).toContain("TITLE Login is slow");
     expect(prompt).toContain("Jira ticket KAN-1: Login is slow\nhttps://acme.atlassian.net/browse/KAN-1\nRepo: acme/widgets");
     expect(prompt).toContain("Fresh description.");
@@ -238,7 +240,7 @@ describe("resumeSimpleRun — a Jira run re-reads its ticket (#501, 1c)", () => 
     expect(prompt).not.toContain("@last-light why?");
   });
 
-  it("falls back to the ticket text the first dispatch stored when the ticket can't be read", async () => {
+  it("falls back to the ticket's header and link when the ticket can't be read", async () => {
     const client = {
       getIssue: vi.fn(async () => {
         throw new Error("Jira 503");
@@ -249,6 +251,6 @@ describe("resumeSimpleRun — a Jira run re-reads its ticket (#501, 1c)", () => 
     await resumeSimpleRun((await db.runs.getRun("jira-run"))!, opts(client));
     const prompt = mockExecuteAgent.mock.calls[0]![0];
     expect(prompt).toContain("TITLE Jira ticket KAN-1");
-    expect(prompt).toContain("Stored description.");
+    expect(prompt).toContain("Jira ticket KAN-1\nhttps://acme.atlassian.net/browse/KAN-1\nRepo: acme/widgets");
   });
 });

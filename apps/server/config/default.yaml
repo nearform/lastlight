@@ -961,12 +961,12 @@ routes:
   # in src/config/config.ts — tests/config pins the two together. `ticket_labeled`
   # and `triage` both default to `answer` until the Jira-triage phase lands
   # (`issue-triage` assumes a GitHub issue subject). `ticket_comment` replies to
-  # a mention that asks or discusses, as `issue_comment` does on GitHub (Jira has
-  # no chat mode); the rest mirror the classifier intents a ticket comment
+  # a mention that asks or discusses, as `issue_comment` does on GitHub, with
+  # read-only GitHub access (Jira has no chat mode); the rest mirror the classifier intents a ticket comment
   # resolves to, reachable from phase 2.
   jira:
     ticket_labeled: answer
-    ticket_comment: issue-comment
+    ticket_comment: ticket-comment
     build: build
     triage: answer
     review: pr-review

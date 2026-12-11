@@ -73,7 +73,7 @@ export function formatTicketContext(t: {
   }
   const description = t.description.trim();
   return (
-    `Jira ticket ${t.key}: ${t.title}\n${t.url}\nRepo: ${t.repo}` +
+    `Jira ticket ${t.key}${t.title ? `: ${t.title}` : ""}\n${t.url}\nRepo: ${t.repo}` +
     (description ? `\n\n${description}` : "") +
     (blocks.length ? `\n\nEarlier comments, oldest first:\n\n${blocks.join("\n\n")}` : "")
   );
