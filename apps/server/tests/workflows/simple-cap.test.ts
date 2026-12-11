@@ -196,6 +196,32 @@ describe("runSimpleWorkflow — concurrency cap (issue #172)", () => {
     expect(run.scratch?.queuedAck).toEqual({ surface: "github", commentId: 5060108290 });
   });
 
+  it("stores the triggering comment on a queued run, since resume can't re-read it", async () => {
+    await db.runs.createRun({
+      id: "blocker-c",
+      workflowName: "build",
+      triggerId: "acme/widgets#300",
+      currentPhase: "architect",
+      status: "running",
+      startedAt: new Date().toISOString(),
+    });
+    await runSimpleWorkflow(
+      "explore",
+      makeRequest({ issueNumber: 301, commentBody: "@last-light what does this do?" }),
+      makeConfig(),
+      makeCallbacks(),
+      db,
+      undefined,
+      undefined,
+      "lastlight:bootstrap",
+      undefined,
+      { maxWorkflows: 1, maxQueueWaitMs: 1_800_000 },
+    );
+    const run = (await db.runs.getByTrigger("acme/widgets#301"))!;
+    expect(run.status).toBe("queued");
+    expect(run.context?.commentBody).toBe("@last-light what does this do?");
+  });
+
   it("records no ack handle when the surface returns no comment id (Slack)", async () => {
     await db.runs.createRun({
       id: "blocker",

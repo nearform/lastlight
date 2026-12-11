@@ -1422,6 +1422,10 @@ async function runSimpleWorkflowBody(
         // is TTL-cached and mutable: by the time anyone asks why a run picked a
         // model, the repo's default branch may have moved on.
         repoConfig: repoConfig ? repoConfigRunRecord(repoConfig) : undefined,
+        // The triggering comment is the one thing resume can't re-read (it
+        // re-fetches the issue or ticket instead), so it is stored: without it
+        // a queued mention ran after admission with nothing asked.
+        commentBody: request.commentBody,
         ...request.extra,
       },
       startedAt: new Date().toISOString(),
