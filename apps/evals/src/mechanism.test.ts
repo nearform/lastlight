@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { startFakeGitHub, closingIssueNumbers } from "./fake-github.js";
+import { startFakeGitHub, closingIssueNumbers } from "lastlight-shared/test-support";
 import {
   appliedRepoConfigKeys,
   loadRepoConfigFixture,

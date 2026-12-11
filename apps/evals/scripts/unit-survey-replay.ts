@@ -61,7 +61,7 @@ import {
 } from "lastlight-core/evals";
 import { renderTemplate } from "lastlight-workflow-engine";
 
-import { closingIssueNumbers } from "../src/fake-github.js";
+import { closingIssueNumbers } from "lastlight-shared/test-support";
 import { defaultJudgeModel } from "../src/judge.js";
 import type { SurveyRow } from "../src/micro-survey-node.js";
 import type { GoldComment } from "../src/schema.js";

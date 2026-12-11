@@ -1,4 +1,17 @@
 import type { PrStateSeed } from "./pr-context.js";
+import type { IssueSeed, PullSeed } from "lastlight-shared/test-support";
+
+// The fake GitHub's seed shapes live beside the fake itself (shared test
+// support, so core's e2e harness and these evals seed one fake). Re-exported so
+// every case-file reader keeps importing them from the schema.
+export type {
+  IssueCommentSeed,
+  IssueSeed,
+  ReviewSeed,
+  ReviewCommentSeed,
+  PullSeed,
+  PullFile,
+} from "lastlight-shared/test-support";
 
 /**
  * Eval data model — SWE-bench-compatible.
@@ -14,97 +27,6 @@ import type { PrStateSeed } from "./pr-context.js";
  * the REAL production workflow with a mocked GitHub.
  */
 
-/** A comment to seed onto an issue in the fake GitHub. */
-export interface IssueCommentSeed {
-  user: string;
-  body: string;
-  /**
-   * A chained case (`rounds`) only: the first round (1-based) that can see this
-   * item. Real discussion happens BETWEEN reviews, so a human review left on
-   * round 2's head must not be visible to round 1 — served from the start, it
-   * hands the earliest round the very findings later rounds are graded on.
-   * Held back until that round starts, then stamped with the fake's clock so it
-   * sorts after the earlier rounds' own reviews. Absent ⇒ round 1 (visible
-   * throughout). Ignored by a single-round case, which sees everything.
-   */
-  from_round?: number;
-}
-
-/** Seed state for one GitHub issue, served by the fake GitHub. */
-export interface IssueSeed {
-  number: number;
-  title: string;
-  body: string;
-  /** Labels already on the issue before the workflow runs. */
-  labels?: string[];
-  comments?: IssueCommentSeed[];
-  user?: string;
-  state?: "open" | "closed";
-}
-
-/** A prior PR-level review to seed (the pr-review skill reads the existing
- * discussion and must not re-raise resolved threads). */
-export interface ReviewSeed {
-  user: string;
-  body: string;
-  /** APPROVED / CHANGES_REQUESTED / COMMENTED. */
-  state?: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED";
-  /**
-   * The commit this review was submitted against. **Set it whenever the review
-   * predates the PR's head** — without it the review reads as covering the head,
-   * which for a prior APPROVE means "I already approved exactly this tree".
-   *
-   * Measured 2026-08-22: the seed path dropped `commit_id` while the submit path
-   * set it, so every seeded review was served with `commit_id: undefined`.
-   * `prreview__skillspro-1641` seeds our APPROVE of the PREVIOUS head; served
-   * SHA-less, the agent concluded it had already approved this one and submitted
-   * **no review at all** — the case measures re-review behaviour and could not
-   * observe any. Left `undefined` when absent rather than defaulting to the head,
-   * because defaulting to the head is precisely the false claim.
-   */
-  commit_id?: string;
-  /**
-   * A chained case (`rounds`) only: the first round (1-based) that can see this
-   * item. Real discussion happens BETWEEN reviews, so a human review left on
-   * round 2's head must not be visible to round 1 — served from the start, it
-   * hands the earliest round the very findings later rounds are graded on.
-   * Held back until that round starts, then stamped with the fake's clock so it
-   * sorts after the earlier rounds' own reviews. Absent ⇒ round 1 (visible
-   * throughout). Ignored by a single-round case, which sees everything.
-   */
-  from_round?: number;
-}
-
-/** A prior inline review comment to seed (path + line + body). */
-export interface ReviewCommentSeed {
-  user: string;
-  path: string;
-  line?: number;
-  body: string;
-  /** The thread's resolution — GraphQL-only on GitHub (`reviewThreads.isResolved`),
-   * so only the discussion query serves it. Default false. */
-  resolved?: boolean;
-  /**
-   * The commit the comment was made on (GitHub's `original_commit_id`). With
-   * it, the fake computes the thread's `isOutdated` the way a re-review sees
-   * it: the commented line's text no longer exists in the file at the head
-   * being reviewed (best-effort, text-based). Absent ⇒ never outdated.
-   */
-  commit_id?: string;
-  /** Force the thread's `isOutdated` (GraphQL-only), overriding the computed value. */
-  outdated?: boolean;
-  /**
-   * A chained case (`rounds`) only: the first round (1-based) that can see this
-   * item. Real discussion happens BETWEEN reviews, so a human review left on
-   * round 2's head must not be visible to round 1 — served from the start, it
-   * hands the earliest round the very findings later rounds are graded on.
-   * Held back until that round starts, then stamped with the fake's clock so it
-   * sorts after the earlier rounds' own reviews. Absent ⇒ round 1 (visible
-   * throughout). Ignored by a single-round case, which sees everything.
-   */
-  from_round?: number;
-}
-
 /**
  * One review ROUND of a multi-round pr-review case (`SweBenchInstance.rounds`):
  * the head the PR stood at when a review ran. Rounds run in order against one
@@ -115,66 +37,6 @@ export interface ReviewRoundSeed {
   head_commit: string;
   /** Free-text provenance (e.g. "after the author's fix push"); shown in the dashboard. */
   label?: string;
-}
-
-/** Seed state for one pull request, served by the fake GitHub for the
- * `pr-review` tier. The head/base refs + commits also drive the workspace
- * checkout (see {@link seedWorkspacePrReview}); the `pull_number` lets the seed
- * fetch the immutable `refs/pull/<n>/head` ref so a squash-merged PR's head
- * commit is still reachable. */
-export interface PullSeed {
-  number: number;
-  title: string;
-  body: string;
-  base_ref: string;
-  head_ref: string;
-  base_commit: string;
-  head_commit: string;
-  state?: "open" | "closed";
-  user?: string;
-  /**
-   * The PR's changed files. For a tier with a seeded workspace these are
-   * computed from the checkout (`prFilesFromGit`); for a tier without one — the
-   * dependency-merge tier, which never checks anything out — this is how a case
-   * states the diff, and it feeds BOTH `GET /pulls/:n/files` and the patch
-   * `github_get_pull_request_diff` returns.
-   */
-  files?: PullFile[];
-  /**
-   * The issues this PR closes, with their bodies — the FIRST end of every `spec`
-   * obligation (`docs/plans/deterministic-pr-levers.md` §Decisions, D7).
-   *
-   * Content only. The LINKAGE is derived by the fake from the body's closing
-   * keywords, exactly as GitHub's `closingIssuesReferences` does, so a case
-   * states each fact once: `Closes #1586` in the body, issue 1586's text here.
-   * Seeding an issue nothing links to is inert rather than wrong.
-   *
-   * These are real issues fetched with `gh` when the case is authored (the same
-   * source `add-case` uses) — never written by hand, because the spec axis is
-   * graded on whether the agent discharged what was actually asked.
-   */
-  linked_issues?: IssueSeed[];
-  /** Prior PR discussion the skill reads (advance, don't restart). */
-  reviews?: ReviewSeed[];
-  review_comments?: ReviewCommentSeed[];
-  issue_comments?: IssueCommentSeed[];
-}
-
-/** One changed file in a PR, in GitHub's `GET /pulls/:n/files` shape. The fake
- * GitHub serves these so a review agent that lists a PR's files via the API
- * (instead of a local `git diff`) gets the real changed set + per-file patch.
- * Computed from `git diff base..head` in the seeded workspace — see
- * `prFilesFromGit`. */
-export interface PullFile {
-  sha: string;
-  filename: string;
-  status: "added" | "removed" | "modified";
-  additions: number;
-  deletions: number;
-  changes: number;
-  /** The unified-diff hunks for this file (GitHub's `patch`); absent for binary
-   * files, which carry no textual hunks. */
-  patch?: string;
 }
 
 /** One human-verified "golden comment" — a real issue a reviewer should catch.

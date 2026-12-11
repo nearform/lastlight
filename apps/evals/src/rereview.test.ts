@@ -14,7 +14,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { LINE_HASH_CHARS, lineHash } from "lastlight-code-facts";
 import { reviewLedgerContext, coerceLedger, foldReviewLedger, resolveReviewGitHubClient, type ReviewLedger } from "lastlight-core/evals";
 
-import { startFakeGitHub } from "./fake-github.js";
+import { startFakeGitHub } from "lastlight-shared/test-support";
 import { buildPrState, caseHeadSha, PLACEHOLDER_HEAD_SHA, prContextPatch } from "./pr-context.js";
 import { promptContext } from "./phase-replay-node.js";
 import { readStoredRunContext, writeStoredRunContext } from "./phase-replay-context.js";

@@ -109,6 +109,14 @@ sandbox-services.ts   The dependency-service domain model (a repo-declared test
                       RepoConfigPolicy.allowedModels: absent/null/empty permits
                       NOTHING, because a service image is arbitrary code pulled
                       onto the operator's infrastructure.
+test-support/         TEST-ONLY, exported as `lastlight-shared/test-support`
+                      (never from the barrel). `fake-github.ts` is the in-process
+                      fake GitHub REST API (seeded fixtures, recorded mutations,
+                      App installation + token endpoints) that BOTH the evals
+                      harness (`apps/evals`) and core's e2e harness
+                      (`apps/server/tests/e2e/`) drive. Here because shared is
+                      the one package both can reach without an edge to core;
+                      node built-ins only, so it adds no runtime dependency.
 core-pin.ts           readCorePin() — resolve the overlay's `deploy.version` core
                       pin (a git tag/ref). Read host-side by the CLI's server
                       lifecycle and in-container for the drift banner.
