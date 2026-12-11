@@ -54,6 +54,21 @@ describe("GitHubTransport", () => {
     expect(postComment).toHaveBeenCalledWith("o", "r", 7, "ping");
   });
 
+  it("note returns the new comment's id; edit and remove act on that id", async () => {
+    const postComment = vi.fn(async () => 99);
+    const updateComment = vi.fn(async () => {});
+    const deleteComment = vi.fn(async () => {});
+    const github = { postComment, updateComment, deleteComment } as unknown as GitHubClient;
+    const t = new GitHubTransport({ github, owner: "o", repo: "r", issueNumber: 7 });
+
+    const handle = await t.note("queued");
+    expect(handle).toBe(99);
+    await t.edit(handle, "dropped from queue");
+    expect(updateComment).toHaveBeenCalledWith("o", "r", 99, "dropped from queue");
+    await t.remove(handle);
+    expect(deleteComment).toHaveBeenCalledWith("o", "r", 99);
+  });
+
   it("ignores the structured model — posts markdown only", async () => {
     const postComment = vi.fn(async () => 1);
     const updateComment = vi.fn(async () => {});
@@ -115,6 +130,24 @@ describe("SlackTransport", () => {
     const gh = new GitHubTransport({ github: {} as unknown as GitHubClient, owner: "o", repo: "r", issueNumber: 1 });
     expect(slack.terminalPing).toBe(true);
     expect(gh.terminalPing).toBeFalsy();
+  });
+
+  it("note returns the message ts; edit updates that message; there is no remove", async () => {
+    const sendMessage = vi.fn(async () => "123.4");
+    const updateMessage = vi.fn(async () => {});
+    const slack = { sendMessage, updateMessage } as unknown as SlackConnector;
+    const t = new SlackTransport({ slack, channel: "C", thread: "T" });
+
+    const handle = await t.note("queued");
+    expect(handle).toBe("123.4");
+    await t.edit(handle!, "dropped from queue");
+    expect(updateMessage).toHaveBeenCalledWith("C", "123.4", "dropped from queue");
+    expect("remove" in t).toBe(false);
+  });
+
+  it("note returns nothing when Slack gives no ts", async () => {
+    const slack = { sendMessage: vi.fn(async () => undefined), updateMessage: vi.fn() } as unknown as SlackConnector;
+    expect(await new SlackTransport({ slack, channel: "C", thread: "T" }).note("x")).toBeUndefined();
   });
 
   it("re-attaches to an existing ts (resume) and only updates", async () => {

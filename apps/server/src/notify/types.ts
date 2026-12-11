@@ -41,6 +41,9 @@ export interface ProgressModel {
   footer?: string;
 }
 
+/** A posted message's id on its surface: a GitHub comment id or a Slack message ts. */
+export type NoteHandle = number | string;
+
 /**
  * A platform binding. Each transport owns its own in-place-update handle
  * (a GitHub comment id or a Slack message ts) internally.
@@ -57,8 +60,14 @@ export interface NotifierTransport {
   /**
    * Post a *new, separate* message (not an edit). Used for approval prompts —
    * moments worth an actual notification, since an in-place edit is silent.
+   * Returns the message's handle when the surface gives one, so a transient
+   * message (a "queued" notice) can be edited or removed later.
    */
-  note(markdown: string): Promise<void>;
+  note(markdown: string): Promise<NoteHandle | void>;
+  /** Rewrite a message `note` posted. Absent where the surface can't. */
+  edit?(handle: NoteHandle, markdown: string): Promise<void>;
+  /** Delete a message `note` posted. Absent where the surface can't. */
+  remove?(handle: NoteHandle): Promise<void>;
   /**
    * Post a standalone *approval prompt*. Rich surfaces (Slack) render
    * interactive Approve/Reject controls from `meta`; markdown-only surfaces
