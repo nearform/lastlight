@@ -58,7 +58,7 @@ function fakes() {
 }
 type Fakes = ReturnType<typeof fakes>;
 
-const SLACK = { slackTriggerId: "slack:T1:C1:111.222", channelId: "C1", threadId: "111.222" };
+const SLACK = { triggerId: "slack:T1:C1:111.222", channelId: "C1", threadId: "111.222" };
 const MODEL = { title: "run", steps: [{ key: "a", label: "A", status: "pending" as const }] };
 
 let db: StateDb;
@@ -93,7 +93,7 @@ describe("fresh dispatch — buildRunDelivery", () => {
         owner: "acme",
         repo: "widgets",
         issueNumber: undefined,
-        slackTriggerId: undefined,
+        triggerId: undefined,
         channelId: undefined,
         threadId: undefined,
         ...target,

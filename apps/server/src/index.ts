@@ -1071,7 +1071,7 @@ async function main() {
 
     const delivery = buildRunDelivery(
       { github, slackConnector, db, sessionManager, feedbackEnabled: config.feedback.enabled },
-      { workflowName, owner, repo, issueNumber, slackTriggerId, channelId, threadId },
+      { workflowName, owner, repo, issueNumber, triggerId: slackTriggerId, channelId, threadId },
     );
 
     const callbacks: RunnerCallbacks = {

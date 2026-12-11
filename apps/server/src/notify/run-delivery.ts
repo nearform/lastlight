@@ -5,37 +5,17 @@
  * (`transport-for.ts`). Resume (`workflows/resume.ts`) and admission
  * (`workflows/admission.ts`) still build their own.
  */
-import type { SlackConnector, SessionManager } from "../connectors/index.js";
-import type { GitHubClient } from "../engine/github/github.js";
 import { logger } from "../logging/logger.js";
-import type { StateDb } from "../state/db.js";
 import { getWorkflow } from "../workflows/loader.js";
 import type { RunnerCallbacks } from "../workflows/runner.js";
 import { ProgressNotifier, type NotifierState, type ProgressReporter } from "./index.js";
-import { runSubject } from "./run-subject.js";
-import { transportFor } from "./transport-for.js";
+import { runSubject, type SubjectFields } from "./run-subject.js";
+import { transportFor, type TransportDeps } from "./transport-for.js";
 
 const log = logger("dispatch");
 
-export interface RunDeliveryDeps {
-  github: GitHubClient | null;
-  slackConnector: SlackConnector | null;
-  db: StateDb;
-  sessionManager: SessionManager;
-  feedbackEnabled: boolean;
-}
-
-/** What the dispatch context says about where the run lives. */
-export interface RunDeliveryTarget {
-  workflowName: string;
-  owner: string;
-  repo: string;
-  issueNumber: unknown;
-  /** Set only for a `slack:` trigger id. */
-  slackTriggerId: string | undefined;
-  channelId: unknown;
-  threadId: unknown;
-}
+/** What the dispatch context says about where the run lives, and which workflow it is. */
+export type RunDeliveryTarget = SubjectFields & { workflowName: string };
 
 export interface RunDelivery {
   postComment: RunnerCallbacks["postComment"];
@@ -46,21 +26,14 @@ export interface RunDelivery {
   onPhaseStart(): void;
 }
 
-export function buildRunDelivery(deps: RunDeliveryDeps, target: RunDeliveryTarget): RunDelivery {
+export function buildRunDelivery(deps: TransportDeps, target: RunDeliveryTarget): RunDelivery {
   const { db, slackConnector } = deps;
   const { workflowName } = target;
 
   // Set by `onRunStart` below, read by the Slack poster's feedback anchor.
   let harvestRunId: string | undefined;
 
-  const subject = runSubject({
-    owner: target.owner,
-    repo: target.repo,
-    issueNumber: target.issueNumber,
-    triggerId: target.slackTriggerId,
-    channelId: target.channelId,
-    threadId: target.threadId,
-  });
+  const subject = runSubject(target);
   const transports = transportFor(subject, deps, { workflowName, runId: () => harvestRunId });
 
   // In-place "task list" progress checklist — opt-in per workflow via
@@ -99,21 +72,7 @@ export function buildRunDelivery(deps: RunDeliveryDeps, target: RunDeliveryTarge
     ? async (runId: string): Promise<void> => {
         try {
           const saved = (((await db.runs.getRun(runId))?.scratch?.notifier) ?? {}) as NotifierState;
-          // Read-modify-write of the notifier handles. The transports' `save`
-          // hooks stay SYNCHRONOUS on purpose — they fire from inside
-          // `publish()`, mid-post — so this is invoked fire-and-forget there.
-          // Losing a handle is cosmetic: a fresh status comment after a
-          // restart, never a lost run.
-          const persist = async (patch: Partial<NotifierState>) => {
-            const cur = (((await db.runs.getRun(runId))?.scratch?.notifier) ?? {}) as NotifierState;
-            await db.runs.mergeScratch(runId, { notifier: { ...cur, ...patch } });
-          };
-          const save = (patch: Partial<NotifierState>) => {
-            void persist(patch).catch((err: unknown) => {
-              log.warn("Failed to persist notifier handle", { runId, err });
-            });
-          };
-          const list = transports.checklist({ runId, saved, save });
+          const list = transports.checklist(runId, saved);
           if (list.length > 0) notifier = new ProgressNotifier(list);
         } catch (err: unknown) {
           log.warn("Notifier setup failed", { err });

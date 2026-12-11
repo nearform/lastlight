@@ -422,19 +422,7 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
   if (definition.status_checklist) {
     try {
       const saved = ((run.scratch?.notifier) ?? {}) as NotifierState;
-      // Fire-and-forget from the transport's synchronous `save` hook — see the
-      // twin in `notify/run-delivery.ts`. A lost handle only costs a fresh
-      // status comment.
-      const persist = (patch: Partial<NotifierState>) => {
-        void (async () => {
-          const cur = (((await opts.db.runs.getRun(run.id))?.scratch?.notifier) ??
-            {}) as NotifierState;
-          await opts.db.runs.mergeScratch(run.id, { notifier: { ...cur, ...patch } });
-        })().catch((err: unknown) => {
-          log.warn("Failed to persist notifier handle", { runId: run.id, err });
-        });
-      };
-      const list = transports.checklist({ runId: run.id, saved, save: persist });
+      const list = transports.checklist(run.id, saved);
       if (list.length > 0) {
         const notifier = new ProgressNotifier(list);
         const completed = new Set(run.phaseHistory.map((h) => h.phase));
