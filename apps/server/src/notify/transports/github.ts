@@ -40,6 +40,6 @@ export class GitHubTransport implements NotifierTransport {
 
   async note(markdown: string): Promise<number> {
     const { github, owner, repo, issueNumber } = this.deps;
-    return github.postComment(owner, repo, issueNumber, markdown);
+    return await github.postComment(owner, repo, issueNumber, markdown);
   }
 }
