@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { JiraClient, JiraApiError, JiraRateLimitError, JiraTimeoutError } from "#src/engine/jira/client.js";
+import { JiraClient, JiraApiError, JiraRateLimitError, JiraTimeoutError, JiraAuthError } from "#src/engine/jira/client.js";
 
 const myselfFixture = JSON.parse(
   readFileSync(resolve("tests/engine/jira/fixtures/myself.json"), "utf-8"),
@@ -188,6 +188,23 @@ describe("JiraClient error + rate-limit handling", () => {
       name: "JiraApiError",
       status: 404,
     });
+  });
+
+  it("turns a 401 into JiraAuthError (still a JiraApiError) and reports it first (§11)", async () => {
+    const onAuthError = vi.fn();
+    const f = stubFetch([{ status: 401, json: { message: "Unauthorized" } }]);
+    const err = await new JiraClient(CREDS, { fetch: f.impl, onAuthError }).myself().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(JiraAuthError);
+    expect(err).toBeInstanceOf(JiraApiError);
+    expect(err).toMatchObject({ status: 401 });
+    expect(onAuthError).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't report other failures as an auth error", async () => {
+    const onAuthError = vi.fn();
+    const f = stubFetch([{ status: 403, json: {} }]);
+    await expect(new JiraClient(CREDS, { fetch: f.impl, onAuthError }).myself()).rejects.toMatchObject({ status: 403 });
+    expect(onAuthError).not.toHaveBeenCalled();
   });
 
   it("retries a 429 within the wait bound, then succeeds", async () => {

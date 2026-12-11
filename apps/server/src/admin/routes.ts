@@ -64,6 +64,7 @@ import {
   installationSettingsUrl,
 } from "../engine/github/installations.js";
 import { TeamVisibilityResolver } from "../engine/github/team-visibility.js";
+import type { JiraHealth } from "../engine/jira/health.js";
 
 /**
  * Most repos a `?repos=` scope may name (issue #169). Past this the client is
@@ -286,6 +287,8 @@ export function rangeResponse(
 }
 
 export interface AdminConfig {
+  /** Jira's credential-failure counts (#501 §11); absent when Jira isn't enabled. */
+  jiraHealth?: JiraHealth;
   stateDir: string;
   sessionsDir: string;
   /**
@@ -1426,6 +1429,14 @@ export function createAdminRoutes(
   // Health
   app.get("/health", (c) => {
     return c.json({ status: "ok", stateDir: config.stateDir });
+  });
+
+  // Jira credential failures that would otherwise look like Jira going quiet
+  // (#501 plan §11): deliveries rejected for a bad signature, and the runtime
+  // token rejected. Counts are since the server started.
+  app.get("/jira/health", (c) => {
+    if (!config.jiraHealth) return c.json({ enabled: false });
+    return c.json({ enabled: true, ...config.jiraHealth.snapshot() });
   });
 
   // Workflow / sandbox sessions and chat (in-process Agent SDK) sessions both

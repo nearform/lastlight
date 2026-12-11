@@ -98,6 +98,7 @@ import { indexTranscripts } from "./admin/transcript-index.js";
 import { SessionLog } from "./session-log.js";
 import { logPhaseEnd, logPhaseStart } from "./logging/phase-log.js";
 import { triggerActorTypeFor } from "./engine/trigger-actor.js";
+import { JiraHealth } from "./engine/jira/health.js";
 
 /**
 /**
@@ -1356,10 +1357,15 @@ async function main() {
   // Jira connector (issue #501) — only when `jira.enabled`; otherwise no route
   // is mounted and no Jira call is made.
   let jiraClient: JiraClient | null = null;
+  let jiraHealth: JiraHealth | null = null;
   if (config.jira) {
-    jiraClient = new JiraClient(config.jira);
+    // Rejected signatures and a rejected runtime token, counted for the admin
+    // dashboard and logged at most every 15 minutes (plan §11).
+    jiraHealth = new JiraHealth();
+    const health = jiraHealth;
+    jiraClient = new JiraClient(config.jira, { onAuthError: () => health.tokenRejected() });
     registry.register(
-      new JiraWebhookConnector({ jira: config.jira, client: jiraClient, botName: config.botName, honoApp: app }),
+      new JiraWebhookConnector({ jira: config.jira, client: jiraClient, botName: config.botName, honoApp: app, health }),
     );
   }
 
@@ -1523,6 +1529,7 @@ async function main() {
   {
     const adminLog = logger("admin");
     mountAdmin(app, db, {
+      jiraHealth: jiraHealth ?? undefined,
       cronScheduler: cron,
       triggerCron: cronRunner,
       // "Run now" for a host-side cron. Resolved against the SAME registry the

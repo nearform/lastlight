@@ -68,6 +68,17 @@ export class JiraApiError extends Error {
   }
 }
 
+/**
+ * A 401: Jira rejected the credentials. Jira answers an expired, revoked or
+ * wrong token (or a wrong email) the same way, so this can't say which (§11).
+ */
+export class JiraAuthError extends JiraApiError {
+  constructor(message: string, body: string) {
+    super(message, 401, body);
+    this.name = "JiraAuthError";
+  }
+}
+
 export interface JiraMyself {
   accountId: string;
   displayName?: string;
@@ -136,11 +147,14 @@ export interface JiraClientDeps {
   maxRetryWaitMs?: number;
   /** Per-request timeout in ms (default 15s) — a hung request aborts rather than stalling the run. */
   requestTimeoutMs?: number;
+  /** Called on every 401, before the `JiraAuthError` is thrown (the server counts them; §11). */
+  onAuthError?: () => void;
 }
 
 export type JiraCreds = Pick<JiraConfig, "siteUrl" | "cloudId" | "email" | "apiToken">;
 
 export class JiraClient {
+  private readonly onAuthError?: () => void;
   private readonly base: string;
   private readonly authHeader: string;
   private readonly fetchImpl: typeof fetch;
@@ -157,6 +171,7 @@ export class JiraClient {
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.maxWaitMs = deps.maxRetryWaitMs ?? DEFAULT_MAX_RETRY_WAIT_MS;
     this.requestTimeoutMs = deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.onAuthError = deps.onAuthError;
   }
 
   // --- REST v3 ---------------------------------------------------------------
@@ -285,6 +300,10 @@ export class JiraClient {
     const res = await this.request(method, path, body);
     if (!res.ok) {
       const text = await res.text().catch(() => "");
+      if (res.status === 401) {
+        this.onAuthError?.();
+        throw new JiraAuthError(`Jira ${method} ${path} failed: 401 (credentials rejected)`, text);
+      }
       throw new JiraApiError(`Jira ${method} ${path} failed: ${res.status}`, res.status, text);
     }
     if (res.status === 204) return undefined as T;

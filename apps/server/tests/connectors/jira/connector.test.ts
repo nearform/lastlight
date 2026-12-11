@@ -12,6 +12,7 @@ import type { JiraConfig } from "#src/config/config.js";
 import type { JiraClient, JiraIssue } from "#src/engine/jira/client.js";
 import type { EventEnvelope } from "#src/connectors/types.js";
 import { ALICE, BOT, commentCreated } from "./fixtures.js";
+import { JiraHealth } from "#src/engine/jira/health.js";
 
 const SECRET = "whsecret";
 
@@ -59,9 +60,11 @@ describe("JiraWebhookConnector", () => {
     addComment: ReturnType<typeof vi.fn>;
   };
   let events: EventEnvelope[];
+  let health: JiraHealth;
 
   beforeEach(() => {
     app = new Hono();
+    health = new JiraHealth();
     client = {
       myself: vi.fn().mockResolvedValue({ accountId: BOT }),
       getIssue: vi.fn().mockResolvedValue(issue),
@@ -74,6 +77,7 @@ describe("JiraWebhookConnector", () => {
       client: client as unknown as JiraClient,
       botName: "last-light",
       honoApp: app,
+      health,
     });
     connector.on("event", (e: EventEnvelope) => events.push(e));
   });
@@ -94,6 +98,11 @@ describe("JiraWebhookConnector", () => {
     expect((await post(mention(), { "x-hub-signature": sign("other") })).status).toBe(401);
     await new Promise((r) => setImmediate(r));
     expect(events).toHaveLength(0);
+    // Counted for the dashboard (§11); a signed delivery isn't.
+    expect(health.snapshot().signatureRejected.count).toBe(2);
+    await post(mention());
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(health.snapshot().signatureRejected.count).toBe(2);
   });
 
   it("acks a signed delivery and emits a ticket.comment envelope", async () => {

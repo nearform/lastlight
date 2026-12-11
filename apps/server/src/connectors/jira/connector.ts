@@ -8,6 +8,7 @@ import { markdownToAdf } from "../../engine/jira/adf.js";
 import { logger } from "../../logging/logger.js";
 import { buildJiraEnvelopeFields, screenJiraDelivery } from "./normalize.js";
 import { JIRA_CONTEXT_COMMENTS } from "../../engine/jira/ticket-context.js";
+import type { JiraHealth } from "../../engine/jira/health.js";
 
 const log = logger("jira");
 
@@ -21,6 +22,8 @@ export interface JiraConnectorConfig {
   botName: string;
   /** Shared Hono app to mount `POST /webhooks/jira` on. */
   honoApp: Hono;
+  /** Counts rejected signatures for the dashboard and a rate-limited warning (§11). */
+  health?: JiraHealth;
 }
 
 /**
@@ -55,6 +58,7 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
     app.post("/webhooks/jira", async (c) => {
       const raw = Buffer.from(await c.req.arrayBuffer());
       if (!verifyJiraSignature(raw, c.req.header("x-hub-signature") ?? "", this.cfg.jira.webhookSecret)) {
+        this.cfg.health?.signatureRejected();
         return c.json({ error: "Invalid signature" }, 401);
       }
       let payload: unknown;
