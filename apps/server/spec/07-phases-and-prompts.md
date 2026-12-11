@@ -373,6 +373,31 @@ full reports in `output_var`s; a terminal `synthesize` phase (which depends only
 on the always-run text phase, so it still runs when the browser phase is gated
 out) folds them into one verdict that `final_message` drops into the footer.
 
+**Where output goes.** Every path that delivers a run's output (a fresh
+dispatch, a resume after a restart or an approval, the admission queue) asks one
+resolver: `runSubject` (`src/notify/run-subject.ts`) reads which surfaces the
+run's context names (a GitHub issue/PR, a Slack thread), and `transportFor`
+(`src/notify/transport-for.ts`) decides from that, in one place:
+
+- **Plain messages** go to the Slack thread if it came with a `slack:` trigger
+  and Slack is configured, else to the GitHub issue/PR if its number is truthy
+  (so #0 gets none), else nowhere. A Slack
+  message is recorded into the thread's conversation ([Chat](/spec/11-chat)); on
+  a fresh dispatch it also registers a feedback anchor. A fresh PR-only dispatch
+  carries no issue number, so it has no poster; a resumed one does, because the
+  stored run falls back to the PR number.
+- **The checklist** goes to every surface the subject names on a fresh
+  dispatch. A resumed run re-attaches only a GitHub checklist, and none when its
+  plain messages go to Slack (so a Slack-delivered run on an issue loses it).
+- **The "queued" notice** is a GitHub comment, addressed by its stored id. It
+  is deleted on admission and rewritten in place on expiry, whichever surface
+  the run's messages now go to. An expired `slack:` run also gets a new thread
+  message, if a thread was stored.
+
+These are the rules as they stood when they were consolidated, quirks included
+(`tests/workflows/delivery-characterisation.test.ts` pins each one); changing
+where something goes is a change to `transport-for.ts`.
+
 ## Prompt vs skill — when to pick which
 
 They serve different purposes and can coexist on the same phase:

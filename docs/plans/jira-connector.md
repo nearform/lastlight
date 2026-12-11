@@ -49,7 +49,7 @@ What exists today, and what this design leans on:
 - **Thread-scoped runs already exist.**
   - A `slack:` trigger id waives the "needs an issue" requirement in `dispatchWorkflow` (`src/index.ts:467`, `:476-485`).
   - The thread handle is persisted on `context` (`index.ts:829-834`).
-  - `slackPost` takes the place of the GitHub comment poster (`index.ts:1077`).
+  - A Slack thread takes the place of the GitHub issue as the place output goes (`src/notify/transport-for.ts`).
   - Pending reply gates are found by trigger id (`router.ts:1029`).
 
   Jira follows the same pattern.
@@ -302,9 +302,11 @@ This is the core engineering work. It also fixes Slack: a Slack-keyed run that h
   4. Fill the allowlist.
   5. Set the status names.
 
-### 10. Delivery: one path from a run to its surface (proposed in #529)
+### 10. Delivery: one path from a run to its surface (accepted in #529; built in 1c-0b)
 
-**Problem.** "Where does this run's output go?" is answered in at least four places, each with its own Slack special case:
+**As built (1c-0b).** One resolver now serves fresh dispatch, resume and admission: `runSubject` (`src/notify/run-subject.ts`) and `transportFor` (`src/notify/transport-for.ts`). It encodes **today's** rules, quirks included, pinned by `tests/workflows/delivery-characterisation.test.ts`. So the subject-versus-requester model below is the *direction*, not yet the behaviour: today a Slack-started run on a GitHub issue posts its plain messages to the Slack thread, not the issue. Moving to the model is phase 2's deliberate change to `transport-for.ts`, with the characterisation diff (the rows labelled QUIRK) showing exactly what moves. Two other points below are also direction rather than as built: the transport interface gained no `edit` / `remove` (the queued notice is addressed by its stored GitHub comment id, `storedGitHubComment`), and expiry is still an `if slack` in `admission.ts`, not a declared behaviour.
+
+**Problem (before 1c-0b).** "Where does this run's output go?" was answered in at least four places, each with its own Slack special case:
 
 - fresh dispatch (`dispatchWorkflow`, `src/index.ts`): `slackPost`, else a GitHub `postComment`;
 - the checklist next to it: `ghChecklist` / `slackChecklist` pick `GitHubTransport` / `SlackTransport`, with handles in `scratch.notifier`;
@@ -403,14 +405,14 @@ Two credential failures would otherwise look like Jira simply going quiet. Each 
 
 - **1a. Foundations** — client (§3), ADF, config (§1). ✅ **#517 (merged).**
 - **1b. Webhook registration (§2).** The pure reconcile and the `lastlight jira webhook sync|status` CLI: independent tooling that registers and reconciles the admin webhook from config. ⬜ Proposed; implemented in #528 (a draft), to merge together with 1c. Its help warns not to `sync` until 1c mounts `/webhooks/jira`, and 1c removes that warning (CLI help, `lastlight-jira` usage, `default.yaml`, and the core help test).
-- **1c-0a. One reply process (§10a).** `issue-comment` and `pr-comment` return their reply for the harness to post, as `answer` does. A GitHub-only change, not blocked: the next piece of work. ⬜
-- **1c-0b. One delivery path (§10).** The subject and `transportFor` refactor, GitHub and Slack only, no behaviour change. It touches the same files as #519 and #525, both now merged. ⬜
+- **1c-0a. One reply process (§10a).** `issue-comment` and `pr-comment` return their reply for the harness to post, as `answer` does. A GitHub-only change, not blocked. ⬜ PR #533, open.
+- **1c-0b. One delivery path (§10).** The subject and `transportFor` refactor, GitHub and Slack only, preserving today's behaviour bar the differences below. It touches the same files as #519 and #525, both now merged. ⬜ Stacked on 1c-0a (PR #533); it encodes today's rules (see §10's "As built"). Deliberate differences: a non-number issue number from an untyped `/api/run` or `/api/build` context no longer gets a GitHub poster, matching the rest of the run; and a `slack:` run's GitHub queued notice (left when Slack was unconfigured at enqueue) is now deleted on admission and rewritten on expiry instead of going stale.
 - **1c. Inbound reply path.** ⬜
   - **Scope:** the connector (§4), the `/webhooks/jira` route, the router branch (§5), and a `JiraTransport` reached through §10's resolver, so replies land on the ticket, including after a queue or a restart. A mention that asks or discusses (`chat` / `question` / `status`) gets one reply from the shared reply process (§10a), with the ticket's text and latest comments as its context. The trigger label runs `answer`, as a newly opened question issue does (its "Researching…" comment, then the answer). Any other ask gets a "not available from Jira yet" comment, and there's no dispatcher "Starting…" comment.
   - **Depends on:** 1c-0a and 1c-0b. Not on §6: `answer` already tolerates a missing issue number, and the reply process gets the ticket as its context.
   - **Still to do in 1c:** 1c-0a makes the *posting* shareable, not the *skill*. `issue-comment` reads its subject through GitHub tools and its actions (close, label, dedupe) are GitHub actions, so 1c makes it subject-aware — the ticket passed in as context, GitHub actions only on a GitHub subject — or gives Jira a thin variant of it.
   - **Why this shape:** Jira is modelled on GitHub rather than Slack, without copying it. A ticket, like an issue, is a subject whose comments notify watchers, while Slack messages are cheap. It isn't GitHub either (the sandbox gets no Jira credentials). Earlier drafts leaned on Slack only because Slack was the first surface with no issue number.
-- **2. Runs without an issue number (§6).** Subject, enrichment, naming, prompts, and approval / reply resume through `resumeSimpleRun`. Then turn on `build` and `explore` from Jira (`explore` moved here from 1c: its reply-gate resume and restart poster are Slack-only today, and with no issue its publish step creates a GitHub issue, which a Jira run must not). Slack benefits too. **Depends on the §6 groundwork (#525 + #519) landing first.** ⬜
+- **2. Runs without an issue number (§6).** Subject, enrichment, naming, prompts, and approval / reply resume through `resumeSimpleRun`. Switch delivery to §10's subject/requester model; the characterisation rows labelled QUIRK show what moves, and their Slack changes are behaviour changes to call out. Then turn on `build` and `explore` from Jira (`explore` moved here from 1c: its reply-gate resume and restart poster are Slack-only today, and with no issue its publish step creates a GitHub issue, which a Jira run must not). Slack benefits too. **Depends on the §6 groundwork (#525 + #519) landing first.** ⬜
 - **3. Notifier and lifecycle.** The `JiraTransport` checklist, re-attach on resume, and §8. ⬜
 - **4. Jira triage.** `routes.jira.ticket_labeled` defaults to a triage variant whose agent returns a structured verdict. The harness applies that verdict as Jira labels and a comment, so the sandbox still gets no Jira credentials. Until this phase lands, `ticket_labeled` defaults to `answer`, which assesses the ticket and replies. ⬜
 - **5. Docs (§9).** ⬜
