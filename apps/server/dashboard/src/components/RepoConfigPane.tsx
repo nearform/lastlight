@@ -37,7 +37,8 @@ import { pretty } from "./ConfigPage";
  * policy blocks (issues #251, #252): the endpoint returned them with
  * provenance from the day they shipped, but this list stopped at `approval`,
  * so a repo's budgets were invisible on the one surface an operator uses to
- * check them (#256).
+ * check them (#256). `gate` and `services` went the same way until the mirror
+ * test was type-checked (#535).
  */
 const SECTIONS = [
   "models",
@@ -48,8 +49,17 @@ const SECTIONS = [
   "dependencies",
   "review",
   "notifications",
+  "gate",
+  "services",
 ] as const;
 type Section = (typeof SECTIONS)[number];
+
+/**
+ * Where a section's leaves come from when the endpoint sends no provenance for
+ * it. `services` has none because only a repo declares services (the operator
+ * only bounds them), so every leaf there is the repo's.
+ */
+const IMPLICIT_SOURCE: Partial<Record<Section, ConfigSource>> = { services: "repo" };
 
 /** One row of the effective-config table. */
 interface Leaf {
@@ -99,7 +109,8 @@ function toLeaves(data: RepoConfigBundle): Leaf[] {
 
   for (const section of SECTIONS) {
     const values = data.merged[section] as Record<string, unknown> | undefined;
-    const sources = data.sources[section] as Record<string, ConfigSource> | undefined;
+    // `services` has no provenance block, so read the map as a partial over every section.
+    const sources = (data.sources as Partial<Record<Section, Record<string, ConfigSource>>>)[section];
 
     const walk = (node: Record<string, unknown>, prefix: string) => {
       for (const key of Object.keys(node).sort()) {
@@ -112,7 +123,7 @@ function toLeaves(data: RepoConfigBundle): Leaf[] {
         rows.push({
           path: `${section}.${leaf}`,
           value,
-          source: (sources ?? {})[leaf] ?? "default",
+          source: (sources ?? {})[leaf] ?? IMPLICIT_SOURCE[section] ?? "default",
         });
       }
     };
@@ -142,7 +153,7 @@ function WarningsBlock({ warnings }: { warnings: RepoConfigWarning[] }) {
       </div>
       <p className="mt-1 text-[11px] text-muted">
         Last Light warns and keeps going rather than failing the run, so these were ignored — the
-        instance value stands.
+        instance's own settings apply.
       </p>
       <ul className="mt-2 grid gap-1.5">
         {warnings.map((w, i) => (
@@ -297,7 +308,7 @@ export function RepoConfigPane({ repo }: { repo: string }) {
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-hairline text-left text-muted">
-                <th className="py-1.5 pr-4 font-medium">Key</th>
+                <th className="border-l-2 border-transparent py-1.5 pl-2 pr-4 font-medium">Key</th>
                 <th className="py-1.5 pr-4 font-medium">Value</th>
                 <th className="py-1.5 font-medium">Source</th>
               </tr>
@@ -315,8 +326,10 @@ export function RepoConfigPane({ repo }: { repo: string }) {
                 >
                   <td
                     className={clsx(
-                      "py-1.5 pr-4 font-mono text-base-content",
-                      leaf.source === "repo" && "border-l-2 border-secondary pl-2",
+                      // Every row carries the border and padding, so a repo row's
+                      // accent doesn't shift its key and read as nesting.
+                      "border-l-2 py-1.5 pl-2 pr-4 font-mono text-base-content",
+                      leaf.source === "repo" ? "border-secondary" : "border-transparent",
                     )}
                   >
                     {leaf.path}
