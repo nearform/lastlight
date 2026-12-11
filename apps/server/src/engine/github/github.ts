@@ -444,8 +444,24 @@ type IdentifiableRun = {
   name?: string | null;
   app?: { slug?: string | null } | null;
   started_at?: string | null;
-  id?: number;
+  id?: number | bigint;
 };
+
+/**
+ * Narrow a GitHub REST id to a `number`.
+ *
+ * Octokit parses response bodies with `json-with-bigint`, which hands back a
+ * `bigint` for any integer past `Number.MAX_SAFE_INTEGER` — and since
+ * `@octokit/openapi-types` 29 the id fields are typed `number | bigint` to say
+ * so. Real ids are nowhere near 2^53, and everything downstream (the state
+ * layer, URL building, later API calls) carries them as `number`, so a bigint
+ * here means an id we cannot represent: throw rather than round it into a
+ * DIFFERENT, valid-looking id.
+ */
+function toSafeId(id: number | bigint): number {
+  if (typeof id === "number") return id;
+  throw new RangeError(`GitHub id ${id} exceeds Number.MAX_SAFE_INTEGER`);
+}
 
 /**
  * Keep only the MOST RECENT run of each check, discarding the ones a re-run has
@@ -625,7 +641,7 @@ export class GitHubClient {
       issue_number: issueNumber,
       body: fitCommentBody(body),
     });
-    return data.id;
+    return toSafeId(data.id);
   }
 
   /**
@@ -1817,7 +1833,7 @@ export class GitHubClient {
       ...(options.detailsUrl ? { details_url: options.detailsUrl } : {}),
       ...(options.output ? { output: options.output } : {}),
     });
-    return data.id;
+    return toSafeId(data.id);
   }
 
   /**
@@ -3187,13 +3203,13 @@ async function fetchAnnotationExcerpt(
   octokit: Octokit,
   owner: string,
   repo: string,
-  checkRunId: number
+  checkRunId: number | bigint
 ): Promise<string> {
   try {
     const { data: annotations } = await octokit.rest.checks.listAnnotations({
       owner,
       repo,
-      check_run_id: checkRunId,
+      check_run_id: toSafeId(checkRunId),
     });
     if (annotations.length === 0) return "";
 
