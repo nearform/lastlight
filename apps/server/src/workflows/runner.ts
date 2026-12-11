@@ -570,7 +570,7 @@ async function runWorkflowBody(
       } else {
         await reporter.step(key, status, detail);
       }
-      if (opts?.alsoNote && rendered && !deferred) await reporter.note(rendered);
+      if (opts?.alsoNote && rendered) await reporter.note(rendered);
     } else if (rendered && !deferred) {
       await notify(rendered);
     }

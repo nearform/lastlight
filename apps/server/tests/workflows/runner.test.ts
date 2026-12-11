@@ -319,7 +319,7 @@ describe("runWorkflow — backpressure", () => {
     expect(comments).toEqual(["it failed"]);
   });
 
-  it("on backpressure the checklist still records the failed step — only the posting is skipped", async () => {
+  it("on backpressure the checklist still records the failed step (guards the guard from going too broad)", async () => {
     const def: AgentWorkflowDefinition = {
       kind: "agent",
       name: "respond-once",
