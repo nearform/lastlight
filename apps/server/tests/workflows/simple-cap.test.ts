@@ -173,8 +173,11 @@ describe("runSimpleWorkflow — concurrency cap (issue #172)", () => {
       startedAt: new Date().toISOString(),
     });
 
-    // A GitHub surface resolves the new comment id; Slack resolves void.
-    const callbacks = { ...makeCallbacks(), postComment: vi.fn(async () => 5060108290) };
+    // A GitHub surface resolves where the comment landed; Slack resolves void.
+    const callbacks = {
+      ...makeCallbacks(),
+      postComment: vi.fn(async () => ({ surface: "github" as const, commentId: 5060108290 })),
+    };
     await runSimpleWorkflow(
       "explore",
       makeRequest({ issueNumber: 215 }),
@@ -190,7 +193,7 @@ describe("runSimpleWorkflow — concurrency cap (issue #172)", () => {
 
     const run = (await db.runs.getByTrigger("acme/widgets#215"))!;
     expect(run.status).toBe("queued");
-    expect(run.scratch?.queuedAck).toEqual({ commentId: 5060108290 });
+    expect(run.scratch?.queuedAck).toEqual({ surface: "github", commentId: 5060108290 });
   });
 
   it("records no ack handle when the surface returns no comment id (Slack)", async () => {

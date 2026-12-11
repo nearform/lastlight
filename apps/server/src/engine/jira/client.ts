@@ -205,6 +205,13 @@ export class JiraClient {
     );
   }
 
+  async deleteComment(key: string, commentId: string): Promise<void> {
+    await this.json<void>(
+      "DELETE",
+      `/rest/api/3/issue/${encodeURIComponent(key)}/comment/${encodeURIComponent(commentId)}`,
+    );
+  }
+
   async getTransitions(key: string): Promise<JiraTransition[]> {
     const res = await this.json<{ transitions?: RawTransition[] }>(
       "GET",

@@ -25,6 +25,7 @@ import { runSubject } from "../notify/run-subject.js";
 import { transportFor, type SubjectTransports } from "../notify/transport-for.js";
 import type { LoggerPort } from "lastlight-workflow-engine";
 import type { SlackConnector, SessionManager } from "../connectors/index.js";
+import type { JiraClient } from "../engine/jira/client.js";
 import { logger } from "../logging/logger.js";
 import { logPhaseEnd, logPhaseStart } from "../logging/phase-log.js";
 
@@ -42,6 +43,8 @@ export interface ResumeOptions {
   slackConnector?: SlackConnector | null;
   /** Records a resumed Slack run's messages into its thread's conversation. */
   sessionManager?: SessionManager;
+  /** Delivers a resumed Jira run's messages to its ticket. */
+  jiraClient?: JiraClient | null;
   /** Public base URL of the admin dashboard — for the checklist's live-run link. */
   publicUrl?: string;
 }
@@ -140,6 +143,7 @@ export function resumeTransports(
       slackConnector: opts.slackConnector ?? null,
       db: opts.db,
       sessionManager: opts.sessionManager,
+      jiraClient: opts.jiraClient ?? null,
       feedbackEnabled: false,
     },
     { workflowName: run.workflowName, runId: () => run.id, log },

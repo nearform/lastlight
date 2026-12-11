@@ -1,6 +1,6 @@
 /**
- * What a run's context identifies as its surfaces: the GitHub issue/PR it names
- * and the Slack thread it names, worked out once from loose context fields
+ * What a run's context identifies as its surfaces: the GitHub issue/PR, the
+ * Slack thread and the Jira ticket it names, worked out once from loose context fields
  * (#501 plan §10). It only DESCRIBES — which surface gets plain messages and
  * which gets the checklist is the delivery resolver's decision.
  */
@@ -16,6 +16,8 @@ export interface RunSubject {
    * a `slack:` trigger id — today only then does it receive plain messages.
    */
   slackThread?: { channel: string; thread: string; viaSlackTrigger: boolean };
+  /** The Jira ticket a `jira:{site}:{KEY}` trigger id names (#501). */
+  jira?: { site: string; key: string };
 }
 
 /** The context fields a subject is read from — a dispatch context or a stored run's. */
@@ -40,5 +42,13 @@ export function runSubject(f: SubjectFields): RunSubject {
       viaSlackTrigger: typeof f.triggerId === "string" && f.triggerId.startsWith("slack:"),
     };
   }
+  const jira = typeof f.triggerId === "string" ? parseJiraTrigger(f.triggerId) : undefined;
+  if (jira) subject.jira = jira;
   return subject;
+}
+
+/** `jira:{site}:{KEY}` → its site and ticket key; undefined for any other trigger id. */
+function parseJiraTrigger(triggerId: string): { site: string; key: string } | undefined {
+  const m = /^jira:([^:]+):([A-Z][A-Z0-9_]*-\d+)$/.exec(triggerId);
+  return m ? { site: m[1]!, key: m[2]! } : undefined;
 }

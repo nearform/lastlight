@@ -1,6 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
 import { GitHubTransport } from "#src/notify/transports/github.js";
 import { SlackTransport } from "#src/notify/transports/slack.js";
+import { JiraTransport } from "#src/notify/transports/jira.js";
+import type { JiraClient } from "#src/engine/jira/client.js";
+import { markdownToAdf } from "#src/engine/jira/adf.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
 import type { SlackConnector } from "#src/connectors/slack/connector.js";
 import type { ProgressModel } from "#src/notify/types.js";
@@ -142,5 +145,13 @@ describe("SlackTransport", () => {
 
     expect(sendMessage).not.toHaveBeenCalled();
     expect(updateMessage).toHaveBeenCalledWith("C", "900.1", "edit", undefined);
+  });
+});
+
+describe("JiraTransport", () => {
+  it("note posts one comment on the ticket, in ADF, and returns its id", async () => {
+    const client = { addComment: vi.fn(async () => "10010") } as unknown as JiraClient;
+    expect(await new JiraTransport({ client, key: "KAN-1" }).note("**hi**")).toBe("10010");
+    expect(client.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("**hi**"));
   });
 });

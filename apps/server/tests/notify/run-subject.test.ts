@@ -53,6 +53,18 @@ describe("runSubject — what the context identifies", () => {
     });
   });
 
+  it("a Jira ticket, from a jira:{site}:{KEY} trigger id", () => {
+    expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net:KAN-12" })).toEqual({
+      jira: { site: "acme.atlassian.net", key: "KAN-12" },
+    });
+  });
+
+  it("no Jira ticket for a malformed jira: trigger id", () => {
+    expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net" }).jira).toBeUndefined();
+    expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net:kan-12" }).jira).toBeUndefined();
+    expect(runSubject({ ...NONE, triggerId: "jira:a:b:KAN-12" }).jira).toBeUndefined();
+  });
+
   it("an empty owner/repo when the context has none (a Slack run with no repo)", () => {
     expect(runSubject({ ...NONE, owner: undefined, repo: undefined, issueNumber: 7 }).github).toEqual({
       owner: "",

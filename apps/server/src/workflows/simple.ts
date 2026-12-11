@@ -64,6 +64,7 @@ import {
   isPrFixShaped,
 } from "./target-policy.js";
 import { logger } from "../logging/logger.js";
+import type { StoredNotice } from "../notify/stored-notice.js";
 
 const repoConfigLog = logger("repo-config");
 const simpleLog = logger("simple");
@@ -1442,9 +1443,9 @@ async function runSimpleWorkflowBody(
       // the admission controller can retract it on admit / rewrite it on TTL
       // expiry (issue #244) — otherwise a run that starts and then legitimately
       // no-ops leaves this comment as the only trace, reading as "it queued and
-      // never came back". Only GitHub surfaces return an id; Slack resolves void.
-      if (typeof ackId === "number") {
-        await db.runs.mergeScratch(workflowId, { queuedAck: { commentId: ackId } });
+      // never came back". GitHub and Jira return where it landed; Slack resolves void.
+      if (ackId) {
+        await db.runs.mergeScratch(workflowId, { queuedAck: ackId });
       }
       return { success: true, queued: true, phases: [] };
     }
@@ -1754,7 +1755,7 @@ async function claimExistingRun(
 async function handleExistingRun(
   run: WorkflowRun,
   definition: ReturnType<typeof getWorkflow>,
-  notify: (msg: string) => Promise<number | void>,
+  notify: (msg: string) => Promise<StoredNotice | void>,
   db: StateDb,
 ): Promise<WorkflowResult | null> {
   // Dedup: a duplicate trigger on an already-queued run must be a no-op.

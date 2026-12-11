@@ -473,6 +473,11 @@ async function main() {
     const slackTriggerId = typeof context.triggerId === "string" && context.triggerId.startsWith("slack:")
       ? (context.triggerId as string)
       : undefined;
+    // A Jira-started run carries `jira:{site}:{KEY}` (and always a mapped repo):
+    // the ticket is its subject, so the run is keyed on it and replies to it (#501).
+    const jiraTriggerId = typeof context.triggerId === "string" && context.triggerId.startsWith("jira:")
+      ? (context.triggerId as string)
+      : undefined;
 
     const repoStr = context.repo as string | undefined;
     if (!repoStr && !slackTriggerId) {
@@ -996,7 +1001,7 @@ async function main() {
       sender: typeof sender === "string" ? sender : "unknown",
       triggeredBy,
       triggerActorType,
-      triggerId: slackTriggerId,
+      triggerId: slackTriggerId ?? jiraTriggerId,
       extra,
       prePopulateBranch,
       repoConfig,
@@ -1072,8 +1077,8 @@ async function main() {
     let harvestRunId: string | undefined;
 
     const delivery = buildRunDelivery(
-      { github, slackConnector, db, sessionManager, feedbackEnabled: config.feedback.enabled },
-      { workflowName, owner, repo, issueNumber, triggerId: slackTriggerId, channelId, threadId },
+      { github, slackConnector, db, sessionManager, jiraClient, feedbackEnabled: config.feedback.enabled },
+      { workflowName, owner, repo, issueNumber, triggerId: slackTriggerId ?? jiraTriggerId, channelId, threadId },
     );
 
     const callbacks: RunnerCallbacks = {
@@ -1506,6 +1511,8 @@ async function main() {
     // its thread a transcript.
     slackConnector,
     sessionManager,
+    // A Jira run's messages go back to its ticket after a queue or restart too.
+    jiraClient,
   };
 
   // Construct the admission controller now that resumeOpts is ready.
