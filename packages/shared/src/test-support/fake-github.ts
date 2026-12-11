@@ -509,6 +509,11 @@ export interface FakeGitHubOptions {
 
 const NOW = "2026-01-01T00:00:00Z";
 
+/** The one App installation the fake serves (on the seeded owner). */
+export const FAKE_INSTALLATION_ID = 4242;
+/** What `POST /app/installations/:id/access_tokens` hands back. */
+export const FAKE_INSTALLATION_TOKEN = "ghs_fake_installation_token";
+
 export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitHub> {
   const owner = opts.owner;
   const repo = opts.repo;
@@ -960,6 +965,41 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
       return false;
     }
 
+    // ── GitHub App auth (the harness's own App path) ────────────────────
+    //
+    // One installation on the seeded owner. The JWT is never verified — the
+    // point is that the server's App code path (installation discovery, the
+    // installation-token exchange, the per-installation repo listing) runs
+    // against the fake unchanged rather than being swapped for a static token.
+    if (method === "GET" && path === "/app/installations") {
+      json(200, [
+        {
+          id: FAKE_INSTALLATION_ID,
+          account: { login: owner, type: "Organization" },
+          repository_selection: "selected",
+          suspended_at: null,
+        },
+      ]);
+      return true;
+    }
+    if (method === "POST" && path === `/app/installations/${FAKE_INSTALLATION_ID}/access_tokens`) {
+      json(201, {
+        token: FAKE_INSTALLATION_TOKEN,
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        permissions: (body as { permissions?: unknown } | undefined)?.permissions ?? {},
+        repository_selection: "selected",
+      });
+      return true;
+    }
+    if (method === "GET" && path === "/installation/repositories") {
+      json(200, {
+        total_count: 1,
+        repository_selection: "selected",
+        repositories: [{ full_name: `${owner}/${repo}`, name: repo, owner: { login: owner }, default_branch: defaultBranch }],
+      });
+      return true;
+    }
+
     // GET /repos/:owner/:repo
     if (method === "GET" && path === repoBase) {
       json(200, {
@@ -968,6 +1008,41 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
         owner: { login: owner },
         default_branch: defaultBranch,
       });
+      return true;
+    }
+
+    // The root tree the REAL `GitHubClient.fetchRepoConfigTree` reads to find a
+    // `.lastlight/` subtree. Served empty: a server booted against this fake
+    // reads "no repo layer" the way a repo without one answers. (The evals
+    // inject `fetchRepoConfigTree` itself instead — see the file header.)
+    if (method === "GET" && new RegExp(`^${escapeRe(repoBase)}/git/trees/[^/]+$`).test(path)) {
+      json(200, { sha: "0".repeat(40), tree: [], truncated: false });
+      return true;
+    }
+
+    // Edit an issue comment in place (the harness's status checklist).
+    const editComment = path.match(new RegExp(`^${escapeRe(repoBase)}/issues/comments/(\\d+)$`));
+    if (editComment && method === "PATCH") {
+      const id = Number(editComment[1]);
+      for (const issue of issues.values()) {
+        const comment = issue.comments.find((c) => c.id === id);
+        if (comment) {
+          comment.body = (body as { body?: string } | undefined)?.body ?? comment.body;
+          json(200, comment);
+          return true;
+        }
+      }
+      json(404, { message: `comment ${id} not found` });
+      return true;
+    }
+
+    // Reactions (the harness's 👀 ack on an event it picked up). Recorded like
+    // every mutation; nothing reads them back.
+    if (
+      method === "POST" &&
+      new RegExp(`^${escapeRe(repoBase)}/issues/(\\d+|comments/\\d+)/reactions$`).test(path)
+    ) {
+      json(201, { id: commentSeq++, content: (body as { content?: string } | undefined)?.content ?? "eyes" });
       return true;
     }
 
