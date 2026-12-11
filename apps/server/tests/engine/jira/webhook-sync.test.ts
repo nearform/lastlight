@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { JiraRateLimitError, type JiraClient, type JiraWebhook } from "#src/engine/jira/client.js";
+import { JiraRateLimitError, type JiraClient, type JiraWebhook, type JiraWebhookSpec } from "#src/engine/jira/client.js";
 import type { JiraConfig } from "#src/config/config.js";
 import {
   runWebhookSync,
@@ -29,9 +29,9 @@ function jiraConfig(): JiraConfig {
 function fakeClient(existing: JiraWebhook[]) {
   const client = {
     listWebhooks: vi.fn(async () => existing),
-    createWebhook: vi.fn(async () => ({ self: "https://site/rest/webhooks/1.0/webhook/1" })),
-    updateWebhook: vi.fn(async () => {}),
-    deleteWebhook: vi.fn(async () => {}),
+    createWebhook: vi.fn(async (_spec: JiraWebhookSpec) => ({ self: "https://site/rest/webhooks/1.0/webhook/1" })),
+    updateWebhook: vi.fn(async (_id: string, _spec: JiraWebhookSpec) => {}),
+    deleteWebhook: vi.fn(async (_id: string) => {}),
   };
   return client;
 }
@@ -103,8 +103,8 @@ describe("runWebhookSync", () => {
     const { client, res } = await run([ours()], true);
     expect(res.plan.changed).toEqual([]);
     expect(client.updateWebhook).toHaveBeenCalledOnce();
-    expect(client.updateWebhook.mock.calls[0][0]).toBe("42");
-    expect(client.updateWebhook.mock.calls[0][1]).toMatchObject({ secret: "s3cr3t" });
+    expect(client.updateWebhook.mock.calls[0]![0]).toBe("42");
+    expect(client.updateWebhook.mock.calls[0]![1]).toMatchObject({ secret: "s3cr3t" });
     expect(client.createWebhook).not.toHaveBeenCalled();
     expect(client.deleteWebhook).not.toHaveBeenCalled();
     expect(res.applied).toBe(true);

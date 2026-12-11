@@ -4,7 +4,7 @@
  * `runWebhookSync` are mocked so each case is just "given this config / this
  * plan, what does the CLI say and return".
  */
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -90,8 +90,8 @@ function returns(p: WebhookPlan, applied = false, writes: WebhookWrite[] = [], f
 }
 
 /** A terminal that answers `answer` — `sync` tests default to one that says yes. */
-function terminal(answer = "y"): { isTTY: boolean; ask: ReturnType<typeof vi.fn> } {
-  return { isTTY: true, ask: vi.fn(async () => answer) };
+function terminal(answer = "y"): { isTTY: boolean; ask: Mock<(q: string) => Promise<string>> } {
+  return { isTTY: true, ask: vi.fn(async (_q: string) => answer) };
 }
 
 async function cli(...argv: string[]): Promise<{ code: number; text: string }> {
@@ -526,7 +526,7 @@ describe("sync asks before writing", () => {
 
   it("with no terminal, refuses and points at --yes — exit 2, nothing written, never asks", async () => {
     returns(plan({ changed: ["jql"] }), true, writes);
-    const io = { isTTY: false, ask: vi.fn() };
+    const io = { isTTY: false, ask: vi.fn(async (_q: string) => "") };
     const { code, text } = await cliWith(io, "webhook", "sync");
     expect(code).toBe(2);
     expect(text).toMatch(/No terminal to confirm on — re-run with --yes to apply without asking\. Nothing written\./);
@@ -536,7 +536,7 @@ describe("sync asks before writing", () => {
 
   it("--yes applies without asking, even with no terminal", async () => {
     returns(plan({ changed: ["jql"] }), true, writes);
-    const io = { isTTY: false, ask: vi.fn() };
+    const io = { isTTY: false, ask: vi.fn(async (_q: string) => "") };
     const { code, text } = await cliWith(io, "webhook", "sync", "--yes");
     expect(code).toBe(0);
     expect(io.ask).not.toHaveBeenCalled();

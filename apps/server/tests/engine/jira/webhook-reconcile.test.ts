@@ -15,7 +15,7 @@ import {
 const NAME = "ll-prod";
 const URL = "https://ll.example.com/webhooks/jira";
 
-function desired(projects = { KAN: {}, OPS: {} }) {
+function desired(projects: Record<string, unknown> = { KAN: {}, OPS: {} }) {
   return desiredWebhook({ name: NAME, url: URL, projects, secret: "s3cr3t" });
 }
 
