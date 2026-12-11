@@ -106,7 +106,7 @@ export async function dispatchCronWorkflow(
  * global admission cap decides how many run vs sit `queued`, so this must not
  * second-guess it. Failures are isolated (`Promise.allSettled`). This is the
  * shared engine behind both the per-repo cron fan-out (above) and the per-PR
- * dependency-merge fan-out (`src/index.ts`, over `discoverGreenDependencyPrs`).
+ * dependency-merge fan-out (`src/server.ts`, over `discoverGreenDependencyPrs`).
  * Each context already carries everything `dispatch` needs — this helper adds
  * nothing.
  */

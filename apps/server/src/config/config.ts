@@ -320,6 +320,13 @@ export interface LastLightConfig {
      * old single-installation behaviour rather than to none.
      */
     installationId?: string;
+    /**
+     * TEST-ONLY: the GitHub REST base URL every App-authenticated client talks
+     * to. Never read from env or config files — only `startServer`'s
+     * `testing.githubApiBaseUrl` sets it (the e2e harness's fake GitHub). Unset
+     * → `api.github.com`.
+     */
+    baseUrl?: string;
   };
   /**
    * Fallback GitHub auth: a raw Personal Access Token, used ONLY when no GitHub
@@ -350,7 +357,7 @@ export interface LastLightConfig {
   publicUrl?: string;
   /**
    * `review.postsCheck`, flattened. Predates the `review:` block below and is
-   * still what `src/index.ts` hands the dispatcher; kept as the same value read
+   * still what `src/server.ts` hands the dispatcher; kept as the same value read
    * two ways rather than a second source of truth.
    */
   reviewPostsCheck: boolean;

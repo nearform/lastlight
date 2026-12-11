@@ -37,7 +37,7 @@ interface ChatRunnerConfig {
 ```
 
 The runner is constructed once at [Harness](/spec/01-harness) boot
-(`src/index.ts:103–111`) and lives for the lifetime of the process.
+(`src/server.ts:103–111`) and lives for the lifetime of the process.
 
 ### Per-session batching (MessageBatcher)
 
@@ -214,7 +214,7 @@ Chat runs in the harness process itself. Real consequences:
 
 ## System prompt
 
-Assembled per turn (`src/index.ts` passes a thunk; `ChatRunner.turn` resolves it):
+Assembled per turn (`src/server.ts` passes a thunk; `ChatRunner.turn` resolves it):
 
 ```
 systemPrompt = agentContext + chatSystemSuffix(hasGithub, { isWorkflowEnabled }) + chatSkills.catalogueXml
@@ -311,11 +311,11 @@ own env — chat doesn't need the sandbox's forwarding dance.
 
 Two adjacent skills routed by the [Router](/spec/05-router):
 
-- **`chat-reset`** (`src/index.ts:654–661`) — deactivates the current
+- **`chat-reset`** (`src/server.ts:654–661`) — deactivates the current
   messaging session (`session-manager.ts:206`). The next user message
   starts a new pi-ai session with empty history. Confirmation is sent
   via `envelope.reply()`.
-- **`status-report`** (`src/index.ts:664–675`) — lists currently
+- **`status-report`** (`src/server.ts:664–675`) — lists currently
   running executions. Not a pi-ai call at all — it queries the
   [State](/spec/10-state) directly and replies with a formatted
   summary.
@@ -384,8 +384,8 @@ so the next turn isn't blocked by a prior crash.
 | System prompt assembly, screening | `src/engine/chat/chat.ts` |
 | Read-only GitHub tools | `src/engine/github/github-tools.ts` |
 | Session manager + DB | `src/connectors/messaging/session-manager.ts` |
-| `chat-reset` handler | `src/index.ts:654–661` |
-| `status-report` handler | `src/index.ts:664–675` |
+| `chat-reset` handler | `src/server.ts:654–661` |
+| `status-report` handler | `src/server.ts:664–675` |
 | Dashboard reader | `src/admin/ChatSessionReader.ts` |
 
 ## Rebuild notes

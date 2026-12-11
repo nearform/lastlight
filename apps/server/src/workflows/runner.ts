@@ -140,7 +140,7 @@ export function gitSandboxAccessForWorkflow(
     // PR-diff workflows (pr-review / pr-fix); harmless elsewhere.
     baseBranch,
     // A fork PR's head is fetched by `refs/pull/<N>/head` — its branch is not
-    // on origin (set at dispatch, see `src/index.ts`).
+    // on origin (set at dispatch, see `src/server.ts`).
     headFetchRef,
     runId,
     // Read-only workflows never need git history — clone at --depth 1. Only

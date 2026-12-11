@@ -32,7 +32,7 @@ export type RoutingResult =
 
 Three possible outcomes — dispatch a skill, send a direct reply (no
 agent involved), or drop the event. The harness consumes the result in
-`src/index.ts:560–1124` and routes to the matching handler.
+`src/server.ts:560–1124` and routes to the matching handler.
 
 `RouterDeps` carries the DB handle (for the reply-gate lookup), the
 managed-repos set, optional model overrides for the classifier and
@@ -382,7 +382,7 @@ the cost of those richer code paths.
 The full set of `skill` strings `routeEvent()` can emit, and where each
 is handled in the harness:
 
-| Skill | Handler in `src/index.ts` |
+| Skill | Handler in `src/server.ts` |
 |---|---|
 | `chat` | `577–650` — in-process chat runner |
 | `chat-reset` | `654–661` — deactivate session, ack |
@@ -835,7 +835,7 @@ verdicts:
 | `skip` with `onHold` / `runInFlight` / `readDegraded` | 409 | `dispatched: false`, `recorded: false`. The hold's `reason` is `holdReply()` — the same sentence the comment route gives, because the person asked and was refused |
 
 `config.github` / `config.dispatchWorkflow` / `config.resolveRepoPolicy` are the
-three collaborators `src/index.ts` wires for it — the last one being the *same*
+three collaborators `src/server.ts` wires for it — the last one being the *same*
 `resolveRepoRunConfig` closure the dispatcher gets, so the admin route cannot
 read a repo's clamped budgets looser than the repo set them. Absent (chat-only,
 CLI-only) the endpoint reports 503 rather than acting on a snapshot made of
@@ -1209,7 +1209,7 @@ None of the three needs a third decision value. Each is a "come back later" exac
 
 **All four day-scoped reads are taken from one instant.** The gate resolves midnight UTC once and threads it into the repo build count, the harness daily stats and the repo cost query, so two reads cannot straddle the boundary and answer about different days. UTC rather than a deployment-local day because that is what the execution ledger already buckets on (`dayBucket()` slices the first ten characters of the stored ISO timestamp), so a local-midnight boundary here would disagree with the numbers on the dashboard's own stats page. Every reason string that names one of these ceilings says "midnight UTC" out loud for the same reason.
 
-**The concurrency reading is `listActive()` filtered, not `countRunning()`.** `countRunning()` counts every running workflow in the harness — a PR review, a triage, a cron fan-out — so the pipeline's own ceiling would be consumed by work it has nothing to do with, and a busy deployment would refuse every autonomous build while running none. The filter is `workflowName === stage.workflow` **and** the run's stored `context._autonomous === true`, read back defensively off a JSON column with an explicit `=== true`. That flag is stamped at dispatch (`src/index.ts`); unstamped, the count is permanently zero and the ceiling reads as enforced while enforcing nothing.
+**The concurrency reading is `listActive()` filtered, not `countRunning()`.** `countRunning()` counts every running workflow in the harness — a PR review, a triage, a cron fan-out — so the pipeline's own ceiling would be consumed by work it has nothing to do with, and a busy deployment would refuse every autonomous build while running none. The filter is `workflowName === stage.workflow` **and** the run's stored `context._autonomous === true`, read back defensively off a JSON column with an explicit `=== true`. That flag is stamped at dispatch (`src/server.ts`); unstamped, the count is permanently zero and the ceiling reads as enforced while enforcing nothing.
 
 **A skip is recorded, never silent — but proportionately.** This follows `pr-escalation.ts`'s doctrine: a skip that is terminal for the problem owes a human an explanation on the subject itself; a skip that merely means "come back later" owes them a log line. Applying the loud treatment to a transient skip is not a harmless excess — a cron re-ticking every twenty minutes would comment every twenty minutes, which is the #256 failure shape rebuilt on a new subject.
 
@@ -1330,7 +1330,7 @@ unchanged.
 | Dispatch gate (router result → workflow) | `src/engine/dispatcher.ts` |
 | Injection screener | `src/engine/screen/screen.ts` |
 | Direct provider calls + model auto-detect | `src/engine/llm.ts` |
-| Harness consumer (skill → handler) | `src/index.ts:560–1124` |
+| Harness consumer (skill → handler) | `src/server.ts:560–1124` |
 | URL extraction fallback | `extractGithubRefFromText()` in `classifier.ts` |
 | Route playground endpoints (`/route-graph`, `/route-test`) | `src/admin/routes.ts` |
 

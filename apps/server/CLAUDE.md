@@ -118,8 +118,15 @@ path on the `executions` row, so the dashboard opens it without a scan.
 
 ```
 src/
-  index.ts              Main entry — wires connectors, starts the cron
-                        scheduler and admin dashboard.
+  index.ts              Process entry — calls startServer(), wires
+                        SIGINT/SIGTERM to its close(), maps boot failure to an
+                        exit code (78 = EX_CONFIG).
+  server.ts             `startServer(opts)` — the boot: wires connectors, the
+                        dispatchWorkflow choke point, cron, the admin dashboard,
+                        the HTTP listener and boot recovery; returns
+                        { app, db, config, port, close }. `opts.testing` holds
+                        the e2e harness's seams (fake GitHub base URL, skip the
+                        docker orphan sweep) — production passes none.
   evals-api.ts          Public barrel for `lastlight/evals` — workflow driving
                         + overlay bootstrap symbols for external eval harnesses.
   managed-repos.ts      getManagedRepos / isManagedRepo /
@@ -508,7 +515,7 @@ src/
                         for a handler cron).
     dependabot-discovery.ts / review-discovery.ts
                         PR discoverers for the discovery crons (which fan out
-                        per discovered PR, so src/index.ts narrows their repo
+                        per discovered PR, so src/server.ts narrows their repo
                         list through resolveCronRepos itself).
                         dependabot-discovery.ts is also THE single source of
                         truth for the label vocabulary — the dependency
@@ -660,7 +667,7 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   **empty** and approval is off, the list is instead sourced from
   the **GitHub App installations** — the union of the repos every installation
   can access, fetched once at boot
-  (`GitHubClient.listAllInstallationRepos()`, wired in `src/index.ts`) into an
+  (`GitHubClient.listAllInstallationRepos()`, wired in `src/server.ts`) into an
   in-memory cache **keyed by installation id** and kept live by `installation` /
   `installation_repositories` webhooks (`src/connectors/github-webhook.ts`).
   Keyed rather than flat because those events are per-account: applied to one
@@ -1329,7 +1336,7 @@ Sandbox workspace reaping (issue #106):
     (`src/admin/routes.ts`) reaps the run's workspace after killing its
     containers.
   - **Backstop sweep** — an hourly in-harness direct cron
-    (`src/cron/sandbox-sweep.ts`, registered in `src/index.ts`) removes
+    (`src/cron/sandbox-sweep.ts`, registered in `src/server.ts`) removes
     non-live dirs older than `retentionHours` and, if more than `maxDirs`
     remain, evicts the oldest (LRU) — bounding the reusable per-PR cache.
     It uses an explicit hours-based age check (not `find -mtime`'s

@@ -1642,7 +1642,7 @@ export class GitHubClient {
    * The repo's default branch (e.g. `main`, `master`, `develop`). Used to
    * scope build runs to the real base branch instead of assuming `main` — a
    * `master`-default repo otherwise breaks every `git ... main..HEAD` the
-   * reviewer runs. See the `baseBranch` plumbing in src/index.ts.
+   * reviewer runs. See the `baseBranch` plumbing in src/server.ts.
    */
   async getDefaultBranch(owner: string, repo: string): Promise<string> {
     const kit = await this.kit(owner);
@@ -2868,7 +2868,7 @@ const NOISE_RE = /Process completed with exit code|##\[error\]Process completed|
  * Same cap, for the same reason, as agentic-pi's `excerptJobLog`
  * (`packages/agentic-pi/src/extensions/github/log-excerpt.ts`, whose header
  * explains the strategy). Duplicated rather than imported: that module is not
- * on agentic-pi's public entry (`src/index.ts`) and widening a published
+ * on agentic-pi's public entry (`src/server.ts`) and widening a published
  * package's API to share one constant is the wrong trade. Keep the two in step.
  */
 const MAX_CI_LOG_EXCERPT_BYTES = 16_000;
