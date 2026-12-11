@@ -22,7 +22,8 @@ import {
   type NotifierState,
 } from "../notify/index.js";
 import { runSubject } from "../notify/run-subject.js";
-import { transportFor } from "../notify/transport-for.js";
+import { transportFor, type SubjectTransports } from "../notify/transport-for.js";
+import type { LoggerPort } from "lastlight-workflow-engine";
 import type { SlackConnector, SessionManager } from "../connectors/index.js";
 import { logger } from "../logging/logger.js";
 import { logPhaseEnd, logPhaseStart } from "../logging/phase-log.js";
@@ -110,6 +111,40 @@ async function refetchIssue(
     log.warn("Could not refetch issue", { repo: `${owner}/${repo}`, issueNumber, err });
     return fallback;
   }
+}
+
+/**
+ * Where a picked-back-up run's output goes (a restart or approval resume, or
+ * the admission queue): `transportFor` on its resume rules, from the run row
+ * and the channel/thread its first dispatch stored. `where` overrides the
+ * row's owner/repo (resume derives them from the trigger id).
+ */
+export function resumeTransports(
+  run: WorkflowRun,
+  opts: ResumeOptions,
+  log: LoggerPort,
+  where: { owner?: string; repo?: string } = {},
+): SubjectTransports {
+  const stored = (run.context || {}) as Record<string, unknown>;
+  return transportFor(
+    runSubject({
+      owner: where.owner ?? run.owner,
+      repo: where.repo ?? run.repo,
+      issueNumber: run.issueNumber,
+      triggerId: run.triggerId,
+      channelId: stored.channelId,
+      threadId: stored.threadId,
+    }),
+    {
+      github: opts.github,
+      slackConnector: opts.slackConnector ?? null,
+      db: opts.db,
+      sessionManager: opts.sessionManager,
+      feedbackEnabled: false,
+    },
+    { workflowName: run.workflowName, runId: () => run.id, log },
+    "resume",
+  );
 }
 
 /** A JSON-decoded `Record<string, string>` off a run row, or undefined. */
@@ -379,25 +414,7 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
   // dispatch, on its resume rules (see `notify/transport-for.ts`) — a Slack
   // run's thread (from the channel/thread the original dispatch stored), else
   // the GitHub issue.
-  const transports = transportFor(
-    runSubject({
-      owner,
-      repo,
-      issueNumber,
-      triggerId: run.triggerId,
-      channelId: stored.channelId,
-      threadId: stored.threadId,
-    }),
-    {
-      github: opts.github,
-      slackConnector: opts.slackConnector ?? null,
-      db: opts.db,
-      sessionManager: opts.sessionManager,
-      feedbackEnabled: false,
-    },
-    { workflowName: run.workflowName, runId: () => run.id },
-    "resume",
-  );
+  const transports = resumeTransports(run, opts, log, { owner, repo });
 
   let callbacks: RunnerCallbacks = {
     postComment: transports.plain ? (msg: string) => transports.plain!.post(msg) : undefined,

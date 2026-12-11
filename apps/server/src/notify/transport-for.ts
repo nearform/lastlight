@@ -5,7 +5,10 @@
  * goes is a change to this one file:
  *
  * - **Plain messages** go to the Slack thread if it came with a `slack:`
- *   trigger, else to the GitHub issue/PR if its number is truthy, else nowhere.
+ *   trigger and Slack is configured, else to the GitHub issue/PR if its number
+ *   is truthy, else nowhere. (A fresh PR-only dispatch carries no issue number,
+ *   so it has no poster; a resumed one does, since the run row falls back to
+ *   the PR number.)
  * - **The checklist** goes to every surface the subject names (both, if it
  *   names both), whether or not the thread came with a `slack:` trigger.
  *
@@ -13,19 +16,21 @@
  * differs in three ways, also today's:
  * - its Slack messages register no feedback anchor;
  * - it has no Slack checklist, and a GitHub checklist only with a truthy number
- *   and only when plain messages aren't going to Slack;
+ *   and only when plain messages aren't going to Slack (so a Slack-delivered run
+ *   on an issue has none);
  * - an empty stored channel or thread counts as none.
  */
 import type { SlackConnector, SessionManager } from "../connectors/index.js";
 import { recordThreadMessageForThread } from "../connectors/index.js";
 import { registerSlackAnchor } from "../engine/feedback/slack.js";
 import type { GitHubClient } from "../engine/github/github.js";
+import type { LoggerPort } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
 import type { StateDb } from "../state/db.js";
 import type { RunSubject } from "./run-subject.js";
-import { GitHubTransport, SlackTransport, type NoteHandle, type NotifierState, type NotifierTransport } from "./index.js";
+import { GitHubTransport, SlackTransport, type NotifierState, type NotifierTransport } from "./index.js";
 
-const log = logger("dispatch");
+const moduleLog = logger("dispatch");
 
 export interface TransportDeps {
   github: GitHubClient | null;
@@ -43,15 +48,13 @@ export type DeliveryPath = "dispatch" | "resume";
 export interface RunRef {
   workflowName: string;
   runId: () => string | undefined;
+  /** The caller's logger, so failures log under its component. */
+  log?: LoggerPort;
 }
 
 export interface PlainPoster {
   /** Post one message. Returns the GitHub comment id (for a transient notice to retract); nothing for Slack. */
   post(markdown: string): Promise<number | void>;
-  /** Rewrite a message `post` returned a handle for (the "queued" notice). */
-  edit?(handle: NoteHandle, markdown: string): Promise<void>;
-  /** Delete a message `post` returned a handle for. */
-  remove?(handle: NoteHandle): Promise<void>;
   /** Whether it posts to a Slack thread (which also gets a typing indicator). */
   slack: boolean;
 }
@@ -75,11 +78,12 @@ export function transportFor(
   path: DeliveryPath = "dispatch",
 ): SubjectTransports {
   const { github, slackConnector, db, sessionManager } = deps;
+  const log = run.log ?? moduleLog;
   const resume = path === "resume";
-  const feedbackEnabled = deps.feedbackEnabled && !resume;
-  const thread = resume && !(subject.slackThread?.channel && subject.slackThread?.thread)
-    ? undefined
-    : subject.slackThread;
+  // The resume rules (see the header), named so they read as rules.
+  const anchorsEnabled = deps.feedbackEnabled && !resume;
+  const resumeIgnoresEmptyThread = resume && !(subject.slackThread?.channel && subject.slackThread?.thread);
+  const thread = resumeIgnoresEmptyThread ? undefined : subject.slackThread;
   const issue = subject.github;
 
   let plain: PlainPoster | undefined;
@@ -94,7 +98,7 @@ export function transportFor(
           // 👍/👎 (issue #255). Registering it here — with the run id — is
           // what lets a reaction minutes later resolve to this exact run
           // rather than merely to the thread.
-          if (typeof ts === "string" && feedbackEnabled) {
+          if (typeof ts === "string" && anchorsEnabled) {
             await registerSlackAnchor(db, {
               channelId: thread.channel,
               threadId: thread.thread,
@@ -117,7 +121,7 @@ export function transportFor(
             await recordThreadMessageForThread(sessionManager, "slack", thread.channel, thread.thread, "assistant", msg);
           }
         } catch (err: unknown) {
-          log.warn("Failed to post to Slack thread", { err });
+          log.warn("Failed to post to Slack thread", { runId: run.runId(), err });
         }
       },
     };
@@ -125,22 +129,21 @@ export function transportFor(
     const transport = new GitHubTransport({ github, owner: issue.owner, repo: issue.repo, issueNumber: issue.number });
     plain = {
       slack: false,
-      edit: (handle, markdown) => transport.edit(handle, markdown),
-      remove: (handle) => transport.remove(handle),
       post: async (msg: string) => {
         try {
           // Return the new comment id: a transient comment (the enqueue
           // ack) needs a handle to retract itself with later (#244).
           return await transport.note(msg);
         } catch (err: unknown) {
-          log.warn("Failed to post comment", { err });
+          log.warn("Failed to post comment", { runId: run.runId(), err });
         }
       },
     };
   }
 
+  const resumeChecklistIsGitHubOnly = resume;
   const githubChecklist = resume ? !!(github && issue?.number && !plain?.slack) : !!(github && issue);
-  const slackChecklist = !resume && !!(slackConnector && thread);
+  const slackChecklist = !resumeChecklistIsGitHubOnly && !!(slackConnector && thread);
 
   return {
     plain,
@@ -182,7 +185,7 @@ export function transportFor(
             // Every message the notifier posts is reactable: the status
             // checklist, the terminal summary, an approval prompt
             // (issue #255).
-            onPost: feedbackEnabled
+            onPost: anchorsEnabled
               ? (ts) => {
                   // Synchronous hook (nothing awaits it), so the anchor
                   // write is fired and its failure logged here.
@@ -202,5 +205,24 @@ export function transportFor(
       }
       return transports;
     },
+  };
+}
+
+/**
+ * A GitHub comment a run posted earlier, addressed by its stored id — the
+ * "queued" notice admission deletes on admit and rewrites on expiry. Always on
+ * GitHub (only the GitHub poster returns an id), whatever the run's poster
+ * would be now. Undefined without a client, owner or repo.
+ */
+export function storedGitHubComment(
+  github: GitHubClient | null,
+  owner: string | undefined,
+  repo: string | undefined,
+  commentId: number,
+): { edit(markdown: string): Promise<void>; remove(): Promise<void> } | undefined {
+  if (!github || !owner || !repo) return undefined;
+  return {
+    edit: (markdown) => github.updateComment(owner, repo, commentId, markdown),
+    remove: () => github.deleteComment(owner, repo, commentId),
   };
 }

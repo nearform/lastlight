@@ -4,7 +4,7 @@
  * that deserve a real notification (approval prompts, terminal summary).
  */
 import type { GitHubClient } from "../../engine/github/github.js";
-import type { NoteHandle, NotifierTransport, ProgressModel } from "../types.js";
+import type { NotifierTransport, ProgressModel } from "../types.js";
 
 export interface GitHubTransportDeps {
   github: GitHubClient;
@@ -41,15 +41,5 @@ export class GitHubTransport implements NotifierTransport {
   async note(markdown: string): Promise<number> {
     const { github, owner, repo, issueNumber } = this.deps;
     return github.postComment(owner, repo, issueNumber, markdown);
-  }
-
-  async edit(handle: NoteHandle, markdown: string): Promise<void> {
-    const { github, owner, repo } = this.deps;
-    await github.updateComment(owner, repo, Number(handle), markdown);
-  }
-
-  async remove(handle: NoteHandle): Promise<void> {
-    const { github, owner, repo } = this.deps;
-    await github.deleteComment(owner, repo, Number(handle));
   }
 }

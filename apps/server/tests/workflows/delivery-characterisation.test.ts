@@ -215,6 +215,28 @@ describe("fresh dispatch — buildRunDelivery", () => {
     expect(f.slack.sendMessage).toHaveBeenCalledOnce();
   });
 
+  it("a slack: trigger with Slack not configured: plain posts fall back to the GitHub issue", async () => {
+    const d = buildRunDelivery(
+      { github: f.github as unknown as GitHubClient, slackConnector: null, db, feedbackEnabled: true },
+      { workflowName: "answer", owner: "acme", repo: "widgets", issueNumber: 42, ...SLACK },
+    );
+    await d.postComment!("hello");
+    expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 42, "hello");
+  });
+
+  it("QUIRK — issue number 0: no plain poster, but the checklist still goes to GitHub", async () => {
+    expect(deliver({ issueNumber: 0 }).postComment).toBeUndefined();
+    const d = deliver({ workflowName: "build", issueNumber: 0 });
+    await startChecklist(d);
+    expect(f.github.postComment.mock.calls[0]!.slice(0, 3)).toEqual(["acme", "widgets", 0]);
+  });
+
+  it("QUIRK — an empty channel/thread still counts as a Slack thread on a fresh dispatch", async () => {
+    const d = deliver({ triggerId: "slack:T1::", channelId: "", threadId: "" });
+    await d.postComment!("hello");
+    expect(f.slack.sendMessage).toHaveBeenCalledWith("", "", "hello");
+  });
+
   it("no subject: no poster and no checklist", () => {
     const d = deliver({ workflowName: "build" });
     expect(d.postComment).toBeUndefined();
@@ -272,6 +294,40 @@ describe("queue expiry — admission sweep", () => {
     expect(f.slack.sendMessage).not.toHaveBeenCalled();
     expect(f.github.updateComment).not.toHaveBeenCalled();
     expect(f.github.postComment).not.toHaveBeenCalled();
+  });
+});
+
+describe("queue admission — the queued notice", () => {
+  it("is deleted by its stored GitHub comment id, even when the run's messages now go to Slack", async () => {
+    // Queued while Slack wasn't configured (so the notice went to GitHub),
+    // admitted after a restart with Slack configured.
+    await db.runs.createRun({
+      id: "q-slack-gh",
+      workflowName: "explore",
+      triggerId: "slack:T1:C1:111.222",
+      owner: "acme",
+      repo: "widgets",
+      issueNumber: 7,
+      currentPhase: "socratic",
+      status: "queued",
+      startedAt: new Date().toISOString(),
+      context: { channelId: "C1", threadId: "111.222" },
+      scratch: { queuedAck: { commentId: 77 } },
+    } as Parameters<StateDb["runs"]["createRun"]>[0]);
+    const ctrl = createAdmissionController({
+      db,
+      resumeOpts: {
+        db,
+        github: f.github as unknown as GitHubClient,
+        config: { model: "m", stateDir: "/tmp", sandboxDir: "/tmp", sessionsDir: "/tmp", sandbox: "none", buildAssets: "repo" },
+        slackConnector: f.slack as unknown as SlackConnector,
+        sessionManager: f.sessionManager as unknown as SessionManager,
+      },
+      maxWorkflows: 4,
+      maxQueueWaitMs: 60 * 60_000,
+    });
+    await ctrl.admitNext();
+    await vi.waitFor(() => expect(f.github.deleteComment).toHaveBeenCalledWith("acme", "widgets", 77));
   });
 });
 
@@ -360,6 +416,20 @@ phases:
     await resume({ id: "sl", workflowName: "reply-once", triggerId: "slack:T1:C1:111.222", context: { channelId: "C1", threadId: "111.222" } });
     expectThreadMessage("reply: done");
     expect(f.github.postComment).not.toHaveBeenCalled();
+  });
+
+  it("an empty stored channel/thread counts as none on resume: falls back to the GitHub issue", async () => {
+    await resume({
+      id: "sl-empty",
+      workflowName: "reply-once",
+      triggerId: "slack:T1::",
+      owner: "acme",
+      repo: "widgets",
+      issueNumber: 7,
+      context: { channelId: "", threadId: "" },
+    });
+    expect(f.slack.sendMessage).not.toHaveBeenCalled();
+    expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 7, "reply: done");
   });
 
   it("QUIRK — Slack run with no stored channel/thread and no issue: posts nowhere", async () => {

@@ -6,7 +6,7 @@
  */
 import type { SlackConnector } from "../../connectors/slack/connector.js";
 import { renderApprovalBlocks, renderProgressBlocks } from "../blocks.js";
-import type { ApprovalNoteMeta, NoteHandle, NotifierTransport, ProgressModel } from "../types.js";
+import type { ApprovalNoteMeta, NotifierTransport, ProgressModel } from "../types.js";
 
 export interface SlackTransportDeps {
   slack: SlackConnector;
@@ -58,12 +58,6 @@ export class SlackTransport implements NotifierTransport {
     const ts = await slack.sendMessage(channel, thread, markdown);
     if (typeof ts === "string") this.deps.onPost?.(ts);
     return typeof ts === "string" ? ts : undefined;
-  }
-
-  /** No `remove`: nothing deletes a Slack message today. */
-  async edit(handle: NoteHandle, markdown: string): Promise<void> {
-    const { slack, channel } = this.deps;
-    await slack.updateMessage(channel, String(handle), markdown);
   }
 
   async noteApproval(markdown: string, meta: ApprovalNoteMeta): Promise<void> {

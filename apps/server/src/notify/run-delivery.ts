@@ -2,8 +2,8 @@
  * Where a fresh dispatch's output goes: the run's plain-message poster, its
  * in-place status checklist, and the Slack typing indicator — all from the
  * run's subject (`run-subject.ts`) and today's delivery rules
- * (`transport-for.ts`). Resume (`workflows/resume.ts`) and admission
- * (`workflows/admission.ts`) still build their own.
+ * (`transport-for.ts`). Resume and admission use the same resolver on its
+ * resume rules (`resumeTransports` in `workflows/resume.ts`).
  */
 import { logger } from "../logging/logger.js";
 import { getWorkflow } from "../workflows/loader.js";

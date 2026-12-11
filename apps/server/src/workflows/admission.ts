@@ -33,9 +33,8 @@
 import { makeOpSerializer } from "../state/client.js";
 import type { StateDb } from "../state/db.js";
 import type { WorkflowRun } from "../state/workflow-run-store.js";
-import { resumeSimpleRun, type ResumeOptions } from "./resume.js";
-import { runSubject } from "../notify/run-subject.js";
-import { transportFor, type PlainPoster } from "../notify/transport-for.js";
+import { resumeSimpleRun, resumeTransports, type ResumeOptions } from "./resume.js";
+import { storedGitHubComment } from "../notify/transport-for.js";
 import { logger } from "../logging/logger.js";
 
 const log = logger("admission");
@@ -216,8 +215,8 @@ function queuedAckCommentId(run: WorkflowRun): number | undefined {
  */
 async function retractQueuedAck(run: WorkflowRun, resumeOpts: ResumeOptions): Promise<void> {
   const commentId = queuedAckCommentId(run);
-  if (commentId === undefined || !run.owner || !run.repo) return;
-  await plainPosterFor(run, resumeOpts)?.remove?.(commentId);
+  if (commentId === undefined) return;
+  await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.remove();
 }
 
 /**
@@ -243,42 +242,17 @@ async function postExpiryAck(
 ): Promise<void> {
   const msg = `Workflow \`${run.workflowName}\` was ${reason}.`;
 
-  const poster = plainPosterFor(run, resumeOpts);
-
   // Slack-originated run: a new message in its stored thread. Keyed on the
   // trigger, so a slack: run whose thread wasn't stored says nothing, even
   // where its plain messages fell back to a GitHub issue.
   if (run.triggerId.startsWith("slack:")) {
+    const poster = resumeTransports(run, resumeOpts, log).plain;
     if (poster?.slack) await poster.post(msg);
     return;
   }
 
   // GitHub-originated run: rewrite the stale ack if we left one, else stay quiet.
   const commentId = queuedAckCommentId(run);
-  if (commentId === undefined || !run.owner || !run.repo) return;
-  await poster?.edit?.(commentId, msg);
-}
-
-/** The run's plain-message poster, on the resume rules (`notify/transport-for.ts`). */
-function plainPosterFor(run: WorkflowRun, resumeOpts: ResumeOptions): PlainPoster | undefined {
-  const stored = (run.context || {}) as Record<string, unknown>;
-  return transportFor(
-    runSubject({
-      owner: run.owner,
-      repo: run.repo,
-      issueNumber: run.issueNumber,
-      triggerId: run.triggerId,
-      channelId: stored.channelId,
-      threadId: stored.threadId,
-    }),
-    {
-      github: resumeOpts.github,
-      slackConnector: resumeOpts.slackConnector ?? null,
-      db: resumeOpts.db,
-      sessionManager: resumeOpts.sessionManager,
-      feedbackEnabled: false,
-    },
-    { workflowName: run.workflowName, runId: () => run.id },
-    "resume",
-  ).plain;
+  if (commentId === undefined) return;
+  await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.edit(msg);
 }
