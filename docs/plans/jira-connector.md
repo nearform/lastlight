@@ -376,8 +376,7 @@ This is phase 1c-0b. It touches the same files as #519 and #525 (`index.ts`, `ad
   - On Jira the reply is all there is, until actions arrive through the phase-4 pattern (structured output the harness applies).
 - **Condition: GitHub's output doesn't change.** Still a single comment, under the same author as when the agent posted it, pinned by a test.
 - **Choices this makes explicit:**
-  - an empty final message posts nothing;
-  - a failed run posts a short `on_failure` note, so it never fails silently (today it posts nothing).
+  - a failed run posts a short `on_failure` note (today it posts nothing). An empty final message counts as a failure, so it gets the note too; a killed or terminated run posts nothing.
 - **Slack chat stays separate,** deliberately. Slack is a conversation surface whose memory is a session; a GitHub issue or Jira ticket keeps its memory in its comment thread. So a Jira mention needs no chat session: the ticket's latest comments are its context.
 - **How it lands.** Phase 1c-0a. It touches no file #519 or #525 changes, so it isn't blocked, and it is the next piece of work.
 
@@ -458,7 +457,7 @@ Tests check mechanism, not prompt wording.
   - the hold gate applies to Jira;
   - the disabled-workflow reply;
   - a ticket ask with no 1c route gets the "not available from Jira yet" reply.
-- **Reply process (§10a):** `issue-comment` / `pr-comment` output is posted once by the harness, under the same author; an empty final message posts nothing; a failed run posts a short note.
+- **Reply process (§10a):** `issue-comment` / `pr-comment` output is posted once by the harness, under the same author; a failed run, including one whose final message is empty, posts a short note.
 - **Silent failures (§11):** the bad-signature count and its rate-limited warning; a 401 becoming `JiraAuthError`; `sync` always setting the secret and showing it in the plan; `status` exiting 0 on a healthy webhook although `sync`'s plan includes the secret; refusing an empty or whitespace-only secret; the prompt (yes, no, Enter defaults to no, no terminal refuses, `--yes`).
 - **Delivery (§10):** the table test, with each subject kind through fresh dispatch, queued-then-admitted, expiry and restart-resume; `transportFor` for each subject and requester; each row of the per-surface behaviours table.
 - **Dispatch and resume:**
