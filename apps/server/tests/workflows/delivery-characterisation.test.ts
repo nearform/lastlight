@@ -325,6 +325,19 @@ describe("queue expiry — admission sweep", () => {
     expect(f.slack.sendMessage).toHaveBeenCalledWith("C1", "111.222", msg);
     expect(f.github.postComment).not.toHaveBeenCalled();
   });
+
+  it("a failed rewrite of the GitHub queued notice still sends the Slack message", async () => {
+    f.github.updateComment.mockRejectedValueOnce(new Error("Not Found"));
+    await expire({
+      id: "slack-q4",
+      triggerId: "slack:T1:C1:111.222",
+      issueNumber: 7,
+      context: { channelId: "C1", threadId: "111.222" },
+      scratch: { queuedAck: { commentId: 77 } },
+    });
+    expect(f.github.updateComment).toHaveBeenCalledOnce();
+    expect(f.slack.sendMessage).toHaveBeenCalledWith("C1", "111.222", "Workflow `explore` was dropped from queue after waiting too long.");
+  });
 });
 
 describe("queue admission — the queued notice", () => {

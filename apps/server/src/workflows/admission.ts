@@ -245,10 +245,14 @@ async function postExpiryAck(
 
   // A queued notice we left is now false, whatever the trigger: rewrite it in
   // place. (A slack: run queued while Slack was unconfigured left one on
-  // GitHub.)
+  // GitHub.) A failed edit is logged here so it can't stop the Slack message.
   const commentId = queuedAckCommentId(run);
   if (commentId !== undefined) {
-    await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.edit(msg);
+    try {
+      await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.edit(msg);
+    } catch (err: unknown) {
+      log.warn("Failed to rewrite the queued notice", { runId: run.id, commentId, err });
+    }
   }
 
   // Slack-originated run: also a new message in its stored thread. Keyed on
