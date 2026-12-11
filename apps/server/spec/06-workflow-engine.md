@@ -1099,8 +1099,8 @@ Both exits resolve the enqueue ack, so it never lingers as a stale promise:
   stored id) to the drop notice. Editing adds nothing to the thread and GitHub does not notify
   watchers on edits, so this does not reintroduce the comment flood that made
   expiry silent on GitHub in the first place. A **Slack**-originated run
-  instead gets a normal thread reply (a human explicitly asked for the work),
-  or nothing if no thread was stored; any GitHub ack it left stays as it is;
+  also gets a normal thread reply (a human explicitly asked for the work), if
+  a thread was stored, and any GitHub ack it left is rewritten as above;
   a GitHub run that left no ack stays silent, its drop visible only in the
   dashboard and `lastlight workflow list`.
 

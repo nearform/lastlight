@@ -303,10 +303,26 @@ describe("queue expiry — admission sweep", () => {
     expect(f.github.updateComment).not.toHaveBeenCalled();
   });
 
-  it("QUIRK — Slack-triggered run with no stored thread: silent, even with a GitHub queued notice to rewrite", async () => {
+  it("CHANGED (1c-0b) — Slack-triggered run with no stored thread: its GitHub queued notice is rewritten, nothing new is posted", async () => {
     await expire({ id: "slack-q2", triggerId: "slack:T1:C1:111.222", issueNumber: 7, scratch: { queuedAck: { commentId: 77 } } });
     expect(f.slack.sendMessage).not.toHaveBeenCalled();
-    expect(f.github.updateComment).not.toHaveBeenCalled();
+    expect(f.github.updateComment).toHaveBeenCalledWith("acme", "widgets", 77, "Workflow `explore` was dropped from queue after waiting too long.");
+    expect(f.github.postComment).not.toHaveBeenCalled();
+  });
+
+  it("CHANGED (1c-0b) — Slack-triggered run with a thread AND a GitHub queued notice: both are told", async () => {
+    // Queued while Slack wasn't configured (the notice went to GitHub),
+    // expired after it was.
+    await expire({
+      id: "slack-q3",
+      triggerId: "slack:T1:C1:111.222",
+      issueNumber: 7,
+      context: { channelId: "C1", threadId: "111.222" },
+      scratch: { queuedAck: { commentId: 77 } },
+    });
+    const msg = "Workflow `explore` was dropped from queue after waiting too long.";
+    expect(f.github.updateComment).toHaveBeenCalledWith("acme", "widgets", 77, msg);
+    expect(f.slack.sendMessage).toHaveBeenCalledWith("C1", "111.222", msg);
     expect(f.github.postComment).not.toHaveBeenCalled();
   });
 });

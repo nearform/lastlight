@@ -390,10 +390,9 @@ run's context names (a GitHub issue/PR, a Slack thread), and `transportFor`
   dispatch. A resumed run re-attaches only a GitHub checklist, and none when its
   plain messages go to Slack (so a Slack-delivered run on an issue loses it).
 - **The "queued" notice** is a GitHub comment, addressed by its stored id. It
-  is deleted on admission, whichever surface the run's messages now go to, and
-  rewritten in place on expiry for a GitHub-triggered run. An expired `slack:`
-  run instead gets a new thread message, or nothing if no thread was stored;
-  any GitHub notice it left stays.
+  is deleted on admission and rewritten in place on expiry, whichever surface
+  the run's messages now go to. An expired `slack:` run also gets a new thread
+  message, if a thread was stored.
 
 These are the rules as they stood when they were consolidated, quirks included
 (`tests/workflows/delivery-characterisation.test.ts` pins each one); changing
