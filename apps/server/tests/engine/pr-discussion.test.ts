@@ -29,6 +29,7 @@ describe("renderPriorDiscussion", () => {
         { path: "src/a.ts", line: 12, isResolved: true, isOutdated: false, comments: [{ author: "last-light", isBot: true, body: "Null deref here." }, { author: "bob", isBot: false, body: "Fixed." }] },
         { path: "src/b.ts", line: null, isResolved: false, isOutdated: true, comments: [{ author: "alice", isBot: false, body: "Off by one?" }] },
       ],
+      threadsTruncated: false,
       comments: [{ author: "carol", isBot: false, body: "LGTM once CI is green", createdAt: null }],
     });
     expect(out).toContain("@alice — CHANGES_REQUESTED: The cache TTL is wrong.");

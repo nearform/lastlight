@@ -57,7 +57,7 @@ const LEGACY_TABLES = [...LEGACY_SCHEMA.matchAll(/CREATE TABLE (?:IF NOT EXISTS 
  * `schema/sqlite.ts` declares**, no more and no less. A hand-maintained list
  * could only ever restate itself.
  */
-const DECLARED_TABLES = Object.values(sqliteSchema)
+const DECLARED_TABLES = Object.values<unknown>(sqliteSchema)
   .filter((v): v is SQLiteTable => is(v, SQLiteTable))
   .map((t) => getTableName(t))
   .sort();

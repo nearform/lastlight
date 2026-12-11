@@ -46,6 +46,8 @@ let policy = {
   allowKeys: ["models", "variants", "crons", "disabled.workflows", "disabled.crons", "approval"],
   allowedModels: null as string[] | null,
   allowAssets: true,
+  allowedImages: null as string[] | null,
+  maxServices: 2,
 };
 const fetchSpy = vi.fn();
 
@@ -106,6 +108,8 @@ beforeEach(() => {
     allowKeys: ["models", "variants", "crons", "disabled.workflows", "disabled.crons", "approval"],
     allowedModels: null,
     allowAssets: true,
+    allowedImages: null,
+    maxServices: 2,
   };
 });
 
