@@ -1010,6 +1010,12 @@ pnpm --filter lastlight-core start            # compiled JS
 # Tests
 pnpm --filter lastlight-core test                       # full server suite (docker ITs skip unless opted in)
 LOG_LEVEL=debug pnpm --filter lastlight-core test       # vitest defaults core's logger to fatal (quiet); opt back in
+pnpm --filter lastlight-core test:e2e                   # end-to-end scenarios (tests/e2e/): the real server in-process,
+                                                        # FakeGitHub + a local bare remote + scripted agentic-pi models
+                                                        # (`scripted/<key>`), no model spend. Each scenario rewrites its
+                                                        # behavioural baseline in tests/e2e/histories/<scenario>.json —
+                                                        # a diff there is a behaviour change. Needs workspace deps built
+                                                        # (`pnpm turbo run build --filter="lastlight-core^..."`).
 pnpm --filter @lastlight/dashboard typecheck            # dashboard typecheck
 
 # State schema change — BOTH dialects, always. Edit src/state/schema/sqlite.ts

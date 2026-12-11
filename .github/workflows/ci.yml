@@ -109,3 +109,35 @@ jobs:
           PG_INTEGRATION: "1"
           PG_TEST_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: pnpm --filter lastlight-core exec vitest run tests/state/db.pg-server.test.ts
+
+  # The end-to-end suite: the real server booted in-process (webhook → router →
+  # dispatch → workflow runner → agentic-pi on `--sandbox none`) against an
+  # in-process fake GitHub, a local bare git remote and SCRIPTED models — no
+  # model spend, no network. Its own job so its server boots never slow the
+  # default gate. See apps/server/tests/e2e/harness.ts.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          check-latest: true
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Same reason as pg-integration: workspace deps (agentic-pi's `testing`
+      # export, lastlight-shared's `test-support`, …) resolve through `dist/`.
+      - name: Build workspace dependencies
+        run: pnpm turbo run build --filter="lastlight-core^..."
+
+      - name: End-to-end scenarios
+        run: pnpm --filter lastlight-core test:e2e
