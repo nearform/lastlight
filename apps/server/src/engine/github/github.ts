@@ -528,6 +528,25 @@ export interface GitHubClientAppConfig {
   baseUrl?: string;
 }
 
+/** GitHub rejects an issue/PR comment body longer than this (a 422). */
+export const GITHUB_COMMENT_MAX = 65_536;
+
+/**
+ * A comment body that fits GitHub's limit: an over-long one is cut and marked,
+ * so it posts truncated rather than being rejected. The harness posts a reply
+ * after the agent has finished, so nobody would see — or shorten — a rejection.
+ * Counted in UTF-16 units, which is never fewer than GitHub's characters.
+ */
+export function fitCommentBody(body: string): string {
+  if (body.length <= GITHUB_COMMENT_MAX) return body;
+  const marker =
+    `\n\n… (truncated: the full text was ${body.length.toLocaleString("en-US")} characters, ` +
+    `over GitHub's 65,536-character comment limit)`;
+  let cut = body.slice(0, GITHUB_COMMENT_MAX - marker.length);
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1); // don't split a surrogate pair
+  return cut + marker;
+}
+
 /**
  * GitHub client for the harness — uses GitHub App auth.
  * Used by the orchestrator to post comments, not by agent sessions.
@@ -604,7 +623,7 @@ export class GitHubClient {
       owner,
       repo,
       issue_number: issueNumber,
-      body,
+      body: fitCommentBody(body),
     });
     return data.id;
   }
@@ -908,7 +927,7 @@ export class GitHubClient {
       owner,
       repo,
       comment_id: commentId,
-      body,
+      body: fitCommentBody(body),
     });
   }
 
