@@ -76,6 +76,8 @@ export interface JiraMyself {
 
 export interface JiraComment {
   id: string;
+  /** The thread's first comment, when this is a reply (Jira threads are one level deep). */
+  parentId?: string;
   authorAccountId?: string;
   authorName?: string;
   body: AdfDoc;
@@ -89,7 +91,6 @@ export interface JiraIssue {
   labels: string[];
   components: string[];
   status: string | null;
-  comments: JiraComment[];
 }
 
 export interface JiraTransition {
@@ -167,7 +168,7 @@ export class JiraClient {
   async getIssue(key: string): Promise<JiraIssue> {
     const raw = await this.json<RawIssue>(
       "GET",
-      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,labels,components,status,comment`,
+      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,labels,components,status`,
     );
     const f = raw.fields ?? {};
     return {
@@ -177,14 +178,29 @@ export class JiraClient {
       labels: f.labels ?? [],
       components: (f.components ?? []).map((c) => c.name).filter((n): n is string => !!n),
       status: f.status?.name ?? null,
-      comments: (f.comment?.comments ?? []).map((c) => ({
+    };
+  }
+
+  /**
+   * The ticket's latest `limit` comments, oldest first. Read newest-first from
+   * the comments endpoint and reversed, so a long ticket yields its latest
+   * comments rather than the first page of its oldest.
+   */
+  async getRecentComments(key: string, limit: number): Promise<JiraComment[]> {
+    const raw = await this.json<{ comments?: RawComment[] }>(
+      "GET",
+      `/rest/api/3/issue/${encodeURIComponent(key)}/comment?orderBy=-created&maxResults=${limit}`,
+    );
+    return (raw.comments ?? [])
+      .map((c) => ({
         id: c.id,
+        ...(c.parentId !== undefined ? { parentId: String(c.parentId) } : {}),
         authorAccountId: c.author?.accountId,
         authorName: c.author?.displayName,
         body: c.body,
         created: c.created,
-      })),
-    };
+      }))
+      .reverse();
   }
 
   /** Create a comment; returns its id. */
@@ -389,8 +405,15 @@ interface RawIssue {
     labels?: string[];
     components?: Array<{ name?: string }>;
     status?: { name?: string };
-    comment?: { comments?: Array<{ id: string; author?: { accountId?: string; displayName?: string }; body: AdfDoc; created?: string }> };
   };
+}
+
+interface RawComment {
+  id: string;
+  parentId?: string | number;
+  author?: { accountId?: string; displayName?: string };
+  body: AdfDoc;
+  created?: string;
 }
 
 interface RawTransition {

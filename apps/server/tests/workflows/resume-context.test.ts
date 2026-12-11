@@ -168,3 +168,87 @@ describe("resumeSimpleRun — the dispatch's template context survives", () => {
     ).toEqual({ analysisEnabled: "true", headSha: "abc" });
   });
 });
+
+describe("resumeSimpleRun — a Jira run re-reads its ticket (#501, 1c)", () => {
+  let db: StateDb;
+  const adf = (t: string) => ({ type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: t }] }] });
+
+  beforeEach(async () => {
+    const builtIn = mkdtempSync(join(tmpdir(), "lastlight-resume-jira-"));
+    mkdirSync(join(builtIn, "workflows", "prompts"), { recursive: true });
+    writeFileSync(
+      join(builtIn, "workflows", "ticket-reply.yaml"),
+      "kind: agent\nname: ticket-reply\nphases:\n  - name: respond\n    prompt: prompts/p.md\n",
+    );
+    writeFileSync(join(builtIn, "workflows", "prompts", "p.md"), "TITLE {{issueTitle}}\nBODY {{issueBody}}");
+    configureWorkflowAssets({ builtInRoot: builtIn });
+    clearWorkflowCache();
+    db = await makeTestDb();
+    mockExecuteAgent.mockResolvedValue({ success: true, output: "done", error: undefined, turns: 1, durationMs: 1 });
+    await db.runs.createRun({
+      id: "jira-run",
+      workflowName: "ticket-reply",
+      triggerId: "jira:acme.atlassian.net:KAN-1",
+      owner: "acme",
+      repo: "widgets",
+      currentPhase: "respond",
+      status: "running",
+      context: {
+        kind: "agent",
+        taskId: "widgets-ticket-reply",
+        // The handle the router passed, as the first dispatch stored it.
+        jira: { site: "acme.atlassian.net", key: "KAN-1", url: "u", accountId: "acc-ada", commentId: "105", description: "Stored description.", comments: [] },
+      },
+      startedAt: new Date().toISOString(),
+    } as Parameters<StateDb["runs"]["createRun"]>[0]);
+  });
+
+  afterEach(() => {
+    configureWorkflowAssets();
+    clearWorkflowCache();
+    vi.clearAllMocks();
+  });
+
+  const opts = (jiraClient: unknown): ResumeOptions => ({
+    db,
+    github: null,
+    config: config(),
+    models: { default: "anthropic/operator-default" },
+    variants: {},
+    approvalConfig: {},
+    jiraClient: jiraClient as ResumeOptions["jiraClient"],
+  });
+
+  it("renders the ticket as it is now: summary, description, threaded comments, without the triggering one", async () => {
+    const client = {
+      getIssue: vi.fn(async () => ({ key: "KAN-1", summary: "Login is slow", description: adf("Fresh description."), labels: [], components: [], status: null })),
+      getRecentComments: vi.fn(async () => [
+        { id: "100", authorAccountId: "acc-grace", authorName: "Grace", body: adf("Only on staging?") },
+        { id: "101", parentId: "100", authorAccountId: "bot", authorName: "Last Light", body: adf("Looks like the session lookup.") },
+        { id: "105", authorAccountId: "acc-ada", authorName: "Ada", body: adf("@last-light why?") },
+      ]),
+      myself: vi.fn(async () => ({ accountId: "bot" })),
+    };
+    await resumeSimpleRun((await db.runs.getRun("jira-run"))!, opts(client));
+    const prompt = mockExecuteAgent.mock.calls[0]![0];
+    expect(prompt).toContain("TITLE Login is slow");
+    expect(prompt).toContain("Jira ticket KAN-1: Login is slow\nhttps://acme.atlassian.net/browse/KAN-1\nRepo: acme/widgets");
+    expect(prompt).toContain("Fresh description.");
+    expect(prompt).toContain("Grace:\nOnly on staging?\n\n    Reply from You (Last Light):\n    Looks like the session lookup.");
+    expect(prompt).not.toContain("@last-light why?");
+  });
+
+  it("falls back to the ticket text the first dispatch stored when the ticket can't be read", async () => {
+    const client = {
+      getIssue: vi.fn(async () => {
+        throw new Error("Jira 503");
+      }),
+      getRecentComments: vi.fn(async () => []),
+      myself: vi.fn(async () => ({ accountId: "bot" })),
+    };
+    await resumeSimpleRun((await db.runs.getRun("jira-run"))!, opts(client));
+    const prompt = mockExecuteAgent.mock.calls[0]![0];
+    expect(prompt).toContain("TITLE Jira ticket KAN-1");
+    expect(prompt).toContain("Stored description.");
+  });
+});

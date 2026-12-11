@@ -1,4 +1,5 @@
 import { EventEmitter } from "events";
+import type { TicketComment } from "../engine/jira/ticket-context.js";
 
 /**
  * Normalized event envelope — the core engine only sees these,
@@ -142,7 +143,8 @@ export interface JiraTicketHandle {
   accountId: string;
   commentId?: string;
   description: string;
-  comments: Array<{ author: string; fromBot: boolean; body: string }>;
+  /** The ticket's latest comments, oldest first, without the triggering one. */
+  comments: TicketComment[];
 }
 
 /**

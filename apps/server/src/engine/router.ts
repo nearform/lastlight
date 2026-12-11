@@ -19,6 +19,7 @@ import type { GitHubClient } from "./github/github.js";
 import { isDependencyPr } from "../cron/dependabot-discovery.js";
 import { holdReply } from "./pr-decisions.js";
 import { logger } from "../logging/logger.js";
+import { formatTicketContext } from "./jira/ticket-context.js";
 
 const log = logger("router");
 
@@ -1431,13 +1432,14 @@ async function routeJiraTicket(
   const comment = envelope.body.trim();
   // The ticket as the reader sees it. The run gets no Jira tools, so this is all
   // it knows of the ticket; all of it is screened along with the comment.
-  const earlier = jira.comments
-    .map((c) => `${c.fromBot ? "You (Last Light)" : c.author}:\n${c.body.trim()}`)
-    .join("\n\n");
-  const ticket =
-    `Jira ticket ${jira.key}: ${envelope.title ?? ""}\n${jira.url}\nRepo: ${gate.repo}` +
-    (jira.description.trim() ? `\n\n${jira.description.trim()}` : "") +
-    (earlier ? `\n\nEarlier comments, oldest first:\n\n${earlier}` : "");
+  const ticket = formatTicketContext({
+    key: jira.key,
+    url: jira.url,
+    repo: gate.repo,
+    title: envelope.title ?? "",
+    description: jira.description,
+    comments: jira.comments,
+  });
   const full = isComment ? `${ticket}\n\nComment from ${envelope.sender}:\n${comment}` : ticket;
   const [intent, screen] = await Promise.all([
     isComment

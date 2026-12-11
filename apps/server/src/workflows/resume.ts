@@ -28,6 +28,9 @@ import type { SlackConnector, SessionManager } from "../connectors/index.js";
 import type { JiraClient } from "../engine/jira/client.js";
 import { logger } from "../logging/logger.js";
 import { logPhaseEnd, logPhaseStart } from "../logging/phase-log.js";
+import type { JiraTicketHandle } from "../connectors/types.js";
+import { adfToMarkdown } from "../engine/jira/adf.js";
+import { formatTicketContext, toTicketComments, JIRA_CONTEXT_COMMENTS } from "../engine/jira/ticket-context.js";
 
 const log = logger("resume");
 
@@ -112,6 +115,58 @@ async function refetchIssue(
     };
   } catch (err) {
     log.warn("Could not refetch issue", { repo: `${owner}/${repo}`, issueNumber, err });
+    return fallback;
+  }
+}
+
+/**
+ * A Jira run's ticket, read afresh as the router first read it (#501, 1c): the
+ * summary as the title and the ticket text plus its latest comments as the
+ * body, as GitHub's `refetchIssue` does for an issue. The triggering comment
+ * stays out (it is the run's `commentBody`). Falls back to the ticket text the
+ * first dispatch stored when the ticket can't be read.
+ */
+async function refetchJiraTicket(
+  client: JiraClient | null | undefined,
+  ticket: { site: string; key: string },
+  repo: string,
+  stored: Record<string, unknown>,
+): Promise<{ title: string; body: string; labels: string[] }> {
+  const handle = stored.jira as Partial<JiraTicketHandle> | undefined;
+  const url = `https://${ticket.site}/browse/${ticket.key}`;
+  const fallback = {
+    title: `Jira ticket ${ticket.key}`,
+    body: formatTicketContext({
+      key: ticket.key,
+      url,
+      repo,
+      title: "",
+      description: typeof handle?.description === "string" ? handle.description : "",
+      comments: Array.isArray(handle?.comments) ? handle.comments : [],
+    }),
+    labels: [] as string[],
+  };
+  if (!client) return fallback;
+  try {
+    const [issue, recent, me] = await Promise.all([
+      client.getIssue(ticket.key),
+      client.getRecentComments(ticket.key, JIRA_CONTEXT_COMMENTS + 1),
+      client.myself(),
+    ]);
+    return {
+      title: issue.summary,
+      body: formatTicketContext({
+        key: ticket.key,
+        url,
+        repo,
+        title: issue.summary,
+        description: adfToMarkdown(issue.description),
+        comments: toTicketComments(recent, { botAccountId: me.accountId, excludeId: handle?.commentId }),
+      }),
+      labels: issue.labels,
+    };
+  } catch (err) {
+    log.warn("Could not re-read the Jira ticket; using what the first dispatch stored", { key: ticket.key, err });
     return fallback;
   }
 }
@@ -340,7 +395,11 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     return;
   }
 
-  const issue = issueNumber && owner && repo
+  // A Jira run's subject is its ticket, named by the trigger id.
+  const jiraTicket = runSubject({ triggerId: run.triggerId, issueNumber: undefined, channelId: undefined, threadId: undefined }).jira;
+  const issue = jiraTicket
+    ? await refetchJiraTicket(opts.jiraClient, jiraTicket, `${owner}/${repo}`, stored)
+    : issueNumber && owner && repo
     ? await refetchIssue(opts.github, owner, repo, issueNumber)
     : { title: "", body: "", labels: [] as string[] };
 
@@ -405,7 +464,8 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     // EFFECTIVE maps — the repo layer this run started under is already folded
     // in, so `{{models.<phase>}}` renders exactly what the first dispatch did.
     models: effective.models as unknown as Record<string, unknown>,
-    triggerIdOverride: isSlack ? run.triggerId : undefined,
+    // A Slack or Jira run is keyed on its thread or ticket, not owner/repo#N.
+    triggerIdOverride: isSlack || jiraTicket ? run.triggerId : undefined,
   };
 
   log.info("Re-dispatching", {

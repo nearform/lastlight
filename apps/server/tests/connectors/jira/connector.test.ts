@@ -34,7 +34,6 @@ const issue: JiraIssue = {
   labels: ["hold"],
   components: [],
   status: "To Do",
-  comments: [],
 };
 
 function sign(body: string | Buffer): string {
@@ -53,7 +52,12 @@ describe("verifyJiraSignature", () => {
 
 describe("JiraWebhookConnector", () => {
   let app: Hono;
-  let client: { myself: ReturnType<typeof vi.fn>; getIssue: ReturnType<typeof vi.fn>; addComment: ReturnType<typeof vi.fn> };
+  let client: {
+    myself: ReturnType<typeof vi.fn>;
+    getIssue: ReturnType<typeof vi.fn>;
+    getRecentComments: ReturnType<typeof vi.fn>;
+    addComment: ReturnType<typeof vi.fn>;
+  };
   let events: EventEnvelope[];
 
   beforeEach(() => {
@@ -61,6 +65,7 @@ describe("JiraWebhookConnector", () => {
     client = {
       myself: vi.fn().mockResolvedValue({ accountId: BOT }),
       getIssue: vi.fn().mockResolvedValue(issue),
+      getRecentComments: vi.fn().mockResolvedValue([]),
       addComment: vi.fn().mockResolvedValue("1"),
     };
     events = [];

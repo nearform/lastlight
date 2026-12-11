@@ -64,7 +64,6 @@ describe("JiraClient issue reads/writes", () => {
         labels: ["lastlight"],
         components: [{ name: "Backend" }, {}],
         status: { name: "To Do" },
-        comment: { comments: [{ id: "100", author: { accountId: "acc-1", displayName: "Ada" }, body: { type: "doc", version: 1, content: [] }, created: "t" }] },
       },
     };
     const f = stubFetch([{ json: raw }]);
@@ -76,9 +75,35 @@ describe("JiraClient issue reads/writes", () => {
       labels: ["lastlight"],
       components: ["Backend"],
       status: "To Do",
-      comments: [{ id: "100", authorAccountId: "acc-1", authorName: "Ada", body: { type: "doc", version: 1, content: [] }, created: "t" }],
     });
-    expect(f.calls[0].url).toContain("/rest/api/3/issue/PROJ-1?fields=summary,description,labels,components,status,comment");
+    expect(f.calls[0].url).toContain("/rest/api/3/issue/PROJ-1?fields=summary,description,labels,components,status");
+  });
+
+  it("getRecentComments reads newest first and returns them oldest first, keeping a reply's thread", async () => {
+    const doc = { type: "doc", version: 1, content: [] };
+    const f = stubFetch([
+      {
+        json: {
+          comments: [
+            { id: "102", parentId: 100, author: { accountId: "acc-2", displayName: "Grace" }, body: doc, created: "t2" },
+            { id: "100", author: { accountId: "acc-1", displayName: "Ada" }, body: doc, created: "t1" },
+          ],
+        },
+      },
+    ]);
+    const comments = await new JiraClient(CREDS, { fetch: f.impl }).getRecentComments("PROJ-1", 11);
+    expect(f.calls[0].url).toBe("https://acme.atlassian.net/rest/api/3/issue/PROJ-1/comment?orderBy=-created&maxResults=11");
+    expect(comments).toEqual([
+      { id: "100", authorAccountId: "acc-1", authorName: "Ada", body: doc, created: "t1" },
+      { id: "102", parentId: "100", authorAccountId: "acc-2", authorName: "Grace", body: doc, created: "t2" },
+    ]);
+  });
+
+  it("deleteComment deletes by ticket and comment id", async () => {
+    const f = stubFetch([{ status: 204 }]);
+    await new JiraClient(CREDS, { fetch: f.impl }).deleteComment("PROJ-1", "100");
+    expect(f.calls[0].method).toBe("DELETE");
+    expect(f.calls[0].url).toBe("https://acme.atlassian.net/rest/api/3/issue/PROJ-1/comment/100");
   });
 
   it("addComment posts an ADF body and returns the new id", async () => {

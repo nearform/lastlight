@@ -1,11 +1,12 @@
 // Pure half of the Jira connector (issue #501): an admin-webhook payload in, an
 // envelope (or the reason it was dropped) out. No IO — the connector does the
-// HTTP, the dedup and the one `getIssue` between the two stages.
+// HTTP, the dedup and the ticket read between the two stages.
 
 import type { JiraProjectMapping } from "../../config/config.js";
 import type { JiraTicketHandle } from "../types.js";
 import { adfToMarkdown } from "../../engine/jira/adf.js";
-import type { JiraIssue } from "../../engine/jira/client.js";
+import type { JiraComment, JiraIssue } from "../../engine/jira/client.js";
+import { toTicketComments } from "../../engine/jira/ticket-context.js";
 
 export interface JiraScreenContext {
   /** The bot's own accountId (from `myself`) — its events are dropped. */
@@ -101,29 +102,24 @@ export interface JiraEnvelopeFields {
   jira: JiraTicketHandle;
 }
 
-/** How many of the ticket's latest comments travel with an event. */
-export const JIRA_CONTEXT_COMMENTS = 10;
-
 /**
- * Second stage, on the fetched ticket (the comment payload carries no labels or
- * components). Returns null for an `issue_created` that lacks the trigger label.
+ * Second stage, on the fetched ticket and its latest comments (the comment
+ * payload carries no labels or components). Returns null for an
+ * `issue_created` that lacks the trigger label.
  */
 export function buildJiraEnvelopeFields(
   candidate: JiraCandidate,
   issue: JiraIssue,
+  recentComments: JiraComment[],
   opts: { siteUrl: string; projects: Record<string, JiraProjectMapping>; triggerLabel: string; botAccountId: string },
 ): JiraEnvelopeFields | null {
   if (candidate.needsTriggerLabel && !issue.labels.includes(opts.triggerLabel)) return null;
   const site = new URL(opts.siteUrl);
   const description = adfToMarkdown(issue.description);
-  const comments = issue.comments
-    .filter((c) => c.id !== candidate.commentId)
-    .slice(-JIRA_CONTEXT_COMMENTS)
-    .map((c) => ({
-      author: c.authorName || c.authorAccountId || "unknown",
-      fromBot: c.authorAccountId === opts.botAccountId,
-      body: adfToMarkdown(c.body),
-    }));
+  const comments = toTicketComments(recentComments, {
+    botAccountId: opts.botAccountId,
+    excludeId: candidate.commentId,
+  });
   return {
     type: candidate.type,
     repo: resolveJiraRepo(opts.projects, candidate.key, issue.components),

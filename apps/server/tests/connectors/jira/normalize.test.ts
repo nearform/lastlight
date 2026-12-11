@@ -6,7 +6,7 @@ import {
   type JiraCandidate,
   type JiraScreenContext,
 } from "#src/connectors/jira/normalize.js";
-import type { JiraIssue } from "#src/engine/jira/client.js";
+import type { JiraComment, JiraIssue } from "#src/engine/jira/client.js";
 import { ALICE, BOT, MALLORY, commentCreated, issueCreated, issueUpdated } from "./fixtures.js";
 
 const ctx: JiraScreenContext = {
@@ -115,13 +115,12 @@ describe("buildJiraEnvelopeFields", () => {
     labels: ["lastlight"],
     components: ["Web"],
     status: "To Do",
-    comments: [],
   };
   const opts = { siteUrl: "https://acme.atlassian.net", projects: ctx.projects, triggerLabel: "lastlight", botAccountId: "bot-1" };
   const labeled: JiraCandidate = { type: "ticket.labeled", key: "KAN-1", accountId: ALICE, displayName: "Alice" };
 
   it("builds a labeled ticket from the description, with the ticket handle", () => {
-    expect(buildJiraEnvelopeFields(labeled, issue, opts)).toEqual({
+    expect(buildJiraEnvelopeFields(labeled, issue, [], opts)).toEqual({
       type: "ticket.labeled",
       repo: "acme/web",
       sender: "Alice",
@@ -141,7 +140,7 @@ describe("buildJiraEnvelopeFields", () => {
 
   it("uses the comment text for a comment", () => {
     const c: JiraCandidate = { ...labeled, type: "ticket.comment", commentId: "7", commentText: "@last-light hi" };
-    const f = buildJiraEnvelopeFields(c, issue, opts)!;
+    const f = buildJiraEnvelopeFields(c, issue, [], opts)!;
     expect(f.body).toBe("@last-light hi");
     expect(f.jira.commentId).toBe("7");
     // The ticket's own text still travels, for a reply that needs it.
@@ -155,19 +154,19 @@ describe("buildJiraEnvelopeFields", () => {
       authorAccountId: i === 10 ? "bot-1" : ALICE,
       authorName: i === 10 ? "Last Light" : "Alice",
       body: text(`comment ${i + 1}`),
-    })) as JiraIssue["comments"];
+    })) as JiraComment[];
     const c: JiraCandidate = { ...labeled, type: "ticket.comment", commentId: "12", commentText: "@last-light hi" };
-    const f = buildJiraEnvelopeFields(c, { ...issue, comments }, opts)!;
+    const f = buildJiraEnvelopeFields(c, issue, comments, opts)!;
     expect(f.jira.comments.map((x) => x.body)).toEqual(
       Array.from({ length: 10 }, (_, i) => `comment ${i + 2}`),
     );
-    expect(f.jira.comments.at(-1)).toEqual({ author: "Last Light", fromBot: true, body: "comment 11" });
-    expect(f.jira.comments[0]).toEqual({ author: "Alice", fromBot: false, body: "comment 2" });
+    expect(f.jira.comments.at(-1)).toEqual({ id: "11", author: "Last Light", fromBot: true, body: "comment 11" });
+    expect(f.jira.comments[0]).toEqual({ id: "2", author: "Alice", fromBot: false, body: "comment 2" });
   });
 
   it("drops an issue created without the trigger label", () => {
     const c = { ...labeled, needsTriggerLabel: true };
-    expect(buildJiraEnvelopeFields(c, issue, opts)).not.toBeNull();
-    expect(buildJiraEnvelopeFields(c, { ...issue, labels: [] }, opts)).toBeNull();
+    expect(buildJiraEnvelopeFields(c, issue, [], opts)).not.toBeNull();
+    expect(buildJiraEnvelopeFields(c, { ...issue, labels: [] }, [], opts)).toBeNull();
   });
 });

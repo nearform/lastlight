@@ -7,6 +7,7 @@ import type { JiraClient } from "../../engine/jira/client.js";
 import { markdownToAdf } from "../../engine/jira/adf.js";
 import { logger } from "../../logging/logger.js";
 import { buildJiraEnvelopeFields, screenJiraDelivery } from "./normalize.js";
+import { JIRA_CONTEXT_COMMENTS } from "../../engine/jira/ticket-context.js";
 
 const log = logger("jira");
 
@@ -93,13 +94,18 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
     }
     const { candidate } = screened;
     let issue;
+    let recentComments;
     try {
-      issue = await client.getIssue(candidate.key);
+      // One more than a run sees, since the triggering comment is left out.
+      [issue, recentComments] = await Promise.all([
+        client.getIssue(candidate.key),
+        client.getRecentComments(candidate.key, JIRA_CONTEXT_COMMENTS + 1),
+      ]);
     } catch (err) {
       log.warn("Dropped Jira event: couldn't read the ticket", { deliveryId, key: candidate.key, err });
       return;
     }
-    const fields = buildJiraEnvelopeFields(candidate, issue, {
+    const fields = buildJiraEnvelopeFields(candidate, issue, recentComments, {
       siteUrl: jira.siteUrl,
       projects: jira.projects,
       triggerLabel: jira.triggerLabel,

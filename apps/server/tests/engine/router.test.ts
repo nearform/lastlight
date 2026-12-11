@@ -36,6 +36,7 @@ import { classifyComment, classifyCommentAddsInfo, classifyIssueIntent } from '#
 import { getWorkflowByIntent } from '#src/workflows/loader.js';
 import { screenForInjection } from '#src/engine/screen/screen.js';
 import { setRuntimeConfig, resetRuntimeConfigForTests, type LastLightConfig } from '#src/config/config.js';
+import type { TicketComment } from '#src/engine/jira/ticket-context.js';
 
 const mockClassifyComment = vi.mocked(classifyComment);
 const mockClassifyAddsInfo = vi.mocked(classifyCommentAddsInfo);
@@ -1873,7 +1874,7 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     url: 'https://acme.atlassian.net/browse/KAN-1',
     accountId: 'acc-1',
     description: 'Takes 10s on staging.',
-    comments: [] as Array<{ author: string; fromBot: boolean; body: string }>,
+    comments: [] as TicketComment[],
   };
   const jiraEnvelope = (overrides: Partial<EventEnvelope>) =>
     makeEnvelope({
@@ -1922,8 +1923,8 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     const withComments = {
       ...ticket,
       comments: [
-        { author: 'Grace', fromBot: false, body: 'Only on staging?' },
-        { author: 'Last Light', fromBot: true, body: 'Looks like the session lookup.' },
+        { id: '1', author: 'Grace', fromBot: false, body: 'Only on staging?' },
+        { id: '2', author: 'Last Light', fromBot: true, body: 'Looks like the session lookup.' },
       ],
     };
     const result = await routeEvent(jiraEnvelope({ jira: withComments }), makeDeps());
