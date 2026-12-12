@@ -31,7 +31,7 @@ function fakeFetch(answers: Array<number | "network" | "hang">) {
   });
   return { fn, calls };
 }
-const noSleep = () => Promise.resolve();
+const noSleep = (_ms: number): Promise<void> => Promise.resolve();
 
 describe("signBody", () => {
   it("is GitHub's sha256= HMAC over the raw body", () => {
