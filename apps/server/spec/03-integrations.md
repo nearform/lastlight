@@ -684,9 +684,9 @@ a signed JSON POST on three discrete events. Nothing is sent per phase.
 
 | Event | When | Source |
 |---|---|---|
-| `run.started` | A run first becomes `running` (created running, or admitted from the queue). Not on resume from a gate, not on retry. | `WorkflowRunStore` start observer |
+| `run.started` | A run's **first** admission: created running, admitted from the queue, or (for a run dropped from the queue before it ever ran) restarted. The store stamps `workflow_runs.admitted_at` once, by a compare-and-set on `IS NULL`, and fires only then, so an approval resume, a quota requeue or a restart, which all go back through admission (#519), does not send it again, across server restarts too. | `WorkflowRunStore` start observer |
 | `run.approval_requested` | A run pauses on an `approve` gate. Reply gates (the explore loop) are not sent. | approval observer, after `pauseForApproval` commits |
-| `run.finished` | Every terminal status: `succeeded`, `failed`, `cancelled`. A run restarted from the dashboard keeps its id and is not started again, so a receiver can see `failed` and later `succeeded` for one run with no `run.started` between. Sent once per run, status, retry and phases run: the store fires its terminal observers on each finish write, and a run is written finished twice (when its last phase ends, then by the workflow wrapper). | terminal observer |
+| `run.finished` | Every terminal status: `succeeded`, `failed`, `cancelled`. A run restarted from the dashboard keeps its id and is not started again (unless it never ran), so a receiver can see `failed` and later `succeeded` for one run with no `run.started` between. Sent once per run, status, retry and phases run: the store fires its terminal observers on each finish write, and a run is written finished twice (when its last phase ends, then by the workflow wrapper). | terminal observer |
 
 **Payload** (`src/notify/webhook/types.ts`):
 

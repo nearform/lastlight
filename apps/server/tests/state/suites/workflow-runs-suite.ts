@@ -1607,16 +1607,38 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         );
       }
 
-      it("fires start once for queued -> running -> paused -> running", async () => {
+      it("fires start once through an approval resume, which goes back through admission (#519)", async () => {
         const seen: Array<[string, string]> = [];
         db.runs.addStartObserver((run) => seen.push([run.id, run.status]));
         const id = await makeRun({ status: "queued" });
         expect(seen).toEqual([]);
         expect(await db.runs.admitRun(id)).toBe(1);
         expect(seen).toEqual([[id, "running"]]);
-        await pause(id);
-        await db.runs.setRunning(id);
+        const approvalId = randomUUID();
+        await db.runs.pauseForApproval(
+          id,
+          { id: approvalId, workflowRunId: id, gate: "g", summary: "s", kind: "approve", createdAt: new Date().toISOString() },
+          { phase: "waiting_approval", summary: "w" },
+        );
+        await db.runs.resolveGateAndResume(approvalId, "me");
+        expect((await db.runs.getRun(id))?.status).toBe("queued");
+        expect(await db.runs.admitRun(id)).toBe(1);
         expect(seen).toEqual([[id, "running"]]);
+      });
+
+      it("fires start once through a quota requeue and a restart", async () => {
+        const seen: string[] = [];
+        db.runs.addStartObserver((run) => seen.push(run.id));
+        const id = await makeRun({ status: "queued" });
+        await db.runs.admitRun(id);
+        const admittedAt = (await db.runs.getRun(id))?.admittedAt;
+        expect(admittedAt).toBeTruthy();
+        expect(await db.runs.requeueRunning(id)).toBe(1);
+        expect(await db.runs.admitRun(id)).toBe(1);
+        await db.runs.finishRun(id, "failed");
+        expect(await db.runs.restartRun(id)).toBe(1);
+        expect(seen).toEqual([id]);
+        expect((await db.runs.getRun(id))?.admittedAt).toBe(admittedAt); // never re-stamped
       });
 
       it("fires start for a run created already running, and not for a lost admission race", async () => {
@@ -1624,6 +1646,16 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         db.runs.addStartObserver((run) => seen.push(run.id));
         const id = await makeRun({ status: "running" });
         expect(await db.runs.admitRun(id)).toBe(0);
+        expect(seen).toEqual([id]);
+      });
+
+      it("fires start on the restart of a run dropped from the queue before it was admitted", async () => {
+        const seen: string[] = [];
+        db.runs.addStartObserver((run) => seen.push(run.id));
+        const id = await makeRun({ status: "queued" });
+        expect(await db.runs.expireQueued(id, "dropped from queue after waiting too long")).toBe(1);
+        expect(await db.runs.restartRun(id)).toBe(1);
+        expect(await db.runs.restartRun(id)).toBe(0);
         expect(seen).toEqual([id]);
       });
 

@@ -50,6 +50,13 @@
       "when": 1796916075119,
       "tag": "0006_brown_switch",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797058820227,
+      "tag": "0007_thick_the_anarchist",
+      "breakpoints": true
     }
   ]
 }

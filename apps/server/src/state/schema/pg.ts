@@ -134,6 +134,8 @@ export const workflowRuns = pgTable(
     engine: text("engine"),
     // The admission queue clock (#519) — @see sqlite.ts for the rationale.
     enqueuedAt: text("enqueued_at"),
+    // First admission — @see sqlite.ts.
+    admittedAt: text("admitted_at"),
   },
   (t) => [
     index("idx_workflow_runs_trigger").on(t.triggerId, t.status),
