@@ -102,6 +102,27 @@ describe("admission with not_before", () => {
     expect((await db.runs.getRun("run-r3"))!.status).toBe("running");
   });
 
+  it("an approval resume queued behind a waiting run is admitted; the waiting run still is not", async () => {
+    await waitingRun(db, "run-w6", new Date(Date.now() + HOUR).toISOString());
+    await db.runs.createRun({
+      id: "run-a7",
+      workflowName: "build",
+      triggerId: "acme/widgets#a7",
+      currentPhase: "architect",
+      status: "running",
+      startedAt: new Date().toISOString(),
+    });
+    await db.runs.pauseForApproval(
+      "run-a7",
+      { id: "appr-a7", workflowRunId: "run-a7", gate: "g", summary: "s", kind: "approve", createdAt: new Date().toISOString() },
+      { phase: "waiting_approval", summary: "w" },
+    );
+    await db.runs.resolveGateAndResume("appr-a7", "me"); // #519: back through the queue
+    await ctrl().admitNext();
+    expect((await db.runs.getRun("run-a7"))!.status).toBe("running");
+    expect((await db.runs.getRun("run-w6"))!.status).toBe("queued");
+  });
+
   it("a cancelled waiting run is not promoted", async () => {
     await waitingRun(db, "run-w4", new Date(Date.now() - 1000).toISOString());
     expect(await db.runs.cancelRun("run-w4")).toBe(true);

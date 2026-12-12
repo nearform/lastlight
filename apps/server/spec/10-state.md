@@ -174,7 +174,11 @@ runner appends to. `restart_count` is the [Workflow Engine](/spec/06-workflow-en
 crash-loop circuit breaker. `not_before` is set only by the backpressure requeue
 of a run whose phase hit a model provider's usage limit (`stopReason:
 usage_limit`): admission skips the run until then, its queue-wait TTL counts
-from then, and admitting it clears the column. It is never earlier than five
+from `max(enqueued_at, not_before)`, and admitting it clears the column. The
+requeue goes through `markQueued`, so it re-stamps `enqueued_at` and keeps
+`started_at` (#519). An operator restart clears it too, so a stale wait cannot
+hold the run back at a later approval resume; a run paused at a gate has none,
+because only a running run is requeued with one. It is never earlier than five
 minutes after the requeue nor later than seven days (the reset is parsed from
 the session transcript), and an hour out when the reset time is unknown.
 

@@ -1312,6 +1312,10 @@ export class WorkflowRunStore {
         updatedAt: now,
         restartCount: sql`COALESCE(${workflowRuns.restartCount}, 0) + 1`,
         context,
+        // An operator retry overrides a usage-limit wait (a cancelled waiting
+        // run keeps its `not_before`); a stale one must not hold the run back
+        // at its next approval resume. A limit still in force requeues it again.
+        notBefore: null,
       })
       .where(
         and(eq(workflowRuns.id, id), inArray(workflowRuns.status, ["failed", "cancelled"]), ownedRunSql(this.t)),
