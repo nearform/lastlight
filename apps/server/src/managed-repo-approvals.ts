@@ -49,7 +49,7 @@ async function save(db: SettingsDb, state: RepoApprovalState, actor?: string): P
  * write always builds on the latest stored state), else the YAML values.
  * Last Light runs as one instance; `serialized()` is the only write guard.
  */
-async function current(db: SettingsDb): Promise<RepoApprovalState> {
+async function current(db: Pick<StateDb, "getSetting">): Promise<RepoApprovalState> {
   const row = await db.getSetting<unknown>(REPO_APPROVAL_SETTING_KEY);
   return row ? normalizeApprovalState(row.value) : yamlRepoApprovalState();
 }
