@@ -8,6 +8,7 @@ import {
   registerSecret,
   registerSecretsFromEnv,
   resetSecretsForTest,
+  setClockForTest,
 } from "#src/security/secret-redaction.js";
 import { redactingStream, wrap } from "#src/logging/logger.js";
 
@@ -41,11 +42,26 @@ describe("secret redaction", () => {
 
   it("never evicts a pinned credential, however many per-run values follow", () => {
     registerSecretsFromEnv({ PROVIDER_KEY: KEY }, ["PROVIDER_KEY"]);
-    for (let i = 0; i < 2000; i++) registerSecret(`ghs_per-run-token-${i.toString().padStart(6, "0")}`);
+    for (let i = 0; i < 6000; i++) registerSecret(`ghs_per-run-token-${i.toString().padStart(6, "0")}`);
     expect(redactSecrets(`k=${KEY}`)).toBe(`k=${REDACTED}`);
-    // The cap still bounds the per-run values: the oldest is gone, the newest kept.
-    expect(containsSecret("ghs_per-run-token-000000")).toBe(false);
-    expect(containsSecret("ghs_per-run-token-001999")).toBe(true);
+  });
+
+  it("keeps a per-run value for its TTL however many others follow, then drops it", () => {
+    let t = 1_000_000;
+    setClockForTest(() => t);
+    try {
+      registerSecret("ghs_still-valid-token-0001");
+      // Well past the old 512 count cap, inside the TTL: still masked.
+      for (let i = 0; i < 1000; i++) registerSecret(`ghs_later-token-${i.toString().padStart(6, "0")}`);
+      expect(containsSecret("ghs_still-valid-token-0001")).toBe(true);
+      // A day later the next registration prunes it.
+      t += 24 * 60 * 60 * 1000 + 1;
+      registerSecret("ghs_next-day-token-000001");
+      expect(containsSecret("ghs_still-valid-token-0001")).toBe(false);
+      expect(containsSecret("ghs_next-day-token-000001")).toBe(true);
+    } finally {
+      setClockForTest();
+    }
   });
 
   it("masks a longer value whole when a shorter registered value is inside it", () => {

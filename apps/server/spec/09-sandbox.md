@@ -1205,8 +1205,10 @@ every writer masks values instead (`[REDACTED]`):
 
 Values shorter than 12 characters are not registered (they would corrupt
 ordinary text). Long-lived credentials (provider keys, env OAuth tokens) are
-pinned; only the per-run values are capped, FIFO at 512, so no number of runs
-can push a provider key out of the set.
+pinned and never evicted. Per-run values (minted GitHub tokens, refreshed OAuth
+tokens) are evicted by AGE, 24 hours after their last registration — longer than
+either kind of token lives — so a still-valid token is never dropped however many
+runs follow; a 4096-entry cap is only a memory backstop.
 
 A provider's `envKey` must be a portable env var name (`[A-Za-z_][A-Za-z0-9_]*`):
 the credential travels by NAME on every container channel, so

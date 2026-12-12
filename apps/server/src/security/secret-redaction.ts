@@ -24,19 +24,25 @@ export const REDACTED = "[REDACTED]";
 const MIN_SECRET_LENGTH = 12;
 
 /**
- * Cap on remembered PER-RUN values (minted GitHub tokens, refreshed OAuth
- * tokens): each is a new string, so they accumulate, and the oldest are evicted
- * first. Those expire within hours, so a value that falls off the end is long
- * dead. Long-lived credentials are registered `pinned` and never evicted —
- * otherwise enough runs would push a provider key out and it would stop being
- * masked.
+ * How long a PER-RUN value (a minted GitHub token, a refreshed OAuth token) is
+ * remembered after its last registration. Eviction is by AGE, never by count
+ * alone: a count cap evicts a token that is still valid as soon as enough later
+ * runs register theirs. A day is longer than either kind of token lives
+ * (installation tokens: one hour; OAuth access tokens: hours), so an evicted
+ * value is already dead.
  */
-const MAX_EPHEMERAL_SECRETS = 512;
+const EPHEMERAL_TTL_MS = 24 * 60 * 60 * 1000;
+/**
+ * A memory backstop only, far above any real day's volume (one or two values
+ * per run). Reaching it evicts the oldest first.
+ */
+const MAX_EPHEMERAL_SECRETS = 4096;
 
 /** Long-lived credentials (provider keys, env OAuth tokens): never evicted. */
 const pinned = new Set<string>();
-// Insertion-ordered, so eviction is FIFO. Re-registering moves a value to the end.
-const ephemeral = new Set<string>();
+// value → registered-at (ms). Map iteration is insertion order, and
+// re-registering moves a value to the end, so the oldest is always first.
+const ephemeral = new Map<string, number>();
 
 /**
  * Remember `value` so every later {@link redactSecrets} call masks it. Pass
@@ -56,14 +62,22 @@ export function registerSecret(value: string | undefined | null, opts: { pinned?
       pinned.add(form);
     } else if (!pinned.has(form)) {
       ephemeral.delete(form);
-      ephemeral.add(form);
+      ephemeral.set(form, now());
     }
   }
   ordered = null;
-  while (ephemeral.size > MAX_EPHEMERAL_SECRETS) {
-    const oldest = ephemeral.values().next().value;
-    if (oldest === undefined) break;
-    ephemeral.delete(oldest);
+  pruneEphemeral();
+}
+
+let now = (): number => Date.now();
+
+/** Drop per-run values past their TTL, then enforce the backstop cap. */
+function pruneEphemeral(): void {
+  const cutoff = now() - EPHEMERAL_TTL_MS;
+  for (const [value, at] of ephemeral) {
+    if (at >= cutoff && ephemeral.size <= MAX_EPHEMERAL_SECRETS) break;
+    ephemeral.delete(value);
+    ordered = null;
   }
 }
 
@@ -84,7 +98,7 @@ export function registerSecretsFromEnv(
 let ordered: string[] | null = null;
 
 function allSecrets(): readonly string[] {
-  if (!ordered) ordered = [...new Set([...pinned, ...ephemeral])].sort((a, b) => b.length - a.length);
+  if (!ordered) ordered = [...new Set([...pinned, ...ephemeral.keys()])].sort((a, b) => b.length - a.length);
   return ordered;
 }
 
@@ -118,6 +132,11 @@ export function redactSecretsDeep<T>(value: T): T {
   }
   if (json === undefined || !containsSecret(json)) return value;
   return JSON.parse(redactSecrets(json)) as T;
+}
+
+/** Test seam: replace the clock. Pass nothing to restore `Date.now`. */
+export function setClockForTest(clock?: () => number): void {
+  now = clock ?? (() => Date.now());
 }
 
 /** Test seam: forget every registered value. */
