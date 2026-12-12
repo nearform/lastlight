@@ -17,11 +17,13 @@ import {
   type PgDriver,
 } from "lastlight-shared/database-url";
 import {
+  OAUTH_PROVIDERS,
   providerOverridesFromEnv,
   type ProviderOverride,
   type ProviderOverrides,
 } from "lastlight-shared/providers";
 import { installProviderOverrides } from "./provider-registry.js";
+import { registerSecretsFromEnv } from "../security/secret-redaction.js";
 import { HOST_READABLE_WORKSPACE } from "../workflows/handlers/host-repo-dir.js";
 import type { SandboxBackend, BuildAssetsLocation, OtelConfig } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
@@ -1134,9 +1136,18 @@ export function loadConfig(): LastLightConfig {
   // resolved registry rather than the shipped constants, so a deployment can
   // point any provider at its own gateway. Throws on a malformed override:
   // booting anyway would quietly send the traffic to the vendor instead.
-  installProviderOverrides(fileCfg.providers, {
+  const registry = installProviderOverrides(fileCfg.providers, {
     allowInsecure: parseBool(process.env.LASTLIGHT_ALLOW_INSECURE_PROVIDER_URLS),
   });
+  // Every model credential this deployment holds is masked in logs and
+  // transcripts from boot, not only once a run first uses it.
+  registerSecretsFromEnv(process.env, [
+    ...registry.envKeys,
+    ...OAUTH_PROVIDERS.flatMap((p) => (p.sandboxEnvVar ? [p.sandboxEnvVar] : [])),
+    "TAVILY_API_KEY",
+    "BRAVE_SEARCH_API_KEY",
+    "EXA_API_KEY",
+  ]);
   const variants = fileCfg.variants;
   const sandbox = fileCfg.sandbox.backend;
   assertSandboxGatewaySupported(fileCfg.providers, sandbox);

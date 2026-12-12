@@ -298,3 +298,17 @@ describe("providerOverridesFromEnv", () => {
     expect(providerOverridesFromEnv({} as NodeJS.ProcessEnv)).toEqual({});
   });
 });
+
+describe("provider envKey must be an env var name", () => {
+  it("refuses a malformed envKey at resolution, for custom and built-in providers", () => {
+    expect(() =>
+      resolveProviderRegistry({ acme: { baseUrl: "https://acme.example/v1", envKey: "ACME-KEY" } }),
+    ).toThrow(/providers\.acme\.envKey "ACME-KEY" is not a valid env var name/);
+    expect(() => resolveProviderRegistry({ openai: { envKey: "1OPENAI" } })).toThrow(/not a valid env var name/);
+  });
+
+  it("accepts a lowercase name", () => {
+    const r = resolveProviderRegistry({ acme: { baseUrl: "https://acme.example/v1", envKey: "acme_key" } });
+    expect(r.byPrefix("acme")?.envKey).toBe("acme_key");
+  });
+});

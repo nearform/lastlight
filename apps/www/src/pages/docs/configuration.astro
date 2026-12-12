@@ -321,8 +321,10 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
     sandboxGateway: true       # docker backend: the key stays out of the sandbox`}</code></pre>
 
 	<p>
-		By default a container sandbox holds every provider key it might need, because the model call
-		runs inside it. With <code>sandboxGateway: true</code> on the <strong>docker</strong> backend,
+		By default each agent turn in a container sandbox holds the key for its own model, because the
+		model call runs inside it. Only that one key, and never in the container's environment, so the
+		repo's tests, install scripts and shell steps can't read it. Known keys and tokens are masked
+		in logs and session transcripts. With <code>sandboxGateway: true</code> on the <strong>docker</strong> backend,
 		the sandbox gets only a placeholder key and calls the provider through the <strong>model
 		gateway</strong> sidecar, which adds the real key and the provider's headers and forwards over
 		verified TLS. It forwards only the model-call paths, and the provider's host leaves the

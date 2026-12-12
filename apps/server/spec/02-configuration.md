@@ -729,8 +729,10 @@ sandbox. So are control characters and anything above U+00FF, which `fetch`
 would reject on every request.
 
 **Keeping the key out of the sandbox (`sandboxGateway`, docker backend).** By
-default a container sandbox holds every provider key it might need, because the
-model call runs inside it. A custom provider can opt out:
+default an agent turn in a container sandbox holds its own model's provider key
+(only that one, and never in the container's env — see
+[Sandbox §LLM provider routing](/spec/09-sandbox#llm-provider-routing)), because
+the model call runs inside it. A custom provider can opt out:
 
 ```yaml
 providers:
@@ -1573,7 +1575,7 @@ default rather than inheriting the (expensive) workflow default.
   process user. Last Light's current check is structural (the file
   exists and parses); a hardened version should check the FS metadata
   too.
-- **Forward per-provider keys conservatively.** Provider API keys reach
-  the sandbox; web-search keys reach it only when the phase opts in.
+- **Forward per-provider keys conservatively.** A turn gets only its own
+  model's API key; web-search keys reach the sandbox only when the phase opts in.
   A new key category should default to *not* forwarded — opt-in is the
   safe default.
