@@ -444,19 +444,19 @@ describe('dispatch — approval-response handler', () => {
 
   it("approves but the run is gone: records and tells the approver it won't resume", async () => {
     const envelope = makeEnvelope({ type: 'comment.created' });
-    const resumeRun = vi.fn();
+    const resumeGatedRun = vi.fn();
     const db = mockDb({
       getPendingByTrigger: vi.fn().mockReturnValue({ id: 'appr-x', workflowRunId: 'run-x' }),
       getRun: vi.fn().mockReturnValue(undefined), // the run was cancelled/removed
     });
     const deps = makeDeps(
       approvalRoute({ decision: 'approved', repo: 'o/r', issueNumber: 1 }),
-      { db: db as any, github: {} as any, resumeRun },
+      { db: db as any, github: {} as any, resumeGatedRun },
     );
 
     await dispatch(envelope, deps);
 
-    expect(resumeRun).not.toHaveBeenCalled();
+    expect(resumeGatedRun).not.toHaveBeenCalled();
     expect(db.approvals.respond).toHaveBeenCalledWith('appr-x', 'approved', 'maintainer', undefined);
     // The run is GONE — the reply says so, distinct from the no-wiring case below.
     expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/could not be found|cancelled or removed/i));

@@ -338,7 +338,7 @@ export class RecordingReporter implements PhaseReporter {
   readonly failures: string[] = [];
   readonly ends: PhaseResult[] = [];
 
-  async onStart(): Promise<void> {}
+  async onStart(_phase: string): Promise<void> {}
   async onEnd(_phase: string, result: PhaseResult): Promise<void> {
     this.ends.push(result);
   }

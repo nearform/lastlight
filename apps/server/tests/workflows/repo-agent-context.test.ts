@@ -31,6 +31,7 @@ import {
   defaultFixConfig,
   defaultNotificationsConfig,
   defaultReviewConfig,
+  effectiveGate,
 } from "#src/config/config.js";
 import type { ExecutorConfig } from "#src/engine/github/profiles.js";
 
@@ -89,6 +90,10 @@ function runRepoConfig(overrides: Partial<RunRepoConfig> & { repo: string }): Ru
     dependencies: defaultDependenciesConfig(),
     review: defaultReviewConfig(),
     notifications: defaultNotificationsConfig(),
+    // What resolveRepoRunConfig yields for a repo that declares no services or gate.
+    services: {},
+    serviceBounds: { allowedImages: null, maxServices: 2 },
+    gate: effectiveGate(),
     sources: {
       models: { default: "default" },
       variants: {},
@@ -104,6 +109,7 @@ function runRepoConfig(overrides: Partial<RunRepoConfig> & { repo: string }): Ru
       dependencies: {},
       review: {},
       notifications: {},
+      gate: {},
     },
     warnings: [],
     ...overrides,

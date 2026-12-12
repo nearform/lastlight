@@ -43,6 +43,7 @@ import {
   defaultFixConfig,
   defaultNotificationsConfig,
   defaultReviewConfig,
+  effectiveGate,
   type FixConfig,
   type ModelConfig,
 } from "#src/config/config.js";
@@ -230,6 +231,10 @@ function runRepoConfig(models: ModelConfig): RunRepoConfig {
     dependencies: defaultDependenciesConfig(),
     review: defaultReviewConfig(),
     notifications: defaultNotificationsConfig(),
+    // What resolveRepoRunConfig yields for a repo that declares no services or gate.
+    services: {},
+    serviceBounds: { allowedImages: null, maxServices: 2 },
+    gate: effectiveGate(),
     sources: {
       models: { default: "default" },
       variants: {},
@@ -245,6 +250,7 @@ function runRepoConfig(models: ModelConfig): RunRepoConfig {
       dependencies: {},
       review: {},
       notifications: {},
+      gate: {},
     },
     warnings: [],
   };

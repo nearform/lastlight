@@ -1284,9 +1284,11 @@ describe("POST /approvals/:id/respond", () => {
 
   it("approves and dispatches a resume when resumeWorkflow is wired", async () => {
     const { db, calls } = makeApprovalDb();
-    const resumeWorkflow = vi.fn(async () => {});
+    const resumeWorkflow = vi.fn(async () => "resumed" as const);
     const res = await respond(db, "appr-1", { decision: "approved" }, { resumeWorkflow });
     expect(res.status).toBe(200);
+    // ...and the response reports how the resume went.
+    expect(await res.json()).toEqual({ status: "approved", resume: "resumed" });
     // The approval is recorded and the resume helper is handed the run...
     expect(calls.respond).toEqual([["appr-1", "approved", "admin", undefined]]);
     expect(resumeWorkflow).toHaveBeenCalledWith(
@@ -1329,7 +1331,7 @@ describe("POST /approvals/:id/respond", () => {
       approval: { id: "appr-s", status: "pending", workflowRunId: "run-s" },
       run: { id: "run-s", workflowName: "build", triggerId: "slack:T1:C1:1680.1", issueNumber: null },
     });
-    const resumeWorkflow = vi.fn(async () => {});
+    const resumeWorkflow = vi.fn(async () => "resumed" as const);
     const res = await respond(db, "appr-s", { decision: "approved" }, { resumeWorkflow });
     expect(res.status).toBe(200);
     expect(calls.respond).toEqual([["appr-s", "approved", "admin", undefined]]);
@@ -1353,7 +1355,7 @@ describe("POST /approvals/:id/respond", () => {
     // respond() changes 0 rows. The loser must 409 and never hand the run to
     // resumeWorkflow for a second dispatch.
     const { db, calls } = makeApprovalDb({ respondChanges: 0 });
-    const resumeWorkflow = vi.fn(async () => {});
+    const resumeWorkflow = vi.fn(async () => "resumed" as const);
     const res = await respond(db, "appr-1", { decision: "approved" }, { resumeWorkflow });
     expect(res.status).toBe(409);
     expect(resumeWorkflow).not.toHaveBeenCalled();

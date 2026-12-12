@@ -36,6 +36,8 @@ function prState(): PrState {
     headSha: "abcdef1234567890",
     headAuthor: "octocat",
     headIsOurs: false,
+    authorIsOurs: false,
+    authorLogin: "octocat",
     headRef: "feature/expiry",
     baseRef: "main",
     isDraft: false,
@@ -46,14 +48,31 @@ function prState(): PrState {
     body: "Fixes #1587.",
     checksState: "passing",
     settledCheckCount: 3,
+    checksPendingSince: null,
     baseChecksState: "passing",
     botReviewAtHead: null,
     lastBotReview: null,
     pathsSinceLastBotReview: null,
+    prDiffUnchangedSinceLastReview: null,
     ciReport: null,
     closes: [],
+    discussion: null,
     changedFiles: ["src/server/auth.ts"],
-  } as PrState;
+    attempt: 1,
+    flakyDeferrals: 0,
+    escalatedAtSha: null,
+    intervention: null,
+    forkNoticedAtSha: null,
+    priorAttempts: [],
+    notes: [],
+    reviewLedger: null,
+    priorDiagnosisClass: null,
+    cumulativeCostUsd: 0,
+    costBaselineUsd: 0,
+    assessedHeadShaByWorkflow: {},
+    runInFlight: null,
+    readErrors: [],
+  };
 }
 
 type AnalysisOverrides = Partial<ReturnType<typeof defaultReviewConfig>["analysis"]>;
@@ -191,10 +210,10 @@ describe("command_policy schema", () => {
   it("a templated mode: present-but-invalid throws even with a default; absent uses it", () => {
     const spec = { test: { from: "k", default: "block" as const } };
     expect(resolveCommandPolicy(spec, {} as TemplateContext, "p")).toEqual({ test: "block" });
-    expect(resolveCommandPolicy(spec, { k: "log" } as TemplateContext, "p")).toEqual({ test: "log" });
-    expect(resolveCommandPolicy({ host: { from: "h" } }, { h: "block" } as TemplateContext, "p")).toEqual({
+    expect(resolveCommandPolicy(spec, { k: "log" } as unknown as TemplateContext, "p")).toEqual({ test: "log" });
+    expect(resolveCommandPolicy({ host: { from: "h" } }, { h: "block" } as unknown as TemplateContext, "p")).toEqual({
       host: "block",
     });
-    expect(() => resolveCommandPolicy(spec, { k: "blok" } as TemplateContext, "p")).toThrow(/p\.test: .*got "blok"/);
+    expect(() => resolveCommandPolicy(spec, { k: "blok" } as unknown as TemplateContext, "p")).toThrow(/p\.test: .*got "blok"/);
   });
 });
