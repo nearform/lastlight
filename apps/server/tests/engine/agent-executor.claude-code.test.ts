@@ -3,7 +3,7 @@
  * runner, never agentic-pi, in a container whose env holds the Claude token
  * and no GitHub or provider credential.
  */
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -440,6 +440,19 @@ describe("executeAgent on a claude-code model", () => {
     mkdirSync(join(stateDir, "claude-code", "run-42", "pending-sync.json"), { recursive: true });
     const { result } = await run({ access: true, buildAssets: "repo", runId: "run-42", stateDir });
     expect(result.success).toBe(true);
+  });
+
+  it("fails a phase whose only note is refused even with no branch or token to publish to", async () => {
+    sessionSpy.mockImplementation(async (_port, o) => {
+      mkdirSync(join(o.cwd, ".lastlight", "issue-7"), { recursive: true });
+      symlinkSync("/etc/hostname", join(o.cwd, ".lastlight", "issue-7", "plan.md"));
+      o.onEvent({ type: "message_end", sessionId: SESSION, message: { role: "assistant", content: [{ type: "text", text: "Done." }] } });
+      return { kind: "done", sessionId: SESSION };
+    });
+    const { result } = await run({ buildAssets: "repo" }); // no githubAccess: no branch
+    expect(result).toMatchObject({ success: false, stopReason: "error_publish" });
+    expect(result.error).toContain("plan.md (symlink)");
+    expect(publishSpy).not.toHaveBeenCalled();
   });
 
   it("fails the phase when the publish fails", async () => {

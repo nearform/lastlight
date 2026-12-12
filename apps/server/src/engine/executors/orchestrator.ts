@@ -56,7 +56,7 @@ import {
 } from "../claude-code/model-ref.js";
 import { runClaudeCodeSession, type ClaudeCodeExecPort, type ClaudeCodeOutcome } from "../claude-code/session.js";
 import { findTokenLeak, redactInSandbox, scanTreeForToken, scrubToken } from "../claude-code/leak-scan.js";
-import { NotesSecretError, publishClaudeNotes, readNotesDir } from "../claude-code/publish-notes.js";
+import { NotesRefusedError, NotesSecretError, publishClaudeNotes, readNotesDir } from "../claude-code/publish-notes.js";
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from "../screen/screen.js";
 import { GitHubClient } from "agentic-pi/dist/extensions/github/client.js";
 import {
@@ -883,7 +883,13 @@ async function publishClaudeNotesFor(
   const branch = access?.prePopulateBranch;
   const notesDir = ctx.config.notesDir;
   if (!access || !branch || !ctx.hostGitToken) {
-    const { files } = await readNotesDir(prov.hostAgentCwd, { dir: notesDir });
+    // Same verdicts as the publish path: a refused note is a lost handoff and
+    // fails the phase, even when it is the only one.
+    const { files, refused } = await readNotesDir(prov.hostAgentCwd, { dir: notesDir });
+    if (refused.length > 0) {
+      const err = new NotesRefusedError(refused.map((r) => `${r.path} (${r.reason})`));
+      return { stopReason: "error_publish", error: `Publishing the Claude Code phase's notes failed: ${err.message}` };
+    }
     return files.length === 0
       ? null
       : {
