@@ -24,49 +24,68 @@ export const REDACTED = "[REDACTED]";
 const MIN_SECRET_LENGTH = 12;
 
 /**
- * Cap on remembered values. Long-lived keys are registered once; per-run
- * credentials (minted GitHub tokens, refreshed OAuth tokens) accumulate, and the
- * oldest are evicted first. Those expire within hours, so a value that falls off
- * the end is long dead.
+ * Cap on remembered PER-RUN values (minted GitHub tokens, refreshed OAuth
+ * tokens): each is a new string, so they accumulate, and the oldest are evicted
+ * first. Those expire within hours, so a value that falls off the end is long
+ * dead. Long-lived credentials are registered `pinned` and never evicted —
+ * otherwise enough runs would push a provider key out and it would stop being
+ * masked.
  */
-const MAX_SECRETS = 512;
+const MAX_EPHEMERAL_SECRETS = 512;
 
+/** Long-lived credentials (provider keys, env OAuth tokens): never evicted. */
+const pinned = new Set<string>();
 // Insertion-ordered, so eviction is FIFO. Re-registering moves a value to the end.
-const secrets = new Set<string>();
+const ephemeral = new Set<string>();
 
-/** Remember `value` so every later {@link redactSecrets} call masks it. */
-export function registerSecret(value: string | undefined | null): void {
+/**
+ * Remember `value` so every later {@link redactSecrets} call masks it. Pass
+ * `pinned: true` for a credential that lives as long as the process (a provider
+ * key); leave it off for one minted or refreshed per run.
+ */
+export function registerSecret(value: string | undefined | null, opts: { pinned?: boolean } = {}): void {
   if (typeof value !== "string") return;
   const v = value.trim();
   if (v.length < MIN_SECRET_LENGTH) return;
-  secrets.delete(v);
-  secrets.add(v);
   // A value with characters JSON escapes appears escaped in serialized output
   // (the log line, a transcript record), so remember that form too.
   const escaped = JSON.stringify(v).slice(1, -1);
-  if (escaped !== v) {
-    secrets.delete(escaped);
-    secrets.add(escaped);
+  for (const form of escaped === v ? [v] : [v, escaped]) {
+    if (opts.pinned) {
+      ephemeral.delete(form);
+      pinned.add(form);
+    } else if (!pinned.has(form)) {
+      ephemeral.delete(form);
+      ephemeral.add(form);
+    }
   }
-  while (secrets.size > MAX_SECRETS) {
-    const oldest = secrets.values().next().value;
+  while (ephemeral.size > MAX_EPHEMERAL_SECRETS) {
+    const oldest = ephemeral.values().next().value;
     if (oldest === undefined) break;
-    secrets.delete(oldest);
+    ephemeral.delete(oldest);
   }
 }
 
-/** Register the values of `keys` in `env` (absent or empty ones are skipped). */
+/**
+ * Register the values of `keys` in `env` as long-lived (pinned) credentials;
+ * absent or empty ones are skipped.
+ */
 export function registerSecretsFromEnv(
   env: Record<string, string | undefined>,
   keys: Iterable<string>,
 ): void {
-  for (const k of keys) registerSecret(env[k]);
+  for (const k of keys) registerSecret(env[k], { pinned: true });
+}
+
+function* allSecrets(): Iterable<string> {
+  yield* pinned;
+  yield* ephemeral;
 }
 
 /** Whether `text` contains any registered value. */
 export function containsSecret(text: string): boolean {
-  if (secrets.size === 0 || text.length < MIN_SECRET_LENGTH) return false;
-  for (const s of secrets) if (text.includes(s)) return true;
+  if (pinned.size + ephemeral.size === 0 || text.length < MIN_SECRET_LENGTH) return false;
+  for (const s of allSecrets()) if (text.includes(s)) return true;
   return false;
 }
 
@@ -74,7 +93,7 @@ export function containsSecret(text: string): boolean {
 export function redactSecrets(text: string): string {
   if (!containsSecret(text)) return text;
   let out = text;
-  for (const s of secrets) if (out.includes(s)) out = out.split(s).join(REDACTED);
+  for (const s of allSecrets()) if (out.includes(s)) out = out.split(s).join(REDACTED);
   return out;
 }
 
@@ -84,7 +103,7 @@ export function redactSecrets(text: string): string {
  * per-event cost on the agent stream is one serialization.
  */
 export function redactSecretsDeep<T>(value: T): T {
-  if (secrets.size === 0) return value;
+  if (pinned.size + ephemeral.size === 0) return value;
   let json: string | undefined;
   try {
     json = JSON.stringify(value);
@@ -97,5 +116,6 @@ export function redactSecretsDeep<T>(value: T): T {
 
 /** Test seam: forget every registered value. */
 export function resetSecretsForTest(): void {
-  secrets.clear();
+  pinned.clear();
+  ephemeral.clear();
 }

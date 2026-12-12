@@ -902,8 +902,10 @@ export function credentialSpawnEnv(
   const flags: string[] = [];
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const [k, v] of entries) {
-    if (!/^[A-Z_][A-Z0-9_]*$/.test(k)) {
-      throw new Error(`Refusing credential env key "${k}" — must be UPPER_SNAKE`);
+    // The registry refuses any other envKey at config load, so this only
+    // guards against a caller bypassing it.
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) {
+      throw new Error(`Refusing credential env key "${k}" — not an env var name`);
     }
     // The value is never echoed: an error message ends up in a log.
     if (/[\n\r\0]/.test(v)) throw new Error(`Refusing credential env value for "${k}" — contains a control character`);

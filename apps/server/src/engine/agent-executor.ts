@@ -334,7 +334,7 @@ export async function resolveModelCredentials(
     const gated = applyModelGateway({}, undefined, backend).env[spec.envKey];
     const value = gated ?? process.env[spec.envKey];
     if (value) {
-      if (!gated) registerSecret(value);
+      if (!gated) registerSecret(value, { pinned: true });
       out[spec.envKey] = value;
     }
   }
@@ -353,7 +353,7 @@ export async function resolveModelCredentials(
   // An explicit token in the harness env wins over the stored login.
   const explicit = process.env[oauthEnvVar];
   if (explicit) {
-    registerSecret(explicit);
+    registerSecret(explicit, { pinned: true });
     out[oauthEnvVar] = explicit;
     return out;
   }

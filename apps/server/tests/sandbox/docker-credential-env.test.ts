@@ -14,7 +14,8 @@ describe("docker credential env", () => {
   });
 
   it("refuses a bad key name or a control character without echoing the value", () => {
-    expect(() => credentialSpawnEnv({ "bad key": "x" })).toThrow(/UPPER_SNAKE/);
+    expect(() => credentialSpawnEnv({ "bad-key": "x" })).toThrow(/not an env var name/);
+    expect(credentialSpawnEnv({ my_key: "sk-lower-0123456789" }).flags).toEqual(["-e", "my_key"]);
     expect(() => credentialSpawnEnv({ K: "sk-secret\nmore" })).toThrow(/control character/);
     try {
       credentialSpawnEnv({ K: "sk-secret\nmore" });

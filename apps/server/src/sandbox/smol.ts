@@ -521,6 +521,12 @@ export class SmolSandbox {
   private secretEnv(extra?: Record<string, string>): { flags: string[]; childEnv: NodeJS.ProcessEnv } {
     const flags: string[] = [];
     const childEnv: NodeJS.ProcessEnv = { ...process.env };
+    // A turn's credential is never dropped silently: the turn would run with no
+    // key and fail as an auth error far from the cause. (Values are not echoed.)
+    for (const [k, v] of Object.entries(extra ?? {})) {
+      if (!ENV_KEY_RE.test(k)) throw new Error(`Refusing credential env key "${k}" — not an env var name`);
+      if (/[\n\r]/.test(v)) throw new Error(`Refusing credential env value for "${k}" — contains newline`);
+    }
     for (const [k, v] of Object.entries({ ...this.config.env, ...(extra ?? {}) })) {
       if (!ENV_KEY_RE.test(k) || /[\n\r]/.test(v)) continue;
       flags.push("--secret-env", `${k}=${k}`);

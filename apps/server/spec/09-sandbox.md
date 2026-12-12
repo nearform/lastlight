@@ -1204,7 +1204,13 @@ every writer masks values instead (`[REDACTED]`):
   any downstream phase see them.
 
 Values shorter than 12 characters are not registered (they would corrupt
-ordinary text), and the per-run values are capped FIFO at 512.
+ordinary text). Long-lived credentials (provider keys, env OAuth tokens) are
+pinned; only the per-run values are capped, FIFO at 512, so no number of runs
+can push a provider key out of the set.
+
+A provider's `envKey` must be a portable env var name (`[A-Za-z_][A-Za-z0-9_]*`):
+the credential travels by NAME on every container channel, so
+`resolveProviderRegistry` refuses any other `envKey` at config load.
 
 ### Subscription (OAuth) providers — reach depends on the backend
 

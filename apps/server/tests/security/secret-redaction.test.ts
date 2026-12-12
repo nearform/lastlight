@@ -39,6 +39,15 @@ describe("secret redaction", () => {
     expect(redactSecretsDeep({ a: [{ t: `k=${KEY}` }] })).toEqual({ a: [{ t: `k=${REDACTED}` }] });
   });
 
+  it("never evicts a pinned credential, however many per-run values follow", () => {
+    registerSecretsFromEnv({ PROVIDER_KEY: KEY }, ["PROVIDER_KEY"]);
+    for (let i = 0; i < 2000; i++) registerSecret(`ghs_per-run-token-${i.toString().padStart(6, "0")}`);
+    expect(redactSecrets(`k=${KEY}`)).toBe(`k=${REDACTED}`);
+    // The cap still bounds the per-run values: the oldest is gone, the newest kept.
+    expect(containsSecret("ghs_per-run-token-000000")).toBe(false);
+    expect(containsSecret("ghs_per-run-token-001999")).toBe(true);
+  });
+
   it("masks the JSON-escaped form of a value with escapable characters", () => {
     const odd = 'tok"with\\quote-0123456789';
     registerSecret(odd);

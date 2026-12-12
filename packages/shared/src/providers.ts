@@ -432,6 +432,24 @@ export function providerBaseUrlEnvVar(prefix: string): string {
   return `${prefix.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_BASE_URL`;
 }
 
+/**
+ * What an `envKey` must look like: a portable env var name. The key travels to a
+ * container sandbox by NAME (docker `exec -e NAME`, smol `--secret-env`, a k8s
+ * Secret key), and each of those refuses anything else — so a malformed name is
+ * refused here, at config load, rather than failing every agent turn later.
+ */
+const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function assertEnvKeyName(envKey: string, prefix: string): string {
+  if (!ENV_VAR_NAME_RE.test(envKey)) {
+    throw new Error(
+      `providers.${prefix}.envKey "${envKey}" is not a valid env var name — use letters, digits and ` +
+        `underscores, not starting with a digit (e.g. ${defaultProviderEnvKey(prefix)})`,
+    );
+  }
+  return envKey;
+}
+
 /** Default env var for a custom provider's API key: `acme` → `ACME_API_KEY`. */
 export function defaultProviderEnvKey(prefix: string): string {
   return `${prefix.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
@@ -606,6 +624,7 @@ export function resolveProviderRegistry(
     const baseUrl = override.baseUrl
       ? normalizeProviderBaseUrl(override.baseUrl, { prefix: spec.prefix, allowInsecure: opts.allowInsecure })
       : spec.baseUrl;
+    if (override.envKey) assertEnvKeyName(override.envKey, spec.prefix);
     const envKeyOverridden = !!override.envKey && override.envKey !== spec.envKey;
     const patched: ProviderSpec = {
       ...spec,
@@ -639,7 +658,7 @@ export function resolveProviderRegistry(
     }
     const baseUrl = normalizeProviderBaseUrl(override.baseUrl, { prefix, allowInsecure: opts.allowInsecure });
     const api = override.api ?? "openai-completions";
-    const envKey = override.envKey ?? defaultProviderEnvKey(prefix);
+    const envKey = assertEnvKeyName(override.envKey ?? defaultProviderEnvKey(prefix), prefix);
     const fastModel = override.fastModel ?? "";
     const headers = override.headers ? normalizeProviderHeaders(override.headers, { prefix }) : {};
     const hasHeaders = Object.keys(headers).length > 0;
