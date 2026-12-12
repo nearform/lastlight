@@ -455,17 +455,22 @@ async function runWorkflowBody(
   // without pre-merging — notably `resume.ts` when it grows the same wiring.
   const effectiveModels = repoConfig?.models ?? models;
   const effectiveVariants = repoConfig?.variants ?? variants;
-  // UNION, in that direction: the caller's map is the EFFECTIVE one — it
-  // already carries the base ⊕ repo ⊕ autonomy-stage gates (`simple.ts` unions
-  // the stage's gates before calling here) — and `repoConfig.approval` is
-  // clamped add-only, so re-applying it underneath can only raise gates. The
-  // old `repoConfig?.approval ?? approvalConfig` REPLACED instead: whenever
-  // `repoConfig.approval` was present-but-empty — the shape
-  // `resolveRepoRunConfig` returns for a repo with no `.lastlight/` layer — the
-  // `??` kept the empty `{}` and silently dropped the stage's gates, so an
-  // autonomous build never paused at a gate the stage asked for
-  // (`autonomy.stages.build.gates.post_architect: true`).
-  const effectiveApproval = { ...(repoConfig?.approval ?? {}), ...(approvalConfig ?? {}) };
+  // ADD-ONLY union: a gate is on if EITHER map turns it on. The caller's map is
+  // the effective one when it comes from `simple.ts` or `resume.ts` (base ⊕
+  // repo ⊕ the autonomy stage's gates), and `repoConfig.approval` is base ⊕
+  // repo only — it never carries the stage's gates. The old
+  // `repoConfig?.approval ?? approvalConfig` therefore dropped them whenever the
+  // repo HAS a `.lastlight/` layer (with none, `repoConfig` is undefined and the
+  // `??` fell through correctly), so an autonomous build never paused at a gate
+  // the stage asked for (`autonomy.stages.build.gates.post_architect: true`).
+  // Spreading the caller's map last would be wrong the other way: a caller that
+  // did NOT pre-merge the repo layer (`runWorkflow` is in the `lastlight/evals`
+  // API) could pass `{ post_reviewer: false }` and clear a gate the repo raised.
+  // `gateEnabled` tests `=== true`, so only `true` leaves of the repo map count.
+  const effectiveApproval: ApprovalGateConfig = { ...(approvalConfig ?? {}) };
+  for (const [gate, on] of Object.entries(repoConfig?.approval ?? {})) {
+    if (on === true) effectiveApproval[gate] = true;
+  }
 
   // Per-run asset stack. `assets` is undefined for every run without a repo
   // layer, in which case the module-level functions are used unchanged.

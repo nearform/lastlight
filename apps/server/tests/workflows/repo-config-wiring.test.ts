@@ -32,7 +32,7 @@ vi.mock("#src/admin/docker.js", () => ({
 import { executeAgent } from "#src/engine/agent-executor.js";
 import type { StateDb } from "#src/state/db.js";
 import { makeTestDb } from "../helpers/state-db.js";
-import { configureWorkflowAssets, clearWorkflowCache } from "#src/workflows/loader.js";
+import { configureWorkflowAssets, clearWorkflowCache, getWorkflow } from "#src/workflows/loader.js";
 import { runWorkflow } from "#src/workflows/runner.js";
 import {
   repoConfigRunRecord,
@@ -460,11 +460,11 @@ describe("per-repo config — effective config reaches a run (issue #180)", () =
     // The autonomous-dispatch shape: `dispatchWorkflow` stamps the stage's
     // gates on the context (`extra._autonomyGates`) and `runSimpleWorkflow`
     // unions them onto the effective map it hands the runner. The `repoConfig`
-    // here is exactly what `resolveRepoRunConfig` returns when the repo has no
-    // `.lastlight/` layer — `approval: {}`, present but empty. The old
-    // `repoConfig?.approval ?? approvalConfig` read that empty object as an
-    // answer and replaced the caller's effective map with it, silently
-    // dropping the stage's gate; an autonomous build never paused.
+    // here is what a repo WITH a `.lastlight/` layer (and no `approval:` key)
+    // resolves to: `approval` is base ⊕ repo, which never includes the stage's
+    // gates. The old `repoConfig?.approval ?? approvalConfig` replaced the
+    // caller's effective map with it, so an autonomous build never paused. (A
+    // repo with no layer has no `repoConfig` at all, and the `??` fell through.)
     writeWorkflow(builtIn, "pr-review", GATED_YAML);
     clearWorkflowCache();
 
@@ -486,6 +486,43 @@ describe("per-repo config — effective config reaches a run (issue #180)", () =
     expect(result.paused).toBe(true);
     const run = await db.runs.getByTrigger("acme/widgets#7");
     expect(run?.status).toBe("paused");
+  });
+
+  it("a caller's false never clears a gate the repo raised (add-only merge in the runner)", async () => {
+    // A caller that did NOT pre-merge the repo layer (`runWorkflow` is in the
+    // `lastlight/evals` API) passes the operator's `{ post_review: false }`
+    // while the repo raised the gate. Spreading the caller's map last would
+    // clear the repo's gate; a gate is on if EITHER map turns it on.
+    writeWorkflow(builtIn, "pr-review", GATED_YAML);
+    clearWorkflowCache();
+    const definition = getWorkflow("pr-review");
+    await db.runs.createRun({
+      id: "run-direct",
+      workflowName: "pr-review",
+      triggerId: "acme/widgets#7",
+      owner: "acme",
+      repo: "widgets",
+      issueNumber: 7,
+      currentPhase: "pr-review",
+      status: "running",
+      context: {},
+      startedAt: new Date().toISOString(),
+    });
+
+    const result = await runWorkflow(
+      definition,
+      { owner: "acme", repo: "widgets", issueNumber: 7, branch: "main", taskId: "widgets-7", issueDir: ".lastlight/pr-7" } as never,
+      makeConfig(),
+      {},
+      db,
+      { default: "anthropic/operator-default" },
+      { post_review: false },
+      "run-direct",
+      {},
+      runRepoConfig({ repo: "acme/widgets", approval: { post_review: true } }),
+    );
+
+    expect(result.paused).toBe(true);
   });
 
   it("stages the repo's skill directory instead of the built-in one of the same name", async () => {
