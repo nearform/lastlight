@@ -288,10 +288,32 @@ export function setRepoAutonomy(
   });
 }
 
+export type AutonomyResetResult =
+  | { ok: true; existed: boolean }
+  | { ok: false; status: 409; error: "would-enable-builds"; repos: string[] };
+
 /**
  * Delete the stored autonomy row, so the YAML `autonomy.repos` applies again
  * ("Reset to config" for the Builds toggles). Queued with the other writes.
+ *
+ * When YAML lists repos the stored list has off, the reset turns their builds
+ * on, so it needs `confirm`: the same rule as the Builds toggle, which never
+ * enables builds without one. The 409 names those repos.
  */
-export function resetAutonomyRepos(db: Pick<StateDb, "deleteSetting">): Promise<{ existed: boolean }> {
-  return serialized(() => resetHarnessSetting(db, AUTONOMY_REPOS_SETTING_KEY, () => setStoredAutonomyRepos(null)));
+export function resetAutonomyRepos(
+  db: Pick<StateDb, "getSetting" | "deleteSetting">,
+  opts: { confirm?: boolean } = {},
+): Promise<AutonomyResetResult> {
+  return serialized(async () => {
+    if (!opts.confirm) {
+      const row = await db.getSetting<unknown>(AUTONOMY_REPOS_SETTING_KEY);
+      if (row) {
+        const now = normalizeAutonomyRepos(row.value).repos;
+        const enabling = yamlAutonomyRepos().filter((y) => !now.some((r) => sameRepo(r, y)));
+        if (enabling.length > 0) return { ok: false, status: 409, error: "would-enable-builds", repos: enabling };
+      }
+    }
+    const { existed } = await resetHarnessSetting(db, AUTONOMY_REPOS_SETTING_KEY, () => setStoredAutonomyRepos(null));
+    return { ok: true, existed };
+  });
 }

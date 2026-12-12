@@ -427,6 +427,18 @@ describe("Managed repos — autonomous builds", () => {
     expect(activity[0].detail).toEqual({ existed: true });
   });
 
+  it("autonomy reset answers 409 naming the repos it would turn on, and resets with confirm", async () => {
+    config(["a/one", "a/two"], ["a/one"]);
+    await send("POST", "/managed-repos/autonomy", { token: GITHUB_TOKEN, body: { repo: "a/one", enabled: false } });
+    const refused = await send("POST", "/managed-repos/autonomy/reset", { token: GITHUB_TOKEN });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ error: "would-enable-builds", repos: ["a/one"] });
+    expect((await db.activity.list()).activity.some((a) => a.action === "harness-settings.reset")).toBe(false);
+    const res = await send("POST", "/managed-repos/autonomy/reset", { token: GITHUB_TOKEN, body: { confirm: true } });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ autonomous: ["a/one"], autonomyStored: false });
+  });
+
   it("autonomy reset requires authentication", async () => {
     const res = await send("POST", "/managed-repos/autonomy/reset", {});
     expect(res.status).toBe(401);

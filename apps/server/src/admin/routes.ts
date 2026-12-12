@@ -1014,14 +1014,18 @@ export function createAdminRoutes(
   // "Reset to config" for the Builds toggles: delete the stored autonomy row so
   // the overlay's `autonomy.repos` applies again. Same generic reset as
   // /managed-repos/reset; the board's universe is the autonomy list, so it is
-  // invalidated whole.
+  // invalidated whole. A reset that would turn builds on for repos the stored
+  // list has off needs `confirm: true` (409 `would-enable-builds`, naming them,
+  // otherwise), like the Builds toggle itself.
   app.post("/managed-repos/autonomy/reset", async (c) => {
-    const { existed } = await resetAutonomyRepos(db);
+    const body = (await c.req.json().catch(() => null)) as { confirm?: unknown } | null;
+    const res = await resetAutonomyRepos(db, { confirm: body?.confirm === true });
+    if (!res.ok) return c.json({ error: res.error, repos: res.repos }, res.status);
     await recordActivityFor(c, db, {
       action: "harness-settings.reset",
       targetType: "harness-setting",
       targetId: AUTONOMY_REPOS_SETTING_KEY,
-      detail: { existed },
+      detail: { existed: res.existed },
     });
     invalidateBoard();
     return c.json(managedReposView());
