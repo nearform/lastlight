@@ -150,10 +150,30 @@ export function setRequireApproval(
   });
 }
 
+export type ResetResult =
+  | { ok: true; existed: boolean }
+  | { ok: false; status: 409; error: "would-follow-app"; installationCount: number };
+
+/** Empty list with the flag off: the bot follows the whole App grant. */
+const followsApp = (s: RepoApprovalState): boolean => !s.requireApproval && s.approved.length === 0;
+
 /**
  * Delete the stored row, so the YAML `managedRepos` / `requireRepoApproval`
  * apply again ("Reset to config"). Queued with the other writes.
+ *
+ * When the YAML values follow the App grant and the stored state does not, the
+ * reset widens the list to every repo the App can see, so it needs `confirm` —
+ * the same no-silent-widening rule as `removeRepos` and `setRequireApproval`.
  */
-export function resetRepoApproval(db: Pick<StateDb, "deleteSetting">): Promise<{ existed: boolean }> {
-  return serialized(() => resetHarnessSetting(db, REPO_APPROVAL_SETTING_KEY, () => setStoredRepoApproval(null)));
+export function resetRepoApproval(
+  db: Pick<StateDb, "getSetting" | "deleteSetting">,
+  opts: { confirm?: boolean } = {},
+): Promise<ResetResult> {
+  return serialized(async () => {
+    if (!opts.confirm && followsApp(yamlRepoApprovalState()) && !followsApp(await current(db))) {
+      return { ok: false, status: 409, error: "would-follow-app", installationCount: getInstallationRepos().length };
+    }
+    const { existed } = await resetHarnessSetting(db, REPO_APPROVAL_SETTING_KEY, () => setStoredRepoApproval(null));
+    return { ok: true, existed };
+  });
 }

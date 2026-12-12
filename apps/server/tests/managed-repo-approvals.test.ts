@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { approveRepos, removeRepos, resetRepoApproval, setRequireApproval } from "#src/managed-repo-approvals.js";
 import {
+  getInstallationRepos,
   getManagedRepos,
   getRepoApprovalState,
   setInstallationRepos,
@@ -185,11 +186,32 @@ describe("managed-repo approvals — no silent widening", () => {
     yaml(["a/one"]);
     await approveRepos(db, ["a/two"]);
     expect(getRepoApprovalState().stored).toBe(true);
-    expect(await resetRepoApproval(db)).toEqual({ existed: true });
+    expect(await resetRepoApproval(db)).toEqual({ ok: true, existed: true });
     expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).toBeNull();
     expect(getRepoApprovalState()).toEqual({ state: { requireApproval: false, approved: ["a/one"] }, stored: false });
     expect(getManagedRepos()).toEqual(["a/one"]);
-    expect(await resetRepoApproval(db)).toEqual({ existed: false });
+    expect(await resetRepoApproval(db)).toEqual({ ok: true, existed: false });
+  });
+
+  it("reset refuses to widen to the App grant without confirm", async () => {
+    yaml([]);
+    await approveRepos(db, ["a/one"]);
+    expect(await resetRepoApproval(db)).toEqual({
+      ok: false,
+      status: 409,
+      error: "would-follow-app",
+      installationCount: getInstallationRepos().length,
+    });
+    expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).not.toBeNull();
+    expect(await resetRepoApproval(db, { confirm: true })).toEqual({ ok: true, existed: true });
+    expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).toBeNull();
+  });
+
+  it("reset needs no confirm when the stored state already follows the App grant", async () => {
+    yaml([]);
+    await setRequireApproval(db, true);
+    await setRequireApproval(db, false, undefined, { confirm: true });
+    expect(await resetRepoApproval(db)).toEqual({ ok: true, existed: true });
   });
 
   it("names the YAML keys a stored row overrides, only when YAML set them", async () => {

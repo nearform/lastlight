@@ -1602,8 +1602,16 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(whenEmpty ? { repos, whenEmpty } : { repos }),
     }),
-  /** Delete the stored approval state so the YAML `managedRepos` / `requireRepoApproval` apply again. */
-  resetManagedRepos: () => reqAction<ManagedRepos>("/managed-repos/reset", { method: "POST" }),
+  /**
+   * Delete the stored approval state so the YAML `managedRepos` / `requireRepoApproval` apply again.
+   * `confirm` is required when the YAML values follow the App grant (409 `would-follow-app` otherwise).
+   */
+  resetManagedRepos: (confirm = false) =>
+    reqAction<ManagedRepos>("/managed-repos/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(confirm ? { confirm } : {}),
+    }),
   /** `confirm` is required to turn approval off with nothing approved (409 `would-follow-app` otherwise). */
   setRequireRepoApproval: (enabled: boolean, confirm = false) =>
     reqAction<ManagedRepos>("/managed-repos/require-approval", {

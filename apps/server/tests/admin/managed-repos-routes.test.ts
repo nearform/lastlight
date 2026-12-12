@@ -142,6 +142,14 @@ describe("GET /managed-repos — approval fields", () => {
     expect(body.showApprovalLists).toBe(true);
   });
 
+  it("does not flag approved repos in an account whose repo list failed to load", async () => {
+    yaml(["a/one", "B-Org/two", "a/gone"]);
+    setInstallationRepos("1", ["a/one"]);
+    setInstallationDiscoveryError("2", "b-org");
+    const { body } = await send("GET", "/managed-repos", { token: GITHUB_TOKEN });
+    expect(body.approvedNoAccess).toEqual(["a/gone"]);
+  });
+
   it("reports accounts whose repo list failed to load", async () => {
     setInstallationRepos("1", ["a/one"]);
     setInstallationDiscoveryError("2", "b-org");
@@ -270,6 +278,20 @@ describe("POST /managed-repos/*", () => {
     const res = await send("POST", "/managed-repos/remove", { token: GITHUB_TOKEN, body: { repos: ["a/two"] } });
     expect(res.status).toBe(200);
     expect((await db.activity.list()).total).toBe(0);
+    expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).toBeNull();
+  });
+
+  it("reset that would widen to the App grant is 409 unless confirmed", async () => {
+    yaml([]);
+    await send("POST", "/managed-repos/require-approval", { token: GITHUB_TOKEN, body: { enabled: true } });
+    const res = await send("POST", "/managed-repos/reset", { token: GITHUB_TOKEN });
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: "would-follow-app", installationCount: 2 });
+    expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).not.toBeNull();
+    expect((await db.activity.list()).activity.map((a) => a.action)).not.toContain("harness-settings.reset");
+    const ok = await send("POST", "/managed-repos/reset", { token: GITHUB_TOKEN, body: { confirm: true } });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ stored: false, requireApproval: false, effective: ["a/one", "a/two"] });
     expect(await db.getSetting(REPO_APPROVAL_SETTING_KEY)).toBeNull();
   });
 

@@ -215,7 +215,9 @@ installation — so the condition is visible before it becomes a failed run.
 The same endpoint carries the repo-approval view behind Config → Managed
 repos: `approved`, `requireApproval`, `stored` (whether the dashboard has
 written the state), `gap` (repos the App can see that are not approved; `null`
-before installation discovery), `approvedNoAccess`, `yamlDiffers`,
+before installation discovery), `approvedNoAccess` (approved repos the App
+cannot see; repos in an account whose list failed to load are left out),
+`yamlDiffers`,
 `discoveryFailedAccounts` (accounts whose repo list failed to load at boot) and
 `showApprovalLists`. Three writes change it live, each recorded in the activity
 log (only when they change something; a no-op writes no row and logs nothing)
@@ -237,7 +239,10 @@ Once any of those writes a row, the row wins over YAML. The pane always says so
 while it does (`stored`), and `POST /admin/api/managed-repos/reset` ("Reset to
 config", with a confirm) deletes the row so the overlay's `managedRepos` /
 `requireRepoApproval` apply again; it is logged as `harness-settings.reset`
-(`targetId: "managed-repos"`). The server also logs a `warn` at boot when a
+(`targetId: "managed-repos"`). When the YAML values follow the App grant (empty
+`managedRepos`, approval off) and the stored state does not, the reset widens
+the list, so it is refused with 409 `{ error: "would-follow-app",
+installationCount }` unless the body carries `confirm: true`. The server also logs a `warn` at boot when a
 stored row overrides a non-empty YAML `managedRepos` or
 `requireRepoApproval: true`.
 

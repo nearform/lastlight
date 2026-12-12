@@ -830,8 +830,14 @@ export function createAdminRoutes(
     const grant = getInstallationRepos();
     const discovered = getInstallationReposRefreshedAt() !== null;
     const gap = discovered ? grant.filter((g) => !approval.approved.some((a) => sameRepo(a, g))) : null;
+    // A repo in an account whose repo list failed to load is unknown, not
+    // inaccessible: leave it out rather than label it "App has no access".
+    const failedAccounts = getInstallationDiscoveryFailures().map((a) => a.toLowerCase());
     const approvedNoAccess = discovered
-      ? approval.approved.filter((a) => !grant.some((g) => sameRepo(g, a)))
+      ? approval.approved.filter(
+          (a) =>
+            !grant.some((g) => sameRepo(g, a)) && !failedAccounts.includes(a.split("/")[0]!.toLowerCase()),
+        )
       : [];
     const sameList = (x: string[], y: string[]) =>
       x.length === y.length && x.every((a) => y.some((b) => sameRepo(a, b)));
@@ -977,13 +983,17 @@ export function createAdminRoutes(
   // "Reset to config": delete the stored row so the overlay's managedRepos /
   // requireRepoApproval apply again. The one way back from a dashboard write
   // short of SQL; logged like every other write, even when there was no row.
+  // A reset that would widen to the whole App grant needs `confirm: true`
+  // (409 `would-follow-app` otherwise), like the other two write paths.
   app.post("/managed-repos/reset", async (c) => {
-    const { existed } = await resetRepoApproval(db);
+    const body = (await c.req.json().catch(() => null)) as { confirm?: unknown } | null;
+    const res = await resetRepoApproval(db, { confirm: body?.confirm === true });
+    if (!res.ok) return c.json({ error: res.error, installationCount: res.installationCount }, res.status);
     await recordActivityFor(c, db, {
       action: "harness-settings.reset",
       targetType: "harness-setting",
       targetId: REPO_APPROVAL_SETTING_KEY,
-      detail: { existed },
+      detail: { existed: res.existed },
     });
     return c.json(managedReposView());
   });

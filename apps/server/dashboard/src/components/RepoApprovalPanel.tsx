@@ -232,7 +232,7 @@ export function RepoApprovalPanel({
           busy={busy}
           actions={[
             { label: "Cancel", className: "btn-ghost", onClick: () => setPendingReset(false) },
-            { label: "Reset to config", className: "btn-primary", onClick: () => void run(() => api.resetManagedRepos()) },
+            { label: "Reset to config", className: "btn-primary", onClick: () => void run(() => api.resetManagedRepos(true)) },
           ]}
         />
       )}
