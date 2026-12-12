@@ -1617,7 +1617,13 @@ export const api = {
       body: JSON.stringify({ repos }),
     }),
   /** Delete the stored autonomy list so the config file's `autonomy.repos` applies again. */
-  resetRepoAutonomy: () => reqAction<ManagedRepos>("/managed-repos/autonomy/reset", { method: "POST" }),
+  /** `confirm` is required when YAML would turn builds on for repos that are off now (409 `would-enable-builds` otherwise). */
+  resetRepoAutonomy: (confirm = false) =>
+    reqAction<ManagedRepos>("/managed-repos/autonomy/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(confirm ? { confirm } : {}),
+    }),
   setRepoAutonomy: (repo: string, enabled: boolean) =>
     reqAction<ManagedRepos>("/managed-repos/autonomy", {
       method: "POST",

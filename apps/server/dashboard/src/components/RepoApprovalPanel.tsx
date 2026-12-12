@@ -100,6 +100,9 @@ export function RepoApprovalPanel({
 
   const gap = data.gap;
   const noAccess = new Set(data.approvedNoAccess.map((r) => r.toLowerCase()));
+  // Repos a Builds reset would switch on: in YAML autonomy.repos, off now.
+  const autonomousNow = new Set(data.autonomous.map((r) => r.toLowerCase()));
+  const buildsTurningOn = data.yamlAutonomous.filter((r) => !autonomousNow.has(r.toLowerCase()));
 
   return (
     <div className="space-y-3">
@@ -286,11 +289,15 @@ export function RepoApprovalPanel({
           title="Reset Builds to the config file?"
           body={`The dashboard's Builds list is deleted and the config file's autonomy.repos applies again: ${
             data.yamlAutonomous.length > 0 ? data.yamlAutonomous.join(", ") : "none, so no repo gets autonomous builds"
-          }. Builds still need the repo to be managed.`}
+          }.${
+            buildsTurningOn.length > 0
+              ? ` Builds turn ON for ${buildsTurningOn.join(", ")}: a ready-for-agent issue there starts a build without asking.`
+              : ""
+          } Builds still need the repo to be managed.`}
           busy={busy}
           actions={[
             { label: "Cancel", className: "btn-ghost", onClick: () => setPendingReset(null) },
-            { label: "Reset Builds to config", className: "btn-primary", onClick: () => void run(() => api.resetRepoAutonomy()) },
+            { label: "Reset Builds to config", className: "btn-primary", onClick: () => void run(() => api.resetRepoAutonomy(true)) },
           ]}
         />
       )}

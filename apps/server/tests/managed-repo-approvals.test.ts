@@ -387,10 +387,33 @@ describe("managed-repo approvals — autonomy toggle", () => {
     config(["a/one", "a/two"], ["a/one"]);
     await setRepoAutonomy(db, "a/two", true);
     expect(yamlAutonomyOverridden()).toBe(true);
-    expect(await resetAutonomyRepos(db)).toEqual({ existed: true });
+    expect(await resetAutonomyRepos(db)).toEqual({ ok: true, existed: true });
     expect(await db.getSetting(AUTONOMY_REPOS_SETTING_KEY)).toBeNull();
     expect(getAutonomyRepos()).toEqual(["a/one"]);
     expect(yamlAutonomyOverridden()).toBe(false);
+  });
+
+  it("a reset that would turn builds on needs confirm, and names the repos", async () => {
+    config(["a/one", "a/two"], ["a/one", "a/two"]);
+    await setRepoAutonomy(db, "a/one", false);
+    await setRepoAutonomy(db, "a/two", false);
+    expect(await resetAutonomyRepos(db)).toEqual({
+      ok: false,
+      status: 409,
+      error: "would-enable-builds",
+      repos: ["a/one", "a/two"],
+    });
+    expect(await db.getSetting(AUTONOMY_REPOS_SETTING_KEY)).not.toBeNull(); // nothing deleted
+    expect(isAutonomousRepo("a/one")).toBe(false);
+    expect(await resetAutonomyRepos(db, { confirm: true })).toEqual({ ok: true, existed: true });
+    expect(isAutonomousRepo("a/one")).toBe(true);
+  });
+
+  it("a reset with no stored row, or one already covering YAML in another case, needs no confirm", async () => {
+    config(["a/one"], ["a/one"]);
+    expect(await resetAutonomyRepos(db)).toEqual({ ok: true, existed: false });
+    await db.setSetting(AUTONOMY_REPOS_SETTING_KEY, { repos: ["A/One"] });
+    expect(await resetAutonomyRepos(db)).toEqual({ ok: true, existed: true });
   });
 
   it("an override of an empty YAML autonomy.repos is not reported", async () => {
