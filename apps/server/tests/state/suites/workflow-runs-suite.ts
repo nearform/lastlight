@@ -15,7 +15,7 @@ import type { StateDb } from "#src/state/db.js";
 import { makeOpSerializer } from "#src/state/client.js";
 import { run as runSql } from "#src/state/dialect.js";
 import type { ApprovalStore } from "#src/state/approval-store.js";
-import { ForeignEngineRunError, WorkflowRunStore, isOwnedRun } from "#src/state/workflow-run-store.js";
+import { ApprovalNotPendingError, ForeignEngineRunError, WorkflowRunStore, isOwnedRun } from "#src/state/workflow-run-store.js";
 import type { MakeDb, SuiteOpts } from "../store-suite.js";
 
 export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
@@ -95,6 +95,23 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         });
 
         expect(found.get("acme/widget#1")!.id).toBe(live);
+      });
+
+      it("narrows to the requested workflow names", async () => {
+        const build = await makeRun({
+          triggerId: "acme/widget#1",
+          workflowName: "build",
+          startedAt: "2026-01-01T00:00:00.000Z",
+        });
+        await makeRun({
+          triggerId: "acme/widget#1",
+          workflowName: "issue-triage",
+          startedAt: "2026-02-01T00:00:00.000Z",
+        });
+
+        const found = await db.runs.latestForTriggers(["acme/widget#1"], { workflowNames: ["build"] });
+
+        expect(found.get("acme/widget#1")!.id).toBe(build);
       });
 
       it("omits the heavy JSON columns the board never reads", async () => {
@@ -689,8 +706,12 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
     });
 
     describe("resolveGateAndResume — approve path", () => {
-      it("approves the gate and sets the run running, returning the run", async () => {
-        const runId = await makeRun({ status: "paused" });
+      it("approves the gate and enqueues the run, bumping enqueued_at but not the displayed duration (#519)", async () => {
+        // A build that paused at a gate ten minutes ago, then gets approved: the
+        // duration the dashboard shows must survive approve→admit, not recount
+        // from the approval (cliftonc #519 review).
+        const startMs = Date.now() - 600_000; // 10 min ago
+        const runId = await makeRun({ status: "paused", startedAt: new Date(startMs).toISOString() });
         const approvalId = randomUUID();
         await db.approvals.create({
           id: approvalId,
@@ -700,10 +721,17 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
           createdAt: new Date().toISOString(),
         });
 
-        const run = await db.runs.resolveGateAndResume(approvalId, "bob");
+        const result = await db.runs.resolveGateAndResume(approvalId, "bob");
 
-        expect(run!.id).toBe(runId);
-        expect(run!.status).toBe("running");
+        // ENQUEUES for the admission controller (which owns the cap and does the
+        // resume) — not a straight flip to running.
+        expect(result!.id).toBe(runId);
+        expect(result!.status).toBe("queued");
+        // The duration the dashboard renders still reflects the 10-min-ago start...
+        const displayedMs = Date.parse(result!.updatedAt) - Date.parse(result!.startedAt);
+        expect(displayedMs).toBeGreaterThanOrEqual(600_000);
+        // ...and the enqueue clock is stamped fresh so the queue TTL restarts.
+        expect(Date.parse(result!.enqueuedAt!)).toBeGreaterThan(startMs);
         const approval = await db.approvals.getById(approvalId);
         expect(approval!.status).toBe("approved");
         expect(approval!.respondedBy).toBe("bob");
@@ -726,7 +754,11 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
 
         await db.runs.resolveGateAndFail(approvalId, "carol", "plan incomplete");
 
-        await expect(db.runs.resolveGateAndResume(approvalId, "bob")).rejects.toThrow("not pending");
+        // A TYPED error, so the dispatcher distinguishes this expected race via
+        // instanceof rather than a brittle message match (#519 review).
+        await expect(db.runs.resolveGateAndResume(approvalId, "bob")).rejects.toBeInstanceOf(
+          ApprovalNotPendingError,
+        );
         expect((await db.runs.getRun(runId))!.status).toBe("failed");
         expect((await db.approvals.getById(approvalId))!.status).toBe("rejected");
       });
@@ -749,7 +781,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         await expect(db.runs.resolveGateAndFail(approvalId, "carol", "too late")).rejects.toThrow(
           "not pending",
         );
-        expect((await db.runs.getRun(runId))!.status).toBe("running");
+        expect((await db.runs.getRun(runId))!.status).toBe("queued"); // approve enqueued it
         expect((await db.approvals.getById(approvalId))!.status).toBe("approved");
       });
 
@@ -951,14 +983,35 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
     });
 
+    describe("enqueued_at — the admission clock split from started_at (#519)", () => {
+      it("createRun stamps enqueued_at for a run born queued, and leaves it unset otherwise", async () => {
+        const start = new Date(Date.now() - 120_000).toISOString();
+        const queued = await makeRun({ status: "queued", startedAt: start });
+        const running = await makeRun({ status: "running", startedAt: start });
+        // A fresh over-cap run enters the queue at its start, so the TTL clock begins there.
+        expect((await db.runs.getRun(queued))!.enqueuedAt).toBe(start);
+        // A run created running has no queue clock yet.
+        expect((await db.runs.getRun(running))!.enqueuedAt).toBeUndefined();
+      });
+    });
+
     describe("requeue — refresh a queued orphan's clock on boot", () => {
-      it("bumps started_at on a queued run so admission can promote it", async () => {
-        const stale = new Date(Date.now() - 60_000).toISOString();
-        const runId = await makeRun({ status: "queued", startedAt: stale });
+      it("bumps enqueued_at without moving the DISPLAYED duration (#519)", async () => {
+        // Regression: the dashboard shows a run's duration as (end − started_at)
+        // (WorkflowList `elapsed`, HomePage). A requeue used to re-stamp
+        // started_at, collapsing that duration toward zero. It must not.
+        const startMs = Date.now() - 3_600_000; // started an hour ago
+        const runId = await makeRun({ status: "queued", startedAt: new Date(startMs).toISOString() });
         expect(await db.runs.requeue(runId)).toBe(1);
         const r = (await db.runs.getRun(runId))!;
         expect(r.status).toBe("queued");
-        expect(Date.parse(r.startedAt)).toBeGreaterThan(Date.parse(stale));
+        // The duration the dashboard would render still reflects the real start,
+        // ~1h — not reset to ~0.
+        const displayedMs = Date.parse(r.updatedAt) - Date.parse(r.startedAt);
+        expect(displayedMs).toBeGreaterThanOrEqual(3_600_000);
+        // ...while the queue clock the TTL reads DID advance (fresh wait window),
+        // so the stable duration isn't merely "nothing changed".
+        expect(Date.parse(r.enqueuedAt!)).toBeGreaterThan(startMs);
       });
 
       it("is a CAS on status='queued' — a running run is untouched (0 rows)", async () => {
@@ -969,21 +1022,26 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
     });
 
     describe("requeueRunning — backpressure requeue on quota rejection", () => {
-      it("requeueRunning flips a running run back to queued and re-stamps the clock", async () => {
+      it("flips running→queued, stamping enqueued_at without moving the DISPLAYED duration (#519)", async () => {
         const id = "run-bp-1";
+        const startMs = Date.now() - 3_600_000; // 1h ago
         await db.runs.createRun({
           id, workflowName: "build", triggerId: "t1", owner: "o", repo: "r",
           issueNumber: 1, currentPhase: "phase_0", status: "running",
-          startedAt: new Date(Date.now() - 3_600_000).toISOString(), // 1h ago
+          startedAt: new Date(startMs).toISOString(),
         } as any);
 
-        const before = (await db.runs.getRun(id))!;
         const changed = await db.runs.requeueRunning(id);
 
         expect(changed).toBe(1);
         const after = (await db.runs.getRun(id))!;
         expect(after.status).toBe("queued");
-        expect(Date.parse(after.startedAt)).toBeGreaterThan(Date.parse(before.startedAt));
+        // A run backpressured after an hour didn't just start — the duration the
+        // dashboard renders (end − started_at) still shows ~1h, not ~0s.
+        const displayedMs = Date.parse(after.updatedAt) - Date.parse(after.startedAt);
+        expect(displayedMs).toBeGreaterThanOrEqual(3_600_000);
+        // The enqueue clock is stamped fresh (now), so the TTL window restarts.
+        expect(Date.parse(after.enqueuedAt!)).toBeGreaterThan(startMs);
       });
 
       it("requeueRunning is a no-op on a non-running run (CAS guard)", async () => {
@@ -1121,13 +1179,27 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
     });
 
     describe("listQueued", () => {
-      it("returns queued runs ordered by started_at ascending (FIFO)", async () => {
+      it("returns queued runs ordered by the enqueue clock ascending (FIFO)", async () => {
         const id1 = await makeRun({ status: "queued", startedAt: "2024-01-01T00:00:00.000Z" });
         const id2 = await makeRun({ status: "queued", startedAt: "2024-01-01T00:01:00.000Z" });
         const id3 = await makeRun({ status: "queued", startedAt: "2024-01-01T00:02:00.000Z" });
         await makeRun({ status: "running" }); // not queued — excluded
         const queued = await db.runs.listQueued();
         expect(queued.map((r) => r.id)).toEqual([id1, id2, id3]);
+      });
+
+      it("orders by the ENQUEUE clock, not the start — a requeued run sorts to the back (#519)", async () => {
+        // `admitNext` promotes `queued[0]`, so FIFO must follow when each run
+        // last ENTERED the queue, not when it first started. Run A started first
+        // but was requeued (later enqueue clock); run B started later yet queued
+        // earlier. Ordering by started_at would wrongly admit A first.
+        const a = await makeRun({
+          status: "queued", startedAt: "2024-01-01T00:00:00.000Z", enqueuedAt: "2024-01-01T00:05:00.000Z",
+        });
+        const b = await makeRun({
+          status: "queued", startedAt: "2024-01-01T00:01:00.000Z", enqueuedAt: "2024-01-01T00:02:00.000Z",
+        });
+        expect((await db.runs.listQueued()).map((r) => r.id)).toEqual([b, a]);
       });
 
       it("returns empty array when no queued runs", async () => {

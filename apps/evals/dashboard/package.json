@@ -11,12 +11,12 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.105.0",
+    "@tanstack/react-query": "^5.108.6",
     "ansi-to-html": "^0.7.2",
     "clsx": "^2.1.1",
-    "dompurify": "^3.4.17",
-    "lucide-react": "^1.64.0",
-    "marked": "^18.1.2",
+    "dompurify": "^3.5.1",
+    "lucide-react": "^1.88.0",
+    "marked": "^18.4.0",
     "prismjs": "^1.30.0",
     "react": "^19.3.1",
     "react-diff-view": "^3.3.3",
@@ -24,18 +24,18 @@
   },
   "devDependencies": {
     "lastlight-core": "workspace:*",
-    "@tailwindcss/postcss": "^4.3.3",
+    "@tailwindcss/postcss": "^4.3.5",
     "@types/dompurify": "^3.2.0",
     "@types/prismjs": "^1.26.5",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.1.2",
-    "daisyui": "^5.7.50",
-    "postcss": "^8.5.32",
-    "@types/node": "^26.6.6",
-    "tailwindcss": "^4.3.3",
+    "@vitejs/plugin-react": "^6.3.1",
+    "daisyui": "^5.8.3",
+    "postcss": "^8.5.34",
+    "@types/node": "^26.6.11",
+    "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.3.3",
-    "vitest": "^5.0.5"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   }
 }

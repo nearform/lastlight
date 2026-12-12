@@ -197,6 +197,21 @@ function noteRendered(repo: string, signature: string): void {
   if (lastRendered.get(repo) === signature) return;
   lastRendered.set(repo, signature);
   revision++;
+  for (const listener of revisionListeners) listener();
+}
+
+/** Who wants to hear that {@link revision} moved — the board streams. */
+const revisionListeners = new Set<() => void>();
+
+/**
+ * Listen for the cache revision moving: one tab's refetch found GitHub changed,
+ * so every OTHER open board should refetch too. Returns the unsubscribe.
+ */
+export function onBoardRevisionChange(listener: () => void): () => void {
+  revisionListeners.add(listener);
+  return () => {
+    revisionListeners.delete(listener);
+  };
 }
 
 /** A repo whose read failed renders as its degraded self, whatever the message. */

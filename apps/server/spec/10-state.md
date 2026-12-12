@@ -27,7 +27,7 @@ into the resume state read by every dashboard query.
 ## State tables
 
 The schema is **declared in Drizzle**, not in DDL: `src/state/schema/sqlite.ts`
-is the source of truth for sixteen tables, with `src/state/schema/pg.ts` as its
+is the source of truth for seventeen tables, with `src/state/schema/pg.ts` as its
 name-parity Postgres mirror (see "Dialect posture" below). The per-table stores
 in `src/state/*-store.ts` operate on them; `src/state/db.ts` wires the stores
 together. All rows are append-only unless marked mutable. Migrations are
@@ -75,13 +75,43 @@ CREATE TABLE IF NOT EXISTS executions (
   trigger_actor_type TEXT,              -- github | slack | cli | cron | admin | system
   cpu_seconds REAL,                     -- sandbox cgroup CPU time; NULL = not measured
   peak_memory_bytes INTEGER,            -- sandbox cgroup memory.peak (bigint on Postgres)
-  memory_limit_bytes INTEGER            -- sandbox cgroup memory.max; NULL = unlimited
+  memory_limit_bytes INTEGER,           -- sandbox cgroup memory.max; NULL = unlimited
+  transcript_path TEXT,                 -- <projectSlug>/<sessionId>.jsonl, relative to projects/
+  model TEXT                            -- provider/model the phase resolved; NULL = unknown/legacy
 );
 
 CREATE INDEX idx_executions_trigger      ON executions(trigger_type, trigger_id);
 CREATE INDEX idx_executions_skill        ON executions(skill, started_at);
 CREATE INDEX idx_executions_workflow_run ON executions(workflow_run_id, skill);
+CREATE INDEX idx_executions_session      ON executions(session_id);
+CREATE INDEX idx_executions_started_at   ON executions(started_at DESC);
 ```
+
+**The dashboard's session list is a query, not a directory walk.** The
+Sessions tab lists from `executions` (`listSessions`: one row per
+`session_id`, newest first, chat excluded, only rows with a recorded
+transcript — a NULL one would 404 when opened) and opens a transcript through the
+row's `transcript_path`, so no request path ever lists `projects/`. It used to:
+every 3 s per open tab it `readdir`+`stat`-ed every transcript and parsed
+hundreds of them, which at ~39k transcripts in ~700 project dirs pinned the
+event loop (11 s `/health`). The path is recorded with the session id
+(`recordSessionId(id, sessionId, transcriptPath)`) by every transcript writer;
+rows that predate the column are filled by a background boot pass
+(`admin/transcript-index.ts` — one async names-only listing, then batched
+UPDATEs), and a row it still cannot match stays NULL and is re-checked next
+boot — which is also how restoring archived transcripts works. A NULL row
+opened directly falls back to one `findSession` scan and writes the path back.
+`model` is recorded at `recordStart` so the list needs no transcript parse.
+
+**Writes are announced, not polled for.** `StateDb.changes` (`state/change-signal.ts`)
+is an in-process emitter: `ExecutionStore` emits `executions` and
+`WorkflowRunStore` emits `runs` after each mutating method (one list per store,
+via `emitAfter`). The dashboard's SSE streams (`admin/change-stream.ts`)
+re-read only when a topic they care about fires, debounced 250 ms, with a 25 s
+heartbeat and a 60 s safety refresh for what no write announces (a container
+dying). The signal has no payload, so it can't leak around per-caller
+visibility. Single-process only — several replicas on one Postgres would need
+LISTEN/NOTIFY; until then the safety refresh keeps them correct, just slower.
 
 **Token and resource totals.** Every roll-up — `dailyStats` / `hourlyStats`
 (the dashboard's Stats panel) and the per-run `totalTokens` on the run list —
@@ -122,12 +152,13 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   scratch TEXT,                                -- mutable phase-to-phase state (JSON)
   node_statuses TEXT,                          -- DAG node status map (JSON)
   restart_count INTEGER NOT NULL DEFAULT 0,
-  started_at TEXT NOT NULL,
+  started_at TEXT NOT NULL,                     -- the run's REAL start (durations, feedback attribution)
   updated_at TEXT NOT NULL,
   finished_at TEXT,
   triggered_by TEXT,                           -- ORIGINAL trigger's actor (joins users.login)
   trigger_actor_type TEXT,                      -- github | slack | cli | cron | admin | system
-  engine TEXT                                  -- owning workflow engine; NULL = the YAML engine
+  engine TEXT,                                 -- owning workflow engine; NULL = the YAML engine
+  enqueued_at TEXT                             -- admission queue clock; re-stamped on every enqueue, read by the TTL sweep (NULL = never queued / pre-#519)
 );
 
 CREATE INDEX idx_workflow_runs_trigger      ON workflow_runs(trigger_id, status);
@@ -327,15 +358,37 @@ created `queued` instead of `running` (the column is untyped `TEXT`, so no
 migration is needed). The admission controller promotes queued rows FIFO
 via a compare-and-set (`admitRun`: `UPDATE … WHERE id = ? AND status =
 'queued'`), so the event-driven and periodic-sweep admission paths can race
-safely — only the first writer wins a row. Queued rows older than
-`concurrency.maxQueueWaitMs` are transitioned to `cancelled` by the sweep.
+safely — only the first writer wins a row. Queued rows whose **enqueue clock**
+(`enqueued_at`, falling back to `started_at` for rows predating that column) is
+older than `concurrency.maxQueueWaitMs` are transitioned to `cancelled` by the
+sweep.
+
+**The enqueue clock is `enqueued_at`, not `started_at` (#519).** The TTL sweep
+needs a clock that restarts every time a run (re-)enters the queue, but
+`started_at` is the run's *real* start — read for dashboard durations and the
+feedback-attribution boundary (`discoverRunAnchors`). Re-stamping `started_at`
+on enqueue corrupted both: a human-gated build approved at the cap showed a
+duration counted from the approval, and its pre-gate comments fell outside the
+attribution window. So the queue clock lives in its own `enqueued_at` column; a
+requeue re-stamps only that, and `started_at` is never rewritten after creation.
+Readers that want the real start (durations, attribution, the run-list orderings)
+read `started_at`; the two that want the queue clock — the TTL sweep and the
+`listQueued` FIFO that `admitNext` consumes — read `enqueued_at` (COALESCE to
+`started_at` for pre-column rows).
 
 **Boot recovery of queued runs.** A run left `queued` when the harness died
-carries a stale `started_at` that the sweep would instantly TTL-reap. On boot,
-`resumeOrphanedWorkflows` re-stamps each queued orphan's enqueue clock
+carries a stale enqueue clock that the sweep would instantly TTL-reap. On boot,
+`resumeOrphanedWorkflows` re-stamps each queued orphan's `enqueued_at`
 (`requeue`, a CAS on `status = 'queued'`) so the admission controller promotes
 it normally instead of dropping it. (`running` orphans are re-dispatched;
 `paused` are left for the approval flow.)
+
+Every path that puts a run into the admission queue — `requeue` (re-queue an
+orphan), `requeueRunning` (k8s backpressure), and the approval enqueue — goes
+through one private `markQueued(id, fromStatus)` that always re-stamps
+`enqueued_at` (and never `started_at`). Keeping the enqueue-clock re-stamp in a
+single primitive is what stops a new queue path from forgetting it and having
+its run TTL-reaped.
 
 **Retrying a stopped run.** `restartRun` (CAS on `status IN ('failed',
 'cancelled')`) flips the row back to `running`, clears `finished_at` and the
@@ -380,6 +433,20 @@ It powers the run-detail pipeline's approval-gate nodes (status-colored, labeled
 by gate) and their read-only history (who approved / rejected, when, and any
 comment) — distinct from `GET /admin/api/approvals`, which lists only pending
 gates across all runs.
+
+Approving resolves the gate atomically (`resolveGateAndResume`): it wins the
+compare-and-set over any racing responder (a second approve, or a reject), then —
+**only while the run is still `paused`** — moves it into the admission queue,
+**re-stamping the enqueue clock** (`enqueued_at`, as `requeue` does — never
+`started_at`, so the gated build's displayed duration is unaffected) so a gate
+open past `maxQueueWaitMs` isn't expired by the TTL sweep. The **admission controller
+owns the cap and the resume**: its serialized `admitNext` promotes the run (via
+`resumeSimpleRun`) when a slot is free, so an approval can't overrun
+`maxWorkflows` (issue #519 review). A run cancelled while its approval sat pending
+(`cancelRun` leaves the approval row pending) is **not** revived; the op returns
+null and the approver is told the run is no longer active (issue #518). The
+dashboard path (`enqueuePausedRun`) enqueues the same way, after the route has
+already recorded the response.
 
 ### `cron_overrides`
 
@@ -447,6 +514,32 @@ order within a same-timestamp tie is arbitrary but **stable**, which is all
 either read needs — and a tiebreak that is merely deterministic is not enough
 here, because dropping it entirely makes `recentFailures` report 0 for an
 always-failing cron.
+
+### `harness_settings`
+
+```sql
+CREATE TABLE harness_settings (
+  key TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL,          -- JSON (jsonb on Postgres)
+  updated_at TEXT NOT NULL,
+  updated_by TEXT
+);
+```
+
+Live operator settings the dashboard writes, one JSON value per key. Mutable
+(upsert per key). Absence of a row means "use the YAML config value", and
+deleting the row is how a key goes back to YAML (`resetHarnessSetting`,
+`src/harness-settings.ts`; recorded as `harness-settings.reset`). Every key
+needs that way back, because a row otherwise silently outranks an overlay that
+is managed in git. Keys:
+
+- `managed-repos` — `{ requireApproval: boolean, approved: string[] }`, written
+  by Config → Managed repos. Once present it wins over the overlay's
+  `managedRepos` / `requireRepoApproval`; `src/managed-repos.ts` holds an
+  in-memory copy (loaded at boot, refreshed every 60 s and on every write) so
+  `isManagedRepo` stays synchronous. Boot logs a `warn` when the row overrides
+  a non-empty YAML `managedRepos` or `requireRepoApproval: true`;
+  `POST /admin/api/managed-repos/reset` deletes it.
 
 ### `workflow_overrides`
 
@@ -800,8 +893,10 @@ $STATE_DIR/agent-sessions/projects/
 
 Sanitization: slashes in the agent's cwd become dashes via
 `projectSlugForCwd()` (`src/engine/event-shim.ts`). The leading dash is
-the convention agentic-pi expects; the dashboard's `SessionReader` and
-`ChatSessionReader` scan these directories.
+the convention agentic-pi expects. The dashboard never scans these
+directories: `SessionReader` resolves a file through
+`executions.transcript_path`, and `ChatSessionReader` through the chat slug
+(`-app`) and `messaging_sessions.agent_session_id`.
 
 ### Line format
 
@@ -1072,7 +1167,7 @@ Four properties, each of which is a data-loss bug if dropped:
 - **The target must be empty** unless `--truncate` — copying into a populated
   database half-succeeds on PK collisions and leaves an interleaved mess.
 - **Coverage is checked against the schema's own exports** on every run, so a
-  sixteenth table added later fails loudly instead of being silently skipped.
+  new table added later fails loudly instead of being silently skipped.
 
 `messaging_messages.id` is the one value that does not survive: it is
 `AUTOINCREMENT` on SQLite and `GENERATED ALWAYS AS IDENTITY` on Postgres, which
@@ -1140,7 +1235,8 @@ precisely because of that.
   reason twice over: it is *also* replayed into every later prompt.
 - **`session_id` is the join key between the two stores.** Every
   `executions` row that ran an agent has one; matching the JSONL
-  filename joins them.
+  filename joins them, and `transcript_path` records where that file is so
+  the join never needs a directory walk.
 - **Append-only by default.** Only `cron_overrides` and
   `workflow_overrides` permit deletion; everything else accumulates.
   Audit trail trumps disk usage.
@@ -1194,8 +1290,10 @@ precisely because of that.
 | Slack anchors + live reaction handling | `src/engine/feedback/slack.ts` |
 | GitHub anchor discovery + batched reaction poll | `src/cron/feedback-poll.ts` |
 | JSONL writer + envelope translation | `src/engine/event-shim.ts` |
-| Sandbox session reader (dashboard) | `src/admin/SessionReader.ts` |
-| Chat session reader (dashboard, DB-backed) | `src/admin/ChatSessionReader.ts` |
+| Sandbox session reader (dashboard, DB-backed) | `src/admin/sessions.ts` |
+| Chat session reader (dashboard, DB-backed) | `src/admin/chat-session-reader.ts` |
+| Transcript-path boot backfill | `src/admin/transcript-index.ts` |
+| Write → stream change signal | `src/state/change-signal.ts`, `src/admin/change-stream.ts` |
 | Session manager (messaging) | `src/connectors/messaging/session-manager.ts` |
 
 ## Rebuild notes

@@ -101,7 +101,8 @@ authorise it.
   duplicate it and create noise. Write each phase's artifacts (plan, summary,
   verdict) to files under the issue dir on the branch (the harness links them
   from the checklist); only post a comment when a phase's prompt explicitly
-  tells you to.
+  tells you to. When your skill or prompt says your final message is the reply
+  or answer, the harness posts it — don't also post it yourself.
 
 ## Git Authentication
 

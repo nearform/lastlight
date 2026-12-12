@@ -565,6 +565,10 @@ async function runWorkflowBody(
     extraCtx?: Partial<TemplateContext>,
     opts?: ReportStepOpts,
   ): Promise<void> => {
+    // Backpressure, not a failure (see `quota` below): the run is re-queued and
+    // will post its real result, so posting a phase's `on_failure` message now
+    // would leave a second, false comment. The checklist still records the step.
+    const deferred = status === "failed" && quota.hit;
     const rendered = template
       ? renderTemplate(template, { ...ctx, phaseOutputs: outputs, ...(extraCtx || {}) }).trim()
       : "";
@@ -577,7 +581,7 @@ async function runWorkflowBody(
         await reporter.step(key, status, detail);
       }
       if (opts?.alsoNote && rendered) await reporter.note(rendered);
-    } else if (rendered) {
+    } else if (rendered && !deferred) {
       await notify(rendered);
     }
   };

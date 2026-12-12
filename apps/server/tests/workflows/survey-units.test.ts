@@ -32,7 +32,7 @@ import {
   type UnitModelCall,
   type UnitResponseRecord,
 } from "#src/workflows/handlers/survey-units.js";
-import { SessionReader } from "#src/admin/sessions.js";
+import { SessionLog } from "#src/session-log.js";
 import type { SandboxBackend } from "#src/config/config.js";
 import { installProviderOverrides } from "#src/config/provider-registry.js";
 
@@ -72,7 +72,7 @@ function unit(id: string, over: Record<string, unknown> = {}) {
     kind: "symbol",
     file: "src/a.ts",
     symbol: `fn_${id}`,
-    lines: [10, 20],
+    lines: [10, 20] satisfies [number, number],
     language: "typescript",
     families: ["contract"],
     obligationIds: [`contract-o-${id}`],
@@ -223,9 +223,16 @@ function rawLines(sessionId: string): Record<string, unknown>[] {
   throw new Error(`no session file for ${sessionId}`);
 }
 
-/** The transcript as the dashboard reads it: survey_unit calls and their results. */
-async function transcript(sessionId: string) {
-  const msgs = (await new SessionReader(join(root, "sessions")).read(sessionId)).map((m) => m.msg);
+/**
+ * The transcript as the dashboard reads it — through the `transcript_path` the
+ * ledger row recorded, which is the only way the dashboard finds it — so a
+ * survey that stopped reporting its path fails here.
+ */
+async function transcript(row: { sessionId?: string; transcriptPath?: string }) {
+  const log = new SessionLog(join(root, "sessions"));
+  const entry = row.transcriptPath ? log.entryForRelativePath(row.transcriptPath) : null;
+  if (!entry || entry.id !== row.sessionId) throw new Error(`ledger row has no usable transcript path (${row.transcriptPath})`);
+  const msgs = (await log.readNormalizedEntry(entry, { includeAgents: true, skipEmptySystem: true })).map((m) => m.msg);
   const calls = msgs.flatMap((m) =>
     ((m.tool_calls as { id: string; function: { name: string; arguments: Record<string, unknown> } }[] | undefined) ?? []),
   );
@@ -430,7 +437,7 @@ describe("survey-units — degrade, don't fail", () => {
     // whose closing message says what happened.
     expect(row).toMatchObject({ finished: true, success: true });
     expect(row?.sessionId).toBeTruthy();
-    const { msgs } = await transcript(row!.sessionId!);
+    const { msgs } = await transcript(row!);
     expect(msgs.some((m) => m.role === "assistant" && String(m.content).includes("SURVEY DEGRADED"))).toBe(true);
     expect(reporter.persisted.map((p) => p.phase)).toEqual(["survey-units"]);
     expect(reporter.steps.map((st) => st.status)).toEqual(["running", "done"]);
@@ -486,7 +493,7 @@ describe("survey-units — degrade, don't fail", () => {
     expect(outcome.status).toBe("succeeded");
     expect(call.requests).toHaveLength(0);
     expect(outcome.results[0]?.output).toMatch(/^No units to survey/);
-    const { msgs } = await transcript(row!.sessionId!);
+    const { msgs } = await transcript(row!);
     expect(msgs.some((m) => m.role === "assistant" && String(m.content).includes("No units to survey"))).toBe(true);
   });
 
@@ -504,7 +511,7 @@ describe("survey-units — transcript and ledger", () => {
     // A re-review with one new unit: two answered from the cache, one called.
     writeUnits([unit("u-001"), unit("u-002"), unit("u-003")]);
     const { row } = await runSurvey(new FakeCall(), { store: new InMemoryStateStore(RUN_ID) });
-    const { calls, results } = await transcript(row!.sessionId!);
+    const { calls, results } = await transcript(row!);
     expect(calls.every((c) => c.function.name === SURVEY_UNIT_TOOL)).toBe(true);
     expect(calls.map((c) => c.id).sort()).toEqual(["u-001-cache", "u-002-cache", "u-003-a1"]);
     expect(results.map((r) => r.tool_call_id).sort()).toEqual(calls.map((c) => c.id).sort());
@@ -517,7 +524,7 @@ describe("survey-units — transcript and ledger", () => {
     const { row } = await runSurvey(
       new FakeCall((id, attempt) => (attempt === 1 ? { text: "prose", usage: usage(0.02) } : { text: answer(id), usage: usage(0.01) })),
     );
-    const { calls, results } = await transcript(row!.sessionId!);
+    const { calls, results } = await transcript(row!);
     expect(calls.map((c) => c.id)).toEqual(["u-001-a1", "u-001-a2"]);
     expect(results.map((r) => r.content)).toEqual(["prose", answer("u-001")]);
     const raw = rawLines(row!.sessionId!);
@@ -531,7 +538,7 @@ describe("survey-units — transcript and ledger", () => {
   it("carries unitId/symbol/file/lines/model/request on each call, and that call's usage", async () => {
     writeUnits([unit("u-001")]);
     const { row } = await runSurvey(new FakeCall());
-    const { calls } = await transcript(row!.sessionId!);
+    const { calls } = await transcript(row!);
     expect(calls[0].function.arguments).toEqual({
       unitId: "u-001",
       symbol: "fn_u-001",
@@ -579,7 +586,7 @@ describe("survey-units — transcript and ledger", () => {
     expect(String((raw[0].message as { content: string }).content)).toContain("You review one unit.");
     expect(String((raw[0].message as { content: string }).content)).toContain("u-003");
     // …and a closing summary the reader can see.
-    const { msgs } = await transcript(row!.sessionId!);
+    const { msgs } = await transcript(row!);
     const last = msgs.filter((m) => m.role === "assistant").at(-1);
     expect(String(last?.content)).toMatch(/3 ok, 0 failed, 0 from cache/);
   });
@@ -623,7 +630,7 @@ describe("survey-units — transcript and ledger", () => {
     // is still the contract's (the whole request).
     expect(response("u-001").systemPromptSha256).toBe(sha(system));
     expect(response("u-001").requestSha256).toBe(sha(`${prefix}UNIT SURVEY u-001\nsource…`));
-    const { calls } = await transcript(row!.sessionId!);
+    const { calls } = await transcript(row!);
     for (const c of calls) {
       expect(String(c.function.arguments.request)).not.toContain(prefix);
       expect(String(c.function.arguments.request)).toContain("shared request prefix");
@@ -818,7 +825,7 @@ describe("survey-units — the phase deadline and cancellation", () => {
     expect(call.requests.every((r) => r.signal instanceof AbortSignal)).toBe(true);
     expect(outcome.results[0]?.output).toMatch(/SURVEY STOPPED EARLY \(phase deadline\)/);
 
-    const { calls, results } = await transcript(row!.sessionId!);
+    const { calls, results } = await transcript(row!);
     expect(calls.map((c) => c.id)).toEqual(["u-001-a1", "u-002-a1", "u-003-stopped"]);
     expect(results.find((r) => r.tool_call_id === "u-003-stopped")?.content).toBe("phase deadline");
   });

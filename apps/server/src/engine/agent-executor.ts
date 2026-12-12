@@ -410,7 +410,7 @@ export async function executeAgent(
      * onto the in-flight executions row so the dashboard can deep-link
      * the running phase to its live JSONL.
      */
-    onSessionId?: (sessionId: string) => void;
+    onSessionId?: (sessionId: string, transcriptPath?: string) => void;
     githubAccess?: GitSandboxAccess;
     /**
      * The agent phase's own `timeout_seconds`, resolved by the engine. Wins over
@@ -537,7 +537,7 @@ export async function executeCommand(
     timeoutSeconds?: number;
     /** Extra env forwarded into the command (e.g. upstream phase outputs). */
     sandboxEnv?: Record<string, string>;
-    onSessionId?: (sessionId: string) => void;
+    onSessionId?: (sessionId: string, transcriptPath?: string) => void;
     /**
      * Mirror the command output to a session jsonl (visible in the dashboard +
      * CLI). Default true. Set false for internal checks like `until_bash` that

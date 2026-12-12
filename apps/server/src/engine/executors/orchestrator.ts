@@ -40,7 +40,7 @@ import {
 import { AgenticShim } from "../event-shim.js";
 import { QuotaExceededError } from "../../sandbox/k8s/quota.js";
 import type { ResourceUsage } from "../../sandbox/resource-usage.js";
-import { projectSlugForCwd } from "../../session-log.js";
+import { projectSlugForCwd, transcriptRelativePath } from "../../session-log.js";
 import type { Span } from "@opentelemetry/api";
 import { recordError, recordExecutionMetrics, setSpanAttributes } from "../../telemetry/index.js";
 import { AgentSpanTree, recordPiEvent } from "../../telemetry/pi-events.js";
@@ -91,7 +91,8 @@ export interface SandboxRunContext {
   env: Record<string, string>;
   prePopulate?: PrePopulateSpec;
   access?: GitSandboxAccess;
-  onSessionId?: (sessionId: string) => void;
+  /** `transcriptPath` is relative to the sessions dir — see `transcriptRelativePath`. */
+  onSessionId?: (sessionId: string, transcriptPath?: string) => void;
   /**
    * The agent phase's own `timeout_seconds` (resolved by the engine and passed
    * on `AgentRunOpts.timeoutSeconds`). Wins over `sandbox.agentTimeoutSeconds`;
@@ -371,9 +372,10 @@ export async function runAgentIn(
       log.warn("Could not stage skills", { err });
     }
 
+    const projectSlug = projectSlugForCwd(prov.agentCwd);
     const shim = new AgenticShim({
       homeDir: sessionsDir,
-      projectSlug: projectSlugForCwd(prov.agentCwd),
+      projectSlug,
       model,
       initialPrompt: prompt,
       // For a fan-out branch this is the branch label, which is what makes the
@@ -411,7 +413,7 @@ export async function runAgentIn(
       }
       if (!notifiedSessionId && ctx.onSessionId && record.type === "session" && typeof record.id === "string") {
         notifiedSessionId = true;
-        ctx.onSessionId(record.id);
+        ctx.onSessionId(record.id, transcriptRelativePath(projectSlug, record.id));
       }
     };
 
@@ -509,6 +511,7 @@ export async function runAgentIn(
       acc.skills(),
       acc.toolError(),
       acc.endedOnToolCall(),
+      acc.outputCapStop(),
     );
     recordExecutionMetrics("agent", {
       "sandbox.backend": ctx.backend,
@@ -792,12 +795,13 @@ export async function runCommandIn(
         timeoutSeconds,
       });
       const durationMs = Date.now() - startTime;
+      const projectSlug = projectSlugForCwd(prov.agentCwd);
       const sessionId =
         cmdOpts.writeSession === false
           ? null
           : await writeCommandSession({
               sessionsDir,
-              projectSlug: projectSlugForCwd(prov.agentCwd),
+              projectSlug,
               model,
               phase: config.telemetry?.phaseName,
               displayPrompt,
@@ -808,7 +812,7 @@ export async function runCommandIn(
               exitCode: res.exitCode,
               durationMs,
             });
-      if (sessionId && ctx.onSessionId) ctx.onSessionId(sessionId);
+      if (sessionId && ctx.onSessionId) ctx.onSessionId(sessionId, transcriptRelativePath(projectSlug, sessionId));
       return buildCommandResult(res, durationMs, sessionId);
     }
   })();
@@ -845,12 +849,12 @@ export interface SandboxSession {
   runAgent(
     prompt: string,
     config: ExecutorConfig,
-    opts?: { onSessionId?: (id: string) => void; span?: Span },
+    opts?: { onSessionId?: (id: string, transcriptPath?: string) => void; span?: Span },
   ): Promise<ExecutionResult>;
   runCommand(
     spec: CommandSpec,
     config: ExecutorConfig,
-    opts?: CommandRunOpts & { onSessionId?: (id: string) => void },
+    opts?: CommandRunOpts & { onSessionId?: (id: string, transcriptPath?: string) => void },
   ): Promise<ExecutionResult>;
   /**
    * The shared sandbox's cumulative CPU / memory so far. On docker every turn

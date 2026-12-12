@@ -20,6 +20,7 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { workflowScopedTaskId, resolveRunBranch, artifactIssueDir, reapOnSuccess, prepopulatesSynthBranch, prepopulatesPrHeadRef } from "#src/workflows/simple.js";
+import { buildAssetIssueKey, noIssueStem, shortRunId } from "#src/state/build-assets.js";
 
 // Policy is now derived from each workflow's own YAML keys (issue #368), so
 // these are the built-in members spelled out rather than an imported Set. That
@@ -117,11 +118,17 @@ describe("artifactIssueDir", () => {
 });
 
 describe("resolveRunBranch", () => {
+  // workflowId is required by the signature but IGNORED on every issue-numbered
+  // / stored-branch / prePopulate path below (it only disambiguates the
+  // no-issue fallback). A fixed placeholder keeps those cases readable.
+  const IGNORED_ID = "00000000-1111-2222-3333-444444444444";
+
   it("derives lastlight/N-<title-slug> from the issue title on a fresh dispatch", () => {
     const { branch, prePopulateBranch } = resolveRunBranch({
       issueNumber: 3,
       issueTitle: "I want to make the todos header red",
       workflowName: "build",
+      workflowId: IGNORED_ID,
     });
     expect(branch).toBe("lastlight/3-i-want-to-make-the-todos-header-red");
     // build pre-populates, so prePopulateBranch tracks the synthesized branch.
@@ -142,6 +149,7 @@ describe("resolveRunBranch", () => {
       issueNumber: 3,
       issueTitle: "", // resume events carry no issue title
       workflowName: "build",
+      workflowId: IGNORED_ID,
     });
     expect(branch).toBe("lastlight/3-i-want-to-make-the-todos-header-red");
     expect(prePopulateBranch).toBe("lastlight/3-i-want-to-make-the-todos-header-red");
@@ -154,6 +162,7 @@ describe("resolveRunBranch", () => {
       issueNumber: 3,
       issueTitle: "",
       workflowName: "build",
+      workflowId: IGNORED_ID,
     });
     expect(branch).toBe("lastlight/3-issue-3");
   });
@@ -164,6 +173,7 @@ describe("resolveRunBranch", () => {
       issueNumber: 918,
       issueTitle: "unused when prePopulateBranch is set",
       workflowName: "pr-review",
+      workflowId: IGNORED_ID,
     });
     expect(branch).toBe("feature/some-pr-head");
     expect(prePopulateBranch).toBe("feature/some-pr-head");
@@ -175,6 +185,7 @@ describe("resolveRunBranch", () => {
       issueNumber: 3,
       issueTitle: "Make it red",
       workflowName: "build",
+      workflowId: IGNORED_ID,
     });
     expect(branch).toBe("lastlight/3-make-it-red");
   });
@@ -184,8 +195,104 @@ describe("resolveRunBranch", () => {
       issueNumber: 5,
       issueTitle: "scan request",
       workflowName: "triage",
+      workflowId: IGNORED_ID,
     });
     expect(prePopulateBranch).toBeUndefined();
+  });
+
+  it("suffixes the no-issue-number fallback with the run id so builds don't share one branch", () => {
+    // A run with no GitHub issue number (a Slack-thread build, a Jira ticket
+    // soon) used to collapse to `lastlight/build`, so a second build on a repo
+    // landed on the first's branch/PR. The run id disambiguates it, mirroring
+    // workflowScopedTaskId.
+    const { branch } = resolveRunBranch({ workflowName: "build", workflowId: "abcdef12-3456-7890-abcd-ef1234567890" });
+    expect(branch).toBe("lastlight/build-abcdef12");
+  });
+
+  it("gives two no-issue-number builds DIFFERENT branches (the collision fix)", () => {
+    const a = resolveRunBranch({ workflowName: "build", workflowId: "11111111-aaaa-bbbb-cccc-dddddddddddd" }).branch;
+    const b = resolveRunBranch({ workflowName: "build", workflowId: "22222222-aaaa-bbbb-cccc-dddddddddddd" }).branch;
+    expect(a).toBe("lastlight/build-11111111");
+    expect(b).toBe("lastlight/build-22222222");
+    expect(a).not.toBe(b);
+  });
+
+  it("ignores workflowId when an issue number is present (that branch is already unique)", () => {
+    const { branch } = resolveRunBranch({
+      issueNumber: 7,
+      issueTitle: "Make it red",
+      workflowName: "build",
+      workflowId: "99999999-aaaa-bbbb-cccc-dddddddddddd",
+    });
+    expect(branch).toBe("lastlight/7-make-it-red");
+  });
+
+  it("pins the stored branch on resume even with a workflowId (never re-suffixes a pushed name)", () => {
+    // A run that already pushed `lastlight/build-orig1234` must keep it on
+    // resume, not get a new suffix from the resuming id.
+    const { branch } = resolveRunBranch({
+      stored: { branch: "lastlight/build-orig1234" },
+      workflowName: "build",
+      workflowId: "ffffffff-aaaa-bbbb-cccc-dddddddddddd",
+    });
+    expect(branch).toBe("lastlight/build-orig1234");
+  });
+
+  it("falls back to the run-id branch on resume when a legacy row stored no branch", () => {
+    // The only case where the resume-path workflowId matters: a pre-fix row that
+    // never persisted a branch. With no stored branch to pin, it disambiguates
+    // with the run id exactly as a fresh run would — not the bare `lastlight/build`.
+    const { branch } = resolveRunBranch({
+      stored: {},
+      workflowName: "build",
+      workflowId: "legacy12-0000-0000-0000-000000000000",
+    });
+    expect(branch).toBe("lastlight/build-legacy12");
+  });
+});
+
+describe("run-identity consistency — no-issue derivations must not drift (#501)", () => {
+  // The branch-collision bug was one run-naming derivation (the branch) dropping
+  // the run-id disambiguator while the others (taskId, asset key) kept it. This
+  // locks all three together: a no-issue run's taskId, asset key AND branch must
+  // each be run-unique, so if any one later forgets the suffix, this fails.
+  // When §6 keys these on a stable subject ref instead, re-parameterize this to
+  // vary the subject rather than the run id (same-subject re-triggers then share).
+  const derive = (id: string) => ({
+    task: workflowScopedTaskId("acme/widget", undefined, "build", id),
+    asset: buildAssetIssueKey("build", undefined, id),
+    branch: resolveRunBranch({ workflowName: "build", workflowId: id }).branch,
+  });
+
+  it("gives two no-issue runs a distinct taskId, asset key, AND branch", () => {
+    const a = derive("aaaaaaaa-1111-2222-3333-444444444444");
+    const b = derive("bbbbbbbb-1111-2222-3333-444444444444");
+    expect(a.task).not.toBe(b.task);
+    expect(a.asset).not.toBe(b.asset);
+    expect(a.branch).not.toBe(b.branch); // the derivation that regressed
+  });
+
+  it("derives all three from the SAME run-id slice, not just distinct values", () => {
+    // Distinctness alone would still pass if one derivation used a different
+    // slice (e.g. slice(0,4)); pin that taskId, asset key AND branch all carry
+    // the one shared `shortRunId` token, so they can't diverge on the token itself.
+    const id = "abcdef12-3456-7890-abcd-ef1234567890";
+    const slice = shortRunId(id);
+    const d = derive(id);
+    expect(d.task).toContain(slice);
+    expect(d.asset).toContain(slice);
+    expect(d.branch).toContain(slice);
+  });
+
+  it("builds the branch and the asset key from the ONE shared no-issue stem", () => {
+    // Stronger than the slice check: the branch suffix IS the asset key, because
+    // `resolveRunBranch` and `buildAssetIssueKey` both call `noIssueStem`. A
+    // future edit to one stem that forgets the other (the drift the extraction
+    // closes) breaks this, not just the distinctness above.
+    const id = "abcdef12-3456-7890-abcd-ef1234567890";
+    const d = derive(id);
+    expect(d.asset).toBe(noIssueStem("build", id));
+    expect(d.branch).toBe(`lastlight/${d.asset}`);
   });
 });
 

@@ -36,6 +36,27 @@
       "when": 1791613889809,
       "tag": "0004_adorable_puck",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796281421715,
+      "tag": "0005_cynical_whistler",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796557308673,
+      "tag": "0006_smart_chronomancer",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796916074539,
+      "tag": "0007_flippant_slipstream",
+      "breakpoints": true
     }
   ]
 }

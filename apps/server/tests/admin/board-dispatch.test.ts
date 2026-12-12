@@ -101,6 +101,7 @@ function fakeGithub(over: { labels?: string[]; isPr?: boolean; throws?: boolean 
             title: "Add a retry button",
             url: `https://github.com/${owner}/${repo}/issues/${ISSUE}`,
             author: "maintainer",
+            body: "",
             createdAt: "2026-09-01T00:00:00.000Z",
             updatedAt: "2026-09-01T00:00:00.000Z",
             linkedPrs: [],
@@ -116,7 +117,7 @@ function fakeGithub(over: { labels?: string[]; isPr?: boolean; throws?: boolean 
 }
 
 function makeApp(over: Partial<AdminConfig> = {}) {
-  const dispatchWorkflow = vi.fn(async () => ({ success: true }));
+  const dispatchWorkflow = vi.fn(async (_workflow: string, _context: Record<string, unknown>) => ({ success: true }));
   const app = createAdminRoutes(db, {} as unknown as SessionReader, {} as unknown as SessionReader, {
     stateDir: "/tmp",
     sessionsDir: "/tmp/sessions",

@@ -6,6 +6,7 @@ import { changes, dayBucket, hourBucket, likeEscape, rows, run, sumTrue } from "
 import type { TriggerActorType } from "./user-store.js";
 import { normalizeRepoRef, qualifiedRepoSql } from "./repo-ref.js";
 import { RESOURCE_USAGE_STOP_REASON } from "../sandbox/resource-usage.js";
+import { emitAfter, type ChangeSignal } from "./change-signal.js";
 
 export interface ExecutionRecord {
   id: string;
@@ -60,6 +61,16 @@ export interface ExecutionRecord {
   peakMemoryBytes?: number;
   /** Sandbox memory limit in bytes (cgroup `memory.max`); absent when unlimited. */
   memoryLimitBytes?: number;
+  /**
+   * The transcript's path relative to the sessions dir
+   * (`<projectSlug>/<sessionId>.jsonl`). Recorded with the session id so a
+   * session resolves to its file without scanning the transcript tree. Absent
+   * on rows written before the column existed, until the boot backfill
+   * (`admin/transcript-index.ts`) indexes them.
+   */
+  transcriptPath?: string;
+  /** The model the phase ran on, as resolved before it started. */
+  model?: string;
   /**
    * Which agentic-pi extensions (file-search / github / web-search) were active
    * for this execution. A real JSON column, so this travels as an OBJECT in
@@ -149,6 +160,8 @@ const executionColumns = ({ executions }: StateTables) => ({
   cpuSeconds: executions.cpuSeconds,
   peakMemoryBytes: executions.peakMemoryBytes,
   memoryLimitBytes: executions.memoryLimitBytes,
+  transcriptPath: executions.transcriptPath,
+  model: executions.model,
   extensionStatus: executions.extensionStatus,
   skillsStatus: executions.skillsStatus,
   workflowRunId: executions.workflowRunId,
@@ -216,6 +229,8 @@ const executionColumnsSql = ({ executions }: StateTables): SQL => sql`
   ${executions.cpuSeconds}               AS "cpuSeconds",
   ${executions.peakMemoryBytes}          AS "peakMemoryBytes",
   ${executions.memoryLimitBytes}         AS "memoryLimitBytes",
+  ${executions.transcriptPath}           AS "transcriptPath",
+  ${executions.model}                    AS "model",
   ${executions.extensionStatus}          AS "extensionStatus",
   ${executions.skillsStatus}             AS "skillsStatus",
   ${executions.workflowRunId}            AS "workflowRunId"
@@ -274,6 +289,8 @@ function mapExecutionRow(r: Record<string, unknown>): ExecutionRecord {
     cpuSeconds: nul<number>(r.cpuSeconds),
     peakMemoryBytes: nul<number>(r.peakMemoryBytes),
     memoryLimitBytes: nul<number>(r.memoryLimitBytes),
+    transcriptPath: nul<string>(r.transcriptPath),
+    model: nul<string>(r.model),
     extensionStatus: parseStatusJson<ExtensionStatusMap>(r.extensionStatus),
     skillsStatus: parseStatusJson<SkillsStatus>(r.skillsStatus),
     workflowRunId: nul<string>(r.workflowRunId),
@@ -353,7 +370,7 @@ export const isWork = ({ executions }: StateTables): SQL =>
 const NO_OUTCOMES: ExecutionOutcomeCounts = { succeeded: 0, skipped: 0, deferred: 0, failed: 0 };
 
 /** One aggregated chat thread — the shape both thread reads return. */
-interface ChatThreadSummary {
+export interface ChatThreadSummary {
   triggerId: string;
   agentSessionId: string | null;
   platform: string | null;
@@ -390,6 +407,68 @@ type BucketStats = ExecutionOutcomeCounts & {
   peakMemoryBytes: number;
 };
 
+/**
+ * What the dashboard's session list needs about one session, read off the
+ * ledger row that recorded it. See {@link ExecutionStore.listSessions}.
+ */
+export interface SessionSummary {
+  sessionId: string;
+  skill: string;
+  /** `owner/repo`, or null for a repo-less row. */
+  repo: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  success: boolean | null;
+  turns: number | null;
+  model: string | null;
+  /** Relative to the sessions dir; null until recorded or backfilled. */
+  transcriptPath: string | null;
+  /** The head of the phase's final output — the list shows a one-line preview. */
+  outputSnippet: string | null;
+}
+
+/** How much of `output_text` a list row carries. */
+const OUTPUT_SNIPPET_CHARS = 300;
+
+const sessionSummaryColumns = (t: StateTables) => ({
+  sessionId: t.executions.sessionId,
+  skill: t.executions.skill,
+  repo: sql<string | null>`${qualifiedRepoOrNull(t)}`,
+  startedAt: t.executions.startedAt,
+  finishedAt: t.executions.finishedAt,
+  success: t.executions.success,
+  turns: t.executions.turns,
+  model: t.executions.model,
+  transcriptPath: t.executions.transcriptPath,
+  outputSnippet: sql<string | null>`substr(${t.executions.outputText}, 1, ${OUTPUT_SNIPPET_CHARS})`,
+});
+
+function toSessionSummary(r: {
+  sessionId: string | null;
+  skill: string;
+  repo: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  success: boolean | null;
+  turns: number | null;
+  model: string | null;
+  transcriptPath: string | null;
+  outputSnippet: string | null;
+}): SessionSummary {
+  return {
+    sessionId: r.sessionId!,
+    skill: r.skill,
+    repo: r.repo ?? null,
+    startedAt: r.startedAt,
+    finishedAt: r.finishedAt ?? null,
+    success: r.success === null || r.success === undefined ? null : Boolean(r.success),
+    turns: r.turns ?? null,
+    model: r.model ?? null,
+    transcriptPath: r.transcriptPath ?? null,
+    outputSnippet: r.outputSnippet ?? null,
+  };
+}
+
 export class ExecutionStore {
   /**
    * Table objects for THIS client's dialect. Every method destructures what it
@@ -398,8 +477,21 @@ export class ExecutionStore {
    */
   private readonly t: StateTables;
 
-  constructor(private client: StateClient) {
+  constructor(private client: StateClient, signal?: ChangeSignal) {
     this.t = tablesOf(client);
+    // Every write that changes what the session list or the board shows.
+    if (signal) {
+      emitAfter(this, [
+        "recordStart",
+        "recordSessionId",
+        "recordFinish",
+        "recordSkippedPhase",
+        "markStaleAsFailed",
+        "markAllStaleForTrigger",
+        "markLatestAsFailed",
+        "setTranscriptPath",
+      ], signal, "executions");
+    }
   }
 
   /**
@@ -428,6 +520,7 @@ export class ExecutionStore {
       workflowRunId: record.workflowRunId ?? null,
       triggeredBy: record.triggeredBy ?? null,
       triggerActorType: record.triggerActorType ?? null,
+      model: record.model ?? null,
     });
   }
 
@@ -436,9 +529,96 @@ export class ExecutionStore {
    * the stream-json `system/init` line. Lets the dashboard surface the live
    * session log for an in-flight phase, not just for completed ones.
    */
-  async recordSessionId(id: string, sessionId: string): Promise<void> {
+  async recordSessionId(id: string, sessionId: string, transcriptPath?: string): Promise<void> {
     const { executions } = this.t;
-    await this.client.update(executions).set({ sessionId }).where(eq(executions.id, id));
+    await this.client
+      .update(executions)
+      .set({ sessionId, ...(transcriptPath ? { transcriptPath } : {}) })
+      .where(eq(executions.id, id));
+  }
+
+  /**
+   * Record where a session's transcript lives on every row that carries it.
+   * The boot backfill and the dashboard's legacy fallback use this for rows
+   * written before `transcript_path` existed.
+   */
+  async setTranscriptPath(sessionId: string, transcriptPath: string): Promise<void> {
+    const { executions } = this.t;
+    await this.client
+      .update(executions)
+      .set({ transcriptPath })
+      .where(eq(executions.sessionId, sessionId));
+  }
+
+  /**
+   * Sessions whose transcript location is not yet recorded — what the boot
+   * backfill (`admin/transcript-index.ts`) has left to index. Chat is excluded:
+   * its transcripts resolve through the messaging tables instead.
+   */
+  async sessionIdsMissingTranscriptPath(): Promise<string[]> {
+    const { executions } = this.t;
+    const found = await this.client
+      .selectDistinct({ sessionId: executions.sessionId })
+      .from(executions)
+      .where(and(
+        isNotNull(executions.sessionId),
+        isNull(executions.transcriptPath),
+        sql`${executions.skill} <> 'chat'`,
+      ));
+    return found.map((r) => r.sessionId).filter((s): s is string => !!s);
+  }
+
+  /**
+   * The dashboard session list, newest first — one entry per session, read
+   * straight off the ledger (an indexed range scan) instead of walking the
+   * transcript tree. Chat threads are listed by `listChatThreads`.
+   */
+  async listSessions(limit: number): Promise<SessionSummary[]> {
+    const { executions } = this.t;
+    const seen = new Set<string>();
+    const out: SessionSummary[] = [];
+    // A session written by several rows (a resumed phase) collapses to its
+    // newest, so `limit` rows can hold fewer than `limit` sessions. Page down
+    // the started_at index until the list is full or the ledger runs out —
+    // usually one page.
+    //
+    // Only rows with a recorded transcript are listed: a row whose file was
+    // never found (deleted, or archived) would 404 when opened. Pre-column rows
+    // gain their path from the boot backfill (`admin/transcript-index.ts`).
+    const page = Math.max(limit * 2, 50);
+    for (let offset = 0; out.length < limit; offset += page) {
+      const found = await this.client
+        .select(sessionSummaryColumns(this.t))
+        .from(executions)
+        .where(and(
+          isNotNull(executions.sessionId),
+          isNotNull(executions.transcriptPath),
+          sql`${executions.skill} <> 'chat'`,
+        ))
+        .orderBy(desc(executions.startedAt), desc(executions.id))
+        .limit(page)
+        .offset(offset);
+      for (const r of found) {
+        if (seen.has(r.sessionId!)) continue;
+        seen.add(r.sessionId!);
+        out.push(toSessionSummary(r));
+        if (out.length >= limit) break;
+      }
+      if (found.length < page) break;
+    }
+    return out;
+  }
+
+  /** One session's ledger summary (its newest row), or null. Indexed lookup. */
+  async sessionById(sessionId: string): Promise<SessionSummary | null> {
+    const { executions } = this.t;
+    const [row] = await this.client
+      .select(sessionSummaryColumns(this.t))
+      .from(executions)
+      .where(eq(executions.sessionId, sessionId))
+      .orderBy(desc(executions.startedAt), desc(executions.id))
+      .limit(1);
+    return row ? toSessionSummary(row) : null;
   }
 
   /**
@@ -700,26 +880,6 @@ export class ExecutionStore {
     `,
     );
     return results[0] ?? null;
-  }
-
-  /**
-   * The repo a sandbox session ran against, resolved from the `executions`
-   * ledger by its `session_id` (issue #169).
-   *
-   * The fs-backed {@link SessionReader} reads jsonl envelopes that carry no
-   * repo of their own, so this is the lookup that lets the dashboard filter the
-   * session list by the same allowed-repo set as everything else. Returns null
-   * for a session we have no execution row for — those stay visible.
-   */
-  async repoForSessionId(sessionId: string): Promise<string | null> {
-    const { executions } = this.t;
-    const [row] = await this.client
-      .select({ repo: sql<string | null>`${qualifiedRepoOrNull(this.t)}` })
-      .from(executions)
-      .where(and(eq(executions.sessionId, sessionId), isNotNull(executions.repo)))
-      .orderBy(desc(executions.startedAt))
-      .limit(1);
-    return row?.repo ?? null;
   }
 
   /** Check if a skill is currently running for a given trigger */

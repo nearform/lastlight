@@ -1,4 +1,5 @@
 import { drizzle } from "drizzle-orm/libsql";
+import { ChangeSignal } from "./change-signal.js";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { eq } from "drizzle-orm";
 import { fileURLToPath } from "node:url";
@@ -33,6 +34,7 @@ export type { WorkflowApproval } from "./approval-store.js";
 export type { WorkflowRun, PhaseHistoryEntry, PhaseMarker } from "./workflow-run-store.js";
 export {
   ForeignEngineRunError,
+  ApprovalNotPendingError,
   KNOWN_RUN_ENGINES,
   foreignEngineMessage,
   isOwnedRun,
@@ -113,6 +115,13 @@ export interface WorkflowOverride {
   updatedBy: string | null;
 }
 
+/** One `harness_settings` row: a live operator setting the dashboard wrote. */
+export interface HarnessSetting<T> {
+  value: T;
+  updatedAt: string;
+  updatedBy: string | null;
+}
+
 /**
  * Lightweight SQLite state for operational tracking.
  * NOT for conversation history — only execution logs and rate limits.
@@ -165,6 +174,12 @@ export class StateDb {
    */
   private readonly t: StateTables;
 
+  /**
+   * Emitted after every write the dashboard's live views care about — the
+   * session list (`executions`) and the board (`runs`). See `change-signal.ts`.
+   */
+  readonly changes = new ChangeSignal();
+
   private constructor(
     private readonly _client: StateClient,
     private readonly _dialect: Dialect,
@@ -177,9 +192,9 @@ export class StateDb {
     // ops racing TeamStore's four on this same client — see makeOpSerializer.
     const serialize = makeOpSerializer();
 
-    this.executions = new ExecutionStore(_client);
+    this.executions = new ExecutionStore(_client, this.changes);
     this.approvals = new ApprovalStore(_client);
-    this.runs = new WorkflowRunStore(_client, { approvals: this.approvals, serialize });
+    this.runs = new WorkflowRunStore(_client, { approvals: this.approvals, serialize, signal: this.changes });
     this.users = new UserStore(_client);
     this.teams = new TeamStore(_client, { serialize });
     this.feedback = new FeedbackStore(_client);
@@ -378,6 +393,42 @@ export class StateDb {
         target: workflowOverrides.name,
         set: { enabled, updatedAt: now, updatedBy: updatedBy ?? null },
       });
+  }
+
+  // ── Harness settings (live operator settings, key → JSON) ──────
+
+  /** The stored value for `key`, or null when none was ever written. */
+  async getSetting<T>(key: string): Promise<HarnessSetting<T> | null> {
+    const { harnessSettings } = this.t;
+    const [row] = await this._client
+      .select()
+      .from(harnessSettings)
+      .where(eq(harnessSettings.key, key))
+      .limit(1);
+    return row ? { value: row.value as T, updatedAt: row.updatedAt, updatedBy: row.updatedBy ?? null } : null;
+  }
+
+  /** Upsert `key` → `value` (replaces the whole value). */
+  async setSetting(key: string, value: unknown, updatedBy?: string): Promise<void> {
+    const { harnessSettings } = this.t;
+    const now = new Date().toISOString();
+    await this._client
+      .insert(harnessSettings)
+      .values({ key, value, updatedAt: now, updatedBy: updatedBy ?? null })
+      .onConflictDoUpdate({
+        target: harnessSettings.key,
+        set: { value, updatedAt: now, updatedBy: updatedBy ?? null },
+      });
+  }
+
+  /** Delete `key`'s row; true when there was one. The YAML value applies again. */
+  async deleteSetting(key: string): Promise<boolean> {
+    const { harnessSettings } = this.t;
+    const rows = await this._client
+      .delete(harnessSettings)
+      .where(eq(harnessSettings.key, key))
+      .returning({ key: harnessSettings.key });
+    return rows.length > 0;
   }
 
   /**

@@ -99,11 +99,20 @@ export const executions = sqliteTable(
     cpuSeconds: real("cpu_seconds"),
     peakMemoryBytes: integer("peak_memory_bytes"),
     memoryLimitBytes: integer("memory_limit_bytes"),
+    // The transcript's location relative to the sessions dir
+    // (`<projectSlug>/<sessionId>.jsonl`), recorded when the session id is, so
+    // the dashboard never has to scan the transcript tree to find one. NULL on
+    // rows written before it existed until the boot backfill indexes them.
+    transcriptPath: text("transcript_path"),
+    // The model the phase ran on, resolved before it started.
+    model: text("model"),
   },
   (t) => [
     index("idx_executions_trigger").on(t.triggerType, t.triggerId),
     index("idx_executions_skill").on(t.skill, t.startedAt),
     index("idx_executions_workflow_run").on(t.workflowRunId, t.skill),
+    index("idx_executions_session").on(t.sessionId),
+    index("idx_executions_started_at").on(sql`${t.startedAt} DESC`),
   ],
 );
 
@@ -150,6 +159,14 @@ export const workflowRuns = sqliteTable(
     // (`KNOWN_RUN_ENGINES`), so an older image rolled back over a newer
     // engine's runs leaves them alone instead of re-running them.
     engine: text("engine"),
+    // The admission queue clock (#519): when this run last entered the `queued`
+    // state, re-stamped on every enqueue so the TTL sweep gives a freshly-queued
+    // run a full `maxQueueWaitMs` window. Split from `started_at` so a requeue
+    // (retry, k8s backpressure, approval-at-cap) no longer corrupts the run's
+    // real start time, which drives durations and feedback attribution. NULL for
+    // a run that never queued, and for rows predating this column — readers fall
+    // back to `started_at`, which is exactly the pre-split behaviour.
+    enqueuedAt: text("enqueued_at"),
   },
   (t) => [
     index("idx_workflow_runs_trigger").on(t.triggerId, t.status),
@@ -453,6 +470,18 @@ export const githubVisibilitySync = sqliteTable("github_visibility_sync", {
   syncedAt: text("synced_at").notNull(),
   status: text("status").notNull(),
   detail: text("detail"),
+});
+
+/**
+ * Operator settings the dashboard changes live, one JSON value per key. First
+ * user: `managed-repos` (approved list + requireApproval flag, see
+ * src/managed-repos.ts). A missing row means "use the YAML config value".
+ */
+export const harnessSettings = sqliteTable("harness_settings", {
+  key: text("key").primaryKey(),
+  value: text("value", { mode: "json" }).$type<unknown>().notNull(),
+  updatedAt: text("updated_at").notNull(),
+  updatedBy: text("updated_by"),
 });
 
 /**

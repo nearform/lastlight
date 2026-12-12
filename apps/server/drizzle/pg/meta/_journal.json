@@ -29,6 +29,27 @@
       "when": 1791613890411,
       "tag": "0003_needy_obadiah_stane",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796281422827,
+      "tag": "0004_colorful_speed",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796557309364,
+      "tag": "0005_strong_stature",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796916075119,
+      "tag": "0006_brown_switch",
+      "breakpoints": true
     }
   ]
 }

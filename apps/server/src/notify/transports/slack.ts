@@ -53,10 +53,11 @@ export class SlackTransport implements NotifierTransport {
     }
   }
 
-  async note(markdown: string): Promise<void> {
+  async note(markdown: string): Promise<string | void> {
     const { slack, channel, thread } = this.deps;
     const ts = await slack.sendMessage(channel, thread, markdown);
     if (typeof ts === "string") this.deps.onPost?.(ts);
+    return typeof ts === "string" ? ts : undefined;
   }
 
   async noteApproval(markdown: string, meta: ApprovalNoteMeta): Promise<void> {

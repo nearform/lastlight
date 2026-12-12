@@ -1,0 +1,63 @@
+import { describe, it, expect } from "vitest";
+import { runSubject, type SubjectFields } from "#src/notify/run-subject.js";
+
+const NONE: SubjectFields = {
+  owner: "acme",
+  repo: "widgets",
+  issueNumber: undefined,
+  triggerId: undefined,
+  channelId: undefined,
+  threadId: undefined,
+};
+const THREAD = { channelId: "C1", threadId: "111.222" };
+
+describe("runSubject — what the context identifies", () => {
+  it("nothing", () => {
+    expect(runSubject(NONE)).toEqual({});
+  });
+
+  it("a GitHub issue or PR, by its number", () => {
+    expect(runSubject({ ...NONE, issueNumber: 42, triggerId: "acme/widgets#42" })).toEqual({
+      github: { owner: "acme", repo: "widgets", number: 42 },
+    });
+  });
+
+  it("keeps a number of 0 as given (the resolver decides what it's good for)", () => {
+    expect(runSubject({ ...NONE, issueNumber: 0 }).github?.number).toBe(0);
+  });
+
+  it("no GitHub subject for a non-number (e.g. a string from an untyped context)", () => {
+    expect(runSubject({ ...NONE, issueNumber: "42" }).github).toBeUndefined();
+  });
+
+  it("a Slack thread that came with a slack: trigger", () => {
+    expect(runSubject({ ...NONE, ...THREAD, triggerId: "slack:T1:C1:111.222" })).toEqual({
+      slackThread: { channel: "C1", thread: "111.222", viaSlackTrigger: true },
+    });
+  });
+
+  it("a Slack thread without one", () => {
+    expect(runSubject({ ...NONE, ...THREAD, triggerId: "acme/widgets#42" }).slackThread?.viaSlackTrigger).toBe(false);
+    expect(runSubject({ ...NONE, ...THREAD }).slackThread?.viaSlackTrigger).toBe(false);
+  });
+
+  it("no Slack thread without both a channel and a thread", () => {
+    expect(runSubject({ ...NONE, channelId: "C1", triggerId: "slack:T1:C1:111.222" }).slackThread).toBeUndefined();
+    expect(runSubject({ ...NONE, threadId: "111.222" }).slackThread).toBeUndefined();
+  });
+
+  it("both at once", () => {
+    expect(runSubject({ ...NONE, ...THREAD, issueNumber: 42, triggerId: "slack:T1:C1:111.222" })).toEqual({
+      github: { owner: "acme", repo: "widgets", number: 42 },
+      slackThread: { channel: "C1", thread: "111.222", viaSlackTrigger: true },
+    });
+  });
+
+  it("an empty owner/repo when the context has none (a Slack run with no repo)", () => {
+    expect(runSubject({ ...NONE, owner: undefined, repo: undefined, issueNumber: 7 }).github).toEqual({
+      owner: "",
+      repo: "",
+      number: 7,
+    });
+  });
+});

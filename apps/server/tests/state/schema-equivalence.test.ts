@@ -28,12 +28,15 @@ import * as sqliteSchema from "#src/state/schema/sqlite.js";
 const MIGRATIONS_FOLDER = fileURLToPath(new URL("../../drizzle/sqlite", import.meta.url));
 /**
  * Migrations in `drizzle/sqlite`: the baseline, the #279 repo-ref backfill, the
- * #206 `activity_log` table, and the sandbox resource-usage columns. Bump it
+ * #206 `activity_log` table, the sandbox resource-usage columns, the run
+ * `engine` column, the session-index columns (`transcript_path`, `model`)
+ * with their indexes, the #519 `enqueued_at` admission-clock column, and the
+ * `harness_settings` table. Bump it
  * when one is added — deliberately not derived from the journal, so a migration
  * that fails to record itself shows up here as a diff rather than agreeing with
  * whatever happened.
  */
-const MIGRATION_COUNT = 5;
+const MIGRATION_COUNT = 8;
 
 const LEGACY_SCHEMA = readFileSync(
   fileURLToPath(new URL("./fixtures/legacy-schema.sql", import.meta.url)),
@@ -55,7 +58,7 @@ const LEGACY_TABLES = [...LEGACY_SCHEMA.matchAll(/CREATE TABLE (?:IF NOT EXISTS 
  * `schema/sqlite.ts` declares**, no more and no less. A hand-maintained list
  * could only ever restate itself.
  */
-const DECLARED_TABLES = Object.values(sqliteSchema)
+const DECLARED_TABLES = Object.values<unknown>(sqliteSchema)
   .filter((v): v is SQLiteTable => is(v, SQLiteTable))
   .map((t) => getTableName(t))
   .sort();

@@ -57,8 +57,20 @@ import {
   getInstallationRepoBreakdown,
   getInstallationRepos,
   getInstallationReposRefreshedAt,
+  getInstallationDiscoveryFailures,
+  getRepoApprovalState,
   isManagedRepo,
+  REPO_APPROVAL_SETTING_KEY,
+  sameRepo,
 } from "../managed-repos.js";
+import {
+  approveRepos,
+  removeRepos,
+  resetRepoApproval,
+  setRequireApproval,
+  type ApprovalResult,
+  type WhenEmpty,
+} from "../managed-repo-approvals.js";
 import {
   getInstallationDirectory,
   installationSettingsUrl,
@@ -187,8 +199,9 @@ import {
 import { issueTriggerId } from "../engine/build-decisions.js";
 import { applyBuildDispatchGate } from "../engine/build-gate.js";
 import { buildBoard, type BoardStage, type BoardDegradation } from "./board.js";
-import { getBoardItems, invalidateBoard, BOARD_TTL_MS } from "./board-cache.js";
-import { boardSignature, BOARD_TICK_MS, BOARD_HEARTBEAT_MS } from "./board-stream.js";
+import { getBoardItems, invalidateBoard, onBoardRevisionChange, BOARD_TTL_MS } from "./board-cache.js";
+import { boardSignature, BOARD_HEARTBEAT_MS } from "./board-stream.js";
+import { runChangeDrivenStream } from "./change-stream.js";
 import { reapSandboxWorkspace } from "../sandbox/reap.js";
 import { artifactStore } from "../sandbox/artifact-store.js";
 import { reclaimSandbox } from "../sandbox/k8s/reclaim.js";
@@ -308,8 +321,20 @@ export interface AdminConfig {
   builtInRoot?: string;
   /** Active deployment overlay root (`$LASTLIGHT_OVERLAY_DIR`), if any. */
   overlayDir?: string;
-  /** Optional callback to actively resume a paused workflow after dashboard approval */
-  resumeWorkflow?: (workflowRun: WorkflowRun, sender: string) => Promise<void>;
+  /**
+   * Optional callback to resume a paused workflow after dashboard approval.
+   * Returns how it went, so the route can tell the operator the real reason
+   * rather than always reporting success — and distinct causes stay distinct
+   * (an operator told "no longer active" when the cause is config can't act on
+   * it): `resumed` (running now), `queued` (admitted, waiting on a slot),
+   * `inactive` (the run was no longer paused — nothing resumed), or
+   * `unavailable` (the GitHub App isn't configured, so the run stays paused).
+   * The route adds `error` when the callback itself throws.
+   */
+  resumeWorkflow?: (
+    workflowRun: WorkflowRun,
+    sender: string,
+  ) => Promise<"resumed" | "queued" | "inactive" | "unavailable">;
   /**
    * Optional callback to retry a FAILED workflow run, resuming from the phase
    * that failed with the same context (ledger-driven). Wired in `src/index.ts`;
@@ -401,14 +426,23 @@ export interface AdminConfig {
  * they keep a non-zero count and remain visible.
  */
 function hasContent(meta: SessionMeta): boolean {
+  // A ledger-backed session (it knows `running`) always has a transcript —
+  // every row with a session id wrote one — and a command phase legitimately
+  // runs zero turns, so its turn count is no measure of content.
+  if (meta.running !== undefined) return true;
   return meta.message_count > 0;
 }
 
 function isSessionLive(meta: SessionMeta, liveTaskIds: Set<string | null>): boolean {
-  // Stale sessions are never live, regardless of containers.
+  // The ledger knows outright: a finished phase is not live, whatever its age.
+  if (meta.running === false) return false;
+  // A ledger-backed session with `running: true` is mid-phase, however long
+  // the phase has been going — its last_message_at is the (still null) finish
+  // time, so the recency guard below would wrongly retire a long phase at 5 min.
+  // Stale sessions from a source that can't say are never live.
   const lastActivity = meta.last_message_at ?? meta.started_at;
   const fiveMinAgo = Date.now() / 1000 - 300;
-  if (lastActivity < fiveMinAgo) return false;
+  if (meta.running !== true && lastActivity < fiveMinAgo) return false;
 
   // Fallback-named sessions encode their taskId as `exec-<taskId>`, and that
   // taskId is exactly what listRunningContainers parses from the sandbox
@@ -430,66 +464,55 @@ function isSessionLive(meta: SessionMeta, liveTaskIds: Set<string | null>): bool
  * "Sessions" tab (sandbox-scoped reader at `/sessions`) and the chat tab
  * (in-process Agent SDK runs at `/chat-sessions`).
  */
-function mountSessionRoutes(app: Hono, sessions: SessionSource, prefix: string): void {
-  // Session list — enriched with live container status
-  app.get(`${prefix}`, async (c) => {
-    const limit = Number(c.req.query("limit") ?? 200);
-    const allIds = await sessions.listSessionIds();
-    const [metas, containers] = await Promise.all([
-      Promise.all(allIds.slice(0, limit * 2).map((id) => sessions.getSessionMeta(id))),
-      listRunningContainers(),
-    ]);
+function mountSessionRoutes(
+  app: Hono,
+  sessions: SessionSource,
+  prefix: string,
+  subscribe: (listener: () => void) => () => void,
+): void {
+  /** The list as rendered: one source query plus `docker ps`, no file reads. */
+  const snapshot = async (limit: number) => {
+    // Over-fetch the candidate pool, as the scan-based list did: the chat source
+    // orders by last activity while the list sorts by start, so a pool of
+    // exactly `limit` could drop a recently-started but quiet thread.
+    const [metas, containers] = await Promise.all([sessions.listSessions(limit * 2), listRunningContainers()]);
     const liveTaskIds = new Set(containers.map((c) => c.taskId).filter(Boolean));
     const valid = metas
-      .filter((m): m is SessionMeta => m !== null)
       .filter(hasContent)
       .sort((a, b) => b.started_at - a.started_at)
       .slice(0, limit)
       .map((m) => ({ ...m, live: liveTaskIds.size > 0 && isSessionLive(m, liveTaskIds) }));
-    return c.json({ sessions: valid, liveCount: containers.length });
+    return { sessions: valid, liveCount: containers.length };
+  };
+
+  // Session list — enriched with live container status
+  app.get(`${prefix}`, async (c) => {
+    const limit = Number(c.req.query("limit") ?? 200);
+    return c.json(await snapshot(limit));
   });
 
-  // Session list SSE stream
+  // Session list SSE stream — pushed when the ledger changes, not polled.
   app.get(`${prefix}/stream`, (c) => {
     const limit = Number(c.req.query("limit") ?? 200);
 
     return streamSSE(c, async (stream) => {
       let prevSig: string | null = null; // null = nothing sent yet (covers empty-list initial push)
-      let stopped = false;
-
-      stream.onAbort(() => { stopped = true; });
-
-      const push = async () => {
-        const [allIds, containers] = await Promise.all([
-          sessions.listSessionIds(),
-          listRunningContainers(),
-        ]);
-        const liveTaskIds = new Set(containers.map((c) => c.taskId).filter(Boolean));
-        const metas = await Promise.all(
-          allIds.slice(0, limit * 2).map((id) => sessions.getSessionMeta(id)),
-        );
-        const valid = metas
-          .filter((m): m is SessionMeta => m !== null)
-          .filter(hasContent)
-          .sort((a, b) => b.started_at - a.started_at)
-          .slice(0, limit)
-          .map((m) => ({ ...m, live: liveTaskIds.size > 0 && isSessionLive(m, liveTaskIds) }));
-
-        const sig = valid
-          .map((s) => `${s.id}:${s.last_message_at ?? s.started_at}:${s.message_count}:${s.live}`)
-          .join("|");
-        if (sig !== prevSig) {
+      await runChangeDrivenStream(stream, {
+        subscribe,
+        refresh: async () => {
+          const snap = await snapshot(limit);
+          const sig = snap.sessions
+            .map((s) => `${s.id}:${s.last_message_at ?? s.started_at}:${s.message_count}:${s.live}`)
+            .join("|");
+          if (sig === prevSig) return false;
           prevSig = sig;
-          await stream.writeSSE({ event: "sessions", data: JSON.stringify({ sessions: valid, liveCount: containers.length }) });
-        }
-      };
-
-      await push();
-      while (!stopped) {
-        await stream.sleep(3000);
-        if (stopped) break;
-        await push();
-      }
+          await stream.writeSSE({ event: "sessions", data: JSON.stringify(snap) });
+          return true;
+        },
+        // An SSE comment: keeps proxies from closing an idle stream, and an
+        // EventSource ignores it.
+        heartbeat: () => stream.write(": heartbeat\n\n").then(() => undefined),
+      });
     });
   });
 
@@ -794,9 +817,34 @@ export function createAdminRoutes(
   // list; `installation` is what the GitHub App can access (discovered at boot +
   // kept live by installation webhooks); `effective` is what actually gates
   // events (config wins when set, else installation). See src/managed-repos.ts.
-  app.get("/managed-repos", (c) => {
-    const configured = getRuntimeConfig()?.managedRepos ?? [];
+  // The GET body, also returned by every write below so the pane re-renders
+  // from one shape.
+  const managedReposView = () => {
+    const cfg = getRuntimeConfig();
+    const configured = cfg?.managedRepos ?? [];
     const effective = getManagedRepos();
+    // Repo approval (Config → Managed repos). `gap` = what the App can see that
+    // is not approved; null until installation discovery has run, so the pane
+    // can say "not discovered yet" rather than "no gap".
+    const { state: approval, stored } = getRepoApprovalState();
+    const grant = getInstallationRepos();
+    const discovered = getInstallationReposRefreshedAt() !== null;
+    const gap = discovered ? grant.filter((g) => !approval.approved.some((a) => sameRepo(a, g))) : null;
+    // A repo in an account whose repo list failed to load is unknown, not
+    // inaccessible: leave it out rather than label it "App has no access".
+    const failedAccounts = getInstallationDiscoveryFailures().map((a) => a.toLowerCase());
+    const approvedNoAccess = discovered
+      ? approval.approved.filter(
+          (a) =>
+            !grant.some((g) => sameRepo(g, a)) && !failedAccounts.includes(a.split("/")[0]!.toLowerCase()),
+        )
+      : [];
+    const sameList = (x: string[], y: string[]) =>
+      x.length === y.length && x.every((a) => y.some((b) => sameRepo(a, b)));
+    const yamlDiffers =
+      stored &&
+      (approval.requireApproval !== (cfg?.requireRepoApproval ?? false) ||
+        !sameList(approval.approved, configured));
     // Every ACCOUNT the App is installed on, with its repo grant. A GitHub App
     // is installed per account and each installation mints its own tokens, so a
     // `managedRepos` entry whose owner has no installation cannot be acted on —
@@ -814,11 +862,11 @@ export function createAdminRoutes(
           .filter((owner) => owner && !installedOwners.has(owner.toLowerCase())),
       ),
     ];
-    return c.json({
+    return {
       configured,
       installation: getInstallationRepos(),
       effective,
-      source: configured.length > 0 ? "config" : "installation",
+      source: approval.requireApproval || approval.approved.length > 0 ? "config" : "installation",
       refreshedAt: getInstallationReposRefreshedAt(),
       installations: installations.map((i) => ({
         id: i.id,
@@ -845,7 +893,109 @@ export function createAdminRoutes(
         const layer = getCachedRepoLayer(repo);
         return { repo, hasRepoConfig: Boolean(layer), fetchedAt: layer?.fetchedAt ?? null };
       }),
+      approved: approval.approved,
+      requireApproval: approval.requireApproval,
+      stored,
+      yamlRequireApproval: cfg?.requireRepoApproval ?? false,
+      gap,
+      approvedNoAccess,
+      yamlDiffers,
+      discoveryFailedAccounts: getInstallationDiscoveryFailures(),
+      // Shown whenever approval is required or anything is approved, so every
+      // approved repo stays removable (also right after "Approve all", and for
+      // an approved repo the App lost access to). The Not-approved section in
+      // the pane hides itself when the gap is empty.
+      showApprovalLists: approval.requireApproval || approval.approved.length > 0,
+    };
+  };
+
+  app.get("/managed-repos", (c) => c.json(managedReposView()));
+
+  // Writes behind Config → Managed repos. The rules live in
+  // managed-repo-approvals.ts; these routes validate the body, record activity,
+  // and answer with the new view so the pane re-renders from one shape.
+  const repoList = (raw: unknown): string[] | null =>
+    Array.isArray(raw) &&
+    raw.length > 0 &&
+    raw.every((r) => typeof r === "string" && /^[^/\s]+\/[^/\s]+$/.test(r))
+      ? (raw as string[])
+      : null;
+  const answer = (c: Context, res: ApprovalResult) =>
+    res.ok
+      ? c.json(managedReposView())
+      : c.json(
+          res.installationCount === undefined
+            ? { error: res.error }
+            : { error: res.error, installationCount: res.installationCount },
+          res.status,
+        );
+
+  app.post("/managed-repos/approve", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { repos?: unknown } | null;
+    const repos = repoList(body?.repos);
+    if (!repos) return c.json({ error: "repos must be a non-empty array of owner/repo" }, 400);
+    const res = await approveRepos(db, repos, actorFromContext(c));
+    if (res.ok && res.changed) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.approve",
+        targetType: "managed-repos",
+        detail: { repos: repos.join(",") },
+      });
+    }
+    return answer(c, res);
+  });
+
+  app.post("/managed-repos/remove", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { repos?: unknown; whenEmpty?: unknown } | null;
+    const repos = repoList(body?.repos);
+    if (!repos) return c.json({ error: "repos must be a non-empty array of owner/repo" }, 400);
+    const raw = body?.whenEmpty;
+    if (raw !== undefined && raw !== "follow-app" && raw !== "require-approval") {
+      return c.json({ error: 'whenEmpty must be "follow-app" or "require-approval"' }, 400);
+    }
+    const whenEmpty = raw as WhenEmpty | undefined;
+    const res = await removeRepos(db, repos, { whenEmpty }, actorFromContext(c));
+    if (res.ok && res.changed) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.remove",
+        targetType: "managed-repos",
+        detail: whenEmpty ? { repos: repos.join(","), whenEmpty } : { repos: repos.join(",") },
+      });
+    }
+    return answer(c, res);
+  });
+
+  app.post("/managed-repos/require-approval", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { enabled?: unknown; confirm?: unknown } | null;
+    const enabled = body?.enabled;
+    if (typeof enabled !== "boolean") return c.json({ error: "enabled must be true or false" }, 400);
+    const res = await setRequireApproval(db, enabled, actorFromContext(c), { confirm: body?.confirm === true });
+    if (res.ok && res.changed) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.require-approval",
+        targetType: "managed-repos",
+        detail: { enabled },
+      });
+    }
+    return answer(c, res);
+  });
+
+  // "Reset to config": delete the stored row so the overlay's managedRepos /
+  // requireRepoApproval apply again. The one way back from a dashboard write
+  // short of SQL; logged like every other write, even when there was no row.
+  // A reset that would widen to the whole App grant needs `confirm: true`
+  // (409 `would-follow-app` otherwise), like the other two write paths.
+  app.post("/managed-repos/reset", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { confirm?: unknown } | null;
+    const res = await resetRepoApproval(db, { confirm: body?.confirm === true });
+    if (!res.ok) return c.json({ error: res.error, installationCount: res.installationCount }, res.status);
+    await recordActivityFor(c, db, {
+      action: "harness-settings.reset",
+      targetType: "harness-setting",
+      targetId: REPO_APPROVAL_SETTING_KEY,
+      detail: { existed: res.existed },
     });
+    return c.json(managedReposView());
   });
 
   // The managed repos THIS user should see by default, from their GitHub team
@@ -1420,8 +1570,9 @@ export function createAdminRoutes(
   // Workflow / sandbox sessions and chat (in-process Agent SDK) sessions both
   // expose the same five endpoints, just under different prefixes and backed
   // by different on-disk slices.
-  mountSessionRoutes(app, sessions, "/sessions");
-  mountSessionRoutes(app, chatSessions, "/chat-sessions");
+  const onExecutionChange = (listener: () => void) => db.changes.subscribe(["executions"], listener);
+  mountSessionRoutes(app, sessions, "/sessions", onExecutionChange);
+  mountSessionRoutes(app, chatSessions, "/chat-sessions", onExecutionChange);
 
   // Stats — running count uses live Docker containers, not stale DB records
   app.get("/stats", async (c) => {
@@ -1644,7 +1795,7 @@ export function createAdminRoutes(
     if (scope === "messages" || scope === "all") {
       const needle = q.toLowerCase();
       const maxSessions = 200; // newest-first cap on transcripts scanned
-      const ids = (await sessions.listSessionIds()).slice(0, maxSessions);
+      const ids = (await sessions.listSessions(maxSessions)).map((s) => s.id);
       outer: for (const id of ids) {
         let msgs: Array<{ index: number; msg: Record<string, unknown> }>;
         try {
@@ -2288,9 +2439,9 @@ export function createAdminRoutes(
       running: stage.running,
       on_success: stage.on_success,
       on_failure: stage.on_failure,
+      workflow: stageWorkflow(stage),
     }));
 
-    const managedSet = new Set(getManagedRepos());
 
     // ── The board's universe is the AUTONOMY ALLOW-LIST, not the managed list ──
     //
@@ -2305,7 +2456,7 @@ export function createAdminRoutes(
     // Intersected with the managed set rather than trusted outright: the two are
     // configured independently, and a repo named in `autonomy.repos` that the
     // App cannot see is a typo, not a target.
-    const eligible = new Set(autonomy.repos.filter((r) => managedSet.has(r)));
+    const eligible = new Set(autonomy.repos.filter((r) => isManagedRepo(r)));
 
     // Scope, in precedence order. Each step narrows to `eligible`.
     const requested = (c.req.query("repos") || "")
@@ -2411,9 +2562,17 @@ export function createAdminRoutes(
       force: c.req.query("refresh") === "1",
     });
 
-    const runs = await db.runs.latestForTriggers(
-      items.map((item) => issueTriggerId(item.repo, item.number)),
-    );
+    const triggerIds = items.map((item) => issueTriggerId(item.repo, item.number));
+    const runs = await db.runs.latestForTriggers(triggerIds);
+    // The latest run of each stage's OWN workflow, so a triage run after a build
+    // does not turn "Rebuild" back into "Start build". Skipped when every
+    // card's latest run already is one.
+    const stageWorkflows = [...new Set(stages.map((stage) => stage.workflow).filter((w): w is string => !!w))];
+    const needStageRuns = [...runs.values()].some((run) => !stageWorkflows.includes(run.workflowName));
+    const stageRuns =
+      stageWorkflows.length > 0 && needStageRuns
+        ? await db.runs.latestForTriggers(triggerIds, { workflowNames: stageWorkflows })
+        : undefined;
     const pending = await db.approvals.listPending();
 
     // The fourth statement, and only when something failed. `workflow_runs` has
@@ -2446,6 +2605,7 @@ export function createAdminRoutes(
         {
           items,
           runs,
+          ...(stageRuns ? { stageRuns } : {}),
           approvals: pending,
           ...(failures ? { failures } : {}),
           ...(inFlight ? { inFlight } : {}),
@@ -2475,41 +2635,40 @@ export function createAdminRoutes(
   app.get("/board/stream", (c) => {
     return streamSSE(c, async (stream) => {
       let prev: string | null = null; // null = nothing sent yet
-      let lastBeat = Date.now();
-      let stopped = false;
-
-      stream.onAbort(() => {
-        stopped = true;
-      });
-
-      const push = async () => {
-        const revision = await boardSignature(db);
-        const now = Date.now();
-        const changed = revision !== prev;
-        // The heartbeat is not decoration here — see BOARD_HEARTBEAT_MS.
-        if (!changed && now - lastBeat < BOARD_HEARTBEAT_MS) return;
-        prev = revision;
-        lastBeat = now;
+      const send = async (revision: string, changed: boolean) => {
         await stream.writeSSE({
           event: "board",
-          data: JSON.stringify({ revision, changed, at: new Date(now).toISOString() }),
+          data: JSON.stringify({ revision, changed, at: new Date().toISOString() }),
         });
       };
-
-      // The handshake frame: `prev` is null, so this always sends. It is what
-      // tells the client the stream is live, and the client skips it rather
-      // than treating it as news.
-      await push();
-      while (!stopped) {
-        await stream.sleep(BOARD_TICK_MS);
-        if (stopped) break;
-        await push();
-      }
+      // Pushed, not polled: a run or ledger write, or another tab's refetch
+      // moving the GitHub cache revision, wakes the stream. The handshake frame
+      // (`prev` is null, so it always sends) tells the client the stream is
+      // live; the client skips it rather than treating it as news.
+      await runChangeDrivenStream(stream, {
+        subscribe: (listener) => {
+          const offDb = db.changes.subscribe(["runs", "executions"], listener);
+          const offCache = onBoardRevisionChange(listener);
+          return () => {
+            offDb();
+            offCache();
+          };
+        },
+        refresh: async () => {
+          const revision = await boardSignature(db);
+          if (revision === prev) return false;
+          prev = revision;
+          await send(revision, true);
+          return true;
+        },
+        // The heartbeat is not decoration here — see BOARD_HEARTBEAT_MS.
+        heartbeat: () => send(prev ?? "", false),
+        heartbeatMs: BOARD_HEARTBEAT_MS,
+      });
     });
   });
 
   app.get("/repos", async (c) => {
-    const managed = new Set(getManagedRepos());
     const activity = new Map(
       (await db.runs.distinctRepos()).map((r) => [r.repo, r]),
     );
@@ -2526,16 +2685,21 @@ export function createAdminRoutes(
       }
     }
 
-    const names = new Set<string>([
-      ...managed,
-      ...activity.keys(),
-      ...artifactCounts.keys(),
-    ]);
+    const names = new Set<string>([...activity.keys(), ...artifactCounts.keys()]);
+    // A managed repo is listed under the spelling activity already uses, so a
+    // case difference (overlay `Acme/Web`, runs `acme/web`) is one row, not two.
+    const seen = new Set([...names].map((n) => n.toLowerCase()));
+    for (const r of getManagedRepos()) {
+      if (!seen.has(r.toLowerCase())) {
+        names.add(r);
+        seen.add(r.toLowerCase());
+      }
+    }
 
     const repos = [...names]
       .map((repo) => ({
         repo,
-        managed: managed.has(repo),
+        managed: isManagedRepo(repo),
         runCount: activity.get(repo)?.runCount ?? 0,
         lastRunAt: activity.get(repo)?.lastRunAt ?? null,
         artifactKeyCount: artifactCounts.get(repo) ?? 0,
@@ -2821,19 +2985,18 @@ export function createAdminRoutes(
     // Actor logging (issue #205): attribute the approval to the authenticated
     // user, falling back to `admin` for password/anonymous sessions.
     const actor = actorFromContext(c) ?? "admin";
+    let resume: "resumed" | "queued" | "inactive" | "unavailable" | "error" | undefined;
     if (body.decision === "rejected") {
       // One transaction: respond 'rejected' + fail the run.
       await db.runs.resolveGateAndFail(id, actor, body.reason);
     } else {
       // Record the approval, then let resumeWorkflow flip the run back to
-      // `running` — but only as part of an actual dispatch. resumeWorkflow
-      // validates the target (GitHub App present, triggerId is an owner/repo#N
-      // issue) and calls setRunning right before dispatching, so a
-      // non-resumable approval (no resumeWorkflow wired, App down, or a
-      // non-issue trigger) leaves the run paused rather than flipping it to
-      // `running` with no worker. We deliberately do NOT use the atomic
-      // resolveGateAndResume here: unlike the GitHub/Slack path, the dashboard
-      // can't prove a dispatch will follow before responding.
+      // `running` and resume it from its stored row — the full-context resume
+      // (`resumeSimpleRun`), so a Slack-/Jira-keyed run resumes too, not only an
+      // owner/repo#N issue run (issue #518). It still requires the GitHub App (a
+      // build needs it to push); without one the run stays paused. We
+      // deliberately do NOT use the atomic resolveGateAndResume here: unlike the
+      // chat path, the dashboard can't prove a dispatch will follow before responding.
       //
       // respond() is a compare-and-set on the still-pending row, so a racing
       // responder (the status check above is a TOCTOU read) changes 0 rows.
@@ -2844,8 +3007,13 @@ export function createAdminRoutes(
       }
       const workflowRun = await db.runs.getRun(approval.workflowRunId);
       if (workflowRun && config.resumeWorkflow) {
-        config.resumeWorkflow(workflowRun, actor).catch((err) => {
+        // Await so the response can report how the resume actually went — a run
+        // cancelled while the approval sat pending reports `inactive`, a missing
+        // GitHub App `unavailable`, a thrown resume `error` — rather than a
+        // misleading plain success, and without conflating the three (#519 review).
+        resume = await config.resumeWorkflow(workflowRun, actor).catch((err) => {
           log.error("Failed to resume workflow", { workflowRunId: workflowRun.id, err });
+          return "error" as const;
         });
       }
     }
@@ -2859,7 +3027,7 @@ export function createAdminRoutes(
         ...(body.reason ? { reason: body.reason } : {}),
       },
     });
-    return c.json({ status: body.decision });
+    return c.json({ status: body.decision, ...(resume ? { resume } : {}) });
   });
 
   // ── Crons ──────────────────────────────────────────────────────

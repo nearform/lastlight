@@ -49,7 +49,8 @@ interface LastLightConfig {
   buildAssetsDir: string;                  // server-mode store root ($STATE_DIR/build-assets)
   deploy: { version: string | null };      // core-version pin (git tag/ref) or null = track main
   managedRepos: string[];                 // empty = source the list from the App installation
-  routes: RouteConfig;                    // { github: Record<string,string>; slack: Record<string,string> }
+  requireRepoApproval: boolean;           // true = only approved repos get work, even with an empty list
+  routes: RouteConfig;                    // { github, slack, jira }: each Record<string,string>
                                           // mirrored by defaultRouteConfig() for the
                                           // no-config-loaded case; pinned equal in tests
   disabled: DisabledConfig;               // { workflows, crons, prompts, skills, agentContext }: string[]
@@ -63,6 +64,7 @@ interface LastLightConfig {
   };
   githubToken?: string;                   // PAT fallback — ONLY when no App is configured
   slack?: SlackConfig;
+  jira?: JiraConfig;                      // Jira connector (#501); present only when enabled + JIRA_* set
   approval?: Record<string, boolean>;     // gate-name → enabled
   bootstrapLabel: string;
   holdLabel: string;                      // the HOLD label — a human applies it to stop Last Light
@@ -110,6 +112,19 @@ interface SlackConfig {
   allowedUsers: string[];
   deliveryChannel?: string;                // last-resort channel (SLACK_DELIVERY_CHANNEL)
   repoChannels: Record<string, string>;    // "owner/repo" -> channel id (overlay `slack.repoChannels`)
+}
+
+interface JiraConfig {                      // the Jira connector (#501); present only when enabled + JIRA_* set
+  siteUrl: string;                         // JIRA_SITE_URL (no trailing slash)
+  cloudId?: string;                        // JIRA_CLOUD_ID — scoped-token gateway only; absent for a classic token
+  email: string;                           // JIRA_EMAIL \ basic auth for the bot account
+  apiToken: string;                        // JIRA_API_TOKEN /
+  webhookSecret: string;                   // JIRA_WEBHOOK_SECRET — HMAC secret the webhook is signed with
+  triggerLabel: string;                    // Jira label that opts a ticket in (default `lastlight`)
+  allowedAccountIds: string[];             // accountIds allowed to trigger/comment/approve; EMPTY = nobody
+  projects: Record<string, { repo: string; components?: Record<string, string> }>;
+  transitions: { started?: string; prOpened?: string; merged?: string };  // target status names
+  webhook: { url: string | null; autoSync: boolean };
 }
 
 interface DigestConfig {                   // the weekly repo digest; operator-only
@@ -627,6 +642,32 @@ parse as PEM. Missing or malformed PEM exits `78` (`EX_CONFIG`).
 Presence of `SLACK_BOT_TOKEN` gates the `slack` config sub-object.
 Without it, the Slack connector never registers.
 
+### Jira (#501)
+
+Behaviour lives in the overlay `jira:` block; credentials are env-only. The
+connector is inert until `jira.enabled: true`, at which point the secrets are
+required and a missing one fails the boot.
+
+| Var | Purpose | Default |
+|---|---|---|
+| `JIRA_SITE_URL` | the site, e.g. `https://acme.atlassian.net` | — |
+| `JIRA_EMAIL` / `JIRA_API_TOKEN` | basic auth for the bot account | — |
+| `JIRA_WEBHOOK_SECRET` | HMAC secret the inbound webhook is signed with | — |
+| `JIRA_CLOUD_ID` | gateway cloudId — **only** a scoped token needs it; a classic token uses the site URL | none |
+
+`jira.enabled` gates the `jira` config sub-object; with it off, no
+`/webhooks/jira` route is mounted and no Jira API call is made.
+
+The `routes.jira.*` map mirrors the classifier intents a ticket comment resolves
+to, exactly as `routes.slack` does. Two entries — `ticket_labeled` and `triage` —
+default to **`answer`** (assess + reply) rather than `issue-triage`, because
+`issue-triage` assumes a GitHub-issue subject and a Jira ticket has none until the
+Jira-triage phase lands. Every `routes.jira.*` **target is validated at boot**, so
+an overlay that disables a referenced workflow (e.g. `demo`, `qa-test`) must also
+remap `routes.jira` for that key, or boot fails. A route pointed at a PR-scoped
+workflow that drops the `pr_scoped` gate warns rather than fails (`jira.review` is
+in the PR-scoped route set, in parity with `slack.review`).
+
 ### Models and reasoning
 
 | Var | Purpose | Default |
@@ -735,7 +776,9 @@ Either way the sandbox has only the placeholder ([Sandbox](/spec/09-sandbox)).
   config load even for loopback or with `LASTLIGHT_ALLOW_INSECURE_PROVIDER_URLS`,
   since the gateway adds the real key to every request. A query string, fragment
   or `user:password` fails the boot instead of being dropped.
-- **Rotating the key** needs an agent restart (it rewrites the gateway config)
+- **Rotating the key** needs the agent *recreated*, `lastlight server start
+  agent` (it rewrites the gateway config from its environment, and compose fixes
+  `env_file` values at container creation, so a plain restart keeps the old key),
   and then a restart of the `model-gateway` service, which reads its config only
   at start.
 - **A phase with `unrestricted_egress`** can still resolve and reach the
@@ -1212,7 +1255,7 @@ setup\|start\|stop\|restart\|update\|status` shell out to `git` + `docker
 compose` in `LASTLIGHT_HOME` (resolved `--home` → env → `serverHome` in
 `~/.lastlight/config.json` → `~/lastlight`). `server update` reproduces the
 production `deploy.sh` flow (pull overlay → converge core → **pull prebuilt
-images** → `up -d --remove-orphans` → restart egress sidecars → health-check).
+images** → `up -d --remove-orphans` → force-recreate egress sidecars + check their static IPs → health-check).
 By default it *pulls* the four images from GHCR
 (`ghcr.io/nearform/lastlight-{agent,sandbox-base,sandbox,sandbox-qa}`, published
 on GitHub Release by the `images` job of `.github/workflows/publish.yml`; the
@@ -1266,6 +1309,7 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | Key | Type / default | Meaning | Repo-settable |
 |---|---|---|---|
 | `managedRepos` | `string[]`, `[]` | The repos Last Light acts on. **Empty is meaningful**: the effective list is then sourced from the GitHub App *installation* (fetched at boot, kept live by `installation` / `installation_repositories` webhooks). A non-empty list wins and restricts to exactly those repos. Enforced at ingress **and** at the `dispatchWorkflow` choke point. Surfaced by `GET /admin/api/managed-repos` (configured / installation / effective / source). | no |
+| `requireRepoApproval` | `boolean`, `false` | When `true`, a repo gets work only once approved: the effective list is the approved list even when it is empty, so a repo newly granted to the App waits until an operator approves it. The approved list and this flag can also be changed live from the dashboard (Config → Managed repos); the first dashboard change stores both in the state database, and from then on the stored values win over these two keys. | no |
 | `botName` | `string`, `last-light` | The GitHub App slug, no `[bot]` suffix. Single source of truth for the bot's identity — derives the `@mention` handle the router triggers on, `botLogin` (`<botName>[bot]`, the self-comment/self-review filter), and the git commit author. Env: `GITHUB_APP_BOT_NAME`. | no |
 | `routes` | `{ github, slack }` maps | Deterministic event/intent → workflow name routing. Deep-merges over the defaults, so an overlay adds or repoints one key without restating the table. See `05-router.md`. | no |
 | `disabled.workflows` | `string[]`, `[]` | Workflow names dropped at asset-load time. | **yes** (a repo opting *itself* out; refused at dispatch) |

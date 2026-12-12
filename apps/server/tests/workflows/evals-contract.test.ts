@@ -24,6 +24,6 @@ describe("lastlight/evals barrel contract", () => {
 
     expectTypeOf<RunnerCallbacks>().toHaveProperty("postComment");
     expectTypeOf<RunnerCallbacks>().toHaveProperty("reporter");
-    expectTypeOf<RunnerCallbacks["postComment"]>().toEqualTypeOf<((body: string) => Promise<void>) | undefined>();
+    expectTypeOf<RunnerCallbacks["postComment"]>().toEqualTypeOf<((body: string) => Promise<number | void>) | undefined>();
   });
 });

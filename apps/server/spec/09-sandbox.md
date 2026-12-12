@@ -109,7 +109,8 @@ call inside `InProcessSandbox.runAgent` (`src/sandbox/sandbox.ts`,
 `mode: gondolin`). The agent's working directory is
 the host worktree mounted at `/workspace` inside the VM. Network
 isolation is at the VM layer — agentic-pi's HTTP interceptor 502s any
-outbound request whose host isn't on `allowedHttpHosts`.
+outbound request whose host isn't on `allowedHttpHosts` (each allowlist
+host plus its `*.` form; see [gondolin enforcement](#gondolin-enforcement)).
 
 ### `docker` — container backend
 
@@ -183,7 +184,7 @@ and doesn't expose the egress allowlist.
   each host to IP(s) *at VM start* and aborts `create` on an unresolvable
   entry, so apex-only entries with no A record (e.g. `githubusercontent.com`)
   are pre-resolved and dropped. The filter is therefore **IP-pinned, not
-  apex+subdomain** like docker (SNI) / gondolin (hostname) — `--allow-host
+  apex+subdomain** like docker (SNI) / gondolin (`host` + `*.host`) — `--allow-host
   github.com` does not cover `api.github.com` or rotating CDN IPs. A faithful
   policy would enumerate concrete subdomains; this is a known spike gap. There
   is also no SSRF metadata floor in `unrestrictedEgress` mode.
@@ -558,7 +559,10 @@ or tunes its value:
     `failed` instead of re-queued. `runner.ts` tracks a `quota.hit` flag (set
     the moment a phase returns `error_quota` OR throws `QuotaExceededError`) and
     makes both `failWorkflow` and the terminal `❌ failed` ping no-op while it
-    is set, so the run is left `running` for the requeue to win. The same
+    is set, so the run is left `running` for the requeue to win. It also skips
+    posting a failed phase's `on_failure` message (the in-place checklist still
+    records the step): the re-queued run posts its real result later, and the
+    note would sit beside it as a second, false comment. The same
     `runWorkflow` wrapper backs the fresh-dispatch and admission-drain
     (`resume.ts`) paths, so both are covered. (This is the fail-flip #8/#11
     missed: they converted the quota RESULT/THROW to backpressure but not the
@@ -613,7 +617,7 @@ result = await agenticRun({
   cwd: agentCwd,            // the pre-cloned repo (workspace root if not pre-cloned)
   noSession: true,
   skillPaths,               // per-phase skill bundle dirs, absolute (see Skills §)
-  allowedHttpHosts,         // egress allowlist or ["*"]
+  allowedHttpHosts,         // gondolin: gondolinHostPatterns(allowlist); none: allowlist; unrestricted: ["*"]
   webSearch: config.webSearch === true,
   webSearchProvider: config.webSearchProvider,
   onEvent: (record) => { shim.feed(record); /* ... */ },
@@ -802,8 +806,13 @@ because the provider hosts are deployment-resolved:
 
 ### gondolin enforcement
 
-`allowedHttpHosts` is passed verbatim to `agenticRun()`. The VM's HTTP
-interceptor returns 502 for any off-list request. Unrestricted egress
+gondolin matches each hostname against the whole pattern, with `*` as the
+only wildcard, so a bare `crates.io` would admit `crates.io` and block
+`index.crates.io`. `gondolinHostPatterns()` (`egress-allowlist.ts`) therefore
+passes every host twice, as `host` and `*.host` (IP literals once), which
+gives the same apex + subdomain policy as docker and kubernetes;
+`*.crates.io` does not admit `crates.io` itself or `evilcrates.io`. The VM's
+HTTP interceptor returns 502 for any off-list request. Unrestricted egress
 passes `["*"]`.
 
 ### docker enforcement — SNI peek
@@ -852,8 +861,10 @@ it is not on `internal`. Sandboxes mount the shared data volume at `/data`, so
 can neither read the key nor rewrite a config a sidecar loads.
 
 nginx reads the config, and so the key, only when it starts. After rotating a
-gateway provider's key, restart the agent (it rewrites the config), then
-`docker compose restart model-gateway`; until then the gateway sends the old key.
+gateway provider's key, recreate the agent with `lastlight server start agent`
+(it rewrites the config from its environment, which a plain restart doesn't
+refresh), then `docker compose restart model-gateway`; until then the gateway
+sends the old key.
 A gateway provider's `baseUrl` must be `https://` and may not carry a query string, fragment or
 `user:password`: the gateway forwards origin and path only, so boot fails rather
 than dropping them silently.
@@ -869,6 +880,18 @@ names the containers. It checks again immediately before `compose up`, since a
 run can spawn a sandbox while images are pulled or built; `lastlight server
 start` runs the same check. Let those runs finish (or `docker stop` them) and
 run the command again; it then recreates the network once.
+
+Recreating the network detaches the sidecars, and compose reattaches the
+existing containers **without** their `ipv4_address` pin, so docker gives them
+dynamic addresses from the new `ip_range`. Sandboxes keep dialing
+`--dns 172.30.0.10`, every lookup hangs, and each model call ends in "Request
+timed out" while `/health` stays green. v0.41.0 shipped exactly this to both
+production hosts for two days. So `server update` force-*recreates* the five
+sidecars (`up -d --no-deps --force-recreate`, never `restart`, which keeps the
+drifted address) and then checks that each is on its compose `ipv4_address`,
+exiting non-zero and naming the sidecar when one isn't. `server start` runs the
+same check. By hand: `docker compose up -d --no-deps --force-recreate
+coredns-strict coredns-open nginx-egress-strict nginx-egress-open otel-collector`.
 
 The strict allowlist the docker firewalls render is `dockerSandboxAllowlist()`:
 the default allowlist minus every host that only gateway providers use. An entry

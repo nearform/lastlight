@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@9.15.9",
   "engines": {
-    "node": ">=22.12"
+    "node": ">=22.23.4"
   },
   "scripts": {
     "build": "turbo run build",
@@ -15,6 +15,6 @@
     "cli": "pnpm --filter lastlight cli"
   },
   "devDependencies": {
-    "turbo": "^2.11.10"
+    "turbo": "^2.11.13"
   }
 }

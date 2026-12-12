@@ -1,3 +1,5 @@
+import type { ResumeOutcome } from "./lib/resume-outcome";
+
 const TOKEN_KEY = "lastlight-token";
 const BASE = "/admin/api";
 
@@ -125,7 +127,7 @@ export interface ManagedRepos {
   configured: string[];
   /** Repos the GitHub App installation can access (discovered at boot + webhooks). */
   installation: string[];
-  /** What actually gates events: `configured` when non-empty, else `installation`. */
+  /** What actually gates events: `approved` when non-empty or approval is required, else `installation`. */
   effective: string[];
   /** Which list `effective` came from. */
   source: "config" | "installation";
@@ -163,7 +165,28 @@ export interface ManagedRepos {
    * not necessarily "no repo config" — opening the repo's Config tab settles it.
    */
   repoConfig: { repo: string; hasRepoConfig: boolean; fetchedAt: string | null }[];
+  /** Approved repos: the stored approval list, else the overlay `managedRepos`. */
+  approved: string[];
+  /** When true only approved repos get work, even with an empty list. */
+  requireApproval: boolean;
+  /** Whether the dashboard has stored the approval state (it then wins over YAML until reset). */
+  stored: boolean;
+  /** The YAML `requireRepoApproval`, ignoring any stored row (what a reset returns to). */
+  yamlRequireApproval: boolean;
+  /** Repos the App can see that are not approved; null before installation discovery. */
+  gap: string[] | null;
+  /** Approved repos the App can no longer see. */
+  approvedNoAccess: string[];
+  /** The stored state differs from the YAML `managedRepos` / `requireRepoApproval`. */
+  yamlDiffers: boolean;
+  /** Whether the pane shows the approved and gap lists. */
+  showApprovalLists: boolean;
+  /** Accounts whose installation repo list failed to load; their repos are missing from `gap`. */
+  discoveryFailedAccounts: string[];
 }
+
+/** What to do when a removal empties the approved list with approval off. */
+export type WhenEmpty = "follow-app" | "require-approval";
 
 /**
  * One row in the Repos tab's index — the union of managed repos and repos with
@@ -259,6 +282,14 @@ export interface RepoMergedConfig {
    * unchanged.
    */
   notifications: Record<string, unknown>;
+  /** The run's gate budget (issue #385): only the leaves the base carried, plus the repo's clamped `timeoutSeconds`. */
+  gate: Record<string, unknown>;
+  /**
+   * Dependency services the repo declared (`docs/plans/sandbox-services`), raw and
+   * keyed by service name; images outside the operator's allowlist are already
+   * dropped. Always the repo's own, so it has no entry in the sources below.
+   */
+  services: Record<string, unknown>;
 }
 
 /** Provenance mirror of {@link RepoMergedConfig} — each leaf tagged with its winning layer. */
@@ -273,6 +304,7 @@ export interface RepoConfigSources {
   review: Record<string, ConfigSource>;
   /** Keyed by DOTTED leaf, e.g. `"slack.channel"`. */
   notifications: Record<string, ConfigSource>;
+  gate: Record<string, ConfigSource>;
 }
 
 /** Response of `GET /repos/:owner/:repo/config`. */
@@ -376,6 +408,8 @@ export interface ReviewLedger {
   at: string;
   rounds: number;
   units: LedgerUnit[];
+  /** Per file, line hashes of what the last review covered — the convergence gate's evidence. Absent on older ledgers. */
+  lines?: Record<string, string>;
   findings: LedgerFinding[];
   truncated?: boolean;
 }
@@ -1538,7 +1572,7 @@ export const api = {
       body: JSON.stringify({ reason }),
     }),
   respondToApproval: (id: string, decision: "approved" | "rejected", reason?: string) =>
-    reqAction<{ status: string }>(`/approvals/${id}/respond`, {
+    reqAction<{ status: string; resume?: ResumeOutcome }>(`/approvals/${id}/respond`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ decision, reason }),
@@ -1567,6 +1601,35 @@ export const api = {
   config: () => req<ConfigBundle>("/config"),
   overrides: () => req<OverridesBundle>("/overrides"),
   managedRepos: () => req<ManagedRepos>("/managed-repos"),
+  approveManagedRepos: (repos: string[]) =>
+    reqAction<ManagedRepos>("/managed-repos/approve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repos }),
+    }),
+  removeManagedRepos: (repos: string[], whenEmpty?: WhenEmpty) =>
+    reqAction<ManagedRepos>("/managed-repos/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(whenEmpty ? { repos, whenEmpty } : { repos }),
+    }),
+  /**
+   * Delete the stored approval state so the YAML `managedRepos` / `requireRepoApproval` apply again.
+   * `confirm` is required when the YAML values follow the App grant (409 `would-follow-app` otherwise).
+   */
+  resetManagedRepos: (confirm = false) =>
+    reqAction<ManagedRepos>("/managed-repos/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(confirm ? { confirm } : {}),
+    }),
+  /** `confirm` is required to turn approval off with nothing approved (409 `would-follow-app` otherwise). */
+  setRequireRepoApproval: (enabled: boolean, confirm = false) =>
+    reqAction<ManagedRepos>("/managed-repos/require-approval", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(confirm ? { enabled, confirm } : { enabled }),
+    }),
   // Repos this user's GitHub teams can reach — the client-side declutter filter.
   meRepos: () => req<MeRepos>("/me/repos"),
   meReposResync: () => req<MeRepos>("/me/repos/resync", { method: "POST" }),

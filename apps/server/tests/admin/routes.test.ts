@@ -125,7 +125,7 @@ const mockDb = {
 } as unknown as StateDb;
 
 const mockSessions = {
-  listSessionIds: vi.fn(() => []),
+  listSessions: vi.fn(async () => []),
   getSessionMeta: vi.fn(async () => null),
   exists: vi.fn(() => false),
   read: vi.fn(async () => []),
@@ -1180,7 +1180,7 @@ describe("GET /sessions — content filter + liveness", () => {
   function appWith(metas: Array<Record<string, unknown>>) {
     const sessions = {
       ...mockSessions,
-      listSessionIds: vi.fn(() => metas.map((m) => m.id as string)),
+      listSessions: vi.fn(async () => metas),
       getSessionMeta: vi.fn(async (id: string) => metas.find((m) => m.id === id) ?? null),
     } as unknown as SessionReader;
     return createAdminRoutes(mockDb, sessions, mockSessions, makeConfig({ adminPassword: "" }));
@@ -1196,6 +1196,22 @@ describe("GET /sessions — content filter + liveness", () => {
     const res = await request(app, "/sessions");
     const body = await res.json() as { sessions: Array<{ id: string }> };
     expect(body.sessions.map((s) => s.id)).toEqual(["real"]);
+  });
+
+  it("keeps a running ledger session live past five minutes — a long phase is still live", async () => {
+    const dockerMod = await import("#src/admin/docker.js");
+    vi.mocked(dockerMod.listRunningContainers).mockResolvedValueOnce([
+      { id: "c1", name: "lastlight-sandbox-task-xyz-aaaaaaaa", taskId: "task-xyz", status: "running", created: "", image: "" },
+    ]);
+    const anHourAgo = now - 3600;
+    const app = appWith([
+      meta({ id: "long", started_at: anHourAgo, last_message_at: null, running: true }),
+      meta({ id: "done", started_at: anHourAgo, last_message_at: anHourAgo, running: false }),
+    ]);
+    const res = await request(app, "/sessions");
+    const body = await res.json() as { sessions: Array<{ id: string; live: boolean }> };
+    const byId = Object.fromEntries(body.sessions.map((s) => [s.id, s.live]));
+    expect(byId).toEqual({ long: true, done: false });
   });
 
   it("marks an exec-<taskId> session live only when its container is running", async () => {
@@ -1268,9 +1284,11 @@ describe("POST /approvals/:id/respond", () => {
 
   it("approves and dispatches a resume when resumeWorkflow is wired", async () => {
     const { db, calls } = makeApprovalDb();
-    const resumeWorkflow = vi.fn(async () => {});
+    const resumeWorkflow = vi.fn(async () => "resumed" as const);
     const res = await respond(db, "appr-1", { decision: "approved" }, { resumeWorkflow });
     expect(res.status).toBe(200);
+    // ...and the response reports how the resume went.
+    expect(await res.json()).toEqual({ status: "approved", resume: "resumed" });
     // The approval is recorded and the resume helper is handed the run...
     expect(calls.respond).toEqual([["appr-1", "approved", "admin", undefined]]);
     expect(resumeWorkflow).toHaveBeenCalledWith(
@@ -1280,6 +1298,44 @@ describe("POST /approvals/:id/respond", () => {
     // ...and the route does NOT pre-flip the run to running via the atomic op —
     // resumeWorkflow owns the status flip so it only happens with a dispatch.
     expect(calls.resolveGateAndResume).toEqual([]);
+  });
+
+  it("forwards the resume outcome to the operator, and maps a thrown resume to `error` (#519 review)", async () => {
+    // The route must report the REAL reason a resume didn't land, without
+    // conflating causes: a dead run (`inactive`), a missing App (`unavailable`)
+    // and a thrown callback (`error`) are three different things to the operator.
+    for (const outcome of ["resumed", "queued", "inactive", "unavailable"] as const) {
+      const { db } = makeApprovalDb();
+      const res = await respond(db, "appr-1", { decision: "approved" }, {
+        resumeWorkflow: vi.fn(async () => outcome),
+      });
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { resume?: string }).resume).toBe(outcome);
+    }
+    // A callback that throws is caught and reported as `error`, not swallowed.
+    const { db } = makeApprovalDb();
+    const res = await respond(db, "appr-1", { decision: "approved" }, {
+      resumeWorkflow: vi.fn(async () => {
+        throw new Error("boom");
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { resume?: string }).resume).toBe("error");
+  });
+
+  it("hands a Slack-keyed run with no issueNumber to resumeWorkflow (regression for #518)", async () => {
+    // The dashboard approval path must resume a Slack-thread run, not drop it
+    // for lacking an issueNumber. The route hands it to resumeWorkflow, which
+    // resumes from the stored row (resumeSimpleRun) regardless of trigger shape.
+    const { db, calls } = makeApprovalDb({
+      approval: { id: "appr-s", status: "pending", workflowRunId: "run-s" },
+      run: { id: "run-s", workflowName: "build", triggerId: "slack:T1:C1:1680.1", issueNumber: null },
+    });
+    const resumeWorkflow = vi.fn(async () => "resumed" as const);
+    const res = await respond(db, "appr-s", { decision: "approved" }, { resumeWorkflow });
+    expect(res.status).toBe(200);
+    expect(calls.respond).toEqual([["appr-s", "approved", "admin", undefined]]);
+    expect(resumeWorkflow).toHaveBeenCalledWith(expect.objectContaining({ id: "run-s" }), "admin");
   });
 
   it("records the approval WITHOUT flipping the run to running when no resume can be dispatched", async () => {
@@ -1299,7 +1355,7 @@ describe("POST /approvals/:id/respond", () => {
     // respond() changes 0 rows. The loser must 409 and never hand the run to
     // resumeWorkflow for a second dispatch.
     const { db, calls } = makeApprovalDb({ respondChanges: 0 });
-    const resumeWorkflow = vi.fn(async () => {});
+    const resumeWorkflow = vi.fn(async () => "resumed" as const);
     const res = await respond(db, "appr-1", { decision: "approved" }, { resumeWorkflow });
     expect(res.status).toBe(409);
     expect(resumeWorkflow).not.toHaveBeenCalled();
@@ -1773,6 +1829,21 @@ describe("GET /repos", () => {
     expect(api.runCount).toBe(3);
     // No overlay managedRepos in tests → repos with activity are unmanaged.
     expect(api.managed).toBe(false);
+  });
+
+  it("matches managed repos case-insensitively and lists each repo once", async () => {
+    setRuntimeConfig({ managedRepos: ["Acme/Web"] } as unknown as LastLightConfig);
+    try {
+      vi.mocked(mockDb.runs.distinctRepos).mockResolvedValueOnce([
+        { repo: "acme/web", runCount: 2, lastRunAt: "2026-01-01T00:00:00.000Z" },
+      ]);
+      const app = createAdminRoutes(mockDb, mockSessions, mockSessions, makeConfig({ adminPassword: "" }));
+      const body = (await (await request(app, "/repos")).json()) as { repos: { repo: string; managed: boolean }[] };
+      expect(body.repos).toHaveLength(1);
+      expect(body.repos[0]).toMatchObject({ repo: "acme/web", managed: true });
+    } finally {
+      resetRuntimeConfigForTests();
+    }
   });
 });
 

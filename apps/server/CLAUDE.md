@@ -94,7 +94,8 @@ Two execution surfaces:
 Both surfaces write a Claude-SDK-style envelope jsonl to
 `$STATE_DIR/agent-sessions/projects/<slug>/<sessionId>.jsonl` (the
 "shim") so the dashboard's `SessionReader` keeps working unchanged. The
-shim is `src/engine/event-shim.ts`.
+shim is `src/engine/event-shim.ts`. The writer records each file's relative
+path on the `executions` row, so the dashboard opens it without a scan.
 
 ## Repo layout
 
@@ -321,8 +322,9 @@ src/
                         endpoint override moves the allowed host with it (#373).
                         Leading-dot entries (e.g. ".github.com") are
                         wildcards matching apex + all subdomains. Both
-                        backends import it: gondolin passes the list to
-                        agentic-pi's `allowedHttpHosts`; docker generates
+                        backends import it: gondolin passes host + `*.host`
+                        (gondolinHostPatterns) to agentic-pi's
+                        `allowedHttpHosts`; docker generates
                         the nginx ssl_preread + coredns sinkhole configs
                         from it at boot.
     egress-firewall-config.ts
@@ -340,9 +342,12 @@ src/
                         the sandbox. Implementation detail of `sandbox/`.
   admin/                Admin dashboard API (Hono) + SessionReader /
                         ChatSessionReader / auth / Slack OAuth login.
-                        SessionReader scans agent-sessions/projects/-<cwd>/
-                        for sandbox runs; ChatSessionReader is DB-backed
-                        and groups by Slack thread.
+                        Both readers are DB-backed: SessionReader lists from
+                        `executions` and opens a transcript via its
+                        `transcript_path` (no directory walk; boot backfill
+                        in transcript-index.ts); ChatSessionReader groups by
+                        Slack thread. Live streams are change-driven
+                        (change-stream.ts + StateDb.changes), not polled.
   state/
     db.ts               `StateDb` — the ASYNC factory (`await StateDb.open(url)`
                         / `StateDb.fromClient(client, dialect)`; no public
@@ -370,10 +375,11 @@ src/
                         ships in the agent image — what `lastlight server db`
                         runs inside the container, since the CLI may never gain
                         an edge to core.
-    schema/sqlite.ts    Drizzle schema — the source of truth for all sixteen
+    schema/sqlite.ts    Drizzle schema — the source of truth for all seventeen
                         tables (executions, workflow_runs, workflow_approvals,
                         cron_runs, cron_overrides, workflow_overrides, users,
-                        activity_log, messaging_*, feedback_*, github_team*).
+                        activity_log, harness_settings, messaging_*,
+                        feedback_*, github_team*).
     schema/pg.ts        The name-parity pgTable mirror. NOTHING under src/ may
                         import it — it exists for drizzle-kit and the PGlite
                         test leg. A schema change means editing BOTH files and
@@ -627,8 +633,14 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   fallback). The public `config/default.yaml` ships an **empty** `managedRepos`
   list and no private values; `src/managed-repos.ts` reads the effective list
   via `getManagedRepos()` (runtime config, not a baked constant). **Effective
-  managed-repo list:** a non-empty configured `managedRepos` wins and restricts
-  to exactly those repos; when it's **empty**, the list is instead sourced from
+  managed-repo list:** the approved list wins and restricts to exactly those
+  repos. It is the dashboard's stored approval state (`harness_settings` key
+  `managed-repos`, written by Config → Managed repos) when that row exists,
+  else the overlay's `managedRepos`; the row outranks YAML until "Reset to
+  config" (`POST /admin/api/managed-repos/reset`) deletes it, and boot warns
+  while it overrides a non-empty YAML value. With `requireRepoApproval` on, an
+  empty approved list means no repo gets work. When the approved list is
+  **empty** and approval is off, the list is instead sourced from
   the **GitHub App installations** — the union of the repos every installation
   can access, fetched once at boot
   (`GitHubClient.listAllInstallationRepos()`, wired in `src/index.ts`) into an
@@ -1498,9 +1510,15 @@ sudo -u lastlight -i lastlight server update
    the COPY layer is content-addressed on the bundle, so an unchanged agentic-pi
    doesn't rebuild the tail and sandbox-qa's ~300 MB Chromium stays cached.
 4. `docker compose up -d --remove-orphans` (recreates only what changed).
-5. Force-restarts the egress sidecars (`coredns-strict`, `coredns-open`,
+5. Force-**recreates** the egress sidecars (`coredns-strict`, `coredns-open`,
    `nginx-egress-strict`, `nginx-egress-open`, `otel-collector`) so they
-   re-read any regenerated nginx/coredns/collector configs.
+   re-read any regenerated nginx/coredns/collector configs, then checks each is
+   on its static `sandbox-egress` IP and fails the command if one isn't.
+   Recreate, never `restart`: when compose recreates the network (an IPAM
+   change, as v0.41.0's `ip_range` did) it reattaches the sidecars without
+   their `ipv4_address`. A restart keeps the dynamic address, sandboxes' `--dns
+   172.30.0.10` then hangs, and every sandboxed model call times out while
+   `/health` stays green (both prod hosts, two days).
 6. Health-checks `http://127.0.0.1:8644/health`, with live progress throughout.
 7. **Prunes superseded images.** Each pulled version leaves the previous
    `ghcr.io/nearform/lastlight-*:vX.Y.Z` tags on disk (four repos × ~3 GB), so

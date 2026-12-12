@@ -1,6 +1,6 @@
 {
   "name": "lastlight-evals",
-  "version": "0.20.6",
+  "version": "0.20.7",
   "description": "Eval harness for Last Light workflows — drives the real production workflows against a mocked GitHub and grades deterministically (SWE-bench compatible).",
   "type": "module",
   "bin": {
@@ -42,7 +42,7 @@
   "author": "Clifton Cunningham",
   "license": "MIT",
   "dependencies": {
-    "@clack/prompts": "^1.8.1",
+    "@clack/prompts": "^1.9.0",
     "chalk": "^6.0.1",
     "lastlight-code-facts": "workspace:*",
     "lastlight-core": "workspace:*",
@@ -53,11 +53,11 @@
     "agentic-pi": "^0.9.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "agentic-pi": "workspace:*",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.5",
-    "wrangler": "^4.156.0"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
   }
 }

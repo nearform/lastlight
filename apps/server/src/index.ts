@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { loadConfig, resolveModel, resolveVariant, resolveGithubAuth } from "./config/config.js";
-import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager, recordThreadMessageForThread } from "./connectors/index.js";
+import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager } from "./connectors/index.js";
 import {
   dispatch,
   applyPrDispatchGate,
@@ -13,7 +13,7 @@ import {
 } from "./engine/dispatcher.js";
 import { MessageBatcher } from "./engine/chat/message-batcher.js";
 import { chatSystemSuffix, handleChatMessage, loadAgentContext } from "./engine/chat/chat.js";
-import { configureWorkflowAssets, validateAssets, getWorkflow } from "./workflows/loader.js";
+import { configureWorkflowAssets, validateAssets } from "./workflows/loader.js";
 import { ChatRunner } from "./engine/chat/chat-runner.js";
 import { buildReadSkillTool, loadChatSkillCatalogue } from "./engine/chat/chat-skills.js";
 import { configureGitAuth } from "./engine/github/git-auth.js";
@@ -21,7 +21,7 @@ import {
   getInstallationDirectory,
   initInstallationDirectory,
 } from "./engine/github/installations.js";
-import { StateDb, isTriggerActorType, type TriggerActorType } from "./state/db.js";
+import { StateDb, ApprovalNotPendingError, isTriggerActorType, type TriggerActorType, type WorkflowRun } from "./state/db.js";
 import { redactDbUrl } from "lastlight-shared/database-url";
 import { CronScheduler, type WorkflowRunner } from "./cron/scheduler.js";
 import { getJobs } from "./cron/jobs.js";
@@ -53,7 +53,14 @@ import { authMiddleware, authIsEnabled, actorFromContext } from "./admin/auth.js
 import { recordActivity } from "./activity.js";
 import { readPackageVersion } from "./admin/version.js";
 import { GitHubClient } from "./engine/github/github.js";
-import { setInstallationRepos, isManagedRepo, unmanagedReposInContext } from "./managed-repos.js";
+import {
+  setInstallationRepos,
+  isManagedRepo,
+  unmanagedReposInContext,
+  refreshRepoApproval,
+  overriddenYamlApprovalKeys,
+  setInstallationDiscoveryError,
+} from "./managed-repos.js";
 import { screenForInjection, flagPrefix } from "./engine/screen/screen.js";
 import {
   runSimpleWorkflow,
@@ -84,21 +91,16 @@ import { runDashboardUrl } from "./notify/model.js";
 import { harvestFixMarkers } from "./engine/fix-harvest.js";
 import { harvestReviewTriage } from "./engine/review-triage.js";
 import { handleSlackReaction, registerSlackAnchor } from "./engine/feedback/slack.js";
+import { buildRunDelivery } from "./notify/run-delivery.js";
 import { feedbackAnchorObserver, pollFeedbackReactions } from "./cron/feedback-poll.js";
 import { drainFeedbackExport } from "./engine/feedback/ingest.js";
 import type { RunnerCallbacks } from "./workflows/runner.js";
 import { resumeOrphanedWorkflows, resumeSimpleRun, type ResumeOptions } from "./workflows/resume.js";
 import { createAdmissionController, type AdmissionController } from "./workflows/admission.js";
-import {
-  ProgressNotifier,
-  GitHubTransport,
-  SlackTransport,
-  type NotifierTransport,
-  type NotifierState,
-  type ProgressReporter,
-} from "./notify/index.js";
 import type { EventEnvelope } from "./connectors/types.js";
 import { logger } from "./logging/logger.js";
+import { indexTranscripts } from "./admin/transcript-index.js";
+import { SessionLog } from "./session-log.js";
 import { logPhaseEnd, logPhaseStart } from "./logging/phase-log.js";
 
 /**
@@ -267,6 +269,25 @@ async function main() {
   // and operational logs go to a sink that outlives the process.
   configLog.info("Database", { path: redactDbUrl(dbTarget), dialect: db.dialect });
 
+  // The dashboard's repo approval state (Config → Managed repos) lives in the
+  // state db and wins over the overlay's managedRepos / requireRepoApproval once
+  // written. Load it before anything can route an event; a failed read here is
+  // fatal on purpose (the db is unusable). Re-read every minute so a second
+  // process sharing the db picks up changes; a failed re-read keeps the last copy.
+  await refreshRepoApproval(db);
+  const overriddenApprovalKeys = overriddenYamlApprovalKeys();
+  if (overriddenApprovalKeys) {
+    configLog.warn(
+      "Managed repos are set from the dashboard; the overlay's values are ignored until Config → Managed repos → Reset to config",
+      { ignored: overriddenApprovalKeys },
+    );
+  }
+  setInterval(() => {
+    refreshRepoApproval(db).catch((err: unknown) =>
+      configLog.warn("Repo approval refresh failed; keeping the last copy", { err }),
+    );
+  }, 60_000).unref();
+
   // Session manager for messaging connectors (shared across Slack, Discord, etc.)
   const sessionManager = new SessionManager(db.client, db.dialect);
 
@@ -410,6 +431,7 @@ async function main() {
             installationId: grant.installationId,
             error: grant.error,
           });
+          setInstallationDiscoveryError(grant.installationId, grant.account);
           continue;
         }
         setInstallationRepos(grant.installationId, grant.repos);
@@ -1069,186 +1091,23 @@ async function main() {
       }
     }
 
-    // Set by `onRunStart` below, read by `onPhaseEnd` and the Slack poster.
+    // Set by `onRunStart` below, read by `onPhaseEnd`.
     // Undefined only for the window before the run row exists, during which
     // neither can have fired.
     let harvestRunId: string | undefined;
 
-    const slackPost = slackTriggerId && slackConnector && typeof channelId === "string" && typeof threadId === "string"
-      ? async (msg: string) => {
-          try {
-            const ts = await slackConnector!.sendMessage(channelId, threadId, msg);
-            // This message IS the run's answer, so it is the one most worth a
-            // 👍/👎 (issue #255). Registering it here — with the run id — is
-            // what lets a reaction minutes later resolve to this exact run
-            // rather than merely to the thread.
-            if (typeof ts === "string" && config.feedback.enabled) {
-              await registerSlackAnchor(db, {
-                channelId,
-                threadId,
-                messageId: ts,
-                workflowRunId: harvestRunId,
-                workflowName,
-              });
-            }
-            // This is the workflow's ANSWER — the substantive thing the thread
-            // will be asked follow-up questions about — so it belongs in the
-            // thread's conversation alongside the turns `ChatRunner` records.
-            // Addressed by thread because the runner never sees a messaging
-            // session id; a thread with no live session records nothing.
-            //
-            // INSIDE the try, after the await: this transport swallows a send
-            // failure, so recording outside it would write a message the user
-            // never saw and have the next chat turn rehydrate it as fact —
-            // the exact context drift the transcript exists to prevent.
-            await recordThreadMessageForThread(
-              sessionManager,
-              "slack",
-              channelId,
-              threadId,
-              "assistant",
-              msg,
-            );
-          } catch (err: unknown) {
-            log.warn("Failed to post to Slack thread", { err });
-          }
-        }
-      : undefined;
-
-    // In-place "task list" progress checklist — opt-in per workflow via
-    // `status_checklist: true` in the YAML. Build a transport for whichever
-    // surface triggered the run (GitHub comment and/or Slack thread) and hand
-    // the runner a ProgressNotifier instead of letting it post a comment per
-    // phase. The notifier is created inside onRunStart because it needs the
-    // workflow-run id (only known once simple.ts creates the row) to persist
-    // its in-place update handles to scratch.notifier. It is ready in time
-    // because **simple.ts AWAITS onRunStart** before dispatching — the
-    // guarantee used to come from the driver being synchronous, which it no
-    // longer is, so the ordering is now explicit rather than incidental. The
-    // proxy still guards the brief window before assignment.
-    // Which in-place surface(s) can the checklist edit? Knowable synchronously
-    // (transport existence needs only github/issue or slack/channel/thread —
-    // the run id is needed solely for persistence + resume handles).
-    const ghChecklist = !!(github && typeof issueNumber === "number");
-    const slackChecklist = !!(
-      slackConnector && typeof channelId === "string" && typeof threadId === "string"
+    const delivery = buildRunDelivery(
+      { github, slackConnector, db, sessionManager, feedbackEnabled: config.feedback.enabled },
+      { workflowName, owner, repo, issueNumber, triggerId: slackTriggerId, channelId, threadId },
     );
-    let statusChecklist = false;
-    try {
-      // Only activate the checklist when the workflow opts in AND there's a
-      // surface to render it on — otherwise leave `reporter` undefined so the
-      // runner keeps its legacy per-phase comment behavior instead of going
-      // silent.
-      statusChecklist =
-        getWorkflow(workflowName).status_checklist === true && (ghChecklist || slackChecklist);
-    } catch {
-      /* unknown workflow — surfaced downstream by runSimpleWorkflow */
-    }
-
-    let notifier: ProgressNotifier | undefined;
-    const reporterProxy: ProgressReporter | undefined = statusChecklist
-      ? {
-          start: (m) => notifier?.start(m) ?? Promise.resolve(),
-          step: (k, s, d) => notifier?.step(k, s, d) ?? Promise.resolve(),
-          insertStep: (st, b) => notifier?.insertStep(st, b) ?? Promise.resolve(),
-          note: (m) => notifier?.note(m) ?? Promise.resolve(),
-          noteApproval: (m, meta) => notifier?.noteApproval(m, meta) ?? Promise.resolve(),
-          footer: (m) => notifier?.footer(m) ?? Promise.resolve(),
-          noteTerminal: (m) => notifier?.noteTerminal(m) ?? Promise.resolve(),
-        }
-      : undefined;
-
-    const notifierOnRunStart = statusChecklist
-      ? async (runId: string): Promise<void> => {
-          try {
-            const saved = (((await db.runs.getRun(runId))?.scratch?.notifier) ?? {}) as NotifierState;
-            // Read-modify-write of the notifier handles. The transports' `save`
-            // hooks stay SYNCHRONOUS on purpose — they fire from inside
-            // `publish()`, mid-post — so this is invoked fire-and-forget there.
-            // Losing a handle is cosmetic: a fresh status comment after a
-            // restart, never a lost run.
-            const persist = async (patch: Partial<NotifierState>) => {
-              const cur = (((await db.runs.getRun(runId))?.scratch?.notifier) ?? {}) as NotifierState;
-              await db.runs.mergeScratch(runId, { notifier: { ...cur, ...patch } });
-            };
-            const persistHandle = (patch: Partial<NotifierState>) => {
-              void persist(patch).catch((err: unknown) => {
-                log.warn("Failed to persist notifier handle", { runId, err });
-              });
-            };
-            const transports: NotifierTransport[] = [];
-            if (ghChecklist && github && typeof issueNumber === "number") {
-              transports.push(
-                new GitHubTransport({
-                  github,
-                  owner,
-                  repo,
-                  issueNumber,
-                  commentId: saved.githubCommentId,
-                  save: (id) => persistHandle({ githubCommentId: id }),
-                }),
-              );
-            }
-            if (slackChecklist && slackConnector && typeof channelId === "string" && typeof threadId === "string") {
-              transports.push(
-                new SlackTransport({
-                  slack: slackConnector,
-                  channel: channelId,
-                  thread: threadId,
-                  ts: saved.slackTs,
-                  save: (ts) =>
-                    persistHandle({ slackTs: ts, slackChannel: channelId, slackThread: threadId }),
-                  // Every message the notifier posts is reactable: the status
-                  // checklist, the terminal summary, an approval prompt
-                  // (issue #255).
-                  onPost: config.feedback.enabled
-                    ? (ts) => {
-                        // Synchronous hook (nothing awaits it), so the anchor
-                        // write is fired and its failure logged here.
-                        void registerSlackAnchor(db, {
-                          channelId,
-                          threadId,
-                          messageId: ts,
-                          workflowRunId: runId,
-                          workflowName,
-                        }).catch((err: unknown) => {
-                          log.warn("Failed to register a Slack feedback anchor", { runId, err });
-                        });
-                      }
-                    : undefined,
-                }),
-              );
-            }
-            if (transports.length > 0) notifier = new ProgressNotifier(transports);
-          } catch (err: unknown) {
-            log.warn("Notifier setup failed", { err });
-          }
-        }
-      : undefined;
 
     const callbacks: RunnerCallbacks = {
-      reporter: reporterProxy,
+      reporter: delivery.reporter,
       publicUrl: config.publicUrl,
-      postComment: slackPost
-        ?? (github && issueNumber
-          ? async (msg) => {
-              try {
-                // Return the new comment id: a transient comment (the enqueue
-                // ack) needs a handle to retract itself with later (#244).
-                return await github.postComment(owner, repo, issueNumber as number, msg);
-              } catch (err: unknown) {
-                log.warn("Failed to post comment", { err });
-              }
-            }
-          : undefined),
+      postComment: delivery.postComment,
       onPhaseStart: async (phase) => {
         logPhaseStart(log, workflowName, phase);
-        // Refresh the Slack thinking indicator so long-running phases
-        // don't leave the thread looking dead. threadId doubles as both
-        // the message anchor and the thread root for DM threads.
-        if (slackPost && slackConnector && typeof channelId === "string" && typeof threadId === "string") {
-          slackConnector.showTyping(channelId as string, threadId as string, threadId as string).catch(() => {});
-        }
+        delivery.onPhaseStart();
       },
       onPhaseEnd: async (phase, result) => {
         logPhaseEnd(log, workflowName, phase, result);
@@ -1271,7 +1130,7 @@ async function main() {
         // Notifier setup must finish before simple.ts calls reporter.start()
         // (the next statement after it invokes this), so it runs FIRST — and is
         // awaited, since its scratch read is no longer synchronous.
-        if (notifierOnRunStart) await notifierOnRunStart(runId);
+        await delivery.onRunStart(runId);
         // Create AND bind the review check the moment the row exists — this is
         // what makes it a projection of run state rather than of an in-memory
         // promise, and it is why every terminal path resolves it for free.
@@ -1656,15 +1515,12 @@ async function main() {
     approvalConfig: config.approval,
     bootstrapLabel: config.bootstrapLabel,
     publicUrl: config.publicUrl,
-    // Boot-recovery's Slack transport. Records into the thread's conversation
-    // for the same reason the live `slackPost` above does — a run that finished
-    // after a restart still owes its thread a transcript.
-    slackPoster: slackConnector
-      ? (channelId, threadId, msg) =>
-          slackConnector!.sendMessage(channelId, threadId, msg).then(() =>
-            recordThreadMessageForThread(sessionManager, "slack", channelId, threadId, "assistant", msg),
-          )
-      : undefined,
+    // A resumed or queued run's delivery (`notify/transport-for.ts`, resume
+    // rules): a Slack run's messages go to its thread and are recorded into
+    // its conversation, since a run that finished after a restart still owes
+    // its thread a transcript.
+    slackConnector,
+    sessionManager,
   };
 
   // Construct the admission controller now that resumeOpts is ready.
@@ -1726,48 +1582,36 @@ async function main() {
       githubAllowedOrg: process.env.GITHUB_ALLOWED_ORG,
       resumeWorkflow: async (workflowRun, sender) => {
         if (!github) {
+          // Config, not a dead run — the run stays paused and resumes once the
+          // App is configured, so don't tell the operator it's "no longer active".
           adminLog.warn("Cannot resume workflow: GitHub App not configured", { runId: workflowRun.id });
-          return;
+          return "unavailable";
         }
-        // Derive owner/repo for the resume dispatch. Prefer the triggerId
-        // (owner/repo#N) but fall back to the row's own (owner, BARE repo) pair
-        // so a run keyed on a non-GitHub triggerId (e.g. a Slack-thread
-        // override) still resumes from the dashboard/focused-approval flow.
-        let [owner, repo] = workflowRun.triggerId.includes("/")
-          ? workflowRun.triggerId.replace(/#\d+$/, "").split("/")
-          : ["", ""];
-        if (!owner || !repo) {
-          const ctxOwner = (workflowRun.context?.owner as string | undefined) || "";
-          owner = workflowRun.owner || ctxOwner;
-          repo = workflowRun.repo || "";
+        // The route already recorded the approval; enqueue the paused run for
+        // the admission controller, which owns the cap and does the resume
+        // (resumeSimpleRun) when it promotes (#519 review). A run cancelled/ended
+        // while the approval sat pending is NOT revived (#518). The stored-row
+        // resume carries a Slack-/Jira-keyed run too (#518). The outcome flows
+        // back so the route can tell the operator it didn't resume (#519 review).
+        const enqueued = await db.runs.enqueuePausedRun(workflowRun.id);
+        if (!enqueued) {
+          adminLog.warn("Not resuming: run is no longer paused", { runId: workflowRun.id });
+          return "inactive";
         }
-        const issueNumber = workflowRun.issueNumber;
-        if (!owner || !repo || !issueNumber) {
-          adminLog.warn("Cannot resume workflow: missing owner/repo/issueNumber", { runId: workflowRun.id });
-          return;
-        }
-        await db.runs.setRunning(workflowRun.id);
-        adminLog.info("Resuming after dashboard approval", {
+        adminLog.info("Enqueued after dashboard approval", {
           workflowName: workflowRun.workflowName,
-          repo: `${owner}/${repo}`,
-          issueNumber,
+          runId: workflowRun.id,
           sender,
         });
-        dispatchWorkflow(workflowRun.workflowName, {
-          repo: `${owner}/${repo}`,
-          issueNumber,
-          title: `Issue #${issueNumber}`,
-          body: "",
-          sender,
-          _triggerType: "admin",
-        }).catch((err) => adminLog.error("Resume failed", { err }));
+        await admissionController.admitNext().catch((err) =>
+          adminLog.error("admitNext after approval failed", { runId: workflowRun.id, err }));
+        return (await db.runs.getRun(workflowRun.id))?.status === "running" ? "resumed" : "queued";
       },
       // Retry a FAILED or CANCELLED run, resuming from where it stopped with the
-      // same context. Unlike `resumeWorkflow` (approval-gate resume, which
-      // rebuilds a lossy owner/repo/issueNumber context and bails on non-issue
-      // runs), this re-enters via `resumeSimpleRun`, reconstructing the full
-      // context from the stored `workflow_runs.context` + `scratch` — so it also
-      // retries Slack-thread-scoped runs (e.g. an `explore` started from Slack).
+      // full context reconstructed from the stored `workflow_runs.context` +
+      // `scratch` — so it also retries Slack-thread-scoped runs (e.g. an
+      // `explore` started from Slack). Same `resumeSimpleRun` path the approval
+      // resume (`resumeWorkflow` / `resumeGatedRun`) now takes.
       // The failed phase's ledger row is `success=0`, so it re-runs while
       // already-succeeded phases skip; a queue-dropped `cancelled` run ran no
       // phases and starts clean.
@@ -1932,6 +1776,38 @@ async function main() {
     db,
     github,
     dispatchWorkflow,
+    // Resolve an approved gate and admit its run under the concurrency cap:
+    // resume now (under cap), queue for admission (at cap), or inactive
+    // (cancelled while the approval sat pending). Full-context resume, so a
+    // Slack-/Jira-keyed run resumes too (#518) without overrunning the cap (#519).
+    resumeGatedRun: async (approvalId, sender) => {
+      // Resolve the gate and ENQUEUE the run; the admission controller owns the
+      // cap and does the resume (resumeSimpleRun) when it promotes — serialized,
+      // so an approval can't overrun maxWorkflows (#519 review). admitNext
+      // promotes it now if a slot is free, else it waits in the queue; null means
+      // the run was cancelled while the approval sat pending (#518).
+      let resolved: WorkflowRun | null;
+      try {
+        resolved = await db.runs.resolveGateAndResume(approvalId, sender);
+      } catch (err) {
+        // A racing responder resolved this gate between the dispatcher's
+        // pre-read and the serialized respond CAS — the loser. Report it so the
+        // approver gets a reply rather than a swallowed "Dispatch threw" (#519 review).
+        // A typed error, not a message match, so a reworded message can't silently
+        // turn this expected race back into a crash (#519 review).
+        if (err instanceof ApprovalNotPendingError) return "already-resolved";
+        throw err;
+      }
+      if (!resolved) return "inactive";
+      // Capture the narrowed run as a const so the admitNext `.catch` closure
+      // below reads a plainly non-null `WorkflowRun`, with no reliance on
+      // flow-narrowing reaching into the lambda.
+      const run = resolved;
+      await admissionController.admitNext().catch((err) =>
+        logger("dispatch").error("admitNext after approval failed", { runId: run.id, err }));
+      const after = await db.runs.getRun(run.id);
+      return after?.status === "running" ? "resumed" : "queued";
+    },
     sessionManager,
     // One in-process chat turn. handleChatMessage manages session resume via
     // sessionManager internally; the dispatcher uses resumeAgentSessionId only
@@ -2168,6 +2044,12 @@ async function main() {
   // were persisted before the harness restarted (e.g. a queued run survived
   // a crash; the sweeper picks it up on the first tick).
   admissionController.start();
+
+  // Record transcript_path for sessions that predate the column (or whose
+  // transcripts were restored from an archive), so the dashboard never has to
+  // walk the transcript tree. Background, never awaited — see transcript-index.ts.
+  indexTranscripts(db.executions, new SessionLog(config.sessionsDir), logger("sessions"))
+    .catch((err) => mainLog.warn("Transcript index backfill failed", { err }));
 
   mainLog.info("Ready to receive events");
 

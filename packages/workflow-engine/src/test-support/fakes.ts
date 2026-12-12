@@ -56,6 +56,11 @@ export class FakeAgentPort implements AgentPort {
   readonly calls: RecordedAgentCall[] = [];
   private queue: ExecutionResult[] = [];
   private fallback: ExecutionResult;
+  /**
+   * Where the fake says a session's transcript lives. Unset ⇒ the agent reports
+   * a session id with no path, as a port that writes no transcript would.
+   */
+  transcriptPathFor?: (sessionId: string) => string;
 
   constructor(fallback: ExecutionResult = OK) {
     this.fallback = fallback;
@@ -74,7 +79,7 @@ export class FakeAgentPort implements AgentPort {
   async runAgent(prompt: string, config: ExecutorConfig, opts: AgentRunOpts): Promise<ExecutionResult> {
     this.calls.push({ kind: "agent", prompt, config, opts });
     const result = this.next();
-    if (result.sessionId) opts.onSessionId?.(result.sessionId);
+    if (result.sessionId) opts.onSessionId?.(result.sessionId, this.transcriptPathFor?.(result.sessionId));
     return result;
   }
 
@@ -126,6 +131,10 @@ export interface FakeExecutionRow {
    * nowhere else: which transcript a phase owns, and what it spent.
    */
   sessionId?: string;
+  /** Where that session's transcript lives, when the agent port said. */
+  transcriptPath?: string;
+  /** The model the phase was resolved to before it started. */
+  model?: string;
   costUsd?: number;
   inputTokens?: number;
   outputTokens?: number;
@@ -258,6 +267,7 @@ export class InMemoryStateStore implements WorkflowStateStore {
         repo: rec.repo,
         startedAt: rec.startedAt,
         finished: false,
+        ...(rec.model ? { model: rec.model } : {}),
       };
       this.ledger.set(ledgerKey(rec.skill, rec.triggerId, rec.workflowRunId), row);
       this.byExecId.set(rec.id, row);
@@ -280,9 +290,11 @@ export class InMemoryStateStore implements WorkflowStateStore {
         row.outputTokens = result.outputTokens;
       }
     },
-    recordSessionId: async (id, sessionId) => {
+    recordSessionId: async (id, sessionId, transcriptPath) => {
       const row = this.byExecId.get(id);
-      if (row) row.sessionId = sessionId;
+      if (!row) return;
+      row.sessionId = sessionId;
+      if (transcriptPath) row.transcriptPath = transcriptPath;
     },
     recordOutputText: async (id, text) => {
       const row = this.byExecId.get(id);
@@ -326,7 +338,7 @@ export class RecordingReporter implements PhaseReporter {
   readonly failures: string[] = [];
   readonly ends: PhaseResult[] = [];
 
-  async onStart(): Promise<void> {}
+  async onStart(_phase: string): Promise<void> {}
   async onEnd(_phase: string, result: PhaseResult): Promise<void> {
     this.ends.push(result);
   }

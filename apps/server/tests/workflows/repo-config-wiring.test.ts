@@ -48,6 +48,7 @@ import {
   defaultGateConfig,
   defaultNotificationsConfig,
   defaultReviewConfig,
+  effectiveGate,
 } from "#src/config/config.js";
 import type { GitHubClient, RepoConfigTreeResult } from "#src/engine/github/github.js";
 import type { ExecutorConfig } from "#src/engine/github/profiles.js";
@@ -135,6 +136,10 @@ function runRepoConfig(overrides: Partial<RunRepoConfig> & { repo: string }): Ru
     dependencies: defaultDependenciesConfig(),
     review: defaultReviewConfig(),
     notifications: defaultNotificationsConfig(),
+    // What resolveRepoRunConfig yields for a repo that declares no services or gate.
+    services: {},
+    serviceBounds: { allowedImages: null, maxServices: 2 },
+    gate: effectiveGate(),
     sources: {
       models: { default: "default" },
       variants: {},
@@ -150,6 +155,7 @@ function runRepoConfig(overrides: Partial<RunRepoConfig> & { repo: string }): Ru
       dependencies: {},
       review: {},
       notifications: {},
+      gate: {},
     },
     warnings: [],
     ...overrides,
@@ -305,6 +311,7 @@ describe("per-repo config — effective config reaches a run (issue #180)", () =
         dependencies: {},
         review: {},
         notifications: {},
+        gate: {},
       },
       warnings: [
         { code: "key-not-allowed", repo: "acme/widgets", path: "sandbox", message: "Ignored \"sandbox\"." },
@@ -796,7 +803,7 @@ describe("resolveRepoRunConfig — the dispatch choke point", () => {
       await resolveRepoRunConfig(
         "pr-review",
         { repo: "acme/widgets" },
-        { client, base: baseConfig(), cacheRoot, policy: { enabled: false, allowKeys: [], allowedModels: null, allowAssets: true } },
+        { client, base: baseConfig(), cacheRoot, policy: { enabled: false, allowKeys: [], allowedModels: null, allowAssets: true, allowedImages: null, maxServices: 2 } },
       ),
     ).toEqual({});
     // Chat-only: no GitHub auth at all.
