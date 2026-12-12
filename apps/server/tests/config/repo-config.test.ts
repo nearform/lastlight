@@ -42,6 +42,8 @@ const POLICY: RepoConfigPolicy = {
   allowKeys: ["models", "variants", "disabled.workflows", "disabled.crons", "approval"],
   allowedModels: null,
   allowAssets: true,
+  allowedImages: null,
+  maxServices: 2,
 };
 
 function policy(overrides: Partial<RepoConfigPolicy> = {}): RepoConfigPolicy {

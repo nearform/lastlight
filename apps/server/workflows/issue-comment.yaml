@@ -5,8 +5,15 @@ description: |
   Respond conversationally to a comment on an issue, without invoking the full
   Architect → Executor cycle.
 
+  The harness posts the agent's final message (`commentReply`) as one comment, as
+  `answer` does; the skill never posts it. A failed run posts a short note.
+
 phases:
   - name: respond
     label: Respond
     skill: issue-comment
     model: "{{models.comment}}"
+    output_var: commentReply
+    messages:
+      on_success: "{{commentReply}}"
+      on_failure: "I couldn't put together a reply — see the logs for details."

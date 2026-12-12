@@ -63,6 +63,7 @@ function boardItem(repo: string, number: number, labels: string[]): BoardItem {
     title: `Item ${number}`,
     url: `https://github.com/${repo}/issues/${number}`,
     author: "maintainer",
+    body: "",
     createdAt: "2026-09-01T00:00:00.000Z",
     updatedAt: "2026-09-01T00:00:00.000Z",
     linkedPrs: [],

@@ -82,7 +82,7 @@ describe("executor: model gateway on the command and session paths (docker)", ()
       { sandboxFactory: fake.asFactory(), writeSession: false },
     );
     expectGated(fake.env!);
-    for (const v of Object.values(fake.receivedCommandOpts?.env ?? {})) expect(v).not.toContain(REAL_KEY);
+    for (const v of Object.values(fake.receivedCommandOpts?.sandboxEnv ?? {})) expect(v).not.toContain(REAL_KEY);
   });
 
   it("withAgentSession: the session's sandbox gets the placeholder, never the real key", async () => {

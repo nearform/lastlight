@@ -72,7 +72,7 @@ function unit(id: string, over: Record<string, unknown> = {}) {
     kind: "symbol",
     file: "src/a.ts",
     symbol: `fn_${id}`,
-    lines: [10, 20],
+    lines: [10, 20] satisfies [number, number],
     language: "typescript",
     families: ["contract"],
     obligationIds: [`contract-o-${id}`],

@@ -59,7 +59,7 @@ class SupersededAgent extends FakeAgentPort {
     const result = await super.runAgent(prompt, config, opts);
     if (this.calls.length !== 2) return result;
     await this.store.runs.finishRun(RUN_ID, "cancelled");
-    return { success: false, error: "Sandbox agent failed (exit 137): no output", turns: 0, durationMs: 0 };
+    return { success: false, output: "", error: "Sandbox agent failed (exit 137): no output", turns: 0, durationMs: 0 };
   }
 }
 

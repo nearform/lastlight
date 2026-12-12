@@ -559,7 +559,10 @@ or tunes its value:
     `failed` instead of re-queued. `runner.ts` tracks a `quota.hit` flag (set
     the moment a phase returns `error_quota` OR throws `QuotaExceededError`) and
     makes both `failWorkflow` and the terminal `❌ failed` ping no-op while it
-    is set, so the run is left `running` for the requeue to win. The same
+    is set, so the run is left `running` for the requeue to win. It also skips
+    posting a failed phase's `on_failure` message (the in-place checklist still
+    records the step): the re-queued run posts its real result later, and the
+    note would sit beside it as a second, false comment. The same
     `runWorkflow` wrapper backs the fresh-dispatch and admission-drain
     (`resume.ts`) paths, so both are covered. (This is the fail-flip #8/#11
     missed: they converted the quota RESULT/THROW to backpressure but not the

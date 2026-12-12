@@ -35,6 +35,8 @@ function liveState(over: Partial<PrState> = {}): PrState {
     headSha: "aaaa111",
     headAuthor: "dependabot[bot]",
     headIsOurs: false,
+    authorIsOurs: false,
+    authorLogin: "dependabot[bot]",
     headRef: "dependabot/npm/lodash-4.17.21",
     baseRef: "main",
     isDraft: false,
@@ -45,12 +47,15 @@ function liveState(over: Partial<PrState> = {}): PrState {
     body: "",
     checksState: "failing",
     settledCheckCount: 3,
+    checksPendingSince: null,
     baseChecksState: "passing",
     botReviewAtHead: null,
     lastBotReview: null,
     pathsSinceLastBotReview: null,
+    prDiffUnchangedSinceLastReview: null,
     ciReport: null,
     closes: [],
+    discussion: null,
     changedFiles: null,
     attempt: 1,
     flakyDeferrals: 0,
@@ -59,6 +64,7 @@ function liveState(over: Partial<PrState> = {}): PrState {
     forkNoticedAtSha: null,
     priorAttempts: [],
     notes: [],
+    reviewLedger: null,
     priorDiagnosisClass: null,
     cumulativeCostUsd: 0,
     costBaselineUsd: 0,
@@ -814,6 +820,7 @@ describe("applyDerivedState — the run lock records the holder's head", () => {
     const state = { repo: "cliftonc/lastlight", prNumber: 190, headSha: "newhead", readErrors: [] } as unknown as PrState;
     await applyDerivedState(state, {
       github: null,
+      botLogin: BOT,
       db: derive({ id: "run-old", workflowName: "pr-review", context: { headSha: "oldhead" } }),
     });
     expect(state.runInFlight).toEqual({ workflow: "pr-review", runId: "run-old", headSha: "oldhead" });
@@ -823,6 +830,7 @@ describe("applyDerivedState — the run lock records the holder's head", () => {
     const state = { repo: "cliftonc/lastlight", prNumber: 190, headSha: "newhead", readErrors: [] } as unknown as PrState;
     await applyDerivedState(state, {
       github: null,
+      botLogin: BOT,
       db: derive({ id: "run-old", workflowName: "pr-fix", context: {} }),
     });
     expect(state.runInFlight).toEqual({ workflow: "pr-fix", runId: "run-old", headSha: null });

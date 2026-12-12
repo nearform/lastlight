@@ -188,7 +188,7 @@ describe("JiraClient error + rate-limit handling", () => {
     // The waits DOUBLE (capped), so a persistent 429 is retried a handful of
     // times, not ~once a second. A flat floor would be [1000, 1000, 1000, 1000].
     // `sleep` is mocked, so the bound is pure arithmetic — nothing actually waits.
-    const sleep = vi.fn(async () => {});
+    const sleep = vi.fn(async (_ms: number) => {});
     const f = stubFetch([{ status: 429, headers: { "retry-after": "0" } }]);
     await expect(
       new JiraClient(CREDS, { fetch: f.impl, sleep, maxRetryWaitMs: 60_000 }).myself(),

@@ -42,8 +42,8 @@ apt-get install -y --no-install-recommends \
   qemu-system-x86 qemu-utils \
   python3 build-essential
 # Use NodeSource for a current Node 22 LTS (Debian's nodejs is too old).
-# The workspace needs Node >= 22.12 (engines in package.json).
-if ! command -v node >/dev/null 2>&1 || ! node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 12) ? 0 : 1)'; then
+# The workspace needs Node >= 22.19 (engines in package.json; the @earendil-works/pi-* packages require it).
+if ! command -v node >/dev/null 2>&1 || ! node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 19) ? 0 : 1)'; then
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
   apt-get install -y --no-install-recommends nodejs
 fi

@@ -282,6 +282,14 @@ export interface RepoMergedConfig {
    * unchanged.
    */
   notifications: Record<string, unknown>;
+  /** The run's gate budget (issue #385): only the leaves the base carried, plus the repo's clamped `timeoutSeconds`. */
+  gate: Record<string, unknown>;
+  /**
+   * Dependency services the repo declared (`docs/plans/sandbox-services`), raw and
+   * keyed by service name; images outside the operator's allowlist are already
+   * dropped. Always the repo's own, so it has no entry in the sources below.
+   */
+  services: Record<string, unknown>;
 }
 
 /** Provenance mirror of {@link RepoMergedConfig} — each leaf tagged with its winning layer. */
@@ -296,6 +304,7 @@ export interface RepoConfigSources {
   review: Record<string, ConfigSource>;
   /** Keyed by DOTTED leaf, e.g. `"slack.channel"`. */
   notifications: Record<string, ConfigSource>;
+  gate: Record<string, ConfigSource>;
 }
 
 /** Response of `GET /repos/:owner/:repo/config`. */
@@ -399,6 +408,8 @@ export interface ReviewLedger {
   at: string;
   rounds: number;
   units: LedgerUnit[];
+  /** Per file, line hashes of what the last review covered — the convergence gate's evidence. Absent on older ledgers. */
+  lines?: Record<string, string>;
   findings: LedgerFinding[];
   truncated?: boolean;
 }
