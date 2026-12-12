@@ -165,6 +165,11 @@ export interface WorkflowRun {
    * retried forever.
    */
   restartCount?: number;
+  /**
+   * A queued run is not admitted before this ISO time: it is waiting for a
+   * model provider's usage limit to reset. Absent = admissible now.
+   */
+  notBefore?: string;
   startedAt: string;
   /**
    * When the run last entered the admission `queued` state (#519). Re-stamped on
@@ -962,7 +967,7 @@ export class WorkflowRunStore {
     const now = new Date().toISOString();
     const result = await this.client
       .update(workflowRuns)
-      .set({ status: "running", updatedAt: now })
+      .set({ status: "running", updatedAt: now, notBefore: null })
       .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, "queued"), ownedRunSql(this.t)));
     return changes(result);
   }
@@ -1307,6 +1312,10 @@ export class WorkflowRunStore {
         updatedAt: now,
         restartCount: sql`COALESCE(${workflowRuns.restartCount}, 0) + 1`,
         context,
+        // An operator retry overrides a usage-limit wait (a cancelled waiting
+        // run keeps its `not_before`); a stale one must not hold the run back
+        // at its next approval resume. A limit still in force requeues it again.
+        notBefore: null,
       })
       .where(
         and(eq(workflowRuns.id, id), inArray(workflowRuns.status, ["failed", "cancelled"]), ownedRunSql(this.t)),
@@ -1329,12 +1338,13 @@ export class WorkflowRunStore {
     id: string,
     fromStatus: "queued" | "running" | "paused",
     dbc: StateDbc = this.client,
+    notBefore?: string | null,
   ): Promise<number> {
     const { workflowRuns } = this.t;
     const now = new Date().toISOString();
     const result = await dbc
       .update(workflowRuns)
-      .set({ status: "queued", enqueuedAt: now, updatedAt: now })
+      .set({ status: "queued", enqueuedAt: now, updatedAt: now, ...(notBefore !== undefined ? { notBefore } : {}) })
       .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, fromStatus), ownedRunSql(this.t)));
     return changes(result);
   }
@@ -1359,9 +1369,10 @@ export class WorkflowRunStore {
    * for a while, while the run's real start time is preserved.
    * CAS-guarded on `status = 'running'`; returns rows changed (0 = safe no-op,
    * e.g. the run already finished or was cancelled between phases).
+   * `notBefore` holds it back until a usage-limit reset; admission clears it.
    */
-  async requeueRunning(id: string): Promise<number> {
-    return this.markQueued(id, "running");
+  async requeueRunning(id: string, opts: { notBefore?: string } = {}): Promise<number> {
+    return this.markQueued(id, "running", this.client, opts.notBefore ?? null);
   }
 
   /**
