@@ -158,7 +158,8 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   triggered_by TEXT,                           -- ORIGINAL trigger's actor (joins users.login)
   trigger_actor_type TEXT,                      -- github | slack | cli | cron | admin | system
   engine TEXT,                                 -- owning workflow engine; NULL = the YAML engine
-  enqueued_at TEXT                             -- admission queue clock; re-stamped on every enqueue, read by the TTL sweep (NULL = never queued / pre-#519)
+  enqueued_at TEXT,                            -- admission queue clock; re-stamped on every enqueue, read by the TTL sweep (NULL = never queued / pre-#519)
+  admitted_at TEXT                             -- first admission (or creation as running); set once, never re-stamped; gates the start observers
 );
 
 CREATE INDEX idx_workflow_runs_trigger      ON workflow_runs(trigger_id, status);
@@ -375,6 +376,15 @@ Readers that want the real start (durations, attribution, the run-list orderings
 read `started_at`; the two that want the queue clock — the TTL sweep and the
 `listQueued` FIFO that `admitNext` consumes — read `enqueued_at` (COALESCE to
 `started_at` for pre-column rows).
+
+**First admission is `admitted_at`.** Every re-entry to the queue (approval
+resume, a quota requeue) comes back through `admitRun`, so "the run started" is
+stored rather than inferred: `admitRun` and `restartRun` stamp `admitted_at`
+with a second compare-and-set on `admitted_at IS NULL` after their status flip,
+and only the write that stamps it fires the start observers (the
+`run.started` webhook). A run created `running` gets it at creation. The
+migration backfills it from `started_at` for every row not `queued`, so runs
+that already ran are not reported again after an upgrade.
 
 **Boot recovery of queued runs.** A run left `queued` when the harness died
 carries a stale enqueue clock that the sweep would instantly TTL-reap. On boot,

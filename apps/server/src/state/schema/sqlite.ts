@@ -167,6 +167,12 @@ export const workflowRuns = sqliteTable(
     // a run that never queued, and for rows predating this column — readers fall
     // back to `started_at`, which is exactly the pre-split behaviour.
     enqueuedAt: text("enqueued_at"),
+    // When the run FIRST went `running`: set once (at creation for a run created
+    // running, else by its first `admitRun`) and never re-stamped, so
+    // `run.started` fires once per run through approval-resume, quota requeues
+    // and restarts, which all go back through admission (#519). The migration
+    // backfills it from `started_at` for every row that is not `queued`.
+    admittedAt: text("admitted_at"),
   },
   (t) => [
     index("idx_workflow_runs_trigger").on(t.triggerId, t.status),
