@@ -30,11 +30,13 @@ import { createToken } from "#src/admin/auth.js";
 import type { StateDb } from "#src/state/db.js";
 import type { SessionSource } from "#src/admin/sessions.js";
 import {
+  defaultAutonomyConfig,
   setRuntimeConfig,
   resetRuntimeConfigForTests,
   type LastLightConfig,
 } from "#src/config/config.js";
 import { makeTestDb } from "../helpers/state-db.js";
+import { resetAutonomyReposForTests } from "#src/autonomy-repos.js";
 
 const SECRET = "test-secret";
 /** A GitHub-OAuth session for `octocat` — carries a verified login. */
@@ -98,6 +100,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  resetAutonomyReposForTests();
   resetRuntimeConfigForTests();
   resetInstallationReposForTests();
   vi.restoreAllMocks();
@@ -309,5 +312,135 @@ describe("POST /managed-repos/*", () => {
       actorLogin: "octocat",
     });
     expect(activity[0].detail).toEqual({ existed: true });
+  });
+});
+
+describe("Managed repos — autonomous builds", () => {
+  function config(approved: string[], autonomy: string[]): void {
+    setRuntimeConfig({
+      botName: "last-light",
+      managedRepos: approved,
+      requireRepoApproval: false,
+      autonomy: { ...defaultAutonomyConfig(), repos: autonomy },
+    } as unknown as LastLightConfig);
+  }
+
+  beforeEach(() => {
+    setInstallationRepos("1", ["a/one", "a/two", "a/three"]);
+  });
+
+  it("view reports the autonomy list and where it came from", async () => {
+    config(["a/one", "a/two"], ["a/one"]);
+    const { status, body } = await send("GET", "/managed-repos", { token: GITHUB_TOKEN });
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ autonomous: ["a/one"], autonomyStored: false });
+  });
+
+  it("autonomy toggle returns the new view, writes one activity row and refreshes the board", async () => {
+    config(["a/one", "a/two"], ["a/one"]);
+    const res = await send("POST", "/managed-repos/autonomy", {
+      token: GITHUB_TOKEN,
+      body: { repo: "a/two", enabled: true },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ autonomous: ["a/one", "a/two"], autonomyStored: true });
+    const { activity, total } = await db.activity.list();
+    expect(total).toBe(1);
+    expect(activity[0]).toMatchObject({
+      action: "managed-repos.autonomy",
+      actorLogin: "octocat",
+      targetType: "managed-repos",
+      outcome: "ok",
+    });
+    expect(activity[0].detail).toEqual({ repo: "a/two", enabled: true });
+  });
+
+  it("autonomy toggle with a malformed body is 400", async () => {
+    config(["a/one", "a/two"], []);
+    for (const body of [{ repo: "nope", enabled: true }, { repo: "a/two" }]) {
+      const res = await send("POST", "/managed-repos/autonomy", { token: GITHUB_TOKEN, body });
+      expect(res.status).toBe(400);
+    }
+    expect((await db.activity.list()).total).toBe(0);
+  });
+
+  it("autonomy toggle of an unmanaged repo is 400", async () => {
+    config(["a/one"], []);
+    const res = await send("POST", "/managed-repos/autonomy", {
+      token: GITHUB_TOKEN,
+      body: { repo: "a/nine", enabled: true },
+    });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: "not a managed repo: a/nine" });
+    expect((await db.activity.list()).total).toBe(0);
+  });
+
+  it("autonomy toggle logs and invalidates with the stored spelling, not the typed one", async () => {
+    config(["a/one", "a/two"], []);
+    const res = await send("POST", "/managed-repos/autonomy", {
+      token: GITHUB_TOKEN,
+      body: { repo: "A/TWO", enabled: true },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.autonomous).toEqual(["a/two"]);
+    const { activity } = await db.activity.list();
+    expect(activity[0].detail).toEqual({ repo: "a/two", enabled: true });
+  });
+
+  it("autonomy toggle that changes nothing logs nothing", async () => {
+    config(["a/one"], ["a/one"]);
+    const res = await send("POST", "/managed-repos/autonomy", { token: GITHUB_TOKEN, body: { repo: "a/one", enabled: true } });
+    expect(res.status).toBe(200);
+    expect((await db.activity.list()).total).toBe(0);
+  });
+
+  it("turning builds on while following the App grant is 409", async () => {
+    config([], []);
+    const res = await send("POST", "/managed-repos/autonomy", { token: GITHUB_TOKEN, body: { repo: "a/one", enabled: true } });
+    expect(res.status).toBe(409);
+    expect((await db.activity.list()).total).toBe(0);
+  });
+
+  it("a removal that drops a repo's builds logs that as its own autonomy entry", async () => {
+    config(["a/one", "a/two"], ["a/one", "a/two"]);
+    const res = await send("POST", "/managed-repos/remove", { token: GITHUB_TOKEN, body: { repos: ["a/two"] } });
+    expect(res.status).toBe(200);
+    expect(res.body.autonomous).toEqual(["a/one"]);
+    const { activity } = await db.activity.list();
+    const actions = activity.map((a) => [a.action, a.detail]);
+    expect(actions).toContainEqual(["managed-repos.remove", { repos: "a/two" }]);
+    expect(actions).toContainEqual(["managed-repos.autonomy", { repo: "a/two", enabled: false, reason: "unmanaged" }]);
+  });
+
+  it("reset deletes the stored Builds list, returns the YAML view and logs it", async () => {
+    config(["a/one", "a/two"], ["a/one"]);
+    await send("POST", "/managed-repos/autonomy", { token: GITHUB_TOKEN, body: { repo: "a/two", enabled: true } });
+    const res = await send("POST", "/managed-repos/autonomy/reset", { token: GITHUB_TOKEN });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ autonomous: ["a/one"], autonomyStored: false, yamlAutonomous: ["a/one"] });
+    const { activity } = await db.activity.list();
+    expect(activity[0]).toMatchObject({
+      action: "harness-settings.reset",
+      targetType: "harness-setting",
+      targetId: "autonomy-repos",
+    });
+    expect(activity[0].detail).toEqual({ existed: true });
+  });
+
+  it("autonomy reset answers 409 naming the repos it would turn on, and resets with confirm", async () => {
+    config(["a/one", "a/two"], ["a/one"]);
+    await send("POST", "/managed-repos/autonomy", { token: GITHUB_TOKEN, body: { repo: "a/one", enabled: false } });
+    const refused = await send("POST", "/managed-repos/autonomy/reset", { token: GITHUB_TOKEN });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ error: "would-enable-builds", repos: ["a/one"] });
+    expect((await db.activity.list()).activity.some((a) => a.action === "harness-settings.reset")).toBe(false);
+    const res = await send("POST", "/managed-repos/autonomy/reset", { token: GITHUB_TOKEN, body: { confirm: true } });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ autonomous: ["a/one"], autonomyStored: false });
+  });
+
+  it("autonomy reset requires authentication", async () => {
+    const res = await send("POST", "/managed-repos/autonomy/reset", {});
+    expect(res.status).toBe(401);
   });
 });

@@ -1,10 +1,17 @@
 import type { StateDb } from "./state/db.js";
 import { resetHarnessSetting } from "./harness-settings.js";
 import {
+  AUTONOMY_REPOS_SETTING_KEY,
+  normalizeAutonomyRepos,
+  setStoredAutonomyRepos,
+  yamlAutonomyRepos,
+} from "./autonomy-repos.js";
+import {
   REPO_APPROVAL_SETTING_KEY,
   getInstallationDiscoveryFailures,
   getInstallationRepos,
   getInstallationReposRefreshedAt,
+  getManagedRepos,
   normalizeApprovalState,
   sameRepo,
   setStoredRepoApproval,
@@ -20,6 +27,11 @@ import {
  *
  * The first write therefore copies the YAML values into the row; from then on
  * the row wins (see `getRepoApprovalState`).
+ *
+ * The autonomy allow-list (which repos the board shows and a `ready-for-agent`
+ * label may build) is a second row, `autonomy-repos`, written the same way and
+ * through the same write queue: removing an approved repo drops it from both,
+ * so approving it again later does not quietly turn its builds back on.
  */
 
 /** What to do when a removal would leave no approved repo with the flag off. */
@@ -27,7 +39,13 @@ export type WhenEmpty = "follow-app" | "require-approval";
 
 /** `changed: false` = nothing to do: no row written, nothing to log. */
 export type ApprovalResult =
-  | { ok: true; state: RepoApprovalState; changed: boolean }
+  | {
+      ok: true;
+      state: RepoApprovalState;
+      changed: boolean;
+      /** Autonomy entries this write dropped because their repo is no longer managed. */
+      autonomyPruned?: string[];
+    }
   | { ok: false; status: 400 | 409; error: string; installationCount?: number };
 
 type SettingsDb = Pick<StateDb, "getSetting" | "setSetting">;
@@ -52,6 +70,34 @@ async function save(db: SettingsDb, state: RepoApprovalState, actor?: string): P
 async function current(db: Pick<StateDb, "getSetting">): Promise<RepoApprovalState> {
   const row = await db.getSetting<unknown>(REPO_APPROVAL_SETTING_KEY);
   return row ? normalizeApprovalState(row.value) : yamlRepoApprovalState();
+}
+
+/** The autonomy list a write starts from: the STORED row, else YAML `autonomy.repos`. */
+async function currentAutonomy(db: SettingsDb): Promise<string[]> {
+  const row = await db.getSetting<unknown>(AUTONOMY_REPOS_SETTING_KEY);
+  return row ? normalizeAutonomyRepos(row.value).repos : yamlAutonomyRepos();
+}
+
+async function saveAutonomy(db: SettingsDb, repos: string[], actor?: string): Promise<void> {
+  await db.setSetting(AUTONOMY_REPOS_SETTING_KEY, { repos }, actor);
+  setStoredAutonomyRepos({ repos });
+}
+
+/** Drop autonomy entries `keep` rejects; writes the row only when something was dropped. */
+/**
+ * Drop autonomy entries for repos a write is about to un-manage; returns the
+ * dropped entries. Called BEFORE the approval row is saved: if this write
+ * fails nothing changed, and if the approval save fails afterwards the repo
+ * is still managed with builds off, the safe side. The other order could leave
+ * an un-managed repo on the autonomy list, so approving it again would turn
+ * builds back on without the confirm.
+ */
+async function pruneAutonomy(db: SettingsDb, keep: (repo: string) => boolean, actor?: string): Promise<string[]> {
+  const autonomy = await currentAutonomy(db);
+  const kept = autonomy.filter(keep);
+  if (kept.length === autonomy.length) return [];
+  await saveAutonomy(db, kept, actor);
+  return autonomy.filter((a) => !kept.includes(a));
 }
 
 /** Writes run one at a time in this process, so two requests cannot interleave a read-modify-write. */
@@ -125,7 +171,9 @@ async function removeNow(
     }
     requireApproval = opts.whenEmpty === "require-approval";
   }
-  return save(db, { requireApproval, approved }, actor);
+  const autonomyPruned = await pruneAutonomy(db, (a) => !repos.some((r) => sameRepo(a, r)), actor);
+  const res = await save(db, { requireApproval, approved }, actor);
+  return res.ok && autonomyPruned.length > 0 ? { ...res, autonomyPruned } : res;
 }
 
 /**
@@ -146,7 +194,15 @@ export function setRequireApproval(
       return { ok: false, status: 409, error: "would-follow-app", installationCount: getInstallationRepos().length };
     }
     if (state.requireApproval === enabled) return unchanged(state);
-    return save(db, { ...state, requireApproval: enabled }, actor);
+    // Turning approval on can un-manage repos (those the bot followed through
+    // the App grant): once it is on, only the approved list is managed. Drop
+    // the others from the autonomy list too, so approving one later does not
+    // quietly turn its builds back on.
+    const autonomyPruned = enabled
+      ? await pruneAutonomy(db, (a) => state.approved.some((m) => sameRepo(m, a)), actor)
+      : [];
+    const res = await save(db, { ...state, requireApproval: enabled }, actor);
+    return res.ok && autonomyPruned.length > 0 ? { ...res, autonomyPruned } : res;
   });
 }
 
@@ -174,6 +230,90 @@ export function resetRepoApproval(
       return { ok: false, status: 409, error: "would-follow-app", installationCount: getInstallationRepos().length };
     }
     const { existed } = await resetHarnessSetting(db, REPO_APPROVAL_SETTING_KEY, () => setStoredRepoApproval(null));
+    return { ok: true, existed };
+  });
+}
+
+export type AutonomyResult =
+  | {
+      ok: true;
+      repos: string[];
+      /** The entry as stored (GitHub's spelling); the caller's input when nothing matched. */
+      repo: string;
+      changed: boolean;
+    }
+  | { ok: false; status: 400 | 409; error: string };
+
+/**
+ * Turn autonomous builds on or off for one managed repo. `isAutonomousRepo` is
+ * an exact match against the webhook's `owner/repo`, so the entry is stored as
+ * GitHub spells it: the App grant's spelling when known, else the managed
+ * list's. Turning it on also rewrites an entry that differs only in case. A
+ * change that changes nothing stores no row, so the deployment stays on its
+ * YAML list.
+ */
+export function setRepoAutonomy(
+  db: SettingsDb,
+  repo: string,
+  enabled: boolean,
+  actor?: string,
+): Promise<AutonomyResult> {
+  return serialized(async () => {
+    const repos = await currentAutonomy(db);
+    const existing = repos.find((a) => sameRepo(a, repo));
+    if (enabled) {
+      // The pane shows the Builds toggle only for approved repos. With the App
+      // grant followed (approval off, nothing approved) there is no such list,
+      // so the server refuses too; `autonomy.repos` in config still works there.
+      const approval = await current(db);
+      if (!approval.requireApproval && approval.approved.length === 0) {
+        return {
+          ok: false,
+          status: 409,
+          error: "builds can be turned on here only for approved repos; approve the repo first, or set autonomy.repos in config",
+        };
+      }
+      const managed = getManagedRepos().find((m) => sameRepo(m, repo));
+      if (!managed) return { ok: false, status: 400, error: `not a managed repo: ${repo}` };
+      const canonical = getInstallationRepos().find((g) => sameRepo(g, repo)) ?? managed;
+      if (repos.includes(canonical)) return { ok: true, repos, repo: canonical, changed: false };
+      const next = [...repos.filter((a) => !sameRepo(a, repo)), canonical];
+      await saveAutonomy(db, next, actor);
+      return { ok: true, repos: next, repo: canonical, changed: true };
+    }
+    if (!existing) return { ok: true, repos, repo, changed: false };
+    const next = repos.filter((a) => !sameRepo(a, repo));
+    await saveAutonomy(db, next, actor);
+    return { ok: true, repos: next, repo: existing, changed: true };
+  });
+}
+
+export type AutonomyResetResult =
+  | { ok: true; existed: boolean }
+  | { ok: false; status: 409; error: "would-enable-builds"; repos: string[] };
+
+/**
+ * Delete the stored autonomy row, so the YAML `autonomy.repos` applies again
+ * ("Reset to config" for the Builds toggles). Queued with the other writes.
+ *
+ * When YAML lists repos the stored list has off, the reset turns their builds
+ * on, so it needs `confirm`: the same rule as the Builds toggle, which never
+ * enables builds without one. The 409 names those repos.
+ */
+export function resetAutonomyRepos(
+  db: Pick<StateDb, "getSetting" | "deleteSetting">,
+  opts: { confirm?: boolean } = {},
+): Promise<AutonomyResetResult> {
+  return serialized(async () => {
+    if (!opts.confirm) {
+      const row = await db.getSetting<unknown>(AUTONOMY_REPOS_SETTING_KEY);
+      if (row) {
+        const now = normalizeAutonomyRepos(row.value).repos;
+        const enabling = yamlAutonomyRepos().filter((y) => !now.some((r) => sameRepo(r, y)));
+        if (enabling.length > 0) return { ok: false, status: 409, error: "would-enable-builds", repos: enabling };
+      }
+    }
+    const { existed } = await resetHarnessSetting(db, AUTONOMY_REPOS_SETTING_KEY, () => setStoredAutonomyRepos(null));
     return { ok: true, existed };
   });
 }

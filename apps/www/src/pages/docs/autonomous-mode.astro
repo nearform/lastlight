@@ -95,6 +95,38 @@ autonomy:
 		reviewed it.
 	</p>
 
+	<h3 id="from-the-dashboard">From the dashboard</h3>
+
+	<p>
+		You can also turn builds on and off per repo without a restart: in
+		<strong>Config → Managed repos</strong>, each approved repo has a
+		<strong>Builds</strong> toggle. Turning one on asks you to confirm. The toggles
+		need an approved list, so they appear only once you approve repos or turn on
+		<strong>Require repo approval</strong>; while the bot follows the App's whole
+		repo grant, use <code>autonomy.repos</code> instead.
+	</p>
+
+	<p>
+		The first toggle copies <code>autonomy.repos</code> into the state database,
+		and from then on <strong>the stored list wins over the YAML</strong>: edits to
+		<code>autonomy.repos</code> in your overlay have no effect. The pane says so
+		while it is the case, and the server logs a warning at boot when the stored
+		list overrides a non-empty <code>autonomy.repos</code>. Click
+		<strong>Reset Builds to config</strong> to delete the stored list (recorded in
+		the activity log) and go back to the YAML. If that would turn builds on for
+		repos that are off in the stored list, the confirm names them first.
+	</p>
+
+	<p>
+		Removing a repo from the approved list, or turning on
+		<strong>Require repo approval</strong> so that a repo stops being managed,
+		also turns its builds off, and the activity log records that as a Builds
+		change of its own. One case still skips the confirm: a repo that is listed in
+		<code>autonomy.repos</code> but not yet approved gets builds as soon as you
+		approve it. The Not approved list marks such repos with <em>Builds on when
+		approved</em>.
+	</p>
+
 	<div class="docs-callout note">
 		<div class="docs-callout-body">
 			<strong>A repository can't opt itself in.</strong> Autonomy spends the
@@ -200,7 +232,7 @@ autonomy:
 
 	<pre><code># instance/config.yaml
 autonomy:
-  repos:
+  repos:          # or the Builds toggle in Config → Managed repos
     - acme/web
   stages:
     build:
@@ -237,7 +269,7 @@ autonomy:
 
 	<ol>
 		<li><strong>The hold label.</strong> An issue carrying <code>lastlight-ignore</code> is skipped.</li>
-		<li><strong>The allow-list.</strong> A repo not on <code>autonomy.repos</code> is skipped.</li>
+		<li><strong>The allow-list.</strong> A repo not on the autonomy list is skipped: <code>autonomy.repos</code>, or the dashboard's Builds toggles once they have been used (see <a href="#from-the-dashboard">From the dashboard</a>).</li>
 		<li>
 			<strong>Already built.</strong> If the bot re-applied the entry label to
 			an issue it has already built, the gate skips it. This is what stops a

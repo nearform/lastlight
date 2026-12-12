@@ -181,6 +181,15 @@ export interface ManagedRepos {
   yamlDiffers: boolean;
   /** Whether the pane shows the approved and gap lists. */
   showApprovalLists: boolean;
+  /**
+   * The autonomy allow-list (board + ready-for-agent builds): the stored list
+   * once this pane writes it, else the config file's `autonomy.repos`.
+   */
+  autonomous: string[];
+  /** The autonomy list comes from the stored setting, not the config file (until reset). */
+  autonomyStored: boolean;
+  /** The config file's `autonomy.repos`, ignoring any stored row (what a reset returns to). */
+  yamlAutonomous: string[];
   /** Accounts whose installation repo list failed to load; their repos are missing from `gap`. */
   discoveryFailedAccounts: string[];
 }
@@ -1606,6 +1615,20 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ repos }),
+    }),
+  /** Delete the stored autonomy list so the config file's `autonomy.repos` applies again. */
+  /** `confirm` is required when YAML would turn builds on for repos that are off now (409 `would-enable-builds` otherwise). */
+  resetRepoAutonomy: (confirm = false) =>
+    reqAction<ManagedRepos>("/managed-repos/autonomy/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(confirm ? { confirm } : {}),
+    }),
+  setRepoAutonomy: (repo: string, enabled: boolean) =>
+    reqAction<ManagedRepos>("/managed-repos/autonomy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repo, enabled }),
     }),
   removeManagedRepos: (repos: string[], whenEmpty?: WhenEmpty) =>
     reqAction<ManagedRepos>("/managed-repos/remove", {
