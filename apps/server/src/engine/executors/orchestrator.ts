@@ -46,6 +46,7 @@ import { recordError, recordExecutionMetrics, setSpanAttributes } from "../../te
 import { AgentSpanTree, recordPiEvent } from "../../telemetry/pi-events.js";
 import { OI, llmTokenAttributes } from "../../telemetry/openinference.js";
 import { logger } from "../../logging/logger.js";
+import { containsSecret, redactSecrets, redactSecretsDeep } from "../../security/secret-redaction.js";
 import {
   DEFAULT_MODEL,
   RunResultAccumulator,
@@ -87,8 +88,18 @@ export interface SandboxRunContext {
   taskId: string;
   stateDir: string;
   backend: SandboxBackend;
-  /** Env forwarded into the sandbox (provider keys, minted GITHUB_TOKEN, …). */
+  /**
+   * Env forwarded into the sandbox (minted GITHUB_TOKEN, endpoint overrides,
+   * OTEL, …). Never a model credential — see {@link credentialsFor}.
+   */
   env: Record<string, string>;
+  /**
+   * Resolve the model credential for ONE agent turn, from that turn's own model
+   * (a fan-out branch may differ from the phase). Handed to the adapter as
+   * `RunAgentOpts.credentialEnv`; commands never receive it. Absent (tests,
+   * embedders) ⇒ no credential is attached.
+   */
+  credentialsFor?: (model: string) => Promise<Record<string, string>>;
   prePopulate?: PrePopulateSpec;
   access?: GitSandboxAccess;
   /** `transcriptPath` is relative to the sessions dir — see `transcriptRelativePath`. */
@@ -388,7 +399,12 @@ export async function runAgentIn(
     // undefined). The flat pi.* events (recordPiEvent) stay as a fallback.
     const tree = new AgentSpanTree({ parent: span, includeContent, model });
     let notifiedSessionId = false;
-    const onEvent = (record: SandboxEvent): void => {
+    // Every event is masked before anything records it: the accumulator (the
+    // run's output, posted to GitHub), the transcript jsonl, the span tree and
+    // the flat pi.* events all read this one copy. A credential reaches the
+    // stream whenever the agent's shell prints its env.
+    const onEvent = (raw: SandboxEvent): void => {
+      const record = redactSecretsDeep(raw);
       acc.feed(record);
       shim.feed(record as Parameters<typeof shim.feed>[0]);
       tree.feed(record);
@@ -431,6 +447,7 @@ export async function runAgentIn(
 
     let returned;
     try {
+      const credentialEnv = await ctx.credentialsFor?.(model);
       returned = await sandbox.runAgent(
         ctx.taskId,
         prompt,
@@ -439,6 +456,7 @@ export async function runAgentIn(
           thinking,
           profile,
           authFile,
+          ...(credentialEnv && Object.keys(credentialEnv).length > 0 ? { credentialEnv } : {}),
           sandboxEnv: {
             ...agentGitIdentityEnv(getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`, ctx.env.GIT_TOKEN),
             // The container backends reach agentic-pi only through its env;
@@ -459,7 +477,9 @@ export async function runAgentIn(
       );
     } catch (err: unknown) {
       // The single converged fallback path (was three near-identical catches).
-      const msg = err instanceof Error ? err.message : String(err);
+      // A driver's error carries the agent's stderr tail, which can echo a
+      // credential; this message is logged, persisted and may be posted.
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       const durationMs = Date.now() - startTime;
       // A k8s ResourceQuota rejection is backpressure, not a sandbox failure:
       // a distinct stop reason lets the runner requeue the run (spec/09-sandbox.md (Concurrency)).
@@ -474,7 +494,7 @@ export async function runAgentIn(
       };
       // A quota rejection is backpressure, not an error — don't pollute the
       // error telemetry with it (the run requeues; see the outer .catch).
-      if (!(err instanceof QuotaExceededError)) recordError("agent", err, tags);
+      if (!(err instanceof QuotaExceededError)) recordError("agent", redactedError(err, msg), tags);
       recordExecutionMetrics("agent", { ...tags, durationMs });
       tree.end();
       const synthesizedId = await shim
@@ -498,7 +518,7 @@ export async function runAgentIn(
     // authoritative one; docker/smol return undefined → build from the
     // accumulated events. Either way prefer our compaction-proof per-message
     // accumulation when it carries token data.
-    const result = returned ?? acc.build(0);
+    const result = returned ? redactSecretsDeep(returned) : acc.build(0);
     const better = acc.bestStats();
     if (better && (better.tokens?.total ?? 0) > 0) result.stats = better;
 
@@ -789,11 +809,14 @@ export async function runCommandIn(
         ...(cmdOpts.sandboxEnv ?? {}),
         ...(config.githubApiBaseUrl ? { GITHUB_API_URL: config.githubApiBaseUrl } : {}),
       };
-      const res = await sandbox.runCommand(ctx.taskId, command, {
+      const rawRes = await sandbox.runCommand(ctx.taskId, command, {
         cwd: prov.agentCwd,
         sandboxEnv,
         timeoutSeconds,
       });
+      // Masked before the transcript, the result and any downstream phase that
+      // reads this output see it.
+      const res = { ...rawRes, stdout: redactSecrets(rawRes.stdout), stderr: redactSecrets(rawRes.stderr) };
       const durationMs = Date.now() - startTime;
       const projectSlug = projectSlugForCwd(prov.agentCwd);
       const sessionId =
@@ -1015,4 +1038,18 @@ function buildCommandResult(
         : `command exited ${res.exitCode}`,
     stopReason: success ? "success" : res.timedOut ? "error_timeout" : "error_bash",
   };
+}
+
+/**
+ * `err` as safe to export: `msg` is its already-redacted message. Returns `err`
+ * itself when neither the message nor the stack held a registered secret.
+ */
+function redactedError(err: unknown, msg: string): unknown {
+  if (!(err instanceof Error)) return err;
+  const stack = err.stack ?? "";
+  if (msg === err.message && !containsSecret(stack)) return err;
+  const safe = new Error(msg);
+  safe.name = err.name;
+  safe.stack = redactSecrets(stack);
+  return safe;
 }

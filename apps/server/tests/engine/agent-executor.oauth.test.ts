@@ -1,12 +1,13 @@
 /**
  * Executor OAuth env injection — the sandbox path can only carry OAuth creds
- * via env, so `prepareRun` injects the provider's OAuth env var when the run's
- * model is OAuth-backed and a login exists:
+ * via env, so the turn's credential (`RunAgentOpts.credentialEnv`) carries the
+ * provider's OAuth env var when the turn's model is OAuth-backed and a login
+ * exists. It never lands in the container's own env:
  *   - anthropic  → ANTHROPIC_OAUTH_TOKEN
  *   - copilot    → COPILOT_GITHUB_TOKEN
  *   - codex      → no env route → nothing injected (chat-only)
  *
- * We capture the env handed to the sandbox via FakeSandbox and stub
+ * We capture what the sandbox receives via FakeSandbox and stub
  * `resolveOAuthApiKey` so the assertion is about the wiring, not pi-ai's token
  * internals or the network.
  */
@@ -62,7 +63,7 @@ async function runWithModel(
   await executeAgent("noop", { sandbox: opts.backend ?? "docker", stateDir, sessionsDir, model }, {
     sandboxFactory: fake.asFactory(),
   });
-  return { fake, stateDir };
+  return { fake, stateDir, cred: fake.receivedAgentOpts?.credentialEnv ?? {} };
 }
 
 const savedEnv = { ...process.env };
@@ -85,28 +86,29 @@ afterEach(() => {
 describe("executor OAuth env injection (container backends)", () => {
   it("injects ANTHROPIC_OAUTH_TOKEN for an Anthropic OAuth model with a login", async () => {
     resolveOAuthApiKeySpy.mockResolvedValue({ apiKey: "ant-oauth-tok", credentials: {} });
-    const { fake } = await runWithModel("anthropic/claude-sonnet-4-6", { backend: "docker" });
+    const { fake, cred } = await runWithModel("anthropic/claude-sonnet-4-6", { backend: "docker" });
     expect(resolveOAuthApiKeySpy).toHaveBeenCalledWith("anthropic", undefined, expect.any(String));
-    expect(fake.env?.ANTHROPIC_OAUTH_TOKEN).toBe("ant-oauth-tok");
+    expect(cred.ANTHROPIC_OAUTH_TOKEN).toBe("ant-oauth-tok");
+    expect(fake.env?.ANTHROPIC_OAUTH_TOKEN).toBeUndefined();
   });
 
   it("injects COPILOT_GITHUB_TOKEN for a Copilot OAuth model with a login", async () => {
     resolveOAuthApiKeySpy.mockResolvedValue({ apiKey: "copilot-tok", credentials: {} });
-    const { fake } = await runWithModel("github-copilot/gpt-4o", { backend: "docker" });
-    expect(fake.env?.COPILOT_GITHUB_TOKEN).toBe("copilot-tok");
+    const { fake, cred } = await runWithModel("github-copilot/gpt-4o", { backend: "docker" });
+    expect(cred.COPILOT_GITHUB_TOKEN).toBe("copilot-tok");
+    expect(fake.env?.COPILOT_GITHUB_TOKEN).toBeUndefined();
   });
 
   it("warns (injects nothing) for a Codex model — no in-guest env route", async () => {
-    const { fake } = await runWithModel("openai-codex/gpt-5.4", { backend: "docker" });
+    const { cred } = await runWithModel("openai-codex/gpt-5.4", { backend: "docker" });
     expect(resolveOAuthApiKeySpy).not.toHaveBeenCalled();
-    expect(fake.env?.ANTHROPIC_OAUTH_TOKEN).toBeUndefined();
-    expect(fake.env?.COPILOT_GITHUB_TOKEN).toBeUndefined();
+    expect(cred).toEqual({});
   });
 
   it("injects nothing for an Anthropic model with no stored login", async () => {
     resolveOAuthApiKeySpy.mockResolvedValue(null);
-    const { fake } = await runWithModel("anthropic/claude-sonnet-4-6", { backend: "docker" });
-    expect(fake.env?.ANTHROPIC_OAUTH_TOKEN).toBeUndefined();
+    const { cred } = await runWithModel("anthropic/claude-sonnet-4-6", { backend: "docker" });
+    expect(cred.ANTHROPIC_OAUTH_TOKEN).toBeUndefined();
   });
 
   it("warns about a missing OAuth login only when no API-key fallback exists", async () => {
@@ -120,23 +122,24 @@ describe("executor OAuth env injection (container backends)", () => {
     // fine, so the OAuth-login warning was pure per-run noise.
     process.env.ANTHROPIC_API_KEY = "sk-ant-test";
     resolveOAuthApiKeySpy.mockResolvedValue(null);
-    const { fake } = await runWithModel("anthropic/claude-sonnet-4-6", { backend: "docker" });
+    const { fake, cred } = await runWithModel("anthropic/claude-sonnet-4-6", { backend: "docker" });
     expect(warnSpy.mock.calls.some(([m]) => String(m).includes("needs an OAuth login"))).toBe(false);
-    // The API key still rides into the sandbox env for pi-ai to use.
-    expect(fake.env?.ANTHROPIC_API_KEY).toBe("sk-ant-test");
-    expect(fake.env?.ANTHROPIC_OAUTH_TOKEN).toBeUndefined();
+    // The API key rides on the turn's credential for pi-ai to use — never the container env.
+    expect(cred).toEqual({ ANTHROPIC_API_KEY: "sk-ant-test" });
+    expect(fake.env?.ANTHROPIC_API_KEY).toBeUndefined();
   });
 
   it("skips store resolution when an explicit ANTHROPIC_OAUTH_TOKEN is already in the env", async () => {
     process.env.ANTHROPIC_OAUTH_TOKEN = "preset-token";
-    await runWithModel("anthropic/claude-sonnet-4-6", { backend: "docker" });
+    const { cred } = await runWithModel("anthropic/claude-sonnet-4-6", { backend: "docker" });
     expect(resolveOAuthApiKeySpy).not.toHaveBeenCalled();
+    expect(cred.ANTHROPIC_OAUTH_TOKEN).toBe("preset-token");
   });
 
   it("does not resolve OAuth for a plain API-key model", async () => {
-    const { fake } = await runWithModel("openai/gpt-5.5", { backend: "docker" });
+    const { cred } = await runWithModel("openai/gpt-5.5", { backend: "docker" });
     expect(resolveOAuthApiKeySpy).not.toHaveBeenCalled();
-    expect(fake.env?.ANTHROPIC_OAUTH_TOKEN).toBeUndefined();
+    expect(cred.ANTHROPIC_OAUTH_TOKEN).toBeUndefined();
   });
 });
 
@@ -148,9 +151,9 @@ describe("executor OAuth via authFile (in-process backends)", () => {
       backend: "none",
       writeStore: true,
     });
-    // No env-token injection on the in-process path…
+    // No credential injection on the in-process path…
     expect(resolveOAuthApiKeySpy).not.toHaveBeenCalled();
-    expect(fake.env?.ANTHROPIC_OAUTH_TOKEN).toBeUndefined();
+    expect(fake.receivedAgentOpts?.credentialEnv).toBeUndefined();
     // …instead the store path is handed to agentic-pi as authFile.
     expect(fake.receivedAgentOpts?.authFile).toBe(join(stateDir, "auth.json"));
   });

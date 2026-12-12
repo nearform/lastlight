@@ -35,6 +35,7 @@ import {
   type SandboxSession,
 } from "./executors/orchestrator.js";
 import { logger } from "../logging/logger.js";
+import { registerSecret, registerSecretsFromEnv } from "../security/secret-redaction.js";
 
 const log = logger("executor");
 // Re-exported for back-compat with existing importers (tests, dashboards,
@@ -96,6 +97,8 @@ async function prepareRun(
   stateDir: string;
   backend: SandboxBackend;
   ghEnv: Record<string, string>;
+  /** One agent turn's model credential — see {@link resolveModelCredentials}. */
+  credentialsFor: (model: string) => Promise<Record<string, string>>;
   mintedToken?: string;
   prePopulate?: PrePopulateSpec;
   /**
@@ -196,6 +199,7 @@ async function prepareRun(
         repositories,
       });
       mintedToken = token;
+      registerSecret(token);
       ghEnv.GITHUB_TOKEN = token;
       ghEnv.GIT_TOKEN = token;
     } catch (err: unknown) {
@@ -232,95 +236,39 @@ async function prepareRun(
         );
       }
       mintedToken = pat;
+      registerSecret(pat);
       ghEnv.GITHUB_TOKEN = pat;
       ghEnv.GIT_TOKEN = pat;
     }
   }
 
-  // Provider API keys. Forwarded in registry order — see
-  // `packages/shared/src/providers.ts` (the single source of truth for
-  // wizard-able providers) as RESOLVED for this deployment, so a custom
-  // provider's key env var travels too. Every entry a user can pick in the
-  // setup wizard is reachable from the sandbox because the egress firewall list
-  // is derived from the same registry's hosts.
-  for (const envKey of providerRegistry().envKeys) {
-    const v = process.env[envKey];
-    if (v) ghEnv[envKey] = v;
-  }
-
-  // Endpoint overrides (issue #373). The container backends (docker / smol /
-  // kubernetes) run `agentic-pi run` IN-GUEST, so the only channel that reaches
-  // the model call there is the environment — agentic-pi reads this as the
-  // fallback for its `--providers` flag. The in-process backends get the same
-  // payload as an argument (see `RunAgentOpts.providers`); this is set for every
-  // backend so the two routes can never disagree. Not a secret: a gateway URL is
-  // routing, and the key stays in its own env var.
+  // Provider credentials are NOT part of the sandbox env. The env is fixed when
+  // the container starts and every process in it — the model's shell, repo
+  // tests, install scripts, deterministic bash/script phases — inherits it, so
+  // a key put there is readable by all of them, whatever model the phase runs.
+  // Instead each agent TURN resolves the credential for its own model
+  // (`credentialsFor` below) and the adapter attaches it to that one agent
+  // process. A fan-out branch on another model resolves its own.
   //
-  // Model gateway (docker only): a `sandboxGateway` provider's key is swapped
-  // for a placeholder and its URL for the gateway sidecar's, so the real key
-  // never enters the sandbox. See `sandbox/model-gateway.ts`.
-  const gated = applyModelGateway(ghEnv, providerEndpointOverrides(), backend);
-  Object.assign(ghEnv, gated.env);
-  const endpointOverrides = gated.wire;
+  // Endpoint overrides (issue #373) are routing, not secrets, so they do stay
+  // in the env: the container backends run `agentic-pi run` IN-GUEST and read
+  // them from there as the fallback for its `--providers` flag. The in-process
+  // backends get the same payload as an argument (`RunAgentOpts.providers`).
+  //
+  // Model gateway (docker only): a `sandboxGateway` provider's URL is swapped
+  // for the gateway sidecar's here, and its key for a placeholder in
+  // `credentialsFor`, so the real key never enters the sandbox. See
+  // `sandbox/model-gateway.ts`.
+  const endpointOverrides = applyModelGateway({}, providerEndpointOverrides(), backend).wire;
   if (endpointOverrides) ghEnv[PROVIDER_OVERRIDES_ENV] = JSON.stringify(endpointOverrides);
-
-  // OAuth-backed providers (subscription logins: Codex / Claude Pro / Copilot).
-  //
-  // In-process backends (none/gondolin) run the model call host-side, so the
-  // orchestrator hands agentic-pi `authFile` = our credential store and Pi's
-  // AuthStorage resolves EVERY OAuth provider (Codex included) from it. Nothing
-  // to do here for those backends.
-  //
-  // Container backends (docker/smol) run the model call inside the guest, where
-  // that host path can't be read — so we inject the refreshed token via the env
-  // var pi reads in-guest (ANTHROPIC_OAUTH_TOKEN / COPILOT_GITHUB_TOKEN). Codex
-  // has no in-guest env route (chatgpt.com backend), so it can't authenticate
-  // there — warn rather than 401 mid-run, and point at a host-side backend.
-  const inProcessBackend = backend === "none" || backend === "gondolin";
-  const modelSpec = config.model || DEFAULT_MODEL;
-  const oauthId = oauthProviderIdForModel(modelSpec);
-  if (oauthId && !inProcessBackend) {
-    const oauthEnvVar = oauthEnvVarForProvider(oauthId);
-    if (!oauthEnvVar) {
-      log.warn(
-        "Model uses OAuth provider with no in-guest env route — sandbox backend can't authenticate " +
-          "it; use gondolin/none (host-side auth via the credential store) or an API-key provider",
-        { modelSpec, oauthId, backend },
-      );
-    } else if (!ghEnv[oauthEnvVar] && !process.env[oauthEnvVar]) {
-      // Only mint from stored creds when an explicit token isn't already set.
-      try {
-        const res = await resolveOAuthApiKey(oauthId, undefined, stateDir);
-        if (res) {
-          ghEnv[oauthEnvVar] = res.apiKey;
-        } else {
-          // No stored OAuth creds. Stay silent when the provider can fall back
-          // to an API key that's already present (e.g. `anthropic` via
-          // ANTHROPIC_API_KEY, forwarded above) — the sandbox authenticates
-          // fine, so warning about a missing OAuth login on every run was pure
-          // noise. Only warn when there's genuinely no usable credential: an
-          // oauth-only provider (Codex/Copilot) or no API key configured.
-          const apiKeyEnv = providerByPrefix(oauthId)?.envKey;
-          const hasApiKey = !!apiKeyEnv && (!!ghEnv[apiKeyEnv] || !!process.env[apiKeyEnv]);
-          if (OAUTH_ONLY_PROVIDERS.has(oauthId) || !hasApiKey) {
-            log.warn("Model needs an OAuth login but none is stored", {
-              modelSpec,
-              oauthId,
-              hint: `lastlight oauth login ${oauthId}`,
-            });
-          }
-        }
-      } catch (err: unknown) {
-        log.warn("OAuth token refresh failed", { oauthId, err });
-      }
-    }
-  }
+  const credentialsFor = (model: string) => resolveModelCredentials(model, backend, stateDir);
 
   // Web-search provider keys. Forwarded only when the workflow opted into
   // web search (scoped to explore today; see webSearchEnabledForWorkflow
   // in workflows/runner.ts). agentic-pi auto-detects the provider from
   // whichever key is present (Tavily > Exa > Brave by default).
   if (config.webSearch) {
+    registerSecretsFromEnv(process.env, WEB_SEARCH_KEYS);
     if (process.env.TAVILY_API_KEY) ghEnv.TAVILY_API_KEY = process.env.TAVILY_API_KEY;
     if (process.env.BRAVE_SEARCH_API_KEY) ghEnv.BRAVE_SEARCH_API_KEY = process.env.BRAVE_SEARCH_API_KEY;
     if (process.env.EXA_API_KEY) ghEnv.EXA_API_KEY = process.env.EXA_API_KEY;
@@ -351,7 +299,89 @@ async function prepareRun(
         }
       : undefined;
 
-  return { taskId, stateDir, backend, ghEnv, mintedToken, prePopulate, mintError, mintErrorKind };
+  return { taskId, stateDir, backend, ghEnv, credentialsFor, mintedToken, prePopulate, mintError, mintErrorKind };
+}
+
+const WEB_SEARCH_KEYS = ["TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY"] as const;
+
+/**
+ * The env one agent turn needs to authenticate `model`, and nothing else.
+ *
+ * - **In-process backends (none / gondolin)** — `{}`. The model call runs in the
+ *   harness process, which reads keys from its own env and OAuth logins from
+ *   the credential store (`authFile`); nothing has to cross into a guest.
+ * - **API-key provider** — that provider's `envKey` from the RESOLVED registry
+ *   (so a custom provider resolves too), or the model gateway's placeholder
+ *   when the provider is `sandboxGateway` on docker.
+ * - **OAuth-backed model** — the refreshed token in the env var pi reads
+ *   in-guest (ANTHROPIC_OAUTH_TOKEN / COPILOT_GITHUB_TOKEN). Codex has no
+ *   in-guest route (chatgpt.com backend), so it can't authenticate there —
+ *   warn rather than 401 mid-run, and point at a host-side backend.
+ *
+ * Every real value returned is registered for redaction first, so it is masked
+ * in logs and transcripts from the moment it exists.
+ */
+export async function resolveModelCredentials(
+  model: string,
+  backend: SandboxBackend,
+  stateDir: string,
+): Promise<Record<string, string>> {
+  if (backend === "none" || backend === "gondolin") return {};
+  const out: Record<string, string> = {};
+  const prefix = model.split("/")[0] ?? "";
+  const spec = providerRegistry().byPrefix(prefix);
+  if (spec) {
+    const gated = applyModelGateway({}, undefined, backend).env[spec.envKey];
+    const value = gated ?? process.env[spec.envKey];
+    if (value) {
+      if (!gated) registerSecret(value);
+      out[spec.envKey] = value;
+    }
+  }
+
+  const oauthId = oauthProviderIdForModel(model);
+  if (!oauthId) return out;
+  const oauthEnvVar = oauthEnvVarForProvider(oauthId);
+  if (!oauthEnvVar) {
+    log.warn(
+      "Model uses OAuth provider with no in-guest env route — sandbox backend can't authenticate " +
+        "it; use gondolin/none (host-side auth via the credential store) or an API-key provider",
+      { model, oauthId, backend },
+    );
+    return out;
+  }
+  // An explicit token in the harness env wins over the stored login.
+  const explicit = process.env[oauthEnvVar];
+  if (explicit) {
+    registerSecret(explicit);
+    out[oauthEnvVar] = explicit;
+    return out;
+  }
+  try {
+    const res = await resolveOAuthApiKey(oauthId, undefined, stateDir);
+    if (res) {
+      registerSecret(res.apiKey);
+      out[oauthEnvVar] = res.apiKey;
+    } else {
+      // No stored OAuth creds. Stay silent when the provider can fall back to
+      // an API key (e.g. `anthropic` via ANTHROPIC_API_KEY, resolved above) —
+      // warning about a missing OAuth login on every run was pure noise. Only
+      // warn when there's genuinely no usable credential: an oauth-only
+      // provider (Codex/Copilot) or no API key configured.
+      const apiKeyEnv = providerByPrefix(oauthId)?.envKey;
+      const hasApiKey = !!apiKeyEnv && (!!out[apiKeyEnv] || !!process.env[apiKeyEnv]);
+      if (OAUTH_ONLY_PROVIDERS.has(oauthId) || !hasApiKey) {
+        log.warn("Model needs an OAuth login but none is stored", {
+          model,
+          oauthId,
+          hint: `lastlight oauth login ${oauthId}`,
+        });
+      }
+    }
+  } catch (err: unknown) {
+    log.warn("OAuth token refresh failed", { oauthId, err });
+  }
+  return out;
 }
 
 /**
@@ -421,7 +451,7 @@ export async function executeAgent(
     sandboxFactory?: SandboxFactory;
   },
 ): Promise<ExecutionResult> {
-  const { taskId, stateDir, backend, ghEnv, prePopulate, mintError, mintErrorKind } =
+  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind } =
     await prepareRun(config, opts);
   const access = opts?.githubAccess;
 
@@ -457,6 +487,7 @@ export async function executeAgent(
     stateDir,
     backend,
     env: ghEnv,
+    credentialsFor,
     prePopulate,
     access,
     onSessionId: opts?.onSessionId,
@@ -494,7 +525,7 @@ export async function withAgentSession<T>(
   },
   fn: (session: SandboxSession) => Promise<T>,
 ): Promise<T> {
-  const { taskId, stateDir, backend, ghEnv, prePopulate, mintError, mintErrorKind } =
+  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind } =
     await prepareRun(config, opts);
   const access = opts.githubAccess;
 
@@ -511,6 +542,7 @@ export async function withAgentSession<T>(
     stateDir,
     backend,
     env: ghEnv,
+    credentialsFor,
     prePopulate,
     access,
     sandboxFactory: opts.sandboxFactory,
@@ -548,7 +580,7 @@ export async function executeCommand(
     sandboxFactory?: SandboxFactory;
   },
 ): Promise<ExecutionResult> {
-  const { taskId, stateDir, backend, ghEnv, prePopulate, mintError, mintErrorKind } =
+  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind } =
     await prepareRun(config, opts);
   const access = opts?.githubAccess;
 
@@ -571,6 +603,7 @@ export async function executeCommand(
     stateDir,
     backend,
     env: ghEnv,
+    credentialsFor,
     prePopulate,
     access,
     onSessionId: opts?.onSessionId,

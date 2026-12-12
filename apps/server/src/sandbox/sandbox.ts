@@ -180,6 +180,16 @@ export interface RunAgentOpts {
   profile?: GitAccessProfile;
   /** Base inner-run env (git identity); adapters merge their own OTEL/HOME. */
   sandboxEnv: Record<string, string>;
+  /**
+   * The model credential for THIS turn's model only — its provider's API key,
+   * the model gateway's placeholder, or an OAuth token. Container backends only
+   * (docker / smol / kubernetes); the in-process adapter ignores it, since its
+   * model call runs host-side. Never part of the container's own env: each
+   * adapter attaches it to the one agent process, through a channel that keeps
+   * the value off argv (docker `exec -e NAME` with the value in the CLI's env,
+   * smol `--secret-env`, the k8s per-pod creds Secret). Commands never get it.
+   */
+  credentialEnv?: Record<string, string>;
   agentCwd: string;
   skillDirs?: string[];
   webSearch?: boolean;
@@ -422,6 +432,7 @@ class DockerSandbox implements Sandbox {
       thinking: opts.thinking,
       profile: opts.profile,
       sandboxEnv: this.innerAgentEnv(opts.sandboxEnv),
+      credentialEnv: opts.credentialEnv,
       agentCwd: opts.agentCwd,
       skillDirs: opts.skillDirs,
       webSearch: opts.webSearch,
@@ -527,6 +538,7 @@ class SmolSandbox implements Sandbox {
       thinking: opts.thinking,
       profile: opts.profile,
       sandboxEnv: opts.sandboxEnv,
+      credentialEnv: opts.credentialEnv,
       agentCwd: opts.agentCwd,
       skillDirs: opts.skillDirs,
       webSearch: opts.webSearch,

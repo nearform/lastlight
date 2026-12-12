@@ -1,6 +1,8 @@
 import pino from "pino";
+import pinoPretty from "pino-pretty";
 import { trace, isSpanContextValid } from "@opentelemetry/api";
 import type { LoggerPort } from "lastlight-workflow-engine";
+import { redactSecrets } from "../security/secret-redaction.js";
 
 // Accepted LOG_LEVEL values mirror LoggerPort's methods exactly — no `trace`,
 // since the port exposes no `.trace()` and nothing can emit at that level.
@@ -47,9 +49,20 @@ function createRootPino(): pino.Logger {
     mixin: traceFields, // stamp trace_id/span_id when a span is active
     messageKey: "msg",
   };
-  return resolvePretty()
-    ? pino({ ...options, transport: { target: "pino-pretty", options: { destination: 2 } } })
-    : pino(options, pino.destination(2));
+  // Pretty-printing runs in-process rather than as a worker transport: a
+  // transport would receive each line before the redacting stream could see it.
+  const dest = resolvePretty() ? pinoPretty({ destination: 2 }) : pino.destination(2);
+  return pino(options, redactingStream(dest));
+}
+
+/**
+ * Wrap a log destination so every serialized line has its registered secret
+ * values masked before it is written (`security/secret-redaction.ts`). Works on
+ * the finished line, so it covers `msg`, every field and an `err` stack alike,
+ * whatever a call site put in them.
+ */
+export function redactingStream(dest: { write(line: string): unknown }): pino.DestinationStream {
+  return { write: (line: string) => void dest.write(redactSecrets(line)) };
 }
 
 const rootLogger = wrap(createRootPino());

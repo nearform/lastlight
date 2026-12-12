@@ -64,12 +64,26 @@ the in-process **chat** path (`chat-runner.ts`) passes the token as a per-call
 The **in-process backends** (`gondolin` — the default — and `none`) run the
 model call host-side, so the orchestrator hands agentic-pi `authFile` and pi's
 AuthStorage resolves **every** OAuth provider from it, Codex included. The
-**container backends** (`docker` / `smol`) run it in-guest, where that host path
-is unreadable, so `agent-executor.ts` injects `ANTHROPIC_OAUTH_TOKEN` /
-`COPILOT_GITHUB_TOKEN` instead — and Codex has no in-guest env route, so it
+**container backends** (`docker` / `smol` / `kubernetes`) run it in-guest, where
+that host path is unreadable, so `agent-executor.ts` hands the agent turn
+`ANTHROPIC_OAUTH_TOKEN` / `COPILOT_GITHUB_TOKEN` instead (per turn, like every
+model credential — see "Model credentials in the sandbox" below) — and Codex has no in-guest env route, so it
 cannot authenticate *there* (the executor warns and points at a host-side
 backend). Codex is **not** chat-only on a default install; it is unusable only
 on the container backends.
+
+**Model credentials in the sandbox.** A container sandbox's own env holds
+**no** provider key: it is inherited by every process in the container (the
+model's shell, repo tests, bash/script phases). Each agent TURN resolves the
+credential for its own model (`resolveModelCredentials`, via
+`SandboxRunContext.credentialsFor`) and the adapter attaches it to that one
+`agentic-pi` process as `RunAgentOpts.credentialEnv`, off the argv (docker bare
+`exec -e NAME`, smol `--secret-env`, the k8s pod creds Secret). Fan-out branches
+resolve per turn; commands get nothing. And every known credential VALUE is
+registered in `src/security/secret-redaction.ts` and masked (`[REDACTED]`) in the
+log stream, the agent event stream (transcripts, OTel, run output), failed-turn
+errors and command output. Contract: `spec/09-sandbox.md` → "LLM provider
+routing".
 
 The cheap-helper path (`src/engine/llm.ts`, used by screener + classifier)
 bypasses agentic-pi and dispatches directly to the same three providers.

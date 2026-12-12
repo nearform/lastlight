@@ -243,6 +243,11 @@ export class SmolSandbox {
       profile?: string;
       /** Forwarded to the inner agentic-pi run via its own `--sandbox-env`. */
       sandboxEnv?: Record<string, string>;
+      /**
+       * This turn's model credential (see `RunAgentOpts.credentialEnv`), sent on
+       * smolvm's secret channel with the machine-level secrets, never as argv.
+       */
+      credentialEnv?: Record<string, string>;
       agentCwd?: string;
       webSearch?: boolean;
       webSearchProvider?: "tavily" | "brave" | "exa";
@@ -315,7 +320,7 @@ export class SmolSandbox {
       throw new Error(`Refusing to pass agent cwd "${workdir}" — must live under ${SMOL_WORKSPACE_DIR}`);
     }
 
-    const { flags: secretFlags, childEnv } = this.secretEnv();
+    const { flags: secretFlags, childEnv } = this.secretEnv(opts?.credentialEnv);
     const argv = [
       "machine", "exec", "--name", info.machineName,
       "-w", workdir, "-i",
@@ -509,13 +514,14 @@ export class SmolSandbox {
 
   /**
    * Build `--secret-env GUEST=GUEST` flags for every machine-env var plus the
-   * child-process env that carries their values, so secrets (tokens, provider
-   * keys) reach the guest via smolvm's secret channel rather than the argv.
+   * child-process env that carries their values, so secrets (tokens, a turn's
+   * model credential) reach the guest via smolvm's secret channel rather than
+   * the argv. `extra` is per-exec: an agent turn's `credentialEnv`.
    */
-  private secretEnv(): { flags: string[]; childEnv: NodeJS.ProcessEnv } {
+  private secretEnv(extra?: Record<string, string>): { flags: string[]; childEnv: NodeJS.ProcessEnv } {
     const flags: string[] = [];
     const childEnv: NodeJS.ProcessEnv = { ...process.env };
-    for (const [k, v] of Object.entries(this.config.env)) {
+    for (const [k, v] of Object.entries({ ...this.config.env, ...(extra ?? {}) })) {
       if (!ENV_KEY_RE.test(k) || /[\n\r]/.test(v)) continue;
       flags.push("--secret-env", `${k}=${k}`);
       childEnv[k] = v;
