@@ -57,8 +57,20 @@ import {
   getInstallationRepoBreakdown,
   getInstallationRepos,
   getInstallationReposRefreshedAt,
+  getInstallationDiscoveryFailures,
+  getRepoApprovalState,
   isManagedRepo,
+  REPO_APPROVAL_SETTING_KEY,
+  sameRepo,
 } from "../managed-repos.js";
+import {
+  approveRepos,
+  removeRepos,
+  resetRepoApproval,
+  setRequireApproval,
+  type ApprovalResult,
+  type WhenEmpty,
+} from "../managed-repo-approvals.js";
 import {
   getInstallationDirectory,
   installationSettingsUrl,
@@ -805,9 +817,34 @@ export function createAdminRoutes(
   // list; `installation` is what the GitHub App can access (discovered at boot +
   // kept live by installation webhooks); `effective` is what actually gates
   // events (config wins when set, else installation). See src/managed-repos.ts.
-  app.get("/managed-repos", (c) => {
-    const configured = getRuntimeConfig()?.managedRepos ?? [];
+  // The GET body, also returned by every write below so the pane re-renders
+  // from one shape.
+  const managedReposView = () => {
+    const cfg = getRuntimeConfig();
+    const configured = cfg?.managedRepos ?? [];
     const effective = getManagedRepos();
+    // Repo approval (Config → Managed repos). `gap` = what the App can see that
+    // is not approved; null until installation discovery has run, so the pane
+    // can say "not discovered yet" rather than "no gap".
+    const { state: approval, stored } = getRepoApprovalState();
+    const grant = getInstallationRepos();
+    const discovered = getInstallationReposRefreshedAt() !== null;
+    const gap = discovered ? grant.filter((g) => !approval.approved.some((a) => sameRepo(a, g))) : null;
+    // A repo in an account whose repo list failed to load is unknown, not
+    // inaccessible: leave it out rather than label it "App has no access".
+    const failedAccounts = getInstallationDiscoveryFailures().map((a) => a.toLowerCase());
+    const approvedNoAccess = discovered
+      ? approval.approved.filter(
+          (a) =>
+            !grant.some((g) => sameRepo(g, a)) && !failedAccounts.includes(a.split("/")[0]!.toLowerCase()),
+        )
+      : [];
+    const sameList = (x: string[], y: string[]) =>
+      x.length === y.length && x.every((a) => y.some((b) => sameRepo(a, b)));
+    const yamlDiffers =
+      stored &&
+      (approval.requireApproval !== (cfg?.requireRepoApproval ?? false) ||
+        !sameList(approval.approved, configured));
     // Every ACCOUNT the App is installed on, with its repo grant. A GitHub App
     // is installed per account and each installation mints its own tokens, so a
     // `managedRepos` entry whose owner has no installation cannot be acted on —
@@ -825,11 +862,11 @@ export function createAdminRoutes(
           .filter((owner) => owner && !installedOwners.has(owner.toLowerCase())),
       ),
     ];
-    return c.json({
+    return {
       configured,
       installation: getInstallationRepos(),
       effective,
-      source: configured.length > 0 ? "config" : "installation",
+      source: approval.requireApproval || approval.approved.length > 0 ? "config" : "installation",
       refreshedAt: getInstallationReposRefreshedAt(),
       installations: installations.map((i) => ({
         id: i.id,
@@ -856,7 +893,109 @@ export function createAdminRoutes(
         const layer = getCachedRepoLayer(repo);
         return { repo, hasRepoConfig: Boolean(layer), fetchedAt: layer?.fetchedAt ?? null };
       }),
+      approved: approval.approved,
+      requireApproval: approval.requireApproval,
+      stored,
+      yamlRequireApproval: cfg?.requireRepoApproval ?? false,
+      gap,
+      approvedNoAccess,
+      yamlDiffers,
+      discoveryFailedAccounts: getInstallationDiscoveryFailures(),
+      // Shown whenever approval is required or anything is approved, so every
+      // approved repo stays removable (also right after "Approve all", and for
+      // an approved repo the App lost access to). The Not-approved section in
+      // the pane hides itself when the gap is empty.
+      showApprovalLists: approval.requireApproval || approval.approved.length > 0,
+    };
+  };
+
+  app.get("/managed-repos", (c) => c.json(managedReposView()));
+
+  // Writes behind Config → Managed repos. The rules live in
+  // managed-repo-approvals.ts; these routes validate the body, record activity,
+  // and answer with the new view so the pane re-renders from one shape.
+  const repoList = (raw: unknown): string[] | null =>
+    Array.isArray(raw) &&
+    raw.length > 0 &&
+    raw.every((r) => typeof r === "string" && /^[^/\s]+\/[^/\s]+$/.test(r))
+      ? (raw as string[])
+      : null;
+  const answer = (c: Context, res: ApprovalResult) =>
+    res.ok
+      ? c.json(managedReposView())
+      : c.json(
+          res.installationCount === undefined
+            ? { error: res.error }
+            : { error: res.error, installationCount: res.installationCount },
+          res.status,
+        );
+
+  app.post("/managed-repos/approve", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { repos?: unknown } | null;
+    const repos = repoList(body?.repos);
+    if (!repos) return c.json({ error: "repos must be a non-empty array of owner/repo" }, 400);
+    const res = await approveRepos(db, repos, actorFromContext(c));
+    if (res.ok && res.changed) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.approve",
+        targetType: "managed-repos",
+        detail: { repos: repos.join(",") },
+      });
+    }
+    return answer(c, res);
+  });
+
+  app.post("/managed-repos/remove", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { repos?: unknown; whenEmpty?: unknown } | null;
+    const repos = repoList(body?.repos);
+    if (!repos) return c.json({ error: "repos must be a non-empty array of owner/repo" }, 400);
+    const raw = body?.whenEmpty;
+    if (raw !== undefined && raw !== "follow-app" && raw !== "require-approval") {
+      return c.json({ error: 'whenEmpty must be "follow-app" or "require-approval"' }, 400);
+    }
+    const whenEmpty = raw as WhenEmpty | undefined;
+    const res = await removeRepos(db, repos, { whenEmpty }, actorFromContext(c));
+    if (res.ok && res.changed) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.remove",
+        targetType: "managed-repos",
+        detail: whenEmpty ? { repos: repos.join(","), whenEmpty } : { repos: repos.join(",") },
+      });
+    }
+    return answer(c, res);
+  });
+
+  app.post("/managed-repos/require-approval", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { enabled?: unknown; confirm?: unknown } | null;
+    const enabled = body?.enabled;
+    if (typeof enabled !== "boolean") return c.json({ error: "enabled must be true or false" }, 400);
+    const res = await setRequireApproval(db, enabled, actorFromContext(c), { confirm: body?.confirm === true });
+    if (res.ok && res.changed) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.require-approval",
+        targetType: "managed-repos",
+        detail: { enabled },
+      });
+    }
+    return answer(c, res);
+  });
+
+  // "Reset to config": delete the stored row so the overlay's managedRepos /
+  // requireRepoApproval apply again. The one way back from a dashboard write
+  // short of SQL; logged like every other write, even when there was no row.
+  // A reset that would widen to the whole App grant needs `confirm: true`
+  // (409 `would-follow-app` otherwise), like the other two write paths.
+  app.post("/managed-repos/reset", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { confirm?: unknown } | null;
+    const res = await resetRepoApproval(db, { confirm: body?.confirm === true });
+    if (!res.ok) return c.json({ error: res.error, installationCount: res.installationCount }, res.status);
+    await recordActivityFor(c, db, {
+      action: "harness-settings.reset",
+      targetType: "harness-setting",
+      targetId: REPO_APPROVAL_SETTING_KEY,
+      detail: { existed: res.existed },
     });
+    return c.json(managedReposView());
   });
 
   // The managed repos THIS user should see by default, from their GitHub team
@@ -2303,7 +2442,6 @@ export function createAdminRoutes(
       workflow: stageWorkflow(stage),
     }));
 
-    const managedSet = new Set(getManagedRepos());
 
     // ── The board's universe is the AUTONOMY ALLOW-LIST, not the managed list ──
     //
@@ -2318,7 +2456,7 @@ export function createAdminRoutes(
     // Intersected with the managed set rather than trusted outright: the two are
     // configured independently, and a repo named in `autonomy.repos` that the
     // App cannot see is a typo, not a target.
-    const eligible = new Set(autonomy.repos.filter((r) => managedSet.has(r)));
+    const eligible = new Set(autonomy.repos.filter((r) => isManagedRepo(r)));
 
     // Scope, in precedence order. Each step narrows to `eligible`.
     const requested = (c.req.query("repos") || "")
@@ -2531,7 +2669,6 @@ export function createAdminRoutes(
   });
 
   app.get("/repos", async (c) => {
-    const managed = new Set(getManagedRepos());
     const activity = new Map(
       (await db.runs.distinctRepos()).map((r) => [r.repo, r]),
     );
@@ -2548,16 +2685,21 @@ export function createAdminRoutes(
       }
     }
 
-    const names = new Set<string>([
-      ...managed,
-      ...activity.keys(),
-      ...artifactCounts.keys(),
-    ]);
+    const names = new Set<string>([...activity.keys(), ...artifactCounts.keys()]);
+    // A managed repo is listed under the spelling activity already uses, so a
+    // case difference (overlay `Acme/Web`, runs `acme/web`) is one row, not two.
+    const seen = new Set([...names].map((n) => n.toLowerCase()));
+    for (const r of getManagedRepos()) {
+      if (!seen.has(r.toLowerCase())) {
+        names.add(r);
+        seen.add(r.toLowerCase());
+      }
+    }
 
     const repos = [...names]
       .map((repo) => ({
         repo,
-        managed: managed.has(repo),
+        managed: isManagedRepo(repo),
         runCount: activity.get(repo)?.runCount ?? 0,
         lastRunAt: activity.get(repo)?.lastRunAt ?? null,
         artifactKeyCount: artifactCounts.get(repo) ?? 0,

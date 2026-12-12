@@ -375,10 +375,11 @@ src/
                         ships in the agent image — what `lastlight server db`
                         runs inside the container, since the CLI may never gain
                         an edge to core.
-    schema/sqlite.ts    Drizzle schema — the source of truth for all sixteen
+    schema/sqlite.ts    Drizzle schema — the source of truth for all seventeen
                         tables (executions, workflow_runs, workflow_approvals,
                         cron_runs, cron_overrides, workflow_overrides, users,
-                        activity_log, messaging_*, feedback_*, github_team*).
+                        activity_log, harness_settings, messaging_*,
+                        feedback_*, github_team*).
     schema/pg.ts        The name-parity pgTable mirror. NOTHING under src/ may
                         import it — it exists for drizzle-kit and the PGlite
                         test leg. A schema change means editing BOTH files and
@@ -632,8 +633,14 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   fallback). The public `config/default.yaml` ships an **empty** `managedRepos`
   list and no private values; `src/managed-repos.ts` reads the effective list
   via `getManagedRepos()` (runtime config, not a baked constant). **Effective
-  managed-repo list:** a non-empty configured `managedRepos` wins and restricts
-  to exactly those repos; when it's **empty**, the list is instead sourced from
+  managed-repo list:** the approved list wins and restricts to exactly those
+  repos. It is the dashboard's stored approval state (`harness_settings` key
+  `managed-repos`, written by Config → Managed repos) when that row exists,
+  else the overlay's `managedRepos`; the row outranks YAML until "Reset to
+  config" (`POST /admin/api/managed-repos/reset`) deletes it, and boot warns
+  while it overrides a non-empty YAML value. With `requireRepoApproval` on, an
+  empty approved list means no repo gets work. When the approved list is
+  **empty** and approval is off, the list is instead sourced from
   the **GitHub App installations** — the union of the repos every installation
   can access, fetched once at boot
   (`GitHubClient.listAllInstallationRepos()`, wired in `src/index.ts`) into an

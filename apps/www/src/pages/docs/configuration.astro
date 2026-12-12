@@ -59,6 +59,27 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		Default / Overlay / Merged non-secret config.
 	</p>
 
+	<h3>Managed repos and repo approval</h3>
+
+	<p>
+		<code>managedRepos</code> lists the repos the bot works on. Leave it empty and the
+		bot follows the GitHub App's repo grant: every repo the App is installed on,
+		including ones granted later. Set <code>requireRepoApproval: true</code> to stop
+		that: only listed repos get work, and an empty list means none do.
+	</p>
+
+	<p>
+		You can also manage both from the dashboard, under <strong>Config → Managed
+		repos</strong>: approve repos the App can see, remove them, and flip
+		<strong>Require repo approval</strong>. The first change there stores the list in
+		the state database, and from then on <strong>the stored list wins over the YAML</strong>:
+		later edits to <code>managedRepos</code> or <code>requireRepoApproval</code> in
+		your overlay have no effect. The pane says so while it is the case, and the server
+		logs a warning at boot when the stored list overrides a non-empty YAML value. To
+		hand control back to the overlay, click <strong>Reset to config</strong>: it deletes
+		the stored list (recorded in the activity log) and the YAML applies again.
+	</p>
+
 	<h2>Per-repo config</h2>
 
 	<p>

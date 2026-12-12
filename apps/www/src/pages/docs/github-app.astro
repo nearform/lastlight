@@ -124,6 +124,16 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		in the dashboard flags it.
 	</p>
 
+	<p>
+		With <code>managedRepos</code> empty, the bot works on every repo the App can see,
+		including repos you grant it later. To make each repo wait for a yes first, set
+		<code>requireRepoApproval: true</code>, or switch on <strong>Require repo
+		approval</strong> in Config → Managed repos and approve repos there. A list
+		managed from the dashboard overrides <code>managedRepos</code> in your overlay
+		until you click <strong>Reset to config</strong>; see
+		<a href="/docs/configuration">Configuration</a>.
+	</p>
+
 	<h2>5. Collect the three values</h2>
 
 	<p>At this point you should have:</p>
