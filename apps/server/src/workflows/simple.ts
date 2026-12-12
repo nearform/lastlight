@@ -888,7 +888,7 @@ export function artifactIssueDir(
  * operator asked for, and dropping it lets the base map answer instead. See the
  * union in `runWorkflow`.
  */
-function enabledGatesFrom(raw: unknown): Record<string, boolean> {
+export function enabledGatesFrom(raw: unknown): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
   for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
