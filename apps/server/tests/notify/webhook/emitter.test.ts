@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { WebhookEmitter, installWebhookObservers, installWebhooks } from "#src/notify/webhook/emitter.js";
 import type { WebhookEndpointConfig, WebhookPayload } from "#src/notify/webhook/types.js";
 import { SUMMARY_MAX_CHARS } from "#src/notify/webhook/payload.js";
+import type { DeliveryResult } from "#src/notify/webhook/deliver.js";
 import type { WorkflowRun } from "#src/state/workflow-run-store.js";
 import type { WorkflowApproval } from "#src/state/approval-store.js";
 
@@ -20,7 +21,8 @@ const payload = (type: WebhookPayload["type"] = "run.started"): WebhookPayload =
   timestamp: "2026-11-07T10:00:00.000Z",
   text: type,
 });
-const ok = () => vi.fn(async () => ({ ok: true, attempts: 1, status: 200 }));
+type Deliver = (endpoint: WebhookEndpointConfig, secret: string, payload: WebhookPayload) => Promise<DeliveryResult>;
+const ok = () => vi.fn<Deliver>(async () => ({ ok: true, attempts: 1, status: 200 }));
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("WebhookEmitter", () => {
