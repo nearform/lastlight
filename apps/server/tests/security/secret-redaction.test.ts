@@ -48,6 +48,14 @@ describe("secret redaction", () => {
     expect(containsSecret("ghs_per-run-token-001999")).toBe(true);
   });
 
+  it("masks a longer value whole when a shorter registered value is inside it", () => {
+    registerSecret("sk-shared-prefix-0123"); // pinned order would try this first
+    registerSecret("sk-shared-prefix-0123-and-a-suffix");
+    expect(redactSecrets("a sk-shared-prefix-0123-and-a-suffix b sk-shared-prefix-0123 c")).toBe(
+      `a ${REDACTED} b ${REDACTED} c`,
+    );
+  });
+
   it("masks the JSON-escaped form of a value with escapable characters", () => {
     const odd = 'tok"with\\quote-0123456789';
     registerSecret(odd);

@@ -59,6 +59,7 @@ export function registerSecret(value: string | undefined | null, opts: { pinned?
       ephemeral.add(form);
     }
   }
+  ordered = null;
   while (ephemeral.size > MAX_EPHEMERAL_SECRETS) {
     const oldest = ephemeral.values().next().value;
     if (oldest === undefined) break;
@@ -77,9 +78,14 @@ export function registerSecretsFromEnv(
   for (const k of keys) registerSecret(env[k], { pinned: true });
 }
 
-function* allSecrets(): Iterable<string> {
-  yield* pinned;
-  yield* ephemeral;
+// Longest first, so a value that is a substring of a longer one can never be
+// replaced first and leave the longer one's remainder in clear. Rebuilt lazily
+// after a registration; reads vastly outnumber writes.
+let ordered: string[] | null = null;
+
+function allSecrets(): readonly string[] {
+  if (!ordered) ordered = [...new Set([...pinned, ...ephemeral])].sort((a, b) => b.length - a.length);
+  return ordered;
 }
 
 /** Whether `text` contains any registered value. */
@@ -118,4 +124,5 @@ export function redactSecretsDeep<T>(value: T): T {
 export function resetSecretsForTest(): void {
   pinned.clear();
   ephemeral.clear();
+  ordered = null;
 }
