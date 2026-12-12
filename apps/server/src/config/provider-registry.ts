@@ -78,6 +78,8 @@ export interface WireEndpoint {
   contextWindow?: number;
   maxTokens?: number;
   headers?: Record<string, string>;
+  /** Keep Anthropic message threads on behind a pass-through endpoint (the model gateway). */
+  messageThreads?: boolean;
 }
 
 /**

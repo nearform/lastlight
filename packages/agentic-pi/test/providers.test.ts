@@ -112,6 +112,14 @@ function fakeRegistry(models: Record<string, unknown> = {}) {
 }
 
 describe("registerProviderOverrides", () => {
+  test("messageThreads is parsed", () => {
+    const parsed = parseProviderOverrides(
+      '{"anthropic":{"baseUrl":"http://172.30.0.40/anthropic","messageThreads":true}}',
+      "--providers",
+    );
+    assert.equal(parsed.anthropic.messageThreads, true);
+  });
+
   test("a known provider is moved with a baseUrl-only registration", () => {
     const registry = fakeRegistry();
     registerProviderOverrides(
@@ -209,6 +217,29 @@ describe("registerProviderOverrides", () => {
  * model, so the only proof they are sent is a request. A local server stands in
  * for the gateway; nothing leaves the machine.
  */
+describe("message threads behind a pass-through endpoint", () => {
+  test("pi's real runtime keeps the built-in model and turns threads on", async () => {
+    const runtime = await ModelRuntime.create({
+      authPath: join(mkdtempSync(join(tmpdir(), "agentic-pi-threads-")), "auth.json"),
+    });
+    const registry = new ModelRegistry(runtime);
+    const overrides = { anthropic: { baseUrl: "http://172.30.0.40/anthropic", messageThreads: true } };
+    registerProviderOverrides(registry, overrides, "anthropic/claude-haiku-4-5-20251001");
+    await registry.refresh();
+    const model = resolveModel("anthropic/claude-haiku-4-5-20251001", registry, overrides);
+    assert.equal(model.baseUrl, "http://172.30.0.40/anthropic");
+    assert.equal(model.api, "anthropic-messages");
+    assert.equal(model.compat?.supportsMessageThreads, true);
+
+    // Without the flag pi keeps its own rule: threads only on api.anthropic.com.
+    const plain = new ModelRegistry(runtime);
+    const moved = { anthropic: { baseUrl: "http://172.30.0.40/anthropic" } };
+    registerProviderOverrides(plain, moved, "anthropic/claude-haiku-4-5-20251001");
+    await plain.refresh();
+    assert.equal(resolveModel("anthropic/claude-haiku-4-5-20251001", plain, moved).compat?.supportsMessageThreads, undefined);
+  });
+});
+
 describe("provider headers on the wire", () => {
   test("a registered header reaches the gateway through pi's real request path", async () => {
     let seen: http.IncomingHttpHeaders | undefined;

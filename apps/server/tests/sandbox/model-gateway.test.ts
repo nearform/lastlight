@@ -7,10 +7,13 @@ import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installProviderOverrides, resetProviderRegistry } from "#src/config/provider-registry.js";
+import { installProviderOverrides, providerEndpointOverrides, resetProviderRegistry } from "#src/config/provider-registry.js";
 import {
   applyModelGateway,
   gatewayEndpoints,
+  gatewayRoutes,
+  loadModelCatalogue,
+  type ModelCatalogue,
   MODEL_GATEWAY_KEY_PLACEHOLDER,
   modelGatewayBaseUrl,
   renderModelGatewayConf,
@@ -265,40 +268,40 @@ describe("model gateway nginx config", () => {
     expect(renderModelGatewayConf(env)).toBeUndefined();
   });
 
-  it("writer: 0600 file in <stateDir>/proxy", () => {
+  it("writer: 0600 file in <stateDir>/proxy", async () => {
     install();
     const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-"));
-    const path = writeModelGatewayConfig(stateDir, env)!;
+    const path = (await writeModelGatewayConfig(stateDir, env))!;
     expect(path).toBe(join(stateDir, "proxy", "model-gateway.conf"));
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
-  it("writer: tightens an existing file's mode to 0600", () => {
+  it("writer: tightens an existing file's mode to 0600", async () => {
     install();
     const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-"));
     mkdirSync(join(stateDir, "proxy"));
     writeFileSync(join(stateDir, "proxy", "model-gateway.conf"), "old", { mode: 0o644 });
-    const path = writeModelGatewayConfig(stateDir, env)!;
+    const path = (await writeModelGatewayConfig(stateDir, env))!;
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
-  it("writer: writes no key file on a backend that never uses the gateway, and removes a stale one", () => {
+  it("writer: writes no key file on a backend that never uses the gateway, and removes a stale one", async () => {
     install();
     const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-"));
-    const path = writeModelGatewayConfig(stateDir, env, "docker")!;
+    const path = (await writeModelGatewayConfig(stateDir, env, "docker"))!;
     for (const backend of ["gondolin", "none"] as const) {
-      expect(writeModelGatewayConfig(stateDir, env, backend)).toBeUndefined();
+      expect(await writeModelGatewayConfig(stateDir, env, backend)).toBeUndefined();
       expect(existsSync(path)).toBe(false);
     }
   });
 
-  it("writer: removes a stale model-gateway.conf when no provider uses the gateway", () => {
+  it("writer: removes a stale model-gateway.conf when no provider uses the gateway", async () => {
     install();
     const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-"));
-    const path = writeModelGatewayConfig(stateDir, env)!;
+    const path = (await writeModelGatewayConfig(stateDir, env))!;
     resetProviderRegistry();
     installProviderOverrides({ acme: { baseUrl: "https://gw.example/v1" } });
-    expect(writeModelGatewayConfig(stateDir, env)).toBeUndefined();
+    expect(await writeModelGatewayConfig(stateDir, env)).toBeUndefined();
     expect(existsSync(path)).toBe(false);
   });
 
@@ -331,5 +334,134 @@ describe("model gateway: shared key env var", () => {
         b: { baseUrl: "https://gw.example/b/v1", envKey: "GW_KEY", sandboxGateway: true },
       }),
     ).not.toThrow();
+  });
+});
+
+describe("model gateway: built-in providers", () => {
+  const env = { ANTHROPIC_API_KEY: REAL_KEY, OPENAI_API_KEY: REAL_KEY, OPENCODE_API_KEY: REAL_KEY };
+  const fake =
+    (models: Record<string, Array<{ api: string; baseUrl: string }>>): ModelCatalogue =>
+    (prefix) =>
+      models[prefix] ?? [];
+  const gated = (prefix: string) => gatewayEndpoints().find((e) => e.prefix === prefix)!;
+  afterEach(() => resetProviderRegistry());
+
+  it("sends each family to the upstream pi's catalogue gives it, not the registry's URL", () => {
+    installProviderOverrides({ anthropic: { sandboxGateway: true } });
+    const catalogue = fake({ anthropic: [{ api: "anthropic-messages", baseUrl: "https://api.anthropic.com" }] });
+    expect(gatewayRoutes(gated("anthropic"), catalogue).routes).toEqual([
+      { api: "anthropic-messages", upstream: "https://api.anthropic.com" },
+    ]);
+    const conf = renderModelGatewayConf(env, catalogue)!;
+    // The registry says …/v1; pi's SDK adds /v1 itself, so the upstream must be bare.
+    expect(conf).toContain("location = /anthropic/v1/messages {");
+    expect(conf).toContain("proxy_pass $upstream/v1/messages$is_args$args;");
+    expect(conf).not.toContain("/v1/v1/messages");
+    expect(conf).toContain(`proxy_set_header x-api-key "${REAL_KEY}";`);
+  });
+
+  it("forwards the Responses API (openai's GPT models) with a bearer key", () => {
+    installProviderOverrides({ openai: { sandboxGateway: true } });
+    const catalogue = fake({ openai: [{ api: "openai-responses", baseUrl: "https://api.openai.com/v1" }] });
+    const conf = renderModelGatewayConf(env, catalogue)!;
+    expect(conf).toContain("location = /openai/responses {");
+    expect(conf).toContain("proxy_pass $upstream/v1/responses$is_args$args;");
+    expect(conf).toContain(`proxy_set_header Authorization "Bearer ${REAL_KEY}";`);
+    // The registry's own family stays reachable for a model id pi doesn't know yet.
+    expect(conf).toContain("location = /openai/chat/completions {");
+  });
+
+  it("routes a multi-dialect provider by path, each family to its own upstream and credential header", () => {
+    installProviderOverrides({ opencode: { sandboxGateway: true } });
+    const catalogue = fake({
+      opencode: [
+        { api: "anthropic-messages", baseUrl: "https://opencode.ai/inference/anthropic" },
+        { api: "openai-completions", baseUrl: "https://opencode.ai/inference/openai/v1" },
+        { api: "openai-responses", baseUrl: "https://opencode.ai/inference/openai/v1" },
+      ],
+    });
+    const conf = renderModelGatewayConf(env, catalogue)!;
+    expect(conf).toContain("proxy_pass $upstream/inference/anthropic/v1/messages$is_args$args;");
+    expect(conf).toContain("proxy_pass $upstream/inference/openai/v1/chat/completions$is_args$args;");
+    expect(conf).toContain("proxy_pass $upstream/inference/openai/v1/responses$is_args$args;");
+    // `models` is on both OpenAI shapes: rendered once (nginx refuses a duplicate location).
+    expect(conf.match(/location = \/opencode\/models \{/g)).toHaveLength(1);
+    const messages = conf.slice(conf.indexOf("location = /opencode/v1/messages"));
+    expect(messages.slice(0, messages.indexOf("}"))).toContain(`x-api-key "${REAL_KEY}"`);
+  });
+
+  it("reports families it can't forward, and refuses a provider with none it can", () => {
+    installProviderOverrides({ opencode: { sandboxGateway: true }, google: { sandboxGateway: true } });
+    const catalogue = fake({
+      opencode: [
+        { api: "openai-completions", baseUrl: "https://opencode.ai/inference/openai/v1" },
+        { api: "google-generative-ai", baseUrl: "https://opencode.ai/inference/google/v1beta" },
+        { api: "google-generative-ai", baseUrl: "https://opencode.ai/inference/google/v1beta" },
+      ],
+      google: [{ api: "google-generative-ai", baseUrl: "https://generativelanguage.googleapis.com/v1beta" }],
+    });
+    expect(gatewayRoutes(gated("opencode"), catalogue).skipped).toEqual([{ api: "google-generative-ai", models: 2 }]);
+    // Every google model is in a dialect the gateway can't forward: refused, naming it.
+    expect(() => gatewayRoutes(gated("google"), catalogue)).toThrow(
+      /providers\.google\.sandboxGateway: pi calls google over google-generative-ai, which the model gateway doesn't forward/,
+    );
+  });
+
+  it("refuses a family pi sends to two different upstreams (the gateway couldn't tell them apart)", () => {
+    installProviderOverrides({ openai: { sandboxGateway: true } });
+    const catalogue = fake({
+      openai: [
+        { api: "openai-responses", baseUrl: "https://api.openai.com/v1" },
+        { api: "openai-responses", baseUrl: "https://eu.api.openai.com/v1" },
+      ],
+    });
+    expect(() => renderModelGatewayConf(env, catalogue)).toThrow(/more than one base URL/);
+  });
+
+  it("keeps Anthropic message threads on only where the upstream is Anthropic's own API", () => {
+    const wire = (overrides: Parameters<typeof installProviderOverrides>[0]) => {
+      installProviderOverrides(overrides);
+      return applyModelGateway({}, providerEndpointOverrides(), "docker").wire!;
+    };
+    expect(wire({ anthropic: { sandboxGateway: true } }).anthropic.messageThreads).toBe(true);
+    // Moved to some other endpoint: we can't vouch for it, so pi's own rule applies.
+    expect(wire({ anthropic: { baseUrl: "https://gw.internal/a", sandboxGateway: true } }).anthropic).not.toHaveProperty(
+      "messageThreads",
+    );
+    expect(wire({ opencode: { sandboxGateway: true } }).opencode).not.toHaveProperty("messageThreads");
+  });
+
+  it("a built-in the deployment moved: every family goes to the moved URL", () => {
+    installProviderOverrides({ openai: { baseUrl: "https://gw.internal/openai", sandboxGateway: true } });
+    const catalogue = fake({ openai: [{ api: "openai-responses", baseUrl: "https://api.openai.com/v1" }] });
+    const conf = renderModelGatewayConf(env, catalogue)!;
+    expect(conf).toContain('set $upstream "https://gw.internal";');
+    expect(conf).toContain("proxy_pass $upstream/openai/responses$is_args$args;");
+    expect(conf).not.toContain("api.openai.com");
+  });
+
+  it("pi's real catalogue: the upstreams our deployments rely on", async () => {
+    installProviderOverrides({
+      anthropic: { sandboxGateway: true },
+      openai: { sandboxGateway: true },
+      opencode: { sandboxGateway: true },
+    });
+    const catalogue = await loadModelCatalogue();
+    const routes = (p: string) => Object.fromEntries(gatewayRoutes(gated(p), catalogue).routes.map((r) => [r.api, r.upstream]));
+    expect(routes("anthropic")["anthropic-messages"]).toBe("https://api.anthropic.com");
+    expect(routes("openai")["openai-responses"]).toBe("https://api.openai.com/v1");
+    expect(routes("opencode")).toMatchObject({
+      "anthropic-messages": "https://opencode.ai/inference/anthropic",
+      "openai-responses": "https://opencode.ai/inference/openai/v1",
+    });
+  });
+
+  it("writer: loads pi's catalogue for a gated built-in and warns about families it skips", async () => {
+    installProviderOverrides({ opencode: { sandboxGateway: true } });
+    const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-builtin-"));
+    const warnings: Array<Record<string, unknown>> = [];
+    const path = (await writeModelGatewayConfig(stateDir, env, "docker", (_m, f) => warnings.push(f)))!;
+    expect(existsSync(path)).toBe(true);
+    expect(warnings).toEqual([expect.objectContaining({ provider: "opencode", api: "google-generative-ai" })]);
   });
 });

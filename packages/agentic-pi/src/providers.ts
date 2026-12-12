@@ -28,6 +28,13 @@ export interface ProviderEndpointOverride {
   maxTokens?: number;
   /** Literal headers sent on every call to this provider (never credentials). */
   headers?: Record<string, string>;
+  /**
+   * Keep Anthropic message threads on behind this endpoint. pi enables them only
+   * when the base URL names `api.anthropic.com`, because some proxies drop the
+   * request's `thread` field; set this when the endpoint is a pass-through
+   * proxy to Anthropic itself (Last Light's model gateway).
+   */
+  messageThreads?: boolean;
 }
 
 /** Prefix → endpoint override, as `--providers` / `AGENTIC_PI_PROVIDERS` carry it. */
@@ -93,6 +100,7 @@ export function validateProviderOverrides(parsed: unknown, label: string): Provi
       ...(typeof entry.contextWindow === "number" ? { contextWindow: entry.contextWindow } : {}),
       ...(typeof entry.maxTokens === "number" ? { maxTokens: entry.maxTokens } : {}),
       ...(entry.headers !== undefined ? { headers: parseHeaders(entry.headers, `${label}.${prefix}.headers`) } : {}),
+      ...(typeof entry.messageThreads === "boolean" ? { messageThreads: entry.messageThreads } : {}),
     };
   }
   return out;
@@ -128,10 +136,10 @@ function parseHeaders(raw: unknown, label: string): Record<string, string> {
     if (typeof value !== "string") {
       throw new Error(`${label}.${name} must be a string`);
     }
-    if (/[\x00-\x08\x0a-\x1f\x7f]/.test(value)) {
+    if (hasControlCharacter(value)) {
       throw new Error(`${label}.${name}: header values may not contain control characters`);
     }
-    if (/[^\x00-\xff]/.test(value)) {
+    if (hasNonLatin1(value)) {
       throw new Error(`${label}.${name}: header values may not contain characters outside Latin-1`);
     }
     if (value.startsWith("!") || value.includes("$")) {
@@ -140,4 +148,21 @@ function parseHeaders(raw: unknown, label: string): Record<string, string> {
     out[name] = value;
   }
   return out;
+}
+
+/** A control character other than tab (U+0000–U+0008, U+000A–U+001F, U+007F). */
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if ((c <= 0x1f && c !== 0x09) || c === 0x7f) return true;
+  }
+  return false;
+}
+
+/** A character above U+00FF, which `fetch` refuses in a header value. */
+function hasNonLatin1(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0xff) return true;
+  }
+  return false;
 }

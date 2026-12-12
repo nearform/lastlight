@@ -311,8 +311,9 @@ const WEB_SEARCH_KEYS = ["TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY"
  *   harness process, which reads keys from its own env and OAuth logins from
  *   the credential store (`authFile`); nothing has to cross into a guest.
  * - **API-key provider** — that provider's `envKey` from the RESOLVED registry
- *   (so a custom provider resolves too), or the model gateway's placeholder
- *   when the provider is `sandboxGateway` on docker.
+ *   (so a custom provider resolves too).
+ * - **Gateway provider** (`sandboxGateway` on docker) — only the placeholder:
+ *   the gateway adds the real key, so no key or OAuth token enters the turn.
  * - **OAuth-backed model** — the refreshed token in the env var pi reads
  *   in-guest (ANTHROPIC_OAUTH_TOKEN / COPILOT_GITHUB_TOKEN). Codex has no
  *   in-guest route (chatgpt.com backend), so it can't authenticate there —
@@ -332,9 +333,12 @@ export async function resolveModelCredentials(
   const spec = providerRegistry().byPrefix(prefix);
   if (spec) {
     const gated = applyModelGateway({}, undefined, backend).env[spec.envKey];
-    const value = gated ?? process.env[spec.envKey];
+    // The gateway holds this provider's credential: the turn gets only the
+    // placeholder, never a subscription token either.
+    if (gated) return { [spec.envKey]: gated };
+    const value = process.env[spec.envKey];
     if (value) {
-      if (!gated) registerSecret(value, { pinned: true });
+      registerSecret(value, { pinned: true });
       out[spec.envKey] = value;
     }
   }

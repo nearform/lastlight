@@ -20,14 +20,14 @@ afterEach(() => {
   resetProviderRegistry();
 });
 
-async function runOn(backend: "docker" | "none") {
+async function runOn(backend: "docker" | "none", model = "acme/some-model") {
   const stateDir = mkdtempSync(join(tmpdir(), "ll-exec-gw-"));
   const sessionsDir = join(stateDir, "agent-sessions");
   mkdirSync(join(sessionsDir, "projects"), { recursive: true });
   const fake = new FakeSandbox({ returnRunResult: { success: true } as any });
   await executeAgent(
     "noop",
-    { sandbox: backend, stateDir, sessionsDir, model: "acme/some-model" },
+    { sandbox: backend, stateDir, sessionsDir, model },
     { sandboxFactory: fake.asFactory() },
   );
   return fake;
@@ -53,6 +53,32 @@ describe("executor: model gateway (docker)", () => {
     expect(wire.acme.baseUrl).toBe("http://172.30.0.40/acme");
     expect(wire.acme.apiKeyEnv).toBe("ACME_API_KEY");
     expectNoRealKey(fake);
+  });
+
+  it("a gated built-in: placeholder under the vendor's env var, gateway URL, pi keeps credential resolution", async () => {
+    process.env.ANTHROPIC_API_KEY = REAL_KEY;
+    installProviderOverrides({ anthropic: { sandboxGateway: true } });
+    const fake = await runOn("docker", "anthropic/claude-sonnet-5-5");
+    expect(fake.receivedAgentOpts?.credentialEnv).toEqual({ ANTHROPIC_API_KEY: "lastlight-model-gateway" });
+    const wire = JSON.parse(fake.env![PROVIDER_OVERRIDES_ENV]);
+    expect(wire.anthropic.baseUrl).toBe("http://172.30.0.40/anthropic");
+    // No apiKeyEnv: pi reads ANTHROPIC_API_KEY itself, which holds the placeholder.
+    expect(wire.anthropic).not.toHaveProperty("apiKeyEnv");
+    // The gateway passes the body through, so Anthropic message threads stay on.
+    expect(wire.anthropic.messageThreads).toBe(true);
+    expectNoRealKey(fake);
+  });
+
+  it("a gated built-in never hands the turn a subscription token, even one set explicitly", async () => {
+    const OAUTH = "sk-ant-oat-not-a-real-subscription-token";
+    process.env.ANTHROPIC_API_KEY = REAL_KEY;
+    process.env.ANTHROPIC_OAUTH_TOKEN = OAUTH;
+    installProviderOverrides({ anthropic: { sandboxGateway: true } });
+    const fake = await runOn("docker", "anthropic/claude-sonnet-5-5");
+    expect(fake.receivedAgentOpts?.credentialEnv).toEqual({ ANTHROPIC_API_KEY: "lastlight-model-gateway" });
+    for (const env of [fake.env ?? {}, fake.receivedAgentOpts?.credentialEnv ?? {}]) {
+      for (const [k, v] of Object.entries(env)) expect(`${k}=${v}`).not.toContain(OAUTH);
+    }
   });
 
   it("leaves a provider without sandboxGateway alone", async () => {

@@ -732,10 +732,14 @@ would reject on every request.
 default an agent turn in a container sandbox holds its own model's provider key
 (only that one, and never in the container's env — see
 [Sandbox §LLM provider routing](/spec/09-sandbox#llm-provider-routing)), because
-the model call runs inside it. A custom provider can opt out:
+the model call runs inside it. Any provider, built-in or your own, can opt out:
 
 ```yaml
 providers:
+  anthropic:
+    sandboxGateway: true       # a built-in: nothing else to set
+  openai:
+    sandboxGateway: true
   commandcode:
     baseUrl: https://api.commandcode.ai/provider/v1
     api: openai-completions
@@ -750,11 +754,36 @@ With `sandboxGateway: true`, a docker run gets the placeholder
 `http://172.30.0.40/commandcode`, the **model gateway** sidecar. The gateway
 holds the real key in a mode-0600 nginx config the harness writes at boot
 (`$STATE_DIR/proxy/model-gateway.conf`, removed again when no provider uses the
-gateway). It drops the credential the sandbox sent, adds the real key and the
-provider's `headers`, and forwards over verified TLS. It forwards only the model
-calls (`chat/completions` and `models` for `openai-completions`;
-`v1/messages` and `v1/models` for `anthropic-messages`) and answers 404 to
-everything else. The provider's host also leaves the docker strict egress
+gateway). It drops the credential the sandbox sent, adds the real key and a
+custom provider's `headers`, and forwards over verified TLS. It forwards only the
+model calls (`chat/completions` and `models` for `openai-completions`;
+`responses` and `models` for `openai-responses`; `v1/messages` and `v1/models`
+for `anthropic-messages`) and answers 404 to everything else.
+
+**On a built-in the upstream comes from pi's catalogue, not the registry.** pi
+moves every model of a provider onto the gateway URL, but a built-in's models
+need not share one upstream: pi's catalogue gives each its own base URL and
+request family (`openai`'s GPT models use the Responses API at
+`https://api.openai.com/v1`; `anthropic` is the bare `https://api.anthropic.com`,
+not the registry's `…/v1`; `opencode` sends Claude to `/inference/anthropic` and
+GPT to `/inference/openai/v1`). Each family appends different paths, so the
+gateway routes by path back to that family's upstream. A built-in whose
+`baseUrl` the deployment also moved sends every family to the moved URL, as pi
+does. The registry's own family is routed too, at the registry's URL, for a model
+id pi's catalogue doesn't know yet. Three consequences:
+
+- **Families the gateway doesn't speak.** Google's `generateContent` and
+  Mistral's conversations dialects aren't forwarded. A gated provider *all* of
+  whose models need one (`google`, `mistral`) fails the boot; one with only some
+  (`opencode`'s Gemini models) boots with a warning naming the family and the
+  model count, and a docker run on one of those models fails at the gateway.
+- **Anthropic message threads stay on.** pi enables them only for a URL naming
+  `api.anthropic.com`, because some proxies drop the request's `thread` field.
+  The gateway forwards the body untouched, so for a gated `anthropic` whose
+  endpoint wasn't moved the sandbox is told to keep them on.
+- **No subscription token.** A gated provider's turn gets only the placeholder,
+  so an `anthropic` OAuth login is never used on docker for it: the gateway needs
+  `ANTHROPIC_API_KEY`, and the boot fails without it. The provider's host also leaves the docker strict egress
 allowlist, so the sandbox can't call it directly, unless another allowlist entry
 still covers it (entries match the apex and every subdomain, so a gateway
 provider on `api.deepseek.com` stays reachable through the built-in
@@ -764,7 +793,6 @@ Either way the sandbox has only the placeholder ([Sandbox](/spec/09-sandbox)).
 - **Docker only.** `smol` and `kubernetes` have no gateway and refuse the flag at
   boot rather than hand the sandbox the key anyway. `gondolin` and `none` call
   the provider host-side, where the key already is, so they ignore it.
-- **Custom providers only**, like `headers`: a built-in refuses it.
 - **The key must be one nginx can carry**: printable ASCII without whitespace,
   quotes, backslashes, `$`, `;`, `{` or `}`. A missing or unsafe key fails the
   boot, naming the env var and never the value. `headers` values must be ASCII
@@ -788,8 +816,8 @@ Either way the sandbox has only the placeholder ([Sandbox](/spec/09-sandbox)).
 - **The gateway down means model calls fail** for that provider. In compose it is
   opt-in: set `COMPOSE_PROFILES=model-gateway`.
 
-Three rules about which fields a **built-in** override may carry, and all exist so
-the four paths below cannot disagree:
+Three rules about which fields a **built-in** override may carry (beyond
+`sandboxGateway`, above), and all exist so the four paths below cannot disagree:
 
 - **`envKey` may be re-pointed.** That is how a gateway keeps custody of its own
   credential (`GATEWAY_API_KEY` rather than the vendor's `ANTHROPIC_API_KEY`).
