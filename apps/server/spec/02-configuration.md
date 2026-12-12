@@ -123,7 +123,7 @@ interface JiraConfig {                      // the Jira connector (#501); presen
   allowedAccountIds: string[];             // accountIds allowed to trigger/comment/approve; EMPTY = nobody
   projects: Record<string, { repo: string; components?: Record<string, string> }>;
   transitions: { started?: string; prOpened?: string; merged?: string };  // target status names
-  webhook: { url: string | null; autoSync: boolean };
+  webhook: { url: string | null; name: string | null };  // the webhook `jira webhook sync` manages; both or neither
 }
 
 interface DigestConfig {                   // the weekly repo digest; operator-only
@@ -651,11 +651,32 @@ required and a missing one fails the boot.
 |---|---|---|
 | `JIRA_SITE_URL` | the site, e.g. `https://acme.atlassian.net` | — |
 | `JIRA_EMAIL` / `JIRA_API_TOKEN` | basic auth for the bot account | — |
-| `JIRA_WEBHOOK_SECRET` | HMAC secret the inbound webhook is signed with | — |
+| `JIRA_WEBHOOK_SECRET` | HMAC secret the inbound webhook is signed with; empty or only whitespace fails the boot. Used as given (not trimmed), like every other secret | — |
 | `JIRA_CLOUD_ID` | gateway cloudId — **only** a scoped token needs it; a classic token uses the site URL | none |
 
 `jira.enabled` gates the `jira` config sub-object; with it off, no
 `/webhooks/jira` route is mounted and no Jira API call is made.
+
+`jira.webhook` is for `lastlight jira webhook sync|status`, which reconciles the
+Jira admin webhook from config. `sync` shows its plan, then asks before writing
+(`--yes` skips the question; with no terminal it refuses). It always sets the
+webhook's secret from `JIRA_WEBHOOK_SECRET`: Jira never returns the secret, so it
+can't be compared. `status` shows the same plan, writes nothing, and never counts
+that secret write as drift. `url` is the webhook's identity (a webhook already
+at that url, even one made by hand, is adopted; nothing at another url is
+touched); `name` is only what a newly created one is called. Set both or neither:
+with Jira enabled, a url without a name, a non-https url, or one ending in `/`
+(the route is strict, so it would 404 every delivery) fails the boot. Unset means no managed
+webhook. (The `autoSync` key #517 shipped was removed; an overlay that still sets
+it gets a boot warning.)
+
+Managing admin webhooks needs a Jira-admin account, which the deployment never
+stores. The operator supplies it per invocation, forwarded into the one-off
+container by name; it is not read from `secrets/.env`:
+
+| Var | Purpose | Default |
+|---|---|---|
+| `JIRA_ADMIN_EMAIL` / `JIRA_ADMIN_TOKEN` | classic API token of a Jira site admin, used against the site URL. Set both or neither; neither falls back to the runtime credential, which only works if that account is itself an admin | none |
 
 The `routes.jira.*` map mirrors the classifier intents a ticket comment resolves
 to, exactly as `routes.slack` does. Two entries — `ticket_labeled` and `triage` —

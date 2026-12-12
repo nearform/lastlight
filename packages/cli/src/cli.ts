@@ -435,6 +435,45 @@ ${chalk.bold("OAuth")} (host-local — subscription logins for the model provide
   lastlight oauth test <provider>    Verify a stored login still refreshes
   lastlight oauth logout [provider]  Remove one (or all) stored logins
                                      Writes auth.json under $STATE_DIR; restart the agent after.`,
+
+  jira: `
+${chalk.bold("Jira")} (host-local — runs inside the agent container)
+  lastlight jira webhook status        Report webhook drift against config (no writes)
+  lastlight jira webhook sync [--yes]  Show the changes, then reconcile the admin
+                                       webhook to match config once confirmed
+
+sync asks before writing; --yes skips the question (needed in a script: with no
+terminal it refuses). It always sets the webhook's secret from JIRA_WEBHOOK_SECRET:
+Jira never shows the current one, so it can't be compared, and status doesn't
+count that as drift.
+
+Which webhook: the one at ${chalk.bold("jira.webhook.url")} — the url is its whole identity.
+sync manages only that one (adopting a webhook made by hand at that url) and
+never touches a webhook at any other url. jira.webhook.name is only what a NEW webhook is called; a rename in Jira is
+left alone. Make it distinctive (e.g. lastlight:<deployment>): status flags other
+webhooks with the same name. Changing the url creates a new webhook and leaves
+the old one delivering: delete it in Jira yourself (status can't always tell it
+was yours — it flags one that still has the configured name).
+
+Webhook management needs a ${chalk.bold("Jira-admin")} account, which the deployment never
+stores. Supply a classic admin token at invocation — it's forwarded into the
+container by name, never stored. Read the token without echoing it, so it stays
+out of your shell history:
+  export JIRA_ADMIN_EMAIL=admin@acme.com
+  printf 'Jira admin token: '; read -rs JIRA_ADMIN_TOKEN; echo
+  export JIRA_ADMIN_TOKEN
+  lastlight jira webhook sync
+  unset JIRA_ADMIN_TOKEN
+
+On the deploy host, become the service user FIRST (sudo -u lastlight -i) and run
+these inside that shell — sudo -i starts a clean environment, so anything
+exported before it never reaches lastlight.
+
+No admin? Register the webhook in the Jira UI (System → Webhooks) instead.
+
+${chalk.yellow("Not yet:")} this release has no /webhooks/jira endpoint (it lands with #501
+phase 1c), so a webhook registered now gets an error back for every Jira event.
+\`status\` is safe to run; hold off on \`sync\` until then.`,
 };
 // The seven trigger commands get a topic each, built from the same tables the
 // dispatcher validates against. Without an entry here `lastlight review help`
@@ -483,7 +522,7 @@ ${chalk.bold("Server")} (host-local docker stack)   ${chalk.dim("→ lastlight s
   setup · build · list · logs · start · stop · restart · update · status
 
 ${chalk.bold("Overlay / host-local")}   ${chalk.dim("→ lastlight <cmd> help")}
-  fork · skills · oauth
+  fork · skills · oauth · jira
 
 ${chalk.bold("Repo")} (your code repo's own .lastlight/ layer)   ${chalk.dim("→ lastlight repo help")}
   repo fork · repo config validate · repo config show
@@ -1435,6 +1474,23 @@ async function cmdOAuth(): Promise<void> {
   });
 }
 
+// ── jira (host-local; shells into the container) ─────────────────────────────
+
+async function cmdJira(): Promise<void> {
+  // Exactly `lastlight jira help` or `lastlight jira webhook help` — a trailing
+  // `help` after a real subcommand is an unknown argument, not a help request.
+  const rest = positionals.slice(1);
+  if ((rest.length === 1 && rest[0] === "help") || (rest.length === 2 && rest[0] === "webhook" && rest[1] === "help")) {
+    console.log(HELP_TOPICS.jira);
+    return;
+  }
+  const { jiraCommand } = await import("./jira-cli.js");
+  await jiraCommand(positionals.slice(1), {
+    home: typeof flags.home === "string" ? flags.home : undefined,
+    yes: flags.yes === true,
+  });
+}
+
 // ── facts (host-local) ───────────────────────────────────────────────────────
 
 /**
@@ -1523,6 +1579,7 @@ async function main() {
     case "oauth":
     case "auth": return cmdOAuth();
     case "server": return cmdServer();
+    case "jira": return cmdJira();
     case "stats": return cmdStats();
     case "activity": return cmdActivity();
     case "chat": return cmdChat();
