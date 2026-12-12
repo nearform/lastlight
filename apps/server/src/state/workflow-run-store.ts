@@ -197,6 +197,12 @@ export interface WorkflowRun {
   wakeData?: unknown;
   /** `<engine>@<version>` that created the durable run, for the retired-version sweep. */
   engineVersion?: string;
+  /**
+   * When the run first went `running` (first admission, or creation for a run
+   * created running). Set once, never re-stamped: it is what makes the start
+   * observers fire once per run, however often the run re-enters the queue.
+   */
+  admittedAt?: string;
   updatedAt: string;
   finishedAt?: string;
   /**
@@ -577,6 +583,7 @@ export class WorkflowRunStore {
       // A fresh run created over-cap enters the queue at its start, so the TTL
       // clock begins there too; a run created `running` has no queue clock yet.
       enqueuedAt: run.enqueuedAt ?? (run.status === "queued" ? run.startedAt : null),
+      admittedAt: run.admittedAt ?? (run.status === "running" ? now : null),
       updatedAt: now,
       triggeredBy: run.triggeredBy ?? null,
       triggerActorType: run.triggerActorType ?? null,
@@ -1084,6 +1091,11 @@ export class WorkflowRunStore {
    * Clears `not_before` and `admit_priority`: both describe THIS wait, and a
    * later requeue (k8s backpressure, an approval at cap) must not inherit
    * them. The pending wake is left for the admitter to deliver and clear.
+   *
+   * The FIRST admission also stamps `admitted_at`, through a second CAS on
+   * `admitted_at IS NULL`, and only that one fires the start observers. Every
+   * later re-entry to the queue (approval-resume, a quota requeue, a restart)
+   * comes back through here (#519) without reporting the run as started again.
    */
   async admitRun(id: string): Promise<number> {
     const { workflowRuns } = this.t;
@@ -1093,8 +1105,18 @@ export class WorkflowRunStore {
       .set({ status: "running", updatedAt: now, notBefore: null, admitPriority: 0 })
       .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, "queued"), ownedRunSql(this.t)));
     const changed = changes(result);
-    if (changed === 1) await this.notifyStart(id);
+    if (changed === 1) await this.markFirstAdmission(id, now);
     return changed;
+  }
+
+  /** Stamp `admitted_at` if unset (CAS on `IS NULL`) and fire the start observers only then. */
+  private async markFirstAdmission(id: string, now: string): Promise<void> {
+    const { workflowRuns } = this.t;
+    const first = await this.client
+      .update(workflowRuns)
+      .set({ admittedAt: now })
+      .where(and(eq(workflowRuns.id, id), isNull(workflowRuns.admittedAt)));
+    if (changes(first) === 1) await this.notifyStart(id);
   }
 
   /**
@@ -1447,7 +1469,12 @@ export class WorkflowRunStore {
       .where(
         and(eq(workflowRuns.id, id), inArray(workflowRuns.status, ["failed", "cancelled"]), ownedRunSql(this.t)),
       );
-    return changes(result);
+    const changed = changes(result);
+    // A restart goes straight to `running`, not through admission, so it stamps
+    // the first admission itself: a run TTL-dropped from the queue before it was
+    // ever admitted starts here for the first time.
+    if (changed === 1) await this.markFirstAdmission(id, now);
+    return changed;
   }
 
   /**

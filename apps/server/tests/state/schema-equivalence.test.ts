@@ -30,9 +30,10 @@ const MIGRATIONS_FOLDER = fileURLToPath(new URL("../../drizzle/sqlite", import.m
  * Migrations in `drizzle/sqlite`: the baseline, the #279 repo-ref backfill, the
  * #206 `activity_log` table, the sandbox resource-usage columns, the run
  * `engine` column, the session-index columns (`transcript_path`, `model`)
- * with their indexes, the #519 `enqueued_at` admission-clock column, and the
- * `harness_settings` table, and the #435 durable-workflow columns on
- * `workflow_runs` plus OpenWorkflow's four `ow_*` tables. Bump it
+ * with their indexes, the #519 `enqueued_at` admission-clock column, the
+ * `harness_settings` table, the #435 durable-workflow columns on
+ * `workflow_runs` plus OpenWorkflow's four `ow_*` tables, and the
+ * `admitted_at` first-admission column. Bump it
  * when one is added — deliberately not derived from the journal, so a migration
  * that fails to record itself shows up here as a diff rather than agreeing with
  * whatever happened.
@@ -343,9 +344,22 @@ describe("the Drizzle baseline over a legacy (production-shaped) database", () =
            (id, platform, channel_id, user_id, created_at, last_activity_at)
          VALUES ('sess-1', 'slack', 'C123', 'U456', '2026-08-18T09:00:00Z', '2026-08-18T09:00:00Z')`,
       );
+      for (const [id, status] of [["run-done", "succeeded"], ["run-waiting", "queued"]]) {
+        await client.execute({
+          sql: `INSERT INTO workflow_runs (id, workflow_name, trigger_id, current_phase, phase_history, status, started_at, updated_at)
+                VALUES (?, 'build', 'acme/widgets#7', 'build', '[]', ?, '2026-08-18T09:00:00Z', '2026-08-18T09:00:00Z')`,
+          args: [id, status],
+        });
+      }
 
       await bootStateLayer(client);
       const firstBoot = await extract(queryOn(client));
+      // admitted_at backfill: a run past the queue was admitted; a queued one not yet.
+      const runs = await client.execute("SELECT id, admitted_at FROM workflow_runs ORDER BY id");
+      expect(runs.rows.map((r) => [r.id, r.admitted_at])).toEqual([
+        ["run-done", "2026-08-18T09:00:00Z"],
+        ["run-waiting", null],
+      ]);
 
       // Booting twice is the thing an operator actually does. Both the compat
       // pre-step and the migrator must be no-ops the second time.
