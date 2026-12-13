@@ -19,14 +19,14 @@ Each run's workspace has a manifest: run id, base commit, and the id of the last
 - **match:** use the workspace as is. This is the fast path and the normal single-host case.
 - **missing or stale:** rebuild it. Fresh clone or pre-populate (the existing `prePopulateBranch` / `headFetchRef` path), apply the checkpoint, restore `.lastlight/`, then write the manifest.
 
-A checkpoint is a `git bundle` against the base commit, plus untracked non-ignored files and `.lastlight/`. Checkpoints are taken at park points (`approval`, `sleep`, `admit`) and at the end of each `sandboxSession`. A crash between checkpoints re-runs only the unfinished steps from the last checkpoint, which replay forces anyway.
+A checkpoint is a `git bundle` against the base commit of a **snapshot commit of the whole working tree**: tracked edits, staged or not, plus untracked non-ignored files. It's built with a temporary index (`GIT_INDEX_FILE`, `git add -A`, `write-tree`, `commit-tree`) and kept on a checkpoint ref, so it never touches HEAD, the real index or the branch. `.lastlight/` is stored beside it. A bundle alone records only committed refs, and agent phases leave uncommitted edits in the checkout, so bundling HEAD would restore the base content. Restoring checks the snapshot's tree out into the working tree, then resets the index to the branch tip, so the edits come back uncommitted, as they were. Checkpoints are taken at park points (`approval`, `sleep`, `admit`) and at the end of each `sandboxSession`. A crash between checkpoints re-runs only the unfinished steps from the last checkpoint, which replay forces anyway.
 
 **Run state** sits behind a `BlobStore` port: streaming put/get, list by prefix, delete. It has a local-fs adapter (the default) and an S3-compatible adapter (S3, R2, MinIO, GCS interop). `ArtifactBackend` (`apps/server/src/sandbox/artifact-store.ts`) is rebased onto it. It has two namespaces with opposite failure rules:
 
 | Namespace | Holds | Rule on a miss |
 |---|---|---|
-| `runs/<runId>/…` | step outputs, checkpoints, `.lastlight/` artifacts | must exist; a miss fails the step loudly |
-| `cache/<kind>/<hash>` | survey reply cache, prompt snapshots | may be evicted; a miss is normal and only makes the run slower |
+| `runs/<runId>/…` | step outputs, checkpoints, prompt snapshots, `.lastlight/` artifacts | must exist; a miss fails the step loudly |
+| `cache/<kind>/<hash>` | survey reply cache | may be evicted; a miss is normal and only makes the run slower |
 
 An e2e scenario deletes the workspace while the run is parked and must still produce the right PR.
 
@@ -53,7 +53,7 @@ A sweep deletes the `ow_*` history and the `runs/<runId>/` prefix of runs that h
 
 - **Resolved once, at dispatch:** schema defaults ← `config/default.yaml` ← the overlay ← repo `.lastlight/` (within the `repo-config-schema` `allowKeys` bounds). The result is validated, stored in the run input, and read as `ctx.options`.
 - **No live config reads in workflow code.** A boundary rule bans `getRuntimeConfig` under `workflows/durable/workflows/`. Config changes apply to new runs only.
-- **Prompts:** each prompt's content is snapshotted into `cache/prompts/<sha256>` the first time a run uses it. A resumed run uses the text it started with, so a release that edits prompts never breaks parked runs.
+- **Prompts:** each prompt's content is snapshotted into `runs/<runId>/prompts/<sha256>` the first time a run uses it. A resumed run uses the text it started with, so a release that edits prompts never breaks parked runs. Snapshots are run state, not cache: replay depends on them, so a missing one fails loudly instead of falling back to the current prompt. The retention sweep (decision 19) removes them with the run.
 - The dashboard shows each run's resolved options. An eval arm is an options override.
 
 **Why:** a run parked for days must not resume under different config from the steps it already recorded. This is also the hook for later adaptability. Overlay TS workflows (decision 9) get a typed surface to expose, the plan interpreter (decision 2) is a workflow whose options include a plan, and `forkRun(…, overrides)` becomes "the same run, with options overridden from step N".
@@ -62,11 +62,12 @@ A sweep deletes the `ow_*` history and the `runs/<runId>/` prefix of runs that h
 
 Each workflow's extracted graph is committed as `workflow-graphs/<name>@<version>.json`. It's generated, and CI checks it for drift. CI compares the new graph with the committed one for the same version.
 
-**Never triggers the gate:** changes inside a step body (prompt fixes, parse fixes, command changes, handler bug fixes); adding a step; changing edges, conditions or order; changing options or defaults; helper changes that leave the step names they produce unchanged.
+**Never triggers the gate:** changes inside a step body (prompt fixes, parse fixes, command changes, handler bug fixes); adding a step after every park point; changing edges, conditions or order; changing options or defaults; helper changes that leave the step names they produce unchanged.
 
 **Can trigger it:** removing, renaming or changing the kind of a step, or changing a step-name pattern. Even then:
 
 - it **fails** only if the step can run before a park point. A run survives a deploy only while parked, so a renamed step after every park point is simply new to the resumed run. Workflows with no park point (triage, the comment workflows, pr-review today) never need a version bump for a rename.
+- **adding** a step that can run before a park point **warns**. OpenWorkflow replays from the top and memoizes by step name, so the new step has no recorded result and runs when a parked run resumes: a build parked at `post_architect` would run it after approval. That is safe only if the step is idempotent (design rule 4) and makes sense mid-run; the warning names the step and the park points it precedes, and a `version` bump keeps parked runs on the old flow.
 - a run caught mid-flight by a deploy is reclaimed, and re-running one renamed step is safe under design rule 4 (idempotent side-effect steps). That case only **warns**.
 - **Escape hatch:** a `renamedFrom: "old:name"` step option makes `ctx` look up recorded history under the old name, so a rename needs no version bump. This depends on reading OpenWorkflow 0.12's step history from the adapter without executing a step, which must be verified first. If it isn't possible, a `version` bump is the fallback.
 - **The failure names the fix**, for example: "`build`: step `architect` removed but reachable before gate `post_architect`. Add `renamedFrom` or bump `version`."
@@ -91,7 +92,7 @@ This needs a `diff` function in `openworkflow-graph` (0.2.0).
 
 - step outputs and the step errors OpenWorkflow keeps inline (decision 18);
 - the run input and frozen options (decision 20), which name models and providers, never keys;
-- prompt snapshots in `cache/prompts/`;
+- prompt snapshots in `runs/<runId>/prompts/`;
 - spans and log lines from the middleware chain.
 
 So the redaction filter isn't optional. It's a middleware registered ahead of the codec, passing every step output and error through `secret-redaction.ts` before anything is written. OpenWorkflow's own `console.error` worker-loop logging bypasses the redacting log stream (`03-runtime-port.md`), so it must be wrapped, or replaced through an upstream logger option, before the cut-over. Fan-out lanes inside `sandboxSession` resolve their credential per turn, as `fanout.ts` does today.
