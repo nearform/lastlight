@@ -4,3 +4,4 @@
  * runtime dependency into `lastlight-shared`, which the CLI also loads.
  */
 export * from "./fake-github.js";
+export * from "./fake-git-data.js";

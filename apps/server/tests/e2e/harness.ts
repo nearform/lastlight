@@ -16,7 +16,8 @@
  *    token exchange hit the fake.
  *  - **git remotes** → a local bare repo. A private `GIT_CONFIG_GLOBAL` rewrites
  *    `https://github.com/` to `file://<root>/remotes/`, so the sandbox's
- *    pre-clone and the agent's own `git push` work unchanged and offline.
+ *    pre-clone and fetches work unchanged and offline. The same repo backs
+ *    FakeGitHub's git data, so `github_publish` commits land in it.
  *  - **Agent models** → agentic-pi's test-only scripted provider: every
  *    `models.*` key maps to `scripted/<key>` and the test registers the turns
  *    with `registerScript` from `agentic-pi/testing`.
@@ -275,7 +276,14 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
   git(["push", "origin", "main"], seedDir);
 
   // ── fakes ───────────────────────────────────────────────────────────────
-  const github = await startFakeGitHub({ ...(opts.github ?? {}), owner, repo, defaultBranch: "main" });
+  const github = await startFakeGitHub({
+    ...(opts.github ?? {}),
+    owner,
+    repo,
+    defaultBranch: "main",
+    // `github_publish` builds its commits here, as GitHub does, attributed to the App.
+    gitRemote: { dir: remoteDir, author: { name: `${BOT_NAME}[bot]`, email: `${BOT_NAME}[bot]@users.noreply.github.com` } },
+  });
   const helperLlmCalls: HelperLlmCall[] = [];
   const helper = await startHelperLlm(opts.helperLlm ?? defaultHelperReply, helperLlmCalls);
 

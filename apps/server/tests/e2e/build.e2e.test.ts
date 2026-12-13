@@ -8,14 +8,15 @@
  *   → restartServer() → approve via the admin API → executor → reviewer
  *   (REQUEST_CHANGES) → fix → re-review (APPROVED) → pr → PR in FakeGitHub.
  *
- * Every agent does real git work in the sandbox checkout (edit/write tools +
- * `git commit` + `git push` to the bare remote the harness rewrote
- * `https://github.com/` onto), so the assertions read the remote's history,
- * not the scripts.
+ * Every agent does real work in the sandbox checkout (edit/write tools) and
+ * publishes it the way production does, with `github_publish`: FakeGitHub
+ * builds each commit in the bare remote the harness rewrote
+ * `https://github.com/` onto, and the tool fetches it back. So the assertions
+ * read the remote's history, not the scripts.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { startHarness, type Harness } from "./harness.js";
+import { BOT_NAME, startHarness, type Harness } from "./harness.js";
 import { issueLabeled } from "./payloads.js";
 import { resolveRunBranch } from "#src/workflows/simple.js";
 import { buildAssetIssueKey } from "#src/state/build-assets.js";
@@ -42,13 +43,18 @@ const BRANCH = resolveRunBranch({
 }).branch;
 const DIR = `.lastlight/${buildAssetIssueKey("build", ISSUE.number, "unused")}`;
 
-/** One bash call that commits everything staged by `add` and pushes the branch. */
-const commitAndPush = (add: string, message: string) => ({
-  name: "bash",
-  args: { command: `git add ${add} && git commit -q -m ${JSON.stringify(message)} && git push -q origin HEAD 2>&1; echo EXIT=$?` },
-});
-
 const usage = (input: number, output: number) => ({ input, output });
+
+/**
+ * The turn after a `github_publish` call: a refusal or error comes back as an
+ * ordinary tool result the agent reads past, so check for it explicitly.
+ */
+const published = (ctx: { toolResults: unknown[] }) => {
+  const text = JSON.stringify(ctx.toolResults);
+  if (!text.includes('\\"published\\": true') && !text.includes('\\"published\\":true')) {
+    throw new Error(`github_publish did not publish: ${text.slice(0, 1500)}`);
+  }
+};
 
 describe("e2e: build (post_architect gate, restart, fix cycle)", () => {
   let h: Harness;
@@ -69,6 +75,11 @@ describe("e2e: build (post_architect gate, restart, fix cycle)", () => {
       },
     });
     const repo = { owner: h.owner, repo: h.repo };
+    /** Publish the working tree (or only `include`) to the checked-out branch. */
+    const publish = (message: string, include?: string[]) => ({
+      name: "github_publish",
+      args: { ...repo, message, ...(include ? { include } : {}) },
+    });
 
     scripts.push(
       registerScript("guardrails", [
@@ -90,13 +101,13 @@ describe("e2e: build (post_architect gate, restart, fix cycle)", () => {
           usage: usage(2000, 120),
         },
         {
-          toolCalls: [commitAndPush(".lastlight", `docs: guardrails check for #${ISSUE.number}`)],
+          toolCalls: [publish(`docs: guardrails check for #${ISSUE.number}`, [".lastlight"])],
           usage: usage(2200, 40),
           expect: (ctx) => {
             if (!JSON.stringify(ctx.toolResults).includes("EXIT=0")) throw new Error("repo tests did not pass in guardrails");
           },
         },
-        { text: "GATE_PENDING — node --test passes; gate script written.", usage: usage(2300, 30) },
+        { text: "GATE_PENDING — node --test passes; gate script written.", usage: usage(2300, 30), expect: published },
       ]),
       registerScript("architect", [
         {
@@ -126,8 +137,8 @@ describe("e2e: build (post_architect gate, restart, fix cycle)", () => {
           ],
           usage: usage(3000, 300),
         },
-        { toolCalls: [commitAndPush(".lastlight", `docs: architect plan for #${ISSUE.number}`)], usage: usage(3300, 40) },
-        { text: `Branch ${BRANCH}. Plan: add multiply() to src/math.js with a test.`, usage: usage(3400, 40) },
+        { toolCalls: [publish(`docs: architect plan for #${ISSUE.number}`, [".lastlight"])], usage: usage(3300, 40) },
+        { text: `Branch ${BRANCH}. Plan: add multiply() to src/math.js with a test.`, usage: usage(3400, 40), expect: published },
       ]),
       registerScript("executor", [
         {
@@ -165,13 +176,13 @@ describe("e2e: build (post_architect gate, restart, fix cycle)", () => {
           usage: usage(4400, 80),
         },
         {
-          toolCalls: [commitAndPush("-A", `feat: implement #${ISSUE.number}`)],
+          toolCalls: [publish(`feat: implement #${ISSUE.number}`)],
           usage: usage(4600, 40),
           expect: (ctx) => {
             if (!JSON.stringify(ctx.toolResults).includes("EXIT=0")) throw new Error("tests failed after the executor's edit");
           },
         },
-        { text: "Changed src/math.js and test/multiply.test.js; node --test passes.", usage: usage(4700, 40) },
+        { text: "Changed src/math.js and test/multiply.test.js; node --test passes.", usage: usage(4700, 40), expect: published },
       ]),
       // Two sessions on one key, bound by prompt: the first review, then the
       // re-review the fix loop renders from prompts/re-reviewer.md.
@@ -194,8 +205,8 @@ describe("e2e: build (post_architect gate, restart, fix cycle)", () => {
               if (!JSON.stringify(ctx.toolResults).includes("src/math.js")) throw new Error("reviewer diff did not show src/math.js");
             },
           },
-          { toolCalls: [commitAndPush(".lastlight", `review: verdict for #${ISSUE.number}`)], usage: usage(5300, 40) },
-          { text: "VERDICT: REQUEST_CHANGES\n\nmultiply() needs a doc comment.", usage: usage(5400, 40) },
+          { toolCalls: [publish(`review: verdict for #${ISSUE.number}`, [".lastlight"])], usage: usage(5300, 40) },
+          { text: "VERDICT: REQUEST_CHANGES\n\nmultiply() needs a doc comment.", usage: usage(5400, 40), expect: published },
         ],
         { match: "Independent verification" },
       ),
@@ -208,16 +219,17 @@ describe("e2e: build (post_architect gate, restart, fix cycle)", () => {
               {
                 name: "bash",
                 args: {
-                  command: `printf '\\n## Re-review after Fix Cycle 1\\n\\nVERDICT: APPROVED\\n' >> ${DIR}/reviewer-verdict.md && git add .lastlight && git commit -q -m "review: re-review after fix cycle 1 for #${ISSUE.number}" && git push -q origin HEAD 2>&1; echo EXIT=$?`,
+                  command: `printf '\\n## Re-review after Fix Cycle 1\\n\\nVERDICT: APPROVED\\n' >> ${DIR}/reviewer-verdict.md`,
                 },
               },
+              publish(`review: re-review after fix cycle 1 for #${ISSUE.number}`, [".lastlight"]),
             ],
             usage: usage(5700, 80),
             expect: (ctx) => {
               if (!JSON.stringify(ctx.toolResults).includes("Multiply two numbers")) throw new Error("re-review did not see the fix");
             },
           },
-          { text: "VERDICT: APPROVED\n\nThe doc comment was added.", usage: usage(5800, 30) },
+          { text: "VERDICT: APPROVED\n\nThe doc comment was added.", usage: usage(5800, 30), expect: published },
         ],
         { match: "RE-REVIEW" },
       ),
@@ -248,8 +260,8 @@ describe("e2e: build (post_architect gate, restart, fix cycle)", () => {
           ],
           usage: usage(6200, 60),
         },
-        { toolCalls: [commitAndPush("-A", `fix: address review feedback for #${ISSUE.number} (cycle 1)`)], usage: usage(6300, 40) },
-        { text: "Added the doc comment; node --test passes.", usage: usage(6400, 30) },
+        { toolCalls: [publish(`fix: address review feedback for #${ISSUE.number} (cycle 1)`)], usage: usage(6300, 40) },
+        { text: "Added the doc comment; node --test passes.", usage: usage(6400, 30), expect: published },
       ]),
       registerScript("pr", [
         {
@@ -285,6 +297,8 @@ describe("e2e: build (post_architect gate, restart, fix cycle)", () => {
       (runs) => runs.find((r) => r.workflowName === "build" && ["paused", "failed", "succeeded"].includes(r.status)),
       { label: "build to park at post_architect", timeoutMs: 180_000 },
     );
+    // Before the status: a failed scripted turn is what explains a failed run.
+    expect(scripts.flatMap((s) => s.failures.map((f) => f.message))).toEqual([]);
     expect(parked.status).toBe("paused");
 
     // The architect pushed its plan before the gate.
@@ -307,10 +321,18 @@ describe("e2e: build (post_architect gate, restart, fix cycle)", () => {
     for (const s of scripts) s.assertConsumed();
 
     // Real git work: the branch on the remote carries the implementation, the
-    // fix and every phase's artifacts.
-    const log = h.git(["log", "--format=%s", `main..${BRANCH}`], h.remoteDir);
-    expect(log).toContain(`feat: implement #${ISSUE.number}`);
-    expect(log).toContain(`fix: address review feedback for #${ISSUE.number} (cycle 1)`);
+    // fix and every phase's artifacts, each one a commit GitHub built through
+    // `github_publish` (committer GitHub, author the App) — none pushed by git.
+    const log = h.git(["log", "--reverse", "--format=%s|%an|%cn", `main..${BRANCH}`], h.remoteDir).split("\n");
+    const by = `|${BOT_NAME}[bot]|GitHub`;
+    expect(log).toEqual([
+      `docs: guardrails check for #${ISSUE.number}${by}`,
+      `docs: architect plan for #${ISSUE.number}${by}`,
+      `feat: implement #${ISSUE.number}${by}`,
+      `review: verdict for #${ISSUE.number}${by}`,
+      `fix: address review feedback for #${ISSUE.number} (cycle 1)${by}`,
+      `review: re-review after fix cycle 1 for #${ISSUE.number}${by}`,
+    ]);
     expect(h.git(["show", `${BRANCH}:src/math.js`], h.remoteDir)).toContain("/** Multiply two numbers. */");
 
     const prs = h.github.pulls();

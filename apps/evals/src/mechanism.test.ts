@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, afterAll } from "vitest";
-import { GitHubClient } from "agentic-pi/dist/extensions/github/client.js";
+import { GitHubClient, isStaleDataError } from "agentic-pi/dist/extensions/github/client.js";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -1740,6 +1740,101 @@ describe("fake GitHub — merge, auto-merge, diff and Actions", () => {
     try {
       const res = await fetch(`${fake.url}/repos/acme/app/actions/runs`);
       expect(res.status).toBe(404);
+    } finally {
+      await fake.close();
+    }
+  });
+});
+
+describe("fake GitHub — git data behind github_publish (bare remote)", () => {
+  const git = (cwd: string, args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+  /** A bare remote with one commit on main holding `a.txt`. */
+  function bareRemote(): { root: string; remote: string; main: string } {
+    const root = mkdtempSync(join(tmpdir(), "fake-git-data-"));
+    const remote = join(root, "remote.git");
+    const seed = join(root, "seed");
+    git(root, ["init", "-q", "--bare", "--initial-branch=main", remote]);
+    git(root, ["init", "-q", "--initial-branch=main", seed]);
+    writeFileSync(join(seed, "a.txt"), "one\n");
+    writeFileSync(join(seed, "gone.txt"), "bye\n");
+    git(seed, ["add", "-A"]);
+    git(seed, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "initial"]);
+    git(seed, ["push", "-q", remote, "main"]);
+    return { root, remote, main: git(remote, ["rev-parse", "main"]) };
+  }
+
+  it("serves refs and builds the commit createCommitOnBranch describes", async () => {
+    const { root, remote, main } = bareRemote();
+    const fake = await startFakeGitHub({
+      owner: "acme",
+      repo: "app",
+      gitRemote: { dir: remote, author: { name: "bot[bot]", email: "bot@x" } },
+    });
+    try {
+      const gh = new GitHubClient(staticAuth, { baseUrl: fake.url });
+      expect(await gh.getBranchTip("acme", "app", "main")).toBe(main);
+      expect(await gh.getBranchTip("acme", "app", "feature")).toBeNull();
+      await gh.createBranchAt("acme", "app", "feature", main);
+      expect(await gh.getBranchTip("acme", "app", "feature")).toBe(main);
+
+      const commit = await gh.publishSignedCommit({
+        owner: "acme",
+        repo: "app",
+        branch: "feature",
+        expectedHeadOid: main,
+        headline: "feat: two",
+        body: "why",
+        additions: [
+          { path: "a.txt", contents: Buffer.from("two\n").toString("base64"), status: "M" as const },
+          { path: "dir/b.bin", contents: Buffer.from([0xff, 0x00, 0xe9]).toString("base64"), status: "A" as const },
+        ],
+        deletions: [{ path: "gone.txt" }],
+      });
+      expect(commit.signature).toEqual({ isValid: true, state: "VALID", wasSignedByGitHub: true });
+      expect(git(remote, ["rev-parse", "feature"])).toBe(commit.oid);
+      expect(git(remote, ["rev-parse", `${commit.oid}^`])).toBe(main);
+      expect(git(remote, ["show", `${commit.oid}:a.txt`])).toBe("two");
+      expect(execFileSync("git", ["show", `${commit.oid}:dir/b.bin`], { cwd: remote })).toEqual(
+        Buffer.from([0xff, 0x00, 0xe9]),
+      );
+      expect(git(remote, ["ls-tree", "--name-only", commit.oid])).not.toContain("gone.txt");
+      expect(git(remote, ["log", "-1", "--format=%an|%cn|%B", commit.oid])).toBe("bot[bot]|GitHub|feat: two\n\nwhy");
+    } finally {
+      await fake.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a stale expectedHeadOid with STALE_DATA and an existing ref with 422", async () => {
+    const { root, remote, main } = bareRemote();
+    const fake = await startFakeGitHub({ owner: "acme", repo: "app", gitRemote: { dir: remote } });
+    try {
+      const gh = new GitHubClient(staticAuth, { baseUrl: fake.url });
+      await expect(gh.createBranchAt("acme", "app", "main", main)).rejects.toMatchObject({ status: 422 });
+      const stale = gh.publishSignedCommit({
+        owner: "acme",
+        repo: "app",
+        branch: "main",
+        expectedHeadOid: "1".repeat(40),
+        headline: "x",
+        additions: [{ path: "a.txt", contents: Buffer.from("x").toString("base64"), status: "M" as const }],
+        deletions: [],
+      });
+      await expect(stale).rejects.toSatisfy(isStaleDataError);
+      expect(git(remote, ["rev-parse", "main"])).toBe(main);
+    } finally {
+      await fake.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the git-data routes 404 without a gitRemote", async () => {
+    const fake = await startFakeGitHub({ owner: "acme", repo: "app" });
+    try {
+      const gh = new GitHubClient(staticAuth, { baseUrl: fake.url });
+      expect(await gh.getBranchTip("acme", "app", "main")).toBeNull();
     } finally {
       await fake.close();
     }

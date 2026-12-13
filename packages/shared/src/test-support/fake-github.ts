@@ -24,6 +24,7 @@
 import { createHash } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { type AddressInfo } from "node:net";
+import { FakeGitData, GraphqlRejection, type CreateCommitOnBranchInput, type FakeGitRemote } from "./fake-git-data.js";
 
 
 // ── Seed shapes (what a test or eval case declares) ─────────────────────
@@ -525,6 +526,13 @@ export interface FakeGitHubOptions {
    * always was.
    */
   chained?: boolean;
+  /**
+   * A real bare repository behind the git-data routes — branch refs
+   * (`git/ref`, `git/refs`) and GraphQL `createCommitOnBranch` — so an agent
+   * can publish with `github_publish` and fetch back the commit it built (see
+   * `fake-git-data.ts`). Absent ⇒ those routes 404, as before.
+   */
+  gitRemote?: FakeGitRemote;
 }
 
 const NOW = "2026-01-01T00:00:00Z";
@@ -804,6 +812,7 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
   }
 
   const repoBase = `/repos/${owner}/${repo}`;
+  const gitData = opts.gitRemote ? new FakeGitData(opts.gitRemote, `https://github.com/${owner}/${repo}`, now) : null;
 
   const server = createServer((req, res) => {
     const method = req.method ?? "GET";
@@ -859,6 +868,19 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
       const q = String((body as { query?: string } | undefined)?.query ?? "");
       const vars = ((body as { variables?: Record<string, unknown> } | undefined)?.variables ??
         {}) as { id?: string; mergeMethod?: string; number?: number; first?: number };
+      if (gitData && q.includes("createCommitOnBranch")) {
+        const input = (vars as { input?: CreateCommitOnBranchInput }).input ?? {};
+        try {
+          json(200, { data: { createCommitOnBranch: { commit: gitData.createCommitOnBranch(input) } } });
+        } catch (err) {
+          if (!(err instanceof GraphqlRejection)) throw err;
+          json(200, {
+            data: { createCommitOnBranch: null },
+            errors: [{ message: err.message, ...(err.type ? { type: err.type } : {}) }],
+          });
+        }
+        return true;
+      }
       if (q.includes("enablePullRequestAutoMerge")) {
         // The node id the client resolved via REST is `PR_<number>` here (see
         // `serializePull`), so the mutation can find the PR the same way.
@@ -1032,6 +1054,31 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
         default_branch: defaultBranch,
       });
       return true;
+    }
+
+    // ── Git data: branch refs, from the bare remote (`gitRemote`) ───────
+    if (gitData) {
+      // Octokit sends the ref URL-encoded (`git/ref/heads%2Fmain`).
+      const refRead = path.match(new RegExp(`^${escapeRe(repoBase)}/git/ref/(.+)$`));
+      const refName = refRead ? decodeURIComponent(refRead[1]!) : "";
+      if (refRead && method === "GET" && refName.startsWith("heads/")) {
+        const branch = refName.slice("heads/".length);
+        const sha = gitData.tip(branch);
+        if (sha === null) json(404, { message: "Not Found" });
+        else json(200, { ref: `refs/heads/${branch}`, object: { sha, type: "commit" } });
+        return true;
+      }
+      if (method === "POST" && path === `${repoBase}/git/refs`) {
+        const { ref, sha } = (body ?? {}) as { ref?: string; sha?: string };
+        if (!ref?.startsWith("refs/") || !sha) {
+          json(422, { message: "Invalid request" });
+        } else {
+          const refused = gitData.createRef(ref, sha);
+          if (refused) json(422, { message: refused });
+          else json(201, { ref, object: { sha, type: "commit" } });
+        }
+        return true;
+      }
     }
 
     // The root tree the REAL `GitHubClient.fetchRepoConfigTree` reads to find a

@@ -114,7 +114,12 @@ test-support/         TEST-ONLY, exported as `lastlight-shared/test-support`
                       fake GitHub REST API (seeded fixtures, recorded mutations,
                       App installation + token endpoints) that BOTH the evals
                       harness (`apps/evals`) and core's e2e harness
-                      (`apps/server/tests/e2e/`) drive. Here because shared is
+                      (`apps/server/tests/e2e/`) drive. `fake-git-data.ts` is
+                      its git half: given `gitRemote` (a real bare repo), the
+                      fake serves branch refs and GraphQL
+                      `createCommitOnBranch` by building the commit there, so
+                      `github_publish` works end to end (STALE_DATA included).
+                      Here because shared is
                       the one package both can reach without an edge to core;
                       node built-ins only, so it adds no runtime dependency.
 core-pin.ts           readCorePin() — resolve the overlay's `deploy.version` core
