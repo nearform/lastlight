@@ -11,7 +11,9 @@
 > subscription token. An issue or PR author can ask the session to send the
 > token out: post it somewhere with their own credentials, or write it
 > encoded into a plan. The output scan below catches accidents, not that.
-> Last Light logs a warning at boot whenever a role uses `claude-code/`.
+> Last Light logs a warning once: at boot when a role in `models:` uses
+> `claude-code/`, else on the first `claude-code/` turn (a phase can name the
+> model itself).
 
 Last Light can run a phase in the real, interactive Claude Code CLI instead of
 its own agentic-pi agent. The CLI signs in with your own Claude subscription.

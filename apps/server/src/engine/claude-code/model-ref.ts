@@ -55,6 +55,20 @@ export const CLAUDE_CODE_LOCAL_ONLY_WARNING =
   "Do not use it on a shared or multi-user deployment, or on repos where people you do not trust can open issues " +
   "or PRs: their text drives a session that holds your subscription token. See docs/claude-code-runtime.md";
 
+let localOnlyWarned = false;
+
+/**
+ * Log {@link CLAUDE_CODE_LOCAL_ONLY_WARNING} once per process. Boot calls it
+ * when `models:` names claude-code/. The executor calls it on the first
+ * claude-code turn too, since a phase's `model:` is a template only resolved
+ * at run time, and boot cannot see it.
+ */
+export function warnClaudeCodeLocalOnly(warn: (msg: string) => void): void {
+  if (localOnlyWarned) return;
+  localOnlyWarned = true;
+  warn(CLAUDE_CODE_LOCAL_ONLY_WARNING);
+}
+
 /**
  * How many times one run may wait out a usage limit before it fails instead.
  * A real limit resets within the subscription's window, so a run that keeps

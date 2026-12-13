@@ -15,13 +15,13 @@ function fakeGh(tip: string | null = "tip-sha"): NotesGitHub & { calls: string[]
   const calls: string[] = [];
   return {
     calls,
-    getBranchTip: vi.fn(async () => {
+    getBranchTip: vi.fn(async (_o: string, _r: string, b: string) => {
       calls.push("getBranchTip");
-      return tip;
+      return b === "main" ? "default-sha" : tip;
     }),
     getDefaultBranch: vi.fn(async () => {
       calls.push("getDefaultBranch");
-      return { name: "main", tip: "default-sha" };
+      return "main";
     }),
     createBranchAt: vi.fn(async () => {
       calls.push("createBranchAt");
@@ -129,6 +129,8 @@ describe("publishClaudeNotes", () => {
       ],
       deletions: [],
     });
+    // An existing run branch needs only the default branch's name, not its tip.
+    expect(gh.calls).toEqual(["getDefaultBranch", "getBranchTip", "publishSignedCommit"]);
   });
 
   it("creates the branch from the default branch when missing", async () => {
@@ -136,7 +138,7 @@ describe("publishClaudeNotes", () => {
     writeFileSync(join(ws, ".lastlight", "issue-7", "architect-plan.md"), "# Plan");
     const gh = fakeGh(null);
     await publishClaudeNotes({ ...base, gh, workspace: ws });
-    expect(gh.calls).toEqual(["getDefaultBranch", "getBranchTip", "createBranchAt", "publishSignedCommit"]);
+    expect(gh.calls).toEqual(["getDefaultBranch", "getBranchTip", "getBranchTip", "createBranchAt", "publishSignedCommit"]);
     expect(gh.createBranchAt).toHaveBeenCalledWith("acme", "widget", "lastlight/7-x", "default-sha");
     expect(vi.mocked(gh.publishSignedCommit).mock.calls[0]![0].expectedHeadOid).toBe("default-sha");
   });

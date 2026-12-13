@@ -16,7 +16,7 @@ import {
 } from "./config/config.js";
 import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./storage/blob-config.js";
 import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
-import { CLAUDE_CODE_LOCAL_ONLY_WARNING, claudeCodeConfigured } from "./engine/claude-code/model-ref.js";
+import { claudeCodeConfigured, warnClaudeCodeLocalOnly } from "./engine/claude-code/model-ref.js";
 import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager } from "./connectors/index.js";
 import { dispatch, type DispatchDeps } from "./engine/dispatcher.js";
 import { preparePrDispatch, type PrDispatch, type PrDispatchRequest } from "./engine/pr-dispatch.js";
@@ -263,7 +263,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     process.exit(78); // EX_CONFIG — sysexits.h convention
   }
   validateConfig(config);
-  if (claudeCodeConfigured(config.models)) startupLog.warn(CLAUDE_CODE_LOCAL_ONLY_WARNING);
+  if (claudeCodeConfigured(config.models)) warnClaudeCodeLocalOnly((m) => startupLog.warn(m));
   // The durable-workflow BlobStore (#435 decision 17): installed before
   // anything can ask for it. Building it never loads the S3 SDK.
   const blobStore = createBlobStore(config.durable, config.stateDir);

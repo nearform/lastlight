@@ -42,8 +42,8 @@ export function isNotesDir(dir: string): boolean {
 
 export interface NotesGitHub {
   getBranchTip(owner: string, repo: string, branch: string): Promise<string | null>;
-  /** The repo's default branch: its name (never a notes target) and its tip (where a missing branch starts). */
-  getDefaultBranch(owner: string, repo: string): Promise<{ name: string; tip: string }>;
+  /** The repo's default branch name: never a notes target, and where a missing branch starts. */
+  getDefaultBranch(owner: string, repo: string): Promise<string>;
   createBranchAt(owner: string, repo: string, branch: string, sha: string): Promise<unknown>;
   publishSignedCommit(opts: {
     owner: string;
@@ -200,13 +200,16 @@ export async function publishClaudeNotes(opts: {
   // Never the default branch, whatever the caller passed: notes belong on the
   // run's own branch, and an overlay workflow with repo-write on a PR whose
   // head is the default branch must not turn into a commit to it.
-  const defaults = await gh.getDefaultBranch(owner, repo);
-  if (defaults.name.toLowerCase() === branch.toLowerCase()) {
+  // One call for the name; the default tip is only read when the run branch
+  // is missing and has to start from it.
+  const defaultBranch = await gh.getDefaultBranch(owner, repo);
+  if (defaultBranch.toLowerCase() === branch.toLowerCase()) {
     throw new Error(`refusing to publish notes to ${branch}: it is the repo's default branch`);
   }
   let tip = await gh.getBranchTip(owner, repo, branch);
   if (tip === null) {
-    tip = defaults.tip;
+    tip = await gh.getBranchTip(owner, repo, defaultBranch);
+    if (tip === null) throw new Error(`default branch ${defaultBranch} of ${owner}/${repo} has no tip`);
     await gh.createBranchAt(owner, repo, branch, tip);
   }
   const commit = await gh.publishSignedCommit({

@@ -56,6 +56,7 @@ import {
   claudeCodeModelId,
   isClaudeCodeModel,
   CLAUDE_CODE_NOT_SHARED,
+  warnClaudeCodeLocalOnly,
 } from "../claude-code/model-ref.js";
 import { runClaudeCodeSession, type ClaudeCodeExecPort, type ClaudeCodeOutcome } from "../claude-code/session.js";
 import { findTokenLeak, redactInSandbox, scanTreeForToken, scrubToken } from "../claude-code/leak-scan.js";
@@ -420,6 +421,7 @@ export async function runAgentIn(
     return { success: false, output: "", turns: 0, durationMs: 0, stopReason: "error_fatal", error: CLAUDE_CODE_NOT_SHARED };
   }
   if (claudeCode) {
+    warnClaudeCodeLocalOnly((m) => log.warn(m));
     const refusal = claudeCodeRefusal(sandbox, prompt, config.telemetry?.phaseName);
     if (refusal) return { success: false, output: "", turns: 0, durationMs: 0, stopReason: "error_fatal", error: refusal };
   }
@@ -980,12 +982,7 @@ async function publishClaudeNotesFor(
     const out = await publishClaudeNotes({
       gh: {
         getBranchTip: (o, r, b) => client.getBranchTip(o, r, b),
-        getDefaultBranch: async (o, r) => {
-          const repo = await client.getRepository(o, r);
-          const tip = await client.getBranchTip(o, r, repo.default_branch);
-          if (!tip) throw new Error(`default branch ${repo.default_branch} of ${o}/${r} has no tip`);
-          return { name: repo.default_branch, tip };
-        },
+        getDefaultBranch: async (o, r) => (await client.getRepository(o, r)).default_branch,
         createBranchAt: (o, r, b, sha) => client.createBranchAt(o, r, b, sha),
         publishSignedCommit: (c) => client.publishSignedCommit({ ...c, additions: c.additions.map((a) => ({ ...a, status: "M" as const })) }),
       },
