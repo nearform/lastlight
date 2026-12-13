@@ -138,7 +138,7 @@ forked a workflow YAML (see 9 below).
 
     > **Amended 2026-12-11:** the extractor is the `openworkflow-graph` package we maintain, and it blocks the cut-over. See [Amendments (2026-12-11)](#amendments-2026-12-11).
 
-11. **Per-step workspace snapshots and `forkRun` are in #435.** After each
+11. **Per-step workspace snapshots and `forkRun`.** *(Superseded by [amendment 11](#11-snapshots-and-forkrun-move-to-the-next-release): they ship after the cut-over. Park-point checkpoints stay in #435, as engine design decision 17.)* After each
     `agent`/`bash` step, `ctx` writes the workspace to a hidden ref
     `refs/lastlight/runs/<runId>/<step>` (a tree via `git write-tree` on a
     temporary index — the branch is untouched). Contents: tracked files
@@ -240,7 +240,7 @@ The CI gate is zero opaque nodes **and** zero opaque names for every built-in wo
 
 ### 11. Snapshots and `forkRun` move to the next release
 
-Per-step workspace snapshots and `forkRun` ship in the release after the cut-over, not in #435. The cut-over release should change as little as possible besides the engine, and nothing in the cut-over depends on them.
+Per-step workspace snapshots and `forkRun` ship in the release after the cut-over, not in #435. The cut-over release should change as little as possible besides the engine, and nothing in the cut-over depends on them. Park-point checkpoints are different: resume depends on them, so they stay in #435 ([engine design decision 17](migration/00-engine-design.md#17-the-workspace-is-a-local-fs-cache-run-state-lives-in-a-blobstore)), and snapshots later reuse their format.
 
 ### 12. Admission (refined, not changed)
 
