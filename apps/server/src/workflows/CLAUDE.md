@@ -277,7 +277,8 @@ Phase kinds the runner recognises:
   pre-rendered request as the user message — `surveyUnitConcurrency` at a
   time under one whole-phase deadline (`timeout_seconds`). Replies go back
   into the workspace for `units-ingest`, and into a reply cache under
-  `<stateDir>/unit-survey-cache/<owner>/<repo>/`. It writes one virtual
+  the BlobStore's `cache/unit-survey/<owner>/<repo>/` (`src/storage/`;
+  `<stateDir>/blobs/…` on the default local store). It writes one virtual
   transcript through `AgenticShim` and an `executions` row (cost included),
   and it **succeeds on every path inside the phase** — `units-ingest`
   records every unanswered obligation. Needs a host-readable workspace

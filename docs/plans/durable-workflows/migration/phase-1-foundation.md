@@ -19,6 +19,15 @@ The PRs are listed in merge order. PR 2 can be developed in parallel with PRs 0 
 - The S3 adapter's credentials are env-only (never `config.yaml`) and registered with `secret-redaction.ts` at config load, like every other secret.
 - The survey reply cache (`survey-units.ts:512`) moves behind `cache/unit-survey/…`. With the local-fs adapter at the same location this is a no-op in production. Verify that on a copy of a production database before release.
 
+**Status: IN REVIEW** (branch `feat/blob-store`). What shipped, and where it differs from the bullets above:
+
+- `apps/server/src/storage/`: the port (`blob-store.ts`; `put` also takes a Buffer or string, and there is `stat` and `deletePrefix`), the local, S3 and in-memory adapters, `namespaces.ts` (`RunBlobs` / `CacheBlobs`), and `blob-config.ts` (the `durable:` block plus the one process-wide store, which `startServer` installs).
+- The conformance suite (`tests/storage/blob-store-conformance.ts`) runs for local and memory on every test run, and for S3 in the `pg-integration` CI job against **SeaweedFS**. MinIO no longer publishes pullable images. AWS Emulator (Nov 2026) is the more faithful option, but there is no published image, so CI would have to build one on every run.
+- **The SDK's types are kept out of the program.** With `@aws-sdk/client-s3` typed normally, `@aws-sdk/types` / `@smithy/types` declare empty global `ReadableStream` / `Blob` / `RequestInit` stubs, and under TS 7 that turned callback parameters in eight unrelated core files implicitly `any`. The adapter imports through a non-literal specifier and types the calls it makes structurally. `tests/storage/s3-sdk-isolation.test.ts` pins that.
+- `ArtifactBackend` is now `BlobArtifactBackend` over a per-run store, and `LocalArtifactBackend` is that over a `LocalBlobStore`. Its existing tests pass unchanged.
+- **The survey cache moves location:** `<stateDir>/unit-survey-cache/` becomes `<stateDir>/blobs/cache/unit-survey/`, with the same layout below. That breaks the "no-op" bullet. Instead, a one-time boot rename (`storage/legacy-cache-migration.ts`) carries a deployment's warm cache across. It is skipped, with a log line, when the store isn't local or already has a cache. **Still owed before release:** run that rename on a copy of drizby's state dir.
+- The retention sweep itself (decision 19) is not in this PR. It needs the history tables from PR 1, so only the config key lands here.
+
 ## PR 1: schema and store
 
 Both dialects, following [`apps/server/src/state/CLAUDE.md`](../../../../apps/server/src/state/CLAUDE.md). Never `drizzle-kit push`.

@@ -199,6 +199,32 @@ database:
   driver: null
   poolMax: null
 
+# Durable-workflow run state (#435, engine design decisions 17-19). The BlobStore
+# holds run state that must outlive a workspace (step outputs, checkpoints,
+# prompt snapshots, under runs/<runId>/) and disposable caches (under
+# cache/<kind>/, today the pr-review unit-survey reply cache).
+#   adapter: local  files under local.root (default <stateDir>/blobs)
+#   adapter: s3     any S3-compatible store: AWS S3, Cloudflare R2, MinIO, GCS
+#                   interop. Credentials are ENV-ONLY, never here:
+#                   LASTLIGHT_BLOB_S3_ACCESS_KEY_ID / _SECRET_ACCESS_KEY
+#                   (+ optional _SESSION_TOKEN); unset = the AWS SDK's default
+#                   chain (instance role, AWS_* env, shared profile).
+# retentionDays: how long a terminal run's durable history and runs/ blobs are
+# kept before the retention sweep removes them. workflow_runs and executions
+# rows are kept regardless.
+durable:
+  blobStore:
+    adapter: local
+    local:
+      root: null
+    s3:
+      bucket: null
+      region: null
+      endpoint: null         # set for R2 / MinIO / GCS interop
+      prefix: null           # e.g. "lastlight/" to share a bucket
+      forcePathStyle: false  # true for MinIO
+  retentionDays: 90
+
 # Global concurrency limiter (issue #172). Caps how many sandboxed workflow
 # runs execute at once; excess triggers are persisted as `queued` in
 # workflow_runs and admitted when a slot frees. Resumes/orphan restarts bypass

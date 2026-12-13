@@ -466,6 +466,12 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 				<td>Postgres connection-pool ceiling (<code>database.poolMax</code>). Last Light runs a single instance — Postgres is a storage choice, not multi-instance HA.</td>
 			</tr>
 			<tr>
+				<td><code>LASTLIGHT_BLOB_S3_ACCESS_KEY_ID</code> / <code>LASTLIGHT_BLOB_S3_SECRET_ACCESS_KEY</code></td>
+				<td>No</td>
+				<td>—</td>
+				<td>Credentials for an S3-compatible run-state store (<code>durable.blobStore.adapter: s3</code> in <code>config.yaml</code> — AWS S3, Cloudflare R2, MinIO). Env-only and redacted from logs; unset falls back to the AWS SDK's default chain (instance role, <code>AWS_*</code> env). The default store is local files under <code>$STATE_DIR/blobs</code>, which needs nothing.</td>
+			</tr>
+			<tr>
 				<td><code>WORKFLOW_DIR</code></td>
 				<td>No</td>
 				<td><code>./workflows</code></td>

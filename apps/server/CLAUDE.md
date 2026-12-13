@@ -451,6 +451,17 @@ src/
                         in, so absence means "unknown", never "no access", and
                         every read path fails OPEN. Filled by
                         engine/github/team-visibility.ts.
+  storage/              The durable-workflow `BlobStore` port (#435, engine
+                        design decisions 17–19): blob-store.ts (port + key
+                        rules), local / s3 / memory adapters, namespaces.ts
+                        (`RunBlobs` — runs/<runId>/, a miss throws;
+                        `CacheBlobs` — cache/<kind>/, a miss or failure is
+                        null), blob-config.ts (`durable:` config + the one
+                        installed store). The S3 SDK is dynamically imported
+                        through a non-literal specifier — its global type
+                        stubs break inference across core otherwise
+                        (tests/storage/s3-sdk-isolation.test.ts). The sandbox
+                        `ArtifactBackend` and the survey reply cache sit on it.
   cron/                 croner scheduler. Each tick dispatches a
                         cron-kind workflow via the same runner.
     scheduler.ts        register/update/unregister/has + the tick → runner.
@@ -961,11 +972,16 @@ data/
                             keyed by pi-ai sessionId).
       -home-agent-workspace/  Sandbox sessions (cwd inside the container).
   sandboxes/                Cloned repos per task (one dir per taskId).
-  unit-survey-cache/        `survey-units` reply cache (only with
-                            `review.analysis.enabled`):
-                            <owner>/<repo>/, keyed on endpoint, thinking level,
-                            system text and request. Pure cache — safe to
-                            delete; a re-review then re-asks every unit.
+  blobs/                    The local BlobStore (`src/storage/`, #435) —
+                            `durable.blobStore.adapter: local`, the default;
+                            an `s3` store keeps the same keys in a bucket.
+    runs/<runId>/           Durable run state. A miss is a loud failure.
+    cache/unit-survey/      `survey-units` reply cache (only with
+                            `review.analysis.enabled`): <owner>/<repo>/, keyed
+                            on endpoint, thinking level, system text and
+                            request. Pure cache — safe to delete; a re-review
+                            then re-asks every unit. (Was
+                            `unit-survey-cache/`; the first boot renames it in.)
   build-assets/             Server-mode build handoff docs (only when
                             buildAssets.location=server):
                             <owner>/<repo>/<issueKey>/*.md — never committed
@@ -1207,6 +1223,10 @@ Runtime:
   `<owner>/<repo>/<issueKey>/*.md`, store in `src/state/build-assets.ts`)
 - `LASTLIGHT_SESSIONS_DIR` — override the dashboard session-jsonl root
   (default `$STATE_DIR/agent-sessions`)
+- `LASTLIGHT_BLOB_S3_ACCESS_KEY_ID` / `LASTLIGHT_BLOB_S3_SECRET_ACCESS_KEY` /
+  `LASTLIGHT_BLOB_S3_SESSION_TOKEN` — credentials for an `s3` BlobStore
+  (`durable.blobStore`, see `spec/02-configuration.md` → "Durable run state").
+  Env-only, redacted from boot; unset = the AWS SDK default chain.
 
 Sandbox egress (docker backend only):
 
