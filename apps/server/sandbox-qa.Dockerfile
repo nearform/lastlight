@@ -175,14 +175,20 @@ RUN chmod +x /opt/agentic-pi/dist/cli.js \
  && ln -sf /opt/agentic-pi/dist/cli.js /usr/local/bin/agentic-pi
 
 # Claude Code CLI for the opt-in `claude-code` runtime (`models.<role>:
-# claude-code/<model>`). Installed as published at a pinned version and never
-# patched; inert unless an operator puts a role on it. tmux hosts the
-# interactive session the harness drives.
+# claude-code/<model>`). NOT installed by default, and never in the published
+# images: Anthropic's terms need the Commercial Terms to preinstall Claude Code
+# in hosted agent infrastructure, and the runtime is for one operator on their
+# own machine. Build with INSTALL_CLAUDE_CODE=true (compose reads
+# LASTLIGHT_INSTALL_CLAUDE_CODE) to add it: the published package at a pinned
+# version, never patched, plus tmux to host the interactive session.
+ARG INSTALL_CLAUDE_CODE=false
 ARG CLAUDE_CODE_VERSION=2.1.305
-RUN apt-get update && apt-get install -y --no-install-recommends tmux \
- && rm -rf /var/lib/apt/lists/* \
- && npm i -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
- && claude --version
+RUN if [ "$INSTALL_CLAUDE_CODE" = "true" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends tmux \
+      && rm -rf /var/lib/apt/lists/* \
+      && npm i -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
+      && claude --version; \
+    fi
 
 # lastlight CLI (`lastlight facts` + the lastlight-facts dependency bin) —
 # wrappers pin the image's system node; see sandbox.Dockerfile for rationale.

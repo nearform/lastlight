@@ -9,16 +9,26 @@ that never names a `claude-code/` model behaves exactly as before.
 
 1. **Use the docker sandbox.** `sandbox: docker` is required. On any other
    backend a `claude-code` phase fails fast with `claude-code models need
-   sandbox: docker`. The sandbox image ships a pinned Claude Code CLI and tmux
-   (`CLAUDE_CODE_VERSION` build arg).
-2. **Create a token.** On any machine with Claude Code installed, run
+   sandbox: docker`.
+2. **Build the sandbox images with the CLI.** The Claude Code CLI is not in
+   the published images, and never will be: Anthropic's terms need the
+   Commercial Terms to preinstall it in hosted agent infrastructure. Build
+   your own with it opted in:
+
+   ```bash
+   LASTLIGHT_INSTALL_CLAUDE_CODE=true lastlight server update --local
+   ```
+
+   That installs a pinned Claude Code CLI and tmux (`CLAUDE_CODE_VERSION`
+   build arg). Without it, a `claude-code` phase fails fast and says so.
+3. **Create a token.** On any machine with Claude Code installed, run
    `claude setup-token`. This is Anthropic's own sign-in flow, and it prints a
    long-lived token for your subscription.
-3. **Store it** in Last Light's environment as `CLAUDE_CODE_OAUTH_TOKEN`, in
+4. **Store it** in Last Light's environment as `CLAUDE_CODE_OAUTH_TOKEN`, in
    the same secrets file as your other keys. To use another variable name, set
    `claudeCode.tokenEnv`. Treat it like any other secret: never commit it, and
    never print it.
-4. **Pick roles** in your config overlay:
+5. **Pick roles** in your config overlay:
 
    ```yaml
    models:

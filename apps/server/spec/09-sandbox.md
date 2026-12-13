@@ -659,8 +659,14 @@ Code CLI instead of agentic-pi (operator guide:
 [`docs/claude-code-runtime.md`](../../../docs/claude-code-runtime.md)). Only an
 operator's model reference selects it; no default and no workflow does.
 
-- **Backend:** `docker` only, in the same per-phase container. The image pins
-  the CLI (`CLAUDE_CODE_VERSION`) and installs tmux. The CLI runs as `agent`
+- **Image:** the CLI is opt-in at build time (`INSTALL_CLAUDE_CODE`, which
+  compose reads from `LASTLIGHT_INSTALL_CLAUDE_CODE`, default `false`). An
+  opted-in build pins it (`CLAUDE_CODE_VERSION`) and installs tmux. The
+  published GHCR images never set it, because preinstalling Claude Code in
+  hosted agent infrastructure needs Anthropic's Commercial Terms. Without the
+  CLI, a `claude-code` phase fails before starting a session, with an error
+  naming the build flag (`CLAUDE_CODE_NOT_INSTALLED`).
+- **Backend:** `docker` only, in the same per-phase container. The CLI runs as `agent`
   in a detached tmux session with `--dangerously-skip-permissions`,
   `--disallowedTools AskUserQuestion`, `--setting-sources user` (a repo's
   `.claude/settings.json` is never loaded), and settings that pre-answer
