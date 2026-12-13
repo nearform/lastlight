@@ -248,8 +248,10 @@ function fakeGitHubNewBranch(opts: { target: string; base: string; baseTip: stri
   });
 }
 
-async function callPublish(baseUrl: string, params: unknown): Promise<any> {
-  const tool = buildGitHubTools(staticAuth, { baseUrl }).find((t) => t.name === "github_publish");
+async function callPublish(baseUrl: string, params: unknown, cwd?: string): Promise<any> {
+  const tool = buildGitHubTools(staticAuth, { baseUrl, ...(cwd ? { cwd } : {}) }).find(
+    (t) => t.name === "github_publish",
+  );
   assert.ok(tool, "github_publish is not registered");
   const r = (await (tool as any).execute("call-1", params)) as { content: Array<{ text: string }> };
   return JSON.parse(r.content[0]!.text);
@@ -289,6 +291,28 @@ describe("github_publish", () => {
       assert.deepEqual(input.message, { headline: "fix: thing", body: "body line" });
       // `status` must never reach GraphQL — FileAddition only accepts these two.
       assert.deepEqual(Object.keys(input.fileChanges.additions[0]).sort(), ["contents", "path"]);
+    } finally {
+      await fake.close();
+      r.cleanup();
+    }
+  });
+
+  test("with no path, publishes the RUN's cwd, not the host process's", async () => {
+    // In-process runs (`--sandbox none`, gondolin) share the host process, whose
+    // cwd is wherever the host was started — here, this package. Defaulting to
+    // it diffed the host's own checkout against the target repo's base.
+    const r = repo();
+    const fake = await fakeGitHub(r.base);
+    try {
+      assert.notEqual(process.cwd(), r.dir);
+      writeFileSync(join(r.dir, "a.txt"), "two\n");
+      const out = await callPublish(fake.url, { owner: "o", repo: "r", message: "fix: thing" }, r.dir);
+      assert.equal(out.published, true, JSON.stringify(out));
+      assert.deepEqual(out.modified, ["a.txt"]);
+      // A relative `path` resolves against the run's cwd too.
+      writeFileSync(join(r.dir, "a.txt"), "three\n");
+      const rel = await callPublish(fake.url, { owner: "o", repo: "r", message: "fix: again", path: "." }, r.dir);
+      assert.deepEqual(rel.modified, ["a.txt"], JSON.stringify(rel));
     } finally {
       await fake.close();
       r.cleanup();

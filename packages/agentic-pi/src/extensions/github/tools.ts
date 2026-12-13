@@ -12,7 +12,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 import { Type, type Static, type TSchema } from "@sinclair/typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
@@ -355,15 +355,26 @@ async function resolveDiffBase(req: DiffBaseRequest): Promise<DiffBase> {
   return { tip: from, createFrom: from };
 }
 
+export interface GitHubToolsOptions extends GitHubClientOptions {
+  /** The run's working directory — the default for tools that take a local path. Defaults to process.cwd(). */
+  cwd?: string;
+}
+
 /**
  * Build the entire GitHub tool set. Caller filters by profile.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function buildGitHubTools(
   auth: GitHubAuth,
-  opts: GitHubClientOptions = {},
+  opts: GitHubToolsOptions = {},
 ): ToolDefinition<any>[] {
-  const gh = new GitHubClient(auth, opts);
+  const { cwd: runCwd, ...clientOpts } = opts;
+  const gh = new GitHubClient(auth, clientOpts);
+  // The run's working directory, which is NOT process.cwd() when the agent runs
+  // in-process (`--sandbox none` / gondolin, as the evals and the e2e harness
+  // do): there process.cwd() is the HOST's directory, and a publish defaulting
+  // to it diffs and commits the wrong tree.
+  const workDir = runCwd ?? process.cwd();
 
   // Helper to keep the defineTool boilerplate tight.
   const tool = <P extends TSchema>(
@@ -400,7 +411,7 @@ export function buildGitHubTools(
       }),
       async ({ owner, repo, branch, path: clonePath }) => {
         const token = await auth.getToken();
-        const baseDir = process.env.LASTLIGHT_WORKSPACE || process.cwd();
+        const baseDir = process.env.LASTLIGHT_WORKSPACE || workDir;
         const requested = clonePath || repo;
         const dest = isAbsolute(requested) ? requested : join(baseDir, requested);
         // Auth via a github.com-scoped http.extraheader on the child's env — no
@@ -539,7 +550,7 @@ export function buildGitHubTools(
         ),
       }),
       async ({ owner, repo, message, branch, base_branch, path: repoPath, exclude, include }) => {
-        const cwd = repoPath || process.cwd();
+        const cwd = repoPath ? resolve(workDir, repoPath) : workDir;
         const target = branch || currentBranch(cwd);
         if (isBotOwnedBranch(target)) {
           throw botBranchRefusalError(target, botKindForBranch(target)!);
