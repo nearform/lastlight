@@ -860,6 +860,49 @@ console.log(result.records.length);      // full event log
   short tasks against the same workspace, the per-task VM cost adds up;
   consider batching or just leaving `sandbox: "none"`.
 
+### Testing without a model: `agentic-pi/testing`
+
+A **test-only** scripted provider replays assistant turns through pi-ai's
+provider seam, so a test drives a real session (Pi's tool loop, the real
+`edit`/`bash`/`github_*` tools) with no model and no API key. Select it with the
+model spec `scripted/<key>`; the runner loads it only for that prefix.
+
+```ts
+import { run } from "agentic-pi";
+import { registerScript, clearScripts } from "agentic-pi/testing";
+
+const script = registerScript("triage", [
+  { toolCalls: [{ name: "bash", args: { command: "git status" } }], usage: { input: 900, output: 40 } },
+  {
+    text: "Clean tree.",
+    usage: { input: 1000, output: 10 },
+    expect: (ctx) => assert.match(ctx.toolResults[0].content[0].text, /nothing to commit/),
+  },
+], { cost: { input: 1, output: 10 } }); // $ per million tokens
+
+const result = await run({ model: "scripted/triage", prompt: "…", cwd, noSession: true });
+script.assertConsumed(); // throws on leftover turns or any failed turn
+clearScripts();
+```
+
+- A turn is optional `text` / `thinking`, optional `toolCalls`, a `stopReason`
+  (default `toolUse` with tool calls, else `stop`) and exact `usage`; cost is
+  computed from the registered rates, so `result.stats` is deterministic.
+- `expect(ctx)` sees the conversation so far and the previous turn's tool
+  results; a throw — or a call past the end of the script — ends the run with an
+  assistant `error` message naming the key and turn (worded so Pi does not retry
+  it), and is recorded on `script.failures`.
+- Calling `registerScript` again on a key appends a session; each new run binds
+  the next session (or the next whose `match` substring/RegExp fits its prompt).
+- Out of process (CLI, subprocess), point `AGENTIC_PI_SCRIPT_FILE` at a JSON
+  file `{ "<key>": Turn[] | { "sessions": [{ "match"?, "turns" }] } }`; it is
+  loaded when nothing is registered in-process for the key.
+
+The package now declares an `exports` map: `.` (the library), `./testing`, and a
+`./dist/*` passthrough, so existing deep imports such as
+`agentic-pi/dist/models.js` keep resolving. Files outside `dist/` are no longer
+importable.
+
 ## Development
 
 ```bash
