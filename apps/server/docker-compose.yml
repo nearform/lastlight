@@ -75,6 +75,10 @@ services:
     build:
       context: .
       dockerfile: apps/server/sandbox.Dockerfile
+      args:
+        # Opt-in only (the `claude-code` runtime, local use): never set for a
+        # shared deployment, and the published images never carry it.
+        INSTALL_CLAUDE_CODE: ${LASTLIGHT_INSTALL_CLAUDE_CODE:-false}
     image: lastlight-sandbox:latest
     profiles:
       - build-only     # never started as a service, just built
@@ -87,6 +91,10 @@ services:
     build:
       context: .
       dockerfile: apps/server/sandbox-qa.Dockerfile
+      args:
+        # Opt-in only (the `claude-code` runtime, local use): never set for a
+        # shared deployment, and the published images never carry it.
+        INSTALL_CLAUDE_CODE: ${LASTLIGHT_INSTALL_CLAUDE_CODE:-false}
     image: lastlight-sandbox-qa:latest
     profiles:
       - build-only     # never started as a service, just built

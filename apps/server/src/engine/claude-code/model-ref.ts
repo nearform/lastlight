@@ -9,6 +9,9 @@
 export const CLAUDE_CODE_PREFIX = "claude-code/";
 
 export const CLAUDE_CODE_NEEDS_DOCKER = "claude-code models need sandbox: docker";
+export const CLAUDE_CODE_NOT_INSTALLED =
+  "claude-code models need a sandbox image built with the Claude Code CLI " +
+  "(LASTLIGHT_INSTALL_CLAUDE_CODE=true, then `lastlight server update --local`); the published images never include it";
 
 export interface ClaudeCodeConfig {
   /** Env var on the harness that holds the operator's `claude setup-token` token. */

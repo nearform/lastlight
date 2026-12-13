@@ -113,6 +113,8 @@ beforeEach(() => {
   sessionSpy.mockReset();
   publishSpy.mockReset();
   publishSpy.mockResolvedValue({ published: true, oid: "oid-1", refused: [] });
+  fakePort.exec.mockReset();
+  fakePort.exec.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
   process.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-TESTTOKEN";
   process.env.DEEPSEEK_API_KEY = "deepseek-key";
   process.env.GITHUB_TOKEN = "ghp_pat";
@@ -122,6 +124,14 @@ afterEach(() => {
 });
 
 describe("executeAgent on a claude-code model", () => {
+  it("fails plainly, without starting a session, when the image has no Claude Code CLI", async () => {
+    fakePort.exec.mockResolvedValue({ code: 1, stdout: "", stderr: "" });
+    const { result } = await run();
+    expect(sessionSpy).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: false, stopReason: "error_fatal" });
+    expect(result.error).toMatch(/LASTLIGHT_INSTALL_CLAUDE_CODE=true/);
+  });
+
   it("runs the Claude session, not agentic-pi, with a credential-free container env", async () => {
     emitsBasicSession();
     const { fake, result } = await run();

@@ -51,6 +51,7 @@ import { gitAuthEnv } from "agentic-pi/dist/extensions/github/credentials.js";
 import {
   CLAUDE_CODE_DEFAULTS,
   CLAUDE_CODE_NEEDS_DOCKER,
+  CLAUDE_CODE_NOT_INSTALLED,
   claudeCodeModelId,
   isClaudeCodeModel,
 } from "../claude-code/model-ref.js";
@@ -485,6 +486,13 @@ export async function runAgentIn(
         const resume = takeClaudeResume(ctx);
         const keep = claudeTranscriptKeeper(ctx);
         const port = sandbox.claudeCodePort!(ctx.taskId);
+        // The CLI is opt-in at image build time, so say so plainly rather than
+        // failing later as a session that never became ready.
+        const cli = await port.exec(["sh", "-c", "command -v claude && command -v tmux"]).catch(() => null);
+        if (!cli || cli.code !== 0) {
+          tree.end();
+          return await claudeCodeStop("error_fatal", CLAUDE_CODE_NOT_INSTALLED, "", shim, startTime, ctx, model);
+        }
         let outcome: ClaudeCodeOutcome;
         try {
           outcome = await runClaudeCodeSession(port, {
