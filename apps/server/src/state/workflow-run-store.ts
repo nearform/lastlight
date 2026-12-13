@@ -1092,31 +1092,31 @@ export class WorkflowRunStore {
    * later requeue (k8s backpressure, an approval at cap) must not inherit
    * them. The pending wake is left for the admitter to deliver and clear.
    *
-   * The FIRST admission also stamps `admitted_at`, through a second CAS on
-   * `admitted_at IS NULL`, and only that one fires the start observers. Every
-   * later re-entry to the queue (approval-resume, a quota requeue, a restart)
-   * comes back through here (#519) without reporting the run as started again.
+   * The FIRST admission also stamps `admitted_at`, in the same statement as the
+   * status flip (`AND admitted_at IS NULL`), and only that one fires the start
+   * observers. If it changes nothing, the plain CAS runs and fires nothing.
+   * The flip and the stamp are one write, so they can't come apart and leave a
+   * run `running` with nothing dispatching it. Every later re-entry to the
+   * queue (approval-resume, a quota requeue, a restart) comes back through here
+   * (#519) without reporting the run as started again.
    */
   async admitRun(id: string): Promise<number> {
     const { workflowRuns } = this.t;
     const now = new Date().toISOString();
+    const queued = and(eq(workflowRuns.id, id), eq(workflowRuns.status, "queued"), ownedRunSql(this.t));
+    const first = await this.client
+      .update(workflowRuns)
+      .set({ status: "running", updatedAt: now, notBefore: null, admitPriority: 0, admittedAt: now })
+      .where(and(queued, isNull(workflowRuns.admittedAt)));
+    if (changes(first) === 1) {
+      await this.notifyStart(id);
+      return 1;
+    }
     const result = await this.client
       .update(workflowRuns)
       .set({ status: "running", updatedAt: now, notBefore: null, admitPriority: 0 })
-      .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, "queued"), ownedRunSql(this.t)));
-    const changed = changes(result);
-    if (changed === 1) await this.markFirstAdmission(id, now);
-    return changed;
-  }
-
-  /** Stamp `admitted_at` if unset (CAS on `IS NULL`) and fire the start observers only then. */
-  private async markFirstAdmission(id: string, now: string): Promise<void> {
-    const { workflowRuns } = this.t;
-    const first = await this.client
-      .update(workflowRuns)
-      .set({ admittedAt: now })
-      .where(and(eq(workflowRuns.id, id), isNull(workflowRuns.admittedAt)));
-    if (changes(first) === 1) await this.notifyStart(id);
+      .where(queued);
+    return changes(result);
   }
 
   /**
@@ -1451,30 +1451,38 @@ export class WorkflowRunStore {
     const now = new Date().toISOString();
     const context = await this.readContext(id);
     delete context.error;
-    const result = await this.client
-      .update(workflowRuns)
-      .set({
-        status: "running",
-        finishedAt: null,
-        updatedAt: now,
-        restartCount: sql`COALESCE(${workflowRuns.restartCount}, 0) + 1`,
-        context,
-        // A retried run starts clean: no usage-limit wait, no queue priority,
-        // and no wake owed to the attempt that ended.
-        notBefore: null,
-        admitPriority: 0,
-        wakeSignal: null,
-        wakeData: null,
-      })
-      .where(
-        and(eq(workflowRuns.id, id), inArray(workflowRuns.status, ["failed", "cancelled"]), ownedRunSql(this.t)),
-      );
-    const changed = changes(result);
+    const restart = {
+      status: "running" as const,
+      finishedAt: null,
+      updatedAt: now,
+      restartCount: sql`COALESCE(${workflowRuns.restartCount}, 0) + 1`,
+      context,
+      // A retried run starts clean: no usage-limit wait, no queue priority,
+      // and no wake owed to the attempt that ended.
+      notBefore: null,
+      admitPriority: 0,
+      wakeSignal: null,
+      wakeData: null,
+    };
+    const restartable = and(
+      eq(workflowRuns.id, id),
+      inArray(workflowRuns.status, ["failed", "cancelled"]),
+      ownedRunSql(this.t),
+    );
     // A restart goes straight to `running`, not through admission, so it stamps
     // the first admission itself: a run TTL-dropped from the queue before it was
-    // ever admitted starts here for the first time.
-    if (changed === 1) await this.markFirstAdmission(id, now);
-    return changed;
+    // ever admitted starts here for the first time. Same single-statement split
+    // as admitRun, so the stamp can't fail apart from the status flip.
+    const first = await this.client
+      .update(workflowRuns)
+      .set({ ...restart, admittedAt: now })
+      .where(and(restartable, isNull(workflowRuns.admittedAt)));
+    if (changes(first) === 1) {
+      await this.notifyStart(id);
+      return 1;
+    }
+    const result = await this.client.update(workflowRuns).set(restart).where(restartable);
+    return changes(result);
   }
 
   /**

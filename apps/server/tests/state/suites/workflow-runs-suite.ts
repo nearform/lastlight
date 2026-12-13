@@ -1647,6 +1647,18 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect((await db.runs.getRun(id))?.admittedAt).toBe(admittedAt); // never re-stamped
       });
 
+      it("stamps admitted_at in the same write as the status flip, and a racing admission loses cleanly", async () => {
+        const seen: Array<[string, string | undefined]> = [];
+        db.runs.addStartObserver((run) => seen.push([run.status, run.admittedAt]));
+        const id = await makeRun({ status: "queued" });
+        const results = await Promise.all([db.runs.admitRun(id), db.runs.admitRun(id)]);
+        expect(results.sort()).toEqual([0, 1]);
+        const run = await db.runs.getRun(id);
+        expect(run?.status).toBe("running");
+        expect(run?.admittedAt).toBeTruthy();
+        expect(seen).toEqual([["running", run?.admittedAt]]);
+      });
+
       it("fires start for a run created already running, and not for a lost admission race", async () => {
         const seen: string[] = [];
         db.runs.addStartObserver((run) => seen.push(run.id));

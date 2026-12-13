@@ -418,9 +418,10 @@ read `started_at`; the two that want the queue clock — the TTL sweep and the
 **First admission is `admitted_at`.** Every re-entry to the queue (approval
 resume, a quota requeue) comes back through `admitRun`, so "the run started" is
 stored rather than inferred: `admitRun` and `restartRun` stamp `admitted_at`
-with a second compare-and-set on `admitted_at IS NULL` after their status flip,
-and only the write that stamps it fires the start observers (the
-`run.started` webhook). A run created `running` gets it at creation. The
+in the same statement as their status flip (`… AND admitted_at IS NULL`), and
+only that write fires the start observers (the `run.started` webhook). When it
+changes nothing, the plain status CAS runs and fires nothing. One write means a
+failed stamp can't leave a run `running` with nothing dispatching it. A run created `running` gets it at creation. The
 migration backfills it from `started_at` for every row not `queued`, so runs
 that already ran are not reported again after an upgrade.
 
