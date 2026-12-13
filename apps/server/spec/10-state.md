@@ -27,8 +27,11 @@ into the resume state read by every dashboard query.
 ## State tables
 
 The schema is **declared in Drizzle**, not in DDL: `src/state/schema/sqlite.ts`
-is the source of truth for seventeen tables, with `src/state/schema/pg.ts` as its
-name-parity Postgres mirror (see "Dialect posture" below). The per-table stores
+is the source of truth for twenty-one tables, with `src/state/schema/pg.ts` as its
+name-parity Postgres mirror (see "Dialect posture" below). Seventeen are Last
+Light's; the other four (`ow_workflow_runs`, `ow_step_attempts`,
+`ow_workflow_signals`, `ow_workflow_schedules`) belong to OpenWorkflow, the
+durable-workflow engine (#435) — see "The `ow_*` tables" below. The per-table stores
 in `src/state/*-store.ts` operate on them; `src/state/db.ts` wires the stores
 together. All rows are append-only unless marked mutable. Migrations are
 additive and **journaled** — see "Migrations".
@@ -158,7 +161,13 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   triggered_by TEXT,                           -- ORIGINAL trigger's actor (joins users.login)
   trigger_actor_type TEXT,                      -- github | slack | cli | cron | admin | system
   engine TEXT,                                 -- owning workflow engine; NULL = the YAML engine
-  enqueued_at TEXT                             -- admission queue clock; re-stamped on every enqueue, read by the TTL sweep (NULL = never queued / pre-#519)
+  enqueued_at TEXT,                            -- admission queue clock; re-stamped on every enqueue, read by the TTL sweep (NULL = never queued / pre-#519)
+  not_before TEXT,                             -- a queued run is not admitted before this (usage-limit reset, #497); NULL = now
+  admit_priority INTEGER NOT NULL DEFAULT 0,   -- queue order, higher first; >0 = resuming started work, never TTL-expired (#435)
+  durable_run_id TEXT,                         -- the OpenWorkflow run backing a durable row (#435); write-once
+  wake_signal TEXT,                            -- a signal owed to a durable run, delivered after admission (#435)
+  wake_data TEXT,                              -- its payload (JSON)
+  engine_version TEXT                          -- <engine>@<version> that created the durable run (#435)
 );
 
 CREATE INDEX idx_workflow_runs_trigger      ON workflow_runs(trigger_id, status);
@@ -363,6 +372,35 @@ safely — only the first writer wins a row. Queued rows whose **enqueue clock**
 older than `concurrency.maxQueueWaitMs` are transitioned to `cancelled` by the
 sweep.
 
+**Queue order, the admission floor and the TTL exemptions (#435, #497).**
+`listQueued` orders by `admit_priority DESC`, then the enqueue clock, so FIFO
+holds within a priority — and every YAML run is priority 0, so on the YAML line
+the order is unchanged. `admitNext` promotes the first row whose `not_before` is
+NULL or past; a run waiting out a usage-limit reset stays queued without
+blocking the runs behind it. The TTL sweep never expires a row with
+`admit_priority > 0` (it is resuming work it already started, and dropping it
+would throw that work away), and counts a row's wait from the later of
+`enqueued_at` and `not_before`. `admitRun` resets both fields, since they
+describe the wait just ended — a later requeue must not inherit them.
+
+**The durable decision path (#435; dormant until the durable engine is a known
+run engine).** A durable workflow parks on a gate as `paused` like a YAML one,
+but a decision does not flip it to `running`: `resolveGateAndRequeue` (approve
+*or* reject — the workflow decides what a rejection means) and
+`resolveReplyGateAndRequeue` record the decision, move the row `paused →
+queued` at `admit_priority` 1, and set `wake_signal` / `wake_data`, all in one
+transaction. Admission promotes it like any queued row; the admitter then
+delivers the wake and clears it with `clearWake`, a CAS on the signal name so a
+stale delivery cannot clear a newer wake. A `running` row still carrying a wake
+is a delivery a crash interrupted, and `listRunningWithWake` is what the
+reconciler re-sends from. A decision that lands while the run is still
+`running` (it has not parked yet) is recorded and leaves the row alone; the
+run's own check-before-park step reads it. `requeueForAdmit` is the durable
+successor to `requeueRunning`: `running → queued` with priority and an optional
+`not_before`, for a `ctx.admit` capacity park. `setDurableRunId` records the
+backing OpenWorkflow run once, and `restartRun` clears `not_before`, the
+priority and any owed wake.
+
 **The enqueue clock is `enqueued_at`, not `started_at` (#519).** The TTL sweep
 needs a clock that restarts every time a run (re-)enters the queue, but
 `started_at` is the run's *real* start — read for dashboard durations and the
@@ -384,9 +422,11 @@ it normally instead of dropping it. (`running` orphans are re-dispatched;
 `paused` are left for the approval flow.)
 
 Every path that puts a run into the admission queue — `requeue` (re-queue an
-orphan), `requeueRunning` (k8s backpressure), and the approval enqueue — goes
-through one private `markQueued(id, fromStatus)` that always re-stamps
-`enqueued_at` (and never `started_at`). Keeping the enqueue-clock re-stamp in a
+orphan), `requeueRunning` (k8s backpressure), the approval enqueue, and the
+durable `requeueForAdmit` / resolve-and-requeue ops — goes through one private
+`markQueued(id, fromStatus, dbc, opts)` that always re-stamps `enqueued_at`
+(and never `started_at`), and sets `not_before` / `admit_priority` / the wake
+only when asked (an omitted field keeps the row's value). Keeping the enqueue-clock re-stamp in a
 single primitive is what stops a new queue path from forgetting it and having
 its run TTL-reaped.
 
@@ -863,6 +903,28 @@ why they refused. **Display and lock reads are deliberately unguarded**: the
 dashboard still lists the run, and the PR run lock still sees it, because a run
 this build cannot drive still owns its workspace.
 
+### The `ow_*` tables
+
+`ow_workflow_runs`, `ow_step_attempts`, `ow_workflow_signals` and
+`ow_workflow_schedules` are OpenWorkflow's own state for durable runs (#435),
+declared in both schema files through `openworkflow-drizzle`'s
+`createSqliteTables` / `createPgTables({ prefix: "ow_" })` so drizzle-kit
+migrates them with everything else. Last Light never reads or writes them;
+OpenWorkflow's backend does. A `workflow_runs` row names its OpenWorkflow run in
+`durable_run_id`, never by joining.
+
+Two consequences of not owning their DDL. They use OpenWorkflow's column types —
+native `timestamptz` and `jsonb` on Postgres, `text` on SQLite — so they break
+this page's ISO-text convention, and `data-migrate` translates their values
+rather than copying them verbatim (see "Moving an existing database to
+Postgres"). And the parity test carries one named
+exemption, `ow_workflow_signals.created_at`, which has a default on Postgres and
+none on SQLite in `openworkflow-drizzle` 0.1.1.
+
+The schema files are the one place outside `src/workflows/durable/engine/`
+allowed to import OpenWorkflow (`openworkflow-contained` in
+`scripts/lint-import-boundaries.mjs`).
+
 ### `workflow_runs.trace_id` / `span_id`
 
 Written by the observability adapter in `src/workflows/runner.ts` when the
@@ -1177,6 +1239,15 @@ Four properties, each of which is a data-loss bug if dropped:
   database half-succeeds on PK collisions and leaves an interleaved mess.
 - **Coverage is checked against the schema's own exports** on every run, so a
   new table added later fails loudly instead of being silently skipped.
+- **Values are translated where the two schemas differ** — only OpenWorkflow's
+  `ow_*` tables, whose DDL is its own: JSON text becomes `jsonb` and ISO-8601
+  text becomes `timestamptz`. The pairs are derived from the columns' types,
+  not listed, so a column upstream adds is covered. Tested by writing state
+  through OpenWorkflow's SQLite backend and reading it back, equal, through its
+  Postgres backend.
+- **One foreign key closes a cycle** — `ow_workflow_runs.parent_step_attempt_*`
+  points at `ow_step_attempts`, which point back at their run — so those
+  columns are inserted NULL and set by a second pass once every table is in.
 
 `messaging_messages.id` is the one value that does not survive: it is
 `AUTOINCREMENT` on SQLite and `GENERATED ALWAYS AS IDENTITY` on Postgres, which
@@ -1283,6 +1354,8 @@ precisely because of that.
 | The in-process SQLite write lock | `src/state/sqlite-write-lock.ts` |
 | The portability seam (`rows` / `changes` / `isUniqueViolation` / buckets) | `src/state/dialect.ts` |
 | Schema declaration — sqlite source of truth + Postgres name-parity mirror | `src/state/schema/sqlite.ts`, `src/state/schema/pg.ts` |
+| OpenWorkflow's `ow_*` tables (#435), declared through `openworkflow-drizzle` | the end of both schema files |
+| SQLite → Postgres row copy (`TABLE_ORDER`, value translation, the deferred FK pass) | `src/state/data-migrate.ts` |
 | Generated migrations (journaled; shipped in the npm tarball and the image) | `drizzle/sqlite/`, `drizzle/pg/` |
 | Pre-migrator compat step for pre-baseline deployments | `src/state/legacy-sqlite.ts` |
 | `WorkflowRunStore` — `workflow_runs` + atomic lifecycle ops | `src/state/workflow-run-store.ts` |

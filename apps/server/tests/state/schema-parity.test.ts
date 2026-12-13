@@ -23,6 +23,8 @@
  *   dialects' spellings. Whether a column HAS a default is compared.
  *
  * Do not "fix" any of those into the comparison.
+ *
+ * One named exception, below: `VENDOR_DEFAULT_DRIFT`.
  */
 import { describe, expect, it } from "vitest";
 import { is, Table } from "drizzle-orm";
@@ -74,7 +76,8 @@ type NormalizedColumn = {
    * `users` would be compared by nothing at all.
    */
   unique: boolean;
-  hasDefault: boolean;
+  /** null = deliberately not compared (VENDOR_DEFAULT_DRIFT). */
+  hasDefault: boolean | null;
 };
 
 type NormalizedTable = {
@@ -101,7 +104,21 @@ type AnyTableConfig = {
   foreignKeys: { reference: () => { columns: { name: string }[]; foreignColumns: { name: string }[] } }[];
 };
 
+/**
+ * The `ow_*` tables are OpenWorkflow's, built by `openworkflow-drizzle`'s
+ * `createSqliteTables` / `createPgTables` rather than written here, so a
+ * difference between its two builders is not ours to fix in our schema files.
+ * openworkflow-drizzle 0.1.1 gives pg's `ow_workflow_signals.created_at` a
+ * `DEFAULT now()` and sqlite's none; OpenWorkflow always writes the column
+ * itself, so the default is never exercised. Listed by table AND column so a
+ * new drift anywhere else still fails. Drop the entry once upstream agrees.
+ */
+const VENDOR_DEFAULT_DRIFT: Record<string, readonly string[]> = {
+  ow_workflow_signals: ["created_at"],
+};
+
 function normalize(cfg: AnyTableConfig): NormalizedTable {
+  const ignoreDefault = VENDOR_DEFAULT_DRIFT[cfg.name] ?? [];
   return {
     name: cfg.name,
     columns: cfg.columns
@@ -110,7 +127,7 @@ function normalize(cfg: AnyTableConfig): NormalizedTable {
         notNull: c.notNull,
         primary: c.primary,
         unique: Boolean(c.isUnique),
-        hasDefault: Boolean(c.hasDefault),
+        hasDefault: ignoreDefault.includes(c.name) ? null : Boolean(c.hasDefault),
       }))
       .sort((a, b) => a.name.localeCompare(b.name)),
     // Composite PK membership AND order — order is load-bearing for the three

@@ -38,6 +38,21 @@ const RULE_SETS = {
         message:
           "import lastlight-workflow-engine via its barrel (or /test-support) — never a deep dist/core|ports path",
       },
+      {
+        name: "openworkflow-contained",
+        // #435 decision 16: workflows reach the durable engine only through the
+        // `DurableStep` port, so swapping engines touches one directory. The
+        // state schema is the one other importer — it declares OpenWorkflow's
+        // `ow_*` tables through `openworkflow-drizzle` so drizzle-kit migrates
+        // them with ours.
+        test: (spec, file) =>
+          /^openworkflow(-drizzle)?(\/|$)/.test(spec) &&
+          !/apps\/server\/src\/(state\/schema|workflows\/durable\/engine)\//.test(
+            file.split("\\").join("/"),
+          ),
+        message:
+          "only src/workflows/durable/engine/ (and the state schema's ow_* tables) may import OpenWorkflow — go through the DurableStep port",
+      },
     ],
   },
   engine: {
