@@ -120,6 +120,12 @@ export interface AgentRunOpts {
   timeoutSeconds?: number;
   sandboxEnv?: Record<string, string>;
   writeSession?: boolean;
+  /**
+   * Aborted when the durable run is cancelled or the step times out (#435,
+   * decision 24). An implementation should stop the agent session or kill the
+   * command's process group when it fires. The YAML engine never sets it.
+   */
+  signal?: AbortSignal;
 }
 
 /**

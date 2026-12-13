@@ -303,6 +303,12 @@ export interface ExecutionResult {
   /** Mapped stop reason ("success" / "error_*" / etc.). */
   stopReason?: string;
   /**
+   * When `stopReason` is `"usage_limit"` (a model provider's usage limit, from
+   * a runtime that reports one): the ISO time the limit resets, if known. The
+   * durable `ctx.agent` parks the run until then (#435, decision 22).
+   */
+  usageLimitResetAt?: string;
+  /**
    * CPU time the sandbox consumed (cgroup `cpu.stat` usage_usec), in seconds.
    * Absent for in-process backends and for a fan-out branch, whose shared
    * container is recorded once on the fan-out's `_sandbox` row instead.

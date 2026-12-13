@@ -1,0 +1,486 @@
+/**
+ * The durable kernel (#435, decision 22) on the in-memory engine: what each
+ * `ctx` method records, how it behaves on replay, and the failure rules.
+ */
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import {
+  DuplicateStepNameError,
+  StepTimeoutError,
+  defineWorkflow,
+  readStatusLine,
+  runMiddleware,
+  usageLimitNotBefore,
+  type SandboxSessionPort,
+  type WorkflowContext,
+  type WorkflowOutcome,
+} from "lastlight-workflow-engine/durable";
+import { workflowTest, type WorkflowTestOptions } from "lastlight-workflow-engine/durable/testing";
+
+const options = z.object({ gate: z.boolean().default(false) });
+type Ctx = WorkflowContext<z.output<typeof options>>;
+
+/** A one-off workflow around `body`. */
+function wf(body: (ctx: Ctx) => Promise<Partial<WorkflowOutcome> | void>) {
+  return defineWorkflow({
+    name: "kernel-test",
+    version: "1",
+    options,
+    policy: { gitAccess: "read", workspace: "per-run" },
+    run: async (ctx) => ({ success: true, summary: "done", ...(await body(ctx)) }),
+  });
+}
+const harness = (body: (ctx: Ctx) => Promise<Partial<WorkflowOutcome> | void>, opts: WorkflowTestOptions = {}) =>
+  workflowTest(wf(body), opts);
+
+describe("ctx.agent", () => {
+  it("renders the prompt over the run vars and records the turn under its step name", async () => {
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("architect", { prompt: "prompts/architect.md", vars: { extra: "x" } });
+        return { summary: r.output };
+      },
+      {
+        vars: { owner: "acme", repo: "app" },
+        prompts: { "prompts/architect.md": "Plan {{owner}}/{{repo}} ({{extra}})" },
+        agents: { architect: "STATUS: OK" },
+      },
+    );
+    const r = await t.run();
+    expect(r.outcome?.summary).toBe("STATUS: OK");
+    expect(t.calls).toEqual([expect.objectContaining({ kind: "agent", step: "architect", text: "Plan acme/app (x)" })]);
+    expect(t.calls[0].config.telemetry?.phaseName).toBe("architect");
+  });
+
+  it("returns a failed turn as a value, never a throw, and does not retry it", async () => {
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("architect", { prompt: "p" });
+        return { success: r.success, summary: r.error ?? "" };
+      },
+      { agents: { architect: { success: false, error: "the agent gave up" } } },
+    );
+    const r = await t.run();
+    expect(r.outcome).toEqual({ success: false, summary: "the agent gave up" });
+    expect(t.calls).toHaveLength(1);
+  });
+
+  it("retries a THROWING turn twice in total, then fails the run", async () => {
+    const t = harness(async (ctx) => void (await ctx.agent("architect", { prompt: "p" })), {
+      agents: { architect: new Error("sandbox provisioning failed") },
+    });
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(r.error).toMatch(/architect.*2 attempt.*sandbox provisioning failed/);
+    expect(t.calls).toHaveLength(2);
+  });
+
+  it("parses a successful turn into a typed value, and a parse throw becomes parseError", async () => {
+    const parse = (out: string) => {
+      const status = readStatusLine(out, ["OK", "BLOCKED"] as const);
+      if (!status) throw new Error("no status line");
+      return status;
+    };
+    const t = harness(
+      async (ctx) => {
+        const a = await ctx.agent("a", { prompt: "p", parse });
+        const b = await ctx.agent("b", { prompt: "p", parse });
+        return { summary: `${a.value}|${b.value}|${b.parseError}` };
+      },
+      { agents: { a: "noise\nBLOCKED: missing creds", b: "I quote BLOCKED but print no status" } },
+    );
+    expect((await t.run()).outcome?.summary).toBe("BLOCKED|undefined|no status line");
+  });
+
+  it("parses the RECORDED output on replay, so a parse fix reaches a parked run", async () => {
+    let parse = (out: string) => out.split(":")[0];
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("a", { prompt: "p", parse: (o) => parse(o) });
+        await ctx.approval("go", { summary: "s" });
+        return { summary: String(r.value) };
+      },
+      { agents: { a: "VERDICT: ship" } },
+    );
+    expect((await t.run()).status).toBe("parked");
+    parse = (out) => out.split(":")[1].trim();
+    expect((await t.approve("go")).outcome?.summary).toBe("ship");
+    expect(t.calls).toHaveLength(1);
+  });
+
+  it("passes the step's abort signal to the agent port", async () => {
+    let signal: AbortSignal | undefined;
+    const t = harness(async (ctx) => void (await ctx.agent("a", { prompt: "p" })), {
+      agents: {
+        a: (call) => {
+          signal = call.opts.signal;
+          return "ok";
+        },
+      },
+    });
+    await t.run();
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("parks a usage-limited turn through admission, then resumes it under <name>:resume:1", async () => {
+    const resetAt = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("architect", { prompt: "p" });
+        return { summary: r.output };
+      },
+      {
+        agents: {
+          architect: { success: false, stopReason: "usage_limit", usageLimitResetAt: resetAt },
+          "architect:resume:1": "STATUS: OK",
+        },
+      },
+    );
+    const parked = await t.run();
+    expect(parked.status).toBe("parked");
+    expect(t.parks).toEqual([{ key: "architect:usage-limit:1", notBefore: expect.any(String) }]);
+    const done = await t.admit("architect:usage-limit:1");
+    expect(done.outcome?.summary).toBe("STATUS: OK");
+    expect(t.executed()).toEqual([
+      "architect",
+      "admit:architect:usage-limit:1:park",
+      "admit:architect:usage-limit:1:check",
+      "architect:resume:1",
+    ]);
+  });
+});
+
+describe("usageLimitNotBefore", () => {
+  const now = Date.UTC(2026, 0, 1);
+  const at = (ms: number) => new Date(now + ms).toISOString();
+  it("waits until the reported reset", () => expect(usageLimitNotBefore(at(2 * 3_600_000), now)).toBe(at(2 * 3_600_000)));
+  it("waits at least 5 minutes", () => expect(usageLimitNotBefore(at(1_000), now)).toBe(at(5 * 60_000)));
+  it("waits at most 7 days", () => expect(usageLimitNotBefore(at(30 * 86_400_000), now)).toBe(at(7 * 86_400_000)));
+  it("waits 1 hour when the reset is unknown", () => expect(usageLimitNotBefore(undefined, now)).toBe(at(3_600_000)));
+});
+
+describe("ctx.bash and ctx.step", () => {
+  it("renders the command and returns a non-zero exit as a value", async () => {
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.bash("check", "test -f {{file}}", { vars: { file: "out.json" } });
+        return { success: r.success, summary: r.output };
+      },
+      { bash: { check: { success: false, output: "exit 1" } } },
+    );
+    expect((await t.run()).outcome).toEqual({ success: false, summary: "exit 1" });
+    expect(t.calls[0].text).toBe("test -f out.json");
+  });
+
+  it("retries a throwing ctx.step three times in total by default", async () => {
+    let calls = 0;
+    const t = harness(async (ctx) => {
+      await ctx.step("github", async () => {
+        calls++;
+        throw new Error("502 from GitHub");
+      });
+    });
+    expect((await t.run()).status).toBe("failed");
+    expect(calls).toBe(3);
+  });
+
+  it("a per-call retry policy overrides the kind's default", async () => {
+    let calls = 0;
+    const t = harness(async (ctx) => {
+      await ctx.step(
+        "once",
+        async () => {
+          calls++;
+          throw new Error("no");
+        },
+        { retry: { maximumAttempts: 1 } },
+      );
+    });
+    await t.run();
+    expect(calls).toBe(1);
+  });
+
+  it("times out a step that outlives timeoutMs, aborting its signal", async () => {
+    let reason: unknown;
+    const t = harness(async (ctx) => {
+      await ctx.step(
+        "slow",
+        ({ signal }) =>
+          new Promise<null>(() => {
+            signal.addEventListener("abort", () => (reason = signal.reason));
+          }),
+        { timeoutMs: 5, retry: { maximumAttempts: 1 } },
+      );
+    });
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(r.error).toMatch(/timed out after 5ms/);
+    expect(reason).toBeInstanceOf(StepTimeoutError);
+  });
+
+  it("refuses a duplicate step name in one execution", async () => {
+    const t = harness(async (ctx) => {
+      await ctx.step("same", async () => 1);
+      await ctx.step("same", async () => 2);
+    });
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(r.error).toContain(new DuplicateStepNameError("same").message.slice(0, 40));
+  });
+});
+
+describe("ctx.approval", () => {
+  it("records the request, parks, and resumes with the decision", async () => {
+    const t = harness(async (ctx) => {
+      const d = await ctx.approval("post_architect", { summary: "Plan ready", message: "Decide: {{approvalId}}" });
+      return { success: d.approved, summary: d.reason ?? "approved" };
+    });
+    const parked = await t.run();
+    expect(parked).toMatchObject({ status: "parked", waitingOn: ["lastlight:approval:test-kernel-test:post_architect"] });
+    expect(t.approvalRequests).toHaveLength(1);
+    expect(t.approvalRequests[0].message?.("A1")).toBe("Decide: A1");
+    expect((await t.restart()).status).toBe("parked");
+    expect(t.approvalRequests).toHaveLength(1);
+    expect((await t.reject("post_architect", "not this plan")).outcome).toEqual({
+      success: false,
+      summary: "not this plan",
+    });
+  });
+
+  it("honours a decision recorded before the run parked", async () => {
+    const t = harness(
+      async (ctx) => {
+        const d = await ctx.approval("g", { summary: "s" });
+        return { summary: d.reply ?? "" };
+      },
+      {
+        services: {
+          approvals: {
+            request: async () => ({ approvalId: "A" }),
+            decision: async () => ({ approved: true, reply: "already decided" }),
+          },
+        },
+      },
+    );
+    expect((await t.run()).outcome?.summary).toBe("already decided");
+  });
+
+  it("a gate that timed out stays timed out on replay, even if a decision row appears later", async () => {
+    let late: { approved: boolean } | null = null;
+    const t = harness(
+      async (ctx) => {
+        const d = await ctx.approval("g", { summary: "s", timeout: "1h" });
+        await ctx.sleep("after", "1m");
+        return { success: d.approved, summary: d.reason ?? "" };
+      },
+      {
+        services: {
+          approvals: { request: async () => ({ approvalId: "A" }), decision: async () => late },
+        },
+      },
+    );
+    await t.run();
+    await t.elapse("2h");
+    late = { approved: true };
+    const done = await t.elapse("2m");
+    expect(done.outcome).toEqual({ success: false, summary: "approval timed out" });
+  });
+
+  it("fails loudly when a gate is reached with no approvals service", async () => {
+    const t = harness(async (ctx) => void (await ctx.approval("g", { summary: "s" })), {
+      services: { approvals: undefined },
+    });
+    const r = await t.run();
+    expect(r).toMatchObject({ status: "failed", error: expect.stringMatching(/no approvals service/) });
+  });
+});
+
+describe("ctx.notify, ctx.sleep, ctx.admit", () => {
+  it("notify renders and records once, never again on replay", async () => {
+    const t = harness(
+      async (ctx) => {
+        await ctx.notify("start", "Working on #{{issueNumber}}");
+        await ctx.sleep("wait", "10m");
+      },
+      { vars: { issueNumber: 7 } },
+    );
+    await t.run();
+    await t.restart();
+    expect((await t.elapse("10m")).status).toBe("completed");
+    expect(t.notifications).toEqual(["Working on #7"]);
+  });
+
+  it("admit hands the slot back with notBefore and resumes on re-admission", async () => {
+    const t = harness(async (ctx) => void (await ctx.admit("quota:1", { notBefore: "2026-01-01T01:00:00.000Z" })));
+    expect((await t.run()).status).toBe("parked");
+    expect(t.parks).toEqual([{ key: "quota:1", notBefore: "2026-01-01T01:00:00.000Z" }]);
+    expect((await t.admit("quota:1")).status).toBe("completed");
+  });
+});
+
+describe("ctx.parallel", () => {
+  it("runs at most `max` at once and keeps result order", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const t = harness(async (ctx) => {
+      const out = await ctx.parallel([1, 2, 3, 4, 5], { max: 2 }, (n) =>
+        ctx.step(`item:${n}`, async () => {
+          peak = Math.max(peak, ++inFlight);
+          await new Promise((r) => setTimeout(r, 2));
+          inFlight--;
+          return n * 10;
+        }),
+      );
+      return { summary: out.join(",") };
+    });
+    expect((await t.run()).outcome?.summary).toBe("10,20,30,40,50");
+    expect(peak).toBe(2);
+  });
+
+  it("settles every running lane before re-throwing, and starts no new item", async () => {
+    const finished: string[] = [];
+    const t = harness(async (ctx) => {
+      await ctx.parallel(["fast-fail", "slow", "never"], { max: 2 }, (id) =>
+        ctx.step(
+          `lane:${id}`,
+          async () => {
+            if (id === "fast-fail") throw new Error("lane failed");
+            await new Promise((r) => setTimeout(r, 10));
+            finished.push(id);
+            return id;
+          },
+          { retry: { maximumAttempts: 1 } },
+        ),
+      );
+    });
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(finished).toEqual(["slow"]);
+  });
+});
+
+describe("ctx.sandboxSession", () => {
+  function recordingSessions() {
+    const events: string[] = [];
+    const port: SandboxSessionPort = {
+      async open(req) {
+        events.push(`open:${req.name}:${req.config.model ?? ""}`);
+        return {
+          hostAgentCwd: "/work/agent",
+          runAgent: async (_p, config) => {
+            events.push(`agent:${config.telemetry?.phaseName}`);
+            return { success: true, output: "ok", turns: 1, durationMs: 0 };
+          },
+          runCommand: async (_s, config) => {
+            events.push(`bash:${config.telemetry?.phaseName}`);
+            return { success: true, output: "", turns: 0, durationMs: 0 };
+          },
+          close: async () => void events.push("close"),
+        };
+      },
+    };
+    return { events, port };
+  }
+
+  it("provisions one sandbox lazily for every step inside, and closes it when the block ends", async () => {
+    const { events, port } = recordingSessions();
+    const t = harness(
+      async (ctx) => {
+        await ctx.sandboxSession("sites", { model: "m1" }, async (s) => {
+          await ctx.parallel(["a", "b"], { max: 2 }, (site) =>
+            s.agent(`site:${site}`, { prompt: "p", appendPrompt: (env) => `cwd=${env.hostAgentCwd}` }),
+          );
+          await s.bash("sites:check", "true");
+        });
+        await ctx.approval("after", { summary: "s" });
+      },
+      { services: { sessions: port } },
+    );
+    await t.run();
+    expect(events).toEqual(["open:sites:m1", "agent:site:a", "agent:site:b", "bash:sites:check", "close"]);
+    // A replay whose session steps are all recorded provisions nothing.
+    await t.restart();
+    expect(events.filter((e) => e.startsWith("open"))).toHaveLength(1);
+  });
+
+  it("closes the sandbox even when a step inside fails the run", async () => {
+    const { events, port } = recordingSessions();
+    const t = harness(
+      async (ctx) => {
+        await ctx.sandboxSession("box", {}, async (s) => {
+          await s.agent("one", { prompt: "p" });
+          await ctx.step("boom", async () => {
+            throw new Error("boom");
+          }, { retry: { maximumAttempts: 1 } });
+        });
+      },
+      { services: { sessions: port } },
+    );
+    expect((await t.run()).status).toBe("failed");
+    expect(events.at(-1)).toBe("close");
+  });
+
+  it("tears the sandbox down at once when the run is cancelled mid-turn", async () => {
+    const events: string[] = [];
+    let entered!: () => void;
+    const inTurn = new Promise<void>((r) => (entered = r));
+    const port: SandboxSessionPort = {
+      async open() {
+        return {
+          runAgent: (_p, _c, opts) =>
+            new Promise((_, reject) => {
+              opts.signal?.addEventListener("abort", () => reject(opts.signal?.reason));
+              entered();
+            }),
+          runCommand: async () => ({ success: true, output: "", turns: 0, durationMs: 0 }),
+          close: async () => void events.push("close"),
+        };
+      },
+    };
+    const t = harness(
+      async (ctx) => {
+        await ctx.sandboxSession("box", {}, (s) => s.agent("long", { prompt: "p" }));
+      },
+      { services: { sessions: port } },
+    );
+    const running = t.run();
+    await inTurn;
+    await t.cancel();
+    expect((await running).status).toBe("cancelled");
+    expect(events).toEqual(["close"]);
+  });
+});
+
+describe("the middleware chain", () => {
+  it("runs core middleware inside the step on first execution only, outside it on every replay", async () => {
+    const inside: string[] = [];
+    const outside: string[] = [];
+    const t = harness(
+      async (ctx) => {
+        await ctx.step("a", async () => "A");
+        await ctx.approval("g", { summary: "s" });
+      },
+      {
+        services: {
+          middleware: [
+            runMiddleware((name, fn, opts, next) => {
+              outside.push(name);
+              return next.run(
+                name,
+                async (env) => {
+                  inside.push(`${opts.kind}:${name}:${opts.retry?.maximumAttempts}`);
+                  return fn(env);
+                },
+                opts,
+              );
+            }),
+          ],
+        },
+      },
+    );
+    await t.run();
+    await t.restart();
+    expect(inside).toEqual(["step:a:3", "gate:approval:g:request:3", "gate:approval:g:check:3"]);
+    expect(outside.filter((n) => n === "a")).toHaveLength(2);
+  });
+});
