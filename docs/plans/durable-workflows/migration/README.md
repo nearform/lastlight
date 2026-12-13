@@ -70,7 +70,7 @@ Re-check this table at every phase gate. New PRs touching the areas above go int
 | Phase | Status | Notes |
 |---|---|---|
 | 0 | Exit gate met (2026-12-13) | Items 1, 3 (#543), 4 (#544), 5 (#542) and 6 (#546) done. Item 2 posted (openworkflowdev/openworkflow#1088), waiting on the maintainer; it may run alongside Phase 1. |
-| 1 | In progress (started 2026-12-13) | PR 0 (storage foundation) in review on `feat/blob-store`. PR 1 waits for #497 and #502 (both claim the next migration slot and touch `admitRun`). PR 2 can start in parallel. |
+| 1 | In progress (started 2026-12-13) | PR 0 (storage foundation) merged as #547. PR 1 waits for #497 and #502 (both claim the next migration slot and touch `admitRun`). PR 2 can start in parallel. |
 | 2 | Not started | |
 | 3 | Not started | |
 | 4 | Not started | |
