@@ -898,6 +898,11 @@ clearScripts();
   file `{ "<key>": Turn[] | { "sessions": [{ "match"?, "turns" }] } }`; it is
   loaded when nothing is registered in-process for the key.
 
+The package now declares an `exports` map: `.` (the library), `./testing`, and a
+`./dist/*` passthrough, so existing deep imports such as
+`agentic-pi/dist/models.js` keep resolving. Files outside `dist/` are no longer
+importable.
+
 ## Development
 
 ```bash
