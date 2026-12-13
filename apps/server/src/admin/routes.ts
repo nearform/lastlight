@@ -71,6 +71,7 @@ import {
   setRepoAutonomy,
   setRequireApproval,
   type ApprovalResult,
+  type ResetResult,
   type WhenEmpty,
 } from "../managed-repo-approvals.js";
 import {
@@ -934,9 +935,10 @@ export function createAdminRoutes(
   // A removal or turning approval on also drops the un-managed repos from the
   // autonomy list. That is a Builds change in its own right, so it gets its
   // own `managed-repos.autonomy` row rather than hiding inside the other one.
-  const logAutonomyPruned = async (c: Context, res: ApprovalResult) => {
-    if (!res.ok || !res.autonomyPruned?.length) return;
-    for (const repo of res.autonomyPruned) {
+  const logAutonomyPruned = async (c: Context, res: ApprovalResult | ResetResult) => {
+    const pruned = "autonomyPruned" in res ? res.autonomyPruned : undefined;
+    if (!pruned?.length) return;
+    for (const repo of pruned) {
       await recordActivityFor(c, db, {
         action: "managed-repos.autonomy",
         targetType: "managed-repos",
@@ -1055,7 +1057,12 @@ export function createAdminRoutes(
   app.post("/managed-repos/reset", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { confirm?: unknown } | null;
     const res = await resetRepoApproval(db, { confirm: body?.confirm === true });
-    if (!res.ok) return c.json({ error: res.error, installationCount: res.installationCount }, res.status);
+    await logAutonomyPruned(c, res);
+    if (!res.ok) {
+      return res.status === 409
+        ? c.json({ error: res.error, installationCount: res.installationCount }, 409)
+        : c.json({ error: res.error }, 500);
+    }
     await recordActivityFor(c, db, {
       action: "harness-settings.reset",
       targetType: "harness-setting",

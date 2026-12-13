@@ -412,6 +412,18 @@ describe("Managed repos — autonomous builds", () => {
     expect(actions).toContainEqual(["managed-repos.autonomy", { repo: "a/two", enabled: false, reason: "unmanaged" }]);
   });
 
+  it("an approval reset that un-manages a repo drops and logs its Builds entry", async () => {
+    config(["a/one"], []);
+    await send("POST", "/managed-repos/approve", { token: GITHUB_TOKEN, body: { repos: ["a/two"] } });
+    await send("POST", "/managed-repos/autonomy", { token: GITHUB_TOKEN, body: { repo: "a/two", enabled: true } });
+    const res = await send("POST", "/managed-repos/reset", { token: GITHUB_TOKEN });
+    expect(res.status).toBe(200);
+    expect(res.body.autonomous).toEqual([]);
+    const actions = (await db.activity.list()).activity.map((a) => [a.action, a.detail]);
+    expect(actions).toContainEqual(["managed-repos.autonomy", { repo: "a/two", enabled: false, reason: "unmanaged" }]);
+    expect(actions).toContainEqual(["harness-settings.reset", { existed: true }]);
+  });
+
   it("reset deletes the stored Builds list, returns the YAML view and logs it", async () => {
     config(["a/one", "a/two"], ["a/one"]);
     await send("POST", "/managed-repos/autonomy", { token: GITHUB_TOKEN, body: { repo: "a/two", enabled: true } });

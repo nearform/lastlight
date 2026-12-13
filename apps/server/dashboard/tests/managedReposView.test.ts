@@ -111,9 +111,10 @@ describe("before the App's repo list is discovered", () => {
 });
 
 describe("autonomous builds", () => {
-  it("isAutonomous is an exact match, like the server", () => {
+  it("isAutonomous ignores case: the stored entry is GitHub's spelling, the row the managed list's", () => {
     expect(isAutonomous(view({ autonomous: ["a/one"] }), "a/one")).toBe(true);
-    expect(isAutonomous(view({ autonomous: ["a/one"] }), "A/One")).toBe(false);
+    expect(isAutonomous(view({ autonomous: ["a/one"] }), "A/One")).toBe(true);
+    expect(isAutonomous(view({ autonomous: ["a/one"] }), "a/two")).toBe(false);
   });
 
   it("names the repo and the gates in the enable confirm", () => {

@@ -378,9 +378,69 @@ describe("managed-repo approvals — autonomy toggle", () => {
         return db.setSetting(key, value, actor);
       },
     };
-    await expect(removeRepos(failing, ["a/two"], {})).rejects.toThrow("db down");
+    // A 500 that still names the dropped entry, so the route logs the Builds change.
+    expect(await removeRepos(failing, ["a/two"], {})).toMatchObject({
+      ok: false,
+      status: 500,
+      autonomyPruned: ["a/two"],
+    });
     expect(getManagedRepos()).toEqual(["a/one", "a/two"]); // approval unchanged
     expect(isAutonomousRepo("a/two")).toBe(false); // but builds are off
+  });
+
+  it("a failed approval save with nothing pruned still throws", async () => {
+    config(["a/one", "a/two"], []);
+    const failing = {
+      getSetting: db.getSetting.bind(db),
+      setSetting: async () => {
+        throw new Error("db down");
+      },
+    };
+    await expect(removeRepos(failing, ["a/two"], {})).rejects.toThrow("db down");
+  });
+
+  it("an approval reset drops stored Builds entries for repos it un-manages", async () => {
+    config(["a/one"], []);
+    await approveRepos(db, ["a/two"]);
+    await setRepoAutonomy(db, "a/one", true);
+    await setRepoAutonomy(db, "a/two", true);
+    expect(await resetRepoApproval(db)).toEqual({ ok: true, existed: true, autonomyPruned: ["a/two"] });
+    expect(getManagedRepos()).toEqual(["a/one"]);
+    expect(getAutonomyRepos()).toEqual(["a/one"]);
+    // Approving it again does not quietly turn its builds back on.
+    await approveRepos(db, ["a/two"]);
+    expect(isAutonomousRepo("a/two")).toBe(false);
+  });
+
+  it("an approval reset leaves a YAML-only autonomy list alone", async () => {
+    config(["a/one"], ["a/two"]);
+    await approveRepos(db, ["a/two"]);
+    expect(await resetRepoApproval(db)).toEqual({ ok: true, existed: true });
+    expect(await db.getSetting(AUTONOMY_REPOS_SETTING_KEY)).toBeNull();
+  });
+
+  it("an approval reset to a YAML config that follows the App grant prunes nothing", async () => {
+    config([], []);
+    await setRequireApproval(db, true);
+    await approveRepos(db, ["a/one"]);
+    await setRepoAutonomy(db, "a/one", true);
+    expect(await resetRepoApproval(db, { confirm: true })).toEqual({ ok: true, existed: true });
+    expect(getAutonomyRepos()).toEqual(["a/one"]);
+  });
+
+  it("a failed approval reset after a prune answers 500 naming the dropped entries", async () => {
+    config(["a/one"], []);
+    await approveRepos(db, ["a/two"]);
+    await setRepoAutonomy(db, "a/two", true);
+    const failing = {
+      getSetting: db.getSetting.bind(db),
+      setSetting: db.setSetting.bind(db),
+      deleteSetting: async () => {
+        throw new Error("db down");
+      },
+    };
+    expect(await resetRepoApproval(failing)).toMatchObject({ ok: false, status: 500, autonomyPruned: ["a/two"] });
+    expect(isAutonomousRepo("a/two")).toBe(false);
   });
 
   it("reset deletes the autonomy row and the YAML autonomy.repos applies again", async () => {

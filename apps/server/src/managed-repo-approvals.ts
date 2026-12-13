@@ -1,4 +1,5 @@
 import type { StateDb } from "./state/db.js";
+import { logger } from "./logging/logger.js";
 import { resetHarnessSetting } from "./harness-settings.js";
 import {
   AUTONOMY_REPOS_SETTING_KEY,
@@ -46,7 +47,16 @@ export type ApprovalResult =
       /** Autonomy entries this write dropped because their repo is no longer managed. */
       autonomyPruned?: string[];
     }
-  | { ok: false; status: 400 | 409; error: string; installationCount?: number };
+  | {
+      ok: false;
+      status: 400 | 409 | 500;
+      error: string;
+      installationCount?: number;
+      /** Set only on a 500: the autonomy entries already dropped before the approval write failed. */
+      autonomyPruned?: string[];
+    };
+
+const log = logger("managed-repos");
 
 type SettingsDb = Pick<StateDb, "getSetting" | "setSetting">;
 
@@ -83,7 +93,6 @@ async function saveAutonomy(db: SettingsDb, repos: string[], actor?: string): Pr
   setStoredAutonomyRepos({ repos });
 }
 
-/** Drop autonomy entries `keep` rejects; writes the row only when something was dropped. */
 /**
  * Drop autonomy entries for repos a write is about to un-manage; returns the
  * dropped entries. Called BEFORE the approval row is saved: if this write
@@ -98,6 +107,31 @@ async function pruneAutonomy(db: SettingsDb, keep: (repo: string) => boolean, ac
   if (kept.length === autonomy.length) return [];
   await saveAutonomy(db, kept, actor);
   return autonomy.filter((a) => !kept.includes(a));
+}
+
+/**
+ * Run the approval write that follows a prune. If it throws after entries were
+ * already dropped, answer a 500 that still carries them, so the route logs the
+ * Builds change that did happen (a retry finds nothing left to prune, so it
+ * would never be logged otherwise). With nothing pruned the error propagates.
+ */
+async function afterPrune<R extends { ok: boolean }>(
+  pruned: string[],
+  write: () => Promise<R>,
+): Promise<R | { ok: false; status: 500; error: string; autonomyPruned: string[] }> {
+  try {
+    const res = await write();
+    return res.ok && pruned.length > 0 ? { ...res, autonomyPruned: pruned } : res;
+  } catch (err: unknown) {
+    if (pruned.length === 0) throw err;
+    log.error("Approval write failed after the Builds list was pruned", { pruned, err });
+    return {
+      ok: false,
+      status: 500,
+      error: "the approval change failed after Builds were turned off for repos it un-manages; retry it",
+      autonomyPruned: pruned,
+    };
+  }
 }
 
 /** Writes run one at a time in this process, so two requests cannot interleave a read-modify-write. */
@@ -172,8 +206,7 @@ async function removeNow(
     requireApproval = opts.whenEmpty === "require-approval";
   }
   const autonomyPruned = await pruneAutonomy(db, (a) => !repos.some((r) => sameRepo(a, r)), actor);
-  const res = await save(db, { requireApproval, approved }, actor);
-  return res.ok && autonomyPruned.length > 0 ? { ...res, autonomyPruned } : res;
+  return afterPrune(autonomyPruned, () => save(db, { requireApproval, approved }, actor));
 }
 
 /**
@@ -201,14 +234,14 @@ export function setRequireApproval(
     const autonomyPruned = enabled
       ? await pruneAutonomy(db, (a) => state.approved.some((m) => sameRepo(m, a)), actor)
       : [];
-    const res = await save(db, { ...state, requireApproval: enabled }, actor);
-    return res.ok && autonomyPruned.length > 0 ? { ...res, autonomyPruned } : res;
+    return afterPrune(autonomyPruned, () => save(db, { ...state, requireApproval: enabled }, actor));
   });
 }
 
 export type ResetResult =
-  | { ok: true; existed: boolean }
-  | { ok: false; status: 409; error: "would-follow-app"; installationCount: number };
+  | { ok: true; existed: boolean; autonomyPruned?: string[] }
+  | { ok: false; status: 409; error: "would-follow-app"; installationCount: number }
+  | { ok: false; status: 500; error: string; autonomyPruned: string[] };
 
 /** Empty list with the flag off: the bot follows the whole App grant. */
 const followsApp = (s: RepoApprovalState): boolean => !s.requireApproval && s.approved.length === 0;
@@ -220,17 +253,29 @@ const followsApp = (s: RepoApprovalState): boolean => !s.requireApproval && s.ap
  * When the YAML values follow the App grant and the stored state does not, the
  * reset widens the list to every repo the App can see, so it needs `confirm` —
  * the same no-silent-widening rule as `removeRepos` and `setRequireApproval`.
+ *
+ * A reset can also un-manage repos (those approved here but not in YAML). Like
+ * a removal, it drops them from a STORED autonomy list first, so approving one
+ * again later does not quietly turn its builds back on. A YAML-only autonomy
+ * list is left alone: writing a row from it would detach Builds from config.
  */
 export function resetRepoApproval(
-  db: Pick<StateDb, "getSetting" | "deleteSetting">,
+  db: Pick<StateDb, "getSetting" | "setSetting" | "deleteSetting">,
   opts: { confirm?: boolean } = {},
 ): Promise<ResetResult> {
   return serialized(async () => {
     if (!opts.confirm && followsApp(yamlRepoApprovalState()) && !followsApp(await current(db))) {
       return { ok: false, status: 409, error: "would-follow-app", installationCount: getInstallationRepos().length };
     }
-    const { existed } = await resetHarnessSetting(db, REPO_APPROVAL_SETTING_KEY, () => setStoredRepoApproval(null));
-    return { ok: true, existed };
+    const yaml = yamlRepoApprovalState();
+    const autonomyPruned =
+      followsApp(yaml) || !(await db.getSetting<unknown>(AUTONOMY_REPOS_SETTING_KEY))
+        ? []
+        : await pruneAutonomy(db, (a) => yaml.approved.some((m) => sameRepo(m, a)));
+    return afterPrune(autonomyPruned, async () => {
+      const { existed } = await resetHarnessSetting(db, REPO_APPROVAL_SETTING_KEY, () => setStoredRepoApproval(null));
+      return { ok: true as const, existed };
+    });
   });
 }
 
