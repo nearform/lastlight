@@ -79,7 +79,10 @@ credential for its own model (`resolveModelCredentials`, via
 `SandboxRunContext.credentialsFor`) and the adapter attaches it to that one
 `agentic-pi` process as `RunAgentOpts.credentialEnv`, off the argv (docker bare
 `exec -e NAME`, smol `--secret-env`, the k8s pod creds Secret). Fan-out branches
-resolve per turn; commands get nothing. And every known credential VALUE is
+resolve per turn; commands get nothing. A `sandboxGateway` provider (built-in or
+custom, docker only) gets only a placeholder: the model-gateway sidecar holds the
+key and, for a built-in, routes each request family to the upstream pi's own
+catalogue gives it (`src/sandbox/model-gateway.ts`). And every known credential VALUE is
 registered in `src/security/secret-redaction.ts` and masked (`[REDACTED]`) in the
 log stream, the agent event stream (transcripts, OTel, run output), failed-turn
 errors and command output. Contract: `spec/09-sandbox.md` → "LLM provider

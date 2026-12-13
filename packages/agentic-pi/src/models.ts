@@ -28,6 +28,16 @@ export function resolveModel(
   registry: ModelRegistry,
   overrides: ProviderEndpointOverrides = {},
 ): Model<any> {
+  const model = findModel(spec, registry, overrides);
+  // Set on the resolved model, not through registerProvider: pi's extension
+  // seam applies only `baseUrl` to a built-in provider's models and drops
+  // `compat`. The session runs the model object this returns.
+  const threads = overrides[parseModelSpec(spec).provider]?.messageThreads;
+  if (threads === undefined || model.api !== "anthropic-messages") return model;
+  return { ...model, compat: { ...model.compat, supportsMessageThreads: threads } };
+}
+
+function findModel(spec: string, registry: ModelRegistry, overrides: ProviderEndpointOverrides): Model<any> {
   const { provider, modelId } = parseModelSpec(spec);
 
   // An endpoint override (lastlight#373) was registered on the runtime, so the

@@ -55,8 +55,8 @@ jobs:
           restore-keys: |
             turbo-${{ runner.os }}-
 
-      - name: Typecheck, test, build
-        run: pnpm turbo run typecheck test build
+      - name: Lint, typecheck, test, build
+        run: pnpm turbo run lint typecheck test build
 
   # The state suite a second time, over a REAL Postgres server — the one thing
   # the default job cannot cover. Its PGlite leg proves the dialect but parses

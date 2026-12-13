@@ -312,6 +312,8 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	</p>
 
 	<pre><code>{`providers:
+  anthropic:
+    sandboxGateway: true       # a built-in provider: nothing else to set
   commandcode:
     baseUrl: https://api.commandcode.ai/provider/v1
     api: openai-completions
@@ -333,9 +335,16 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	</p>
 
 	<ul>
-		<li><strong>Custom providers on docker only.</strong> A built-in provider refuses the flag, and
-		so do the <code>smol</code> and <code>kubernetes</code> backends (they have no gateway).
+		<li><strong>Docker only.</strong> It works on a built-in provider (<code>anthropic</code>,
+		<code>openai</code>, <code>opencode</code>, …) as well as on one of your own. The
+		<code>smol</code> and <code>kubernetes</code> backends refuse it (they have no gateway), and
 		<code>gondolin</code> and <code>none</code> call the provider host-side and ignore it.</li>
+		<li><strong>Request families.</strong> The gateway forwards Anthropic Messages, OpenAI Chat
+		Completions and the OpenAI Responses API. Google's and Mistral's own APIs aren't forwarded:
+		a gated provider that needs only those fails at boot, and one that needs them for some
+		models (OpenCode's Gemini models) logs a warning at boot.</li>
+		<li><strong>No subscription login.</strong> A gated provider always uses its API key through
+		the gateway, so set the key even if you also have an OAuth login for that provider.</li>
 		<li><strong>The <code>baseUrl</code> must be <code>https://</code></strong>, origin and path
 		only, and the key env var must belong to this provider alone.</li>
 		<li><strong>Rotating the key</strong> needs the agent recreated with

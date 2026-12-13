@@ -844,13 +844,16 @@ harness boot and bind-mounted read-only into the firewall containers.
 model-gateway        172.30.0.40   :80, key-injecting nginx for `sandboxGateway` providers
 ```
 
-A custom provider with `sandboxGateway: true` ([Configuration](/spec/02-configuration))
-is reached through this sidecar instead of directly. The sandbox holds only the
-placeholder key `lastlight-model-gateway` and a base URL
+A provider with `sandboxGateway: true` ([Configuration](/spec/02-configuration)),
+built-in or custom, is reached through this sidecar instead of directly. The
+sandbox holds only the placeholder key `lastlight-model-gateway` and a base URL
 `http://172.30.0.40/<prefix>`; the gateway overwrites `Authorization` /
-`x-api-key` with the real key, sets the provider's literal headers, and forwards
-the model-call paths over verified TLS on `proxy-egress` (everything else gets a
-404). It streams (`proxy_buffering off`), accepts 64 MB request bodies and waits
+`x-api-key` with the real key, sets a custom provider's literal headers, and
+forwards the model-call paths over verified TLS on `proxy-egress` (everything
+else gets a 404). For a built-in, each request family (`anthropic-messages`,
+`openai-completions`, `openai-responses`) goes to the upstream pi's own model
+catalogue gives it, since pi points every model of the provider at the one
+gateway URL; the catalogue is loaded at boot only when a built-in is gated. It streams (`proxy_buffering off`), accepts 64 MB request bodies and waits
 up to 600 s for a response.
 
 Its config (`src/sandbox/model-gateway.ts`) holds the key: mode 0600 in
@@ -1171,7 +1174,7 @@ Instead each agent **turn** resolves the credential for its own model
 | Model | `credentialEnv` |
 |---|---|
 | API-key provider | that provider's `envKey`, from the **resolved** registry (custom providers included) |
-| `sandboxGateway` provider on docker | the `envKey` set to the gateway placeholder |
+| `sandboxGateway` provider on docker (built-in or custom) | only the `envKey` set to the gateway placeholder — never a real key or an OAuth token |
 | OAuth-backed model | its `sandboxEnvVar` token, refreshed first (see below) |
 | any model on `gondolin` / `none` | nothing — the model call runs host-side |
 
