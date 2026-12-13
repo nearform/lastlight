@@ -54,6 +54,8 @@ export interface ClaudeCodeSessionOpts {
   prompt: string;
   /** The phase's working directory inside the sandbox. */
   cwd: string;
+  /** The turn's Claude credential (`CLAUDE_CODE_OAUTH_TOKEN`), passed to the session's process only. */
+  credentialEnv?: Record<string, string>;
   /** Staged skill dirs (sandbox paths); copied into Claude's skills dir. */
   skillDirs?: string[];
   /**
@@ -127,7 +129,9 @@ export async function runClaudeCodeSession(
         "--setting-sources", "user",
         ...resumeArgs,
       ],
-      { cwd: opts.cwd },
+      // The first tmux command starts the tmux server with this exec's env, so
+      // the token reaches `claude` (and only this session) without an argv.
+      { cwd: opts.cwd, ...(opts.credentialEnv ? { credentialEnv: opts.credentialEnv } : {}) },
     );
 
     if (!(await waitReady(port, opts.config, now, sleep))) {

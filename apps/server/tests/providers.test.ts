@@ -124,6 +124,7 @@ describe("resolveProviderRegistry — endpoint overrides (issue #373)", () => {
         envKey: "ANTHROPIC_API_KEY",
         custom: false,
         envKeyOverridden: false,
+        baseUrlOverridden: true,
       },
     ]);
     // Untouched providers keep their defaults, in registry order.
@@ -277,10 +278,42 @@ describe("resolveProviderRegistry — sandboxGateway", () => {
     expect(r.endpoints[0]).not.toHaveProperty("sandboxGateway");
   });
 
-  it("refuses sandboxGateway on a built-in provider and names the alternative", () => {
-    expect(() => resolveProviderRegistry({ anthropic: { sandboxGateway: true } })).toThrow(
-      /providers\.anthropic\.sandboxGateway is only supported on a provider of your own/,
-    );
+  it("gates a built-in provider in place: its vendor key and URL, marked as not moved", () => {
+    const r = resolveProviderRegistry({ anthropic: { sandboxGateway: true } });
+    expect(r.endpoints).toEqual([
+      {
+        prefix: "anthropic",
+        baseUrl: "https://api.anthropic.com/v1",
+        api: "anthropic-messages",
+        envKey: "ANTHROPIC_API_KEY",
+        custom: false,
+        envKeyOverridden: false,
+        baseUrlOverridden: false,
+        sandboxGateway: true,
+      },
+    ]);
+    // Nothing else about the built-in changes: the host-side helper still calls the vendor.
+    expect(r.byPrefix("anthropic")!.baseUrl).toBe("https://api.anthropic.com/v1");
+  });
+
+  it("gates a built-in whose endpoint the deployment also moved", () => {
+    const r = resolveProviderRegistry({ openai: { baseUrl: "https://gw.internal/openai", sandboxGateway: true } });
+    expect(r.endpoints[0]).toMatchObject({ prefix: "openai", baseUrlOverridden: true, sandboxGateway: true });
+  });
+
+  it("still refuses headers on a built-in, gated or not", () => {
+    expect(() =>
+      resolveProviderRegistry({ anthropic: { sandboxGateway: true, headers: { "X-Retention": "none" } } }),
+    ).toThrow(/providers\.anthropic\.headers is only supported on a provider of your own/);
+  });
+
+  it("refuses a gated built-in whose key env var a direct provider also reads", () => {
+    expect(() =>
+      resolveProviderRegistry({
+        anthropic: { sandboxGateway: true },
+        acme: { baseUrl: "https://acme.example/v1", envKey: "ANTHROPIC_API_KEY" },
+      }),
+    ).toThrow(/providers\.anthropic\.envKey ANTHROPIC_API_KEY is also used by acme/);
   });
 });
 
@@ -296,5 +329,19 @@ describe("providerOverridesFromEnv", () => {
 
   it("is empty on a plain environment — an unset deployment overrides nothing", () => {
     expect(providerOverridesFromEnv({} as NodeJS.ProcessEnv)).toEqual({});
+  });
+});
+
+describe("provider envKey must be an env var name", () => {
+  it("refuses a malformed envKey at resolution, for custom and built-in providers", () => {
+    expect(() =>
+      resolveProviderRegistry({ acme: { baseUrl: "https://acme.example/v1", envKey: "ACME-KEY" } }),
+    ).toThrow(/providers\.acme\.envKey "ACME-KEY" is not a valid env var name/);
+    expect(() => resolveProviderRegistry({ openai: { envKey: "1OPENAI" } })).toThrow(/not a valid env var name/);
+  });
+
+  it("accepts a lowercase name", () => {
+    const r = resolveProviderRegistry({ acme: { baseUrl: "https://acme.example/v1", envKey: "acme_key" } });
+    expect(r.byPrefix("acme")?.envKey).toBe("acme_key");
   });
 });

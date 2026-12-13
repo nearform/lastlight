@@ -26,6 +26,7 @@
  * grepped in Phase 4's verification.
  */
 import { sql } from "drizzle-orm";
+import { createPgTables } from "openworkflow-drizzle";
 import {
   bigint,
   boolean,
@@ -136,6 +137,12 @@ export const workflowRuns = pgTable(
     engine: text("engine"),
     // The admission queue clock (#519) — @see sqlite.ts for the rationale.
     enqueuedAt: text("enqueued_at"),
+    // Durable engine (#435) — @see sqlite.ts for the rationale.
+    admitPriority: integer("admit_priority").notNull().default(0),
+    durableRunId: text("durable_run_id"),
+    wakeSignal: text("wake_signal"),
+    wakeData: jsonb("wake_data").$type<unknown>(),
+    engineVersion: text("engine_version"),
   },
   (t) => [
     index("idx_workflow_runs_trigger").on(t.triggerId, t.status),
@@ -432,3 +439,10 @@ export const messagingMessages = pgTable(
   },
   (t) => [index("idx_msg_messages_session").on(t.sessionId, t.timestamp)],
 );
+
+/** @see sqlite.ts → OpenWorkflow's tables */
+const ow = createPgTables({ prefix: "ow_" });
+export const owWorkflowRuns = ow.workflowRuns;
+export const owStepAttempts = ow.stepAttempts;
+export const owWorkflowSignals = ow.workflowSignals;
+export const owWorkflowSchedules = ow.workflowSchedules;

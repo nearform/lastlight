@@ -64,12 +64,29 @@ the in-process **chat** path (`chat-runner.ts`) passes the token as a per-call
 The **in-process backends** (`gondolin` — the default — and `none`) run the
 model call host-side, so the orchestrator hands agentic-pi `authFile` and pi's
 AuthStorage resolves **every** OAuth provider from it, Codex included. The
-**container backends** (`docker` / `smol`) run it in-guest, where that host path
-is unreadable, so `agent-executor.ts` injects `ANTHROPIC_OAUTH_TOKEN` /
-`COPILOT_GITHUB_TOKEN` instead — and Codex has no in-guest env route, so it
+**container backends** (`docker` / `smol` / `kubernetes`) run it in-guest, where
+that host path is unreadable, so `agent-executor.ts` hands the agent turn
+`ANTHROPIC_OAUTH_TOKEN` / `COPILOT_GITHUB_TOKEN` instead (per turn, like every
+model credential — see "Model credentials in the sandbox" below) — and Codex has no in-guest env route, so it
 cannot authenticate *there* (the executor warns and points at a host-side
 backend). Codex is **not** chat-only on a default install; it is unusable only
 on the container backends.
+
+**Model credentials in the sandbox.** A container sandbox's own env holds
+**no** provider key: it is inherited by every process in the container (the
+model's shell, repo tests, bash/script phases). Each agent TURN resolves the
+credential for its own model (`resolveModelCredentials`, via
+`SandboxRunContext.credentialsFor`) and the adapter attaches it to that one
+`agentic-pi` process as `RunAgentOpts.credentialEnv`, off the argv (docker bare
+`exec -e NAME`, smol `--secret-env`, the k8s pod creds Secret). Fan-out branches
+resolve per turn; commands get nothing. A `sandboxGateway` provider (built-in or
+custom, docker only) gets only a placeholder: the model-gateway sidecar holds the
+key and, for a built-in, routes each request family to the upstream pi's own
+catalogue gives it (`src/sandbox/model-gateway.ts`). And every known credential VALUE is
+registered in `src/security/secret-redaction.ts` and masked (`[REDACTED]`) in the
+log stream, the agent event stream (transcripts, OTel, run output), failed-turn
+errors and command output. Contract: `spec/09-sandbox.md` → "LLM provider
+routing".
 
 The cheap-helper path (`src/engine/llm.ts`, used by screener + classifier)
 bypasses agentic-pi and dispatches directly to the same three providers.
@@ -101,8 +118,15 @@ path on the `executions` row, so the dashboard opens it without a scan.
 
 ```
 src/
-  index.ts              Main entry — wires connectors, starts the cron
-                        scheduler and admin dashboard.
+  index.ts              Process entry — calls startServer(), wires
+                        SIGINT/SIGTERM to its close(), maps boot failure to an
+                        exit code (78 = EX_CONFIG).
+  server.ts             `startServer(opts)` — the boot: wires connectors, the
+                        dispatchWorkflow choke point, cron, the admin dashboard,
+                        the HTTP listener and boot recovery; returns
+                        { app, db, config, port, close }. `opts.testing` holds
+                        the e2e harness's seams (fake GitHub base URL, skip the
+                        docker orphan sweep) — production passes none.
   evals-api.ts          Public barrel for `lastlight/evals` — workflow driving
                         + overlay bootstrap symbols for external eval harnesses.
   managed-repos.ts      getManagedRepos / isManagedRepo /
@@ -375,11 +399,13 @@ src/
                         ships in the agent image — what `lastlight server db`
                         runs inside the container, since the CLI may never gain
                         an edge to core.
-    schema/sqlite.ts    Drizzle schema — the source of truth for all seventeen
+    schema/sqlite.ts    Drizzle schema — the source of truth for all twenty-one
                         tables (executions, workflow_runs, workflow_approvals,
                         cron_runs, cron_overrides, workflow_overrides, users,
                         activity_log, harness_settings, messaging_*,
-                        feedback_*, github_team*).
+                        feedback_*, github_team*, plus OpenWorkflow's four
+                        ow_* tables for durable workflows (#435), declared
+                        via openworkflow-drizzle).
     schema/pg.ts        The name-parity pgTable mirror. NOTHING under src/ may
                         import it — it exists for drizzle-kit and the PGlite
                         test leg. A schema change means editing BOTH files and
@@ -427,6 +453,17 @@ src/
                         in, so absence means "unknown", never "no access", and
                         every read path fails OPEN. Filled by
                         engine/github/team-visibility.ts.
+  storage/              The durable-workflow `BlobStore` port (#435, engine
+                        design decisions 17–19): blob-store.ts (port + key
+                        rules), local / s3 / memory adapters, namespaces.ts
+                        (`RunBlobs` — runs/<runId>/, a miss throws;
+                        `CacheBlobs` — cache/<kind>/, a miss or failure is
+                        null), blob-config.ts (`durable:` config + the one
+                        installed store). The S3 SDK is dynamically imported
+                        through a non-literal specifier — its global type
+                        stubs break inference across core otherwise
+                        (tests/storage/s3-sdk-isolation.test.ts). The sandbox
+                        `ArtifactBackend` and the survey reply cache sit on it.
   cron/                 croner scheduler. Each tick dispatches a
                         cron-kind workflow via the same runner.
     scheduler.ts        register/update/unregister/has + the tick → runner.
@@ -491,7 +528,7 @@ src/
                         for a handler cron).
     dependabot-discovery.ts / review-discovery.ts
                         PR discoverers for the discovery crons (which fan out
-                        per discovered PR, so src/index.ts narrows their repo
+                        per discovered PR, so src/server.ts narrows their repo
                         list through resolveCronRepos itself).
                         dependabot-discovery.ts is also THE single source of
                         truth for the label vocabulary — the dependency
@@ -643,7 +680,7 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   **empty** and approval is off, the list is instead sourced from
   the **GitHub App installations** — the union of the repos every installation
   can access, fetched once at boot
-  (`GitHubClient.listAllInstallationRepos()`, wired in `src/index.ts`) into an
+  (`GitHubClient.listAllInstallationRepos()`, wired in `src/server.ts`) into an
   in-memory cache **keyed by installation id** and kept live by `installation` /
   `installation_repositories` webhooks (`src/connectors/github-webhook.ts`).
   Keyed rather than flat because those events are per-account: applied to one
@@ -937,11 +974,16 @@ data/
                             keyed by pi-ai sessionId).
       -home-agent-workspace/  Sandbox sessions (cwd inside the container).
   sandboxes/                Cloned repos per task (one dir per taskId).
-  unit-survey-cache/        `survey-units` reply cache (only with
-                            `review.analysis.enabled`):
-                            <owner>/<repo>/, keyed on endpoint, thinking level,
-                            system text and request. Pure cache — safe to
-                            delete; a re-review then re-asks every unit.
+  blobs/                    The local BlobStore (`src/storage/`, #435) —
+                            `durable.blobStore.adapter: local`, the default;
+                            an `s3` store keeps the same keys in a bucket.
+    runs/<runId>/           Durable run state. A miss is a loud failure.
+    cache/unit-survey/      `survey-units` reply cache (only with
+                            `review.analysis.enabled`): <owner>/<repo>/, keyed
+                            on endpoint, thinking level, system text and
+                            request. Pure cache — safe to delete; a re-review
+                            then re-asks every unit. (Was
+                            `unit-survey-cache/`; the first boot renames it in.)
   build-assets/             Server-mode build handoff docs (only when
                             buildAssets.location=server):
                             <owner>/<repo>/<issueKey>/*.md — never committed
@@ -986,6 +1028,13 @@ pnpm --filter lastlight-core start            # compiled JS
 # Tests
 pnpm --filter lastlight-core test                       # full server suite (docker ITs skip unless opted in)
 LOG_LEVEL=debug pnpm --filter lastlight-core test       # vitest defaults core's logger to fatal (quiet); opt back in
+pnpm --filter lastlight-core test:e2e                   # end-to-end scenarios (tests/e2e/): the real server in-process,
+                                                        # FakeGitHub + a local bare remote + scripted agentic-pi models
+                                                        # (`scripted/<key>`), no model spend. Each scenario rewrites its
+                                                        # behavioural baseline in tests/e2e/histories/<scenario>.json —
+                                                        # a diff there is a behaviour change. Needs workspace deps built,
+                                                        # plus code-facts (the pr-review analysis scenario runs its CLI):
+                                                        # `pnpm turbo run build --filter="lastlight-core^..." --filter=lastlight-code-facts`.
 pnpm --filter @lastlight/dashboard typecheck            # dashboard typecheck
 
 # State schema change — BOTH dialects, always. Edit src/state/schema/sqlite.ts
@@ -1176,6 +1225,10 @@ Runtime:
   `<owner>/<repo>/<issueKey>/*.md`, store in `src/state/build-assets.ts`)
 - `LASTLIGHT_SESSIONS_DIR` — override the dashboard session-jsonl root
   (default `$STATE_DIR/agent-sessions`)
+- `LASTLIGHT_BLOB_S3_ACCESS_KEY_ID` / `LASTLIGHT_BLOB_S3_SECRET_ACCESS_KEY` /
+  `LASTLIGHT_BLOB_S3_SESSION_TOKEN` — credentials for an `s3` BlobStore
+  (`durable.blobStore`, see `spec/02-configuration.md` → "Durable run state").
+  Env-only, redacted from boot; unset = the AWS SDK default chain.
 
 Sandbox egress (docker backend only):
 
@@ -1312,7 +1365,7 @@ Sandbox workspace reaping (issue #106):
     (`src/admin/routes.ts`) reaps the run's workspace after killing its
     containers.
   - **Backstop sweep** — an hourly in-harness direct cron
-    (`src/cron/sandbox-sweep.ts`, registered in `src/index.ts`) removes
+    (`src/cron/sandbox-sweep.ts`, registered in `src/server.ts`) removes
     non-live dirs older than `retentionHours` and, if more than `maxDirs`
     remain, evicts the oldest (LRU) — bounding the reusable per-PR cache.
     It uses an explicit hours-based age check (not `find -mtime`'s

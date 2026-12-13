@@ -5,6 +5,7 @@ import type { ModelConfig, VariantConfig } from "../config/config.js";
 import { runWorkflow, type ApprovalGateConfig, type RunnerCallbacks } from "./runner.js";
 import { getWorkflow } from "./loader.js";
 import {
+  enabledGatesFrom,
   resolveRunBranch,
   restoreRepoRunConfig,
   workflowScopedTaskId,
@@ -194,6 +195,18 @@ interface ResumedRunConfig {
  * persisted, which is byte-identical to the pre-issue-#180 resume path.
  */
 async function resumedRunConfig(run: WorkflowRun, opts: ResumeOptions): Promise<ResumedRunConfig> {
+  const resumed = await resumedRunConfigWithoutStageGates(run, opts);
+  // An autonomous dispatch adds its stage's gates (`_autonomyGates`, stored on
+  // the run context) on top of the base ⊕ repo map (`simple.ts`). Neither the
+  // operator's map nor the restored repo layer carries them, so re-apply them
+  // here, add-only, or a resumed autonomous build (approval resume, admission,
+  // retry, boot recovery) runs straight through its remaining stage gates.
+  const stageGates = enabledGatesFrom((run.context as Record<string, unknown> | undefined)?._autonomyGates);
+  if (Object.keys(stageGates).length === 0) return resumed;
+  return { ...resumed, approval: { ...(resumed.approval ?? {}), ...stageGates } };
+}
+
+async function resumedRunConfigWithoutStageGates(run: WorkflowRun, opts: ResumeOptions): Promise<ResumedRunConfig> {
   const stored = (run.context || {}) as Record<string, unknown>;
   const models = (storedStringMap(stored.models) as ModelConfig | undefined) ?? opts.models;
   const variants = (storedStringMap(stored.variants) as VariantConfig | undefined) ?? opts.variants;
@@ -286,7 +299,7 @@ export function restoredDispatchContext(stored: Record<string, unknown>): Record
  *
  * Two callers, same machinery:
  *  - `resumeOrphanedWorkflows` — boot recovery of `running` runs after a crash.
- *  - the admin/CLI **retry** path (`config.retryWorkflow` in `src/index.ts`) —
+ *  - the admin/CLI **retry** path (`config.retryWorkflow` in `src/server.ts`) —
  *    a user retrying a `failed` run. The failed phase's ledger row is
  *    `success=0`, so it re-runs while already-succeeded phases skip; context is
  *    reconstructed here from the stored `run.context` + `run.scratch`, which is

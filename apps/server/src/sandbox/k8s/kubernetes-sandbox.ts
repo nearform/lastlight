@@ -344,7 +344,9 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
         opts.thinking ?? "",
         opts.webSearchProvider ?? "",
       ],
-      env: { ...this.opts.env, ...opts.sandboxEnv },
+      // The turn's credential joins this pod's creds Secret — one pod per turn,
+      // so it reaches this agent run and nothing else.
+      env: { ...this.opts.env, ...opts.sandboxEnv, ...(opts.credentialEnv ?? {}) },
       cwd: opts.agentCwd,
       onLine: parseLine(onEvent),
       promptText: prompt,

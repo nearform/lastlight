@@ -15,7 +15,13 @@ import type { StateDb } from "#src/state/db.js";
 import { makeOpSerializer } from "#src/state/client.js";
 import { run as runSql } from "#src/state/dialect.js";
 import type { ApprovalStore } from "#src/state/approval-store.js";
-import { ApprovalNotPendingError, ForeignEngineRunError, WorkflowRunStore, isOwnedRun } from "#src/state/workflow-run-store.js";
+import {
+  ADMIT_PRIORITY,
+  ApprovalNotPendingError,
+  ForeignEngineRunError,
+  WorkflowRunStore,
+  isOwnedRun,
+} from "#src/state/workflow-run-store.js";
 import type { MakeDb, SuiteOpts } from "../store-suite.js";
 
 export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
@@ -1731,6 +1737,181 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         const ids = [...p1.runs, ...p2.runs].map((r) => r.id);
         expect(ids).toHaveLength(31);
         expect(new Set(ids).size).toBe(31);
+      });
+    });
+
+    // ── #435 durable-workflow store ops. Dormant in production (no durable
+    // engine is known yet), so exercised here on YAML rows. ──────────────────
+    describe("durable admission — priority, notBefore and the pending wake (#435)", () => {
+      const wake = { signal: "lastlight:approval:r:post_architect", data: { decision: "approved", note: "café" } };
+
+      async function pausedWithApproval(kind?: "reply"): Promise<{ runId: string; approvalId: string }> {
+        const runId = await makeRun({ status: "paused" });
+        const approvalId = randomUUID();
+        await db.approvals.create({
+          id: approvalId,
+          workflowRunId: runId,
+          gate: "post_architect",
+          summary: "Plan ready",
+          ...(kind ? { kind } : {}),
+          createdAt: new Date().toISOString(),
+        });
+        return { runId, approvalId };
+      }
+
+      it("a fresh run reads priority 0 and no durable fields", async () => {
+        const run = (await db.runs.getRun(await makeRun()))!;
+        expect(run.admitPriority).toBe(0);
+        expect(run.notBefore).toBeUndefined();
+        expect(run.durableRunId).toBeUndefined();
+        expect(run.wakeSignal).toBeUndefined();
+        expect(run.wakeData).toBeUndefined();
+      });
+
+      it("listQueued puts prioritised runs first, FIFO within a priority", async () => {
+        const early = await makeRun({ status: "queued", startedAt: "2024-01-01T00:00:00.000Z" });
+        const late = await makeRun({ status: "running", startedAt: "2024-01-01T00:05:00.000Z" });
+        const mid = await makeRun({ status: "queued", startedAt: "2024-01-01T00:01:00.000Z" });
+        // `late` re-enters the queue last, but with resume priority.
+        expect(await db.runs.requeueForAdmit(late)).toBe(1);
+        expect((await db.runs.listQueued()).map((r) => r.id)).toEqual([late, early, mid]);
+      });
+
+      it("requeueForAdmit parks a running run with resume priority and a notBefore; CAS on running", async () => {
+        const id = await makeRun({ status: "running" });
+        const notBefore = "2030-01-01T00:00:00.000Z";
+        expect(await db.runs.requeueForAdmit(id, { notBefore })).toBe(1);
+        const run = (await db.runs.getRun(id))!;
+        expect(run.status).toBe("queued");
+        expect(run.admitPriority).toBe(ADMIT_PRIORITY.resume);
+        expect(run.notBefore).toBe(notBefore);
+        expect(run.enqueuedAt).toBeTypeOf("string");
+        // Already queued → no-op.
+        expect(await db.runs.requeueForAdmit(id)).toBe(0);
+      });
+
+      it("a plain requeue keeps the wait and the priority; admitRun resets both", async () => {
+        const id = await makeRun({ status: "running" });
+        await db.runs.requeueForAdmit(id, { notBefore: "2030-01-01T00:00:00.000Z", priority: 3 });
+        // Boot recovery's clock refresh must not drop either.
+        expect(await db.runs.requeue(id)).toBe(1);
+        let run = (await db.runs.getRun(id))!;
+        expect(run.admitPriority).toBe(3);
+        expect(run.notBefore).toBe("2030-01-01T00:00:00.000Z");
+
+        expect(await db.runs.admitRun(id)).toBe(1);
+        run = (await db.runs.getRun(id))!;
+        expect(run.status).toBe("running");
+        expect(run.admitPriority).toBe(0);
+        expect(run.notBefore).toBeUndefined();
+
+        // So a later backpressure requeue starts as ordinary work.
+        await db.runs.requeueRunning(id);
+        expect((await db.runs.getRun(id))!.admitPriority).toBe(0);
+      });
+
+      it("resolveGateAndRequeue records the decision and re-queues the parked run with priority and the wake", async () => {
+        const { runId, approvalId } = await pausedWithApproval();
+        const { run, requeued } = await db.runs.resolveGateAndRequeue(approvalId, "approved", "bob", { wake });
+        expect(requeued).toBe(true);
+        expect(run!.status).toBe("queued");
+        expect(run!.admitPriority).toBe(ADMIT_PRIORITY.resume);
+        expect(run!.wakeSignal).toBe(wake.signal);
+        expect(run!.wakeData).toEqual(wake.data);
+        expect((await db.approvals.getById(approvalId))!.status).toBe("approved");
+        expect((await db.runs.listQueued()).map((r) => r.id)).toEqual([runId]);
+      });
+
+      it("resolveGateAndRequeue carries a rejection to the run too, with its reason", async () => {
+        const { approvalId } = await pausedWithApproval();
+        const { run, requeued } = await db.runs.resolveGateAndRequeue(approvalId, "rejected", "bob", {
+          wake,
+          reason: "wrong approach",
+        });
+        expect(requeued).toBe(true);
+        expect(run!.status).toBe("queued");
+        const approval = (await db.approvals.getById(approvalId))!;
+        expect(approval.status).toBe("rejected");
+      });
+
+      it("resolveGateAndRequeue on a run that has not parked records the decision but leaves the run alone", async () => {
+        const { runId, approvalId } = await pausedWithApproval();
+        // The decision raced the run's park: the run is still `running`.
+        await db.runs.setRunning(runId);
+        const { run, requeued } = await db.runs.resolveGateAndRequeue(approvalId, "approved", "bob", { wake });
+        expect(requeued).toBe(false);
+        expect(run!.status).toBe("running");
+        expect(run!.wakeSignal).toBeUndefined();
+        expect((await db.approvals.getById(approvalId))!.status).toBe("approved");
+      });
+
+      it("resolveGateAndRequeue loses to a racing responder and rolls back", async () => {
+        const { runId, approvalId } = await pausedWithApproval();
+        await db.runs.resolveGateAndRequeue(approvalId, "approved", "bob", { wake });
+        await db.runs.admitRun(runId);
+        await expect(
+          db.runs.resolveGateAndRequeue(approvalId, "rejected", "eve", { wake: { signal: "other" } }),
+        ).rejects.toBeInstanceOf(ApprovalNotPendingError);
+        expect((await db.runs.getRun(runId))!.wakeSignal).toBe(wake.signal);
+      });
+
+      it("resolveReplyGateAndRequeue records the reply and re-queues with the wake", async () => {
+        const { runId, approvalId } = await pausedWithApproval("reply");
+        const replyWake = { signal: "lastlight:approval:r:socratic_1", data: { reply: "A1" } };
+        const { run, requeued } = await db.runs.resolveReplyGateAndRequeue(runId, approvalId, "A1", "alice", {
+          wake: replyWake,
+        });
+        expect(requeued).toBe(true);
+        expect(run!.status).toBe("queued");
+        expect(run!.wakeData).toEqual(replyWake.data);
+        await expect(
+          db.runs.resolveReplyGateAndRequeue(runId, approvalId, "again", "alice", { wake: replyWake }),
+        ).rejects.toBeInstanceOf(ApprovalNotPendingError);
+      });
+
+      it("the wake survives admission, lists for the reconciler, and clears only by its own name", async () => {
+        const { runId, approvalId } = await pausedWithApproval();
+        await db.runs.resolveGateAndRequeue(approvalId, "approved", "bob", { wake });
+        await db.runs.admitRun(runId);
+        expect((await db.runs.listRunningWithWake()).map((r) => r.id)).toEqual([runId]);
+
+        // A stale delivery of some other signal must not clear the owed one.
+        expect(await db.runs.clearWake(runId, "lastlight:approval:r:older")).toBe(0);
+        expect(await db.runs.clearWake(runId, wake.signal)).toBe(1);
+        const run = (await db.runs.getRun(runId))!;
+        expect(run.wakeSignal).toBeUndefined();
+        expect(run.wakeData).toBeUndefined();
+        expect(await db.runs.listRunningWithWake()).toEqual([]);
+      });
+
+      it("setWake owes a signal on its own", async () => {
+        const id = await makeRun({ status: "running" });
+        expect(await db.runs.setWake(id, { signal: "s" })).toBe(1);
+        const run = (await db.runs.getRun(id))!;
+        expect(run.wakeSignal).toBe("s");
+        expect(run.wakeData).toBeUndefined();
+      });
+
+      it("setDurableRunId is write-once", async () => {
+        const id = await makeRun();
+        expect(await db.runs.setDurableRunId(id, "ow-1", "openworkflow@0.12.0")).toBe(1);
+        expect(await db.runs.setDurableRunId(id, "ow-2", "openworkflow@0.12.0")).toBe(0);
+        const run = (await db.runs.getRun(id))!;
+        expect(run.durableRunId).toBe("ow-1");
+        expect(run.engineVersion).toBe("openworkflow@0.12.0");
+      });
+
+      it("restartRun clears the wait, the priority and any owed wake", async () => {
+        const id = await makeRun({ status: "running" });
+        await db.runs.requeueForAdmit(id, { notBefore: "2030-01-01T00:00:00.000Z" });
+        await db.runs.setWake(id, wake);
+        await db.runs.expireQueued(id, "test");
+        expect(await db.runs.restartRun(id)).toBe(1);
+        const run = (await db.runs.getRun(id))!;
+        expect(run.status).toBe("running");
+        expect(run.admitPriority).toBe(0);
+        expect(run.notBefore).toBeUndefined();
+        expect(run.wakeSignal).toBeUndefined();
       });
     });
   });

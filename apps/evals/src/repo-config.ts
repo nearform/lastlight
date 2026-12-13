@@ -8,7 +8,7 @@
  * whole security model.
  *
  * This module is the eval-side half of that feature. It does NOT re-implement
- * any of it: a case declares a fixture tree on disk, `fake-github.ts` serves it
+ * any of it: a case declares a fixture tree on disk, the shared fake GitHub (`lastlight-shared/test-support`) serves it
  * through the `fetchRepoConfigTree` seam, and core's OWN dispatch-time resolver
  * (`resolveRepoRunConfig` → `fetchRepoLayer` → `sanitizeRepoFiles` → unpack →
  * `resolveRepoConfig`) runs against it unmodified. The resulting `RunRepoConfig`
@@ -46,7 +46,7 @@ import {
   type RunRepoConfig,
 } from "lastlight-core/evals";
 
-import type { RepoConfigSeedFile } from "./fake-github.js";
+import type { RepoConfigSeedFile } from "lastlight-shared/test-support";
 
 export type { RunRepoConfig };
 

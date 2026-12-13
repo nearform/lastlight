@@ -344,6 +344,13 @@ export class DockerSandbox {
        */
       sandboxEnv?: Record<string, string>;
       /**
+       * This turn's model credential (see `RunAgentOpts.credentialEnv`). Passed
+       * as a bare `-e NAME` with the value in the docker CLI's own env, so it
+       * never appears in an argv (`ps`), and it reaches only this exec — not the
+       * container's env, which every command and later turn would inherit.
+       */
+      credentialEnv?: Record<string, string>;
+      /**
        * Working directory for the agent process inside the container.
        * Defaults to WORKSPACE_DIR (the workspace root). When the harness
        * pre-cloned the target repo, the executor passes
@@ -452,6 +459,8 @@ export class DockerSandbox {
       }
       envFlags.push("-e", `${k}=${v}`);
     }
+    const credential = credentialSpawnEnv(opts?.credentialEnv);
+    envFlags.push(...credential.flags);
 
     const cmd = [
       "agentic-pi", "run",
@@ -484,7 +493,7 @@ export class DockerSandbox {
     // is still useful.
     const STDERR_TAIL_BYTES = 8 * 1024;
     return await new Promise<void>((resolvePromise, reject) => {
-      const child = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: credential.env });
       child.stdin.write(prompt);
       child.stdin.end();
       let stderrTail = "";
@@ -564,17 +573,23 @@ export class DockerSandbox {
     const info = this.activeContainers.get(taskId);
     if (!info) throw new Error(`No sandbox for task ${taskId}`);
     const OUT_CAP = 64 * 1024;
-    const argsFor = (argv: string[], cwd?: string): string[] => {
+    const argsFor = (argv: string[], cwd?: string, envFlags: string[] = []): string[] => {
       if (cwd !== undefined && (!cwd.startsWith(WORKSPACE_DIR) || !/^[A-Za-z0-9/_.-]+$/.test(cwd))) {
         throw new Error(`Refusing cwd "${cwd}" — must live under ${WORKSPACE_DIR}`);
       }
-      return ["exec", "-i", "--user", "agent", ...(cwd ? ["-w", cwd] : []), info.containerName, ...argv];
+      return ["exec", "-i", "--user", "agent", ...envFlags, ...(cwd ? ["-w", cwd] : []), info.containerName, ...argv];
     };
     return {
       exec: (argv, opts) => {
-        const args = argsFor(argv, opts?.cwd);
+        // The Claude token rides as a bare `-e NAME`, its value in the docker
+        // CLI's own env: never in an argv, and never in the container's env.
+        const credential = credentialSpawnEnv(opts?.credentialEnv);
+        const args = argsFor(argv, opts?.cwd, credential.flags);
         return new Promise((resolvePromise, reject) => {
-          const child = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"] });
+          const child = spawn("docker", args, {
+            stdio: ["pipe", "pipe", "pipe"],
+            ...(credential.env ? { env: credential.env } : {}),
+          });
           let stdout = "";
           let stderr = "";
           const timer = opts?.timeoutMs
@@ -953,4 +968,31 @@ function requirePositiveSeconds(value: number | undefined, name: string): number
     throw new Error(`Refusing to run: ${name} must be a positive number of seconds (got ${String(value)})`);
   }
   return value;
+}
+
+/**
+ * `-e NAME` flags for a turn's credentials plus the docker CLI env that carries
+ * their values. `docker exec -e NAME` (no `=`) copies NAME from the CLI's own
+ * environment, which keeps the value off the argv. `env` is undefined when there
+ * is nothing to add, so the spawn inherits the harness env exactly as before.
+ */
+export function credentialSpawnEnv(
+  credentialEnv: Record<string, string> | undefined,
+): { flags: string[]; env: NodeJS.ProcessEnv | undefined } {
+  const entries = Object.entries(credentialEnv ?? {});
+  if (entries.length === 0) return { flags: [], env: undefined };
+  const flags: string[] = [];
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const [k, v] of entries) {
+    // The registry refuses any other envKey at config load, so this only
+    // guards against a caller bypassing it.
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) {
+      throw new Error(`Refusing credential env key "${k}" — not an env var name`);
+    }
+    // The value is never echoed: an error message ends up in a log.
+    if (/[\n\r\0]/.test(v)) throw new Error(`Refusing credential env value for "${k}" — contains a control character`);
+    flags.push("-e", k);
+    env[k] = v;
+  }
+  return { flags, env };
 }

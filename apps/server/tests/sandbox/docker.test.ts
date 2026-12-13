@@ -368,6 +368,17 @@ describe("DockerSandbox.claudeCodePort", () => {
     expect(fakeChild.stdin.write).toHaveBeenCalledWith("/exit");
   });
 
+  it("passes a credential as a bare -e NAME, its value only in the docker CLI's env", async () => {
+    const port = manager.claudeCodePort("task-001");
+    const p = port.exec(["tmux", "new-session"], { credentialEnv: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-SECRET" } });
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await p;
+    const [, args, spawnOpts] = mockSpawn.mock.calls[0];
+    expect(args).toEqual(["exec", "-i", "--user", "agent", "-e", "CLAUDE_CODE_OAUTH_TOKEN", "test-container", "tmux", "new-session"]);
+    expect(JSON.stringify(args)).not.toContain("SECRET");
+    expect(spawnOpts.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe("sk-ant-oat01-SECRET");
+  });
+
   it("refuses a cwd outside the workspace", () => {
     const port = manager.claudeCodePort("task-001");
     expect(() => port.exec(["true"], { cwd: "/etc" })).toThrow(/workspace/);

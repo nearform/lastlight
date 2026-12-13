@@ -535,4 +535,81 @@ describe("createAdmissionController", () => {
     expect(await db.runs.countRunning()).toBe(2);
     expect(K8S_SANITY_FUSE).toBeGreaterThan(100);
   });
+
+  // ── #497 `notBefore` + #435 `admitPriority` ─────────────────────────────
+  /** A run parked via `requeueForAdmit`, its enqueue clock backdated by `ageMs`. */
+  async function makeParkedRun(
+    id: string,
+    opts: { notBefore?: string; priority?: number; ageMs?: number } = {},
+  ): Promise<void> {
+    await makeRunningRun(db, id);
+    await db.runs.requeueForAdmit(id, { notBefore: opts.notBefore, priority: opts.priority });
+    if (opts.ageMs) {
+      const at = new Date(Date.now() - opts.ageMs).toISOString();
+      await runSql(db.client, sql`UPDATE workflow_runs SET enqueued_at = ${at} WHERE id = ${id}`);
+    }
+  }
+
+  function controller(maxWorkflows = 1) {
+    return createAdmissionController({
+      db,
+      resumeOpts: makeResumeOpts(db),
+      maxWorkflows,
+      maxQueueWaitMs: 1_800_000,
+    });
+  }
+
+  it("admitNext: skips a run whose notBefore is in the future, without blocking the runs behind it", async () => {
+    const future = new Date(Date.now() + 3_600_000).toISOString();
+    await makeParkedRun("run-waiting", { notBefore: future });
+    await makeQueuedRun(db, "run-ready", new Date().toISOString());
+
+    await controller().admitNext();
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect((await db.runs.getRun("run-waiting"))!.status).toBe("queued");
+    expect((await db.runs.getRun("run-ready"))!.status).toBe("running");
+  });
+
+  it("admitNext: admits a run once its notBefore has passed", async () => {
+    await makeParkedRun("run-due", { notBefore: new Date(Date.now() - 1_000).toISOString() });
+    await controller().admitNext();
+    expect((await db.runs.getRun("run-due"))!.status).toBe("running");
+  });
+
+  it("admitNext: a prioritised run goes ahead of older ordinary work", async () => {
+    await makeQueuedRun(db, "run-old", "2024-01-01T00:00:00.000Z");
+    await makeParkedRun("run-resume");
+
+    await controller().admitNext();
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect((await db.runs.getRun("run-resume"))!.status).toBe("running");
+    expect((await db.runs.getRun("run-old"))!.status).toBe("queued");
+  });
+
+  it("sweep: never expires a prioritised run, however long it has waited", async () => {
+    await makeParkedRun("run-resume", { ageMs: 3_600_000 });
+    // At cap, so the sweep's admit cannot promote it either.
+    await makeRunningRun(db, "run-busy");
+
+    await controller().sweep();
+
+    expect((await db.runs.getRun("run-resume"))!.status).toBe("queued");
+  });
+
+  it("sweep: counts the wait from notBefore when that is later than the enqueue clock", async () => {
+    // Enqueued an hour ago, but not admissible until 10 minutes ago: it has
+    // waited 10 minutes, under the 30-minute TTL.
+    await makeParkedRun("run-limited", {
+      priority: 0,
+      ageMs: 3_600_000,
+      notBefore: new Date(Date.now() - 600_000).toISOString(),
+    });
+    await makeRunningRun(db, "run-busy");
+
+    await controller().sweep();
+
+    expect((await db.runs.getRun("run-limited"))!.status).toBe("queued");
+  });
 });

@@ -68,6 +68,8 @@ export async function configureGitAuth(config: {
   repositories?: string[];
   /** Optional per-token permission downscoping. */
   permissions?: GitHubTokenPermissions;
+  /** REST base URL override (test seam — see `LastLightConfig.githubApp.baseUrl`). */
+  baseUrl?: string;
 }): Promise<{ token: string; expiresAt: string }> {
   const token = await getInstallationToken(config);
 
@@ -113,6 +115,8 @@ export async function refreshGitAuth(config: {
   repositories?: string[];
   /** Optional per-token permission downscoping. */
   permissions?: GitHubTokenPermissions;
+  /** REST base URL override (test seam — see `LastLightConfig.githubApp.baseUrl`). */
+  baseUrl?: string;
 }): Promise<{ token: string; expiresAt: string }> {
   const token = await getInstallationToken(config);
 
@@ -136,6 +140,7 @@ async function getInstallationToken(config: {
   installationId: string;
   repositories?: string[];
   permissions?: GitHubTokenPermissions;
+  baseUrl?: string;
 }): Promise<{ token: string; expiresAt: string }> {
   const jwtToken = appJwt(config.appId, config.privateKeyPath);
 
@@ -150,7 +155,7 @@ async function getInstallationToken(config: {
   const hasRequestBody = Object.keys(requestBody).length > 0;
 
   const res = await fetch(
-    `https://api.github.com/app/installations/${config.installationId}/access_tokens`,
+    `${(config.baseUrl ?? "https://api.github.com").replace(/\/+$/, "")}/app/installations/${config.installationId}/access_tokens`,
     {
       method: "POST",
       headers: {

@@ -1,0 +1,258 @@
+{
+  "scenario": "pr-review-analysis",
+  "runs": [
+    {
+      "workflow": "pr-review",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "pr-review:facts",
+          "success": true
+        },
+        {
+          "skill": "pr-review:seed",
+          "success": true
+        },
+        {
+          "skill": "pr-review:units",
+          "success": true
+        },
+        {
+          "skill": "pr-review:survey-units",
+          "success": true
+        },
+        {
+          "skill": "pr-review:units-ingest",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-plan",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-review_branch_site-001",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-review_branch_site-002",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-review_branch_site-003",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-review_branch_site-004",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-review_branch_site-001_check",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-review_branch_site-002_check",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-review_branch_site-003_check",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-review_branch_site-004_check",
+          "success": true
+        },
+        {
+          "skill": "pr-review:merge",
+          "success": true
+        },
+        {
+          "skill": "pr-review:select_iter_1",
+          "success": true
+        },
+        {
+          "skill": "pr-review:select_iter_1_check",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-finalize",
+          "success": true
+        },
+        {
+          "skill": "pr-review:reconcile",
+          "success": true
+        }
+      ],
+      "skipped": [
+        "pr-review:falsify",
+        "pr-review:prepare",
+        "pr-review:probe-plan",
+        "pr-review:review",
+        "pr-review:triage"
+      ],
+      "phases": [
+        {
+          "phase": "facts",
+          "success": true
+        },
+        {
+          "phase": "seed",
+          "success": true
+        },
+        {
+          "phase": "units",
+          "success": true
+        },
+        {
+          "phase": "survey-units",
+          "success": true
+        },
+        {
+          "phase": "units-ingest",
+          "success": true
+        },
+        {
+          "phase": "site-plan",
+          "success": true
+        },
+        {
+          "phase": "site-review",
+          "success": true
+        },
+        {
+          "phase": "merge",
+          "success": true
+        },
+        {
+          "phase": "select_iter_1",
+          "success": true
+        },
+        {
+          "phase": "select_iter_1",
+          "success": true
+        },
+        {
+          "phase": "site-finalize",
+          "success": true
+        },
+        {
+          "phase": "reconcile",
+          "success": true
+        },
+        {
+          "phase": "post-review",
+          "success": true
+        }
+      ],
+      "approvals": []
+    },
+    {
+      "workflow": "pr-review",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "pr-review:facts",
+          "success": true
+        },
+        {
+          "skill": "pr-review:seed",
+          "success": true
+        },
+        {
+          "skill": "pr-review:units",
+          "success": true
+        },
+        {
+          "skill": "pr-review:survey-units",
+          "success": true
+        },
+        {
+          "skill": "pr-review:units-ingest",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-plan",
+          "success": true
+        },
+        {
+          "skill": "pr-review:merge",
+          "success": true
+        },
+        {
+          "skill": "pr-review:site-finalize",
+          "success": true
+        },
+        {
+          "skill": "pr-review:reconcile",
+          "success": true
+        }
+      ],
+      "skipped": [
+        "pr-review:falsify",
+        "pr-review:prepare",
+        "pr-review:probe-plan",
+        "pr-review:review",
+        "pr-review:select",
+        "pr-review:triage"
+      ],
+      "phases": [
+        {
+          "phase": "facts",
+          "success": true
+        },
+        {
+          "phase": "seed",
+          "success": true
+        },
+        {
+          "phase": "units",
+          "success": true
+        },
+        {
+          "phase": "survey-units",
+          "success": true
+        },
+        {
+          "phase": "units-ingest",
+          "success": true
+        },
+        {
+          "phase": "site-plan",
+          "success": true
+        },
+        {
+          "phase": "site-review",
+          "success": true
+        },
+        {
+          "phase": "merge",
+          "success": true
+        },
+        {
+          "phase": "site-finalize",
+          "success": true
+        },
+        {
+          "phase": "reconcile",
+          "success": true
+        },
+        {
+          "phase": "post-review",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/4/reactions",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /repos/acme/widgets/pulls/4/reviews",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /repos/acme/widgets/pulls/4/reviews"
+  ]
+}

@@ -1016,7 +1016,7 @@ describe('dispatch — the PR-scoped run lock', () => {
 /**
  * The CRON / `/api/run` half of the gate.
  *
- * `dispatchWorkflow` (src/index.ts) is a closure inside `main()` and cannot be
+ * `dispatchWorkflow` (src/server.ts) is a closure inside `main()` and cannot be
  * reached from a test — which is exactly why the cron route's dispatch gate had
  * no coverage at all, and exactly where two of the defects fixed here hid: the
  * run lock was read by the dispatcher and by `resolveReviewTrigger`, neither of

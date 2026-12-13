@@ -57,7 +57,7 @@ per-workflow branching, no `currentPhase`-derived resume index.
 
 **Retry a failed run.** The dashboard's Retry button (and `lastlight workflow
 retry <id>`) reuses the exact same ledger-driven machinery via
-`config.retryWorkflow` (`src/index.ts`) → `WorkflowRunStore.restartRun` (flips
+`config.retryWorkflow` (`src/server.ts`) → `WorkflowRunStore.restartRun` (flips
 `failed → running`, clears `finished_at`/`context.error`, compare-and-set so a
 double-click no-ops) → `resumeSimpleRun`. The failed phase's ledger row is
 `success=0`, so `shouldRunPhase` re-runs it while already-succeeded phases skip —
@@ -277,7 +277,8 @@ Phase kinds the runner recognises:
   pre-rendered request as the user message — `surveyUnitConcurrency` at a
   time under one whole-phase deadline (`timeout_seconds`). Replies go back
   into the workspace for `units-ingest`, and into a reply cache under
-  `<stateDir>/unit-survey-cache/<owner>/<repo>/`. It writes one virtual
+  the BlobStore's `cache/unit-survey/<owner>/<repo>/` (`src/storage/`;
+  `<stateDir>/blobs/…` on the default local store). It writes one virtual
   transcript through `AgenticShim` and an `executions` row (cost included),
   and it **succeeds on every path inside the phase** — `units-ingest`
   records every unanswered obligation. Needs a host-readable workspace
@@ -619,7 +620,7 @@ Any phase can declare `approval_gate: <name>` (or `loop.approval_gate:
 2. Writes a row to `workflow_approvals` with status `pending`.
 3. Sets the workflow run status to `paused` and returns
    `{ success: true, paused: true, phases }`. The dispatch path in
-   `src/index.ts` swallows this as a non-failure.
+   `src/server.ts` swallows this as a non-failure.
 
 A gate can also name the artifact it's asking a human to approve via
 `approval_artifact: <filename>` (alongside `approval_gate` / inside `loop:`),
@@ -650,7 +651,7 @@ The user then resolves the gate via one of:
   `config.resumeWorkflow` path as the inline button.
 
 All three paths funnel into the same `resumeWorkflowRun(run, sender)`
-callback wired in `src/index.ts`. It updates `workflow_approvals`,
+callback wired in `src/server.ts`. It updates `workflow_approvals`,
 flips the run back to `running`, and re-enters `runSimpleWorkflow`. The
 runner re-runs from the top and the `executions` ledger (`shouldRunPhase`)
 skips already-completed phases, so the re-entry picks up exactly where it
@@ -746,7 +747,7 @@ subset of config for runs against itself (full contract:
 What the runner has to know:
 
 - **Where it enters.** `resolveRepoRunConfig` (`simple.ts`) runs once at the
-  `dispatchWorkflow` choke point in `src/index.ts` and the result rides
+  `dispatchWorkflow` choke point in `src/server.ts` and the result rides
   `SimpleWorkflowRequest.repoConfig`. `runWorkflow` takes it as a trailing,
   **defaulted** 10th parameter — defaulted so `runWorkflow.length` stays 9, the
   frozen `lastlight/evals` surface pinned by `evals-contract.test.ts`.

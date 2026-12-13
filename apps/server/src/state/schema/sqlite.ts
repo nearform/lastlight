@@ -32,6 +32,7 @@
  *    equivalence impact. Existing rows already hold valid JSON text and 0/1.
  */
 import { sql } from "drizzle-orm";
+import { createSqliteTables } from "openworkflow-drizzle";
 import {
   index,
   integer,
@@ -169,6 +170,20 @@ export const workflowRuns = sqliteTable(
     // a run that never queued, and for rows predating this column — readers fall
     // back to `started_at`, which is exactly the pre-split behaviour.
     enqueuedAt: text("enqueued_at"),
+    // ── Durable engine (#435, Phase 1 PR 1). Dormant until the cut-over: no
+    // YAML-engine path writes them. `admit_priority` orders the admission
+    // queue (higher first), so a run woken by an approval or a quota reset is
+    // admitted ahead of fresh work; 0 everywhere else.
+    admitPriority: integer("admit_priority").notNull().default(0),
+    // The OpenWorkflow run backing this row. Last Light's identity stays `id`.
+    durableRunId: text("durable_run_id"),
+    // A pending wake: the signal (and payload) admission delivers when it
+    // re-admits the run. Set in the same transaction as the decision that
+    // queued it; cleared once delivered. A reconciler re-sends one left set.
+    wakeSignal: text("wake_signal"),
+    wakeData: text("wake_data", { mode: "json" }).$type<unknown>(),
+    // The engine package version the run started under, e.g. `openworkflow@0.12.0`.
+    engineVersion: text("engine_version"),
   },
   (t) => [
     index("idx_workflow_runs_trigger").on(t.triggerId, t.status),
@@ -546,3 +561,18 @@ export const messagingMessages = sqliteTable(
   },
   (t) => [index("idx_msg_messages_session").on(t.sessionId, t.timestamp)],
 );
+
+// ── OpenWorkflow's tables (#435, decision 16) ─────────────────────────────────
+//
+// The durable engine's own run and step history, created by
+// `openworkflow-drizzle` and exported here so drizzle-kit migrates them with
+// everything else. The `ow_` prefix keeps them apart from Last Light's own
+// `workflow_runs`. Their DDL is OpenWorkflow's, not ours: it does not follow
+// this file's conventions (pg timestamps are native, JSON is text on sqlite),
+// and only `apps/server/src/workflows/durable/engine/` may read or write them.
+// `data-migrate.ts` refuses to move a database whose `ow_*` tables hold rows.
+const ow = createSqliteTables({ prefix: "ow_" });
+export const owWorkflowRuns = ow.workflowRuns;
+export const owStepAttempts = ow.stepAttempts;
+export const owWorkflowSignals = ow.workflowSignals;
+export const owWorkflowSchedules = ow.workflowSchedules;

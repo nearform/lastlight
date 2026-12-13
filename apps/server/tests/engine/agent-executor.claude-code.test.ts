@@ -132,7 +132,10 @@ describe("executeAgent on a claude-code model", () => {
     expect(o).toMatchObject({ model: "claude-opus-5-5", prompt: "Write the architect plan." });
     expect(fake.receivedAgentOpts).toBeUndefined();
 
-    expect(fake.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe("sk-ant-oat01-TESTTOKEN");
+    // The token is a per-turn credential (#540): handed to the session's own
+    // process, never put in the container env every command inherits.
+    expect(fake.env?.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(o.credentialEnv).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-TESTTOKEN" });
     expect(fake.env?.CLAUDE_CONFIG_DIR).toBe("/home/agent/.claude-ll");
     for (const k of Object.keys(fake.env ?? {})) {
       expect(k).not.toMatch(/^(GIT_TOKEN|GITHUB_|GH_TOKEN|GIT_CONFIG_|DEEPSEEK_API_KEY|AGENTIC_PI_)/);

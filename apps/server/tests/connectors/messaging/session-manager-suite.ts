@@ -2,7 +2,7 @@
  * The dialect-parameterized `SessionManager` suite.
  *
  * `SessionManager` is not reachable through `StateDb` — it is constructed from
- * a `StateClient` + dialect (wired in `src/index.ts`) — so it takes its own
+ * a `StateClient` + dialect (wired in `src/server.ts`) — so it takes its own
  * context factory rather than a `makeDb`.
  *
  * Not named `*.test.ts`: vitest collects `tests/**\/*.test.ts`, so this module

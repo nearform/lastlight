@@ -253,7 +253,7 @@ describe("drainFeedbackExport", () => {
 
 describe("chat-turn attribution", () => {
   it("attributes a reaction on a chat reply to its messaging session", async () => {
-    // How `src/index.ts` registers a chat reply: no run, but a named surface.
+    // How `src/server.ts` registers a chat reply: no run, but a named surface.
     await registerSlackAnchor(db, {
       channelId: CHANNEL,
       messageId: TS,

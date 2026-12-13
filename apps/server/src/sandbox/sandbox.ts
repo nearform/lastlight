@@ -183,7 +183,12 @@ export type SandboxEvent = Record<string, unknown>;
 export interface ClaudeCodeExecPort {
   exec(
     argv: string[],
-    opts?: { stdin?: string; timeoutMs?: number; cwd?: string },
+    /**
+     * `credentialEnv` reaches only this one process, off the argv — the same
+     * contract as {@link RunAgentOpts.credentialEnv}. Only the exec that
+     * starts the Claude session passes it.
+     */
+    opts?: { stdin?: string; timeoutMs?: number; cwd?: string; credentialEnv?: Record<string, string> },
   ): Promise<{ code: number; stdout: string; stderr: string }>;
   stream(argv: string[], onLine: (line: string) => void): { stop(): void; done: Promise<number> };
 }
@@ -195,6 +200,16 @@ export interface RunAgentOpts {
   profile?: GitAccessProfile;
   /** Base inner-run env (git identity); adapters merge their own OTEL/HOME. */
   sandboxEnv: Record<string, string>;
+  /**
+   * The model credential for THIS turn's model only — its provider's API key,
+   * the model gateway's placeholder, or an OAuth token. Container backends only
+   * (docker / smol / kubernetes); the in-process adapter ignores it, since its
+   * model call runs host-side. Never part of the container's own env: each
+   * adapter attaches it to the one agent process, through a channel that keeps
+   * the value off argv (docker `exec -e NAME` with the value in the CLI's env,
+   * smol `--secret-env`, the k8s per-pod creds Secret). Commands never get it.
+   */
+  credentialEnv?: Record<string, string>;
   agentCwd: string;
   skillDirs?: string[];
   webSearch?: boolean;
@@ -437,6 +452,7 @@ class DockerSandbox implements Sandbox {
       thinking: opts.thinking,
       profile: opts.profile,
       sandboxEnv: this.innerAgentEnv(opts.sandboxEnv),
+      credentialEnv: opts.credentialEnv,
       agentCwd: opts.agentCwd,
       skillDirs: opts.skillDirs,
       webSearch: opts.webSearch,
@@ -547,6 +563,7 @@ class SmolSandbox implements Sandbox {
       thinking: opts.thinking,
       profile: opts.profile,
       sandboxEnv: opts.sandboxEnv,
+      credentialEnv: opts.credentialEnv,
       agentCwd: opts.agentCwd,
       skillDirs: opts.skillDirs,
       webSearch: opts.webSearch,

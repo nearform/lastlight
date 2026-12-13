@@ -103,7 +103,7 @@ Levels: `debug` (per-turn / high-volume), `info`, `warn`, `error`, `fatal`.
 
 ```bash
 pnpm install                       # one lockfile for the whole workspace
-pnpm turbo run typecheck test build   # the CI gate — turbo skips untouched packages
+pnpm turbo run lint typecheck test build   # the CI gate — turbo skips untouched packages
 pnpm dev                           # → pnpm --filter lastlight-core dev
 pnpm --filter <pkg> <script>       # run a script in one package
 ```

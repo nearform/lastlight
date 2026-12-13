@@ -110,8 +110,8 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
     for (;;) {
       if ((await db.runs.countRunning()) >= cap) break;
       const queued = await db.runs.listQueued();
-      // A run waiting for a usage-limit reset stays queued until its
-      // `notBefore`, and does not hold up the runs behind it.
+      // A run waiting out a usage-limit reset (#497 `notBefore`) stays queued
+      // without blocking the runs behind it. ISO strings compare in time order.
       const nowIso = new Date().toISOString();
       const next = queued.find((r) => !r.notBefore || r.notBefore <= nowIso);
       if (!next) break;
@@ -178,15 +178,19 @@ async function expireStaleRuns(
   const queued = await db.runs.listQueued();
   const now = Date.now();
   for (const run of queued) {
+    // A prioritised run is resuming work it already started (a gate decision,
+    // a durable capacity park — #435). Dropping it would discard that work, so
+    // it waits as long as it takes.
+    if ((run.admitPriority ?? 0) > 0) continue;
     // The enqueue clock, not the run's start — split in #519 so a requeue no
     // longer rewrites `startedAt`. Falls back to `startedAt` for rows predating
-    // `enqueuedAt`. A run waiting for a usage reset starts its queue wait at
-    // that reset.
-    const enqueuedAt = Math.max(
+    // `enqueuedAt`, which is exactly the pre-split behaviour. A run that may
+    // not be admitted before `notBefore` (#497) starts its wait from there.
+    const waitFrom = Math.max(
       Date.parse(run.enqueuedAt ?? run.startedAt),
       run.notBefore ? Date.parse(run.notBefore) || 0 : 0,
     );
-    if (now - enqueuedAt > maxQueueWaitMs) {
+    if (now - waitFrom > maxQueueWaitMs) {
       const reason = "dropped from queue after waiting too long";
       const changed = await db.runs.expireQueued(run.id, reason);
       if (changed === 1) {

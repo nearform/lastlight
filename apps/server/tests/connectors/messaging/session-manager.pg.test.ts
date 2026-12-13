@@ -2,7 +2,7 @@
  * The Postgres leg of the `SessionManager` suite — the SECOND factory.
  *
  * `SessionManager` is not reachable through `StateDb` (it is built from a
- * `StateClient` + dialect, wired in `src/index.ts`), so it has its own context
+ * `StateClient` + dialect, wired in `src/server.ts`), so it has its own context
  * factory and its own runner per dialect. Easy to forget: without this file the
  * PG leg would cover the seven stores and none of the messaging tables — which
  * are where the partial unique index, the null-safe `thread_id IS ?` compare and

@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "b90aa8e8-6263-46fe-8b86-b5b10436f15f",
+  "id": "02ae83a0-6de7-40f6-8169-3966c23b6dad",
   "prevId": "55b68ee7-ddc8-414b-86a1-55ff34296349",
   "tables": {
     "activity_log": {
@@ -1261,6 +1261,651 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
+    "ow_step_attempts": {
+      "name": "ow_step_attempts",
+      "columns": {
+        "namespace_id": {
+          "name": "namespace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "workflow_run_id": {
+          "name": "workflow_run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "step_name": {
+          "name": "step_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "config": {
+          "name": "config",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "context": {
+          "name": "context",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "output": {
+          "name": "output",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "error": {
+          "name": "error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "child_workflow_run_namespace_id": {
+          "name": "child_workflow_run_namespace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "child_workflow_run_id": {
+          "name": "child_workflow_run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "finished_at": {
+          "name": "finished_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "step_index": {
+          "name": "step_index",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "ow_step_attempts_workflow_run_created_at_idx": {
+          "name": "ow_step_attempts_workflow_run_created_at_idx",
+          "columns": [
+            "namespace_id",
+            "workflow_run_id",
+            "created_at"
+          ],
+          "isUnique": false
+        },
+        "ow_step_attempts_workflow_run_step_name_created_at_idx": {
+          "name": "ow_step_attempts_workflow_run_step_name_created_at_idx",
+          "columns": [
+            "namespace_id",
+            "workflow_run_id",
+            "step_name",
+            "created_at"
+          ],
+          "isUnique": false
+        },
+        "ow_step_attempts_child_workflow_run_idx": {
+          "name": "ow_step_attempts_child_workflow_run_idx",
+          "columns": [
+            "child_workflow_run_namespace_id",
+            "child_workflow_run_id"
+          ],
+          "isUnique": false,
+          "where": "\"ow_step_attempts\".\"child_workflow_run_namespace_id\" IS NOT NULL AND \"ow_step_attempts\".\"child_workflow_run_id\" IS NOT NULL"
+        },
+        "ow_step_attempts_signal_wait_idx": {
+          "name": "ow_step_attempts_signal_wait_idx",
+          "columns": [
+            "namespace_id",
+            "\"context\" ->> '$.signal'"
+          ],
+          "isUnique": false,
+          "where": "\"ow_step_attempts\".\"kind\" = 'signal-wait' AND \"ow_step_attempts\".\"status\" = 'running'"
+        }
+      },
+      "foreignKeys": {
+        "ow_step_attempts_namespace_id_workflow_run_id_ow_workflow_runs_namespace_id_id_fk": {
+          "name": "ow_step_attempts_namespace_id_workflow_run_id_ow_workflow_runs_namespace_id_id_fk",
+          "tableFrom": "ow_step_attempts",
+          "tableTo": "ow_workflow_runs",
+          "columnsFrom": [
+            "namespace_id",
+            "workflow_run_id"
+          ],
+          "columnsTo": [
+            "namespace_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "ow_step_attempts_child_workflow_run_namespace_id_child_workflow_run_id_ow_workflow_runs_namespace_id_id_fk": {
+          "name": "ow_step_attempts_child_workflow_run_namespace_id_child_workflow_run_id_ow_workflow_runs_namespace_id_id_fk",
+          "tableFrom": "ow_step_attempts",
+          "tableTo": "ow_workflow_runs",
+          "columnsFrom": [
+            "child_workflow_run_namespace_id",
+            "child_workflow_run_id"
+          ],
+          "columnsTo": [
+            "namespace_id",
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "ow_step_attempts_namespace_id_id_pk": {
+          "columns": [
+            "namespace_id",
+            "id"
+          ],
+          "name": "ow_step_attempts_namespace_id_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "ow_workflow_runs": {
+      "name": "ow_workflow_runs",
+      "columns": {
+        "namespace_id": {
+          "name": "namespace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "workflow_name": {
+          "name": "workflow_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "version": {
+          "name": "version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "idempotency_key": {
+          "name": "idempotency_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "config": {
+          "name": "config",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "context": {
+          "name": "context",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "input": {
+          "name": "input",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "output": {
+          "name": "output",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "error": {
+          "name": "error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "parent_step_attempt_namespace_id": {
+          "name": "parent_step_attempt_namespace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "parent_step_attempt_id": {
+          "name": "parent_step_attempt_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "worker_id": {
+          "name": "worker_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "available_at": {
+          "name": "available_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "deadline_at": {
+          "name": "deadline_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "finished_at": {
+          "name": "finished_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "workflow_schedule_id": {
+          "name": "workflow_schedule_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "ow_workflow_runs_status_available_at_created_at_idx": {
+          "name": "ow_workflow_runs_status_available_at_created_at_idx",
+          "columns": [
+            "namespace_id",
+            "status",
+            "available_at",
+            "created_at"
+          ],
+          "isUnique": false
+        },
+        "ow_workflow_runs_workflow_name_idempotency_key_created_at_idx": {
+          "name": "ow_workflow_runs_workflow_name_idempotency_key_created_at_idx",
+          "columns": [
+            "namespace_id",
+            "workflow_name",
+            "idempotency_key",
+            "created_at"
+          ],
+          "isUnique": false
+        },
+        "ow_workflow_runs_parent_step_idx": {
+          "name": "ow_workflow_runs_parent_step_idx",
+          "columns": [
+            "parent_step_attempt_namespace_id",
+            "parent_step_attempt_id"
+          ],
+          "isUnique": false,
+          "where": "\"ow_workflow_runs\".\"parent_step_attempt_namespace_id\" IS NOT NULL AND \"ow_workflow_runs\".\"parent_step_attempt_id\" IS NOT NULL"
+        },
+        "ow_workflow_runs_created_at_desc_idx": {
+          "name": "ow_workflow_runs_created_at_desc_idx",
+          "columns": [
+            "namespace_id",
+            "\"created_at\" DESC"
+          ],
+          "isUnique": false
+        },
+        "ow_workflow_runs_status_created_at_desc_idx": {
+          "name": "ow_workflow_runs_status_created_at_desc_idx",
+          "columns": [
+            "namespace_id",
+            "status",
+            "\"created_at\" DESC"
+          ],
+          "isUnique": false
+        },
+        "ow_workflow_runs_workflow_name_status_created_at_desc_idx": {
+          "name": "ow_workflow_runs_workflow_name_status_created_at_desc_idx",
+          "columns": [
+            "namespace_id",
+            "workflow_name",
+            "status",
+            "\"created_at\" DESC"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "ow_workflow_runs_parent_step_attempt_namespace_id_parent_step_attempt_id_ow_step_attempts_namespace_id_id_fk": {
+          "name": "ow_workflow_runs_parent_step_attempt_namespace_id_parent_step_attempt_id_ow_step_attempts_namespace_id_id_fk",
+          "tableFrom": "ow_workflow_runs",
+          "tableTo": "ow_step_attempts",
+          "columnsFrom": [
+            "parent_step_attempt_namespace_id",
+            "parent_step_attempt_id"
+          ],
+          "columnsTo": [
+            "namespace_id",
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "ow_workflow_runs_namespace_id_id_pk": {
+          "columns": [
+            "namespace_id",
+            "id"
+          ],
+          "name": "ow_workflow_runs_namespace_id_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "ow_workflow_schedules": {
+      "name": "ow_workflow_schedules",
+      "columns": {
+        "namespace_id": {
+          "name": "namespace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "workflow_name": {
+          "name": "workflow_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "input": {
+          "name": "input",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "cron": {
+          "name": "cron",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "timezone": {
+          "name": "timezone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "next_run_at": {
+          "name": "next_run_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "ow_workflow_schedules_due_idx": {
+          "name": "ow_workflow_schedules_due_idx",
+          "columns": [
+            "namespace_id",
+            "next_run_at",
+            "id"
+          ],
+          "isUnique": false,
+          "where": "\"ow_workflow_schedules\".\"next_run_at\" IS NOT NULL"
+        },
+        "ow_workflow_schedules_created_at_idx": {
+          "name": "ow_workflow_schedules_created_at_idx",
+          "columns": [
+            "namespace_id",
+            "created_at",
+            "id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "ow_workflow_schedules_namespace_id_id_pk": {
+          "columns": [
+            "namespace_id",
+            "id"
+          ],
+          "name": "ow_workflow_schedules_namespace_id_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "ow_workflow_signals": {
+      "name": "ow_workflow_signals",
+      "columns": {
+        "namespace_id": {
+          "name": "namespace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "signal": {
+          "name": "signal",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "data": {
+          "name": "data",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "sender_idempotency_key": {
+          "name": "sender_idempotency_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "workflow_run_id": {
+          "name": "workflow_run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "step_attempt_id": {
+          "name": "step_attempt_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "ow_workflow_signals_step_attempt_idx": {
+          "name": "ow_workflow_signals_step_attempt_idx",
+          "columns": [
+            "namespace_id",
+            "step_attempt_id"
+          ],
+          "isUnique": true
+        },
+        "ow_workflow_signals_idempotency_idx": {
+          "name": "ow_workflow_signals_idempotency_idx",
+          "columns": [
+            "namespace_id",
+            "signal",
+            "sender_idempotency_key"
+          ],
+          "isUnique": false,
+          "where": "\"ow_workflow_signals\".\"sender_idempotency_key\" IS NOT NULL"
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "ow_workflow_signals_namespace_id_id_pk": {
+          "columns": [
+            "namespace_id",
+            "id"
+          ],
+          "name": "ow_workflow_signals_namespace_id_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
     "users": {
       "name": "users",
       "columns": {
@@ -1709,6 +2354,42 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "admit_priority": {
+          "name": "admit_priority",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "durable_run_id": {
+          "name": "durable_run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "wake_signal": {
+          "name": "wake_signal",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "wake_data": {
+          "name": "wake_data",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "engine_version": {
+          "name": "engine_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {
@@ -1796,6 +2477,34 @@
       "idx_feedback_signals_workflow": {
         "columns": {
           "\"observed_at\" DESC": {
+            "isExpression": true
+          }
+        }
+      },
+      "ow_step_attempts_signal_wait_idx": {
+        "columns": {
+          "\"context\" ->> '$.signal'": {
+            "isExpression": true
+          }
+        }
+      },
+      "ow_workflow_runs_created_at_desc_idx": {
+        "columns": {
+          "\"created_at\" DESC": {
+            "isExpression": true
+          }
+        }
+      },
+      "ow_workflow_runs_status_created_at_desc_idx": {
+        "columns": {
+          "\"created_at\" DESC": {
+            "isExpression": true
+          }
+        }
+      },
+      "ow_workflow_runs_workflow_name_status_created_at_desc_idx": {
+        "columns": {
+          "\"created_at\" DESC": {
             "isExpression": true
           }
         }

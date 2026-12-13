@@ -2,7 +2,8 @@
 
 This is the harness's own database: seventeen tables holding workflow runs,
 executions, approvals, cron history, users, chat sessions, feedback signals,
-live operator settings and the activity log.
+live operator settings and the activity log — plus OpenWorkflow's four `ow_*`
+tables for durable workflows (#435), which we declare but never touch.
 It is written **once** and runs on **two dialects** — SQLite (via libsql) by
 default, Postgres (node-postgres or Neon) when `DATABASE_URL` says so. Both are
 supported production stores.
@@ -34,7 +35,7 @@ and the PGlite leg replays the entire behavioural suite against real Postgres.
 | `dialect.ts` | The portability seam — everything that genuinely differs between the dialects. Reaching around it is a portability bug. |
 | `schema/sqlite.ts` | The Drizzle schema. **The source of truth**, and the only one any store may import. |
 | `schema/pg.ts` | The name-parity `pgTable` mirror. **Nothing under `src/` may import it** except `pg-client.ts`. |
-| `pg-client.ts` | The production Postgres client factory — node-postgres or Neon behind one `PgClientHandle`, each **dynamically** imported inside its own builder. Registers the int8 parser. The one module allowed to import `schema/pg.ts`. |
+| `pg-client.ts` | The production Postgres client factory — node-postgres or Neon behind one `PgClientHandle`, each **dynamically** imported inside its own builder. Registers the int8 parser, and an `'error'` listener on every pool (`watchPoolErrors`) — without it an idle connection dying (`57P01` on a restart/failover) is an uncaught exception that kills the process. The one module allowed to import `schema/pg.ts`. |
 | `legacy-sqlite.ts` | Idempotent pre-migrator compat step for SQLite deployments older than the baseline. sqlite-only, PRAGMA-guarded. |
 | `data-migrate.ts` | One-way SQLite → Postgres row copy, FK-ordered and batched. `TABLE_ORDER` is the FK order; the coverage check is what stops a new table being silently skipped. |
 | `state-cli.ts` | The `lastlight-state` bin (`check` / `migrate`) shipped in the agent image — what `lastlight server db` runs inside the container, since the CLI may never gain an edge to core. |
@@ -67,6 +68,17 @@ it:
   back from.
 - **Partial-index `WHERE` text** (`active = 1` vs `active`) and **default
   values** (`'[]'` vs `'[]'::jsonb`) — presence is compared, spelling is not.
+
+**The `ow_*` tables are not ours.** `openworkflow-drizzle` builds them for each
+dialect (`createSqliteTables` / `createPgTables({ prefix: "ow_" })`), so they
+use native timestamps and `jsonb` on Postgres, and a drift between its two
+builders is fixed upstream, not here — the parity test lists any such column in
+`VENDOR_DEFAULT_DRIFT` by table and name. Bumping `openworkflow-drizzle` can
+change their DDL: regenerate both dialects and read the diff, as for a change of
+our own. `data-migrate` copies them like any table: its `translatorFor` derives
+the value translation (JSON text → `jsonb`, ISO text → `timestamptz`) from the
+two columns' types, and the one cyclic foreign key
+(`ow_workflow_runs.parent_step_attempt_*`) is a `deferred` second pass.
 
 Conventions that keep the two honest:
 

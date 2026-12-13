@@ -1,0 +1,622 @@
+/**
+ * End-to-end harness: drives the REAL server path with no paid model.
+ *
+ *   webhook payload → GitHubWebhookConnector (HMAC-verified) → router →
+ *   dispatcher → dispatchWorkflow → runSimpleWorkflow → runner →
+ *   agentic-pi (`scripted/<key>` models) → `--sandbox none` against a temp git
+ *   repo → FakeGitHub
+ *
+ * The server is booted with the production `startServer()` (src/server.ts) —
+ * not a re-assembly of its parts — so the harness exercises the exact wiring a
+ * deployment runs. The only redirections, each of an EXTERNAL dependency:
+ *
+ *  - **GitHub REST** → `FakeGitHub` (`lastlight-shared/test-support`), through
+ *    `startServer`'s `testing.githubApiBaseUrl` seam. The GitHub App path is
+ *    real: a throwaway RSA key signs the App JWT, installation discovery and the
+ *    token exchange hit the fake.
+ *  - **git remotes** → a local bare repo. A private `GIT_CONFIG_GLOBAL` rewrites
+ *    `https://github.com/` to `file://<root>/remotes/`, so the sandbox's
+ *    pre-clone and fetches work unchanged and offline. The same repo backs
+ *    FakeGitHub's git data, so `github_publish` commits land in it.
+ *  - **Agent models** → agentic-pi's test-only scripted provider: every
+ *    `models.*` key maps to `scripted/<key>` and the test registers the turns
+ *    with `registerScript` from `agentic-pi/testing`.
+ *  - **The cheap LLM helpers** (classifier / screener, `engine/llm.ts`) → a
+ *    loopback OpenAI-compatible endpoint, declared as an ordinary `providers:`
+ *    entry — the deployment seam for a self-hosted gateway, nothing test-only.
+ *
+ * Process-wide state (env, the runtime config, the asset roots) is set per
+ * harness and restored by `stop()`. Run one harness per test file — the e2e
+ * vitest project runs files serially.
+ */
+import { execFileSync } from "node:child_process";
+import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { stringify as toYaml } from "yaml";
+import {
+  startFakeGitHub,
+  type FakeGitHub,
+  type FakeGitHubOptions,
+  type PullFile,
+} from "lastlight-shared/test-support";
+import { startServer, type ServerHandle } from "#src/server.js";
+import type { StateDb, WorkflowRun } from "#src/state/db.js";
+import { resetRuntimeConfigForTests } from "#src/config/config.js";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const HISTORIES_DIR = join(HERE, "histories");
+
+export const WEBHOOK_SECRET = "e2e-webhook-secret";
+export const ADMIN_PASSWORD = "e2e-admin-password";
+export const BOT_NAME = "last-light";
+
+/** One chat-completions request the helper-LLM fake served. */
+export interface HelperLlmCall {
+  model: string;
+  system: string;
+  user: string;
+  reply: string;
+}
+
+/** Answer one helper-LLM request. Default: {@link defaultHelperReply}. */
+export type HelperLlmResponder = (req: { model: string; system: string; user: string }) => string;
+
+/**
+ * The classifier says WORK-shaped triage, the screener says clean. Identified by
+ * the system prompt each helper sends (`INJECTION:` is the screener's grammar).
+ */
+export function defaultHelperReply(req: { system: string }): string {
+  if (/INJECTION:/.test(req.system)) return "INJECTION: NO\nREASON: NONE";
+  return "INTENT: TRIAGE\nREPO: NONE\nISSUE: NONE\nREASON: NONE";
+}
+
+export interface HarnessOptions {
+  /** Names the history file (`histories/<scenario>.json`). */
+  scenario: string;
+  owner?: string;
+  repo?: string;
+  /** The repo's tree on `main`, committed once into the bare remote. */
+  files?: Record<string, string>;
+  /** Fixtures for the fake (owner/repo/defaultBranch are filled in). */
+  github?: Omit<FakeGitHubOptions, "owner" | "repo" | "defaultBranch">;
+  /**
+   * Model keys → script keys. Every key becomes `scripted/<value>` in
+   * `models:`; `default` is always set (to `scripted/default` unless given).
+   */
+  models?: Record<string, string>;
+  /** Extra overlay `config.yaml`, deep-merged by the server's own loader over the harness base. */
+  config?: Record<string, unknown>;
+  helperLlm?: HelperLlmResponder;
+}
+
+export interface TraceRun {
+  workflow: string;
+  status: WorkflowRun["status"];
+  /** `executions.skill` values, in start order — one per phase that actually ran. */
+  executions: { skill: string; success: boolean | null }[];
+  /**
+   * Phases recorded as skipped (`skip_if` / trigger rule), SORTED: a skip
+   * cascade lands several rows in one scheduler tick, so their relative order
+   * is timing, not behaviour.
+   */
+  skipped: string[];
+  /** The run's phase ledger (`phaseHistory`) — phase name + outcome, no timestamps. */
+  phases: { phase: string; success: boolean }[];
+  approvals: { gate: string; status: string }[];
+}
+
+export interface History {
+  scenario: string;
+  runs: TraceRun[];
+  /** Mutating GitHub calls, in order (method + path, ids normalised). */
+  github: string[];
+}
+
+export interface Harness {
+  root: string;
+  owner: string;
+  repo: string;
+  /** `owner/repo`. */
+  fullName: string;
+  github: FakeGitHub;
+  helperLlmCalls: HelperLlmCall[];
+  /** The live server (replaced by {@link Harness.restartServer}). */
+  readonly server: ServerHandle;
+  readonly db: StateDb;
+  /** Bare git remote the fake `https://github.com/<owner>/<repo>.git` resolves to. */
+  remoteDir: string;
+  /** Run git with the harness's private global config (the URL rewrite). */
+  git: (args: string[], cwd?: string) => string;
+  /**
+   * Commit `files` onto `branch` (created from `from`, default `main`, when it
+   * does not exist yet) and push it to the remote — a contributor's push.
+   * Returns the new head SHA.
+   */
+  pushCommit: (branch: string, files: Record<string, string>, message: string, from?: string) => string;
+  /** The changed files between two refs on the remote, in `GET /pulls/:n/files` shape. */
+  diffFiles: (base: string, head: string) => PullFile[];
+  /** Point `refs/pull/<n>/head` at `sha` on the remote, as GitHub does for every PR. */
+  setPullRef: (prNumber: number, sha: string) => void;
+  /** `main`'s SHA on the remote. */
+  mainSha: () => string;
+  deliverWebhook: (event: string, payload: Record<string, unknown>) => Promise<{ status: number; body: unknown }>;
+  /** Close the server and boot a fresh one on the same state dir + DB — exercises boot recovery. */
+  restartServer: () => Promise<void>;
+  admin: AdminClient;
+  /** Poll the DB until `pick` returns a run, or throw after `timeoutMs`. */
+  waitForRun: (
+    pick: (runs: WorkflowRun[]) => WorkflowRun | undefined,
+    opts?: { timeoutMs?: number; label?: string },
+  ) => Promise<WorkflowRun>;
+  /** Every run the DB holds, oldest first. */
+  runs: () => Promise<WorkflowRun[]>;
+  trace: () => Promise<History>;
+  /** Write `histories/<scenario>.json` and return what was written. */
+  recordHistory: () => Promise<History>;
+  stop: () => Promise<void>;
+}
+
+export interface AdminClient {
+  approvals: () => Promise<Array<{ id: string; gate: string; status: string; workflowRunId: string }>>;
+  respond: (
+    approvalId: string,
+    decision: "approved" | "rejected",
+    reason?: string,
+  ) => Promise<{ status: string; resume?: string }>;
+}
+
+const ENV_KEYS = [
+  "STATE_DIR",
+  "DB_PATH",
+  "DATABASE_URL",
+  "LASTLIGHT_OVERLAY_DIR",
+  "LASTLIGHT_SKIP_DOTENV",
+  "LASTLIGHT_SANDBOX",
+  "LASTLIGHT_MODEL",
+  "LASTLIGHT_MODELS",
+  "LASTLIGHT_PROVIDERS",
+  "LASTLIGHT_SESSIONS_DIR",
+  "LASTLIGHT_LOCAL_DEV",
+  "LASTLIGHT_WRITE_GLOBAL_GIT",
+  "LASTLIGHT_OTEL_ENABLED",
+  "GITHUB_APP_ID",
+  "GITHUB_APP_PRIVATE_KEY_PATH",
+  "GITHUB_APP_INSTALLATION_ID",
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+  "WEBHOOK_SECRET",
+  "ADMIN_PASSWORD",
+  "ADMIN_SECRET",
+  "BOT_LOGIN",
+  "PORT",
+  "PUBLIC_URL",
+  "SLACK_BOT_TOKEN",
+  "OPENCODE_MODELS",
+  "OPENCODE_MODEL",
+  "APPROVAL_GATES",
+  "E2E_HELPER_LLM_KEY",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_NOSYSTEM",
+  "GIT_TERMINAL_PROMPT",
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "OPENROUTER_API_KEY",
+  "AGENTIC_PI_SCRIPT_FILE",
+  "LASTLIGHT_FACTS_BIN",
+] as const;
+
+/**
+ * The workspace's own code-facts CLI, which the pr-review analysis phases run
+ * as a process (`${LASTLIGHT_FACTS_BIN:-…}`). Core has no package edge to it, by
+ * design, so it is found by path, as the evals harness finds it. The e2e CI job
+ * builds it.
+ */
+const FACTS_BIN = join(HERE, "..", "..", "..", "..", "packages", "code-facts", "dist", "cli.js");
+
+/** Every model key a packaged workflow or helper resolves, so nothing falls through to a real provider. */
+const DEFAULT_MODEL_KEYS = [
+  "triage",
+  "answer",
+  "guardrails",
+  "architect",
+  "executor",
+  "reviewer",
+  "fix",
+  "pr",
+  "review",
+  "review-triage",
+  "review-survey",
+  "pr-fix",
+  "pr-comment",
+  "explore",
+  "chat",
+];
+
+export async function startHarness(opts: HarnessOptions): Promise<Harness> {
+  const owner = opts.owner ?? "acme";
+  const repo = opts.repo ?? "widgets";
+  const fullName = `${owner}/${repo}`;
+  const root = mkdtempSync(join(tmpdir(), `lastlight-e2e-${opts.scenario}-`));
+  const savedEnv = new Map<string, string | undefined>(ENV_KEYS.map((k) => [k, process.env[k]]));
+
+  // ── git: a bare remote + the URL rewrite every git process will read ────
+  const remotesRoot = join(root, "remotes");
+  const remoteDir = join(remotesRoot, owner, `${repo}.git`);
+  const gitconfig = join(root, "gitconfig");
+  writeFileSync(
+    gitconfig,
+    [
+      `[url "file://${remotesRoot}/"]`,
+      `\tinsteadOf = https://github.com/`,
+      `[user]`,
+      `\tname = e2e`,
+      `\temail = e2e@example.invalid`,
+      `[init]`,
+      `\tdefaultBranch = main`,
+      `[protocol "file"]`,
+      `\tallow = always`,
+      "",
+    ].join("\n"),
+  );
+  process.env.GIT_CONFIG_GLOBAL = gitconfig;
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  process.env.GIT_TERMINAL_PROMPT = "0";
+  const git = (args: string[], cwd?: string): string =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+  mkdirSync(remoteDir, { recursive: true });
+  git(["init", "--bare", "--initial-branch=main", remoteDir]);
+  const seedDir = join(root, "seed");
+  mkdirSync(seedDir);
+  git(["init", "--initial-branch=main", seedDir]);
+  const files = opts.files ?? { "README.md": `# ${repo}\n` };
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(seedDir, path)), { recursive: true });
+    writeFileSync(join(seedDir, path), content);
+  }
+  git(["add", "-A"], seedDir);
+  git(["commit", "-m", "initial"], seedDir);
+  git(["remote", "add", "origin", `https://github.com/${owner}/${repo}.git`], seedDir);
+  git(["push", "origin", "main"], seedDir);
+
+  // ── fakes ───────────────────────────────────────────────────────────────
+  const github = await startFakeGitHub({
+    ...(opts.github ?? {}),
+    owner,
+    repo,
+    defaultBranch: "main",
+    // `github_publish` builds its commits here, as GitHub does, attributed to the App.
+    gitRemote: { dir: remoteDir, author: { name: `${BOT_NAME}[bot]`, email: `${BOT_NAME}[bot]@users.noreply.github.com` } },
+  });
+  const helperLlmCalls: HelperLlmCall[] = [];
+  const helper = await startHelperLlm(opts.helperLlm ?? defaultHelperReply, helperLlmCalls);
+
+  // ── config: a throwaway App key, an overlay, the env the loader reads ────
+  const pemPath = join(root, "app.pem");
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  writeFileSync(pemPath, privateKey.export({ type: "pkcs1", format: "pem" }));
+
+  const models: Record<string, string> = {};
+  for (const key of DEFAULT_MODEL_KEYS) models[key] = `scripted/${key}`;
+  for (const [key, script] of Object.entries(opts.models ?? {})) models[key] = `scripted/${script}`;
+  models.default ??= "scripted/default";
+  // The helpers go to the loopback fake, never to a scripted agent.
+  models.classifier = "e2ehelper/classifier";
+  models.screener = "e2ehelper/screener";
+
+  const overlayDir = join(root, "overlay");
+  mkdirSync(overlayDir);
+  const baseConfig: Record<string, unknown> = {
+    managedRepos: [fullName],
+    models,
+    sandbox: { backend: "none" },
+    providers: {
+      e2ehelper: {
+        baseUrl: `${helper.url}/v1`,
+        api: "openai-completions",
+        envKey: "E2E_HELPER_LLM_KEY",
+        host: "127.0.0.1",
+        fastModel: "classifier",
+      },
+    },
+    // Nothing in a test should tick on its own.
+    cleanup: { sandbox: { enabled: false } },
+  };
+  writeFileSync(join(overlayDir, "config.yaml"), toYaml(deepMerge(baseConfig, opts.config ?? {})));
+
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const env: Record<string, string> = {
+    STATE_DIR: stateDir,
+    LASTLIGHT_OVERLAY_DIR: overlayDir,
+    LASTLIGHT_SKIP_DOTENV: "1",
+    LASTLIGHT_LOCAL_DEV: "1",
+    GITHUB_APP_ID: "12345",
+    GITHUB_APP_PRIVATE_KEY_PATH: pemPath,
+    // The agent's credential: with the fake base URL set the executor never
+    // mints (agent-executor `resolveGithubApp`), it forwards this static token.
+    GITHUB_TOKEN: "e2e-agent-token",
+    WEBHOOK_SECRET,
+    ADMIN_PASSWORD,
+    ADMIN_SECRET: "e2e-admin-secret",
+    E2E_HELPER_LLM_KEY: "e2e",
+    PUBLIC_URL: "http://127.0.0.1",
+    LASTLIGHT_FACTS_BIN: FACTS_BIN,
+  };
+  for (const k of ENV_KEYS) if (!(k in env) && !k.startsWith("GIT_")) delete process.env[k];
+  Object.assign(process.env, env);
+
+  const boot = async (): Promise<ServerHandle> => {
+    resetRuntimeConfigForTests();
+    return startServer({
+      port: 0,
+      hostname: "127.0.0.1",
+      testing: { githubApiBaseUrl: github.url, skipOrphanedSandboxCleanup: true },
+    });
+  };
+  let server = await boot();
+
+  const base = () => `http://127.0.0.1:${server.port}`;
+
+  const pushCommit: Harness["pushCommit"] = (branch, changes, message, from = "main") => {
+    git(["fetch", "-q", "origin"], seedDir);
+    const exists = git(["ls-remote", "--heads", "origin", branch], seedDir) !== "";
+    git(["checkout", "-q", "-B", branch, exists ? `origin/${branch}` : `origin/${from}`], seedDir);
+    for (const [path, content] of Object.entries(changes)) {
+      mkdirSync(dirname(join(seedDir, path)), { recursive: true });
+      writeFileSync(join(seedDir, path), content);
+    }
+    git(["add", "-A"], seedDir);
+    git(["commit", "-q", "-m", message], seedDir);
+    git(["push", "-q", "origin", `HEAD:refs/heads/${branch}`], seedDir);
+    return git(["rev-parse", "HEAD"], seedDir);
+  };
+  const diffFiles = (base: string, head: string): PullFile[] => {
+    const range = `${base}...${head}`;
+    const out = git(["diff", "--name-status", range], remoteDir);
+    return out
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [st, filename] = line.split("\t") as [string, string];
+        const [adds, dels] = git(["diff", "--numstat", range, "--", filename], remoteDir).split("\t");
+        const patch = git(["diff", range, "--", filename], remoteDir);
+        const additions = Number(adds) || 0;
+        const deletions = Number(dels) || 0;
+        return {
+          sha: head,
+          filename,
+          status: st === "A" ? "added" : st === "D" ? "removed" : "modified",
+          additions,
+          deletions,
+          changes: additions + deletions,
+          patch: patch.slice(patch.indexOf("@@")),
+        } satisfies PullFile;
+      });
+  };
+  github.setCompareResolver((base, head) => {
+    try {
+      return diffFiles(base, head);
+    } catch {
+      return []; // an unknown ref: answer "identical" rather than crash the fake
+    }
+  });
+  const setPullRef = (prNumber: number, sha: string) => {
+    git(["update-ref", `refs/pull/${prNumber}/head`, sha], remoteDir);
+  };
+  const mainSha = () => git(["rev-parse", "main"], remoteDir);
+
+  const deliverWebhook: Harness["deliverWebhook"] = async (event, payload) => {
+    const body = JSON.stringify(payload);
+    const sig = `sha256=${createHmac("sha256", WEBHOOK_SECRET).update(body).digest("hex")}`;
+    const res = await fetch(`${base()}/webhooks/github`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": event,
+        "x-github-delivery": randomUUID(),
+        "x-hub-signature-256": sig,
+      },
+      body,
+    });
+    return { status: res.status, body: await res.json().catch(() => undefined) };
+  };
+
+  let adminToken: string | undefined;
+  const adminFetch = async (path: string, init?: RequestInit): Promise<unknown> => {
+    if (!adminToken) {
+      const res = await fetch(`${base()}/admin/api/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password: ADMIN_PASSWORD }),
+      });
+      if (!res.ok) throw new Error(`admin login failed: ${res.status} ${await res.text()}`);
+      adminToken = ((await res.json()) as { token: string }).token;
+    }
+    const res = await fetch(`${base()}/admin/api${path}`, {
+      ...init,
+      headers: { "content-type": "application/json", authorization: `Bearer ${adminToken}`, ...(init?.headers ?? {}) },
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`admin ${init?.method ?? "GET"} ${path} → ${res.status}: ${text}`);
+    return text ? JSON.parse(text) : undefined;
+  };
+  const admin: AdminClient = {
+    approvals: async () => {
+      const out = (await adminFetch("/approvals")) as unknown;
+      const list = Array.isArray(out) ? out : ((out as { approvals?: unknown[] })?.approvals ?? []);
+      return list as Array<{ id: string; gate: string; status: string; workflowRunId: string }>;
+    },
+    respond: async (id, decision, reason) =>
+      (await adminFetch(`/approvals/${encodeURIComponent(id)}/respond`, {
+        method: "POST",
+        body: JSON.stringify({ decision, ...(reason ? { reason } : {}) }),
+      })) as { status: string; resume?: string },
+  };
+
+  const runs = async (): Promise<WorkflowRun[]> =>
+    (await server.db.runs.listRecent(500)).slice().sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+
+  const waitForRun: Harness["waitForRun"] = async (pick, o) => {
+    const deadline = Date.now() + (o?.timeoutMs ?? 120_000);
+    for (;;) {
+      const hit = pick(await runs());
+      if (hit) return hit;
+      if (Date.now() > deadline) {
+        const seen = (await runs()).map((r) => `${r.workflowName}:${r.status}@${r.currentPhase}`).join(", ");
+        throw new Error(`timed out waiting for ${o?.label ?? "run"} (runs: ${seen || "none"})`);
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  };
+
+  const trace = async (): Promise<History> => {
+    const out: TraceRun[] = [];
+    for (const run of await runs()) {
+      const execs = await server.db.executions.getExecutionsForWorkflowRun(run.id, run.triggerId, run.workflowName);
+      const approvals = await server.db.approvals.listForWorkflow(run.id);
+      out.push({
+        workflow: run.workflowName,
+        status: run.status,
+        executions: execs
+          .filter((e) => e.stopReason !== "skipped")
+          .map((e) => ({ skill: e.skill, success: e.success ?? null })),
+        skipped: execs
+          .filter((e) => e.stopReason === "skipped")
+          .map((e) => e.skill)
+          .sort(),
+        phases: run.phaseHistory.map((p) => ({ phase: p.phase, success: p.success })),
+        approvals: approvals.map((a) => ({ gate: a.gate, status: a.status })),
+      });
+    }
+    return {
+      scenario: opts.scenario,
+      runs: out,
+      // App token exchanges are auth plumbing (their count tracks Octokit
+      // caching, not behaviour), and in-place comment edits are the status
+      // checklist re-rendering (their count and interleaving are timing) — the
+      // baseline is every other repo-facing write, in order.
+      github: github.calls
+        .filter((c) => !c.path.startsWith("/app/"))
+        .filter((c) => !(c.method === "PATCH" && /\/issues\/comments\/\d+$/.test(c.path)))
+        .map((c) => `${c.method} ${c.path.replace(/\/\d{3,}(?=\/|$)/g, "/:id")}`),
+    };
+  };
+
+  const recordHistory = async (): Promise<History> => {
+    const history = await trace();
+    mkdirSync(HISTORIES_DIR, { recursive: true });
+    writeFileSync(join(HISTORIES_DIR, `${opts.scenario}.json`), JSON.stringify(history, null, 2) + "\n");
+    return history;
+  };
+
+  let stopped = false;
+  const stop = async () => {
+    if (stopped) return;
+    stopped = true;
+    await server.close().catch(() => {});
+    await github.close();
+    await new Promise<void>((r) => helper.server.close(() => r()));
+    resetRuntimeConfigForTests();
+    for (const [k, v] of savedEnv) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    if (!process.env.E2E_KEEP_ROOT) rmSync(root, { recursive: true, force: true });
+  };
+
+  return {
+    root,
+    owner,
+    repo,
+    fullName,
+    github,
+    helperLlmCalls,
+    get server() {
+      return server;
+    },
+    get db() {
+      return server.db;
+    },
+    remoteDir,
+    git,
+    pushCommit,
+    setPullRef,
+    diffFiles,
+    mainSha,
+    deliverWebhook,
+    restartServer: async () => {
+      await server.close();
+      adminToken = undefined;
+      server = await boot();
+    },
+    admin,
+    waitForRun,
+    runs,
+    trace,
+    recordHistory,
+    stop,
+  };
+}
+
+async function startHelperLlm(
+  respond: HelperLlmResponder,
+  calls: HelperLlmCall[],
+): Promise<{ url: string; server: Server }> {
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          model: string;
+          stream?: boolean;
+          messages: { role: string; content: string | Array<{ type: string; text?: string }> }[];
+        };
+        // pi-ai sends content as a string or as text parts.
+        const text = (c: string | Array<{ type: string; text?: string }>) =>
+          typeof c === "string" ? c : c.map((p) => p.text ?? "").join("");
+        const of = (role: string) => body.messages.filter((m) => m.role === role).map((m) => text(m.content)).join("\n");
+        const system = [of("system"), of("developer")].filter(Boolean).join("\n");
+        const user = of("user");
+        const reply = respond({ model: body.model, system, user });
+        calls.push({ model: body.model, system, user, reply });
+        if (body.stream) {
+          // pi-ai's `completeSimple` (the review survey) streams, and treats a
+          // stream with no finish_reason as a failed call.
+          const usage = { prompt_tokens: Math.ceil((system.length + user.length) / 4), completion_tokens: Math.ceil(reply.length / 4) };
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: "assistant", content: reply } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage })}\n\n`);
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: reply } }] }));
+      } catch (err) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: (err as Error).message }));
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  const { port } = server.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${port}`, server };
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+function deepMerge(a: Record<string, unknown>, b: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...a };
+  for (const [k, v] of Object.entries(b)) {
+    out[k] = isPlainObject(v) && isPlainObject(out[k]) ? deepMerge(out[k] as Record<string, unknown>, v) : v;
+  }
+  return out;
+}

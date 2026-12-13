@@ -124,9 +124,11 @@ claude.ai subscription tokens. A gateway that injects the token into Claude
 Code's requests is exactly that kind of intermediary, and the account at risk
 is the operator's own, everyday one.
 
-So the token stays with the Claude Code process, as `CLAUDE_CODE_OAUTH_TOKEN`
-in the env of the sandbox that runs a Claude phase, and nowhere else. The
-risk is contained instead:
+So the token stays with the Claude Code process, and nowhere else. Like every
+model credential, it is resolved per turn and handed only to the process that
+starts the Claude session (a bare `docker exec -e CLAUDE_CODE_OAUTH_TOKEN`, the
+value never in an argv). The container's own env never holds it. The risk is
+contained instead:
 
 - **No other credentials in that sandbox.** The phase's env drops every GitHub
   token, provider key, gateway setting and Last Light variable. The host still

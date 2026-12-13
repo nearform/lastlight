@@ -298,7 +298,7 @@ describe("pr-fix — the per-attempt policy reaches a real run", () => {
       makeConfig(),
       {
         onRunStart: async (id: string) => { runId = id; },
-        // The REAL harvest, wired exactly as `src/index.ts` wires it. The
+        // The REAL harvest, wired exactly as `src/server.ts` wires it. The
         // `fix` phase's `skip_if` reads `scratch.fixMarkers.diagnosis.class`,
         // so a test that omitted this would drive a workflow whose guard can
         // never match — and would have gone green while asserting nothing.

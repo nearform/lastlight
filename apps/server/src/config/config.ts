@@ -17,12 +17,16 @@ import {
   type PgDriver,
 } from "lastlight-shared/database-url";
 import {
+  OAUTH_PROVIDERS,
   providerOverridesFromEnv,
   type ProviderOverride,
   type ProviderOverrides,
 } from "lastlight-shared/providers";
 import { parseClaudeCodeConfig, type ClaudeCodeConfig } from "../engine/claude-code/model-ref.js";
 import { installProviderOverrides } from "./provider-registry.js";
+import { registerSecretsFromEnv } from "../security/secret-redaction.js";
+import { normalizeDurableConfig, type DurableConfig } from "../storage/blob-config.js";
+import { S3_CREDENTIAL_ENV } from "../storage/s3-blob-store.js";
 import { HOST_READABLE_WORKSPACE } from "../workflows/handlers/host-repo-dir.js";
 import type { SandboxBackend, BuildAssetsLocation, OtelConfig } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
@@ -248,6 +252,8 @@ export interface LastLightConfig {
    * anything.
    */
   database: { url?: string; driver?: PgDriver; poolMax?: number };
+  /** The durable-workflow `BlobStore` and retention (`src/storage/blob-config.ts`). */
+  durable: DurableConfig;
   overlayDir?: string;
   builtInRoot: string;
   stateDir: string;
@@ -321,6 +327,13 @@ export interface LastLightConfig {
      * old single-installation behaviour rather than to none.
      */
     installationId?: string;
+    /**
+     * TEST-ONLY: the GitHub REST base URL every App-authenticated client talks
+     * to. Never read from env or config files — only `startServer`'s
+     * `testing.githubApiBaseUrl` sets it (the e2e harness's fake GitHub). Unset
+     * → `api.github.com`.
+     */
+    baseUrl?: string;
   };
   /**
    * Fallback GitHub auth: a raw Personal Access Token, used ONLY when no GitHub
@@ -351,7 +364,7 @@ export interface LastLightConfig {
   publicUrl?: string;
   /**
    * `review.postsCheck`, flattened. Predates the `review:` block below and is
-   * still what `src/index.ts` hands the dispatcher; kept as the same value read
+   * still what `src/server.ts` hands the dispatcher; kept as the same value read
    * two ways rather than a second source of truth.
    */
   reviewPostsCheck: boolean;
@@ -1137,9 +1150,20 @@ export function loadConfig(): LastLightConfig {
   // resolved registry rather than the shipped constants, so a deployment can
   // point any provider at its own gateway. Throws on a malformed override:
   // booting anyway would quietly send the traffic to the vendor instead.
-  installProviderOverrides(fileCfg.providers, {
+  const registry = installProviderOverrides(fileCfg.providers, {
     allowInsecure: parseBool(process.env.LASTLIGHT_ALLOW_INSECURE_PROVIDER_URLS),
   });
+  // Every model credential this deployment holds is masked in logs and
+  // transcripts from boot, not only once a run first uses it.
+  registerSecretsFromEnv(process.env, [
+    ...registry.envKeys,
+    ...OAUTH_PROVIDERS.flatMap((p) => (p.sandboxEnvVar ? [p.sandboxEnvVar] : [])),
+    "TAVILY_API_KEY",
+    "BRAVE_SEARCH_API_KEY",
+    "EXA_API_KEY",
+    // The S3 BlobStore's credentials (env-only by design; see s3-blob-store.ts).
+    ...Object.values(S3_CREDENTIAL_ENV),
+  ]);
   const variants = fileCfg.variants;
   const sandbox = fileCfg.sandbox.backend;
   assertSandboxGatewaySupported(fileCfg.providers, sandbox);
@@ -1269,6 +1293,7 @@ export function loadConfig(): LastLightConfig {
     sessionsDir: resolve(process.env.LASTLIGHT_SESSIONS_DIR || join(stateDir, "agent-sessions")),
     dbPath: process.env.DB_PATH || join(stateDir, "lastlight.db"),
     database: { ...fileCfg.database },
+    durable: fileCfg.durable,
     builtInRoot,
     overlayDir,
     model,
@@ -1343,6 +1368,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   buildAssets: BuildAssetsLocation;
   claudeCode: ClaudeCodeConfig;
   database: { url?: string; driver?: PgDriver; poolMax?: number };
+  durable: DurableConfig;
   deploy: { version: string | null };
   approval: Record<string, boolean>;
   bootstrapLabel: string;
@@ -1870,6 +1896,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     buildAssets,
     claudeCode: parseClaudeCodeConfig(raw.claudeCode),
     database: { url: databaseUrl, driver: databaseDriver, poolMax: databasePoolMax },
+    durable: normalizeDurableConfig(raw.durable),
     deploy: { version: deployVersion },
     approval,
     bootstrapLabel,
