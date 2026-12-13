@@ -126,6 +126,7 @@ export function gitSandboxAccessForWorkflow(
   runId?: string,
   baseBranch?: string,
   headFetchRef?: string,
+  runBranch?: string,
 ): GitSandboxAccess {
   const profile = gitAccessProfileForWorkflow(workflowName);
   return {
@@ -145,6 +146,7 @@ export function gitSandboxAccessForWorkflow(
     // A fork PR's head is fetched by `refs/pull/<N>/head` — its branch is not
     // on origin (set at dispatch, see `src/server.ts`).
     headFetchRef,
+    runBranch,
     runId,
     // Read-only workflows never need git history — clone at --depth 1. Only
     // the code-pushing profiles (build / pr-fix / security-feedback) keep the
@@ -440,6 +442,7 @@ async function runWorkflowBody(
     workflowId,
     baseBranch,
     headFetchRef,
+    typeof ctx.branch === "string" && ctx.branch ? ctx.branch : undefined,
   );
   const notify = callbacks.postComment || (async () => {});
   const reporter = callbacks.reporter;

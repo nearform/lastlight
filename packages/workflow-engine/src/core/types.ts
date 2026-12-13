@@ -383,6 +383,11 @@ export interface GitSandboxAccess {
    */
   runId?: string;
   /**
+   * The branch this run owns: the `branch` stored on its row at creation. The
+   * only branch the host may publish a `claude-code` phase's notes to.
+   */
+  runBranch?: string;
+  /**
    * Clone shallowly (`--depth 1 --single-branch`). Set for read-only
    * workflows that never need history.
    */

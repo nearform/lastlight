@@ -9,6 +9,9 @@
 export const CLAUDE_CODE_PREFIX = "claude-code/";
 
 export const CLAUDE_CODE_NEEDS_DOCKER = "claude-code models need sandbox: docker";
+/** A fan-out runs its branches in one shared sandbox; Claude Code sessions there would collide. */
+export const CLAUDE_CODE_NOT_SHARED =
+  "claude-code is not supported inside a fan-out phase: its branches share one sandbox, and Claude Code sessions there would collide. Use another model for the fan-out's branches";
 export const CLAUDE_CODE_NOT_INSTALLED =
   "claude-code models need a sandbox image built with the Claude Code CLI " +
   "(LASTLIGHT_INSTALL_CLAUDE_CODE=true, then `lastlight server update --local`); the published images never include it";
@@ -41,6 +44,26 @@ export function claudeCodeModelId(model: string): string {
   return id;
 }
 
+/**
+ * Logged once at boot when any role runs on `claude-code/`. The runtime spends
+ * the operator's own subscription on whatever the repos' issues and PRs say,
+ * with permissions bypassed and nobody watching, so it is for one operator's
+ * own machine and repos only. See docs/claude-code-runtime.md.
+ */
+export const CLAUDE_CODE_LOCAL_ONLY_WARNING =
+  "A role runs on claude-code/: this runtime is for a single operator on their own machine and their own repos. " +
+  "Do not use it on a shared or multi-user deployment, or on repos where people you do not trust can open issues " +
+  "or PRs: their text drives a session that holds your subscription token. See docs/claude-code-runtime.md";
+
+/**
+ * How many times one run may wait out a usage limit before it fails instead.
+ * A real limit resets within the subscription's window, so a run that keeps
+ * hitting one is more likely fed a fake limit line than unlucky. A restart
+ * starts a fresh count.
+ */
+export const MAX_USAGE_LIMIT_REQUEUES = 3;
+
+/** True when any model role resolves to the `claude-code/` runtime. */
 export function claudeCodeConfigured(models: Record<string, string | undefined>): boolean {
   return Object.values(models).some(isClaudeCodeModel);
 }

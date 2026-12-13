@@ -42,7 +42,8 @@ export function isNotesDir(dir: string): boolean {
 
 export interface NotesGitHub {
   getBranchTip(owner: string, repo: string, branch: string): Promise<string | null>;
-  getDefaultBranchTip(owner: string, repo: string): Promise<string>;
+  /** The repo's default branch: its name (never a notes target) and its tip (where a missing branch starts). */
+  getDefaultBranch(owner: string, repo: string): Promise<{ name: string; tip: string }>;
   createBranchAt(owner: string, repo: string, branch: string, sha: string): Promise<unknown>;
   publishSignedCommit(opts: {
     owner: string;
@@ -196,9 +197,16 @@ export async function publishClaudeNotes(opts: {
   if (secret) throw new NotesSecretError(secret.path);
 
   const { gh, owner, repo, branch } = opts;
+  // Never the default branch, whatever the caller passed: notes belong on the
+  // run's own branch, and an overlay workflow with repo-write on a PR whose
+  // head is the default branch must not turn into a commit to it.
+  const defaults = await gh.getDefaultBranch(owner, repo);
+  if (defaults.name.toLowerCase() === branch.toLowerCase()) {
+    throw new Error(`refusing to publish notes to ${branch}: it is the repo's default branch`);
+  }
   let tip = await gh.getBranchTip(owner, repo, branch);
   if (tip === null) {
-    tip = await gh.getDefaultBranchTip(owner, repo);
+    tip = defaults.tip;
     await gh.createBranchAt(owner, repo, branch, tip);
   }
   const commit = await gh.publishSignedCommit({

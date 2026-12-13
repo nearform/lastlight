@@ -19,9 +19,9 @@ function fakeGh(tip: string | null = "tip-sha"): NotesGitHub & { calls: string[]
       calls.push("getBranchTip");
       return tip;
     }),
-    getDefaultBranchTip: vi.fn(async () => {
-      calls.push("getDefaultBranchTip");
-      return "default-sha";
+    getDefaultBranch: vi.fn(async () => {
+      calls.push("getDefaultBranch");
+      return { name: "main", tip: "default-sha" };
     }),
     createBranchAt: vi.fn(async () => {
       calls.push("createBranchAt");
@@ -136,9 +136,18 @@ describe("publishClaudeNotes", () => {
     writeFileSync(join(ws, ".lastlight", "issue-7", "architect-plan.md"), "# Plan");
     const gh = fakeGh(null);
     await publishClaudeNotes({ ...base, gh, workspace: ws });
-    expect(gh.calls).toEqual(["getBranchTip", "getDefaultBranchTip", "createBranchAt", "publishSignedCommit"]);
+    expect(gh.calls).toEqual(["getDefaultBranch", "getBranchTip", "createBranchAt", "publishSignedCommit"]);
     expect(gh.createBranchAt).toHaveBeenCalledWith("acme", "widget", "lastlight/7-x", "default-sha");
     expect(vi.mocked(gh.publishSignedCommit).mock.calls[0]![0].expectedHeadOid).toBe("default-sha");
+  });
+
+  it("refuses the default branch, in any case, and publishes nothing", async () => {
+    const ws = workspace();
+    writeFileSync(join(ws, ".lastlight", "issue-7", "architect-plan.md"), "# Plan");
+    const gh = fakeGh();
+    await expect(publishClaudeNotes({ ...base, gh, workspace: ws, branch: "Main" })).rejects.toThrow("default branch");
+    expect(gh.publishSignedCommit).not.toHaveBeenCalled();
+    expect(gh.createBranchAt).not.toHaveBeenCalled();
   });
 
   it("publishes nothing for an empty dir", async () => {

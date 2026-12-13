@@ -5,7 +5,8 @@
  * phase, the Anthropic API as its only extra egress); this catches the
  * accidental case — a session that echoed its env into a note or a file —
  * before Last Light publishes anything. It cannot catch a deliberately
- * disguised token.
+ * disguised token: hex, line-wrapped base64, a token split over two lines and
+ * the like all get past it.
  *
  * The workspace is read on the host as plain files: no `git`, no link ever
  * followed, `.git` and `node_modules` skipped. No publish path reads `.git`
@@ -48,8 +49,11 @@ export function findTokenLeak(token: string, sources: { name: string; text: stri
 /**
  * Workspace-relative paths of regular files holding the token. Files are read
  * in chunks (overlapping by a needle's length), so size never hides a hit.
- * `incomplete` is true when the file cap or the byte budget stopped the walk: the caller must
- * treat that as "not known clean", never as clean. Asynchronous, so a large
+ * `incomplete` is true when the file cap or the byte budget stopped the walk,
+ * or when a directory or file could not be read, for any reason (a file that
+ * vanished mid-walk included): the caller must treat that as "not known
+ * clean", never as clean. A session
+ * cannot hide a file from the scan by making it unreadable to the harness. Asynchronous, so a large
  * workspace never blocks the harness's event loop.
  */
 export async function scanTreeForToken(
@@ -65,12 +69,14 @@ export async function scanTreeForToken(
   const hits: string[] = [];
   const stack = [root];
   let seen = 0;
+  let incomplete = false;
   while (stack.length > 0) {
     const dir = stack.pop()!;
     let names: string[];
     try {
       names = await readdir(dir);
     } catch {
+      incomplete = true;
       continue;
     }
     for (const name of names) {
@@ -79,6 +85,7 @@ export async function scanTreeForToken(
       try {
         st = await lstat(abs);
       } catch {
+        incomplete = true;
         continue;
       }
       if (st.isDirectory()) {
@@ -89,32 +96,34 @@ export async function scanTreeForToken(
       if (++seen > maxFiles) return { hits, incomplete: true };
       budget -= st.size;
       if (budget < 0) return { hits, incomplete: true };
-      if (await fileHolds(abs, ns, overlap)) hits.push(relative(root, abs));
+      const found = await fileHolds(abs, ns, overlap);
+      if (found === "hit") hits.push(relative(root, abs));
+      else if (found === "unreadable") incomplete = true;
     }
   }
-  return { hits, incomplete: false };
+  return { hits, incomplete };
 }
 
-async function fileHolds(abs: string, ns: Buffer[], overlap: number): Promise<boolean> {
+async function fileHolds(abs: string, ns: Buffer[], overlap: number): Promise<"hit" | "clean" | "unreadable"> {
   let fh;
   try {
     fh = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch {
-    return false;
+    return "unreadable";
   }
   try {
     const buf = Buffer.alloc(CHUNK_BYTES + overlap);
     let kept = 0;
     for (;;) {
       const { bytesRead: n } = await fh.read(buf, kept, CHUNK_BYTES, null);
-      if (n <= 0) return false;
+      if (n <= 0) return "clean";
       const view = buf.subarray(0, kept + n);
-      if (ns.some((needle) => view.includes(needle))) return true;
+      if (ns.some((needle) => view.includes(needle))) return "hit";
       kept = Math.min(overlap, view.length);
       view.copy(buf, 0, view.length - kept);
     }
   } catch {
-    return false;
+    return "unreadable";
   } finally {
     await fh.close();
   }

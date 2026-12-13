@@ -1065,6 +1065,46 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
     });
 
+    describe("requeueForUsageLimit — capped usage-limit waits", () => {
+      it("requeues up to the cap, counting in context, then answers capped and leaves the run running", async () => {
+        const id = "run-ul-1";
+        await db.runs.createRun({
+          id, workflowName: "build", triggerId: "tul1", owner: "o", repo: "r",
+          issueNumber: 1, currentPhase: "phase_0", status: "running",
+          startedAt: new Date().toISOString(), context: { keep: "me" },
+        } as any);
+        const at = "2026-11-04T15:00:00.000Z";
+        for (let i = 1; i <= 2; i++) {
+          expect(await db.runs.requeueForUsageLimit(id, at, 2)).toBe("requeued");
+          const queued = (await db.runs.getRun(id))!;
+          expect(queued.status).toBe("queued");
+          expect(queued.notBefore).toBe(at);
+          expect(queued.context).toMatchObject({ keep: "me", usageLimitRequeues: i });
+          expect(await db.runs.admitRun(id)).toBe(1);
+        }
+        expect(await db.runs.requeueForUsageLimit(id, at, 2)).toBe("capped");
+        expect((await db.runs.getRun(id))!.status).toBe("running");
+      });
+
+      it("answers lost when the run is no longer running, and a restart resets the count", async () => {
+        const id = "run-ul-2";
+        await db.runs.createRun({
+          id, workflowName: "build", triggerId: "tul2", owner: "o", repo: "r",
+          issueNumber: 2, currentPhase: "phase_0", status: "running",
+          startedAt: new Date().toISOString(),
+        } as any);
+        const at = "2026-11-04T15:00:00.000Z";
+        expect(await db.runs.requeueForUsageLimit(id, at, 1)).toBe("requeued");
+        expect(await db.runs.requeueForUsageLimit(id, at, 5)).toBe("lost"); // queued, not running
+        expect(await db.runs.admitRun(id)).toBe(1);
+        expect(await db.runs.requeueForUsageLimit(id, at, 1)).toBe("capped");
+        await db.runs.finishRun(id, "failed");
+        expect(await db.runs.restartRun(id)).toBe(1);
+        expect((await db.runs.getRun(id))!.context).not.toHaveProperty("usageLimitRequeues");
+        expect(await db.runs.requeueForUsageLimit(id, at, 1)).toBe("requeued");
+      });
+    });
+
     describe("requeueRunning with notBefore — a run waiting for a usage reset", () => {
       it("stores not_before on the requeue and clears it on the next admit", async () => {
         const id = "run-nb-1";

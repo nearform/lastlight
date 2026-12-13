@@ -55,6 +55,7 @@ import {
   CLAUDE_CODE_NOT_INSTALLED,
   claudeCodeModelId,
   isClaudeCodeModel,
+  CLAUDE_CODE_NOT_SHARED,
 } from "../claude-code/model-ref.js";
 import { runClaudeCodeSession, type ClaudeCodeExecPort, type ClaudeCodeOutcome } from "../claude-code/session.js";
 import { findTokenLeak, redactInSandbox, scanTreeForToken, scrubToken } from "../claude-code/leak-scan.js";
@@ -376,6 +377,12 @@ export interface AgentTurnOpts {
    * provision it shares with five siblings belongs to none of them.
    */
   startTime?: number;
+  /**
+   * The turn runs in a sandbox session shared with other turns (a fan-out).
+   * A `claude-code` turn is refused there: every Claude session in one sandbox
+   * would share the fixed tmux session, the done marker and the cleanup kill.
+   */
+  shared?: boolean;
 }
 
 /**
@@ -409,6 +416,9 @@ export async function runAgentIn(
   const profile = access ? AGENTIC_PROFILE_FOR[access.profile] : undefined;
   const sessionsDir = resolveSessionsDir(config);
   const claudeCode = isClaudeCodeModel(model);
+  if (claudeCode && opts.shared) {
+    return { success: false, output: "", turns: 0, durationMs: 0, stopReason: "error_fatal", error: CLAUDE_CODE_NOT_SHARED };
+  }
   if (claudeCode) {
     const refusal = claudeCodeRefusal(sandbox, prompt, config.telemetry?.phaseName);
     if (refusal) return { success: false, output: "", turns: 0, durationMs: 0, stopReason: "error_fatal", error: refusal };
@@ -759,8 +769,11 @@ function claudePendingSyncPath(ctx: SandboxRunContext): string {
  * tip. Before the next agentic-pi phase starts, move the pointer forward,
  * inside THAT phase's sandbox (which holds the GitHub credential anyway; the
  * Claude sandbox never does, and the host never runs git in a sandbox-written
- * tree). Only a fast-forward on the checked-out branch: `reset --mixed`
- * leaves every file as it is. Best effort, once: a failed sync leaves the
+ * tree). First onto the notes commit with `reset --mixed`, which leaves every
+ * file as it is (the tree already holds those notes). Then, if the branch has
+ * moved on since (another push after the notes), a `merge --ff-only` onto the
+ * fetched tip, which updates the files those commits changed and refuses
+ * rather than overwrite anything. Best effort, once: a failed sync leaves the
  * phase to recover with the steps `github_publish`'s refusal spells out.
  */
 async function syncOntoClaudeNotes(sandbox: Sandbox, prov: ProvisionResult, ctx: SandboxRunContext): Promise<void> {
@@ -789,7 +802,9 @@ async function syncOntoClaudeNotes(sandbox: Sandbox, prov: ProvisionResult, ctx:
   const git = "git -c core.hooksPath=/dev/null -c core.fsmonitor=false";
   const command =
     `[ "$(${git} rev-parse --abbrev-ref HEAD)" = '${branch}' ] || exit 3; ` +
-    `${git} fetch origin '${branch}' && ${git} merge-base --is-ancestor HEAD ${oid} && ${git} reset --mixed ${oid} >/dev/null`;
+    `${git} fetch origin '${branch}' && ${git} merge-base --is-ancestor HEAD ${oid} && ${git} reset --mixed ${oid} >/dev/null && ` +
+    `{ [ "$(${git} rev-parse FETCH_HEAD)" = '${oid}' ] || ` +
+    `{ ${git} merge-base --is-ancestor ${oid} FETCH_HEAD && ${git} merge --ff-only --quiet FETCH_HEAD; }; }`;
   try {
     const r = await sandbox.runCommand(ctx.taskId, command, {
       cwd: prov.agentCwd,
@@ -890,7 +905,7 @@ function assistantText(e: SandboxEvent): string {
 /**
  * Check what this phase would hand on for the token: its final answer, and
  * every file in the workspace. Files that hold it are redacted from inside the
- * sandbox. A walk the file cap cut short fails closed. Returns the phase's
+ * sandbox. A walk the file cap cut short, or that met an unreadable entry, fails closed. Returns the phase's
  * error message, or null when clean.
  */
 async function claudeCodeLeaks(
@@ -913,7 +928,7 @@ async function claudeCodeLeaks(
     return `The Claude Code phase's output contained the Claude token (in ${where}); it was redacted and nothing was published`;
   }
   if (incomplete) {
-    return "The Claude Code phase's workspace is too large to check for the Claude token; nothing was published";
+    return "The Claude Code phase's workspace could not be fully checked for the Claude token (too large, or a file or directory the harness could not read); nothing was published";
   }
   return null;
 }
@@ -947,17 +962,29 @@ async function publishClaudeNotesFor(
           error: "The Claude Code phase wrote notes but this run has no branch or GitHub token to publish them with",
         };
   }
+  // Only the run's own branch (the one stored on its row at creation), and only
+  // a branch Last Light made itself (`lastlight/…`). A PR run's stored branch is
+  // the PR's head, which can be anyone's branch: notes never go there. A fork
+  // PR (its head fetched by `headFetchRef`) is refused outright, whatever its
+  // branch is called: a fork can name its branch `lastlight/…` too. A same-repo
+  // branch of that name needs push access to the repo already.
+  if (access.headFetchRef || !access.runBranch || access.runBranch !== branch || !branch.startsWith("lastlight/")) {
+    return {
+      stopReason: "error_publish",
+      error: `Publishing the Claude Code phase's notes failed: ${branch} is not a branch this run made`,
+    };
+  }
   const token = ctx.hostGitToken;
   const client = new GitHubClient({ getToken: async () => token, expiresAt: null, canRefresh: false });
   try {
     const out = await publishClaudeNotes({
       gh: {
         getBranchTip: (o, r, b) => client.getBranchTip(o, r, b),
-        getDefaultBranchTip: async (o, r) => {
+        getDefaultBranch: async (o, r) => {
           const repo = await client.getRepository(o, r);
           const tip = await client.getBranchTip(o, r, repo.default_branch);
           if (!tip) throw new Error(`default branch ${repo.default_branch} of ${o}/${r} has no tip`);
-          return tip;
+          return { name: repo.default_branch, tip };
         },
         createBranchAt: (o, r, b, sha) => client.createBranchAt(o, r, b, sha),
         publishSignedCommit: (c) => client.publishSignedCommit({ ...c, additions: c.additions.map((a) => ({ ...a, status: "M" as const })) }),
@@ -1489,7 +1516,7 @@ export async function withSandboxSession<T>(
               signal: opts?.signal ?? ctx.signal,
               agentTimeoutSeconds: opts?.timeoutSeconds ?? ctx.agentTimeoutSeconds,
             },
-            { span: opts?.span },
+            { span: opts?.span, shared: true },
           ),
         runCommand: (spec, config, opts) =>
           runCommandIn(

@@ -282,6 +282,8 @@ interface QueueOpts {
   notBefore?: string | null;
   priority?: number;
   wake?: RunWake;
+  /** The run's whole context, written in the same statement as the requeue. */
+  context?: Record<string, unknown>;
 }
 
 /** A non-agent phase marker folded into an atomic lifecycle op. */
@@ -1482,6 +1484,7 @@ export class WorkflowRunStore {
     const now = new Date().toISOString();
     const context = await this.readContext(id);
     delete context.error;
+    delete context.usageLimitRequeues; // a person chose to retry: a fresh allowance of usage-limit waits
     const restart = {
       status: "running" as const,
       finishedAt: null,
@@ -1539,7 +1542,7 @@ export class WorkflowRunStore {
   ): Promise<number> {
     const { workflowRuns } = this.t;
     const now = new Date().toISOString();
-    const { notBefore, priority, wake } = opts;
+    const { notBefore, priority, wake, context } = opts;
     const result = await dbc
       .update(workflowRuns)
       .set({
@@ -1549,6 +1552,7 @@ export class WorkflowRunStore {
         ...(notBefore !== undefined ? { notBefore } : {}),
         ...(priority !== undefined ? { admitPriority: priority } : {}),
         ...(wake !== undefined ? { wakeSignal: wake.signal, wakeData: wake.data ?? null } : {}),
+        ...(context !== undefined ? { context } : {}),
       })
       .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, fromStatus), ownedRunSql(this.t)));
     return changes(result);
@@ -1578,6 +1582,26 @@ export class WorkflowRunStore {
    */
   async requeueRunning(id: string, opts: { notBefore?: string } = {}): Promise<number> {
     return this.markQueued(id, "running", this.client, { notBefore: opts.notBefore ?? null });
+  }
+
+  /**
+   * A usage-limit requeue (#497), capped per run: `running` → `queued` until
+   * `notBefore`, counting the wait in `context.usageLimitRequeues` in the same
+   * write. Past `max` waits it requeues nothing and answers `capped`, so the
+   * caller fails the run instead: the signal comes from a transcript the
+   * session's own tools can write, and an uncapped requeue would let a faked
+   * limit park a run (and comment on it) at every reset for days. A restart
+   * clears the count. `lost` = the run was no longer running.
+   */
+  async requeueForUsageLimit(id: string, notBefore: string, max: number): Promise<"requeued" | "capped" | "lost"> {
+    const context = await this.readContext(id);
+    const waits = typeof context.usageLimitRequeues === "number" ? context.usageLimitRequeues : 0;
+    if (waits >= max) return "capped";
+    const changed = await this.markQueued(id, "running", this.client, {
+      notBefore,
+      context: { ...context, usageLimitRequeues: waits + 1 },
+    });
+    return changed === 1 ? "requeued" : "lost";
   }
 
   /**

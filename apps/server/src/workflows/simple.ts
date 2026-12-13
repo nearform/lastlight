@@ -66,6 +66,7 @@ import {
 import { logger } from "../logging/logger.js";
 import type { StoredNotice } from "../notify/stored-notice.js";
 import { isNotesDir } from "../engine/claude-code/publish-notes.js";
+import { requeueOnBackpressure } from "./backpressure-requeue.js";
 
 const repoConfigLog = logger("repo-config");
 const simpleLog = logger("simple");
@@ -1745,7 +1746,11 @@ async function runSimpleWorkflowBody(
     } else if (result.backpressure) {
       // k8s ResourceQuota rejected a pod-create: requeue, don't fail. The
       // AdmissionController promotes it again as capacity frees (spec/09-sandbox.md (Concurrency)).
-      await db.runs.requeueRunning(workflowId, result.notBefore ? { notBefore: result.notBefore } : {});
+      // A usage-limit wait is capped per run; past the cap the run fails instead.
+      if ((await requeueOnBackpressure(db, workflowId, result.notBefore)) === "capped") {
+        await notify(`\`${workflowName}\` kept hitting its model's usage limit, so it failed instead of waiting again.`);
+        return { success: false, phases: result.phases };
+      }
       await notify(
         result.notBefore
           ? `\`${workflowName}\` hit its model's usage limit — it'll resume automatically after ${result.notBefore}.`
