@@ -298,7 +298,7 @@ export function restoredDispatchContext(stored: Record<string, unknown>): Record
  *
  * Two callers, same machinery:
  *  - `resumeOrphanedWorkflows` — boot recovery of `running` runs after a crash.
- *  - the admin/CLI **retry** path (`config.retryWorkflow` in `src/index.ts`) —
+ *  - the admin/CLI **retry** path (`config.retryWorkflow` in `src/server.ts`) —
  *    a user retrying a `failed` run. The failed phase's ledger row is
  *    `success=0`, so it re-runs while already-succeeded phases skip; context is
  *    reconstructed here from the stored `run.context` + `run.scratch`, which is

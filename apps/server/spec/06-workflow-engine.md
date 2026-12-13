@@ -1450,7 +1450,7 @@ the database stays app-side, behind a port.
 | Until-condition evaluator | `packages/workflow-engine/src/core/loop-eval.ts` |
 | Template engine | `packages/workflow-engine/src/core/templates.ts` |
 | Resume + orphan recovery | `src/workflows/resume.ts` |
-| Terminal-transition stage observer (the pipeline's `on_success` / `on_failure` labels) | `src/engine/stage-observer.ts`, `src/engine/stage-advance.ts`, installed in `src/index.ts` |
+| Terminal-transition stage observer (the pipeline's `on_success` / `on_failure` labels) | `src/engine/stage-observer.ts`, `src/engine/stage-advance.ts`, installed in `src/server.ts` |
 | Concurrency cap + admission | `src/workflows/admission.ts` (cap enforced in `simple.ts`) |
 | Per-repo layer: dispatch-time resolve, persist, restore | `src/workflows/simple.ts` (`resolveRepoRunConfig`, `repoConfigRunRecord`, `restoreRepoRunConfig`) |
 | Per-run asset resolver | `createAssetResolver` / `makeLayer` / `getAssetLayers` in `packages/shared/src/workflow-loader.ts`, wired in `runner.ts` |

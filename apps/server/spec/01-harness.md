@@ -36,7 +36,7 @@ differ.
 
 1. **Config + pre-flight** — load env, validate. Exit `78` on missing
    GitHub App PEM or malformed config so process supervisors back off
-   instead of looping. (`src/index.ts:60–66`, validator at `30–58`.)
+   instead of looping. (`src/server.ts:60–66`, validator at `30–58`.)
 2. **Orphaned sandbox cleanup** — kill any sandbox containers / VMs left
    behind by a prior crash. (`75`.)
 3. **State directory** — `mkdir -p` `logs/`, `sandboxes/`, `agent-sessions/`,
@@ -184,7 +184,7 @@ differ.
 
 ## Current implementation
 
-Single file: `src/index.ts`. The dispatch table and routing branches live
+Single file: `src/server.ts`. The dispatch table and routing branches live
 in lines `560–1124`. Boot sequence is lines `60–1184`. Resume callbacks
 that the connectors invoke (approval response → resume, Slack reply →
 explore-reply) are also defined inside this file because they all need

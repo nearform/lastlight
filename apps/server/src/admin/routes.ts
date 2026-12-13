@@ -337,7 +337,7 @@ export interface AdminConfig {
   ) => Promise<"resumed" | "queued" | "inactive" | "unavailable">;
   /**
    * Optional callback to retry a FAILED workflow run, resuming from the phase
-   * that failed with the same context (ledger-driven). Wired in `src/index.ts`;
+   * that failed with the same context (ledger-driven). Wired in `src/server.ts`;
    * absent in environments without the runner (tests, CLI-only), in which case
    * the retry endpoint reports 503.
    */
@@ -350,14 +350,14 @@ export interface AdminConfig {
   cronScheduler?: CronScheduler;
   /**
    * Fire a cron's workflow now (manual trigger — the "Run now" button + `lastlight
-   * cron trigger`). Wired in `src/index.ts` to the same runner the scheduler uses,
+   * cron trigger`). Wired in `src/server.ts` to the same runner the scheduler uses,
    * so it drives the cron's real discovery + fan-out. Absent in environments
    * without the runner (tests, CLI-only) → the trigger endpoint reports 503.
    */
   triggerCron?: (workflow: string, context: Record<string, unknown>) => Promise<void>;
   /**
    * Run a HOST-SIDE cron handler now — the `handler:` half of the same "Run
-   * now" button (`src/cron/handlers.ts`). Wired in `src/index.ts` to the same
+   * now" button (`src/cron/handlers.ts`). Wired in `src/server.ts` to the same
    * registry the scheduler resolves against, so a manual fire and a scheduled
    * tick execute identical code. Absent without the registry → 503, exactly
    * like `triggerCron`.
@@ -373,7 +373,7 @@ export interface AdminConfig {
    */
   github?: GitHubClient | null;
   /**
-   * Dispatch a workflow now. Wired in `src/index.ts` to the same
+   * Dispatch a workflow now. Wired in `src/server.ts` to the same
    * `dispatchWorkflow` every route uses, so a retry's run is indistinguishable
    * from a webhook's. Absent without the runner (tests, CLI-only) → 503.
    */

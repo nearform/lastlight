@@ -145,7 +145,7 @@ export class SlackConnector extends MessagingConnector {
 
   /**
    * Register the hook that routes an approval button click into the app's
-   * dispatcher. Wired in `src/index.ts` (after the dispatch deps exist) to the
+   * dispatcher. Wired in `src/server.ts` (after the dispatch deps exist) to the
    * same `approval-response` resolution path as the `/approve` slash command.
    */
   onApprovalAction(handler: (action: SlackApprovalAction) => Promise<void>): void {

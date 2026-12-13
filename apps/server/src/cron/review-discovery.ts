@@ -3,7 +3,7 @@
  *
  * Finds the open PRs across `repos` that could plausibly want a review, in code
  * (no LLM). The caller fans out one bounded single-PR `pr-review` run per
- * result, with `prNumber` + head ref set (see `src/index.ts`) — the exact shape
+ * result, with `prNumber` + head ref set (see `src/server.ts`) — the exact shape
  * the `pr.opened` webhook produces: a fresh per-repo scoped token, a pre-clone
  * of the PR head, and a real PR number for `post-review` to post to.
  *

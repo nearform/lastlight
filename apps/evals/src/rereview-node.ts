@@ -32,7 +32,7 @@ import { InMemoryStateStore } from "lastlight-workflow-engine/test-support";
 import { anchorDelta, LINE_HASH_CHARS, locateUnit, type PriorReview, type UnitDelta } from "lastlight-code-facts";
 import { deriveReviewLedger, REVIEW_COVERAGE_SCRATCH_KEY, REVIEW_LEDGER_SCRATCH_KEY, type ReviewLedger } from "lastlight-core/evals";
 
-import type { SubmittedReview, ThreadAnchor } from "./fake-github.js";
+import type { SubmittedReview, ThreadAnchor } from "lastlight-shared/test-support";
 import type { PrStateSeed } from "./pr-context.js";
 import { reviewStateOf } from "./rereview.js";
 

@@ -24,8 +24,161 @@
 import { createHash } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { type AddressInfo } from "node:net";
+import { FakeGitData, GraphqlRejection, type CreateCommitOnBranchInput, type FakeGitRemote } from "./fake-git-data.js";
 
-import type { IssueSeed, PullSeed, PullFile } from "./schema.js";
+
+// ── Seed shapes (what a test or eval case declares) ─────────────────────
+
+/** A comment to seed onto an issue in the fake GitHub. */
+export interface IssueCommentSeed {
+  user: string;
+  body: string;
+  /**
+   * A chained case (`rounds`) only: the first round (1-based) that can see this
+   * item. Real discussion happens BETWEEN reviews, so a human review left on
+   * round 2's head must not be visible to round 1 — served from the start, it
+   * hands the earliest round the very findings later rounds are graded on.
+   * Held back until that round starts, then stamped with the fake's clock so it
+   * sorts after the earlier rounds' own reviews. Absent ⇒ round 1 (visible
+   * throughout). Ignored by a single-round case, which sees everything.
+   */
+  from_round?: number;
+}
+
+/** Seed state for one GitHub issue, served by the fake GitHub. */
+export interface IssueSeed {
+  number: number;
+  title: string;
+  body: string;
+  /** Labels already on the issue before the workflow runs. */
+  labels?: string[];
+  comments?: IssueCommentSeed[];
+  user?: string;
+  state?: "open" | "closed";
+}
+
+/** A prior PR-level review to seed (the pr-review skill reads the existing
+ * discussion and must not re-raise resolved threads). */
+export interface ReviewSeed {
+  user: string;
+  body: string;
+  /** APPROVED / CHANGES_REQUESTED / COMMENTED. */
+  state?: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED";
+  /**
+   * The commit this review was submitted against. **Set it whenever the review
+   * predates the PR's head** — without it the review reads as covering the head,
+   * which for a prior APPROVE means "I already approved exactly this tree".
+   *
+   * Measured 2026-08-22: the seed path dropped `commit_id` while the submit path
+   * set it, so every seeded review was served with `commit_id: undefined`.
+   * `prreview__skillspro-1641` seeds our APPROVE of the PREVIOUS head; served
+   * SHA-less, the agent concluded it had already approved this one and submitted
+   * **no review at all** — the case measures re-review behaviour and could not
+   * observe any. Left `undefined` when absent rather than defaulting to the head,
+   * because defaulting to the head is precisely the false claim.
+   */
+  commit_id?: string;
+  /**
+   * A chained case (`rounds`) only: the first round (1-based) that can see this
+   * item. Real discussion happens BETWEEN reviews, so a human review left on
+   * round 2's head must not be visible to round 1 — served from the start, it
+   * hands the earliest round the very findings later rounds are graded on.
+   * Held back until that round starts, then stamped with the fake's clock so it
+   * sorts after the earlier rounds' own reviews. Absent ⇒ round 1 (visible
+   * throughout). Ignored by a single-round case, which sees everything.
+   */
+  from_round?: number;
+}
+
+/** A prior inline review comment to seed (path + line + body). */
+export interface ReviewCommentSeed {
+  user: string;
+  path: string;
+  line?: number;
+  body: string;
+  /** The thread's resolution — GraphQL-only on GitHub (`reviewThreads.isResolved`),
+   * so only the discussion query serves it. Default false. */
+  resolved?: boolean;
+  /**
+   * The commit the comment was made on (GitHub's `original_commit_id`). With
+   * it, the fake computes the thread's `isOutdated` the way a re-review sees
+   * it: the commented line's text no longer exists in the file at the head
+   * being reviewed (best-effort, text-based). Absent ⇒ never outdated.
+   */
+  commit_id?: string;
+  /** Force the thread's `isOutdated` (GraphQL-only), overriding the computed value. */
+  outdated?: boolean;
+  /**
+   * A chained case (`rounds`) only: the first round (1-based) that can see this
+   * item. Real discussion happens BETWEEN reviews, so a human review left on
+   * round 2's head must not be visible to round 1 — served from the start, it
+   * hands the earliest round the very findings later rounds are graded on.
+   * Held back until that round starts, then stamped with the fake's clock so it
+   * sorts after the earlier rounds' own reviews. Absent ⇒ round 1 (visible
+   * throughout). Ignored by a single-round case, which sees everything.
+   */
+  from_round?: number;
+}
+
+/** Seed state for one pull request, served by the fake GitHub for the
+ * `pr-review` tier. The head/base refs + commits also drive the workspace
+ * checkout (see {@link seedWorkspacePrReview}); the `pull_number` lets the seed
+ * fetch the immutable `refs/pull/<n>/head` ref so a squash-merged PR's head
+ * commit is still reachable. */
+export interface PullSeed {
+  number: number;
+  title: string;
+  body: string;
+  base_ref: string;
+  head_ref: string;
+  base_commit: string;
+  head_commit: string;
+  state?: "open" | "closed";
+  user?: string;
+  /**
+   * The PR's changed files. For a tier with a seeded workspace these are
+   * computed from the checkout (`prFilesFromGit`); for a tier without one — the
+   * dependency-merge tier, which never checks anything out — this is how a case
+   * states the diff, and it feeds BOTH `GET /pulls/:n/files` and the patch
+   * `github_get_pull_request_diff` returns.
+   */
+  files?: PullFile[];
+  /**
+   * The issues this PR closes, with their bodies — the FIRST end of every `spec`
+   * obligation (`docs/plans/deterministic-pr-levers.md` §Decisions, D7).
+   *
+   * Content only. The LINKAGE is derived by the fake from the body's closing
+   * keywords, exactly as GitHub's `closingIssuesReferences` does, so a case
+   * states each fact once: `Closes #1586` in the body, issue 1586's text here.
+   * Seeding an issue nothing links to is inert rather than wrong.
+   *
+   * These are real issues fetched with `gh` when the case is authored (the same
+   * source `add-case` uses) — never written by hand, because the spec axis is
+   * graded on whether the agent discharged what was actually asked.
+   */
+  linked_issues?: IssueSeed[];
+  /** Prior PR discussion the skill reads (advance, don't restart). */
+  reviews?: ReviewSeed[];
+  review_comments?: ReviewCommentSeed[];
+  issue_comments?: IssueCommentSeed[];
+}
+
+/** One changed file in a PR, in GitHub's `GET /pulls/:n/files` shape. The fake
+ * GitHub serves these so a review agent that lists a PR's files via the API
+ * (instead of a local `git diff`) gets the real changed set + per-file patch.
+ * Computed from `git diff base..head` in the seeded workspace — see
+ * `prFilesFromGit`. */
+export interface PullFile {
+  sha: string;
+  filename: string;
+  status: "added" | "removed" | "modified";
+  additions: number;
+  deletions: number;
+  changes: number;
+  /** The unified-diff hunks for this file (GitHub's `patch`); absent for binary
+   * files, which carry no textual hunks. */
+  patch?: string;
+}
 
 export interface RecordedCall {
   method: string;
@@ -178,6 +331,19 @@ interface PullRequest {
   autoMerge?: { method: string; enabledAt: string };
 }
 
+export interface CheckRun {
+  id: number;
+  name: string;
+  head_sha: string;
+  status: string;
+  conclusion: string | null;
+  details_url?: string;
+  output?: unknown;
+  app: { slug: string; name: string };
+  started_at: string;
+  completed_at: string | null;
+}
+
 /** How the create-review `event` maps to a review `state`. */
 function eventToState(event: string | undefined): Review["state"] {
   switch (event) {
@@ -288,6 +454,11 @@ export interface FakeGitHub {
    */
   setOutdatedResolver: (resolve: ((anchor: ThreadAnchor) => boolean) | null) => void;
   /**
+   * Serve `GET /compare/:base...:head` from a resolver (a caller with a real
+   * git remote answers it from `git diff`). Unset → the route 404s, as before.
+   */
+  setCompareResolver: (resolve: ((base: string, head: string) => PullFile[]) | null) => void;
+  /**
    * The `GitHubClient.fetchRepoConfigTree` seam — the repo's committed
    * `.lastlight/` subtree, always "from the default branch" (there is only one
    * ref here, which is exactly the production trust rule). Serves whatever
@@ -312,6 +483,14 @@ export interface FakeGitHub {
   /** How many times {@link FakeGitHub.fetchRepoConfigTree} was called — a
    * mechanism signal (>0 proves the harness actually consulted the seam). */
   repoConfigFetches: () => number;
+  /** Check runs created on this repo (e.g. the `last-light/review` projection), in creation order. */
+  checkRuns: () => CheckRun[];
+  /**
+   * The PR's inline review threads as the discussion query serves them: the id
+   * a `resolveReviewThread` mutation takes, the anchor, the first comment's
+   * author, and whether it is resolved.
+   */
+  threads: (prNumber: number) => Array<{ id: string; path: string; line: number | null; author: string; body: string; isResolved: boolean }>;
   /** The merge a run performed on a PR, if it merged one outright. */
   mergeOf: (prNumber: number) => { method: string } | undefined;
   /** The auto-merge a run enabled on a PR, if it took the gated route. */
@@ -353,9 +532,21 @@ export interface FakeGitHubOptions {
    * always was.
    */
   chained?: boolean;
+  /**
+   * A real bare repository behind the git-data routes — branch refs
+   * (`git/ref`, `git/refs`) and GraphQL `createCommitOnBranch` — so an agent
+   * can publish with `github_publish` and fetch back the commit it built (see
+   * `fake-git-data.ts`). Absent ⇒ those routes 404, as before.
+   */
+  gitRemote?: FakeGitRemote;
 }
 
 const NOW = "2026-01-01T00:00:00Z";
+
+/** The one App installation the fake serves (on the seeded owner). */
+export const FAKE_INSTALLATION_ID = 4242;
+/** What `POST /app/installations/:id/access_tokens` hands back. */
+export const FAKE_INSTALLATION_TOKEN = "ghs_fake_installation_token";
 
 export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitHub> {
   const owner = opts.owner;
@@ -405,6 +596,11 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
   let outdatedResolver: ((anchor: ThreadAnchor) => boolean) | null = null;
   // Per-PR index into `submitted` where the current round began.
   const roundFloor = new Map<number, number>();
+  /** Every inline thread on a PR — seeded review comments, then submitted reviews'. One comment per thread. */
+  const inlineOf = (pr: PullRequest): InlineComment[] => [...pr.reviewComments, ...pr.reviews.flatMap((r) => r.comments)];
+  const inlineThreads = (): InlineComment[] => pulls.flatMap(inlineOf);
+  const threadIdOf = (c: InlineComment): string => `PRRT_${c.id}`;
+
   const isOutdated = (c: InlineComment): boolean => {
     if (c.outdated !== undefined) return c.outdated;
     if (!outdatedResolver) return false;
@@ -420,6 +616,9 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
     }
   };
   let reviewSeq = 5000;
+  const checkRuns: CheckRun[] = [];
+  let compareResolver: ((base: string, head: string) => PullFile[]) | null = null;
+  let checkRunSeq = 7000;
 
   // Changed files per PR, served at GET /pulls/:n/files. Populated after seeding
   // via setPullFiles (the diff isn't known when the fake is constructed).
@@ -624,6 +823,7 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
   }
 
   const repoBase = `/repos/${owner}/${repo}`;
+  const gitData = opts.gitRemote ? new FakeGitData(opts.gitRemote, `https://github.com/${owner}/${repo}`, now) : null;
 
   const server = createServer((req, res) => {
     const method = req.method ?? "GET";
@@ -678,7 +878,43 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
     if (method === "POST" && path === "/graphql") {
       const q = String((body as { query?: string } | undefined)?.query ?? "");
       const vars = ((body as { variables?: Record<string, unknown> } | undefined)?.variables ??
-        {}) as { id?: string; mergeMethod?: string; number?: number; first?: number };
+        {}) as {
+        id?: string;
+        mergeMethod?: string;
+        number?: number;
+        first?: number;
+        pageSize?: number;
+        after?: string;
+        input?: { threadId?: string };
+      };
+      // A maintainer resolving (or reopening) a review thread. Thread ids are
+      // `PRRT_<first comment id>`, as served by the discussion query below.
+      // `unresolve` is tested first: its name contains the other's.
+      const resolveOp = q.includes("unresolveReviewThread") ? "unresolveReviewThread" : q.includes("resolveReviewThread") ? "resolveReviewThread" : null;
+      if (resolveOp) {
+        const threadId = String(vars.input?.threadId ?? "");
+        const comment = inlineThreads().find((c) => threadIdOf(c) === threadId);
+        if (!comment) {
+          json(200, { data: { [resolveOp]: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${threadId}'` }] });
+          return true;
+        }
+        comment.resolved = resolveOp === "resolveReviewThread";
+        json(200, { data: { [resolveOp]: { thread: { id: threadId, isResolved: comment.resolved } } } });
+        return true;
+      }
+      if (gitData && q.includes("createCommitOnBranch")) {
+        const input = (vars as { input?: CreateCommitOnBranchInput }).input ?? {};
+        try {
+          json(200, { data: { createCommitOnBranch: { commit: gitData.createCommitOnBranch(input) } } });
+        } catch (err) {
+          if (!(err instanceof GraphqlRejection)) throw err;
+          json(200, {
+            data: { createCommitOnBranch: null },
+            errors: [{ message: err.message, ...(err.type ? { type: err.type } : {}) }],
+          });
+        }
+        return true;
+      }
       if (q.includes("enablePullRequestAutoMerge")) {
         // The node id the client resolved via REST is `PR_<number>` here (see
         // `serializePull`), so the mutation can find the PR the same way.
@@ -747,18 +983,23 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
         const num = Number(vars.number ?? 0);
         const pr = pulls.find((p) => p.number === num);
         const author = (login: string) => ({ __typename: /\[bot\]$/.test(login) ? "Bot" : "User", login: login.replace(/\[bot\]$/, "") });
-        const inline = pr ? [...pr.reviewComments, ...pr.reviews.flatMap((r) => r.comments)] : [];
+        const all = pr ? inlineOf(pr) : [];
+        // Paged like the real connection: `pageSize` per page, the cursor is the
+        // offset of the next thread.
+        const start = Math.max(Number(vars.after ?? 0) || 0, 0);
+        const size = Math.min(Math.max(Number(vars.pageSize ?? all.length) || all.length, 1), 100);
+        const inline = all.slice(start, start + size);
+        const hasNextPage = start + size < all.length;
         json(200, {
           data: {
             repository: {
               pullRequest: pr
                 ? {
                     reviews: { nodes: pr.reviews.map((r) => ({ author: author(r.user.login), state: r.state, body: r.body, submittedAt: r.submitted_at })) },
-                    // One page, like the real read: the fake never holds more
-                    // threads than that page.
                     reviewThreads: {
-                      pageInfo: { hasNextPage: false },
+                      pageInfo: { hasNextPage, endCursor: hasNextPage ? String(start + size) : null },
                       nodes: inline.map((c) => ({
+                        id: threadIdOf(c),
                         path: c.path,
                         line: c.line ?? null,
                         isResolved: c.resolved === true,
@@ -808,6 +1049,41 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
       return false;
     }
 
+    // ── GitHub App auth (the harness's own App path) ────────────────────
+    //
+    // One installation on the seeded owner. The JWT is never verified — the
+    // point is that the server's App code path (installation discovery, the
+    // installation-token exchange, the per-installation repo listing) runs
+    // against the fake unchanged rather than being swapped for a static token.
+    if (method === "GET" && path === "/app/installations") {
+      json(200, [
+        {
+          id: FAKE_INSTALLATION_ID,
+          account: { login: owner, type: "Organization" },
+          repository_selection: "selected",
+          suspended_at: null,
+        },
+      ]);
+      return true;
+    }
+    if (method === "POST" && path === `/app/installations/${FAKE_INSTALLATION_ID}/access_tokens`) {
+      json(201, {
+        token: FAKE_INSTALLATION_TOKEN,
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        permissions: (body as { permissions?: unknown } | undefined)?.permissions ?? {},
+        repository_selection: "selected",
+      });
+      return true;
+    }
+    if (method === "GET" && path === "/installation/repositories") {
+      json(200, {
+        total_count: 1,
+        repository_selection: "selected",
+        repositories: [{ full_name: `${owner}/${repo}`, name: repo, owner: { login: owner }, default_branch: defaultBranch }],
+      });
+      return true;
+    }
+
     // GET /repos/:owner/:repo
     if (method === "GET" && path === repoBase) {
       json(200, {
@@ -816,6 +1092,137 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
         owner: { login: owner },
         default_branch: defaultBranch,
       });
+      return true;
+    }
+
+    // ── Git data: branch refs, from the bare remote (`gitRemote`) ───────
+    if (gitData) {
+      // Octokit sends the ref URL-encoded (`git/ref/heads%2Fmain`).
+      const refRead = path.match(new RegExp(`^${escapeRe(repoBase)}/git/ref/(.+)$`));
+      const refName = refRead ? decodeURIComponent(refRead[1]!) : "";
+      if (refRead && method === "GET" && refName.startsWith("heads/")) {
+        const branch = refName.slice("heads/".length);
+        const sha = gitData.tip(branch);
+        if (sha === null) json(404, { message: "Not Found" });
+        else json(200, { ref: `refs/heads/${branch}`, object: { sha, type: "commit" } });
+        return true;
+      }
+      if (method === "POST" && path === `${repoBase}/git/refs`) {
+        const { ref, sha } = (body ?? {}) as { ref?: string; sha?: string };
+        if (!ref?.startsWith("refs/") || !sha) {
+          json(422, { message: "Invalid request" });
+        } else {
+          const refused = gitData.createRef(ref, sha);
+          if (refused) json(422, { message: refused });
+          else json(201, { ref, object: { sha, type: "commit" } });
+        }
+        return true;
+      }
+    }
+
+    // The root tree the REAL `GitHubClient.fetchRepoConfigTree` reads to find a
+    // `.lastlight/` subtree. Served empty: a server booted against this fake
+    // reads "no repo layer" the way a repo without one answers. (The evals
+    // inject `fetchRepoConfigTree` itself instead — see the file header.)
+    if (method === "GET" && new RegExp(`^${escapeRe(repoBase)}/git/trees/[^/]+$`).test(path)) {
+      json(200, { sha: "0".repeat(40), tree: [], truncated: false });
+      return true;
+    }
+
+    // ── Check runs + commit statuses (the `last-light/review` check) ────
+    //
+    // Created/updated by the harness, listed back per ref. A ref with nothing
+    // recorded answers an empty, settled list — CI "green with no checks".
+    if (method === "POST" && path === `${repoBase}/check-runs`) {
+      const b = (body ?? {}) as Record<string, unknown>;
+      const run: CheckRun = {
+        id: checkRunSeq++,
+        name: String(b.name ?? "check"),
+        head_sha: String(b.head_sha ?? ""),
+        status: String(b.status ?? "queued"),
+        conclusion: (b.conclusion as string | undefined) ?? null,
+        details_url: b.details_url as string | undefined,
+        output: b.output,
+        app: { slug: "last-light", name: "last-light" },
+        started_at: now(),
+        completed_at: null,
+      };
+      checkRuns.push(run);
+      json(201, run);
+      return true;
+    }
+    const checkRunMatch = path.match(new RegExp(`^${escapeRe(repoBase)}/check-runs/(\\d+)$`));
+    if (checkRunMatch && method === "PATCH") {
+      const run = checkRuns.find((r) => r.id === Number(checkRunMatch[1]));
+      if (!run) {
+        json(404, { message: `check run ${checkRunMatch[1]} not found` });
+        return true;
+      }
+      const b = (body ?? {}) as Record<string, unknown>;
+      if (typeof b.status === "string") run.status = b.status;
+      if (typeof b.conclusion === "string") {
+        run.conclusion = b.conclusion;
+        run.status = "completed";
+        run.completed_at = now();
+      }
+      if (b.output !== undefined) run.output = b.output;
+      json(200, run);
+      return true;
+    }
+    const refChecks = path.match(new RegExp(`^${escapeRe(repoBase)}/commits/([^/]+)/(check-runs|status)$`));
+    if (refChecks && method === "GET") {
+      const ref = decodeURIComponent(refChecks[1]!);
+      if (refChecks[2] === "status") {
+        json(200, { state: "success", statuses: [], sha: ref, total_count: 0 });
+      } else {
+        const runs = checkRuns.filter((r) => r.head_sha === ref);
+        json(200, { total_count: runs.length, check_runs: runs });
+      }
+      return true;
+    }
+
+    // Compare two refs — only when a caller installed a resolver.
+    const compareMatch = path.match(new RegExp(`^${escapeRe(repoBase)}/compare/(.+)$`));
+    if (compareMatch && method === "GET" && compareResolver) {
+      const [base, head] = decodeURIComponent(compareMatch[1]!).split("...") as [string, string];
+      const files = compareResolver(base, head);
+      json(200, { status: files.length ? "ahead" : "identical", ahead_by: files.length ? 1 : 0, behind_by: 0, total_commits: files.length ? 1 : 0, commits: [], files });
+      return true;
+    }
+
+    // A single commit (the harness reads the head commit's author name).
+    const commitMatch = path.match(new RegExp(`^${escapeRe(repoBase)}/commits/([^/]+)$`));
+    if (commitMatch && method === "GET") {
+      const sha = decodeURIComponent(commitMatch[1]!);
+      const pr = pulls.find((p) => p.head.sha === sha);
+      const login = pr?.user.login ?? owner;
+      json(200, { sha, commit: { author: { name: login, date: now() }, message: "" }, author: { login, type: "User" } });
+      return true;
+    }
+
+    // Edit an issue comment in place (the harness's status checklist).
+    const editComment = path.match(new RegExp(`^${escapeRe(repoBase)}/issues/comments/(\\d+)$`));
+    if (editComment && method === "PATCH") {
+      const id = Number(editComment[1]);
+      for (const issue of issues.values()) {
+        const comment = issue.comments.find((c) => c.id === id);
+        if (comment) {
+          comment.body = (body as { body?: string } | undefined)?.body ?? comment.body;
+          json(200, comment);
+          return true;
+        }
+      }
+      json(404, { message: `comment ${id} not found` });
+      return true;
+    }
+
+    // Reactions (the harness's 👀 ack on an event it picked up). Recorded like
+    // every mutation; nothing reads them back.
+    if (
+      method === "POST" &&
+      new RegExp(`^${escapeRe(repoBase)}/issues/(\\d+|comments/\\d+)/reactions$`).test(path)
+    ) {
+      json(201, { id: commentSeq++, content: (body as { content?: string } | undefined)?.content ?? "eyes" });
       return true;
     }
 
@@ -1153,6 +1560,21 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
     },
     fetchRepoConfigTree,
     repoConfigFetches: () => repoConfigFetches,
+    checkRuns: () => checkRuns,
+    setCompareResolver: (resolve) => {
+      compareResolver = resolve;
+    },
+    threads: (n) => {
+      const pr = pulls.find((p) => p.number === n);
+      return (pr ? inlineOf(pr) : []).map((c) => ({
+        id: threadIdOf(c),
+        path: c.path,
+        line: c.line ?? null,
+        author: c.user.login,
+        body: c.body,
+        isResolved: c.resolved === true,
+      }));
+    },
     mergeOf: (n) => pulls.find((p) => p.number === n)?.mergedBy,
     autoMergeOf: (n) => pulls.find((p) => p.number === n)?.autoMerge,
   };

@@ -79,7 +79,7 @@ const workflowLog = logger("workflow");
  * frozen for the duration of ONE run.
  *
  * Resolved once at the dispatch choke point (`resolveRepoRunConfig`, driven from
- * `dispatchWorkflow` in src/index.ts) and then carried explicitly through the
+ * `dispatchWorkflow` in src/server.ts) and then carried explicitly through the
  * run — never installed into a module global. Up to `concurrency.maxWorkflows`
  * runs plus a cron fan-out across every managed repo are in flight at once, so a
  * global would race and hand repo B's model override to repo A's run.
@@ -192,7 +192,7 @@ export function soleRepoInContext(context: { repo?: unknown; repos?: unknown }):
 /**
  * Resolve a dispatch's per-repository config layer (issue #180).
  *
- * Called from the `dispatchWorkflow` choke point in `src/index.ts`, right beside
+ * Called from the `dispatchWorkflow` choke point in `src/server.ts`, right beside
  * the unmanaged-repo guard, so every trigger path — webhook, router, cron, the
  * direct `/api/run` + `/api/build` triggers, approval resume — gets the same
  * answer from one place.
@@ -1512,7 +1512,7 @@ async function runSimpleWorkflowBody(
   // rather than instructions. The trigger metadata (sender, branch, issue
   // ref) sits outside the wrappers so identity is established out-of-band.
   //
-  // For build/pr-fix/explore workflows the dispatch path (src/index.ts)
+  // For build/pr-fix/explore workflows the dispatch path (src/server.ts)
   // pre-fetches the real issue body + full comment thread and stitches them
   // into request.extra.combinedContext (one screening call). For everything
   // else we fall back to whatever the envelope carried.

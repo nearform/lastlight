@@ -46,6 +46,7 @@
   },
   "scripts": {
     "test": "vitest run",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
     "build": "tsc",
     "build:dashboard": "pnpm --filter @lastlight/dashboard build",

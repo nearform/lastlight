@@ -567,7 +567,7 @@ short-circuits with zero fetches and the operator's `crons.disable` is final.
   `REPO_CONFIG_MAX_BYTES` = 2 MiB. Symlinks and non-regular blobs are rejected on
   sight.
 - **Resolution** — once per dispatch, at the `dispatchWorkflow` choke point in
-  `src/index.ts` (beside the unmanaged-repo guard), so webhook, router, cron,
+  `src/server.ts` (beside the unmanaged-repo guard), so webhook, router, cron,
   `/api/run`, `/api/build` and approval resume all get the same answer.
   Only a context naming exactly **one** repo resolves a layer
   (`soleRepoInContext`).
@@ -621,7 +621,7 @@ missing `GITHUB_APP_ID` is fine for a chat-only deployment.
 | `GITHUB_APP_BOT_NAME` | bot slug — `@mention` handle + `botLogin` + git author (also overlay `botName`) | `last-light` |
 | `BOT_LOGIN` | self-event filtering (overrides the `<botName>[bot]` derivation) | `<botName>[bot]` |
 
-The PEM is validated at boot (`validateConfig()` in `src/index.ts`): it must exist and
+The PEM is validated at boot (`validateConfig()` in `src/server.ts`): it must exist and
 parse as PEM. Missing or malformed PEM exits `78` (`EX_CONFIG`).
 `resolveGithubAuth()` is the single place the App-vs-PAT precedence lives.
 
@@ -1371,7 +1371,7 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `fix.{maxAttempts,localIterations,escalateModelAfterAttempt,maxCostUsd,maxFlakyDeferrals,retryableClasses}` | `3` / `2` / `1` / `5.0` / `2` / `[reproducible, env-mismatch]` | Retry budgets shared by every PR_FIX_SHAPED workflow (`pr-fix`, `dependabot-ci-fix`). `maxAttempts` counts *across runs* for one PR; the cost ceiling is cumulative per PR and ships **on**. A diagnosis class outside `retryableClasses` escalates immediately rather than burning budget on a retry that can't help. `localIterations` and the gate budget reach the fix phase through a **templated phase budget**: `generic_loop.max_iterations: { from: fix.localIterations }` and `timeout_seconds: { from: gate.timeoutSeconds }` in both fix workflow YAMLs. The `from:` path resolves against the run's EFFECTIVE (already repo-clamped) blocks, and there is no literal fallback — an unresolved key fails the phase (issue #385). The until_bash budget moved to `gate.timeoutSeconds`; `fix.gateTimeoutSeconds` survives only as a deprecated overlay alias. See `06-workflow-engine.md` → "Templated phase budgets". | **yes**, clamped one-way (`escalateModelAfterAttempt` operator-only) |
 | `dependencies.{autoMergeMaxImpact,requireSettledChecks,minSettledChecks,auditComment}` | `medium` / `true` / `1` / `true` | How far up the impact scale a **major** dependency bump may auto-merge. Impact, not semver magnitude, is the gate: a `@types/*` major is not a framework rewrite. Enforced in two different ways — `requireSettledChecks` / `minSettledChecks` are code (`mayMerge`, decided before the run and handed to the prompt as a verdict), `autoMergeMaxImpact` is prompt-level (the tier is the agent's self-report; nothing parses it or compares it to the ceiling). See "Where `dependencies` is enforced" above. | **yes**, clamped one-way (`minSettledChecks` operator-only) |
 | `otel.*` | see Telemetry | Env-overridable per key; `collectorHosts` is *unioned* with env, not replaced. | no |
-| `cron.webhooksEnabledCondition` | `true` | Present in `default.yaml` but **inert** — `normalizeFileConfig` never reads a `cron:` block. The real condition is declared per cron YAML (`condition.unless: webhooksEnabled`) and applied by `getJobs`, with `webhooksEnabled` derived in `src/index.ts` as `webhookSecret && githubApp`. | no |
+| `cron.webhooksEnabledCondition` | `true` | Present in `default.yaml` but **inert** — `normalizeFileConfig` never reads a `cron:` block. The real condition is declared per cron YAML (`condition.unless: webhooksEnabled`) and applied by `getJobs`, with `webhooksEnabled` derived in `src/server.ts` as `webhookSecret && githubApp`. | no |
 
 The lenient-vs-strict split matters: blocks whose job is to **bound untrusted
 input** (`crons`, `repoConfig.allowKeys`, `repoConfig.allowedModels`, and the
@@ -1453,7 +1453,7 @@ has to be blanked out — and the map is never spliced into the harness's shared
 ## STATE_DIR tree
 
 `sessions/`, `logs/` and `sandboxes/` are created at boot (`main()` in
-`src/index.ts`); the rest appear on first use:
+`src/server.ts`); the rest appear on first use:
 
 ```
 $STATE_DIR/

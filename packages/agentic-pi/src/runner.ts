@@ -108,6 +108,7 @@ export async function runOnce(
   const github = loadGitHubExtension(config.profile, {
     baseUrl: config.githubApiBaseUrl ?? process.env.GITHUB_API_URL,
     env: config.githubAuthEnv,
+    cwd: config.cwd,
   });
 
   // Loud about misconfigurations (partial App creds, unreadable PEM) — the
