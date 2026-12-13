@@ -2,7 +2,8 @@
 
 This is the harness's own database: seventeen tables holding workflow runs,
 executions, approvals, cron history, users, chat sessions, feedback signals,
-live operator settings and the activity log.
+live operator settings and the activity log — plus OpenWorkflow's four `ow_*`
+tables for durable workflows (#435), which we declare but never touch.
 It is written **once** and runs on **two dialects** — SQLite (via libsql) by
 default, Postgres (node-postgres or Neon) when `DATABASE_URL` says so. Both are
 supported production stores.
@@ -67,6 +68,17 @@ it:
   back from.
 - **Partial-index `WHERE` text** (`active = 1` vs `active`) and **default
   values** (`'[]'` vs `'[]'::jsonb`) — presence is compared, spelling is not.
+
+**The `ow_*` tables are not ours.** `openworkflow-drizzle` builds them for each
+dialect (`createSqliteTables` / `createPgTables({ prefix: "ow_" })`), so they
+use native timestamps and `jsonb` on Postgres, and a drift between its two
+builders is fixed upstream, not here — the parity test lists any such column in
+`VENDOR_DEFAULT_DRIFT` by table and name. Bumping `openworkflow-drizzle` can
+change their DDL: regenerate both dialects and read the diff, as for a change of
+our own. `data-migrate` copies them like any table: its `translatorFor` derives
+the value translation (JSON text → `jsonb`, ISO text → `timestamptz`) from the
+two columns' types, and the one cyclic foreign key
+(`ow_workflow_runs.parent_step_attempt_*`) is a `deferred` second pass.
 
 Conventions that keep the two honest:
 

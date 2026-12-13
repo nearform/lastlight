@@ -1,10 +1,10 @@
 # Engine design decisions 16–24 (2026-12-12)
 
-These decisions came out of a design grill focused on the durable engine being scalable, maintainable and, later, configurable and adaptable. They extend [`../09-decisions.md`](../09-decisions.md) (decisions 1–15 and the 2026-12-11 amendments) and bind every PR in this plan. Phase 1 PR 1 copies them into `09-decisions.md` as amendments.
+These decisions came out of a design grill focused on the durable engine being scalable, maintainable and, later, configurable and adaptable. They extend [`../09-decisions.md`](../09-decisions.md) (decisions 1–15 and the 2026-12-11 amendments) and bind every PR in this plan. They are recorded in `09-decisions.md` as the 2026-12-13 amendments; this page keeps the full text and wins where the two differ.
 
 ## 16. An enforced engine boundary
 
-Workflow code and `ctx` reach the engine only through the `DurableStep` port (`run`, `waitForSignal`, `sleep`). Run-level operations (create with an idempotency key, cancel, signal, list by version) go through a second port owned by core, `DurableEngine`. Only `apps/server/src/workflows/durable/engine/` may import `openworkflow` or `openworkflow-drizzle`. `scripts/lint-import-boundaries.mjs` enforces this.
+Workflow code and `ctx` reach the engine only through the `DurableStep` port (`run`, `waitForSignal`, `sleep`). Run-level operations (create with an idempotency key, cancel, signal, list by version) go through a second port owned by core, `DurableEngine`. Only `apps/server/src/workflows/durable/engine/` may import `openworkflow` or `openworkflow-drizzle`, plus the state schema files, which declare the `ow_*` tables through `openworkflow-drizzle` (found in Phase 1 PR 1). `scripts/lint-import-boundaries.mjs` enforces this (`openworkflow-contained`).
 
 A conformance suite runs against both ports, on two implementations: the OpenWorkflow adapter, and an **in-memory engine**. The in-memory engine also powers workflow unit tests (decision 23).
 

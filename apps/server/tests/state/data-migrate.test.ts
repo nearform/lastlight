@@ -32,9 +32,11 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { drizzle } from "drizzle-orm/pglite";
+import { BackendDrizzlePg, BackendDrizzleSqlite } from "openworkflow-drizzle";
 import { asStateClient, tablesOf } from "#src/state/client.js";
 import { StateDb } from "#src/state/db.js";
 import * as pgSchema from "#src/state/schema/pg.js";
+import * as sqliteSchema from "#src/state/schema/sqlite.js";
 import {
   TABLE_ORDER,
   assertCoversEveryTable,
@@ -90,6 +92,14 @@ async function seed(db: StateDb): Promise<void> {
     enqueuedAt: now,
     updatedAt: now,
     restartCount: 0,
+    // The #435 durable columns — non-default values, so the copy moves them
+    // rather than letting each side's default stand in. `wakeData` is JSON.
+    notBefore: now,
+    admitPriority: 2,
+    durableRunId: "ow-run-1",
+    wakeSignal: "lastlight:approval:run-1:post_architect",
+    wakeData: { approved: true, by: "café" },
+    engineVersion: "openworkflow@0.12.0",
   });
 
   await c.insert(t.executions).values([
@@ -318,6 +328,15 @@ describe("data-migrate", () => {
       note: "café ☕",
     });
     expect(run.phaseHistory).toHaveLength(1);
+    // The #435 durable columns, JSON included.
+    expect(run).toMatchObject({
+      admitPriority: 2,
+      durableRunId: "ow-run-1",
+      wakeSignal: "lastlight:approval:run-1:post_architect",
+      wakeData: { approved: true, by: "café" },
+      engineVersion: "openworkflow@0.12.0",
+    });
+    expect(run.notBefore).toBeTypeOf("string");
 
     // Composite-PK tables and the feedback pair.
     const [team] = await target.client.select().from(dst.githubTeams);
@@ -359,6 +378,131 @@ describe("data-migrate", () => {
     // …and with --truncate it is a clean re-run, not a duplicate.
     const again = await copyStateData(source, target, { truncate: true });
     for (const t of again.tables) expect(t.target).toBe(t.source);
+  }, DB_TEST_TIMEOUT_MS);
+
+  it("moves OpenWorkflow's state so its own Postgres backend reads back what the SQLite one wrote", async () => {
+    // Written through OpenWorkflow's real SQLite backend, not by hand, so the
+    // rows carry exactly the encodings it uses (ISO text, JSON text); read back
+    // through its real Postgres backend, which sees `timestamptz` / `jsonb`.
+    // Equality of the two backends' domain objects is the claim that matters.
+    const source = await makeTestDb();
+    const sqliteOw = new BackendDrizzleSqlite({
+      db: source.client as never,
+      tables: {
+        workflowRuns: sqliteSchema.owWorkflowRuns,
+        stepAttempts: sqliteSchema.owStepAttempts,
+        workflowSignals: sqliteSchema.owWorkflowSignals,
+        workflowSchedules: sqliteSchema.owWorkflowSchedules,
+      },
+    });
+    const parent = await sqliteOw.createWorkflowRun({
+      workflowName: "build",
+      version: "1",
+      idempotencyKey: "wr:run-1",
+      config: { retry: { attempts: 2 } },
+      context: null,
+      input: { vars: { issue: 7 }, options: { note: "café ☕", flag: false } },
+      parentStepAttemptNamespaceId: null,
+      parentStepAttemptId: null,
+      availableAt: null,
+      deadlineAt: new Date("2030-01-01T00:00:00.123Z"),
+    });
+    await sqliteOw.claimWorkflowRun({ workerId: "w1", leaseDurationMs: 60_000 });
+    const step = await sqliteOw.createStepAttempt({
+      workflowRunId: parent.id,
+      workerId: "w1",
+      stepName: "architect",
+      kind: "function",
+      config: {},
+      context: null,
+    });
+    await sqliteOw.completeStepAttempt({
+      workflowRunId: parent.id,
+      stepAttemptId: step.id,
+      workerId: "w1",
+      output: { plan: ["a", "b"], blocked: false },
+    });
+    // A child run whose parent is a step attempt of the run above: the FK
+    // cycle data-migrate fills in on its second pass.
+    const childStep = await sqliteOw.createStepAttempt({
+      workflowRunId: parent.id,
+      workerId: "w1",
+      stepName: "child",
+      kind: "workflow",
+      config: {},
+      context: null,
+    });
+    const child = await sqliteOw.createWorkflowRun({
+      workflowName: "triage",
+      version: "1",
+      idempotencyKey: null,
+      config: {},
+      context: null,
+      input: null,
+      parentStepAttemptNamespaceId: childStep.namespaceId,
+      parentStepAttemptId: childStep.id,
+      availableAt: null,
+      deadlineAt: null,
+    });
+    await sqliteOw.setStepAttemptChildWorkflowRun({
+      workflowRunId: parent.id,
+      stepAttemptId: childStep.id,
+      workerId: "w1",
+      childWorkflowRunNamespaceId: child.namespaceId,
+      childWorkflowRunId: child.id,
+    });
+    // The two tables the backend API can't fill without a live worker, by hand
+    // in its encodings.
+    const at = "2026-12-13T10:00:00.456Z";
+    await source.client.insert(sqliteSchema.owWorkflowSignals).values({
+      namespaceId: "default",
+      id: "sig-1",
+      signal: "lastlight:approval:run-1:post_architect",
+      data: JSON.stringify({ decision: "approved" }),
+      workflowRunId: parent.id,
+      stepAttemptId: step.id,
+      createdAt: at,
+    });
+    await source.client.insert(sqliteSchema.owWorkflowSchedules).values({
+      namespaceId: "default",
+      id: "sched-1",
+      workflowName: "health",
+      input: JSON.stringify({ repos: ["acme/widgets"] }),
+      cron: "0 9 * * 1",
+      timezone: "UTC",
+      nextRunAt: at,
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    const target = await makePgTarget();
+    const result = await copyStateData(source, target, {});
+    for (const t of result.tables) expect(t.target).toBe(t.source);
+
+    const pgOw = new BackendDrizzlePg({
+      db: target.client as never,
+      tables: {
+        workflowRuns: pgSchema.owWorkflowRuns,
+        stepAttempts: pgSchema.owStepAttempts,
+        workflowSignals: pgSchema.owWorkflowSignals,
+        workflowSchedules: pgSchema.owWorkflowSchedules,
+      },
+    });
+    for (const id of [parent.id, child.id]) {
+      const before = await sqliteOw.getWorkflowRun({ workflowRunId: id });
+      expect(await pgOw.getWorkflowRun({ workflowRunId: id })).toEqual(before);
+    }
+    expect((await pgOw.getWorkflowRun({ workflowRunId: child.id }))!.parentStepAttemptId).toBe(childStep.id);
+    expect(await pgOw.listStepAttempts({ workflowRunId: parent.id })).toEqual(
+      await sqliteOw.listStepAttempts({ workflowRunId: parent.id }),
+    );
+
+    const [signal] = await target.client.select().from(pgSchema.owWorkflowSignals);
+    expect(signal.data).toEqual({ decision: "approved" });
+    expect(signal.createdAt).toEqual(new Date(at));
+    const [schedule] = await target.client.select().from(pgSchema.owWorkflowSchedules);
+    expect(schedule.input).toEqual({ repos: ["acme/widgets"] });
+    expect(schedule.nextRunAt).toEqual(new Date(at));
   }, DB_TEST_TIMEOUT_MS);
 
   it("dry-run counts without writing", async () => {

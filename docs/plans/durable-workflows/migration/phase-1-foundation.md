@@ -31,6 +31,8 @@ The PRs are listed in merge order. PR 2 can be developed in parallel with PRs 0 
 
 ## PR 1: schema and store
 
+**Status (2026-12-13): built on `feat/durable-schema`, ahead of #497 and #502.** Waiting on either would have blocked the phase, so PR 1 defines `not_before` exactly as #497 does (same column, position, comment, and the same `admitRun` / `markQueued` / admission / TTL behaviour), and #497 rebases onto it, dropping its own copy and renumbering its migration. As built, beyond the list below: approve *and* reject both re-queue a durable run (the workflow decides what a rejection means); a decision that finds the run still `running` is recorded and leaves the row alone; `admitRun` resets `not_before` and `admit_priority`; `restartRun` clears them and any owed wake; `clearWake` is a compare-and-set on the signal name; `listRunningWithWake` feeds the reconciler; `setDurableRunId` is write-once. `data-migrate` copies the `ow_*` tables, translating JSON text to `jsonb` and ISO text to `timestamptz` and setting the run → parent step attempt cycle in a second pass, proven by a round trip through OpenWorkflow's own SQLite and Postgres backends; the schema files are the second permitted `openworkflow-drizzle` importer under the decision 16 lint rule.
+
 Both dialects, following [`apps/server/src/state/CLAUDE.md`](../../../../apps/server/src/state/CLAUDE.md). Never `drizzle-kit push`.
 
 - Columns on `workflow_runs`:
@@ -38,7 +40,8 @@ Both dialects, following [`apps/server/src/state/CLAUDE.md`](../../../../apps/se
   - `admit_priority` (integer, default 0);
   - `wake_signal` (text, nullable);
   - `wake_data` (JSON, nullable);
-  - `engine_version` (text, nullable).
+  - `engine_version` (text, nullable);
+  - `not_before` (text, nullable), as #497 defines it.
 - The `ow_*` tables from `createSqliteTables` / `createPgTables({ prefix: "ow_" })`, imported into `schema/sqlite.ts` / `schema/pg.ts`. This is an additive migration.
 - Store operations in `workflow-run-store.ts`:
   - `resolveGateAndRequeue`;

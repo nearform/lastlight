@@ -249,3 +249,51 @@ Overlay-authored workflows are no longer an open-ended follow-up issue: they are
 ### 12. Admission (refined, not changed)
 
 Spike B proved the model and fixed its details. The `workflow_runs` row is created `queued` with `engine = 'durable'`, and only admission's compare-and-set creates the OpenWorkflow run, with `idempotencyKey: "wr:<runId>"`. An approval decision records itself, flips the row from `paused` to `queued` at the front of the queue, and stores a pending wake (signal and payload) in one transaction; admission delivers the wake when it admits the run, and a reconciler re-sends wakes that were dropped. A decision found before parking is honoured only when the row is `running` (re-admitted). Gate timeouts should be driven by Last Light, not by OpenWorkflow's `waitForSignal` timeout, which would wake a run without admission. The full design is in [`10-prerequisites.md`](10-prerequisites.md#final-run-mapping-design).
+
+## Amendments (2026-12-13): engine design decisions 16–24
+
+The 2026-12-12 design grill added nine decisions, written up in [`migration/00-engine-design.md`](migration/00-engine-design.md). They bind every #435 PR from here on and are recorded here so this file stays the one list of what #435 decided. Each entry below is the decision in brief; the engine design page holds the full text and the reasons, and wins if the two disagree. A change to any of them is recorded here first, the same bar as decisions 1–15.
+
+### 16. An enforced engine boundary
+
+Workflow code reaches the engine only through the `DurableStep` port, and run-level operations through a core-owned `DurableEngine` port. Only `apps/server/src/workflows/durable/engine/` may import `openworkflow` or `openworkflow-drizzle`, with one exception found in Phase 1 PR 1: the state schema files declare OpenWorkflow's `ow_*` tables through `openworkflow-drizzle`, so `src/state/schema/` is the second permitted importer. `scripts/lint-import-boundaries.mjs` enforces both (`openworkflow-contained`). A conformance suite runs against the OpenWorkflow adapter and the in-memory engine.
+
+### 17. The workspace is a local-fs cache; run state lives in a `BlobStore`
+
+Nothing correct depends on a workspace surviving. A manifest is checked before each workspace step and a missing or stale workspace is rebuilt from the run's latest park-point checkpoint (a `git bundle` of a whole-tree snapshot commit, plus `.lastlight/`). Run state lives behind the `BlobStore` port: `runs/<runId>/` must exist, `cache/<kind>/` may be evicted. Shipped in Phase 0 (PR 0, #547).
+
+### 18. Every step output goes into the BlobStore
+
+A codec writes each step's return value to `runs/<runId>/steps/<stepName>/<sha256>` first; OpenWorkflow memoizes only the reference. Hashes are verified on replay, and a miss fails loudly.
+
+### 19. Retention
+
+A sweep removes the `ow_*` history and `runs/<runId>/` of runs terminal for longer than `durable.retentionDays` (default 90). `workflow_runs` and `executions` are kept.
+
+### 20. Options are declared and frozen
+
+`defineWorkflow` declares a zod options schema with a default for every key. Options resolve once at dispatch (defaults ← config ← overlay ← repo, within `allowKeys`) and are frozen into the run input; workflow code never reads live config, and prompts are snapshotted per run.
+
+### 21. The graph is the compatibility contract, with a quiet gate
+
+Each workflow's extracted graph is committed per version. Removing, renaming or re-kinding a step that can run before a park point fails CI unless the step declares `renamedFrom` or the version is bumped; adding a step or changing flow before a park point warns. `renamedFrom` was verified feasible on OpenWorkflow 0.12 in Phase 1 PR 2 (#549).
+
+### 22. A closed kernel, libraries and middleware
+
+The kernel is `step`, `agent`, `bash`, `approval`, `notify`, `sleep`, `admit`, `parallel`, `sandboxSession`, and adding to it needs a decision here. Everything else is a library over the kernel; cross-cutting concerns (executions projection, OTel, the codec, checkpoints, cost, retries, timeouts, redaction) are step middleware. `ctx.agent` turns a provider usage limit into an `admit` park with `not_before` and a `:resume:N` step, and never holds a credential.
+
+### 23. Testing
+
+Workflow unit tests on the in-memory engine are the main layer, with agents and commands stubbed by step name. The e2e harness covers the must-pass list, replay tests run over recorded histories, and graph-edge coverage is reported in CI.
+
+### 24. Abort, cancel, timeouts and engine upgrades
+
+Every kernel step gets an `AbortSignal`; cancel is a database flag a worker notices on its heartbeat, ending the step `cancelled`; timeouts are per step kind and abort the same signal. An `openworkflow` / `openworkflow-drizzle` bump is always its own PR, passing the conformance suite, a replay over recorded `ow_*` fixtures and the `ow_*` migration diff on both dialects. Each durable run records `workflow_runs.engine_version`.
+
+### 3 and 4, refined by Phase 1 PR 1
+
+The pin is now `openworkflow-drizzle@0.1.1` (exact), with `openworkflow@0.12.0`. The `ow_*` tables are in the schema and migrated on both dialects. They keep OpenWorkflow's column types (native `timestamptz` / `jsonb` on Postgres, text on SQLite), so the SQLite → Postgres `data-migrate` translates their values on the way across, derived from the column types, and sets their one cyclic foreign key in a second pass. A deployment can move to Postgres with durable runs in flight, provided the agent is stopped, as for every migration. `openworkflow-drizzle` 0.1.1 gives `ow_workflow_signals.created_at` a default on Postgres only, which the schema-parity test exempts by name until upstream agrees.
+
+### 12, refined by Phase 1 PR 1
+
+The store side of admission is built. `listQueued` orders by `admit_priority DESC`, then the enqueue clock. A gate decision or a durable capacity park re-queues at priority 1, and the queue TTL never expires a prioritised row. `not_before` is defined exactly as #497 defines it; admission skips a row until it arrives, and the TTL counts from the later of `enqueued_at` and `not_before`. Approve and reject both re-queue a durable run with a wake, because the workflow decides what a rejection means. The wake is cleared by a compare-and-set on its signal name.

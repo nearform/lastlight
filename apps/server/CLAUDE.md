@@ -399,11 +399,13 @@ src/
                         ships in the agent image — what `lastlight server db`
                         runs inside the container, since the CLI may never gain
                         an edge to core.
-    schema/sqlite.ts    Drizzle schema — the source of truth for all seventeen
+    schema/sqlite.ts    Drizzle schema — the source of truth for all twenty-one
                         tables (executions, workflow_runs, workflow_approvals,
                         cron_runs, cron_overrides, workflow_overrides, users,
                         activity_log, harness_settings, messaging_*,
-                        feedback_*, github_team*).
+                        feedback_*, github_team*, plus OpenWorkflow's four
+                        ow_* tables for durable workflows (#435), declared
+                        via openworkflow-drizzle).
     schema/pg.ts        The name-parity pgTable mirror. NOTHING under src/ may
                         import it — it exists for drizzle-kit and the PGlite
                         test leg. A schema change means editing BOTH files and
