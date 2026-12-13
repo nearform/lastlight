@@ -143,6 +143,8 @@ export const workflowRuns = pgTable(
     wakeSignal: text("wake_signal"),
     wakeData: jsonb("wake_data").$type<unknown>(),
     engineVersion: text("engine_version"),
+    // First admission — @see sqlite.ts.
+    admittedAt: text("admitted_at"),
   },
   (t) => [
     index("idx_workflow_runs_trigger").on(t.triggerId, t.status),

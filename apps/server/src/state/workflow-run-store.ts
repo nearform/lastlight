@@ -1,6 +1,6 @@
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { emitAfter, type ChangeSignal } from "./change-signal.js";
-import type { ApprovalStore } from "./approval-store.js";
+import type { ApprovalStore, WorkflowApproval } from "./approval-store.js";
 import type { TriggerActorType } from "./user-store.js";
 import {
   nullsToUndefined,
@@ -197,6 +197,12 @@ export interface WorkflowRun {
   wakeData?: unknown;
   /** `<engine>@<version>` that created the durable run, for the retired-version sweep. */
   engineVersion?: string;
+  /**
+   * When the run first went `running` (first admission, or creation for a run
+   * created running). Set once, never re-stamped: it is what makes the start
+   * observers fire once per run, however often the run re-enters the queue.
+   */
+  admittedAt?: string;
   updatedAt: string;
   finishedAt?: string;
   /**
@@ -339,6 +345,21 @@ export type TerminalRunObserver = (
 ) => void;
 
 /**
+ * Fired once per run, when it first becomes `running`: created running, or
+ * admitted from the queue. Not on a resume from `paused` and not on a retry.
+ * Same contract as {@link TerminalRunObserver}: synchronous, never throws,
+ * never re-enters the store.
+ */
+export type StartRunObserver = (run: WorkflowRun) => void;
+
+/**
+ * Fired after {@link WorkflowRunStore.pauseForApproval} commits, with the run
+ * (now `paused`) and the pending approval. Same contract as
+ * {@link TerminalRunObserver}.
+ */
+export type ApprovalObserver = (run: WorkflowRun, approval: WorkflowApproval) => void;
+
+/**
  * Match one `owner/repo` against a `workflow_runs` row, in SQL.
  *
  * Exists because callers filter by the qualified name while the table stores
@@ -372,6 +393,8 @@ export class WorkflowRunStore {
   private approvals: ApprovalStore;
   private serialize: OpSerializer;
   private terminalObservers: TerminalRunObserver[] = [];
+  private startObservers: StartRunObserver[] = [];
+  private approvalObservers: ApprovalObserver[] = [];
 
   /**
    * Table objects for THIS client's dialect. Every method destructures what it
@@ -417,6 +440,63 @@ export class WorkflowRunStore {
   /** Add a {@link TerminalRunObserver}. Wired at boot; order is registration order. */
   addTerminalObserver(fn: TerminalRunObserver): void {
     this.terminalObservers.push(fn);
+  }
+
+  /** Add a {@link StartRunObserver}. Wired at boot; order is registration order. */
+  addStartObserver(fn: StartRunObserver): void {
+    this.startObservers.push(fn);
+  }
+
+  /** Add an {@link ApprovalObserver}. Wired at boot; order is registration order. */
+  addApprovalObserver(fn: ApprovalObserver): void {
+    this.approvalObservers.push(fn);
+  }
+
+  /** Read the run once and hand it to every observer, swallowing per observer. */
+  private async notifyRun(id: string, what: string, each: (run: WorkflowRun) => void, count: number): Promise<void> {
+    if (count === 0) return;
+    let run: WorkflowRun | null = null;
+    try {
+      run = await this.getRun(id);
+    } catch (err: unknown) {
+      log.warn(`Could not read a run for its ${what} observers`, { runId: id, err });
+      return;
+    }
+    if (run) each(run);
+  }
+
+  private async notifyStart(id: string): Promise<void> {
+    await this.notifyRun(
+      id,
+      "start",
+      (run) => {
+        for (const observe of this.startObservers) {
+          try {
+            observe(run);
+          } catch (err: unknown) {
+            log.warn("Start observer failed", { runId: id, err });
+          }
+        }
+      },
+      this.startObservers.length,
+    );
+  }
+
+  private async notifyApproval(id: string, approval: WorkflowApproval): Promise<void> {
+    await this.notifyRun(
+      id,
+      "approval",
+      (run) => {
+        for (const observe of this.approvalObservers) {
+          try {
+            observe(run, approval);
+          } catch (err: unknown) {
+            log.warn("Approval observer failed", { runId: id, err });
+          }
+        }
+      },
+      this.approvalObservers.length,
+    );
   }
 
   /**
@@ -503,11 +583,13 @@ export class WorkflowRunStore {
       // A fresh run created over-cap enters the queue at its start, so the TTL
       // clock begins there too; a run created `running` has no queue clock yet.
       enqueuedAt: run.enqueuedAt ?? (run.status === "queued" ? run.startedAt : null),
+      admittedAt: run.admittedAt ?? (run.status === "running" ? now : null),
       updatedAt: now,
       triggeredBy: run.triggeredBy ?? null,
       triggerActorType: run.triggerActorType ?? null,
       engine: run.engine ?? null,
     });
+    if (run.status === "running") await this.notifyStart(run.id);
   }
 
   /**
@@ -1009,14 +1091,31 @@ export class WorkflowRunStore {
    * Clears `not_before` and `admit_priority`: both describe THIS wait, and a
    * later requeue (k8s backpressure, an approval at cap) must not inherit
    * them. The pending wake is left for the admitter to deliver and clear.
+   *
+   * The FIRST admission also stamps `admitted_at`, in the same statement as the
+   * status flip (`AND admitted_at IS NULL`), and only that one fires the start
+   * observers. If it changes nothing, the plain CAS runs and fires nothing.
+   * The flip and the stamp are one write, so they can't come apart and leave a
+   * run `running` with nothing dispatching it. Every later re-entry to the
+   * queue (approval-resume, a quota requeue, a restart) comes back through here
+   * (#519) without reporting the run as started again.
    */
   async admitRun(id: string): Promise<number> {
     const { workflowRuns } = this.t;
     const now = new Date().toISOString();
+    const queued = and(eq(workflowRuns.id, id), eq(workflowRuns.status, "queued"), ownedRunSql(this.t));
+    const first = await this.client
+      .update(workflowRuns)
+      .set({ status: "running", updatedAt: now, notBefore: null, admitPriority: 0, admittedAt: now })
+      .where(and(queued, isNull(workflowRuns.admittedAt)));
+    if (changes(first) === 1) {
+      await this.notifyStart(id);
+      return 1;
+    }
     const result = await this.client
       .update(workflowRuns)
       .set({ status: "running", updatedAt: now, notBefore: null, admitPriority: 0 })
-      .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, "queued"), ownedRunSql(this.t)));
+      .where(queued);
     return changes(result);
   }
 
@@ -1352,24 +1451,37 @@ export class WorkflowRunStore {
     const now = new Date().toISOString();
     const context = await this.readContext(id);
     delete context.error;
-    const result = await this.client
+    const restart = {
+      status: "running" as const,
+      finishedAt: null,
+      updatedAt: now,
+      restartCount: sql`COALESCE(${workflowRuns.restartCount}, 0) + 1`,
+      context,
+      // A retried run starts clean: no usage-limit wait, no queue priority,
+      // and no wake owed to the attempt that ended.
+      notBefore: null,
+      admitPriority: 0,
+      wakeSignal: null,
+      wakeData: null,
+    };
+    const restartable = and(
+      eq(workflowRuns.id, id),
+      inArray(workflowRuns.status, ["failed", "cancelled"]),
+      ownedRunSql(this.t),
+    );
+    // A restart goes straight to `running`, not through admission, so it stamps
+    // the first admission itself: a run TTL-dropped from the queue before it was
+    // ever admitted starts here for the first time. Same single-statement split
+    // as admitRun, so the stamp can't fail apart from the status flip.
+    const first = await this.client
       .update(workflowRuns)
-      .set({
-        status: "running",
-        finishedAt: null,
-        updatedAt: now,
-        restartCount: sql`COALESCE(${workflowRuns.restartCount}, 0) + 1`,
-        context,
-        // A retried run starts clean: no usage-limit wait, no queue priority,
-        // and no wake owed to the attempt that ended.
-        notBefore: null,
-        admitPriority: 0,
-        wakeSignal: null,
-        wakeData: null,
-      })
-      .where(
-        and(eq(workflowRuns.id, id), inArray(workflowRuns.status, ["failed", "cancelled"]), ownedRunSql(this.t)),
-      );
+      .set({ ...restart, admittedAt: now })
+      .where(and(restartable, isNull(workflowRuns.admittedAt)));
+    if (changes(first) === 1) {
+      await this.notifyStart(id);
+      return 1;
+    }
+    const result = await this.client.update(workflowRuns).set(restart).where(restartable);
     return changes(result);
   }
 
@@ -1630,6 +1742,7 @@ export class WorkflowRunStore {
         await this.setPaused(runId, tx);
       }),
     );
+    await this.notifyApproval(runId, { ...approval, status: "pending", kind: approval.kind ?? "approve" });
   }
 
   /**

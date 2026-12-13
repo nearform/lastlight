@@ -167,7 +167,8 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   durable_run_id TEXT,                         -- the OpenWorkflow run backing a durable row (#435); write-once
   wake_signal TEXT,                            -- a signal owed to a durable run, delivered after admission (#435)
   wake_data TEXT,                              -- its payload (JSON)
-  engine_version TEXT                          -- <engine>@<version> that created the durable run (#435)
+  engine_version TEXT,                         -- <engine>@<version> that created the durable run (#435)
+  admitted_at TEXT                             -- first admission (or creation as running); set once, never re-stamped; gates the start observers
 );
 
 CREATE INDEX idx_workflow_runs_trigger      ON workflow_runs(trigger_id, status);
@@ -413,6 +414,16 @@ Readers that want the real start (durations, attribution, the run-list orderings
 read `started_at`; the two that want the queue clock — the TTL sweep and the
 `listQueued` FIFO that `admitNext` consumes — read `enqueued_at` (COALESCE to
 `started_at` for pre-column rows).
+
+**First admission is `admitted_at`.** Every re-entry to the queue (approval
+resume, a quota requeue) comes back through `admitRun`, so "the run started" is
+stored rather than inferred: `admitRun` and `restartRun` stamp `admitted_at`
+in the same statement as their status flip (`… AND admitted_at IS NULL`), and
+only that write fires the start observers (the `run.started` webhook). When it
+changes nothing, the plain status CAS runs and fires nothing. One write means a
+failed stamp can't leave a run `running` with nothing dispatching it. A run created `running` gets it at creation. A
+separate data migration backfills it from `started_at` for every row not `queued`, so runs
+that already ran are not reported again after an upgrade.
 
 **Boot recovery of queued runs.** A run left `queued` when the harness died
 carries a stale enqueue clock that the sweep would instantly TTL-reap. On boot,
