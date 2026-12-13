@@ -212,6 +212,37 @@ describe.skipIf(!enabled)("real Postgres (node-postgres)", () => {
   });
 
   /**
+   * An idle pooled connection killed under the pool — what a Postgres restart
+   * or failover does (`57P01`). With no `'error'` listener on the pool this is
+   * an uncaught exception that takes the harness down between queries; with
+   * one, the pool drops the dead client and the next query reconnects.
+   */
+  it("survives an idle connection being terminated, and reconnects", async () => {
+    const victim = await makePgClient(BASE_URL, "pg", { poolMax: 1 });
+    const admin = await makePgClient(BASE_URL, "pg", { poolMax: 1 });
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown) => uncaught.push(err);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const [{ pid }] = await rows<{ pid: number }>(victim.client, sql`select pg_backend_pid() as pid`);
+      // The query is done, so that one client now sits IDLE in the pool.
+      await rows(admin.client, sql`select pg_terminate_backend(${pid})`);
+      // Wait for the pool to drop the dead client BEFORE querying again: a query
+      // sent first would ride the dying connection and take the error itself,
+      // so it would never reach the pool's 'error' event this test is about.
+      const pool = (victim.client as unknown as { $client: { totalCount: number } }).$client;
+      await vi.waitFor(() => expect(pool.totalCount).toBe(0));
+      expect(uncaught).toEqual([]);
+      const [{ pid: next }] = await rows<{ pid: number }>(victim.client, sql`select pg_backend_pid() as pid`);
+      expect(next).not.toBe(pid);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+      await victim.close();
+      await admin.close();
+    }
+  });
+
+  /**
    * The production entry point, end to end: its own database (so the migrator
    * writes its real, default `drizzle.__drizzle_migrations` journal rather than
    * a per-test one), a second open proving idempotency, and a `close()` that
