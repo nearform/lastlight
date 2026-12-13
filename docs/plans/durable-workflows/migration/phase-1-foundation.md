@@ -1,0 +1,121 @@
+# Phase 1: dormant foundation
+
+**Goal:** the whole durable layer is on main and fully tested, while dispatch still runs YAML.
+
+**Changes prod behaviour?** Additive schema only, which ships in ordinary releases. Nothing in dispatch reaches the new code.
+
+**Entry gate:** Phase 0 exit. #508 merged (done 2026-12-12). Decisions taken on #497 (`not_before` and the usage-limit requeue) and #502 (run events). See the [in-flight PR table](README.md#in-flight-prs-snapshot-2026-12-12).
+
+**Exit gate:** every Spike A–E scenario runs as a real test on SQLite, PGlite and `PG_INTEGRATION=1` Postgres, against the merged code. `pnpm turbo run typecheck test build` and the `e2e` job are green.
+
+The PRs are listed in merge order. PR 2 can be developed in parallel with PRs 0 and 1.
+
+## PR 0: storage foundation (decisions [17](00-engine-design.md#17-the-workspace-is-a-local-fs-cache-run-state-lives-in-a-blobstore)–[19](00-engine-design.md#19-retention))
+
+- The `BlobStore` port: streaming put/get, list by prefix, delete. Local-fs and S3-compatible adapters, with a shared conformance suite.
+- `ArtifactBackend` (`apps/server/src/sandbox/artifact-store.ts`) rebased onto it, behaviour unchanged.
+- The `runs/` and `cache/` namespaces with their failure rules.
+- Config: `durable.blobStore` (adapter plus settings; default local-fs under the state dir) and `durable.retentionDays` (default 90). Documented through docs-sync.
+- The S3 adapter's credentials are env-only (never `config.yaml`) and registered with `secret-redaction.ts` at config load, like every other secret.
+- The survey reply cache (`survey-units.ts:512`) moves behind `cache/unit-survey/…`. With the local-fs adapter at the same location this is a no-op in production. Verify that on a copy of a production database before release.
+
+## PR 1: schema and store
+
+Both dialects, following [`apps/server/src/state/CLAUDE.md`](../../../../apps/server/src/state/CLAUDE.md). Never `drizzle-kit push`.
+
+- Columns on `workflow_runs`:
+  - `durable_run_id` (text, nullable);
+  - `admit_priority` (integer, default 0);
+  - `wake_signal` (text, nullable);
+  - `wake_data` (JSON, nullable);
+  - `engine_version` (text, nullable).
+- The `ow_*` tables from `createSqliteTables` / `createPgTables({ prefix: "ow_" })`, imported into `schema/sqlite.ts` / `schema/pg.ts`. This is an additive migration.
+- Store operations in `workflow-run-store.ts`:
+  - `resolveGateAndRequeue`;
+  - `resolveReplyGateAndRequeue`;
+  - `requeueForAdmit(id, { notBefore })`, built on `markQueued` (#519) and #497's `not_before`;
+  - `setDurableRunId`;
+  - set and clear the wake.
+- `listQueued` orders by `admit_priority DESC, COALESCE(enqueued_at, started_at)`. Admission skips runs whose `not_before` hasn't arrived (#497). Queue TTL skips prioritised rows and counts from `max(enqueued_at, not_before)`. All are no-ops while every priority is 0.
+- Dual-dialect parity tests.
+- Copy decisions 16–24 into `09-decisions.md` as amendments.
+
+## PR 2: the durable API in `lastlight-workflow-engine`
+
+From `spike/durable-prereqs` plus the D2 changes, behind the `./durable` export. Pino-free, logging through `LoggerPort`.
+
+- `defineWorkflow({ name, version, options, run })`, with options as a zod schema (decision 20).
+- The closed kernel (decision 22): `step`, `agent` (with `parse`), `bash`, `approval`, `notify`, `sleep`, `admit`, `parallel` (settles every lane before re-throwing), and `sandboxSession`. The JSDoc graph tags sit on `WorkflowContext`.
+- The step middleware chain: retries (agent 2 attempts; bash, step and notify 3) and timeouts per kind. Projection, codec, checkpoint and telemetry middlewares are registered by core.
+- An `AbortSignal` on every kernel step (decision 24).
+- `DuplicateStepNameError`, `reviewLoop`, `iterate`.
+- The in-memory engine, the `DurableStep` conformance suite, and the unit-test helpers `t.restart()` and `t.approve()` (decisions 16 and 23).
+- Lint rules:
+  - no catching step failures in workflow code (design rule 2);
+  - no non-deterministic step names;
+  - long-running steps must honour the abort signal.
+- `renamedFrom`: verify first whether OpenWorkflow 0.12's step history is readable from the adapter without executing a step. Implement it if so, and record the outcome in decision 21.
+
+## PR 3: the runtime in `lastlight-core`
+
+In `apps/server/src/workflows/durable/`. It's constructed only when a test enables it explicitly.
+
+- `engine/`: the only place that imports `openworkflow*` (decision 16), enforced in `scripts/lint-import-boundaries.mjs`. It contains the OpenWorkflow adapter for `DurableStep` and `DurableEngine`, on `openworkflow-drizzle` over `StateDb`'s client.
+- Middleware:
+  - `projection.ts`, also wired into session agent steps and survey-units' `onSessionId`;
+  - the blob codec (decision 18);
+  - checkpointing plus the workspace manifest and rebuild (decision 17);
+  - OTel spans;
+  - cost;
+  - redaction, ahead of the codec (decision 22): step outputs and errors pass through `secret-redaction.ts` before they're written.
+- OpenWorkflow's `console.error` worker-loop logging is wrapped (or replaced by an upstream logger option), so it goes through the redacting logger.
+- `git-access.ts` goes through `gitSandboxAccessForWorkflow`.
+- `sessions.ts`: the `_sandbox` usage row carries the `workflow_runs` id, a per-turn timeout is added, and the skill-key collision (`:` → `_`) is fixed.
+- Run lifecycle:
+  - `retired-versions.ts` (workflow versions and incompatible engine versions);
+  - the terminal-state observer (cancels the OpenWorkflow run and sets the cancel flag);
+  - the heartbeat cancel watcher;
+  - the wake reconciler;
+  - the Last Light gate-timeout sweep through the decision path, with OpenWorkflow's `waitForSignal` timeout set far beyond it;
+  - the retention sweep (decision 19);
+  - durable branches for boot recovery and `restartRun`.
+- `admission.ts` takes an optional `durable: { dispatch, reconcile }`.
+- Run events: emit #502's start, approval and finish events if it has landed.
+- Dispatch-time option resolution and prompt snapshots (decision 20).
+- Every bulk-write loop yields to the event loop (design rule 3).
+- Tests:
+  - the Spike A/B/C/E suites promoted to real tests on all three dialects;
+  - `kill -9` reclaim on SQLite **and** Postgres;
+  - the workspace-deleted-while-parked scenario;
+  - a two-worker PGlite scenario where park and wake land on different workers;
+  - a credential canary: with a known fake key configured, an ungated and a `sandboxGateway` agent step each run, and the key's value appears nowhere in the BlobStore, the `ow_*` rows, the run input, spans or logs. The gated turn receives only the placeholder.
+
+## PR 4: graph integration
+
+- `openworkflow-graph` 0.2.0 as an exact-pinned devDependency.
+- `apps/server/scripts/extract-workflow-graphs.ts` writes `workflow-graphs.json` into the build output, with no ts-morph in the server process. The committed `workflow-graphs/<name>@<version>.json` files are checked for drift.
+- CI gates:
+  - zero opaque nodes and zero opaque names;
+  - every step name recorded in the e2e histories matches a node;
+  - the quiet compatibility gate (decision 21), with a Mermaid PR comment only on warn or fail;
+  - the edge-coverage report (decision 23).
+- Decide the `ctx.approval` recording: one recorded step, so the host stops dropping `:request`.
+
+## PR 5: dashboard and evals
+
+- The executions route adds `transcriptPath` and `model`, for YAML runs too.
+- Legacy `PhaseRef` `_` labels map to `:` names in one module.
+- The evals' `bucketSessionsByPhase` is ported off its callbacks.
+- A run-graph view on `openworkflow-graph/react` (`<WorkflowGraph>`: ELK layout plus the `/live` overlay from the run's step attempts), already built and published in 0.1.x.
+- Notify, approval, plain and skipped steps come from the graph and the step history.
+- The run's resolved options are shown.
+- An agreed look for an orphaned row before reclaim.
+- Step outputs are read through the BlobStore.
+
+## PR 6: crons as data (decision 13)
+
+The nine `cron-*.yaml` move to `crons/` under the small standalone schema (`name`, `schedule`, `workflow`, `context`/`discover`, `condition`). The loader is ready but unused until the cut-over. It honours #512's live autonomy setting.
+
+## PR 7: the parity-ledger check
+
+The CI check described in the [landing strategy](README.md#principles), plus an empty [`parity-ledger.md`](parity-ledger.md). It's active from the first merged port.
