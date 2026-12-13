@@ -1,0 +1,105 @@
+flowchart TD
+  n1(["build"])
+  n2["guardrails<br/>«agent»"]
+  n3{"if"}
+  n4((("return")))
+  n5{"if"}
+  n6["notify:guardrails:blocked<br/>«notify»"]
+  n7((("return")))
+  n8["notify:guardrails:ok<br/>«notify»"]
+  n9["guardrails_gate<br/>«bash»"]
+  n10{"if"}
+  n11((("return")))
+  n12{"if"}
+  n13["notify:guardrails_gate:blocked<br/>«notify»"]
+  n14((("return")))
+  n15["architect<br/>«agent»"]
+  n16{"if"}
+  n17((("return")))
+  n18["notify:architect:ok<br/>«notify»"]
+  n19{"if"}
+  n20["approval:post_architect<br/>«approval»"]
+  n21{"if"}
+  n22((("return")))
+  n23["executor<br/>«agent»"]
+  n24{"if"}
+  n25((("return")))
+  n40{"if"}
+  n41((("return")))
+  n42["pr<br/>«agent»"]
+  n43{"if"}
+  n44((("return")))
+  n45((("return")))
+  subgraph s1 ["reviewLoop()"]
+    n26["reviewer<br/>«agent»"]
+    n27{{"for (let cycle = 1; ; cycle++)"}}
+    n28{"if"}
+    n29["notify:reviewer:approved:*<br/>«notify»"]
+    n30{"if"}
+    n31["notify:reviewer:max-cycles<br/>«notify»"]
+    n32{"if"}
+    n33["approval:post_reviewer:*<br/>«approval»"]
+    n34{"if"}
+    n35["notify:reviewer:request-changes:*<br/>«notify»"]
+    n36["reviewer:fix:*<br/>«agent»"]
+    n37{"if"}
+    n38["notify:reviewer:fix-failed:*<br/>«notify»"]
+    n39["reviewer:recheck:*<br/>«agent»"]
+  end
+  n1 --> n2
+  n2 --> n3
+  n3 -->|"!setup.success"| n4
+  n3 -->|"setup.success"| n5
+  n5 -->|"blocked(setup) && !bootstrap"| n6
+  n6 --> n7
+  n5 -->|"!(blocked(setup) && !bootstrap)"| n8
+  n8 --> n9
+  n9 --> n10
+  n10 -->|"!gate.success"| n11
+  n10 -->|"gate.success"| n12
+  n12 -->|"blocked(gate) && !bootstrap"| n13
+  n13 --> n14
+  n12 -->|"!(blocked(gate) && !bootstrap)"| n15
+  n15 --> n16
+  n16 -->|"!plan.success"| n17
+  n16 -->|"plan.success"| n18
+  n18 --> n19
+  n19 -->|"ctx.gateEnabled(#quot;post_architect#quot;)"| n20
+  n20 --> n21
+  n21 -->|"!decision.approved"| n22
+  n21 -->|"decision.approved"| n23
+  n19 -->|"!ctx.gateEnabled(#quot;post_architect#quot;)"| n23
+  n23 --> n24
+  n24 -->|"!exec.success"| n25
+  n24 -->|"exec.success"| n26
+  n26 --> n27
+  n27 --> n28
+  n28 -->|"verdict === #quot;APPROVED#quot;"| n29
+  n28 -->|"!(verdict === #quot;APPROVED#quot;)"| n30
+  n30 -->|"cycle #gt; opts.maxCycles"| n31
+  n30 -->|"!(cycle #gt; opts.maxCycles)"| n32
+  n32 -->|"opts.approvalGate && ctx.gateEnabled(opts.approvalGate.gate)"| n33
+  n33 --> n34
+  n34 -->|"decision.approved"| n35
+  n32 -->|"!(opts.approvalGate && ctx.gateEnabled(opts.approvalGate.ga…"| n35
+  n35 --> n36
+  n36 --> n37
+  n37 -->|"!fix.success"| n38
+  n37 -->|"fix.success"| n39
+  n39 --> n27
+  n29 --> n40
+  n31 --> n40
+  n34 -->|"!decision.approved"| n40
+  n38 --> n40
+  n40 -->|"review.rejected"| n41
+  n40 -->|"!review.rejected"| n42
+  n42 --> n43
+  n43 -->|"!pr.success"| n44
+  n43 -->|"pr.success"| n45
+  classDef visited fill:#d1f2d9,stroke:#2e7d32
+  class n1,n2,n3,n5,n8,n9,n10,n12,n15,n16,n18,n19,n20,n21,n23,n24,n26,n27,n28,n30,n32 visited
+  classDef host stroke-width:2px
+  class n6,n13,n29,n31,n35,n36,n38,n39,n42 host
+  classDef parked fill:#ffe0b2,stroke:#e65100,stroke-width:2px,stroke-dasharray:5 3
+  class n33 parked
+  linkStyle 0,1,3,6,7,8,10,13,14,16,17,18,19,21,22,23,25,26,27,29,31,32 stroke:#2e7d32,stroke-width:2px
