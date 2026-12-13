@@ -3,7 +3,7 @@
  * onto a path under the root (`runs/a/b` → `<root>/runs/a/b`), which is what
  * lets `ArtifactBackend` sit on it with its layout unchanged.
  *
- * Writes are atomic: the bytes go to a sibling temp file (`.<name>.<rand>.blobtmp`)
+ * Writes are atomic: the bytes go to a sibling temp file (`.<rand>.blobtmp`)
  * that is renamed over the target, so a reader sees the old blob or the new one.
  * `list` never reports a temp file. Keys are validated before any path is built
  * (`assertBlobKey`), and the resolved path is checked against the root again,
@@ -12,7 +12,7 @@
 import { createWriteStream, type Dirent } from "node:fs";
 import { mkdir, open, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { Transform, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
@@ -63,7 +63,10 @@ export class LocalBlobStore implements BlobStore {
   async put(key: string, body: BlobBody): Promise<BlobStat> {
     const dest = this.pathFor(key);
     await mkdir(dirname(dest), { recursive: true });
-    const tmp = join(dirname(dest), `.${basename(dest)}.${randomUUID().slice(0, 8)}${TMP_SUFFIX}`);
+    // Fixed length, independent of the target's name: embedding the name would
+    // push a 231–255-byte file name past NAME_MAX (255) and fail a write the
+    // filesystem itself accepts.
+    const tmp = join(dirname(dest), `.${randomUUID().replace(/-/g, "")}${TMP_SUFFIX}`);
     let bytes = 0;
     const count = new Transform({
       transform(chunk: Buffer, _enc, cb) {

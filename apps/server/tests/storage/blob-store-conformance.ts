@@ -103,6 +103,14 @@ export function describeBlobStoreConformance(name: string, fresh: () => Promise<
       expect(await s.list("")).toEqual([]);
     });
 
+    it("accepts a file name at the 255-byte filesystem limit", async () => {
+      const s = await fresh();
+      const key = `long/${"n".repeat(255)}`;
+      await s.put(key, "v");
+      expect(await s.list("long/")).toEqual([key]);
+      expect((await readBlob(s, key)).toString()).toBe("v");
+    });
+
     it("accepts unicode and dotted names", async () => {
       const s = await fresh();
       await s.put("cache/ünïcode/.hidden.json", "u");

@@ -39,7 +39,7 @@ describe("LocalBlobStore specifics", () => {
     const root = tmp();
     const s = new LocalBlobStore(root);
     await s.put("k/v", "x");
-    writeFileSync(join(root, "k", ".v.deadbeef.blobtmp"), "half");
+    writeFileSync(join(root, "k", ".0123456789abcdef0123456789abcdef.blobtmp"), "half");
     expect(await s.list("")).toEqual(["k/v"]);
   });
 
