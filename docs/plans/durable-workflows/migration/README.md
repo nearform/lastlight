@@ -68,7 +68,7 @@ Re-check this table at every phase gate. New PRs touching the areas above go int
 
 | Phase | Status | Notes |
 |---|---|---|
-| 0 | Exit gate met (2026-12-13) | Items 1, 3 (#543), 4 (#544) and 5 (#542) done. Item 6 in review (#545). Item 2 (upstream proposal) being drafted. Both may run alongside Phase 1. |
+| 0 | Exit gate met (2026-12-13) | Items 1, 3 (#543), 4 (#544) and 5 (#542) done. Item 2 posted (openworkflowdev/openworkflow#1088), waiting on the maintainer. Item 6 in review (#545). Both may run alongside Phase 1. |
 | 1 | Not started | |
 | 2 | Not started | |
 | 3 | Not started | |

@@ -6,7 +6,7 @@
 
 **Entry gate:** none. **Exit gate:** items 1, 3, 4 and 5 done. Items 2 and 6 can run in parallel with Phase 1.
 
-**Exit gate met 2026-12-13:** items 1, 3, 4 and 5 are done. Item 6 is in review and item 2 is being drafted.
+**Exit gate met 2026-12-13:** items 1, 3, 4 and 5 are done. Item 2 is posted and waiting on the maintainer. Item 6 is in review.
 
 Every push, publish or post below is confirmed with the user at the time it happens. No commit or PR carries Claude attribution.
 
@@ -22,9 +22,11 @@ Every push, publish or post below is confirmed with the user at the time it happ
 
 A 0.2.0 follows in Phase 1. It adds `diff(oldGraph, newGraph)`, which classifies each change as allowed, warn or fail relative to park points ([decision 21](00-engine-design.md#21-the-graph-is-the-compatibility-contract-with-a-quiet-gate)), and the edge-coverage helper ([decision 23](00-engine-design.md#23-testing)).
 
-## 2. Upstream proposal for the graph
+## 2. Upstream proposal for the graph — POSTED (2026-12-12, openworkflowdev/openworkflow#1088)
 
-Draft an issue for openworkflowdev/openworkflow. It links the repo and npm package, includes a Mermaid render of an example workflow, and offers a run-view overlay for their dashboard with step attempts highlighted. It can move to `@openworkflow/graph` if they want that. Show the user the text before posting, post once, and never press the maintainer.
+Posted as a short note: what it is, the repo link, and a request for a link from the official docs. That is the one post. The rest of the original pitch (the npm link, a Mermaid render, the dashboard run-view overlay, a move to `@openworkflow/graph`) is held back for that thread, and only if the maintainer replies with interest. Show the user the text first. Don't comment again unprompted.
+
+The original brief: draft an issue for openworkflowdev/openworkflow. It links the repo and npm package, includes a Mermaid render of an example workflow, and offers a run-view overlay for their dashboard with step attempts highlighted. It can move to `@openworkflow/graph` if they want that. Show the user the text before posting, post once, and never press the maintainer.
 
 ## 3. Scripted model provider — DONE (2026-12-13, #543)
 
