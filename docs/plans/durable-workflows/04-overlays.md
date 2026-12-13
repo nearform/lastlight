@@ -1,10 +1,13 @@
 # 04 — Overlays in TypeScript
 
-> **Deferred 2026-10-10** ([`09-decisions.md`](09-decisions.md) #9). Not part
-> of #435: no overlay repo has ever forked a workflow YAML. #435 rejects
-> `instance/workflows/*.yaml` at boot and keeps built-ins internally
-> composable so this design stays open. Kept as the design for the follow-up
-> issue; the first real override need decides the typed options.
+> **Scheduled 2026-12-13** as [Phase 6](migration/phase-6-overlay-workflows.md)
+> of the migration, targeted at the first release after the cut-over
+> ([`09-decisions.md`](09-decisions.md) amendment 9). It was deferred on
+> 2026-10-10 because no overlay repo has ever forked a workflow YAML; it is
+> back in because adding a workflow from an overlay is a documented feature the
+> cut-over would otherwise remove for good. The cut-over still rejects
+> `instance/workflows/*.yaml` at boot. The first real override need still
+> decides which typed options to expose.
 
 ## Today
 

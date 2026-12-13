@@ -23,6 +23,7 @@
 - Has an e2e scenario run on the durable engine. The harness gains an `engine: "durable"` option that drives `DurableRuntime` directly, because dispatch is still YAML.
 - Commits its graph file and records its e2e history.
 - From its merge on, it's covered by the parity ledger: any later YAML change to the workflow must change the port too.
+- Exports its `definition` and a composable `run(ctx, options)` from its module, so the `lastlight-core/workflows` barrel can re-export it and an overlay can shadow it by composing ([Phase 6](phase-6-overlay-workflows.md)).
 
 The YAML→TS converter on the spike branch is a **reference only**. It shows what each workflow does today, including the hidden `scratch.*` writers. Ports are written by hand, in their final shape.
 

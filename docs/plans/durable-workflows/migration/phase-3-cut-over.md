@@ -37,4 +37,4 @@
 - Run docs-sync.
 - Update `apps/server/spec/` (workflows, approvals, dashboard) and the www pages that describe workflows and overlays.
 - Rewrite `apps/server/src/workflows/CLAUDE.md` and `packages/workflow-engine/CLAUDE.md` for the durable layer. Update the root `CLAUDE.md` workspace map.
-- Breaking-change note: overlay workflow YAML now fails at boot.
+- Breaking-change note: overlay workflow YAML now fails at boot. Say that overlay TypeScript workflows replace it in [Phase 6](phase-6-overlay-workflows.md), with the target release, and make the boot error say the same.
