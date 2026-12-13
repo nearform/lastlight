@@ -77,10 +77,11 @@ describe("autonomy repos — live setting", () => {
     expect(getAutonomyRepos()).toEqual(["a/three"]);
   });
 
-  it("isAutonomousRepo is exact match", () => {
+  it("isAutonomousRepo matches one repo, case-insensitively as GitHub does", () => {
     yaml([]);
     setStoredAutonomyRepos({ repos: ["a/one"] });
     expect(isAutonomousRepo("a/one")).toBe(true);
-    expect(isAutonomousRepo("A/One")).toBe(false);
+    expect(isAutonomousRepo("A/One")).toBe(true);
+    expect(isAutonomousRepo("a/one2")).toBe(false);
   });
 });

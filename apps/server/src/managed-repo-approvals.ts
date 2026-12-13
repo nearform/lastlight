@@ -290,10 +290,10 @@ export type AutonomyResult =
   | { ok: false; status: 400 | 409; error: string };
 
 /**
- * Turn autonomous builds on or off for one managed repo. `isAutonomousRepo` is
- * an exact match against the webhook's `owner/repo`, so the entry is stored as
- * GitHub spells it: the App grant's spelling when known, else the managed
- * list's. Turning it on also rewrites an entry that differs only in case. A
+ * Turn autonomous builds on or off for one managed repo. `isAutonomousRepo`
+ * compares case-insensitively, but the entry is still stored as GitHub spells
+ * it (the App grant's spelling when known, else the managed list's), so the
+ * board and activity log show the real name. Turning it on also rewrites an entry that differs only in case. A
  * change that changes nothing stores no row, so the deployment stays on its
  * YAML list.
  */

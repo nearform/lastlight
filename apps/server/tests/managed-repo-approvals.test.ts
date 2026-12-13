@@ -321,7 +321,7 @@ describe("managed-repo approvals — autonomy toggle", () => {
 
   it("enable over a case-variant YAML entry rewrites it to the managed spelling", async () => {
     config(["a/one"], ["A/One"]);
-    expect(isAutonomousRepo("a/one")).toBe(false);
+    expect(isAutonomousRepo("a/one")).toBe(true); // the gate already matches it, like the dashboard
     const res = await setRepoAutonomy(db, "a/one", true);
     expect(res).toEqual({ ok: true, repos: ["a/one"], repo: "a/one", changed: true });
     expect(isAutonomousRepo("a/one")).toBe(true);

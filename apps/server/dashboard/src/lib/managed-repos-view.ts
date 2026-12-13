@@ -46,9 +46,9 @@ export function showGapSection(data: ManagedRepos): boolean {
 
 /**
  * Is `repo` on the autonomy allow-list (board + ready-for-agent builds)?
- * Case-insensitive: the server stores the entry as GitHub spells it (what
- * `isAutonomousRepo` matches the webhook against), which can differ in case
- * from the managed list's spelling shown in this row.
+ * Case-insensitive, the same as the server's `isAutonomousRepo`: the stored
+ * entry is GitHub's spelling, which can differ in case from the managed list's
+ * spelling shown in this row.
  */
 export function isAutonomous(data: ManagedRepos, repo: string): boolean {
   const lower = repo.toLowerCase();

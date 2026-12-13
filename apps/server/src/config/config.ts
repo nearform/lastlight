@@ -746,12 +746,17 @@ export function stageWorkflow(stage: AutonomyStageConfig): string {
  * Is `repo` ("owner/name") on the autonomy allow-list ({@link getAutonomyRepos}:
  * the dashboard's stored list, else YAML `autonomy.repos`)?
  *
- * EXACT MATCH by design — no globs, no org prefixes. Enabling an org by pattern
- * is how a repo nobody reviewed acquires an agent, and a budget, the moment
- * somebody creates it; listing a repo has to be a decision per repository.
+ * One entry names one repo by design — no globs, no org prefixes. Enabling an
+ * org by pattern is how a repo nobody reviewed acquires an agent, and a budget,
+ * the moment somebody creates it; listing a repo has to be a decision per
+ * repository. The name compares case-insensitively, as GitHub treats it (and
+ * as `sameRepo` does for the managed list), so a YAML entry spelled `Acme/Widget`
+ * builds the repo GitHub reports as `acme/widget`, and the dashboard's Builds
+ * toggle shows what the gate does.
  */
 export function isAutonomousRepo(repo: string): boolean {
-  return getAutonomyRepos().includes(repo);
+  const lower = repo.toLowerCase();
+  return getAutonomyRepos().some((r) => r.toLowerCase() === lower);
 }
 
 /**
