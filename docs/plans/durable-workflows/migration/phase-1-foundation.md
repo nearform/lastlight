@@ -4,7 +4,14 @@
 
 **Changes prod behaviour?** Additive schema only, which ships in ordinary releases. Nothing in dispatch reaches the new code.
 
-**Entry gate:** Phase 0 exit. #508 merged (done 2026-12-12). Decisions taken on #497 (`not_before` and the usage-limit requeue) and #502 (run events). See the [in-flight PR table](README.md#in-flight-prs-snapshot-2026-12-12).
+**Entry gate:** Phase 0 exit. #508 merged (done 2026-12-12). See the [in-flight PR table](README.md#in-flight-prs-snapshot-2026-12-12).
+
+**#497 and #502 do not gate this phase (decided 2026-12-13).** Both are outside contributions that claim the next migration slot (pg `0007` / sqlite `0008`) and change `admitRun`. Phase 1 no longer waits for them:
+
+- **Migrations:** whichever of PR 1, #497 and #502 merges later renumbers and regenerates with drizzle-kit, the rule #497 and #502 already agreed between themselves.
+- **`not_before`:** PR 1 needs it for `requeueForAdmit` and admission. If #497 has not landed, PR 1 adds it itself, defined exactly as #497 does (nullable timestamp on `workflow_runs`, admission skips the run until it passes, queue TTL counts from `max(enqueued_at, not_before)`). #497 then drops its own column on rebase and keeps only the usage-limit requeue that sets it. Tell the author on #497 when PR 1 takes it.
+- **`admitRun`:** the later PR rebases onto the earlier one's change. #502's single-statement `admitted_at` stamp and PR 1's ordering change touch different parts of the function.
+- **Run events:** PR 1 does not depend on #502. Emitting its events from the durable runtime is a Phase 2/3 item if it has landed by then.
 
 **Exit gate:** every Spike A–E scenario runs as a real test on SQLite, PGlite and `PG_INTEGRATION=1` Postgres, against the merged code. `pnpm turbo run typecheck test build` and the `e2e` job are green.
 
@@ -46,7 +53,7 @@ Both dialects, following [`apps/server/src/state/CLAUDE.md`](../../../../apps/se
 - Store operations in `workflow-run-store.ts`:
   - `resolveGateAndRequeue`;
   - `resolveReplyGateAndRequeue`;
-  - `requeueForAdmit(id, { notBefore })`, built on `markQueued` (#519) and #497's `not_before`;
+  - `requeueForAdmit(id, { notBefore })`, built on `markQueued` (#519) and `not_before` (added here unless #497 landed first);
   - `setDurableRunId`;
   - set and clear the wake.
 - `listQueued` orders by `admit_priority DESC, COALESCE(enqueued_at, started_at)`. Admission skips runs whose `not_before` hasn't arrived (#497). Queue TTL skips prioritised rows and counts from `max(enqueued_at, not_before)`. All are no-ops while every priority is 0.
