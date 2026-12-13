@@ -137,7 +137,7 @@ jobs:
       # Same reason as pg-integration: workspace deps (agentic-pi's `testing`
       # export, lastlight-shared's `test-support`, …) resolve through `dist/`.
       - name: Build workspace dependencies
-        run: pnpm turbo run build --filter="lastlight-core^..."
+        run: pnpm turbo run build --filter="lastlight-core^..." --filter=lastlight-code-facts
 
       - name: End-to-end scenarios
         run: pnpm --filter lastlight-core test:e2e

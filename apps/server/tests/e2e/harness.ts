@@ -207,7 +207,16 @@ const ENV_KEYS = [
   "OPENAI_API_KEY",
   "OPENROUTER_API_KEY",
   "AGENTIC_PI_SCRIPT_FILE",
+  "LASTLIGHT_FACTS_BIN",
 ] as const;
+
+/**
+ * The workspace's own code-facts CLI, which the pr-review analysis phases run
+ * as a process (`${LASTLIGHT_FACTS_BIN:-…}`). Core has no package edge to it, by
+ * design, so it is found by path, as the evals harness finds it. The e2e CI job
+ * builds it.
+ */
+const FACTS_BIN = join(HERE, "..", "..", "..", "..", "packages", "code-facts", "dist", "cli.js");
 
 /** Every model key a packaged workflow or helper resolves, so nothing falls through to a real provider. */
 const DEFAULT_MODEL_KEYS = [
@@ -337,6 +346,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     ADMIN_SECRET: "e2e-admin-secret",
     E2E_HELPER_LLM_KEY: "e2e",
     PUBLIC_URL: "http://127.0.0.1",
+    LASTLIGHT_FACTS_BIN: FACTS_BIN,
   };
   for (const k of ENV_KEYS) if (!(k in env) && !k.startsWith("GIT_")) delete process.env[k];
   Object.assign(process.env, env);
@@ -565,12 +575,27 @@ async function startHelperLlm(
       try {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
           model: string;
-          messages: { role: string; content: string }[];
+          stream?: boolean;
+          messages: { role: string; content: string | Array<{ type: string; text?: string }> }[];
         };
-        const system = body.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
-        const user = body.messages.filter((m) => m.role === "user").map((m) => m.content).join("\n");
+        // pi-ai sends content as a string or as text parts.
+        const text = (c: string | Array<{ type: string; text?: string }>) =>
+          typeof c === "string" ? c : c.map((p) => p.text ?? "").join("");
+        const of = (role: string) => body.messages.filter((m) => m.role === role).map((m) => text(m.content)).join("\n");
+        const system = [of("system"), of("developer")].filter(Boolean).join("\n");
+        const user = of("user");
         const reply = respond({ model: body.model, system, user });
         calls.push({ model: body.model, system, user, reply });
+        if (body.stream) {
+          // pi-ai's `completeSimple` (the review survey) streams, and treats a
+          // stream with no finish_reason as a failed call.
+          const usage = { prompt_tokens: Math.ceil((system.length + user.length) / 4), completion_tokens: Math.ceil(reply.length / 4) };
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: "assistant", content: reply } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage })}\n\n`);
+          res.end("data: [DONE]\n\n");
+          return;
+        }
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: reply } }] }));
       } catch (err) {

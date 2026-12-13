@@ -1014,8 +1014,9 @@ pnpm --filter lastlight-core test:e2e                   # end-to-end scenarios (
                                                         # FakeGitHub + a local bare remote + scripted agentic-pi models
                                                         # (`scripted/<key>`), no model spend. Each scenario rewrites its
                                                         # behavioural baseline in tests/e2e/histories/<scenario>.json —
-                                                        # a diff there is a behaviour change. Needs workspace deps built
-                                                        # (`pnpm turbo run build --filter="lastlight-core^..."`).
+                                                        # a diff there is a behaviour change. Needs workspace deps built,
+                                                        # plus code-facts (the pr-review analysis scenario runs its CLI):
+                                                        # `pnpm turbo run build --filter="lastlight-core^..." --filter=lastlight-code-facts`.
 pnpm --filter @lastlight/dashboard typecheck            # dashboard typecheck
 
 # State schema change — BOTH dialects, always. Edit src/state/schema/sqlite.ts
