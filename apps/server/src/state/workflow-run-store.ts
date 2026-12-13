@@ -1543,9 +1543,10 @@ export class WorkflowRunStore {
    * for a while, while the run's real start time is preserved.
    * CAS-guarded on `status = 'running'`; returns rows changed (0 = safe no-op,
    * e.g. the run already finished or was cancelled between phases).
+   * `notBefore` holds it back until a usage-limit reset; admission clears it.
    */
-  async requeueRunning(id: string): Promise<number> {
-    return this.markQueued(id, "running");
+  async requeueRunning(id: string, opts: { notBefore?: string } = {}): Promise<number> {
+    return this.markQueued(id, "running", this.client, { notBefore: opts.notBefore ?? null });
   }
 
   /**

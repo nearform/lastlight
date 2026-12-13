@@ -36,6 +36,7 @@ import type { WorkflowRun } from "../state/workflow-run-store.js";
 import { resumeSimpleRun, resumeTransports, type ResumeOptions } from "./resume.js";
 import { storedGitHubComment } from "../notify/transport-for.js";
 import { logger } from "../logging/logger.js";
+export { nextNotBefore } from "./usage-wait.js";
 
 const log = logger("admission");
 

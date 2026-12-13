@@ -35,6 +35,8 @@ import {
   type SandboxSession,
 } from "./executors/orchestrator.js";
 import { logger } from "../logging/logger.js";
+import { CLAUDE_CODE_DEFAULTS, CLAUDE_CODE_NEEDS_DOCKER, isClaudeCodeModel } from "./claude-code/model-ref.js";
+import { CLAUDE_CODE_TOKEN_ENV, sandboxEnvForClaudeCode } from "./claude-code/sandbox-env.js";
 import { registerSecret, registerSecretsFromEnv } from "../security/secret-redaction.js";
 
 const log = logger("executor");
@@ -89,9 +91,14 @@ function resolveGithubApp(config: ExecutorConfig): GithubAppCreds | undefined {
  * run in the same sandbox/workspace with the same git access, so they share
  * this setup verbatim.
  */
+/** For a phase that fails before provisioning: there is no turn to authenticate. */
+const noCredentials = async (): Promise<Record<string, string>> => ({});
+
 async function prepareRun(
   config: ExecutorConfig,
   opts?: { taskId?: string; githubAccess?: GitSandboxAccess },
+  /** A deterministic command phase never runs Claude Code, so never gets its token. */
+  kind: "agent" | "command" = "agent",
 ): Promise<{
   taskId: string;
   stateDir: string;
@@ -111,10 +118,34 @@ async function prepareRun(
   mintError?: string;
   /** Which of the two failure modes {@link mintFailureResult} should describe. */
   mintErrorKind?: MintErrorKind;
+  /** A configuration problem that makes this phase impossible to run; fail it before provisioning. */
+  setupError?: string;
 }> {
   const taskId = opts?.taskId || `task-${randomUUID().slice(0, 8)}`;
   const stateDir = config.stateDir || resolve("data");
   const backend: SandboxBackend = config.sandbox ?? "gondolin";
+
+  // A `claude-code/` phase runs the Claude Code CLI in the docker sandbox,
+  // signed in with the operator's own token. Both are hard requirements.
+  const claudeCode = kind === "agent" && isClaudeCodeModel(config.model);
+  if (claudeCode) {
+    if (backend !== "docker") {
+      return { taskId, stateDir, backend, ghEnv: {}, credentialsFor: noCredentials, setupError: CLAUDE_CODE_NEEDS_DOCKER };
+    }
+    const tokenEnv = (getRuntimeConfig()?.claudeCode ?? CLAUDE_CODE_DEFAULTS).tokenEnv;
+    if (!process.env[tokenEnv]) {
+      return {
+        taskId,
+        stateDir,
+        backend,
+        ghEnv: {},
+        credentialsFor: noCredentials,
+        setupError:
+          `claude-code models need ${tokenEnv} set on the Last Light server ` +
+          "(the token from `claude setup-token`)",
+      };
+    }
+  }
 
   // Mint a scoped GitHub App token. Same flow as the legacy executor —
   // defense in depth so a downstream tool gating regression can't burn
@@ -299,7 +330,13 @@ async function prepareRun(
         }
       : undefined;
 
-  return { taskId, stateDir, backend, ghEnv, credentialsFor, mintedToken, prePopulate, mintError, mintErrorKind };
+  // The Claude phase's container gets nothing GitHub- or provider-shaped: the
+  // host keeps the minted token for the pre-clone above and for publishing what
+  // the phase wrote. Its own Claude token is a per-turn credential like any
+  // model key (`resolveModelCredentials`), so it never enters the container env.
+  const sandboxEnv = claudeCode ? sandboxEnvForClaudeCode(ghEnv, providerRegistry().envKeys) : ghEnv;
+
+  return { taskId, stateDir, backend, ghEnv: sandboxEnv, credentialsFor, mintedToken, prePopulate, mintError, mintErrorKind };
 }
 
 const WEB_SEARCH_KEYS = ["TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY"] as const;
@@ -328,6 +365,14 @@ export async function resolveModelCredentials(
   stateDir: string,
 ): Promise<Record<string, string>> {
   if (backend === "none" || backend === "gondolin") return {};
+  // A claude-code phase authenticates the Claude Code CLI with the operator's
+  // own token (`claude setup-token`), handed to the session process only.
+  if (isClaudeCodeModel(model)) {
+    const value = process.env[(getRuntimeConfig()?.claudeCode ?? CLAUDE_CODE_DEFAULTS).tokenEnv];
+    if (!value) return {};
+    registerSecret(value, { pinned: true });
+    return { [CLAUDE_CODE_TOKEN_ENV]: value };
+  }
   const out: Record<string, string> = {};
   const prefix = model.split("/")[0] ?? "";
   const spec = providerRegistry().byPrefix(prefix);
@@ -455,9 +500,13 @@ export async function executeAgent(
     sandboxFactory?: SandboxFactory;
   },
 ): Promise<ExecutionResult> {
-  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind } =
+  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind, setupError, mintedToken } =
     await prepareRun(config, opts);
   const access = opts?.githubAccess;
+
+  if (setupError) {
+    return { success: false, output: "", turns: 0, durationMs: 0, stopReason: "error_fatal", error: setupError };
+  }
 
   // Fail fast: an expected-but-failed token mint means no github_* tools (and a
   // doomed pre-clone). Don't burn a sandbox on a toolless run.
@@ -497,6 +546,7 @@ export async function executeAgent(
     onSessionId: opts?.onSessionId,
     agentTimeoutSeconds: opts?.timeoutSeconds,
     sandboxFactory: opts?.sandboxFactory,
+    hostGitToken: mintedToken,
   };
   return withSpan("lastlight.agent.execute", spanAttrs, (span) => runSandboxedAgent(prompt, ctx, span));
 }
@@ -529,9 +579,10 @@ export async function withAgentSession<T>(
   },
   fn: (session: SandboxSession) => Promise<T>,
 ): Promise<T> {
-  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind } =
+  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind, setupError, mintedToken } =
     await prepareRun(config, opts);
   const access = opts.githubAccess;
+  if (setupError) throw new Error(setupError);
 
   // Fail fast, exactly as executeAgent does — except here the cost of not doing
   // so is N toolless sessions rather than one.
@@ -550,6 +601,7 @@ export async function withAgentSession<T>(
     prePopulate,
     access,
     sandboxFactory: opts.sandboxFactory,
+    hostGitToken: mintedToken,
   };
   return withSandboxSession(ctx, fn);
 }
@@ -585,7 +637,7 @@ export async function executeCommand(
   },
 ): Promise<ExecutionResult> {
   const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind } =
-    await prepareRun(config, opts);
+    await prepareRun(config, opts, "command");
   const access = opts?.githubAccess;
 
   if (mintError) return mintFailureResult(access, mintError, mintErrorKind);
