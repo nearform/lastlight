@@ -1840,3 +1840,78 @@ describe("fake GitHub — git data behind github_publish (bare remote)", () => {
     }
   });
 });
+
+describe("fake GitHub — review threads: ids, resolution and paging", () => {
+  const seed = {
+    owner: "acme",
+    repo: "widgets",
+    pulls: [
+      {
+        number: 77,
+        title: "t",
+        body: "",
+        base_ref: "main",
+        head_ref: "x",
+        base_commit: "a".repeat(40),
+        head_commit: "b".repeat(40),
+        review_comments: [
+          { user: "last-light[bot]", path: "src/a.ts", line: 3, body: "Null deref on miss." },
+          { user: "bob", path: "src/a.ts", line: 9, body: "Off by one?" },
+          { user: "last-light[bot]", path: "src/b.ts", line: 1, body: "Unchecked input." },
+        ],
+      },
+    ],
+  };
+
+  const gql = async (url: string, query: string, variables: Record<string, unknown>) =>
+    (await (
+      await fetch(`${url}/graphql`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query, variables }) })
+    ).json()) as { data: Record<string, any> | null; errors?: Array<{ type?: string }> };
+
+  it("a resolveReviewThread mutation is what the next discussion read sees", async () => {
+    const fake = await startFakeGitHub(seed);
+    try {
+      const [first] = fake.threads(77);
+      expect(first).toMatchObject({ path: "src/a.ts", line: 3, author: "last-light[bot]", isResolved: false });
+      const res = await gql(fake.url, "mutation($input: ResolveReviewThreadInput!) { resolveReviewThread(input: $input) { thread { id isResolved } } }", {
+        input: { threadId: first!.id },
+      });
+      expect(res.data?.resolveReviewThread.thread).toEqual({ id: first!.id, isResolved: true });
+
+      const gh = resolveReviewGitHubClient({ githubApiBaseUrl: fake.url });
+      const d = await gh.getPullRequestDiscussion("acme", "widgets", 77);
+      expect(d.threads.map((t) => [t.path, t.line, t.isResolved])).toEqual([
+        ["src/a.ts", 3, true],
+        ["src/a.ts", 9, false],
+        ["src/b.ts", 1, false],
+      ]);
+
+      await gql(fake.url, "mutation($input: UnresolveReviewThreadInput!) { unresolveReviewThread(input: $input) { thread { id isResolved } } }", {
+        input: { threadId: first!.id },
+      });
+      expect(fake.threads(77)[0]!.isResolved).toBe(false);
+
+      const missing = await gql(fake.url, "mutation($input: ResolveReviewThreadInput!) { resolveReviewThread(input: $input) { thread { id } } }", {
+        input: { threadId: "PRRT_nope" },
+      });
+      expect(missing.errors?.[0]?.type).toBe("NOT_FOUND");
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("pages threads by cursor, so core follows it and reports truncation at its cap", async () => {
+    const fake = await startFakeGitHub(seed);
+    try {
+      const gh = resolveReviewGitHubClient({ githubApiBaseUrl: fake.url });
+      const all = await gh.getPullRequestDiscussion("acme", "widgets", 77, { threadPageSize: 1 });
+      expect(all.threads.map((t) => t.line)).toEqual([3, 9, 1]);
+      expect(all.threadsTruncated).toBe(false);
+      const capped = await gh.getPullRequestDiscussion("acme", "widgets", 77, { threadPageSize: 1, threadMaxPages: 2 });
+      expect(capped.threads.map((t) => t.line)).toEqual([3, 9]);
+      expect(capped.threadsTruncated).toBe(true);
+    } finally {
+      await fake.close();
+    }
+  });
+});

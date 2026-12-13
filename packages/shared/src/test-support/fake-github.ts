@@ -485,6 +485,12 @@ export interface FakeGitHub {
   repoConfigFetches: () => number;
   /** Check runs created on this repo (e.g. the `last-light/review` projection), in creation order. */
   checkRuns: () => CheckRun[];
+  /**
+   * The PR's inline review threads as the discussion query serves them: the id
+   * a `resolveReviewThread` mutation takes, the anchor, the first comment's
+   * author, and whether it is resolved.
+   */
+  threads: (prNumber: number) => Array<{ id: string; path: string; line: number | null; author: string; body: string; isResolved: boolean }>;
   /** The merge a run performed on a PR, if it merged one outright. */
   mergeOf: (prNumber: number) => { method: string } | undefined;
   /** The auto-merge a run enabled on a PR, if it took the gated route. */
@@ -590,6 +596,11 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
   let outdatedResolver: ((anchor: ThreadAnchor) => boolean) | null = null;
   // Per-PR index into `submitted` where the current round began.
   const roundFloor = new Map<number, number>();
+  /** Every inline thread on a PR — seeded review comments, then submitted reviews'. One comment per thread. */
+  const inlineOf = (pr: PullRequest): InlineComment[] => [...pr.reviewComments, ...pr.reviews.flatMap((r) => r.comments)];
+  const inlineThreads = (): InlineComment[] => pulls.flatMap(inlineOf);
+  const threadIdOf = (c: InlineComment): string => `PRRT_${c.id}`;
+
   const isOutdated = (c: InlineComment): boolean => {
     if (c.outdated !== undefined) return c.outdated;
     if (!outdatedResolver) return false;
@@ -867,7 +878,30 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
     if (method === "POST" && path === "/graphql") {
       const q = String((body as { query?: string } | undefined)?.query ?? "");
       const vars = ((body as { variables?: Record<string, unknown> } | undefined)?.variables ??
-        {}) as { id?: string; mergeMethod?: string; number?: number; first?: number };
+        {}) as {
+        id?: string;
+        mergeMethod?: string;
+        number?: number;
+        first?: number;
+        pageSize?: number;
+        after?: string;
+        input?: { threadId?: string };
+      };
+      // A maintainer resolving (or reopening) a review thread. Thread ids are
+      // `PRRT_<first comment id>`, as served by the discussion query below.
+      // `unresolve` is tested first: its name contains the other's.
+      const resolveOp = q.includes("unresolveReviewThread") ? "unresolveReviewThread" : q.includes("resolveReviewThread") ? "resolveReviewThread" : null;
+      if (resolveOp) {
+        const threadId = String(vars.input?.threadId ?? "");
+        const comment = inlineThreads().find((c) => threadIdOf(c) === threadId);
+        if (!comment) {
+          json(200, { data: { [resolveOp]: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${threadId}'` }] });
+          return true;
+        }
+        comment.resolved = resolveOp === "resolveReviewThread";
+        json(200, { data: { [resolveOp]: { thread: { id: threadId, isResolved: comment.resolved } } } });
+        return true;
+      }
       if (gitData && q.includes("createCommitOnBranch")) {
         const input = (vars as { input?: CreateCommitOnBranchInput }).input ?? {};
         try {
@@ -949,18 +983,23 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
         const num = Number(vars.number ?? 0);
         const pr = pulls.find((p) => p.number === num);
         const author = (login: string) => ({ __typename: /\[bot\]$/.test(login) ? "Bot" : "User", login: login.replace(/\[bot\]$/, "") });
-        const inline = pr ? [...pr.reviewComments, ...pr.reviews.flatMap((r) => r.comments)] : [];
+        const all = pr ? inlineOf(pr) : [];
+        // Paged like the real connection: `pageSize` per page, the cursor is the
+        // offset of the next thread.
+        const start = Math.max(Number(vars.after ?? 0) || 0, 0);
+        const size = Math.min(Math.max(Number(vars.pageSize ?? all.length) || all.length, 1), 100);
+        const inline = all.slice(start, start + size);
+        const hasNextPage = start + size < all.length;
         json(200, {
           data: {
             repository: {
               pullRequest: pr
                 ? {
                     reviews: { nodes: pr.reviews.map((r) => ({ author: author(r.user.login), state: r.state, body: r.body, submittedAt: r.submitted_at })) },
-                    // One page, like the real read: the fake never holds more
-                    // threads than that page.
                     reviewThreads: {
-                      pageInfo: { hasNextPage: false },
+                      pageInfo: { hasNextPage, endCursor: hasNextPage ? String(start + size) : null },
                       nodes: inline.map((c) => ({
+                        id: threadIdOf(c),
                         path: c.path,
                         line: c.line ?? null,
                         isResolved: c.resolved === true,
@@ -1524,6 +1563,17 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
     checkRuns: () => checkRuns,
     setCompareResolver: (resolve) => {
       compareResolver = resolve;
+    },
+    threads: (n) => {
+      const pr = pulls.find((p) => p.number === n);
+      return (pr ? inlineOf(pr) : []).map((c) => ({
+        id: threadIdOf(c),
+        path: c.path,
+        line: c.line ?? null,
+        author: c.user.login,
+        body: c.body,
+        isResolved: c.resolved === true,
+      }));
     },
     mergeOf: (n) => pulls.find((p) => p.number === n)?.mergedBy,
     autoMergeOf: (n) => pulls.find((p) => p.number === n)?.autoMerge,
