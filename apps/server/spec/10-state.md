@@ -1056,6 +1056,15 @@ only reached from `open()`'s postgres branch. So a SQLite deployment loads
 neither, and a node-postgres deployment never loads the Neon driver.
 `tests/state/driver-isolation.test.ts` fails if a static import appears.
 
+Every pool gets an **`'error'` listener** at construction (`watchPoolErrors`).
+A client sitting idle in the pool has no query to reject when its connection
+dies — a server restart or failover (`57P01 admin_shutdown`), a managed
+service's idle timeout, a dropped network — so the pool re-emits the error on
+itself, and an EventEmitter `'error'` with no listener is thrown: an uncaught
+exception between queries. The listener logs it (`logger("pg")`, with the
+driver and SQLSTATE) and the pool reconnects on the next checkout.
+`tests/state/pg-client.test.ts` emits one on each driver's pool.
+
 Three drift guards keep the two dialects honest:
 
 1. The **parity test** pins names, nullability, PKs and index structure across

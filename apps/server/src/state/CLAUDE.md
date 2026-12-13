@@ -34,7 +34,7 @@ and the PGlite leg replays the entire behavioural suite against real Postgres.
 | `dialect.ts` | The portability seam — everything that genuinely differs between the dialects. Reaching around it is a portability bug. |
 | `schema/sqlite.ts` | The Drizzle schema. **The source of truth**, and the only one any store may import. |
 | `schema/pg.ts` | The name-parity `pgTable` mirror. **Nothing under `src/` may import it** except `pg-client.ts`. |
-| `pg-client.ts` | The production Postgres client factory — node-postgres or Neon behind one `PgClientHandle`, each **dynamically** imported inside its own builder. Registers the int8 parser. The one module allowed to import `schema/pg.ts`. |
+| `pg-client.ts` | The production Postgres client factory — node-postgres or Neon behind one `PgClientHandle`, each **dynamically** imported inside its own builder. Registers the int8 parser, and an `'error'` listener on every pool (`watchPoolErrors`) — without it an idle connection dying (`57P01` on a restart/failover) is an uncaught exception that kills the process. The one module allowed to import `schema/pg.ts`. |
 | `legacy-sqlite.ts` | Idempotent pre-migrator compat step for SQLite deployments older than the baseline. sqlite-only, PRAGMA-guarded. |
 | `data-migrate.ts` | One-way SQLite → Postgres row copy, FK-ordered and batched. `TABLE_ORDER` is the FK order; the coverage check is what stops a new table being silently skipped. |
 | `state-cli.ts` | The `lastlight-state` bin (`check` / `migrate`) shipped in the agent image — what `lastlight server db` runs inside the container, since the CLI may never gain an edge to core. |
