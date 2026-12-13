@@ -24,6 +24,8 @@ import {
 } from "lastlight-shared/providers";
 import { installProviderOverrides } from "./provider-registry.js";
 import { registerSecretsFromEnv } from "../security/secret-redaction.js";
+import { normalizeDurableConfig, type DurableConfig } from "../storage/blob-config.js";
+import { S3_CREDENTIAL_ENV } from "../storage/s3-blob-store.js";
 import { HOST_READABLE_WORKSPACE } from "../workflows/handlers/host-repo-dir.js";
 import type { SandboxBackend, BuildAssetsLocation, OtelConfig } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
@@ -249,6 +251,8 @@ export interface LastLightConfig {
    * anything.
    */
   database: { url?: string; driver?: PgDriver; poolMax?: number };
+  /** The durable-workflow `BlobStore` and retention (`src/storage/blob-config.ts`). */
+  durable: DurableConfig;
   overlayDir?: string;
   builtInRoot: string;
   stateDir: string;
@@ -1154,6 +1158,8 @@ export function loadConfig(): LastLightConfig {
     "TAVILY_API_KEY",
     "BRAVE_SEARCH_API_KEY",
     "EXA_API_KEY",
+    // The S3 BlobStore's credentials (env-only by design; see s3-blob-store.ts).
+    ...Object.values(S3_CREDENTIAL_ENV),
   ]);
   const variants = fileCfg.variants;
   const sandbox = fileCfg.sandbox.backend;
@@ -1284,6 +1290,7 @@ export function loadConfig(): LastLightConfig {
     sessionsDir: resolve(process.env.LASTLIGHT_SESSIONS_DIR || join(stateDir, "agent-sessions")),
     dbPath: process.env.DB_PATH || join(stateDir, "lastlight.db"),
     database: { ...fileCfg.database },
+    durable: fileCfg.durable,
     builtInRoot,
     overlayDir,
     model,
@@ -1356,6 +1363,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   kubernetes?: Partial<KubernetesConfig>;
   buildAssets: BuildAssetsLocation;
   database: { url?: string; driver?: PgDriver; poolMax?: number };
+  durable: DurableConfig;
   deploy: { version: string | null };
   approval: Record<string, boolean>;
   bootstrapLabel: string;
@@ -1882,6 +1890,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     kubernetes,
     buildAssets,
     database: { url: databaseUrl, driver: databaseDriver, poolMax: databasePoolMax },
+    durable: normalizeDurableConfig(raw.durable),
     deploy: { version: deployVersion },
     approval,
     bootstrapLabel,

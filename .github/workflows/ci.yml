@@ -110,6 +110,25 @@ jobs:
           PG_TEST_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: pnpm --filter lastlight-core exec vitest run tests/state/db.pg-server.test.ts
 
+      # The S3 BlobStore adapter against a real S3-compatible server. SeaweedFS
+      # rather than MinIO: MinIO no longer publishes pullable images. Started
+      # here, not as a `services:` container, because it needs a command
+      # (`server -s3`) and service containers cannot take one. No credentials
+      # configured on the server = it accepts any.
+      - name: Start an S3-compatible server
+        run: |
+          docker run -d --name s3 -p 127.0.0.1:8333:8333 chrislusf/seaweedfs:latest server -s3 -dir=/data
+          for i in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:8333/ && exit 0; sleep 1; done
+          docker logs s3; exit 1
+
+      - name: BlobStore conformance against S3
+        env:
+          S3_INTEGRATION: "1"
+          S3_TEST_ENDPOINT: http://127.0.0.1:8333
+          LASTLIGHT_BLOB_S3_ACCESS_KEY_ID: ci
+          LASTLIGHT_BLOB_S3_SECRET_ACCESS_KEY: ci
+        run: pnpm --filter lastlight-core exec vitest run tests/storage/s3-blob-store.integration.test.ts
+
   # The end-to-end suite: the real server booted in-process (webhook → router →
   # dispatch → workflow runner → agentic-pi on `--sandbox none`) against an
   # in-process fake GitHub, a local bare git remote and SCRIPTED models — no

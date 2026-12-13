@@ -53,7 +53,7 @@ Merged as #544, with its `e2e` CI job (which also builds `lastlight-code-facts`)
 
 Merged as #542. Branch `docs/durable-prereqs`: `09-decisions.md` amendments, `10-prerequisites.md`, `spike-f/`, and this `migration/` folder. Run docs-sync, then open the PR. The `submit_result` follow-up issue (text in the `10-prerequisites.md` appendix) is filed **after** the cut-over ships.
 
-## 6. Outside #435: the pg pool `'error'` listener — IN REVIEW (#545)
+## 6. Outside #435: the pg pool `'error'` listener — DONE (#546, closes #545)
 
 `apps/server/src/state/pg-client.ts` creates pools with no `'error'` listener. A `57P01` on an idle connection can crash the process. File an issue and a small PR adding listeners that log through `logger("pg")`, with a test that emits an error on an idle client.
 

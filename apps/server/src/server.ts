@@ -4,6 +4,8 @@ import { randomUUID } from "crypto";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { loadConfig, resolveModel, resolveVariant, resolveGithubAuth } from "./config/config.js";
+import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./storage/blob-config.js";
+import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
 import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager } from "./connectors/index.js";
 import {
   dispatch,
@@ -232,6 +234,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     process.exit(78); // EX_CONFIG — sysexits.h convention
   }
   validateConfig(config);
+  // The durable-workflow BlobStore (#435 decision 17): installed before
+  // anything can ask for it. Building it never loads the S3 SDK.
+  const blobStore = createBlobStore(config.durable, config.stateDir);
+  installBlobStore(blobStore);
+  startupLog.info("Blob store", { adapter: blobStore.kind, retentionDays: config.durable.retentionDays });
+  moveLegacyUnitSurveyCache(config.stateDir, blobStore, logger("blob-store"));
   // Test seam: every App-authed client built from runtime config (the harness
   // client below, the repo-config and post-review fallbacks) reads `baseUrl`.
   if (testing.githubApiBaseUrl && config.githubApp) config.githubApp.baseUrl = testing.githubApiBaseUrl;
@@ -2126,6 +2134,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // The shared HTTP server is owned here now (no longer by the webhook
     // connector's stop()), so close it explicitly.
     server.close();
+    // Only clear the store if it is still ours (another server in this process
+    // may have installed its own since).
+    if (getInstalledBlobStore() === blobStore) installBlobStore(undefined);
     if (!telemetryShutdownStarted) {
       telemetryShutdownStarted = true;
       await shutdownTelemetry();
