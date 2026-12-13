@@ -64,6 +64,20 @@
       "when": 1797157019839,
       "tag": "0008_futuristic_exodus",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797166774407,
+      "tag": "0009_oval_dragon_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797166785393,
+      "tag": "0010_backfill_admitted_at",
+      "breakpoints": true
     }
   ]
 }

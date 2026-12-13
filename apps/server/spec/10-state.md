@@ -421,8 +421,8 @@ stored rather than inferred: `admitRun` and `restartRun` stamp `admitted_at`
 in the same statement as their status flip (`… AND admitted_at IS NULL`), and
 only that write fires the start observers (the `run.started` webhook). When it
 changes nothing, the plain status CAS runs and fires nothing. One write means a
-failed stamp can't leave a run `running` with nothing dispatching it. A run created `running` gets it at creation. The
-migration backfills it from `started_at` for every row not `queued`, so runs
+failed stamp can't leave a run `running` with nothing dispatching it. A run created `running` gets it at creation. A
+separate data migration backfills it from `started_at` for every row not `queued`, so runs
 that already ran are not reported again after an upgrade.
 
 **Boot recovery of queued runs.** A run left `queued` when the harness died
