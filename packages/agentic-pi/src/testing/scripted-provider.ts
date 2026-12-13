@@ -190,7 +190,10 @@ export function registerScript(
   turns: ScriptedTurn[] | ScriptedSession,
   options: RegisterScriptOptions = {},
 ): ScriptHandle {
-  const session: ScriptedSession = Array.isArray(turns) ? { turns, match: options.match } : turns;
+  // options.match applies to both forms; a session's own match wins over it.
+  const session: ScriptedSession = Array.isArray(turns)
+    ? { turns, match: options.match }
+    : { ...turns, match: turns.match ?? options.match };
   let state = store().get(key);
   if (!state) {
     state = newKeyState(key);
@@ -263,7 +266,11 @@ function textOf(content: Message["content"] | undefined): string {
 
 function promptMatches(match: string | RegExp | undefined, prompt: string): boolean {
   if (match === undefined) return true;
-  return typeof match === "string" ? prompt.includes(match) : match.test(prompt);
+  if (typeof match === "string") return prompt.includes(match);
+  // A g/y RegExp's test() advances lastIndex, which would make the next run's
+  // test start mid-string and miss; always test from the start.
+  match.lastIndex = 0;
+  return match.test(prompt);
 }
 
 function bindSession(state: KeyState, conversationId: string, prompt: string): SessionState | undefined {

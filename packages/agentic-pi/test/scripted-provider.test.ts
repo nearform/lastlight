@@ -187,6 +187,35 @@ describe("scripted provider — real agentic-pi session", () => {
     }
   });
 
+  test("a global RegExp match binds every matching run, not just the first", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-scripted-"));
+    try {
+      const re = /review/g;
+      registerScript("g", [{ text: "one" }], { match: re });
+      registerScript("g", [{ text: "two" }], { match: re });
+      const a = await run(baseOptions(cwd, "scripted/g", "review"));
+      const b = await run(baseOptions(cwd, "scripted/g", "review"));
+      assert.equal(a.finalText, "one");
+      assert.equal(b.finalText, "two");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("options.match applies to a ScriptedSession passed as an object", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-scripted-"));
+    try {
+      registerScript("obj", { turns: [{ text: "for beta" }] }, { match: "beta" });
+      registerScript("obj", { turns: [{ text: "for alpha" }] }, { match: "alpha" });
+      const a = await run(baseOptions(cwd, "scripted/obj", "alpha run"));
+      const b = await run(baseOptions(cwd, "scripted/obj", "beta run"));
+      assert.equal(a.finalText, "for alpha");
+      assert.equal(b.finalText, "for beta");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   test("a JSON script file is loaded via AGENTIC_PI_SCRIPT_FILE", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-scripted-"));
     const prev = process.env[SCRIPT_FILE_ENV];
