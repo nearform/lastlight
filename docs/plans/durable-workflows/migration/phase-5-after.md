@@ -8,7 +8,6 @@
 - **Snapshots and `forkRun`** (decision 11): built on the BlobStore run namespace and the checkpoint format from decision 17, with more checkpoints plus a fork API that overrides options (decision 20).
 - **File the follow-up issues:**
   - `submit_result` / typed agent outcomes (text in the [`10-prerequisites.md` appendix](../10-prerequisites.md#appendix-follow-up-issue-draft-typed-agent-outcomes-through-submit_result));
-  - overlay TS workflows (decision 9, design in [`../04-overlays.md`](../04-overlays.md));
   - the plan interpreter (decision 2);
   - graph-edge coverage as a gate for new workflows (decision 23).
 - **Upstream asks**, raised once with evidence and never pressed: a hook or log line for a missing definition, and a version filter on `listWorkflowRuns`.

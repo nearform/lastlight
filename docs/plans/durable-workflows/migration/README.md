@@ -16,7 +16,7 @@ Fixed constraints:
 - Delivered as **dormant PRs to main** (compiled and tested, unreachable from dispatch), then **one cut-over PR**.
 - Ports parse agent output with `ctx.agent(name, { parse })`. `submit_result` is a follow-up.
 - `openworkflow@0.12.0` and `openworkflow-drizzle@0.1.0` are pinned exactly. `openworkflow-graph` is a separate public module (`cliftonc/openworkflow-graph`, npm), consumed with an exact pin.
-- `forkRun` and snapshots come in the release after the cut-over. Overlay TS workflows, the plan interpreter and the webhook inbox are out of scope.
+- `forkRun` and snapshots come in the release after the cut-over. Overlay TypeScript workflows are Phase 6, targeted at the first release after the cut-over (decided 2026-12-13). The plan interpreter and the webhook inbox are out of scope.
 
 ## Phases
 
@@ -28,6 +28,7 @@ Fixed constraints:
 | 3. Cut-over PR | [`phase-3-cut-over.md`](phase-3-cut-over.md) | **Yes: everything** | Phase 2 exit; landing criteria met | Merged after the rollback rehearsal |
 | 4. Rehearse and roll out | [`phase-4-rollout.md`](phase-4-rollout.md) | Yes | Cut-over PR approved | the canary host healthy through the soak, then the other hosts deployed |
 | 5. The release after | [`phase-5-after.md`](phase-5-after.md) | Yes, small | Phase 4 exit | YAML schema dropped; follow-ups filed |
+| 6. Overlay TS workflows | [`phase-6-overlay-workflows.md`](phase-6-overlay-workflows.md) | Only for overlays that ship `instance/workflows/*.ts` | Phase 4 exit | An overlay can add a workflow and shadow a built-in by composing it |
 
 Phases 0–2 can overlap with normal feature work. Phase 3 is the only point where the two collide.
 
@@ -69,8 +70,9 @@ Re-check this table at every phase gate. New PRs touching the areas above go int
 | Phase | Status | Notes |
 |---|---|---|
 | 0 | Exit gate met (2026-12-13) | Items 1, 3 (#543), 4 (#544), 5 (#542) and 6 (#546) done. Item 2 posted (openworkflowdev/openworkflow#1088), waiting on the maintainer; it may run alongside Phase 1. |
-| 1 | In progress (started 2026-12-13) | PR 0 (storage foundation) in review on `feat/blob-store`. PR 1 waits for #497 and #502 (both claim the next migration slot and touch `admitRun`). PR 2 can start in parallel. |
+| 1 | In progress (started 2026-12-13) | PR 0 (storage foundation) merged as #547. PR 1 waits for #497 and #502 (both claim the next migration slot and touch `admitRun`). PR 2 can start in parallel. |
 | 2 | Not started | |
 | 3 | Not started | |
 | 4 | Not started | |
 | 5 | Not started | |
+| 6 | Not started | Added to the plan 2026-12-13: overlays must be able to add and adjust workflows again after the cut-over. |
