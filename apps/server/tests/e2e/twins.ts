@@ -48,7 +48,7 @@ const read = (scenario: string): History => JSON.parse(readFileSync(join(HISTORI
 export function expectTwinHistories(
   scenario: string,
   yamlOnlyPhases: readonly string[] = [],
-  opts: { foldRepeatedPhases?: boolean } = {},
+  opts: { foldRepeatedPhases?: boolean; foldRepeatedLabelMoves?: boolean } = {},
 ): void {
   const yaml = read(scenario);
   const durable = read(`${scenario}-durable`);
@@ -56,8 +56,30 @@ export function expectTwinHistories(
     opts.foldRepeatedPhases
       ? phases.filter((p, i) => !phases.slice(0, i).some((q) => q.phase === p.phase && q.success === p.success))
       : phases;
+  // `foldRepeatedLabelMoves`: drop a label call that repeats one already made
+  // since the last non-label call. The YAML run finishes its row more than
+  // once (a BLOCKED rule's `failWorkflow`, then the scheduler's own), and the
+  // stage observer re-asserts the same label move each time: idempotent
+  // (`stage-observer.ts`), so not behaviour. A durable row finishes once.
+  const isLabelCall = (c: string) => / \/repos\/[^ ]+\/issues\/\d+\/labels(\/[^/]+)?$/.test(c);
+  const foldLabels = (calls: string[]) => {
+    if (!opts.foldRepeatedLabelMoves) return calls;
+    const out: string[] = [];
+    let seen = new Set<string>();
+    for (const c of calls) {
+      if (!isLabelCall(c)) {
+        seen = new Set();
+        out.push(c);
+      } else if (!seen.has(c)) {
+        seen.add(c);
+        out.push(c);
+      }
+    }
+    return out;
+  };
   const strip = (h: History): History => ({
     ...h,
+    github: foldLabels(h.github),
     scenario: "",
     runs: h.runs.map((r) => ({ ...r, phases: fold(r.phases.filter((p) => !yamlOnlyPhases.includes(p.phase))) })),
   });

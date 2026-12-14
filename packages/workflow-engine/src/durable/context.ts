@@ -17,10 +17,12 @@
  * effects that leave the process get their own idempotent step.
  */
 
-import type { AgentPort, AgentRunOpts, AssetLoader, LoggerPort, StepStatus } from "../ports/ports.js";
+import type { AgentPort, AgentRunOpts, AssetLoader, LoggerPort, StepStatus, VerdictArtifactReader } from "../ports/ports.js";
 import { noopLogger } from "../ports/ports.js";
 import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile } from "../core/types.js";
 import { renderTemplate, type TemplateContext } from "../core/templates.js";
+import { isSoftOutcome } from "../core/phase-executor.js";
+import { parseReviewerVerdict } from "../core/verdict.js";
 import type { WorkflowInput } from "./define.js";
 import { composeMiddleware, retryDefaults, timeouts, type StepMiddleware } from "./middleware.js";
 import {
@@ -171,6 +173,22 @@ export interface NotifyMeta {
   step?: string;
   status?: StepStatus;
   footer?: boolean;
+  /**
+   * A ledger effect for `step`, applied by the app beside the checklist edit
+   * (the YAML engine's bookkeeping at the same moment):
+   * - `"phase"`: append `step` to the run's phase history (the YAML
+   *   `persistPhase`), for an agent/bash step run with `deferPhaseRecord`.
+   * - `"failed"`: mark `step`'s latest execution row failed with the
+   *   message's first line (the YAML BLOCKED verdict's `markLatestAsFailed`).
+   */
+  ledger?: "phase" | "failed";
+  /**
+   * Add `step` to the checklist as a new row (the YAML reporter's
+   * `insertStep`: a re-review or fix cycle gets its own row) labelled
+   * `label`, above `before` (default: the checklist's last declared step).
+   * An existing row with that key is updated in place instead.
+   */
+  insert?: { label: string; before?: string };
 }
 
 /**
@@ -227,6 +245,8 @@ export interface WorkflowServices {
   notify?: (runId: string, message: string, meta?: NotifyMeta) => Promise<void>;
   /** The host's sandbox facts, read by `requires_sandbox`-style gates through `ctx.host`. */
   host?: HostInfo;
+  /** Reads a reviewer's verdict file for {@link AgentStepOptions.verdictFallback}. Absent → no fallback. */
+  verdictReader?: VerdictArtifactReader;
   /** Opens shared sandboxes for `ctx.sandboxSession`. Absent → {@link perCallSessions}. */
   sessions?: SandboxSessionPort;
   /**
@@ -278,6 +298,23 @@ export interface AgentStepOptions<P = never> {
    * file it reads is read once, when the step first runs, never on replay.
    */
   appendPrompt?: (env: AgentStepEnv) => string | Promise<string>;
+  /**
+   * Do not append this step to the run's phase history when its turn ends:
+   * the workflow records it later with a `ctx.notify` carrying
+   * `{ step, ledger: "phase" }` (a gated phase is recorded once its gate is
+   * passed, a BLOCKED one never), as the YAML engine's `persistPhase` does.
+   */
+  deferPhaseRecord?: boolean;
+  /**
+   * A reviewer turn: when its output carries no `VERDICT:` marker and the
+   * outcome is soft (a clean exit, `unknown`, truncated — never a hard
+   * failure, so a stale file cannot mask one), recover the verdict from the
+   * reviewer's `reviewer-verdict.md` through `services.verdictReader`, the
+   * YAML reviewer loop's fallback. Read INSIDE the step, so a replay returns
+   * the recorded result and never re-reads the file: the recovered turn is a
+   * success whose output leads with `VERDICT: <verdict>`.
+   */
+  verdictFallback?: boolean;
   /** Typed reading of a successful turn's output. A throw becomes `parseError`. */
   parse?: (output: string, result: AgentRecord) => P;
   /** Retry cap for a THROWING turn (default 2 attempts). */
@@ -287,6 +324,15 @@ export interface AgentStepOptions<P = never> {
 
 export interface BashStepOptions {
   timeoutSeconds?: number;
+  /**
+   * The git access the command runs with, as {@link AgentStepOptions.access}:
+   * on a pre-cloned workflow it is what puts the command's cwd in the
+   * checkout (the YAML `type: bash` phase runs with the run's access). Absent:
+   * none, the workspace root.
+   */
+  access?: GitAccessProfile;
+  /** As {@link AgentStepOptions.deferPhaseRecord}. */
+  deferPhaseRecord?: boolean;
   vars?: Record<string, Json>;
   retry?: StepRetryPolicy;
   renamedFrom?: string;
@@ -519,6 +565,23 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
 
   const direct = async (): Promise<ExecTarget> => ({ exec: services.agent });
 
+  /** {@link AgentStepOptions.verdictFallback}: the YAML reviewer loop's `verdictReader` recovery. */
+  const recoverVerdict = (name: string, result: ExecutionResult, config: ExecutorConfig): ExecutionResult => {
+    const reader = services.verdictReader;
+    if (!reader || !isSoftOutcome(result)) return result;
+    const output = (result.output || "").trim();
+    if (!parseReviewerVerdict(output).viaFallback) return result;
+    const fromFile = reader.read({
+      config,
+      repo: String(input.vars.repo ?? ""),
+      issueDir: typeof input.vars.issueDir === "string" ? input.vars.issueDir : "",
+      taskId: taskId ?? "",
+    });
+    if (!fromFile) return result;
+    log.warn("reviewer stdout missing VERDICT marker — recovered from reviewer-verdict.md", { step: name, verdict: fromFile.verdict });
+    return { ...result, success: true, error: undefined, output: `VERDICT: ${fromFile.verdict}\n${output}` };
+  };
+
   const runTurn = (name: string, opts: AgentStepOptions<unknown>, target: (env: StepEnv) => Promise<ExecTarget>) =>
     step.run<AgentRecord>(
       name,
@@ -533,6 +596,7 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
         const appendix = opts.appendPrompt ? await opts.appendPrompt({ ...env, hostAgentCwd }) : "";
         const prompt = appendix ? `${base.trimEnd()}\n\n${appendix}` : base;
         const config = stepConfig(name);
+        if (opts.deferPhaseRecord) config.telemetry = { ...config.telemetry, deferPhaseRecord: true };
         if (opts.model) config.model = opts.model;
         if (opts.variant) config.variant = opts.variant;
         if (opts.skills?.length) config.skillPaths = services.assets.resolveSkillPaths(opts.skills);
@@ -546,7 +610,7 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
           githubAccess: opts.access ? githubAccess(opts.access) : undefined,
           signal: env.signal,
         });
-        return toRecord(result);
+        return toRecord(opts.verdictFallback ? recoverVerdict(name, result, config) : result);
       },
       {
         kind: "agent",
@@ -595,10 +659,13 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
         name,
         async (env) => {
           const { exec } = await target(env);
-          const result = await exec.runCommand({ kind: "bash", command: render(command, opts.vars) }, stepConfig(name), {
+          const config = stepConfig(name);
+          if (opts.deferPhaseRecord) config.telemetry = { ...config.telemetry, deferPhaseRecord: true };
+          const result = await exec.runCommand({ kind: "bash", command: render(command, opts.vars) }, config, {
             taskId,
             timeoutSeconds: opts.timeoutSeconds,
             signal: env.signal,
+            ...(opts.access ? { githubAccess: githubAccess(opts.access) } : {}),
           });
           return toRecord(result);
         },

@@ -225,7 +225,11 @@ src/
                         thread, screened once, as `combinedContext`: the YAML
                         branch for `ISSUE_THREAD_WORKFLOWS`, the durable one
                         for a port's `policy.enrichIssueThread`).
-                        The build gate joins it with the `build` port.
+                        And `gateIssueDispatch`: the build/stage gate
+                        (`applyBuildDispatchGate`) for both branches, which
+                        stamps `_autonomous` / `_autonomyGates`;
+                        `effectiveRunApproval` folds the gates into a durable
+                        run's frozen approval map.
     pr-state.ts         The PR state machine: `resolvePrState()` — ONE
                         snapshot per dispatch of everything we know about a
                         PR (live GitHub facts + facts derived from our own

@@ -18,7 +18,8 @@
  *   `<workflow>:<step>`, the model, and the run's trigger / owner / repo;
  * - `recordSessionId` when the session id arrives, before the turn ends;
  * - `recordFinish` with the result, and append the step to the run's
- *   `phase_history`.
+ *   `phase_history` (unless the step defers that to the workflow:
+ *   `deferPhaseRecord`, recorded by a `ctx.notify` with `ledger: "phase"`).
  *
  * A retried attempt is a second call, so it gets a second row, as a YAML
  * `_retry` does. Best-effort throughout: a failed write is logged and never
@@ -81,6 +82,8 @@ export function executionsProjection(o: ProjectionOptions) {
     call: Call,
   ): Promise<ExecutionResult> => {
     const step = config.telemetry?.phaseName ?? "step";
+    // The workflow records this step's phase entry itself (`deferPhaseRecord`).
+    const deferPhase = config.telemetry?.deferPhaseRecord === true;
     const skill = `${o.workflowName}:${step}`;
     const id = randomUUID();
     const started = await guard("start", step, async () => {
@@ -120,10 +123,10 @@ export function executionsProjection(o: ProjectionOptions) {
       // An executor never throws for a failed turn; this is a bug or an abort
       // surfacing as a throw. The row must not stay open either way.
       result = { success: false, output: "", error: (err as Error)?.message ?? String(err), turns: 0, durationMs: 0, stopReason: "error" };
-      await finish(step, id, started, sessionWrite, result);
+      await finish(step, id, started, sessionWrite, result, deferPhase);
       throw err;
     }
-    await finish(step, id, started, sessionWrite, result);
+    await finish(step, id, started, sessionWrite, result, deferPhase);
     return result;
   };
 
@@ -133,6 +136,7 @@ export function executionsProjection(o: ProjectionOptions) {
     started: boolean | undefined,
     sessionWrite: Promise<unknown>,
     r: ExecutionResult,
+    deferPhase = false,
   ): Promise<void> => {
     // Cost accounting (decision 22): the per-step metric the YAML engine emits
     // per phase. The run's total is the SUM over its executions rows.
@@ -172,6 +176,7 @@ export function executionsProjection(o: ProjectionOptions) {
         skillsStatus: r.skills,
       }),
     );
+    if (deferPhase) return;
     await guard("phase", step, () =>
       o.store.runs.appendPhase(o.runId, step, {
         phase: step,

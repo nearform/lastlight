@@ -214,6 +214,12 @@ export interface ExecutorConfig {
     phaseName?: string;
     triggerId?: string;
     workflowRunId?: string;
+    /**
+     * A durable step that records its phase-history entry itself
+     * (`AgentStepOptions.deferPhaseRecord`): the executions projection writes
+     * the row but not the phase.
+     */
+    deferPhaseRecord?: boolean;
   };
   /**
    * Absolute host paths to skill directories (each containing SKILL.md

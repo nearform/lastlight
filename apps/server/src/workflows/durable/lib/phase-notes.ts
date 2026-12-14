@@ -52,9 +52,11 @@ export function phaseNote(
   event: PhaseEvent,
   messages: PhaseMessages = {},
   vars?: Record<string, Json>,
+  /** `"phase"`: also record the step's phase-history entry (a step run with `deferPhaseRecord`). */
+  ledger?: NotifyMeta["ledger"],
 ): Promise<void> {
   const { status, message } = EVENTS[event];
-  return ctx.notify(`${key}:${event}`, messages[message] ?? "", vars, { step: key, status });
+  return ctx.notify(`${key}:${event}`, messages[message] ?? "", vars, { step: key, status, ...(ledger ? { ledger } : {}) });
 }
 
 /**

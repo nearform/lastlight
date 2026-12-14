@@ -41,7 +41,7 @@
 import type { LoggerPort, StepStatus } from "lastlight-workflow-engine";
 import type { Json, NotifyMeta, WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { ProgressNotifier, type NotifierState, type ProgressModel } from "../../notify/index.js";
-import { progressModelFor, runDashboardUrl, setStep } from "../../notify/model.js";
+import { progressModelFor, runDashboardUrl, setStep, upsertBefore } from "../../notify/model.js";
 import { collapseDetail } from "../../notify/render.js";
 import { transportFor, type TransportDeps } from "../../notify/transport-for.js";
 import type { StateDb } from "../../state/db.js";
@@ -62,6 +62,13 @@ export interface DurableChecklist {
   start(run: WorkflowRun, def: WorkflowDefinition): Promise<void>;
   /** One `ctx.notify`: a checklist update, or a plain post. */
   notify(run: WorkflowRun, def: WorkflowDefinition, message: string, meta?: NotifyMeta): Promise<void>;
+  /**
+   * An approve gate's "review & decide" message beside the checklist, as the
+   * YAML reporter's `noteApproval`: Approve/Reject buttons on a surface that
+   * has them (Slack, carrying the run id), a plain note elsewhere. Without a
+   * checklist surface, a plain post.
+   */
+  noteApproval(run: WorkflowRun, def: WorkflowDefinition, message: string): Promise<void>;
   /** The run ended (`succeeded` / `failed`): fail what was running, then the completion ping. */
   finish(run: WorkflowRun, def: WorkflowDefinition, outcome: { status: "succeeded" | "failed"; prNumber?: number }): Promise<void>;
   /** Drop a run's cached surface (a cancelled run). */
@@ -185,6 +192,20 @@ export function durableChecklist(deps: DurableChecklistDeps): DurableChecklist {
       }
       if (meta?.step) {
         const key = meta.step;
+        // A bare ledger note (no status, no text) changes nothing on the surface.
+        if (!meta.status && !meta.insert && !message.trim()) return;
+        if (meta.insert) {
+          // The YAML reporter's `insertStep`: a new row above `before`, by
+          // default the checklist's last declared step (the runner's
+          // `lastPhaseKey`); an existing row is updated in place.
+          const { label, before = def.checklist!.steps.at(-1)?.key } = meta.insert;
+          const status = meta.status ?? "pending";
+          await update(surface, run, def, (model) => ({
+            ...model,
+            steps: upsertBefore(model.steps, { key, label, status, detail: collapseDetail(message) }, before),
+          }));
+          return;
+        }
         await update(surface, run, def, (model) => {
           const status = meta.status ?? model.steps.find((s) => s.key === key)?.status ?? "pending";
           return { ...model, steps: setStep(model.steps, key, status, collapseDetail(message)) };
@@ -196,6 +217,15 @@ export function durableChecklist(deps: DurableChecklistDeps): DurableChecklist {
       if (!message.trim()) return;
       const p = surface.chain.then(() => surface.notifier.note(message));
       surface.chain = p.catch((err: unknown) => log.warn("checklist note failed", { runId: run.id, err }));
+      await surface.chain;
+    },
+
+    async noteApproval(run, def, message) {
+      if (!message.trim()) return;
+      const surface = surfaceOf(run, def);
+      if (!surface) return postPlain(run, message);
+      const p = surface.chain.then(() => surface.notifier.noteApproval(message, { workflowRunId: run.id }));
+      surface.chain = p.catch((err: unknown) => log.warn("checklist approval note failed", { runId: run.id, err }));
       await surface.chain;
     },
 

@@ -136,6 +136,8 @@ export interface Harness {
    * dropped dispatch writes nothing, so this is how a test waits for one.
    */
   prDispatches: Array<{ workflowName: string; decision: "run" | "skip" }>;
+  /** Every build (stage) gate decision, in order (`testing.onIssueGate`). */
+  issueGates: Array<{ decision: "dispatch" | "skip"; reason?: string }>;
   /** The live server (replaced by {@link Harness.restartServer}). */
   readonly server: ServerHandle;
   readonly db: StateDb;
@@ -157,7 +159,7 @@ export interface Harness {
   mainSha: () => string;
   deliverWebhook: (event: string, payload: Record<string, unknown>) => Promise<{ status: number; body: unknown }>;
   /** Close the server and boot a fresh one on the same state dir + DB — exercises boot recovery. */
-  restartServer: () => Promise<void>;
+  restartServer: (opts?: { config?: Record<string, unknown> }) => Promise<void>;
   admin: AdminClient;
   /** Poll the DB until `pick` returns a run, or throw after `timeoutMs`. */
   waitForRun: (
@@ -312,6 +314,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
   });
   const helperLlmCalls: HelperLlmCall[] = [];
   const prDispatches: Harness["prDispatches"] = [];
+  const issueGates: Harness["issueGates"] = [];
   const helper = await startHelperLlm(opts.helperLlm ?? defaultHelperReply, helperLlmCalls);
 
   // ── config: a throwaway App key, an overlay, the env the loader reads ────
@@ -382,6 +385,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
         githubApiBaseUrl: github.url,
         skipOrphanedSandboxCleanup: true,
         onPrDispatch: (e) => prDispatches.push(e),
+        onIssueGate: (e) => issueGates.push(e),
       },
       ...(opts.durableWorkflows ? { durableWorkflows: opts.durableWorkflows } : {}),
     });
@@ -575,6 +579,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     github,
     helperLlmCalls,
     prDispatches,
+    issueGates,
     get server() {
       return server;
     },
@@ -588,8 +593,13 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     diffFiles,
     mainSha,
     deliverWebhook,
-    restartServer: async () => {
+    restartServer: async (o) => {
       await server.close();
+      // A config edit made while the server was down (deep-merged over the
+      // scenario's own overlay), read by the next boot.
+      if (o?.config) {
+        writeFileSync(join(overlayDir, "config.yaml"), toYaml(deepMerge(deepMerge(baseConfig, opts.config ?? {}), o.config)));
+      }
       adminToken = undefined;
       server = await boot();
     },

@@ -19,15 +19,23 @@
  *   the YAML one for {@link ISSUE_THREAD_WORKFLOWS}, the durable one for a
  *   definition whose `policy.enrichIssueThread` is set.
  *
- * Still to join it: the build/stage gate (`./build-gate.ts`,
- * `applyBuildDispatchGate`), which moves in with the `build` port, as the PR
- * gate moved into `pr-dispatch.ts` with `dependabot-pr-merge`.
+ * - {@link gateIssueDispatch}: the BUILD (stage) dispatch gate around
+ *   `./build-gate.ts`, for both branches: a stage dispatch is gated (in-flight
+ *   lock, already-built, hold, concurrency and spend budgets, #512's
+ *   per-repo autonomy setting read through `isAutonomousRepo`), and a let-through
+ *   one is stamped `_autonomous` plus the stage's `_autonomyGates`. The issue
+ *   twin of `pr-dispatch.ts`'s `gatePrDispatch`.
+ * - {@link effectiveRunApproval} / {@link buildContextSnapshot}: the parts of
+ *   `runSimpleWorkflow`'s template context a durable run freezes at dispatch.
  */
 
 import type { ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
 import { buildAssetIssueKey } from "../state/build-assets.js";
-import { artifactIssueDir, resolveRunBranch } from "../workflows/simple.js";
+import { artifactIssueDir, enabledGatesFrom, resolveRunBranch } from "../workflows/simple.js";
+import type { ApprovalGateConfig } from "../workflows/runner.js";
+import type { StateDb } from "../state/db.js";
+import { applyBuildDispatchGate, type BuildGateResult } from "./build-gate.js";
 import type { GitHubClient } from "./github/github.js";
 import { flagPrefix, screenForInjection } from "./screen/screen.js";
 
@@ -185,3 +193,84 @@ export async function enrichIssueThread(
     return undefined;
   }
 }
+
+/** What {@link gateIssueDispatch} decided. */
+export type IssueGateDecision =
+  | { decision: "skip"; reason: string }
+  /** `gated`: the dispatch was a stage dispatch and crossed the build gate. */
+  | { decision: "dispatch"; gated: boolean };
+
+/**
+ * The BUILD dispatch gate, at the `dispatchWorkflow` choke point, for both
+ * engines' branches (the issue-side twin of the PR gate in `pr-dispatch.ts`).
+ * Webhook, cron, `/api/*` and resume all funnel through there, so this is the
+ * one place that can promise every dispatch surface crossed the gate.
+ *
+ * Gated on the context being a STAGE dispatch: `_stage` is what the router
+ * emits beside `_routeKey`; a stage dispatch that somehow carries no stage name
+ * still enters the gate (with an unresolvable name, so it fails closed),
+ * because the one thing it must not do is skip the gate and run ungoverned.
+ *
+ * A skip is `{ success: true }` to the caller, as the PR gate's is: the harness
+ * correctly determined there is nothing to do.
+ *
+ * On a dispatch, the context is stamped (the gate itself returns a decision
+ * and mutates nothing):
+ *
+ * - `_autonomous = true`, THE AUTONOMY MARK. `_stage` says WHICH stage; this
+ *   says the run reached us through the autonomous pipeline at all. Both are
+ *   persisted on the run row and two readers key on this one:
+ *   `build-gate.ts` counts the autonomous builds in flight for
+ *   `autonomy.budget.maxConcurrentBuilds` by reading it back off every ACTIVE
+ *   run's stored context (unstamped, the ceiling never fires), and
+ *   `resolveAutonomyMerge` decides whether the stage's `on_merge` applies, so a
+ *   human's `@bot build` can never auto-merge.
+ * - `_autonomyGates`, the stage's approval gates, for the run to union onto its
+ *   effective approval map ({@link effectiveRunApproval}). They ride the context
+ *   because they are properties of THIS dispatch, not of the issue.
+ *
+ * The YAML run carries both through `request.extra`; a durable run freezes
+ * them into its options and its row context at dispatch (decision 20).
+ */
+export async function gateIssueDispatch(
+  req: { context: Record<string, unknown>; repo: string },
+  deps: { db: StateDb; github: GitHubClient | null; gate?: typeof applyBuildDispatchGate },
+): Promise<IssueGateDecision> {
+  const { context } = req;
+  const stageName = typeof context._stage === "string" ? context._stage : undefined;
+  if (stageName === undefined && context._routeKey !== "github.issue_labeled") return { decision: "dispatch", gated: false };
+  const gate: BuildGateResult = await (deps.gate ?? applyBuildDispatchGate)(
+    {
+      repo: req.repo,
+      issueNumber: typeof context.issueNumber === "number" ? context.issueNumber : 0,
+      labels: Array.isArray(context.labels) ? (context.labels as string[]) : [],
+      addedLabel: typeof context._addedLabel === "string" ? context._addedLabel : undefined,
+      // The surface the dispatch arrived on.
+      route: context._triggerType === "api" ? "api" : context._triggerType === "cron" ? "sweep" : "labeled",
+      senderIsBot: context._senderIsBot === true,
+      stage: stageName ?? "",
+    },
+    { db: deps.db, github: deps.github },
+  );
+  if (gate.decision === "skip") return { decision: "skip", reason: gate.reason };
+  context._autonomous = true;
+  if (gate.gates) context._autonomyGates = gate.gates;
+  return { decision: "dispatch", gated: true };
+}
+
+/**
+ * The run's effective approval map: the operator's (or the repo layer's,
+ * already add-only merged) map, plus the autonomy stage's gates from the
+ * dispatch context, `true` leaves only. The union is positive-enable only: a
+ * `true` can raise a gate the operator left off, never clear one (see
+ * `enabledGatesFrom`). No stage gates: the base map by identity, as
+ * `runSimpleWorkflow` composes it.
+ */
+export function effectiveRunApproval(
+  base: ApprovalGateConfig | undefined,
+  context: Record<string, unknown> | undefined,
+): ApprovalGateConfig | undefined {
+  const autonomyGates = enabledGatesFrom(context?._autonomyGates);
+  return Object.keys(autonomyGates).length > 0 ? ({ ...base, ...autonomyGates } as ApprovalGateConfig) : base;
+}
+export { buildContextSnapshot } from "../workflows/simple.js";

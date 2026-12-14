@@ -24,6 +24,7 @@
  * before then fails loudly in `context.ts`.
  */
 
+import { fileVerdictReader } from "../handlers/verdict-reader.js";
 import type { AgentPort, AgentRunOpts, AssetLoader, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import type { Json, SandboxSessionPort, WorkflowDefinition, WorkflowServices } from "lastlight-workflow-engine/durable";
 import { executeAgent, executeCommand } from "../../engine/agent-executor.js";
@@ -164,6 +165,8 @@ export function createWorkflowServices(
       runCommand: (spec, config, opts) => exec.runCommand(spec, config, withWorkspace(withAccess(opts))),
     },
     assets: deps.assets,
+    // The reviewer's `reviewer-verdict.md` fallback, as the YAML runner's (`verdictFallback` turns).
+    verdictReader: fileVerdictReader,
     ...(deps.blobs ? { prompts: promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) } : {}),
     sessions,
     // Spans outermost (they cover the whole body), then redaction ahead of the

@@ -3,7 +3,16 @@ import { resolve } from "path";
 import { randomUUID } from "crypto";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
-import { loadConfig, resolveModel, resolveVariant, resolveGithubAuth, getBotName } from "./config/config.js";
+import {
+  loadConfig,
+  resolveModel,
+  resolveVariant,
+  resolveGithubAuth,
+  getBotName,
+  effectiveGate,
+  getAutonomyConfig,
+  getSandboxTimeouts,
+} from "./config/config.js";
 import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./storage/blob-config.js";
 import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
 import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager } from "./connectors/index.js";
@@ -65,11 +74,19 @@ import {
   repoConfigRunRecord,
   prepopulatesPrHeadRef,
   isPrFixShaped,
+  resolveAutonomyMerge,
   type SimpleWorkflowRequest,
 } from "./workflows/simple.js";
 import { prScopedWorkflows } from "./engine/pr-state.js";
-import { applyBuildDispatchGate } from "./engine/build-gate.js";
-import { enrichIssueThread, ISSUE_THREAD_WORKFLOWS, resolveDefaultBaseBranch, resolveIssueCheckout } from "./engine/issue-dispatch.js";
+import {
+  buildContextSnapshot,
+  effectiveRunApproval,
+  enrichIssueThread,
+  gateIssueDispatch,
+  ISSUE_THREAD_WORKFLOWS,
+  resolveDefaultBaseBranch,
+  resolveIssueCheckout,
+} from "./engine/issue-dispatch.js";
 import {
   REVIEW_WORKFLOW,
   bindQueuedReviewCheck,
@@ -180,6 +197,8 @@ export interface StartServerOptions {
      * dropped dispatch writes nothing, so this is how a test knows it ran.
      */
     onPrDispatch?: (e: { workflowName: string; decision: "run" | "skip" }) => void;
+    /** The same for the build (stage) gate: once per STAGE dispatch, after it decided. */
+    onIssueGate?: (e: { decision: "dispatch" | "skip"; reason?: string }) => void;
   };
 }
 
@@ -553,6 +572,18 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   };
 
   /**
+   * The build (stage) dispatch gate (`engine/issue-dispatch.ts`), for both
+   * engines' branches of `dispatchWorkflow` below. Stamps the context on a
+   * let-through stage dispatch.
+   */
+  const issueGateFor = async (context: Record<string, unknown>, repo: string) => {
+    const result = await gateIssueDispatch({ context, repo }, { db, github });
+    if (result.decision === "skip") testing.onIssueGate?.({ decision: "skip", reason: result.reason });
+    else if (result.gated) testing.onIssueGate?.({ decision: "dispatch" });
+    return result;
+  };
+
+  /**
    * Dispatch a workflow by name. Used by webhook events, cron jobs, and the
    * /api/run endpoint. Every dispatch creates a workflow_run row visible in
    * the dashboard, regardless of whether it's a single-phase workflow (like
@@ -634,8 +665,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // checkout as vars, and the issue side of the checkout (`resolveIssueCheckout`:
     // `branch`, the synthesized pre-clone, the default base, `issueDir`) with
     // the rest of the YAML run's run-scope template names.
-    // Not yet: the build gate — no stage-dispatched port exists yet; it lands
-    // with `build` (in `engine/issue-dispatch.ts`).
+    // The build (stage) gate too (`gateIssueDispatch`), its result frozen into
+    // the run's options and row context.
     const durableDef = durable?.definition(workflowName);
     if (durable && durableDef) {
       const { repoConfig, refusal } = await resolveRepoRunConfig(workflowName, context, { client: github });
@@ -644,6 +675,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         log.warn(msg, { workflowName, refusal });
         return { success: false, error: msg };
       }
+      // The build (stage) gate, shared with the YAML branch below. Its result
+      // is frozen into the run: `_autonomous` / `_stage` / `_autonomyGates`
+      // onto the row context (build-gate.ts reads active rows' `_autonomous`
+      // for the concurrency ceiling; the stage observer reads `_stage`), and
+      // the effective approval map + autonomy merge into the options layer.
+      if ((await issueGateFor(context, repoStr ?? "")).decision === "skip") return { success: true };
       // The lock's span is still `prScopedWorkflows()` (the YAML's `pr_scoped`);
       // a port declares the same on its policy, pinned by its parity test.
       const prDispatch = await prDispatchFor({
@@ -660,9 +697,18 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       });
       if (prDispatch.decision === "skip") return { success: true };
       const { projection: prProjection, checkout } = prDispatch;
+      // The run's effective config, frozen into its options (decision 20): the
+      // approval map with the stage's gates unioned in (add-only), the gate
+      // budget, and the autonomy facts the build gate stamped on the context.
+      const runGate = repoConfig?.gate ?? effectiveGate();
+      const autonomyMerge = resolveAutonomyMerge(context, getAutonomyConfig().stages);
       const configLayer = configOptionLayer(workflowName, {
         models: repoConfig?.models ?? config.models,
         variants: repoConfig?.variants ?? config.variants,
+        approval: effectiveRunApproval(repoConfig?.approval ?? config.approval, context),
+        gate: runGate,
+        autonomous: context._autonomous === true,
+        autonomyMerge,
       });
       const issueNumber = typeof context.issueNumber === "number" ? context.issueNumber : undefined;
       const prNumber = typeof context.prNumber === "number" ? context.prNumber : undefined;
@@ -704,6 +750,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       // The YAML run's run-scope template names (`runSimpleWorkflow`'s ctx),
       // frozen into the input so every execution renders the same values.
       const publicBase = config.publicUrl ? String(config.publicUrl).replace(/\/+$/, "") : "";
+      const sandboxTimeouts = getSandboxTimeouts();
       const runScope = {
         branch: issue.branch,
         ...(issue.prePopulateBranch ? { prePopulateBranch: issue.prePopulateBranch } : {}),
@@ -714,12 +761,37 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         ...(config.publicUrl ? { publicUrl: config.publicUrl } : {}),
         artifactBaseUrl: publicBase ? `${publicBase}/admin/api/public/artifacts/${owner}/${repo}/${issue.issueKey}` : "",
         botMention: `@${getBotName()}`,
+        // `runSimpleWorkflow`'s ctx: the bootstrap label the guardrails prompt
+        // names, the effective gate budget (`{{gate.timeoutSeconds}}`) and the
+        // sandbox timeouts. (`review` is never seeded: build's reviewer loop
+        // output is `{{review.*}}`.)
+        bootstrapLabel: config.bootstrapLabel,
+        gate: runGate,
+        timeouts: {
+          agentSeconds: sandboxTimeouts.agentTimeoutSeconds,
+          commandSeconds: sandboxTimeouts.commandTimeoutSeconds,
+          untilBashSeconds: sandboxTimeouts.untilBashTimeoutSeconds,
+        },
       };
       // The issue thread, for a port that declares it (`build`, `pr-fix`,
       // `explore`): after the checkout's reads, in the YAML path's order.
       const combinedContext = durableDef.policy.enrichIssueThread
         ? await enrichIssueThread(github, { owner, repo, issueNumber }, { log })
         : undefined;
+      const rawBody = typeof context.body === "string" ? context.body : typeof context.issueBody === "string" ? context.issueBody : "";
+      const sender = typeof context.sender === "string" ? context.sender : "unknown";
+      // `{{contextSnapshot}}`, as `runSimpleWorkflow` builds it (shared code).
+      const contextSnapshot = buildContextSnapshot({
+        owner,
+        repo,
+        issueNumber,
+        issueTitle,
+        issueBody: rawBody,
+        commentBody: typeof context.commentBody === "string" ? context.commentBody : undefined,
+        sender,
+        branch: issue.branch,
+        combinedContext,
+      });
       try {
         await durable.enqueue({
           id,
@@ -743,13 +815,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               // As the YAML ctx's `issueNumber ?? prNumber ?? 0`.
               issueNumber: number ?? 0,
               // Cleared when the thread is enriched, as on the YAML path.
-              issueBody: combinedContext
-                ? ""
-                : typeof context.body === "string"
-                  ? context.body
-                  : typeof context.issueBody === "string"
-                    ? context.issueBody
-                    : "",
+              issueBody: combinedContext ? "" : rawBody,
+              sender,
+              contextSnapshot,
               ...(combinedContext ? { combinedContext } : {}),
               ...(Array.isArray(context.labels) ? { issueLabels: context.labels } : {}),
               // As the YAML ctx's `commentBody: request.commentBody || ""`.
@@ -779,6 +847,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             ...(context.threadId ? { threadId: context.threadId } : {}),
             ...(context.sender ? { sender: context.sender } : {}),
             ...(context.issueTitle ? { issueTitle: context.issueTitle } : {}),
+            // The build gate's marks, as the YAML row carries them in `extra`:
+            // `_autonomous` is what build-gate.ts counts for the concurrency
+            // ceiling (read off every ACTIVE row), `_stage` what the stage
+            // observer advances labels by, `_autonomyGates` the dashboard's record.
+            ...(typeof context._stage === "string" ? { _stage: context._stage } : {}),
+            ...(context._autonomous === true ? { _autonomous: true } : {}),
+            ...(context._autonomyGates ? { _autonomyGates: context._autonomyGates } : {}),
             // Started from a chat message: the bridge posts the dispatcher's
             // closing line when the run finishes (see `DurableBridge.finish`).
             ...(context._triggerType === "chat" ? { replyOnFinish: true } : {}),
@@ -818,65 +893,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
     // ── The BUILD dispatch gate (the issue side of the same rule) ──────────
     //
-    // The ISSUE-side twin of the PR gate below, at the SAME choke point and for
-    // the same reason as the three guards above: webhook, cron, `/api/*` and
-    // resume all funnel through here, so this is the one place that can promise
-    // EVERY dispatch surface crossed the gate. That is the design invariant, not
-    // an implementation detail — the Phase 4 backstop sweep and `/api/run` will
-    // arrive here too and need no gate of their own, which is exactly what stops
-    // three surfaces growing three disagreeing copies of one policy.
-    //
-    // Gated on the context being a STAGE dispatch. `_stage` is what the router
-    // emits beside `_routeKey`; a stage dispatch that somehow carries no stage
-    // name still enters the gate (with an unresolvable name), because the one
-    // thing it must not do is skip the gate and run ungoverned.
-    const stageName = typeof context._stage === "string" ? context._stage : undefined;
-    if (stageName !== undefined || context._routeKey === "github.issue_labeled") {
-      const gate = await applyBuildDispatchGate(
-        {
-          repo: repoStr ?? "",
-          issueNumber: typeof context.issueNumber === "number" ? context.issueNumber : 0,
-          labels: Array.isArray(context.labels) ? (context.labels as string[]) : [],
-          addedLabel: typeof context._addedLabel === "string" ? context._addedLabel : undefined,
-          // The label route is the only surface that exists today. The sweep and
-          // `/api/run` will name themselves here.
-          route: context._triggerType === "api" ? "api" : context._triggerType === "cron" ? "sweep" : "labeled",
-          senderIsBot: context._senderIsBot === true,
-          stage: stageName ?? "",
-        },
-        { db, github },
-      );
-      if (gate.decision === "skip") {
-        // `success: true`, exactly as the PR gate's skip returns: the harness
-        // correctly determined there is nothing to do. Reporting it as an error
-        // would paint a cron tick red and count against a fan-out's `failures`.
-        return { success: true };
-      }
-      // The stage's approval gates, onto the context for the run to union onto
-      // its effective approval map (`workflows/simple.ts`). It rides the context
-      // rather than a parameter because it is a property of THIS dispatch — the
-      // same argument `_explicitRequest` makes below.
-      //
-      // THE AUTONOMY MARK, and it is load-bearing in a way `_stage` is not.
-      // `_stage` says WHICH stage; this says the run reached us through the
-      // autonomous pipeline at all. Both are persisted on the run row, and two
-      // readers key on this one specifically:
-      //
-      //  - `engine/build-gate.ts` counts the autonomous builds in flight for
-      //    `autonomy.budget.maxConcurrentBuilds`, by reading it back off every
-      //    ACTIVE run's stored context. Unstamped, that count is permanently
-      //    zero and the concurrency ceiling never fires — a budget that reads
-      //    as enforced and is not.
-      //  - `workflows/simple.ts` decides whether the stage's `on_merge` policy
-      //    applies, so a human's `@bot build` can never auto-merge.
-      //
-      // Stamped HERE rather than in the gate because the gate returns a
-      // decision and mutates nothing — the same split `_autonomyGates` below
-      // follows, and the reason both ride the context rather than a parameter:
-      // they are properties of THIS dispatch, not of the issue.
-      context._autonomous = true;
-      if (gate.gates) context._autonomyGates = gate.gates;
-    }
+    // The ISSUE-side twin of the PR gate below, at the same choke point:
+    // `gateIssueDispatch` (`engine/issue-dispatch.ts`, shared with the durable
+    // branch above) gates a stage dispatch and stamps the let-through one
+    // `_autonomous` + `_autonomyGates`, which ride `request.extra` into the run
+    // (the approval union and `resolveAutonomyMerge` in `workflows/simple.ts`).
+    // A skip is `success: true`, as the PR gate's is.
+    if ((await issueGateFor(context, repoStr ?? "")).decision === "skip") return { success: true };
 
     // ── The PR dispatch gate (09-state-machine.md → S3) ─────────────────────
     //

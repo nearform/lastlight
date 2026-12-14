@@ -105,7 +105,7 @@ export class DurableBridge {
    * YAML loop's reply gate does (`checklist.ts` through `boot.ts`). Unset: the
    * message goes to {@link post}.
    */
-  postGate?: (run: WorkflowRun, step: string, message: string) => Promise<void>;
+  postGate?: (run: WorkflowRun, step: string, message: string, kind: "approve" | "reply") => Promise<void>;
   /**
    * The run's first admission, before its engine run starts: seeds its
    * checklist (`checklist.ts`). A failure is logged, never blocks the start.
@@ -449,7 +449,7 @@ export class DurableBridge {
     if (step && this.postGate) {
       const run = await this.db.runs.getRun(req.runId);
       if (run) {
-        await this.postGate(run, step, req.message ? req.message(approvalId) : "").catch((err: unknown) =>
+        await this.postGate(run, step, req.message ? req.message(approvalId) : "", req.kind).catch((err: unknown) =>
           this.log.warn("could not post the approval message", { runId: req.runId, gate: req.gate, err }),
         );
       }

@@ -42,25 +42,25 @@ describe("reviewLoop", () => {
     const t = harness(loop, {
       agents: {
         reviewer: "VERDICT: REQUEST_CHANGES",
-        "reviewer:fix:*": "fixed",
-        "reviewer:recheck:1": "VERDICT: REQUEST_CHANGES",
-        "reviewer:recheck:2": "VERDICT: APPROVED",
+        "reviewer_fix_*": "fixed",
+        "reviewer_recheck_1": "VERDICT: REQUEST_CHANGES",
+        "reviewer_recheck_2": "VERDICT: APPROVED",
       },
     });
     expect((await t.run()).outcome?.summary).toBe("APPROVED:2:false:false");
     expect(t.calls.map((c) => c.step)).toEqual([
       "reviewer",
-      "reviewer:fix:1",
-      "reviewer:recheck:1",
-      "reviewer:fix:2",
-      "reviewer:recheck:2",
+      "reviewer_fix_1",
+      "reviewer_recheck_1",
+      "reviewer_fix_2",
+      "reviewer_recheck_2",
     ]);
   });
 
   it("stops at maxCycles with the last verdict", async () => {
     const t = harness(loop, {
       options: { maxCycles: 1 },
-      agents: { "reviewer*": "VERDICT: REQUEST_CHANGES", "reviewer:fix:*": "fixed" },
+      agents: { "reviewer*": "VERDICT: REQUEST_CHANGES", "reviewer_fix_*": "fixed" },
     });
     expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:1:false:false");
   });
@@ -70,15 +70,15 @@ describe("reviewLoop", () => {
       options: { gate: true },
       agents: {
         reviewer: "VERDICT: REQUEST_CHANGES",
-        "reviewer:fix:1": "fixed",
-        "reviewer:recheck:1": "VERDICT: APPROVED",
+        "reviewer_fix_1": "fixed",
+        "reviewer_recheck_1": "VERDICT: APPROVED",
       },
     });
     expect((await t.run()).status).toBe("parked");
     expect(t.calls).toHaveLength(1);
     expect((await t.approve("fix_cycle:1")).outcome?.summary).toBe("APPROVED:1:false:false");
     // The review before the park ran once, not again on resume.
-    expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer:fix:1", "reviewer:recheck:1"]);
+    expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_fix_1", "reviewer_recheck_1"]);
   });
 
   it("a rejected gate ends the loop as rejected", async () => {
@@ -89,9 +89,156 @@ describe("reviewLoop", () => {
 
   it("a failed fix turn stops the loop", async () => {
     const t = harness(loop, {
-      agents: { reviewer: "VERDICT: REQUEST_CHANGES", "reviewer:fix:1": { success: false, error: "gave up" } },
+      agents: { reviewer: "VERDICT: REQUEST_CHANGES", "reviewer_fix_1": { success: false, error: "gave up" } },
     });
     expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:1:false:true");
+  });
+});
+
+describe("reviewLoop with a checklist step (the YAML loop messages)", () => {
+  const MESSAGES = {
+    cycleStart: "cycle {{cycle}}",
+    approved: "ok {{cycle}}",
+    requestChanges: "changes {{cycle}}/{{maxCycles}}",
+    fixStart: "fixing {{cycle}}/{{maxCycles}}",
+    maxCycles: "gave up after {{maxCycles}}",
+    maxCyclesNote: true,
+    fixFailed: "fix {{cycle}} failed",
+  };
+  const stepLoop = (ctx: Ctx) =>
+    reviewLoop(ctx, {
+      name: "reviewer",
+      review: { prompt: "review" },
+      reReview: { prompt: "recheck" },
+      fix: { prompt: "fix" },
+      maxCycles: ctx.options.maxCycles,
+      step: "reviewer",
+      messages: MESSAGES,
+      approvalGate: ctx.options.gate ? { gate: "post_reviewer", artifact: "v.md", message: "gate {{cycle}} {{gateKey}} {{x}}", vars: { x: "y" } } : undefined,
+    }).then((r) => `${r.verdict}:${r.cycles}:${r.rejected}:${r.fixFailed}`);
+  const n = (message: string, status: string, step = "reviewer", extra: Record<string, unknown> = {}) => ({ message, meta: { step, status, ...extra } });
+  const phase = (step: string, status = "done") => ({ message: "", meta: { step, status, ledger: "phase" } });
+  const recorded = (step: string) => ({ message: "", meta: { step, ledger: "phase" } });
+
+  it("a row per fix and re-review (inserted, as the YAML reporter's insertStep), each review and good fix recorded in the phase history", async () => {
+    const t = harness(stepLoop, {
+      agents: { reviewer: "VERDICT: REQUEST_CHANGES", reviewer_fix_1: "fixed", reviewer_recheck_1: "VERDICT: APPROVED" },
+    });
+    expect((await t.run()).outcome?.summary).toBe("APPROVED:1:false:false");
+    expect(t.notifyCalls).toEqual([
+      n("cycle 1", "running"),
+      recorded("reviewer"),
+      n("changes 1/2", "done"),
+      n("fixing 1/2", "running", "reviewer_fix_1", { insert: { label: "Fix (cycle 1)" } }),
+      phase("reviewer_fix_1"),
+      n("cycle 2", "running", "reviewer_recheck_1", { insert: { label: "reviewer (cycle 2)" } }),
+      n("ok 2", "done", "reviewer_recheck_1", { ledger: "phase" }),
+    ]);
+    // The turns defer their own phase entry; the reviews ask for the verdict-file fallback.
+    for (const c of t.calls) expect(c.config.telemetry?.deferPhaseRecord).toBe(true);
+  });
+
+  it("max cycles: the last review's row blocked (recorded), and the same text as a note beside the checklist", async () => {
+    const t = harness(stepLoop, { options: { maxCycles: 1 }, agents: { "reviewer*": "VERDICT: REQUEST_CHANGES", reviewer_fix_1: "fixed" } });
+    expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:1:false:false");
+    expect(t.notifyCalls.slice(-2)).toEqual([n("gave up after 1", "blocked", "reviewer_recheck_1", { ledger: "phase" }), { message: "gave up after 1" }]);
+  });
+
+  it("a failed fix marks its row failed with on_fix_failed and records no phase entry", async () => {
+    const t = harness(stepLoop, { agents: { reviewer: "VERDICT: REQUEST_CHANGES", reviewer_fix_1: { success: false } } });
+    expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:1:false:true");
+    expect(t.notifyCalls.at(-1)).toEqual(n("fix 1 failed", "failed", "reviewer_fix_1"));
+    expect(t.notifyCalls.filter((c) => c.meta?.step === "reviewer_fix_1" && c.meta.ledger)).toEqual([]);
+  });
+
+  it("the gate holds the current review's row, after its phase entry; its message rendered with cycle, gateKey and the caller's vars", async () => {
+    const t = harness(stepLoop, { options: { gate: true }, agents: { reviewer: "VERDICT: REQUEST_CHANGES" } });
+    expect((await t.run()).status).toBe("parked");
+    const [gate] = t.approvalRequests;
+    expect(gate).toMatchObject({ gate: "post_reviewer:1", step: "reviewer", artifact: "v.md" });
+    expect(gate!.message!("a1")).toBe("gate 1 post_reviewer y");
+    // Nothing past the gate yet: no "changes" note before the human decides.
+    expect(t.notifyCalls).toEqual([n("cycle 1", "running"), recorded("reviewer")]);
+  });
+});
+
+describe("reviewLoop: the reviewer-verdict.md fallback (the YAML loop's verdictReader)", () => {
+  const loop = (ctx: Ctx) =>
+    reviewLoop(ctx, { name: "reviewer", review: { prompt: "review" }, reReview: { prompt: "recheck" }, fix: { prompt: "fix" }, maxCycles: 2 }).then(
+      (r) => `${r.verdict}:${r.cycles}:${r.last.success}`,
+    );
+  const reader = (verdict: "APPROVED" | "REQUEST_CHANGES") => {
+    const reads: Array<{ repo: string; issueDir: string; taskId: string }> = [];
+    return {
+      reads,
+      verdictReader: {
+        read: ({ repo, issueDir, taskId }: { repo: string; issueDir: string; taskId: string }) => {
+          reads.push({ repo, issueDir, taskId });
+          return { verdict, viaFallback: false };
+        },
+      },
+    };
+  };
+  const vars = { repo: "widgets", issueDir: ".lastlight/issue-1", taskId: "widgets-1-build" };
+
+  it("a soft review with no VERDICT marker takes the file's APPROVED: no fix cycle, read once (a replay re-reads nothing)", async () => {
+    const r = reader("APPROVED");
+    const t = harness(loop, {
+      vars,
+      services: { verdictReader: r.verdictReader },
+      agents: { reviewer: { success: false, output: "wrote the verdict file", stopReason: "unknown" } },
+    });
+    expect((await t.run()).outcome?.summary).toBe("APPROVED:0:true");
+    expect(t.calls.map((c) => c.step)).toEqual(["reviewer"]);
+    expect(r.reads).toEqual([vars]);
+    await t.restart();
+    expect(r.reads).toHaveLength(1);
+  });
+
+  it("a hard failure is never masked by a (stale) file", async () => {
+    const r = reader("APPROVED");
+    const t = harness(loop, {
+      vars,
+      services: { verdictReader: r.verdictReader },
+      agents: { reviewer: { success: false, output: "", error: "sandbox died", stopReason: "error_fatal" }, reviewer_fix_1: "ok", reviewer_recheck_1: "VERDICT: APPROVED" },
+    });
+    expect((await t.run()).outcome?.summary).toBe("APPROVED:1:true");
+    expect(t.calls.map((c) => c.step)).toContain("reviewer_fix_1");
+    expect(r.reads).toEqual([]);
+  });
+
+  it("a marker in stdout wins: the file is not read", async () => {
+    const r = reader("APPROVED");
+    const t = harness(loop, { vars, services: { verdictReader: r.verdictReader }, agents: { reviewer: "VERDICT: APPROVED" } });
+    await t.run();
+    expect(r.reads).toEqual([]);
+  });
+
+  it("the re-review too: a soft re-review with no marker takes the file's verdict", async () => {
+    const r = reader("APPROVED");
+    const t = harness(loop, {
+      vars,
+      services: { verdictReader: r.verdictReader },
+      agents: { reviewer: "VERDICT: REQUEST_CHANGES", reviewer_fix_1: "ok", reviewer_recheck_1: { success: true, output: "" } },
+    });
+    expect((await t.run()).outcome?.summary).toBe("APPROVED:1:true");
+    expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_fix_1", "reviewer_recheck_1"]);
+    expect(r.reads).toHaveLength(1);
+  });
+
+  it("a hard-failed re-review is not masked either", async () => {
+    const r = reader("APPROVED");
+    const t = harness(loop, {
+      vars,
+      services: { verdictReader: r.verdictReader },
+      agents: {
+        reviewer: "VERDICT: REQUEST_CHANGES",
+        "reviewer_fix_*": "ok",
+        "reviewer_recheck_*": { success: false, output: "", error: "terminated", stopReason: "error_fatal" },
+      },
+    });
+    expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:2:false");
+    expect(r.reads).toEqual([]);
   });
 });
 

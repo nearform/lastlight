@@ -102,10 +102,17 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      core extracts each port's graph. A new kernel method
                      needs its tag, or ports using it extract as opaque.
   markers.ts         `readStatusLine` — typed status-line reading for `parse`.
-  lib/               Library functions composing the kernel: `reviewLoop`,
-                     `iterate` (the YAML `generic_loop`: steps named with
-                     the YAML ledger labels, `<name>_iter_<i>`; typed reply
-                     `exchanges`). Not kernel — no durability of their own.
+  lib/               Library functions composing the kernel: `reviewLoop`
+                     (the YAML reviewer loop: `<name>_fix_<n>` /
+                     `<name>_recheck_<n>`; with `step`, the YAML loop's
+                     checklist rows via `NotifyMeta.insert`; reviews set
+                     `verdictFallback`, recovered through
+                     `services.verdictReader`), `iterate` (the YAML
+                     `generic_loop`: steps named with the YAML ledger labels,
+                     `<name>_iter_<i>`; typed reply `exchanges`). Not kernel
+                     — no durability of their own. `deferPhaseRecord` on an
+                     agent/bash step + `NotifyMeta.ledger` let a port write
+                     its phase-history entry where the YAML engine does.
   testing/           The `./durable/testing` export (never in a prod graph):
                      `MemoryDurableEngine` (fake clock, unbuffered signals,
                      retries, cancel, crash + replay, determinism check), the

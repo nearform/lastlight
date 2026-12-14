@@ -904,6 +904,49 @@ export function enabledGatesFrom(raw: unknown): Record<string, boolean> {
   return out;
 }
 
+/**
+ * The agent's primary view of the task (`{{contextSnapshot}}`): the trigger
+ * metadata out-of-band, and every piece of user-provided text wrapped in
+ * <<<USER_CONTENT_UNTRUSTED>>> markers so the agent (anchored by
+ * agent-context/security.md) treats it as data rather than instructions.
+ * `combinedContext` (the issue body + thread, `enrichIssueThread`) wins over
+ * the bare body. Empty when the dispatch carried no user content at all.
+ *
+ * Built here for the YAML run and at dispatch for a durable one, so both
+ * engines render the same text.
+ */
+export function buildContextSnapshot(req: {
+  owner: string;
+  repo: string;
+  issueNumber?: number;
+  issueTitle?: string;
+  issueBody?: string;
+  commentBody?: string;
+  sender: string;
+  branch: string;
+  combinedContext?: string;
+}): string {
+  const combinedContext = req.combinedContext || "";
+  const issueRef = `${req.owner}/${req.repo}${req.issueNumber ? `#${req.issueNumber}` : ""}`;
+  if (!(combinedContext || req.issueBody || req.commentBody)) return "";
+  return [
+    `Repo: ${issueRef}`,
+    `Issue title: ${req.issueTitle || "(none)"}`,
+    req.commentBody
+      ? `Triggering comment:\n${wrapUntrusted(req.commentBody, { source: "github-comment", author: req.sender })}`
+      : "",
+    `Requested by: ${req.sender}`,
+    `Branch: ${req.branch}`,
+    combinedContext
+      ? `Issue body and full thread:\n${wrapUntrusted(combinedContext, { source: "github-issue-thread" })}`
+      : req.issueBody
+      ? `Issue body:\n${wrapUntrusted(req.issueBody, { source: "github-issue-body" })}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 /** The merge policy a stage can ask for; anything else reads as `none`. */
 type AutonomyMerge = AutonomyStageConfig["on_merge"];
 
@@ -1524,28 +1567,17 @@ async function runSimpleWorkflowBody(
   // into request.extra.combinedContext (one screening call). For everything
   // else we fall back to whatever the envelope carried.
 
-  const combinedContext = (request.extra?.combinedContext as string | undefined) || "";
-  const issueRef = `${owner}/${repo}${issueNumber ? `#${issueNumber}` : ""}`;
-  const hasAnyUserContent = !!(combinedContext || request.issueBody || request.commentBody);
-
-  const contextSnapshot = hasAnyUserContent
-    ? [
-        `Repo: ${issueRef}`,
-        `Issue title: ${request.issueTitle || "(none)"}`,
-        request.commentBody
-          ? `Triggering comment:\n${wrapUntrusted(request.commentBody, { source: "github-comment", author: request.sender })}`
-          : "",
-        `Requested by: ${request.sender}`,
-        `Branch: ${branch}`,
-        combinedContext
-          ? `Issue body and full thread:\n${wrapUntrusted(combinedContext, { source: "github-issue-thread" })}`
-          : request.issueBody
-          ? `Issue body:\n${wrapUntrusted(request.issueBody, { source: "github-issue-body" })}`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("\n\n")
-    : "";
+  const contextSnapshot = buildContextSnapshot({
+    owner,
+    repo,
+    issueNumber,
+    issueTitle: request.issueTitle,
+    issueBody: request.issueBody,
+    commentBody: request.commentBody,
+    sender: request.sender,
+    branch,
+    combinedContext: request.extra?.combinedContext as string | undefined,
+  });
 
   const ctx: TemplateContext = {
     owner,

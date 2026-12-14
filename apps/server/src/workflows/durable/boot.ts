@@ -107,6 +107,20 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     if (meta?.status === "skipped" && meta.step) {
       await db.executions.recordSkippedPhase(`${run.workflowName}:${meta.step}`, run.triggerId, run.id, run.repo, run.owner);
     }
+    // The YAML bookkeeping a port asks for beside the edit (`NotifyMeta.ledger`):
+    // a deferred phase-history entry (`persistPhase`: `success` unless the step
+    // failed), or a BLOCKED verdict's failed execution row (`markLatestAsFailed`,
+    // with the message's first line as the reason).
+    if (meta?.ledger === "phase" && meta.step) {
+      await db.runs.appendPhase(run.id, meta.step, {
+        phase: meta.step,
+        timestamp: new Date().toISOString(),
+        success: meta.status !== "failed",
+      });
+    } else if (meta?.ledger === "failed" && meta.step) {
+      const reason = message.split("\n").find((l) => l.trim())?.trim() || "BLOCKED";
+      await db.executions.markLatestAsFailed(`${run.workflowName}:${meta.step}`, run.triggerId, reason, run.id);
+    }
   };
   // What `requires_sandbox`-style gates read (`lib/sandbox.ts`): the backend
   // this deployment runs, and whether the browser-QA image is built.
@@ -153,11 +167,14 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   // gate row exists, the step goes `awaiting` and the message is a note beside
   // the checklist (`reporter.step(…, "awaiting")` then `reporter.note`). Without
   // a checklist the transition is dropped and the note is a plain post.
-  bridge.postGate = async (run, step, message) => {
+  // An approve gate's message is the YAML `approvalNote` (Slack buttons
+  // carrying the run id); a reply gate's stays a plain note.
+  bridge.postGate = async (run, step, message, kind) => {
     const def = runtime.definition(run.workflowName);
     if (!def) return;
     await checklist.notify(run, def, "", { step, status: "awaiting" });
-    await checklist.notify(run, def, message);
+    if (kind === "approve") await checklist.noteApproval(run, def, message);
+    else await checklist.notify(run, def, message);
   };
   // The checklist's lifecycle: seeded at the first admission, failed step and
   // completion ping when the row finishes (checklist.ts).
