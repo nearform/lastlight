@@ -20,6 +20,7 @@ import {
   createWorkflowContext,
   type ApprovalDecision,
   type ApprovalRequest,
+  type NotifyMeta,
   type WorkflowServices,
 } from "../context.js";
 import { resolveWorkflowOptions, type OptionsSchema, type WorkflowDefinition, type WorkflowOutcome } from "../define.js";
@@ -78,6 +79,8 @@ export interface WorkflowTest {
   /** Every agent and bash call that actually executed, in order. */
   readonly calls: CallRecord[];
   readonly notifications: string[];
+  /** Every notify, with the meta it carried (`notifications` is the text alone). */
+  readonly notifyCalls: Array<{ message: string; meta?: NotifyMeta }>;
   readonly approvalRequests: ApprovalRequest[];
   /** Admission parks, as `{ key, notBefore }`. */
   readonly parks: Array<{ key: string; notBefore?: string }>;
@@ -131,6 +134,7 @@ export function workflowTest<S extends OptionsSchema>(
 
   const calls: CallRecord[] = [];
   const notifications: string[] = [];
+  const notifyCalls: Array<{ message: string; meta?: NotifyMeta }> = [];
   const approvalRequests: ApprovalRequest[] = [];
   const parks: Array<{ key: string; notBefore?: string }> = [];
   const decisions = new Map<string, ApprovalDecision>();
@@ -179,9 +183,12 @@ export function workflowTest<S extends OptionsSchema>(
         return granted.has(key);
       },
     },
-    async notify(_runId, message) {
+    async notify(_runId, message, meta) {
       notifications.push(message);
+      notifyCalls.push(meta ? { message, meta } : { message });
     },
+    // A host with no docker: override with `services.host` to exercise a gate.
+    host: { sandbox: "none", qaImageAvailable: () => false },
     ...opts.services,
   };
 
@@ -199,6 +206,7 @@ export function workflowTest<S extends OptionsSchema>(
     runId,
     calls,
     notifications,
+    notifyCalls,
     approvalRequests,
     parks,
     executed: () => engine.attempts.filter((a) => a.runId === runId && a.outcome === "completed").map((a) => a.name),

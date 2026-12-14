@@ -17,7 +17,7 @@
  * effects that leave the process get their own idempotent step.
  */
 
-import type { AgentPort, AgentRunOpts, AssetLoader, LoggerPort } from "../ports/ports.js";
+import type { AgentPort, AgentRunOpts, AssetLoader, LoggerPort, StepStatus } from "../ports/ports.js";
 import { noopLogger } from "../ports/ports.js";
 import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile } from "../core/types.js";
 import { renderTemplate, type TemplateContext } from "../core/templates.js";
@@ -144,6 +144,39 @@ export interface ApprovalRequest {
   artifact?: string;
 }
 
+/**
+ * What a `ctx.notify` message is FOR, beside its text. Without it a message
+ * is a standalone post (a reply, a note). With it, on a workflow that declares
+ * a {@link WorkflowSpec.checklist} and runs where a checklist surface exists,
+ * the message edits that one in-place status surface instead:
+ *
+ * - `step` + `status`: transition the checklist step `step` (a key from the
+ *   definition's checklist) to `status`, with the message's first line as
+ *   its detail. An empty message only transitions. No `status` keeps the
+ *   step's current one.
+ * - `footer`: set the surface's trailing footer (the YAML `final_message`).
+ *
+ * Without a checklist surface the app posts the message as a plain message
+ * (and drops an empty one), as the YAML engine's per-phase comments do.
+ */
+export interface NotifyMeta {
+  step?: string;
+  status?: StepStatus;
+  footer?: boolean;
+}
+
+/**
+ * Live facts about the host a run executes on, for `requires_sandbox`-style
+ * gates. Live, so read them only inside a `ctx.step` (the recorded answer is
+ * what a replay sees).
+ */
+export interface HostInfo {
+  /** The active sandbox backend (`docker`, `gondolin`, `none`, …). */
+  sandbox: string;
+  /** Whether the browser-QA sandbox image is built here (meaningful on docker). */
+  qaImageAvailable(): boolean;
+}
+
 /** App-supplied services: the same ports the YAML engine uses, plus approvals and admission. */
 export interface WorkflowServices {
   agent: AgentPort;
@@ -178,8 +211,14 @@ export interface WorkflowServices {
     park(runId: string, key: string, opts: { notBefore?: string }): Promise<void>;
     granted?(runId: string, key: string): Promise<boolean>;
   };
-  /** Post a progress line (checklist note / comment). */
-  notify?: (runId: string, message: string) => Promise<void>;
+  /**
+   * Post a message (rendered), or with `meta`, update the run's checklist
+   * surface ({@link NotifyMeta}). Called once per `ctx.notify`, inside its
+   * recorded step, so a replay never re-posts.
+   */
+  notify?: (runId: string, message: string, meta?: NotifyMeta) => Promise<void>;
+  /** The host's sandbox facts, read by `requires_sandbox`-style gates through `ctx.host`. */
+  host?: HostInfo;
   /** Opens shared sandboxes for `ctx.sandboxSession`. Absent → {@link perCallSessions}. */
   sessions?: SandboxSessionPort;
   /**
@@ -278,6 +317,11 @@ export interface WorkflowContext<O = Record<string, Json>> {
   readonly log: LoggerPort;
   /** Render a `{{…}}` template over `vars` (plus `extra`). */
   render(template: string, extra?: Record<string, Json>): string;
+  /**
+   * The host's sandbox facts (`services.host`), if the app wired them. LIVE:
+   * read only inside a `ctx.step`, so a replay sees the recorded answer.
+   */
+  readonly host?: HostInfo;
 
   /**
    * A recorded step for deterministic TS work (GitHub calls, file reads, …).
@@ -304,8 +348,14 @@ export interface WorkflowContext<O = Record<string, Json>> {
    * @openworkflow-step kind=approval name=0 recorded="approval:{name}"
    */
   approval(gate: string, opts: ApprovalOptions): Promise<ApprovalDecision>;
-  /** @openworkflow-step kind=notify name=0 recorded="notify:{name}" */
-  notify(name: string, message: string, vars?: Record<string, Json>): Promise<void>;
+  /**
+   * Post `message` (a template rendered over `vars`; pass agent output as a
+   * VAR, never as the template). `meta` routes it onto the run's checklist
+   * ({@link NotifyMeta}). One recorded step: a replay never re-posts.
+   *
+   * @openworkflow-step kind=notify name=0 recorded="notify:{name}"
+   */
+  notify(name: string, message: string, vars?: Record<string, Json>, meta?: NotifyMeta): Promise<void>;
   /** A park point. @openworkflow-step kind=sleep name=0 */
   sleep(name: string, duration: string): Promise<void>;
   /**
@@ -558,6 +608,7 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     options: input.options as O,
     log,
     render,
+    ...(services.host ? { host: services.host } : {}),
 
     step: (name, fn, opts = {}) =>
       step.run(name, fn, { kind: "step", retry: opts.retry, timeoutMs: opts.timeoutMs, renamedFrom: opts.renamedFrom }),
@@ -604,13 +655,15 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
       return got?.data ?? { approved: false, reason: "approval timed out" };
     },
 
-    async notify(name, message, vars) {
+    async notify(name, message, vars, meta) {
       const notify = services.notify;
       if (!notify) return;
       await step.run(
         `notify:${name}`,
         async () => {
-          await notify(runId, render(message, vars));
+          const rendered = render(message, vars);
+          if (meta) await notify(runId, rendered, { ...meta });
+          else await notify(runId, rendered);
           return null;
         },
         { kind: "notify" },

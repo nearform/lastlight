@@ -18,7 +18,7 @@
  * deployment with the flag on runs an idle worker and nothing else.
  */
 import type { AgentPort, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
-import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
+import type { HostInfo, NotifyMeta, WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { RepoLayer } from "../../config/repo-config.js";
 import { logger } from "../../logging/logger.js";
 import type { TransportDeps } from "../../notify/transport-for.js";
@@ -30,6 +30,8 @@ import type { DurableConfig } from "../../storage/blob-config.js";
 import { loadPromptTemplate, resolveSkillPaths } from "../loader.js";
 import { DURABLE_ENGINE, DurableBridge, type EnqueueRequest } from "./bridge.js";
 import { OpenWorkflowEngine } from "./engine/index.js";
+import { qaImageAvailable } from "../../sandbox/images.js";
+import { durableChecklist } from "./checklist.js";
 import { durableRunPoster } from "./notify.js";
 import { sweepRetiredVersions } from "./retired-versions.js";
 import { DurableRuntime } from "./runtime.js";
@@ -73,6 +75,8 @@ export interface DurableBootDeps {
   sandboxFactory?: SandboxFactory;
   /** Test seam: the repo-layer lookup a run's assets are restored through (`repo-assets.ts`). */
   resolveRepoLayer?: (repo: string) => Promise<RepoLayer | undefined>;
+  /** Test seam: the host facts `ctx.host` reports (default: the executor config's backend + `qaImageAvailable`). */
+  host?: HostInfo;
   /** Engine timings (tests shorten them). */
   engine?: { leaseDurationMs?: number; cancelPollMs?: number };
   log?: LoggerPort;
@@ -87,11 +91,28 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     loadPromptTemplate: (p: string) => loadPromptTemplate(p),
     resolveSkillPaths: (names: readonly string[]) => resolveSkillPaths(names),
   };
-  // A workflow's own messages (`ctx.notify`), on the dispatch delivery rules (see notify.ts).
-  const postMessage = durableRunPoster(deps.transport, log, "dispatch");
-  const notify = async (runId: string, message: string): Promise<void> => {
+  // A workflow's own messages (`ctx.notify`), on the dispatch delivery rules
+  // (see notify.ts): a plain post, or an update of the run's checklist when
+  // its definition declares one (checklist.ts).
+  const checklist = durableChecklist({ db, transport: deps.transport, publicUrl: deps.publicUrl, log });
+  const notify = async (runId: string, message: string, meta?: NotifyMeta): Promise<void> => {
     const run = await db.runs.getRun(runId);
-    if (run) await postMessage(run, message);
+    const def = run && runtime.definition(run.workflowName);
+    if (!run || !def) return;
+    await checklist.notify(run, def, message, meta);
+    // A skipped step never ran: the ledger row the YAML scheduler writes beside
+    // its `skipped` report (`recordSkippedPhase`), so the dashboard and stats
+    // see the same skip on both engines. After the checklist edit, so a retry
+    // of a failed insert only repeats an idempotent edit.
+    if (meta?.status === "skipped" && meta.step) {
+      await db.executions.recordSkippedPhase(`${run.workflowName}:${meta.step}`, run.triggerId, run.id, run.repo, run.owner);
+    }
+  };
+  // What `requires_sandbox`-style gates read (`lib/sandbox.ts`): the backend
+  // this deployment runs, and whether the browser-QA image is built.
+  const host: HostInfo = deps.host ?? {
+    sandbox: deps.executorConfig.sandbox ?? "gondolin",
+    qaImageAvailable,
   };
   // Late-bound: the bridge needs the runtime, the runtime's services need the bridge.
   let bridge!: DurableBridge;
@@ -121,12 +142,25 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
       ),
       ...bridge.services(),
       notify,
+      host,
     }),
     { store: db, onExecutionEnd: (e) => bridge.onExecutionEnd(e) },
   );
   for (const def of deps.definitions) runtime.register(def);
   bridge = new DurableBridge(db, runtime, { log, blobs: deps.blobs, publicUrl: deps.publicUrl });
   bridge.post = durableRunPoster(deps.transport, log);
+  // The checklist's lifecycle: seeded at the first admission, failed step and
+  // completion ping when the row finishes (checklist.ts).
+  bridge.onStart = async (run) => {
+    const def = runtime.definition(run.workflowName);
+    if (def) await checklist.start(run, def);
+  };
+  bridge.onFinish = async (run, status, outcome) => {
+    const def = runtime.definition(run.workflowName);
+    if (!def) return;
+    if (status === "cancelled") return checklist.forget(run.id);
+    await checklist.finish(run, def, { status, ...(outcome?.prNumber ? { prNumber: outcome.prNumber } : {}) });
+  };
   log.info("durable runtime booted", { workflows: deps.definitions.map((d) => `${d.name}@${d.version}`) });
 
   return {

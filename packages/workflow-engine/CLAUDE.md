@@ -87,7 +87,14 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      `parse`, and usage-limit park/resume), bash, approval,
                      notify, sleep, admit, parallel (settles every lane),
                      sandboxSession. Adding a kernel method needs a recorded
-                     decision. Gate checks before a park are recorded steps
+                     decision. `notify` takes optional `NotifyMeta`
+                     (`step`/`status`/`footer`), passed to
+                     `services.notify(runId, message, meta)`: the app routes
+                     it onto the run's checklist (a definition's
+                     `checklist: { steps }`). `ctx.host` (from
+                     `services.host`) is live host facts for
+                     `requires_sandbox`-style gates, read only in a step.
+                     Gate checks before a park are recorded steps
                      (`approval:<gate>:check`, `admit:<key>:check`). Every
                      kernel method carries an `openworkflow-graph` JSDoc tag
                      (`@openworkflow-step` / `-parallel` / `-inline`), and

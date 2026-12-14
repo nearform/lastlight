@@ -53,6 +53,14 @@ export interface WorkflowSpec<S extends OptionsSchema> {
   policy: WorkflowPolicy;
   classification?: { intent: string; description: string; examples?: string[] };
   chat?: { trigger?: string; summary: string; deflect?: string[]; reply?: string };
+  /**
+   * The in-place status checklist (the YAML `status_checklist: true`): one
+   * GitHub comment / Slack message seeded with these steps when the run
+   * starts, then edited in place by `ctx.notify(…, { step, status })` and
+   * `{ footer: true }`. Absent: every message is a plain post. `key` is what
+   * `NotifyMeta.step` names; `label` is what people see.
+   */
+  checklist?: { steps: { key: string; label: string }[] };
   run(ctx: WorkflowContext<z.output<S>>): Promise<WorkflowOutcome>;
 }
 
@@ -82,6 +90,9 @@ export function defineWorkflow<S extends OptionsSchema>(spec: WorkflowSpec<S>): 
       `workflow "${spec.name}": every option needs a default, but the options schema rejects {}: ${empty.error.message}`,
     );
   }
+  const keys = spec.checklist?.steps.map((st) => st.key) ?? [];
+  const dup = keys.find((k, i) => keys.indexOf(k) !== i);
+  if (dup !== undefined) throw new Error(`workflow "${spec.name}": checklist step "${dup}" is declared twice`);
   return Object.freeze({ ...spec });
 }
 

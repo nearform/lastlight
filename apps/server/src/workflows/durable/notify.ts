@@ -18,24 +18,29 @@
  *   (#255); a durable run's must too, whichever execution posts them.
  */
 import type { LoggerPort } from "lastlight-workflow-engine";
-import { runSubject } from "../../notify/run-subject.js";
+import { runSubject, type RunSubject } from "../../notify/run-subject.js";
 import { transportFor, type DeliveryPath, type TransportDeps } from "../../notify/transport-for.js";
 import type { WorkflowRun } from "../../state/workflow-run-store.js";
 
 export type RunPoster = (run: WorkflowRun, message: string) => Promise<void>;
 
+/** A durable run's subject, read from its row (the fields dispatch wrote). */
+export function durableRunSubject(run: WorkflowRun): RunSubject {
+  const stored = (run.context ?? {}) as Record<string, unknown>;
+  return runSubject({
+    owner: run.owner,
+    repo: run.repo,
+    issueNumber: run.issueNumber,
+    triggerId: run.triggerId,
+    channelId: stored.channelId,
+    threadId: stored.threadId,
+  });
+}
+
 export function durableRunPoster(deps: TransportDeps, log?: LoggerPort, path: DeliveryPath = "resume"): RunPoster {
   return async (run, message) => {
-    const stored = (run.context ?? {}) as Record<string, unknown>;
     const { plain } = transportFor(
-      runSubject({
-        owner: run.owner,
-        repo: run.repo,
-        issueNumber: run.issueNumber,
-        triggerId: run.triggerId,
-        channelId: stored.channelId,
-        threadId: stored.threadId,
-      }),
+      durableRunSubject(run),
       deps,
       { workflowName: run.workflowName, runId: () => run.id, ...(log ? { log } : {}) },
       path,

@@ -16,7 +16,8 @@
  *   prompt override is what gets snapshotted.
  * - **baseConfig:** the deployment's executor config, tagged with the workflow
  *   name for telemetry and the per-run skill-bundle keys, plus the run's
- *   composed agent context when a repo layer applies.
+ *   composed agent context when a repo layer applies, plus where its handoff
+ *   docs live ({@link runAssetsConfig}), read from the frozen input vars.
  *
  * Approvals, admission and notify are slice 4, beside the bridge that owns
  * `workflow_runs` and `workflow_approvals`. A workflow that reaches one of them
@@ -36,6 +37,38 @@ import { executionsProjection, type ProjectionStore } from "./projection.js";
 import { parkCheckpoints, runWorkspace } from "./workspace.js";
 import { stepSpans } from "./telemetry.js";
 import { sandboxSessionPort } from "./sessions.js";
+import { buildAssetIssueKey } from "../../state/build-assets.js";
+import { isNotesDir } from "../../engine/claude-code/publish-notes.js";
+
+/**
+ * The run's handoff-docs placement, as `runSimpleWorkflow` tags a YAML run's
+ * config: in server mode the store key (`buildAssetsKey`) and whether the
+ * docs sit at the workspace root (`buildAssetsRelocated`, an `issueDir` the
+ * dispatch made `../`-relative); in repo mode the run's own notes dir. Read
+ * from the frozen input vars dispatch wrote (`issueDir`, `owner`, `repo`,
+ * the number), so every execution of the run agrees with the first.
+ */
+export function runAssetsConfig(
+  config: Pick<ExecutorConfig, "buildAssets">,
+  workflowName: string,
+  runId: string,
+  vars: Record<string, Json>,
+): Partial<ExecutorConfig> {
+  const issueDir = typeof vars.issueDir === "string" ? vars.issueDir : undefined;
+  if (!issueDir) return {};
+  if (config.buildAssets === "server") {
+    const num = (v: Json | undefined) => (typeof v === "number" ? v : undefined);
+    return {
+      buildAssetsKey: {
+        owner: String(vars.owner ?? ""),
+        repo: String(vars.repo ?? ""),
+        issueKey: buildAssetIssueKey(workflowName, num(vars.issueNumber) ?? num(vars.prNumber), runId),
+      },
+      buildAssetsRelocated: issueDir.startsWith("../"),
+    };
+  }
+  return isNotesDir(issueDir) ? { notesDir: issueDir } : {};
+}
 
 export interface WorkflowServicesDeps {
   def: WorkflowDefinition;
@@ -144,6 +177,7 @@ export function createWorkflowServices(
     log,
     baseConfig: () => ({
       ...deps.config,
+      ...runAssetsConfig(deps.config, def.name, run.runId, run.vars),
       ...(deps.agentContext !== undefined ? { agentContext: deps.agentContext } : {}),
       telemetry: { ...deps.config.telemetry, workflowName: def.name },
     }),

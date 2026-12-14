@@ -370,6 +370,51 @@ describe("ctx.notify, ctx.sleep, ctx.admit", () => {
     expect(t.notifications).toEqual(["Working on #7"]);
   });
 
+  it("notify passes its checklist meta through to the service, once, and none when not given", async () => {
+    const t = harness(
+      async (ctx) => {
+        await ctx.notify("plan:start", "Planning #{{issueNumber}}", undefined, { step: "plan", status: "running" });
+        await ctx.notify("plan:done", "", undefined, { step: "plan", status: "done" });
+        await ctx.notify("final", "{{result}}", { result: "{{not a template}}" }, { footer: true });
+        await ctx.notify("plain", "hello");
+        await ctx.sleep("wait", "10m");
+      },
+      { vars: { issueNumber: 7 } },
+    );
+    await t.run();
+    await t.restart();
+    expect((await t.elapse("10m")).status).toBe("completed");
+    expect(t.notifyCalls).toEqual([
+      { message: "Planning #7", meta: { step: "plan", status: "running" } },
+      { message: "", meta: { step: "plan", status: "done" } },
+      { message: "{{not a template}}", meta: { footer: true } },
+      { message: "hello" },
+    ]);
+  });
+
+  it("exposes the host's sandbox facts as ctx.host (the harness default: no docker)", async () => {
+    const seen: string[] = [];
+    const def = wf(async (ctx) => {
+      seen.push(`${ctx.host?.sandbox}:${ctx.host?.qaImageAvailable()}`);
+    });
+    await workflowTest(def).run();
+    await workflowTest(def, { services: { host: { sandbox: "docker", qaImageAvailable: () => true } } }).run();
+    expect(seen).toEqual(["none:false", "docker:true"]);
+  });
+
+  it("refuses a checklist that declares a step key twice", () => {
+    expect(() =>
+      defineWorkflow({
+        name: "dup-checklist",
+        version: "1",
+        options,
+        policy: { gitAccess: "read", workspace: "per-run" },
+        checklist: { steps: [{ key: "a", label: "A" }, { key: "a", label: "Again" }] },
+        run: async () => ({ success: true, summary: "" }),
+      }),
+    ).toThrow(/checklist step "a" is declared twice/);
+  });
+
   it("admit hands the slot back with notBefore and resumes on re-admission", async () => {
     const t = harness(async (ctx) => void (await ctx.admit("quota:1", { notBefore: "2026-01-01T01:00:00.000Z" })));
     expect((await t.run()).status).toBe("parked");

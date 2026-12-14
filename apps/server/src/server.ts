@@ -3,7 +3,7 @@ import { resolve } from "path";
 import { randomUUID } from "crypto";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
-import { loadConfig, resolveModel, resolveVariant, resolveGithubAuth } from "./config/config.js";
+import { loadConfig, resolveModel, resolveVariant, resolveGithubAuth, getBotName } from "./config/config.js";
 import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./storage/blob-config.js";
 import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
 import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager } from "./connectors/index.js";
@@ -70,6 +70,7 @@ import {
 } from "./workflows/simple.js";
 import { prScopedWorkflows } from "./engine/pr-state.js";
 import { applyBuildDispatchGate } from "./engine/build-gate.js";
+import { resolveDefaultBaseBranch, resolveIssueCheckout } from "./engine/issue-dispatch.js";
 import {
   REVIEW_WORKFLOW,
   bindQueuedReviewCheck,
@@ -631,9 +632,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // escalation through `preparePrDispatch`, shared with the YAML path), and reads both ONCE,
     // here, into the run's frozen input (decision 20): the effective
     // models/variants as an option layer, the PR snapshot's projection and
-    // checkout as vars.
+    // checkout as vars, and the issue side of the checkout (`resolveIssueCheckout`:
+    // `branch`, the synthesized pre-clone, the default base, `issueDir`) with
+    // the rest of the YAML run's run-scope template names.
     // Not yet: the build gate — no stage-dispatched port exists yet; it lands
-    // with `build`.
+    // with `build` (in `engine/issue-dispatch.ts`).
     const durableDef = durable?.definition(workflowName);
     if (durable && durableDef) {
       const { repoConfig, refusal } = await resolveRepoRunConfig(workflowName, context, { client: github });
@@ -678,6 +681,41 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         typeof context.taskId === "string"
           ? context.taskId
           : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, number, runId: id });
+      const issueTitle =
+        typeof context.title === "string" ? context.title : typeof context.issueTitle === "string" ? context.issueTitle : "";
+      // The issue side of the checkout (`engine/issue-dispatch.ts`): the run's
+      // `{{branch}}` (the PR head, else a synthesized `lastlight/N-<slug>`),
+      // what the sandbox pre-clones (the PR checkout wins, as on the YAML
+      // path), the base (the PR's, else the repo default) and `{{issueDir}}`.
+      const issue = await resolveIssueCheckout(
+        {
+          workflowName,
+          runId: id,
+          owner,
+          repo,
+          number,
+          issueTitle,
+          prePopulateBranch: checkout.prePopulateBranch,
+          baseBranch: checkout.baseBranch,
+          prepopulateSynthBranch: durableDef.policy.prepopulateSynthBranch === true,
+          config: { buildAssets: config.buildAssets, sandbox: config.sandbox },
+        },
+        { github, log },
+      );
+      // The YAML run's run-scope template names (`runSimpleWorkflow`'s ctx),
+      // frozen into the input so every execution renders the same values.
+      const publicBase = config.publicUrl ? String(config.publicUrl).replace(/\/+$/, "") : "";
+      const runScope = {
+        branch: issue.branch,
+        ...(issue.prePopulateBranch ? { prePopulateBranch: issue.prePopulateBranch } : {}),
+        ...(issue.baseBranch ? { baseBranch: issue.baseBranch } : {}),
+        issueDir: issue.issueDir,
+        externalizeArtifacts: config.buildAssets === "server",
+        skipAgentPublish: config.buildAssets === "server",
+        ...(config.publicUrl ? { publicUrl: config.publicUrl } : {}),
+        artifactBaseUrl: publicBase ? `${publicBase}/admin/api/public/artifacts/${owner}/${repo}/${issue.issueKey}` : "",
+        botMention: `@${getBotName()}`,
+      };
       try {
         await durable.enqueue({
           id,
@@ -697,8 +735,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               owner,
               repo,
               taskId,
-              issueTitle:
-                typeof context.title === "string" ? context.title : typeof context.issueTitle === "string" ? context.issueTitle : "",
+              issueTitle,
               issueBody: typeof context.body === "string" ? context.body : typeof context.issueBody === "string" ? context.issueBody : "",
               ...(Array.isArray(context.labels) ? { issueLabels: context.labels } : {}),
               // The dispatch-time PR snapshot, projected as the YAML run's
@@ -706,15 +743,22 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               // plus `prState` and `explicitRequest`): the run reads the PR as
               // it was when the gate let it through.
               ...prProjection,
-              // Where the sandbox pre-clones (`durableGitAccess` reads these).
-              ...(checkout.prePopulateBranch ? { prePopulateBranch: checkout.prePopulateBranch } : {}),
+              // Where the sandbox pre-clones (`durableGitAccess` reads
+              // `prePopulateBranch`, `baseBranch`, `headFetchRef`), and the
+              // rest of the run scope.
               ...(checkout.headFetchRef ? { headFetchRef: checkout.headFetchRef } : {}),
-              ...(checkout.baseBranch ? { baseBranch: checkout.baseBranch } : {}),
+              ...runScope,
             }),
           ) as Record<string, never>,
           optionLayers: configLayer ? [configLayer] : [],
           context: {
             taskId,
+            // As the YAML row stores them (the dashboard's artifact links and
+            // the approval view read `branch` / `issueDir` off the row).
+            branch: issue.branch,
+            issueDir: issue.issueDir,
+            ...(issue.prePopulateBranch ? { prePopulateBranch: issue.prePopulateBranch } : {}),
+            ...(issue.baseBranch ? { baseBranch: issue.baseBranch } : {}),
             ...(context.channelId ? { channelId: context.channelId } : {}),
             ...(context.threadId ? { threadId: context.threadId } : {}),
             ...(context.sender ? { sender: context.sender } : {}),
@@ -993,17 +1037,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // `main` and breaks on a `master`-default (or otherwise non-`main`) repo.
     // Best-effort: on failure fall back to `main` so the template still renders
     // a valid ref rather than an empty `..HEAD`.
-    if (!extra.baseBranch && github && owner && repo) {
-      try {
-        extra.baseBranch = await github.getDefaultBranch(owner, repo);
-      } catch (err: unknown) {
-        log.warn("Could not resolve default branch; assuming main", {
-          workflowName,
-          repo: `${owner}/${repo}`,
-          err,
-        });
-        extra.baseBranch = "main";
-      }
+    // (`resolveDefaultBaseBranch`, shared with the durable branch above.)
+    if (!extra.baseBranch) {
+      const base = await resolveDefaultBaseBranch(github, owner, repo, { workflowName, log });
+      if (base) extra.baseBranch = base;
     }
 
     const request: SimpleWorkflowRequest = {

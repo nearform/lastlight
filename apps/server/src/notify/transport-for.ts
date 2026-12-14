@@ -66,9 +66,11 @@ export interface SubjectTransports {
   checklistAvailable: boolean;
   /**
    * The checklist's transports, built at run start with the handles a resumed
-   * run saved; each new handle is persisted to the run's `scratch.notifier`.
+   * run saved; each new handle is persisted to the run's `scratch.notifier`
+   * (fire-and-forget), or handed to `persist` when the caller owns that write
+   * (the durable checklist, which serializes it with its own scratch writes).
    */
-  checklist(runId: string, saved: NotifierState): NotifierTransport[];
+  checklist(runId: string, saved: NotifierState, persist?: (patch: Partial<NotifierState>) => void): NotifierTransport[];
 }
 
 export function transportFor(
@@ -148,19 +150,19 @@ export function transportFor(
   return {
     plain,
     checklistAvailable: githubChecklist || slackChecklist,
-    checklist: (runId, saved) => {
+    checklist: (runId, saved, persist) => {
       // Read-modify-write of the notifier handles. The transports' `save`
       // hooks stay SYNCHRONOUS on purpose — they fire from inside
       // `publish()`, mid-post — so this runs fire-and-forget. Losing a handle
       // is cosmetic: a fresh status comment after a restart, never a lost run.
-      const save = (patch: Partial<NotifierState>) => {
+      const save = persist ?? ((patch: Partial<NotifierState>) => {
         void (async () => {
           const cur = (((await db.runs.getRun(runId))?.scratch?.notifier) ?? {}) as NotifierState;
           await db.runs.mergeScratch(runId, { notifier: { ...cur, ...patch } });
         })().catch((err: unknown) => {
           log.warn("Failed to persist notifier handle", { runId, err });
         });
-      };
+      });
       const transports: NotifierTransport[] = [];
       if (githubChecklist && github && issue) {
         transports.push(

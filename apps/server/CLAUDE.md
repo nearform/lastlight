@@ -215,6 +215,13 @@ src/
                         on its row, and the checkout the sandbox pre-clones.
                         `dispatchWorkflow`'s YAML and durable branches both
                         call it; the PR-side twin of `build-gate.ts`.
+    issue-dispatch.ts   The issue side of a dispatch: `resolveDefaultBaseBranch`
+                        (the repo default `{{baseBranch}}`, `main` on a failed
+                        read; both branches call it) and the durable branch's
+                        `resolveIssueCheckout` (`{{branch}}`, the synthesized
+                        pre-clone, `{{issueDir}}` + build-asset key, via
+                        simple.ts's `resolveRunBranch` / `artifactIssueDir`).
+                        The build gate joins it with the `build` port.
     pr-state.ts         The PR state machine: `resolvePrState()` — ONE
                         snapshot per dispatch of everything we know about a
                         PR (live GitHub facts + facts derived from our own

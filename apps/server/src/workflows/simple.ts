@@ -812,6 +812,12 @@ export function resolveRunBranch(args: {
    * preserved).
    */
   workflowId: string;
+  /**
+   * The workflow's `prepopulate_synth_branch` policy. Omitted ⇒ the YAML
+   * definition's key, by name; a durable port passes its definition's
+   * `policy.prepopulateSynthBranch` (it has no YAML to look up).
+   */
+  prepopulateSynthBranch?: boolean;
 }): { branch: string; prePopulateBranch: string | undefined } {
   const { stored, requestPrePopulateBranch, issueNumber, issueTitle, workflowName, workflowId } = args;
 
@@ -834,7 +840,7 @@ export function resolveRunBranch(args: {
   // verify/qa-test harvest fix in particular).
   const prePopulateBranch = storedPrePopulate
     ?? requestPrePopulateBranch
-    ?? (prepopulatesSynthBranch(workflowName) ? branch : undefined);
+    ?? ((args.prepopulateSynthBranch ?? prepopulatesSynthBranch(workflowName)) ? branch : undefined);
 
   return { branch, prePopulateBranch };
 }

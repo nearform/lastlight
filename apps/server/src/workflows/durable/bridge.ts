@@ -99,6 +99,20 @@ export class DurableBridge {
    * a gate's "review & decide", a retired-version notice. Unset: nowhere.
    */
   post: RunPoster = async () => {};
+  /**
+   * The run's first admission, before its engine run starts: seeds its
+   * checklist (`checklist.ts`). A failure is logged, never blocks the start.
+   */
+  onStart: (run: WorkflowRun) => Promise<void> = async () => {};
+  /**
+   * The run's row just finished: fails its checklist's running step and sends
+   * the completion ping (`checklist.ts`), BEFORE the chat closing line below.
+   */
+  onFinish: (
+    run: WorkflowRun,
+    status: "succeeded" | "failed" | "cancelled",
+    outcome: WorkflowOutcome | null | undefined,
+  ) => Promise<void> = async () => {};
 
   constructor(
     private readonly db: StateDb,
@@ -168,6 +182,9 @@ export class DurableBridge {
     if (!run.durableRunId) {
       const stored = (run.context as { durable?: StoredInput } | undefined)?.durable;
       if (!stored) throw new Error(`durable run ${run.id} has no stored input`);
+      await this.onStart(run).catch((err: unknown) =>
+        this.log.warn("durable run start hook failed", { runId: run.id, err }),
+      );
       const { engineRunId } = await this.runtime.start(run.workflowName, {
         runId: run.id,
         vars: stored.vars,
@@ -228,11 +245,24 @@ export class DurableBridge {
     recordWorkflowRunEnd({ "workflow.name": run?.workflowName, "workflow.engine": DURABLE_ENGINE, status: rowStatus });
     // A run started from a chat message gets the dispatcher's closing line, as
     // a YAML one does from `handleMessageDispatch` (a durable dispatch returns
-    // `queued`, so the dispatcher never posts it).
-    if (run && rowStatus !== "cancelled" && (run.context as { replyOnFinish?: unknown } | undefined)?.replyOnFinish === true) {
-      const line =
-        rowStatus === "succeeded" ? `*${run.workflowName}* completed.` : `*${run.workflowName}* failed${message ? `: ${message}` : ""}.`;
-      this.track(this.post(run, line));
+    // `queued`, so the dispatcher never posts it). After the finish hook, as
+    // the YAML run's checklist ping precedes the dispatcher's line.
+    if (run) {
+      const replyOnFinish =
+        rowStatus !== "cancelled" && (run.context as { replyOnFinish?: unknown } | undefined)?.replyOnFinish === true;
+      this.track(
+        (async () => {
+          await this.onFinish(run, rowStatus, outcome).catch((err: unknown) =>
+            this.log.warn("durable run finish hook failed", { runId, err }),
+          );
+          if (!replyOnFinish) return;
+          const line =
+            rowStatus === "succeeded"
+              ? `*${run.workflowName}* completed.`
+              : `*${run.workflowName}* failed${message ? `: ${message}` : ""}.`;
+          await this.post(run, line);
+        })(),
+      );
     }
     this.track(this.kick());
   }
