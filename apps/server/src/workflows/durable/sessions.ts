@@ -76,7 +76,12 @@ export function sandboxSessionPort(o: SandboxSessionPortOptions): SandboxSession
         let opened = false;
         const bracket: Promise<void> = withAgentSession(
           config,
-          { taskId: opts.taskId, githubAccess: opts.githubAccess, sandboxFactory: o.sandboxFactory },
+          {
+            taskId: opts.taskId,
+            githubAccess: opts.githubAccess,
+            sandboxFactory: o.sandboxFactory,
+            afterProvision: opts.afterProvision,
+          },
           async (session) => {
             opened = true;
             resolve({

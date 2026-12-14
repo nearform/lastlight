@@ -98,6 +98,9 @@ const log = logger("executor");
  */
 
 /** Shared run context threaded into the orchestrator by the executors. */
+/** Run once the workspace exists, before any turn (see `AgentRunOpts.afterProvision`). */
+export type AfterProvision = (workspace: { hostAgentCwd: string; backend: string }) => Promise<void>;
+
 export interface SandboxRunContext {
   config: ExecutorConfig;
   taskId: string;
@@ -140,6 +143,8 @@ export interface SandboxRunContext {
    * or when the sandbox is disposed.
    */
   signal?: AbortSignal;
+  /** {@link AgentRunOpts.afterProvision}: run once the workspace exists, before any turn. */
+  afterProvision?: AfterProvision;
 }
 
 /**
@@ -266,6 +271,7 @@ export async function withSandbox<T>(
   let provisioned: ProvisionResult | undefined;
   try {
     provisioned = await sandbox.provision(ctx.prePopulate);
+    await ctx.afterProvision?.({ hostAgentCwd: provisioned.hostAgentCwd, backend: ctx.backend });
     return await fn(sandbox, provisioned);
   } finally {
     if (provisioned) await sandbox.dispose();

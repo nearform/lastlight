@@ -1,0 +1,118 @@
+/**
+ * A durable run's workspace, kept rebuildable (#435, decision 17).
+ *
+ * - **Before a step uses the workspace** (`afterProvision`, which the
+ *   orchestrator calls once the sandbox is provisioned and before the turn):
+ *   if the checkout's manifest is not this run's latest checkpoint, the
+ *   workspace was lost, reaped or reused, and it is rebuilt from that
+ *   checkpoint. The executor's own pre-clone has already produced a fresh
+ *   checkout of the run's branch; the checkpoint is applied on top of it. A
+ *   run with no checkpoint yet just stamps the manifest with its base commit.
+ * - **At a checkpoint** (the end of each `sandboxSession`; slice 4 adds the
+ *   park points): snapshot the checkout, store it, then move the run's
+ *   `checkpoints/LATEST` pointer, last, so a crash mid-save leaves the old
+ *   checkpoint current.
+ *
+ * A failed restore fails the step loudly (a run must never continue on a
+ * workspace it cannot vouch for). A failed checkpoint is logged: the run goes
+ * on, and only a later loss of the workspace would cost it.
+ *
+ * Host-readable backends only. On `kubernetes` the checkout is in a pod and
+ * this is a no-op, logged once per run.
+ */
+
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { LoggerPort } from "lastlight-workflow-engine";
+import type { BlobStore } from "../../storage/blob-store.js";
+import { RunBlobs } from "../../storage/namespaces.js";
+import {
+  loadCheckpoint,
+  readManifest,
+  restoreCheckpoint,
+  saveCheckpoint,
+  takeCheckpoint,
+  workspaceIsCurrent,
+  writeManifest,
+} from "./checkpoint.js";
+
+
+const LATEST = "checkpoints/LATEST";
+
+export interface RunWorkspace {
+  afterProvision(workspace: { hostAgentCwd: string; backend: string }): Promise<void>;
+  /** Snapshot the run's checkout (the last one provisioned, unless `dir` is given). Returns the id, or null. */
+  checkpoint(dir?: string): Promise<string | null>;
+  /** The run's latest checkpoint id, or null. */
+  latest(): Promise<string | null>;
+}
+
+export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPort }): RunWorkspace {
+  const blobs = new RunBlobs(o.store, o.runId);
+  let lastDir: string | undefined;
+  let warnedBackend = false;
+  // Two parallel lanes on one checkout must not restore into it at once.
+  let queue: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = queue.then(fn, fn);
+    queue = next.catch(() => undefined);
+    return next;
+  };
+
+  const latest = async (): Promise<string | null> =>
+    (await blobs.exists(LATEST)) ? (await blobs.read(LATEST)).toString("utf-8").trim() || null : null;
+
+  const isCheckout = (dir: string) => existsSync(join(dir, ".git"));
+
+  return {
+    latest,
+
+    afterProvision: ({ hostAgentCwd: dir, backend }) => serial(async () => {
+      if (backend === "kubernetes") {
+        if (!warnedBackend) o.log.info("workspace checkpoints are off on kubernetes (no host checkout)", { runId: o.runId });
+        warnedBackend = true;
+        return;
+      }
+      // A step with no pre-cloned repo has nothing to keep.
+      if (!isCheckout(dir)) return;
+      lastDir = dir;
+      const cp = await latest();
+      if (workspaceIsCurrent(dir, o.runId, cp)) return;
+      if (cp) {
+        o.log.info("rebuilding the workspace from its checkpoint", { runId: o.runId, checkpoint: cp, dir });
+        await restoreCheckpoint(dir, o.runId, await loadCheckpoint(o.store, o.runId, cp));
+        return;
+      }
+      // First provision of this run (or another run's leftover checkout, which
+      // the pre-clone has already reset): the base is what was cloned.
+      const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf-8" }).trim();
+      writeManifest(dir, { runId: o.runId, baseCommit: head, checkpoint: null });
+    }),
+
+    checkpoint: (dir?: string) => serial(async () => {
+      dir ??= lastDir;
+      if (!dir || !isCheckout(dir)) return null;
+      const m = readManifest(dir);
+      if (!m || m.runId !== o.runId) {
+        o.log.warn("not checkpointing a workspace this run did not provision", { runId: o.runId, dir });
+        return null;
+      }
+      const id = randomUUID();
+      try {
+        await saveCheckpoint(o.store, o.runId, await takeCheckpoint(dir, { id, baseCommit: m.baseCommit }));
+        await blobs.put(LATEST, Buffer.from(id));
+        writeManifest(dir, { ...m, checkpoint: id });
+        return id;
+      } catch (err) {
+        o.log.warn("workspace checkpoint failed; a lost workspace could not be rebuilt past the previous one", {
+          runId: o.runId,
+          dir,
+          err,
+        });
+        return null;
+      }
+    }),
+  };
+}

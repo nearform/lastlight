@@ -30,6 +30,7 @@ import {
   runSandboxedAgent,
   runSandboxedCommand,
   withSandboxSession,
+  type AfterProvision,
   type CommandSpec,
   type SandboxRunContext,
   type SandboxSession,
@@ -506,6 +507,8 @@ export async function executeAgent(
     sandboxFactory?: SandboxFactory;
     /** Stops the turn early (#435; `SandboxRunContext.signal`). Never set by the YAML engine. */
     signal?: AbortSignal;
+    /** Rebuild hook (#435): runs once the workspace is provisioned, before the turn. */
+    afterProvision?: AfterProvision;
   },
 ): Promise<ExecutionResult> {
   // A cancelled turn mints no token and provisions nothing.
@@ -558,6 +561,7 @@ export async function executeAgent(
     sandboxFactory: opts?.sandboxFactory,
     hostGitToken: mintedToken,
     signal: opts?.signal,
+    afterProvision: opts?.afterProvision,
   };
   return withSpan("lastlight.agent.execute", spanAttrs, (span) => runSandboxedAgent(prompt, ctx, span));
 }
@@ -587,6 +591,7 @@ export async function withAgentSession<T>(
     taskId?: string;
     githubAccess?: GitSandboxAccess;
     sandboxFactory?: SandboxFactory;
+    afterProvision?: AfterProvision;
   },
   fn: (session: SandboxSession) => Promise<T>,
 ): Promise<T> {
@@ -613,6 +618,7 @@ export async function withAgentSession<T>(
     access,
     sandboxFactory: opts.sandboxFactory,
     hostGitToken: mintedToken,
+    afterProvision: opts.afterProvision,
   };
   return withSandboxSession(ctx, fn);
 }
@@ -647,6 +653,8 @@ export async function executeCommand(
     sandboxFactory?: SandboxFactory;
     /** Kills the command early (#435; `SandboxRunContext.signal`). Never set by the YAML engine. */
     signal?: AbortSignal;
+    /** Rebuild hook (#435): runs once the workspace is provisioned, before the turn. */
+    afterProvision?: AfterProvision;
   },
 ): Promise<ExecutionResult> {
   if (opts?.signal?.aborted) return abortedResult(opts.signal);
@@ -679,6 +687,7 @@ export async function executeCommand(
     onSessionId: opts?.onSessionId,
     sandboxFactory: opts?.sandboxFactory,
     signal: opts?.signal,
+    afterProvision: opts?.afterProvision,
   };
   return withSpan("lastlight.command.execute", spanAttrs, () =>
     runSandboxedCommand(spec, ctx, {

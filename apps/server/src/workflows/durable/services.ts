@@ -30,6 +30,7 @@ import { durableGitAccess } from "./git-access.js";
 import { blobCodec, redaction } from "./middleware.js";
 import { promptSnapshots } from "./prompts.js";
 import { executionsProjection, type ProjectionStore } from "./projection.js";
+import { runWorkspace } from "./workspace.js";
 import { sandboxSessionPort } from "./sessions.js";
 
 export interface WorkflowServicesDeps {
@@ -90,19 +91,32 @@ export function createWorkflowServices(
     ? executionsProjection({ store: deps.store, runId: run.runId, workflowName: def.name, log })
     : undefined;
   const exec = projection ? projection.port(base) : base;
+  // Checkpoints need a BlobStore; without one a lost workspace is simply re-cloned.
+  const workspace = deps.blobs ? runWorkspace({ store: deps.blobs, runId: run.runId, log }) : undefined;
+  const withWorkspace = (opts: AgentRunOpts): AgentRunOpts =>
+    workspace ? { ...opts, afterProvision: workspace.afterProvision } : opts;
 
   const sessionPort = sandboxSessionPort({ workflowName: def.name, store: deps.store, sandboxFactory: deps.sandboxFactory });
   const sessions: SandboxSessionPort = {
     open: async (req) => {
-      const handle = await sessionPort.open({ ...req, opts: withAccess(req.opts) });
-      return projection ? projection.session(handle) : handle;
+      const opened = await sessionPort.open({ ...req, opts: withWorkspace(withAccess(req.opts)) });
+      const handle = projection ? projection.session(opened) : opened;
+      if (!workspace) return handle;
+      // The end of a session is a checkpoint (decision 17).
+      return {
+        ...handle,
+        close: async () => {
+          await workspace.checkpoint(opened.hostAgentCwd);
+          await handle.close();
+        },
+      };
     },
   };
 
   return {
     agent: {
-      runAgent: (prompt, config, opts) => exec.runAgent(prompt, config, withAccess(opts)),
-      runCommand: (spec, config, opts) => exec.runCommand(spec, config, withAccess(opts)),
+      runAgent: (prompt, config, opts) => exec.runAgent(prompt, config, withWorkspace(withAccess(opts))),
+      runCommand: (spec, config, opts) => exec.runCommand(spec, config, withWorkspace(withAccess(opts))),
     },
     assets: deps.assets,
     ...(deps.blobs ? { prompts: promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) } : {}),

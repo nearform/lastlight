@@ -324,7 +324,9 @@ src/
                         (prompt snapshots in the BlobStore), projection.ts
                         (the executions rows), middleware.ts (redaction +
                         the blob codec), checkpoint.ts (workspace
-                        checkpoints + manifest, decision 17).
+                        checkpoints + manifest, decision 17), workspace.ts
+                        (rebuild before a turn via the orchestrator's
+                        afterProvision hook; checkpoint at session end).
     handlers/           App-registered phase types, injected on
                         `EnginePorts.handlers` so the runtime-agnostic
                         engine needs no knowledge of GitHub or sandboxes:

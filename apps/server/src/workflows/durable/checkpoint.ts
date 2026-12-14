@@ -22,7 +22,7 @@
  * commit and the checkpoint the workspace reflects. It lives under `.git/`,
  * which git never walks, so it can never be committed (as `fix-scratch.ts`).
  *
- * Wiring (when a checkpoint is taken, the rebuild before a step) is slice 3d.
+ * Wiring (when a checkpoint is taken, the rebuild before a step): `workspace.ts`.
  */
 
 import { execFile } from "node:child_process";
@@ -205,6 +205,9 @@ export async function restoreCheckpoint(dir: string, runId: string, cp: Checkpoi
 
   if (meta.branch) await git(dir, ["checkout", "--quiet", "--force", "-B", meta.branch, meta.head]);
   else await git(dir, ["checkout", "--quiet", "--force", "--detach", meta.head]);
+  // A preserved checkout (not a fresh clone) may hold untracked files the
+  // snapshot never saw; dependencies stay, as the per-PR reuse path keeps them.
+  await git(dir, ["clean", "-fdq", "-e", "node_modules"]);
   // Working tree and index to the snapshot (removing what it deleted), then
   // the index back to the tip: the edits are uncommitted again.
   await git(dir, ["read-tree", "-u", "--reset", meta.snapshot]);
