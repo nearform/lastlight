@@ -671,6 +671,23 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       return { success: true };
     }
 
+    // Actor logging (issue #205): who triggered this run and how, for the run
+    // row on either engine. Callers can set `triggerActorType` explicitly (the
+    // cron manual-fire / api routes); otherwise derive it from the dispatch
+    // shape (a `jira:` trigger is `jira`, a `slack:` one `slack`, …).
+    // `triggeredBy` defaults to the acting handle (`sender`).
+    const runActor: { triggeredBy: string | undefined; triggerActorType: TriggerActorType } = {
+      triggeredBy:
+        (typeof context.triggeredBy === "string" && context.triggeredBy) ||
+        (typeof context.sender === "string" ? context.sender : undefined),
+      triggerActorType: triggerActorTypeFor({
+        explicit: context.triggerActorType,
+        triggerId: slackTriggerId ?? jiraTriggerId,
+        source: context.source,
+        triggerType: context._triggerType,
+      }),
+    };
+
     // A registered durable workflow (#435) is queued as a durable run; admission
     // starts it. Only reachable with `durable.enabled` AND a definition of this
     // name registered, so every YAML workflow keeps the path below.
@@ -846,6 +863,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           owner: owner || undefined,
           repo: repo || undefined,
           issueNumber: number,
+          triggeredBy: runActor.triggeredBy,
+          triggerActorType: runActor.triggerActorType,
           // `owner` + BARE `repo`, as a step's git access reads them, plus the
           // template names the YAML path gives the same fields
           // (`SimpleWorkflowRequest`: `issueTitle`, `issueBody`, `issueLabels`),
@@ -1098,25 +1117,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       // read them for the checkout.
       prePopulateBranch: _ctxPrePopulateBranch,
       branch: _ctxBranch,
-      triggeredBy: ctxTriggeredBy,
-      triggerActorType: ctxTriggerActorType,
-      source: ctxSource,
+      triggeredBy: _ctxTriggeredBy,
+      triggerActorType: _ctxTriggerActorType,
+      source: _ctxSource,
       ...rest
     } = context;
 
-    // Actor logging (issue #205): who triggered this run and how. Callers can
-    // set `triggerActorType` explicitly (the cron manual-fire / api routes);
-    // otherwise derive it from the dispatch shape. `triggeredBy` defaults to
-    // the acting handle (`sender`).
-    const triggeredBy =
-      (typeof ctxTriggeredBy === "string" && ctxTriggeredBy) ||
-      (typeof sender === "string" ? sender : undefined);
-    const triggerActorType: TriggerActorType = triggerActorTypeFor({
-      explicit: ctxTriggerActorType,
-      triggerId: slackTriggerId ?? jiraTriggerId,
-      source: ctxSource,
-      triggerType: _triggerType,
-    });
+    // Actor logging (issue #205), shared with the durable branch above.
+    const { triggeredBy, triggerActorType } = runActor;
 
     // Preserve channelId/threadId in extra so they're stored on the
     // workflow run context — needed by boot-time resume to rebuild the

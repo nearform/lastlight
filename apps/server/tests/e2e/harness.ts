@@ -56,7 +56,7 @@ import { resetRuntimeConfigForTests } from "#src/config/config.js";
 import { resetRepoConfigForTests } from "#src/config/repo-config.js";
 import { SessionManager } from "#src/connectors/messaging/session-manager.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
-import { startFakeJira, type FakeJira, type FakeJiraTicket } from "./fake-jira.js";
+import { startFakeJira, type FakeJira, type FakeJiraTicket, type JiraTicketTranscript } from "./fake-jira.js";
 import { startFakeSlack, type FakeSlack, type FakeSlackOptions, type SlackThreadTranscript } from "./fake-slack.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -148,6 +148,8 @@ export interface History {
   github: string[];
   /** The Slack threads, normalised (`FakeSlack.transcript`); only on a `slack: true` harness. */
   slack?: SlackThreadTranscript[];
+  /** The Jira tickets' comments, with their threads (`FakeJira.transcript`); only on a `jira` harness. */
+  jira?: JiraTicketTranscript[];
 }
 
 export interface Harness {
@@ -698,6 +700,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
         .filter((c) => !(c.method === "PATCH" && /\/issues\/comments\/\d+$/.test(c.path)))
         .map((c) => `${c.method} ${c.path.replace(/\/\d{3,}(?=\/|$)/g, "/:id")}`),
       ...(slack ? { slack: await slack.transcript(threadConversation) } : {}),
+      ...(jira ? { jira: jira.transcript() } : {}),
     };
   };
 

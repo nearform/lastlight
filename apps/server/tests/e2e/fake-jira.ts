@@ -27,6 +27,18 @@ export interface FakeJiraComment {
   parentId?: string;
 }
 
+/** One ticket's comments as a recorded history holds them (`FakeJira.transcript`). */
+export interface JiraTicketTranscript {
+  key: string;
+  comments: Array<{
+    /** `bot`, or the human author's account id. */
+    from: string;
+    markdown: string;
+    /** The thread's root comment, as its index in `comments` (ids are counters, not behaviour). */
+    inThread?: number;
+  }>;
+}
+
 export interface FakeJiraCall {
   method: string;
   path: string;
@@ -45,6 +57,11 @@ export interface FakeJira {
   botCommentsOn: (key: string) => string[];
   /** The bot's comments with the thread each is in (`parentId`, absent for top-level). */
   botRepliesOn: (key: string) => Array<{ markdown: string; parentId?: string }>;
+  /**
+   * Every ticket that has comments, by key, each comment with its author and
+   * thread: what the run posted where, for a recorded history.
+   */
+  transcript: () => JiraTicketTranscript[];
   /** Answer every request with a 401, as Jira does for a revoked token. */
   rejectToken: (on: boolean) => void;
   close: () => Promise<void>;
@@ -182,6 +199,21 @@ export async function startFakeJira(opts: {
       (comments.get(key) ?? [])
         .filter((c) => c.authorAccountId === opts.botAccountId)
         .map((c) => ({ markdown: adfToMarkdown(c.body), ...(c.parentId ? { parentId: c.parentId } : {}) })),
+    transcript: () =>
+      [...comments.entries()]
+        .filter(([, list]) => list.length > 0)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, list]) => ({
+          key,
+          comments: list.map((c) => {
+            const root = c.parentId ? list.findIndex((p) => p.id === c.parentId) : -1;
+            return {
+              from: c.authorAccountId === opts.botAccountId ? "bot" : c.authorAccountId,
+              markdown: adfToMarkdown(c.body),
+              ...(root >= 0 ? { inThread: root } : {}),
+            };
+          }),
+        })),
     rejectToken: (on) => {
       rejecting = on;
     },

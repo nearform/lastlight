@@ -21,6 +21,7 @@ import * as qaTest from "./qa-test.js";
 import * as repoHealth from "./repo-health.js";
 import * as securityFeedback from "./security-feedback.js";
 import * as securityReview from "./security-review.js";
+import * as ticketComment from "./ticket-comment.js";
 import * as verify from "./verify.js";
 
 interface Port {
@@ -45,6 +46,7 @@ const PORTS: readonly Port[] = [
   repoHealth,
   securityFeedback,
   securityReview,
+  ticketComment,
   verify,
 ] as Port[];
 
