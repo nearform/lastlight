@@ -1,0 +1,220 @@
+/**
+ * The OpenWorkflow adapter beyond the conformance suite (#435 Phase 1 PR 3):
+ * how it reads a run's status, maps policies and logs, and how cancellation
+ * reaches a step on another worker.
+ */
+import { describe, expect, it, vi } from "vitest";
+import type { LoggerPort } from "lastlight-workflow-engine";
+import { StepCancelledError, isCancellation } from "lastlight-workflow-engine/durable";
+import {
+  OpenWorkflowEngine,
+  engineStatus,
+  owLogger,
+  owRetryPolicy,
+} from "#src/workflows/durable/engine/index.js";
+import { LEGS } from "./support/legs.js";
+
+const DB_CASE_TIMEOUT_MS = 30_000;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe("engineStatus", () => {
+  const now = Date.parse("2026-12-14T10:00:00.000Z");
+  const idle = (availableAt: string) => ({ status: "running" as const, workerId: null, availableAt: new Date(availableAt) });
+
+  it("calls a run parked while it is scheduled for its earliest wait deadline", () => {
+    const deadline = Date.parse("2026-12-14T11:00:00.000Z");
+    expect(engineStatus(idle("2026-12-14T11:00:00.000Z"), [deadline, deadline + 1_000], now)).toBe("parked");
+  });
+
+  it("calls a just-woken run running even when the database clock is ahead of ours", () => {
+    // A signal moves availableAt to the database's now; here that is 80 ms
+    // ahead of this process, and the wait's own deadline is a year out.
+    const deadline = Date.parse("2027-12-14T10:00:00.000Z");
+    expect(engineStatus(idle("2026-12-14T10:00:00.080Z"), [deadline], now)).toBe("running");
+  });
+
+  it("calls a run whose wait deadline has passed running, so a worker claims it", () => {
+    const deadline = Date.parse("2026-12-14T09:59:59.000Z");
+    expect(engineStatus(idle("2026-12-14T09:59:59.000Z"), [deadline], now)).toBe("running");
+  });
+
+  it("maps the terminal and queued statuses", () => {
+    const row = (status: "completed" | "succeeded" | "failed" | "canceled" | "pending") => ({
+      status,
+      workerId: null,
+      availableAt: null,
+    });
+    expect(engineStatus(row("completed"), [], now)).toBe("completed");
+    expect(engineStatus(row("succeeded"), [], now)).toBe("completed");
+    expect(engineStatus(row("failed"), [], now)).toBe("failed");
+    expect(engineStatus(row("canceled"), [], now)).toBe("cancelled");
+    expect(engineStatus(row("pending"), [], now)).toBe("pending");
+  });
+});
+
+describe("owRetryPolicy", () => {
+  it("is one attempt when unset, never OpenWorkflow's default of 10", () => {
+    expect(owRetryPolicy(undefined)).toEqual({ maximumAttempts: 1 });
+  });
+
+  it("floors maximumAttempts at 1, because 0 means unlimited to OpenWorkflow", () => {
+    expect(owRetryPolicy({ maximumAttempts: 0 }).maximumAttempts).toBe(1);
+  });
+
+  it("passes the backoff fields through", () => {
+    expect(owRetryPolicy({ maximumAttempts: 3, initialInterval: "5s", backoffCoefficient: 2, maximumInterval: "1m" })).toEqual({
+      maximumAttempts: 3,
+      initialInterval: "5s",
+      backoffCoefficient: 2,
+      maximumInterval: "1m",
+    });
+  });
+});
+
+describe("owLogger", () => {
+  it("routes OpenWorkflow's console-shaped calls to the structured logger, the Error as err", () => {
+    const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as LoggerPort;
+    const boom = new Error("heartbeat lost");
+    owLogger(log).error("Heartbeat failed:", boom, { runId: "r1" });
+    owLogger(log).info("worker started");
+    expect(log.error).toHaveBeenCalledWith("Heartbeat failed:", { err: boom, args: [{ runId: "r1" }] });
+    expect(log.info).toHaveBeenCalledWith("worker started", undefined);
+  });
+});
+
+/** Tick `engine` until the run is no longer running or pending. */
+async function settle(engine: OpenWorkflowEngine, runId: string) {
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const snap = await engine.snapshot(runId);
+    if (snap && snap.status !== "running" && snap.status !== "pending") return snap;
+    if (Date.now() > deadline) throw new Error(`run ${runId} did not settle (${snap?.status})`);
+    await engine.tick();
+    await sleep(10);
+  }
+}
+
+for (const leg of LEGS) {
+  describe(`cancellation on ${leg.name}`, () => {
+    it(
+      "reaches a step executing on another worker through its cancel watcher",
+      async () => {
+        const db = await leg.open();
+        let reason: unknown;
+        let entered!: () => void;
+        const inStep = new Promise<void>((r) => (entered = r));
+        let aborted!: () => void;
+        const stepAborted = new Promise<void>((r) => (aborted = r));
+        const register = (e: OpenWorkflowEngine) =>
+          e.register("long", "1", async (step) =>
+            step.run(
+              "work",
+              ({ signal }) =>
+                new Promise((_, reject) => {
+                  signal.addEventListener("abort", () => {
+                    reason = signal.reason;
+                    aborted();
+                    reject(signal.reason as Error);
+                  });
+                  entered();
+                }),
+              { kind: "step", retry: { maximumAttempts: 3 } },
+            ),
+          );
+        const worker = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+        const other = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+        register(worker);
+        register(other);
+        try {
+          const runId = await worker.start("long", null);
+          const settled = settle(worker, runId);
+          await inStep;
+          // Cancelled from a process that is not executing the run: only the
+          // executing worker's watcher can abort the step.
+          await other.cancel(runId);
+          expect((await settled).status).toBe("cancelled");
+          // The row says cancelled at once; the step hears it on the
+          // executing worker's next watcher poll.
+          await stepAborted;
+          expect(isCancellation(reason)).toBe(true);
+        } finally {
+          await other.stop();
+          await worker.stop();
+        }
+      },
+      DB_CASE_TIMEOUT_MS,
+    );
+
+    it(
+      "lets a shutdown finish when a run it is draining is cancelled elsewhere",
+      async () => {
+        const db = await leg.open();
+        let entered!: () => void;
+        const inStep = new Promise<void>((r) => (entered = r));
+        const register = (e: OpenWorkflowEngine) =>
+          e.register("long", "1", async (step) =>
+            step.run(
+              "work",
+              ({ signal }) =>
+                new Promise((_, reject) => {
+                  signal.addEventListener("abort", () => reject(signal.reason as Error));
+                  entered();
+                }),
+              { kind: "step" },
+            ),
+          );
+        const worker = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+        const other = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+        register(worker);
+        register(other);
+        const runId = await worker.start("long", null);
+        void settle(worker, runId).catch(() => {});
+        await inStep;
+        // The worker drains in-flight runs on stop; the cancel arrives while it waits.
+        const stopped = worker.stop();
+        await other.cancel(runId);
+        await stopped;
+        await other.stop();
+        expect((await other.snapshot(runId))?.status).toBe("cancelled");
+      },
+      DB_CASE_TIMEOUT_MS,
+    );
+
+    it(
+      "settles a cancelled step that ignores its signal, without waiting for the body",
+      async () => {
+        const db = await leg.open();
+        let entered!: () => void;
+        const inStep = new Promise<void>((r) => (entered = r));
+        let calls = 0;
+        const engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+        engine.register("deaf", "1", async (step) =>
+          step.run(
+            "work",
+            () => {
+              calls++;
+              entered();
+              return new Promise<null>(() => {});
+            },
+            { kind: "step", retry: { maximumAttempts: 3 } },
+          ),
+        );
+        try {
+          const runId = await engine.start("deaf", null);
+          const settled = settle(engine, runId);
+          await inStep;
+          await engine.cancel(runId);
+          expect((await settled).status).toBe("cancelled");
+          expect(calls).toBe(1);
+        } finally {
+          await engine.stop();
+        }
+      },
+      DB_CASE_TIMEOUT_MS,
+    );
+  });
+}
+
+it("StepCancelledError is what a cancel aborts with", () => {
+  expect(isCancellation(new StepCancelledError())).toBe(true);
+});

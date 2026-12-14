@@ -76,7 +76,7 @@ From `spike/durable-prereqs` plus the D2 changes, behind the `./durable` export.
   - long-running steps must honour the abort signal.
 - `renamedFrom`: verify first whether OpenWorkflow 0.12's step history is readable from the adapter without executing a step. Implement it if so, and record the outcome in decision 21.
 
-**Status: in review** (branch `feat/durable-api`). What it ships, and where it differs from the bullets above:
+**Status: merged as #549 (2026-12-14).** What it ships, and where it differs from the bullets above:
 
 - `packages/workflow-engine/src/durable/` behind `./durable`, plus `./durable/testing` for the in-memory engine, the `workflowTest` harness and the conformance suite (kept out of the production import graph, like `./test-support`).
 - **The port.** `DurableStep.run(name, fn, { kind, retry, timeoutMs, renamedFrom })`, where `fn` receives `{ signal }`. A step's `kind` (`step`, `agent`, `bash`, `notify`, `gate`) is what middleware keys per-kind policy on. `StepCancelledError` is the cancel reason (never retried); `StepTimeoutError` the timeout one (retried as a failure).
@@ -94,6 +94,19 @@ From `spike/durable-prereqs` plus the D2 changes, behind the `./durable` export.
 ## PR 3: the runtime in `lastlight-core`
 
 In `apps/server/src/workflows/durable/`. It's constructed only when a test enables it explicitly.
+
+**Status (2026-12-14): landing in slices.** The list below is too large for one reviewable PR, so it lands as several, each dormant. Slice 1 is the engine adapter (`engine/`), which everything else stands on:
+
+- `OpenWorkflowEngine` runs OpenWorkflow on `openworkflow-drizzle` over `StateDb`'s client, using the `ow_*` tables PR 1 migrated (read through `tablesOf`, so `schema/pg.ts` stays out of the runtime graph). It passes `durableStepConformance` on SQLite, PGlite and real Postgres 16; CI's `pg-integration` job runs the Postgres leg.
+- **No logger wrapping is needed.** OpenWorkflow 0.12.0 takes a `logger` option on both the client and the worker; `owLogger` adapts it to the structured logger, and nothing reaches `console.*`.
+- **Step abort signal.** OpenWorkflow's step functions take no arguments, so the adapter gives each execution an `AbortController`. `cancel()` aborts it at once in the cancelling process; a cancel watcher (default every 5 s) aborts it on the worker that is executing the run. The body is raced against the abort, so a step that ignores its signal still settles. `stop()` keeps the watcher running until in-flight runs drain; clearing it first left a cancelled run holding shutdown open forever (found by the tests).
+- **`renamedFrom`** reads the old name's completed attempt from `listStepAttempts` and returns its output, which OpenWorkflow then records under the new name.
+- **Retries.** An unset policy is one attempt (the port's contract), never OpenWorkflow's default of 10; `maximumAttempts: 0` (unlimited to OpenWorkflow) is floored at 1. A throw outside any step fails the run (workflow retry policy of one attempt).
+- **Parked status is clock-independent.** OpenWorkflow has no parked status. A signal wakes a run by setting `available_at` to the *database's* now, and on real Postgres that was tens of milliseconds ahead of Node's clock, so "`available_at` in the future" called a just-woken run parked (three conformance cases failed on Postgres only, PGlite passed). A run is parked only while `available_at` equals its earliest running wait's deadline and that deadline is still ahead.
+- **Signal wait timeout.** Left unset, OpenWorkflow waits one year (not 30 days, as Spike B found on 0.10), which is already far beyond any Last Light gate timeout.
+
+Still to come, in later slices: everything else in this section, starting with workflow registration over `createWorkflowContext`, `AgentRunOpts.signal` through core's executors (not honoured there yet), and the projection and lifecycle pieces.
+
 
 - `engine/`: the only place that imports `openworkflow*` (decision 16), enforced in `scripts/lint-import-boundaries.mjs`. It contains the OpenWorkflow adapter for `DurableStep` and `DurableEngine`, on `openworkflow-drizzle` over `StateDb`'s client.
 - Middleware:

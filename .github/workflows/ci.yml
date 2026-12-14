@@ -110,6 +110,14 @@ jobs:
           PG_TEST_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: pnpm --filter lastlight-core exec vitest run tests/state/db.pg-server.test.ts
 
+      # The durable engine (#435) on the third leg: OpenWorkflow against a real
+      # server, where the database clock is not this process's clock.
+      - name: Durable engine against real Postgres
+        env:
+          PG_INTEGRATION: "1"
+          PG_TEST_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: pnpm --filter lastlight-core exec vitest run tests/workflows/durable/engine.test.ts tests/workflows/durable/engine.conformance.test.ts
+
       # The S3 BlobStore adapter against a real S3-compatible server. SeaweedFS
       # rather than MinIO: MinIO no longer publishes pullable images. Started
       # here, not as a `services:` container, because it needs a command
