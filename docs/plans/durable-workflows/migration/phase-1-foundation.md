@@ -4,7 +4,14 @@
 
 **Changes prod behaviour?** Additive schema only, which ships in ordinary releases. Nothing in dispatch reaches the new code.
 
-**Entry gate:** Phase 0 exit. #508 merged (done 2026-12-12). Decisions taken on #497 (`not_before` and the usage-limit requeue) and #502 (run events). See the [in-flight PR table](README.md#in-flight-prs-snapshot-2026-12-12).
+**Entry gate:** Phase 0 exit. #508 merged (done 2026-12-12). See the [in-flight PR table](README.md#in-flight-prs-snapshot-2026-12-12).
+
+**#497 and #502 do not gate this phase (decided 2026-12-13).** Both are outside contributions that claim the next migration slot (pg `0007` / sqlite `0008`) and change `admitRun`. Phase 1 no longer waits for them:
+
+- **Migrations:** whichever of PR 1, #497 and #502 merges later renumbers and regenerates with drizzle-kit, the rule #497 and #502 already agreed between themselves.
+- **`not_before`:** PR 1 needs it for `requeueForAdmit` and admission. If #497 has not landed, PR 1 adds it itself, defined exactly as #497 does (nullable timestamp on `workflow_runs`, admission skips the run until it passes, queue TTL counts from `max(enqueued_at, not_before)`). #497 then drops its own column on rebase and keeps only the usage-limit requeue that sets it. Tell the author on #497 when PR 1 takes it.
+- **`admitRun`:** the later PR rebases onto the earlier one's change. #502's single-statement `admitted_at` stamp and PR 1's ordering change touch different parts of the function.
+- **Run events:** PR 1 does not depend on #502. Emitting its events from the durable runtime is a Phase 2/3 item if it has landed by then.
 
 **Exit gate:** every Spike A–E scenario runs as a real test on SQLite, PGlite and `PG_INTEGRATION=1` Postgres, against the merged code. `pnpm turbo run typecheck test build` and the `e2e` job are green.
 
@@ -31,7 +38,7 @@ The PRs are listed in merge order. PR 2 can be developed in parallel with PRs 0 
 
 ## PR 1: schema and store
 
-**Status (2026-12-13): built on `feat/durable-schema`, ahead of #497 and #502.** Waiting on either would have blocked the phase, so PR 1 defines `not_before` exactly as #497 does (same column, position, comment, and the same `admitRun` / `markQueued` / admission / TTL behaviour), and #497 rebases onto it, dropping its own copy and renumbering its migration. As built, beyond the list below: approve *and* reject both re-queue a durable run (the workflow decides what a rejection means); a decision that finds the run still `running` is recorded and leaves the row alone; `admitRun` resets `not_before` and `admit_priority`; `restartRun` clears them and any owed wake; `clearWake` is a compare-and-set on the signal name; `listRunningWithWake` feeds the reconciler; `setDurableRunId` is write-once. `data-migrate` copies the `ow_*` tables, translating JSON text to `jsonb` and ISO text to `timestamptz` and setting the run → parent step attempt cycle in a second pass, proven by a round trip through OpenWorkflow's own SQLite and Postgres backends; the schema files are the second permitted `openworkflow-drizzle` importer under the decision 16 lint rule.
+**Status: merged as #550 (2026-12-13), ahead of #497 and #502.** Waiting on either would have blocked the phase, so PR 1 defined `not_before` exactly as #497 does (same column, position, comment, and the same `admitRun` / `markQueued` / admission / TTL behaviour). Both then rebased onto it and merged the same day: #497 dropped its own copy, and #502 renumbered its `admitted_at` column to pg 0008 / sqlite 0009 with the backfill as a separate data migration. As built, beyond the list below: approve *and* reject both re-queue a durable run (the workflow decides what a rejection means); a decision that finds the run still `running` is recorded and leaves the row alone; `admitRun` resets `not_before` and `admit_priority`; `restartRun` clears them and any owed wake; `clearWake` is a compare-and-set on the signal name; `listRunningWithWake` feeds the reconciler; `setDurableRunId` is write-once. `data-migrate` copies the `ow_*` tables, translating JSON text to `jsonb` and ISO text to `timestamptz` and setting the run → parent step attempt cycle in a second pass, proven by a round trip through OpenWorkflow's own SQLite and Postgres backends; the schema files are the second permitted `openworkflow-drizzle` importer under the decision 16 lint rule.
 
 Both dialects, following [`apps/server/src/state/CLAUDE.md`](../../../../apps/server/src/state/CLAUDE.md). Never `drizzle-kit push`.
 
@@ -46,7 +53,7 @@ Both dialects, following [`apps/server/src/state/CLAUDE.md`](../../../../apps/se
 - Store operations in `workflow-run-store.ts`:
   - `resolveGateAndRequeue`;
   - `resolveReplyGateAndRequeue`;
-  - `requeueForAdmit(id, { notBefore })`, built on `markQueued` (#519) and #497's `not_before`;
+  - `requeueForAdmit(id, { notBefore })`, built on `markQueued` (#519) and `not_before` (added here unless #497 landed first);
   - `setDurableRunId`;
   - set and clear the wake.
 - `listQueued` orders by `admit_priority DESC, COALESCE(enqueued_at, started_at)`. Admission skips runs whose `not_before` hasn't arrived (#497). Queue TTL skips prioritised rows and counts from `max(enqueued_at, not_before)`. All are no-ops while every priority is 0.
@@ -68,6 +75,21 @@ From `spike/durable-prereqs` plus the D2 changes, behind the `./durable` export.
   - no non-deterministic step names;
   - long-running steps must honour the abort signal.
 - `renamedFrom`: verify first whether OpenWorkflow 0.12's step history is readable from the adapter without executing a step. Implement it if so, and record the outcome in decision 21.
+
+**Status: in review** (branch `feat/durable-api`). What it ships, and where it differs from the bullets above:
+
+- `packages/workflow-engine/src/durable/` behind `./durable`, plus `./durable/testing` for the in-memory engine, the `workflowTest` harness and the conformance suite (kept out of the production import graph, like `./test-support`).
+- **The port.** `DurableStep.run(name, fn, { kind, retry, timeoutMs, renamedFrom })`, where `fn` receives `{ signal }`. A step's `kind` (`step`, `agent`, `bash`, `notify`, `gate`) is what middleware keys per-kind policy on. `StepCancelledError` is the cancel reason (never retried); `StepTimeoutError` the timeout one (retried as a failure).
+- **The middleware chain** is a chain of port decorators. Wrapping `fn` runs on first execution only; wrapping `next.run` runs on every replay (the codec's decode). Order: name guard → retry defaults → core's middlewares → timeouts → engine. `DEFAULT_TIMEOUT_MS` covers `step` (10 min), `notify` and `gate` (1 min); agent and bash turns get their own `timeoutSeconds` plus 30 s grace, so the executor's own timeout result normally wins.
+- **Options:** `resolveWorkflowOptions(def, layers)` deep-merges layers over the schema defaults, validates, deep-freezes and JSON round-trips, ready for the run input. `defineWorkflow` refuses a schema that rejects `{}`, so every option has a default. Never re-resolved on resume.
+- **The kernel** dropped the spike's `scratch`, `get`, `num`, `model()` and `gateEnabled()`: those read from `ctx.options` now. `compat.ts` (the YAML-quirk helpers for machine-converted ports) was not ported, since ports are hand-written (Phase 2).
+- **`ctx.agent(name, { parse })`** parses the RECORDED output on every execution, so a parse fix reaches parked runs. A parse throw becomes `parseError`, not a failed step. A `usage_limit` stop parks through `ctx.admit` (`<name>:usage-limit:<n>`, `notBefore` clamped 5 min – 7 days, 1 h unknown) and resumes as `<name>:resume:<n>`, at most 10 times. The resume re-runs the same prompt; session resume is runtime-specific and lands with #497's runtime. The reset time travels on a new optional `ExecutionResult.usageLimitResetAt`.
+- **Gate checks are recorded steps.** The spike read `approvals.decision()` live on every execution, so a gate that had timed out (recorded `null`) could replay as approved once a late decision row appeared. Now `ctx.approval` records `approval:<gate>:request`, `approval:<gate>:check` and the wait `approval:<gate>`; `ctx.admit` records `admit:<key>:park`, `admit:<key>:check` and `admit:<key>`. PR 4's open question on how the graph records `ctx.approval` now covers three names, not two.
+- **Abort:** `AgentRunOpts.signal` (new, optional) carries the step's signal to the agent port. Core does not honour it yet; PR 3 wires it to the session and the process group. `sandboxSession` closes its sandbox at once when a step inside sees a cancellation.
+- **The in-memory engine** is stricter than OpenWorkflow in one place: a step failure that workflow code catches still fails or retries the run, so a unit test surfaces a design-rule-2 violation instead of passing.
+- **Lint rules** are `apps/server/scripts/lint-durable-workflows.mjs`, run from core's `typecheck` over core and the engine. They match the kernel by the receiver's TYPE, not its variable name. `abort-signal` flags a `ctx.step` body that calls `fetch`, a child process, a timer or `runAgent`/`runCommand` without using its signal. Escape hatch: `// durable-lint-allow <rule>: <why>` on the line above.
+- **`renamedFrom`:** verified possible on OpenWorkflow 0.12, recorded in [decision 21](00-engine-design.md#21-the-graph-is-the-compatibility-contract-with-a-quiet-gate). Port, in-memory engine and conformance case done; the adapter half is PR 3.
+- Tests in `apps/server/tests/workflows/durable/`: the conformance suite (9 cases), the kernel, the library functions, the harness, options, and the lint rules against fixtures.
 
 ## PR 3: the runtime in `lastlight-core`
 

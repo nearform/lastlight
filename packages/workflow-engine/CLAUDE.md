@@ -66,7 +66,46 @@ ports/
 test-support/
   fakes.ts           In-memory fakes for the ports — used by both this package's
                      tests and consumers testing workflow behaviour.
+durable/             The `./durable` export: code-defined workflows over a durable
+                     engine (#435; plan in docs/plans/durable-workflows/migration/,
+                     decisions 16–24 in its 00-engine-design.md). DORMANT until the
+                     cut-over — nothing in the YAML engine imports it.
+  step.ts            The `DurableStep` port (run / waitForSignal / sleep) — the
+                     only way workflow code reaches an engine. Step kinds, retry
+                     policy, `renamedFrom`, the `StepEnv` abort signal, signal
+                     names, `DuplicateStepNameError`, `StepCancelledError` /
+                     `StepTimeoutError`, the per-execution name guard.
+  middleware.ts      The step middleware chain: a middleware decorates the port
+                     (inside the step body = first execution only; around it =
+                     every replay). Ships `retryDefaults` (agent 2 attempts,
+                     everything else 3) and `timeouts`; core registers the rest.
+  define.ts          `defineWorkflow({ name, version, options: zod, policy, run })`
+                     — every option needs a default — and `resolveWorkflowOptions`
+                     (layers deep-merged, validated, deep-frozen, JSON-safe),
+                     resolved ONCE at dispatch and never on resume.
+  context.ts         `WorkflowContext` and its CLOSED kernel: step, agent (with
+                     `parse`, and usage-limit park/resume), bash, approval,
+                     notify, sleep, admit, parallel (settles every lane),
+                     sandboxSession. Adding a kernel method needs a recorded
+                     decision. Gate checks before a park are recorded steps
+                     (`approval:<gate>:check`, `admit:<key>:check`).
+  markers.ts         `readStatusLine` — typed status-line reading for `parse`.
+  lib/               Library functions composing the kernel: `reviewLoop`,
+                     `iterate`. Not kernel — no durability of their own.
+  testing/           The `./durable/testing` export (never in a prod graph):
+                     `MemoryDurableEngine` (fake clock, unbuffered signals,
+                     retries, cancel, crash + replay, determinism check), the
+                     `workflowTest` harness (agents/bash stubbed BY STEP NAME,
+                     `t.restart()` / `t.approve()` / `t.admit()` / `t.elapse()`),
+                     and `durableStepConformance` — the suite every engine
+                     adapter must pass (framework-agnostic, node:assert).
 ```
+
+The durable lint rules (no catching step failures, deterministic step names,
+long-running steps honour their abort signal) live in core's
+`apps/server/scripts/lint-durable-workflows.mjs`, which runs over this package
+too, because the engine package carries no compiler-API tooling of its own. The
+durable tests live in `apps/server/tests/workflows/durable/`.
 
 ## How it's used
 
