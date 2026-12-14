@@ -100,6 +100,13 @@ export class DurableBridge {
    */
   post: RunPoster = async () => {};
   /**
+   * Posts the chat closing line (`*<workflow>* completed.`) the way the
+   * dispatcher's `envelope.reply` does for a YAML run (`durableReplyPoster` in
+   * production: the Slack thread, a `chat` feedback anchor on the thread's
+   * session). Unset: {@link post}.
+   */
+  replyPost?: RunPoster;
+  /**
    * A gate that holds a checklist step (`ApprovalRequest.step`): marks the
    * step `awaiting` and posts the message beside the run's checklist, as the
    * YAML loop's reply gate does (`checklist.ts` through `boot.ts`). Unset: the
@@ -272,7 +279,7 @@ export class DurableBridge {
             rowStatus === "succeeded"
               ? `*${run.workflowName}* completed.`
               : `*${run.workflowName}* failed${message ? `: ${message}` : ""}.`;
-          await this.post(run, line);
+          await (this.replyPost ?? this.post)(run, line);
         })(),
       );
     }
@@ -372,8 +379,18 @@ export class DurableBridge {
 
   // ── Decisions (the GitHub / Slack / dashboard responders call these) ───────
 
-  /** Record an approve/reject decision and re-queue the parked run with it. */
-  async decide(approvalId: string, approved: boolean, responder: string, reason?: string): Promise<{ requeued: boolean }> {
+  /**
+   * Record an approve/reject decision and re-queue the parked run with it.
+   * A re-queued run is offered to admission before this returns, so
+   * `resumed` says whether it got a slot at once (the YAML resume's
+   * `resumed` vs `queued`, which the responders' replies tell apart).
+   */
+  async decide(
+    approvalId: string,
+    approved: boolean,
+    responder: string,
+    reason?: string,
+  ): Promise<{ requeued: boolean; resumed?: boolean }> {
     const approval = await this.db.approvals.getById(approvalId);
     if (!approval) throw new Error(`approval ${approvalId} not found`);
     const decision: ApprovalDecision = { approved, by: responder, ...(reason ? { reason } : {}) };
@@ -381,8 +398,11 @@ export class DurableBridge {
       reason,
       wake: { signal: approvalSignal(approval.workflowRunId, approval.gate), data: decision },
     });
-    if (requeued) this.track(this.kick());
-    return { requeued };
+    if (!requeued) return { requeued };
+    const kick = this.kick();
+    this.track(kick);
+    await kick.catch(() => {});
+    return { requeued, resumed: (await this.db.runs.getRun(approval.workflowRunId))?.status === "running" };
   }
 
   /** Record a reply-gate reply and re-queue the parked run with it. */

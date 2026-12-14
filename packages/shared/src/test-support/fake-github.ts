@@ -1253,6 +1253,26 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
         json(200, [...issues.values()].map(serializeIssue));
         return true;
       }
+      // A new issue (explore's Slack publish), numbered after every issue and PR.
+      if (method === "POST") {
+        const b = body as { title?: string; body?: string; labels?: string[] };
+        const number = Math.max(0, ...issues.keys(), ...pulls.map((p) => p.number), pullSeq - 1) + 1;
+        const issue: Issue = {
+          number,
+          title: b.title ?? "",
+          body: b.body ?? "",
+          state: "open",
+          user: { login: "last-light[bot]" },
+          labels: (b.labels ?? []).map((n) => labels.get(n) ?? { name: n, color: "ededed" }),
+          comments: [],
+          created_at: now(),
+          updated_at: now(),
+          html_url: `https://github.com/${owner}/${repo}/issues/${number}`,
+        };
+        issues.set(number, issue);
+        json(201, serializeIssue(issue));
+        return true;
+      }
     }
 
     // Repo labels

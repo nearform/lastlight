@@ -32,7 +32,7 @@ import { DURABLE_ENGINE, DurableBridge, type EnqueueRequest } from "./bridge.js"
 import { OpenWorkflowEngine } from "./engine/index.js";
 import { qaImageAvailable } from "../../sandbox/images.js";
 import { durableChecklist } from "./checklist.js";
-import { durableRunPoster } from "./notify.js";
+import { durableReplyPoster, durableRunPoster } from "./notify.js";
 import { sweepRetiredVersions } from "./retired-versions.js";
 import { DurableRuntime } from "./runtime.js";
 import { runAssetsFor } from "./repo-assets.js";
@@ -41,7 +41,8 @@ import { createWorkflowServices } from "./services.js";
 /** What the GitHub / Slack / dashboard approval responders call for a durable run. */
 export interface DurableResponder {
   engine: string;
-  decide(approvalId: string, approved: boolean, responder: string, reason?: string): Promise<{ requeued: boolean }>;
+  /** `resumed`: a re-queued run was admitted at once (see `DurableBridge.decide`). */
+  decide(approvalId: string, approved: boolean, responder: string, reason?: string): Promise<{ requeued: boolean; resumed?: boolean }>;
   reply(approvalId: string, text: string, responder: string): Promise<{ requeued: boolean }>;
 }
 
@@ -163,6 +164,7 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   for (const def of deps.definitions) runtime.register(def);
   bridge = new DurableBridge(db, runtime, { log, blobs: deps.blobs, publicUrl: deps.publicUrl });
   bridge.post = durableRunPoster(deps.transport, log);
+  bridge.replyPost = durableReplyPoster(deps.transport, log);
   // A gate that holds a checklist step (the YAML loop's reply gate): once the
   // gate row exists, the step goes `awaiting` and the message is a note beside
   // the checklist (`reporter.step(…, "awaiting")` then `reporter.note`). Without

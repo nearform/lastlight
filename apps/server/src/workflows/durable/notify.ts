@@ -18,6 +18,8 @@
  *   (#255); a durable run's must too, whichever execution posts them.
  */
 import type { LoggerPort } from "lastlight-workflow-engine";
+import { recordThreadMessage } from "../../connectors/messaging/thread-transcript.js";
+import { registerSlackAnchor } from "../../engine/feedback/slack.js";
 import { runSubject, type RunSubject } from "../../notify/run-subject.js";
 import { transportFor, type DeliveryPath, type TransportDeps } from "../../notify/transport-for.js";
 import type { WorkflowRun } from "../../state/workflow-run-store.js";
@@ -50,5 +52,46 @@ export function durableRunPoster(deps: TransportDeps, log?: LoggerPort, path: De
       return;
     }
     await plain.post(message);
+  };
+}
+
+/**
+ * The chat closing line's poster (`DurableBridge.replyPost`). A YAML run
+ * started from a Slack message gets that line from the dispatcher's
+ * `envelope.reply`: posted in the thread, recorded on the thread's
+ * conversation, and registered as a `chat` feedback anchor on the thread's
+ * messaging session by the connector's `onBotMessage` hook (`server.ts`). A
+ * durable run has no envelope by the time it finishes, so this does the same
+ * from the row. Without a Slack thread (a chat-started run always has one) it
+ * falls back to the resume-rule poster.
+ */
+export function durableReplyPoster(deps: TransportDeps, log?: LoggerPort): RunPoster {
+  const fallback = durableRunPoster(deps, log);
+  return async (run, message) => {
+    const thread = durableRunSubject(run).slackThread;
+    const { slackConnector, sessionManager, db } = deps;
+    if (!thread?.viaSlackTrigger || !thread.channel || !thread.thread || !slackConnector) {
+      await fallback(run, message);
+      return;
+    }
+    const session = sessionManager
+      ? await sessionManager
+          .findActiveThreadSession("slack", thread.channel, thread.thread, { includeStale: true })
+          .catch((err: unknown) => (log?.warn("could not resolve the Slack thread's session", { runId: run.id, err }), null))
+      : null;
+    try {
+      const ts = await slackConnector.sendMessage(thread.channel, thread.thread, message);
+      if (typeof ts === "string" && deps.feedbackEnabled) {
+        await registerSlackAnchor(db, {
+          channelId: thread.channel,
+          messageId: ts,
+          workflowName: "chat",
+          ...(session ? { messagingSessionId: session.id } : {}),
+        });
+      }
+      if (session && sessionManager) await recordThreadMessage(sessionManager, session.id, "assistant", message);
+    } catch (err: unknown) {
+      log?.warn("Failed to post to Slack thread", { runId: run.id, err });
+    }
   };
 }

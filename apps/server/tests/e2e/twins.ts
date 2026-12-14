@@ -48,7 +48,18 @@ const read = (scenario: string): History => JSON.parse(readFileSync(join(HISTORI
 export function expectTwinHistories(
   scenario: string,
   yamlOnlyPhases: readonly string[] = [],
-  opts: { foldRepeatedPhases?: boolean; foldRepeatedLabelMoves?: boolean } = {},
+  opts: {
+    foldRepeatedPhases?: boolean;
+    foldRepeatedLabelMoves?: boolean;
+    /**
+     * Applied to every Slack message text (both sides) before comparing: how a
+     * scenario names an ACCEPTED difference inside a message (say, a checklist
+     * line a YAML resume rewrites), so the rest of the transcript still has to match.
+     */
+    slackText?: (text: string) => string;
+    /** Applied to every Slack thread (both sides, after `slackText`): narrows what is compared. */
+    slackThread?: (thread: NonNullable<History["slack"]>[number]) => NonNullable<History["slack"]>[number];
+  } = {},
 ): void {
   const yaml = read(scenario);
   const durable = read(`${scenario}-durable`);
@@ -77,9 +88,22 @@ export function expectTwinHistories(
     }
     return out;
   };
+  const slackText = opts.slackText ?? ((t: string) => t);
+  const slackThread = opts.slackThread ?? ((t: NonNullable<History["slack"]>[number]) => t);
   const strip = (h: History): History => ({
     ...h,
     github: foldLabels(h.github),
+    ...(h.slack
+      ? {
+          slack: h.slack.map((t) =>
+            slackThread({
+              ...t,
+              messages: t.messages.map((m) => ({ ...m, text: slackText(m.text) })),
+              ...(t.conversation ? { conversation: t.conversation.map(slackText) } : {}),
+            }),
+          ),
+        }
+      : {}),
     scenario: "",
     runs: h.runs.map((r) => ({ ...r, phases: fold(r.phases.filter((p) => !yamlOnlyPhases.includes(p.phase))) })),
   });

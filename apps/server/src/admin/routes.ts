@@ -2997,11 +2997,14 @@ export function createAdminRoutes(
       // A durable run decides what a rejection means: both go to its engine,
       // and the run continues when admission gives it a slot.
       try {
-        const { requeued } = await config.durable.decide(id, body.decision === "approved", actor, body.reason);
-        // Not re-queued: either the run has not parked yet (still `running`,
-        // and it picks the decision up before it parks), or it is over.
+        const { requeued, resumed } = await config.durable.decide(id, body.decision === "approved", actor, body.reason);
+        // Re-queued: `resumed` when admission gave it a slot at once. Not
+        // re-queued: either the run has not parked yet (still `running`, and
+        // it picks the decision up before it parks), or it is over.
         resume = requeued
-          ? "queued"
+          ? resumed
+            ? "resumed"
+            : "queued"
           : (await db.runs.getRun(approval.workflowRunId))?.status === "running"
             ? "resumed"
             : "inactive";

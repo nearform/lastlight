@@ -78,6 +78,11 @@ export interface SlackConnectorConfig extends MessagingConfig {
    * the Slack username without it (or without the `users:read.email` scope).
    */
   users?: UserStore;
+  /**
+   * TEST-ONLY: the Web API base URL (`startServer`'s `testing.slackApiUrl`, the
+   * e2e harness's FakeSlack). Production passes nothing: `WebClient`'s default.
+   */
+  slackApiUrl?: string;
 }
 
 /**
@@ -120,7 +125,7 @@ export class SlackConnector extends MessagingConnector {
   constructor(config: SlackConnectorConfig, sessionManager: SessionManager) {
     super(config, sessionManager);
     this.slackConfig = config;
-    this.web = new WebClient(config.botToken);
+    this.web = new WebClient(config.botToken, config.slackApiUrl ? { slackApiUrl: config.slackApiUrl } : {});
 
     if (config.mode === "socket") {
       if (!config.appToken) throw new Error("[slack] socket mode requires appToken");

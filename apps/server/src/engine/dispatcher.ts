@@ -914,12 +914,15 @@ async function handleApprovalResponse(
   if (gatedRun && deps.durable && gatedRun.engine === deps.durable.engine) {
     // A durable run decides what a rejection means, so both go to its engine.
     try {
-      const { requeued } = await deps.durable.decide(approval.id, decision === "approved", sender, reason);
+      const { requeued, resumed } = await deps.durable.decide(approval.id, decision === "approved", sender, reason);
       const verb = decision === "approved" ? "Approved" : "Rejected";
       await envelope.reply(
-        requeued
-          ? `${verb} by ${sender}. \`${gatedRun.workflowName}\` will continue when a run slot frees.`
-          : `${verb} by ${sender}. Decision recorded for \`${gatedRun.workflowName}\`.`,
+        // An approved run admitted at once is resuming, as the YAML path says.
+        requeued && resumed && decision === "approved"
+          ? `${verb} by ${sender}. Resuming \`${gatedRun.workflowName}\`...`
+          : requeued
+            ? `${verb} by ${sender}. \`${gatedRun.workflowName}\` will continue when a run slot frees.`
+            : `${verb} by ${sender}. Decision recorded for \`${gatedRun.workflowName}\`.`,
       );
     } catch (err) {
       if (!(err instanceof ApprovalNotPendingError)) throw err;

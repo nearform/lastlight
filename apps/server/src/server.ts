@@ -199,6 +199,11 @@ export interface StartServerOptions {
     onPrDispatch?: (e: { workflowName: string; decision: "run" | "skip" }) => void;
     /** The same for the build (stage) gate: once per STAGE dispatch, after it decided. */
     onIssueGate?: (e: { decision: "dispatch" | "skip"; reason?: string }) => void;
+    /**
+     * Point the Slack connector's Web API client at this base URL (the e2e
+     * harness's FakeSlack). Needs Slack configured (`SLACK_BOT_TOKEN`).
+     */
+    slackApiUrl?: string;
   };
 }
 
@@ -1350,6 +1355,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         // Match a Slack user's email to a `users` row so a Slack-initiated
         // run/approval attributes to their GitHub login (issue #205).
         users: db.users,
+        ...(testing.slackApiUrl ? { slackApiUrl: testing.slackApiUrl } : {}),
         botIdentifier: "", // Will be resolved from Slack API on connect
         // Every chat reply the bot posts becomes a reaction target (issue
         // #255). The `ts` is only ever knowable here, in the send response —
@@ -1556,7 +1562,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         executorConfig: resumeOpts.config,
         blobs: blobStore,
         definitions: opts.durableWorkflows ?? [],
-        transport: { github, slackConnector, db, sessionManager, feedbackEnabled: false },
+        // `feedbackEnabled` as the YAML dispatch's: `ctx.notify` posts on the
+        // dispatch rules, so a Slack answer registers its feedback anchor
+        // (#255). The bridge's own notices use the resume rules: none.
+        transport: { github, slackConnector, db, sessionManager, feedbackEnabled: config.feedback.enabled },
         publicUrl: config.publicUrl,
       })
     : undefined;

@@ -4,8 +4,9 @@
  * feedback anchor, as a YAML run's does), and a run started from a chat message
  * gets the dispatcher's closing line from the bridge when it finishes (a
  * durable dispatch returns `queued`, so the dispatcher never posts it). The
- * closing line rides the bridge's own (resume-rule) poster: no anchor, as the
- * dispatcher's `envelope.reply` registers none.
+ * closing line rides the bridge's `replyPost`, which does what the
+ * dispatcher's `envelope.reply` does: a `chat` anchor, no run (the e2e
+ * `slack.e2e.test.ts` pins both engines to the same anchors).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -90,15 +91,18 @@ async function runSlackAnswer(agent: AgentPort, runId: string): Promise<string |
 const anchored = () => vi.mocked(registerSlackAnchor).mock.calls.map(([, a]) => a.messageId);
 
 describe("durable run messages on Slack", () => {
-  it("posts the start note and the answer into the thread with feedback anchors, then the closing line without one", async () => {
+  it("posts the start note and the answer into the thread with feedback anchors, then the closing line with a chat one", async () => {
     const agent: AgentPort = {
       runAgent: async () => ({ success: true, output: ANSWER, turns: 1, durationMs: 1 }),
       runCommand: async () => ({ success: true, output: "", turns: 0, durationMs: 1 }),
     };
     expect(await runSlackAnswer(agent, "wr-s1")).toBe("succeeded");
     expect(sent).toEqual([START_NOTE, ANSWER, "*answer* completed."]);
-    expect(anchored()).toEqual(["ts-1", "ts-2"]);
+    expect(anchored()).toEqual(["ts-1", "ts-2", "ts-3"]);
     expect(vi.mocked(registerSlackAnchor).mock.calls[1]![1]).toMatchObject({ workflowRunId: "wr-s1", workflowName: "answer" });
+    const closing = vi.mocked(registerSlackAnchor).mock.calls[2]![1];
+    expect(closing).toMatchObject({ workflowName: "chat" });
+    expect(closing.workflowRunId).toBeUndefined();
   });
 
   it("a failed run posts the failure note, then the closing line with the reason", async () => {

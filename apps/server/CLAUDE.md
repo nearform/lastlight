@@ -125,8 +125,9 @@ src/
                         dispatchWorkflow choke point, cron, the admin dashboard,
                         the HTTP listener and boot recovery; returns
                         { app, db, config, port, close }. `opts.testing` holds
-                        the e2e harness's seams (fake GitHub base URL, skip the
-                        docker orphan sweep) — production passes none.
+                        the e2e harness's seams (fake GitHub base URL, the
+                        FakeSlack Web API URL, skip the docker orphan sweep)
+                        — production passes none.
   evals-api.ts          Public barrel for `lastlight/evals` — workflow driving
                         + overlay bootstrap symbols for external eval harnesses.
   managed-repos.ts      getManagedRepos / isManagedRepo /
@@ -1095,6 +1096,8 @@ pnpm --filter lastlight-core test:e2e                   # end-to-end scenarios (
                                                         # a diff there is a behaviour change. Needs workspace deps built,
                                                         # plus code-facts (the pr-review analysis scenario runs its CLI):
                                                         # `pnpm turbo run build --filter="lastlight-core^..." --filter=lastlight-code-facts`.
+                                                        # Slack too: `startHarness({ slack: true })` boots the connector against a FakeSlack
+                                                        # (tests/e2e/fake-slack.ts) with signed inbound events/clicks; the transcript joins the history.
 pnpm --filter @lastlight/dashboard typecheck            # dashboard typecheck
 
 # State schema change — BOTH dialects, always. Edit src/state/schema/sqlite.ts

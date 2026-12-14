@@ -158,7 +158,8 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     // A parked durable run still holds its trigger's run lock, as a paused YAML run does.
     expect((await db.runs.activeForTrigger(["gated"], "o/r#1"))?.id).toBe("wr-1");
 
-    expect(await bridge.decide(approval.id, true, "bob")).toEqual({ requeued: true });
+    // Offered to admission before `decide` returns: a free slot, so admitted at once.
+    expect(await bridge.decide(approval.id, true, "bob")).toEqual({ requeued: true, resumed: true });
     // Admission re-admits it and delivers the decision; it then parks for capacity and is re-admitted again.
     await drive(async () => (await status("wr-1")) === "succeeded", "the run to finish");
     const done = await db.runs.getRun("wr-1");
