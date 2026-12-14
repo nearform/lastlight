@@ -67,9 +67,12 @@ import {
 import {
   approveRepos,
   removeRepos,
+  resetAutonomyRepos,
   resetRepoApproval,
+  setRepoAutonomy,
   setRequireApproval,
   type ApprovalResult,
+  type ResetResult,
   type WhenEmpty,
 } from "../managed-repo-approvals.js";
 import {
@@ -186,6 +189,7 @@ import {
   // pasted credential. It must stay single-source (see config.ts).
   redactPublic,
   getAutonomyConfig,
+  getAutonomyRepos,
   stageWorkflow,
   getHoldLabel,
   type RepoConfigPolicy,
@@ -202,6 +206,7 @@ import { issueTriggerId } from "../engine/build-decisions.js";
 import { applyBuildDispatchGate } from "../engine/build-gate.js";
 import { buildBoard, type BoardStage, type BoardDegradation } from "./board.js";
 import { getBoardItems, invalidateBoard, onBoardRevisionChange, BOARD_TTL_MS } from "./board-cache.js";
+import { AUTONOMY_REPOS_SETTING_KEY, getAutonomyReposState, yamlAutonomyRepos } from "../autonomy-repos.js";
 import { boardSignature, BOARD_HEARTBEAT_MS } from "./board-stream.js";
 import { runChangeDrivenStream } from "./change-stream.js";
 import { reapSandboxWorkspace } from "../sandbox/reap.js";
@@ -836,6 +841,7 @@ export function createAdminRoutes(
     // is not approved; null until installation discovery has run, so the pane
     // can say "not discovered yet" rather than "no gap".
     const { state: approval, stored } = getRepoApprovalState();
+    const autonomy = getAutonomyReposState();
     const grant = getInstallationRepos();
     const discovered = getInstallationReposRefreshedAt() !== null;
     const gap = discovered ? grant.filter((g) => !approval.approved.some((a) => sameRepo(a, g))) : null;
@@ -904,6 +910,12 @@ export function createAdminRoutes(
       }),
       approved: approval.approved,
       requireApproval: approval.requireApproval,
+      // The autonomy allow-list (board + ready-for-agent builds): the stored
+      // list once the pane writes it, else YAML `autonomy.repos`.
+      autonomous: autonomy.state.repos,
+      autonomyStored: autonomy.stored,
+      // What "Reset to config" for the Builds toggles returns to.
+      yamlAutonomous: yamlAutonomyRepos(),
       stored,
       yamlRequireApproval: cfg?.requireRepoApproval ?? false,
       gap,
@@ -929,6 +941,21 @@ export function createAdminRoutes(
     raw.every((r) => typeof r === "string" && /^[^/\s]+\/[^/\s]+$/.test(r))
       ? (raw as string[])
       : null;
+  // A removal or turning approval on also drops the un-managed repos from the
+  // autonomy list. That is a Builds change in its own right, so it gets its
+  // own `managed-repos.autonomy` row rather than hiding inside the other one.
+  const logAutonomyPruned = async (c: Context, res: ApprovalResult | ResetResult) => {
+    const pruned = "autonomyPruned" in res ? res.autonomyPruned : undefined;
+    if (!pruned?.length) return;
+    for (const repo of pruned) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.autonomy",
+        targetType: "managed-repos",
+        detail: { repo, enabled: false, reason: "unmanaged" },
+      });
+      invalidateBoard(repo);
+    }
+  };
   const answer = (c: Context, res: ApprovalResult) =>
     res.ok
       ? c.json(managedReposView())
@@ -971,7 +998,48 @@ export function createAdminRoutes(
         detail: whenEmpty ? { repos: repos.join(","), whenEmpty } : { repos: repos.join(",") },
       });
     }
+    await logAutonomyPruned(c, res);
     return answer(c, res);
+  });
+
+  app.post("/managed-repos/autonomy", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { repo?: unknown; enabled?: unknown } | null;
+    const repo = body?.repo;
+    const enabled = body?.enabled;
+    if (typeof repo !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(repo) || typeof enabled !== "boolean") {
+      return c.json({ error: "repo must be owner/repo and enabled true or false" }, 400);
+    }
+    const res = await setRepoAutonomy(db, repo, enabled, actorFromContext(c));
+    if (!res.ok) return c.json({ error: res.error }, res.status);
+    if (res.changed) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.autonomy",
+        targetType: "managed-repos",
+        detail: { repo: res.repo, enabled },
+      });
+      invalidateBoard(res.repo);
+    }
+    return c.json(managedReposView());
+  });
+
+  // "Reset to config" for the Builds toggles: delete the stored autonomy row so
+  // the overlay's `autonomy.repos` applies again. Same generic reset as
+  // /managed-repos/reset; the board's universe is the autonomy list, so it is
+  // invalidated whole. A reset that would turn builds on for repos the stored
+  // list has off needs `confirm: true` (409 `would-enable-builds`, naming them,
+  // otherwise), like the Builds toggle itself.
+  app.post("/managed-repos/autonomy/reset", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { confirm?: unknown } | null;
+    const res = await resetAutonomyRepos(db, { confirm: body?.confirm === true });
+    if (!res.ok) return c.json({ error: res.error, repos: res.repos }, res.status);
+    await recordActivityFor(c, db, {
+      action: "harness-settings.reset",
+      targetType: "harness-setting",
+      targetId: AUTONOMY_REPOS_SETTING_KEY,
+      detail: { existed: res.existed },
+    });
+    invalidateBoard();
+    return c.json(managedReposView());
   });
 
   app.post("/managed-repos/require-approval", async (c) => {
@@ -986,6 +1054,7 @@ export function createAdminRoutes(
         detail: { enabled },
       });
     }
+    await logAutonomyPruned(c, res);
     return answer(c, res);
   });
 
@@ -997,7 +1066,12 @@ export function createAdminRoutes(
   app.post("/managed-repos/reset", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { confirm?: unknown } | null;
     const res = await resetRepoApproval(db, { confirm: body?.confirm === true });
-    if (!res.ok) return c.json({ error: res.error, installationCount: res.installationCount }, res.status);
+    await logAutonomyPruned(c, res);
+    if (!res.ok) {
+      return res.status === 409
+        ? c.json({ error: res.error, installationCount: res.installationCount }, 409)
+        : c.json({ error: res.error }, 500);
+    }
     await recordActivityFor(c, db, {
       action: "harness-settings.reset",
       targetType: "harness-setting",
@@ -2463,18 +2537,20 @@ export function createAdminRoutes(
 
     // ── The board's universe is the AUTONOMY ALLOW-LIST, not the managed list ──
     //
-    // This board is a view of ONE pipeline, and `autonomy.repos` is what decides
-    // which repos have one. A managed repo that is not on the list has no stage
-    // labels anybody writes, no `build` the gate would admit, and every action
-    // offered on its cards answers `409 not-autonomous` — because the card
-    // actions cross the real dispatch gate, which checks exactly this list. So
-    // showing those repos renders columns and menus for work that structurally
-    // cannot run, and pays a live GitHub read per repo to do it.
+    // This board is a view of ONE pipeline, and the autonomy allow-list is what
+    // decides which repos have one: the stored list from Config → Managed repos
+    // once written, else YAML `autonomy.repos` (see `getAutonomyRepos`). A
+    // managed repo that is not on the list has no stage labels anybody writes,
+    // no `build` the gate would admit, and every action offered on its cards
+    // answers `409 not-autonomous` — because the card actions cross the real
+    // dispatch gate, which checks exactly this list. So showing those repos
+    // renders columns and menus for work that structurally cannot run, and
+    // pays a live GitHub read per repo to do it.
     //
     // Intersected with the managed set rather than trusted outright: the two are
     // configured independently, and a repo named in `autonomy.repos` that the
     // App cannot see is a typo, not a target.
-    const eligible = new Set(autonomy.repos.filter((r) => isManagedRepo(r)));
+    const eligible = new Set(getAutonomyRepos().filter((r) => isManagedRepo(r)));
 
     // Scope, in precedence order. Each step narrows to `eligible`.
     const requested = (c.req.query("repos") || "")

@@ -6,7 +6,15 @@
  */
 import { describe, it, expect } from "vitest";
 import type { ManagedRepos } from "../src/api";
-import { followAppCount, followAppPhrase, removeNeedsChoice, showGapSection, toggleConfirmText } from "../src/lib/managed-repos-view";
+import {
+  autonomyConfirmText,
+  followAppCount,
+  followAppPhrase,
+  isAutonomous,
+  removeNeedsChoice,
+  showGapSection,
+  toggleConfirmText,
+} from "../src/lib/managed-repos-view";
 
 function view(over: Partial<ManagedRepos>): ManagedRepos {
   return {
@@ -28,6 +36,9 @@ function view(over: Partial<ManagedRepos>): ManagedRepos {
     yamlDiffers: false,
     showApprovalLists: true,
     discoveryFailedAccounts: [],
+    autonomous: [],
+    autonomyStored: false,
+    yamlAutonomous: [],
     ...over,
   };
 }
@@ -96,5 +107,19 @@ describe("before the App's repo list is discovered", () => {
 
   it("names the count once discovered", () => {
     expect(followAppPhrase(view({}))).toBe("all 7 repos the App can see");
+  });
+});
+
+describe("autonomous builds", () => {
+  it("isAutonomous ignores case: the stored entry is GitHub's spelling, the row the managed list's", () => {
+    expect(isAutonomous(view({ autonomous: ["a/one"] }), "a/one")).toBe(true);
+    expect(isAutonomous(view({ autonomous: ["a/one"] }), "A/One")).toBe(true);
+    expect(isAutonomous(view({ autonomous: ["a/one"] }), "a/two")).toBe(false);
+  });
+
+  it("names the repo and the gates in the enable confirm", () => {
+    expect(autonomyConfirmText("a/one")).toBe(
+      "A ready-for-agent label on a/one will start a build. Builds still wait at the approval gates and the build budget.",
+    );
   });
 });

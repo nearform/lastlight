@@ -99,6 +99,7 @@ import {
 import { installStageObserver } from "./engine/stage-observer.js";
 import { installWebhooks } from "./notify/webhook/emitter.js";
 import { invalidateBoard } from "./admin/board-cache.js";
+import { refreshAutonomyRepos, yamlAutonomyOverridden } from "./autonomy-repos.js";
 import { noteBoardRunChange } from "./admin/board-stream.js";
 import { runDashboardUrl } from "./notify/model.js";
 import { harvestFixMarkers } from "./engine/fix-harvest.js";
@@ -357,7 +358,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // written. Load it before anything can route an event; a failed read here is
   // fatal on purpose (the db is unusable). Re-read every minute so a second
   // process sharing the db picks up changes; a failed re-read keeps the last copy.
+  // The autonomy allow-list (board + ready-for-agent builds) follows the same
+  // rule: a stored row from Config → Managed repos wins over `autonomy.repos`.
   await refreshRepoApproval(db);
+  await refreshAutonomyRepos(db);
   const overriddenApprovalKeys = overriddenYamlApprovalKeys();
   if (overriddenApprovalKeys) {
     configLog.warn(
@@ -365,9 +369,18 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       { ignored: overriddenApprovalKeys },
     );
   }
+  if (yamlAutonomyOverridden()) {
+    configLog.warn(
+      "Autonomous builds are set from the dashboard; the overlay's autonomy.repos is ignored until Config → Managed repos → Reset to config",
+      { ignored: ["autonomy.repos"] },
+    );
+  }
   setInterval(() => {
     refreshRepoApproval(db).catch((err: unknown) =>
       configLog.warn("Repo approval refresh failed; keeping the last copy", { err }),
+    );
+    refreshAutonomyRepos(db).catch((err: unknown) =>
+      configLog.warn("Autonomy repos refresh failed; keeping the last copy", { err }),
     );
   }, 60_000).unref();
 

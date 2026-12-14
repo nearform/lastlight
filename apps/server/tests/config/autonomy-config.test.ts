@@ -169,7 +169,7 @@ describe("isAutonomousRepo", () => {
     resetRuntimeConfigForTests();
   });
 
-  it("matches exactly — no prefixes, and no globs, ever", () => {
+  it("matches one repo — no prefixes, and no globs, ever; case-insensitive as GitHub is", () => {
     vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith('autonomy:\n  repos:\n    - "owner/repo"\n'));
     loadConfig();
 
@@ -177,6 +177,7 @@ describe("isAutonomousRepo", () => {
     expect(isAutonomousRepo("owner/repo2")).toBe(false);
     expect(isAutonomousRepo("owner/*")).toBe(false);
     expect(isAutonomousRepo("other/repo")).toBe(false);
+    expect(isAutonomousRepo("Owner/Repo")).toBe(true);
   });
 
   it("is false for everything when nothing is configured", () => {
