@@ -101,6 +101,7 @@ import type { RunnerCallbacks } from "./workflows/runner.js";
 import { resumeOrphanedWorkflows, resumeSimpleRun, type ResumeOptions } from "./workflows/resume.js";
 import { createAdmissionController, type AdmissionController } from "./workflows/admission.js";
 import { bootDurable, type DurableBoot } from "./workflows/durable/boot.js";
+import { configOptionLayer } from "./workflows/durable/workflows/index.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { EventEnvelope } from "./connectors/types.js";
 import { logger } from "./logging/logger.js";
@@ -631,9 +632,24 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
     // A registered durable workflow (#435) is queued as a durable run; admission
     // starts it. Only reachable with `durable.enabled` AND a definition of this
-    // name registered, so every YAML workflow keeps the path below. Its own
-    // gates (PR lock, repo layer) are Phase 2, with the first built-in.
+    // name registered, so every YAML workflow keeps the path below.
+    //
+    // It crosses the repo config layer exactly as the YAML path below does
+    // (the refusal, then the effective models/variants), but reads that layer
+    // ONCE, here, into the run's frozen options (decision 20). Not yet: the PR
+    // gate and the build gate — no PR-scoped or stage-dispatched port exists
+    // yet; each lands with the first port that needs it.
     if (durable?.handles(workflowName)) {
+      const { repoConfig, refusal } = await resolveRepoRunConfig(workflowName, context, { client: github });
+      if (refusal) {
+        const msg = `dispatchWorkflow(${workflowName}): refusing repo-disabled workflow: ${refusal}`;
+        log.warn(msg, { workflowName, refusal });
+        return { success: false, error: msg };
+      }
+      const configLayer = configOptionLayer(workflowName, {
+        models: repoConfig?.models ?? config.models,
+        variants: repoConfig?.variants ?? config.variants,
+      });
       const issueNumber = typeof context.issueNumber === "number" ? context.issueNumber : undefined;
       const triggerId =
         slackTriggerId ??
@@ -655,12 +671,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           issueNumber,
           // `owner` + BARE `repo`, as a step's git access reads them.
           vars: JSON.parse(JSON.stringify({ ...context, owner, repo, taskId })) as Record<string, never>,
+          optionLayers: configLayer ? [configLayer] : [],
           context: {
             taskId,
             ...(context.channelId ? { channelId: context.channelId } : {}),
             ...(context.threadId ? { threadId: context.threadId } : {}),
             ...(context.sender ? { sender: context.sender } : {}),
             ...(context.issueTitle ? { issueTitle: context.issueTitle } : {}),
+            // The repo layer this run was configured from, as the YAML row records it.
+            ...(repoConfig ? { repoConfig } : {}),
           },
         });
       } catch (err) {

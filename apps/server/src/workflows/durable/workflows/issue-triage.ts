@@ -1,0 +1,116 @@
+/**
+ * `issue-triage` on the durable engine (#435 Phase 2, the first port).
+ *
+ * The YAML (`workflows/issue-triage.yaml`) is one agent phase, `triage`, on the
+ * `issue-triage` skill, with `model: "{{models.triage}}"` and
+ * `on_output.requires_marker: "TRIAGE_COMPLETE"`. Here that phase is one
+ * `ctx.agent` step, and the marker check is its `parse`: a turn that succeeds
+ * without signing off fails the run, as the YAML's postcondition does.
+ *
+ * No park point, so a step rename never needs a version bump (decision 21).
+ */
+
+import { z } from "zod";
+import { defineWorkflow } from "lastlight-workflow-engine/durable";
+import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
+import type { DurableConfigView } from "./config-view.js";
+
+export const options = z.object({
+  /** The `triage` turn's model; empty = the executor's default (`models.default`). */
+  model: z.string().default(""),
+  /** The `triage` turn's reasoning effort; empty = no `--thinking` flag. */
+  variant: z.string().default(""),
+});
+
+export type IssueTriageOptions = z.output<typeof options>;
+
+/**
+ * What the YAML read from config, as an option layer: `{{models.triage}}`,
+ * which the engine resolves as `models.triage || models.default`, and the
+ * same chain for `variants`. `cfg` is the EFFECTIVE config (the repo layer
+ * already folded in), read once at dispatch.
+ */
+export function configLayer(cfg: DurableConfigView): Partial<IssueTriageOptions> {
+  return {
+    model: cfg.models.triage || cfg.models.default || "",
+    variant: cfg.variants.triage || cfg.variants.default || "",
+  };
+}
+
+/** The `TRIAGE_COMPLETE` sign-off the `issue-triage` skill ends on. */
+export interface TriageReport {
+  repo?: string;
+  triaged?: number;
+  labelled?: number;
+  commented?: number;
+}
+
+const MARKER = "TRIAGE_COMPLETE";
+
+/**
+ * Read the sign-off line. Throws when there is none, which becomes the step's
+ * `parseError`. Like the YAML's `requires_marker`, the marker may sit anywhere
+ * in the output; the counts are best-effort (the YAML never read them).
+ */
+export function parseTriageReport(output: string): TriageReport {
+  const line = output.split("\n").find((l) => l.includes(MARKER));
+  if (line === undefined) throw new Error(`phase produced no outcome — missing completion marker "${MARKER}"`);
+  const report: TriageReport = {};
+  for (const [, key, value] of line.slice(line.indexOf(MARKER) + MARKER.length).matchAll(/(\w+)=(\S+)/g)) {
+    if (key === "repo") report.repo = value;
+    else if (key === "triaged" || key === "labelled" || key === "commented") {
+      const n = Number(value);
+      if (Number.isInteger(n) && n >= 0) report[key] = n;
+    }
+  }
+  return report;
+}
+
+export async function run(ctx: WorkflowContext<IssueTriageOptions>, opts: IssueTriageOptions = ctx.options): Promise<WorkflowOutcome> {
+  const triage = await ctx.agent("triage", {
+    skills: ["issue-triage"],
+    model: opts.model || undefined,
+    variant: opts.variant || undefined,
+    access: "issues-write",
+    parse: parseTriageReport,
+  });
+  if (!triage.success) return { success: false, summary: triage.error || `triage failed (${triage.stopReason ?? "unknown"})` };
+  if (!triage.value) return { success: false, summary: triage.parseError ?? `missing completion marker "${MARKER}"` };
+  const { triaged, labelled, commented } = triage.value;
+  return {
+    success: true,
+    summary: `Triaged: ${triaged ?? "?"} triaged, ${labelled ?? "?"} labelled, ${commented ?? "?"} commented`,
+  };
+}
+
+export const definition = defineWorkflow({
+  name: "issue-triage",
+  version: "1",
+  description:
+    "Triage a GitHub issue: read it, classify it, label it, and act on stale or incomplete reports. One agent invocation, no PR.",
+  options,
+  policy: { gitAccess: "issues-write", workspace: "per-run" },
+  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  classification: {
+    intent: "triage",
+    description: [
+      'TRIAGE — The user is ASKING YOU to classify and LABEL one specific GitHub issue: "triage cliftonc/repo#42", "can you triage this?" on an issue, "re-triage this now that I\'ve added detail". The deliverable is LABELS AND LABEL-DRIVEN ACTIONS on that issue — never an answer, a summary, or a list.',
+      "TRIAGE NEEDS ONE ISSUE. It is not a repo-wide sweep: it acts on the issue named in the message, or the issue the comment is on. A request naming only a repo has no target, so it is not TRIAGE.",
+      'A QUESTION ABOUT ISSUES IS CHAT, NOT TRIAGE. "which issues are overdue / stale / unassigned / oldest?", "how many open bugs are there?", "what\'s in the backlog?" all ask for an ANSWER, and chat reads issues and their comments from GitHub directly. Mentioning "issues" and a repo in one sentence is not a triage request — wanting labels changed is. This is the same downgrade QUESTION makes, and it is the one that matters here, because a question about issues is lexically almost identical to a request to triage them.',
+      "",
+    ].join("\n"),
+    examples: [
+      '"triage cliftonc/drizzle-cube#42" → INTENT: TRIAGE, REPO: cliftonc/drizzle-cube, ISSUE: 42, REASON: NONE',
+      '"could you triage this?" with ISSUE TITLE "Crash on empty CSV" → INTENT: TRIAGE, REPO: NONE, ISSUE: NONE, REASON: NONE',
+      '"Are there any issues in cliftonc/drizzle-cube that are overdue?" → INTENT: CHAT, REPO: cliftonc/drizzle-cube, ISSUE: NONE, REASON: NONE',
+      '"how many open bugs does cliftonc/drizzle-cube have?" → INTENT: CHAT, REPO: cliftonc/drizzle-cube, ISSUE: NONE, REASON: NONE',
+      '"whats the oldest untriaged issue in cliftonc/drizzle-cube?" → INTENT: CHAT, REPO: cliftonc/drizzle-cube, ISSUE: NONE, REASON: NONE',
+    ],
+  },
+  chat: {
+    trigger: "triage owner/repo#N",
+    summary: "Triage one issue — classify and label it",
+    deflect: ["triage this issue", "triage <repo>#<n>", "label this issue"],
+  },
+  run: (ctx) => run(ctx),
+});

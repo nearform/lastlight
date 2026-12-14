@@ -1,0 +1,31 @@
+/**
+ * The built-in durable ports (#435 Phase 2). DORMANT: nothing registers these
+ * with `startServer` until the cut-over (Phase 3). Tests and the e2e harness
+ * pass them in through `startServer({ durableWorkflows })`.
+ */
+
+import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
+import type { DurableConfigView } from "./config-view.js";
+import * as issueTriage from "./issue-triage.js";
+
+interface Port {
+  definition: WorkflowDefinition;
+  /** The option layer this port reads from the run's effective config. */
+  configLayer(cfg: DurableConfigView): Record<string, unknown>;
+}
+
+const PORTS: readonly Port[] = [issueTriage as Port];
+
+/** Every built-in port's definition. */
+export const builtInDurableWorkflows: readonly WorkflowDefinition[] = PORTS.map((p) => p.definition);
+
+/**
+ * The config option layer for `workflow`, or `undefined` for a workflow with
+ * no built-in port (a test fixture, a future overlay workflow): it then runs
+ * on its schema defaults plus whatever other layers the caller passes.
+ */
+export function configOptionLayer(workflow: string, cfg: DurableConfigView): Record<string, unknown> | undefined {
+  return PORTS.find((p) => p.definition.name === workflow)?.configLayer(cfg);
+}
+
+export type { DurableConfigView };
