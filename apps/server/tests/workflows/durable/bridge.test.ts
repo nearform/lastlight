@@ -187,6 +187,24 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     expect(await db.runs.getRun("wr-3")).toBeNull();
   });
 
+  it("records who started the run on its row, as a YAML row does (#205)", async () => {
+    await bridge.enqueue({
+      id: "wr-21",
+      workflow: "gated",
+      triggerId: "jira:acme.atlassian.net:KAN-1",
+      owner: "o",
+      repo: "r",
+      triggeredBy: "Alice Example",
+      triggerActorType: "jira",
+      vars: { owner: "o", repo: "r" },
+      optionLayers: [],
+    });
+    const row = (await db.runs.getRun("wr-21"))!;
+    expect(row.triggeredBy).toBe("Alice Example");
+    expect(row.triggerActorType).toBe("jira");
+    await db.runs.cancelRun("wr-21");
+  });
+
   it("cancelling the row cancels the engine run", async () => {
     await enqueue("wr-4");
     await drive(async () => !!(await pendingApproval("wr-4")), "the gate");

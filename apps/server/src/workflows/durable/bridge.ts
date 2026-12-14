@@ -49,6 +49,7 @@ import type { StateDb } from "../../state/db.js";
 import type { BlobStore } from "../../storage/blob-store.js";
 import { RunBlobs } from "../../storage/namespaces.js";
 import type { WorkflowRun } from "../../state/workflow-run-store.js";
+import type { TriggerActorType } from "../../state/user-store.js";
 import { recordWorkflowRunEnd } from "../../telemetry/index.js";
 import { logger } from "../../logging/logger.js";
 import { engineVersion } from "./engine/index.js";
@@ -72,6 +73,13 @@ export interface EnqueueRequest {
   owner?: string;
   repo?: string;
   issueNumber?: number;
+  /**
+   * Who started the run and how (issue #205), as the YAML row records them:
+   * the original trigger's handle and its actor category (`jira` for a run a
+   * Jira ticket started, `slack`, `cron`, …).
+   */
+  triggeredBy?: string;
+  triggerActorType?: TriggerActorType;
   vars: Record<string, Json>;
   /** Option layers, lowest precedence first. Resolved and validated here. */
   optionLayers?: readonly unknown[];
@@ -186,6 +194,8 @@ export class DurableBridge {
       owner: req.owner,
       repo: req.repo,
       issueNumber: req.issueNumber,
+      triggeredBy: req.triggeredBy,
+      triggerActorType: req.triggerActorType,
       currentPhase: "queued",
       status: "queued",
       context: { ...req.context, durable },

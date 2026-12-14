@@ -1114,6 +1114,7 @@ pnpm --filter lastlight-core test:e2e                   # end-to-end scenarios (
                                                         # `pnpm turbo run build --filter="lastlight-core^..." --filter=lastlight-code-facts`.
                                                         # Slack too: `startHarness({ slack: true })` boots the connector against a FakeSlack
                                                         # (tests/e2e/fake-slack.ts) with signed inbound events/clicks; the transcript joins the history.
+                                                        # Jira likewise: `startHarness({ jira })` → FakeJira (tests/e2e/fake-jira.ts); each ticket's comments + threads join the history.
 pnpm --filter @lastlight/dashboard typecheck            # dashboard typecheck
 
 # State schema change — BOTH dialects, always. Edit src/state/schema/sqlite.ts
