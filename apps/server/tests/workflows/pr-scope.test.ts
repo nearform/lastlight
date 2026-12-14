@@ -145,7 +145,7 @@ describe("prScopedWorkflows", () => {
   });
 
   it("never throws on a workflow root that does not exist", () => {
-    // Called from `resolvePrStateForDispatch` on every PR event, so a throw here
+    // Called from `resolveDispatchPrState` on every PR event, so a throw here
     // would take out dispatch itself. (The `catch` inside also falls back to the
     // built-in names — erring towards MORE gating, since a lock we cannot
     // justify costs a dropped dispatch a cron re-picks up, while a lock we

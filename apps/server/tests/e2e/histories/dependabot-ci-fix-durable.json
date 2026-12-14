@@ -1,0 +1,33 @@
+{
+  "scenario": "dependabot-ci-fix-durable",
+  "runs": [
+    {
+      "workflow": "dependabot-ci-fix",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "dependabot-ci-fix:fix_iter_1",
+          "success": true
+        },
+        {
+          "skill": "dependabot-ci-fix:fix_iter_1_check",
+          "success": true
+        }
+      ],
+      "skipped": [
+        "dependabot-ci-fix:diagnose"
+      ],
+      "phases": [
+        {
+          "phase": "fix_iter_1",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/9/comments",
+    "POST /repos/acme/widgets/issues/9/comments"
+  ]
+}

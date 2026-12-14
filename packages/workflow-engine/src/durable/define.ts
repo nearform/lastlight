@@ -23,6 +23,12 @@ export interface WorkflowPolicy {
   prepopulateSynthBranch?: boolean;
   prepopulatePrHeadRef?: boolean;
   prFixShaped?: boolean;
+  /**
+   * Dispatch fetches the issue's real body and its comment thread, screens
+   * them once and hands them to the run as `combinedContext` (clearing
+   * `issueBody`): the YAML path does this for `build`, `pr-fix` and `explore`.
+   */
+  enrichIssueThread?: boolean;
 }
 
 export interface WorkflowOutcome {
@@ -30,6 +36,11 @@ export interface WorkflowOutcome {
   /** Terminal summary (the YAML engine's `on_success.set_phase` / failure message). */
   summary: string;
   prNumber?: number;
+  /**
+   * The YAML `on_success.set_phase` marker: on success the app appends it to
+   * the run's phase ledger as the row finishes (e.g. `complete`).
+   */
+  terminalPhase?: string;
 }
 
 /** Any zod schema whose output is a plain object. */
@@ -53,6 +64,14 @@ export interface WorkflowSpec<S extends OptionsSchema> {
   policy: WorkflowPolicy;
   classification?: { intent: string; description: string; examples?: string[] };
   chat?: { trigger?: string; summary: string; deflect?: string[]; reply?: string };
+  /**
+   * The in-place status checklist (the YAML `status_checklist: true`): one
+   * GitHub comment / Slack message seeded with these steps when the run
+   * starts, then edited in place by `ctx.notify(…, { step, status })` and
+   * `{ footer: true }`. Absent: every message is a plain post. `key` is what
+   * `NotifyMeta.step` names; `label` is what people see.
+   */
+  checklist?: { steps: { key: string; label: string }[] };
   run(ctx: WorkflowContext<z.output<S>>): Promise<WorkflowOutcome>;
 }
 
@@ -67,6 +86,11 @@ const NAME = /^[a-z][a-z0-9-]*$/;
  * Validate and freeze a workflow definition. Throws when the name is invalid
  * or the options schema does not accept `{}`: every option needs a default,
  * so a workflow always runs with no configuration at all.
+ *
+ * Tagged for `openworkflow-graph`, which extracts each port's flow graph
+ * from `run` (decisions 10 and 21).
+ *
+ * @openworkflow-workflow spec=0 fn=0.run
  */
 export function defineWorkflow<S extends OptionsSchema>(spec: WorkflowSpec<S>): WorkflowDefinition<S> {
   if (!NAME.test(spec.name)) throw new Error(`invalid workflow name "${spec.name}" (lower-case kebab-case)`);
@@ -77,6 +101,9 @@ export function defineWorkflow<S extends OptionsSchema>(spec: WorkflowSpec<S>): 
       `workflow "${spec.name}": every option needs a default, but the options schema rejects {}: ${empty.error.message}`,
     );
   }
+  const keys = spec.checklist?.steps.map((st) => st.key) ?? [];
+  const dup = keys.find((k, i) => keys.indexOf(k) !== i);
+  if (dup !== undefined) throw new Error(`workflow "${spec.name}": checklist step "${dup}" is declared twice`);
   return Object.freeze({ ...spec });
 }
 

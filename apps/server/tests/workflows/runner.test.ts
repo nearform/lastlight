@@ -34,7 +34,7 @@ vi.mock("#src/workflows/loader.js", async (importOriginal) => ({
 vi.mock("child_process", () => ({ execSync: vi.fn() }));
 
 import { executeAgent, executeCommand } from "#src/engine/agent-executor.js";
-import { loadPromptTemplate } from "#src/workflows/loader.js";
+import { getWorkflow, loadPromptTemplate } from "#src/workflows/loader.js";
 import { runWorkflow, gitAccessProfileForWorkflow, gitSandboxAccessForWorkflow } from "#src/workflows/runner.js";
 import { QuotaExceededError } from "#src/sandbox/k8s/quota.js";
 
@@ -783,10 +783,11 @@ describe("runWorkflow — final_message + synthesize (verify/qa-test shape)", ()
     vi.clearAllMocks();
   });
 
-  // Mirrors verify.yaml: a gated browser phase that skips off-docker, and a
-  // `synthesize` phase that depends ONLY on the text phase so it still runs
-  // (after the gated phase, by declaration order) and folds the outputs into
-  // `final_message` → the single comment's footer.
+  // Mirrors verify.yaml (pinned against the real file below): a gated browser
+  // phase that skips off-docker, and a `synthesize` phase over both under
+  // `none_failed_min_one_success`, so a browser SKIP still runs it and folds the
+  // text output into `final_message` → the single comment's footer, while a
+  // failed dep skips it.
   const VERIFY_LIKE: AgentWorkflowDefinition = {
     kind: "verify",
     name: "verify",
@@ -816,7 +817,8 @@ describe("runWorkflow — final_message + synthesize (verify/qa-test shape)", ()
         name: "synthesize",
         type: "agent",
         prompt: "prompts/verify-synth.md",
-        depends_on: ["verify"],
+        depends_on: ["verify", "verify_browser"],
+        trigger_rule: "none_failed_min_one_success",
         output_var: "synthesisResult",
         messages: { on_success: "Verdict posted below." },
       },
@@ -860,6 +862,63 @@ describe("runWorkflow — final_message + synthesize (verify/qa-test shape)", ()
     expect(sink.steps).toContainEqual(["verify", "done"]);
     expect(sink.steps).toContainEqual(["synthesize", "done"]);
   });
+
+  it("the fixture matches the real verify.yaml / qa-test.yaml synthesize wiring", () => {
+    for (const [name, text, browser] of [["verify", "verify", "verify_browser"], ["qa-test", "qa_test", "qa_browser"]] as const) {
+      const synth = getWorkflow(name).phases.find((p) => p.name === "synthesize")!;
+      expect([synth.depends_on, synth.trigger_rule]).toEqual([[text, browser], "none_failed_min_one_success"]);
+    }
+    const synth = VERIFY_LIKE.phases.find((p) => p.name === "synthesize")!;
+    expect([synth.depends_on, synth.trigger_rule]).toEqual([["verify", "verify_browser"], "none_failed_min_one_success"]);
+  });
+
+  // The REAL YAMLs through the runner: the scheduler-level contract the ports mirror.
+  for (const [name, text, browser] of [["verify", "verify", "verify_browser"], ["qa-test", "qa_test", "qa_browser"]] as const) {
+    it(`${name}.yaml: browser skipped by requires_sandbox → synthesize runs and its output is the footer`, async () => {
+      mockExecuteAgent
+        .mockResolvedValueOnce(makeSuccessResult("text report"))
+        .mockResolvedValueOnce(makeSuccessResult("## CONFIRMED\nsynth"));
+      const sink: { footer?: string; steps: Array<[string, StepStatus]> } = { steps: [] };
+      const result = await runWorkflow(getWorkflow(name), BASE_CTX, {} as never, { reporter: fakeReporter(sink) }, makeMockDb());
+      expect(result.success).toBe(true);
+      expect(mockExecuteAgent).toHaveBeenCalledTimes(2);
+      expect(sink.steps).toContainEqual([browser, "skipped"]);
+      expect(sink.steps).toContainEqual(["synthesize", "done"]);
+      expect(sink.footer).toBe("## CONFIRMED\nsynth");
+    });
+
+    it(`${name}.yaml: text phase failed → browser and synthesize skipped, no footer`, async () => {
+      mockExecuteAgent.mockResolvedValueOnce(makeFailResult("install failed"));
+      const sink: { footer?: string; steps: Array<[string, StepStatus]> } = { steps: [] };
+      const result = await runWorkflow(getWorkflow(name), BASE_CTX, {} as never, { reporter: fakeReporter(sink) }, makeMockDb());
+      expect(result.success).toBe(false);
+      expect(mockExecuteAgent).toHaveBeenCalledTimes(1);
+      expect(sink.steps).toContainEqual([text, "failed"]);
+      expect(sink.steps).toContainEqual([browser, "skipped"]);
+      expect(sink.steps).toContainEqual(["synthesize", "skipped"]);
+      expect(sink.footer).toBeUndefined();
+    });
+
+    it(`${name}.yaml: browser phase failed → synthesize skipped, no footer`, async () => {
+      // The QA image is never available in this file (child_process is mocked),
+      // so lift the browser gate to make the phase actually run.
+      const def = getWorkflow(name);
+      const ungated: AgentWorkflowDefinition = {
+        ...def,
+        phases: def.phases.map((p) => (p.name === browser ? { ...p, requires_sandbox: undefined, sandbox_image: undefined } : p)),
+      };
+      mockExecuteAgent
+        .mockResolvedValueOnce(makeSuccessResult("text report"))
+        .mockResolvedValueOnce(makeFailResult("chromium crashed"));
+      const sink: { footer?: string; steps: Array<[string, StepStatus]> } = { steps: [] };
+      const result = await runWorkflow(ungated, BASE_CTX, {} as never, { reporter: fakeReporter(sink) }, makeMockDb());
+      expect(result.success).toBe(false);
+      expect(mockExecuteAgent).toHaveBeenCalledTimes(2);
+      expect(sink.steps).toContainEqual([browser, "failed"]);
+      expect(sink.steps).toContainEqual(["synthesize", "skipped"]);
+      expect(sink.footer).toBeUndefined();
+    });
+  }
 
   it("renders final_message to a single postComment in the legacy (no-reporter) path", async () => {
     mockExecuteAgent.mockResolvedValue(makeSuccessResult("the synthesized verdict"));

@@ -1,0 +1,28 @@
+{
+  "scenario": "repo-layer-answer-durable",
+  "runs": [
+    {
+      "workflow": "answer",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "answer:answer",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "answer",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/11/reactions",
+    "POST /repos/acme/widgets/issues/11/comments",
+    "POST /repos/acme/widgets/issues/11/comments"
+  ]
+}

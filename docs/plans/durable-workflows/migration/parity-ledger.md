@@ -4,3 +4,4 @@ Once a workflow's port has merged, any PR that changes that workflow's YAML beha
 
 | Date | PR | Workflow | YAML-side change | Port change needed | Status |
 |---|---|---|---|---|---|
+| 2026-12-14 | #556 | `ticket-comment` (new), `answer` on a Jira ticket | #556 adds the `ticket-comment` YAML workflow (a Jira mention that asks or discusses: the `issue-comment` skill with the ticket as subject, its reply posted on the ticket) and runs `answer` from the Jira trigger label. The durable branch already carries the Jira subject (the row's `jira` handle, `durableRunSubject`), so a port's messages reach the ticket. | Port `ticket-comment` (a single-agent port like `issue-comment`), and a FakeJira e2e twin for it and for `answer` on a ticket. | Open |

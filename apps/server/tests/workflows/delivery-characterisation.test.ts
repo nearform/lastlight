@@ -157,10 +157,21 @@ describe("fresh dispatch — buildRunDelivery", () => {
     expect(f.github.postComment).not.toHaveBeenCalled();
   });
 
-  it("QUIRK — GitHub PR with only prNumber: no poster and no checklist", async () => {
-    const d = deliver({ workflowName: "pr-fix" });
-    expect(d.postComment).toBeUndefined();
-    expect(d.reporter).toBeUndefined();
+  it("CHANGED (#435 slice 11) — GitHub PR with only prNumber: posts and keeps the checklist on the PR, as durable", async () => {
+    // A PR is its own GitHub issue number: the failed-checks route and the cron
+    // fan-outs dispatch pr-fix / dependabot-ci-fix with `prNumber` alone.
+    const d = deliver({ workflowName: "pr-fix", prNumber: 8 });
+    expect(await d.postComment!("hello")).toEqual({ surface: "github", commentId: 101 });
+    expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 8, "hello");
+    expect(d.reporter).toBeDefined();
+    await startChecklist(d);
+    expect(f.github.postComment.mock.calls[1]!.slice(0, 3)).toEqual(["acme", "widgets", 8]);
+  });
+
+  it("an issue number wins over a PR number", async () => {
+    const d = deliver({ issueNumber: 42, prNumber: 8 });
+    await d.postComment!("hello");
+    expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 42, "hello");
   });
 
   it("Slack thread: posts in the thread, returns no id, registers a feedback anchor, records the transcript", async () => {

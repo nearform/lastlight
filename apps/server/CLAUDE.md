@@ -125,8 +125,9 @@ src/
                         dispatchWorkflow choke point, cron, the admin dashboard,
                         the HTTP listener and boot recovery; returns
                         { app, db, config, port, close }. `opts.testing` holds
-                        the e2e harness's seams (fake GitHub base URL, skip the
-                        docker orphan sweep) — production passes none.
+                        the e2e harness's seams (fake GitHub base URL, the
+                        FakeSlack Web API URL, skip the docker orphan sweep)
+                        — production passes none.
   evals-api.ts          Public barrel for `lastlight/evals` — workflow driving
                         + overlay bootstrap symbols for external eval harnesses.
   managed-repos.ts      getManagedRepos / isManagedRepo /
@@ -204,8 +205,32 @@ src/
                         skill-bundle staging, server-artifact stage/harvest,
                         finalizeFromRunResult, githubAuthEnvFrom).
     dispatcher.ts       Routes classified events to workflow or chat handler,
-                        and gates every PR-scoped dispatch on the snapshot
-                        below (run lock + decision, before any sandbox).
+                        and gates every PR-scoped webhook dispatch on the
+                        snapshot below (run lock + decision, before any
+                        sandbox), replying to the human it dropped.
+    pr-dispatch.ts      Dispatching a run against a PR, for every route and
+                        both engines: `resolveDispatchPrState`, THE gate
+                        (`applyPrDispatchGate`, `prPolicyConfig`), and
+                        `preparePrDispatch` — snapshot (inherited or cold),
+                        gate, the projection a run carries in its input and
+                        on its row, and the checkout the sandbox pre-clones.
+                        `dispatchWorkflow`'s YAML and durable branches both
+                        call it; the PR-side twin of `build-gate.ts`.
+    issue-dispatch.ts   The issue side of a dispatch: `resolveDefaultBaseBranch`
+                        (the repo default `{{baseBranch}}`, `main` on a failed
+                        read; both branches call it) and the durable branch's
+                        `resolveIssueCheckout` (`{{branch}}`, the synthesized
+                        pre-clone, `{{issueDir}}` + build-asset key, via
+                        simple.ts's `resolveRunBranch` / `artifactIssueDir`),
+                        and `enrichIssueThread` (the issue body + comment
+                        thread, screened once, as `combinedContext`: the YAML
+                        branch for `ISSUE_THREAD_WORKFLOWS`, the durable one
+                        for a port's `policy.enrichIssueThread`).
+                        And `gateIssueDispatch`: the build/stage gate
+                        (`applyBuildDispatchGate`) for both branches, which
+                        stamps `_autonomous` / `_autonomyGates`;
+                        `effectiveRunApproval` folds the gates into a durable
+                        run's frozen approval map.
     pr-state.ts         The PR state machine: `resolvePrState()` — ONE
                         snapshot per dispatch of everything we know about a
                         PR (live GitHub facts + facts derived from our own
@@ -329,7 +354,9 @@ src/
                         run keyed on its workflow_runs id, options frozen
                         at start), services.ts (core's WorkflowServices per
                         run), git-access.ts, sessions.ts, prompts.ts
-                        (prompt snapshots in the BlobStore), projection.ts
+                        (prompt snapshots in the BlobStore), repo-assets.ts
+                        (the run's `.lastlight/` assets, pinned to the
+                        dispatch tree sha), projection.ts
                         (the executions rows), middleware.ts (redaction +
                         the blob codec), checkpoint.ts (workspace
                         checkpoints + manifest, decision 17), workspace.ts
@@ -343,7 +370,8 @@ src/
                         reconciler, gate timeout, retention),
                         retired-versions.ts (fail runs of unregistered
                         workflow versions, before the worker starts),
-                        notify.ts (a run's messages, from its row),
+                        notify.ts (a run's messages, from its row,
+                        through transportFor),
                         boot.ts (`bootDurable`: all of the above built
                         when `durable.enabled`; startServer's wiring:
                         dispatch's durable branch, admission, the
@@ -587,6 +615,14 @@ workflows/              YAML workflow definitions consumed by the loader.
 workflows/prompts/      Prompt templates referenced from phases via
                         `prompt: prompts/architect.md` etc. Rendered with
                         the template engine in src/workflows/templates.ts.
+workflows/scripts/      Shell scripts the durable ports run by logical name
+                        (`ctx.bash(name, { script: "build/guardrails-gate.sh",
+                        env, files })`), one per bash step, each headed by its
+                        inputs and output contract. Never rendered: parameters
+                        are env vars, large documents input files. Resolved
+                        like prompts (overlay `workflows/scripts/` wins; a
+                        repo `.lastlight/` layer may not supply one) and
+                        snapshotted per run. Shipped with `workflows/`.
 
 skills/                 Skill directories — each contains SKILL.md
                         (with `name`/`description` frontmatter) plus
@@ -1076,6 +1112,8 @@ pnpm --filter lastlight-core test:e2e                   # end-to-end scenarios (
                                                         # a diff there is a behaviour change. Needs workspace deps built,
                                                         # plus code-facts (the pr-review analysis scenario runs its CLI):
                                                         # `pnpm turbo run build --filter="lastlight-core^..." --filter=lastlight-code-facts`.
+                                                        # Slack too: `startHarness({ slack: true })` boots the connector against a FakeSlack
+                                                        # (tests/e2e/fake-slack.ts) with signed inbound events/clicks; the transcript joins the history.
 pnpm --filter @lastlight/dashboard typecheck            # dashboard typecheck
 
 # State schema change — BOTH dialects, always. Edit src/state/schema/sqlite.ts

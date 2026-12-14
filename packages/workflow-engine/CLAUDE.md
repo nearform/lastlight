@@ -83,20 +83,53 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      — every option needs a default — and `resolveWorkflowOptions`
                      (layers deep-merged, validated, deep-frozen, JSON-safe),
                      resolved ONCE at dispatch and never on resume.
-  context.ts         `WorkflowContext` and its CLOSED kernel: step, agent (with
-                     `parse`, and usage-limit park/resume), bash, approval,
+  context.ts         `WorkflowContext` and its CLOSED kernel: step, effect (an
+                     app effect `services.effects[name]` run as one recorded
+                     step: pr-review's publish, #435 slice 13a), agent (with
+                     `parse`, and usage-limit park/resume), bash (a `{{…}}`
+                     template string, or a `ScriptRef` — `{ script, env?,
+                     files? }`: a shell script FILE by logical name, loaded
+                     through `services.scripts` (core's per-run snapshot) or
+                     `assets.loadScript`, never rendered, its parameters env
+                     vars and input files; the executor gets a `ShellFileSpec`
+                     (`CommandSpec` kind `file`); `iterate`'s `untilBash`
+                     takes either), approval,
                      notify, sleep, admit, parallel (settles every lane),
-                     sandboxSession. Adding a kernel method needs a recorded
-                     decision. Gate checks before a park are recorded steps
-                     (`approval:<gate>:check`, `admit:<key>:check`).
+                     sandboxSession (its handle: agent, bash, and `step`:
+                     a recorded TS step given the session's `hostAgentCwd`,
+                     how pr-review reads its fan-out manifest). Adding a kernel method needs a recorded
+                     decision. `notify` takes optional `NotifyMeta`
+                     (`step`/`status`/`footer`), passed to
+                     `services.notify(runId, message, meta)`: the app routes
+                     it onto the run's checklist (a definition's
+                     `checklist: { steps }`). `ctx.host` (from
+                     `services.host`) is live host facts for
+                     `requires_sandbox`-style gates, read only in a step.
+                     Gate checks before a park are recorded steps
+                     (`approval:<gate>:check`, `admit:<key>:check`). Every
+                     kernel method carries an `openworkflow-graph` JSDoc tag
+                     (`@openworkflow-step` / `-parallel` / `-inline`), and
+                     `defineWorkflow` an `@openworkflow-workflow`: that is how
+                     core extracts each port's graph. A new kernel method
+                     needs its tag, or ports using it extract as opaque.
   markers.ts         `readStatusLine` — typed status-line reading for `parse`.
-  lib/               Library functions composing the kernel: `reviewLoop`,
-                     `iterate`. Not kernel — no durability of their own.
+  lib/               Library functions composing the kernel: `reviewLoop`
+                     (the YAML reviewer loop: `<name>_fix_<n>` /
+                     `<name>_recheck_<n>`; with `step`, the YAML loop's
+                     checklist rows via `NotifyMeta.insert`; reviews set
+                     `verdictFallback`, recovered through
+                     `services.verdictReader`), `iterate` (the YAML
+                     `generic_loop`: steps named with the YAML ledger labels,
+                     `<name>_iter_<i>`; typed reply `exchanges`). Not kernel
+                     — no durability of their own. `deferPhaseRecord` on an
+                     agent/bash step + `NotifyMeta.ledger` let a port write
+                     its phase-history entry where the YAML engine does.
   testing/           The `./durable/testing` export (never in a prod graph):
                      `MemoryDurableEngine` (fake clock, unbuffered signals,
                      retries, cancel, crash + replay, determinism check), the
                      `workflowTest` harness (agents/bash stubbed BY STEP NAME,
-                     `t.restart()` / `t.approve()` / `t.admit()` / `t.elapse()`),
+                     `t.restart()` / `t.approve()` / `t.admit()` / `t.elapse()`;
+                     `sessionCwd` + `t.sessions` fake a session's workspace),
                      and `durableStepConformance` — the suite every engine
                      adapter must pass (framework-agnostic, node:assert).
 ```

@@ -152,3 +152,32 @@ export function jiraLabelAdded(key: string, label: string, user: JiraActor) {
     changelog: { items: [{ field: "labels", fromString: "", toString: label }] },
   };
 }
+
+/**
+ * `issue_comment` — `created`, by a maintainer by default. `onPull` marks the
+ * issue as a pull request (GitHub delivers PR conversation comments this way).
+ */
+export function issueComment(
+  r: RepoRef,
+  i: IssueFields,
+  comment: { body: string; author?: string; association?: string; onPull?: boolean },
+): Record<string, unknown> {
+  const author = comment.author ?? "maintainer";
+  return {
+    action: "created",
+    issue: {
+      ...issue(r, i),
+      ...(comment.onPull ? { pull_request: { url: `https://api.github.com/repos/${r.owner}/${r.repo}/pulls/${i.number}` } } : {}),
+    },
+    comment: {
+      id: 9001,
+      body: comment.body,
+      user: user(author),
+      author_association: comment.association ?? "OWNER",
+      html_url: `https://github.com/${r.owner}/${r.repo}/issues/${i.number}#issuecomment-9001`,
+    },
+    repository: repository(r),
+    sender: user(author),
+    installation: { id: FAKE_INSTALLATION_ID },
+  };
+}

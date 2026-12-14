@@ -28,6 +28,13 @@ export interface SubjectFields {
   owner?: string;
   repo?: string;
   issueNumber: unknown;
+  /**
+   * The PR number, for a dispatch that names the PR alone (the failed-checks
+   * route, the cron fan-outs). A PR is its own GitHub issue number, so it is
+   * the GitHub subject when `issueNumber` is absent. A run row needs none: its
+   * `issueNumber` was already stored as `issueNumber ?? prNumber`.
+   */
+  prNumber?: unknown;
   triggerId: unknown;
   channelId: unknown;
   threadId: unknown;
@@ -37,8 +44,10 @@ export interface SubjectFields {
 
 export function runSubject(f: SubjectFields): RunSubject {
   const subject: RunSubject = {};
-  if (typeof f.issueNumber === "number") {
-    subject.github = { owner: f.owner ?? "", repo: f.repo ?? "", number: f.issueNumber };
+  const number =
+    typeof f.issueNumber === "number" ? f.issueNumber : typeof f.prNumber === "number" ? f.prNumber : undefined;
+  if (number !== undefined) {
+    subject.github = { owner: f.owner ?? "", repo: f.repo ?? "", number };
   }
   if (typeof f.channelId === "string" && typeof f.threadId === "string") {
     subject.slackThread = {

@@ -372,6 +372,68 @@ describe("Sandbox orchestrator (FakeSandbox)", () => {
     );
   });
 
+  it("stages a durable script FILE with its inputs beside it and runs it with sh, env on the command", async () => {
+    // Read the staged files while the command "runs": the fake disposes its workspace after.
+    const staged: Record<string, string> = {};
+    class Capturing extends FakeSandbox {
+      override async runCommand(...args: Parameters<FakeSandbox["runCommand"]>) {
+        const dir = join(this.hostWorkspaceDir, ".lastlight-scripts", "units");
+        staged.script = readFileSync(join(dir, "units.sh"), "utf8");
+        staged.input = readFileSync(join(dir, "inputs", "PRIOR_REVIEW_FILE"), "utf8");
+        return super.runCommand(...args);
+      }
+    }
+    const fake = new Capturing({ commandResult: { exitCode: 0, stdout: "", stderr: "", timedOut: false } });
+    await executeCommand(
+      {
+        kind: "file",
+        name: "units",
+        path: "pr-review/units.sh",
+        source: "#!/bin/sh\necho hi\n",
+        env: { SITE_TOP: "4" },
+        inputs: { PRIOR_REVIEW_FILE: '{"units":[]}' },
+      },
+      { sandbox: "none", stateDir, sessionsDir },
+      { sandboxFactory: fake.asFactory() },
+    );
+
+    const dir = join(fake.hostWorkspaceDir, ".lastlight-scripts", "units");
+    expect(fake.receivedCommand).toBe(`sh ${join(dir, "units.sh")}`);
+    expect(staged).toEqual({ script: "#!/bin/sh\necho hi\n", input: '{"units":[]}' });
+    const env = fake.receivedCommandOpts?.sandboxEnv ?? {};
+    expect(env.SITE_TOP).toBe("4");
+    expect(env.PRIOR_REVIEW_FILE).toBe(join(dir, "inputs", "PRIOR_REVIEW_FILE"));
+  });
+
+  it("refuses a script env name that is not UPPER_SNAKE (it names an input file)", async () => {
+    const fake = new FakeSandbox({ commandResult: { exitCode: 0, stdout: "", stderr: "", timedOut: false } });
+    await expect(
+      executeCommand(
+        { kind: "file", name: "x", path: "x.sh", source: "", inputs: { "../evil": "x" } },
+        { sandbox: "none", stateDir, sessionsDir },
+        { sandboxFactory: fake.asFactory() },
+      ),
+    ).rejects.toThrow(/UPPER_SNAKE/);
+  });
+
+  it("on kubernetes, runs a script file's text as the sh -c body; input files fail fast", async () => {
+    const fake = new FakeSandbox({ commandResult: { exitCode: 0, stdout: "", stderr: "", timedOut: false } });
+    await executeCommand(
+      { kind: "file", name: "gate", path: "fix/push-gate.sh", source: "echo gate\n", env: { A: "1" } },
+      { sandbox: "kubernetes", stateDir, sessionsDir },
+      { sandboxFactory: fake.asFactory() },
+    );
+    expect(fake.receivedCommand).toBe("echo gate\n");
+    expect(fake.receivedCommandOpts?.sandboxEnv?.A).toBe("1");
+    await expect(
+      executeCommand(
+        { kind: "file", name: "units", path: "pr-review/units.sh", source: "", inputs: { PRIOR_REVIEW_FILE: "{}" } },
+        { sandbox: "kubernetes", stateDir, sessionsDir },
+        { sandboxFactory: fake.asFactory() },
+      ),
+    ).rejects.toThrow(/cannot stage/);
+  });
+
   it("rejects a type:script phase on the kubernetes backend with a clear error", async () => {
     // k8s has no host-shared workspace to stage the script into the pod (skills +
     // AGENTS.md reach the pod over HTTP init-fetch channels instead), so the

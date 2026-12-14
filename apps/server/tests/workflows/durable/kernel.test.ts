@@ -172,6 +172,43 @@ describe("ctx.bash and ctx.step", () => {
     expect(t.calls[0].text).toBe("test -f out.json");
   });
 
+  it("a script reference runs the file's bytes UNRENDERED, its parameters as env and input files", async () => {
+    const specs: unknown[] = [];
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.bash("gate", {
+          script: "build/gate.sh",
+          env: { ISSUE_DIR: ".lastlight/issue-1", LIMIT: 600, FLAG: undefined },
+          files: { PRIOR_FILE: '{"a":1}', EMPTY_FILE: "", ABSENT_FILE: undefined },
+        });
+        return { success: r.success, summary: r.output };
+      },
+      {
+        scripts: { "build/gate.sh": "echo {{owner}} $ISSUE_DIR" },
+        vars: { owner: "acme" },
+        bash: { gate: (call) => (specs.push(call.text), "READY") },
+      },
+    );
+    expect((await t.run()).outcome).toEqual({ success: true, summary: "READY" });
+    expect(specs).toEqual(["script build/gate.sh\nISSUE_DIR=.lastlight/issue-1\nLIMIT=600\nPRIOR_FILE=<file, 7 chars>"]);
+  });
+
+  it("a script's bytes come from services.scripts (the run's snapshot) before the asset loader", async () => {
+    let spec: { kind: string; source?: string; name?: string } | undefined;
+    const t = harness(async (ctx) => void (await ctx.bash("site-review_branch_a:check", { script: "x.sh" })), {
+      services: {
+        scripts: { load: async (runId, path) => `# snapshot of ${path} for ${runId}` },
+        agent: {
+          runAgent: async () => ({ success: true, output: "", turns: 1, durationMs: 0 }),
+          runCommand: async (s) => ((spec = s as never), { success: true, output: "", turns: 0, durationMs: 0 }),
+        },
+      },
+    });
+    await t.run();
+    // The staging key is the step name made path-safe.
+    expect(spec).toMatchObject({ kind: "file", name: "site-review_branch_a_check", source: "# snapshot of x.sh for test-kernel-test" });
+  });
+
   it("retries a throwing ctx.step three times in total by default", async () => {
     let calls = 0;
     const t = harness(async (ctx) => {
@@ -289,6 +326,45 @@ describe("ctx.bash and ctx.step", () => {
   });
 });
 
+describe("ctx.effect", () => {
+  it("runs the named app effect once as a recorded step, with the run, its input and the args", async () => {
+    const seen: unknown[] = [];
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.effect<{ posted: boolean }>("post-review:publish", "review:publish", { sha: "abc" });
+        return { summary: `posted=${r.posted}` };
+      },
+      {
+        vars: { owner: "o" },
+        crashAfter: "post-review:publish",
+        services: {
+          effects: {
+            "review:publish": async ({ runId, input, step, args, signal }) => {
+              seen.push({ runId, owner: input.vars.owner, step, args, aborted: signal.aborted });
+              return { posted: true };
+            },
+          },
+        },
+      },
+    );
+    await t.run();
+    const r = await t.restart();
+    expect(r.outcome).toMatchObject({ success: true, summary: "posted=true" });
+    // The crash came after the step recorded: the replay reads the result back.
+    expect(seen).toEqual([{ runId: t.runId, owner: "o", step: "post-review:publish", args: { sha: "abc" }, aborted: false }]);
+    expect(t.executed()).toContain("post-review:publish");
+  });
+
+  it("an effect that is not wired fails the step loudly", async () => {
+    const t = harness(async (ctx) => {
+      await ctx.effect("x", "missing");
+    });
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(String(r.error)).toMatch(/effect "missing" \(step "x"\) is not wired/);
+  });
+});
+
 describe("ctx.approval", () => {
   it("records the request, parks, and resumes with the decision", async () => {
     const t = harness(async (ctx) => {
@@ -368,6 +444,51 @@ describe("ctx.notify, ctx.sleep, ctx.admit", () => {
     await t.restart();
     expect((await t.elapse("10m")).status).toBe("completed");
     expect(t.notifications).toEqual(["Working on #7"]);
+  });
+
+  it("notify passes its checklist meta through to the service, once, and none when not given", async () => {
+    const t = harness(
+      async (ctx) => {
+        await ctx.notify("plan:start", "Planning #{{issueNumber}}", undefined, { step: "plan", status: "running" });
+        await ctx.notify("plan:done", "", undefined, { step: "plan", status: "done" });
+        await ctx.notify("final", "{{result}}", { result: "{{not a template}}" }, { footer: true });
+        await ctx.notify("plain", "hello");
+        await ctx.sleep("wait", "10m");
+      },
+      { vars: { issueNumber: 7 } },
+    );
+    await t.run();
+    await t.restart();
+    expect((await t.elapse("10m")).status).toBe("completed");
+    expect(t.notifyCalls).toEqual([
+      { message: "Planning #7", meta: { step: "plan", status: "running" } },
+      { message: "", meta: { step: "plan", status: "done" } },
+      { message: "{{not a template}}", meta: { footer: true } },
+      { message: "hello" },
+    ]);
+  });
+
+  it("exposes the host's sandbox facts as ctx.host (the harness default: no docker)", async () => {
+    const seen: string[] = [];
+    const def = wf(async (ctx) => {
+      seen.push(`${ctx.host?.sandbox}:${ctx.host?.qaImageAvailable()}`);
+    });
+    await workflowTest(def).run();
+    await workflowTest(def, { services: { host: { sandbox: "docker", qaImageAvailable: () => true } } }).run();
+    expect(seen).toEqual(["none:false", "docker:true"]);
+  });
+
+  it("refuses a checklist that declares a step key twice", () => {
+    expect(() =>
+      defineWorkflow({
+        name: "dup-checklist",
+        version: "1",
+        options,
+        policy: { gitAccess: "read", workspace: "per-run" },
+        checklist: { steps: [{ key: "a", label: "A" }, { key: "a", label: "Again" }] },
+        run: async () => ({ success: true, summary: "" }),
+      }),
+    ).toThrow(/checklist step "a" is declared twice/);
   });
 
   it("admit hands the slot back with notBefore and resumes on re-admission", async () => {
@@ -460,6 +581,31 @@ describe("ctx.sandboxSession", () => {
     expect(events).toEqual(["open:sites:m1", "agent:site:a", "agent:site:b", "bash:sites:check", "close"]);
     // A replay whose session steps are all recorded provisions nothing.
     await t.restart();
+    expect(events.filter((e) => e.startsWith("open"))).toHaveLength(1);
+  });
+
+  it("session.step runs TS against the workspace host-side, provisioning it; a replay returns the record", async () => {
+    const { events, port } = recordingSessions();
+    let reads = 0;
+    let seen: unknown;
+    const t = harness(
+      async (ctx) => {
+        await ctx.sandboxSession("sites", {}, async (s) => {
+          seen = await s.step("sites:manifest", (env) => {
+            reads++;
+            return { cwd: env.hostAgentCwd ?? null, aborted: env.signal.aborted };
+          });
+        });
+        await ctx.approval("after", { summary: "s" });
+      },
+      { services: { sessions: port } },
+    );
+    await t.run();
+    expect(seen).toEqual({ cwd: "/work/agent", aborted: false });
+    expect(events).toEqual(["open:sites:", "close"]);
+    await t.restart();
+    expect(reads).toBe(1);
+    expect(seen).toEqual({ cwd: "/work/agent", aborted: false });
     expect(events.filter((e) => e.startsWith("open"))).toHaveLength(1);
   });
 

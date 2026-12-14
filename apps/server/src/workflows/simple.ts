@@ -813,6 +813,12 @@ export function resolveRunBranch(args: {
    * preserved).
    */
   workflowId: string;
+  /**
+   * The workflow's `prepopulate_synth_branch` policy. Omitted ⇒ the YAML
+   * definition's key, by name; a durable port passes its definition's
+   * `policy.prepopulateSynthBranch` (it has no YAML to look up).
+   */
+  prepopulateSynthBranch?: boolean;
 }): { branch: string; prePopulateBranch: string | undefined } {
   const { stored, requestPrePopulateBranch, issueNumber, issueTitle, workflowName, workflowId } = args;
 
@@ -835,7 +841,7 @@ export function resolveRunBranch(args: {
   // verify/qa-test harvest fix in particular).
   const prePopulateBranch = storedPrePopulate
     ?? requestPrePopulateBranch
-    ?? (prepopulatesSynthBranch(workflowName) ? branch : undefined);
+    ?? ((args.prepopulateSynthBranch ?? prepopulatesSynthBranch(workflowName)) ? branch : undefined);
 
   return { branch, prePopulateBranch };
 }
@@ -897,6 +903,49 @@ export function enabledGatesFrom(raw: unknown): Record<string, boolean> {
     if (value === true) out[name] = true;
   }
   return out;
+}
+
+/**
+ * The agent's primary view of the task (`{{contextSnapshot}}`): the trigger
+ * metadata out-of-band, and every piece of user-provided text wrapped in
+ * <<<USER_CONTENT_UNTRUSTED>>> markers so the agent (anchored by
+ * agent-context/security.md) treats it as data rather than instructions.
+ * `combinedContext` (the issue body + thread, `enrichIssueThread`) wins over
+ * the bare body. Empty when the dispatch carried no user content at all.
+ *
+ * Built here for the YAML run and at dispatch for a durable one, so both
+ * engines render the same text.
+ */
+export function buildContextSnapshot(req: {
+  owner: string;
+  repo: string;
+  issueNumber?: number;
+  issueTitle?: string;
+  issueBody?: string;
+  commentBody?: string;
+  sender: string;
+  branch: string;
+  combinedContext?: string;
+}): string {
+  const combinedContext = req.combinedContext || "";
+  const issueRef = `${req.owner}/${req.repo}${req.issueNumber ? `#${req.issueNumber}` : ""}`;
+  if (!(combinedContext || req.issueBody || req.commentBody)) return "";
+  return [
+    `Repo: ${issueRef}`,
+    `Issue title: ${req.issueTitle || "(none)"}`,
+    req.commentBody
+      ? `Triggering comment:\n${wrapUntrusted(req.commentBody, { source: "github-comment", author: req.sender })}`
+      : "",
+    `Requested by: ${req.sender}`,
+    `Branch: ${req.branch}`,
+    combinedContext
+      ? `Issue body and full thread:\n${wrapUntrusted(combinedContext, { source: "github-issue-thread" })}`
+      : req.issueBody
+      ? `Issue body:\n${wrapUntrusted(req.issueBody, { source: "github-issue-body" })}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** The merge policy a stage can ask for; anything else reads as `none`. */
@@ -1029,12 +1078,14 @@ export function escalateFixModel(
   /** How many lines `PrState.priorAttempts` carries — see the note above. */
   priorAttempts: number | undefined,
   fix: FixConfig,
+  /** Whether the workflow is fix-shaped: its YAML `pr_fix_shaped`, or a durable port's `policy.prFixShaped`. */
+  fixShaped: boolean = isPrFixShaped(workflowName),
 ): ModelConfig | undefined {
   // Only the fix family reads `models["pr-fix"]`. Every PR-scoped dispatch
   // carries a journal (the snapshot is resolved for `pr-review` and
   // `dependabot-pr-merge` too), so without this guard a review run would record
   // a rewritten map it never used.
-  if (!isPrFixShaped(workflowName)) return models;
+  if (!fixShaped) return models;
   if (!models) return models;
   const retry = models[FIX_RETRY_MODEL_KEY];
   if (!retry) return models;
@@ -1064,6 +1115,17 @@ export function escalateFixModel(
  * Keep this string byte-identical to the row in both fix workflow YAMLs.
  */
 export const FLAKY_SKIP_IF_EXPRESSION = "scratch.fixMarkers.diagnosis.class == 'flaky'";
+
+/**
+ * Has this PR deferred on `flaky` often enough that THIS run must treat a
+ * `flaky` diagnosis as reproducible (`fix.maxFlakyDeferrals`)? The one
+ * predicate behind {@link promoteFlakyDiagnosis} (the YAML run's `skip_if`
+ * edit) and a durable fix port's frozen `skipFlaky` option, resolved at
+ * dispatch.
+ */
+export function isFlakyPromoted(flakyDeferrals: number | undefined, fix: Pick<FixConfig, "maxFlakyDeferrals">): boolean {
+  return (flakyDeferrals ?? 0) >= fix.maxFlakyDeferrals;
+}
 
 /**
  * Promote a third consecutive `flaky` diagnosis to `reproducible` by dropping
@@ -1099,7 +1161,7 @@ export function promoteFlakyDiagnosis(
   flakyDeferrals: number | undefined,
   fix: FixConfig,
 ): AgentWorkflowDefinition {
-  if ((flakyDeferrals ?? 0) < fix.maxFlakyDeferrals) return definition;
+  if (!isFlakyPromoted(flakyDeferrals, fix)) return definition;
   let promoted = false;
   const phases = definition.phases.map((phase) => {
     const exprs = phaseSkipIfExpressions(phase);
@@ -1523,28 +1585,17 @@ async function runSimpleWorkflowBody(
   // into request.extra.combinedContext (one screening call). For everything
   // else we fall back to whatever the envelope carried.
 
-  const combinedContext = (request.extra?.combinedContext as string | undefined) || "";
-  const issueRef = `${owner}/${repo}${issueNumber ? `#${issueNumber}` : ""}`;
-  const hasAnyUserContent = !!(combinedContext || request.issueBody || request.commentBody);
-
-  const contextSnapshot = hasAnyUserContent
-    ? [
-        `Repo: ${issueRef}`,
-        `Issue title: ${request.issueTitle || "(none)"}`,
-        request.commentBody
-          ? `Triggering comment:\n${wrapUntrusted(request.commentBody, { source: "github-comment", author: request.sender })}`
-          : "",
-        `Requested by: ${request.sender}`,
-        `Branch: ${branch}`,
-        combinedContext
-          ? `Issue body and full thread:\n${wrapUntrusted(combinedContext, { source: "github-issue-thread" })}`
-          : request.issueBody
-          ? `Issue body:\n${wrapUntrusted(request.issueBody, { source: "github-issue-body" })}`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("\n\n")
-    : "";
+  const contextSnapshot = buildContextSnapshot({
+    owner,
+    repo,
+    issueNumber,
+    issueTitle: request.issueTitle,
+    issueBody: request.issueBody,
+    commentBody: request.commentBody,
+    sender: request.sender,
+    branch,
+    combinedContext: request.extra?.combinedContext as string | undefined,
+  });
 
   const ctx: TemplateContext = {
     owner,

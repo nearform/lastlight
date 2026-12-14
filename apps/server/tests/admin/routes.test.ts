@@ -1329,15 +1329,16 @@ describe("POST /approvals/:id/respond", () => {
     registerRunEngine("durable");
     try {
       const cases = [
-        // Parked: re-queued for a slot.
-        { status: "paused", requeued: true, resume: "queued" },
+        // Parked: re-queued, and admitted at once or left waiting for a slot.
+        { status: "paused", requeued: true, resumed: true, resume: "resumed" },
+        { status: "paused", requeued: true, resumed: false, resume: "queued" },
         // Not parked yet: the run reads the decision before it parks, so it continues.
         { status: "running", requeued: false, resume: "resumed" },
         { status: "failed", requeued: false, resume: "inactive" },
       ] as const;
       for (const c of cases) {
         const { db } = makeApprovalDb({ run: { id: "run-1", workflowName: "gated", triggerId: "o/r#3", issueNumber: 3, engine: "durable", status: c.status } });
-        const decide = vi.fn(async () => ({ requeued: c.requeued }));
+        const decide = vi.fn(async () => ({ requeued: c.requeued, ...("resumed" in c ? { resumed: c.resumed } : {}) }));
         const res = await respond(db, "appr-1", { decision: "approved" }, { durable: { engine: "durable", decide, reply: vi.fn() } });
         expect(res.status).toBe(200);
         expect(await res.json(), c.status).toEqual({ status: "approved", resume: c.resume });

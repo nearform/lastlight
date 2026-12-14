@@ -12,38 +12,11 @@ import type { GitHubClient } from "./github/github.js";
 import type { ChatResult } from "./chat/chat.js";
 import { routeEvent, type Route, type RouterDeps } from "./router.js";
 import { runDashboardUrl } from "../notify/model.js";
-import {
-  getRuntimeConfig,
-  getBotName,
-  getHoldLabel,
-  defaultFixConfig,
-  defaultDependenciesConfig,
-  defaultReviewConfig,
-} from "../config/config.js";
 import { isPrFixShaped } from "../workflows/target-policy.js";
-import {
-  resolvePrState,
-  prScopedWorkflows,
-  type InterventionRequest,
-  type PrState,
-} from "./pr-state.js";
-import {
-  holdReply,
-  resolveDispatchDisposition,
-  reviewCheckPlacement,
-  type Decision,
-  type FixDisposition,
-  type PrPolicyConfig,
-  type ReviewTriggerOptions,
-} from "./pr-decisions.js";
-import { postReviewCheckForSkip } from "./review-check.js";
-import { supersedeRun } from "./supersede.js";
-import {
-  escalatePr,
-  noticeForkPr,
-  recordIntervention,
-  type EscalationDeps,
-} from "./pr-escalation.js";
+import type { InterventionRequest, PrState } from "./pr-state.js";
+import { holdReply, type PrPolicyConfig, type ReviewTriggerOptions } from "./pr-decisions.js";
+import { applyPrDispatchGate, prPolicyConfig, resolveDispatchPrState } from "./pr-dispatch.js";
+import { noticeForkPr } from "./pr-escalation.js";
 import { logger } from "../logging/logger.js";
 import { recordActivity } from "../activity.js";
 
@@ -343,12 +316,9 @@ export async function dispatch(
   // rather than applied afterwards: the whole point of the record is that
   // `sameProblem` reads it, so an intervention stamped onto a snapshot that was
   // already derived would re-arm nothing (03-retry-intervention.md).
-  const prState = await resolvePrStateForDispatch(
-    handler,
-    context,
-    deps,
-    retryRequest(context),
-  );
+  const prState = await resolveDispatchPrState(handler, context, deps, {
+    intervention: retryRequest(context),
+  });
   if (prState) context._prState = prState;
 
   // Guard against double-dispatching the same work. Everything past this
@@ -489,35 +459,6 @@ export async function dispatch(
 }
 
 /**
- * Resolve the PR snapshot for this dispatch, or null when the event is not a
- * PR-scoped one.
- *
- * Null is a real answer, not a failure: it means "no PR policy governs this
- * handler", and the caller falls back to the generic already-running guard.
- * `resolvePrState` itself never throws — every live read is best-effort and
- * degrades to a value that cannot cause a skip (see `PrState.readErrors`), so
- * a GitHub outage can slow us down but can never drop a genuine event.
- */
-async function resolvePrStateForDispatch(
-  handler: string,
-  context: Record<string, unknown>,
-  deps: DispatchDeps,
-  intervention?: InterventionRequest,
-): Promise<PrState | null> {
-  if (!prScopedWorkflows().has(handler)) return null;
-  const repoStr = typeof context.repo === "string" ? context.repo : "";
-  const prNumber = typeof context.prNumber === "number" ? context.prNumber : undefined;
-  const [owner, name] = repoStr.split("/");
-  if (!owner || !name || !prNumber) return null;
-  return resolvePrState(owner, name, prNumber, {
-    github: deps.github,
-    db: deps.db,
-    botLogin: getRuntimeConfig()?.botLogin ?? "",
-    ...(intervention ? { intervention } : {}),
-  });
-}
-
-/**
  * Read the router's `_retry` marker off the route context.
  *
  * Defensive rather than a cast: `context` is untyped by construction (every
@@ -536,200 +477,6 @@ function retryRequest(context: Record<string, unknown>): InterventionRequest | u
     ...(typeof r.by === "string" && r.by ? { by: r.by } : {}),
     ...(typeof r.note === "string" && r.note ? { note: r.note } : {}),
   };
-}
-
-/**
- * The three policy blocks the dispatch gate reads — the operator's config with
- * the target repo's `.lastlight/` layer folded in.
- *
- * ONE config, one decision, every route. This used to be operator-only in the
- * dispatcher and repo-clamped in `dispatchWorkflow`, which failed silently and
- * asymmetrically: the gate used one number while `renderContext` rendered
- * another to the prompt and `lastlight repo config show` reported the same one
- * the prompt got. The repo layer may only ever clamp TIGHTER (add-only, see
- * `packages/shared/src/repo-config-schema.ts`), so the old seam always erred by
- * letting a run through the repo would have refused — which is exactly the
- * direction a budget cap must not err in.
- *
- * `layer` comes from {@link DispatchDeps.resolveRepoPolicy}, which is the same
- * `resolveRepoRunConfig` call `dispatchWorkflow` makes; the `?? operator`
- * fallbacks mirror its `repoConfig?.fix ?? config.fix` exactly.
- */
-export function prPolicyConfig(layer?: Partial<PrPolicyConfig>): PrPolicyConfig {
-  const rt = getRuntimeConfig();
-  return {
-    fix: layer?.fix ?? rt?.fix ?? defaultFixConfig(),
-    dependencies: layer?.dependencies ?? rt?.dependencies ?? defaultDependenciesConfig(),
-    review: layer?.review ?? rt?.review ?? defaultReviewConfig(),
-    // The HOLD label. Read off the OPERATOR's config only — never the `layer` —
-    // because it is not in `repoConfig.allowKeys` and there is no direction to
-    // clamp a label name in. A repo that could rename it could rename it to
-    // something nobody applies.
-    holdLabel: getHoldLabel(),
-  };
-}
-
-/** Everything {@link applyPrDispatchGate} needs to act on its own verdict. */
-export interface PrGateDeps extends EscalationDeps {
-  /** `<botName>[bot]`. Defaults to the boot config's. */
-  botLogin?: string;
-  /**
-   * `@<botName>` — the `on-request` placeholder's instructions, and the handle
-   * the escalation comment tells a maintainer to address `retry` to. Defaults
-   * to the boot config's.
-   */
-  botMention?: string;
-  /**
-   * Cancels and awaits a superseded review (`Decision.supersedes`). Injected for
-   * tests; defaults to `supersedeRun` against `deps.db`.
-   */
-  supersede?: (runId: string, reason: string) => Promise<boolean>;
-}
-
-/** What {@link applyPrDispatchGate} was asked to decide. */
-export interface PrGateArgs {
-  workflowName: string;
-  state: PrState;
-  /** Already repo-clamped — see {@link prPolicyConfig}. */
-  policy: PrPolicyConfig;
-  explicitRequest?: boolean;
-  route: NonNullable<ReviewTriggerOptions["route"]>;
-  /** `[event]` (webhook/comment) or `[dispatch]` (cron, `/api/run`). */
-  logPrefix: string;
-}
-
-/**
- * THE dispatch gate — decide, log, and apply the decision's own consequences.
- *
- * Both routes call this one function: the dispatcher for webhook/comment
- * events, and `dispatchWorkflow` for the cron fan-out, `/api/run` and resume.
- * They used to carry two hand-kept-in-step copies of it, reading two different
- * configs (see {@link prPolicyConfig}) and diverging on which side effects a
- * skip earns.
- *
- * The two consequences that belong to the DECISION rather than to the route are
- * applied here, so neither can be forgotten by one caller:
- *
- * - a **deferred review** leaves the placeholder check that says "not yet"
- *   (itself route-limited inside `postReviewCheckForSkip` — a statement about a
- *   head SHA belongs on PR attention, not on every sweep tick);
- * - a skip that is **terminal for this problem** is labelled and explained, and
- *   RECORDS A RUN ROW without which `escalatedAtSha` never persists and the next
- *   dispatch reads our own label as a human's permanent hold (09 → D1).
- *
- * What is NOT applied here is the route's own courtesy: replying to the human
- * whose request was dropped, and the fork-PR notice. Both are answers to a
- * person who is watching, so they belong to the route that has one — a daily
- * cron re-posting a fork notice for the life of the PR is spam, not
- * transparency. The caller keys them on the TYPED fields the deciding branch
- * set (`decision.runInFlight`, `state.isFork`), never on the reason prose.
- */
-export async function applyPrDispatchGate(
-  args: PrGateArgs,
-  deps: PrGateDeps,
-): Promise<Decision<FixDisposition>> {
-  const { workflowName, state, policy, route } = args;
-  const disposition = resolveDispatchDisposition(workflowName, state, policy, {
-    explicitRequest: args.explicitRequest,
-    dedupOnHeadSha: true,
-    route,
-  });
-  const gateLog = args.logPrefix === "[dispatch]" ? dispatchLog : eventLog;
-  gateLog.info("Dispatch gate decision", {
-    workflow: workflowName,
-    repo: state.repo,
-    prNumber: state.prNumber,
-    decision: disposition.decision,
-    reason: disposition.reason,
-  });
-  if (disposition.decision !== "skip") {
-    // A review of a newer head replacing one still running on an older head.
-    // Here — the one gate every route crosses — so the webhook, the sweep and
-    // `/api/run` all supersede identically, and BEFORE returning `run`: the
-    // caller provisions the shared workspace next, which must not happen while
-    // the old runner is still writing to it.
-    if (disposition.supersedes) {
-      const reason = `superseded by a review of ${state.headSha.slice(0, 7)}`;
-      await (deps.supersede ?? ((id, why) => supersedeRun(id, why, { db: deps.db })))(
-        disposition.supersedes.runId,
-        reason,
-      );
-    }
-    return disposition;
-  }
-
-  // The HOLD is an instruction, not a verdict: no placeholder, no label, no
-  // comment, no run row — silent, exactly like `upstream-broken`. Stated here as
-  // its own early return rather than relied on falling through: `escalatePr`
-  // would no-op anyway (no `EscalationCase`), but a future skip consequence
-  // added below must not quietly start firing on a PR a maintainer told us to
-  // leave alone. Returned to the caller so the route with a human on the other
-  // end can reply.
-  if (disposition.onHold) return disposition;
-
-  // A run-lock drop is a "come back later", not a verdict: no placeholder, no
-  // label, no comment, no run row. Returned to the caller so the route that has
-  // a human on the other end can reply.
-  //
-  // ALSO no intervention row, and that is a decision rather than an omission. A
-  // row written while another run owns the PR would become the `latestForTrigger`
-  // the next dispatch reads its history off, displacing the live run's own
-  // snapshot and losing its harvested attempt line. The route's reply already
-  // says "ask me again if it doesn't cover what you need", which is the right
-  // answer to a retry aimed at work that is currently happening.
-  if (disposition.runInFlight) return disposition;
-
-  // Neither is a failed PR read (`readDegradedDrop`), and here the reason is
-  // sharper: every side effect below writes to a pull request we could not
-  // read. Labelling `requires-human` off a `labels: []` default, or posting a
-  // review placeholder against a head SHA we do not have, would each be a
-  // durable statement made on no information.
-  if (disposition.readDegraded) return disposition;
-
-  // A retry that produced no run. The snapshot re-armed the budgets, but a skip
-  // writes no row — so without this the ask evaporates and the PR escalates
-  // again the moment whatever blocked it clears (`upstream-broken` is the case
-  // that matters: the base is red at the exact moment the maintainer asks).
-  // Idempotent: `recordIntervention` refuses when the record is already on a
-  // row, which is why it is safe on a route that fires per cron tick.
-  //
-  // Below the three guards above on purpose. The HOLD beats a retry outright
-  // (locked decision 4), a degraded read knows nothing, and a lock drop is
-  // covered by the note above.
-  await recordIntervention(workflowName, state, deps);
-
-  if (disposition.review) {
-    await postReviewCheckForSkip(
-      {
-        workflowName,
-        placement: reviewCheckPlacement(disposition.review, policy.review, {
-          unchanged: !!disposition.reviewUnchanged,
-        }),
-        postsCheck: policy.review.postsCheck,
-        placeholderCheck: policy.review.placeholderCheck,
-        route,
-        owner: state.repo.split("/")[0] ?? "",
-        repo: state.repo.split("/")[1] ?? "",
-        headSha: state.headSha,
-        carriedOver: disposition.reviewUnchanged,
-      },
-      {
-        github: deps.github,
-        botLogin: deps.botLogin ?? getRuntimeConfig()?.botLogin,
-        botMention: deps.botMention ?? `@${getBotName()}`,
-      },
-    );
-    return disposition;
-  }
-
-  await escalatePr(workflowName, state, disposition, policy.fix, {
-    ...deps,
-    // The two operator-configurable names the escalation comment has to speak,
-    // so the exits it lists are the ones this deployment actually has.
-    holdLabel: deps.holdLabel ?? policy.holdLabel ?? getHoldLabel(),
-    botMention: deps.botMention ?? `@${getBotName()}`,
-  });
-  return disposition;
 }
 
 /**
@@ -927,6 +674,11 @@ async function handleBuild(
     labels: issueLabels,
     commentBody: context.commentBody as string,
     sender: (context.sender as string) || "unknown",
+    // A build asked for from a Slack thread reports there too: the thread is
+    // its requester, the issue its subject (`notify/transport-for.ts`).
+    ...(typeof context.channelId === "string" && typeof context.threadId === "string"
+      ? { channelId: context.channelId, threadId: context.threadId }
+      : {}),
     _triggerType: envelope.type === "message" ? "chat" : "webhook",
   // Deliberately un-awaited: the handler returns while the build runs. The
   // callbacks are async so the ledger write is awaited INSIDE them — which
@@ -938,7 +690,9 @@ async function handleBuild(
       error: result.success ? undefined : "Build cycle failed",
       durationMs: 0,
     });
-    if (!result.queued && envelope.type === "message") {
+    // A build parked at a gate has not completed: its approval note is in the
+    // thread, and the run's own finish reports the rest.
+    if (!result.queued && !result.paused && envelope.type === "message") {
       await envelope.reply(result.success ? `Build cycle complete.` : `Build cycle failed.`);
     }
   }).catch(async (err) => {
@@ -1059,10 +813,11 @@ async function handleExploreReply(
   const prevScratch = (run.scratch || {}) as Record<string, unknown>;
   const prevSocratic = (prevScratch.socratic || {}) as Record<string, unknown>;
   const qaList = Array.isArray(prevSocratic.qa) ? [...(prevSocratic.qa as unknown[])] : [];
-  const lastQuestion =
-    (prevSocratic.lastOutputExecutionId
-      ? deps.db.executions.getExecutionOutput(prevSocratic.lastOutputExecutionId as string) ?? ""
-      : (prevSocratic.lastOutput as string | undefined) ?? "");
+  // Awaited: the store is async, and an un-awaited read recorded the question
+  // as a Promise, which the prompt's `{{scratch.socratic.qa}}` rendered as `{}`.
+  const lastQuestion = prevSocratic.lastOutputExecutionId
+    ? ((await deps.db.executions.getExecutionOutput(prevSocratic.lastOutputExecutionId as string)) ?? "")
+    : ((prevSocratic.lastOutput as string | undefined) ?? "");
   qaList.push({
     question: lastQuestion,
     answer: replyText,
@@ -1110,7 +865,18 @@ async function handleExploreReply(
     triggerId: isSlack ? run.triggerId : undefined,
     channelId: replyChannelId,
     threadId: replyThreadId,
-  }).catch((err) => eventLog.error("explore-reply resume failed", { err }));
+  })
+    .then(async (result) => {
+      // A Slack-started run was promised "I'll report back when it's done"
+      // (`handleMessageDispatch`), but that promise resolved when the run first
+      // paused. The resume that finishes it owes the thread the closing line —
+      // as a durable run's bridge posts it (`replyOnFinish`).
+      if (envelope.type !== "message" || result.queued || result.paused) return;
+      await envelope.reply(
+        result.success ? `*${run.workflowName}* completed.` : `*${run.workflowName}* failed${result.error ? `: ${result.error}` : ""}.`,
+      );
+    })
+    .catch((err) => eventLog.error("explore-reply resume failed", { err }));
   return handled;
 }
 
@@ -1132,11 +898,21 @@ async function handleApprovalResponse(
     ? `${context.repo}#${context.issueNumber}`
     : undefined;
 
+  // A Slack text `approve` / `reject` names only its thread: the gate is the
+  // one of a run reporting there (keyed on the thread, or on an issue with the
+  // thread on its context), whichever engine runs it.
+  const channelId = typeof context.channelId === "string" ? context.channelId : undefined;
+  const threadId = typeof context.threadId === "string" ? context.threadId : undefined;
+  const slackTriggerId =
+    typeof context.triggerId === "string" && context.triggerId.startsWith("slack:") ? context.triggerId : undefined;
+
   const approval = context.workflowRunId
     ? await deps.db.approvals.getPendingForWorkflow(context.workflowRunId as string)
     : triggerId
       ? await deps.db.approvals.getPendingByTrigger(triggerId)
-      : null;
+      : channelId && threadId
+        ? await deps.db.approvals.getPendingForSlackThread(channelId, threadId, slackTriggerId)
+        : null;
 
   if (!approval) {
     await envelope.reply("No pending approval found.");
@@ -1155,12 +931,19 @@ async function handleApprovalResponse(
   if (gatedRun && deps.durable && gatedRun.engine === deps.durable.engine) {
     // A durable run decides what a rejection means, so both go to its engine.
     try {
-      const { requeued } = await deps.durable.decide(approval.id, decision === "approved", sender, reason);
-      const verb = decision === "approved" ? "Approved" : "Rejected";
+      const { requeued, resumed } = await deps.durable.decide(approval.id, decision === "approved", sender, reason);
       await envelope.reply(
-        requeued
-          ? `${verb} by ${sender}. \`${gatedRun.workflowName}\` will continue when a run slot frees.`
-          : `${verb} by ${sender}. Decision recorded for \`${gatedRun.workflowName}\`.`,
+        // A rejected gate ends the run (every port's gate fails it, as the YAML
+        // `resolveGateAndFail` does), so the reply is the YAML path's: it
+        // never "continues when a run slot frees".
+        decision === "rejected"
+          ? `Rejected by ${sender}. Build cycle aborted.${reason ? ` Reason: ${reason}` : ""}`
+          : // An approved run admitted at once is resuming, as the YAML path says.
+            requeued && resumed
+            ? `Approved by ${sender}. Resuming \`${gatedRun.workflowName}\`...`
+            : requeued
+              ? `Approved by ${sender}. \`${gatedRun.workflowName}\` will continue when a run slot frees.`
+              : `Approved by ${sender}. Decision recorded for \`${gatedRun.workflowName}\`.`,
       );
     } catch (err) {
       if (!(err instanceof ApprovalNotPendingError)) throw err;
