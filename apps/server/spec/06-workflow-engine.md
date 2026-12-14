@@ -886,7 +886,10 @@ issue or Slack thread becomes the next iteration's input. No
 `@last-light` mention required — the router's reply-gate short-circuit
 (see [Router](/spec/05-router)) feeds it in as a `skill: explore-reply`.
 The harness merges the reply into `scratch[scratch_key]` and re-enters
-the same phase for iteration `n+1`.
+the same phase for iteration `n+1`. A run started from a Slack thread
+gets the dispatcher's closing line (`*explore* completed.` / `failed`)
+from the resume that finishes it: the start ack's own completion reply
+resolved when the run first paused.
 
 ## Template engine — data flow
 

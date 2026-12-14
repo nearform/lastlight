@@ -858,7 +858,18 @@ async function handleExploreReply(
     triggerId: isSlack ? run.triggerId : undefined,
     channelId: replyChannelId,
     threadId: replyThreadId,
-  }).catch((err) => eventLog.error("explore-reply resume failed", { err }));
+  })
+    .then(async (result) => {
+      // A Slack-started run was promised "I'll report back when it's done"
+      // (`handleMessageDispatch`), but that promise resolved when the run first
+      // paused. The resume that finishes it owes the thread the closing line —
+      // as a durable run's bridge posts it (`replyOnFinish`).
+      if (envelope.type !== "message" || result.queued || result.paused) return;
+      await envelope.reply(
+        result.success ? `*${run.workflowName}* completed.` : `*${run.workflowName}* failed${result.error ? `: ${result.error}` : ""}.`,
+      );
+    })
+    .catch((err) => eventLog.error("explore-reply resume failed", { err }));
   return handled;
 }
 
