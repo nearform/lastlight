@@ -621,7 +621,8 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
       };
       const open = (): Promise<SandboxSessionHandle> => {
         if (closed) return Promise.reject(new Error(`sandbox session "${name}" is closed: a step ran after its block ended`));
-        opening ??= (async () => {
+        if (opening) return opening;
+        const attempt = (async () => {
           const config = stepConfig(name);
           if (opts.model) config.model = opts.model;
           if (opts.variant) config.variant = opts.variant;
@@ -636,7 +637,13 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
             opts: { taskId, githubAccess: opts.access ? githubAccess(opts.access) : undefined },
           });
         })();
-        return opening;
+        // A failed open is forgotten, so the next step (or the retry of this one)
+        // provisions again rather than inheriting the rejection.
+        opening = attempt;
+        attempt.catch(() => {
+          if (opening === attempt) opening = undefined;
+        });
+        return attempt;
       };
       const inSession = async (env: StepEnv): Promise<ExecTarget> => {
         // A cancelled run tears the sandbox down at once, not when the block settles.

@@ -218,6 +218,48 @@ describe("ctx.bash and ctx.step", () => {
     expect(reason).toBeInstanceOf(StepTimeoutError);
   });
 
+  it("ends a cancelled step as cancelled, not timed out, even when its body ignores the signal", async () => {
+    let calls = 0;
+    let entered!: () => void;
+    const inStep = new Promise<void>((r) => (entered = r));
+    const t = harness(async (ctx) => {
+      await ctx.step(
+        "deaf",
+        () => {
+          calls++;
+          entered();
+          return new Promise<null>(() => {});
+        },
+        { timeoutMs: 60_000, retry: { maximumAttempts: 3 } },
+      );
+    });
+    const running = t.run();
+    await inStep;
+    await t.cancel();
+    expect((await running).status).toBe("cancelled");
+    expect(calls).toBe(1);
+  });
+
+  it("ends a run cancelled while its last step settles as cancelled, not completed", async () => {
+    const t = harness(async (ctx) => {
+      await ctx.step("last", async () => {
+        await t.cancel();
+        return 1;
+      });
+    });
+    expect((await t.run()).status).toBe("cancelled");
+  });
+
+  it("reports a completed run whose replay throws, rather than calling it completed", async () => {
+    let executions = 0;
+    const t = harness(async (ctx) => {
+      await ctx.step("a", async () => 1);
+      if (++executions > 1) throw new Error("replay went elsewhere");
+    });
+    expect((await t.run()).status).toBe("completed");
+    await expect(t.restart()).rejects.toThrow("replay went elsewhere");
+  });
+
   it("refuses a duplicate step name in one execution", async () => {
     const t = harness(async (ctx) => {
       await ctx.step("same", async () => 1);
@@ -418,6 +460,40 @@ describe("ctx.sandboxSession", () => {
     );
     expect((await t.run()).status).toBe("failed");
     expect(events.at(-1)).toBe("close");
+  });
+
+  it("provisions again when a step is retried in place after a failed open", async () => {
+    let opens = 0;
+    const port: SandboxSessionPort = {
+      async open() {
+        if (++opens === 1) throw new Error("provisioning blip");
+        return {
+          runAgent: async () => ({ success: true, output: "ok", turns: 1, durationMs: 0 }),
+          runCommand: async () => ({ success: true, output: "", turns: 0, durationMs: 0 }),
+          close: async () => {},
+        };
+      },
+    };
+    const t = harness(
+      async (ctx) => {
+        await ctx.sandboxSession("box", {}, (s) => s.agent("one", { prompt: "p", retry: { maximumAttempts: 1 } }));
+      },
+      {
+        services: {
+          sessions: port,
+          // An engine that retries a failed attempt in place, inside one
+          // execution (the memory engine replays from the top instead, which
+          // would open a fresh session and hide a cached rejection).
+          middleware: [
+            runMiddleware((name, fn, opts, next) =>
+              next.run(name, (env) => fn(env).catch(() => fn(env)), opts),
+            ),
+          ],
+        },
+      },
+    );
+    expect((await t.run()).status).toBe("completed");
+    expect(opens).toBe(2);
   });
 
   it("tears the sandbox down at once when the run is cancelled mid-turn", async () => {

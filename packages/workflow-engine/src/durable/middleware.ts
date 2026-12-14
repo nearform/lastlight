@@ -103,17 +103,24 @@ export function timeouts(overrides: Partial<Record<StepKind, number>> = {}): Ste
       (env) => {
         const ac = new AbortController();
         const timeoutError = new StepTimeoutError(name, ms);
-        const onParentAbort = () => ac.abort(env.signal.reason);
-        if (env.signal.aborted) ac.abort(env.signal.reason);
-        else env.signal.addEventListener("abort", onParentAbort, { once: true });
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const expired = new Promise<never>((_, reject) => {
+        let onParentAbort = () => {};
+        // Settles on whichever comes first: the timer, or the parent's abort. The
+        // parent's reason wins over the timer's, so a cancelled step surfaces as a
+        // cancellation (never retried) even when its body ignores the signal.
+        const stopped = new Promise<never>((_, reject) => {
+          onParentAbort = () => {
+            ac.abort(env.signal.reason);
+            reject(env.signal.reason);
+          };
+          if (env.signal.aborted) return onParentAbort();
+          env.signal.addEventListener("abort", onParentAbort, { once: true });
           timer = setTimeout(() => {
             ac.abort(timeoutError);
             reject(timeoutError);
           }, ms);
         });
-        return Promise.race([fn({ ...env, signal: ac.signal }), expired]).finally(() => {
+        return Promise.race([fn({ ...env, signal: ac.signal }), stopped]).finally(() => {
           clearTimeout(timer);
           env.signal.removeEventListener("abort", onParentAbort);
         });

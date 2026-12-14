@@ -212,6 +212,7 @@ export class MemoryDurableEngine {
    * redeploy. A crashed or running run resumes; a parked run replays to the
    * same park. A completed run is replayed to check determinism: if the
    * replay would execute any step, that throws {@link ReplayDivergenceError}
+   * (any other error the replay throws propagates as well)
    * and the run's state is left unchanged. A failed or cancelled run is final
    * and is returned as is.
    */
@@ -221,10 +222,10 @@ export class MemoryDurableEngine {
     if (run.status === "failed" || run.status === "cancelled") return this.snapshot(runId);
     if (run.status === "completed") {
       run.verifying = true;
+      // Any throw is a failed check: a completed run's replay must reach the same
+      // end, so a divergence or any other error propagates to the caller.
       try {
         await run.fn(this.portFor(run, new AbortController().signal), { runId });
-      } catch (err) {
-        if (err instanceof ReplayDivergenceError) throw err;
       } finally {
         run.verifying = false;
       }
@@ -255,6 +256,12 @@ export class MemoryDurableEngine {
         const output = await run.fn(this.portFor(run, run.controller.signal), { runId: run.id });
         if (execution.parked) throw new Park();
         if (execution.failed) throw execution.failed.err;
+        if (run.cancelRequested) {
+          // Cancelled while the last step settled: cancel wins over completion.
+          run.status = "cancelled";
+          run.waits = [];
+          return this.snapshot(run.id);
+        }
         run.status = "completed";
         run.output = clone(output);
         return this.snapshot(run.id);
