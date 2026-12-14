@@ -705,7 +705,11 @@ grammar having no negation, because `reason` carries CI's verdict **first**
 settled-failing; a PR that is both red *and* behind arrives as
 `checks-failing` and is still diagnosed. The `fix` rows then read a
 `scratch` path that is absent, and an absent variable **fails open**, so the
-fix phase runs.
+fix phase runs. That takes `trigger_rule: none_failed` on `fix`: under the
+synthesized chain's default `all_success`, a SKIPPED `diagnose` cascades onto
+`fix` and the run ends `succeeded` having done nothing (it did, until #435's
+durable twin caught it); `none_failed` passes a skipped dependency and still
+refuses a failed one.
 
 Expressions use the `until:` grammar (see *Loop expression evaluator*
 below), evaluated against `{ ...ctx, phaseOutputs, scratch }` — the same
