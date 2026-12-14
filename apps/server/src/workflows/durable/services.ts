@@ -7,6 +7,7 @@
  *   (slice 2a). `githubAccess` is replaced by the full access the workflow's
  *   policy implies (`git-access.ts`): the kernel only knows owner, repo and
  *   profile.
+ * - **executions:** a projection row per turn or command (`projection.ts`).
  * - **sessions:** `ctx.sandboxSession` over `withAgentSession` (`sessions.ts`),
  *   with the same access substitution at open.
  * - **assets / prompts:** the run's asset loader, and prompt snapshots
@@ -19,7 +20,7 @@
  * before then fails loudly in `context.ts`.
  */
 
-import type { AgentPort, AgentRunOpts, AssetLoader, ExecutorConfig, LoggerPort, WorkflowStateStore } from "lastlight-workflow-engine";
+import type { AgentPort, AgentRunOpts, AssetLoader, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import type { Json, SandboxSessionPort, WorkflowDefinition, WorkflowServices } from "lastlight-workflow-engine/durable";
 import { executeAgent, executeCommand } from "../../engine/agent-executor.js";
 import type { SandboxFactory } from "../../sandbox/sandbox.js";
@@ -28,6 +29,7 @@ import { logger } from "../../logging/logger.js";
 import { durableGitAccess } from "./git-access.js";
 import { blobCodec, redaction } from "./middleware.js";
 import { promptSnapshots } from "./prompts.js";
+import { executionsProjection, type ProjectionStore } from "./projection.js";
 import { sandboxSessionPort } from "./sessions.js";
 
 export interface WorkflowServicesDeps {
@@ -37,8 +39,11 @@ export interface WorkflowServicesDeps {
   assets: AssetLoader;
   /** Run state store for prompt snapshots. Absent ⇒ prompts are read live. */
   blobs?: BlobStore;
-  /** The executions ledger, for a session's usage row. */
-  store?: Pick<WorkflowStateStore, "executions">;
+  /**
+   * The state store: the `executions` projection (one row per turn or command
+   * a step ran, `projection.ts`) and a session's usage row. Absent ⇒ neither.
+   */
+  store?: ProjectionStore;
   /** Test seam: replaces the executor (both agent turns and commands). */
   agent?: AgentPort;
   /** Test seam: a FakeSandbox factory for the executor and the sessions. */
@@ -80,13 +85,24 @@ export function createWorkflowServices(
         }
       : opts;
 
+  const log = deps.log ?? logger("durable");
+  const projection = deps.store
+    ? executionsProjection({ store: deps.store, runId: run.runId, workflowName: def.name, log })
+    : undefined;
+  const exec = projection ? projection.port(base) : base;
+
   const sessionPort = sandboxSessionPort({ workflowName: def.name, store: deps.store, sandboxFactory: deps.sandboxFactory });
-  const sessions: SandboxSessionPort = { open: (req) => sessionPort.open({ ...req, opts: withAccess(req.opts) }) };
+  const sessions: SandboxSessionPort = {
+    open: async (req) => {
+      const handle = await sessionPort.open({ ...req, opts: withAccess(req.opts) });
+      return projection ? projection.session(handle) : handle;
+    },
+  };
 
   return {
     agent: {
-      runAgent: (prompt, config, opts) => base.runAgent(prompt, config, withAccess(opts)),
-      runCommand: (spec, config, opts) => base.runCommand(spec, config, withAccess(opts)),
+      runAgent: (prompt, config, opts) => exec.runAgent(prompt, config, withAccess(opts)),
+      runCommand: (spec, config, opts) => exec.runCommand(spec, config, withAccess(opts)),
     },
     assets: deps.assets,
     ...(deps.blobs ? { prompts: promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) } : {}),
@@ -94,7 +110,7 @@ export function createWorkflowServices(
     // Redaction ahead of the codec, so the codec only writes redacted values
     // (decision 22). Without a BlobStore, outputs stay inline in the engine.
     middleware: deps.blobs ? [redaction(), blobCodec(deps.blobs, run.runId)] : [redaction()],
-    log: deps.log ?? logger("durable"),
+    log,
     baseConfig: () => ({
       ...deps.config,
       telemetry: { ...deps.config.telemetry, workflowName: def.name },

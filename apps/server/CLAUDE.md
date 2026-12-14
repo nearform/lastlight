@@ -321,7 +321,9 @@ src/
                         run keyed on its workflow_runs id, options frozen
                         at start), services.ts (core's WorkflowServices per
                         run), git-access.ts, sessions.ts, prompts.ts
-                        (prompt snapshots in the BlobStore).
+                        (prompt snapshots in the BlobStore), projection.ts
+                        (the executions rows), middleware.ts (redaction +
+                        the blob codec).
     handlers/           App-registered phase types, injected on
                         `EnginePorts.handlers` so the runtime-agnostic
                         engine needs no knowledge of GitHub or sandboxes:
