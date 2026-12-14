@@ -722,6 +722,9 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
         .digest("hex")
     : undefined;
   const repoConfigEtag = repoConfigTreeSha ? `W/"${repoConfigTreeSha}"` : undefined;
+  /** A seeded file's blob sha (content identity, like git's). */
+  const repoConfigBlobSha = (f: RepoConfigTreeFile): string =>
+    createHash("sha1").update(`${f.path}\0`).update(f.content).digest("hex");
   let repoConfigFetches = 0;
 
   async function fetchRepoConfigTree(
@@ -1120,13 +1123,31 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
       }
     }
 
-    // The root tree the REAL `GitHubClient.fetchRepoConfigTree` reads to find a
-    // `.lastlight/` subtree. Served empty: a server booted against this fake
-    // reads "no repo layer" the way a repo without one answers. (The evals
-    // inject `fetchRepoConfigTree` itself instead — see the file header.)
-    if (method === "GET" && new RegExp(`^${escapeRe(repoBase)}/git/trees/[^/]+$`).test(path)) {
-      json(200, { sha: "0".repeat(40), tree: [], truncated: false });
+    // The trees and blobs the REAL `GitHubClient.fetchRepoConfigTree` reads
+    // (a server booted against this fake, e.g. core's e2e harness; the evals
+    // inject `fetchRepoConfigTree` itself instead — see the file header). The
+    // root tree names a `.lastlight/` subtree only when `repoConfig` was
+    // seeded, so an unseeded fake still reads as "no repo layer"; the subtree
+    // (always fetched recursively) lists the seeded files, each a blob.
+    if (method === "GET" && repoConfigTreeSha && path === `${repoBase}/git/trees/${repoConfigTreeSha}`) {
+      json(200, {
+        sha: repoConfigTreeSha,
+        tree: repoConfigFiles.map((f) => ({ path: f.path, mode: f.mode, type: "blob", size: f.size, sha: repoConfigBlobSha(f) })),
+        truncated: false,
+      });
       return true;
+    }
+    if (method === "GET" && new RegExp(`^${escapeRe(repoBase)}/git/trees/[^/]+$`).test(path)) {
+      const tree = repoConfigTreeSha ? [{ path: ".lastlight", mode: "040000", type: "tree", sha: repoConfigTreeSha }] : [];
+      json(200, { sha: "0".repeat(40), tree, truncated: false });
+      return true;
+    }
+    if (method === "GET" && repoConfigTreeSha && path.startsWith(`${repoBase}/git/blobs/`)) {
+      const file = repoConfigFiles.find((f) => repoConfigBlobSha(f) === path.slice(`${repoBase}/git/blobs/`.length));
+      if (file) {
+        json(200, { sha: repoConfigBlobSha(file), size: file.size, encoding: "base64", content: file.content.toString("base64") });
+        return true;
+      }
     }
 
     // ── Check runs + commit statuses (the `last-light/review` check) ────

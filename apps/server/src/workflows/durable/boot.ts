@@ -85,6 +85,12 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     loadPromptTemplate: (p: string) => loadPromptTemplate(p),
     resolveSkillPaths: (names: readonly string[]) => resolveSkillPaths(names),
   };
+  // A workflow's own messages (`ctx.notify`), on the dispatch delivery rules (see notify.ts).
+  const postMessage = durableRunPoster(deps.transport, log, "dispatch");
+  const notify = async (runId: string, message: string): Promise<void> => {
+    const run = await db.runs.getRun(runId);
+    if (run) await postMessage(run, message);
+  };
   // Late-bound: the bridge needs the runtime, the runtime's services need the bridge.
   let bridge!: DurableBridge;
   const runtime = new DurableRuntime(
@@ -112,6 +118,7 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
         run,
       ),
       ...bridge.services(),
+      notify,
     }),
     { store: db, onExecutionEnd: (e) => bridge.onExecutionEnd(e) },
   );

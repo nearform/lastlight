@@ -47,6 +47,7 @@ import {
 import { startServer, type ServerHandle } from "#src/server.js";
 import type { StateDb, WorkflowRun } from "#src/state/db.js";
 import { resetRuntimeConfigForTests } from "#src/config/config.js";
+import { resetRepoConfigForTests } from "#src/config/repo-config.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -249,6 +250,10 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
   const repo = opts.repo ?? "widgets";
   const fullName = `${owner}/${repo}`;
   const root = mkdtempSync(join(tmpdir(), `lastlight-e2e-${opts.scenario}-`));
+  // The repo-config layer cache is process-wide (its TTL entries name an
+  // unpacked tree under a state dir): every harness is a fresh deployment, so
+  // a previous scenario's layer, and its now-deleted tree, must not carry over.
+  resetRepoConfigForTests();
   const savedEnv = new Map<string, string | undefined>(ENV_KEYS.map((k) => [k, process.env[k]]));
 
   // ── git: a bare remote + the URL rewrite every git process will read ────

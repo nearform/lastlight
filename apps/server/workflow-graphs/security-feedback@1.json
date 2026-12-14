@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "workflows": [
+    {
+      "name": "security-feedback",
+      "version": "1",
+      "file": "src/workflows/durable/workflows/security-feedback.ts",
+      "span": {
+        "file": "src/workflows/durable/workflows/security-feedback.ts",
+        "line": 49,
+        "column": 27,
+        "endLine": 57,
+        "endColumn": 3
+      },
+      "graph": {
+        "nodes": [
+          {
+            "id": "n1",
+            "type": "start",
+            "label": "security-feedback",
+            "span": {
+              "file": "src/workflows/durable/workflows/security-feedback.ts",
+              "line": 56,
+              "column": 8,
+              "endLine": 56,
+              "endColumn": 25
+            }
+          },
+          {
+            "id": "n2",
+            "type": "step",
+            "kind": "agent",
+            "label": "feedback",
+            "name": {
+              "type": "literal",
+              "text": "feedback",
+              "patterns": [
+                "feedback"
+              ]
+            },
+            "callee": "ctx.agent",
+            "span": {
+              "file": "src/workflows/durable/workflows/security-feedback.ts",
+              "line": 39,
+              "column": 26,
+              "endLine": 44,
+              "endColumn": 5
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n3",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/security-feedback.ts",
+              "line": 45,
+              "column": 7,
+              "endLine": 45,
+              "endColumn": 24
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n4",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/security-feedback.ts",
+              "line": 56,
+              "column": 17,
+              "endLine": 56,
+              "endColumn": 25
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": "n1",
+            "to": "n2",
+            "kind": "next"
+          },
+          {
+            "from": "n2",
+            "to": "n3",
+            "kind": "next"
+          },
+          {
+            "from": "n3",
+            "to": "n4",
+            "kind": "branch",
+            "label": "!feedback.success"
+          },
+          {
+            "from": "n3",
+            "to": "n4",
+            "kind": "branch",
+            "label": "feedback.success"
+          }
+        ],
+        "subgraphs": [
+          {
+            "id": "s1",
+            "kind": "call",
+            "label": "run()",
+            "span": {
+              "file": "src/workflows/durable/workflows/security-feedback.ts",
+              "line": 56,
+              "column": 17,
+              "endLine": 56,
+              "endColumn": 25
+            },
+            "definition": {
+              "file": "src/workflows/durable/workflows/security-feedback.ts",
+              "line": 38,
+              "column": 1,
+              "endLine": 47,
+              "endColumn": 2
+            }
+          }
+        ]
+      },
+      "stats": {
+        "nodes": 4,
+        "edges": 4,
+        "steps": 1,
+        "opaque": 0,
+        "opaqueNames": 0
+      }
+    }
+  ],
+  "diagnostics": []
+}

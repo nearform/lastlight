@@ -1,0 +1,27 @@
+{
+  "scenario": "issue-comment",
+  "runs": [
+    {
+      "workflow": "issue-comment",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "issue-comment:respond",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "respond",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/comments/:id/reactions",
+    "POST /repos/acme/widgets/issues/7/comments"
+  ]
+}

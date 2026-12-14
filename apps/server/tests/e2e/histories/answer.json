@@ -1,0 +1,33 @@
+{
+  "scenario": "answer",
+  "runs": [
+    {
+      "workflow": "answer",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "answer:answer",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "phase_0",
+          "success": true
+        },
+        {
+          "phase": "answer",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/9/reactions",
+    "POST /repos/acme/widgets/issues/9/comments",
+    "POST /repos/acme/widgets/issues/9/labels",
+    "POST /repos/acme/widgets/issues/9/comments"
+  ]
+}

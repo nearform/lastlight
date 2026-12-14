@@ -226,6 +226,14 @@ export class DurableBridge {
     await this.db.runs.finishRun(runId, rowStatus, message ? { error: message } : {});
     const run = await this.db.runs.getRun(runId);
     recordWorkflowRunEnd({ "workflow.name": run?.workflowName, "workflow.engine": DURABLE_ENGINE, status: rowStatus });
+    // A run started from a chat message gets the dispatcher's closing line, as
+    // a YAML one does from `handleMessageDispatch` (a durable dispatch returns
+    // `queued`, so the dispatcher never posts it).
+    if (run && rowStatus !== "cancelled" && (run.context as { replyOnFinish?: unknown } | undefined)?.replyOnFinish === true) {
+      const line =
+        rowStatus === "succeeded" ? `*${run.workflowName}* completed.` : `*${run.workflowName}* failed${message ? `: ${message}` : ""}.`;
+      this.track(this.post(run, line));
+    }
     this.track(this.kick());
   }
 

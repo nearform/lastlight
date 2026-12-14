@@ -670,8 +670,22 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           owner: owner || undefined,
           repo: repo || undefined,
           issueNumber,
-          // `owner` + BARE `repo`, as a step's git access reads them.
-          vars: JSON.parse(JSON.stringify({ ...context, owner, repo, taskId })) as Record<string, never>,
+          // `owner` + BARE `repo`, as a step's git access reads them, plus the
+          // template names the YAML path gives the same fields
+          // (`SimpleWorkflowRequest`: `issueTitle`, `issueBody`, `issueLabels`),
+          // so a port's prompt renders what its YAML prompt rendered.
+          vars: JSON.parse(
+            JSON.stringify({
+              ...context,
+              owner,
+              repo,
+              taskId,
+              issueTitle:
+                typeof context.title === "string" ? context.title : typeof context.issueTitle === "string" ? context.issueTitle : "",
+              issueBody: typeof context.body === "string" ? context.body : typeof context.issueBody === "string" ? context.issueBody : "",
+              ...(Array.isArray(context.labels) ? { issueLabels: context.labels } : {}),
+            }),
+          ) as Record<string, never>,
           optionLayers: configLayer ? [configLayer] : [],
           context: {
             taskId,
@@ -679,6 +693,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             ...(context.threadId ? { threadId: context.threadId } : {}),
             ...(context.sender ? { sender: context.sender } : {}),
             ...(context.issueTitle ? { issueTitle: context.issueTitle } : {}),
+            // Started from a chat message: the bridge posts the dispatcher's
+            // closing line when the run finishes (see `DurableBridge.finish`).
+            ...(context._triggerType === "chat" ? { replyOnFinish: true } : {}),
             // The repo layer this run was configured from, in the persisted
             // form the YAML row records (`repoConfigRunRecord`): its tree sha
             // is what every execution restores the run's assets from.

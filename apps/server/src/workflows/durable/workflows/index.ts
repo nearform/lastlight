@@ -6,7 +6,13 @@
 
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { DurableConfigView } from "./config-view.js";
+import * as answer from "./answer.js";
+import * as issueComment from "./issue-comment.js";
 import * as issueTriage from "./issue-triage.js";
+import * as prComment from "./pr-comment.js";
+import * as repoHealth from "./repo-health.js";
+import * as securityFeedback from "./security-feedback.js";
+import * as securityReview from "./security-review.js";
 
 interface Port {
   definition: WorkflowDefinition;
@@ -14,7 +20,15 @@ interface Port {
   configLayer(cfg: DurableConfigView): Record<string, unknown>;
 }
 
-const PORTS: readonly Port[] = [issueTriage as Port];
+const PORTS: readonly Port[] = [
+  answer,
+  issueComment,
+  issueTriage,
+  prComment,
+  repoHealth,
+  securityFeedback,
+  securityReview,
+] as Port[];
 
 /** Every built-in port's definition. */
 export const builtInDurableWorkflows: readonly WorkflowDefinition[] = PORTS.map((p) => p.definition);
