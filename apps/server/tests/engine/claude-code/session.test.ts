@@ -266,7 +266,9 @@ describe("runClaudeCodeSession", () => {
     expect(outcome).toMatchObject({ kind: "failed", reason: "timeout" });
     expect(port.clock).toBeGreaterThanOrEqual(120_000);
     expect(port.clock).toBeLessThan(130_000);
-  });
+    // CPU-bound (a fake clock driven over 10k lines): past vitest's 5 s
+    // default under a loaded full-suite run.
+  }, 30_000);
 
   it("fails exited when the session ends without the marker", async () => {
     const port = new FakePort();
