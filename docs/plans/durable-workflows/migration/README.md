@@ -24,7 +24,7 @@ Fixed constraints:
 |---|---|---|---|---|
 | 0. Building blocks | [`phase-0-building-blocks.md`](phase-0-building-blocks.md) | No (except the pg pool fix) | — | openworkflow-graph published (**done**, 0.1.1); scripted provider and e2e harness merged; docs merged |
 | 1. Dormant foundation | [`phase-1-foundation.md`](phase-1-foundation.md) | Only additive schema, released normally | Phase 0 exit; schema-touching in-flight PRs landed or rebased (see below) | Durable runtime runs every Spike A–E scenario as real tests on SQLite, PGlite and Postgres |
-| 2. Dormant ports | [`phase-2-ports.md`](phase-2-ports.md) | No | Phase 1 exit; #497 merged or parked | All 15 workflows ported, graph gate green, must-pass e2e green on the durable engine |
+| 2. Dormant ports | [`phase-2-ports.md`](phase-2-ports.md) | No | Phase 1 exit; #497 merged or parked | All 16 workflows ported, graph gate green, must-pass e2e green on the durable engine |
 | 3. Cut-over PR | [`phase-3-cut-over.md`](phase-3-cut-over.md) | **Yes: everything** | Phase 2 exit; landing criteria met | Merged after the rollback rehearsal |
 | 4. Rehearse and roll out | [`phase-4-rollout.md`](phase-4-rollout.md) | Yes | Cut-over PR approved | the canary host healthy through the soak, then the other hosts deployed |
 | 5. The release after | [`phase-5-after.md`](phase-5-after.md) | Yes, small | Phase 4 exit | YAML schema dropped; follow-ups filed |
@@ -71,8 +71,8 @@ Re-check this table at every phase gate. New PRs touching the areas above go int
 |---|---|---|
 | 0 | Exit gate met (2026-12-13) | Items 1, 3 (#543), 4 (#544), 5 (#542) and 6 (#546) done. Item 2 posted (openworkflowdev/openworkflow#1088), waiting on the maintainer; it may run alongside Phase 1. |
 | 1 | Done (2026-12-14) | PR 0 (storage foundation) #547, PR 1 (schema and store) #550, PR 2 (durable API) #549, PR 3 (runtime in core) slice 1 #554 and slices 2a–5 plus every Spike A–E scenario as a real test #555. The runtime is in core and dormant behind `durable.enabled` (default off), with no durable workflows registered. Build log and decisions in `phase-1-foundation.md`. |
-| 2 | Next | Start with issue-triage; read "Carried over from Phase 1" and "Starting a session" in `phase-2-ports.md` first. |
-| 3 | Not started | |
+| 2 | Built (2026-12-14), to merge as ONE PR | All 16 ports on `feat/durable-phase-2` (26 commits over `be5ea069`), every CI leg green locally. Status against the exit gate and the slice log in `phase-2-ports.md`; the only open exit item is the merge itself. |
+| 3 | Next (after the Phase 2 PR merges) | Start at `phase-3-cut-over.md` → "Starting a session". The window is the user's call (late December is a poor window). |
 | 4 | Not started | |
 | 5 | Not started | |
 | 6 | Not started | Added to the plan 2026-12-13: overlays must be able to add and adjust workflows again after the cut-over. |
