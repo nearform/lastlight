@@ -232,6 +232,9 @@ for (const twin of twins("slack-explore", explore)) {
 
       // Wait for the run's last Slack messages before reading the thread.
       await until(h, "the publish result in the thread", () => thread().some((m) => m.text.includes("Spec published")));
+      // The closing line is the LAST message: on YAML the resume that finished the
+      // run posts it after the row is already `succeeded`, so wait for it too.
+      await until(h, "the closing line in the thread", () => thread().some((m) => m.text === "*explore* completed."));
       const history = await h.recordHistory();
       expect(history.runs[0]!.approvals).toEqual([{ gate: "socratic_iter_1", status: "approved" }]);
       // The checklist: one message, edited in place, its steps all done.
