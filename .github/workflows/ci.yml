@@ -58,6 +58,20 @@ jobs:
       - name: Lint, typecheck, test, build
         run: pnpm turbo run lint typecheck test build
 
+      # #435 decision 21: the durable ports' graphs are the compatibility
+      # contract. Diff each port's graph against the one committed on the PR's
+      # base for the same version: a step removed (or retyped) where a parked
+      # run could have recorded it fails, with the fix in the message; a step
+      # added or the flow changed before a park point warns. The report (with
+      # before/after Mermaid only on a warn or fail) goes to the job summary.
+      # Drift between source and the committed graphs is checked by the test
+      # suite above (tests/workflows/durable/graphs.test.ts).
+      - name: Workflow graph compatibility
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          pnpm --filter lastlight-core graphs:check --base "origin/${{ github.base_ref }}" --summary "$GITHUB_STEP_SUMMARY"
+
   # The state suite a second time, over a REAL Postgres server — the one thing
   # the default job cannot cover. Its PGlite leg proves the dialect but parses
   # int8 itself, runs on a single connection, and never produces a
@@ -109,6 +123,14 @@ jobs:
           PG_INTEGRATION: "1"
           PG_TEST_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: pnpm --filter lastlight-core exec vitest run tests/state/db.pg-server.test.ts
+
+      # The durable engine (#435) on the third leg: OpenWorkflow against a real
+      # server, where the database clock is not this process's clock.
+      - name: Durable engine against real Postgres
+        env:
+          PG_INTEGRATION: "1"
+          PG_TEST_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: pnpm --filter lastlight-core exec vitest run tests/workflows/durable/engine.test.ts tests/workflows/durable/engine.conformance.test.ts
 
       # The S3 BlobStore adapter against a real S3-compatible server. SeaweedFS
       # rather than MinIO: MinIO no longer publishes pullable images. Started

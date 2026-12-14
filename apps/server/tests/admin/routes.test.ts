@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
 import { mountAdmin } from "#src/admin/index.js";
+import { createToken } from "#src/admin/auth.js";
+import { JiraHealth } from "#src/engine/jira/health.js";
 import { BuildAssetStore } from "#src/state/build-assets.js";
-import type { StateDb } from "#src/state/db.js";
+import { registerRunEngine, resetRunEnginesForTest, type StateDb } from "#src/state/db.js";
 import type { SessionReader } from "#src/admin/sessions.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import {
@@ -1323,6 +1325,30 @@ describe("POST /approvals/:id/respond", () => {
     expect(((await res.json()) as { resume?: string }).resume).toBe("error");
   });
 
+  it("a durable run's decision goes to its engine; the outcome reflects where the run is (#555 review)", async () => {
+    registerRunEngine("durable");
+    try {
+      const cases = [
+        // Parked: re-queued, and admitted at once or left waiting for a slot.
+        { status: "paused", requeued: true, resumed: true, resume: "resumed" },
+        { status: "paused", requeued: true, resumed: false, resume: "queued" },
+        // Not parked yet: the run reads the decision before it parks, so it continues.
+        { status: "running", requeued: false, resume: "resumed" },
+        { status: "failed", requeued: false, resume: "inactive" },
+      ] as const;
+      for (const c of cases) {
+        const { db } = makeApprovalDb({ run: { id: "run-1", workflowName: "gated", triggerId: "o/r#3", issueNumber: 3, engine: "durable", status: c.status } });
+        const decide = vi.fn(async () => ({ requeued: c.requeued, ...("resumed" in c ? { resumed: c.resumed } : {}) }));
+        const res = await respond(db, "appr-1", { decision: "approved" }, { durable: { engine: "durable", decide, reply: vi.fn() } });
+        expect(res.status).toBe(200);
+        expect(await res.json(), c.status).toEqual({ status: "approved", resume: c.resume });
+        expect(decide).toHaveBeenCalledWith("appr-1", true, "admin", undefined);
+      }
+    } finally {
+      resetRunEnginesForTest();
+    }
+  });
+
   it("hands a Slack-keyed run with no issueNumber to resumeWorkflow (regression for #518)", async () => {
     // The dashboard approval path must resume a Slack-thread run, not drop it
     // for lacking an issueNumber. The route hands it to resumeWorkflow, which
@@ -1680,6 +1706,27 @@ describe("artifacts endpoints (server-mode build assets)", () => {
     const a = createAdminRoutes(db, mockSessions, mockSessions, makeConfig({ adminPassword: "" }));
     const keys = await request(a, "/artifacts?repo=acme/widget");
     expect(await keys.json()).toEqual({ keys: [], total: 0 });
+  });
+});
+
+describe("unauthenticated routes are exactly the ones meant to be (auth enabled)", () => {
+  const app = () => {
+    const a = new Hono();
+    mountAdmin(a, mockDb, makeConfig({ adminPassword: "secret", jiraHealth: new JiraHealth() }));
+    return a;
+  };
+  const get = (a: Hono, path: string, token?: string) =>
+    a.fetch(new Request(`http://localhost${path}`, token ? { headers: { authorization: `Bearer ${token}` } } : {}));
+
+  it("the liveness check needs no token", async () => {
+    expect((await get(app(), "/admin/api/health")).status).toBe(200);
+  });
+
+  it("another route ending in /health still needs one", async () => {
+    // Regression: a suffix match let /admin/api/jira/health through unauthenticated.
+    const a = app();
+    expect((await get(a, "/admin/api/jira/health")).status).toBe(401);
+    expect((await get(a, "/admin/api/jira/health", createToken("test-secret"))).status).toBe(200);
   });
 });
 

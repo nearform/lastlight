@@ -1,0 +1,43 @@
+{
+  "scenario": "jira-answer",
+  "runs": [
+    {
+      "workflow": "answer",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "answer:answer",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "phase_0",
+          "success": true
+        },
+        {
+          "phase": "answer",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [],
+  "jira": [
+    {
+      "key": "KAN-2",
+      "comments": [
+        {
+          "from": "bot",
+          "markdown": "Researching and drafting an answer..."
+        },
+        {
+          "from": "bot",
+          "markdown": "The login service depends on `openid-client` (see `package.json`)."
+        }
+      ]
+    }
+  ]
+}

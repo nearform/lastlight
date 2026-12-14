@@ -54,6 +54,12 @@ export interface RunOnceDeps {
   sink: EmitterSink;
   /** Called with human-readable warning text. Default: no-op. */
   onWarn?: (message: string) => void;
+  /**
+   * Stops the run when it aborts: the session is aborted, so the loop ends
+   * with a normal terminal `agent_end` and the run returns. Already aborted
+   * when the prompt would start ⇒ the prompt is never sent.
+   */
+  signal?: AbortSignal;
 }
 
 export type RunOnceExitCode = 0 | 1 | 2;
@@ -519,7 +525,13 @@ export async function runOnce(
     await emitter.drain();
   });
 
+  // The caller's abort stops the loop the same way the step cap does: the
+  // session is aborted and Pi ends with a normal agent_end. A signal that is
+  // already aborted means the prompt is never sent at all.
+  const onAbort = () => void session.abort().catch(() => undefined);
   try {
+    if (deps.signal?.aborted) throw new Error("run aborted before the prompt was sent");
+    deps.signal?.addEventListener("abort", onAbort, { once: true });
     await session.prompt(prompt, { expandPromptTemplates: false });
   } catch (err) {
     emitter.event({
@@ -528,6 +540,7 @@ export async function runOnce(
     });
     unsubscribe();
     unsubscribeBackpressure();
+    deps.signal?.removeEventListener("abort", onAbort);
     telemetry.recordFatal(err as Error);
     await telemetry.shutdown();
     session.dispose();
@@ -587,6 +600,7 @@ export async function runOnce(
 
   unsubscribe();
   unsubscribeBackpressure();
+  deps.signal?.removeEventListener("abort", onAbort);
   await telemetry.shutdown();
   session.dispose();
   await sandbox.close();

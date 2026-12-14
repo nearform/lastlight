@@ -1,0 +1,22 @@
+kind: comment
+name: ticket-comment
+git_access: read
+description: |
+  Reply to a mention on a Jira ticket that asks or discusses (#501 plan §10a):
+  the `issue-comment` skill, with the ticket as its subject.
+
+  The harness posts the agent's final message (`commentReply`) as one comment on
+  the ticket, as `issue-comment` does on a GitHub issue. Read-only GitHub access:
+  a Jira mention can't close, label or edit anything on GitHub, so the skill's
+  GitHub actions are out of reach, not merely discouraged. A failed run posts a
+  short note.
+
+phases:
+  - name: respond
+    label: Respond
+    skill: issue-comment
+    model: "{{models.comment}}"
+    output_var: commentReply
+    messages:
+      on_success: "{{commentReply}}"
+      on_failure: "I couldn't put together a reply — see the logs for details."

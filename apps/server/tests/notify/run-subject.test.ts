@@ -8,6 +8,7 @@ const NONE: SubjectFields = {
   triggerId: undefined,
   channelId: undefined,
   threadId: undefined,
+  jira: undefined,
 };
 const THREAD = { channelId: "C1", threadId: "111.222" };
 
@@ -20,6 +21,12 @@ describe("runSubject — what the context identifies", () => {
     expect(runSubject({ ...NONE, issueNumber: 42, triggerId: "acme/widgets#42" })).toEqual({
       github: { owner: "acme", repo: "widgets", number: 42 },
     });
+  });
+
+  it("a PR dispatched by its PR number alone (a PR is its own issue number)", () => {
+    expect(runSubject({ ...NONE, prNumber: 8 }).github).toEqual({ owner: "acme", repo: "widgets", number: 8 });
+    expect(runSubject({ ...NONE, issueNumber: 42, prNumber: 8 }).github?.number).toBe(42);
+    expect(runSubject({ ...NONE, prNumber: "8" }).github).toBeUndefined();
   });
 
   it("keeps a number of 0 as given (the resolver decides what it's good for)", () => {
@@ -51,6 +58,40 @@ describe("runSubject — what the context identifies", () => {
       github: { owner: "acme", repo: "widgets", number: 42 },
       slackThread: { channel: "C1", thread: "111.222", viaSlackTrigger: true },
     });
+  });
+
+  it("a Jira ticket, from a jira:{site}:{KEY} trigger id", () => {
+    expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net:KAN-12" })).toEqual({
+      jira: { site: "acme.atlassian.net", key: "KAN-12" },
+    });
+  });
+
+  it("a Jira ticket's comment thread, from the run's jira handle", () => {
+    const jira = { key: "KAN-12", url: "https://acme.atlassian.net/browse/KAN-12", commentId: "105", threadRootId: "100" };
+    expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net:KAN-12", jira }).jira).toEqual({
+      site: "acme.atlassian.net",
+      key: "KAN-12",
+      threadRootId: "100",
+    });
+    // No thread without a jira: trigger id, and none from a handle without one.
+    expect(runSubject({ ...NONE, jira }).jira).toBeUndefined();
+    expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net:KAN-12", jira: { key: "KAN-12" } }).jira).toEqual({
+      site: "acme.atlassian.net",
+      key: "KAN-12",
+    });
+  });
+
+  it("a Jira ticket on a site with a port", () => {
+    expect(runSubject({ ...NONE, triggerId: "jira:127.0.0.1:8080:KAN-12" }).jira).toEqual({
+      site: "127.0.0.1:8080",
+      key: "KAN-12",
+    });
+  });
+
+  it("no Jira ticket for a malformed jira: trigger id", () => {
+    expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net" }).jira).toBeUndefined();
+    expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net:kan-12" }).jira).toBeUndefined();
+    expect(runSubject({ ...NONE, triggerId: "jira:a:b:KAN-12" }).jira).toBeUndefined();
   });
 
   it("an empty owner/repo when the context has none (a Slack run with no repo)", () => {

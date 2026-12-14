@@ -33,12 +33,13 @@ const MIGRATIONS_FOLDER = fileURLToPath(new URL("../../drizzle/sqlite", import.m
  * with their indexes, the #519 `enqueued_at` admission-clock column, the
  * `harness_settings` table, the #435 durable-workflow columns on
  * `workflow_runs` plus OpenWorkflow's four `ow_*` tables, and the
- * `admitted_at` first-admission column with its backfill. Bump it
+ * `admitted_at` first-admission column with its backfill, and the second
+ * backfill for runs requeued after their first admission. Bump it
  * when one is added — deliberately not derived from the journal, so a migration
  * that fails to record itself shows up here as a diff rather than agreeing with
  * whatever happened.
  */
-const MIGRATION_COUNT = 11;
+const MIGRATION_COUNT = 12;
 
 const LEGACY_SCHEMA = readFileSync(
   fileURLToPath(new URL("./fixtures/legacy-schema.sql", import.meta.url)),
@@ -344,20 +345,28 @@ describe("the Drizzle baseline over a legacy (production-shaped) database", () =
            (id, platform, channel_id, user_id, created_at, last_activity_at)
          VALUES ('sess-1', 'slack', 'C123', 'U456', '2026-08-18T09:00:00Z', '2026-08-18T09:00:00Z')`,
       );
-      for (const [id, status] of [["run-done", "succeeded"], ["run-waiting", "queued"]]) {
+      const ran = JSON.stringify([{ phase: "architect", timestamp: "2026-08-18T09:01:00Z", success: true }]);
+      for (const [id, status, history] of [
+        ["run-done", "succeeded", "[]"],
+        ["run-requeued", "queued", ran],
+        ["run-waiting", "queued", "[]"],
+      ]) {
         await client.execute({
           sql: `INSERT INTO workflow_runs (id, workflow_name, trigger_id, current_phase, phase_history, status, started_at, updated_at)
-                VALUES (?, 'build', 'acme/widgets#7', 'build', '[]', ?, '2026-08-18T09:00:00Z', '2026-08-18T09:00:00Z')`,
-          args: [id, status],
+                VALUES (?, 'build', 'acme/widgets#7', 'build', ?, ?, '2026-08-18T09:00:00Z', '2026-08-18T09:00:00Z')`,
+          args: [id, history, status],
         });
       }
 
       await bootStateLayer(client);
       const firstBoot = await extract(queryOn(client));
-      // admitted_at backfill: a run past the queue was admitted; a queued one not yet.
+      // admitted_at backfill: a run past the queue was admitted, and so was a
+      // queued one with phase history (requeued after it ran); a queued one
+      // with none was never admitted.
       const runs = await client.execute("SELECT id, admitted_at FROM workflow_runs ORDER BY id");
       expect(runs.rows.map((r) => [r.id, r.admitted_at])).toEqual([
         ["run-done", "2026-08-18T09:00:00Z"],
+        ["run-requeued", "2026-08-18T09:00:00Z"],
         ["run-waiting", null],
       ]);
 

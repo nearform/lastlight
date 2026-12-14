@@ -1,0 +1,57 @@
+{
+  "issue-triage port: run > fails a turn that succeeds without the TRIAGE_COMPLETE marker (the YAML's requires_marker)": [
+    [
+      "agent:triage"
+    ]
+  ],
+  "issue-triage port: run > fails on a failed turn, with its error": [
+    [
+      "agent:triage"
+    ]
+  ],
+  "issue-triage port: run > leaves model and variant to the executor when the options are empty": [
+    [
+      "agent:triage"
+    ]
+  ],
+  "issue-triage port: run > parks on a usage limit and resumes the turn under triage:resume:1": [
+    [
+      "agent:triage",
+      "gate:admit:triage:usage-limit:1:park",
+      "gate:admit:triage:usage-limit:1:check",
+      "wait:admit:triage:usage-limit:1",
+      "agent:triage",
+      "gate:admit:triage:usage-limit:1:park",
+      "gate:admit:triage:usage-limit:1:check",
+      "wait:admit:triage:usage-limit:1",
+      "agent:triage:resume:1"
+    ]
+  ],
+  "issue-triage port: run > records only step names its committed graph has a node for (decision 10)": [
+    [
+      "agent:triage"
+    ],
+    [
+      "agent:triage",
+      "gate:admit:triage:usage-limit:1:park",
+      "gate:admit:triage:usage-limit:1:check",
+      "wait:admit:triage:usage-limit:1",
+      "agent:triage",
+      "gate:admit:triage:usage-limit:1:park",
+      "gate:admit:triage:usage-limit:1:check",
+      "wait:admit:triage:usage-limit:1",
+      "agent:triage:resume:1"
+    ]
+  ],
+  "issue-triage port: run > replays a finished run without re-running the turn": [
+    [
+      "agent:triage",
+      "agent:triage"
+    ]
+  ],
+  "issue-triage port: run > runs one triage turn on the issue-triage skill, with an issues-write token, and succeeds on the sign-off": [
+    [
+      "agent:triage"
+    ]
+  ]
+}

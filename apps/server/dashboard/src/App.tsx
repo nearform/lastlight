@@ -16,6 +16,7 @@ import { CronsList } from "./components/CronsList";
 import { LogsPage } from "./components/LogsPage";
 import { ConfigPage } from "./components/ConfigPage";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { JiraHealthBanner } from "./components/JiraHealthBanner";
 // Lazy — the focused approval view embeds the MDXEditor (Lexical + CodeMirror,
 // ~1 MB) in server mode, which would otherwise triple the initial bundle.
 const FocusedApprovalView = lazy(() =>
@@ -312,6 +313,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
         onLogout={onLogout}
       />
       <UpdateBanner />
+      <JiraHealthBanner />
       <div className="flex flex-1 overflow-hidden">
         <nav className="flex flex-col shrink-0 w-14 border-r border-hairline bg-base-200/60 py-2 gap-0.5">
           {(

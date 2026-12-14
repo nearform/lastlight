@@ -1,4 +1,5 @@
 import { EventEmitter } from "events";
+import type { TicketComment } from "../engine/jira/ticket-context.js";
 
 /**
  * Normalized event envelope — the core engine only sees these,
@@ -60,6 +61,12 @@ export interface EventEnvelope {
   labels?: string[];
   /** GitHub author association (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE) */
   authorAssociation?: string;
+  /**
+   * The Jira ticket, on `ticket.*` events. `site` is the host, e.g. `acme.atlassian.net`;
+   * `description` is the ticket's, as markdown (a comment's `body` is the comment);
+   * `comments` are its latest comments, oldest first, without the triggering one.
+   */
+  jira?: JiraTicketHandle;
   /** Original platform payload (for connector-specific logic) */
   raw: unknown;
   /** Reply on the same platform/thread */
@@ -121,7 +128,30 @@ export type EventType =
   | "comment.created"
   | "pr_review.submitted"
   | "pr_review_comment.created"
-  | "message"; // generic message from chat platforms (Slack, Discord)
+  | "message" // generic message from chat platforms (Slack, Discord)
+  /**
+   * Jira (issue #501). Their own types rather than `"message"`, so the
+   * Slack-specific `"message"` branches and the message batcher never catch them.
+   */
+  | "ticket.labeled" // the trigger label was added to a ticket
+  | "ticket.comment"; // a comment that mentions the bot
+
+export interface JiraTicketHandle {
+  site: string;
+  key: string;
+  url: string;
+  accountId: string;
+  commentId?: string;
+  /**
+   * The thread the triggering comment is in — its root comment's id (the
+   * comment itself when it's top-level; Jira threads are one level deep). A
+   * reply to the comment is posted in this thread.
+   */
+  threadRootId?: string;
+  description: string;
+  /** The ticket's latest comments, oldest first, without the triggering one. */
+  comments: TicketComment[];
+}
 
 /**
  * Connector interface — all event sources implement this.

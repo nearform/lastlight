@@ -107,6 +107,44 @@ describe("markdownToAdf", () => {
     });
   });
 
+  it("builds a blockquote from a run of > lines, with paragraphs and lists inside", () => {
+    const doc = markdownToAdf("Before\n> first **line**\n> same paragraph\n>\n> - a\n> - b\nAfter");
+    expect(doc.content.map((b) => b.type)).toEqual(["paragraph", "blockquote", "paragraph"]);
+    expect(doc.content[1]).toEqual({
+      type: "blockquote",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "first " },
+            { type: "text", text: "line", marks: [{ type: "strong" }] },
+            { type: "text", text: " same paragraph" },
+          ],
+        },
+        {
+          type: "bulletList",
+          content: [
+            { type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "a" }] }] },
+            { type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "b" }] }] },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("keeps a blockquote to what ADF allows in one: a heading becomes a paragraph, a nested quote is flattened", () => {
+    // Jira rejects the whole comment over a heading or a quote inside a quote.
+    expect(markdownToAdf("> ## Title\n> > nested").content).toEqual([
+      {
+        type: "blockquote",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Title" }] },
+          { type: "paragraph", content: [{ type: "text", text: "nested" }] },
+        ],
+      },
+    ]);
+  });
+
   it("does not treat underscores as emphasis", () => {
     const para = markdownToAdf("call some_snake_case()").content[0];
     expect(para).toEqual({ type: "paragraph", content: [{ type: "text", text: "call some_snake_case()" }] });
@@ -129,6 +167,8 @@ describe("markdown → ADF → markdown round-trips", () => {
       "```js",
       "const x = 1;",
       "```",
+      "",
+      "> a quoted line",
     ].join("\n");
     expect(adfToMarkdown(markdownToAdf(md))).toBe(md);
   });

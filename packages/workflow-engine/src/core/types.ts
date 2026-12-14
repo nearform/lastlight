@@ -214,6 +214,20 @@ export interface ExecutorConfig {
     phaseName?: string;
     triggerId?: string;
     workflowRunId?: string;
+    /**
+     * A durable step that records its phase-history entry itself
+     * (`AgentStepOptions.deferPhaseRecord`): the executions projection writes
+     * the row but not the phase.
+     */
+    deferPhaseRecord?: boolean;
+    /**
+     * A durable loop's exit check (`BashStepOptions.condition`, the YAML
+     * `generic_loop.until_bash`): the executions projection records whether
+     * the check RAN (`success`) and its verdict as `stop_reason`
+     * (`condition_met` / `condition_not_met`), the command and its output as
+     * `output_text`, and no phase-history entry, as the YAML `_check` row.
+     */
+    conditionCheck?: boolean;
   };
   /**
    * Absolute host paths to skill directories (each containing SKILL.md
@@ -303,6 +317,12 @@ export interface ExecutionResult {
   /** Mapped stop reason ("success" / "error_*" / etc.). */
   stopReason?: string;
   /**
+   * When `stopReason` is `"usage_limit"` (a model provider's usage limit, from
+   * a runtime that reports one): the ISO time the limit resets, if known. The
+   * durable `ctx.agent` parks the run until then (#435, decision 22).
+   */
+  usageLimitResetAt?: string;
+  /**
    * CPU time the sandbox consumed (cgroup `cpu.stat` usage_usec), in seconds.
    * Absent for in-process backends and for a fan-out branch, whose shared
    * container is recorded once on the fan-out's `_sandbox` row instead.
@@ -382,4 +402,31 @@ export interface GitSandboxAccess {
  */
 export type CommandSpec =
   | { kind: "bash"; command: string }
-  | { kind: "script"; script: string; runtime: "js" | "ts" | "python"; name: string };
+  | { kind: "script"; script: string; runtime: "js" | "ts" | "python"; name: string }
+  | ShellFileSpec;
+
+/**
+ * A durable step's shell script FILE (`ctx.bash(name, { script })`, #435): an
+ * asset resolved by logical name (`workflows/scripts/<path>`), never rendered.
+ * The executor stages `source` under `.lastlight-scripts/<name>/` (a
+ * workspace-root sibling of the checkout, never in its git tree), writes each
+ * input file beside it, and runs it with `sh` from the step's usual cwd, with
+ * `env` set on that one command.
+ */
+export interface ShellFileSpec {
+  kind: "file";
+  /** Staging key (the step name, sanitised): `.lastlight-scripts/<name>/`. */
+  name: string;
+  /** The logical script name, e.g. `build/guardrails-gate.sh`. */
+  path: string;
+  /** The script's bytes (the run's snapshot of it). */
+  source: string;
+  /** Parameters, set on this one command. Small values only: they travel as `docker exec -e`. */
+  env?: Record<string, string>;
+  /**
+   * Input files: env var name → content. Each is written beside the script as
+   * `inputs/<NAME>` and the env var is set to its path. An absent entry is no
+   * file and no env var.
+   */
+  inputs?: Record<string, string>;
+}

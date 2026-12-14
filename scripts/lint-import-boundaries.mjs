@@ -53,6 +53,21 @@ const RULE_SETS = {
         message:
           "only src/workflows/durable/engine/ (and the state schema's ow_* tables) may import OpenWorkflow — go through the DurableStep port",
       },
+      {
+        name: "durable-ports-no-live-config",
+        // #435 decision 20: a port's settings are its options, resolved ONCE
+        // at dispatch and frozen in the run input. A port that reads config
+        // itself would resume a parked run under different settings from the
+        // steps it already recorded. `config-view.ts` is the one file that may
+        // name config's TYPES, for the view each port's `configLayer` reads.
+        test: (spec, file) => {
+          const f = file.split("\\").join("/");
+          if (!/apps\/server\/src\/workflows\/durable\/workflows\//.test(f) || f.endsWith("/config-view.ts")) return false;
+          return spec.startsWith(".") && resolve(dirname(file), spec).split("\\").join("/").includes("/apps/server/src/config/");
+        },
+        message:
+          "a durable port must not read config — declare the setting in its options and map it in its configLayer (config-view.ts)",
+      },
     ],
   },
   engine: {

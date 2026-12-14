@@ -23,8 +23,8 @@
  * (resumes enter `runWorkflow` directly, not the fresh-run gate).
  *
  * **The enqueue ack is transient (issue #244).** `simple.ts` posts "…is queued,
- * it'll start automatically when a slot frees" and stashes the comment handle in
- * `scratch.queuedAck.commentId`. Whichever way the run leaves the queue, this
+ * it'll start automatically when a slot frees" and stashes where it landed (a
+ * GitHub or Jira comment) in `scratch.queuedAck`. Whichever way the run leaves the queue, this
  * controller resolves that comment rather than leaving a stale promise behind:
  * admitted → `retractQueuedAck` deletes it; TTL-expired → `postExpiryAck`
  * rewrites it in place to the drop notice.
@@ -34,7 +34,7 @@ import { makeOpSerializer } from "../state/client.js";
 import type { StateDb } from "../state/db.js";
 import type { WorkflowRun } from "../state/workflow-run-store.js";
 import { resumeSimpleRun, resumeTransports, type ResumeOptions } from "./resume.js";
-import { storedGitHubComment } from "../notify/transport-for.js";
+import { noticeActions, readStoredNotice, type StoredNotice } from "../notify/stored-notice.js";
 import { logger } from "../logging/logger.js";
 export { nextNotBefore } from "./usage-wait.js";
 
@@ -60,6 +60,18 @@ export interface AdmissionDeps {
    * promote is a quota probe; the run re-queues if the ResourceQuota is full).
    */
   backpressureMode?: boolean;
+  /**
+   * The durable engine's branch (#435): an admitted `engine: 'durable'` row is
+   * handed here (start its engine run, or deliver the wake it is owed) instead
+   * of being resumed through the YAML runner. Wired at the cut-over, together
+   * with `registerRunEngine("durable")`.
+   */
+  durable?: {
+    engine: string;
+    dispatch(run: WorkflowRun): Promise<void>;
+    /** The durable reconciler and gate-timeout sweep, run before each sweep's admit pass. */
+    sweep?(): Promise<void>;
+  };
 }
 
 export interface AdmissionController {
@@ -130,7 +142,7 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
         retractQueuedAck(admitted, resumeOpts).catch((err: unknown) => {
           log.warn("Failed to retract queued ack", { runId: admitted.id, err });
         });
-        dispatchAdmitted(admitted, resumeOpts);
+        dispatchAdmitted(admitted, resumeOpts, deps.durable);
       }
       // Backpressure mode: promote ONE probe per invocation. In app-count mode,
       // keep filling up to `cap` (the old behavior).
@@ -140,6 +152,9 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
 
   async function sweep(): Promise<void> {
     await expireStaleRuns(db, maxQueueWaitMs, resumeOpts);
+    if (deps.durable?.sweep) {
+      await deps.durable.sweep().catch((err: unknown) => log.error("durable sweep failed", { err }));
+    }
     await admitNext();
   }
 
@@ -163,7 +178,19 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
 }
 
 /** Fire-and-forget: resume a newly admitted run. */
-function dispatchAdmitted(run: WorkflowRun, resumeOpts: ResumeOptions): void {
+function dispatchAdmitted(run: WorkflowRun, resumeOpts: ResumeOptions, durable?: AdmissionDeps["durable"]): void {
+  if (run.engine != null) {
+    if (durable && run.engine === durable.engine) {
+      durable.dispatch(run).catch((err: unknown) => {
+        log.error("durable dispatch failed", { runId: run.id, err });
+      });
+    } else {
+      // Unreachable while ownership and dispatch are registered together; a
+      // YAML resume of a durable row would run it as the wrong engine.
+      log.error("admitted a run whose engine has no dispatch; leaving it", { runId: run.id, engine: run.engine });
+    }
+    return;
+  }
   resumeSimpleRun(run, resumeOpts).catch((err: unknown) => {
     log.error("resumeSimpleRun failed", { runId: run.id, err });
   });
@@ -203,13 +230,17 @@ async function expireStaleRuns(
 }
 
 /**
- * The GitHub comment handle `simple.ts` stashes when it posts the enqueue ack,
- * so a later transition can retract or rewrite that comment (issue #244).
+ * Where the enqueue ack landed (a GitHub or Jira comment), as `simple.ts`
+ * stashes it, so a later transition can retract or rewrite it (issue #244).
  * Absent for Slack-originated runs and for any run whose ack failed to post.
  */
-function queuedAckCommentId(run: WorkflowRun): number | undefined {
-  const ack = (run.scratch?.queuedAck ?? {}) as { commentId?: unknown };
-  return typeof ack.commentId === "number" ? ack.commentId : undefined;
+function queuedNotice(run: WorkflowRun): StoredNotice | undefined {
+  return readStoredNotice(run.scratch?.queuedAck);
+}
+
+/** The queued notice's edit/remove, through the client for the surface it's on. */
+function queuedNoticeActions(notice: StoredNotice, run: WorkflowRun, resumeOpts: ResumeOptions) {
+  return noticeActions(notice, run, { github: resumeOpts.github, jiraClient: resumeOpts.jiraClient });
 }
 
 /**
@@ -226,9 +257,9 @@ function queuedAckCommentId(run: WorkflowRun): number | undefined {
  * Never throws — a failed retract is cosmetic, and the run is already running.
  */
 async function retractQueuedAck(run: WorkflowRun, resumeOpts: ResumeOptions): Promise<void> {
-  const commentId = queuedAckCommentId(run);
-  if (commentId === undefined) return;
-  await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.remove();
+  const notice = queuedNotice(run);
+  if (!notice) return;
+  await queuedNoticeActions(notice, run, resumeOpts)?.remove();
 }
 
 /**
@@ -258,12 +289,12 @@ async function postExpiryAck(
   // A queued notice we left is now false, whatever the trigger: rewrite it in
   // place. (A slack: run queued while Slack was unconfigured left one on
   // GitHub.) A failed edit is logged here so it can't stop the Slack message.
-  const commentId = queuedAckCommentId(run);
-  if (commentId !== undefined) {
+  const notice = queuedNotice(run);
+  if (notice) {
     try {
-      await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.edit(msg);
+      await queuedNoticeActions(notice, run, resumeOpts)?.edit(msg);
     } catch (err: unknown) {
-      log.warn("Failed to rewrite the queued notice", { runId: run.id, commentId, err });
+      log.warn("Failed to rewrite the queued notice", { runId: run.id, notice, err });
     }
   }
 

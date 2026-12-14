@@ -1,0 +1,70 @@
+{
+  "ticket-comment port > an empty reply gets the failure note, not silence": [
+    [
+      "agent:respond",
+      "notify:notify:failure-note"
+    ]
+  ],
+  "ticket-comment port > parks on a usage limit without posting the failure note, and replies once after the resume": [
+    [
+      "agent:respond",
+      "gate:admit:respond:usage-limit:1:park",
+      "gate:admit:respond:usage-limit:1:check",
+      "wait:admit:respond:usage-limit:1",
+      "agent:respond",
+      "gate:admit:respond:usage-limit:1:park",
+      "gate:admit:respond:usage-limit:1:check",
+      "wait:admit:respond:usage-limit:1",
+      "agent:respond:resume:1",
+      "notify:notify:post-reply"
+    ]
+  ],
+  "ticket-comment port > posts one short note when the turn fails": [
+    [
+      "agent:respond",
+      "notify:notify:failure-note"
+    ]
+  ],
+  "ticket-comment port > posts the reply as written, even when it contains template syntax": [
+    [
+      "agent:respond",
+      "notify:notify:post-reply"
+    ]
+  ],
+  "ticket-comment port > records only step names its committed graph has a node for (decision 10)": [
+    [
+      "agent:respond",
+      "notify:notify:post-reply"
+    ],
+    [
+      "agent:respond",
+      "notify:notify:failure-note"
+    ],
+    [
+      "agent:respond",
+      "gate:admit:respond:usage-limit:1:park",
+      "gate:admit:respond:usage-limit:1:check",
+      "wait:admit:respond:usage-limit:1",
+      "agent:respond",
+      "gate:admit:respond:usage-limit:1:park",
+      "gate:admit:respond:usage-limit:1:check",
+      "wait:admit:respond:usage-limit:1",
+      "agent:respond:resume:1",
+      "notify:notify:post-reply"
+    ]
+  ],
+  "ticket-comment port > replays a finished run without re-running the turn or re-posting": [
+    [
+      "agent:respond",
+      "notify:notify:post-reply",
+      "agent:respond",
+      "notify:notify:post-reply"
+    ]
+  ],
+  "ticket-comment port > runs one respond turn on the issue-comment skill with a read-only token, and posts the reply as exactly one message": [
+    [
+      "agent:respond",
+      "notify:notify:post-reply"
+    ]
+  ]
+}

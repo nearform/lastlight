@@ -1,0 +1,7 @@
+{
+  "scenario": "repo-layer-refusal",
+  "runs": [],
+  "github": [
+    "POST /repos/acme/widgets/issues/11/reactions"
+  ]
+}

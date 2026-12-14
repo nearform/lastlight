@@ -782,6 +782,11 @@ const result = await run({
   // unless you do something with the values.
   onEvent: (record) => myShim.writeJsonl(record),
   onWarn: (msg) => myLogger.warn(msg),
+
+  // Optional cancellation. Aborting stops the agent session (a running tool
+  // call is killed and no further model turn starts); run() then resolves
+  // with what was recorded so far. Already aborted ⇒ no model call at all.
+  signal: controller.signal,
 });
 
 if (!result.ok) {
@@ -828,7 +833,7 @@ console.log(result.records.length);      // full event log
 | The same observable stream the CLI produces, captured to a file or proxied to a UI | `run({ ..., onEvent })` |
 | A single object describing the outcome (lastlight's `ExecutionResult` mapping) | `run()` and read `result.finalText`/`result.stats` |
 | Direct control over the sink (e.g. write straight to a writable stream you already have) | `run({ ..., extraSink })` or drop down to `runOnce(config, prompt, { sink, onWarn })` |
-| Cancellation | Not supported yet — kill the host process. Open an issue if you need this. |
+| Cancellation | `run({ ..., signal })` — an `AbortSignal`; aborting ends the session after killing any running tool call |
 
 ### Notes for in-process callers
 

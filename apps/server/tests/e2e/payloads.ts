@@ -109,3 +109,75 @@ export function pullRequest(
     ...extra,
   };
 }
+
+// ── Jira (#501) ────────────────────────────────────────────────────────────
+// Admin-webhook deliveries, shaped like the live Cloud captures in
+// tests/connectors/jira/fixtures.ts: a `comment_created` carries a reduced
+// issue field set and a plain-text comment body (a mention is
+// `[~accountid:<id>]`); a label change arrives as `jira:issue_updated` with a
+// changelog.
+
+export interface JiraActor {
+  accountId: string;
+  displayName?: string;
+}
+
+/** A person's comment on `key`; `commentId` is the id the fake gave it. */
+export function jiraCommentCreated(key: string, comment: { id: string; body: string; author: JiraActor }) {
+  return {
+    timestamp: Date.now(),
+    webhookEvent: "comment_created",
+    comment: {
+      id: comment.id,
+      author: { ...comment.author, accountType: "atlassian" },
+      body: comment.body,
+      created: new Date().toISOString(),
+    },
+    issue: {
+      id: "10001",
+      key,
+      fields: { summary: "", project: { key: key.split("-")[0] }, status: { name: "To Do" } },
+    },
+    eventType: "primaryAction",
+  };
+}
+
+/** `user` added `label` to `key` (the trigger label, for an `answer` run). */
+export function jiraLabelAdded(key: string, label: string, user: JiraActor) {
+  return {
+    timestamp: Date.now(),
+    webhookEvent: "jira:issue_updated",
+    user,
+    issue: { id: "10001", key, fields: { project: { key: key.split("-")[0] } } },
+    changelog: { items: [{ field: "labels", fromString: "", toString: label }] },
+  };
+}
+
+/**
+ * `issue_comment` — `created`, by a maintainer by default. `onPull` marks the
+ * issue as a pull request (GitHub delivers PR conversation comments this way).
+ */
+export function issueComment(
+  r: RepoRef,
+  i: IssueFields,
+  comment: { body: string; author?: string; association?: string; onPull?: boolean },
+): Record<string, unknown> {
+  const author = comment.author ?? "maintainer";
+  return {
+    action: "created",
+    issue: {
+      ...issue(r, i),
+      ...(comment.onPull ? { pull_request: { url: `https://api.github.com/repos/${r.owner}/${r.repo}/pulls/${i.number}` } } : {}),
+    },
+    comment: {
+      id: 9001,
+      body: comment.body,
+      user: user(author),
+      author_association: comment.association ?? "OWNER",
+      html_url: `https://github.com/${r.owner}/${r.repo}/issues/${i.number}#issuecomment-9001`,
+    },
+    repository: repository(r),
+    sender: user(author),
+    installation: { id: FAKE_INSTALLATION_ID },
+  };
+}

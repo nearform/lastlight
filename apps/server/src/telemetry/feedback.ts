@@ -55,9 +55,10 @@ export interface FeedbackSpanInput {
 /**
  * Build the remote parent context for a run's trace, or undefined when we have
  * nothing to attach to. `isRemote` is the honest description: this process did
- * not create that span, it is joining a trace it only knows by id.
+ * not create that span, it is joining a trace it only knows by id. Also the
+ * parent of a durable run's step spans (`workflows/durable/telemetry.ts`).
  */
-function parentContext(parent: FeedbackSpanInput["parent"]): Context | undefined {
+export function parentContext(parent: { traceId?: string; spanId?: string } | undefined): Context | undefined {
   if (!parent?.traceId || !parent.spanId) return undefined;
   return trace.setSpanContext(ROOT_CONTEXT, {
     traceId: parent.traceId,

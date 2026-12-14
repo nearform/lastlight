@@ -45,3 +45,23 @@ describe("runHostCommand", () => {
     expect(r.stdout.trim()).toBe("/");
   });
 });
+
+describe("runHostCommand — abort signal (#435)", () => {
+  it("kills the command's process group when the signal aborts, reporting exit 130", async () => {
+    const controller = new AbortController();
+    const started = Date.now();
+    setTimeout(() => controller.abort(), 100);
+    const r = await runHostCommand("sleep 5; echo done", { env: process.env, timeoutMs: 10_000, signal: controller.signal });
+    expect(r.exitCode).toBe(130);
+    expect(r.timedOut).toBe(false);
+    expect(r.stdout).not.toContain("done");
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+
+  it("an already-aborted signal kills the command at once", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const r = await runHostCommand("sleep 5", { env: process.env, timeoutMs: 10_000, signal: controller.signal });
+    expect(r.exitCode).toBe(130);
+  });
+});

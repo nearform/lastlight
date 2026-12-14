@@ -1,6 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
 import { GitHubTransport } from "#src/notify/transports/github.js";
 import { SlackTransport } from "#src/notify/transports/slack.js";
+import { JiraTransport } from "#src/notify/transports/jira.js";
+import type { JiraClient } from "#src/engine/jira/client.js";
+import { markdownToAdf } from "#src/engine/jira/adf.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
 import type { SlackConnector } from "#src/connectors/slack/connector.js";
 import type { ProgressModel } from "#src/notify/types.js";
@@ -142,5 +145,45 @@ describe("SlackTransport", () => {
 
     expect(sendMessage).not.toHaveBeenCalled();
     expect(updateMessage).toHaveBeenCalledWith("C", "900.1", "edit", undefined);
+  });
+});
+
+describe("JiraTransport", () => {
+  it("note posts one comment on the ticket, in ADF, and returns its id", async () => {
+    const client = { addComment: vi.fn(async () => "10010") } as unknown as JiraClient;
+    expect(await new JiraTransport({ client, key: "KAN-1" }).note("**hi**")).toBe("10010");
+    expect(client.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("**hi**"), { parentId: undefined });
+  });
+
+  it("note replies in the thread it was given", async () => {
+    const client = { addComment: vi.fn(async () => "10010") } as unknown as JiraClient;
+    await new JiraTransport({ client, key: "KAN-1", threadRootId: "10001" }).note("hi");
+    expect(client.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("hi"), { parentId: "10001" });
+  });
+});
+
+describe("notifierHandleSaver (both engines' checklist handle saves)", () => {
+  it("keeps every transport's handle when they save concurrently (each save is a read-modify-write of one record)", async () => {
+    const { notifierHandleSaver } = await import("#src/notify/transport-for.js");
+    let notifier: Record<string, unknown> = {};
+    // A read that copies the record, then yields before returning it: two
+    // unserialized saves both read the empty record before either writes.
+    const db = {
+      runs: {
+        getRun: async () => {
+          const copy = { ...notifier };
+          await new Promise((r) => setTimeout(r, 5));
+          return { scratch: { notifier: copy } };
+        },
+        mergeScratch: async (_id: string, patch: { notifier: Record<string, unknown> }) => {
+          notifier = patch.notifier;
+        },
+      },
+    };
+    const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { save } = notifierHandleSaver(db as never, "run-1", log as never);
+    await Promise.all([save({ githubCommentId: 7 }), save({ slackTs: "1.2", slackChannel: "C1", slackThread: "1.0" })]);
+    expect(notifier).toEqual({ githubCommentId: 7, slackTs: "1.2", slackChannel: "C1", slackThread: "1.0" });
+    expect(log.warn).not.toHaveBeenCalled();
   });
 });

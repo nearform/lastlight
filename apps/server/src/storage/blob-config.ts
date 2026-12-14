@@ -9,6 +9,8 @@
  *     local: { root: null }   # default: <stateDir>/blobs
  *     s3: { bucket, region, endpoint, prefix, forcePathStyle }
  *   retentionDays: 90
+ *   gateTimeoutHours: null    # a durable approval gate left pending this long is rejected
+ *   enabled: false            # run the durable-workflow runtime (#435; off until the cut-over)
  * ```
  *
  * S3 credentials are NOT config: they are env-only (`s3-blob-store.ts`), so
@@ -32,6 +34,18 @@ export interface DurableS3Config {
 export interface DurableConfig {
   blobStore: { adapter: "local"; root: string | null } | ({ adapter: "s3" } & DurableS3Config);
   retentionDays: number;
+  /**
+   * Reject a durable approval gate still pending after this many hours, through
+   * the decision path (the workflow sees `approved: false`). `null`: never, as
+   * a YAML gate never expires.
+   */
+  gateTimeoutHours: number | null;
+  /**
+   * Boot the durable-workflow runtime (#435): the engine worker, admission's
+   * durable branch, the bridge's sweeps. Off by default until the cut-over;
+   * with no durable workflow registered it runs nothing even when on.
+   */
+  enabled: boolean;
 }
 
 export const DEFAULT_RETENTION_DAYS = 90;
@@ -56,9 +70,17 @@ export function normalizeDurableConfig(raw: unknown): DurableConfig {
     throw new Error("durable.retentionDays must be a whole number of days, at least 1");
   }
 
+  const gateRaw = durable.gateTimeoutHours ?? null;
+  if (gateRaw !== null && (typeof gateRaw !== "number" || !(gateRaw > 0))) {
+    throw new Error("durable.gateTimeoutHours must be a positive number of hours, or null");
+  }
+  const enabledRaw = durable.enabled ?? false;
+  if (typeof enabledRaw !== "boolean") throw new Error("durable.enabled must be true or false");
+  const common = { retentionDays: retentionRaw, gateTimeoutHours: gateRaw, enabled: enabledRaw };
+
   if (adapter === "local") {
     const local = isObj(store.local) ? store.local : {};
-    return { blobStore: { adapter: "local", root: optString(local, "root", "durable.blobStore.local") ?? null }, retentionDays: retentionRaw };
+    return { blobStore: { adapter: "local", root: optString(local, "root", "durable.blobStore.local") ?? null }, ...common };
   }
   if (adapter !== "s3") throw new Error("durable.blobStore.adapter must be one of local, s3");
 
@@ -90,7 +112,7 @@ export function normalizeDurableConfig(raw: unknown): DurableConfig {
       prefix: optString(s3, "prefix", path),
       forcePathStyle,
     },
-    retentionDays: retentionRaw,
+    ...common,
   };
 }
 

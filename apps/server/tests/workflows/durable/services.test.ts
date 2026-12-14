@@ -1,0 +1,140 @@
+/**
+ * Core's durable services (#435 Phase 1 PR 3, slice 2b): prompt snapshots,
+ * git access from the definition's policy, the sandbox-session port, and the
+ * skill-bundle key a `:`-separated step name stages into.
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ExecutionFinish, NewExecution } from "lastlight-workflow-engine";
+import { skillBundleKey } from "#src/engine/executors/shared.js";
+import { FakeSandbox } from "#src/sandbox/sandbox.js";
+import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
+import { durableGitAccess } from "#src/workflows/durable/git-access.js";
+import { promptSnapshotKey, promptSnapshots, scriptSnapshotKey, scriptSnapshots } from "#src/workflows/durable/prompts.js";
+import { sandboxSessionPort } from "#src/workflows/durable/sessions.js";
+
+describe("prompt snapshots (decision 20)", () => {
+  it("a run keeps the text it first used; a new run gets the current text", async () => {
+    const store = new MemoryBlobStore();
+    let text = "v1 prompt";
+    const prompts = promptSnapshots(store, () => text);
+    expect(await prompts.load("run-a", "prompts/review.md")).toBe("v1 prompt");
+    text = "v2 prompt"; // a release edits the prompt while run-a is parked
+    expect(await prompts.load("run-a", "prompts/review.md")).toBe("v1 prompt");
+    expect(await prompts.load("run-b", "prompts/review.md")).toBe("v2 prompt");
+  });
+
+  it("stores the snapshot under the run's own prefix, keyed by the logical path", async () => {
+    const store = new MemoryBlobStore();
+    await promptSnapshots(store, () => "x").load("run-a", "prompts/a.md");
+    expect(await store.list("runs/run-a/")).toEqual([`runs/run-a/${promptSnapshotKey("prompts/a.md")}`]);
+  });
+});
+
+describe("script snapshots", () => {
+  it("a parked run keeps the script it first ran, under runs/<runId>/scripts/", async () => {
+    const store = new MemoryBlobStore();
+    let text = "echo v1";
+    const scripts = scriptSnapshots(store, () => text);
+    expect(await scripts.load("run-a", "build/guardrails-gate.sh")).toBe("echo v1");
+    text = "echo v2"; // a release edits the script while run-a is parked
+    expect(await scripts.load("run-a", "build/guardrails-gate.sh")).toBe("echo v1");
+    expect(await scripts.load("run-b", "build/guardrails-gate.sh")).toBe("echo v2");
+    expect(scriptSnapshotKey("build/guardrails-gate.sh")).toMatch(/^scripts\/[0-9a-f]{64}$/);
+    expect(await store.list("runs/run-a/")).toEqual([`runs/run-a/${scriptSnapshotKey("build/guardrails-gate.sh")}`]);
+  });
+});
+
+describe("durableGitAccess", () => {
+  const vars = { owner: "acme", repo: "widgets", prePopulateBranch: "lastlight/7-x", headFetchRef: "", baseBranch: "main" };
+
+  it("derives the access from the definition's policy and the run's vars", () => {
+    expect(
+      durableGitAccess({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, runId: "wr-1", vars }),
+    ).toEqual({
+      owner: "acme",
+      repo: "widgets",
+      profile: "repo-write",
+      allowMcpAppAuth: false,
+      prePopulateBranch: "lastlight/7-x",
+      baseBranch: "main",
+      headFetchRef: undefined,
+      runId: "wr-1",
+      shallow: false,
+      recreateFromBase: true,
+    });
+  });
+
+  it("the step's profile wins, and clone depth follows it", () => {
+    const access = durableGitAccess({
+      policy: { gitAccess: "repo-write", workspace: "per-run" },
+      runId: "wr-1",
+      vars,
+      profile: "read",
+    });
+    expect(access.profile).toBe("read");
+    expect(access.shallow).toBe(true);
+    expect(access.recreateFromBase).toBe(false);
+  });
+});
+
+describe("sandboxSessionPort", () => {
+  let stateDir: string;
+  beforeEach(() => {
+    stateDir = mkdtempSync(join(tmpdir(), "ll-durable-session-"));
+  });
+  afterEach(() => rmSync(stateDir, { recursive: true, force: true }));
+
+  it("passes each turn's signal and timeout through, and records usage against the run on close", async () => {
+    const fake = new FakeSandbox({
+      events: [{ type: "agent_end", messages: [] }],
+      usage: { cpuSeconds: 2, peakMemoryBytes: 1024 },
+    });
+    const rows: Array<{ start: NewExecution; finish?: ExecutionFinish }> = [];
+    const store = {
+      executions: {
+        recordStart: async (row: NewExecution) => void rows.push({ start: row }),
+        recordFinish: async (id: string, finish: ExecutionFinish) => {
+          const row = rows.find((r) => r.start.id === id);
+          if (row) row.finish = finish;
+        },
+      },
+    } as never;
+    const port = sandboxSessionPort({ workflowName: "pr-review", store, sandboxFactory: fake.asFactory() });
+    const config = { sandbox: "none" as const, stateDir, sessionsDir: join(stateDir, "sessions") };
+    const handle = await port.open({ runId: "wr-9", name: "sites", config, opts: { taskId: "t-9" } });
+    const signal = new AbortController().signal;
+    await handle.runAgent("look", config, { signal, timeoutSeconds: 42 });
+    expect(fake.receivedAgentOpts?.signal).toBe(signal);
+    expect(fake.receivedAgentOpts?.timeoutSeconds).toBe(42);
+    await handle.close();
+    expect(fake.disposed).toBe(true);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].start).toMatchObject({ skill: "pr-review:sites:sandbox", workflowRunId: "wr-9", triggerId: "wr-9" });
+    expect(rows[0].finish).toMatchObject({ success: true, stopReason: "resource_usage", cpuSeconds: 2 });
+  });
+
+  it("a provision failure rejects the open", async () => {
+    const fake = new FakeSandbox({ throwOnProvision: "no docker" });
+    const port = sandboxSessionPort({ workflowName: "w", sandboxFactory: fake.asFactory() });
+    await expect(
+      port.open({ runId: "wr-1", name: "s", config: { sandbox: "none", stateDir }, opts: {} }),
+    ).rejects.toThrow(/no docker/);
+  });
+});
+
+describe("skillBundleKey", () => {
+  const key = (phaseName: string) => skillBundleKey({ telemetry: { phaseName } });
+
+  it("keeps a YAML phase name exactly", () => {
+    expect(key("reviewer_fix_1")).toBe("reviewer_fix_1");
+    expect(key("site-review_branch_api")).toBe("site-review_branch_api");
+  });
+
+  it("gives `:`-separated step names that sanitise alike their own directories", () => {
+    expect(key("a:b_c")).not.toBe(key("a_b:c"));
+    expect(key("a:b_c")).toMatch(/^a_b_c-[0-9a-f]{8}$/);
+  });
+});

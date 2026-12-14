@@ -234,6 +234,12 @@ durable:
       prefix: null           # e.g. "lastlight/" to share a bucket
       forcePathStyle: false  # true for MinIO
   retentionDays: 90
+  # A durable approval gate still pending after this many hours is rejected
+  # (the workflow sees approved: false). null: gates never expire, like YAML gates.
+  gateTimeoutHours: null
+  # Boot the durable-workflow runtime (#435). Off until the cut-over; with no
+  # durable workflow registered it runs nothing even when on.
+  enabled: false
 
 # Global concurrency limiter (issue #172). Caps how many sandboxed workflow
 # runs execute at once; excess triggers are persisted as `queued` in
@@ -1013,10 +1019,13 @@ routes:
   # Jira ticket routes (issue #501). Must stay identical to defaultRouteConfig()
   # in src/config/config.ts — tests/config pins the two together. `ticket_labeled`
   # and `triage` both default to `answer` until the Jira-triage phase lands
-  # (`issue-triage` assumes a GitHub issue subject); the rest mirror the
-  # classifier intents a ticket comment resolves to, exactly as `slack` does.
+  # (`issue-triage` assumes a GitHub issue subject). `ticket_comment` replies to
+  # a mention that asks or discusses, as `issue_comment` does on GitHub, with
+  # read-only GitHub access (Jira has no chat mode); the rest mirror the classifier intents a ticket comment
+  # resolves to, reachable from phase 2.
   jira:
     ticket_labeled: answer
+    ticket_comment: ticket-comment
     build: build
     triage: answer
     review: pr-review
@@ -1026,7 +1035,6 @@ routes:
     demo: demo
     explore: explore
     answer: answer
-    chat: chat
     approve: approval-response
     reject: approval-response
     explore_reply: explore-reply
@@ -1084,10 +1092,17 @@ jira:
   #   transitions: { started: "In Progress", prOpened: "In Review", merged: "Done" }
   transitions: {}
   webhook:
-    # Public URL of /webhooks/jira (used by `lastlight jira webhook sync`).
+    # For `lastlight jira webhook sync|status` — set url AND name together (with
+    # jira enabled, boot fails on a url without a name). The url is the webhook's identity: sync
+    # manages only the webhook at this url, and adopts one already made there by
+    # hand in the Jira UI. Leave both unset if you don't want sync involved.
+    # Public https URL of /webhooks/jira (no trailing slash — boot rejects it).
     url: null
-    # Reconcile the webhook at boot (needs a site-admin token).
-    autoSync: false
+    # What sync names the webhook when it CREATES one. Not used to find it, and
+    # a rename in Jira is left alone. Pick something distinctive, e.g.
+    # `lastlight:<deployment>` — `status` flags other webhooks with this name,
+    # so a generic one can clash with another tool's.
+    name: null
 
 # The weekly repo digest — what happened in a repo, and what Last Light did
 # about it, posted to that repo's Slack channel.

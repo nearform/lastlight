@@ -1,0 +1,60 @@
+{
+  "dependabot-pr-merge port: run > assesses with a repo-write token on its two skills, rendering the dispatch snapshot": [
+    [
+      "agent:assess"
+    ]
+  ],
+  "dependabot-pr-merge port: run > parks on a usage limit, resumes without a failure note, and replays without re-running": [
+    [
+      "agent:assess",
+      "gate:admit:assess:usage-limit:1:park",
+      "gate:admit:assess:usage-limit:1:check",
+      "wait:admit:assess:usage-limit:1",
+      "agent:assess",
+      "gate:admit:assess:usage-limit:1:park",
+      "gate:admit:assess:usage-limit:1:check",
+      "wait:admit:assess:usage-limit:1",
+      "agent:assess:resume:1",
+      "agent:assess",
+      "gate:admit:assess:usage-limit:1:park",
+      "gate:admit:assess:usage-limit:1:check",
+      "wait:admit:assess:usage-limit:1",
+      "agent:assess:resume:1"
+    ]
+  ],
+  "dependabot-pr-merge port: run > posts the failure note when the turn fails or never signs off": [
+    [
+      "agent:assess",
+      "notify:notify:failure-note"
+    ],
+    [
+      "agent:assess",
+      "notify:notify:failure-note"
+    ]
+  ],
+  "dependabot-pr-merge port: run > records only step names its committed graph has a node for (decision 10)": [
+    [
+      "agent:assess"
+    ],
+    [
+      "agent:assess",
+      "notify:notify:failure-note"
+    ],
+    [
+      "agent:assess",
+      "gate:admit:assess:usage-limit:1:park",
+      "gate:admit:assess:usage-limit:1:check",
+      "wait:admit:assess:usage-limit:1",
+      "agent:assess",
+      "gate:admit:assess:usage-limit:1:park",
+      "gate:admit:assess:usage-limit:1:check",
+      "wait:admit:assess:usage-limit:1",
+      "agent:assess:resume:1"
+    ]
+  ],
+  "dependabot-pr-merge port: run > renders the closed-gate banner from the snapshot's mayMerge": [
+    [
+      "agent:assess"
+    ]
+  ]
+}

@@ -8,10 +8,10 @@ import { isUniqueViolation } from "./dialect.js";
  * `trigger_actor_type` column on both `executions` and `workflow_runs`
  * (issue #205) alongside the free-text `triggered_by` login/handle.
  */
-export type TriggerActorType = "github" | "slack" | "cli" | "cron" | "admin" | "system";
+export type TriggerActorType = "github" | "slack" | "jira" | "cli" | "cron" | "admin" | "system";
 
 /** The runtime membership set for {@link TriggerActorType} (guards untrusted input). */
-export const TRIGGER_ACTOR_TYPES = ["github", "slack", "cli", "cron", "admin", "system"] as const;
+export const TRIGGER_ACTOR_TYPES = ["github", "slack", "jira", "cli", "cron", "admin", "system"] as const;
 
 /**
  * Narrow an arbitrary value to a {@link TriggerActorType}. The dispatch context
