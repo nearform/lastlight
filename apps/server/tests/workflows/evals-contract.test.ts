@@ -2,6 +2,7 @@ import { describe, it, expect, expectTypeOf } from "vitest";
 import { runWorkflow } from "#src/workflows/runner.js";
 import type { RunnerCallbacks, WorkflowResult } from "#src/workflows/runner.js";
 import type { ExecutorConfig } from "#src/engine/github/profiles.js";
+import type { StoredNotice } from "#src/notify/stored-notice.js";
 
 /**
  * Fence for the frozen `lastlight/evals` surface (extraction design §7). The
@@ -24,6 +25,6 @@ describe("lastlight/evals barrel contract", () => {
 
     expectTypeOf<RunnerCallbacks>().toHaveProperty("postComment");
     expectTypeOf<RunnerCallbacks>().toHaveProperty("reporter");
-    expectTypeOf<RunnerCallbacks["postComment"]>().toEqualTypeOf<((body: string) => Promise<number | void>) | undefined>();
+    expectTypeOf<RunnerCallbacks["postComment"]>().toEqualTypeOf<((body: string) => Promise<StoredNotice | void>) | undefined>();
   });
 });

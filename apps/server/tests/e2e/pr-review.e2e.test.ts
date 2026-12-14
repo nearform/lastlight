@@ -14,12 +14,15 @@
  * ledger (the ledger rides the analysis boundary). The re-review's answer to
  * an earlier finding is the light pass — it reads only the delta since the
  * prior review's SHA — and a review whose verdict moves. Those are what this
- * scenario pins; the history records it for the durable engine to match.
+ * scenario pins, on both engines (#435 slice 13a: the durable port with
+ * `review.analysis` off), and the two histories must match.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { startHarness, type Harness } from "./harness.js";
 import { pullRequest } from "./payloads.js";
+import { expectTwinHistories, twins } from "./twins.js";
+import { definition } from "#src/workflows/durable/workflows/pr-review.js";
 
 const PR = 3;
 const HEAD = "feature/divide";
@@ -36,13 +39,23 @@ const DIVIDE_FIXED =
 
 const usage = (input: number, output: number) => ({ input, output });
 
-describe("e2e: pr-review (inline review, then a light re-review on synchronize)", () => {
+/** Poll `pick` until it returns a value (state, not timing), or throw after `timeoutMs`. */
+async function until<T>(pick: () => T | undefined, label: string, timeoutMs = 30_000): Promise<T> {
+  for (const deadline = Date.now() + timeoutMs; ; ) {
+    const hit = pick();
+    if (hit !== undefined) return hit;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+for (const twin of twins("pr-review", definition)) describe(`e2e: pr-review (inline review, then a light re-review on synchronize) (${twin.engine})`, () => {
   let h: Harness;
   const scripts: ScriptHandle[] = [];
 
   beforeAll(async () => {
     h = await startHarness({
-      scenario: "pr-review",
+      ...twin.options,
       files: FILES,
       github: {
         pulls: [
@@ -60,7 +73,7 @@ describe("e2e: pr-review (inline review, then a light re-review on synchronize)"
       },
       // Review on the event itself: after-checks would wait for CI to settle,
       // which the fake has no CI for.
-      config: { review: { trigger: "eager" } },
+      config: { ...twin.options.config, review: { trigger: "eager" } },
     });
 
     scripts.push(
@@ -176,6 +189,7 @@ describe("e2e: pr-review (inline review, then a light re-review on synchronize)"
       { label: "first pr-review", timeoutMs: 180_000 },
     );
     expect(first.status).toBe("succeeded");
+    expect(first.engine ?? "yaml").toBe(twin.engine);
 
     const reviews1 = h.github.submittedReviews(PR, { all: true });
     expect(reviews1).toHaveLength(1);
@@ -220,4 +234,102 @@ describe("e2e: pr-review (inline review, then a light re-review on synchronize)"
     expect(rereview!.executions.map((e) => e.skill)).toEqual(["pr-review:triage", "pr-review:review"]);
     expect(rereview!.phases.map((p) => p.phase)).toEqual(["triage", "review", "post-review"]);
   });
+});
+
+describe("e2e: pr-review twins", () => {
+  it("records the same history on both engines", () => expectTwinHistories("pr-review"));
+});
+
+/**
+ * The `last-light/review` check (`review.postsCheck: true`), on both engines:
+ * created at dispatch and bound to the run's row (a durable run binds it in
+ * `afterCreate`, while the row is still queued), then concluded from the
+ * row's terminal transition with the verdict actually posted.
+ */
+for (const twin of twins("pr-review-check", definition)) describe(`e2e: pr-review posts and concludes its check (${twin.engine})`, () => {
+  let h: Harness;
+  const scripts: ScriptHandle[] = [];
+
+  beforeAll(async () => {
+    h = await startHarness({
+      ...twin.options,
+      files: FILES,
+      github: {
+        pulls: [
+          { number: PR, title: TITLE, body: "Adds `divide(a, b)`.", base_ref: "main", head_ref: HEAD, base_commit: "0000000", head_commit: "0000000", user: "contributor" },
+        ],
+      },
+      config: { ...twin.options.config, review: { trigger: "eager", postsCheck: true } },
+    });
+    scripts.push(
+      registerScript(
+        "review",
+        [
+          {
+            toolCalls: [
+              {
+                name: "write",
+                args: {
+                  path: ".lastlight/pr-review/findings.json",
+                  content: JSON.stringify({
+                    skip: false,
+                    summary: "Adds divide(); it returns Infinity for a zero divisor.",
+                    event: "REQUEST_CHANGES",
+                    findings: [
+                      {
+                        path: "src/math.js",
+                        existingCode: "  return a / b;",
+                        line: 6,
+                        severity: "Important",
+                        title: "divide(x, 0) returns Infinity",
+                        body: "A zero divisor silently yields Infinity.",
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+            usage: usage(4000, 200),
+          },
+          { text: "Wrote findings.json.", usage: usage(4100, 10) },
+        ],
+        { match: "Use the **pr-review** skill" },
+      ),
+    );
+  });
+
+  afterAll(async () => {
+    clearScripts();
+    await h?.stop();
+  });
+
+  it("opens the check for the head, binds it to the run, and fails it with the REQUEST_CHANGES review", async () => {
+    const r = { owner: h.owner, repo: h.repo };
+    const base = h.mainSha();
+    const head = h.pushCommit(HEAD, { "src/math.js": DIVIDE_BUGGY }, "feat: divide");
+    h.setPullRef(PR, head);
+    h.github.setHead(PR, head);
+    h.github.setPullFiles(PR, h.diffFiles(base, head));
+    const opened = await h.deliverWebhook(
+      "pull_request",
+      pullRequest(r, "opened", { number: PR, title: TITLE, body: "Adds `divide(a, b)`.", headRef: HEAD, headSha: head, baseSha: base }),
+    );
+    expect(opened.status).toBe(202);
+    const run = await h.waitForRun(
+      (runs) => runs.find((x) => x.workflowName === "pr-review" && ["failed", "succeeded"].includes(x.status)),
+      { label: "pr-review", timeoutMs: 180_000 },
+    );
+    expect(run.status).toBe("succeeded");
+    expect(run.engine ?? "yaml").toBe(twin.engine);
+    for (const s of scripts) s.assertConsumed();
+    // The terminal observer concludes the check off the row, asynchronously.
+    const check = await until(() => h.github.checkRuns().find((c) => c.status === "completed"), "the review check to conclude");
+    expect(h.github.checkRuns()).toHaveLength(1);
+    expect(check).toMatchObject({ name: "last-light/review", head_sha: head, conclusion: "failure" });
+    await h.recordHistory();
+  });
+});
+
+describe("e2e: pr-review-check twins", () => {
+  it("records the same history on both engines", () => expectTwinHistories("pr-review-check"));
 });

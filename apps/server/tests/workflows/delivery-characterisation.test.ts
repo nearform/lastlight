@@ -1,13 +1,14 @@
 /**
  * Characterisation of WHERE a run's output is delivered today, for each kind of
- * subject (GitHub issue, GitHub PR, Slack thread, none) on each path that
+ * subject (GitHub issue, GitHub PR, Slack thread, Jira ticket, none) on each path that
  * decides it: a fresh dispatch (`buildRunDelivery`), queue expiry (admission)
  * and restart-resume (`resumeSimpleRun`).
  *
  * These pin current behaviour, quirks included — rows marked QUIRK are not
  * endorsements. They exist so the delivery refactor (#501 plan §10, phase
  * 1c-0b) can prove it changed nothing: a row changes only on purpose, in a
- * commit that says so. (The admission ack's delete-on-admit and rewrite-on-
+ * commit that says so. Rows marked JIRA (1c) are new behaviour: Jira delivery
+ * arrived after the refactor (#501 phase 1c). (The admission ack's delete-on-admit and rewrite-on-
  * expiry for GitHub are already pinned in `admission.test.ts`.)
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -32,6 +33,8 @@ import { registerSlackAnchor } from "#src/engine/feedback/slack.js";
 import type { StateDb } from "#src/state/db.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
 import type { SlackConnector, SessionManager } from "#src/connectors/index.js";
+import type { JiraClient } from "#src/engine/jira/client.js";
+import { markdownToAdf } from "#src/engine/jira/adf.js";
 import { buildRunDelivery, type RunDeliveryTarget } from "#src/notify/run-delivery.js";
 import { createAdmissionController } from "#src/workflows/admission.js";
 import { resumeSimpleRun, type ResumeOptions } from "#src/workflows/resume.js";
@@ -54,11 +57,17 @@ function fakes() {
       showTyping: vi.fn(async () => {}),
     },
     sessionManager: { findActiveThreadSession: vi.fn(async () => null) },
+    jira: {
+      addComment: vi.fn(async (_key: string, _body: unknown, _opts?: unknown) => "10010"),
+      updateComment: vi.fn(async (_key: string, _commentId: string, _body: unknown) => {}),
+      deleteComment: vi.fn(async (_key: string, _commentId: string) => {}),
+    },
   };
 }
 type Fakes = ReturnType<typeof fakes>;
 
 const SLACK = { triggerId: "slack:T1:C1:111.222", channelId: "C1", threadId: "111.222" };
+const JIRA_TRIGGER = "jira:acme.atlassian.net:KAN-1";
 const MODEL = { title: "run", steps: [{ key: "a", label: "A", status: "pending" as const }] };
 
 let db: StateDb;
@@ -96,6 +105,7 @@ describe("fresh dispatch — buildRunDelivery", () => {
         triggerId: undefined,
         channelId: undefined,
         threadId: undefined,
+        jira: undefined,
         ...target,
       },
     );
@@ -114,9 +124,9 @@ describe("fresh dispatch — buildRunDelivery", () => {
     await d.reporter!.start(MODEL);
   }
 
-  it("GitHub issue: posts on the issue and returns the comment id", async () => {
+  it("GitHub issue: posts on the issue and returns where the comment landed", async () => {
     const d = deliver({ issueNumber: 42 });
-    expect(await d.postComment!("hello")).toBe(101);
+    expect(await d.postComment!("hello")).toEqual({ surface: "github", commentId: 101 });
     expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 42, "hello");
     expect(f.slack.sendMessage).not.toHaveBeenCalled();
     expect(d.reporter).toBeUndefined(); // answer has no status checklist
@@ -147,10 +157,21 @@ describe("fresh dispatch — buildRunDelivery", () => {
     expect(f.github.postComment).not.toHaveBeenCalled();
   });
 
-  it("QUIRK — GitHub PR with only prNumber: no poster and no checklist", async () => {
-    const d = deliver({ workflowName: "pr-fix" });
-    expect(d.postComment).toBeUndefined();
-    expect(d.reporter).toBeUndefined();
+  it("CHANGED (#435 slice 11) — GitHub PR with only prNumber: posts and keeps the checklist on the PR, as durable", async () => {
+    // A PR is its own GitHub issue number: the failed-checks route and the cron
+    // fan-outs dispatch pr-fix / dependabot-ci-fix with `prNumber` alone.
+    const d = deliver({ workflowName: "pr-fix", prNumber: 8 });
+    expect(await d.postComment!("hello")).toEqual({ surface: "github", commentId: 101 });
+    expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 8, "hello");
+    expect(d.reporter).toBeDefined();
+    await startChecklist(d);
+    expect(f.github.postComment.mock.calls[1]!.slice(0, 3)).toEqual(["acme", "widgets", 8]);
+  });
+
+  it("an issue number wins over a PR number", async () => {
+    const d = deliver({ issueNumber: 42, prNumber: 8 });
+    await d.postComment!("hello");
+    expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 42, "hello");
   });
 
   it("Slack thread: posts in the thread, returns no id, registers a feedback anchor, records the transcript", async () => {
@@ -232,7 +253,7 @@ describe("fresh dispatch — buildRunDelivery", () => {
   it("a slack: trigger with Slack not configured: plain posts fall back to the GitHub issue", async () => {
     const d = buildRunDelivery(
       { github: f.github as unknown as GitHubClient, slackConnector: null, db, feedbackEnabled: true },
-      { workflowName: "answer", owner: "acme", repo: "widgets", issueNumber: 42, ...SLACK },
+      { workflowName: "answer", owner: "acme", repo: "widgets", issueNumber: 42, jira: undefined, ...SLACK },
     );
     await d.postComment!("hello");
     expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 42, "hello");
@@ -255,6 +276,64 @@ describe("fresh dispatch — buildRunDelivery", () => {
     const d = deliver({ workflowName: "build" });
     expect(d.postComment).toBeUndefined();
     expect(d.reporter).toBeUndefined();
+  });
+
+  describe("JIRA (1c)", () => {
+    const jiraDeliver = (over: Partial<RunDeliveryTarget> = {}, jiraClient: unknown = f.jira) =>
+      buildRunDelivery(
+        {
+          github: f.github as unknown as GitHubClient,
+          slackConnector: f.slack as unknown as SlackConnector,
+          db,
+          jiraClient: jiraClient as JiraClient | null,
+          feedbackEnabled: true,
+        },
+        {
+          workflowName: "answer",
+          owner: "acme",
+          repo: "widgets",
+          issueNumber: undefined,
+          triggerId: JIRA_TRIGGER,
+          channelId: undefined,
+          threadId: undefined,
+          jira: undefined,
+          ...over,
+        },
+      );
+
+    it("a Jira ticket: each message is a comment on the ticket, in ADF, returning where it landed", async () => {
+      const d = jiraDeliver();
+      expect(await d.postComment!("**hello**")).toEqual({ surface: "jira", key: "KAN-1", commentId: "10010" });
+      expect(f.jira.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("**hello**"), { parentId: undefined });
+      expect(f.github.postComment).not.toHaveBeenCalled();
+      expect(f.slack.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it("a comment-started Jira run replies in that comment's thread", async () => {
+      const d = jiraDeliver({ jira: { key: "KAN-1", commentId: "10005", threadRootId: "10001" } });
+      await d.postComment!("hello");
+      expect(f.jira.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("hello"), { parentId: "10001" });
+    });
+
+    it("Jira not configured: posts nowhere, not even to the mapped repo", () => {
+      expect(jiraDeliver({}, null).postComment).toBeUndefined();
+    });
+
+    it("a failed Jira post is swallowed (best effort)", async () => {
+      f.jira.addComment.mockRejectedValueOnce(new Error("Jira 503"));
+      await expect(jiraDeliver().postComment!("hello")).resolves.toBeUndefined();
+    });
+
+    it("a checklist workflow gets no checklist on Jira yet (phase 3): its messages are plain comments", () => {
+      const d = jiraDeliver({ workflowName: "build" });
+      expect(d.reporter).toBeUndefined();
+      expect(d.postComment).toBeDefined();
+    });
+
+    it("no typing indicator", () => {
+      jiraDeliver().onPhaseStart();
+      expect(f.slack.showTyping).not.toHaveBeenCalled();
+    });
   });
 
   it("typing indicator: only when posting to a Slack thread", () => {
@@ -286,6 +365,7 @@ describe("queue expiry — admission sweep", () => {
         config: { model: "m", stateDir: "/tmp", sandboxDir: "/tmp", sessionsDir: "/tmp", sandbox: "none", buildAssets: "repo" },
         slackConnector: f.slack as unknown as SlackConnector,
         sessionManager: f.sessionManager as unknown as SessionManager,
+        jiraClient: f.jira as unknown as JiraClient,
       },
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
@@ -300,6 +380,17 @@ describe("queue expiry — admission sweep", () => {
     expect(f.slack.sendMessage).toHaveBeenCalledWith("C1", "111.222", "Workflow `explore` was dropped from queue after waiting too long.");
     expect(f.sessionManager.findActiveThreadSession).toHaveBeenCalledWith("slack", "C1", "111.222", { includeStale: true });
     expect(f.github.postComment).not.toHaveBeenCalled();
+    expect(f.github.updateComment).not.toHaveBeenCalled();
+  });
+
+  it("JIRA (1c) — a Jira-triggered run: its queued notice on the ticket is rewritten, nothing new is posted", async () => {
+    await expire({ id: "jira-q", triggerId: JIRA_TRIGGER, scratch: { queuedAck: { surface: "jira", key: "KAN-1", commentId: "10010" } } });
+    expect(f.jira.updateComment).toHaveBeenCalledWith(
+      "KAN-1",
+      "10010",
+      markdownToAdf("Workflow `explore` was dropped from queue after waiting too long."),
+    );
+    expect(f.jira.addComment).not.toHaveBeenCalled();
     expect(f.github.updateComment).not.toHaveBeenCalled();
   });
 
@@ -365,12 +456,41 @@ describe("queue admission — the queued notice", () => {
         config: { model: "m", stateDir: "/tmp", sandboxDir: "/tmp", sessionsDir: "/tmp", sandbox: "none", buildAssets: "repo" },
         slackConnector: f.slack as unknown as SlackConnector,
         sessionManager: f.sessionManager as unknown as SessionManager,
+        jiraClient: f.jira as unknown as JiraClient,
       },
       maxWorkflows: 4,
       maxQueueWaitMs: 60 * 60_000,
     });
     await ctrl.admitNext();
     await vi.waitFor(() => expect(f.github.deleteComment).toHaveBeenCalledWith("acme", "widgets", 77));
+  });
+
+  it("JIRA (1c) — a Jira run's notice is deleted from its ticket, and nothing on GitHub is touched", async () => {
+    await db.runs.createRun({
+      id: "q-jira",
+      workflowName: "explore",
+      triggerId: JIRA_TRIGGER,
+      owner: "acme",
+      repo: "widgets",
+      currentPhase: "socratic",
+      status: "queued",
+      startedAt: new Date().toISOString(),
+      scratch: { queuedAck: { surface: "jira", key: "KAN-1", commentId: "10010" } },
+    } as Parameters<StateDb["runs"]["createRun"]>[0]);
+    const ctrl = createAdmissionController({
+      db,
+      resumeOpts: {
+        db,
+        github: f.github as unknown as GitHubClient,
+        config: { model: "m", stateDir: "/tmp", sandboxDir: "/tmp", sessionsDir: "/tmp", sandbox: "none", buildAssets: "repo" },
+        jiraClient: f.jira as unknown as JiraClient,
+      },
+      maxWorkflows: 4,
+      maxQueueWaitMs: 60 * 60_000,
+    });
+    await ctrl.admitNext();
+    await vi.waitFor(() => expect(f.jira.deleteComment).toHaveBeenCalledWith("KAN-1", "10010"));
+    expect(f.github.deleteComment).not.toHaveBeenCalled();
   });
 });
 
@@ -417,6 +537,7 @@ phases:
     approvalConfig: {},
     slackConnector: f.slack as unknown as SlackConnector,
     sessionManager: f.sessionManager as unknown as SessionManager,
+    jiraClient: f.jira as unknown as JiraClient,
   });
 
   /** A message in the stored thread, recorded into its conversation — no feedback anchor on resume. */
@@ -473,6 +594,21 @@ phases:
     });
     expect(f.slack.sendMessage).not.toHaveBeenCalled();
     expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 7, "reply: done");
+  });
+
+  it("JIRA (1c) — a Jira run: posts on its ticket, keyed by the stored trigger id", async () => {
+    await resume({
+      id: "jira-r",
+      workflowName: "reply-once",
+      triggerId: JIRA_TRIGGER,
+      owner: "acme",
+      repo: "widgets",
+      context: { jira: { key: "KAN-1", commentId: "10005", threadRootId: "10001" } },
+    });
+    // Still in the triggering comment's thread, read back from the stored handle.
+    expect(f.jira.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("reply: done"), { parentId: "10001" });
+    expect(f.github.postComment).not.toHaveBeenCalled();
+    expect(f.slack.sendMessage).not.toHaveBeenCalled();
   });
 
   it("QUIRK — Slack run with no stored channel/thread and no issue: posts nowhere", async () => {

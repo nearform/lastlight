@@ -67,6 +67,11 @@ phases:
 
   - name: fix
     label: Fix failing checks
+    # Runs when diagnose was SKIPPED (a merge-blocked PR: the mechanical repair
+    # is this phase's whole job). The chain's default `all_success` would
+    # cascade that skip here and end the run `succeeded` having done nothing;
+    # `none_failed` still refuses to run after a failed diagnosis.
+    trigger_rule: none_failed
     prompt: prompts/dependabot-ci-fix.md
     skills: [fixing, building]
     model: "{{models.pr-fix}}"

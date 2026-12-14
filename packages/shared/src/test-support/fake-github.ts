@@ -133,6 +133,13 @@ export interface PullSeed {
   head_ref: string;
   base_commit: string;
   head_commit: string;
+  /**
+   * The head repository's `owner/repo`, served as `head.repo.full_name`.
+   * Absent ⇒ no `head.repo` at all, which the PR snapshot reads as a fork
+   * (a deleted fork's shape), as every seed did before this field: set it to
+   * the base repo for a same-repo branch a fix workflow can push to.
+   */
+  head_repo?: string;
   state?: "open" | "closed";
   user?: string;
   /**
@@ -315,7 +322,7 @@ interface PullRequest {
   number: number;
   title: string;
   body: string;
-  head: { ref: string; sha: string };
+  head: { ref: string; sha: string; repo?: { full_name: string } };
   base: { ref: string; sha: string };
   state: string;
   merged: boolean;
@@ -633,7 +640,7 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
       number: seed.number,
       title: seed.title,
       body: seed.body,
-      head: { ref: seed.head_ref, sha: seed.head_commit },
+      head: { ref: seed.head_ref, sha: seed.head_commit, ...(seed.head_repo ? { repo: { full_name: seed.head_repo } } : {}) },
       base: { ref: seed.base_ref, sha: seed.base_commit },
       state: seed.state ?? "open",
       merged: false,
@@ -722,6 +729,9 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
         .digest("hex")
     : undefined;
   const repoConfigEtag = repoConfigTreeSha ? `W/"${repoConfigTreeSha}"` : undefined;
+  /** A seeded file's blob sha (content identity, like git's). */
+  const repoConfigBlobSha = (f: RepoConfigTreeFile): string =>
+    createHash("sha1").update(`${f.path}\0`).update(f.content).digest("hex");
   let repoConfigFetches = 0;
 
   async function fetchRepoConfigTree(
@@ -1120,13 +1130,31 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
       }
     }
 
-    // The root tree the REAL `GitHubClient.fetchRepoConfigTree` reads to find a
-    // `.lastlight/` subtree. Served empty: a server booted against this fake
-    // reads "no repo layer" the way a repo without one answers. (The evals
-    // inject `fetchRepoConfigTree` itself instead — see the file header.)
-    if (method === "GET" && new RegExp(`^${escapeRe(repoBase)}/git/trees/[^/]+$`).test(path)) {
-      json(200, { sha: "0".repeat(40), tree: [], truncated: false });
+    // The trees and blobs the REAL `GitHubClient.fetchRepoConfigTree` reads
+    // (a server booted against this fake, e.g. core's e2e harness; the evals
+    // inject `fetchRepoConfigTree` itself instead — see the file header). The
+    // root tree names a `.lastlight/` subtree only when `repoConfig` was
+    // seeded, so an unseeded fake still reads as "no repo layer"; the subtree
+    // (always fetched recursively) lists the seeded files, each a blob.
+    if (method === "GET" && repoConfigTreeSha && path === `${repoBase}/git/trees/${repoConfigTreeSha}`) {
+      json(200, {
+        sha: repoConfigTreeSha,
+        tree: repoConfigFiles.map((f) => ({ path: f.path, mode: f.mode, type: "blob", size: f.size, sha: repoConfigBlobSha(f) })),
+        truncated: false,
+      });
       return true;
+    }
+    if (method === "GET" && new RegExp(`^${escapeRe(repoBase)}/git/trees/[^/]+$`).test(path)) {
+      const tree = repoConfigTreeSha ? [{ path: ".lastlight", mode: "040000", type: "tree", sha: repoConfigTreeSha }] : [];
+      json(200, { sha: "0".repeat(40), tree, truncated: false });
+      return true;
+    }
+    if (method === "GET" && repoConfigTreeSha && path.startsWith(`${repoBase}/git/blobs/`)) {
+      const file = repoConfigFiles.find((f) => repoConfigBlobSha(f) === path.slice(`${repoBase}/git/blobs/`.length));
+      if (file) {
+        json(200, { sha: repoConfigBlobSha(file), size: file.size, encoding: "base64", content: file.content.toString("base64") });
+        return true;
+      }
     }
 
     // ── Check runs + commit statuses (the `last-light/review` check) ────
@@ -1230,6 +1258,26 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
     if (path === `${repoBase}/issues`) {
       if (method === "GET") {
         json(200, [...issues.values()].map(serializeIssue));
+        return true;
+      }
+      // A new issue (explore's Slack publish), numbered after every issue and PR.
+      if (method === "POST") {
+        const b = body as { title?: string; body?: string; labels?: string[] };
+        const number = Math.max(0, ...issues.keys(), ...pulls.map((p) => p.number), pullSeq - 1) + 1;
+        const issue: Issue = {
+          number,
+          title: b.title ?? "",
+          body: b.body ?? "",
+          state: "open",
+          user: { login: "last-light[bot]" },
+          labels: (b.labels ?? []).map((n) => labels.get(n) ?? { name: n, color: "ededed" }),
+          comments: [],
+          created_at: now(),
+          updated_at: now(),
+          html_url: `https://github.com/${owner}/${repo}/issues/${number}`,
+        };
+        issues.set(number, issue);
+        json(201, serializeIssue(issue));
         return true;
       }
     }

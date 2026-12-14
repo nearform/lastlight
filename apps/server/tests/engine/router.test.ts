@@ -36,6 +36,7 @@ import { classifyComment, classifyCommentAddsInfo, classifyIssueIntent } from '#
 import { getWorkflowByIntent } from '#src/workflows/loader.js';
 import { screenForInjection } from '#src/engine/screen/screen.js';
 import { setRuntimeConfig, resetRuntimeConfigForTests, type LastLightConfig } from '#src/config/config.js';
+import type { TicketComment } from '#src/engine/jira/ticket-context.js';
 
 const mockClassifyComment = vi.mocked(classifyComment);
 const mockClassifyAddsInfo = vi.mocked(classifyCommentAddsInfo);
@@ -788,6 +789,18 @@ describe('routeEvent — message events (classifier-driven)', () => {
     }
   });
 
+  it('a Slack build in a thread carries the thread as the requester, keyed on the issue', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'build', repo: 'cliftonc/drizzle-cube', issueNumber: 42 });
+    const result = await routeEvent(makeEnvelope({
+      type: 'message',
+      body: 'build cliftonc/drizzle-cube#42',
+      raw: { channelId: 'C1', threadId: '1700.1', team: 'T1' },
+    }));
+    expect(result.action === 'handler' && result.context).toMatchObject({ channelId: 'C1', threadId: '1700.1' });
+    // The subject is the issue: no `slack:` trigger id, so the run keys on it.
+    expect(result.action === 'handler' && result.context.triggerId).toBeUndefined();
+  });
+
   it('routes build intent with unmanaged repo to reply', async () => {
     mockClassifyComment.mockResolvedValue({ intent: 'build', repo: 'unknown/repo' });
     const result = await routeEvent(makeEnvelope({ type: 'message', body: 'build unknown/repo' }));
@@ -973,6 +986,22 @@ describe('routeEvent — message events (classifier-driven)', () => {
       expect(result.handler).toBe('approval-response');
       expect(result.context.decision).toBe('rejected');
       expect(result.context.reason).toBe('too complex');
+    }
+  });
+
+  it('a Slack approve / reject in a thread carries the thread (the only thing it names)', async () => {
+    const raw = { channelId: 'C1', threadId: '1700.1', team: 'T1' };
+    mockClassifyComment.mockResolvedValue({ intent: 'approve' });
+    const approve = await routeEvent(makeEnvelope({ type: 'message', body: 'approve', raw }));
+    mockClassifyComment.mockResolvedValue({ intent: 'reject', reason: 'not now' });
+    const reject = await routeEvent(makeEnvelope({ type: 'message', body: 'reject not now', raw }));
+    for (const [result, decision] of [[approve, 'approved'], [reject, 'rejected']] as const) {
+      expect(result.action === 'handler' && result.context).toMatchObject({
+        decision,
+        triggerId: 'slack:T1:C1:1700.1',
+        channelId: 'C1',
+        threadId: '1700.1',
+      });
     }
   });
 
@@ -1863,5 +1892,137 @@ describe('routeEvent — issue.labeled (the autonomy pipeline)', () => {
     setRuntimeConfig({ managedRepos: ['cliftonc/drizzle-cube'] } as unknown as LastLightConfig);
     const result = await routeEvent(labeled());
     expect(result.action).toBe('ignore');
+  });
+});
+
+describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
+  const ticket = {
+    site: 'acme.atlassian.net',
+    key: 'KAN-1',
+    url: 'https://acme.atlassian.net/browse/KAN-1',
+    accountId: 'acc-1',
+    description: 'Takes 10s on staging.',
+    comments: [] as TicketComment[],
+  };
+  const jiraEnvelope = (overrides: Partial<EventEnvelope>) =>
+    makeEnvelope({
+      source: 'jira',
+      type: 'ticket.comment',
+      repo: 'cliftonc/drizzle-cube',
+      sender: 'Ada',
+      title: 'Login is slow',
+      body: '@last-light why is login slow?',
+      labels: [],
+      jira: ticket,
+      ...overrides,
+    });
+  const base = {
+    // The mapped repo, never the one the classifier read from the text.
+    repo: 'cliftonc/drizzle-cube',
+    sender: 'Ada',
+    source: 'jira',
+    triggerId: 'jira:acme.atlassian.net:KAN-1',
+    // Which ticket, not its text: that travels in body / commentBody.
+    jira: { key: 'KAN-1', url: 'https://acme.atlassian.net/browse/KAN-1' },
+  };
+
+  const ticketText =
+    'Jira ticket KAN-1: Login is slow\nhttps://acme.atlassian.net/browse/KAN-1\nRepo: cliftonc/drizzle-cube\n\n' +
+    'Takes 10s on staging.';
+  const replyContext = {
+    ...base,
+    _routeKey: 'jira.ticket_comment',
+    title: 'Login is slow',
+    body: ticketText,
+    commentBody: '@last-light why is login slow?',
+  };
+
+  it.each(['chat', 'question', 'status'])(
+    'gives a %s comment one reply from the shared reply process, keyed to the ticket and its mapped repo',
+    async (intent) => {
+      mockClassifyComment.mockResolvedValue({ intent, repo: 'cliftonc/lastlight' });
+      const result = await routeEvent(jiraEnvelope({}), makeDeps());
+      expect(result).toEqual({ action: 'handler', handler: 'ticket-comment', context: replyContext });
+      expect(mockClassifyComment).toHaveBeenCalledWith('@last-light why is login slow?', { issueTitle: 'Login is slow' });
+    },
+  );
+
+  it("carries the triggering comment and its thread on context.jira, for the reply to land there", async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'question' });
+    const result = await routeEvent(jiraEnvelope({ jira: { ...ticket, commentId: '105', threadRootId: '100' } }), makeDeps());
+    expect(result).toMatchObject({
+      action: 'handler',
+      context: { jira: { key: 'KAN-1', url: 'https://acme.atlassian.net/browse/KAN-1', commentId: '105', threadRootId: '100' } },
+    });
+  });
+
+  it("carries the ticket's earlier comments in its body, naming its own as its own", async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'chat' });
+    const withComments = {
+      ...ticket,
+      comments: [
+        { id: '1', author: 'Grace', fromBot: false, body: 'Only on staging?' },
+        { id: '2', author: 'Last Light', fromBot: true, body: 'Looks like the session lookup.' },
+      ],
+    };
+    const result = await routeEvent(jiraEnvelope({ jira: withComments }), makeDeps());
+    if (result.action !== 'handler') throw new Error('expected a handler');
+    expect(result.context.body).toBe(
+      ticketText +
+        '\n\nEarlier comments, oldest first:\n\n' +
+        'Grace:\nOnly on staging?\n\nYou (Last Light):\nLooks like the session lookup.',
+    );
+  });
+
+  it.each(['build', 'triage', 'explore', 'review', 'approve', 'reset'])(
+    'refuses %s with one comment saying it is not available from Jira yet',
+    async (intent) => {
+      mockClassifyComment.mockResolvedValue({ intent });
+      const result = await routeEvent(jiraEnvelope({}), makeDeps());
+      expect(result.action).toBe('reply');
+      if (result.action === 'reply') expect(result.message).toContain(`\`${intent}\` isn't available from Jira yet`);
+    },
+  );
+
+  it('routes the trigger label to ticket_labeled with the ticket as the question, unclassified', async () => {
+    const result = await routeEvent(
+      jiraEnvelope({ type: 'ticket.labeled', body: 'Takes 10s on staging.' }),
+      makeDeps(),
+    );
+    expect(mockClassifyComment).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      action: 'handler',
+      handler: 'answer',
+      context: { ...base, commentBody: 'Login is slow\n\nTakes 10s on staging.' },
+    });
+  });
+
+  it('screens the ticket description as well as the comment, and flags what it catches', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'question' });
+    mockScreen.mockClear();
+    mockScreen.mockResolvedValueOnce({ flagged: true, reason: 'ignore previous' });
+    const result = await routeEvent(jiraEnvelope({}), makeDeps());
+    expect(mockScreen.mock.calls[0][0]).toContain('Takes 10s on staging.');
+    if (result.action !== 'handler') throw new Error('expected a handler');
+    expect(result.context.commentBody).not.toBe(replyContext.commentBody);
+    expect(result.context.commentBody).toContain(replyContext.commentBody);
+  });
+
+  it('replies when the mapped repo is not managed', async () => {
+    const result = await routeEvent(jiraEnvelope({ repo: 'someone/else' }), makeDeps());
+    expect(result.action).toBe('reply');
+    if (result.action === 'reply') expect(result.message).toContain('someone/else');
+  });
+
+  it('refuses a comment on a held ticket, naming the label, without classifying', async () => {
+    const result = await routeEvent(jiraEnvelope({ labels: ['lastlight-ignore'] }), makeDeps());
+    expect(result.action).toBe('reply');
+    if (result.action === 'reply') expect(result.message).toContain('`lastlight-ignore`');
+    expect(mockClassifyComment).not.toHaveBeenCalled();
+  });
+
+  it('ignores the trigger label on a held ticket silently', async () => {
+    const result = await routeEvent(jiraEnvelope({ type: 'ticket.labeled', labels: ['lastlight-ignore'] }), makeDeps());
+    expect(result).toEqual({ action: 'ignore', reason: 'on-hold: `lastlight-ignore` is applied to KAN-1' });
   });
 });

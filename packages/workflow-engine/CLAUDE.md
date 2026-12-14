@@ -66,7 +66,79 @@ ports/
 test-support/
   fakes.ts           In-memory fakes for the ports — used by both this package's
                      tests and consumers testing workflow behaviour.
+durable/             The `./durable` export: code-defined workflows over a durable
+                     engine (#435; plan in docs/plans/durable-workflows/migration/,
+                     decisions 16–24 in its 00-engine-design.md). DORMANT until the
+                     cut-over — nothing in the YAML engine imports it.
+  step.ts            The `DurableStep` port (run / waitForSignal / sleep) — the
+                     only way workflow code reaches an engine. Step kinds, retry
+                     policy, `renamedFrom`, the `StepEnv` abort signal, signal
+                     names, `DuplicateStepNameError`, `StepCancelledError` /
+                     `StepTimeoutError`, the per-execution name guard.
+  middleware.ts      The step middleware chain: a middleware decorates the port
+                     (inside the step body = first execution only; around it =
+                     every replay). Ships `retryDefaults` (agent 2 attempts,
+                     everything else 3) and `timeouts`; core registers the rest.
+  define.ts          `defineWorkflow({ name, version, options: zod, policy, run })`
+                     — every option needs a default — and `resolveWorkflowOptions`
+                     (layers deep-merged, validated, deep-frozen, JSON-safe),
+                     resolved ONCE at dispatch and never on resume.
+  context.ts         `WorkflowContext` and its CLOSED kernel: step, effect (an
+                     app effect `services.effects[name]` run as one recorded
+                     step: pr-review's publish, #435 slice 13a), agent (with
+                     `parse`, and usage-limit park/resume), bash (a `{{…}}`
+                     template string, or a `ScriptRef` — `{ script, env?,
+                     files? }`: a shell script FILE by logical name, loaded
+                     through `services.scripts` (core's per-run snapshot) or
+                     `assets.loadScript`, never rendered, its parameters env
+                     vars and input files; the executor gets a `ShellFileSpec`
+                     (`CommandSpec` kind `file`); `iterate`'s `untilBash`
+                     takes either), approval,
+                     notify, sleep, admit, parallel (settles every lane),
+                     sandboxSession (its handle: agent, bash, and `step`:
+                     a recorded TS step given the session's `hostAgentCwd`,
+                     how pr-review reads its fan-out manifest). Adding a kernel method needs a recorded
+                     decision. `notify` takes optional `NotifyMeta`
+                     (`step`/`status`/`footer`), passed to
+                     `services.notify(runId, message, meta)`: the app routes
+                     it onto the run's checklist (a definition's
+                     `checklist: { steps }`). `ctx.host` (from
+                     `services.host`) is live host facts for
+                     `requires_sandbox`-style gates, read only in a step.
+                     Gate checks before a park are recorded steps
+                     (`approval:<gate>:check`, `admit:<key>:check`). Every
+                     kernel method carries an `openworkflow-graph` JSDoc tag
+                     (`@openworkflow-step` / `-parallel` / `-inline`), and
+                     `defineWorkflow` an `@openworkflow-workflow`: that is how
+                     core extracts each port's graph. A new kernel method
+                     needs its tag, or ports using it extract as opaque.
+  markers.ts         `readStatusLine` — typed status-line reading for `parse`.
+  lib/               Library functions composing the kernel: `reviewLoop`
+                     (the YAML reviewer loop: `<name>_fix_<n>` /
+                     `<name>_recheck_<n>`; with `step`, the YAML loop's
+                     checklist rows via `NotifyMeta.insert`; reviews set
+                     `verdictFallback`, recovered through
+                     `services.verdictReader`), `iterate` (the YAML
+                     `generic_loop`: steps named with the YAML ledger labels,
+                     `<name>_iter_<i>`; typed reply `exchanges`). Not kernel
+                     — no durability of their own. `deferPhaseRecord` on an
+                     agent/bash step + `NotifyMeta.ledger` let a port write
+                     its phase-history entry where the YAML engine does.
+  testing/           The `./durable/testing` export (never in a prod graph):
+                     `MemoryDurableEngine` (fake clock, unbuffered signals,
+                     retries, cancel, crash + replay, determinism check), the
+                     `workflowTest` harness (agents/bash stubbed BY STEP NAME,
+                     `t.restart()` / `t.approve()` / `t.admit()` / `t.elapse()`;
+                     `sessionCwd` + `t.sessions` fake a session's workspace),
+                     and `durableStepConformance` — the suite every engine
+                     adapter must pass (framework-agnostic, node:assert).
 ```
+
+The durable lint rules (no catching step failures, deterministic step names,
+long-running steps honour their abort signal) live in core's
+`apps/server/scripts/lint-durable-workflows.mjs`, which runs over this package
+too, because the engine package carries no compiler-API tooling of its own. The
+durable tests live in `apps/server/tests/workflows/durable/`.
 
 ## How it's used
 

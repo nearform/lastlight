@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CircleUserRound, Clock, Cpu, MessagesSquare, ShieldCheck, Terminal } from "lucide-react";
+import { CircleUserRound, Clock, Cpu, MessagesSquare, ShieldCheck, Terminal, Ticket } from "lucide-react";
 import { GhLink } from "./GhLink";
 import type { WorkflowRun, TriggeredByUser } from "../api";
 
@@ -9,6 +9,7 @@ type ActorType = NonNullable<WorkflowRun["triggerActorType"]>;
 const ACTOR_META: Record<ActorType, { Icon: typeof CircleUserRound; label: string }> = {
   github: { Icon: CircleUserRound, label: "GitHub" },
   slack: { Icon: MessagesSquare, label: "Slack" },
+  jira: { Icon: Ticket, label: "Jira" },
   cli: { Icon: Terminal, label: "CLI / API" },
   cron: { Icon: Clock, label: "Cron" },
   admin: { Icon: ShieldCheck, label: "Admin" },

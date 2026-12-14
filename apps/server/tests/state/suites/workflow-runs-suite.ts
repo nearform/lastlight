@@ -21,6 +21,8 @@ import {
   ForeignEngineRunError,
   WorkflowRunStore,
   isOwnedRun,
+  registerRunEngine,
+  resetRunEnginesForTest,
 } from "#src/state/workflow-run-store.js";
 import type { MakeDb, SuiteOpts } from "../store-suite.js";
 
@@ -1332,6 +1334,36 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
     });
 
+    describe("getPendingForSlackThread — a Slack text approve names only its thread", () => {
+      async function gate(runId: string, kind: "approve" | "reply" = "approve", createdAt = new Date().toISOString()) {
+        const id = randomUUID();
+        await db.approvals.create({ id, workflowRunId: runId, gate: "post_architect", summary: "s", kind, createdAt });
+        return id;
+      }
+
+      it("finds a run keyed on the thread, or one on an issue that stored the thread; never another thread's", async () => {
+        const keyed = await makeRun({ status: "paused", triggerId: "slack:T:C1:1.1" });
+        const keyedGate = await gate(keyed);
+        expect((await db.approvals.getPendingForSlackThread("C1", "1.1", "slack:T:C1:1.1"))?.id).toBe(keyedGate);
+
+        const other = await makeRun({ status: "paused", triggerId: "acme/w#9", context: { channelId: "C1", threadId: "9.9" } });
+        await gate(other);
+        const onIssue = await makeRun({ status: "paused", triggerId: "acme/w#7", context: { channelId: "C1", threadId: "2.2" } });
+        const issueGate = await gate(onIssue);
+        const found = await db.approvals.getPendingForSlackThread("C1", "2.2", "slack:T:C1:2.2");
+        expect(found).toMatchObject({ id: issueGate, workflowRunId: onIssue, status: "pending", kind: "approve" });
+        expect(await db.approvals.getPendingForSlackThread("C1", "3.3", "slack:T:C1:3.3")).toBeNull();
+      });
+
+      it("skips resolved gates and reply gates", async () => {
+        const run = await makeRun({ status: "paused", triggerId: "slack:T:C2:1.1", context: { channelId: "C2", threadId: "1.1" } });
+        await gate(run, "reply");
+        const answered = await gate(run);
+        await db.approvals.respond(answered, "approved", "alice");
+        expect(await db.approvals.getPendingForSlackThread("C2", "1.1", "slack:T:C2:1.1")).toBeNull();
+      });
+    });
+
     describe("getByTrigger includes queued", () => {
       it("returns a queued run for the trigger", async () => {
         const id = await makeRun({ status: "queued", triggerId: "acme/repo#42" });
@@ -1905,6 +1937,59 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect(run.enqueuedAt).toBeTypeOf("string");
         // Already queued → no-op.
         expect(await db.runs.requeueForAdmit(id)).toBe(0);
+      });
+
+      it("listPurgeable / markDurablePurged: old terminal runs with engine history, once (retention)", async () => {
+        registerRunEngine("durable");
+        try {
+          const old = "2024-01-01T00:00:00.000Z";
+          const mk = async (status: "succeeded" | "failed" | "running", finishedAt?: string, engine: string | null = "durable") => {
+            const id = await makeRun({ status, ...(engine ? { engine } : {}) });
+            if (engine === "durable") await db.runs.setDurableRunId(id, `ow-${id}`, "openworkflow@test");
+            if (finishedAt) await db.runs.finishRun(id, status === "running" ? "failed" : status);
+            if (finishedAt) {
+              await runSql(db.client, sql`UPDATE workflow_runs SET finished_at = ${finishedAt} WHERE id = ${id}`);
+            }
+            return id;
+          };
+          const purgeable = await mk("succeeded", old);
+          const failedOld = await mk("failed", old);
+          await mk("succeeded", new Date().toISOString()); // too recent
+          await mk("running"); // live
+          await mk("succeeded", old, null); // YAML row
+          const cutoff = "2025-01-01T00:00:00.000Z";
+          expect((await db.runs.listPurgeable("durable", cutoff)).map((r) => r.id).sort()).toEqual([purgeable, failedOld].sort());
+          expect(await db.runs.markDurablePurged(purgeable)).toBe(1);
+          expect((await db.runs.getRun(purgeable))!.durableRunId).toBeUndefined();
+          expect((await db.runs.listPurgeable("durable", cutoff)).map((r) => r.id)).toEqual([failedOld]);
+        } finally {
+          resetRunEnginesForTest();
+        }
+      });
+
+      it("markDurablePurged refuses a live run", async () => {
+        registerRunEngine("durable");
+        try {
+          const id = await makeRun({ status: "running", engine: "durable" });
+          await db.runs.setDurableRunId(id, "ow-live", "openworkflow@test");
+          expect(await db.runs.markDurablePurged(id)).toBe(0);
+          expect((await db.runs.getRun(id))!.durableRunId).toBe("ow-live");
+        } finally {
+          resetRunEnginesForTest();
+        }
+      });
+
+      it("requeueForAdmit sets the admit wake in the same statement", async () => {
+        const id = await makeRun({ status: "running" });
+        const admit = { signal: "lastlight:admit:r:capacity" };
+        expect(await db.runs.requeueForAdmit(id, { wake: admit })).toBe(1);
+        const run = (await db.runs.getRun(id))!;
+        expect(run.status).toBe("queued");
+        expect(run.wakeSignal).toBe(admit.signal);
+        // A refused flip (not running) writes no wake either.
+        const other = await makeRun({ status: "paused" });
+        expect(await db.runs.requeueForAdmit(other, { wake: admit })).toBe(0);
+        expect((await db.runs.getRun(other))!.wakeSignal).toBeUndefined();
       });
 
       it("a plain requeue keeps the wait and the priority; admitRun resets both", async () => {

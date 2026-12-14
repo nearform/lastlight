@@ -1,0 +1,43 @@
+{
+  "scenario": "durable",
+  "runs": [
+    {
+      "workflow": "durable-demo",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "durable-demo:plan",
+          "success": true
+        },
+        {
+          "skill": "durable-demo:build",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "plan",
+          "success": true
+        },
+        {
+          "phase": "waiting_approval",
+          "success": true
+        },
+        {
+          "phase": "build",
+          "success": true
+        }
+      ],
+      "approvals": [
+        {
+          "gate": "plan",
+          "status": "approved"
+        }
+      ]
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/7/comments"
+  ]
+}

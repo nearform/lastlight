@@ -167,6 +167,19 @@ export async function openAndBindReviewCheck(
   const ref = await openReviewCheck(args, deps);
   if (!ref) return null;
   await db.runs.mergeScratch(runId, { [REVIEW_CHECK_SCRATCH_KEY]: ref });
+  // The run may have FINISHED while the check was being created: admission can
+  // promote a queued row during the create call, and a run that fails at once
+  // reaches its terminal transition before the ref above existed, so the
+  // terminal observer saw no check and nothing else would ever conclude it.
+  // Conclude it here. `concludeReviewCheck` clears the ref first, so an
+  // observer that runs later finds nothing to do; only a transition landing
+  // between the write above and this read can conclude it twice, with the
+  // same verdict (a duplicate PATCH, never a wrong check).
+  const now = await db.runs.getRun(runId);
+  if (now && (now.status === "succeeded" || now.status === "failed" || now.status === "cancelled")) {
+    await concludeReviewCheck(db, now, now.status, deps);
+    return ref;
+  }
   if (args.detailsUrl) linkReviewCheck(ref, args.detailsUrl, deps).catch(() => {});
   return ref;
 }

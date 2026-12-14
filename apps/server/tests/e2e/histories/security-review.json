@@ -1,0 +1,26 @@
+{
+  "scenario": "security-review",
+  "runs": [
+    {
+      "workflow": "security-review",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "security-review:scan",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "scan",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues"
+  ]
+}

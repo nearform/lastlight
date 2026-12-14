@@ -1,0 +1,77 @@
+{
+  "answer port: run > a Slack question (no issue) renders the thread delivery and no label step": [
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:post-answer"
+    ]
+  ],
+  "answer port: run > parks on a usage limit and does not repeat the start note on resume or replay": [
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "gate:admit:answer:usage-limit:1:park",
+      "gate:admit:answer:usage-limit:1:check",
+      "wait:admit:answer:usage-limit:1",
+      "notify:notify:start-note",
+      "agent:answer",
+      "gate:admit:answer:usage-limit:1:park",
+      "gate:admit:answer:usage-limit:1:check",
+      "wait:admit:answer:usage-limit:1",
+      "agent:answer:resume:1",
+      "notify:notify:post-answer",
+      "notify:notify:start-note",
+      "agent:answer",
+      "gate:admit:answer:usage-limit:1:park",
+      "gate:admit:answer:usage-limit:1:check",
+      "wait:admit:answer:usage-limit:1",
+      "agent:answer:resume:1",
+      "notify:notify:post-answer"
+    ]
+  ],
+  "answer port: run > posts the failure note when the turn fails, or answers with nothing": [
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:failure-note"
+    ],
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:failure-note"
+    ]
+  ],
+  "answer port: run > posts the start note, researches with web search and open egress, and posts the answer": [
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:post-answer"
+    ]
+  ],
+  "answer port: run > records only step names its committed graph has a node for (decision 10)": [
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:post-answer"
+    ],
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:failure-note"
+    ],
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "gate:admit:answer:usage-limit:1:park",
+      "gate:admit:answer:usage-limit:1:check",
+      "wait:admit:answer:usage-limit:1",
+      "notify:notify:start-note",
+      "agent:answer",
+      "gate:admit:answer:usage-limit:1:park",
+      "gate:admit:answer:usage-limit:1:check",
+      "wait:admit:answer:usage-limit:1",
+      "agent:answer:resume:1",
+      "notify:notify:post-answer"
+    ]
+  ]
+}

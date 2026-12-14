@@ -30,6 +30,7 @@ import {
   runSandboxedAgent,
   runSandboxedCommand,
   withSandboxSession,
+  type AfterProvision,
   type CommandSpec,
   type SandboxRunContext,
   type SandboxSession,
@@ -479,6 +480,12 @@ function mintFailureResult(
   };
 }
 
+/** The result of a turn or command whose signal had already aborted: nothing ran. */
+function abortedResult(signal: AbortSignal): ExecutionResult {
+  const reason = signal.reason instanceof Error ? signal.reason.message : String(signal.reason ?? "aborted");
+  return { success: false, output: "", turns: 0, durationMs: 0, stopReason: "aborted", error: `aborted before it started: ${reason}` };
+}
+
 export async function executeAgent(
   prompt: string,
   config: ExecutorConfig,
@@ -498,8 +505,14 @@ export async function executeAgent(
     timeoutSeconds?: number;
     /** Test seam — substitute a FakeSandbox. Defaults to the real factory. */
     sandboxFactory?: SandboxFactory;
+    /** Stops the turn early (#435; `SandboxRunContext.signal`). Never set by the YAML engine. */
+    signal?: AbortSignal;
+    /** Rebuild hook (#435): runs once the workspace is provisioned, before the turn. */
+    afterProvision?: AfterProvision;
   },
 ): Promise<ExecutionResult> {
+  // A cancelled turn mints no token and provisions nothing.
+  if (opts?.signal?.aborted) return abortedResult(opts.signal);
   const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind, setupError, mintedToken } =
     await prepareRun(config, opts);
   const access = opts?.githubAccess;
@@ -547,6 +560,8 @@ export async function executeAgent(
     agentTimeoutSeconds: opts?.timeoutSeconds,
     sandboxFactory: opts?.sandboxFactory,
     hostGitToken: mintedToken,
+    signal: opts?.signal,
+    afterProvision: opts?.afterProvision,
   };
   return withSpan("lastlight.agent.execute", spanAttrs, (span) => runSandboxedAgent(prompt, ctx, span));
 }
@@ -576,6 +591,7 @@ export async function withAgentSession<T>(
     taskId?: string;
     githubAccess?: GitSandboxAccess;
     sandboxFactory?: SandboxFactory;
+    afterProvision?: AfterProvision;
   },
   fn: (session: SandboxSession) => Promise<T>,
 ): Promise<T> {
@@ -602,6 +618,7 @@ export async function withAgentSession<T>(
     access,
     sandboxFactory: opts.sandboxFactory,
     hostGitToken: mintedToken,
+    afterProvision: opts.afterProvision,
   };
   return withSandboxSession(ctx, fn);
 }
@@ -634,8 +651,13 @@ export async function executeCommand(
     writeSession?: boolean;
     /** Test seam — substitute a FakeSandbox. Defaults to the real factory. */
     sandboxFactory?: SandboxFactory;
+    /** Kills the command early (#435; `SandboxRunContext.signal`). Never set by the YAML engine. */
+    signal?: AbortSignal;
+    /** Rebuild hook (#435): runs once the workspace is provisioned, before the turn. */
+    afterProvision?: AfterProvision;
   },
 ): Promise<ExecutionResult> {
+  if (opts?.signal?.aborted) return abortedResult(opts.signal);
   const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind } =
     await prepareRun(config, opts, "command");
   const access = opts?.githubAccess;
@@ -664,6 +686,8 @@ export async function executeCommand(
     access,
     onSessionId: opts?.onSessionId,
     sandboxFactory: opts?.sandboxFactory,
+    signal: opts?.signal,
+    afterProvision: opts?.afterProvision,
   };
   return withSpan("lastlight.command.execute", spanAttrs, () =>
     runSandboxedCommand(spec, ctx, {

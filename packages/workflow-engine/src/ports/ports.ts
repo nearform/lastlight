@@ -120,6 +120,20 @@ export interface AgentRunOpts {
   timeoutSeconds?: number;
   sandboxEnv?: Record<string, string>;
   writeSession?: boolean;
+  /**
+   * Aborted when the durable run is cancelled or the step times out (#435,
+   * decision 24). An implementation should stop the agent session or kill the
+   * command's process group when it fires. The YAML engine never sets it.
+   */
+  signal?: AbortSignal;
+  /**
+   * Called once the workspace is provisioned, before anything runs in it, with
+   * the checkout's path as the harness sees it (#435: the durable runtime
+   * rebuilds a lost workspace from its checkpoint here). A rejection fails the
+   * call as a provision failure would. On `kubernetes` the path is in-pod and
+   * not readable from the harness. The YAML engine never sets it.
+   */
+  afterProvision?: (workspace: { hostAgentCwd: string; backend: string }) => Promise<void>;
 }
 
 /**
@@ -274,6 +288,13 @@ export interface WorkflowStateStore {
 export interface AssetLoader {
   loadPromptTemplate(relativePath: string): string;
   resolveSkillPaths(names: readonly string[]): string[];
+  /**
+   * A shell script's bytes by logical name (`build/guardrails-gate.sh`,
+   * resolved under `workflows/scripts/`), operator layers only: a repo's
+   * `.lastlight/` may never supply one. Optional: only durable `ctx.bash`
+   * script steps read it.
+   */
+  loadScript?(logicalName: string): string;
 }
 
 // ── LivenessPort — container liveness (tiny) ─────────────────────────────────

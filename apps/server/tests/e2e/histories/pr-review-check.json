@@ -1,0 +1,50 @@
+{
+  "scenario": "pr-review-check",
+  "runs": [
+    {
+      "workflow": "pr-review",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "pr-review:review",
+          "success": true
+        }
+      ],
+      "skipped": [
+        "pr-review:facts",
+        "pr-review:falsify",
+        "pr-review:merge",
+        "pr-review:prepare",
+        "pr-review:probe-plan",
+        "pr-review:reconcile",
+        "pr-review:seed",
+        "pr-review:select",
+        "pr-review:site-finalize",
+        "pr-review:site-plan",
+        "pr-review:site-review",
+        "pr-review:survey-units",
+        "pr-review:triage",
+        "pr-review:units",
+        "pr-review:units-ingest"
+      ],
+      "phases": [
+        {
+          "phase": "review",
+          "success": true
+        },
+        {
+          "phase": "post-review",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/3/reactions",
+    "POST /repos/acme/widgets/check-runs",
+    "PATCH /repos/acme/widgets/check-runs/:id",
+    "POST /repos/acme/widgets/pulls/3/reviews",
+    "PATCH /repos/acme/widgets/check-runs/:id"
+  ]
+}

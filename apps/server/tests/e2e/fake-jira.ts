@@ -1,0 +1,222 @@
+/**
+ * A loopback Jira Cloud REST v3 — only the endpoints the Jira connector and the
+ * Jira transport call (#501): `myself`, one ticket's fields, and its comments
+ * (list newest-first, create, edit, delete). The server reaches it through
+ * `JIRA_SITE_URL`, the same seam a real site uses, so nothing in core knows it
+ * is a fake.
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { adfToMarkdown, markdownToAdf, type AdfDoc } from "#src/engine/jira/adf.js";
+
+export interface FakeJiraTicket {
+  key: string;
+  summary: string;
+  /** Markdown; served as ADF. */
+  description?: string;
+  labels?: string[];
+  components?: string[];
+  status?: string;
+}
+
+export interface FakeJiraComment {
+  id: string;
+  authorAccountId: string;
+  body: AdfDoc;
+  created: string;
+  parentId?: string;
+}
+
+/** One ticket's comments as a recorded history holds them (`FakeJira.transcript`). */
+export interface JiraTicketTranscript {
+  key: string;
+  comments: Array<{
+    /** `bot`, or the human author's account id. */
+    from: string;
+    markdown: string;
+    /** The thread's root comment, as its index in `comments` (ids are counters, not behaviour). */
+    inThread?: number;
+  }>;
+}
+
+export interface FakeJiraCall {
+  method: string;
+  path: string;
+}
+
+export interface FakeJira {
+  url: string;
+  botAccountId: string;
+  /** Every request, in order (query strings dropped). */
+  calls: FakeJiraCall[];
+  /** A comment a person left on the ticket before the delivery that mentions it; `parentId` puts it in a thread. */
+  addHumanComment: (key: string, authorAccountId: string, markdown: string, parentId?: string) => FakeJiraComment;
+  /** The ticket's comments as markdown, oldest first — edits applied, deletions gone. */
+  commentsOn: (key: string) => string[];
+  /** The bot's comments only, as markdown. */
+  botCommentsOn: (key: string) => string[];
+  /** The bot's comments with the thread each is in (`parentId`, absent for top-level). */
+  botRepliesOn: (key: string) => Array<{ markdown: string; parentId?: string }>;
+  /**
+   * Every ticket that has comments, by key, each comment with its author and
+   * thread: what the run posted where, for a recorded history.
+   */
+  transcript: () => JiraTicketTranscript[];
+  /** Answer every request with a 401, as Jira does for a revoked token. */
+  rejectToken: (on: boolean) => void;
+  close: () => Promise<void>;
+}
+
+export async function startFakeJira(opts: {
+  botAccountId: string;
+  tickets: FakeJiraTicket[];
+}): Promise<FakeJira> {
+  const tickets = new Map(opts.tickets.map((t) => [t.key, t]));
+  const comments = new Map<string, FakeJiraComment[]>(opts.tickets.map((t) => [t.key, []]));
+  const calls: FakeJiraCall[] = [];
+  let nextId = 20000;
+  let clock = Date.parse("2026-12-01T10:00:00.000Z");
+  let rejecting = false;
+
+  const newComment = (key: string, authorAccountId: string, body: AdfDoc, parentId?: string): FakeJiraComment => {
+    const c: FakeJiraComment = {
+      id: String(nextId++),
+      authorAccountId,
+      body,
+      created: new Date((clock += 1000)).toISOString(),
+      ...(parentId ? { parentId } : {}),
+    };
+    comments.get(key)!.push(c);
+    return c;
+  };
+
+  const send = (res: ServerResponse, status: number, body?: unknown) => {
+    if (body === undefined) {
+      res.writeHead(status);
+      res.end();
+      return;
+    }
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+
+  const readBody = (req: IncomingMessage): Promise<unknown> =>
+    new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        try {
+          resolve(text ? JSON.parse(text) : undefined);
+        } catch (err) {
+          reject(err);
+        }
+      });
+      req.on("error", reject);
+    });
+
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? "/", "http://fake");
+    const method = req.method ?? "GET";
+    const path = decodeURIComponent(url.pathname);
+    calls.push({ method, path });
+    if (rejecting) return send(res, 401, { errorMessages: ["Unauthorized"] });
+
+    if (method === "GET" && path === "/rest/api/3/myself") {
+      return send(res, 200, { accountId: opts.botAccountId, displayName: "Last Light", accountType: "app" });
+    }
+
+    const m = /^\/rest\/api\/3\/issue\/([^/]+)(\/comment(?:\/([^/]+))?)?$/.exec(path);
+    const ticket = m ? tickets.get(m[1]!) : undefined;
+    if (!m || !ticket) return send(res, 404, { errorMessages: ["Issue does not exist"] });
+    const key = ticket.key;
+    const list = comments.get(key)!;
+
+    if (!m[2] && method === "GET") {
+      return send(res, 200, {
+        key,
+        fields: {
+          summary: ticket.summary,
+          description: ticket.description ? markdownToAdf(ticket.description) : null,
+          labels: ticket.labels ?? [],
+          components: (ticket.components ?? []).map((name) => ({ name })),
+          status: { name: ticket.status ?? "To Do" },
+        },
+      });
+    }
+    if (m[2] && !m[3] && method === "GET") {
+      // The client asks for `orderBy=-created&maxResults=n`.
+      const max = Number(url.searchParams.get("maxResults") ?? "50");
+      const newestFirst = [...list].reverse().slice(0, max);
+      return send(res, 200, {
+        comments: newestFirst.map((c) => ({
+          id: c.id,
+          author: { accountId: c.authorAccountId },
+          body: c.body,
+          created: c.created,
+          ...(c.parentId ? { parentId: Number(c.parentId) } : {}),
+        })),
+      });
+    }
+    if (m[2] && !m[3] && method === "POST") {
+      // `parentId` (undocumented on create) makes it a reply in that thread, as on a live site.
+      const { body, parentId } = (await readBody(req)) as { body: AdfDoc; parentId?: number };
+      const c = newComment(key, opts.botAccountId, body, parentId !== undefined ? String(parentId) : undefined);
+      return send(res, 201, { id: c.id });
+    }
+    const target = m[3] ? list.find((c) => c.id === m[3]) : undefined;
+    if (m[3] && !target) return send(res, 404, { errorMessages: ["Comment not found"] });
+    if (target && method === "PUT") {
+      target.body = ((await readBody(req)) as { body: AdfDoc }).body;
+      return send(res, 200, { id: target.id });
+    }
+    if (target && method === "DELETE") {
+      list.splice(list.indexOf(target), 1);
+      return send(res, 204);
+    }
+    return send(res, 405, { errorMessages: [`${method} ${path} not faked`] });
+  };
+
+  const server: Server = createServer((req, res) => {
+    handle(req, res).catch((err: unknown) => send(res, 500, { errorMessages: [(err as Error).message] }));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  const { port } = server.address() as AddressInfo;
+
+  const asMarkdown = (key: string, onlyBot: boolean) =>
+    (comments.get(key) ?? [])
+      .filter((c) => !onlyBot || c.authorAccountId === opts.botAccountId)
+      .map((c) => adfToMarkdown(c.body));
+
+  return {
+    url: `http://127.0.0.1:${port}`,
+    botAccountId: opts.botAccountId,
+    calls,
+    addHumanComment: (key, author, markdown, parentId) => newComment(key, author, markdownToAdf(markdown), parentId),
+    commentsOn: (key) => asMarkdown(key, false),
+    botCommentsOn: (key) => asMarkdown(key, true),
+    botRepliesOn: (key) =>
+      (comments.get(key) ?? [])
+        .filter((c) => c.authorAccountId === opts.botAccountId)
+        .map((c) => ({ markdown: adfToMarkdown(c.body), ...(c.parentId ? { parentId: c.parentId } : {}) })),
+    transcript: () =>
+      [...comments.entries()]
+        .filter(([, list]) => list.length > 0)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, list]) => ({
+          key,
+          comments: list.map((c) => {
+            const root = c.parentId ? list.findIndex((p) => p.id === c.parentId) : -1;
+            return {
+              from: c.authorAccountId === opts.botAccountId ? "bot" : c.authorAccountId,
+              markdown: adfToMarkdown(c.body),
+              ...(root >= 0 ? { inThread: root } : {}),
+            };
+          }),
+        })),
+    rejectToken: (on) => {
+      rejecting = on;
+    },
+    close: () => new Promise<void>((r) => server.close(() => r())),
+  };
+}

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { TemplateContext } from "#src/workflows/templates.js";
 
 /**
- * `issue-comment` and `pr-comment` reply the way `answer` does (#501 plan §10a):
+ * `issue-comment`, `pr-comment` and `ticket-comment` reply the way `answer` does (#501 plan §10a):
  * the agent's final message is the reply, and the harness posts it through the
  * run's `postComment` — the same poster, so the same comment author, as every
  * other harness-posted comment. Runs the REAL workflow definitions with a fake
@@ -26,7 +26,7 @@ vi.mock("child_process", () => ({ execSync: vi.fn() }));
 
 import { executeAgent } from "#src/engine/agent-executor.js";
 import { getWorkflow } from "#src/workflows/loader.js";
-import { runWorkflow } from "#src/workflows/runner.js";
+import { gitAccessProfileForWorkflow, runWorkflow } from "#src/workflows/runner.js";
 
 const mockExecuteAgent = vi.mocked(executeAgent);
 
@@ -61,7 +61,7 @@ beforeEach(() => {
   mockExecuteAgent.mockReset();
 });
 
-describe.each(["issue-comment", "pr-comment"])("%s — the harness posts the reply", (workflow) => {
+describe.each(["issue-comment", "pr-comment", "ticket-comment"])("%s — the harness posts the reply", (workflow) => {
   it("posts the agent's final message as exactly one comment", async () => {
     const { comments, result } = await postedBy(workflow, {
       success: true,
@@ -75,5 +75,12 @@ describe.each(["issue-comment", "pr-comment"])("%s — the harness posts the rep
     const { comments, result } = await postedBy(workflow, { success: false, output: "", error: "boom" });
     expect(result.success).toBe(false);
     expect(comments).toEqual(["I couldn't put together a reply — see the logs for details."]);
+  });
+});
+
+describe("ticket-comment — a Jira mention gets no GitHub write access", () => {
+  it("runs the issue-comment skill with read-only git access", () => {
+    expect(getWorkflow("ticket-comment").phases[0]!.skill).toBe("issue-comment");
+    expect(gitAccessProfileForWorkflow("ticket-comment")).toBe("read");
   });
 });

@@ -1,0 +1,119 @@
+{
+  "scenario": "slack-explore-durable",
+  "runs": [
+    {
+      "workflow": "explore",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "explore:read_context",
+          "success": true
+        },
+        {
+          "skill": "explore:socratic_iter_1",
+          "success": true
+        },
+        {
+          "skill": "explore:socratic_iter_2",
+          "success": true
+        },
+        {
+          "skill": "explore:synthesize",
+          "success": true
+        },
+        {
+          "skill": "explore:publish",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "read_context",
+          "success": true
+        },
+        {
+          "phase": "socratic_iter_1",
+          "success": true
+        },
+        {
+          "phase": "waiting_approval",
+          "success": true
+        },
+        {
+          "phase": "socratic_iter_2",
+          "success": true
+        },
+        {
+          "phase": "synthesize",
+          "success": true
+        },
+        {
+          "phase": "publish",
+          "success": true
+        },
+        {
+          "phase": "complete",
+          "success": true
+        }
+      ],
+      "approvals": [
+        {
+          "gate": "socratic_iter_1",
+          "status": "approved"
+        }
+      ]
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues"
+  ],
+  "slack": [
+    {
+      "thread": "thread 1",
+      "messages": [
+        {
+          "from": "user:alice",
+          "text": "<@U0BOT> explore adding outgoing webhooks to acme/widgets",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "Starting *explore*... I'll report back when it's done.\n<http://127.0.0.1/admin/?run=<id>&tab=runs&wf=explore|Live progress>",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "*🤖 explore for explore*\n\nBranch: <https://github.com/acme/widgets/tree/lastlight/explore-<run>|`lastlight/explore-<run>`>\nLive run: <http://127.0.0.1/admin/?run=<id>&tab=runs&wf=explore|watch on the dashboard>\n\n- ✅ *Read existing context* — Context doc written to `.lastlight/explore-<run>/explore-context.md` (local to this run — set `buildAssets.location: server` to get a viewable/editable link…\n- ✅ *Socratic questioning*\n- ✅ *Synthesize spec* — Writing up the spec from our conversation...\n- ✅ *Publish spec* — *Spec published:* https://github.com/acme/widgets/issues/1",
+          "edited": true
+        },
+        {
+          "from": "bot",
+          "text": "I'd add a `WebhookDispatcher` beside `EventBus`. Should deliveries retry? I'd say 3 times.\n\n———\n_Just reply to this thread with your answers — no need to @mention me. I'll keep going until we have enough to write this up._\n_Say `we're done` at any point to jump straight to the spec draft._",
+          "edited": false
+        },
+        {
+          "from": "user:alice",
+          "text": "Yes: 3 retries with backoff.",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "✅ *explore complete*.",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "*explore* completed.",
+          "edited": false
+        }
+      ],
+      "conversation": [
+        "user: explore adding outgoing webhooks to acme/widgets",
+        "assistant: Starting *explore*... I'll report back when it's done.\n<http://127.0.0.1/admin/?run=<id>&tab=runs&wf=explore|Live progress>",
+        "user: Yes: 3 retries with backoff.",
+        "assistant: *explore* completed."
+      ]
+    }
+  ]
+}

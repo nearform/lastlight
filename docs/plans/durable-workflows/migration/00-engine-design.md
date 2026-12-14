@@ -69,14 +69,14 @@ Each workflow's extracted graph is committed as `workflow-graphs/<name>@<version
 - it **fails** only if the step can run before a park point. A run survives a deploy only while parked, so a renamed step after every park point is simply new to the resumed run. Workflows with no park point (triage, the comment workflows, pr-review today) never need a version bump for a rename.
 - **adding** a step, or changing edges, conditions or order, before a park point **warns**. The same goes for control flow: a parked run resumed under a changed condition can take a new path, running steps its history lacks or skipping ones it expected. OpenWorkflow replays from the top and memoizes by step name, so the new step has no recorded result and runs when a parked run resumes: a build parked at `post_architect` would run it after approval. That is safe only if the step is idempotent (design rule 4) and makes sense mid-run; the warning names the step and the park points it precedes, and a `version` bump keeps parked runs on the old flow.
 - a run caught mid-flight by a deploy is reclaimed, and re-running one renamed step is safe under design rule 4 (idempotent side-effect steps). That case only **warns**.
-- **Escape hatch:** a `renamedFrom: "old:name"` step option makes `ctx` look up recorded history under the old name, so a rename needs no version bump. This depends on reading OpenWorkflow 0.12's step history from the adapter without executing a step, which must be verified first. If it isn't possible, a `version` bump is the fallback.
+- **Escape hatch:** a `renamedFrom: "old:name"` step option makes `ctx` look up recorded history under the old name, so a rename needs no version bump. This depends on reading OpenWorkflow 0.12's step history from the adapter without executing a step. **Verified 2026-12-13 (Phase 1 PR 2): it can.** The workflow function receives `run.id` (`WorkflowFunctionParams.run`), and the backend the adapter already holds exposes `listStepAttempts({ workflowRunId })`, so the adapter looks up a completed attempt under the old name and returns its output without recording anything under the new one. `renamedFrom` is on the `DurableStep` port, implemented by the in-memory engine and covered by the conformance suite; the OpenWorkflow adapter implements it in PR 3 (load the run's attempts once per execution).
 - **The failure names the fix**, for example: "`build`: step `architect` removed but reachable before gate `post_architect`. Add `renamedFrom` or bump `version`."
 
 A before/after Mermaid diagram is posted as a PR comment **only on a warn or a fail**. Otherwise the check summary carries one "flow changed" line, and there's no comment.
 
 A bump writes a new graph file. The old one records which runs the retired-version sweep will fail, and release notes state how many parked runs that is on each host.
 
-This needs a `diff` function in `openworkflow-graph` (0.2.0).
+This needs a `diff` function in `openworkflow-graph` (0.2.0). **Built 2026-12-14** (`diffWorkflows`, plus `renamedFrom` and `@openworkflow-inline` tags); the gate is `graphs:check` in core. The report goes to the CI job summary rather than a PR comment. See [phase-2-ports.md](phase-2-ports.md), slice 2.
 
 ## 22. A closed kernel, libraries and middleware
 

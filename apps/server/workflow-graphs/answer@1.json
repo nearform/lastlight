@@ -1,0 +1,214 @@
+{
+  "schemaVersion": 1,
+  "workflows": [
+    {
+      "name": "answer",
+      "version": "1",
+      "file": "src/workflows/durable/workflows/answer.ts",
+      "span": {
+        "file": "src/workflows/durable/workflows/answer.ts",
+        "line": 70,
+        "column": 27,
+        "endLine": 96,
+        "endColumn": 3
+      },
+      "graph": {
+        "nodes": [
+          {
+            "id": "n1",
+            "type": "start",
+            "label": "answer",
+            "span": {
+              "file": "src/workflows/durable/workflows/answer.ts",
+              "line": 95,
+              "column": 8,
+              "endLine": 95,
+              "endColumn": 25
+            }
+          },
+          {
+            "id": "n2",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:start-note",
+            "name": {
+              "type": "literal",
+              "text": "notify:start-note",
+              "patterns": [
+                "notify:start-note"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "src/workflows/durable/workflows/answer.ts",
+              "line": 51,
+              "column": 9,
+              "endLine": 51,
+              "endColumn": 45
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n3",
+            "type": "step",
+            "kind": "agent",
+            "label": "answer",
+            "name": {
+              "type": "literal",
+              "text": "answer",
+              "patterns": [
+                "answer"
+              ]
+            },
+            "callee": "ctx.agent",
+            "span": {
+              "file": "src/workflows/durable/workflows/answer.ts",
+              "line": 52,
+              "column": 24,
+              "endLine": 60,
+              "endColumn": 5
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n4",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/answer.ts",
+              "line": 61,
+              "column": 7,
+              "endLine": 61,
+              "endColumn": 47
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n5",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:failure-note",
+            "name": {
+              "type": "literal",
+              "text": "notify:failure-note",
+              "patterns": [
+                "notify:failure-note"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "src/workflows/durable/workflows/answer.ts",
+              "line": 62,
+              "column": 11,
+              "endLine": 62,
+              "endColumn": 51
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n6",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:post-answer",
+            "name": {
+              "type": "literal",
+              "text": "notify:post-answer",
+              "patterns": [
+                "notify:post-answer"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "src/workflows/durable/workflows/answer.ts",
+              "line": 66,
+              "column": 9,
+              "endLine": 66,
+              "endColumn": 82
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n7",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/answer.ts",
+              "line": 95,
+              "column": 17,
+              "endLine": 95,
+              "endColumn": 25
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": "n1",
+            "to": "n2",
+            "kind": "next"
+          },
+          {
+            "from": "n2",
+            "to": "n3",
+            "kind": "next"
+          },
+          {
+            "from": "n3",
+            "to": "n4",
+            "kind": "next"
+          },
+          {
+            "from": "n4",
+            "to": "n5",
+            "kind": "branch",
+            "label": "!answer.success || !answer.output.trim()"
+          },
+          {
+            "from": "n4",
+            "to": "n6",
+            "kind": "branch",
+            "label": "!(!answer.success || !answer.output.trim())"
+          },
+          {
+            "from": "n5",
+            "to": "n7",
+            "kind": "next"
+          },
+          {
+            "from": "n6",
+            "to": "n7",
+            "kind": "next"
+          }
+        ],
+        "subgraphs": [
+          {
+            "id": "s1",
+            "kind": "call",
+            "label": "run()",
+            "span": {
+              "file": "src/workflows/durable/workflows/answer.ts",
+              "line": 95,
+              "column": 17,
+              "endLine": 95,
+              "endColumn": 25
+            },
+            "definition": {
+              "file": "src/workflows/durable/workflows/answer.ts",
+              "line": 50,
+              "column": 1,
+              "endLine": 68,
+              "endColumn": 2
+            }
+          }
+        ]
+      },
+      "stats": {
+        "nodes": 7,
+        "edges": 7,
+        "steps": 4,
+        "opaque": 0,
+        "opaqueNames": 0
+      }
+    }
+  ],
+  "diagnostics": []
+}

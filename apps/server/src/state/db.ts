@@ -36,6 +36,9 @@ export {
   ForeignEngineRunError,
   ApprovalNotPendingError,
   KNOWN_RUN_ENGINES,
+  registerRunEngine,
+  unregisterRunEngine,
+  resetRunEnginesForTest,
   foreignEngineMessage,
   isOwnedRun,
 } from "./workflow-run-store.js";

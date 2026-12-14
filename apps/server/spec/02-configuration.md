@@ -38,6 +38,8 @@ interface LastLightConfig {
       | { adapter: "s3"; bucket: string; region?: string; endpoint?: string;
           prefix?: string; forcePathStyle: boolean }; // credentials are env-only
     retentionDays: number;                //   whole days ≥ 1; default 90
+    gateTimeoutHours: number | null;      //   > 0, or null = durable gates never expire (default)
+    enabled: boolean;                     //   boot the durable-workflow runtime; default false
   };
   overlayDir?: string;                    // resolved $LASTLIGHT_OVERLAY_DIR, if set
   builtInRoot: string;                    // packaged asset root (parent of config/default.yaml)
@@ -131,7 +133,7 @@ interface JiraConfig {                      // the Jira connector (#501); presen
   allowedAccountIds: string[];             // accountIds allowed to trigger/comment/approve; EMPTY = nobody
   projects: Record<string, { repo: string; components?: Record<string, string> }>;
   transitions: { started?: string; prOpened?: string; merged?: string };  // target status names
-  webhook: { url: string | null; autoSync: boolean };
+  webhook: { url: string | null; name: string | null };  // the webhook `jira webhook sync` manages; both or neither
 }
 
 interface DigestConfig {                   // the weekly repo digest; operator-only
@@ -341,7 +343,7 @@ subset of config *for runs against that repo only*. It is the fourth layer above
 ```
 .lastlight/
 ├── lastlight.yml              # the config override
-├── workflows/prompts/*.md     # prompt overrides — a repo may NOT contribute workflow YAML
+├── workflows/prompts/*.md     # prompt overrides — a repo may NOT contribute workflow YAML or workflows/scripts/
 ├── skills/<name>/SKILL.md     # skill overrides
 └── agent-context/*.md         # ADDITIVE ONLY — may not shadow a built-in/overlay file by basename
 ```
@@ -659,14 +661,39 @@ required and a missing one fails the boot.
 |---|---|---|
 | `JIRA_SITE_URL` | the site, e.g. `https://acme.atlassian.net` | — |
 | `JIRA_EMAIL` / `JIRA_API_TOKEN` | basic auth for the bot account | — |
-| `JIRA_WEBHOOK_SECRET` | HMAC secret the inbound webhook is signed with | — |
+| `JIRA_WEBHOOK_SECRET` | HMAC secret the inbound webhook is signed with; empty or only whitespace fails the boot. Used as given (not trimmed), like every other secret | — |
 | `JIRA_CLOUD_ID` | gateway cloudId — **only** a scoped token needs it; a classic token uses the site URL | none |
 
 `jira.enabled` gates the `jira` config sub-object; with it off, no
 `/webhooks/jira` route is mounted and no Jira API call is made.
 
+`jira.webhook` is for `lastlight jira webhook sync|status`, which reconciles the
+Jira admin webhook from config. `sync` shows its plan, then asks before writing
+(`--yes` skips the question; with no terminal it refuses). It always sets the
+webhook's secret from `JIRA_WEBHOOK_SECRET`: Jira never returns the secret, so it
+can't be compared. `status` shows the same plan, writes nothing, and never counts
+that secret write as drift. `url` is the webhook's identity (a webhook already
+at that url, even one made by hand, is adopted; nothing at another url is
+touched); `name` is only what a newly created one is called. Set both or neither:
+with Jira enabled, a url without a name, a non-https url, or one ending in `/`
+(the route is strict, so it would 404 every delivery) fails the boot. Unset means no managed
+webhook. (The `autoSync` key #517 shipped was removed; an overlay that still sets
+it gets a boot warning.)
+
+Managing admin webhooks needs a Jira-admin account, which the deployment never
+stores. The operator supplies it per invocation, forwarded into the one-off
+container by name; it is not read from `secrets/.env`:
+
+| Var | Purpose | Default |
+|---|---|---|
+| `JIRA_ADMIN_EMAIL` / `JIRA_ADMIN_TOKEN` | classic API token of a Jira site admin, used against the site URL. Set both or neither; neither falls back to the runtime credential, which only works if that account is itself an admin | none |
+
 The `routes.jira.*` map mirrors the classifier intents a ticket comment resolves
-to, exactly as `routes.slack` does. Two entries — `ticket_labeled` and `triage` —
+to, as `routes.slack` does. `ticket_comment` is the reply to a mention that asks
+or discusses (chat / question / status): **`ticket-comment`**, the `issue-comment`
+skill with read-only GitHub access, as `issue_comment` is on GitHub. Jira has no
+chat mode, so there is no `chat` entry (an inert one shipped before the connector
+did). Two entries — `ticket_labeled` and `triage` —
 default to **`answer`** (assess + reply) rather than `issue-triage`, because
 `issue-triage` assumes a GitHub-issue subject and a Jira ticket has none until the
 Jira-triage phase lands. Every `routes.jira.*` **target is validated at boot**, so
@@ -1067,7 +1094,7 @@ file/default location.
 | `DATABASE_POOL_MAX` | Postgres pool ceiling (`database.poolMax`) | `10` |
 | `LASTLIGHT_SESSIONS_DIR` | JSONL session envelopes (dashboard reads here) | `$STATE_DIR/agent-sessions` |
 | `BUILD_ASSETS_DIR` | server-mode build-asset store root | `$STATE_DIR/build-assets` |
-| `LASTLIGHT_OVERLAY_DIR` | deployment overlay root — `config.yaml` + asset overrides (`workflows/`, `workflows/prompts/`, `skills/`, `agent-context/`) + `secrets/`. Boot fails loudly if it's set but missing or unpopulated. | unset (no overlay) |
+| `LASTLIGHT_OVERLAY_DIR` | deployment overlay root — `config.yaml` + asset overrides (`workflows/`, `workflows/prompts/`, `workflows/scripts/` (durable ports' shell scripts), `skills/`, `agent-context/`) + `secrets/`. Boot fails loudly if it's set but missing or unpopulated. | unset (no overlay) |
 | `WEBHOOK_PORT` / `PORT` | webhook listener port | `8644` |
 
 **Which one wins.** The state DB target resolves first-hit-wins:
@@ -1107,6 +1134,8 @@ cache). The sandbox `ArtifactBackend` sits on the same port.
 | `durable.blobStore.s3.bucket` | required for `s3` | — |
 | `durable.blobStore.s3.region` / `.endpoint` / `.prefix` / `.forcePathStyle` | region (`auto` for R2); non-AWS endpoint (no credentials in the URL — refused); key prefix to share a bucket; path-style addressing (MinIO) | unset / unset / unset / `false` |
 | `durable.retentionDays` | how long a terminal run's durable history and `runs/` blobs are kept (whole days ≥ 1) | `90` |
+| `durable.enabled` | boot the durable-workflow runtime (#435): the engine worker, admission's durable branch, the bridge's sweeps, and the approval responders' durable path. Off until the cut-over; with no durable workflow registered it runs an idle worker and nothing else | `false` |
+| `durable.gateTimeoutHours` | a durable approval gate still pending this long is rejected through the decision path (the workflow sees `approved: false`, responder `lastlight`); `null` = never, as for YAML gates | `null` |
 
 | Env var | Purpose |
 |---|---|

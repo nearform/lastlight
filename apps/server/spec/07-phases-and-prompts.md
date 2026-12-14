@@ -369,30 +369,34 @@ wrap-up against the accumulated `output_var`s and delivered once — set as the
 checklist comment's **footer** when the checklist is active, else posted as a
 single standalone comment. `verify`/`qa-test` use this: their text and gated
 browser passes write short progress lines into the checklist and stash their
-full reports in `output_var`s; a terminal `synthesize` phase (which depends only
-on the always-run text phase, so it still runs when the browser phase is gated
-out) folds them into one verdict that `final_message` drops into the footer.
+full reports in `output_var`s; a terminal `synthesize` phase (which depends on
+both under `trigger_rule: none_failed_min_one_success`, so it still runs on the
+text report alone when the browser phase is gated out, but not after a failure)
+folds them into one verdict that `final_message` drops into the footer.
 
 **Where output goes.** Every path that delivers a run's output (a fresh
 dispatch, a resume after a restart or an approval, the admission queue) asks one
 resolver: `runSubject` (`src/notify/run-subject.ts`) reads which surfaces the
-run's context names (a GitHub issue/PR, a Slack thread), and `transportFor`
+run's context names (a GitHub issue/PR, a Slack thread, a Jira ticket), and `transportFor`
 (`src/notify/transport-for.ts`) decides from that, in one place:
 
 - **Plain messages** go to the Slack thread if it came with a `slack:` trigger
-  and Slack is configured, else to the GitHub issue/PR if its number is truthy
-  (so #0 gets none), else nowhere. A Slack
+  and Slack is configured, else to the Jira ticket a `jira:` trigger names if
+  Jira is configured (a comment in ADF, best effort), else to the GitHub
+  issue/PR if its number is truthy (so #0 gets none), else nowhere. A Slack
   message is recorded into the thread's conversation ([Chat](/spec/11-chat)); on
-  a fresh dispatch it also registers a feedback anchor. A fresh PR-only dispatch
-  carries no issue number, so it has no poster; a resumed one does, because the
-  stored run falls back to the PR number.
+  a fresh dispatch it also registers a feedback anchor. A PR-only dispatch (the
+  failed-checks route, the cron fan-outs: `prNumber`, no `issueNumber`) posts on
+  the PR, since a PR is its own issue number; a resumed one does too, because
+  the stored run's number is `issueNumber ?? prNumber`.
 - **The checklist** goes to every surface the subject names on a fresh
   dispatch. A resumed run re-attaches only a GitHub checklist, and none when its
   plain messages go to Slack (so a Slack-delivered run on an issue loses it).
-- **The "queued" notice** is a GitHub comment, addressed by its stored id. It
-  is deleted on admission and rewritten in place on expiry, whichever surface
-  the run's messages now go to. An expired `slack:` run also gets a new thread
-  message, if a thread was stored.
+- **The "queued" notice** is a GitHub or Jira comment, stored with the surface
+  it landed on (`src/notify/stored-notice.ts`) and acted on through that
+  surface's client. It is deleted on admission and rewritten in place on
+  expiry, whichever surface the run's messages now go to. An expired `slack:`
+  run also gets a new thread message, if a thread was stored.
 
 These are the rules as they stood when they were consolidated, quirks included
 (`tests/workflows/delivery-characterisation.test.ts` pins each one); changing
