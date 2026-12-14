@@ -323,7 +323,8 @@ src/
                         run), git-access.ts, sessions.ts, prompts.ts
                         (prompt snapshots in the BlobStore), projection.ts
                         (the executions rows), middleware.ts (redaction +
-                        the blob codec).
+                        the blob codec), checkpoint.ts (workspace
+                        checkpoints + manifest, decision 17).
     handlers/           App-registered phase types, injected on
                         `EnginePorts.handlers` so the runtime-agnostic
                         engine needs no knowledge of GitHub or sandboxes:
