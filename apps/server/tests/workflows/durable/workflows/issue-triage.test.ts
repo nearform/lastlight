@@ -2,11 +2,14 @@
  * The `issue-triage` port (#435 Phase 2) on the in-memory engine: every branch
  * of its `run`, its config layer, and its parity with the YAML it replaces.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { workflowTest } from "lastlight-workflow-engine/durable/testing";
+import { matchSteps, type GraphDocument } from "openworkflow-graph";
+import { workflowTest, type WorkflowTestOptions } from "lastlight-workflow-engine/durable/testing";
 import { getWorkflow } from "#src/workflows/loader.js";
 import { configLayer, definition, parseTriageReport } from "#src/workflows/durable/workflows/issue-triage.js";
 import { configOptionLayer } from "#src/workflows/durable/workflows/index.js";
+import { graphStepName } from "#src/workflows/durable/graph-names.js";
 
 const vars = { owner: "acme", repo: "widgets", issueNumber: 7, taskId: "widgets-7-issue-triage-abc" };
 const DONE = "Labelled #7 as bug.\n\nTRIAGE_COMPLETE: repo=acme/widgets triaged=1 labelled=1 commented=1";
@@ -75,6 +78,26 @@ describe("issue-triage port: run", () => {
     expect(t.parks.map((p) => p.key)).toEqual(["triage:usage-limit:1"]);
     const r = await t.admit("triage:usage-limit:1");
     expect(r.outcome?.success).toBe(true);
+  });
+
+  it("records only step names its committed graph has a node for (decision 10)", async () => {
+    const graph = JSON.parse(
+      readFileSync(new URL("../../../../workflow-graphs/issue-triage@1.json", import.meta.url), "utf8"),
+    ) as GraphDocument;
+    const scenarios: NonNullable<WorkflowTestOptions["agents"]>[] = [
+      { triage: DONE },
+      {
+        triage: { success: false, output: "", stopReason: "usage_limit" as const },
+        "triage:resume:1": DONE,
+      },
+    ];
+    for (const agents of scenarios) {
+      const t = workflowTest(definition, { vars, agents });
+      await t.run();
+      if (t.state().status === "parked") await t.admit("triage:usage-limit:1");
+      const recorded = t.executed().map(graphStepName);
+      expect(matchSteps(graph.workflows[0]!, recorded).unmatched).toEqual([]);
+    }
   });
 
   it("replays a finished run without re-running the turn", async () => {

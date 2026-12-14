@@ -15,7 +15,7 @@ Fixed constraints:
 - One-go cut-over in production: no per-workflow flag and no dual engine.
 - Delivered as **dormant PRs to main** (compiled and tested, unreachable from dispatch), then **one cut-over PR**.
 - Ports parse agent output with `ctx.agent(name, { parse })`. `submit_result` is a follow-up.
-- `openworkflow@0.12.0` and `openworkflow-drizzle@0.1.0` are pinned exactly. `openworkflow-graph` is a separate public module (`cliftonc/openworkflow-graph`, npm), consumed with an exact pin.
+- `openworkflow@0.12.0` and `openworkflow-drizzle@0.1.0` are pinned exactly. `openworkflow-graph` is a separate public module (`cliftonc/openworkflow-graph`, npm), consumed with an exact pin (0.2.0, which added `diffWorkflows` for the compatibility gate).
 - `forkRun` and snapshots come in the release after the cut-over. Overlay TypeScript workflows are Phase 6, targeted at the first release after the cut-over (decided 2026-12-13). The plan interpreter and the webhook inbox are out of scope.
 
 ## Phases

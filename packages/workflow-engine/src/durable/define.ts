@@ -67,6 +67,11 @@ const NAME = /^[a-z][a-z0-9-]*$/;
  * Validate and freeze a workflow definition. Throws when the name is invalid
  * or the options schema does not accept `{}`: every option needs a default,
  * so a workflow always runs with no configuration at all.
+ *
+ * Tagged for `openworkflow-graph`, which extracts each port's flow graph
+ * from `run` (decisions 10 and 21).
+ *
+ * @openworkflow-workflow spec=0 fn=0.run
  */
 export function defineWorkflow<S extends OptionsSchema>(spec: WorkflowSpec<S>): WorkflowDefinition<S> {
   if (!NAME.test(spec.name)) throw new Error(`invalid workflow name "${spec.name}" (lower-case kebab-case)`);

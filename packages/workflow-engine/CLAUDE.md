@@ -88,7 +88,12 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      notify, sleep, admit, parallel (settles every lane),
                      sandboxSession. Adding a kernel method needs a recorded
                      decision. Gate checks before a park are recorded steps
-                     (`approval:<gate>:check`, `admit:<key>:check`).
+                     (`approval:<gate>:check`, `admit:<key>:check`). Every
+                     kernel method carries an `openworkflow-graph` JSDoc tag
+                     (`@openworkflow-step` / `-parallel` / `-inline`), and
+                     `defineWorkflow` an `@openworkflow-workflow`: that is how
+                     core extracts each port's graph. A new kernel method
+                     needs its tag, or ports using it extract as opaque.
   markers.ts         `readStatusLine` — typed status-line reading for `parse`.
   lib/               Library functions composing the kernel: `reviewLoop`,
                      `iterate`. Not kernel — no durability of their own.

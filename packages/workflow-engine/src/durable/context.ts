@@ -93,7 +93,9 @@ export interface SandboxSessionOptions {
 
 /** What a step inside a session can do. Every call is an individually recorded step. */
 export interface DurableSandboxSession {
+  /** @openworkflow-step kind=agent name=0 renamedFrom=1.renamedFrom */
   agent<P = never>(name: string, opts: AgentStepOptions<P>): Promise<AgentResult<P>>;
+  /** @openworkflow-step kind=bash name=0 renamedFrom=2.renamedFrom */
   bash(name: string, command: string, opts?: BashStepOptions): Promise<AgentResult>;
   /** Whether THIS execution has provisioned the sandbox yet (false while everything replays). */
   readonly opened: boolean;
@@ -277,20 +279,42 @@ export interface WorkflowContext<O = Record<string, Json>> {
   /** Render a `{{…}}` template over `vars` (plus `extra`). */
   render(template: string, extra?: Record<string, Json>): string;
 
-  /** A recorded step for deterministic TS work (GitHub calls, file reads, …). */
+  /**
+   * A recorded step for deterministic TS work (GitHub calls, file reads, …).
+   *
+   * @openworkflow-step kind=step name=0 renamedFrom=2.renamedFrom
+   */
   step<T>(name: string, fn: StepFn<T>, opts?: StepOptions): Promise<T>;
   /**
    * One agent turn. A failed turn is a returned value (`success: false`), not
    * a throw. A provider usage limit parks the run through admission until the
    * limit resets, then resumes under `<name>:resume:<n>` — invisible here.
+   *
+   * @openworkflow-step kind=agent name=0 renamedFrom=1.renamedFrom
    */
   agent<P = never>(name: string, opts: AgentStepOptions<P>): Promise<AgentResult<P>>;
+  /** @openworkflow-step kind=bash name=0 renamedFrom=2.renamedFrom */
   bash(name: string, command: string, opts?: BashStepOptions): Promise<AgentResult>;
-  /** Pause for a human decision. A timeout counts as a rejection. */
+  /**
+   * Pause for a human decision. A timeout counts as a rejection. A park point.
+   *
+   * Recorded as `approval:<gate>:request`, `approval:<gate>:check` and the
+   * wait `approval:<gate>`; the graph node carries the wait's name.
+   *
+   * @openworkflow-step kind=approval name=0 recorded="approval:{name}"
+   */
   approval(gate: string, opts: ApprovalOptions): Promise<ApprovalDecision>;
+  /** @openworkflow-step kind=notify name=0 recorded="notify:{name}" */
   notify(name: string, message: string, vars?: Record<string, Json>): Promise<void>;
+  /** A park point. @openworkflow-step kind=sleep name=0 */
   sleep(name: string, duration: string): Promise<void>;
-  /** Give the run's admission slot back and wait to be re-admitted. `key` is unique per park. */
+  /**
+   * Give the run's admission slot back and wait to be re-admitted. `key` is
+   * unique per park. A park point; recorded as `admit:<key>:park`,
+   * `admit:<key>:check` and the wait `admit:<key>`.
+   *
+   * @openworkflow-step kind=admit name=0 recorded="admit:{name}"
+   */
   admit(key: string, opts?: AdmitOptions): Promise<void>;
   /**
    * Run `fn` over `items` with at most `max` in flight. Each branch names its
@@ -298,6 +322,8 @@ export interface WorkflowContext<O = Record<string, Json>> {
    * starts, but every lane already running is awaited before the first error
    * is re-thrown: no agent turn is left running (and billing) after the run
    * was rescheduled or failed, and no session is closed under a live turn.
+   *
+   * @openworkflow-parallel items=0 fn=2
    */
   parallel<I, R>(items: readonly I[], opts: { max: number }, fn: (item: I, index: number) => Promise<R>): Promise<R[]>;
   /**
@@ -309,6 +335,8 @@ export interface WorkflowContext<O = Record<string, Json>> {
    * executes, so a block whose steps all replay provisions nothing. It is
    * closed when `fn` settles, either way, and torn down at once if the run is
    * cancelled.
+   *
+   * @openworkflow-inline fn=2
    */
   sandboxSession<T>(name: string, opts: SandboxSessionOptions, fn: (session: DurableSandboxSession) => Promise<T>): Promise<T>;
 }
