@@ -213,7 +213,7 @@ The phase exit gate (every Spike A–E scenario as a real test on SQLite, PGlite
 - C: `projection.test.ts` over all three legs, and the admin `/workflow-runs/:id/executions` route for a durable run.
 - D2: the per-deployment `services.retry` cap.
 
-**PR 3 is complete locally.** Next: push the stack and open PR 3 (confirm with the user first; branches `feat/durable-abort-signal` ← `feat/durable-runtime-services` ← `feat/durable-middleware` ← `feat/durable-run-lifecycle`, on top of `main` after #554). Owed alongside: agentic-pi release notes for the `signal` option. Then the coverage follow-up PR above, which meets the phase exit gate. Phase 2 then brings the first built-in on the durable engine: the PR gate and repo layer for durable dispatch, durable Retry with a per-attempt key.
+**PR 3 is open as #555** (slices 2a–5 in one PR, branch `feat/durable-run-lifecycle`). Next: review and merge it. Owed alongside: agentic-pi release notes for the `signal` option. Then the coverage follow-up PR above, which meets the phase exit gate. Phase 2 then brings the first built-in on the durable engine: the PR gate and repo layer for durable dispatch, durable Retry with a per-attempt key.
 
 **Picking up the next slice (handoff).**
 
