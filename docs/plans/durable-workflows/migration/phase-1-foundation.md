@@ -109,7 +109,7 @@ In `apps/server/src/workflows/durable/`. It's constructed only when a test enabl
 
 | Slice | Scope (bullets from the list below) | Status |
 |---|---|---|
-| 1. Engine adapter | `engine/`: the OpenWorkflow adapter, logger, conformance on three legs | Merged-pending (this PR) |
+| 1. Engine adapter | `engine/`: the OpenWorkflow adapter, logger, conformance on three legs | #554 (merge, then mark it merged here in the slice 2 PR) |
 | 2. Runtime and services | A `DurableRuntime` over `OpenWorkflowEngine` that registers `defineWorkflow` definitions through `createWorkflowContext`; the `WorkflowServices` core supplies (agent, bash, sessions, assets, notify, admission); `git-access.ts`; `sessions.ts` (the `_sandbox` row's `workflow_runs` id, a per-turn timeout, the `:` → `_` skill-key collision); `AgentRunOpts.signal` honoured through `agent-executor.ts` → orchestrator → every sandbox adapter (today nothing in core reads it); dispatch-time option resolution and prompt snapshots (decision 20) | Next |
 | 3. Middleware | `projection.ts` (plus session agent steps and survey-units' `onSessionId`), redaction ahead of the blob codec, the codec (decision 18), checkpointing and the workspace manifest and rebuild (decision 17), OTel spans, cost | |
 | 4. Run lifecycle | `retired-versions.ts`, the terminal-state observer, the wake reconciler, the gate-timeout sweep, the retention sweep (decision 19), durable branches in boot recovery and `restartRun`, `admission.ts`'s optional `durable: { dispatch, reconcile }`, #502's run events (it has landed), event-loop yields in bulk-write loops | |
