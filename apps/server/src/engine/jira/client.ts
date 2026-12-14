@@ -97,13 +97,24 @@ export interface JiraTransition {
   toStatus: string | null;
 }
 
-/** An admin webhook as `/rest/webhooks/1.0/webhook` returns it. */
+/**
+ * An admin webhook as `/rest/webhooks/1.0/webhook` returns it (shape verified
+ * on Cloud; the list also carries description / lastUpdated*, unused here).
+ * The create response has `self` but no `id`.
+ */
 export interface JiraWebhook {
   name: string;
   url: string;
   events: string[];
   self?: string;
+  /** Numeric id — present on list items. */
+  id?: number;
+  /** False when disabled in the Jira UI. A PUT without it keeps the current state. */
   enabled?: boolean;
+  /** Whether a secret is set (deliveries HMAC-signed). The secret itself is never returned. */
+  isSigned?: boolean;
+  /** The UI's "Exclude body" checkbox — true means deliveries carry no payload. */
+  excludeBody?: boolean;
   filters?: Record<string, string>;
 }
 
@@ -125,7 +136,7 @@ export interface JiraClientDeps {
   requestTimeoutMs?: number;
 }
 
-type JiraCreds = Pick<JiraConfig, "siteUrl" | "cloudId" | "email" | "apiToken">;
+export type JiraCreds = Pick<JiraConfig, "siteUrl" | "cloudId" | "email" | "apiToken">;
 
 export class JiraClient {
   private readonly base: string;
@@ -223,7 +234,12 @@ export class JiraClient {
   // --- Admin webhooks (`/rest/webhooks/1.0/`) --------------------------------
 
   async listWebhooks(): Promise<JiraWebhook[]> {
-    return this.json<JiraWebhook[]>("GET", "/rest/webhooks/1.0/webhook");
+    const list: unknown = await this.json<unknown>("GET", "/rest/webhooks/1.0/webhook");
+    if (!Array.isArray(list)) {
+      throw new Error(`Jira's webhook list wasn't a list (got ${list === null ? "null" : typeof list})`);
+    }
+    // An entry with no url can't be ours; keep it (as "") rather than crash on it.
+    return list.map((w: JiraWebhook) => (typeof w?.url === "string" ? w : { ...w, url: "" }));
   }
 
   async createWebhook(spec: JiraWebhookSpec): Promise<{ self?: string }> {
@@ -338,13 +354,20 @@ function isAbortTimeout(err: unknown): boolean {
   return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
 }
 
+/**
+ * The `filters` key an admin webhook's JQL is written under and read back from
+ * (verified on Cloud: the list returns it verbatim). One constant, so the body
+ * `sync` writes and the field reconcile compares can't drift apart.
+ */
+export const WEBHOOK_JQL_FILTER_KEY = "issue-related-events-section";
+
 function webhookBody(spec: JiraWebhookSpec): Record<string, unknown> {
   return {
     name: spec.name,
     url: spec.url,
     events: spec.events,
     excludeBody: false,
-    ...(spec.jql ? { filters: { "issue-related-events-section": spec.jql } } : {}),
+    ...(spec.jql ? { filters: { [WEBHOOK_JQL_FILTER_KEY]: spec.jql } } : {}),
     ...(spec.secret ? { secret: spec.secret } : {}),
   };
 }

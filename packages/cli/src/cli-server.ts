@@ -419,7 +419,7 @@ function compose(): { cmd: string; pre: string[] } {
  * build layers, git transfer). Prints a labelled header + the exact argv first.
  * Rejects with a clear message on non-zero exit.
  */
-function runStep(label: string, cmd: string, args: string[], cwd?: string): Promise<void> {
+export function runStep(label: string, cmd: string, args: string[], cwd?: string): Promise<void> {
   p.log.step(chalk.bold(label));
   console.log(chalk.dim(`  $ ${cmd} ${args.join(" ")}`));
   return new Promise((resolve, reject) => {
@@ -428,6 +428,22 @@ function runStep(label: string, cmd: string, args: string[], cwd?: string): Prom
     child.on("exit", (code) =>
       code === 0 ? resolve() : reject(new Error(`${label} failed (exit ${code ?? "signal"})`)),
     );
+  });
+}
+
+/**
+ * Like `runStep`, but resolves with the child's exit code instead of rejecting on
+ * a non-zero one — for commands whose exit code is an answer, not a failure
+ * (`lastlight jira webhook status` exits 3 on drift). A signal maps to 1;
+ * only a spawn error rejects.
+ */
+export function runStepExit(label: string, cmd: string, args: string[], cwd?: string): Promise<number> {
+  p.log.step(chalk.bold(label));
+  console.log(chalk.dim(`  $ ${cmd} ${args.join(" ")}`));
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: "inherit", cwd });
+    child.on("error", reject);
+    child.on("exit", (code) => resolve(code ?? 1));
   });
 }
 
@@ -462,6 +478,12 @@ export function composeArgv(home: string, args: string[], pre: string[] = ["comp
 function composeRun(home: string, label: string, args: string[]): Promise<void> {
   const c = compose();
   return runStep(label, c.cmd, composeArgv(home, args, c.pre), home);
+}
+
+/** `composeRun`, resolving with the exit code rather than rejecting on non-zero. */
+export function composeRunExit(home: string, label: string, args: string[]): Promise<number> {
+  const c = compose();
+  return runStepExit(label, c.cmd, composeArgv(home, args, c.pre), home);
 }
 
 /** Capture a command's trimmed stdout (used for git SHAs); throws on failure. */
