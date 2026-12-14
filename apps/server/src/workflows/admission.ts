@@ -23,8 +23,8 @@
  * (resumes enter `runWorkflow` directly, not the fresh-run gate).
  *
  * **The enqueue ack is transient (issue #244).** `simple.ts` posts "…is queued,
- * it'll start automatically when a slot frees" and stashes the comment handle in
- * `scratch.queuedAck.commentId`. Whichever way the run leaves the queue, this
+ * it'll start automatically when a slot frees" and stashes where it landed (a
+ * GitHub or Jira comment) in `scratch.queuedAck`. Whichever way the run leaves the queue, this
  * controller resolves that comment rather than leaving a stale promise behind:
  * admitted → `retractQueuedAck` deletes it; TTL-expired → `postExpiryAck`
  * rewrites it in place to the drop notice.
@@ -34,7 +34,7 @@ import { makeOpSerializer } from "../state/client.js";
 import type { StateDb } from "../state/db.js";
 import type { WorkflowRun } from "../state/workflow-run-store.js";
 import { resumeSimpleRun, resumeTransports, type ResumeOptions } from "./resume.js";
-import { storedGitHubComment } from "../notify/transport-for.js";
+import { noticeActions, readStoredNotice, type StoredNotice } from "../notify/stored-notice.js";
 import { logger } from "../logging/logger.js";
 export { nextNotBefore } from "./usage-wait.js";
 
@@ -230,13 +230,17 @@ async function expireStaleRuns(
 }
 
 /**
- * The GitHub comment handle `simple.ts` stashes when it posts the enqueue ack,
- * so a later transition can retract or rewrite that comment (issue #244).
+ * Where the enqueue ack landed (a GitHub or Jira comment), as `simple.ts`
+ * stashes it, so a later transition can retract or rewrite it (issue #244).
  * Absent for Slack-originated runs and for any run whose ack failed to post.
  */
-function queuedAckCommentId(run: WorkflowRun): number | undefined {
-  const ack = (run.scratch?.queuedAck ?? {}) as { commentId?: unknown };
-  return typeof ack.commentId === "number" ? ack.commentId : undefined;
+function queuedNotice(run: WorkflowRun): StoredNotice | undefined {
+  return readStoredNotice(run.scratch?.queuedAck);
+}
+
+/** The queued notice's edit/remove, through the client for the surface it's on. */
+function queuedNoticeActions(notice: StoredNotice, run: WorkflowRun, resumeOpts: ResumeOptions) {
+  return noticeActions(notice, run, { github: resumeOpts.github, jiraClient: resumeOpts.jiraClient });
 }
 
 /**
@@ -253,9 +257,9 @@ function queuedAckCommentId(run: WorkflowRun): number | undefined {
  * Never throws — a failed retract is cosmetic, and the run is already running.
  */
 async function retractQueuedAck(run: WorkflowRun, resumeOpts: ResumeOptions): Promise<void> {
-  const commentId = queuedAckCommentId(run);
-  if (commentId === undefined) return;
-  await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.remove();
+  const notice = queuedNotice(run);
+  if (!notice) return;
+  await queuedNoticeActions(notice, run, resumeOpts)?.remove();
 }
 
 /**
@@ -285,12 +289,12 @@ async function postExpiryAck(
   // A queued notice we left is now false, whatever the trigger: rewrite it in
   // place. (A slack: run queued while Slack was unconfigured left one on
   // GitHub.) A failed edit is logged here so it can't stop the Slack message.
-  const commentId = queuedAckCommentId(run);
-  if (commentId !== undefined) {
+  const notice = queuedNotice(run);
+  if (notice) {
     try {
-      await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.edit(msg);
+      await queuedNoticeActions(notice, run, resumeOpts)?.edit(msg);
     } catch (err: unknown) {
-      log.warn("Failed to rewrite the queued notice", { runId: run.id, commentId, err });
+      log.warn("Failed to rewrite the queued notice", { runId: run.id, notice, err });
     }
   }
 

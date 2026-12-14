@@ -40,10 +40,6 @@ JIRA_ADMIN_EMAIL / JIRA_ADMIN_TOKEN (forwarded in by \`lastlight jira webhook\`)
 it falls back to the configured JIRA_* creds only if those are themselves admin.
 No admin? Register the webhook in the Jira UI (System → Webhooks) instead.
 
-Not yet: this release has no /webhooks/jira endpoint (it lands with #501
-phase 1c), so a webhook registered now gets an error back for every Jira event.
-\`status\` is safe to run; hold off on \`sync\` until then.
-
 Exit codes: 0 ok / in sync / declined · 1 Jira call failed · 2 usage or config
 error, or sync with no terminal and no --yes · 3 \`status\` found drift
 (scriptable, like \`terraform plan -detailed-exitcode\`).

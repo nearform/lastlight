@@ -443,7 +443,7 @@ export interface WorkflowRun {
   /** Who ORIGINALLY triggered the run — a GitHub login / Slack handle / cli / cron (issue #205). */
   triggeredBy?: string;
   /** Coarse actor category for {@link triggeredBy}. */
-  triggerActorType?: "github" | "slack" | "cli" | "cron" | "admin" | "system";
+  triggerActorType?: "github" | "slack" | "jira" | "cli" | "cron" | "admin" | "system";
   /** Roll-up totals across the run's executions — present on the runs list. */
   totalCostUsd?: number;
   totalTokens?: number;
@@ -745,7 +745,7 @@ export interface ActivityRecord {
   id: string;
   createdAt: string;
   actorLogin?: string;
-  actorType?: "github" | "slack" | "cli" | "cron" | "admin" | "system";
+  actorType?: "github" | "slack" | "jira" | "cli" | "cron" | "admin" | "system";
   action: string;
   targetType?: string;
   targetId?: string;
@@ -799,6 +799,17 @@ export interface Health {
   status: string;
   stateDir: string;
 }
+
+/** A Jira credential failure counted since the server started (#501 §11). */
+export interface JiraFailureCount {
+  count: number;
+  lastAt: string | null;
+}
+
+/** Response of `GET /jira/health`. */
+export type JiraHealth =
+  | { enabled: false }
+  | { enabled: true; signatureRejected: JiraFailureCount; tokenRejected: JiraFailureCount };
 
 export interface RepoVersion {
   current: string | null;
@@ -1295,6 +1306,7 @@ export const api = {
     }),
   health: () => req<Health>("/health"),
   serverInfo: () => req<ServerInfo>("/server/info"),
+  jiraHealth: () => req<JiraHealth>("/jira/health"),
   serverContainers: () => req<{ containers: ServerContainer[] }>("/server/containers"),
   /** One-shot `docker logs` snapshot for a container (time-windowed via `since`). */
   serverLogs: (opts: { container?: string; tail?: number; since?: string } = {}) => {

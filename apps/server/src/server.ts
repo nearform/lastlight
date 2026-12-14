@@ -28,7 +28,7 @@ import {
   getInstallationDirectory,
   initInstallationDirectory,
 } from "./engine/github/installations.js";
-import { StateDb, ApprovalNotPendingError, isTriggerActorType, type TriggerActorType, type WorkflowRun } from "./state/db.js";
+import { StateDb, ApprovalNotPendingError, type TriggerActorType, type WorkflowRun } from "./state/db.js";
 import { redactDbUrl } from "lastlight-shared/database-url";
 import { CronScheduler, type WorkflowRunner } from "./cron/scheduler.js";
 import { getJobs } from "./cron/jobs.js";
@@ -116,10 +116,14 @@ import { reviewLedgerContext } from "./engine/pr-decisions.js";
 import { durableTaskId } from "./workflows/durable/git-access.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { EventEnvelope } from "./connectors/types.js";
+import { JiraWebhookConnector } from "./connectors/jira/connector.js";
+import { JiraClient } from "./engine/jira/client.js";
 import { logger } from "./logging/logger.js";
 import { indexTranscripts } from "./admin/transcript-index.js";
 import { SessionLog } from "./session-log.js";
 import { logPhaseEnd, logPhaseStart } from "./logging/phase-log.js";
+import { triggerActorTypeFor } from "./engine/trigger-actor.js";
+import { JiraHealth } from "./engine/jira/health.js";
 
 /**
 /**
@@ -613,6 +617,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     const slackTriggerId = typeof context.triggerId === "string" && context.triggerId.startsWith("slack:")
       ? (context.triggerId as string)
       : undefined;
+    // A Jira-started run carries `jira:{site}:{KEY}` (and always a mapped repo):
+    // the ticket is its subject, so the run is keyed on it and replies to it (#501).
+    const jiraTriggerId = typeof context.triggerId === "string" && context.triggerId.startsWith("jira:")
+      ? (context.triggerId as string)
+      : undefined;
 
     const repoStr = context.repo as string | undefined;
     if (!repoStr && !slackTriggerId) {
@@ -888,6 +897,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             ...(issue.baseBranch ? { baseBranch: issue.baseBranch } : {}),
             ...(context.channelId ? { channelId: context.channelId } : {}),
             ...(context.threadId ? { threadId: context.threadId } : {}),
+            // A Jira-started run's ticket (#501): its messages go back there.
+            ...(context.jira ? { jira: context.jira } : {}),
             ...(context.sender ? { sender: context.sender } : {}),
             ...(context.issueTitle ? { issueTitle: context.issueTitle } : {}),
             // The build gate's marks, as the YAML row carries them in `extra`:
@@ -1100,20 +1111,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     const triggeredBy =
       (typeof ctxTriggeredBy === "string" && ctxTriggeredBy) ||
       (typeof sender === "string" ? sender : undefined);
-    const triggerActorType: TriggerActorType =
-      // Membership-checked, not a bare cast: `ctxTriggerActorType` is untrusted
-      // `unknown` from the spread context, so an unrecognised value falls
-      // through to the derived default rather than being persisted verbatim.
-      (isTriggerActorType(ctxTriggerActorType) ? ctxTriggerActorType : undefined) ??
-      (slackTriggerId || ctxSource === "slack"
-        ? "slack"
-        : _triggerType === "cron"
-        ? "cron"
-        : _triggerType === "api"
-        ? "cli"
-        : _triggerType === "chat"
-        ? "slack"
-        : "github");
+    const triggerActorType: TriggerActorType = triggerActorTypeFor({
+      explicit: ctxTriggerActorType,
+      triggerId: slackTriggerId ?? jiraTriggerId,
+      source: ctxSource,
+      triggerType: _triggerType,
+    });
 
     // Preserve channelId/threadId in extra so they're stored on the
     // workflow run context — needed by boot-time resume to rebuild the
@@ -1154,7 +1157,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       sender: typeof sender === "string" ? sender : "unknown",
       triggeredBy,
       triggerActorType,
-      triggerId: slackTriggerId,
+      triggerId: slackTriggerId ?? jiraTriggerId,
       extra,
       prePopulateBranch,
       repoConfig,
@@ -1178,10 +1181,20 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     let harvestRunId: string | undefined;
 
     const delivery = buildRunDelivery(
-      { github, slackConnector, db, sessionManager, feedbackEnabled: config.feedback.enabled },
+      { github, slackConnector, db, sessionManager, jiraClient, feedbackEnabled: config.feedback.enabled },
       // `prNumber` too: a PR-only dispatch posts on the PR, as the run row
       // (`issueNumber ?? prNumber`) and the durable branch already key it.
-      { workflowName, owner, repo, issueNumber, prNumber, triggerId: slackTriggerId, channelId, threadId },
+      {
+        workflowName,
+        owner,
+        repo,
+        issueNumber,
+        prNumber,
+        triggerId: slackTriggerId ?? jiraTriggerId,
+        channelId,
+        threadId,
+        jira: context.jira,
+      },
     );
 
     const callbacks: RunnerCallbacks = {
@@ -1465,6 +1478,21 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
   }
 
+  // Jira connector (issue #501) — only when `jira.enabled`; otherwise no route
+  // is mounted and no Jira call is made.
+  let jiraClient: JiraClient | null = null;
+  let jiraHealth: JiraHealth | null = null;
+  if (config.jira) {
+    // Rejected signatures and a rejected runtime token, counted for the admin
+    // dashboard and logged at most every 15 minutes (plan §11).
+    jiraHealth = new JiraHealth();
+    const health = jiraHealth;
+    jiraClient = new JiraClient(config.jira, { onAuthError: () => health.tokenRejected() });
+    registry.register(
+      new JiraWebhookConnector({ jira: config.jira, client: jiraClient, botName: config.botName, honoApp: app, health }),
+    );
+  }
+
   // Host-side cron handlers — what a `cron-*.yaml` may name in `handler:`.
   // Built here rather than imported as a constant because every handler needs
   // collaborators that only exist once the server has booted.
@@ -1607,6 +1635,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // its thread a transcript.
     slackConnector,
     sessionManager,
+    // A Jira run's messages go back to its ticket after a queue or restart too.
+    jiraClient,
   };
 
   // The durable-workflow runtime (#435), only when enabled. Built before the
@@ -1622,7 +1652,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         // `feedbackEnabled` as the YAML dispatch's: `ctx.notify` posts on the
         // dispatch rules, so a Slack answer registers its feedback anchor
         // (#255). The bridge's own notices use the resume rules: none.
-        transport: { github, slackConnector, db, sessionManager, feedbackEnabled: config.feedback.enabled },
+        transport: { github, slackConnector, db, sessionManager, jiraClient, feedbackEnabled: config.feedback.enabled },
         publicUrl: config.publicUrl,
       })
     : undefined;
@@ -1644,6 +1674,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   {
     const adminLog = logger("admin");
     mountAdmin(app, db, {
+      jiraHealth: jiraHealth ?? undefined,
       ...(durable ? { durable: durable.responder } : {}),
       cronScheduler: cron,
       triggerCron: cronRunner,

@@ -5,8 +5,9 @@
  * goes is a change to this one file:
  *
  * - **Plain messages** go to the Slack thread if it came with a `slack:`
- *   trigger and Slack is configured, else to the GitHub issue/PR if its number
- *   is truthy, else nowhere. (A fresh PR-only dispatch carries no issue number,
+ *   trigger and Slack is configured, else to the Jira ticket a `jira:` trigger
+ *   names if Jira is configured, else to the GitHub issue/PR if its number is
+ *   truthy, else nowhere. (A fresh PR-only dispatch carries no issue number,
  *   so it has no poster; a resumed one does, since the run row falls back to
  *   the PR number.)
  * - **The checklist** goes to every surface the subject names (both, if it
@@ -24,11 +25,14 @@ import type { SlackConnector, SessionManager } from "../connectors/index.js";
 import { recordThreadMessageForThread } from "../connectors/index.js";
 import { registerSlackAnchor } from "../engine/feedback/slack.js";
 import type { GitHubClient } from "../engine/github/github.js";
+import type { JiraClient } from "../engine/jira/client.js";
 import type { LoggerPort } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
 import type { StateDb } from "../state/db.js";
 import type { RunSubject } from "./run-subject.js";
 import { GitHubTransport, SlackTransport, type NotifierState, type NotifierTransport } from "./index.js";
+import { JiraTransport } from "./transports/jira.js";
+import type { StoredNotice } from "./stored-notice.js";
 
 const moduleLog = logger("dispatch");
 
@@ -38,6 +42,8 @@ export interface TransportDeps {
   db: StateDb;
   /** Where a Slack thread's conversation is recorded; absent ⇒ not recorded. */
   sessionManager?: SessionManager;
+  /** The Jira runtime client; absent or null ⇒ Jira isn't configured. */
+  jiraClient?: JiraClient | null;
   feedbackEnabled: boolean;
 }
 
@@ -53,8 +59,11 @@ export interface RunRef {
 }
 
 export interface PlainPoster {
-  /** Post one message. Returns the GitHub comment id (for a transient notice to retract); nothing for Slack. */
-  post(markdown: string): Promise<number | void>;
+  /**
+   * Post one message. Returns where it landed on GitHub or Jira, so a transient
+   * message (the queued notice) can be edited or removed later; nothing for Slack.
+   */
+  post(markdown: string): Promise<StoredNotice | void>;
   /** Whether it posts to a Slack thread (which also gets a typing indicator). */
   slack: boolean;
 }
@@ -127,15 +136,29 @@ export function transportFor(
         }
       },
     };
+  } else if (subject.jira && deps.jiraClient) {
+    const { key, threadRootId } = subject.jira;
+    const transport = new JiraTransport({ client: deps.jiraClient, key, threadRootId });
+    plain = {
+      slack: false,
+      post: async (msg: string) => {
+        try {
+          return { surface: "jira", key, commentId: await transport.note(msg) };
+        } catch (err: unknown) {
+          // Best effort (plan decision 8): a failed Jira post never fails the run.
+          log.warn("Failed to post a Jira comment", { runId: run.runId(), key, err });
+        }
+      },
+    };
   } else if (github && issue && issue.number) {
     const transport = new GitHubTransport({ github, owner: issue.owner, repo: issue.repo, issueNumber: issue.number });
     plain = {
       slack: false,
       post: async (msg: string) => {
         try {
-          // Return the new comment id: a transient comment (the enqueue
-          // ack) needs a handle to retract itself with later (#244).
-          return await transport.note(msg);
+          // Return where it landed: a transient comment (the enqueue ack)
+          // needs a handle to retract itself with later (#244).
+          return { surface: "github", commentId: await transport.note(msg) };
         } catch (err: unknown) {
           log.warn("Failed to post comment", { runId: run.runId(), err });
         }
@@ -200,25 +223,6 @@ export function transportFor(
       }
       return transports;
     },
-  };
-}
-
-/**
- * A GitHub comment a run posted earlier, addressed by its stored id — the
- * "queued" notice admission deletes on admit and rewrites on expiry. Always on
- * GitHub (only the GitHub poster returns an id), whatever the run's poster
- * would be now. Undefined without a client, owner or repo.
- */
-export function storedGitHubComment(
-  github: GitHubClient | null,
-  owner: string | undefined,
-  repo: string | undefined,
-  commentId: number,
-): { edit(markdown: string): Promise<void>; remove(): Promise<void> } | undefined {
-  if (!github || !owner || !repo) return undefined;
-  return {
-    edit: (markdown) => github.updateComment(owner, repo, commentId, markdown),
-    remove: () => github.deleteComment(owner, repo, commentId),
   };
 }
 

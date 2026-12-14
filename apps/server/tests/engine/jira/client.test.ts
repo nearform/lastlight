@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { JiraClient, JiraApiError, JiraRateLimitError, JiraTimeoutError } from "#src/engine/jira/client.js";
+import { JiraClient, JiraApiError, JiraRateLimitError, JiraTimeoutError, JiraAuthError } from "#src/engine/jira/client.js";
 
 const myselfFixture = JSON.parse(
   readFileSync(resolve("tests/engine/jira/fixtures/myself.json"), "utf-8"),
@@ -64,7 +64,6 @@ describe("JiraClient issue reads/writes", () => {
         labels: ["lastlight"],
         components: [{ name: "Backend" }, {}],
         status: { name: "To Do" },
-        comment: { comments: [{ id: "100", author: { accountId: "acc-1" }, body: { type: "doc", version: 1, content: [] }, created: "t" }] },
       },
     };
     const f = stubFetch([{ json: raw }]);
@@ -76,9 +75,35 @@ describe("JiraClient issue reads/writes", () => {
       labels: ["lastlight"],
       components: ["Backend"],
       status: "To Do",
-      comments: [{ id: "100", authorAccountId: "acc-1", body: { type: "doc", version: 1, content: [] }, created: "t" }],
     });
-    expect(f.calls[0].url).toContain("/rest/api/3/issue/PROJ-1?fields=summary,description,labels,components,status,comment");
+    expect(f.calls[0].url).toContain("/rest/api/3/issue/PROJ-1?fields=summary,description,labels,components,status");
+  });
+
+  it("getRecentComments reads newest first and returns them oldest first, keeping a reply's thread", async () => {
+    const doc = { type: "doc", version: 1, content: [] };
+    const f = stubFetch([
+      {
+        json: {
+          comments: [
+            { id: "102", parentId: 100, author: { accountId: "acc-2", displayName: "Grace" }, body: doc, created: "t2" },
+            { id: "100", author: { accountId: "acc-1", displayName: "Ada" }, body: doc, created: "t1" },
+          ],
+        },
+      },
+    ]);
+    const comments = await new JiraClient(CREDS, { fetch: f.impl }).getRecentComments("PROJ-1", 11);
+    expect(f.calls[0].url).toBe("https://acme.atlassian.net/rest/api/3/issue/PROJ-1/comment?orderBy=-created&maxResults=11");
+    expect(comments).toEqual([
+      { id: "100", authorAccountId: "acc-1", authorName: "Ada", body: doc, created: "t1" },
+      { id: "102", parentId: "100", authorAccountId: "acc-2", authorName: "Grace", body: doc, created: "t2" },
+    ]);
+  });
+
+  it("deleteComment deletes by ticket and comment id", async () => {
+    const f = stubFetch([{ status: 204 }]);
+    await new JiraClient(CREDS, { fetch: f.impl }).deleteComment("PROJ-1", "100");
+    expect(f.calls[0].method).toBe("DELETE");
+    expect(f.calls[0].url).toBe("https://acme.atlassian.net/rest/api/3/issue/PROJ-1/comment/100");
   });
 
   it("addComment posts an ADF body and returns the new id", async () => {
@@ -90,6 +115,29 @@ describe("JiraClient issue reads/writes", () => {
     expect(f.calls[0].url).toBe("https://acme.atlassian.net/rest/api/3/issue/PROJ-1/comment");
     expect(f.calls[0].body).toEqual({ body });
     expect(f.calls[0].headers["Content-Type"]).toBe("application/json");
+  });
+
+  it("addComment with a parentId posts a reply in that thread, the id as a number", async () => {
+    const f = stubFetch([{ status: 201, json: { id: "556" } }]);
+    const body = { type: "doc" as const, version: 1, content: [] };
+    expect(await new JiraClient(CREDS, { fetch: f.impl }).addComment("PROJ-1", body, { parentId: "100" })).toBe("556");
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0].body).toEqual({ body, parentId: 100 });
+  });
+
+  it("addComment posts top-level when Jira refuses the parentId with a 400, rather than losing the comment", async () => {
+    // parentId on create is undocumented: if Jira ever rejects it, degrade to today's behaviour.
+    const f = stubFetch([{ status: 400, json: { errors: { parentId: "unknown field" } } }, { status: 201, json: { id: "557" } }]);
+    const body = { type: "doc" as const, version: 1, content: [] };
+    expect(await new JiraClient(CREDS, { fetch: f.impl }).addComment("PROJ-1", body, { parentId: "100" })).toBe("557");
+    expect(f.calls.map((c) => c.body)).toEqual([{ body, parentId: 100 }, { body }]);
+  });
+
+  it("addComment with a parentId still throws on anything but a 400", async () => {
+    const f = stubFetch([{ status: 404, json: { errorMessages: ["Issue does not exist"] } }]);
+    const body = { type: "doc" as const, version: 1, content: [] };
+    await expect(new JiraClient(CREDS, { fetch: f.impl }).addComment("PROJ-1", body, { parentId: "100" })).rejects.toThrow();
+    expect(f.calls).toHaveLength(1);
   });
 
   it("transition posts the transition id", async () => {
@@ -163,6 +211,23 @@ describe("JiraClient error + rate-limit handling", () => {
       name: "JiraApiError",
       status: 404,
     });
+  });
+
+  it("turns a 401 into JiraAuthError (still a JiraApiError) and reports it first (§11)", async () => {
+    const onAuthError = vi.fn();
+    const f = stubFetch([{ status: 401, json: { message: "Unauthorized" } }]);
+    const err = await new JiraClient(CREDS, { fetch: f.impl, onAuthError }).myself().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(JiraAuthError);
+    expect(err).toBeInstanceOf(JiraApiError);
+    expect(err).toMatchObject({ status: 401 });
+    expect(onAuthError).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't report other failures as an auth error", async () => {
+    const onAuthError = vi.fn();
+    const f = stubFetch([{ status: 403, json: {} }]);
+    await expect(new JiraClient(CREDS, { fetch: f.impl, onAuthError }).myself()).rejects.toMatchObject({ status: 403 });
+    expect(onAuthError).not.toHaveBeenCalled();
   });
 
   it("retries a 429 within the wait bound, then succeeds", async () => {

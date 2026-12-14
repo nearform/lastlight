@@ -129,11 +129,13 @@ export function authMiddleware(enabled: boolean, secret: string) {
     if (!enabled) return next();
 
     const path = new URL(c.req.url).pathname;
-    // Let login + health + OAuth routes through
+    // Let login + the liveness check + OAuth routes through. The liveness
+    // check is matched exactly: a suffix match also opened every other route
+    // ending in /health (e.g. /admin/api/jira/health) to anyone.
     if (
       path.endsWith("/login") ||
       path.endsWith("/token/refresh") ||
-      path.endsWith("/health") ||
+      path === "/admin/api/health" ||
       path.endsWith("/auth-required") ||
       path.endsWith("/oauth/slack/authorize") ||
       path.endsWith("/oauth/slack/callback") ||

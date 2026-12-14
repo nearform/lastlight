@@ -2306,3 +2306,37 @@ describe('dispatch — the admin kill switch', () => {
     expect(outcome).toEqual({ kind: 'dispatched', workflow: 'issue-triage' });
   });
 });
+
+describe("dispatch — Jira tickets (#501, phase 1c)", () => {
+  const jiraEnvelope = () =>
+    makeEnvelope({ source: "jira", type: "ticket.comment", issueNumber: undefined, body: "@last-light why?" });
+  const route = {
+    action: "handler" as const,
+    handler: "ticket-comment",
+    context: { repo: "cliftonc/lastlight", triggerId: "jira:acme.atlassian.net:KAN-1", source: "jira" },
+  };
+
+  it("dispatches the reply with no Starting message (one comment per run, as on GitHub)", async () => {
+    const envelope = jiraEnvelope();
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
+    await dispatch(envelope, makeDeps(route, { dispatchWorkflow }));
+    expect(dispatchWorkflow).toHaveBeenCalledWith(
+      "ticket-comment",
+      expect.objectContaining({ triggerId: "jira:acme.atlassian.net:KAN-1", _triggerType: "webhook" }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(envelope.reply).not.toHaveBeenCalled();
+  });
+
+  it("says once that a disabled workflow is disabled, as on Slack", async () => {
+    const envelope = jiraEnvelope();
+    const db = mockDb({ isWorkflowEnabled: vi.fn().mockResolvedValue(false) });
+    const dispatchWorkflow = vi.fn();
+    expect(await dispatch(envelope, makeDeps(route, { db: db as any, dispatchWorkflow }))).toEqual({
+      kind: "skipped",
+      reason: "workflow disabled: ticket-comment",
+    });
+    expect(envelope.reply).toHaveBeenCalledWith("The `ticket-comment` workflow is currently disabled.");
+    expect(dispatchWorkflow).not.toHaveBeenCalled();
+  });
+});

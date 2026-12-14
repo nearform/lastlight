@@ -21,6 +21,8 @@
  *  - **Agent models** → agentic-pi's test-only scripted provider: every
  *    `models.*` key maps to `scripted/<key>` and the test registers the turns
  *    with `registerScript` from `agentic-pi/testing`.
+ *  - **Jira REST** (only when `jira` is given) → `FakeJira` (./fake-jira.ts),
+ *    through `JIRA_SITE_URL` — the seam a real site uses.
  *  - **Slack Web API** (opt-in, `slack: true`) → `FakeSlack` (`./fake-slack.ts`),
  *    through `startServer`'s `testing.slackApiUrl` seam. The connector runs in
  *    webhook mode: inbound events and button clicks are signed with the test
@@ -54,6 +56,7 @@ import { resetRuntimeConfigForTests } from "#src/config/config.js";
 import { resetRepoConfigForTests } from "#src/config/repo-config.js";
 import { SessionManager } from "#src/connectors/messaging/session-manager.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
+import { startFakeJira, type FakeJira, type FakeJiraTicket } from "./fake-jira.js";
 import { startFakeSlack, type FakeSlack, type FakeSlackOptions, type SlackThreadTranscript } from "./fake-slack.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -62,6 +65,8 @@ export const HISTORIES_DIR = join(HERE, "histories");
 export const WEBHOOK_SECRET = "e2e-webhook-secret";
 export const ADMIN_PASSWORD = "e2e-admin-password";
 export const BOT_NAME = "last-light";
+export const JIRA_WEBHOOK_SECRET = "e2e-jira-webhook-secret";
+export const JIRA_BOT_ACCOUNT_ID = "acct-bot";
 export const SLACK_SIGNING_SECRET = "e2e-slack-signing-secret";
 
 /** One chat-completions request the helper-LLM fake served. */
@@ -106,6 +111,12 @@ export interface HarnessOptions {
   /** Extra overlay files (e.g. `workflows/prompts/x.md`), relative to the overlay root. */
   overlayFiles?: Record<string, string>;
   /**
+   * Enable the Jira connector (#501) against a {@link FakeJira} holding these
+   * tickets. Every ticket's project maps to the harness repo; `allowedAccountIds`
+   * is the connector's allowlist.
+   */
+  jira?: { tickets: FakeJiraTicket[]; allowedAccountIds: string[] };
+  /**
    * Boot the Slack connector (webhook mode) against a FakeSlack. Off by
    * default, so a GitHub-only scenario's server and history are untouched.
    */
@@ -146,6 +157,8 @@ export interface Harness {
   /** `owner/repo`. */
   fullName: string;
   github: FakeGitHub;
+  /** Present only when the harness was started with `jira`. */
+  jira: FakeJira | undefined;
   /** The FakeSlack (`slack: true` only). */
   slack?: FakeSlack;
   /** Sign and POST a Slack Events API `event` (from `slack.userMessage`) to `/webhooks/slack`. */
@@ -180,6 +193,8 @@ export interface Harness {
   /** `main`'s SHA on the remote. */
   mainSha: () => string;
   deliverWebhook: (event: string, payload: Record<string, unknown>) => Promise<{ status: number; body: unknown }>;
+  /** POST a Jira admin-webhook delivery, signed as Jira signs it (or with `secret` instead). */
+  deliverJiraWebhook: (payload: Record<string, unknown>, opts?: { secret?: string }) => Promise<{ status: number }>;
   /** Close the server and boot a fresh one on the same state dir + DB — exercises boot recovery. */
   restartServer: (opts?: { config?: Record<string, unknown> }) => Promise<void>;
   admin: AdminClient;
@@ -197,6 +212,8 @@ export interface Harness {
 }
 
 export interface AdminClient {
+  /** An authenticated `GET /admin/api<path>`. */
+  get: (path: string) => Promise<unknown>;
   /** `POST /api/run` (the CLI's `lastlight run`), authenticated like the dashboard. */
   run: (workflow: string, context: Record<string, unknown>) => Promise<unknown>;
   approvals: () => Promise<Array<{ id: string; gate: string; status: string; workflowRunId: string }>>;
@@ -275,6 +292,11 @@ const ENV_KEYS = [
   "OPENROUTER_API_KEY",
   "AGENTIC_PI_SCRIPT_FILE",
   "LASTLIGHT_FACTS_BIN",
+  "JIRA_SITE_URL",
+  "JIRA_CLOUD_ID",
+  "JIRA_EMAIL",
+  "JIRA_API_TOKEN",
+  "JIRA_WEBHOOK_SECRET",
 ] as const;
 
 /**
@@ -300,6 +322,7 @@ const DEFAULT_MODEL_KEYS = [
   "review-survey",
   "pr-fix",
   "pr-comment",
+  "comment",
   "explore",
   "chat",
 ];
@@ -364,6 +387,9 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     // `github_publish` builds its commits here, as GitHub does, attributed to the App.
     gitRemote: { dir: remoteDir, author: { name: `${BOT_NAME}[bot]`, email: `${BOT_NAME}[bot]@users.noreply.github.com` } },
   });
+  const jira = opts.jira
+    ? await startFakeJira({ botAccountId: JIRA_BOT_ACCOUNT_ID, tickets: opts.jira.tickets })
+    : undefined;
   const slack = opts.slack ? await startFakeSlack(opts.slack === true ? {} : opts.slack) : undefined;
   const helperLlmCalls: HelperLlmCall[] = [];
   const prDispatches: Harness["prDispatches"] = [];
@@ -400,6 +426,17 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     },
     // Nothing in a test should tick on its own.
     cleanup: { sandbox: { enabled: false } },
+    ...(opts.jira
+      ? {
+          jira: {
+            enabled: true,
+            allowedAccountIds: opts.jira.allowedAccountIds,
+            projects: Object.fromEntries(
+              opts.jira.tickets.map((t) => [t.key.split("-")[0], { repo: fullName }]),
+            ),
+          },
+        }
+      : {}),
   };
   writeFileSync(join(overlayDir, "config.yaml"), toYaml(deepMerge(baseConfig, opts.config ?? {})));
   for (const [path, content] of Object.entries(opts.overlayFiles ?? {})) {
@@ -425,6 +462,14 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     E2E_HELPER_LLM_KEY: "e2e",
     PUBLIC_URL: "http://127.0.0.1",
     LASTLIGHT_FACTS_BIN: FACTS_BIN,
+    ...(jira
+      ? {
+          JIRA_SITE_URL: jira.url,
+          JIRA_EMAIL: "bot@example.invalid",
+          JIRA_API_TOKEN: "e2e-jira-token",
+          JIRA_WEBHOOK_SECRET,
+        }
+      : {}),
     // Slack in webhook mode against the FakeSlack. The batcher's settle window
     // off: a message routes the moment it arrives, so nothing waits on a timer.
     ...(slack
@@ -518,6 +563,20 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     return { status: res.status, body: await res.json().catch(() => undefined) };
   };
 
+  const deliverJiraWebhook: Harness["deliverJiraWebhook"] = async (payload, o) => {
+    const body = JSON.stringify(payload);
+    const sig = `sha256=${createHmac("sha256", o?.secret ?? JIRA_WEBHOOK_SECRET).update(body).digest("hex")}`;
+    const res = await fetch(`${base()}/webhooks/jira`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-atlassian-webhook-identifier": randomUUID(),
+        "x-hub-signature": sig,
+      },
+      body,
+    });
+    return { status: res.status };
+  };
   const slackPost = async (path: string, body: string, contentType: string): Promise<number> => {
     const ts = String(Math.floor(Date.now() / 1000));
     const sig = `v0=${createHmac("sha256", SLACK_SIGNING_SECRET).update(`v0:${ts}:${body}`).digest("hex")}`;
@@ -562,6 +621,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     return text ? JSON.parse(text) : undefined;
   };
   const admin: AdminClient = {
+    get: (path) => adminFetch(path),
     run: async (workflow, context) => {
       await adminFetch("/approvals"); // logs in
       const res = await fetch(`${base()}/api/run`, {
@@ -658,6 +718,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     stopped = true;
     await server.close().catch(() => {});
     await github.close();
+    await jira?.close();
     await slack?.close();
     await new Promise<void>((r) => helper.server.close(() => r()));
     resetRuntimeConfigForTests();
@@ -674,6 +735,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     repo,
     fullName,
     github,
+    jira,
     ...(slack ? { slack } : {}),
     deliverSlackEvent,
     deliverSlackInteraction,
@@ -693,6 +755,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     diffFiles,
     mainSha,
     deliverWebhook,
+    deliverJiraWebhook,
     restartServer: async (o) => {
       await server.close();
       // A config edit made while the server was down (deep-merged over the

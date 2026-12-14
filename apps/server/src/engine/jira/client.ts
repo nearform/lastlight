@@ -68,6 +68,17 @@ export class JiraApiError extends Error {
   }
 }
 
+/**
+ * A 401: Jira rejected the credentials. Jira answers an expired, revoked or
+ * wrong token (or a wrong email) the same way, so this can't say which (§11).
+ */
+export class JiraAuthError extends JiraApiError {
+  constructor(message: string, body: string) {
+    super(message, 401, body);
+    this.name = "JiraAuthError";
+  }
+}
+
 export interface JiraMyself {
   accountId: string;
   displayName?: string;
@@ -76,7 +87,10 @@ export interface JiraMyself {
 
 export interface JiraComment {
   id: string;
+  /** The thread's first comment, when this is a reply (Jira threads are one level deep). */
+  parentId?: string;
   authorAccountId?: string;
+  authorName?: string;
   body: AdfDoc;
   created?: string;
 }
@@ -88,7 +102,6 @@ export interface JiraIssue {
   labels: string[];
   components: string[];
   status: string | null;
-  comments: JiraComment[];
 }
 
 export interface JiraTransition {
@@ -134,11 +147,14 @@ export interface JiraClientDeps {
   maxRetryWaitMs?: number;
   /** Per-request timeout in ms (default 15s) — a hung request aborts rather than stalling the run. */
   requestTimeoutMs?: number;
+  /** Called on every 401, before the `JiraAuthError` is thrown (the server counts them; §11). */
+  onAuthError?: () => void;
 }
 
 export type JiraCreds = Pick<JiraConfig, "siteUrl" | "cloudId" | "email" | "apiToken">;
 
 export class JiraClient {
+  private readonly onAuthError?: () => void;
   private readonly base: string;
   private readonly authHeader: string;
   private readonly fetchImpl: typeof fetch;
@@ -155,6 +171,7 @@ export class JiraClient {
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.maxWaitMs = deps.maxRetryWaitMs ?? DEFAULT_MAX_RETRY_WAIT_MS;
     this.requestTimeoutMs = deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.onAuthError = deps.onAuthError;
   }
 
   // --- REST v3 ---------------------------------------------------------------
@@ -166,7 +183,7 @@ export class JiraClient {
   async getIssue(key: string): Promise<JiraIssue> {
     const raw = await this.json<RawIssue>(
       "GET",
-      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,labels,components,status,comment`,
+      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,labels,components,status`,
     );
     const f = raw.fields ?? {};
     return {
@@ -176,23 +193,49 @@ export class JiraClient {
       labels: f.labels ?? [],
       components: (f.components ?? []).map((c) => c.name).filter((n): n is string => !!n),
       status: f.status?.name ?? null,
-      comments: (f.comment?.comments ?? []).map((c) => ({
-        id: c.id,
-        authorAccountId: c.author?.accountId,
-        body: c.body,
-        created: c.created,
-      })),
     };
   }
 
-  /** Create a comment; returns its id. */
-  async addComment(key: string, body: AdfDoc): Promise<string> {
-    const res = await this.json<{ id: string }>(
-      "POST",
-      `/rest/api/3/issue/${encodeURIComponent(key)}/comment`,
-      { body },
+  /**
+   * The ticket's latest `limit` comments, oldest first. Read newest-first from
+   * the comments endpoint and reversed, so a long ticket yields its latest
+   * comments rather than the first page of its oldest.
+   */
+  async getRecentComments(key: string, limit: number): Promise<JiraComment[]> {
+    const raw = await this.json<{ comments?: RawComment[] }>(
+      "GET",
+      `/rest/api/3/issue/${encodeURIComponent(key)}/comment?orderBy=-created&maxResults=${limit}`,
     );
-    return res.id;
+    return (raw.comments ?? [])
+      .map((c) => ({
+        id: c.id,
+        ...(c.parentId !== undefined ? { parentId: String(c.parentId) } : {}),
+        authorAccountId: c.author?.accountId,
+        authorName: c.author?.displayName,
+        body: c.body,
+        created: c.created,
+      }))
+      .reverse();
+  }
+
+  /**
+   * Create a comment; returns its id. With `parentId` (a thread's root comment)
+   * it is a reply in that thread. Jira's API doesn't document `parentId` on
+   * create (it reads back on every threaded comment, and a create with it was
+   * verified on a live site), so if Jira ever answers it with a 400 the comment
+   * is posted top-level instead, rather than lost.
+   */
+  async addComment(key: string, body: AdfDoc, opts: { parentId?: string } = {}): Promise<string> {
+    const path = `/rest/api/3/issue/${encodeURIComponent(key)}/comment`;
+    if (opts.parentId) {
+      try {
+        return (await this.json<{ id: string }>("POST", path, { body, parentId: Number(opts.parentId) })).id;
+      } catch (err) {
+        if (!(err instanceof JiraApiError && err.status === 400)) throw err;
+        log.warn("Jira refused a threaded reply; posting it top-level", { key, parentId: opts.parentId, err });
+      }
+    }
+    return (await this.json<{ id: string }>("POST", path, { body })).id;
   }
 
   async updateComment(key: string, commentId: string, body: AdfDoc): Promise<void> {
@@ -200,6 +243,13 @@ export class JiraClient {
       "PUT",
       `/rest/api/3/issue/${encodeURIComponent(key)}/comment/${encodeURIComponent(commentId)}`,
       { body },
+    );
+  }
+
+  async deleteComment(key: string, commentId: string): Promise<void> {
+    await this.json<void>(
+      "DELETE",
+      `/rest/api/3/issue/${encodeURIComponent(key)}/comment/${encodeURIComponent(commentId)}`,
     );
   }
 
@@ -260,6 +310,10 @@ export class JiraClient {
     const res = await this.request(method, path, body);
     if (!res.ok) {
       const text = await res.text().catch(() => "");
+      if (res.status === 401) {
+        this.onAuthError?.();
+        throw new JiraAuthError(`Jira ${method} ${path} failed: 401 (credentials rejected)`, text);
+      }
       throw new JiraApiError(`Jira ${method} ${path} failed: ${res.status}`, res.status, text);
     }
     if (res.status === 204) return undefined as T;
@@ -380,8 +434,15 @@ interface RawIssue {
     labels?: string[];
     components?: Array<{ name?: string }>;
     status?: { name?: string };
-    comment?: { comments?: Array<{ id: string; author?: { accountId?: string }; body: AdfDoc; created?: string }> };
   };
+}
+
+interface RawComment {
+  id: string;
+  parentId?: string | number;
+  author?: { accountId?: string; displayName?: string };
+  body: AdfDoc;
+  created?: string;
 }
 
 interface RawTransition {

@@ -25,7 +25,7 @@ Work the cut-over the way Phase 2 was worked: local slices stacked on one branch
 
 1. **In-flight PRs.** Re-run `gh pr list --state open` and classify each against the [criteria](README.md#when-to-cut-over-all-must-hold). Open on 2026-12-14:
    - #512 (autonomous builds per repo): reads `isAutonomousRepo()` live; the `build` port's gate (`gateIssueDispatch`) must call it too. Land and port, or park.
-   - #528 and #556 (Jira 1b, 1c): a Jira subject must reach the durable row context, and the `issue-comment` / `answer` ports follow 1c's subject-aware change. Messages already go through `ctx.notify` → `transportFor`.
+   - #528 and #556 (Jira 1b, 1c): merged on top of Phase 2 (2026-12-14). The durable row carries the Jira subject. Still owed (parity ledger): a `ticket-comment` port, the 17th workflow, and FakeJira twins. The cut-over can't merge with that line open.
    - #552 (Claude Code runtime, local only): below `ctx.agent`, carries over; confirm.
    - #553 (`admitted_at` backfill): state only; confirm it doesn't change admission semantics the bridge relies on.
    Any of them that changes a ported workflow's behaviour after Phase 2 merges needs the port changed in the same PR or a [parity-ledger](parity-ledger.md) line.

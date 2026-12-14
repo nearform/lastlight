@@ -26,8 +26,11 @@ import { runSubject } from "../notify/run-subject.js";
 import { transportFor, type SubjectTransports } from "../notify/transport-for.js";
 import type { LoggerPort } from "lastlight-workflow-engine";
 import type { SlackConnector, SessionManager } from "../connectors/index.js";
+import type { JiraClient } from "../engine/jira/client.js";
 import { logger } from "../logging/logger.js";
 import { logPhaseEnd, logPhaseStart } from "../logging/phase-log.js";
+import { adfToMarkdown } from "../engine/jira/adf.js";
+import { formatTicketContext, toTicketComments, JIRA_CONTEXT_COMMENTS } from "../engine/jira/ticket-context.js";
 import { isNotesDir } from "../engine/claude-code/publish-notes.js";
 
 const log = logger("resume");
@@ -44,6 +47,8 @@ export interface ResumeOptions {
   slackConnector?: SlackConnector | null;
   /** Records a resumed Slack run's messages into its thread's conversation. */
   sessionManager?: SessionManager;
+  /** Delivers a resumed Jira run's messages to its ticket. */
+  jiraClient?: JiraClient | null;
   /** Public base URL of the admin dashboard — for the checklist's live-run link. */
   publicUrl?: string;
 }
@@ -116,6 +121,54 @@ async function refetchIssue(
 }
 
 /**
+ * A Jira run's ticket, read afresh as the router first read it (#501, 1c): the
+ * summary as the title and the ticket text plus its latest comments as the
+ * body, as GitHub's `refetchIssue` does for an issue. The triggering comment
+ * (the stored `jira.commentId`) stays out: it is the run's `commentBody`. When
+ * the ticket can't be read, the body is just the ticket's header and link.
+ */
+async function refetchJiraTicket(
+  client: JiraClient | null | undefined,
+  ticket: { site: string; key: string },
+  repo: string,
+  stored: Record<string, unknown>,
+): Promise<{ title: string; body: string; labels: string[] }> {
+  const commentId = (stored.jira as { commentId?: unknown } | undefined)?.commentId;
+  const url = `https://${ticket.site}/browse/${ticket.key}`;
+  const fallback = {
+    title: `Jira ticket ${ticket.key}`,
+    body: formatTicketContext({ key: ticket.key, url, repo, title: "", description: "", comments: [] }),
+    labels: [] as string[],
+  };
+  if (!client) return fallback;
+  try {
+    const [issue, recent, me] = await Promise.all([
+      client.getIssue(ticket.key),
+      client.getRecentComments(ticket.key, JIRA_CONTEXT_COMMENTS + 1),
+      client.myself(),
+    ]);
+    return {
+      title: issue.summary,
+      body: formatTicketContext({
+        key: ticket.key,
+        url,
+        repo,
+        title: issue.summary,
+        description: adfToMarkdown(issue.description),
+        comments: toTicketComments(recent, {
+          botAccountId: me.accountId,
+          excludeId: typeof commentId === "string" ? commentId : undefined,
+        }),
+      }),
+      labels: issue.labels,
+    };
+  } catch (err) {
+    log.warn("Could not re-read the Jira ticket", { key: ticket.key, err });
+    return fallback;
+  }
+}
+
+/**
  * Where a picked-back-up run's output goes (a restart or approval resume, or
  * the admission queue): `transportFor` on its resume rules, from the run row
  * and the channel/thread its first dispatch stored. `where` overrides the
@@ -136,12 +189,14 @@ export function resumeTransports(
       triggerId: run.triggerId,
       channelId: stored.channelId,
       threadId: stored.threadId,
+      jira: stored.jira,
     }),
     {
       github: opts.github,
       slackConnector: opts.slackConnector ?? null,
       db: opts.db,
       sessionManager: opts.sessionManager,
+      jiraClient: opts.jiraClient ?? null,
       feedbackEnabled: false,
     },
     { workflowName: run.workflowName, runId: () => run.id, log },
@@ -353,7 +408,17 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     return;
   }
 
-  const issue = issueNumber && owner && repo
+  // A Jira run's subject is its ticket, named by the trigger id.
+  const jiraTicket = runSubject({
+    triggerId: run.triggerId,
+    issueNumber: undefined,
+    channelId: undefined,
+    threadId: undefined,
+    jira: undefined,
+  }).jira;
+  const issue = jiraTicket
+    ? await refetchJiraTicket(opts.jiraClient, jiraTicket, `${owner}/${repo}`, stored)
+    : issueNumber && owner && repo
     ? await refetchIssue(opts.github, owner, repo, issueNumber)
     : { title: "", body: "", labels: [] as string[] };
 
@@ -421,7 +486,8 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     // EFFECTIVE maps — the repo layer this run started under is already folded
     // in, so `{{models.<phase>}}` renders exactly what the first dispatch did.
     models: effective.models as unknown as Record<string, unknown>,
-    triggerIdOverride: isSlack ? run.triggerId : undefined,
+    // A Slack or Jira run is keyed on its thread or ticket, not owner/repo#N.
+    triggerIdOverride: isSlack || jiraTicket ? run.triggerId : undefined,
   };
 
   log.info("Re-dispatching", {

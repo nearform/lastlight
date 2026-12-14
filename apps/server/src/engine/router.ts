@@ -19,6 +19,7 @@ import type { GitHubClient } from "./github/github.js";
 import { isDependencyPr } from "../cron/dependabot-discovery.js";
 import { holdReply } from "./pr-decisions.js";
 import { logger } from "../logging/logger.js";
+import { formatTicketContext } from "./jira/ticket-context.js";
 
 const log = logger("router");
 
@@ -245,19 +246,24 @@ function holdRoute(
   envelope: EventEnvelope,
   bot: ReturnType<typeof botMatchers>,
 ): Route | null {
-  if (envelope.source !== "github") return null;
+  // A Jira ticket's labels are the ticket's own (read from the ticket, not the payload).
+  if (envelope.source !== "github" && envelope.source !== "jira") return null;
   const label = getHoldLabel();
   if (!label || !(envelope.labels ?? []).includes(label)) return null;
-  // An explicit ask, on the one event type that carries a person's words. A
+  // An explicit ask, on the event types that carry a person's words. A
   // `pr.review_requested` is an explicit request too, but replying to it would
-  // post a comment nobody wrote a comment to get.
-  if (envelope.type === "comment.created" && bot.mention.test(envelope.body || "")) {
+  // post a comment nobody wrote a comment to get. A `ticket.comment` always
+  // mentions the bot — the connector drops any that don't.
+  if (
+    envelope.type === "ticket.comment" ||
+    (envelope.type === "comment.created" && bot.mention.test(envelope.body || ""))
+  ) {
     return { action: "reply", message: holdReply(label) };
   }
-  return {
-    action: "ignore",
-    reason: `on-hold: \`${label}\` is applied to ${envelope.repo ?? "this repo"}#${envelope.issueNumber ?? "?"}`,
-  };
+  const subject = envelope.jira
+    ? envelope.jira.key
+    : `${envelope.repo ?? "this repo"}#${envelope.issueNumber ?? "?"}`;
+  return { action: "ignore", reason: `on-hold: \`${label}\` is applied to ${subject}` };
 }
 
 /**
@@ -1409,7 +1415,108 @@ export async function routeEvent(
       }
     }
 
+    case "ticket.labeled":
+    case "ticket.comment":
+      return routeJiraTicket(envelope, routes.jira);
+
     default:
       return { action: "ignore", reason: `unhandled event type: ${envelope.type}` };
   }
+}
+
+/** Comment intents that get one reply on the ticket, as `issue-comment` gives on a GitHub issue. */
+const JIRA_REPLY_INTENTS = new Set(["chat", "question", "status"]);
+
+/**
+ * A Jira ticket (issue #501, phase 1c), routed like a GitHub issue: the ticket
+ * is the subject, so the trigger is `jira:{site}:{KEY}` and the repo is the one
+ * the connector mapped from the project/component — the classifier's repo is
+ * not consulted. A comment that asks or discusses gets one reply from the
+ * shared reply process (`ticket_comment` → `ticket-comment`, the `issue-comment`
+ * skill with read-only GitHub access — plan §10a), as an issue mention does; any other ask gets one comment saying it isn't available
+ * from Jira yet. The trigger label is the newly-opened-question case:
+ * `ticket_labeled` (`answer`), unclassified.
+ */
+async function routeJiraTicket(
+  envelope: EventEnvelope,
+  jiraRoutes: Record<string, string>,
+): Promise<Route> {
+  const jira = envelope.jira;
+  if (!jira) return { action: "ignore", reason: `${envelope.type} without a Jira ticket` };
+  const gate = requireManagedRepo(envelope.repo, `${jira.key} isn't mapped to a repo.`);
+  if (!gate.ok) return gate.route;
+
+  const isComment = envelope.type === "ticket.comment";
+  const comment = envelope.body.trim();
+  // The ticket as the reader sees it. The run gets no Jira tools, so this is all
+  // it knows of the ticket; all of it is screened along with the comment.
+  const ticket = formatTicketContext({
+    key: jira.key,
+    url: jira.url,
+    repo: gate.repo,
+    title: envelope.title ?? "",
+    description: jira.description,
+    comments: jira.comments,
+  });
+  const full = isComment ? `${ticket}\n\nComment from ${envelope.sender}:\n${comment}` : ticket;
+  const [intent, screen] = await Promise.all([
+    isComment
+      ? classifyComment(comment, { issueTitle: envelope.title }).then((c) => c.intent)
+      : Promise.resolve(undefined),
+    screenForInjection(full),
+  ]);
+  log.info("Jira ticket routed", {
+    key: jira.key,
+    type: envelope.type,
+    intent,
+    screenerFlagged: screen.flagged,
+    screenerReason: screen.flagged ? screen.reason || "no reason" : undefined,
+  });
+  const flag = screen.flagged ? flagPrefix(screen.reason) : "";
+  const base = {
+    repo: gate.repo,
+    sender: envelope.sender,
+    source: envelope.source,
+    triggerId: `jira:${jira.site}:${jira.key}`,
+    // What the run needs of the ticket beyond its text (which travels in
+    // `body`/`commentBody`): which ticket it is, for the skill, and the
+    // triggering comment's id, so a resumed run's re-read leaves it out, and
+    // its thread, so the reply lands there. Every context key reaches the
+    // skill's prompt and the run row, so the handle's description and comments
+    // stay out of it.
+    jira: {
+      key: jira.key,
+      url: jira.url,
+      ...(jira.commentId ? { commentId: jira.commentId } : {}),
+      ...(jira.threadRootId ? { threadRootId: jira.threadRootId } : {}),
+    },
+  };
+
+  if (intent === undefined) {
+    const question = `${envelope.title ?? ""}\n\n${envelope.body}`.trim();
+    return {
+      action: "handler",
+      handler: jiraRoutes.ticket_labeled || "answer",
+      context: { ...base, commentBody: `${flag}${question}` },
+    };
+  }
+  if (JIRA_REPLY_INTENTS.has(intent)) {
+    // The shape an issue mention hands `issue-comment` — the ticket in place of
+    // the issue (no issue number), its earlier comments carried in `body`.
+    return {
+      action: "handler",
+      handler: jiraRoutes.ticket_comment || "ticket-comment",
+      context: {
+        ...base,
+        _routeKey: "jira.ticket_comment",
+        title: envelope.title,
+        body: ticket,
+        commentBody: `${flag}${comment}`,
+      },
+    };
+  }
+  return {
+    action: "reply",
+    message: `\`${intent}\` isn't available from Jira yet — I can answer questions about this ticket.`,
+  };
 }

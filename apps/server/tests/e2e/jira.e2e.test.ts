@@ -1,0 +1,183 @@
+/**
+ * Jira (#501, phase 1c) — the inbound path end to end, against a FakeJira:
+ *
+ *  - a mention that asks a question → router (classifier: QUESTION) →
+ *    `ticket-comment` → one scripted agent turn whose final message the harness
+ *    posts back on the ticket, in the mention's thread — and a mention inside
+ *    that thread gets its reply in the same thread;
+ *  - the trigger label → `answer`, unclassified → its "Researching…" start
+ *    message and the answer, both on the ticket;
+ *  - a mention asking for something Jira can't start yet (build) → a short
+ *    "isn't available from Jira yet" note and no run;
+ *  - a delivery with the wrong signature → 401, counted on the admin
+ *    dashboard's Jira health endpoint (plan §11).
+ *
+ * The agent and the classifier are scripted; what's under test is the piping —
+ * signature, screening, ticket read, routing, the run's Jira subject, and
+ * delivery to the ticket.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { clearScripts, registerScript } from "agentic-pi/testing";
+import { JIRA_BOT_ACCOUNT_ID, startHarness, type Harness } from "./harness.js";
+import { jiraCommentCreated, jiraLabelAdded, type JiraActor } from "./payloads.js";
+
+const ALICE: JiraActor = { accountId: "acct-alice", displayName: "Alice Example" };
+const MENTION = `[~accountid:${JIRA_BOT_ACCOUNT_ID}]`;
+
+const ASKED = { key: "KAN-1", summary: "Login is slow", description: "Logging in takes ~8s on staging." };
+const LABELLED = {
+  key: "KAN-2",
+  summary: "Which OAuth library do we use?",
+  description: "Before we upgrade, which OAuth library does the login service depend on?",
+  labels: ["lastlight"],
+};
+const BUILD_ASK = { key: "KAN-3", summary: "Add a dark mode", description: "Users keep asking for it." };
+
+const REPLY = "The slow step is the session lookup: it scans every session row. An index on `user_id` would fix it.";
+const FOLLOW_UP = "The `sessions` table.";
+const ANSWER = "The login service depends on `openid-client` (see `package.json`).";
+
+/** Poll until `check` stops throwing, or fail with its last error. */
+async function eventually(check: () => void, label: string, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      check();
+      return;
+    } catch (err) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}: ${(err as Error).message}`);
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+}
+
+describe("e2e: jira", () => {
+  let h: Harness;
+
+  beforeAll(async () => {
+    h = await startHarness({
+      scenario: "jira",
+      jira: { tickets: [ASKED, LABELLED, BUILD_ASK], allowedAccountIds: [ALICE.accountId] },
+      helperLlm: ({ system, user }) => {
+        if (/INJECTION:/.test(system)) return "INJECTION: NO\nREASON: NONE";
+        const intent = /dark mode|build/i.test(user) ? "BUILD" : "QUESTION";
+        return `INTENT: ${intent}\nREPO: NONE\nISSUE: NONE\nREASON: NONE`;
+      },
+    });
+  });
+
+  afterAll(async () => {
+    clearScripts();
+    await h?.stop();
+  });
+
+  it("replies to a mention on the ticket through ticket-comment", async () => {
+    const jira = h.jira!;
+    const turn = registerScript("comment", [{ text: REPLY, usage: { input: 900, output: 60 } }]);
+    const asked = jira.addHumanComment(ASKED.key, ALICE.accountId, `${MENTION} why is login slow?`);
+
+    const res = await h.deliverJiraWebhook(
+      jiraCommentCreated(ASKED.key, { id: asked.id, body: `${MENTION} why is login slow?`, author: ALICE }),
+    );
+    expect(res.status).toBe(200);
+
+    const run = await h.waitForRun(
+      (runs) => runs.find((r) => r.workflowName === "ticket-comment" && ["succeeded", "failed"].includes(r.status)),
+      { label: "ticket-comment to finish" },
+    );
+    expect(run.status).toBe("succeeded");
+    turn.assertConsumed();
+    expect(run.triggerId).toMatch(new RegExp(`^jira:.+:${ASKED.key}$`));
+    expect(run.triggerActorType).toBe("jira");
+
+    // A top-level mention roots its own thread; the reply goes in it.
+    await eventually(
+      () => expect(jira.botRepliesOn(ASKED.key)).toEqual([{ markdown: REPLY, parentId: asked.id }]),
+      "the reply in the mention's thread",
+    );
+    // Read-only on GitHub, and nothing posted there.
+    expect(h.github.calls.filter((c) => c.method !== "GET" && !c.path.startsWith("/app/"))).toEqual([]);
+  });
+
+  it("replies to a mention made inside a thread in that same thread", async () => {
+    const jira = h.jira!;
+    const turn = registerScript("comment", [{ text: FOLLOW_UP, usage: { input: 900, output: 30 } }]);
+    const root = jira.botRepliesOn(ASKED.key)[0]!.parentId!;
+    const asked = jira.addHumanComment(ASKED.key, ALICE.accountId, `${MENTION} which table?`, root);
+    const earlier = new Set((await h.runs()).map((r) => r.id));
+
+    await h.deliverJiraWebhook(
+      jiraCommentCreated(ASKED.key, { id: asked.id, body: `${MENTION} which table?`, author: ALICE }),
+    );
+    const run = await h.waitForRun(
+      (runs) => runs.find((r) => !earlier.has(r.id) && ["succeeded", "failed"].includes(r.status)),
+      { label: "the second ticket-comment to finish" },
+    );
+    expect(run.status).toBe("succeeded");
+    turn.assertConsumed();
+    await eventually(
+      () => expect(jira.botRepliesOn(ASKED.key).at(-1)).toEqual({ markdown: FOLLOW_UP, parentId: root }),
+      "the follow-up in the same thread",
+    );
+  });
+
+  it("answers a ticket given the trigger label, with its start message", async () => {
+    const jira = h.jira!;
+    const turn = registerScript("answer", [{ text: ANSWER, usage: { input: 1500, output: 80 } }]);
+
+    const res = await h.deliverJiraWebhook(jiraLabelAdded(LABELLED.key, "lastlight", ALICE));
+    expect(res.status).toBe(200);
+
+    const run = await h.waitForRun(
+      (runs) => runs.find((r) => r.workflowName === "answer" && ["succeeded", "failed"].includes(r.status)),
+      { label: "answer to finish" },
+    );
+    expect(run.status).toBe("succeeded");
+    turn.assertConsumed();
+
+    // No comment started it, so no thread: both are top-level.
+    await eventually(
+      () =>
+        expect(jira.botRepliesOn(LABELLED.key)).toEqual([
+          { markdown: "Researching and drafting an answer..." },
+          { markdown: ANSWER },
+        ]),
+      "the start message and the answer on the ticket",
+    );
+  });
+
+  it("tells the ticket a build isn't available from Jira yet, and starts no run", async () => {
+    const jira = h.jira!;
+    const before = (await h.runs()).length;
+    const asked = jira.addHumanComment(BUILD_ASK.key, ALICE.accountId, `${MENTION} please build dark mode`);
+
+    await h.deliverJiraWebhook(
+      jiraCommentCreated(BUILD_ASK.key, { id: asked.id, body: `${MENTION} please build dark mode`, author: ALICE }),
+    );
+
+    await eventually(() => {
+      const posted = jira.botRepliesOn(BUILD_ASK.key);
+      expect(posted).toHaveLength(1);
+      expect(posted[0]!.markdown).toMatch(/isn't available from Jira yet/);
+      expect(posted[0]!.parentId).toBe(asked.id);
+    }, "the not-available note, in the ask's thread");
+    expect((await h.runs()).length).toBe(before);
+  });
+
+  it("rejects a delivery signed with the wrong secret and counts it", async () => {
+    const res = await h.deliverJiraWebhook(
+      jiraLabelAdded(LABELLED.key, "lastlight", ALICE),
+      { secret: "not-the-webhook-secret" },
+    );
+    expect(res.status).toBe(401);
+
+    const health = (await h.admin.get("/jira/health")) as {
+      enabled: boolean;
+      signatureRejected: { count: number };
+      tokenRejected: { count: number };
+    };
+    expect(health.enabled).toBe(true);
+    expect(health.signatureRejected.count).toBe(1);
+    expect(health.tokenRejected.count).toBe(0);
+  });
+});

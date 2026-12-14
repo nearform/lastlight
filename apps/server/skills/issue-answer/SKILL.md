@@ -1,7 +1,7 @@
 ---
 name: issue-answer
-description: Answer a question directly — a sourced, neutral reply to an information/explanation/comparison request, from a GitHub issue or a Slack thread. Research repo docs and the web, output the answer, label `question` (GitHub only), leave open. Never write an agent brief, mark ready-for-agent, or change code.
-version: 1.1.0
+description: Answer a question directly — a sourced, neutral reply to an information/explanation/comparison request, from a GitHub issue, a Slack thread or a Jira ticket. Research repo docs and the web, output the answer, label `question` (GitHub only), leave open. Never write an agent brief, mark ready-for-agent, or change code.
+version: 1.2.0
 tags: [github, issues, questions]
 ---
 
@@ -11,15 +11,17 @@ A user asked a **question** — they want information, an explanation, or a
 comparison, not a code change. The router already decided this is a question;
 your job is to **answer it well and stop**. Do not re-triage it into a work item.
 
-The question reaches you from one of two places, and the prompt tells you which:
-- a **GitHub issue** (an `issueNumber` is set), or
-- a **Slack thread** (no `issueNumber`).
+The question reaches you from one of three places, and the prompt tells you which:
+- a **GitHub issue** (an `issueNumber` is set),
+- a **Jira ticket** (a `jira` value is set, with the ticket's `key` and `url`;
+  ignore `issueNumber`, which is `0`), or
+- a **Slack thread** (neither).
 
 ## How your answer is delivered
 
 Your **final message is the answer** — the harness posts it for you (as a
-comment on the issue for GitHub-initiated runs, or into the Slack thread for
-Slack-initiated runs). So:
+comment on the issue for GitHub-initiated runs, a comment on the ticket for
+Jira-initiated runs, or into the Slack thread for Slack-initiated runs). So:
 
 - Make your final message the complete, self-contained answer in clean markdown.
 - **Do NOT post the answer yourself** with `github_add_issue_comment` — the
@@ -45,7 +47,9 @@ maintainer to `@last-light build` (or `explore`) it — let triage own work item
 ## Procedure
 
 1. **Understand the question.** Read the question from the prompt — the issue
-   title/body (and existing comments, for a GitHub issue) or the Slack message.
+   title/body (and existing comments, for a GitHub issue), the ticket's summary
+   and text (for a Jira ticket; you have no Jira tools, so that's all of it), or
+   the Slack message.
    Identify exactly what the user wants to know.
 2. **Research.**
    - **The repo** — read what's relevant to the answer: `CONTEXT.md`,
@@ -71,7 +75,7 @@ maintainer to `@last-light build` (or `explore`) it — let triage own work item
    `github_ensure_labels` (`[{name: "question", color: "d876e3"}]` — one call,
    no 422 to worry about), then apply it with `github_add_labels`. If ensuring
    or adding the label is denied, skip it — the answer is the deliverable. For a
-   Slack-initiated question there is no issue to label.
+   Slack- or Jira-initiated question there is no GitHub issue to label.
 4. **Write the answer as your final message** (the harness delivers it — see
    above; do not post it yourself):
    - Direct and structured. Lead with the answer; use short sections or a

@@ -57,6 +57,7 @@ import { QuotaExceededError } from "../sandbox/k8s/quota.js";
 import type { ProgressReporter } from "../notify/types.js";
 import { collapseDetail } from "../notify/render.js";
 import { markRunLive } from "./live-runs.js";
+import type { StoredNotice } from "../notify/stored-notice.js";
 import { nextNotBefore } from "./usage-wait.js";
 
 // `isTerminated` used to live here; re-exported for API stability.
@@ -77,12 +78,12 @@ export interface RunnerCallbacks {
   onPhaseEnd?: (phase: string, result: PhaseResult) => Promise<void>;
   /**
    * Post a one-off comment to whichever surface triggered the run. Resolves to
-   * the created GitHub comment id when the surface is a GitHub issue/PR and the
-   * id is known, so a caller can retract or edit that comment later — the
-   * enqueue ack does this (issue #244). Resolves to `void` for Slack and for
-   * any post that failed; callers posting a permanent comment ignore it.
+   * where it landed when that is a GitHub issue/PR or a Jira ticket, so a caller
+   * can retract or edit that comment later — the enqueue ack does this (issue
+   * #244). Resolves to `void` for Slack and for any post that failed; callers
+   * posting a permanent comment ignore it.
    */
-  postComment?: (body: string) => Promise<number | void>;
+  postComment?: (body: string) => Promise<StoredNotice | void>;
   /**
    * In-place "task list" progress surface. When set (workflows that opt in via
    * `status_checklist: true`), the runner drives this instead of posting a new

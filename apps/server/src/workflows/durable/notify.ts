@@ -36,6 +36,7 @@ export function durableRunSubject(run: WorkflowRun): RunSubject {
     triggerId: run.triggerId,
     channelId: stored.channelId,
     threadId: stored.threadId,
+    jira: stored.jira,
   });
 }
 

@@ -480,6 +480,31 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     expect(comments).toHaveLength(1);
   });
 
+  it("durableRunPoster replies on a Jira-started run's ticket, in the thread it came from (#501)", async () => {
+    const posted: Array<[string, unknown, unknown]> = [];
+    const jiraClient = { addComment: async (key: string, body: unknown, opts: unknown) => (posted.push([key, body, opts]), "10010") };
+    const github = { postComment: async () => 1 };
+    const post = durableRunPoster({ github: github as never, slackConnector: null, db, jiraClient: jiraClient as never, feedbackEnabled: true });
+    // As the durable branch of `dispatchWorkflow` writes it: the `jira:` trigger
+    // id, and the run context's `jira` handle carrying the thread's root comment.
+    await db.runs.createRun({
+      id: "wr-j1",
+      workflowName: "gated",
+      triggerId: "jira:acme.atlassian.net:KAN-7",
+      owner: "o",
+      repo: "r",
+      currentPhase: "q",
+      status: "queued",
+      context: { jira: { key: "KAN-7", threadRootId: "10001" } },
+      startedAt: new Date().toISOString(),
+      engine: DURABLE_ENGINE,
+    } as never);
+    await post((await db.runs.getRun("wr-j1"))!, "hello");
+    expect(posted).toHaveLength(1);
+    expect(posted[0]![0]).toBe("KAN-7");
+    expect(posted[0]![2]).toEqual({ parentId: "10001" });
+  });
+
   // pr-review's `last-light/review` check on a durable run (#435 slice 13a):
   // `dispatchWorkflow` binds it in `afterCreate`, while the row is queued and
   // before admission can run it, and the store's terminal observer concludes
