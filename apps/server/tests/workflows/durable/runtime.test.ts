@@ -147,6 +147,8 @@ describe("DurableRuntime", () => {
     const { engineRunId } = await runtime.start("triage-test", { runId: "wr-6", vars });
     await settle(engineRunId);
     expect(calls[0].prompt).toBe("Snapshotted widgets");
-    expect(await blobs.list("runs/wr-6/")).toEqual([`runs/wr-6/${promptSnapshotKey("prompts/triage.md")}`]);
+    expect(await blobs.list("runs/wr-6/prompts/")).toEqual([`runs/wr-6/${promptSnapshotKey("prompts/triage.md")}`]);
+    // The step output went to the store too; the engine memoized only a ref (decision 18).
+    expect((await blobs.list("runs/wr-6/steps/")).length).toBeGreaterThan(0);
   });
 });

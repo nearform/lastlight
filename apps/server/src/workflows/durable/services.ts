@@ -26,6 +26,7 @@ import type { SandboxFactory } from "../../sandbox/sandbox.js";
 import type { BlobStore } from "../../storage/blob-store.js";
 import { logger } from "../../logging/logger.js";
 import { durableGitAccess } from "./git-access.js";
+import { blobCodec, redaction } from "./middleware.js";
 import { promptSnapshots } from "./prompts.js";
 import { sandboxSessionPort } from "./sessions.js";
 
@@ -90,6 +91,9 @@ export function createWorkflowServices(
     assets: deps.assets,
     ...(deps.blobs ? { prompts: promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) } : {}),
     sessions,
+    // Redaction ahead of the codec, so the codec only writes redacted values
+    // (decision 22). Without a BlobStore, outputs stay inline in the engine.
+    middleware: deps.blobs ? [redaction(), blobCodec(deps.blobs, run.runId)] : [redaction()],
     log: deps.log ?? logger("durable"),
     baseConfig: () => ({
       ...deps.config,
