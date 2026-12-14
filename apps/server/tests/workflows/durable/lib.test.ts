@@ -368,6 +368,75 @@ describe("iterate", () => {
   });
 });
 
+describe("iterate: the YAML `until` + `until_bash` pairing (the fix loop)", () => {
+  const fixLoop = (ctx: Ctx) =>
+    iterate(ctx, {
+      name: "fix",
+      maxIterations: 2,
+      agent: () => ({ prompt: "fix", parse: (out: string) => out.length }),
+      until: (out) => out.includes("pushed"),
+      untilBash: { command: "bash .git/gate.sh", timeoutSeconds: 900, access: "repo-write" },
+    }).then((r) => `${r.completed}:${r.iterations}:${r.last?.value}`);
+
+  it("`until` is asked first: a match runs no check", async () => {
+    const t = harness(fixLoop, { agents: { "fix_iter_1": "pushed" } });
+    expect((await t.run()).outcome?.summary).toBe("true:1:6");
+    expect(t.calls.map((c) => c.step)).toEqual(["fix_iter_1"]);
+  });
+
+  it("the check is a condition step in the checkout: the run's access, its timeout, no transcript, `conditionCheck` telemetry", async () => {
+    const seen: Array<{ access?: string; timeout?: number; writeSession?: boolean; condition?: boolean }> = [];
+    const t = harness(fixLoop, {
+      agents: { "fix_iter_*": "nope" },
+      bash: {
+        "fix_iter_*_check": (call) => {
+          seen.push({
+            access: call.opts.githubAccess?.profile,
+            timeout: call.opts.timeoutSeconds,
+            writeSession: call.opts.writeSession,
+            condition: call.config.telemetry?.conditionCheck,
+          });
+          return { success: call.call === 2 };
+        },
+      },
+    });
+    expect((await t.run()).outcome?.summary).toBe("true:2:4");
+    expect(t.calls.map((c) => c.step)).toEqual(["fix_iter_1", "fix_iter_1_check", "fix_iter_2", "fix_iter_2_check"]);
+    expect(seen).toEqual([
+      { access: "repo-write", timeout: 900, writeSession: false, condition: true },
+      { access: "repo-write", timeout: 900, writeSession: false, condition: true },
+    ]);
+  });
+});
+
+describe("agent steps: the turn hook (the YAML `onPhaseEnd`)", () => {
+  it("runs inside the step after the turn, its return recorded on the result; a replay runs it again never", async () => {
+    const hookCalls: string[] = [];
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("diagnose", { prompt: "d", turnHook: "harvest" });
+        const missing = await ctx.agent("other", { prompt: "o", turnHook: "not-wired" });
+        return `${JSON.stringify(r.hook)}:${missing.hook === undefined}`;
+      },
+      {
+        agents: { diagnose: "class=flaky", other: "x" },
+        services: {
+          turnHooks: {
+            harvest: async ({ step, result, runId }) => {
+              hookCalls.push(`${runId}/${step}:${result.output}`);
+              return { drained: step };
+            },
+          },
+        },
+      },
+    );
+    expect((await t.run()).outcome?.summary).toBe('{"drained":"diagnose"}:true');
+    expect(hookCalls).toEqual(["test-lib-test/diagnose:class=flaky"]);
+    await t.restart();
+    expect(hookCalls).toHaveLength(1);
+  });
+});
+
 describe("the harness", () => {
   it("a crash after a step resumes on restart without re-running it", async () => {
     const t = harness(

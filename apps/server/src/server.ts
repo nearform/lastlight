@@ -75,8 +75,11 @@ import {
   prepopulatesPrHeadRef,
   isPrFixShaped,
   resolveAutonomyMerge,
+  escalateFixModel,
+  isFlakyPromoted,
   type SimpleWorkflowRequest,
 } from "./workflows/simple.js";
+import { isBotOwnedBranch } from "agentic-pi/dist/bot-branches.js";
 import { prScopedWorkflows } from "./engine/pr-state.js";
 import {
   buildContextSnapshot,
@@ -707,8 +710,22 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       // budget, and the autonomy facts the build gate stamped on the context.
       const runGate = repoConfig?.gate ?? effectiveGate();
       const autonomyMerge = resolveAutonomyMerge(context, getAutonomyConfig().stages);
+      // The fix family's per-attempt policy, composed as `runSimpleWorkflow`
+      // composes the YAML run's, from the same two facts the snapshot projected
+      // (`priorAttempts`, `flakyDeferrals`) and the run's effective `fix:`
+      // block: the model escalation (`escalateFixModel`, above
+      // `fix.escalateModelAfterAttempt`) and the `flaky` promotion
+      // (`isFlakyPromoted`, `fix.maxFlakyDeferrals`). Frozen into the options.
+      const runFix = repoConfig?.fix ?? config.fix;
+      const fixShaped = durableDef.policy.prFixShaped === true;
+      const priorAttempts = Array.isArray(prProjection.priorAttempts) ? prProjection.priorAttempts.length : undefined;
+      const flakyDeferrals = typeof prProjection.flakyDeferrals === "number" ? prProjection.flakyDeferrals : undefined;
       const configLayer = configOptionLayer(workflowName, {
-        models: repoConfig?.models ?? config.models,
+        models:
+          escalateFixModel(workflowName, repoConfig?.models ?? config.models, priorAttempts, runFix, fixShaped) ??
+          config.models,
+        fix: runFix,
+        flakyPromoted: isFlakyPromoted(flakyDeferrals, runFix),
         variants: repoConfig?.variants ?? config.variants,
         approval: effectiveRunApproval(repoConfig?.approval ?? config.approval, context),
         gate: runGate,
@@ -766,6 +783,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         ...(config.publicUrl ? { publicUrl: config.publicUrl } : {}),
         artifactBaseUrl: publicBase ? `${publicBase}/admin/api/public/artifacts/${owner}/${repo}/${issue.issueKey}` : "",
         botMention: `@${getBotName()}`,
+        // A dependency-update bot owns the branch: `dependabot-ci-fix` drives
+        // the bot instead of pushing, and its messages say so (#442).
+        botOwnedBranch: isBotOwnedBranch(issue.branch),
         // `runSimpleWorkflow`'s ctx: the bootstrap label the guardrails prompt
         // names, the effective gate budget (`{{gate.timeoutSeconds}}`) and the
         // sandbox timeouts. (`review` is never seeded: build's reviewer loop

@@ -40,6 +40,8 @@ import { stepSpans } from "./telemetry.js";
 import { sandboxSessionPort } from "./sessions.js";
 import { buildAssetIssueKey } from "../../state/build-assets.js";
 import { isNotesDir } from "../../engine/claude-code/publish-notes.js";
+import { harvestFixMarkers } from "../../engine/fix-harvest.js";
+import { PR_HARVEST_HOOK } from "./lib/fix-loop.js";
 
 /**
  * The run's handoff-docs placement, as `runSimpleWorkflow` tags a YAML run's
@@ -167,6 +169,22 @@ export function createWorkflowServices(
     assets: deps.assets,
     // The reviewer's `reviewer-verdict.md` fallback, as the YAML runner's (`verdictFallback` turns).
     verdictReader: fileVerdictReader,
+    // The turn hook a PR-scoped port names on its agent steps (`turnHook`):
+    // the YAML engine's `onPhaseEnd` harvest (`engine/fix-harvest.ts`), which
+    // parses the fix family's marker lines, DRAINS the PR journal and READS
+    // the push gate onto `scratch.fixMarkers`, from the run row's checkout,
+    // inside the agent step, so a replay never drains twice. Fix-shaped is the
+    // definition's `policy.prFixShaped`, not a YAML lookup.
+    ...(deps.store
+      ? {
+          turnHooks: {
+            [PR_HARVEST_HOOK]: async ({ step, result }) =>
+              ((await harvestFixMarkers(deps.store!, run.runId, def.name, step, result.output, {
+                wantsMarkers: def.policy.prFixShaped === true,
+              })) ?? null) as unknown as Json,
+          },
+        }
+      : {}),
     ...(deps.blobs ? { prompts: promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) } : {}),
     sessions,
     // Spans outermost (they cover the whole body), then redaction ahead of the

@@ -133,6 +133,13 @@ export interface PullSeed {
   head_ref: string;
   base_commit: string;
   head_commit: string;
+  /**
+   * The head repository's `owner/repo`, served as `head.repo.full_name`.
+   * Absent ⇒ no `head.repo` at all, which the PR snapshot reads as a fork
+   * (a deleted fork's shape), as every seed did before this field: set it to
+   * the base repo for a same-repo branch a fix workflow can push to.
+   */
+  head_repo?: string;
   state?: "open" | "closed";
   user?: string;
   /**
@@ -315,7 +322,7 @@ interface PullRequest {
   number: number;
   title: string;
   body: string;
-  head: { ref: string; sha: string };
+  head: { ref: string; sha: string; repo?: { full_name: string } };
   base: { ref: string; sha: string };
   state: string;
   merged: boolean;
@@ -633,7 +640,7 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
       number: seed.number,
       title: seed.title,
       body: seed.body,
-      head: { ref: seed.head_ref, sha: seed.head_commit },
+      head: { ref: seed.head_ref, sha: seed.head_commit, ...(seed.head_repo ? { repo: { full_name: seed.head_repo } } : {}) },
       base: { ref: seed.base_ref, sha: seed.base_commit },
       state: seed.state ?? "open",
       merged: false,

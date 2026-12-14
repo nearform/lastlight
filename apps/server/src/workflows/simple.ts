@@ -1077,12 +1077,14 @@ export function escalateFixModel(
   /** How many lines `PrState.priorAttempts` carries — see the note above. */
   priorAttempts: number | undefined,
   fix: FixConfig,
+  /** Whether the workflow is fix-shaped: its YAML `pr_fix_shaped`, or a durable port's `policy.prFixShaped`. */
+  fixShaped: boolean = isPrFixShaped(workflowName),
 ): ModelConfig | undefined {
   // Only the fix family reads `models["pr-fix"]`. Every PR-scoped dispatch
   // carries a journal (the snapshot is resolved for `pr-review` and
   // `dependabot-pr-merge` too), so without this guard a review run would record
   // a rewritten map it never used.
-  if (!isPrFixShaped(workflowName)) return models;
+  if (!fixShaped) return models;
   if (!models) return models;
   const retry = models[FIX_RETRY_MODEL_KEY];
   if (!retry) return models;
@@ -1112,6 +1114,17 @@ export function escalateFixModel(
  * Keep this string byte-identical to the row in both fix workflow YAMLs.
  */
 export const FLAKY_SKIP_IF_EXPRESSION = "scratch.fixMarkers.diagnosis.class == 'flaky'";
+
+/**
+ * Has this PR deferred on `flaky` often enough that THIS run must treat a
+ * `flaky` diagnosis as reproducible (`fix.maxFlakyDeferrals`)? The one
+ * predicate behind {@link promoteFlakyDiagnosis} (the YAML run's `skip_if`
+ * edit) and a durable fix port's frozen `skipFlaky` option, resolved at
+ * dispatch.
+ */
+export function isFlakyPromoted(flakyDeferrals: number | undefined, fix: Pick<FixConfig, "maxFlakyDeferrals">): boolean {
+  return (flakyDeferrals ?? 0) >= fix.maxFlakyDeferrals;
+}
 
 /**
  * Promote a third consecutive `flaky` diagnosis to `reproducible` by dropping
@@ -1147,7 +1160,7 @@ export function promoteFlakyDiagnosis(
   flakyDeferrals: number | undefined,
   fix: FixConfig,
 ): AgentWorkflowDefinition {
-  if ((flakyDeferrals ?? 0) < fix.maxFlakyDeferrals) return definition;
+  if (!isFlakyPromoted(flakyDeferrals, fix)) return definition;
   let promoted = false;
   const phases = definition.phases.map((phase) => {
     const exprs = phaseSkipIfExpressions(phase);

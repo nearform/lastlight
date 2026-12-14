@@ -23,6 +23,7 @@ import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import type { DurableConfigView } from "./config-view.js";
+import { PR_HARVEST_HOOK } from "../lib/fix-loop.js";
 
 export const options = z.object({
   /** The `assess` turn's model; empty = the executor's default. */
@@ -86,6 +87,9 @@ export async function run(
     model: opts.model || undefined,
     variant: opts.variant || undefined,
     access: "repo-write",
+    // The YAML `onPhaseEnd` harvest: a PR-scoped run drains the PR journal
+    // (a note the agent wrote is read back by the next dispatch's snapshot).
+    turnHook: PR_HARVEST_HOOK,
     parse: parseAssessment,
   });
   if (!assess.success || !assess.value) {

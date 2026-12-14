@@ -8,12 +8,14 @@ import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { DurableConfigView } from "./config-view.js";
 import * as answer from "./answer.js";
 import * as build from "./build.js";
+import * as dependabotCiFix from "./dependabot-ci-fix.js";
 import * as dependabotPrMerge from "./dependabot-pr-merge.js";
 import * as demo from "./demo.js";
 import * as explore from "./explore.js";
 import * as issueComment from "./issue-comment.js";
 import * as issueTriage from "./issue-triage.js";
 import * as prComment from "./pr-comment.js";
+import * as prFix from "./pr-fix.js";
 import * as qaTest from "./qa-test.js";
 import * as repoHealth from "./repo-health.js";
 import * as securityFeedback from "./security-feedback.js";
@@ -29,12 +31,14 @@ interface Port {
 const PORTS: readonly Port[] = [
   answer,
   build,
+  dependabotCiFix,
   dependabotPrMerge,
   demo,
   explore,
   issueComment,
   issueTriage,
   prComment,
+  prFix,
   qaTest,
   repoHealth,
   securityFeedback,

@@ -220,6 +220,14 @@ export interface ExecutorConfig {
      * the row but not the phase.
      */
     deferPhaseRecord?: boolean;
+    /**
+     * A durable loop's exit check (`BashStepOptions.condition`, the YAML
+     * `generic_loop.until_bash`): the executions projection records whether
+     * the check RAN (`success`) and its verdict as `stop_reason`
+     * (`condition_met` / `condition_not_met`), the command and its output as
+     * `output_text`, and no phase-history entry, as the YAML `_check` row.
+     */
+    conditionCheck?: boolean;
   };
   /**
    * Absolute host paths to skill directories (each containing SKILL.md

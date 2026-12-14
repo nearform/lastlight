@@ -115,7 +115,28 @@ export interface AgentRecord {
   costUsd?: number;
   durationMs?: number;
   usageLimitResetAt?: string;
+  /**
+   * What the step's {@link AgentStepOptions.turnHook} returned, recorded with
+   * the turn (absent when the step named none, or the app wired no such hook).
+   */
+  hook?: Json;
 }
+
+/**
+ * An app hook run INSIDE an agent step, right after its turn ends
+ * ({@link AgentStepOptions.turnHook}): the YAML engine's `onPhaseEnd`. Its
+ * return is recorded with the turn, so a replay neither re-runs it nor loses
+ * what it said. It must not throw for a failed turn; a throw fails the
+ * attempt like a throwing turn would.
+ */
+export type TurnHook = (req: {
+  runId: string;
+  input: WorkflowInput;
+  /** The agent step's name (a usage-limit resume reports the step it resumes). */
+  step: string;
+  result: AgentRecord;
+  signal: AbortSignal;
+}) => Promise<Json>;
 
 /**
  * An agent or bash step's result. With a `parse` function, `value` is its
@@ -245,6 +266,8 @@ export interface WorkflowServices {
   notify?: (runId: string, message: string, meta?: NotifyMeta) => Promise<void>;
   /** The host's sandbox facts, read by `requires_sandbox`-style gates through `ctx.host`. */
   host?: HostInfo;
+  /** App hooks an agent step may name as its {@link AgentStepOptions.turnHook}. */
+  turnHooks?: Readonly<Record<string, TurnHook>>;
   /** Reads a reviewer's verdict file for {@link AgentStepOptions.verdictFallback}. Absent → no fallback. */
   verdictReader?: VerdictArtifactReader;
   /** Opens shared sandboxes for `ctx.sandboxSession`. Absent → {@link perCallSessions}. */
@@ -315,6 +338,14 @@ export interface AgentStepOptions<P = never> {
    * success whose output leads with `VERDICT: <verdict>`.
    */
   verdictFallback?: boolean;
+  /**
+   * The app hook (`services.turnHooks[turnHook]`) to run inside this step
+   * once the turn ends, its return recorded as the result's `hook`: the YAML
+   * engine's `onPhaseEnd` (core's fix-marker harvest drains the PR journal
+   * here, so a replay never drains it twice). A name the app did not wire is
+   * skipped.
+   */
+  turnHook?: string;
   /** Typed reading of a successful turn's output. A throw becomes `parseError`. */
   parse?: (output: string, result: AgentRecord) => P;
   /** Retry cap for a THROWING turn (default 2 attempts). */
@@ -333,6 +364,13 @@ export interface BashStepOptions {
   access?: GitAccessProfile;
   /** As {@link AgentStepOptions.deferPhaseRecord}. */
   deferPhaseRecord?: boolean;
+  /**
+   * A loop's exit check (the YAML `generic_loop.until_bash`): the result's
+   * `success` is still the command's verdict, but the app records the check
+   * as having RUN (`telemetry.conditionCheck`): verdict as stop reason, no
+   * phase-history entry, no session transcript.
+   */
+  condition?: boolean;
   vars?: Record<string, Json>;
   retry?: StepRetryPolicy;
   renamedFrom?: string;
@@ -582,7 +620,13 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     return { ...result, success: true, error: undefined, output: `VERDICT: ${fromFile.verdict}\n${output}` };
   };
 
-  const runTurn = (name: string, opts: AgentStepOptions<unknown>, target: (env: StepEnv) => Promise<ExecTarget>) =>
+  const runTurn = (
+    name: string,
+    opts: AgentStepOptions<unknown>,
+    target: (env: StepEnv) => Promise<ExecTarget>,
+    /** The step a usage-limit resume belongs to (the hook's `step`). */
+    hookStep = name,
+  ) =>
     step.run<AgentRecord>(
       name,
       async (env) => {
@@ -610,7 +654,10 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
           githubAccess: opts.access ? githubAccess(opts.access) : undefined,
           signal: env.signal,
         });
-        return toRecord(opts.verdictFallback ? recoverVerdict(name, result, config) : result);
+        const record = toRecord(opts.verdictFallback ? recoverVerdict(name, result, config) : result);
+        const hook = opts.turnHook ? services.turnHooks?.[opts.turnHook] : undefined;
+        if (hook) record.hook = await hook({ runId, input, step: hookStep, result: record, signal: env.signal });
+        return record;
       },
       {
         kind: "agent",
@@ -648,7 +695,7 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     for (let n = 1; record.stopReason === "usage_limit" && services.admission && n <= MAX_USAGE_LIMIT_RESUMES; n++) {
       const resetAt = record.usageLimitResetAt;
       await park(`${name}:usage-limit:${n}`, { notBeforeFrom: () => usageLimitNotBefore(resetAt, Date.now()) });
-      record = await runTurn(`${name}:resume:${n}`, opts as AgentStepOptions<unknown>, target);
+      record = await runTurn(`${name}:resume:${n}`, opts as AgentStepOptions<unknown>, target, name);
     }
     return parseWith(record, opts.parse);
   };
@@ -661,10 +708,13 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
           const { exec } = await target(env);
           const config = stepConfig(name);
           if (opts.deferPhaseRecord) config.telemetry = { ...config.telemetry, deferPhaseRecord: true };
+          if (opts.condition) config.telemetry = { ...config.telemetry, conditionCheck: true };
           const result = await exec.runCommand({ kind: "bash", command: render(command, opts.vars) }, config, {
             taskId,
             timeoutSeconds: opts.timeoutSeconds,
             signal: env.signal,
+            // A loop's check writes no transcript, as the YAML `until_bash`.
+            ...(opts.condition ? { writeSession: false } : {}),
             ...(opts.access ? { githubAccess: githubAccess(opts.access) } : {}),
           });
           return toRecord(result);

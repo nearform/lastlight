@@ -9,12 +9,16 @@
  * Names are the YAML engine's ledger labels (`PhaseRef`), so a durable run's
  * executions, phase ledger and gate rows read the same as a YAML run's:
  * the round `<name>_iter_<i>`, its soft-failure retry `<name>_iter_<i>_retry`
- * (`_retry_<n>` from the second), the `untilBash` check `<name>_iter_<i>_check`,
+ * (`_retry_<n>` from the second), the `untilBash` check `<name>_iter_<i>_check`
+ * (a `condition` bash step: the app records that it RAN, its verdict as the
+ * stop reason, as the YAML `_check` row; `until` is asked first and a match
+ * skips it),
  * and the gate `<name>_iter_<i>` (an approval, so recorded as
  * `approval:<name>_iter_<i>`, never clashing with the round's agent step).
  */
 
 import { isTerminated } from "../../core/phase-executor.js";
+import type { GitAccessProfile } from "../../core/types.js";
 import type { AgentResult, AgentStepOptions, ApprovalDecision, WorkflowContext } from "../context.js";
 import type { Json } from "../step.js";
 
@@ -58,24 +62,34 @@ export interface IterateGate {
   afterLastRound?: boolean;
 }
 
-export interface IterateOptions {
+export interface IterateOptions<P = never> {
   name: string;
   maxIterations: number;
   /** Agent options for round `iteration` (1-based). */
-  agent: (round: IterateRound) => AgentStepOptions;
+  /** A `parse` here types each round's `value` (and the result's `last.value`). */
+  agent: (round: IterateRound) => AgentStepOptions<P>;
   until?: (output: string) => boolean;
-  untilBash?: { command: string; timeoutSeconds?: number };
+  untilBash?: {
+    command: string;
+    timeoutSeconds?: number;
+    /**
+     * The git access the check runs with: on a pre-cloned workflow it is what
+     * puts the command's cwd in the checkout (the YAML `until_bash` runs with
+     * the run's access). Absent: none, the workspace root.
+     */
+    access?: GitAccessProfile;
+  };
   freshContext?: boolean;
   onSoftFailure?: { retries: number; then: "fail" | "complete" };
   gate?: IterateGate;
 }
 
-export interface IterateResult {
+export interface IterateResult<P = never> {
   completed: boolean;
   iterations: number;
   output: string;
   /** The last agent result (failed when the loop failed). */
-  last?: AgentResult;
+  last?: AgentResult<P>;
   failed: boolean;
   /** Every gate answered, oldest first (a rejected one included). */
   exchanges: IterateExchange[];
@@ -85,14 +99,14 @@ export interface IterateResult {
 
 const MAX_PREV_OUTPUT = 32_000;
 
-function soft(r: AgentResult): boolean {
+function soft(r: AgentResult<unknown>): boolean {
   return !r.success && !isTerminated(r.error) && (r.stopReason === "unknown" || r.stopReason === "error_truncated");
 }
 
-export async function iterate(ctx: WorkflowContext<unknown>, opts: IterateOptions): Promise<IterateResult> {
+export async function iterate<P = never>(ctx: WorkflowContext<unknown>, opts: IterateOptions<P>): Promise<IterateResult<P>> {
   let previous = "";
   let reply: string | undefined;
-  let last: AgentResult | undefined;
+  let last: AgentResult<P> | undefined;
   const exchanges: IterateExchange[] = [];
   for (let i = 1; i <= opts.maxIterations; i++) {
     const agentOpts = opts.agent({
@@ -118,6 +132,8 @@ export async function iterate(ctx: WorkflowContext<unknown>, opts: IterateOption
     if (!done && opts.untilBash) {
       const check = await ctx.bash(`${opts.name}_iter_${i}_check`, opts.untilBash.command, {
         timeoutSeconds: opts.untilBash.timeoutSeconds,
+        condition: true,
+        ...(opts.untilBash.access ? { access: opts.untilBash.access } : {}),
       });
       done = check.success;
     }
