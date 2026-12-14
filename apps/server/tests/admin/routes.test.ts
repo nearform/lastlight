@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
 import { mountAdmin } from "#src/admin/index.js";
+import { createToken } from "#src/admin/auth.js";
+import { JiraHealth } from "#src/engine/jira/health.js";
 import { BuildAssetStore } from "#src/state/build-assets.js";
 import { registerRunEngine, resetRunEnginesForTest, type StateDb } from "#src/state/db.js";
 import type { SessionReader } from "#src/admin/sessions.js";
@@ -1703,6 +1705,27 @@ describe("artifacts endpoints (server-mode build assets)", () => {
     const a = createAdminRoutes(db, mockSessions, mockSessions, makeConfig({ adminPassword: "" }));
     const keys = await request(a, "/artifacts?repo=acme/widget");
     expect(await keys.json()).toEqual({ keys: [], total: 0 });
+  });
+});
+
+describe("unauthenticated routes are exactly the ones meant to be (auth enabled)", () => {
+  const app = () => {
+    const a = new Hono();
+    mountAdmin(a, mockDb, makeConfig({ adminPassword: "secret", jiraHealth: new JiraHealth() }));
+    return a;
+  };
+  const get = (a: Hono, path: string, token?: string) =>
+    a.fetch(new Request(`http://localhost${path}`, token ? { headers: { authorization: `Bearer ${token}` } } : {}));
+
+  it("the liveness check needs no token", async () => {
+    expect((await get(app(), "/admin/api/health")).status).toBe(200);
+  });
+
+  it("another route ending in /health still needs one", async () => {
+    // Regression: a suffix match let /admin/api/jira/health through unauthenticated.
+    const a = app();
+    expect((await get(a, "/admin/api/jira/health")).status).toBe(401);
+    expect((await get(a, "/admin/api/jira/health", createToken("test-secret"))).status).toBe(200);
   });
 });
 
