@@ -59,6 +59,13 @@ describe("runSubject — what the context identifies", () => {
     });
   });
 
+  it("a Jira ticket on a site with a port", () => {
+    expect(runSubject({ ...NONE, triggerId: "jira:127.0.0.1:8080:KAN-12" }).jira).toEqual({
+      site: "127.0.0.1:8080",
+      key: "KAN-12",
+    });
+  });
+
   it("no Jira ticket for a malformed jira: trigger id", () => {
     expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net" }).jira).toBeUndefined();
     expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net:kan-12" }).jira).toBeUndefined();

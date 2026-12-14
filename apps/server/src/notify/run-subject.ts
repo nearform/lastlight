@@ -47,8 +47,12 @@ export function runSubject(f: SubjectFields): RunSubject {
   return subject;
 }
 
-/** `jira:{site}:{KEY}` → its site and ticket key; undefined for any other trigger id. */
+/**
+ * `jira:{site}:{KEY}` → its site and ticket key; undefined for any other trigger
+ * id. The site is the URL's host, so it may carry a port (`127.0.0.1:8080`) —
+ * never on Cloud, but a port must not quietly cost a run its ticket.
+ */
 function parseJiraTrigger(triggerId: string): { site: string; key: string } | undefined {
-  const m = /^jira:([^:]+):([A-Z][A-Z0-9_]*-\d+)$/.exec(triggerId);
+  const m = /^jira:([^:]+(?::\d+)?):([A-Z][A-Z0-9_]*-\d+)$/.exec(triggerId);
   return m ? { site: m[1]!, key: m[2]! } : undefined;
 }
