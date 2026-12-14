@@ -25,7 +25,9 @@ import {
   type WorkflowInput,
   type WorkflowServices,
 } from "lastlight-workflow-engine/durable";
+import type { StateDb } from "../../state/db.js";
 import type { OpenWorkflowEngine } from "./engine/index.js";
+import { recordRunTrace } from "./telemetry.js";
 
 /** What the engine stores as a run's input. */
 export interface DurableRunInput {
@@ -52,6 +54,8 @@ export class DurableRuntime {
   constructor(
     readonly engine: OpenWorkflowEngine,
     private readonly services: ServicesFactory,
+    /** Where the run's trace coordinates go (the `workflow_runs` row). Absent ⇒ no run span. */
+    private readonly opts: { store?: Pick<StateDb, "runs"> } = {},
   ) {}
 
   /** Register a definition. Every definition must be registered before the worker starts. */
@@ -89,6 +93,15 @@ export class DurableRuntime {
     const vars = JSON.parse(JSON.stringify(req.vars)) as Record<string, Json>;
     const input: WorkflowInput = { vars, options };
     const runInput: DurableRunInput = { runId: req.runId, input };
+    // Before the engine run exists, so the first step's span has a parent.
+    if (this.opts.store) {
+      await recordRunTrace(this.opts.store, {
+        runId: req.runId,
+        workflowName: name,
+        owner: typeof vars.owner === "string" ? vars.owner : undefined,
+        repo: typeof vars.repo === "string" ? vars.repo : undefined,
+      });
+    }
     const engineRunId = await this.engine.start(name, runInput as unknown as Json, { idempotencyKey: req.runId });
     return { engineRunId, input };
   }

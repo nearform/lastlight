@@ -326,7 +326,9 @@ src/
                         the blob codec), checkpoint.ts (workspace
                         checkpoints + manifest, decision 17), workspace.ts
                         (rebuild before a turn via the orchestrator's
-                        afterProvision hook; checkpoint at session end).
+                        afterProvision hook; checkpoint at session end),
+                        telemetry.ts (run span recorded on the row, a
+                        step span per executed step parented on it).
     handlers/           App-registered phase types, injected on
                         `EnginePorts.handlers` so the runtime-agnostic
                         engine needs no knowledge of GitHub or sandboxes:

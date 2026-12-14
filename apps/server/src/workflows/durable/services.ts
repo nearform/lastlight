@@ -31,6 +31,7 @@ import { blobCodec, redaction } from "./middleware.js";
 import { promptSnapshots } from "./prompts.js";
 import { executionsProjection, type ProjectionStore } from "./projection.js";
 import { runWorkspace } from "./workspace.js";
+import { stepSpans } from "./telemetry.js";
 import { sandboxSessionPort } from "./sessions.js";
 
 export interface WorkflowServicesDeps {
@@ -121,9 +122,14 @@ export function createWorkflowServices(
     assets: deps.assets,
     ...(deps.blobs ? { prompts: promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) } : {}),
     sessions,
-    // Redaction ahead of the codec, so the codec only writes redacted values
-    // (decision 22). Without a BlobStore, outputs stay inline in the engine.
-    middleware: deps.blobs ? [redaction(), blobCodec(deps.blobs, run.runId)] : [redaction()],
+    // Spans outermost (they cover the whole body), then redaction ahead of the
+    // codec, so the codec only writes redacted values (decision 22). Without a
+    // BlobStore, outputs stay inline in the engine.
+    middleware: [
+      ...(deps.store ? [stepSpans({ runId: run.runId, workflowName: def.name, parent: () => deps.store!.runs.getRun(run.runId).then((r) => r ?? undefined) })] : []),
+      redaction(),
+      ...(deps.blobs ? [blobCodec(deps.blobs, run.runId)] : []),
+    ],
     log,
     baseConfig: () => ({
       ...deps.config,

@@ -30,6 +30,7 @@ import type { AgentPort, AgentRunOpts, ExecutionResult, ExecutorConfig, LoggerPo
 import type { SandboxSessionHandle } from "lastlight-workflow-engine/durable";
 import type { StateDb } from "../../state/db.js";
 import { redactSecrets } from "../../security/secret-redaction.js";
+import { recordExecutionMetrics } from "../../telemetry/index.js";
 
 export type ProjectionStore = Pick<StateDb, "executions" | "runs">;
 
@@ -133,6 +134,20 @@ export function executionsProjection(o: ProjectionOptions) {
     sessionWrite: Promise<unknown>,
     r: ExecutionResult,
   ): Promise<void> => {
+    // Cost accounting (decision 22): the per-step metric the YAML engine emits
+    // per phase. The run's total is the SUM over its executions rows.
+    recordExecutionMetrics("phase", {
+      "workflow.name": o.workflowName,
+      "phase.name": step,
+      "workflow.run_id": o.runId,
+      "workflow.engine": "durable",
+      success: r.success,
+      stop_reason: r.stopReason,
+      durationMs: r.durationMs,
+      costUsd: r.costUsd,
+      inputTokens: r.inputTokens,
+      outputTokens: r.outputTokens,
+    });
     if (!started) return;
     await sessionWrite;
     const error = r.error ? redactSecrets(r.error) : undefined;
