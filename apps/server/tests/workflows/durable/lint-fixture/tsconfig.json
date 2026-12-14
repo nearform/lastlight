@@ -1,0 +1,5 @@
+{
+  "extends": "../../../../../../tsconfig.base.json",
+  "compilerOptions": { "module": "Node16", "moduleResolution": "Node16", "noEmit": true, "types": ["node"] },
+  "include": ["*.ts"]
+}

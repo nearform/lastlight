@@ -100,7 +100,7 @@ function fakeGithub(
       ...(over.isPr ? { pull_request: { url: "https://api.github.com/pulls/412" } } : {}),
     };
   });
-  const addLabels = vi.fn(async () => {
+  const addLabels = vi.fn(async (_owner: string, _repo: string, _issueNumber: number, _labels: string[]) => {
     if (over.addThrows) throw new Error("422 label write failed");
   });
   const removeLabel = vi.fn(async () => {
@@ -112,7 +112,7 @@ function fakeGithub(
 }
 
 function makeApp(over: Partial<AdminConfig> = {}) {
-  const dispatchWorkflow = vi.fn(async () => ({ success: true }));
+  const dispatchWorkflow = vi.fn(async (_workflow: string, _context: Record<string, unknown>) => ({ success: true }));
   const app = createAdminRoutes(db, {} as unknown as SessionReader, {} as unknown as SessionReader, {
     stateDir: "/tmp",
     sessionsDir: "/tmp/sessions",

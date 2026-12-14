@@ -7,11 +7,13 @@ import { AGENTIC_PROFILES, type GitAccessProfile } from "../engine/github/profil
 import { logger } from "../logging/logger.js";
 import { CGROUP_USAGE_SCRIPT, parseUsageLine, type ResourceUsage } from "./resource-usage.js";
 import type { ServiceSet } from "lastlight-shared/sandbox-services";
+import type { ClaudeCodeExecPort } from "./sandbox.js";
 import {
   buildServiceRunArgs,
   serviceContainerName,
   SERVICE_LABEL_SELECTOR,
 } from "./service-containers-docker.js";
+import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
 
 const execFileAsync = promisify(execFileCb);
 const log = logger("sandbox");
@@ -159,6 +161,9 @@ export class DockerSandbox {
     // shares). Cover it with an empty, root-only tmpfs so the agent can neither
     // read the key nor rewrite a config a sidecar loads.
     dockerArgs.push("--mount", "type=tmpfs,destination=/data/proxy,tmpfs-size=4096,tmpfs-mode=0500");
+    // /data/claude-code keeps claude-code phases' raw transcripts for a later
+    // resume (harness-only state): masked the same way.
+    dockerArgs.push("--mount", "type=tmpfs,destination=/data/claude-code,tmpfs-size=4096,tmpfs-mode=0500");
     if (opts.workspaceMount.type === "bind") {
       dockerArgs.push("-v", `${opts.workspaceMount.hostPath}:${WORKSPACE_DIR}`);
     } else {
@@ -340,6 +345,13 @@ export class DockerSandbox {
        */
       sandboxEnv?: Record<string, string>;
       /**
+       * This turn's model credential (see `RunAgentOpts.credentialEnv`). Passed
+       * as a bare `-e NAME` with the value in the docker CLI's own env, so it
+       * never appears in an argv (`ps`), and it reaches only this exec — not the
+       * container's env, which every command and later turn would inherit.
+       */
+      credentialEnv?: Record<string, string>;
+      /**
        * Working directory for the agent process inside the container.
        * Defaults to WORKSPACE_DIR (the workspace root). When the harness
        * pre-cloned the target repo, the executor passes
@@ -366,10 +378,13 @@ export class DockerSandbox {
       skillDirs?: string[];
       /** Called for each newline-terminated stdout line as it arrives. */
       onLine?: (line: string) => void;
+      /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
+      signal?: AbortSignal;
     },
   ): Promise<void> {
     const info = this.activeContainers.get(taskId);
     if (!info) throw new Error(`No sandbox for task ${taskId}`);
+    if (opts.signal?.aborted) throw new SandboxAbortedError("sandbox agent", opts.signal.reason);
 
     const model = opts?.model || "anthropic/claude-sonnet-5-5";
     const timeout = requirePositiveSeconds(opts.timeoutSeconds, "timeoutSeconds");
@@ -448,6 +463,8 @@ export class DockerSandbox {
       }
       envFlags.push("-e", `${k}=${v}`);
     }
+    const credential = credentialSpawnEnv(opts?.credentialEnv);
+    envFlags.push(...credential.flags);
 
     const cmd = [
       "agentic-pi", "run",
@@ -480,7 +497,7 @@ export class DockerSandbox {
     // is still useful.
     const STDERR_TAIL_BYTES = 8 * 1024;
     return await new Promise<void>((resolvePromise, reject) => {
-      const child = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: credential.env });
       child.stdin.write(prompt);
       child.stdin.end();
       let stderrTail = "";
@@ -490,6 +507,11 @@ export class DockerSandbox {
         child.kill("SIGKILL");
         reject(new Error(`Sandbox agent timed out after ${timeout}s`));
       }, timeout * 1000);
+      const detachAbort = whenAborted(opts.signal, () => {
+        clearTimeout(timer);
+        child.kill("SIGKILL");
+        reject(new SandboxAbortedError("sandbox agent", opts.signal?.reason));
+      });
 
       child.stdout.setEncoding("utf-8");
       child.stdout.on("data", (chunk: string) => {
@@ -517,11 +539,13 @@ export class DockerSandbox {
 
       child.on("error", (err) => {
         clearTimeout(timer);
+        detachAbort();
         reject(new Error(`Sandbox agent spawn failed: ${err.message}`));
       });
 
       child.on("close", (code) => {
         clearTimeout(timer);
+        detachAbort();
         // Flush any trailing partial line
         if (buf.length > 0 && opts?.onLine) {
           try { opts.onLine(buf); } catch { /* ignore */ }
@@ -550,6 +574,84 @@ export class DockerSandbox {
    * intend to run. Env is forwarded via `docker exec -e KEY=VALUE` (argv, not
    * shell-interpolated); keys are charset-asserted defensively.
    */
+  /**
+   * Raw process access for the `claude-code` runtime: `docker exec -i --user
+   * agent [-w cwd] <container> <argv…>`. argv goes straight to docker (no host
+   * shell); stdin carries any payload (a prompt, a settings file) so it never
+   * appears in argv. Output is capped — callers read short status text.
+   */
+  claudeCodePort(taskId: string): ClaudeCodeExecPort {
+    const info = this.activeContainers.get(taskId);
+    if (!info) throw new Error(`No sandbox for task ${taskId}`);
+    const OUT_CAP = 64 * 1024;
+    const argsFor = (argv: string[], cwd?: string, envFlags: string[] = []): string[] => {
+      if (cwd !== undefined && (!cwd.startsWith(WORKSPACE_DIR) || !/^[A-Za-z0-9/_.-]+$/.test(cwd))) {
+        throw new Error(`Refusing cwd "${cwd}" — must live under ${WORKSPACE_DIR}`);
+      }
+      return ["exec", "-i", "--user", "agent", ...envFlags, ...(cwd ? ["-w", cwd] : []), info.containerName, ...argv];
+    };
+    return {
+      exec: (argv, opts) => {
+        // The Claude token rides as a bare `-e NAME`, its value in the docker
+        // CLI's own env: never in an argv, and never in the container's env.
+        const credential = credentialSpawnEnv(opts?.credentialEnv);
+        const args = argsFor(argv, opts?.cwd, credential.flags);
+        return new Promise((resolvePromise, reject) => {
+          const child = spawn("docker", args, {
+            stdio: ["pipe", "pipe", "pipe"],
+            ...(credential.env ? { env: credential.env } : {}),
+          });
+          let stdout = "";
+          let stderr = "";
+          const timer = opts?.timeoutMs
+            ? setTimeout(() => child.kill("SIGKILL"), opts.timeoutMs)
+            : undefined;
+          child.stdout.setEncoding("utf-8");
+          child.stderr.setEncoding("utf-8");
+          child.stdout.on("data", (c: string) => {
+            if (stdout.length < OUT_CAP) stdout += c;
+          });
+          child.stderr.on("data", (c: string) => {
+            if (stderr.length < OUT_CAP) stderr += c;
+          });
+          child.on("error", (err) => {
+            if (timer) clearTimeout(timer);
+            reject(new Error(`docker exec failed: ${err.message}`));
+          });
+          child.on("close", (code) => {
+            if (timer) clearTimeout(timer);
+            resolvePromise({ code: code ?? 1, stdout, stderr });
+          });
+          if (opts?.stdin !== undefined) child.stdin.write(opts.stdin);
+          child.stdin.end();
+        });
+      },
+      stream: (argv, onLine) => {
+        const child = spawn("docker", argsFor(argv), { stdio: ["pipe", "pipe", "pipe"] });
+        child.stdin.end();
+        let buf = "";
+        child.stdout.setEncoding("utf-8");
+        child.stdout.on("data", (chunk: string) => {
+          buf += chunk;
+          let nl: number;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+            if (line.length > 0) {
+              try { onLine(line); } catch { /* a listener error must not end the stream */ }
+            }
+          }
+        });
+        child.stderr.on("data", () => {});
+        const done = new Promise<number>((r) => {
+          child.on("close", (code) => r(code ?? 1));
+          child.on("error", () => r(1));
+        });
+        return { stop: () => child.kill("SIGKILL"), done };
+      },
+    };
+  }
+
   async runCommand(
     taskId: string,
     command: string,
@@ -565,6 +667,8 @@ export class DockerSandbox {
       timeoutSeconds: number;
       /** Called for each newline-terminated stdout line as it arrives. */
       onLine?: (line: string) => void;
+      /** Kills the command like its timeout does; it then exits `ABORTED_EXIT_CODE`. */
+      signal?: AbortSignal;
     },
   ): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }> {
     const info = this.activeContainers.get(taskId);
@@ -604,11 +708,16 @@ export class DockerSandbox {
       let stderrTail = "";
       let buf = "";
       let timedOut = false;
+      let aborted = false;
 
       const timer = setTimeout(() => {
         timedOut = true;
         child.kill("SIGKILL");
       }, timeout * 1000);
+      const detachAbort = whenAborted(opts.signal, () => {
+        aborted = true;
+        child.kill("SIGKILL");
+      });
 
       child.stdout.setEncoding("utf-8");
       child.stdout.on("data", (chunk: string) => {
@@ -634,16 +743,18 @@ export class DockerSandbox {
 
       child.on("error", (err) => {
         clearTimeout(timer);
+        detachAbort();
         reject(new Error(`Sandbox command spawn failed: ${err.message}`));
       });
 
       child.on("close", (code) => {
         clearTimeout(timer);
+        detachAbort();
         if (buf.length > 0 && opts?.onLine) {
           try { opts.onLine(buf); } catch { /* ignore */ }
         }
         resolvePromise({
-          exitCode: timedOut ? 124 : (code ?? 1),
+          exitCode: aborted ? ABORTED_EXIT_CODE : timedOut ? 124 : (code ?? 1),
           stdout: stdoutTail,
           stderr: stderrTail,
           timedOut,
@@ -877,4 +988,31 @@ function requirePositiveSeconds(value: number | undefined, name: string): number
     throw new Error(`Refusing to run: ${name} must be a positive number of seconds (got ${String(value)})`);
   }
   return value;
+}
+
+/**
+ * `-e NAME` flags for a turn's credentials plus the docker CLI env that carries
+ * their values. `docker exec -e NAME` (no `=`) copies NAME from the CLI's own
+ * environment, which keeps the value off the argv. `env` is undefined when there
+ * is nothing to add, so the spawn inherits the harness env exactly as before.
+ */
+export function credentialSpawnEnv(
+  credentialEnv: Record<string, string> | undefined,
+): { flags: string[]; env: NodeJS.ProcessEnv | undefined } {
+  const entries = Object.entries(credentialEnv ?? {});
+  if (entries.length === 0) return { flags: [], env: undefined };
+  const flags: string[] = [];
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const [k, v] of entries) {
+    // The registry refuses any other envKey at config load, so this only
+    // guards against a caller bypassing it.
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) {
+      throw new Error(`Refusing credential env key "${k}" — not an env var name`);
+    }
+    // The value is never echoed: an error message ends up in a log.
+    if (/[\n\r\0]/.test(v)) throw new Error(`Refusing credential env value for "${k}" — contains a control character`);
+    flags.push("-e", k);
+    env[k] = v;
+  }
+  return { flags, env };
 }

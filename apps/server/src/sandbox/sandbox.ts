@@ -24,6 +24,7 @@ import {
   excludeFromGit,
   githubAuthEnvFrom,
 } from "../engine/executors/shared.js";
+import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
 
 /**
  * The **Sandbox port** — the single named interface every isolation backend
@@ -86,6 +87,8 @@ export interface Sandbox {
   ): Promise<RunResult | undefined>;
   /** Run a deterministic shell command (no LLM). Resolves with its raw result. */
   runCommand(taskId: string, command: string, opts: RunCommandOpts): Promise<RawCommandResult>;
+  /** Process access for the `claude-code` runtime; only the docker adapter has one. */
+  claudeCodePort?(taskId: string): ClaudeCodeExecPort;
   /** Tear down the isolation primitive (container/VM destroy; no-op in-process). */
   dispose(): Promise<void> | void;
   /**
@@ -173,6 +176,24 @@ export interface ProvisionResult {
 
 export type SandboxEvent = Record<string, unknown>;
 
+/**
+ * Raw process access to a provisioned sandbox, for the `claude-code` runtime:
+ * run a command as the `agent` user (argv, never a shell string from the
+ * caller), or stream one's stdout lines. Docker only.
+ */
+export interface ClaudeCodeExecPort {
+  exec(
+    argv: string[],
+    /**
+     * `credentialEnv` reaches only this one process, off the argv — the same
+     * contract as {@link RunAgentOpts.credentialEnv}. Only the exec that
+     * starts the Claude session passes it.
+     */
+    opts?: { stdin?: string; timeoutMs?: number; cwd?: string; credentialEnv?: Record<string, string> },
+  ): Promise<{ code: number; stdout: string; stderr: string }>;
+  stream(argv: string[], onLine: (line: string) => void): { stop(): void; done: Promise<number> };
+}
+
 export interface RunAgentOpts {
   model: string;
   thinking?: ThinkingLevel;
@@ -180,6 +201,16 @@ export interface RunAgentOpts {
   profile?: GitAccessProfile;
   /** Base inner-run env (git identity); adapters merge their own OTEL/HOME. */
   sandboxEnv: Record<string, string>;
+  /**
+   * The model credential for THIS turn's model only — its provider's API key,
+   * the model gateway's placeholder, or an OAuth token. Container backends only
+   * (docker / smol / kubernetes); the in-process adapter ignores it, since its
+   * model call runs host-side. Never part of the container's own env: each
+   * adapter attaches it to the one agent process, through a channel that keeps
+   * the value off argv (docker `exec -e NAME` with the value in the CLI's env,
+   * smol `--secret-env`, the k8s per-pod creds Secret). Commands never get it.
+   */
+  credentialEnv?: Record<string, string>;
   agentCwd: string;
   skillDirs?: string[];
   webSearch?: boolean;
@@ -223,6 +254,12 @@ export interface RunAgentOpts {
    * `AGENTIC_PI_COMMAND_POLICY` in {@link sandboxEnv}, set by the orchestrator.
    */
   commandPolicy?: CommandPolicy;
+  /**
+   * Stops the turn early (a cancelled durable run or a timed-out step; #435).
+   * Each adapter wires it into its own kill path — see `sandbox/abort.ts` —
+   * and rejects with `SandboxAbortedError`. The YAML engine never sets it.
+   */
+  signal?: AbortSignal;
 }
 
 export interface RunCommandOpts {
@@ -230,6 +267,8 @@ export interface RunCommandOpts {
   /** Extra env forwarded into the command (upstream phase outputs, etc.). */
   sandboxEnv?: Record<string, string>;
   timeoutSeconds: number;
+  /** Kills the command early (see {@link RunAgentOpts.signal}); it then exits `ABORTED_EXIT_CODE`. */
+  signal?: AbortSignal;
 }
 
 export interface RawCommandResult {
@@ -422,6 +461,7 @@ class DockerSandbox implements Sandbox {
       thinking: opts.thinking,
       profile: opts.profile,
       sandboxEnv: this.innerAgentEnv(opts.sandboxEnv),
+      credentialEnv: opts.credentialEnv,
       agentCwd: opts.agentCwd,
       skillDirs: opts.skillDirs,
       webSearch: opts.webSearch,
@@ -429,6 +469,7 @@ class DockerSandbox implements Sandbox {
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),
+      signal: opts.signal,
     });
     return undefined;
   }
@@ -440,7 +481,13 @@ class DockerSandbox implements Sandbox {
       sandboxEnv: opts.sandboxEnv,
       timeoutSeconds: opts.timeoutSeconds,
       onLine: () => {},
+      signal: opts.signal,
     });
+  }
+
+  claudeCodePort(taskId: string): ClaudeCodeExecPort {
+    if (!this.sbx) throw new Error("DockerSandbox.claudeCodePort before provision");
+    return this.sbx.sandbox.claudeCodePort(taskId);
   }
 
   async dispose(): Promise<void> {
@@ -527,6 +574,7 @@ class SmolSandbox implements Sandbox {
       thinking: opts.thinking,
       profile: opts.profile,
       sandboxEnv: opts.sandboxEnv,
+      credentialEnv: opts.credentialEnv,
       agentCwd: opts.agentCwd,
       skillDirs: opts.skillDirs,
       webSearch: opts.webSearch,
@@ -534,6 +582,7 @@ class SmolSandbox implements Sandbox {
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),
+      signal: opts.signal,
     });
     return undefined;
   }
@@ -545,6 +594,7 @@ class SmolSandbox implements Sandbox {
       sandboxEnv: opts.sandboxEnv,
       timeoutSeconds: opts.timeoutSeconds,
       onLine: () => {},
+      signal: opts.signal,
     });
   }
 
@@ -658,7 +708,7 @@ class InProcessSandbox implements Sandbox {
     // dispatcher on import, which would break the harness's own fetch. The
     // dynamic import keeps the harness clean unless an in-process run happens.
     const { run: agenticRun }: { run: typeof agenticRunType } = await import("agentic-pi");
-    return await agenticRun({
+    const result = await agenticRun({
       model: opts.model,
       prompt,
       thinking: opts.thinking,
@@ -699,7 +749,13 @@ class InProcessSandbox implements Sandbox {
       commandPolicy: opts.commandPolicy,
       onEvent,
       onWarn: (msg) => logger("agentic").warn(msg),
+      // Aborting stops the session: the running tool call is killed and no
+      // further model turn starts. agentic-pi resolves rather than throws, so
+      // the abort is reported here, as on the container backends.
+      signal: opts.signal,
     });
+    if (opts.signal?.aborted) throw new SandboxAbortedError("in-process agent", opts.signal.reason);
+    return result;
   }
 
   async runCommand(_taskId: string, command: string, opts: RunCommandOpts): Promise<RawCommandResult> {
@@ -709,6 +765,7 @@ class InProcessSandbox implements Sandbox {
       cwd: opts.cwd,
       env: { ...process.env, ...this.opts.env, ...(opts.sandboxEnv ?? {}) },
       timeoutMs: opts.timeoutSeconds * 1000,
+      signal: opts.signal,
     });
   }
 
@@ -757,7 +814,7 @@ const HOST_COMMAND_KILL_GRACE_MS = 5_000;
  */
 export function runHostCommand(
   command: string,
-  opts: { cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number; maxBuffer?: number },
+  opts: { cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number; maxBuffer?: number; signal?: AbortSignal },
 ): Promise<RawCommandResult> {
   const maxBuffer = opts.maxBuffer ?? HOST_COMMAND_MAX_BUFFER;
   return new Promise((resolve) => {
@@ -796,6 +853,12 @@ export function runHostCommand(
             killGroup();
           }, opts.timeoutMs)
         : undefined;
+    // An abort kills the group exactly as the timeout does, and reports `ABORTED_EXIT_CODE`.
+    let aborted = false;
+    const detachAbort = whenAborted(opts.signal, () => {
+      aborted = true;
+      killGroup();
+    });
     const collect = (chunks: Buffer[], add: (n: number) => number) => (chunk: Buffer) => {
       if (add(chunk.length) > maxBuffer) {
         killGroup();
@@ -810,7 +873,8 @@ export function runHostCommand(
       settled = true;
       if (timer) clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
-      resolve(result);
+      detachAbort();
+      resolve(aborted ? { ...result, exitCode: ABORTED_EXIT_CODE, timedOut: false } : result);
     };
     child.on("error", (e) =>
       finish({ exitCode: 1, stdout: Buffer.concat(out).toString("utf-8"), stderr: `${Buffer.concat(err).toString("utf-8")}${e.message}`, timedOut }),
@@ -844,6 +908,19 @@ export interface FakeBehavior {
   throwOnProvision?: Error | string;
   /** What `usage()` reports; omitted → undefined, as an in-process backend. */
   usage?: ResourceUsage;
+  /** The exec port `claudeCodePort()` hands out; omitted → it throws. */
+  claudeCodePort?: ClaudeCodeExecPort;
+  /**
+   * `runAgent` / `runCommand` never finish on their own: they wait for their
+   * signal, then stop as a real adapter does (the agent rejects with
+   * `SandboxAbortedError`, the command exits `ABORTED_EXIT_CODE`).
+   */
+  hangUntilAborted?: boolean;
+}
+
+/** Resolve when `signal` aborts; never, without one. */
+function abortedOf(signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => whenAborted(signal, resolve));
 }
 
 /**
@@ -927,13 +1004,26 @@ export class FakeSandbox implements Sandbox {
     this.receivedAgentOpts = opts;
     if (this.behavior.throwOnRunAgent) throw asError(this.behavior.throwOnRunAgent);
     for (const record of this.behavior.events ?? []) onEvent(record);
+    if (this.behavior.hangUntilAborted) {
+      await abortedOf(opts.signal);
+      throw new SandboxAbortedError("fake agent", opts.signal?.reason);
+    }
     return this.behavior.returnRunResult;
+  }
+
+  claudeCodePort(_taskId: string): ClaudeCodeExecPort {
+    if (!this.behavior.claudeCodePort) throw new Error("FakeSandbox has no claudeCodePort configured");
+    return this.behavior.claudeCodePort;
   }
 
   async runCommand(_taskId: string, command: string, opts: RunCommandOpts): Promise<RawCommandResult> {
     this.receivedCommand = command;
     this.receivedCommandOpts = opts;
     if (this.behavior.throwOnRunCommand) throw asError(this.behavior.throwOnRunCommand);
+    if (this.behavior.hangUntilAborted) {
+      await abortedOf(opts.signal);
+      return { exitCode: ABORTED_EXIT_CODE, stdout: "", stderr: "", timedOut: false };
+    }
     return this.behavior.commandResult ?? { exitCode: 0, stdout: "", stderr: "", timedOut: false };
   }
 

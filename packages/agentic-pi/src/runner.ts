@@ -39,7 +39,7 @@ import {
   isMisconfigurationSkip as isFileSearchMisconfig,
 } from "./extensions/file-search/index.js";
 import { loadSkillsExtension, buildSkillsStatusEvent } from "./extensions/skills/index.js";
-import { registerProviderOverrides, resolveModel } from "./models.js";
+import { parseModelSpec, registerProviderOverrides, resolveModel } from "./models.js";
 import { resolveRetrySettings } from "./retry.js";
 import { cacheWarmingVeto } from "./cache-warming.js";
 import { applyGateTimeout } from "./gate-timeout.js";
@@ -54,6 +54,12 @@ export interface RunOnceDeps {
   sink: EmitterSink;
   /** Called with human-readable warning text. Default: no-op. */
   onWarn?: (message: string) => void;
+  /**
+   * Stops the run when it aborts: the session is aborted, so the loop ends
+   * with a normal terminal `agent_end` and the run returns. Already aborted
+   * when the prompt would start ⇒ the prompt is never sent.
+   */
+  signal?: AbortSignal;
 }
 
 export type RunOnceExitCode = 0 | 1 | 2;
@@ -86,6 +92,13 @@ export async function runOnce(
   // already-moved provider rather than the vendor default (lastlight#373).
   const providerOverrides = config.providers ?? {};
   registerProviderOverrides(modelRegistry, providerOverrides, config.model, warn);
+  // Test-only scripted provider (`scripted/<key>`, see src/testing/): imported
+  // lazily so a production run never loads the testing module.
+  const runModel = parseModelSpec(config.model);
+  if (runModel.provider === "scripted") {
+    const { createScriptedProvider } = await import("./testing/scripted-provider.js");
+    modelRegistry.registerProvider(createScriptedProvider(runModel.modelId));
+  }
   await modelRegistry.refresh();
   const model = resolveModel(config.model, modelRegistry, providerOverrides);
 
@@ -101,6 +114,7 @@ export async function runOnce(
   const github = loadGitHubExtension(config.profile, {
     baseUrl: config.githubApiBaseUrl ?? process.env.GITHUB_API_URL,
     env: config.githubAuthEnv,
+    cwd: config.cwd,
   });
 
   // Loud about misconfigurations (partial App creds, unreadable PEM) — the
@@ -511,7 +525,13 @@ export async function runOnce(
     await emitter.drain();
   });
 
+  // The caller's abort stops the loop the same way the step cap does: the
+  // session is aborted and Pi ends with a normal agent_end. A signal that is
+  // already aborted means the prompt is never sent at all.
+  const onAbort = () => void session.abort().catch(() => undefined);
   try {
+    if (deps.signal?.aborted) throw new Error("run aborted before the prompt was sent");
+    deps.signal?.addEventListener("abort", onAbort, { once: true });
     await session.prompt(prompt, { expandPromptTemplates: false });
   } catch (err) {
     emitter.event({
@@ -520,6 +540,7 @@ export async function runOnce(
     });
     unsubscribe();
     unsubscribeBackpressure();
+    deps.signal?.removeEventListener("abort", onAbort);
     telemetry.recordFatal(err as Error);
     await telemetry.shutdown();
     session.dispose();
@@ -579,6 +600,7 @@ export async function runOnce(
 
   unsubscribe();
   unsubscribeBackpressure();
+  deps.signal?.removeEventListener("abort", onAbort);
   await telemetry.shutdown();
   session.dispose();
   await sandbox.close();

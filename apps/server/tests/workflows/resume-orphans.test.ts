@@ -6,8 +6,8 @@
  * Uses queued/paused runs only, so the running-orphan path (which would call
  * the heavy resumeSimpleRun) is never exercised.
  */
-import { describe, it, expect, beforeEach } from "vitest";
-import type { StateDb } from "#src/state/db.js";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { registerRunEngine, resetRunEnginesForTest, type StateDb } from "#src/state/db.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import { resumeOrphanedWorkflows, resumeSimpleRun } from "#src/workflows/resume.js";
 import type { ResumeOptions } from "#src/workflows/resume.js";
@@ -146,6 +146,59 @@ describe("resumeOrphanedWorkflows — runs another engine owns (rollback guard, 
     await resumeSimpleRun((await db.runs.getRun("d1"))!, makeResumeOpts(db));
 
     const r = (await db.runs.getRun("d1"))!;
+    expect(r.status).toBe("running");
+    expect(r.finishedAt).toBeUndefined();
+  });
+});
+
+describe("resumeOrphanedWorkflows — durable runs this build owns (#435 slice 4b)", () => {
+  let db: StateDb;
+
+  beforeEach(async () => {
+    registerRunEngine("durable");
+    db = await makeTestDb();
+  });
+  afterEach(() => resetRunEnginesForTest());
+
+  it("refreshes a queued durable row's clock but never YAML-resumes a running one", async () => {
+    const stale = new Date(Date.now() - 3_600_000).toISOString();
+    for (const [id, status] of [["running-durable", "running"], ["queued-durable", "queued"]] as const) {
+      await db.runs.createRun({
+        id,
+        workflowName: "build",
+        triggerId: `acme/widgets#${id}`,
+        currentPhase: "architect",
+        status,
+        startedAt: stale,
+        engine: "durable",
+      });
+    }
+
+    await resumeOrphanedWorkflows(makeResumeOpts(db));
+
+    const running = (await db.runs.getRun("running-durable"))!;
+    // Left to the durable reconciler: no restart attempt counted, not failed.
+    expect(running.status).toBe("running");
+    expect(running.restartCount).toBe(0);
+    const queued = (await db.runs.getRun("queued-durable"))!;
+    expect(queued.status).toBe("queued");
+    expect(Date.parse(queued.enqueuedAt!)).toBeGreaterThan(Date.parse(stale));
+  });
+
+  it("resumeSimpleRun refuses an owned durable run handed to it directly", async () => {
+    await db.runs.createRun({
+      id: "d2",
+      workflowName: "build",
+      triggerId: "acme/widgets#8",
+      currentPhase: "architect",
+      status: "running",
+      startedAt: new Date().toISOString(),
+      engine: "durable",
+    });
+
+    await resumeSimpleRun((await db.runs.getRun("d2"))!, makeResumeOpts(db));
+
+    const r = (await db.runs.getRun("d2"))!;
     expect(r.status).toBe("running");
     expect(r.finishedAt).toBeUndefined();
   });

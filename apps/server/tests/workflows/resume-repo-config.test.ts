@@ -225,6 +225,62 @@ describe("resumeSimpleRun — the run's own config, not today's", () => {
     expect(mockExecuteAgent.mock.calls[0]![1].agentContext).toBeUndefined();
   });
 
+  describe("an autonomous run's stage gates (#451)", () => {
+    // `simple.ts` adds the autonomy stage's gates (`_autonomyGates`, stored on
+    // the run context) to the base ⊕ repo map at first dispatch. Every resume
+    // (approval resume through admission, retry, boot recovery) re-derives the
+    // map from the operator's config or the restored repo layer, and neither
+    // carries the stage's gates, so they must be re-applied from the context.
+    beforeEach(() => {
+      writeFileSync(
+        join(builtIn, "workflows", "pr-review.yaml"),
+        REVIEW_YAML + "    approval_gate: post_review\n",
+      );
+      clearWorkflowCache();
+    });
+
+    it("pauses at a stage gate the operator's map leaves off", async () => {
+      await orphan({ _autonomous: true, _autonomyGates: { post_review: true } });
+
+      await resumeSimpleRun((await db.runs.getRun("run-1"))!, resumeOpts());
+
+      expect((await db.runs.getRun("run-1"))?.status).toBe("paused");
+      expect(await db.approvals.getPendingForWorkflow("run-1")).toMatchObject({ gate: "post_review" });
+    });
+
+    it("pauses at a stage gate when the run carries a restored repo layer", async () => {
+      await orphan({
+        _autonomous: true,
+        _autonomyGates: { post_review: true },
+        models: { default: "anthropic/operator-default", "pr-review": "openai/gpt-5-repo" },
+        repoConfig: record(),
+      });
+
+      await resumeSimpleRun((await db.runs.getRun("run-1"))!, resumeOpts());
+
+      expect((await db.runs.getRun("run-1"))?.status).toBe("paused");
+    });
+
+    it("never clears an operator gate with a false stage leaf", async () => {
+      await orphan({ _autonomous: true, _autonomyGates: { post_review: false } });
+
+      await resumeSimpleRun((await db.runs.getRun("run-1"))!, {
+        ...resumeOpts(),
+        approvalConfig: { post_review: true },
+      });
+
+      expect((await db.runs.getRun("run-1"))?.status).toBe("paused");
+    });
+
+    it("a non-autonomous run resumes without the gate, as before", async () => {
+      await orphan({});
+
+      await resumeSimpleRun((await db.runs.getRun("run-1"))!, resumeOpts());
+
+      expect((await db.runs.getRun("run-1"))?.status).toBe("succeeded");
+    });
+  });
+
   it("leaves a resumed run that stops at an approval gate PAUSED, not succeeded", async () => {
     // Every admission promotion of a `queued` run goes through resumeSimpleRun.
     // The scheduler reports a gate stop as `success: true, paused: true`, and a

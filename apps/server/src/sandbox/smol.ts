@@ -5,6 +5,7 @@ import { existsSync, readdirSync } from "fs";
 import { join, resolve } from "path";
 import { randomUUID } from "crypto";
 import { logger } from "../logging/logger.js";
+import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
 
 const execFileAsync = promisify(execFileCb);
 const log = logger("smol");
@@ -243,15 +244,23 @@ export class SmolSandbox {
       profile?: string;
       /** Forwarded to the inner agentic-pi run via its own `--sandbox-env`. */
       sandboxEnv?: Record<string, string>;
+      /**
+       * This turn's model credential (see `RunAgentOpts.credentialEnv`), sent on
+       * smolvm's secret channel with the machine-level secrets, never as argv.
+       */
+      credentialEnv?: Record<string, string>;
       agentCwd?: string;
       webSearch?: boolean;
       webSearchProvider?: "tavily" | "brave" | "exa";
       skillDirs?: string[];
       onLine?: (line: string) => void;
+      /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
+      signal?: AbortSignal;
     },
   ): Promise<void> {
     const info = this.machines.get(taskId);
     if (!info) throw new Error(`No smol machine for task ${taskId}`);
+    if (opts.signal?.aborted) throw new SandboxAbortedError("smol agent", opts.signal.reason);
 
     const model = opts?.model || "anthropic/claude-sonnet-5-5";
     const timeout = requirePositiveSeconds(opts.timeoutSeconds, "timeoutSeconds");
@@ -315,7 +324,7 @@ export class SmolSandbox {
       throw new Error(`Refusing to pass agent cwd "${workdir}" — must live under ${SMOL_WORKSPACE_DIR}`);
     }
 
-    const { flags: secretFlags, childEnv } = this.secretEnv();
+    const { flags: secretFlags, childEnv } = this.secretEnv(opts?.credentialEnv);
     const argv = [
       "machine", "exec", "--name", info.machineName,
       "-w", workdir, "-i",
@@ -335,6 +344,11 @@ export class SmolSandbox {
         child.kill("SIGKILL");
         reject(new Error(`Smol agent timed out after ${timeout}s`));
       }, timeout * 1000);
+      const detachAbort = whenAborted(opts.signal, () => {
+        clearTimeout(timer);
+        child.kill("SIGKILL");
+        reject(new SandboxAbortedError("smol agent", opts.signal?.reason));
+      });
 
       child.stdout.setEncoding("utf-8");
       child.stdout.on("data", (chunk: string) => {
@@ -358,11 +372,13 @@ export class SmolSandbox {
 
       child.on("error", (err) => {
         clearTimeout(timer);
+        detachAbort();
         reject(new Error(`Smol agent spawn failed: ${err.message}`));
       });
 
       child.on("close", (code) => {
         clearTimeout(timer);
+        detachAbort();
         if (buf.length > 0 && opts?.onLine) {
           try { opts.onLine(buf); } catch { /* ignore */ }
         }
@@ -387,6 +403,8 @@ export class SmolSandbox {
       sandboxEnv?: Record<string, string>;
       timeoutSeconds: number;
       onLine?: (line: string) => void;
+      /** Kills the command like its timeout does; it then exits `ABORTED_EXIT_CODE`. */
+      signal?: AbortSignal;
     },
   ): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }> {
     const info = this.machines.get(taskId);
@@ -421,11 +439,16 @@ export class SmolSandbox {
       let stderrTail = "";
       let buf = "";
       let timedOut = false;
+      let aborted = false;
 
       const timer = setTimeout(() => {
         timedOut = true;
         child.kill("SIGKILL");
       }, timeout * 1000);
+      const detachAbort = whenAborted(opts.signal, () => {
+        aborted = true;
+        child.kill("SIGKILL");
+      });
 
       child.stdout.setEncoding("utf-8");
       child.stdout.on("data", (chunk: string) => {
@@ -451,16 +474,18 @@ export class SmolSandbox {
 
       child.on("error", (err) => {
         clearTimeout(timer);
+        detachAbort();
         reject(new Error(`Smol command spawn failed: ${err.message}`));
       });
 
       child.on("close", (code) => {
         clearTimeout(timer);
+        detachAbort();
         if (buf.length > 0 && opts?.onLine) {
           try { opts.onLine(buf); } catch { /* ignore */ }
         }
         resolvePromise({
-          exitCode: timedOut ? 124 : (code ?? 1),
+          exitCode: aborted ? ABORTED_EXIT_CODE : timedOut ? 124 : (code ?? 1),
           stdout: stdoutTail,
           stderr: stderrTail,
           timedOut,
@@ -509,13 +534,20 @@ export class SmolSandbox {
 
   /**
    * Build `--secret-env GUEST=GUEST` flags for every machine-env var plus the
-   * child-process env that carries their values, so secrets (tokens, provider
-   * keys) reach the guest via smolvm's secret channel rather than the argv.
+   * child-process env that carries their values, so secrets (tokens, a turn's
+   * model credential) reach the guest via smolvm's secret channel rather than
+   * the argv. `extra` is per-exec: an agent turn's `credentialEnv`.
    */
-  private secretEnv(): { flags: string[]; childEnv: NodeJS.ProcessEnv } {
+  private secretEnv(extra?: Record<string, string>): { flags: string[]; childEnv: NodeJS.ProcessEnv } {
     const flags: string[] = [];
     const childEnv: NodeJS.ProcessEnv = { ...process.env };
-    for (const [k, v] of Object.entries(this.config.env)) {
+    // A turn's credential is never dropped silently: the turn would run with no
+    // key and fail as an auth error far from the cause. (Values are not echoed.)
+    for (const [k, v] of Object.entries(extra ?? {})) {
+      if (!ENV_KEY_RE.test(k)) throw new Error(`Refusing credential env key "${k}" — not an env var name`);
+      if (/[\n\r]/.test(v)) throw new Error(`Refusing credential env value for "${k}" — contains newline`);
+    }
+    for (const [k, v] of Object.entries({ ...this.config.env, ...(extra ?? {}) })) {
       if (!ENV_KEY_RE.test(k) || /[\n\r]/.test(v)) continue;
       flags.push("--secret-env", `${k}=${k}`);
       childEnv[k] = v;

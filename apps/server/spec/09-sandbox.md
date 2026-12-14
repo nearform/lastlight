@@ -10,8 +10,8 @@ Every workflow phase from [Workflow Engine](/spec/06-workflow-engine)
 that runs an agent does so by calling into this layer. The Sandbox is
 the security boundary: it isolates the agent from the host, applies a
 default-deny network egress policy, downscopes the GitHub App token to
-what the workflow's profile allows, and forwards LLM provider keys so
-the agent can actually reason.
+what the workflow's profile allows, and hands each agent turn the one
+model credential its model needs so the agent can actually reason.
 
 The [Chat](/spec/11-chat) path does *not* go through this layer — it
 runs in-process. Everything else does.
@@ -21,8 +21,8 @@ runs in-process. Everything else does.
 Last Light puts the **entire agent process inside the isolation
 boundary** — the `agentic-pi` runtime, its reasoning, and every tool it
 calls (`bash`, `read`, `edit`, `write`, network egress) all run on the
-inside. The harness mints a downscoped token and forwards provider keys
-*into* the sandbox; the sandbox enforces default-deny egress from the
+inside. The harness mints a downscoped token and passes the turn's model
+credential *into* the sandbox; the sandbox enforces default-deny egress from the
 outside. This is deliberately **not** the tools-in-sandbox model, where
 the agent runs on the host and only its write-capable tool calls are
 marshalled out (e.g. via `docker exec`). Wrapping the runtime instead of
@@ -67,6 +67,30 @@ re-exported through `src/engine/github/profiles.ts`) carries:
 `turns`, `error`, `durationMs`, `sessionId`, `costUsd`, token counts,
 `stopReason`, and — where the backend can measure it — the sandbox's
 `cpuSeconds` / `peakMemoryBytes` / `memoryLimitBytes` (see "Resource usage").
+
+### Stopping a turn early (`signal`)
+
+`executeAgent` and `executeCommand` take an optional `signal: AbortSignal`
+(and so does each turn of a `withAgentSession` session). The durable workflow
+runtime (#435) sets it from the step's abort signal, which fires when the run
+is cancelled or the step times out. The YAML engine never sets it.
+
+- **Already aborted:** nothing runs. No token is minted and no sandbox is
+  provisioned. The result is `success: false`, `stopReason: "aborted"`.
+- **Aborted mid-turn:** the adapter stops the work through the same kill path
+  its own timeout uses (`src/sandbox/abort.ts`). An agent turn returns
+  `stopReason: "aborted"` and records no error telemetry. A command exits
+  `130`. The sandbox is still disposed as usual, and a shared session stays
+  usable for its next turn.
+
+| Backend | What an abort does |
+|---|---|
+| `docker`, `smol` | Kills the `exec` client. As with a timeout, a process it started inside the container runs until the container is disposed (the end of the bracket, or the session's close). |
+| `kubernetes` | Deletes the turn's pod (the pod is the turn). An aborted command skips the exit-status poll. |
+| `gondolin`, `none` | Aborts the agentic-pi session (`run({ signal })`). The running tool call is killed and no further model turn starts. A host command's process group is killed. |
+
+A `claude-code` turn does not observe the signal yet. It stops at its own
+timeout, or when the sandbox is disposed.
 
 ## Backends
 
@@ -188,8 +212,8 @@ and doesn't expose the egress allowlist.
   github.com` does not cover `api.github.com` or rotating CDN IPs. A faithful
   policy would enumerate concrete subdomains; this is a known spike gap. There
   is also no SSRF metadata floor in `unrestrictedEgress` mode.
-- **Secrets** (provider keys, `GITHUB_TOKEN`) injected via `--secret-env
-  GUEST=HOST` so values never appear on the argv.
+- **Secrets** (`GITHUB_TOKEN`, and per agent turn its model credential)
+  injected via `--secret-env GUEST=HOST` so values never appear on the argv.
 - `SMOLVM_BIN` overrides the binary path; `smolAvailable()` self-skips when
   absent. Teardown is `machine delete -f`.
 
@@ -288,7 +312,8 @@ text, mounted read-only as a file at `/lastlight/prompt` and piped into
   `refreshGitAuth()` — identical to every other backend, see [Permissions and
   tokens](#permissions-and-tokens) above — and that minted token, never the
   PEM, is the only GitHub credential written into the creds Secret
-  (`GIT_TOKEN`/`GITHUB_TOKEN`), alongside provider keys and whichever
+  (`GIT_TOKEN`/`GITHUB_TOKEN`), alongside the turn's model credential (an
+  agent pod only — a pod runs one turn) and whichever
   skill/agent-context/artifact fetch tokens the run needs. The k8s adapter
   has no code path that mounts, copies, or forwards the PEM into a sandbox
   Pod.
@@ -559,7 +584,10 @@ or tunes its value:
     `failed` instead of re-queued. `runner.ts` tracks a `quota.hit` flag (set
     the moment a phase returns `error_quota` OR throws `QuotaExceededError`) and
     makes both `failWorkflow` and the terminal `❌ failed` ping no-op while it
-    is set, so the run is left `running` for the requeue to win. The same
+    is set, so the run is left `running` for the requeue to win. It also skips
+    posting a failed phase's `on_failure` message (the in-place checklist still
+    records the step): the re-queued run posts its real result later, and the
+    note would sit beside it as a second, false comment. The same
     `runWorkflow` wrapper backs the fresh-dispatch and admission-drain
     (`resume.ts`) paths, so both are covered. (This is the fail-flip #8/#11
     missed: they converted the quota RESULT/THROW to backpressure but not the
@@ -648,6 +676,69 @@ The `onEvent` callback receives agentic-pi's `EmitterRecord` events —
 `fatal_error`. The shim (`src/engine/event-shim.ts`) translates them
 into Claude-SDK-style JSONL envelopes — see [State §JSONL](/spec/10-state).
 
+## Claude Code runtime
+
+A phase whose model is `claude-code/<model>` runs in the interactive Claude
+Code CLI instead of agentic-pi (operator guide:
+[`docs/claude-code-runtime.md`](../../../docs/claude-code-runtime.md)). Only an
+operator's model reference selects it; no default and no workflow does.
+
+- **Image:** the CLI is opt-in at build time (`INSTALL_CLAUDE_CODE`, which
+  compose reads from `LASTLIGHT_INSTALL_CLAUDE_CODE`, default `false`). An
+  opted-in build pins it (`CLAUDE_CODE_VERSION`) and installs tmux. The
+  published GHCR images never set it, because preinstalling Claude Code in
+  hosted agent infrastructure needs Anthropic's Commercial Terms. Without the
+  CLI, a `claude-code` phase fails before starting a session, with an error
+  naming the build flag (`CLAUDE_CODE_NOT_INSTALLED`).
+- **Backend:** `docker` only, in the same per-phase container. The CLI runs as `agent`
+  in a detached tmux session with `--dangerously-skip-permissions`,
+  `--disallowedTools AskUserQuestion`, `--setting-sources user` (a repo's
+  `.claude/settings.json` is never loaded), and settings that pre-answer
+  every first-run screen. The phase's agent context is written as Claude's
+  user memory (`CLAUDE.md` in its config dir). The prompt is pasted with
+  control characters removed, and never starts with `/`, `!` or `#`. A `Stop`
+  hook marks the end of the turn. The harness
+  drives it through `Sandbox.claudeCodePort()` (`docker exec -i`, with the cwd
+  confined to the workspace).
+- **Env:** the container env holds no GitHub token, provider key, gateway
+  setting or Last Light variable (`sandboxEnvForClaudeCode`), and no Claude
+  token either. The token (from the harness env named by
+  `claudeCode.tokenEnv`) is the turn's model credential: `resolveModelCredentials`
+  returns it as `CLAUDE_CODE_OAUTH_TOKEN`, and the exec that starts the tmux
+  session receives it as a bare `-e NAME`, so it reaches the Claude process and
+  nothing else. The host still pre-clones the repo with its minted token.
+  Command phases never receive the Claude token.
+- **Egress:** the Anthropic API host is the only addition; it is already on
+  the base allowlist.
+- **Events:** the session transcript is translated into agentic-pi's event
+  records, so the shim, the dashboard and telemetry need no change. The raw,
+  token-scrubbed transcript is kept at
+  `$STATE_DIR/claude-code/<runId>/<phase>.jsonl` (`0600`).
+- **Exits:** not ready, stalled, timeout, terminal exited, sign-in failed, and
+  usage limit, each a distinct `stopReason`. A `usage_limit` result carries
+  `retryAfter`, and the run is requeued with `not_before`
+  ([State](10-state.md)). The next attempt resumes the session once, with
+  `continue`.
+- **Refusals:** a non-docker backend, a missing token, or a rendered prompt
+  that names a `github_*` tool outside its quoted, untrusted blocks fails the
+  phase before any session starts.
+- **Notes:** in `buildAssets: repo` mode the host publishes the run's own
+  notes dir (`ExecutorConfig.notesDir`, its `{{issueDir}}`) as one signed
+  commit through the API. It reads only regular, singly-linked files (checked
+  on the opened fd), with no `git` in the sandbox-written tree. A file it will
+  not read fails the phase with `error_publish`, and nothing is published.
+  The run's next agentic-pi phase fast-forwards its own checkout onto that
+  commit, inside its own sandbox, with hooks and fsmonitor turned off.
+- **State dir:** every docker sandbox masks `/data/claude-code` with an empty
+  tmpfs. The harness creates `$STATE_DIR/claude-code` (`0700`) before a docker
+  sandbox starts, so docker never creates the mountpoint itself.
+- **Invariant: the token does not leave the phase.** After the session (on
+  every exit path), every agent-user process is killed. The final answer and
+  the whole workspace are then scanned for the token, its prefix and its
+  base64 form, failing closed past the scan's caps. The note bytes are scanned
+  again just before the publish. A hit is `error_secret_leak`: files are
+  redacted from inside the sandbox, and nothing is published.
+
 ## Dependency services
 
 A managed repo may declare services its phases run against — a test postgres, a
@@ -694,7 +785,7 @@ The set reaches an adapter as **intent only**, the same seam `EgressPolicy` uses
 `buildPodManifest` maps over `initContainers` stamping the run's creds Secret
 onto every entry. Services are therefore a **separate input**, appended after
 that map — routing them through `initContainers` would hand a postgres the run's
-`GITHUB_TOKEN` and every provider key. Pinned by a test.
+`GITHUB_TOKEN` and the turn's model credential. Pinned by a test.
 
 Placing them in `initContainers` rather than `containers` is load-bearing twice
 over: a service never exits, so under `restartPolicy: Never` the pod would never
@@ -840,13 +931,16 @@ harness boot and bind-mounted read-only into the firewall containers.
 model-gateway        172.30.0.40   :80, key-injecting nginx for `sandboxGateway` providers
 ```
 
-A custom provider with `sandboxGateway: true` ([Configuration](/spec/02-configuration))
-is reached through this sidecar instead of directly. The sandbox holds only the
-placeholder key `lastlight-model-gateway` and a base URL
+A provider with `sandboxGateway: true` ([Configuration](/spec/02-configuration)),
+built-in or custom, is reached through this sidecar instead of directly. The
+sandbox holds only the placeholder key `lastlight-model-gateway` and a base URL
 `http://172.30.0.40/<prefix>`; the gateway overwrites `Authorization` /
-`x-api-key` with the real key, sets the provider's literal headers, and forwards
-the model-call paths over verified TLS on `proxy-egress` (everything else gets a
-404). It streams (`proxy_buffering off`), accepts 64 MB request bodies and waits
+`x-api-key` with the real key, sets a custom provider's literal headers, and
+forwards the model-call paths over verified TLS on `proxy-egress` (everything
+else gets a 404). For a built-in, each request family (`anthropic-messages`,
+`openai-completions`, `openai-responses`) goes to the upstream pi's own model
+catalogue gives it, since pi points every model of the provider at the one
+gateway URL; the catalogue is loaded at boot only when a built-in is gated. It streams (`proxy_buffering off`), accepts 64 MB request bodies and waits
 up to 600 s for a response.
 
 Its config (`src/sandbox/model-gateway.ts`) holds the key: mode 0600 in
@@ -1079,10 +1173,12 @@ in that one `process.env` at once. So `InProcessSandbox.runAgent` treats
 
 The distinction that matters: a **credential scoped to one run** must be an
 argument, whereas **process-wide configuration** — provider API keys, web-search
-keys, OTEL settings — is ambient by nature. `prepareRun` copies those verbatim
-*out of* `process.env` (see `getOtelEnvForSandbox`) for the container backends to
-inject; agentic-pi and pi-ai read the same ambient env directly on the in-process
-path. There is deliberately **no** write-back: the adapter used to splice that env
+keys, OTEL settings — is ambient by nature. `prepareRun` copies web-search keys
+and OTEL settings verbatim *out of* `process.env` (see `getOtelEnvForSandbox`)
+for the container backends to inject, and a container turn gets its model
+credential through `resolveModelCredentials` (see [LLM provider
+routing](#llm-provider-routing)); agentic-pi and pi-ai read the same ambient env
+directly on the in-process path. There is deliberately **no** write-back: the adapter used to splice that env
 in and restore it afterwards, which was a no-op on the values (they were already
 identical) with a race attached, and it made the env look per-run scoped when it
 could not be. Deleting it removes the trap rather than narrowing it.
@@ -1137,11 +1233,9 @@ gated `web_search` and `github_*` families.
 
 ## LLM provider routing
 
-Provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`OPENROUTER_API_KEY`, and each custom provider's `envKey`) are forwarded
-unconditionally (`prepareRun` in `agent-executor.ts`), except that a docker run
-gets a placeholder for a `sandboxGateway` provider (see Model gateway above). agentic-pi picks the provider from the
-model string:
+A container turn holds exactly one model credential: the one its own model
+needs (see the invariant below). agentic-pi picks the provider from the model
+string:
 
 - `anthropic/...` → Anthropic Messages API
 - `openai/...` → OpenAI Chat Completions
@@ -1150,6 +1244,65 @@ model string:
 Per-phase model and variant overrides resolve through
 `config.models[phaseName]` and `config.variants[phaseName]` — see
 [Configuration §models](/spec/02-configuration).
+
+### Invariant: a model credential reaches only the turn that uses it
+
+Provider keys are **never** in a container sandbox's own env. That env is fixed
+when the container starts and inherited by every process in it — the model's
+shell, the repo's tests and install scripts, every `type: bash` / `type: script`
+phase — so a key placed there is readable by all of them, whatever model the
+phase runs.
+
+Instead each agent **turn** resolves the credential for its own model
+(`resolveModelCredentials` in `agent-executor.ts`, reached through
+`SandboxRunContext.credentialsFor`) and the adapter attaches it to that one
+`agentic-pi` process as `RunAgentOpts.credentialEnv`:
+
+| Model | `credentialEnv` |
+|---|---|
+| API-key provider | that provider's `envKey`, from the **resolved** registry (custom providers included) |
+| `sandboxGateway` provider on docker (built-in or custom) | only the `envKey` set to the gateway placeholder — never a real key or an OAuth token |
+| OAuth-backed model | its `sandboxEnvVar` token, refreshed first (see below) |
+| any model on `gondolin` / `none` | nothing — the model call runs host-side |
+
+A `type: fanout` session resolves **per turn**, so a branch on another model gets
+that model's credential and not the phase's. Commands get none.
+
+The channel keeps the value off every argv: docker passes a bare `docker exec -e
+NAME` with the value in the docker CLI's own env (`credentialSpawnEnv`), smol adds
+it to the exec's `--secret-env` set, and kubernetes writes it into the turn's pod
+creds Secret. The agent process and its children still hold the key for the
+turn's duration; the [model gateway](#model-gateway--keys-stay-out-of-the-sandbox)
+is what removes it entirely.
+
+### Invariant: a known credential is never written down
+
+`src/security/secret-redaction.ts` holds the **values** of every credential the
+harness knows: each provider `envKey`, OAuth `sandboxEnvVar` and web-search key
+present at config load, plus each OAuth token and GitHub token as it is resolved
+or minted. Key-based redaction cannot catch a credential in free text — an agent
+running `env`, a provider error echoing a header, a command's stderr tail — so
+every writer masks values instead (`[REDACTED]`):
+
+- **the operational log** — the logger's output stream (`redactingStream`), on
+  the finished line, so `msg`, fields and `err` stacks are all covered;
+- **the agent event stream** — each event is masked before the accumulator (the
+  run's output, which may be posted to GitHub), the transcript jsonl, the span
+  tree and the flat `pi.*` events read it;
+- **a failed turn's error** and the error exported to telemetry;
+- **command output** — stdout and stderr, before the transcript, the result and
+  any downstream phase see them.
+
+Values shorter than 12 characters are not registered (they would corrupt
+ordinary text). Long-lived credentials (provider keys, env OAuth tokens) are
+pinned and never evicted. Per-run values (minted GitHub tokens, refreshed OAuth
+tokens) are evicted by AGE, 24 hours after their last registration — longer than
+either kind of token lives — so a still-valid token is never dropped however many
+runs follow; a 4096-entry cap is only a memory backstop.
+
+A provider's `envKey` must be a portable env var name (`[A-Za-z_][A-Za-z0-9_]*`):
+the credential travels by NAME on every container channel, so
+`resolveProviderRegistry` refuses any other `envKey` at config load.
 
 ### Subscription (OAuth) providers — reach depends on the backend
 
@@ -1164,7 +1317,7 @@ and `lastlight oauth login` writes the credential store at
 | Backend | Model call runs | How the OAuth credential arrives |
 |---|---|---|
 | `gondolin` (default), `none` | Host-side, in the harness process | The orchestrator passes agentic-pi `authFile` = the credential store, and pi's `AuthStorage` resolves **every** OAuth provider from it, Codex included. Nothing is injected. |
-| `docker`, `smol` | In-guest | The host path is unreadable there, so `agent-executor.ts` injects the provider's `sandboxEnvVar` (`ANTHROPIC_OAUTH_TOKEN` / `COPILOT_GITHUB_TOKEN`), refreshing it first. |
+| `docker`, `smol`, `kubernetes` | In-guest | The host path is unreadable there, so the turn's `credentialEnv` carries the provider's `sandboxEnvVar` (`ANTHROPIC_OAUTH_TOKEN` / `COPILOT_GITHUB_TOKEN`), refreshed first. An explicit token in the harness env wins over the stored login. |
 
 **Invariant: an OAuth provider with `sandboxEnvVar: null` is unusable on the
 container backends only.** Codex is the one such provider — its chatgpt.com
@@ -1330,9 +1483,9 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
 - **The PEM stays out unless explicitly allowed.** `allowMcpAppAuth`
   must be true *and* `ALLOW_APP_PEM=1` must be set on the container
   for the PEM to materialise. Default is no.
-- **Provider keys are unconditional; web-search keys are gated.**
-  The asymmetry is deliberate. The agent always needs to reason; it
-  only sometimes needs the public web.
+- **A turn gets its own model's credential; web-search keys are gated.**
+  The agent always needs to reason, but only with the model it is
+  running; it only sometimes needs the public web.
 - **Pre-population is best-effort.** A pre-clone failure logs and
   proceeds; the agent will clone itself if needed.
 - **TLS is not terminated.** Hostname-based filtering only — see the

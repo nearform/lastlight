@@ -6,7 +6,8 @@ import { streamSSE } from "hono/streaming";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { Slack, GitHub } from "arctic";
 import type { SessionSource, SessionMeta } from "./sessions.js";
-import { foreignEngineMessage, isOwnedRun, type StateDb, type WorkflowRun } from "../state/db.js";
+import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb, type WorkflowRun } from "../state/db.js";
+import type { DurableResponder } from "../workflows/durable/boot.js";
 import { tailJsonl } from "./tail.js";
 import {
   listRunningContainers,
@@ -57,8 +58,20 @@ import {
   getInstallationRepoBreakdown,
   getInstallationRepos,
   getInstallationReposRefreshedAt,
+  getInstallationDiscoveryFailures,
+  getRepoApprovalState,
   isManagedRepo,
+  REPO_APPROVAL_SETTING_KEY,
+  sameRepo,
 } from "../managed-repos.js";
+import {
+  approveRepos,
+  removeRepos,
+  resetRepoApproval,
+  setRequireApproval,
+  type ApprovalResult,
+  type WhenEmpty,
+} from "../managed-repo-approvals.js";
 import {
   getInstallationDirectory,
   installationSettingsUrl,
@@ -325,11 +338,16 @@ export interface AdminConfig {
   ) => Promise<"resumed" | "queued" | "inactive" | "unavailable">;
   /**
    * Optional callback to retry a FAILED workflow run, resuming from the phase
-   * that failed with the same context (ledger-driven). Wired in `src/index.ts`;
+   * that failed with the same context (ledger-driven). Wired in `src/server.ts`;
    * absent in environments without the runner (tests, CLI-only), in which case
    * the retry endpoint reports 503.
    */
   retryWorkflow?: (workflowRun: WorkflowRun, sender: string) => Promise<void>;
+  /**
+   * The durable runtime's decision path (#435): a gate on a run of this engine
+   * is decided through it. Absent: the runtime is off.
+   */
+  durable?: DurableResponder;
   /**
    * Cron scheduler. When supplied, the admin Crons tab can list/toggle/edit
    * registered cron jobs. Optional so the admin routes still mount in
@@ -338,14 +356,14 @@ export interface AdminConfig {
   cronScheduler?: CronScheduler;
   /**
    * Fire a cron's workflow now (manual trigger — the "Run now" button + `lastlight
-   * cron trigger`). Wired in `src/index.ts` to the same runner the scheduler uses,
+   * cron trigger`). Wired in `src/server.ts` to the same runner the scheduler uses,
    * so it drives the cron's real discovery + fan-out. Absent in environments
    * without the runner (tests, CLI-only) → the trigger endpoint reports 503.
    */
   triggerCron?: (workflow: string, context: Record<string, unknown>) => Promise<void>;
   /**
    * Run a HOST-SIDE cron handler now — the `handler:` half of the same "Run
-   * now" button (`src/cron/handlers.ts`). Wired in `src/index.ts` to the same
+   * now" button (`src/cron/handlers.ts`). Wired in `src/server.ts` to the same
    * registry the scheduler resolves against, so a manual fire and a scheduled
    * tick execute identical code. Absent without the registry → 503, exactly
    * like `triggerCron`.
@@ -361,7 +379,7 @@ export interface AdminConfig {
    */
   github?: GitHubClient | null;
   /**
-   * Dispatch a workflow now. Wired in `src/index.ts` to the same
+   * Dispatch a workflow now. Wired in `src/server.ts` to the same
    * `dispatchWorkflow` every route uses, so a retry's run is indistinguishable
    * from a webhook's. Absent without the runner (tests, CLI-only) → 503.
    */
@@ -805,9 +823,34 @@ export function createAdminRoutes(
   // list; `installation` is what the GitHub App can access (discovered at boot +
   // kept live by installation webhooks); `effective` is what actually gates
   // events (config wins when set, else installation). See src/managed-repos.ts.
-  app.get("/managed-repos", (c) => {
-    const configured = getRuntimeConfig()?.managedRepos ?? [];
+  // The GET body, also returned by every write below so the pane re-renders
+  // from one shape.
+  const managedReposView = () => {
+    const cfg = getRuntimeConfig();
+    const configured = cfg?.managedRepos ?? [];
     const effective = getManagedRepos();
+    // Repo approval (Config → Managed repos). `gap` = what the App can see that
+    // is not approved; null until installation discovery has run, so the pane
+    // can say "not discovered yet" rather than "no gap".
+    const { state: approval, stored } = getRepoApprovalState();
+    const grant = getInstallationRepos();
+    const discovered = getInstallationReposRefreshedAt() !== null;
+    const gap = discovered ? grant.filter((g) => !approval.approved.some((a) => sameRepo(a, g))) : null;
+    // A repo in an account whose repo list failed to load is unknown, not
+    // inaccessible: leave it out rather than label it "App has no access".
+    const failedAccounts = getInstallationDiscoveryFailures().map((a) => a.toLowerCase());
+    const approvedNoAccess = discovered
+      ? approval.approved.filter(
+          (a) =>
+            !grant.some((g) => sameRepo(g, a)) && !failedAccounts.includes(a.split("/")[0]!.toLowerCase()),
+        )
+      : [];
+    const sameList = (x: string[], y: string[]) =>
+      x.length === y.length && x.every((a) => y.some((b) => sameRepo(a, b)));
+    const yamlDiffers =
+      stored &&
+      (approval.requireApproval !== (cfg?.requireRepoApproval ?? false) ||
+        !sameList(approval.approved, configured));
     // Every ACCOUNT the App is installed on, with its repo grant. A GitHub App
     // is installed per account and each installation mints its own tokens, so a
     // `managedRepos` entry whose owner has no installation cannot be acted on —
@@ -825,11 +868,11 @@ export function createAdminRoutes(
           .filter((owner) => owner && !installedOwners.has(owner.toLowerCase())),
       ),
     ];
-    return c.json({
+    return {
       configured,
       installation: getInstallationRepos(),
       effective,
-      source: configured.length > 0 ? "config" : "installation",
+      source: approval.requireApproval || approval.approved.length > 0 ? "config" : "installation",
       refreshedAt: getInstallationReposRefreshedAt(),
       installations: installations.map((i) => ({
         id: i.id,
@@ -856,7 +899,109 @@ export function createAdminRoutes(
         const layer = getCachedRepoLayer(repo);
         return { repo, hasRepoConfig: Boolean(layer), fetchedAt: layer?.fetchedAt ?? null };
       }),
+      approved: approval.approved,
+      requireApproval: approval.requireApproval,
+      stored,
+      yamlRequireApproval: cfg?.requireRepoApproval ?? false,
+      gap,
+      approvedNoAccess,
+      yamlDiffers,
+      discoveryFailedAccounts: getInstallationDiscoveryFailures(),
+      // Shown whenever approval is required or anything is approved, so every
+      // approved repo stays removable (also right after "Approve all", and for
+      // an approved repo the App lost access to). The Not-approved section in
+      // the pane hides itself when the gap is empty.
+      showApprovalLists: approval.requireApproval || approval.approved.length > 0,
+    };
+  };
+
+  app.get("/managed-repos", (c) => c.json(managedReposView()));
+
+  // Writes behind Config → Managed repos. The rules live in
+  // managed-repo-approvals.ts; these routes validate the body, record activity,
+  // and answer with the new view so the pane re-renders from one shape.
+  const repoList = (raw: unknown): string[] | null =>
+    Array.isArray(raw) &&
+    raw.length > 0 &&
+    raw.every((r) => typeof r === "string" && /^[^/\s]+\/[^/\s]+$/.test(r))
+      ? (raw as string[])
+      : null;
+  const answer = (c: Context, res: ApprovalResult) =>
+    res.ok
+      ? c.json(managedReposView())
+      : c.json(
+          res.installationCount === undefined
+            ? { error: res.error }
+            : { error: res.error, installationCount: res.installationCount },
+          res.status,
+        );
+
+  app.post("/managed-repos/approve", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { repos?: unknown } | null;
+    const repos = repoList(body?.repos);
+    if (!repos) return c.json({ error: "repos must be a non-empty array of owner/repo" }, 400);
+    const res = await approveRepos(db, repos, actorFromContext(c));
+    if (res.ok && res.changed) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.approve",
+        targetType: "managed-repos",
+        detail: { repos: repos.join(",") },
+      });
+    }
+    return answer(c, res);
+  });
+
+  app.post("/managed-repos/remove", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { repos?: unknown; whenEmpty?: unknown } | null;
+    const repos = repoList(body?.repos);
+    if (!repos) return c.json({ error: "repos must be a non-empty array of owner/repo" }, 400);
+    const raw = body?.whenEmpty;
+    if (raw !== undefined && raw !== "follow-app" && raw !== "require-approval") {
+      return c.json({ error: 'whenEmpty must be "follow-app" or "require-approval"' }, 400);
+    }
+    const whenEmpty = raw as WhenEmpty | undefined;
+    const res = await removeRepos(db, repos, { whenEmpty }, actorFromContext(c));
+    if (res.ok && res.changed) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.remove",
+        targetType: "managed-repos",
+        detail: whenEmpty ? { repos: repos.join(","), whenEmpty } : { repos: repos.join(",") },
+      });
+    }
+    return answer(c, res);
+  });
+
+  app.post("/managed-repos/require-approval", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { enabled?: unknown; confirm?: unknown } | null;
+    const enabled = body?.enabled;
+    if (typeof enabled !== "boolean") return c.json({ error: "enabled must be true or false" }, 400);
+    const res = await setRequireApproval(db, enabled, actorFromContext(c), { confirm: body?.confirm === true });
+    if (res.ok && res.changed) {
+      await recordActivityFor(c, db, {
+        action: "managed-repos.require-approval",
+        targetType: "managed-repos",
+        detail: { enabled },
+      });
+    }
+    return answer(c, res);
+  });
+
+  // "Reset to config": delete the stored row so the overlay's managedRepos /
+  // requireRepoApproval apply again. The one way back from a dashboard write
+  // short of SQL; logged like every other write, even when there was no row.
+  // A reset that would widen to the whole App grant needs `confirm: true`
+  // (409 `would-follow-app` otherwise), like the other two write paths.
+  app.post("/managed-repos/reset", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { confirm?: unknown } | null;
+    const res = await resetRepoApproval(db, { confirm: body?.confirm === true });
+    if (!res.ok) return c.json({ error: res.error, installationCount: res.installationCount }, res.status);
+    await recordActivityFor(c, db, {
+      action: "harness-settings.reset",
+      targetType: "harness-setting",
+      targetId: REPO_APPROVAL_SETTING_KEY,
+      detail: { existed: res.existed },
     });
+    return c.json(managedReposView());
   });
 
   // The managed repos THIS user should see by default, from their GitHub team
@@ -1994,6 +2139,7 @@ export function createAdminRoutes(
       return c.json({ error: `cannot retry a run with status '${run.status}'` }, 400);
     }
     if (!isOwnedRun(run)) return c.json({ error: foreignEngineMessage(run) }, 409);
+    if (run.engine != null) return c.json({ error: "retry of a durable-workflow run is not supported yet" }, 409);
     if (!config.retryWorkflow) {
       return c.json({ error: "retry not available (runner not wired)" }, 503);
     }
@@ -2303,7 +2449,6 @@ export function createAdminRoutes(
       workflow: stageWorkflow(stage),
     }));
 
-    const managedSet = new Set(getManagedRepos());
 
     // ── The board's universe is the AUTONOMY ALLOW-LIST, not the managed list ──
     //
@@ -2318,7 +2463,7 @@ export function createAdminRoutes(
     // Intersected with the managed set rather than trusted outright: the two are
     // configured independently, and a repo named in `autonomy.repos` that the
     // App cannot see is a typo, not a target.
-    const eligible = new Set(autonomy.repos.filter((r) => managedSet.has(r)));
+    const eligible = new Set(autonomy.repos.filter((r) => isManagedRepo(r)));
 
     // Scope, in precedence order. Each step narrows to `eligible`.
     const requested = (c.req.query("repos") || "")
@@ -2531,7 +2676,6 @@ export function createAdminRoutes(
   });
 
   app.get("/repos", async (c) => {
-    const managed = new Set(getManagedRepos());
     const activity = new Map(
       (await db.runs.distinctRepos()).map((r) => [r.repo, r]),
     );
@@ -2548,16 +2692,21 @@ export function createAdminRoutes(
       }
     }
 
-    const names = new Set<string>([
-      ...managed,
-      ...activity.keys(),
-      ...artifactCounts.keys(),
-    ]);
+    const names = new Set<string>([...activity.keys(), ...artifactCounts.keys()]);
+    // A managed repo is listed under the spelling activity already uses, so a
+    // case difference (overlay `Acme/Web`, runs `acme/web`) is one row, not two.
+    const seen = new Set([...names].map((n) => n.toLowerCase()));
+    for (const r of getManagedRepos()) {
+      if (!seen.has(r.toLowerCase())) {
+        names.add(r);
+        seen.add(r.toLowerCase());
+      }
+    }
 
     const repos = [...names]
       .map((repo) => ({
         repo,
-        managed: managed.has(repo),
+        managed: isManagedRepo(repo),
         runCount: activity.get(repo)?.runCount ?? 0,
         lastRunAt: activity.get(repo)?.lastRunAt ?? null,
         artifactKeyCount: artifactCounts.get(repo) ?? 0,
@@ -2844,7 +2993,23 @@ export function createAdminRoutes(
     // user, falling back to `admin` for password/anonymous sessions.
     const actor = actorFromContext(c) ?? "admin";
     let resume: "resumed" | "queued" | "inactive" | "unavailable" | "error" | undefined;
-    if (body.decision === "rejected") {
+    if (gatedRun && config.durable && gatedRun.engine === config.durable.engine) {
+      // A durable run decides what a rejection means: both go to its engine,
+      // and the run continues when admission gives it a slot.
+      try {
+        const { requeued } = await config.durable.decide(id, body.decision === "approved", actor, body.reason);
+        // Not re-queued: either the run has not parked yet (still `running`,
+        // and it picks the decision up before it parks), or it is over.
+        resume = requeued
+          ? "queued"
+          : (await db.runs.getRun(approval.workflowRunId))?.status === "running"
+            ? "resumed"
+            : "inactive";
+      } catch (err) {
+        if (err instanceof ApprovalNotPendingError) return c.json({ error: "already resolved" }, 409);
+        throw err;
+      }
+    } else if (body.decision === "rejected") {
       // One transaction: respond 'rejected' + fail the run.
       await db.runs.resolveGateAndFail(id, actor, body.reason);
     } else {

@@ -574,7 +574,7 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
       );
 
     // A human asked for THIS run by name — projected onto the run context at
-    // the dispatch choke point (`src/index.ts`), so every route carries it
+    // the dispatch choke point (`src/server.ts`), so every route carries it
     // identically and a resume of this run still carries the request that
     // started it. Absent (an eval-harness run, a context written before the
     // field existed) reads as `false`, which is the pre-existing behaviour.

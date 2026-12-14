@@ -120,6 +120,20 @@ export interface AgentRunOpts {
   timeoutSeconds?: number;
   sandboxEnv?: Record<string, string>;
   writeSession?: boolean;
+  /**
+   * Aborted when the durable run is cancelled or the step times out (#435,
+   * decision 24). An implementation should stop the agent session or kill the
+   * command's process group when it fires. The YAML engine never sets it.
+   */
+  signal?: AbortSignal;
+  /**
+   * Called once the workspace is provisioned, before anything runs in it, with
+   * the checkout's path as the harness sees it (#435: the durable runtime
+   * rebuilds a lost workspace from its checkpoint here). A rejection fails the
+   * call as a provision failure would. On `kubernetes` the path is in-pod and
+   * not readable from the harness. The YAML engine never sets it.
+   */
+  afterProvision?: (workspace: { hostAgentCwd: string; backend: string }) => Promise<void>;
 }
 
 /**
@@ -416,4 +430,11 @@ export interface EnginePorts {
   verdictReader?: VerdictArtifactReader;
   /** App-registered handlers for non-generic phase types (e.g. post-review). */
   handlers?: Map<string, PhaseTypeHandler>;
+  /**
+   * Extra template context for one phase's prompt, given the model that phase
+   * will run on (its resolved model, else the run's default). Lets the app
+   * tell a prompt facts that depend on the runtime the model selects — e.g.
+   * who publishes the phase's handoff notes. Absent → no extra context.
+   */
+  promptContextFor?: (model: string | undefined) => Partial<TemplateContext>;
 }

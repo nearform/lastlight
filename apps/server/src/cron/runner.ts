@@ -246,7 +246,7 @@ export function makeCronRunner(deps: CronRunnerDeps): WorkflowRunner {
 /**
  * The fire itself — discovery + fan-out, or a plain per-repo fan-out.
  *
- * Lifted verbatim from the closure that lived in `src/index.ts`, including the
+ * Lifted verbatim from the closure that lived in `src/server.ts`, including the
  * per-repo narrowing a discovery cron has to do for itself (it bypasses
  * `dispatchCronWorkflow`, which does its own).
  */

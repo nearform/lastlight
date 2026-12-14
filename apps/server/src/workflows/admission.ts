@@ -33,8 +33,10 @@
 import { makeOpSerializer } from "../state/client.js";
 import type { StateDb } from "../state/db.js";
 import type { WorkflowRun } from "../state/workflow-run-store.js";
-import { resumeSimpleRun, type ResumeOptions } from "./resume.js";
+import { resumeSimpleRun, resumeTransports, type ResumeOptions } from "./resume.js";
+import { storedGitHubComment } from "../notify/transport-for.js";
 import { logger } from "../logging/logger.js";
+export { nextNotBefore } from "./usage-wait.js";
 
 const log = logger("admission");
 
@@ -58,6 +60,18 @@ export interface AdmissionDeps {
    * promote is a quota probe; the run re-queues if the ResourceQuota is full).
    */
   backpressureMode?: boolean;
+  /**
+   * The durable engine's branch (#435): an admitted `engine: 'durable'` row is
+   * handed here (start its engine run, or deliver the wake it is owed) instead
+   * of being resumed through the YAML runner. Wired at the cut-over, together
+   * with `registerRunEngine("durable")`.
+   */
+  durable?: {
+    engine: string;
+    dispatch(run: WorkflowRun): Promise<void>;
+    /** The durable reconciler and gate-timeout sweep, run before each sweep's admit pass. */
+    sweep?(): Promise<void>;
+  };
 }
 
 export interface AdmissionController {
@@ -108,8 +122,11 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
     for (;;) {
       if ((await db.runs.countRunning()) >= cap) break;
       const queued = await db.runs.listQueued();
-      if (queued.length === 0) break;
-      const next = queued[0];
+      // A run waiting out a usage-limit reset (#497 `notBefore`) stays queued
+      // without blocking the runs behind it. ISO strings compare in time order.
+      const nowIso = new Date().toISOString();
+      const next = queued.find((r) => !r.notBefore || r.notBefore <= nowIso);
+      if (!next) break;
       const changes = await db.runs.admitRun(next.id);
       if (changes !== 1) {
         // CAS lost — another admitter won this row; re-check from scratch.
@@ -125,7 +142,7 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
         retractQueuedAck(admitted, resumeOpts).catch((err: unknown) => {
           log.warn("Failed to retract queued ack", { runId: admitted.id, err });
         });
-        dispatchAdmitted(admitted, resumeOpts);
+        dispatchAdmitted(admitted, resumeOpts, deps.durable);
       }
       // Backpressure mode: promote ONE probe per invocation. In app-count mode,
       // keep filling up to `cap` (the old behavior).
@@ -135,6 +152,9 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
 
   async function sweep(): Promise<void> {
     await expireStaleRuns(db, maxQueueWaitMs, resumeOpts);
+    if (deps.durable?.sweep) {
+      await deps.durable.sweep().catch((err: unknown) => log.error("durable sweep failed", { err }));
+    }
     await admitNext();
   }
 
@@ -158,7 +178,19 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
 }
 
 /** Fire-and-forget: resume a newly admitted run. */
-function dispatchAdmitted(run: WorkflowRun, resumeOpts: ResumeOptions): void {
+function dispatchAdmitted(run: WorkflowRun, resumeOpts: ResumeOptions, durable?: AdmissionDeps["durable"]): void {
+  if (run.engine != null) {
+    if (durable && run.engine === durable.engine) {
+      durable.dispatch(run).catch((err: unknown) => {
+        log.error("durable dispatch failed", { runId: run.id, err });
+      });
+    } else {
+      // Unreachable while ownership and dispatch are registered together; a
+      // YAML resume of a durable row would run it as the wrong engine.
+      log.error("admitted a run whose engine has no dispatch; leaving it", { runId: run.id, engine: run.engine });
+    }
+    return;
+  }
   resumeSimpleRun(run, resumeOpts).catch((err: unknown) => {
     log.error("resumeSimpleRun failed", { runId: run.id, err });
   });
@@ -173,11 +205,19 @@ async function expireStaleRuns(
   const queued = await db.runs.listQueued();
   const now = Date.now();
   for (const run of queued) {
+    // A prioritised run is resuming work it already started (a gate decision,
+    // a durable capacity park — #435). Dropping it would discard that work, so
+    // it waits as long as it takes.
+    if ((run.admitPriority ?? 0) > 0) continue;
     // The enqueue clock, not the run's start — split in #519 so a requeue no
     // longer rewrites `startedAt`. Falls back to `startedAt` for rows predating
-    // `enqueuedAt`, which is exactly the pre-split behaviour.
-    const enqueuedAt = Date.parse(run.enqueuedAt ?? run.startedAt);
-    if (now - enqueuedAt > maxQueueWaitMs) {
+    // `enqueuedAt`, which is exactly the pre-split behaviour. A run that may
+    // not be admitted before `notBefore` (#497) starts its wait from there.
+    const waitFrom = Math.max(
+      Date.parse(run.enqueuedAt ?? run.startedAt),
+      run.notBefore ? Date.parse(run.notBefore) || 0 : 0,
+    );
+    if (now - waitFrom > maxQueueWaitMs) {
       const reason = "dropped from queue after waiting too long";
       const changed = await db.runs.expireQueued(run.id, reason);
       if (changed === 1) {
@@ -215,9 +255,7 @@ function queuedAckCommentId(run: WorkflowRun): number | undefined {
 async function retractQueuedAck(run: WorkflowRun, resumeOpts: ResumeOptions): Promise<void> {
   const commentId = queuedAckCommentId(run);
   if (commentId === undefined) return;
-  const { github } = resumeOpts;
-  if (!github || !run.owner || !run.repo) return;
-  await github.deleteComment(run.owner, run.repo, commentId);
+  await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.remove();
 }
 
 /**
@@ -226,7 +264,8 @@ async function retractQueuedAck(run: WorkflowRun, resumeOpts: ResumeOptions): Pr
  * gap, not a data hazard.
  *
  * **Slack** runs get a thread reply: a Slack run is a human explicitly asking
- * for work, so an "it didn't run" message is useful.
+ * for work, so an "it didn't run" message is useful. Any enqueue ack it left on
+ * GitHub is rewritten too, as below.
  *
  * **GitHub** runs get no NEW comment — these are mostly automated dependency-PR
  * / review webhooks, and a fresh "dropped from queue" comment on every TTL
@@ -243,21 +282,23 @@ async function postExpiryAck(
 ): Promise<void> {
   const msg = `Workflow \`${run.workflowName}\` was ${reason}.`;
 
-  // Slack-originated run: use slackPoster (channel/thread stored in context).
-  if (run.triggerId.startsWith("slack:")) {
-    const stored = (run.context || {}) as Record<string, unknown>;
-    const channelId = stored.channelId as string | undefined;
-    const threadId = stored.threadId as string | undefined;
-    if (resumeOpts.slackPoster && channelId && threadId) {
-      await resumeOpts.slackPoster(channelId, threadId, msg);
+  // A queued notice we left is now false, whatever the trigger: rewrite it in
+  // place. (A slack: run queued while Slack was unconfigured left one on
+  // GitHub.) A failed edit is logged here so it can't stop the Slack message.
+  const commentId = queuedAckCommentId(run);
+  if (commentId !== undefined) {
+    try {
+      await storedGitHubComment(resumeOpts.github, run.owner, run.repo, commentId)?.edit(msg);
+    } catch (err: unknown) {
+      log.warn("Failed to rewrite the queued notice", { runId: run.id, commentId, err });
     }
-    return;
   }
 
-  // GitHub-originated run: rewrite the stale ack if we left one, else stay quiet.
-  const commentId = queuedAckCommentId(run);
-  if (commentId === undefined) return;
-  const { github } = resumeOpts;
-  if (!github || !run.owner || !run.repo) return;
-  await github.updateComment(run.owner, run.repo, commentId, msg);
+  // Slack-originated run: also a new message in its stored thread. Keyed on
+  // the trigger, so a slack: run whose thread wasn't stored adds nothing, even
+  // where its plain messages fell back to a GitHub issue.
+  if (run.triggerId.startsWith("slack:")) {
+    const poster = resumeTransports(run, resumeOpts, log).plain;
+    if (poster?.slack) await poster.post(msg);
+  }
 }

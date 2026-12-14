@@ -204,7 +204,7 @@ describe("SlackConnector webhook receiver", () => {
       await deliver(reply);
       await settle();
       expect(events.map((e) => e.body)).toEqual(["any open issues?", "Ok, thanks!"]);
-      expect(events[1].raw.threadId).toBe("10.1");
+      expect(events[1].raw).toMatchObject({ threadId: "10.1" });
     });
 
     it("handles a channel mention once, though Slack delivers it as message AND app_mention", async () => {

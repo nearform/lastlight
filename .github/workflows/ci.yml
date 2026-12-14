@@ -55,8 +55,8 @@ jobs:
           restore-keys: |
             turbo-${{ runner.os }}-
 
-      - name: Typecheck, test, build
-        run: pnpm turbo run typecheck test build
+      - name: Lint, typecheck, test, build
+        run: pnpm turbo run lint typecheck test build
 
   # The state suite a second time, over a REAL Postgres server — the one thing
   # the default job cannot cover. Its PGlite leg proves the dialect but parses
@@ -109,3 +109,62 @@ jobs:
           PG_INTEGRATION: "1"
           PG_TEST_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: pnpm --filter lastlight-core exec vitest run tests/state/db.pg-server.test.ts
+
+      # The durable engine (#435) on the third leg: OpenWorkflow against a real
+      # server, where the database clock is not this process's clock.
+      - name: Durable engine against real Postgres
+        env:
+          PG_INTEGRATION: "1"
+          PG_TEST_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: pnpm --filter lastlight-core exec vitest run tests/workflows/durable/engine.test.ts tests/workflows/durable/engine.conformance.test.ts
+
+      # The S3 BlobStore adapter against a real S3-compatible server. SeaweedFS
+      # rather than MinIO: MinIO no longer publishes pullable images. Started
+      # here, not as a `services:` container, because it needs a command
+      # (`server -s3`) and service containers cannot take one. No credentials
+      # configured on the server = it accepts any.
+      - name: Start an S3-compatible server
+        run: |
+          docker run -d --name s3 -p 127.0.0.1:8333:8333 chrislusf/seaweedfs:latest server -s3 -dir=/data
+          for i in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:8333/ && exit 0; sleep 1; done
+          docker logs s3; exit 1
+
+      - name: BlobStore conformance against S3
+        env:
+          S3_INTEGRATION: "1"
+          S3_TEST_ENDPOINT: http://127.0.0.1:8333
+          LASTLIGHT_BLOB_S3_ACCESS_KEY_ID: ci
+          LASTLIGHT_BLOB_S3_SECRET_ACCESS_KEY: ci
+        run: pnpm --filter lastlight-core exec vitest run tests/storage/s3-blob-store.integration.test.ts
+
+  # The end-to-end suite: the real server booted in-process (webhook → router →
+  # dispatch → workflow runner → agentic-pi on `--sandbox none`) against an
+  # in-process fake GitHub, a local bare git remote and SCRIPTED models — no
+  # model spend, no network. Its own job so its server boots never slow the
+  # default gate. See apps/server/tests/e2e/harness.ts.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          check-latest: true
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Same reason as pg-integration: workspace deps (agentic-pi's `testing`
+      # export, lastlight-shared's `test-support`, …) resolve through `dist/`.
+      - name: Build workspace dependencies
+        run: pnpm turbo run build --filter="lastlight-core^..." --filter=lastlight-code-facts
+
+      - name: End-to-end scenarios
+        run: pnpm --filter lastlight-core test:e2e

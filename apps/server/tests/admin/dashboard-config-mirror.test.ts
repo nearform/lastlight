@@ -25,7 +25,7 @@ import {
 } from "lastlight-shared/config-types";
 // The COMPLETE review block (durations included) is derived from config/default.yaml by core (#385).
 import { defaultReviewConfig } from "#src/config/config.js";
-import type { RepoMergedConfig } from "lastlight-shared/repo-config-schema";
+import type { RepoConfigSources, RepoMergedConfig } from "lastlight-shared/repo-config-schema";
 
 const DASHBOARD = join(import.meta.dirname, "../../dashboard/src");
 
@@ -46,6 +46,21 @@ const BLOCKS: Record<keyof RepoMergedConfig, true> = {
   dependencies: true,
   review: true,
   notifications: true,
+  gate: true,
+  services: true,
+};
+
+/** The blocks that carry per-leaf provenance — every one but `services`, which is always the repo's. */
+const SOURCED: Record<keyof RepoConfigSources, true> = {
+  models: true,
+  variants: true,
+  disabled: true,
+  approval: true,
+  fix: true,
+  dependencies: true,
+  review: true,
+  notifications: true,
+  gate: true,
 };
 
 describe("dashboard's per-repo config mirror", () => {
@@ -64,6 +79,8 @@ describe("dashboard's per-repo config mirror", () => {
 
     for (const block of Object.keys(BLOCKS)) {
       expect(merged, `RepoMergedConfig is missing "${block}"`).toContain(`${block}:`);
+    }
+    for (const block of Object.keys(SOURCED)) {
       expect(sources, `RepoConfigSources is missing "${block}"`).toContain(`${block}:`);
     }
   });

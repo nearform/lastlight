@@ -5,6 +5,7 @@ import type { ModelConfig, VariantConfig } from "../config/config.js";
 import { runWorkflow, type ApprovalGateConfig, type RunnerCallbacks } from "./runner.js";
 import { getWorkflow } from "./loader.js";
 import {
+  enabledGatesFrom,
   resolveRunBranch,
   restoreRepoRunConfig,
   workflowScopedTaskId,
@@ -17,13 +18,17 @@ import { harvestFixMarkers } from "../engine/fix-harvest.js";
 import { harvestReviewTriage } from "../engine/review-triage.js";
 import {
   ProgressNotifier,
-  GitHubTransport,
   buildProgressModel,
   runDashboardUrl,
   type NotifierState,
 } from "../notify/index.js";
+import { runSubject } from "../notify/run-subject.js";
+import { transportFor, type SubjectTransports } from "../notify/transport-for.js";
+import type { LoggerPort } from "lastlight-workflow-engine";
+import type { SlackConnector, SessionManager } from "../connectors/index.js";
 import { logger } from "../logging/logger.js";
 import { logPhaseEnd, logPhaseStart } from "../logging/phase-log.js";
+import { isNotesDir } from "../engine/claude-code/publish-notes.js";
 
 const log = logger("resume");
 
@@ -35,8 +40,10 @@ export interface ResumeOptions {
   variants?: VariantConfig;
   approvalConfig?: ApprovalGateConfig;
   bootstrapLabel?: string;
-  /** Post a message to a Slack channel/thread. Used to resume Slack-originated workflows. */
-  slackPoster?: (channelId: string, threadId: string, msg: string) => Promise<void>;
+  /** Delivers a resumed Slack run's messages to its thread (see `notify/transport-for.ts`). */
+  slackConnector?: SlackConnector | null;
+  /** Records a resumed Slack run's messages into its thread's conversation. */
+  sessionManager?: SessionManager;
   /** Public base URL of the admin dashboard — for the checklist's live-run link. */
   publicUrl?: string;
 }
@@ -109,41 +116,37 @@ async function refetchIssue(
 }
 
 /**
- * Build the standard postComment callback for a resumed workflow. Comments
- * land on the originating GitHub issue so the maintainer sees the resume
- * progress alongside the original run.
+ * Where a picked-back-up run's output goes (a restart or approval resume, or
+ * the admission queue): `transportFor` on its resume rules, from the run row
+ * and the channel/thread its first dispatch stored. `where` overrides the
+ * row's owner/repo (resume derives them from the trigger id).
  */
-function makeCallbacks(
-  github: GitHubClient | null,
-  owner: string,
-  repo: string,
-  issueNumber: number | undefined,
-  workflowName: string,
-  db: StateDb,
-  runId: string,
-): RunnerCallbacks {
-  return {
-    postComment: github && issueNumber
-      ? async (msg: string) => {
-          try {
-            await github.postComment(owner, repo, issueNumber, msg);
-          } catch (err: unknown) {
-            log.warn("Failed to post comment", { err });
-          }
-        }
-      : undefined,
-    onPhaseStart: async (phase) => logPhaseStart(log, workflowName, phase),
-    onPhaseEnd: async (phase, result) => {
-      logPhaseEnd(log, workflowName, phase, result);
-      // The marker harvest has to be wired on the RESUME paths too, not only on
-      // the fresh dispatch in `index.ts`. A fix run that paused for an approval
-      // gate or was picked back up after a harness restart completes its
-      // `diagnose`/`fix` phases HERE — harvesting only in `index.ts` would lose
-      // every marker on exactly the runs whose attempt counter matters most.
-      await harvestFixMarkers(db, runId, workflowName, phase, result.output);
-      await harvestReviewTriage(db, runId, phase, result.output);
+export function resumeTransports(
+  run: WorkflowRun,
+  opts: ResumeOptions,
+  log: LoggerPort,
+  where: { owner?: string; repo?: string } = {},
+): SubjectTransports {
+  const stored = (run.context || {}) as Record<string, unknown>;
+  return transportFor(
+    runSubject({
+      owner: where.owner ?? run.owner,
+      repo: where.repo ?? run.repo,
+      issueNumber: run.issueNumber,
+      triggerId: run.triggerId,
+      channelId: stored.channelId,
+      threadId: stored.threadId,
+    }),
+    {
+      github: opts.github,
+      slackConnector: opts.slackConnector ?? null,
+      db: opts.db,
+      sessionManager: opts.sessionManager,
+      feedbackEnabled: false,
     },
-  };
+    { workflowName: run.workflowName, runId: () => run.id, log },
+    "resume",
+  );
 }
 
 /** A JSON-decoded `Record<string, string>` off a run row, or undefined. */
@@ -192,6 +195,18 @@ interface ResumedRunConfig {
  * persisted, which is byte-identical to the pre-issue-#180 resume path.
  */
 async function resumedRunConfig(run: WorkflowRun, opts: ResumeOptions): Promise<ResumedRunConfig> {
+  const resumed = await resumedRunConfigWithoutStageGates(run, opts);
+  // An autonomous dispatch adds its stage's gates (`_autonomyGates`, stored on
+  // the run context) on top of the base ⊕ repo map (`simple.ts`). Neither the
+  // operator's map nor the restored repo layer carries them, so re-apply them
+  // here, add-only, or a resumed autonomous build (approval resume, admission,
+  // retry, boot recovery) runs straight through its remaining stage gates.
+  const stageGates = enabledGatesFrom((run.context as Record<string, unknown> | undefined)?._autonomyGates);
+  if (Object.keys(stageGates).length === 0) return resumed;
+  return { ...resumed, approval: { ...(resumed.approval ?? {}), ...stageGates } };
+}
+
+async function resumedRunConfigWithoutStageGates(run: WorkflowRun, opts: ResumeOptions): Promise<ResumedRunConfig> {
   const stored = (run.context || {}) as Record<string, unknown>;
   const models = (storedStringMap(stored.models) as ModelConfig | undefined) ?? opts.models;
   const variants = (storedStringMap(stored.variants) as VariantConfig | undefined) ?? opts.variants;
@@ -284,7 +299,7 @@ export function restoredDispatchContext(stored: Record<string, unknown>): Record
  *
  * Two callers, same machinery:
  *  - `resumeOrphanedWorkflows` — boot recovery of `running` runs after a crash.
- *  - the admin/CLI **retry** path (`config.retryWorkflow` in `src/index.ts`) —
+ *  - the admin/CLI **retry** path (`config.retryWorkflow` in `src/server.ts`) —
  *    a user retrying a `failed` run. The failed phase's ledger row is
  *    `success=0`, so it re-runs while already-succeeded phases skip; context is
  *    reconstructed here from the stored `run.context` + `run.scratch`, which is
@@ -300,8 +315,11 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
   // retry): a run another engine owns is never re-run here — see
   // KNOWN_RUN_ENGINES. The store's lifecycle predicates already keep such a
   // row out of those paths; this catches a caller holding a stale row.
-  if (!isOwnedRun(run)) {
-    log.warn("Skipping — run is owned by another workflow engine", {
+  // Owned is not enough: a durable row (#435) is owned once its engine is
+  // registered, and its recovery is the durable bridge's (admission dispatch
+  // + its reconciler), never a YAML re-run.
+  if (!isOwnedRun(run) || run.engine != null) {
+    log.warn("Skipping — run is not a YAML-engine run", {
       runId: run.id,
       workflowName: run.workflowName,
       engine: run.engine,
@@ -388,6 +406,9 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     // externalizing (and linking docs to the dashboard) instead of silently
     // reverting to committing them on the branch.
     externalizeArtifacts: opts.config.buildAssets === "server",
+    // The agent publishes its own notes unless they are externalized; a
+    // claude-code phase also skips it (runner `promptContextFor`).
+    skipAgentPublish: opts.config.buildAssets === "server",
     publicUrl: opts.publicUrl,
     bootstrapLabel: opts.bootstrapLabel || "lastlight:bootstrap",
     contextSnapshot: "",
@@ -409,80 +430,53 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     currentPhase: run.currentPhase,
   });
 
-  // For Slack-originated runs, post progress to the Slack thread instead
-  // of GitHub. The channelId/threadId were stored in context by the
-  // original dispatch.
-  let slackCallbacks: RunnerCallbacks | null = null;
-  if (isSlack && opts.slackPoster) {
-    const ch = stored.channelId as string | undefined;
-    const th = stored.threadId as string | undefined;
-    if (ch && th) {
-      const poster = opts.slackPoster;
-      slackCallbacks = {
-        postComment: async (msg: string) => {
-          try { await poster(ch, th, msg); }
-          catch (err: unknown) {
-            log.warn("Failed to post to Slack thread", { err });
-          }
-        },
-        onPhaseStart: async (phase) => logPhaseStart(log, run.workflowName, phase),
-        onPhaseEnd: async (phase, result) => {
-          logPhaseEnd(log, run.workflowName, phase, result);
-          await harvestFixMarkers(opts.db, run.id, run.workflowName, phase, result.output);
-          await harvestReviewTriage(opts.db, run.id, phase, result.output);
-        },
-      };
-    }
-  }
+  // Where this resumed run's output goes: the same resolver as a fresh
+  // dispatch, on its resume rules (see `notify/transport-for.ts`) — a Slack
+  // run's thread (from the channel/thread the original dispatch stored), else
+  // the GitHub issue.
+  const transports = resumeTransports(run, opts, log, { owner, repo });
 
-  let callbacks: RunnerCallbacks =
-    slackCallbacks ||
-    makeCallbacks(opts.github, owner, repo, issueNumber, run.workflowName, opts.db, run.id);
+  let callbacks: RunnerCallbacks = {
+    postComment: transports.plain?.post,
+    onPhaseStart: async (phase) => logPhaseStart(log, run.workflowName, phase),
+    onPhaseEnd: async (phase, result) => {
+      logPhaseEnd(log, run.workflowName, phase, result);
+      // The marker harvest has to be wired on the RESUME paths too, not only on
+      // the fresh dispatch. A fix run that paused for an approval gate or was
+      // picked back up after a harness restart completes its `diagnose`/`fix`
+      // phases HERE — harvesting only on dispatch would lose every marker on
+      // exactly the runs whose attempt counter matters most.
+      await harvestFixMarkers(opts.db, run.id, run.workflowName, phase, result.output);
+      await harvestReviewTriage(opts.db, run.id, phase, result.output);
+    },
+  };
 
-  // Re-attach the in-place checklist on GitHub boot-recovery so a run that was
-  // mid-flight when the harness died keeps editing its original status comment
-  // instead of posting a fresh one. The stored comment id lives in
-  // scratch.notifier; completed phases are re-seeded from phase_history.
-  // (The Slack boot-recovery path only has a post function here — no
-  // chat.update — so it stays on legacy comments.)
-  if (!slackCallbacks && definition.status_checklist && opts.github && issueNumber) {
+  // Re-attach the in-place checklist so a run that was mid-flight when the
+  // harness died keeps editing its original status comment instead of posting
+  // a fresh one. The stored comment id lives in scratch.notifier; completed
+  // phases are re-seeded from phase_history. (On resume only a GitHub checklist
+  // re-attaches — see the resume rules in `transport-for.ts`.)
+  if (definition.status_checklist) {
     try {
       const saved = ((run.scratch?.notifier) ?? {}) as NotifierState;
-      const github = opts.github;
-      // Fire-and-forget from the transport's synchronous `save` hook — see the
-      // twin in index.ts. A lost handle only costs a fresh status comment.
-      const persist = (patch: Partial<NotifierState>) => {
-        void (async () => {
-          const cur = (((await opts.db.runs.getRun(run.id))?.scratch?.notifier) ??
-            {}) as NotifierState;
-          await opts.db.runs.mergeScratch(run.id, { notifier: { ...cur, ...patch } });
-        })().catch((err: unknown) => {
-          log.warn("Failed to persist notifier handle", { runId: run.id, err });
-        });
-      };
-      const transport = new GitHubTransport({
-        github,
-        owner,
-        repo,
-        issueNumber,
-        commentId: saved.githubCommentId,
-        save: (id) => persist({ githubCommentId: id }),
-      });
-      const notifier = new ProgressNotifier([transport]);
-      const completed = new Set(run.phaseHistory.map((h) => h.phase));
-      await notifier.start(
-        buildProgressModel(definition, {
-          workflowName: run.workflowName,
-          number: issueNumber,
-          issueTitle: issue.title,
-          owner,
-          repo,
-          branch,
-          completed,
-          runUrl: runDashboardUrl(opts.publicUrl, run.id, run.workflowName),
-        }),
-      );
-      callbacks = { ...callbacks, reporter: notifier };
+      const list = transports.checklist(run.id, saved);
+      if (list.length > 0) {
+        const notifier = new ProgressNotifier(list);
+        const completed = new Set(run.phaseHistory.map((h) => h.phase));
+        await notifier.start(
+          buildProgressModel(definition, {
+            workflowName: run.workflowName,
+            number: issueNumber,
+            issueTitle: issue.title,
+            owner,
+            repo,
+            branch,
+            completed,
+            runUrl: runDashboardUrl(opts.publicUrl, run.id, run.workflowName),
+          }),
+        );
+        callbacks = { ...callbacks, reporter: notifier };
+      }
     } catch (err: unknown) {
       log.warn("Notifier setup failed", { err });
     }
@@ -500,7 +494,9 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
         buildAssetsKey: { owner, repo, issueKey: issueDir.replace(/^(\.\.\/)?\.lastlight\//, "") },
         buildAssetsRelocated: issueDir.startsWith("../"),
       }
-    : opts.config;
+    : isNotesDir(issueDir)
+      ? { ...opts.config, notesDir: issueDir }
+      : opts.config;
 
   try {
     const result = await runWorkflow(
@@ -531,8 +527,12 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     } else if (result.backpressure) {
       // Same backpressure requeue as the fresh-dispatch path: a promoted run
       // that re-hits the quota goes back to `queued` for the next admission tick.
-      await opts.db.runs.requeueRunning(run.id);
-      log.info("Requeued — cluster at capacity", { workflowName: run.workflowName, runId: run.id });
+      await opts.db.runs.requeueRunning(run.id, result.notBefore ? { notBefore: result.notBefore } : {});
+      log.info(result.notBefore ? "Requeued — waiting for the usage limit to reset" : "Requeued — cluster at capacity", {
+        workflowName: run.workflowName,
+        runId: run.id,
+        ...(result.notBefore ? { notBefore: result.notBefore } : {}),
+      });
     } else {
       await opts.db.runs.finishRun(run.id, "failed", {
         error: result.phases.find((p) => !p.success)?.error || "workflow failed during resume",
@@ -573,7 +573,7 @@ async function restoreGateStrandedRuns(db: StateDb): Promise<void> {
     let restored = 0;
     for (const approval of await db.approvals.listPending()) {
       const run = await db.runs.getRun(approval.workflowRunId);
-      if (run?.status !== "succeeded" || run.currentPhase !== "waiting_approval") continue;
+      if (run?.status !== "succeeded" || run.currentPhase !== "waiting_approval" || run.engine != null) continue;
       const changed = await db.runs.restorePaused(run.id);
       if (changed > 0) {
         restored += changed;
@@ -628,7 +628,16 @@ export async function resumeOrphanedWorkflows(opts: ResumeOptions): Promise<void
     log.info("Refreshed queue clock for queued orphan(s) — admission will promote them", { requeued });
   }
 
-  const orphans = active.filter((r) => r.status === "running");
+  // A running durable row (#435) is not an orphan to re-run: its engine run
+  // is re-claimed by the engine's worker once the lease lapses, and the
+  // durable bridge's reconciler (admission's sweep) heals the row — a missing
+  // engine run, an undelivered wake, a finish nobody recorded. Its queued
+  // rows took the clock refresh above like any other.
+  const durableRunning = active.filter((r) => r.status === "running" && r.engine != null);
+  if (durableRunning.length > 0) {
+    log.info("Leaving running durable run(s) to the durable reconciler", { count: durableRunning.length });
+  }
+  const orphans = active.filter((r) => r.status === "running" && r.engine == null);
 
   if (orphans.length === 0) {
     log.info("No orphaned running workflow runs to recover");

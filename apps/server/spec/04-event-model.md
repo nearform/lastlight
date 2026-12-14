@@ -193,7 +193,7 @@ artifact must fetch it via the platform API separately.
 
 `reply()` is fire-and-forget — GitHub's variant silently no-ops if
 `replyFn` or issue context is missing; Slack's is wrapped in `.catch()`
-at the call site (`src/index.ts:994`). A re-implementation that wants
+at the call site (`src/server.ts:994`). A re-implementation that wants
 to surface delivery failures must thread errors through explicitly.
 
 Being a closure on the envelope is what makes it **decoratable**: the dispatcher
@@ -222,9 +222,9 @@ raw: {
 ```
 
 Downstream code reads `raw` rarely — the harness pulls `raw.comment?.id`
-to react to a triggering GitHub comment (`src/index.ts:942`), and the
+to react to a triggering GitHub comment (`src/server.ts:942`), and the
 chat skill pulls session ids out of Slack's `raw` for thread-resumption
-after a harness restart (`src/index.ts:192–194`). The router itself
+after a harness restart (`src/server.ts:192–194`). The router itself
 never inspects `raw` — all routing decisions use top-level fields.
 
 ## Invariants
@@ -282,7 +282,7 @@ never inspects `raw` — all routing decisions use top-level fields.
 | GitHub normalizer | `src/connectors/github-webhook.ts:157–260` |
 | Slack / messaging normalizer | `src/connectors/messaging/base.ts:47–121` |
 | Router consumer | `src/engine/router.ts` |
-| Harness consumer | `src/index.ts:560–1124` |
+| Harness consumer | `src/server.ts:560–1124` |
 | Test factory | `src/engine/router.test.ts:24–38` |
 
 ## Rebuild notes

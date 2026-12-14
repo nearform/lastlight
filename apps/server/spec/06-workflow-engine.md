@@ -376,7 +376,7 @@ extend when a deployment needs a step the engine should not know about.
   all under one whole-phase deadline (`timeout_seconds`, from
   `surveyUnitsTimeoutSeconds`). Each reply is written back to the workspace for
   `units-ingest`; replies are cached under
-  `<stateDir>/unit-survey-cache/<owner>/<repo>/`. The phase writes one virtual
+  the BlobStore's `cache/unit-survey/<owner>/<repo>/` (`<stateDir>/blobs/…` by default). The phase writes one virtual
   transcript (so it reads like an agent session in the dashboard) and, unlike
   `post-review`, an `executions` row with its cost. It **succeeds on every path
   inside the phase** — no units, every call failing, the deadline — because
@@ -1092,13 +1092,15 @@ at an approval gate stays `paused` — the runner reports a gate stop as
 
 Both exits resolve the enqueue ack, so it never lingers as a stale promise:
 
-- **Admitted** → `retractQueuedAck` **deletes** the ack comment. It has been
-  honoured, and whatever the run itself posts is now the real answer.
-- **TTL-expired** → `postExpiryAck` **rewrites the ack in place** to the drop
-  notice. Editing adds nothing to the thread and GitHub does not notify
+- **Admitted** → `retractQueuedAck` **deletes** the ack comment by its stored
+  GitHub comment id (`storedGitHubComment`, `src/notify/transport-for.ts`). It
+  has been honoured, and whatever the run itself posts is now the real answer.
+- **TTL-expired** → `postExpiryAck` **rewrites the ack in place** (by the same
+  stored id) to the drop notice. Editing adds nothing to the thread and GitHub does not notify
   watchers on edits, so this does not reintroduce the comment flood that made
   expiry silent on GitHub in the first place. A **Slack**-originated run
-  instead gets a normal thread reply (a human explicitly asked for the work);
+  also gets a normal thread reply (a human explicitly asked for the work), if
+  a thread was stored, and any GitHub ack it left is rewritten as above;
   a GitHub run that left no ack stays silent, its drop visible only in the
   dashboard and `lastlight workflow list`.
 
@@ -1448,7 +1450,7 @@ the database stays app-side, behind a port.
 | Until-condition evaluator | `packages/workflow-engine/src/core/loop-eval.ts` |
 | Template engine | `packages/workflow-engine/src/core/templates.ts` |
 | Resume + orphan recovery | `src/workflows/resume.ts` |
-| Terminal-transition stage observer (the pipeline's `on_success` / `on_failure` labels) | `src/engine/stage-observer.ts`, `src/engine/stage-advance.ts`, installed in `src/index.ts` |
+| Terminal-transition stage observer (the pipeline's `on_success` / `on_failure` labels) | `src/engine/stage-observer.ts`, `src/engine/stage-advance.ts`, installed in `src/server.ts` |
 | Concurrency cap + admission | `src/workflows/admission.ts` (cap enforced in `simple.ts`) |
 | Per-repo layer: dispatch-time resolve, persist, restore | `src/workflows/simple.ts` (`resolveRepoRunConfig`, `repoConfigRunRecord`, `restoreRepoRunConfig`) |
 | Per-run asset resolver | `createAssetResolver` / `makeLayer` / `getAssetLayers` in `packages/shared/src/workflow-loader.ts`, wired in `runner.ts` |

@@ -1,12 +1,12 @@
 {
   "name": "lastlight-shared",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/nearform/lastlight.git",
     "directory": "packages/shared"
   },
-  "description": "Light modules shared by the Last Light CLI and lastlight-core — providers, oauth, overlay bootstrap/assets, core-pin, the workflow loader, and the config types it needs. No heavy runtime deps.",
+  "description": "Light modules shared by the Last Light CLI and lastlight-core \u2014 providers, oauth, overlay bootstrap/assets, core-pin, the workflow loader, and the config types it needs. No heavy runtime deps.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -55,6 +55,10 @@
       "types": "./dist/database-url.d.ts",
       "import": "./dist/database-url.js"
     },
+    "./test-support": {
+      "types": "./dist/test-support/index.d.ts",
+      "import": "./dist/test-support/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -62,7 +66,7 @@
   ],
   "license": "MIT",
   "engines": {
-    "node": ">=22.12"
+    "node": ">=22.19"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -70,7 +74,7 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",
-    "@earendil-works/pi-ai": "^1.6.1",
+    "@earendil-works/pi-ai": "^1.8.0",
     "lastlight-workflow-engine": "workspace:*",
     "chalk": "^6.0.1",
     "yaml": "^2.9.1"

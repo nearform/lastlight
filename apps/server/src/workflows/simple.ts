@@ -64,6 +64,7 @@ import {
   isPrFixShaped,
 } from "./target-policy.js";
 import { logger } from "../logging/logger.js";
+import { isNotesDir } from "../engine/claude-code/publish-notes.js";
 
 const repoConfigLog = logger("repo-config");
 const simpleLog = logger("simple");
@@ -79,7 +80,7 @@ const workflowLog = logger("workflow");
  * frozen for the duration of ONE run.
  *
  * Resolved once at the dispatch choke point (`resolveRepoRunConfig`, driven from
- * `dispatchWorkflow` in src/index.ts) and then carried explicitly through the
+ * `dispatchWorkflow` in src/server.ts) and then carried explicitly through the
  * run — never installed into a module global. Up to `concurrency.maxWorkflows`
  * runs plus a cron fan-out across every managed repo are in flight at once, so a
  * global would race and hand repo B's model override to repo A's run.
@@ -192,7 +193,7 @@ export function soleRepoInContext(context: { repo?: unknown; repos?: unknown }):
 /**
  * Resolve a dispatch's per-repository config layer (issue #180).
  *
- * Called from the `dispatchWorkflow` choke point in `src/index.ts`, right beside
+ * Called from the `dispatchWorkflow` choke point in `src/server.ts`, right beside
  * the unmanaged-repo guard, so every trigger path — webhook, router, cron, the
  * direct `/api/run` + `/api/build` triggers, approval resume — gets the same
  * answer from one place.
@@ -888,7 +889,7 @@ export function artifactIssueDir(
  * operator asked for, and dropping it lets the base map answer instead. See the
  * union in `runWorkflow`.
  */
-function enabledGatesFrom(raw: unknown): Record<string, boolean> {
+export function enabledGatesFrom(raw: unknown): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
   for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
@@ -1129,7 +1130,7 @@ export async function runSimpleWorkflow(
   bootstrapLabel = "lastlight:bootstrap",
   variants?: VariantConfig,
   concurrency?: { maxWorkflows: number; maxQueueWaitMs: number },
-): Promise<WorkflowResult & { backpressure?: boolean }> {
+): Promise<WorkflowResult & { backpressure?: boolean; notBefore?: string }> {
   // The run this dispatch holds live (`./live-runs.ts`), from before its row is
   // created or reused until this function returns — so a duplicate trigger in
   // ANY part of that window (the start hooks, the scheduler, the wrap-up) meets
@@ -1161,7 +1162,7 @@ async function runSimpleWorkflowBody(
   bootstrapLabel: string,
   variants: VariantConfig | undefined,
   concurrency: { maxWorkflows: number; maxQueueWaitMs: number } | undefined,
-): Promise<WorkflowResult & { backpressure?: boolean }> {
+): Promise<WorkflowResult & { backpressure?: boolean; notBefore?: string }> {
   // Kill switch — the BACKSTOP copy.
   //
   // The switch is read twice above this line, and has to be: `dispatch` reads
@@ -1512,7 +1513,7 @@ async function runSimpleWorkflowBody(
   // rather than instructions. The trigger metadata (sender, branch, issue
   // ref) sits outside the wrappers so identity is established out-of-band.
   //
-  // For build/pr-fix/explore workflows the dispatch path (src/index.ts)
+  // For build/pr-fix/explore workflows the dispatch path (src/server.ts)
   // pre-fetches the real issue body + full comment thread and stitches them
   // into request.extra.combinedContext (one screening call). For everything
   // else we fall back to whatever the envelope carried.
@@ -1568,6 +1569,9 @@ async function runSimpleWorkflowBody(
     // never committed into the target repo (they're harvested to the server
     // store instead). Absent/false ⇒ repo behaviour (commit the docs).
     externalizeArtifacts: config.buildAssets === "server",
+    // The agent publishes its own notes unless they are externalized; a
+    // claude-code phase also skips it (runner `promptContextFor`).
+    skipAgentPublish: config.buildAssets === "server",
     // Dashboard base URL for the {{artifactUrl}} helper (server-mode doc links).
     publicUrl: callbacks.publicUrl,
     // Public, unauthenticated, image-only base URL for inline screenshot embeds
@@ -1649,6 +1653,8 @@ async function runSimpleWorkflowBody(
   // at `<buildAssetsDir>/<owner>/<repo>/<issueKey>/`, plus whether the docs
   // live at the workspace root (relocated) so `hostRepoDirFor` stages/harvests
   // there instead of inside the repo checkout.
+  // In repo mode, name the run's own notes dir, so a claude-code phase's notes
+  // are published from there alone (never another run's).
   const runConfig: ExecutorConfig =
     config.buildAssets === "server"
       ? {
@@ -1656,7 +1662,9 @@ async function runSimpleWorkflowBody(
           buildAssetsKey: { owner, repo, issueKey },
           buildAssetsRelocated,
         }
-      : config;
+      : isNotesDir(issueDir)
+        ? { ...config, notesDir: issueDir }
+        : config;
 
   try {
     const result = await runWorkflow(
@@ -1681,9 +1689,11 @@ async function runSimpleWorkflowBody(
     } else if (result.backpressure) {
       // k8s ResourceQuota rejected a pod-create: requeue, don't fail. The
       // AdmissionController promotes it again as capacity frees (spec/09-sandbox.md (Concurrency)).
-      await db.runs.requeueRunning(workflowId);
+      await db.runs.requeueRunning(workflowId, result.notBefore ? { notBefore: result.notBefore } : {});
       await notify(
-        `\`${workflowName}\` is waiting for cluster capacity — it'll start automatically when a slot frees.`,
+        result.notBefore
+          ? `\`${workflowName}\` hit its model's usage limit — it'll resume automatically after ${result.notBefore}.`
+          : `\`${workflowName}\` is waiting for cluster capacity — it'll start automatically when a slot frees.`,
       );
       return { success: true, queued: true, backpressure: true, phases: result.phases };
     } else if (!result.success && !result.paused) {

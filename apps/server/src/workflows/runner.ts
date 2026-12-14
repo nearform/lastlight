@@ -21,6 +21,7 @@ import {
   type AssetResolver,
 } from "./loader.js";
 import { renderTemplate, type TemplateContext } from "./templates.js";
+import { claudeCodePromptContext } from "../engine/claude-code/model-ref.js";
 import type { RunRepoConfig } from "./simple.js";
 import { gitAccessFor, isPerTargetRecreate } from "./target-policy.js";
 import { qaImageAvailable, SANDBOX_IMAGE_QA } from "../sandbox/images.js";
@@ -56,6 +57,7 @@ import { QuotaExceededError } from "../sandbox/k8s/quota.js";
 import type { ProgressReporter } from "../notify/types.js";
 import { collapseDetail } from "../notify/render.js";
 import { markRunLive } from "./live-runs.js";
+import { nextNotBefore } from "./usage-wait.js";
 
 // `isTerminated` used to live here; re-exported for API stability.
 export { isTerminated };
@@ -140,7 +142,7 @@ export function gitSandboxAccessForWorkflow(
     // PR-diff workflows (pr-review / pr-fix); harmless elsewhere.
     baseBranch,
     // A fork PR's head is fetched by `refs/pull/<N>/head` — its branch is not
-    // on origin (set at dispatch, see `src/index.ts`).
+    // on origin (set at dispatch, see `src/server.ts`).
     headFetchRef,
     runId,
     // Read-only workflows never need git history — clone at --depth 1. Only
@@ -375,7 +377,7 @@ export async function runWorkflow(
   // a parameter with a default doesn't count toward it. Existing callers are
   // unaffected — omitting it reproduces today's behaviour exactly.
   repoConfig: RunRepoConfig | undefined = undefined,
-): Promise<WorkflowResult & { backpressure?: boolean }> {
+): Promise<WorkflowResult & { backpressure?: boolean; notBefore?: string }> {
   // Every route into the runner crosses here, so this is where a run becomes
   // "live in this process" (`./live-runs.ts`) — for the whole execution, not
   // just while its row says `running`.
@@ -400,7 +402,7 @@ async function runWorkflowBody(
   workflowId: string | undefined,
   variants: VariantConfig | undefined,
   repoConfig: RunRepoConfig | undefined,
-): Promise<WorkflowResult & { backpressure?: boolean }> {
+): Promise<WorkflowResult & { backpressure?: boolean; notBefore?: string }> {
   const outputs: Record<string, unknown> = {};
   const { taskId } = ctx;
   // Slack-originated runs carry an explicit `slack:` trigger id — everything
@@ -455,7 +457,22 @@ async function runWorkflowBody(
   // without pre-merging — notably `resume.ts` when it grows the same wiring.
   const effectiveModels = repoConfig?.models ?? models;
   const effectiveVariants = repoConfig?.variants ?? variants;
-  const effectiveApproval = repoConfig?.approval ?? approvalConfig;
+  // ADD-ONLY union: a gate is on if EITHER map turns it on. The caller's map is
+  // the effective one when it comes from `simple.ts` or `resume.ts` (base ⊕
+  // repo ⊕ the autonomy stage's gates), and `repoConfig.approval` is base ⊕
+  // repo only — it never carries the stage's gates. The old
+  // `repoConfig?.approval ?? approvalConfig` therefore dropped them whenever the
+  // repo HAS a `.lastlight/` layer (with none, `repoConfig` is undefined and the
+  // `??` fell through correctly), so an autonomous build never paused at a gate
+  // the stage asked for (`autonomy.stages.build.gates.post_architect: true`).
+  // Spreading the caller's map last would be wrong the other way: a caller that
+  // did NOT pre-merge the repo layer (`runWorkflow` is in the `lastlight/evals`
+  // API) could pass `{ post_reviewer: false }` and clear a gate the repo raised.
+  // `gateEnabled` tests `=== true`, so only `true` leaves of the repo map count.
+  const effectiveApproval: ApprovalGateConfig = { ...(approvalConfig ?? {}) };
+  for (const [gate, on] of Object.entries(repoConfig?.approval ?? {})) {
+    if (on === true) effectiveApproval[gate] = true;
+  }
 
   // Per-run asset stack. `assets` is undefined for every run without a repo
   // layer, in which case the module-level functions are used unchanged.
@@ -555,6 +572,10 @@ async function runWorkflowBody(
     extraCtx?: Partial<TemplateContext>,
     opts?: ReportStepOpts,
   ): Promise<void> => {
+    // Backpressure, not a failure (see `quota` below): the run is re-queued and
+    // will post its real result, so posting a phase's `on_failure` message now
+    // would leave a second, false comment. The checklist still records the step.
+    const deferred = status === "failed" && quota.hit;
     const rendered = template
       ? renderTemplate(template, { ...ctx, phaseOutputs: outputs, ...(extraCtx || {}) }).trim()
       : "";
@@ -567,7 +588,7 @@ async function runWorkflowBody(
         await reporter.step(key, status, detail);
       }
       if (opts?.alsoNote && rendered) await reporter.note(rendered);
-    } else if (rendered) {
+    } else if (rendered && !deferred) {
       await notify(rendered);
     }
   };
@@ -595,7 +616,9 @@ async function runWorkflowBody(
   // be stuck failed instead of re-queued. This is the root cause #8/#11 missed:
   // they converted the RESULT/THROW to backpressure but not the fail-flip that
   // ran first.
-  const quota = { hit: false };
+  // A phase that hit a model provider's usage limit is backpressure too, with
+  // the time the run may be admitted again.
+  const quota: { hit: boolean; notBefore?: string } = { hit: false };
 
   /** Mark the workflow run as failed. */
   const failWorkflow = async (errorMsg?: string): Promise<void> => {
@@ -671,6 +694,11 @@ async function runWorkflowBody(
   // entirely in the server-owned port wrapper.
   const noteStopReason = (r: ExecutionResult): ExecutionResult => {
     if (r.stopReason === "error_quota") quota.hit = true;
+    if (r.stopReason === "usage_limit") {
+      quota.hit = true;
+      const at = nextNotBefore(r.retryAfter ?? null, new Date());
+      if (!quota.notBefore || at > quota.notBefore) quota.notBefore = at;
+    }
     return r;
   };
   // A quota rejection usually surfaces as a resolved `error_quota` ExecutionResult
@@ -691,6 +719,7 @@ async function runWorkflowBody(
 
   const ports: EnginePorts = {
     agent: agentPort,
+    promptContextFor: (model) => claudeCodePromptContext(model, ctx.externalizeArtifacts ? "server" : "repo"),
     logger: logger("runner"),
     // The repo's prompt/skill overrides reach the agent through this port:
     // `resolveSkillPaths` returns HOST paths (the repo-config cache dir is just
@@ -789,7 +818,7 @@ async function runWorkflowBody(
       reporterActive: !!reporter,
       capabilities: { qaImageAvailable, qaImageName: SANDBOX_IMAGE_QA },
     }, outputs);
-    return quota.hit ? { ...result, backpressure: true } : result;
+    return quota.hit ? { ...result, backpressure: true, ...(quota.notBefore ? { notBefore: quota.notBefore } : {}) } : result;
   } catch (err) {
     // A hard phase failure — notably a single-phase workflow (e.g. issue-triage)
     // whose only phase fails — throws OUT of the engine, bypassing the quota.hit
@@ -798,7 +827,7 @@ async function runWorkflowBody(
     // the run terminal-fails red instead of requeuing. Every other error (a real
     // failure) propagates unchanged.
     if (quota.hit || err instanceof QuotaExceededError) {
-      return { success: false, phases: [], backpressure: true };
+      return { success: false, phases: [], backpressure: true, ...(quota.notBefore ? { notBefore: quota.notBefore } : {}) };
     }
     throw err;
   } finally {

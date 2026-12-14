@@ -1,7 +1,7 @@
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { sep } from "node:path";
 import type { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import type { BlobStore } from "../storage/blob-store.js";
+import { LocalBlobStore } from "../storage/local-blob-store.js";
 
 /**
  * Harness-owned store for agent-written `.lastlight/` artifacts produced inside
@@ -31,68 +31,51 @@ export interface ArtifactBackend {
   ): Promise<{ url: string; headers?: Record<string, string> } | null>;
 }
 
-/** True when `child` resolves to a path inside (or equal to) `parent`. */
-function isInside(parent: string, child: string): boolean {
-  const p = resolve(parent);
-  const c = resolve(child);
-  return c === p || c.startsWith(p + sep);
-}
-
 /**
- * Resolve `relPath` under `root`, refusing anything that would escape it. The
- * artifact store above this backend already validates traversal on `relPath`
- * before it reaches us — this is defense-in-depth, not the primary guard.
+ * An `ArtifactBackend` over the durable `BlobStore` port (`src/storage/`,
+ * engine design decision 17): each run's artifacts are blobs in a store chosen
+ * per run, keyed by their run-relative path with `/` separators. This is the
+ * rebase decision 17 asks for — the backend owns no I/O of its own any more,
+ * so pointing artifacts at another store is a matter of which store
+ * `storeFor` returns.
  */
-function resolveWithin(root: string, relPath: string): string {
-  const abs = resolve(join(root, relPath));
-  if (!isInside(root, abs)) {
-    throw new Error(`artifact path escapes run root: ${relPath}`);
+export class BlobArtifactBackend implements ArtifactBackend {
+  constructor(private readonly storeFor: (runKey: string) => BlobStore) {}
+
+  async put(runKey: string, relPath: string, body: Readable): Promise<void> {
+    await this.storeFor(runKey).put(toKey(relPath), body);
   }
-  return abs;
+
+  get(runKey: string, relPath: string): Promise<Readable> {
+    return this.storeFor(runKey).get(toKey(relPath));
+  }
+
+  list(runKey: string): Promise<string[]> {
+    return this.storeFor(runKey).list("");
+  }
+
+  async remove(runKey: string): Promise<void> {
+    await this.storeFor(runKey).deletePrefix(".lastlight/");
+  }
 }
 
-/** Recursively collect file paths under `dir`, relative to `base`. */
-function listFilesRecursive(base: string, dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const abs = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      out.push(...listFilesRecursive(base, abs));
-    } else if (entry.isFile()) {
-      out.push(relative(base, abs));
-    }
-  }
-  return out;
+/** The store's keys are `/`-separated whatever the host's separator is. */
+function toKey(relPath: string): string {
+  return relPath.split(sep).join("/");
 }
 
 /**
  * Local-durable backend. `rootFor(runKey)` maps a run to a host directory; the
  * store passes a resolver so the root is the SAME dir post-review.ts reads
  * (`$STATE_DIR/sandboxes/<taskId>/<repo>`). Proxy-only: no `presign`.
+ *
+ * Now a local-fs `BlobStore` rooted at that directory: the bytes land at
+ * exactly the paths they always did, and the store's key rules (no `..`, no
+ * absolute path, no empty segment) replace the old `resolveWithin` check as
+ * the traversal guard beneath the artifact store's own.
  */
-export class LocalArtifactBackend implements ArtifactBackend {
-  constructor(private readonly rootFor: (runKey: string) => string) {}
-
-  async put(runKey: string, relPath: string, body: Readable): Promise<void> {
-    const dest = resolveWithin(this.rootFor(runKey), relPath);
-    mkdirSync(dirname(dest), { recursive: true });
-    await pipeline(body, createWriteStream(dest));
-  }
-
-  async get(runKey: string, relPath: string): Promise<Readable> {
-    const src = resolveWithin(this.rootFor(runKey), relPath);
-    return createReadStream(src);
-  }
-
-  async list(runKey: string): Promise<string[]> {
-    const root = resolve(this.rootFor(runKey));
-    if (!existsSync(root)) return [];
-    return listFilesRecursive(root, root).sort();
-  }
-
-  async remove(runKey: string): Promise<void> {
-    const root = resolve(this.rootFor(runKey));
-    const artifactDir = resolveWithin(root, ".lastlight");
-    rmSync(artifactDir, { recursive: true, force: true });
+export class LocalArtifactBackend extends BlobArtifactBackend {
+  constructor(rootFor: (runKey: string) => string) {
+    super((runKey) => new LocalBlobStore(rootFor(runKey)));
   }
 }

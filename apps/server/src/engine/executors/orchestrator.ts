@@ -1,4 +1,4 @@
-import { basename, join } from "path";
+import { basename, dirname, join, relative } from "path";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { resolveAuthFile } from "../oauth.js";
 import { randomUUID } from "crypto";
@@ -20,6 +20,7 @@ import {
   type SandboxFactory,
 } from "../../sandbox/sandbox.js";
 import { SANDBOX_IMAGE_QA } from "../../sandbox/index.js";
+import { SandboxAbortedError } from "../../sandbox/abort.js";
 import { defaultAllowlist, mergeAllowlist } from "../../sandbox/egress-allowlist.js";
 import { providerEndpointOverrides } from "../../config/provider-registry.js";
 import { COMMAND_POLICY_ENV } from "agentic-pi/dist/command-policy.js";
@@ -46,6 +47,21 @@ import { recordError, recordExecutionMetrics, setSpanAttributes } from "../../te
 import { AgentSpanTree, recordPiEvent } from "../../telemetry/pi-events.js";
 import { OI, llmTokenAttributes } from "../../telemetry/openinference.js";
 import { logger } from "../../logging/logger.js";
+import { appendFileSync, chmodSync, readFileSync, rmSync } from "fs";
+import { gitAuthEnv } from "agentic-pi/dist/extensions/github/credentials.js";
+import {
+  CLAUDE_CODE_DEFAULTS,
+  CLAUDE_CODE_NEEDS_DOCKER,
+  CLAUDE_CODE_NOT_INSTALLED,
+  claudeCodeModelId,
+  isClaudeCodeModel,
+} from "../claude-code/model-ref.js";
+import { runClaudeCodeSession, type ClaudeCodeExecPort, type ClaudeCodeOutcome } from "../claude-code/session.js";
+import { findTokenLeak, redactInSandbox, scanTreeForToken, scrubToken } from "../claude-code/leak-scan.js";
+import { NotesRefusedError, NotesSecretError, publishClaudeNotes, readNotesDir } from "../claude-code/publish-notes.js";
+import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from "../screen/screen.js";
+import { GitHubClient } from "agentic-pi/dist/extensions/github/client.js";
+import { containsSecret, redactSecrets, redactSecretsDeep } from "../../security/secret-redaction.js";
 import {
   DEFAULT_MODEL,
   RunResultAccumulator,
@@ -82,13 +98,26 @@ const log = logger("executor");
  */
 
 /** Shared run context threaded into the orchestrator by the executors. */
+/** Run once the workspace exists, before any turn (see `AgentRunOpts.afterProvision`). */
+export type AfterProvision = (workspace: { hostAgentCwd: string; backend: string }) => Promise<void>;
+
 export interface SandboxRunContext {
   config: ExecutorConfig;
   taskId: string;
   stateDir: string;
   backend: SandboxBackend;
-  /** Env forwarded into the sandbox (provider keys, minted GITHUB_TOKEN, …). */
+  /**
+   * Env forwarded into the sandbox (minted GITHUB_TOKEN, endpoint overrides,
+   * OTEL, …). Never a model credential — see {@link credentialsFor}.
+   */
   env: Record<string, string>;
+  /**
+   * Resolve the model credential for ONE agent turn, from that turn's own model
+   * (a fan-out branch may differ from the phase). Handed to the adapter as
+   * `RunAgentOpts.credentialEnv`; commands never receive it. Absent (tests,
+   * embedders) ⇒ no credential is attached.
+   */
+  credentialsFor?: (model: string) => Promise<Record<string, string>>;
   prePopulate?: PrePopulateSpec;
   access?: GitSandboxAccess;
   /** `transcriptPath` is relative to the sessions dir — see `transcriptRelativePath`. */
@@ -101,6 +130,21 @@ export interface SandboxRunContext {
   agentTimeoutSeconds?: number;
   /** Test seam — substitute a FakeSandbox. Defaults to {@link sandboxFor}. */
   sandboxFactory?: SandboxFactory;
+  /**
+   * The run's minted GitHub token, HOST-side only (never in `env` for a
+   * claude-code phase): Last Light publishes such a phase's notes with it.
+   */
+  hostGitToken?: string;
+  /**
+   * Stops this turn or command early — a cancelled durable run or a timed-out
+   * step (#435). Passed to the adapter (`sandbox/abort.ts`); an aborted agent
+   * turn returns `stopReason: "aborted"`. Never set by the YAML engine.
+   * A `claude-code` turn does not observe it yet: it stops at its own timeout
+   * or when the sandbox is disposed.
+   */
+  signal?: AbortSignal;
+  /** {@link AgentRunOpts.afterProvision}: run once the workspace exists, before any turn. */
+  afterProvision?: AfterProvision;
 }
 
 /**
@@ -221,9 +265,13 @@ export async function withSandbox<T>(
     imageName: ctx.config.sandboxImage === "qa" ? SANDBOX_IMAGE_QA : undefined,
     otel: ctx.config.otel,
   });
+  if (ctx.backend === "docker") ensureClaudeCodeStateDir(ctx.stateDir);
+  // Nothing is provisioned for work that is already cancelled.
+  if (ctx.signal?.aborted) throw new SandboxAbortedError("sandbox", ctx.signal.reason);
   let provisioned: ProvisionResult | undefined;
   try {
     provisioned = await sandbox.provision(ctx.prePopulate);
+    await ctx.afterProvision?.({ hostAgentCwd: provisioned.hostAgentCwd, backend: ctx.backend });
     return await fn(sandbox, provisioned);
   } finally {
     if (provisioned) await sandbox.dispose();
@@ -360,6 +408,11 @@ export async function runAgentIn(
   const thinking = coerceThinking(config.variant);
   const profile = access ? AGENTIC_PROFILE_FOR[access.profile] : undefined;
   const sessionsDir = resolveSessionsDir(config);
+  const claudeCode = isClaudeCodeModel(model);
+  if (claudeCode) {
+    const refusal = claudeCodeRefusal(sandbox, prompt, config.telemetry?.phaseName);
+    if (refusal) return { success: false, output: "", turns: 0, durationMs: 0, stopReason: "error_fatal", error: refusal };
+  }
 
   return await (async () => {
     log.info("Running agent", { taskId: ctx.taskId, sandbox: ctx.backend });
@@ -388,7 +441,12 @@ export async function runAgentIn(
     // undefined). The flat pi.* events (recordPiEvent) stay as a fallback.
     const tree = new AgentSpanTree({ parent: span, includeContent, model });
     let notifiedSessionId = false;
-    const onEvent = (record: SandboxEvent): void => {
+    // Every event is masked before anything records it: the accumulator (the
+    // run's output, posted to GitHub), the transcript jsonl, the span tree and
+    // the flat pi.* events all read this one copy. A credential reaches the
+    // stream whenever the agent's shell prints its env.
+    const onEvent = (raw: SandboxEvent): void => {
+      const record = redactSecretsDeep(raw);
       acc.feed(record);
       shim.feed(record as Parameters<typeof shim.feed>[0]);
       tree.feed(record);
@@ -431,7 +489,74 @@ export async function runAgentIn(
 
     let returned;
     try {
-      returned = await sandbox.runAgent(
+      // The turn's model credential (#540): for a claude-code phase, its Claude token.
+      const credentialEnv = await ctx.credentialsFor?.(model);
+      if (claudeCode) {
+        const ccConfig = getRuntimeConfig()?.claudeCode ?? CLAUDE_CODE_DEFAULTS;
+        const token = process.env[ccConfig.tokenEnv] ?? "";
+        // The token never reaches the dashboard, telemetry or the kept
+        // transcript, even when the session printed it (an `env` tool call).
+        // The raw final answer is remembered to check it before it is used.
+        let lastAnswerRaw = "";
+        // An attempt a usage limit stopped is resumed, once, from its kept
+        // transcript; any other attempt starts a fresh session (and transcript).
+        const resume = takeClaudeResume(ctx);
+        const keep = claudeTranscriptKeeper(ctx);
+        const port = sandbox.claudeCodePort!(ctx.taskId);
+        // The CLI is opt-in at image build time, so say so plainly rather than
+        // failing later as a session that never became ready.
+        const cli = await port.exec(["sh", "-c", "command -v claude && command -v tmux"]).catch(() => null);
+        if (!cli || cli.code !== 0) {
+          tree.end();
+          return await claudeCodeStop("error_fatal", CLAUDE_CODE_NOT_INSTALLED, "", shim, startTime, ctx, model);
+        }
+        let outcome: ClaudeCodeOutcome;
+        try {
+          outcome = await runClaudeCodeSession(port, {
+          model: claudeCodeModelId(model),
+          prompt: resume ? "continue" : prompt,
+          ...(resume ? { resume } : {}),
+          cwd: prov.agentCwd,
+          ...(credentialEnv && Object.keys(credentialEnv).length > 0 ? { credentialEnv } : {}),
+          skillDirs,
+          memory: claudeMemory(ctx),
+          config: ccConfig,
+          timeoutSeconds: ctx.agentTimeoutSeconds ?? getSandboxTimeouts().agentTimeoutSeconds,
+          onEvent: (e) => {
+            const text = assistantText(e);
+            if (text) lastAnswerRaw = text;
+            onEvent(token ? (JSON.parse(scrubToken(JSON.stringify(e), token)) as SandboxEvent) : e);
+          },
+          onRawLine: (line) => keep(token ? scrubToken(line, token) : line),
+        });
+        } catch (err: unknown) {
+          // Whatever the session got to write is checked on every way out.
+          const leak = await claudeCodeLeaks(token, lastAnswerRaw, prov, port);
+          if (leak) {
+            tree.end();
+            return await claudeCodeStop("error_secret_leak", leak, "", shim, startTime, ctx, model);
+          }
+          throw err;
+        }
+        const leak = await claudeCodeLeaks(token, lastAnswerRaw, prov, port);
+        if (leak) {
+          tree.end();
+          return await claudeCodeStop("error_secret_leak", leak, outcome.sessionId ?? "", shim, startTime, ctx, model);
+        }
+        if (outcome.kind !== "done") {
+          if (outcome.kind === "usage_limit") markClaudeResume(ctx, outcome.sessionId);
+          tree.end();
+          return await claudeCodeFailure(outcome, shim, startTime, ctx, model);
+        }
+        const publishStop = await publishClaudeNotesFor(ctx, prov, token);
+        if (publishStop) {
+          tree.end();
+          return await claudeCodeStop(publishStop.stopReason, publishStop.error, outcome.sessionId, shim, startTime, ctx, model);
+        }
+        onEvent({ type: "agent_end" });
+      } else {
+        await syncOntoClaudeNotes(sandbox, prov, ctx);
+        returned = await sandbox.runAgent(
         ctx.taskId,
         prompt,
         {
@@ -439,6 +564,7 @@ export async function runAgentIn(
           thinking,
           profile,
           authFile,
+          ...(credentialEnv && Object.keys(credentialEnv).length > 0 ? { credentialEnv } : {}),
           sandboxEnv: {
             ...agentGitIdentityEnv(getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`, ctx.env.GIT_TOKEN),
             // The container backends reach agentic-pi only through its env;
@@ -454,16 +580,22 @@ export async function runAgentIn(
           timeoutSeconds: ctx.agentTimeoutSeconds ?? getSandboxTimeouts().agentTimeoutSeconds,
           gateTimeoutSeconds: gateTimeoutFor(config),
           commandPolicy: config.commandPolicy,
+          signal: ctx.signal,
         },
         onEvent,
       );
+      }
     } catch (err: unknown) {
       // The single converged fallback path (was three near-identical catches).
-      const msg = err instanceof Error ? err.message : String(err);
+      // A driver's error carries the agent's stderr tail, which can echo a
+      // credential; this message is logged, persisted and may be posted.
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       const durationMs = Date.now() - startTime;
       // A k8s ResourceQuota rejection is backpressure, not a sandbox failure:
       // a distinct stop reason lets the runner requeue the run (spec/09-sandbox.md (Concurrency)).
-      const stopReason = err instanceof QuotaExceededError ? "error_quota" : "error_sandbox";
+      // An abort is the caller stopping the turn, not the sandbox failing.
+      const aborted = ctx.signal?.aborted === true;
+      const stopReason = aborted ? "aborted" : err instanceof QuotaExceededError ? "error_quota" : "error_sandbox";
       const tags = {
         "sandbox.backend": ctx.backend,
         model,
@@ -474,7 +606,7 @@ export async function runAgentIn(
       };
       // A quota rejection is backpressure, not an error — don't pollute the
       // error telemetry with it (the run requeues; see the outer .catch).
-      if (!(err instanceof QuotaExceededError)) recordError("agent", err, tags);
+      if (!aborted && !(err instanceof QuotaExceededError)) recordError("agent", redactedError(err, msg), tags);
       recordExecutionMetrics("agent", { ...tags, durationMs });
       tree.end();
       const synthesizedId = await shim
@@ -498,7 +630,7 @@ export async function runAgentIn(
     // authoritative one; docker/smol return undefined → build from the
     // accumulated events. Either way prefer our compaction-proof per-message
     // accumulation when it carries token data.
-    const result = returned ?? acc.build(0);
+    const result = returned ? redactSecretsDeep(returned) : acc.build(0);
     const better = acc.bestStats();
     if (better && (better.tokens?.total ?? 0) > 0) result.stats = better;
 
@@ -549,6 +681,386 @@ export async function runAgentIn(
   })();
 }
 
+// ── claude-code runtime ─────────────────────────────────────────────
+
+/** A GitHub tool named in a prompt: the Claude session has none of them. */
+const GITHUB_TOOL_RE = /\bgithub_[a-z][a-z_]*/;
+
+/**
+ * Why a `claude-code` phase cannot run here, or null. Checked before anything
+ * is provisioned so an operator's misconfiguration fails in seconds.
+ */
+function claudeCodeRefusal(sandbox: Sandbox, prompt: string, phase: string | undefined): string | null {
+  if (sandbox.backend !== "docker" || typeof sandbox.claudeCodePort !== "function") return CLAUDE_CODE_NEEDS_DOCKER;
+  // Quoted issue or comment text is not the phase's instructions: an issue
+  // that mentions `github_publish` must neither block nor enable a phase.
+  if (GITHUB_TOOL_RE.test(withoutUntrustedBlocks(prompt))) {
+    return `claude-code is not supported for the ${phase ?? "this"} phase yet: it needs GitHub tools`;
+  }
+  return null;
+}
+
+/** The prompt with every fenced untrusted block cut out (an unclosed one runs to the end). */
+function withoutUntrustedBlocks(prompt: string): string {
+  let out = "";
+  let at = 0;
+  for (;;) {
+    const open = prompt.indexOf(UNTRUSTED_OPEN, at);
+    if (open < 0) return out + prompt.slice(at);
+    out += prompt.slice(at, open);
+    const close = prompt.indexOf(UNTRUSTED_CLOSE, open);
+    if (close < 0) return out;
+    at = close + UNTRUSTED_CLOSE.length;
+  }
+}
+
+/** The phase's agent context, for Claude's user memory; undefined when there is none. */
+function claudeMemory(ctx: SandboxRunContext): string | undefined {
+  try {
+    return agentContextFor(ctx.config) || undefined;
+  } catch (err: unknown) {
+    log.warn("Could not compose the agent context for the Claude Code session", { err });
+    return undefined;
+  }
+}
+
+/**
+ * Every docker sandbox masks `/data/claude-code` with an empty tmpfs. Create
+ * the mountpoint first, as the harness and private, so docker never creates
+ * it (as root) on the shared volume. Best effort.
+ */
+function ensureClaudeCodeStateDir(stateDir: string): void {
+  try {
+    mkdirSync(join(stateDir, "claude-code"), { recursive: true, mode: 0o700 });
+  } catch (err: unknown) {
+    log.warn("Could not create the claude-code state dir", { err });
+  }
+}
+
+/** Where a claude-code phase's raw transcript is kept, so a later attempt can resume it. */
+export function claudeTranscriptPath(stateDir: string, runKey: string, phase: string | undefined): string {
+  const safe = (v: string) => v.replace(/[^A-Za-z0-9._-]/g, "_");
+  return join(stateDir, "claude-code", safe(runKey), `${safe(phase ?? "phase")}.jsonl`);
+}
+
+function claudeRunKey(ctx: SandboxRunContext): string {
+  return ctx.access?.runId ?? basename(ctx.taskId);
+}
+
+/** Host-side record of the last notes commit the host published for a run. */
+function claudePendingSyncPath(ctx: SandboxRunContext): string {
+  return join(dirname(claudeTranscriptPath(ctx.stateDir, claudeRunKey(ctx), undefined)), "pending-sync.json");
+}
+
+/**
+ * The host published a Claude phase's notes through the API, so this run's
+ * checkout is now one commit behind its branch, and agentic-pi's
+ * `github_publish` refuses a checkout that does not descend from the remote
+ * tip. Before the next agentic-pi phase starts, move the pointer forward,
+ * inside THAT phase's sandbox (which holds the GitHub credential anyway; the
+ * Claude sandbox never does, and the host never runs git in a sandbox-written
+ * tree). Only a fast-forward on the checked-out branch: `reset --mixed`
+ * leaves every file as it is. Best effort, once: a failed sync leaves the
+ * phase to recover with the steps `github_publish`'s refusal spells out.
+ */
+async function syncOntoClaudeNotes(sandbox: Sandbox, prov: ProvisionResult, ctx: SandboxRunContext): Promise<void> {
+  if (ctx.backend !== "docker") return;
+  const file = claudePendingSyncPath(ctx);
+  let pending: { branch?: unknown; oid?: unknown };
+  try {
+    pending = JSON.parse(readFileSync(file, "utf8")) as typeof pending;
+  } catch {
+    return;
+  }
+  rmSync(file, { force: true });
+  const { branch, oid } = pending;
+  const token = ctx.env.GIT_TOKEN;
+  if (
+    typeof branch !== "string" || !/^[A-Za-z0-9._/-]+$/.test(branch) || branch.includes("..") ||
+    typeof oid !== "string" || !/^[0-9a-f]{40}$/.test(oid) || !token
+  ) {
+    log.warn("Skipping the sync onto the Claude Code notes commit", { taskId: ctx.taskId });
+    return;
+  }
+  // The checkout was last written by an agent, so no hook or fsmonitor it may
+  // have planted runs here with the credential. What is left: git still reads
+  // the repo's own config (a remote URL, a credential helper), so this is no
+  // stronger than the phase's own git use, which already trusts that tree.
+  const git = "git -c core.hooksPath=/dev/null -c core.fsmonitor=false";
+  const command =
+    `[ "$(${git} rev-parse --abbrev-ref HEAD)" = '${branch}' ] || exit 3; ` +
+    `${git} fetch origin '${branch}' && ${git} merge-base --is-ancestor HEAD ${oid} && ${git} reset --mixed ${oid} >/dev/null`;
+  try {
+    const r = await sandbox.runCommand(ctx.taskId, command, {
+      cwd: prov.agentCwd,
+      sandboxEnv: { ...gitAuthEnv(token), GIT_TERMINAL_PROMPT: "0" },
+      timeoutSeconds: 120,
+    });
+    if (r.exitCode !== 0) log.warn("Sync onto the Claude Code notes commit failed", { taskId: ctx.taskId, exitCode: r.exitCode });
+  } catch (err: unknown) {
+    log.warn("Sync onto the Claude Code notes commit failed", { taskId: ctx.taskId, err: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+function claudeTranscriptFile(ctx: SandboxRunContext): string {
+  return claudeTranscriptPath(ctx.stateDir, claudeRunKey(ctx), ctx.config.telemetry?.phaseName);
+}
+
+/** Remember that this phase's session stopped on a usage limit, to resume it. */
+function markClaudeResume(ctx: SandboxRunContext, sessionId: string): void {
+  try {
+    writeFileSync(`${claudeTranscriptFile(ctx)}.resume.json`, JSON.stringify({ sessionId }), { mode: 0o600 });
+  } catch (err: unknown) {
+    log.warn("Could not record the Claude session for a resume", { err });
+  }
+}
+
+/**
+ * The session to resume for this phase, consumed: its id and kept transcript.
+ * Without one, the old transcript is cleared so the next resume never mixes
+ * two sessions' lines.
+ */
+function takeClaudeResume(ctx: SandboxRunContext): { sessionId: string; lines: string[] } | undefined {
+  const file = claudeTranscriptFile(ctx);
+  const marker = `${file}.resume.json`;
+  let sessionId: unknown;
+  try {
+    sessionId = (JSON.parse(readFileSync(marker, "utf8")) as { sessionId?: unknown }).sessionId;
+  } catch {
+    sessionId = undefined;
+  }
+  rmSync(marker, { force: true });
+  if (typeof sessionId === "string" && /^[0-9a-f-]{36}$/i.test(sessionId)) {
+    try {
+      const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
+      if (lines.length > 0) return { sessionId, lines };
+    } catch {
+      // no transcript kept: start fresh
+    }
+  }
+  rmSync(file, { force: true });
+  return undefined;
+}
+
+function claudeTranscriptKeeper(ctx: SandboxRunContext): (line: string) => void {
+  const file = claudeTranscriptFile(ctx);
+  let ready = false;
+  return (line) => {
+    try {
+      if (!ready) {
+        mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
+        ready = true;
+      }
+      appendFileSync(file, line + "\n", { mode: 0o600 });
+      chmodSync(file, 0o600);
+    } catch (err: unknown) {
+      log.warn("Could not keep the Claude transcript line", { err });
+    }
+  };
+}
+
+type ClaudeStop = "usage_limit" | Extract<ClaudeCodeOutcome, { kind: "failed" }>["reason"];
+
+const CLAUDE_FAILURE: Record<ClaudeStop, { stopReason: string; error: (o: ClaudeCodeOutcome, tokenEnv: string) => string }> = {
+  usage_limit: {
+    stopReason: "usage_limit",
+    error: (o) => {
+      const at = o.kind === "usage_limit" ? o.resetsAt : null;
+      return at ? `Claude usage limit reached; the window resets at ${at}` : "Claude usage limit reached; reset time unknown";
+    },
+  },
+  not_ready: { stopReason: "error_sandbox", error: () => "Claude Code did not reach its input prompt in time" },
+  stalled: { stopReason: "error_stalled", error: () => "Claude Code session stalled: its transcript stopped growing" },
+  timeout: { stopReason: "error_timeout", error: () => "Claude Code session hit the phase timeout" },
+  auth_failed: {
+    stopReason: "error_auth",
+    error: (_o, tokenEnv) => `Claude Code sign-in failed or expired: run \`claude setup-token\` and replace ${tokenEnv}`,
+  },
+  exited: { stopReason: "error_sandbox", error: () => "Claude Code session ended before finishing its turn" },
+};
+
+/** The joined text blocks of an assistant `message_end`, else "". */
+function assistantText(e: SandboxEvent): string {
+  if (e.type !== "message_end") return "";
+  const m = e.message as { role?: string; content?: Array<{ type?: string; text?: unknown }> } | undefined;
+  if (m?.role !== "assistant" || !Array.isArray(m.content)) return "";
+  return m.content.map((c) => (c.type === "text" && typeof c.text === "string" ? c.text : "")).join("");
+}
+
+/**
+ * Check what this phase would hand on for the token: its final answer, and
+ * every file in the workspace. Files that hold it are redacted from inside the
+ * sandbox. A walk the file cap cut short fails closed. Returns the phase's
+ * error message, or null when clean.
+ */
+async function claudeCodeLeaks(
+  token: string,
+  finalAnswer: string,
+  prov: ProvisionResult,
+  port: ClaudeCodeExecPort,
+): Promise<string | null> {
+  if (!token) return null;
+  if (findTokenLeak(token, [{ name: "final answer", text: finalAnswer }])) {
+    return "The Claude Code phase's output contained the Claude token (in the final answer); nothing was published";
+  }
+  const { hits, incomplete } = await scanTreeForToken(prov.hostWorkspaceDir, token);
+  if (hits.length > 0) {
+    const rel = relative(prov.hostWorkspaceDir, prov.hostAgentCwd).split("\\").join("/");
+    const root = !rel ? prov.agentCwd : prov.agentCwd.endsWith(`/${rel}`) ? prov.agentCwd.slice(0, -rel.length - 1) : null;
+    if (root) await redactInSandbox(port, root, hits);
+    else log.warn("Could not map the workspace into the sandbox to redact it");
+    const where = hits.slice(0, 5).join(", ") + (hits.length > 5 ? ` and ${hits.length - 5} more` : "");
+    return `The Claude Code phase's output contained the Claude token (in ${where}); it was redacted and nothing was published`;
+  }
+  if (incomplete) {
+    return "The Claude Code phase's workspace is too large to check for the Claude token; nothing was published";
+  }
+  return null;
+}
+
+/**
+ * Repo mode: commit the phase's `.lastlight/` notes to the run's branch from
+ * the host, since the Claude session had no way to. Returns an error message,
+ * or null when published (or when there is nothing to do).
+ */
+async function publishClaudeNotesFor(
+  ctx: SandboxRunContext,
+  prov: ProvisionResult,
+  claudeToken: string,
+): Promise<{ stopReason: string; error: string } | null> {
+  if (ctx.config.buildAssets === "server") return null;
+  const access = ctx.access;
+  const branch = access?.prePopulateBranch;
+  const notesDir = ctx.config.notesDir;
+  if (!access || !branch || !ctx.hostGitToken) {
+    // Same verdicts as the publish path: a refused note is a lost handoff and
+    // fails the phase, even when it is the only one.
+    const { files, refused } = await readNotesDir(prov.hostAgentCwd, { dir: notesDir });
+    if (refused.length > 0) {
+      const err = new NotesRefusedError(refused.map((r) => `${r.path} (${r.reason})`));
+      return { stopReason: "error_publish", error: `Publishing the Claude Code phase's notes failed: ${err.message}` };
+    }
+    return files.length === 0
+      ? null
+      : {
+          stopReason: "error_publish",
+          error: "The Claude Code phase wrote notes but this run has no branch or GitHub token to publish them with",
+        };
+  }
+  const token = ctx.hostGitToken;
+  const client = new GitHubClient({ getToken: async () => token, expiresAt: null, canRefresh: false });
+  try {
+    const out = await publishClaudeNotes({
+      gh: {
+        getBranchTip: (o, r, b) => client.getBranchTip(o, r, b),
+        getDefaultBranchTip: async (o, r) => {
+          const repo = await client.getRepository(o, r);
+          const tip = await client.getBranchTip(o, r, repo.default_branch);
+          if (!tip) throw new Error(`default branch ${repo.default_branch} of ${o}/${r} has no tip`);
+          return tip;
+        },
+        createBranchAt: (o, r, b, sha) => client.createBranchAt(o, r, b, sha),
+        publishSignedCommit: (c) => client.publishSignedCommit({ ...c, additions: c.additions.map((a) => ({ ...a, status: "M" as const })) }),
+      },
+      owner: access.owner,
+      repo: access.repo,
+      branch,
+      workspace: prov.hostAgentCwd,
+      notesDir,
+      message: `docs(lastlight): ${ctx.config.telemetry?.phaseName ?? "phase"} notes`,
+      holdsSecret: (b) => !!claudeToken && findTokenLeak(claudeToken, [{ name: "note", text: b.toString("latin1") }]) !== null,
+    });
+    if (out.published && out.oid) recordPendingSync(ctx, branch, out.oid);
+    return null;
+  } catch (err: unknown) {
+    if (err instanceof NotesSecretError) {
+      return {
+        stopReason: "error_secret_leak",
+        error: `The Claude Code phase's notes contained the Claude token (in ${err.path}); nothing was published`,
+      };
+    }
+    return {
+      stopReason: "error_publish",
+      error: `Publishing the Claude Code phase's notes failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/**
+ * Remember the notes commit for the run's next agentic-pi phase. The notes are
+ * already published, so a failure here only costs that phase the fast-forward.
+ */
+function recordPendingSync(ctx: SandboxRunContext, branch: string, oid: string): void {
+  try {
+    const file = claudePendingSyncPath(ctx);
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, JSON.stringify({ branch, oid }), { mode: 0o600 });
+  } catch (err: unknown) {
+    log.warn("Could not record the Claude Code notes commit for the next phase", { err });
+  }
+}
+
+async function claudeCodeStop(
+  stopReason: string,
+  error: string,
+  sessionId: string,
+  shim: AgenticShim,
+  startTime: number,
+  ctx: SandboxRunContext,
+  model: string,
+): Promise<ExecutionResult> {
+  const durationMs = Date.now() - startTime;
+  recordExecutionMetrics("agent", {
+    "sandbox.backend": ctx.backend,
+    model,
+    success: false,
+    stop_reason: stopReason,
+    durationMs,
+    "workflow.name": ctx.config.telemetry?.workflowName,
+    "phase.name": ctx.config.telemetry?.phaseName,
+  });
+  await shim.finalizeWithFallback(emptyResult(stopReason, durationMs), sessionId, error).catch(() => null);
+  return { success: false, output: "", turns: 0, error, durationMs, sessionId, stopReason };
+}
+
+async function claudeCodeFailure(
+  outcome: Exclude<ClaudeCodeOutcome, { kind: "done" }>,
+  shim: AgenticShim,
+  startTime: number,
+  ctx: SandboxRunContext,
+  model: string,
+): Promise<ExecutionResult> {
+  const key = outcome.kind === "failed" ? outcome.reason : outcome.kind;
+  const spec = CLAUDE_FAILURE[key];
+  const tokenEnv = (getRuntimeConfig()?.claudeCode ?? CLAUDE_CODE_DEFAULTS).tokenEnv;
+  const error = spec.error(outcome, tokenEnv);
+  const durationMs = Date.now() - startTime;
+  recordExecutionMetrics("agent", {
+    "sandbox.backend": ctx.backend,
+    model,
+    success: false,
+    stop_reason: spec.stopReason,
+    durationMs,
+    "workflow.name": ctx.config.telemetry?.workflowName,
+    "phase.name": ctx.config.telemetry?.phaseName,
+  });
+  const sessionId =
+    (await shim
+      .finalizeWithFallback(emptyResult(spec.stopReason, durationMs), outcome.sessionId ?? `exec-${basename(ctx.taskId)}`, error)
+      .catch(() => null)) ??
+    outcome.sessionId;
+  return {
+    success: false,
+    output: "",
+    turns: 0,
+    error,
+    durationMs,
+    sessionId: sessionId ?? undefined,
+    stopReason: spec.stopReason,
+    ...(outcome.kind === "usage_limit" && outcome.resetsAt ? { retryAfter: outcome.resetsAt } : {}),
+  };
+}
+
 /**
  * Deliver `AGENTS.md` and bracket the server-mode build-asset stage/harvest
  * around `fn` — the two per-WORKSPACE steps {@link runAgentIn} deliberately
@@ -589,6 +1101,11 @@ async function withWorkspaceArtifacts<T>(
  */
 function quotaAsResult(startTime: number) {
   return (err: unknown): ExecutionResult => {
+    // Aborted after the executor's own check but before provisioning
+    // (`withSandbox` refuses to provision): the same result as any abort.
+    if (err instanceof SandboxAbortedError) {
+      return { success: false, output: "", turns: 0, error: err.message, durationMs: Date.now() - startTime, stopReason: "aborted" };
+    }
     if (err instanceof QuotaExceededError) {
       return {
         success: false,
@@ -789,11 +1306,15 @@ export async function runCommandIn(
         ...(cmdOpts.sandboxEnv ?? {}),
         ...(config.githubApiBaseUrl ? { GITHUB_API_URL: config.githubApiBaseUrl } : {}),
       };
-      const res = await sandbox.runCommand(ctx.taskId, command, {
+      const rawRes = await sandbox.runCommand(ctx.taskId, command, {
         cwd: prov.agentCwd,
         sandboxEnv,
         timeoutSeconds,
+        signal: ctx.signal,
       });
+      // Masked before the transcript, the result and any downstream phase that
+      // reads this output see it.
+      const res = { ...rawRes, stdout: redactSecrets(rawRes.stdout), stderr: redactSecrets(rawRes.stderr) };
       const durationMs = Date.now() - startTime;
       const projectSlug = projectSlugForCwd(prov.agentCwd);
       const sessionId =
@@ -849,12 +1370,18 @@ export interface SandboxSession {
   runAgent(
     prompt: string,
     config: ExecutorConfig,
-    opts?: { onSessionId?: (id: string, transcriptPath?: string) => void; span?: Span },
+    opts?: {
+      onSessionId?: (id: string, transcriptPath?: string) => void;
+      span?: Span;
+      signal?: AbortSignal;
+      /** This turn's own budget (a durable step's `timeoutSeconds`); absent ⇒ the session's. */
+      timeoutSeconds?: number;
+    },
   ): Promise<ExecutionResult>;
   runCommand(
     spec: CommandSpec,
     config: ExecutorConfig,
-    opts?: CommandRunOpts & { onSessionId?: (id: string, transcriptPath?: string) => void },
+    opts?: CommandRunOpts & { onSessionId?: (id: string, transcriptPath?: string) => void; signal?: AbortSignal },
   ): Promise<ExecutionResult>;
   /**
    * The shared sandbox's cumulative CPU / memory so far. On docker every turn
@@ -892,7 +1419,13 @@ export async function withSandboxSession<T>(
             sandbox,
             prov,
             prompt,
-            { ...ctx, config, onSessionId: opts?.onSessionId ?? ctx.onSessionId },
+            {
+              ...ctx,
+              config,
+              onSessionId: opts?.onSessionId ?? ctx.onSessionId,
+              signal: opts?.signal ?? ctx.signal,
+              agentTimeoutSeconds: opts?.timeoutSeconds ?? ctx.agentTimeoutSeconds,
+            },
             { span: opts?.span },
           ),
         runCommand: (spec, config, opts) =>
@@ -900,7 +1433,7 @@ export async function withSandboxSession<T>(
             sandbox,
             prov,
             spec,
-            { ...ctx, config, onSessionId: opts?.onSessionId ?? ctx.onSessionId },
+            { ...ctx, config, onSessionId: opts?.onSessionId ?? ctx.onSessionId, signal: opts?.signal ?? ctx.signal },
             {
               timeoutSeconds: opts?.timeoutSeconds,
               sandboxEnv: opts?.sandboxEnv,
@@ -1015,4 +1548,18 @@ function buildCommandResult(
         : `command exited ${res.exitCode}`,
     stopReason: success ? "success" : res.timedOut ? "error_timeout" : "error_bash",
   };
+}
+
+/**
+ * `err` as safe to export: `msg` is its already-redacted message. Returns `err`
+ * itself when neither the message nor the stack held a registered secret.
+ */
+function redactedError(err: unknown, msg: string): unknown {
+  if (!(err instanceof Error)) return err;
+  const stack = err.stack ?? "";
+  if (msg === err.message && !containsSecret(stack)) return err;
+  const safe = new Error(msg);
+  safe.name = err.name;
+  safe.stack = redactSecrets(stack);
+  return safe;
 }

@@ -63,6 +63,7 @@ function boardItem(repo: string, number: number, labels: string[]): BoardItem {
     title: `Item ${number}`,
     url: `https://github.com/${repo}/issues/${number}`,
     author: "maintainer",
+    body: "",
     createdAt: "2026-09-01T00:00:00.000Z",
     updatedAt: "2026-09-01T00:00:00.000Z",
     linkedPrs: [],
@@ -140,6 +141,18 @@ describe("GET /board scope", () => {
 
     expect(json.scope.repos).toEqual([REPOS[0]]);
     expect(json.scope.eligible).toEqual([REPOS[0], REPOS[1]]);
+  });
+
+  it("matches the autonomy allow-list against managed repos case-insensitively", async () => {
+    setRuntimeConfig(
+      runtimeConfig({ autonomy: { repos: [REPOS[0].toUpperCase()], stages: STAGES, budget: {} } }),
+    );
+    const { github } = fakeGithub();
+    const app = makeApp({ github });
+
+    const { json } = await board(app, "");
+
+    expect(json.scope.eligible).toEqual([REPOS[0].toUpperCase()]);
   });
 
   it("excludes a MANAGED repo that is not on the autonomy allow-list", async () => {

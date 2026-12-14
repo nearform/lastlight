@@ -26,7 +26,7 @@ import {
   makeSurveyUnitsHandler,
   runUnitSurvey,
   systemOnlyCacheBreakpoint,
-  unitCacheDir,
+  unitCacheScope,
   usableUnitReply,
   type UnitCallResult,
   type UnitModelCall,
@@ -72,7 +72,7 @@ function unit(id: string, over: Record<string, unknown> = {}) {
     kind: "symbol",
     file: "src/a.ts",
     symbol: `fn_${id}`,
-    lines: [10, 20],
+    lines: [10, 20] satisfies [number, number],
     language: "typescript",
     families: ["contract"],
     obligationIds: [`contract-o-${id}`],
@@ -240,6 +240,12 @@ async function transcript(row: { sessionId?: string; transcriptPath?: string }) 
   return { msgs, calls, results };
 }
 
+
+/** Where the default local blob store keeps a repository's survey replies. */
+function cacheDirFor(stateDir: string, owner: string, repo: string): string {
+  return join(stateDir, "blobs", "cache", "unit-survey", ...unitCacheScope(owner, repo).split("/"));
+}
+
 describe("survey-units — the file contract", () => {
   it("writes one response per unit, exactly per the contract", async () => {
     writeUnits([unit("u-001"), unit("u-002")]);
@@ -399,7 +405,7 @@ describe("survey-units — the response cache", () => {
   it("lives outside the workspace, under the state dir, scoped to the repository", async () => {
     writeUnits([unit("u-001")]);
     await runSurvey(new FakeCall());
-    const dir = unitCacheDir(join(root, "state"), "acme", "widgets");
+    const dir = cacheDirFor(join(root, "state"), "acme", "widgets");
     expect(readdirSync(dir)).toHaveLength(1);
     expect(dir.startsWith(join(root, "sandboxes"))).toBe(false);
   });
@@ -757,13 +763,13 @@ describe("survey-units — the reply rule drives retry and cache", () => {
     await runSurvey(call);
     expect(call.requests).toHaveLength(2);
     expect(response("u-001")).toMatchObject({ ok: false, attempts: 2, raw: bad });
-    expect(existsSync(unitCacheDir(join(root, "state"), "acme", "widgets"))).toBe(false);
+    expect(existsSync(cacheDirFor(join(root, "state"), "acme", "widgets"))).toBe(false);
   });
 
   it("a cache entry that fails the rule (written under a looser one) is ignored, not replayed", async () => {
     writeUnits([unit("u-001")]);
     await runSurvey(new FakeCall());
-    const dir = unitCacheDir(join(root, "state"), "acme", "widgets");
+    const dir = cacheDirFor(join(root, "state"), "acme", "widgets");
     const [file] = readdirSync(dir);
     const rec = JSON.parse(readFileSync(join(dir, file), "utf8")) as UnitResponseRecord;
     writeFileSync(join(dir, file), JSON.stringify({ ...rec, raw: `{"unitId":"u-001"}` }));
@@ -990,5 +996,6 @@ describe("runUnitSurvey — the runner the handler wraps, callable on its own", 
     expect(first.outcomes.map((o) => o.record.unitId)).toEqual(["u-001", "u-002"]);
     expect(readdirSync(responsesDir).sort()).toEqual(["u-001.json", "u-002.json"]);
     expect(existsSync(join(root, "unit-survey-cache"))).toBe(false);
+    expect(existsSync(join(root, "blobs"))).toBe(false);
   });
 });

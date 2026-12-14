@@ -254,7 +254,7 @@ same progressive-disclosure model, `src/engine/chat/chat-skills.ts`:
    could neither add a chat skill nor override a built-in one.
 2. Formats an XML `<available_skills>` block (name + description per
    skill) and prepends it to the chat system prompt at boot
-   (`src/index.ts`).
+   (`src/server.ts`).
 3. Registers a `read_skill` tool — pi-ai `Tool` shape, parameters
    `{ name: <enum-of-loaded-skill-names> }` — that resolves the name
    through `resolveSkillPaths` and returns the SKILL.md text.
@@ -271,9 +271,9 @@ chat runtime:
 | Skill | Purpose | Used by |
 |---|---|---|
 | `issue-triage` | Label, deduplicate, request info, manage stale issues | `issue-triage.yaml`, `cron-triage.yaml`, chat |
-| `issue-comment` | Handle non-build maintainer comments on issues | `issue-comment.yaml` |
+| `issue-comment` | Handle non-build maintainer comments on issues: the one bounded action asked for (close, label, dedupe, a brief answer), then a reply. Its final message is the reply, which the workflow posts as one comment, as `answer.yaml` does; a failed run posts a short note | `issue-comment.yaml` |
 | `pr-review` | Precision-first PR review: advance the discussion, keep only Critical / Important findings past a confidence gate. A **pure code review — no building** (CI validates the change builds/runs). Does **not** post the review itself — it writes review *content only* (`{ skip?, summary, event, findings[] }`) to `.lastlight/pr-review/findings.json` (schema in `references/findings-schema.md`); `pr-review.yaml`'s first-class `type: post-review` action reads that, supplies the PR number / base ref / head SHA / diff from the harness itself, and posts one formal review with the findings as line-anchored inline comments (demoting any off-diff finding to the body). A finding is anchored by its verbatim `existingCode` excerpt, not by a line number the model counted — `line`/`side` are advisory and get overwritten | `pr-review.yaml`, `cron-review.yaml`, chat |
-| `pr-comment` | Answer maintainer questions on open PRs | `pr-comment.yaml` |
+| `pr-comment` | Answer maintainer questions on open PRs, with code-cited evidence. Its final message is the reply, posted as one comment on the PR; a failed run posts a short note | `pr-comment.yaml` |
 | `repo-health` | Weekly health report (open / stale / velocity / labels) | `repo-health.yaml`, `cron-health.yaml`, chat |
 | `security-review` | Diff-based security scan since last review | `security-review.yaml`, `cron-security.yaml` |
 | `security-feedback` | Break out scan findings into individual issues | `security-feedback.yaml` |
@@ -451,7 +451,7 @@ than from one directory.
 ### In-process (chat)
 
 ```ts
-// src/index.ts (chat boot)
+// src/server.ts (chat boot)
 systemPrompt: () => agentContext + chatSystemSuffix(hasGithub, { isWorkflowEnabled }) + chatSkills.catalogueXml
 ```
 
@@ -515,7 +515,7 @@ state belongs in `workflows/prompts/`.
 | User prompt generation | `src/workflows/runner.ts` (`buildPhasePrompt`) |
 | Per-phase bundle staging (symlink/copy) | `src/engine/agent-executor.ts` (`stageSkillBundle`, `skillBundleKey`, `excludeFromGit`) |
 | Chat catalogue + `read_skill` tool | `src/engine/chat/chat-skills.ts` |
-| Chat catalogue wiring | `src/index.ts` (ChatRunner boot) |
+| Chat catalogue wiring | `src/server.ts` (ChatRunner boot) |
 | Skills | `skills/<name>/SKILL.md` |
 | Agent context layer | `agent-context/{rules,security,soul}.md` |
 | In-process `loadAgentContext()` / per-run `agentContextFor()` / `AgentContextSink` | `src/engine/github/profiles.ts` |

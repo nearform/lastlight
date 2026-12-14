@@ -40,7 +40,7 @@ interface Connector {
 Defined in `src/connectors/types.ts`. The `ConnectorRegistry`
 (`src/connectors/index.ts`) holds the list, wires each connector's
 `event` emitter to a single central handler installed by the harness
-(`src/index.ts:560`), and provides `startAll()` / `stopAll()` for boot
+(`src/server.ts:560`), and provides `startAll()` / `stopAll()` for boot
 and shutdown.
 
 Messaging connectors (Slack, future Discord) share an additional base —
@@ -53,7 +53,7 @@ session management, allowlist enforcement, and message chunking.
 |---|---|
 | **Transport** | HTTP POST to `/webhooks/github` on the Hono app the GitHub connector exposes |
 | **Auth** | HMAC-SHA256 over the request body, header `X-Hub-Signature-256`. Timing-safe compare. Runs *before* JSON parse. (`src/connectors/github-webhook.ts:146–155`) |
-| **Allowlist** | Repo allowlist check via `isManagedRepo()`. Events from non-managed repos short-circuit. The effective list is the overlay's `managedRepos` when non-empty; when empty it falls back to the repos the **GitHub App installation** can access (discovered at boot, kept live by installation webhooks — see below). So an org install that limits the App to a subset need not duplicate the list in config. |
+| **Allowlist** | Repo allowlist check via `isManagedRepo()`. Events from non-managed repos short-circuit. The effective list is the approved list (the dashboard's stored approval state, else the overlay's `managedRepos`) when it is non-empty or `requireRepoApproval` is on; otherwise it falls back to the repos the **GitHub App installation** can access (discovered at boot, kept live by installation webhooks — see below). So an org install that limits the App to a subset need not duplicate the list in config. |
 | **Installation sync** | `installation` and `installation_repositories` events are intercepted at the top of the handler (before the ignored-action + repo filters, since they carry no `payload.repository`) and applied to the in-memory installation-repo cache, **scoped to `payload.installation.id`**: `created` / `unsuspend` set that installation's set, `deleted` / `suspend` remove it, `installation_repositories` added/removed patch it. A **suspended** installation still exists and keeps its id but 403s every mint, so it is out of service exactly like an uninstall — the only difference is that the directory keeps it visible, flagged, instead of forgetting it. They produce no envelope (return `installation-sync`, 200). Every delivery — these included — also records its `payload.installation` in the installation directory (below). See `src/managed-repos.ts`. |
 | **Team-visibility sync** | `team`, `membership` and `organization` events are intercepted in the same place, and for the same reason: they are org-wide, carry no `payload.repository`, and several of their actions (`deleted`, `edited`) sit in `IGNORED_ACTIONS`. They **invalidate** the dashboard's per-repo visibility cache (issue #169) rather than re-derive it — `membership` and `organization` member changes drop that one login's answer, a `team` change drops the team and every member's answer with it. Deleting is the whole response because the cache is filled on demand per logged-in user; re-deriving here would put an unbounded org walk on the delivery path. They produce no envelope (return `team-visibility-sync`, 200). See `src/state/team-store.ts` and `10-state.md`. |
 | **Board invalidation** | `issues` and `pull_request` deliveries whose action would change what the pipeline board renders (`opened`, `reopened`, `closed`, `labeled`, `unlabeled`, `transferred`, `deleted`, `ready_for_review`) drop that repo's cached board items. Intercepted in the same place as the two rows above and for a sharper version of the same reason: the single most important board signal is `closed`, which is how a merged PR or a closed issue LEAVES the board's universe (the GitHub read lists **open** items only) — and `closed`, `unlabeled` and `deleted` all sit in `IGNORED_ACTIONS`, so nothing below that line would ever hear about them. Unlike the two above it **does not consume the delivery**: there is no early return, so the event still normalizes and dispatches exactly as before. It is a side-effect, not a handler. It **invalidates** rather than re-derives, so a delivery for a repo nobody is looking at costs a `Map` miss, and it is deliberately *not* label-name-aware — the connector has no config access by design and cannot know which labels are configured stages. A hook that throws is swallowed: a cache that refuses to clear must never cost us a webhook. See `src/admin/board-cache.ts`. |
@@ -212,6 +212,43 @@ degrades to exactly its old behaviour. `GET /admin/api/managed-repos` reports
 every installation plus `uninstalledOwners` — any `managedRepos` account with no
 installation — so the condition is visible before it becomes a failed run.
 
+The same endpoint carries the repo-approval view behind Config → Managed
+repos: `approved`, `requireApproval`, `stored` (whether the dashboard has
+written the state), `gap` (repos the App can see that are not approved; `null`
+before installation discovery), `approvedNoAccess` (approved repos the App
+cannot see; repos in an account whose list failed to load are left out),
+`yamlDiffers`,
+`discoveryFailedAccounts` (accounts whose repo list failed to load at boot) and
+`showApprovalLists`. Three writes change it live, each recorded in the activity
+log (only when they change something; a no-op writes no row and logs nothing)
+and answering with the same view:
+
+- `POST /admin/api/managed-repos/approve` `{ repos }` — only repos in the App
+  grant (400 otherwise; 409 before discovery).
+- `POST /admin/api/managed-repos/remove` `{ repos, whenEmpty? }` — a removal
+  that would empty the list with `requireApproval` off is refused with 409
+  `{ error: "would-empty", installationCount }` unless `whenEmpty` is
+  `"follow-app"` (empty list ⇒ follow the App grant) or `"require-approval"`
+  (also turns approval on). The bot never widens to every App repo without
+  that explicit choice.
+- `POST /admin/api/managed-repos/require-approval` `{ enabled, confirm? }` —
+  turning approval off with nothing approved is refused with 409
+  `{ error: "would-follow-app", installationCount }` unless `confirm: true`.
+
+Once any of those writes a row, the row wins over YAML. The pane always says so
+while it does (`stored`), and `POST /admin/api/managed-repos/reset` ("Reset to
+config", with a confirm) deletes the row so the overlay's `managedRepos` /
+`requireRepoApproval` apply again; it is logged as `harness-settings.reset`
+(`targetId: "managed-repos"`). When the YAML values follow the App grant (empty
+`managedRepos`, approval off) and the stored state does not, the reset widens
+the list, so it is refused with 409 `{ error: "would-follow-app",
+installationCount }` unless the body carries `confirm: true`. The server also logs a `warn` at boot when a
+stored row overrides a non-empty YAML `managedRepos` or
+`requireRepoApproval: true`.
+
+Writes read the stored row (not the in-memory copy) and run one at a time per
+process; a stored row that does not parse fails closed (approval required).
+
 Each installation carries an `htmlUrl` deep link to its GitHub settings page
 (where the repo grant, suspension and uninstall live), built server-side by
 `installationSettingsUrl()` because **the path shape depends on the account
@@ -292,8 +329,8 @@ repo that made it a *required* check has an unmergeable PR forever. See
 | **Filtered out** | Bot messages and non-text subtypes (edits, deletes); every inbound is logged (`[slack] inbound msg …`) *before* filtering so drops are diagnosable. Channel messages that aren't mentions or thread replies. |
 | **Reply** | `reply(msg)` calls `sendMessage(channelId, threadId, chunk)` per chunk; long messages are chunked to respect Slack's ~3000-char limit. Replies post into the originating thread when one exists. Markdown is converted to Slack mrkdwn (`src/connectors/slack/mrkdwn.ts`): GFM tables render as aligned monospace code blocks (per-column width cap + total-width budget, with a `*label*: value` fallback for wide 2-column tables), since Slack mrkdwn has no table syntax. Markdown **images** (`![alt](url)`) are auto-promoted to Block Kit `image` blocks (`markdownToSlackBlocks`) — the mrkdwn path can only downgrade them to links — with a plain-text fallback if Slack rejects the blocks (e.g. an unreachable URL). |
 | **Progress** | Workflow progress renders as a Block Kit checklist (a `header` + `context` meta + `divider` + sectioned steps with per-status emoji, via `renderProgressBlocks`) edited in place through `chat.update`, with the rendered markdown kept as the `text:` notification/accessibility fallback. The GitHub transport consumes the same `ProgressModel` as markdown — one content source, two renderings (`src/notify/`). |
-| **Interactivity** | Approval gates post Approve/Reject buttons (Block Kit `actions`, `renderApprovalBlocks`). Slack POSTs a click to `POST /webhooks/slack/interactions` (signature-verified like events; deduped by `trigger_id`); it routes into the same `approval-response` resolution as the `/approve` slash command / `@last-light approve` comment, and the prompt message is rewritten to a button-free resolved state. `onApprovalAction` is wired in `src/index.ts`; socket mode uses Bolt `action` listeners. |
-| **Feedback** | Emoji reactions on messages the bot posted become scored eval signals (issue #255). Requires the `reactions:read` bot scope + the `reaction_added` / `reaction_removed` subscriptions — **re-consent the app after adding them**, and until then Slack simply never delivers and the feature is dormant. `onReactionAction` is wired in `src/index.ts`; webhook mode routes through `dispatchSlackEvent`, socket mode registers Bolt `event` listeners, exactly as messages and mentions do. Attribution comes from an **anchor** recorded when we post: `SlackConnector.sendMessage` returns the message `ts` and every send site used to discard it, so each is now registered against the run (or chat session) that produced it. The alternative — resolving the thread at reaction time via `conversations.replies` — costs an API call per reaction and could only ever identify the *thread*, so a thread containing several runs could not say which one was being praised. The `SLACK_ALLOWED_USERS` allowlist is applied here too: a reaction handler is a second door into the same instance. (`src/engine/feedback/slack.ts`) |
+| **Interactivity** | Approval gates post Approve/Reject buttons (Block Kit `actions`, `renderApprovalBlocks`). Slack POSTs a click to `POST /webhooks/slack/interactions` (signature-verified like events; deduped by `trigger_id`); it routes into the same `approval-response` resolution as the `/approve` slash command / `@last-light approve` comment, and the prompt message is rewritten to a button-free resolved state. `onApprovalAction` is wired in `src/server.ts`; socket mode uses Bolt `action` listeners. |
+| **Feedback** | Emoji reactions on messages the bot posted become scored eval signals (issue #255). Requires the `reactions:read` bot scope + the `reaction_added` / `reaction_removed` subscriptions — **re-consent the app after adding them**, and until then Slack simply never delivers and the feature is dormant. `onReactionAction` is wired in `src/server.ts`; webhook mode routes through `dispatchSlackEvent`, socket mode registers Bolt `event` listeners, exactly as messages and mentions do. Attribution comes from an **anchor** recorded when we post: `SlackConnector.sendMessage` returns the message `ts` and every send site used to discard it, so each is now registered against the run (or chat session) that produced it. The alternative — resolving the thread at reaction time via `conversations.replies` — costs an API call per reaction and could only ever identify the *thread*, so a thread containing several runs could not say which one was being praised. The `SLACK_ALLOWED_USERS` allowlist is applied here too: a reaction handler is a second door into the same instance. (`src/engine/feedback/slack.ts`) |
 
 | **Transcript** | The connector builds the session and stops there — it records no conversation (that double-wrote every chat turn). The thread's transcript is written one layer up, by `ChatRunner` for chat turns and by `src/connectors/messaging/thread-transcript.ts` for every other messaging path, so a workflow-answered turn is still visible to the next chat turn in the same thread. See [Chat](/spec/11-chat#the-thread-transcript--chat-is-not-the-only-writer). |
 
@@ -306,7 +343,7 @@ concern — see [Chat](/spec/11-chat).
 |---|---|
 | **Transport** | HTTP POST from `packages/cli/src/cli.ts` to the running harness. `POST /api/run` (generic workflow dispatch) or `POST /api/build` (build cycle on an issue URL). `lastlight pr retry` is the one trigger that goes to an **admin** route instead — `POST /admin/api/prs/:owner/:repo/:number/retry`, see below. |
 | **Auth** | `Authorization: Bearer <token>` header. The token is issued by `POST /admin/api/login` after the CLI submits `LASTLIGHT_TOKEN` (which the operator sets to match `ADMIN_PASSWORD`). HMAC-signed, 7-day TTL. Verified by `authMiddleware()` (`src/admin/auth.ts:35–65`). |
-| **Normalize** | None — the CLI does not produce an EventEnvelope. The `/api/run` handler unpacks `{ workflow, context }` and calls `dispatchWorkflow()` directly (`src/index.ts:495–518`). Workflows triggered this way see `_triggerType: "api"` in their context. |
+| **Normalize** | None — the CLI does not produce an EventEnvelope. The `/api/run` handler unpacks `{ workflow, context }` and calls `dispatchWorkflow()` directly (`src/server.ts:495–518`). Workflows triggered this way see `_triggerType: "api"` in their context. |
 | **Event types** | n/a |
 | **Reply** | HTTP 202 with `{ accepted: true, executionId, workflow }`. The CLI does not stream output — operators check the dashboard or server logs. |
 
@@ -326,7 +363,7 @@ without the CLI.
 | **Job source** | `workflows/cron-*.yaml` files. `getJobs({ webhooksEnabled, db, crons, handlers })` (`src/cron/jobs.ts`) loads them, applies DB overrides from `cron_overrides` **and** the operator's `crons.disable` list, and filters those marked `condition: { unless: webhooksEnabled }` when webhooks are active. A cron turned off by either lever stays **registered**, carrying `_cronGloballyEnabled: false` — see "Per-repo cron participation" below. |
 | **Two kinds of cron** | A definition declares **exactly one** of `workflow:` (dispatch an agent workflow — the normal case) or `handler:` (run host-side code from the registry in `src/cron/handlers.ts`). `handler:` exists for periodic work that is structurally un-agentable: the repo digest's facts live in the harness's own state database, which a sandboxed phase cannot reach, and it posts to Slack, which no agent has a tool for. Such a cron *could* use `registerDirect` (next row) — but a direct job is invisible to `getCronWorkflows()`, so it gets no dashboard toggle, no `cron_overrides` schedule, no per-repo participation and no "Run now". An unresolvable handler name **drops** the cron with a boot warning naming it (unlike an unknown `condition.unless`, which registers anyway); it cannot fail boot, because the registry is built from collaborators that may legitimately be absent. |
 | **Every cron fire is ledgered** | A cron fire — scheduled or manual, `workflow:` or `handler:` — writes one `cron_runs` row keyed on the **cron's** name. Without it a fire that dispatches nothing is invisible: a handler cron has no `workflow_runs` row at all, and a discovery cron that finds nothing dispatches none, which is the normal steady state for a backstop behind a webhook. `withLedger` (`src/cron/handlers.ts`) wraps the handler registry and `makeCronRunner` (`src/cron/runner.ts`) wraps the workflow path; both write the same table, so `GET /crons` and the scheduler's consecutive-failure alert read one ledger and never branch on the kind of cron. Keying on the cron rather than the workflow is what makes the failure count sound — the same workflow is reachable from `/api/run`, a comment and Slack, and those runs must not move a cron's health (issues #341/#327). The wrap lives in the registry rather than the scheduler because the admin "Run now" route invokes handlers directly, and a manual fire that skipped the ledger would leave exactly that gap. For a *weekly* cron the difference is noticing a revoked Slack token on Monday instead of next month. |
-| **Fan-out** | `dispatchCronWorkflow()` (`src/cron/fanout.ts`) fans out across a `repos` array in the context — **all at once, with no dispatch-side throttle**. Bounding concurrency is entirely the global admission cap's job (`concurrency.maxWorkflows`): each dispatch just creates a `workflow_runs` row, and an over-cap row is persisted `queued` and promoted as slots free. Each per-repo dispatch is its own workflow run with its own taskId. A cron whose context sets `discover: <key>` instead fans out **per subject**: the runner (`src/index.ts`) resolves the key against `CRON_DISCOVERERS`, finds the eligible subjects in code, and dispatches one bounded single-subject run each via `fanOutContexts`. Three discoverers find PRs (`src/cron/dependabot-discovery.ts`, `src/cron/review-discovery.ts`) and one finds **issues** (`src/cron/issue-discovery.ts`) — which is why the registry is `CRON_DISCOVERERS` rather than the `PR_DISCOVERERS` it once was, and why `CronCandidate` carries an optional `prNumber` *or* an `issueNumber` and the runner branches the context mapping on which is set. The PR discoverers' behaviour is unchanged by that widening. |
+| **Fan-out** | `dispatchCronWorkflow()` (`src/cron/fanout.ts`) fans out across a `repos` array in the context — **all at once, with no dispatch-side throttle**. Bounding concurrency is entirely the global admission cap's job (`concurrency.maxWorkflows`): each dispatch just creates a `workflow_runs` row, and an over-cap row is persisted `queued` and promoted as slots free. Each per-repo dispatch is its own workflow run with its own taskId. A cron whose context sets `discover: <key>` instead fans out **per subject**: the runner (`src/server.ts`) resolves the key against `CRON_DISCOVERERS`, finds the eligible subjects in code, and dispatches one bounded single-subject run each via `fanOutContexts`. Three discoverers find PRs (`src/cron/dependabot-discovery.ts`, `src/cron/review-discovery.ts`) and one finds **issues** (`src/cron/issue-discovery.ts`) — which is why the registry is `CRON_DISCOVERERS` rather than the `PR_DISCOVERERS` it once was, and why `CronCandidate` carries an optional `prNumber` *or* an `issueNumber` and the runner branches the context mapping on which is set. The PR discoverers' behaviour is unchanged by that widening. |
 | **Direct jobs** | Two crons run a plain function instead of a workflow (`registerDirect`, no sandbox): `sandbox-sweep` (issue #106) and — only when `feedback.github` is on — `feedback-poll` (issue #255). The latter exists because **GitHub delivers no webhook for reactions**, so a 👍 on a bot comment can only be discovered by asking. It refreshes reactions for the least-recently-polled anchors through one batched GraphQL `nodes(ids:)` query per 100 — measured at **one rate-limit point per request**, reactors included — which is what makes polling affordable: a fixed-size working set (anchors retire after `feedback.windowDays`) costs single-digit points a tick against a 5,000/hour budget. `feedback.maxAnchorsPerTick / 100` is the hard request bound. (`src/cron/feedback-poll.ts`) |
 | **Reply** | Cron jobs don't reply per se, and **a repo-scoped cron workflow has nowhere to reply to**: no issue and no thread, so `callbacks.postComment` is undefined and the agent's final output is recorded on the run only. A cron that wants to reach humans must either publish itself (`github_create_issue`, as `security-review` does) or be a `handler:` cron that posts directly — which is what `repo-digest` is. |
 
@@ -481,7 +518,7 @@ consumes and the fan-out strips before dispatch, so a dispatched run's context i
 byte-for-byte what it was before the feature existed. An empty resolved list is a
 legitimate no-op tick: no dispatch, no run, no failure. The discovery crons
 bypass `dispatchCronWorkflow` (they fan out per PR, not per repo), so
-`src/index.ts` narrows their repo list through the same `resolveCronRepos` before
+`src/server.ts` narrows their repo list through the same `resolveCronRepos` before
 discovering anything. Cost: warm layers come from the in-memory cache, misses are
 fetched concurrently and conditionally, and one repo's failure degrades to its
 inherited behaviour. See [Configuration](/spec/02-configuration).
@@ -588,7 +625,7 @@ and cron dispatches of a `pr-fix`-shaped workflow identical by construction.
 | **Auth** | Same as CLI — bearer token or session cookie verified by `authMiddleware()`. Login is via `ADMIN_PASSWORD` or one of the configured OAuth providers (Slack, GitHub). |
 | **Normalize** | None — dashboard actions dispatch workflows directly. Workflows triggered this way see `_triggerType: "admin"`. |
 | **Event types** | n/a |
-| **Resume** | When an operator approves a paused workflow, `/admin/approvals/:id/respond` calls `config.resumeWorkflow(workflowRun, "admin")` — the same callback the GitHub `@last-light approve` comment and Slack `/approve` slash command use. (`src/admin/routes.ts:813–831`, callback wired at `src/index.ts:453–476`) |
+| **Resume** | When an operator approves a paused workflow, `/admin/approvals/:id/respond` calls `config.resumeWorkflow(workflowRun, "admin")` — the same callback the GitHub `@last-light approve` comment and Slack `/approve` slash command use. (`src/admin/routes.ts:813–831`, callback wired at `src/server.ts:453–476`) |
 | **Cron management** | Schedule overrides and enable/disable land in `cron_overrides`; the scheduler applies them on next tick without a process restart. **Disable re-registers rather than unregisters** — the job keeps ticking with `_cronGloballyEnabled: false` so a repo that opted into that cron from its `.lastlight/` is still honoured; usually the fan-out resolves to nobody and the tick costs nothing. "Run now" carries `_cronName` (so a repo's opt-out is respected however the tick was started) but deliberately *not* `_cronGloballyEnabled`, so the button still works on a globally-disabled cron. |
 | **Per-repo visibility** | `GET /admin/api/me/repos` → `{ repos, synced, reason, teams, syncedAt }` — the managed repos this session's GitHub login should see, resolved from their org team grants (issue #169) and cached in the state database. `repos: null` is the fail-open sentinel meaning **no filter**, returned for a password/Slack session, `allowedOrg: "*"`, `teamVisibility.enabled: false`, an over-budget resolution, or any GitHub error. `POST /admin/api/me/repos/resync` forces a re-resolution **for the caller only** — there is deliberately no `?login=` override, because the response names the org teams a person belongs to (secret ones included) and an authenticated dashboard session is not the same standing as "entitled to enumerate org membership". The SPA applies the answer as `?repos=` on the run lists and as a local filter on sessions, with a header toggle to turn it off — **the list endpoints still return global data when the param is omitted**, so this is declutter, not access control. That toggle renders whenever `teamVisibility.enabled` is on, and carries the `resync` call in its unresolved state: the endpoint existed from the start but no UI ever invoked it, so a freshly-granted team was unreachable until the TTL lapsed. See [Configuration](/spec/02-configuration). |
 | **PR retry** | `POST /admin/api/prs/:owner/:repo/:number/retry`, body `{ "reason"?: string }` — the third of the three surfaces that re-arm a pull request the harness escalated (see [Router](/spec/05-router#un-sticking-an-escalated-pr--the-three-retry-surfaces)). It is the only surface with no event of its own, so it resolves a `PrState` with `intervention: { via: "api", by: <session actor>, note: reason }`, crosses `applyPrDispatchGate` **itself**, and dispatches on `run` — the route that resolves is the route that gates. The workflow retried is the one that last worked the PR (`latestForTrigger` over the `pr_fix_shaped` family), else the configured `github.pr_fix` route. |
@@ -640,6 +677,64 @@ It **dispatches** when the card lands on a stage's `enter` or `running` column, 
 
 The freshest the board gets is a function of the TTL, and the highest-value lever on that is not a shorter TTL but `invalidateBoard(repo)` — exported for a later slice to wire to the `issue.labeled` webhook, so a human moving a card sees it move.
 
+## 6. Outgoing webhooks
+
+Operator-configured endpoints (`webhooks:`, see `02-configuration.md`) receive
+a signed JSON POST on three discrete events. Nothing is sent per phase.
+
+| Event | When | Source |
+|---|---|---|
+| `run.started` | A run's **first** admission: created running, admitted from the queue, or (for a run dropped from the queue before it ever ran) restarted. The store stamps `workflow_runs.admitted_at` once, by a compare-and-set on `IS NULL`, and fires only then, so an approval resume, a quota requeue or a restart, which all go back through admission (#519), does not send it again, across server restarts too. | `WorkflowRunStore` start observer |
+| `run.approval_requested` | A run pauses on an `approve` gate. Reply gates (the explore loop) are not sent. | approval observer, after `pauseForApproval` commits |
+| `run.finished` | Every terminal status: `succeeded`, `failed`, `cancelled`. A run restarted from the dashboard keeps its id and is not started again (unless it never ran), so a receiver can see `failed` and later `succeeded` for one run with no `run.started` between. Sent once per run, status, retry and phases run: the store fires its terminal observers on each finish write, and a run is written finished twice (when its last phase ends, then by the workflow wrapper). | terminal observer |
+
+**Payload** (`src/notify/webhook/types.ts`):
+
+```json
+{
+  "type": "run.approval_requested",
+  "deliveryId": "<uuid, same on every retry>",
+  "timestamp": "<ISO>",
+  "text": "<one line built from fixed words and identifiers only>",
+  "run": { "id", "workflow", "repo", "issueNumber", "issueUrl", "dashboardUrl", "autonomous", "trigger" },
+  "approval": { "gate", "summary", "approveCommand", "rejectCommand" },
+  "result": { "status", "prUrl", "error" }
+}
+```
+
+Only the block for the event is present. `approval.summary` and `result.error`
+are agent- or reporter-written text: they are never copied into `text`, so a
+receiver can forward `text` as is and treat the rest as data. Before a payload
+leaves the process, every string in it has the value of each sensitive env var
+(key matching `SENSITIVE_KEY_RE`, or any endpoint's `secretEnv`; values of 8+
+characters) replaced by `[redacted]` (`redactEnvValues`), since error text
+comes from exception messages. Only then are those two fields cut at 2000
+characters (`capUntrusted`): a cut made first could split a secret so its
+leading part escapes the match.
+`dashboardUrl` needs `PUBLIC_URL`.
+
+**Delivery** (`src/notify/webhook/deliver.ts`): `POST`, `Content-Type:
+application/json`, `X-Hub-Signature-256: sha256=<hex HMAC-SHA256(key, raw
+body)>` (GitHub's format, so existing verifiers work unchanged),
+`X-Lastlight-Event: <type>`, `X-Request-ID: <deliveryId>`. Each attempt is
+aborted at 5 s. A network error, timeout, 5xx or 429 is retried three times
+(1 s, 4 s, 16 s); any other status is final. Delivery is fire-and-forget: a
+run never waits on, or fails because of, a receiver; a failure is logged with
+the endpoint's host only. Deliveries still in flight or waiting to retry when
+the process shuts down are dropped, not persisted.
+
+**Replay protection is the receiver's job.** `timestamp` and `deliveryId` are
+inside the signed body, so they can be trusted once the signature checks out. A
+receiver should reject a payload whose `timestamp` is older than a few minutes
+and drop a `deliveryId` it has already seen. Last Light can send one logical
+event twice under a new `deliveryId`: the `run.finished` once-per-run dedupe
+lives in memory and resets on restart, and a run that re-enters
+`pauseForApproval` after crash recovery sends `run.approval_requested` again.
+Receivers that must act once should also key on `run.id` + `type` (+ `result.status`).
+
+Routing: an endpoint gets an event when the event is in its `events` and its
+`repos` is empty or names the run's repo (case-insensitive).
+
 ## Invariants
 
 - **One handler in, one envelope out.** Every connector's `event` emitter
@@ -675,7 +770,7 @@ The freshest the board gets is a function of the TTL, and the highest-value leve
 | Thread transcript (the non-chat writer) | `src/connectors/messaging/thread-transcript.ts` |
 | Slack connector | `src/connectors/slack/connector.ts` |
 | CLI client | `src/cli/cli.ts` |
-| API endpoints (`/api/run`, `/api/build`) | `src/index.ts:481–557` |
+| API endpoints (`/api/run`, `/api/build`) | `src/server.ts:481–557` |
 | Cron scheduler | `src/cron/scheduler.ts` |
 | Cron job loader | `src/cron/jobs.ts` |
 | Cron fan-out | `src/cron/fanout.ts` |

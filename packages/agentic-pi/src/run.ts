@@ -255,6 +255,13 @@ export interface RunOptions {
    * the shim jsonl directly without buffering through onEvent.
    */
   extraSink?: EmitterSink;
+
+  /**
+   * Abort the run: the agent session is aborted and `run()` resolves with the
+   * records so far (a terminal `agent_end` is still emitted). Aborted before
+   * the prompt is sent ⇒ a `fatal_error` and exit code 1, no model call.
+   */
+  signal?: AbortSignal;
 }
 
 /** Outcome of one agentic-pi run. */
@@ -436,7 +443,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     options.onWarn?.(msg);
   };
 
-  const exitCode = await runOnce(config, options.prompt, { sink, onWarn });
+  const exitCode = await runOnce(config, options.prompt, { sink, onWarn, signal: options.signal });
 
   return buildResult(exitCode, collector.records, warnings);
 }

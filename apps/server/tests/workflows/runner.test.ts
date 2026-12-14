@@ -295,6 +295,60 @@ describe("runWorkflow — backpressure", () => {
     expect(result.backpressure).toBe(true);
   });
 
+  it("posts no on_failure message on backpressure — the re-queued run posts the real result", async () => {
+    const def: AgentWorkflowDefinition = {
+      kind: "agent",
+      name: "respond-once",
+      phases: [
+        { name: "respond", type: "agent", prompt: "prompts/x.md", messages: { on_failure: "it failed" } },
+      ],
+    };
+    const comments: string[] = [];
+    const callbacks = { postComment: async (msg: string) => { comments.push(msg); } };
+
+    mockExecuteAgent.mockResolvedValue({
+      success: false, output: "", turns: 0, durationMs: 1,
+      error: "exceeded quota: pods", stopReason: "error_quota",
+    });
+    expect((await runWorkflow(def, BASE_CTX, {} as never, callbacks)).backpressure).toBe(true);
+    expect(comments).toEqual([]);
+
+    // An ordinary failure still posts it.
+    mockExecuteAgent.mockResolvedValue({ success: false, output: "", turns: 1, durationMs: 1, error: "boom" });
+    await runWorkflow(def, BASE_CTX, {} as never, callbacks);
+    expect(comments).toEqual(["it failed"]);
+  });
+
+  it("on backpressure the checklist still records the failed step (guards the guard from going too broad)", async () => {
+    const def: AgentWorkflowDefinition = {
+      kind: "agent",
+      name: "respond-once",
+      phases: [
+        { name: "respond", type: "agent", prompt: "prompts/x.md", messages: { on_failure: "it failed" } },
+      ],
+    };
+    const steps: Array<[string, StepStatus]> = [];
+    const notes: string[] = [];
+    const reporter: ProgressReporter = {
+      start: async () => {},
+      step: async (k, s) => { steps.push([k, s]); },
+      insertStep: async () => {},
+      note: async (m) => { notes.push(m); },
+      noteApproval: async () => {},
+      footer: async () => {},
+      noteTerminal: async () => {},
+    };
+    mockExecuteAgent.mockResolvedValue({
+      success: false, output: "", turns: 0, durationMs: 1,
+      error: "exceeded quota: pods", stopReason: "error_quota",
+    });
+
+    const result = await runWorkflow(def, BASE_CTX, {} as never, { reporter });
+    expect(result.backpressure).toBe(true);
+    expect(steps).toContainEqual(["respond", "failed"]);
+    expect(notes).toEqual([]);
+  });
+
   it("does not set backpressure for a normal phase failure", async () => {
     mockExecuteAgent.mockResolvedValue({
       success: false,
@@ -372,6 +426,59 @@ describe("runWorkflow — backpressure", () => {
       expect(result.backpressure).toBe(true);
       expect((await db.runs.getRun("run-quota"))?.status).toBe("running");
     }
+  });
+});
+
+describe("runWorkflow — usage limit", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("a phase ending usage_limit is backpressure with not_before, completed phases kept", async () => {
+    const db = await makeTestDb();
+    await db.runs.createRun({
+      id: "run-usage",
+      workflowName: "simple",
+      triggerId: "acme/widget#43",
+      currentPhase: "architect",
+      status: "running",
+      startedAt: new Date().toISOString(),
+    });
+    const resetsAt = new Date(Date.now() + 3 * 3_600_000).toISOString();
+    mockExecuteAgent
+      .mockResolvedValueOnce(makeSuccessResult("architect done"))
+      .mockResolvedValueOnce({
+        success: false,
+        output: "",
+        turns: 0,
+        durationMs: 1,
+        error: "Claude usage limit reached",
+        stopReason: "usage_limit",
+        retryAfter: resetsAt,
+      });
+
+    const result = await runWorkflow(SIMPLE_WORKFLOW, BASE_CTX, {} as never, {}, db, undefined, undefined, "run-usage");
+
+    expect(result.backpressure).toBe(true);
+    expect(result.notBefore).toBe(resetsAt);
+    const row = (await db.runs.getRun("run-usage"))!;
+    expect(row.status).toBe("running"); // the caller requeues it
+    expect(row.phaseHistory.some((p) => p.phase === "architect" && p.success)).toBe(true);
+  });
+
+  it("an unknown reset waits an hour", async () => {
+    mockExecuteAgent.mockResolvedValue({
+      success: false,
+      output: "",
+      turns: 0,
+      durationMs: 1,
+      error: "Claude usage limit reached; reset time unknown",
+      stopReason: "usage_limit",
+    });
+    const before = Date.now();
+    const result = await runWorkflow(SIMPLE_WORKFLOW, BASE_CTX, {} as never, {});
+    expect(result.backpressure).toBe(true);
+    expect(Date.parse(result.notBefore!)).toBeGreaterThanOrEqual(before + 3_600_000);
   });
 });
 

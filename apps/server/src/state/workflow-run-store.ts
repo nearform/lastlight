@@ -1,6 +1,6 @@
-import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { emitAfter, type ChangeSignal } from "./change-signal.js";
-import type { ApprovalStore } from "./approval-store.js";
+import type { ApprovalStore, WorkflowApproval } from "./approval-store.js";
 import type { TriggerActorType } from "./user-store.js";
 import {
   nullsToUndefined,
@@ -64,7 +64,30 @@ const ACTIVE_FIRST = ({ workflowRuns }: StateTables) => sql`CASE ${workflowRuns.
  * it would only hold cap slots shut for the whole rollback window — two such
  * rows under `maxWorkflows: 2` and nothing here would ever start again.
  */
-export const KNOWN_RUN_ENGINES: readonly string[] = [];
+const knownEngines: string[] = [];
+export const KNOWN_RUN_ENGINES: readonly string[] = knownEngines;
+
+/**
+ * Declare that this process drives `engine`'s runs (#435: `"durable"`), so the
+ * store's lifecycle ops, admission and boot recovery stop treating them as
+ * foreign. Called ONLY where that engine's dispatch is wired too: a build that
+ * claims durable rows without the durable admission branch would resume them
+ * through the YAML runner. Process-wide and idempotent.
+ */
+export function registerRunEngine(engine: string): void {
+  if (!knownEngines.includes(engine)) knownEngines.push(engine);
+}
+
+/** Forget one engine: its runtime shut down (an in-process restart). */
+export function unregisterRunEngine(engine: string): void {
+  const i = knownEngines.indexOf(engine);
+  if (i >= 0) knownEngines.splice(i, 1);
+}
+
+/** Tests only: forget every registered engine. */
+export function resetRunEnginesForTest(): void {
+  knownEngines.length = 0;
+}
 
 /** True when this build owns (may drive) `run` — see {@link KNOWN_RUN_ENGINES}. */
 export function isOwnedRun(run: Pick<WorkflowRun, "engine">): boolean {
@@ -165,6 +188,8 @@ export interface WorkflowRun {
    * retried forever.
    */
   restartCount?: number;
+  /** ISO time a queued run waiting for a usage-limit reset may be admitted again; null = now. */
+  notBefore?: string;
   startedAt: string;
   /**
    * When the run last entered the admission `queued` state (#519). Re-stamped on
@@ -174,6 +199,33 @@ export interface WorkflowRun {
    * queued and for rows predating the column; readers fall back to `startedAt`.
    */
   enqueuedAt?: string;
+  /**
+   * Admission order within the queue (#435): higher first, FIFO within a
+   * priority. 0 for every run except one a gate decision (or a durable
+   * `ctx.admit` park) re-queued, which is resuming work already started — so
+   * it goes ahead of fresh runs, and the queue TTL never expires it. Reset to
+   * 0 when the run is admitted.
+   */
+  admitPriority?: number;
+  /** The OpenWorkflow run id of a durable run (#435). Never Last Light's identity — `id` is. */
+  durableRunId?: string;
+  /**
+   * A signal owed to a durable run (#435): set with the gate decision that
+   * re-queued it, delivered and cleared once admission has promoted it. A
+   * `running` row that still carries one is a delivery a crash interrupted,
+   * and the reconciler re-sends it.
+   */
+  wakeSignal?: string;
+  /** The payload for {@link wakeSignal}. */
+  wakeData?: unknown;
+  /** `<engine>@<version>` that created the durable run, for the retired-version sweep. */
+  engineVersion?: string;
+  /**
+   * When the run first went `running` (first admission, or creation for a run
+   * created running). Set once, never re-stamped: it is what makes the start
+   * observers fire once per run, however often the run re-enters the queue.
+   */
+  admittedAt?: string;
   updatedAt: string;
   finishedAt?: string;
   /**
@@ -202,6 +254,26 @@ export interface WorkflowRun {
   totalCpuSeconds?: number;
   /** The largest single sandbox memory peak in the run — a MAX, never a sum. */
   peakMemoryBytes?: number;
+}
+
+/** A signal owed to a durable run, and its payload (#435). */
+export interface RunWake {
+  signal: string;
+  data?: unknown;
+}
+
+/**
+ * `admit_priority` values. Fresh runs queue at `normal`; a run re-queued to
+ * RESUME work it already started (a gate decision, a durable capacity park)
+ * goes ahead of them at `resume`, and the queue TTL never expires it.
+ */
+export const ADMIT_PRIORITY = { normal: 0, resume: 1 } as const;
+
+/** What {@link WorkflowRunStore.markQueued} may set besides the status and the enqueue clock. */
+interface QueueOpts {
+  notBefore?: string | null;
+  priority?: number;
+  wake?: RunWake;
 }
 
 /** A non-agent phase marker folded into an atomic lifecycle op. */
@@ -296,6 +368,21 @@ export type TerminalRunObserver = (
 ) => void;
 
 /**
+ * Fired once per run, when it first becomes `running`: created running, or
+ * admitted from the queue. Not on a resume from `paused` and not on a retry.
+ * Same contract as {@link TerminalRunObserver}: synchronous, never throws,
+ * never re-enters the store.
+ */
+export type StartRunObserver = (run: WorkflowRun) => void;
+
+/**
+ * Fired after {@link WorkflowRunStore.pauseForApproval} commits, with the run
+ * (now `paused`) and the pending approval. Same contract as
+ * {@link TerminalRunObserver}.
+ */
+export type ApprovalObserver = (run: WorkflowRun, approval: WorkflowApproval) => void;
+
+/**
  * Match one `owner/repo` against a `workflow_runs` row, in SQL.
  *
  * Exists because callers filter by the qualified name while the table stores
@@ -329,6 +416,8 @@ export class WorkflowRunStore {
   private approvals: ApprovalStore;
   private serialize: OpSerializer;
   private terminalObservers: TerminalRunObserver[] = [];
+  private startObservers: StartRunObserver[] = [];
+  private approvalObservers: ApprovalObserver[] = [];
 
   /**
    * Table objects for THIS client's dialect. Every method destructures what it
@@ -364,6 +453,9 @@ export class WorkflowRunStore {
         "resolveGateAndResume",
         "resolveGateAndFail",
         "resolveReplyGateAndResume",
+        "requeueForAdmit",
+        "resolveGateAndRequeue",
+        "resolveReplyGateAndRequeue",
       ], deps.signal, "runs");
     }
   }
@@ -371,6 +463,63 @@ export class WorkflowRunStore {
   /** Add a {@link TerminalRunObserver}. Wired at boot; order is registration order. */
   addTerminalObserver(fn: TerminalRunObserver): void {
     this.terminalObservers.push(fn);
+  }
+
+  /** Add a {@link StartRunObserver}. Wired at boot; order is registration order. */
+  addStartObserver(fn: StartRunObserver): void {
+    this.startObservers.push(fn);
+  }
+
+  /** Add an {@link ApprovalObserver}. Wired at boot; order is registration order. */
+  addApprovalObserver(fn: ApprovalObserver): void {
+    this.approvalObservers.push(fn);
+  }
+
+  /** Read the run once and hand it to every observer, swallowing per observer. */
+  private async notifyRun(id: string, what: string, each: (run: WorkflowRun) => void, count: number): Promise<void> {
+    if (count === 0) return;
+    let run: WorkflowRun | null = null;
+    try {
+      run = await this.getRun(id);
+    } catch (err: unknown) {
+      log.warn(`Could not read a run for its ${what} observers`, { runId: id, err });
+      return;
+    }
+    if (run) each(run);
+  }
+
+  private async notifyStart(id: string): Promise<void> {
+    await this.notifyRun(
+      id,
+      "start",
+      (run) => {
+        for (const observe of this.startObservers) {
+          try {
+            observe(run);
+          } catch (err: unknown) {
+            log.warn("Start observer failed", { runId: id, err });
+          }
+        }
+      },
+      this.startObservers.length,
+    );
+  }
+
+  private async notifyApproval(id: string, approval: WorkflowApproval): Promise<void> {
+    await this.notifyRun(
+      id,
+      "approval",
+      (run) => {
+        for (const observe of this.approvalObservers) {
+          try {
+            observe(run, approval);
+          } catch (err: unknown) {
+            log.warn("Approval observer failed", { runId: id, err });
+          }
+        }
+      },
+      this.approvalObservers.length,
+    );
   }
 
   /**
@@ -457,11 +606,13 @@ export class WorkflowRunStore {
       // A fresh run created over-cap enters the queue at its start, so the TTL
       // clock begins there too; a run created `running` has no queue clock yet.
       enqueuedAt: run.enqueuedAt ?? (run.status === "queued" ? run.startedAt : null),
+      admittedAt: run.admittedAt ?? (run.status === "running" ? now : null),
       updatedAt: now,
       triggeredBy: run.triggeredBy ?? null,
       triggerActorType: run.triggerActorType ?? null,
       engine: run.engine ?? null,
     });
+    if (run.status === "running") await this.notifyStart(run.id);
   }
 
   /**
@@ -929,9 +1080,10 @@ export class WorkflowRunStore {
   }
 
   /**
-   * List all queued runs ordered by started_at ascending (FIFO enqueue order).
-   * Used by the admission controller to pick the next run to promote and to
-   * perform TTL expiry.
+   * List all queued runs in admission order: `admit_priority` descending, then
+   * FIFO on the enqueue clock. Used by the admission controller to pick the next
+   * run to promote and to perform TTL expiry. While every priority is 0 (every
+   * YAML run) this is exactly the old FIFO.
    */
   async listQueued(): Promise<WorkflowRun[]> {
     const { workflowRuns } = this.t;
@@ -944,7 +1096,10 @@ export class WorkflowRunStore {
       // would let a requeued run with an old start jump ahead of runs queued
       // earlier. COALESCE falls back to `started_at` for rows predating the
       // column, matching the pre-split order.
-      .orderBy(asc(sql`COALESCE(${workflowRuns.enqueuedAt}, ${workflowRuns.startedAt})`));
+      .orderBy(
+        desc(workflowRuns.admitPriority),
+        asc(sql`COALESCE(${workflowRuns.enqueuedAt}, ${workflowRuns.startedAt})`),
+      );
     return rows.map((r) => this.deserialize(r));
   }
 
@@ -956,14 +1111,34 @@ export class WorkflowRunStore {
    *
    * Does NOT touch started_at or restart_count — those stay at their enqueue
    * values so TTL sweep can detect staleness and dashboards show enqueue time.
+   * Clears `not_before` and `admit_priority`: both describe THIS wait, and a
+   * later requeue (k8s backpressure, an approval at cap) must not inherit
+   * them. The pending wake is left for the admitter to deliver and clear.
+   *
+   * The FIRST admission also stamps `admitted_at`, in the same statement as the
+   * status flip (`AND admitted_at IS NULL`), and only that one fires the start
+   * observers. If it changes nothing, the plain CAS runs and fires nothing.
+   * The flip and the stamp are one write, so they can't come apart and leave a
+   * run `running` with nothing dispatching it. Every later re-entry to the
+   * queue (approval-resume, a quota requeue, a restart) comes back through here
+   * (#519) without reporting the run as started again.
    */
   async admitRun(id: string): Promise<number> {
     const { workflowRuns } = this.t;
     const now = new Date().toISOString();
+    const queued = and(eq(workflowRuns.id, id), eq(workflowRuns.status, "queued"), ownedRunSql(this.t));
+    const first = await this.client
+      .update(workflowRuns)
+      .set({ status: "running", updatedAt: now, notBefore: null, admitPriority: 0, admittedAt: now })
+      .where(and(queued, isNull(workflowRuns.admittedAt)));
+    if (changes(first) === 1) {
+      await this.notifyStart(id);
+      return 1;
+    }
     const result = await this.client
       .update(workflowRuns)
-      .set({ status: "running", updatedAt: now })
-      .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, "queued"), ownedRunSql(this.t)));
+      .set({ status: "running", updatedAt: now, notBefore: null, admitPriority: 0 })
+      .where(queued);
     return changes(result);
   }
 
@@ -1299,18 +1474,37 @@ export class WorkflowRunStore {
     const now = new Date().toISOString();
     const context = await this.readContext(id);
     delete context.error;
-    const result = await this.client
+    const restart = {
+      status: "running" as const,
+      finishedAt: null,
+      updatedAt: now,
+      restartCount: sql`COALESCE(${workflowRuns.restartCount}, 0) + 1`,
+      context,
+      // A retried run starts clean: no usage-limit wait, no queue priority,
+      // and no wake owed to the attempt that ended.
+      notBefore: null,
+      admitPriority: 0,
+      wakeSignal: null,
+      wakeData: null,
+    };
+    const restartable = and(
+      eq(workflowRuns.id, id),
+      inArray(workflowRuns.status, ["failed", "cancelled"]),
+      ownedRunSql(this.t),
+    );
+    // A restart goes straight to `running`, not through admission, so it stamps
+    // the first admission itself: a run TTL-dropped from the queue before it was
+    // ever admitted starts here for the first time. Same single-statement split
+    // as admitRun, so the stamp can't fail apart from the status flip.
+    const first = await this.client
       .update(workflowRuns)
-      .set({
-        status: "running",
-        finishedAt: null,
-        updatedAt: now,
-        restartCount: sql`COALESCE(${workflowRuns.restartCount}, 0) + 1`,
-        context,
-      })
-      .where(
-        and(eq(workflowRuns.id, id), inArray(workflowRuns.status, ["failed", "cancelled"]), ownedRunSql(this.t)),
-      );
+      .set({ ...restart, admittedAt: now })
+      .where(and(restartable, isNull(workflowRuns.admittedAt)));
+    if (changes(first) === 1) {
+      await this.notifyStart(id);
+      return 1;
+    }
+    const result = await this.client.update(workflowRuns).set(restart).where(restartable);
     return changes(result);
   }
 
@@ -1324,17 +1518,30 @@ export class WorkflowRunStore {
    * both (cliftonc #519 review). CAS-guarded on `fromStatus`, so it's a safe
    * no-op (0 rows) when the run already moved on. `dbc` lets a caller run it
    * inside its own transaction.
+   *
+   * `opts` fields left `undefined` keep the row's current value, so a plain
+   * requeue preserves a wait or a priority already set; `admitRun` is what
+   * resets them.
    */
   private async markQueued(
     id: string,
     fromStatus: "queued" | "running" | "paused",
     dbc: StateDbc = this.client,
+    opts: QueueOpts = {},
   ): Promise<number> {
     const { workflowRuns } = this.t;
     const now = new Date().toISOString();
+    const { notBefore, priority, wake } = opts;
     const result = await dbc
       .update(workflowRuns)
-      .set({ status: "queued", enqueuedAt: now, updatedAt: now })
+      .set({
+        status: "queued",
+        enqueuedAt: now,
+        updatedAt: now,
+        ...(notBefore !== undefined ? { notBefore } : {}),
+        ...(priority !== undefined ? { admitPriority: priority } : {}),
+        ...(wake !== undefined ? { wakeSignal: wake.signal, wakeData: wake.data ?? null } : {}),
+      })
       .where(and(eq(workflowRuns.id, id), eq(workflowRuns.status, fromStatus), ownedRunSql(this.t)));
     return changes(result);
   }
@@ -1359,9 +1566,135 @@ export class WorkflowRunStore {
    * for a while, while the run's real start time is preserved.
    * CAS-guarded on `status = 'running'`; returns rows changed (0 = safe no-op,
    * e.g. the run already finished or was cancelled between phases).
+   * `notBefore` holds it back until a usage-limit reset; admission clears it.
    */
-  async requeueRunning(id: string): Promise<number> {
-    return this.markQueued(id, "running");
+  async requeueRunning(id: string, opts: { notBefore?: string } = {}): Promise<number> {
+    return this.markQueued(id, "running", this.client, { notBefore: opts.notBefore ?? null });
+  }
+
+  /**
+   * A durable run parking itself for capacity (`ctx.admit`, #435) — the
+   * durable successor to {@link requeueRunning}. `running` → `queued`, with an
+   * optional `notBefore` (a usage-limit reset, #497) admission will not admit
+   * before, and a priority so the run resumes ahead of fresh work. CAS-guarded
+   * on `running`; returns rows changed. `wake` is the signal admission
+   * delivers when it re-admits the run (`admitSignal(runId, key)`).
+   */
+  async requeueForAdmit(
+    id: string,
+    opts: { notBefore?: string | null; priority?: number; wake?: RunWake } = {},
+  ): Promise<number> {
+    // The wake rides the same statement as the flip: a crash cannot leave the
+    // run queued with nothing owed to it.
+    return this.markQueued(id, "running", this.client, {
+      notBefore: opts.notBefore,
+      priority: opts.priority ?? ADMIT_PRIORITY.resume,
+      wake: opts.wake,
+    });
+  }
+
+  /**
+   * Record the OpenWorkflow run backing a durable row, once admission has
+   * created it (#435). Write-once: a row that already names a run keeps it,
+   * so a retried admission cannot re-point the row. Returns rows changed.
+   */
+  async setDurableRunId(id: string, durableRunId: string, engineVersion: string): Promise<number> {
+    const { workflowRuns } = this.t;
+    return changes(
+      await this.client
+        .update(workflowRuns)
+        .set({ durableRunId, engineVersion, updatedAt: new Date().toISOString() })
+        .where(and(eq(workflowRuns.id, id), isNull(workflowRuns.durableRunId), ownedRunSql(this.t))),
+    );
+  }
+
+  /**
+   * Terminal runs of `engine` that finished before `before` and still point at
+   * engine history (#435 retention, decision 19), oldest first. A terminal row
+   * with no `durable_run_id` has none: never started, or already purged.
+   */
+  async listPurgeable(engine: string, before: string, limit = 100): Promise<WorkflowRun[]> {
+    const { workflowRuns } = this.t;
+    const rows = await this.client
+      .select()
+      .from(workflowRuns)
+      .where(
+        and(
+          inArray(workflowRuns.status, ["succeeded", "failed", "cancelled"]),
+          eq(workflowRuns.engine, engine),
+          isNotNull(workflowRuns.durableRunId),
+          lt(workflowRuns.finishedAt, before),
+          ownedRunSql(this.t),
+        ),
+      )
+      .orderBy(asc(workflowRuns.finishedAt))
+      .limit(limit);
+    return rows.map((r) => this.deserialize(r));
+  }
+
+  /**
+   * Record that a terminal run's engine history is gone (retention): clears
+   * `durable_run_id`, so `listPurgeable` never returns it again. Refuses a
+   * live run. Returns rows changed.
+   */
+  async markDurablePurged(id: string): Promise<number> {
+    const { workflowRuns } = this.t;
+    return changes(
+      await this.client
+        .update(workflowRuns)
+        .set({ durableRunId: null, updatedAt: new Date().toISOString() })
+        .where(
+          and(
+            eq(workflowRuns.id, id),
+            inArray(workflowRuns.status, ["succeeded", "failed", "cancelled"]),
+            ownedRunSql(this.t),
+          ),
+        ),
+    );
+  }
+
+  /**
+   * Owe a durable run a signal (#435). Normally set by the resolve-and-requeue
+   * ops in the same transaction as the decision; this is the standalone form.
+   * Returns rows changed.
+   */
+  async setWake(id: string, wake: RunWake): Promise<number> {
+    const { workflowRuns } = this.t;
+    return changes(
+      await this.client
+        .update(workflowRuns)
+        .set({ wakeSignal: wake.signal, wakeData: wake.data ?? null, updatedAt: new Date().toISOString() })
+        .where(and(eq(workflowRuns.id, id), ownedRunSql(this.t))),
+    );
+  }
+
+  /**
+   * Clear a delivered wake. CAS on the signal name, so clearing a delivery
+   * that raced a NEWER wake (a second gate's decision) leaves the newer one in
+   * place. Returns rows changed.
+   */
+  async clearWake(id: string, signal: string): Promise<number> {
+    const { workflowRuns } = this.t;
+    return changes(
+      await this.client
+        .update(workflowRuns)
+        .set({ wakeSignal: null, wakeData: null, updatedAt: new Date().toISOString() })
+        .where(and(eq(workflowRuns.id, id), eq(workflowRuns.wakeSignal, signal), ownedRunSql(this.t))),
+    );
+  }
+
+  /**
+   * Running rows still owed a wake: admission promoted them but the delivery
+   * did not land (a crash between the two). The reconciler re-sends these.
+   */
+  async listRunningWithWake(): Promise<WorkflowRun[]> {
+    const { workflowRuns } = this.t;
+    const rows = await this.client
+      .select()
+      .from(workflowRuns)
+      .where(and(eq(workflowRuns.status, "running"), isNotNull(workflowRuns.wakeSignal), ownedRunSql(this.t)))
+      .orderBy(asc(workflowRuns.updatedAt), asc(workflowRuns.id));
+    return rows.map((r) => this.deserialize(r));
   }
 
   /**
@@ -1415,6 +1748,7 @@ export class WorkflowRunStore {
       status: r.status as WorkflowRun["status"],
       triggerActorType: r.triggerActorType as TriggerActorType | undefined,
       restartCount: r.restartCount ?? 0,
+      admitPriority: r.admitPriority ?? 0,
       // `totalCostUsd` / `totalTokens` / `totalCpuSeconds` are present only on
       // `list()` rows (the executions JOIN) and absent everywhere else — the
       // spread carries them.
@@ -1481,6 +1815,7 @@ export class WorkflowRunStore {
         await this.setPaused(runId, tx);
       }),
     );
+    await this.notifyApproval(runId, { ...approval, status: "pending", kind: approval.kind ?? "approve" });
   }
 
   /**
@@ -1589,5 +1924,73 @@ export class WorkflowRunStore {
         return this.getRun(runId, tx);
       }),
     );
+  }
+
+  /**
+   * The durable decision path (#435): record an approval decision — approve
+   * OR reject, since a durable workflow decides what a rejection means — and,
+   * if the run is parked (`paused`), re-queue it with priority and the wake
+   * that carries the decision to it, all in one transaction. Admission then
+   * promotes the row and delivers the wake.
+   *
+   * A run that is not `paused` keeps its status and gets no wake: a `running`
+   * one has not parked yet and reads the decision in its own check-before-park
+   * step; a terminal one is over, and the decision is recorded and goes
+   * nowhere. `requeued` tells the caller which happened. Throws
+   * {@link ApprovalNotPendingError} when another responder won.
+   */
+  async resolveGateAndRequeue(
+    approvalId: string,
+    decision: "approved" | "rejected",
+    responder: string,
+    opts: { wake: RunWake; reason?: string; priority?: number },
+  ): Promise<{ run: WorkflowRun | null; requeued: boolean }> {
+    return this.serialize(() =>
+      this.client.transaction(async (tx) => {
+        const approval = await this.approvals.getById(approvalId, tx);
+        if (!approval) throw new Error(`approval ${approvalId} not found`);
+        await this.assertOwned(approval.workflowRunId, tx);
+        const changed = await this.approvals.respond(approvalId, decision, responder, opts.reason, tx);
+        if (changed !== 1) throw new ApprovalNotPendingError(approvalId);
+        const requeued = await this.requeueParkedLocked(approval.workflowRunId, opts, tx);
+        return { run: await this.getRun(approval.workflowRunId, tx), requeued };
+      }),
+    );
+  }
+
+  /**
+   * {@link resolveGateAndRequeue} for a reply gate: record the reply and
+   * re-queue the parked run with the wake that carries it. No scratch patch —
+   * a durable run receives the reply as the signal's payload.
+   */
+  async resolveReplyGateAndRequeue(
+    runId: string,
+    approvalId: string,
+    replyText: string,
+    responder: string,
+    opts: { wake: RunWake; priority?: number },
+  ): Promise<{ run: WorkflowRun | null; requeued: boolean }> {
+    return this.serialize(() =>
+      this.client.transaction(async (tx) => {
+        await this.assertOwned(runId, tx);
+        const changed = await this.approvals.resolveReplyGate(approvalId, replyText, responder, tx);
+        if (changed !== 1) throw new ApprovalNotPendingError(approvalId, "reply gate");
+        const requeued = await this.requeueParkedLocked(runId, opts, tx);
+        return { run: await this.getRun(runId, tx), requeued };
+      }),
+    );
+  }
+
+  /** `paused` → `queued` with priority and a wake, in `tx`. False = the run was not paused. */
+  private async requeueParkedLocked(
+    runId: string,
+    opts: { wake: RunWake; priority?: number },
+    tx: StateDbc,
+  ): Promise<boolean> {
+    const queued = await this.markQueued(runId, "paused", tx, {
+      priority: opts.priority ?? ADMIT_PRIORITY.resume,
+      wake: opts.wake,
+    });
+    return queued === 1;
   }
 }

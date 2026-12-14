@@ -1,6 +1,6 @@
 {
   "name": "agentic-pi",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "A drop-in coding-agent harness built on earendil-works/pi, designed to replace opencode in workflow-driven systems like lastlight.",
   "license": "MIT",
   "repository": {
@@ -29,6 +29,18 @@
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist",
     "README.md"
@@ -49,17 +61,17 @@
   },
   "dependencies": {
     "@earendil-works/gondolin": "^0.14.0",
-    "@earendil-works/pi-ai": "^1.6.1",
-    "@earendil-works/pi-coding-agent": "^1.6.1",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
     "@ff-labs/pi-fff": "^0.11.0",
     "@octokit/auth-app": "^8.3.1",
     "@octokit/rest": "^22.0.1",
     "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/core": "^3.1.1",
-    "@opentelemetry/exporter-metrics-otlp-http": "^0.301.2",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.301.2",
-    "@opentelemetry/resources": "^3.1.1",
-    "@opentelemetry/sdk-metrics": "^3.1.1",
+    "@opentelemetry/core": "^3.1.2",
+    "@opentelemetry/exporter-metrics-otlp-http": "^0.302.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
+    "@opentelemetry/resources": "^3.1.2",
+    "@opentelemetry/sdk-metrics": "^3.1.2",
     "@opentelemetry/sdk-trace-base": "^2.12.0",
     "@opentelemetry/sdk-trace-node": "^2.12.0",
     "@opentelemetry/semantic-conventions": "^1.45.0",
@@ -74,6 +86,6 @@
     "typescript": "^7.0.2"
   },
   "engines": {
-    "node": ">=22.12"
+    "node": ">=22.19"
   }
 }

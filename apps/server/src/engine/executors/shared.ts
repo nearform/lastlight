@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { resolve, basename, join } from "path";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "fs";
 import type { RunResult, ThinkingLevel } from "agentic-pi";
@@ -151,7 +152,12 @@ export function stageSkillBundle(
  */
 export function skillBundleKey(config: ExecutorConfig): string {
   const raw = config.telemetry?.phaseName || config.telemetry?.workflowName || "phase";
-  return raw.replace(/[^A-Za-z0-9_-]/g, "_") || "phase";
+  const safe = raw.replace(/[^A-Za-z0-9_-]/g, "_") || "phase";
+  // A durable step name uses `:` as its separator, so `a:b_c` and `a_b:c`
+  // would both sanitise to `a_b_c` and share one bundle directory. A name the
+  // sanitising changed gets a short hash of the raw name; a YAML phase name
+  // (already safe) keeps its key exactly.
+  return safe === raw ? safe : `${safe}-${createHash("sha256").update(raw).digest("hex").slice(0, 8)}`;
 }
 
 /**

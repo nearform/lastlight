@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import type { Context, ThinkingLevel } from "@earendil-works/pi-ai";
@@ -33,6 +33,9 @@ import { AgenticShim } from "../../engine/event-shim.js";
 import { resolveSessionsDir } from "../../engine/executors/shared.js";
 import { OAUTH_ONLY_PROVIDERS, oauthProviderIdForModel, resolveOAuthApiKey } from "../../engine/oauth.js";
 import { logger } from "../../logging/logger.js";
+import { getBlobStore } from "../../storage/blob-config.js";
+import type { BlobStore } from "../../storage/blob-store.js";
+import { CacheBlobs } from "../../storage/namespaces.js";
 import { CHAT_PROJECT_SLUG, projectSlugForCwd, transcriptRelativePath } from "../../session-log.js";
 import { HOST_READABLE_WORKSPACE, resolveHostRepoDir } from "./host-repo-dir.js";
 
@@ -507,9 +510,24 @@ function writeAtomic(path: string, body: string): void {
  * `previousBadRequests`). Scoped by `<owner>/<repo>` so one repository's cache
  * cannot answer for another's, even on an identical request.
  */
-export function unitCacheDir(stateDir: string, owner: string, repo: string): string {
+export interface UnitSurveyCache {
+  blobs: CacheBlobs;
+  /** `<owner>/<repo>`, each segment made key-safe — the per-repository scope. */
+  scope: string;
+}
+
+/** The `BlobStore` cache namespace the replies live in: `cache/unit-survey/<owner>/<repo>/<key>.json`. */
+export const UNIT_SURVEY_CACHE_KIND = "unit-survey";
+
+/** A repository's scope inside {@link UNIT_SURVEY_CACHE_KIND}. Never yields an empty, `.` or `..` segment. */
+export function unitCacheScope(owner: string, repo: string): string {
   const safe = (s: string) => (s.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "_") || "_");
-  return join(stateDir, "unit-survey-cache", safe(owner), safe(repo));
+  return `${safe(owner)}/${safe(repo)}`;
+}
+
+/** The reply cache for one repository, in `store` (the process's configured store by default). */
+export function unitSurveyCache(store: BlobStore, owner: string, repo: string): UnitSurveyCache {
+  return { blobs: new CacheBlobs(store, UNIT_SURVEY_CACHE_KIND, log), scope: unitCacheScope(owner, repo) };
 }
 
 /** Version-tagged, so a change to what the key covers never replays an old entry. */
@@ -517,22 +535,16 @@ function cacheKey(k: { endpoint: string; variant: string | undefined; systemSha2
   return sha256(["unit-cache-v2", k.endpoint, k.variant ?? "", k.systemSha256, k.userSha256].join("\n"));
 }
 
-function readCached(dir: string, key: string, unitId: string): UnitResponseRecord | undefined {
+const entryKey = (cache: UnitSurveyCache, key: string) => `${cache.scope}/${key}.json`;
+
+async function readCached(cache: UnitSurveyCache, key: string, unitId: string): Promise<UnitResponseRecord | undefined> {
+  const buf = await cache.blobs.read(entryKey(cache, key));
+  if (!buf) return undefined;
   try {
-    const rec = JSON.parse(readFileSync(join(dir, `${key}.json`), "utf8")) as UnitResponseRecord;
+    const rec = JSON.parse(buf.toString("utf8")) as UnitResponseRecord;
     return rec && rec.ok === true && typeof rec.raw === "string" && usableUnitReply(rec.raw, unitId) ? rec : undefined;
   } catch {
     return undefined;
-  }
-}
-
-/** Remove one cache entry; true when there was one. Never throws. */
-function evictCached(dir: string, key: string): boolean {
-  try {
-    unlinkSync(join(dir, `${key}.json`));
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -798,7 +810,7 @@ interface UnitCallPlan {
   deadlineAt: number;
   signal: AbortSignal;
   /** The reply cache; `undefined` = no cache at all (nothing read, evicted or written). */
-  cacheDir: string | undefined;
+  cache: UnitSurveyCache | undefined;
   call: UnitModelCall;
   promptCacheKey: string;
   /** Requests whose cached reply the last `units-ingest` rejected — evicted, then asked again. */
@@ -844,8 +856,8 @@ export interface RunUnitSurveyOptions {
   signal: AbortSignal;
   /** Where `<unitId>.json` response records are written (created if absent; NOT cleared). */
   responsesDir: string;
-  /** The reply cache directory. Omit for NO cache — nothing read, evicted or written. */
-  cacheDir?: string;
+  /** The reply cache ({@link unitSurveyCache}). Omit for NO cache — nothing read, evicted or written. */
+  cache?: UnitSurveyCache;
   /** Requests whose cached reply must be evicted and asked again. */
   evict?: Set<string>;
   /** The model call. Defaults to {@link completeUnitCall}. */
@@ -887,7 +899,7 @@ export async function runUnitSurvey(opts: RunUnitSurveyOptions): Promise<UnitSur
     sharedPrefix,
     deadlineAt: opts.deadlineAt,
     signal: opts.signal,
-    cacheDir: opts.cacheDir,
+    cache: opts.cache,
     call: opts.call ?? completeUnitCall,
     // Stable for everything the phase's calls share — the system text.
     // Clamped well inside OpenAI's 64-char key.
@@ -953,16 +965,16 @@ async function surveyUnit(unit: SurveyUnit, c: UnitCallPlan): Promise<UnitOutcom
     request: transcriptRequest(unit.request, c.sharedPrefix),
   };
 
-  // No cache dir ⇒ no cache at all: nothing read, evicted or written (the
+  // No cache ⇒ no cache at all: nothing read, evicted or written (the
   // evals replay runs this way, so every run pays and measures).
-  if (c.cacheDir === undefined) {
+  if (c.cache === undefined) {
     /* uncached */
   } else if (c.evict.has(contractSha) || c.evict.has(requestSha256)) {
-    if (evictCached(c.cacheDir, key)) {
+    if (await c.cache.blobs.evict(entryKey(c.cache, key))) {
       log.info("unit survey: evicted a cached reply the last ingest rejected", { unitId: unit.id });
     }
   } else {
-    const hit = readCached(c.cacheDir, key, unit.id);
+    const hit = await readCached(c.cache, key, unit.id);
     if (hit) {
       const record: UnitResponseRecord = {
         ...hit,
@@ -1081,14 +1093,10 @@ async function surveyUnit(unit: SurveyUnit, c: UnitCallPlan): Promise<UnitOutcom
     usage,
     durationMs: Date.now() - startedAt,
   };
-  if (ok && c.cacheDir !== undefined) {
-    try {
-      writeAtomic(join(c.cacheDir, `${key}.json`), `${JSON.stringify(record)}\n`);
-    } catch (err) {
-      // A cache that cannot be written costs the next re-review a call; it
-      // must never cost this one its answer.
-      log.warn("could not write the unit survey cache", { unitId: unit.id, err });
-    }
+  if (ok && c.cache !== undefined) {
+    // A cache that cannot be written costs the next re-review a call; it must
+    // never cost this one its answer — CacheBlobs logs and swallows a failure.
+    await c.cache.blobs.write(entryKey(c.cache, key), `${JSON.stringify(record)}\n`);
   } else if (!ok) {
     log.warn("unit survey unit failed", { unitId: unit.id, attempts, error });
   }
@@ -1347,7 +1355,7 @@ export class SurveyUnitsHandler implements PhaseTypeHandler {
         deadlineAt,
         signal: controller.signal,
         responsesDir: join(prDir, RESPONSES_DIR),
-        cacheDir: unitCacheDir(this.run.config.stateDir || resolve("data"), owner, repo),
+        cache: unitSurveyCache(getBlobStore(this.run.config.stateDir || resolve("data")), owner, repo),
         evict,
         call: this.run.callUnit ?? completeUnitCall,
         transcript: t,

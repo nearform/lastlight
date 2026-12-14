@@ -101,6 +101,11 @@ src/
                           Registers nothing without a policy.
   runner.ts               Drives Pi: createAgentSession → subscribe → prompt → agent_end.
                           Sink-agnostic — takes an EmitterSink + onWarn callback as deps.
+  testing/                TEST-ONLY, the `agentic-pi/testing` subpath export.
+    scripted-provider.ts  Scripted pi-ai provider (`scripted/<key>`): replays
+                          assistant turns with exact usage. The runner dynamic-
+                          imports it ONLY for a `scripted/` model — never add a
+                          static import of src/testing/ to library/CLI code.
   extensions/github/
     index.ts              loadGitHubExtension(profile) — entry. Returns {customTools, ...}.
     auth.ts               GitHub App JWT → installation token. Static-token fallback.
