@@ -410,7 +410,13 @@ successor to `requeueRunning`: `running → queued` with priority, an optional
 `not_before` and the admit wake (set in the same statement, so a crash cannot
 leave the row queued with nothing owed to it), for a `ctx.admit` capacity park. `setDurableRunId` records the
 backing OpenWorkflow run once, and `restartRun` clears `not_before`, the
-priority and any owed wake.
+priority and any owed wake. Retention (`durable.retentionDays`) reads
+`listPurgeable` — terminal durable rows that finished before the cutoff and
+still carry a `durable_run_id` — deletes the engine's `ow_*` history and the
+run's `runs/<runId>/` blobs, then `markDurablePurged` clears `durable_run_id`
+(refused on a live row). So a terminal durable row with no `durable_run_id`
+has no engine history: it never started, or it was purged. The row, its
+approvals and its `executions` rows are kept.
 
 **The enqueue clock is `enqueued_at`, not `started_at` (#519).** The TTL sweep
 needs a clock that restarts every time a run (re-)enters the queue, but

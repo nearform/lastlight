@@ -14,7 +14,11 @@ import { DURABLE_ENGINE, DurableBridge } from "#src/workflows/durable/bridge.js"
 import { OpenWorkflowEngine } from "#src/workflows/durable/engine/index.js";
 import { DurableRuntime } from "#src/workflows/durable/runtime.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
+import { sweepRetiredVersions } from "#src/workflows/durable/retired-versions.js";
 import { makeTestDb } from "../../helpers/state-db.js";
+import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
+import { sql } from "drizzle-orm";
+import { run as runSql } from "#src/state/dialect.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -46,7 +50,10 @@ let db: StateDb;
 let engine: OpenWorkflowEngine;
 let bridge: DurableBridge;
 let admission: ReturnType<typeof createAdmissionController>;
+let blobs: MemoryBlobStore;
 const posted: string[] = [];
+/** Drop the runtime's end-of-execution callbacks, as a crash would. */
+let dropSettle = false;
 
 beforeEach(async () => {
   registerRunEngine(DURABLE_ENGINE);
@@ -61,10 +68,11 @@ beforeEach(async () => {
       ),
       ...bridge.services(),
     }),
-    { store: db, onExecutionEnd: (e) => bridge.onExecutionEnd(e) },
+    { store: db, onExecutionEnd: (e) => (dropSettle ? undefined : bridge.onExecutionEnd(e)) },
   );
   runtime.register(gated);
-  bridge = new DurableBridge(db, runtime);
+  blobs = new MemoryBlobStore();
+  bridge = new DurableBridge(db, runtime, { blobs });
   admission = createAdmissionController({
     db,
     resumeOpts: {} as never,
@@ -75,6 +83,7 @@ beforeEach(async () => {
   bridge.kick = () => admission.admitNext();
   bridge.post = async (_runId, message) => void posted.push(message);
   posted.length = 0;
+  dropSettle = false;
 });
 
 afterEach(async () => {
@@ -172,5 +181,108 @@ describe("DurableBridge", () => {
     await db.runs.admitRun("wr-5");
     expect(await check("wr-5", "plan")).toMatchObject({ approved: true, by: "bob" });
     expect((await db.runs.getRun("wr-5"))?.wakeSignal).toBeFalsy();
+  });
+
+  describe("sweep", () => {
+    it("starts the engine run of a running row that has none (a crash between the admission CAS and the start)", async () => {
+      bridge.kick = async () => {};
+      await enqueue("wr-6");
+      await db.runs.admitRun("wr-6"); // admitted, but nothing dispatched
+      expect((await db.runs.getRun("wr-6"))?.durableRunId).toBeFalsy();
+      await bridge.sweep();
+      expect((await db.runs.getRun("wr-6"))?.durableRunId).toBeTruthy();
+      await drive(async () => !!(await pendingApproval("wr-6")), "the run to reach its gate");
+    });
+
+    it("re-sends a wake that was owed but never delivered", async () => {
+      await enqueue("wr-7");
+      await drive(async () => {
+        const run = await db.runs.getRun("wr-7");
+        return run?.status === "paused" && (await engine.snapshot(run.durableRunId!))?.status === "parked";
+      }, "the run to park at its gate");
+      bridge.kick = async () => {};
+      await bridge.decide((await pendingApproval("wr-7"))!.id, true, "bob");
+      await db.runs.admitRun("wr-7"); // re-admitted, wake never delivered
+      expect((await db.runs.getRun("wr-7"))?.wakeSignal).toBeTruthy();
+      await bridge.sweep();
+      bridge.kick = () => admission.admitNext();
+      await drive(async () => (await status("wr-7")) === "succeeded", "the run to finish");
+    });
+
+    it("finishes a row whose engine run ended while nobody was listening", async () => {
+      await enqueue("wr-8");
+      await drive(async () => !!(await pendingApproval("wr-8")) && (await status("wr-8")) === "paused", "the gate");
+      dropSettle = true;
+      await bridge.decide((await pendingApproval("wr-8"))!.id, true, "bob");
+      const engineRunId = (await db.runs.getRun("wr-8"))!.durableRunId!;
+      await drive(async () => (await engine.snapshot(engineRunId))?.status === "completed", "the engine run to complete");
+      expect(await status("wr-8")).toBe("running");
+      await bridge.sweep();
+      expect(await status("wr-8")).toBe("succeeded");
+    });
+
+    it("rejects a gate left pending past gateTimeoutHours, through the decision path", async () => {
+      await enqueue("wr-9");
+      await drive(async () => !!(await pendingApproval("wr-9")) && (await status("wr-9")) === "paused", "the gate");
+      await sleep(5);
+      await bridge.sweep({ gateTimeoutHours: 1e-6 }); // ~3.6 ms
+      await drive(async () => (await status("wr-9")) === "failed", "the run to fail");
+      expect((await db.runs.getRun("wr-9"))?.context).toMatchObject({ error: expect.stringMatching(/^rejected: approval timed out after/) });
+      const [a] = await db.approvals.listForWorkflow("wr-9");
+      expect(a).toMatchObject({ status: "rejected", respondedBy: "lastlight" });
+    });
+  });
+
+  it("retention purges an old finished run's engine history and blobs, and keeps its row", async () => {
+    await enqueue("wr-10");
+    await drive(async () => !!(await pendingApproval("wr-10")) && (await status("wr-10")) === "paused", "the gate");
+    await bridge.decide((await pendingApproval("wr-10"))!.id, false, "bob");
+    await drive(async () => (await status("wr-10")) === "failed", "the run to fail");
+    const engineRunId = (await db.runs.getRun("wr-10"))!.durableRunId!;
+    await blobs.put("runs/wr-10/steps/x/abc", "payload");
+    await blobs.put("runs/other/steps/x/abc", "keep");
+
+    // Too recent: nothing.
+    expect(await bridge.retention(90)).toBe(0);
+    await runSql(db.client, sql`UPDATE workflow_runs SET finished_at = ${"2020-01-01T00:00:00.000Z"} WHERE id = ${"wr-10"}`);
+    expect(await bridge.retention(90)).toBe(1);
+
+    expect(await engine.snapshot(engineRunId)).toBeUndefined();
+    expect(await engine.listSteps(engineRunId)).toEqual([]);
+    expect(await blobs.list("runs/wr-10/")).toEqual([]);
+    expect(await blobs.list("runs/other/")).toHaveLength(1);
+    const row = await db.runs.getRun("wr-10");
+    expect(row).toMatchObject({ status: "failed" });
+    expect(row?.durableRunId).toBeUndefined();
+    expect(await db.approvals.listForWorkflow("wr-10")).toHaveLength(1);
+    // Once.
+    expect(await bridge.retention(90)).toBe(0);
+  });
+
+  it("the engine refuses to purge a live run", async () => {
+    await enqueue("wr-11");
+    await drive(async () => !!(await pendingApproval("wr-11")), "the gate");
+    const engineRunId = (await db.runs.getRun("wr-11"))!.durableRunId!;
+    await expect(engine.purge(engineRunId)).rejects.toThrow(/not terminal/);
+  });
+
+  it("a deploy that retires a parked run's workflow version fails its row, rejects its gate, cancels the engine run", async () => {
+    await enqueue("wr-12");
+    await drive(async () => !!(await pendingApproval("wr-12")) && (await status("wr-12")) === "paused", "the gate");
+    const engineRunId = (await db.runs.getRun("wr-12"))!.durableRunId!;
+    await engine.stop();
+
+    // The next deploy registers version 2 only.
+    engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+    const v2 = new DurableRuntime(engine, () => ({}) as never, { store: db });
+    v2.register({ ...gated, version: "2" });
+    const retired = await sweepRetiredVersions(db, v2);
+
+    expect(retired).toEqual([{ engineRunId, runId: "wr-12", workflow: "gated", version: "1" }]);
+    expect(await db.runs.getRun("wr-12")).toMatchObject({ status: "failed", context: expect.objectContaining({ error: "workflow version retired: gated@1" }) });
+    expect((await db.approvals.listForWorkflow("wr-12"))[0]).toMatchObject({ status: "rejected", respondedBy: "lastlight" });
+    expect((await engine.snapshot(engineRunId))?.status).toBe("cancelled");
+    // Idempotent.
+    expect(await sweepRetiredVersions(db, v2)).toEqual([]);
   });
 });

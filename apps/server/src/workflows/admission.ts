@@ -66,7 +66,12 @@ export interface AdmissionDeps {
    * of being resumed through the YAML runner. Wired at the cut-over, together
    * with `registerRunEngine("durable")`.
    */
-  durable?: { engine: string; dispatch(run: WorkflowRun): Promise<void> };
+  durable?: {
+    engine: string;
+    dispatch(run: WorkflowRun): Promise<void>;
+    /** The durable reconciler and gate-timeout sweep, run before each sweep's admit pass. */
+    sweep?(): Promise<void>;
+  };
 }
 
 export interface AdmissionController {
@@ -147,6 +152,9 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
 
   async function sweep(): Promise<void> {
     await expireStaleRuns(db, maxQueueWaitMs, resumeOpts);
+    if (deps.durable?.sweep) {
+      await deps.durable.sweep().catch((err: unknown) => log.error("durable sweep failed", { err }));
+    }
     await admitNext();
   }
 

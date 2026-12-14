@@ -243,6 +243,48 @@ for (const leg of LEGS) {
   });
 }
 
+for (const leg of LEGS) {
+  describe(`purge on ${leg.name}`, () => {
+    it(
+      "deletes a terminal run's history and nothing else; refuses a live one",
+      async () => {
+        const db = await leg.open();
+        const engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+        engine.register("two", "1", async (step) => {
+          await step.run("a", async () => 1, { kind: "step" });
+          await step.waitForSignal("w", "go", "1h");
+          return null;
+        });
+        try {
+          const done = await engine.start("two", null);
+          const kept = await engine.start("two", null);
+          for (const id of [done, kept]) {
+            for (let i = 0; i < 200 && (await engine.snapshot(id))?.status !== "parked"; i++) {
+              await engine.tick();
+              await sleep(10);
+            }
+          }
+          await expect(engine.purge(done)).rejects.toThrow(/not terminal/);
+          await engine.signal("go", 1, "k1");
+          // One signal wakes both waiters.
+          await settle(engine, done);
+          await settle(engine, kept);
+          expect(await engine.purge(done)).toBe(true);
+          expect(await engine.snapshot(done)).toBeUndefined();
+          expect(await engine.listSteps(done)).toEqual([]);
+          expect(await engine.purge(done)).toBe(false);
+          // The other run is untouched.
+          expect((await engine.snapshot(kept))?.status).toBe("completed");
+          expect((await engine.listSteps(kept)).length).toBeGreaterThan(0);
+        } finally {
+          await engine.stop();
+        }
+      },
+      DB_CASE_TIMEOUT_MS,
+    );
+  });
+}
+
 it("StepCancelledError is what a cancel aborts with", () => {
   expect(isCancellation(new StepCancelledError())).toBe(true);
 });

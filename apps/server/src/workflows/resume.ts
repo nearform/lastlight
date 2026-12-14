@@ -315,8 +315,11 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
   // retry): a run another engine owns is never re-run here — see
   // KNOWN_RUN_ENGINES. The store's lifecycle predicates already keep such a
   // row out of those paths; this catches a caller holding a stale row.
-  if (!isOwnedRun(run)) {
-    log.warn("Skipping — run is owned by another workflow engine", {
+  // Owned is not enough: a durable row (#435) is owned once its engine is
+  // registered, and its recovery is the durable bridge's (admission dispatch
+  // + its reconciler), never a YAML re-run.
+  if (!isOwnedRun(run) || run.engine != null) {
+    log.warn("Skipping — run is not a YAML-engine run", {
       runId: run.id,
       workflowName: run.workflowName,
       engine: run.engine,
@@ -570,7 +573,7 @@ async function restoreGateStrandedRuns(db: StateDb): Promise<void> {
     let restored = 0;
     for (const approval of await db.approvals.listPending()) {
       const run = await db.runs.getRun(approval.workflowRunId);
-      if (run?.status !== "succeeded" || run.currentPhase !== "waiting_approval") continue;
+      if (run?.status !== "succeeded" || run.currentPhase !== "waiting_approval" || run.engine != null) continue;
       const changed = await db.runs.restorePaused(run.id);
       if (changed > 0) {
         restored += changed;
@@ -625,7 +628,16 @@ export async function resumeOrphanedWorkflows(opts: ResumeOptions): Promise<void
     log.info("Refreshed queue clock for queued orphan(s) — admission will promote them", { requeued });
   }
 
-  const orphans = active.filter((r) => r.status === "running");
+  // A running durable row (#435) is not an orphan to re-run: its engine run
+  // is re-claimed by the engine's worker once the lease lapses, and the
+  // durable bridge's reconciler (admission's sweep) heals the row — a missing
+  // engine run, an undelivered wake, a finish nobody recorded. Its queued
+  // rows took the clock refresh above like any other.
+  const durableRunning = active.filter((r) => r.status === "running" && r.engine != null);
+  if (durableRunning.length > 0) {
+    log.info("Leaving running durable run(s) to the durable reconciler", { count: durableRunning.length });
+  }
+  const orphans = active.filter((r) => r.status === "running" && r.engine == null);
 
   if (orphans.length === 0) {
     log.info("No orphaned running workflow runs to recover");

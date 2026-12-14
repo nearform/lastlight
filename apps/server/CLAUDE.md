@@ -331,7 +331,10 @@ src/
                         step span per executed step parented on it),
                         bridge.ts (run lifecycle: queue, admission's
                         durable branch, approvals, capacity parks, the
-                        row following the engine, cancel).
+                        row following the engine, cancel; its sweep:
+                        reconciler, gate timeout, retention),
+                        retired-versions.ts (fail runs of unregistered
+                        workflow versions, before the worker starts).
     handlers/           App-registered phase types, injected on
                         `EnginePorts.handlers` so the runtime-agnostic
                         engine needs no knowledge of GitHub or sandboxes:

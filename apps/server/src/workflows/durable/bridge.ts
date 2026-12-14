@@ -45,10 +45,13 @@ import {
   type WorkflowServices,
 } from "lastlight-workflow-engine/durable";
 import type { StateDb } from "../../state/db.js";
+import type { BlobStore } from "../../storage/blob-store.js";
+import { RunBlobs } from "../../storage/namespaces.js";
 import type { WorkflowRun } from "../../state/workflow-run-store.js";
 import { recordWorkflowRunEnd } from "../../telemetry/index.js";
 import { logger } from "../../logging/logger.js";
 import { engineVersion } from "./engine/index.js";
+import { sweepRetiredVersions } from "./retired-versions.js";
 import type { DurableRuntime } from "./runtime.js";
 
 export const DURABLE_ENGINE = "durable";
@@ -77,10 +80,15 @@ export interface EnqueueRequest {
 /** Re-checks after an execution ends, waiting for the engine to record its outcome. */
 const SETTLE_DELAYS_MS = [0, 25, 100, 400, 1_500];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const RETENTION_EVERY_MS = 3_600_000;
+/** Let the event loop breathe between rows of a bulk sweep. */
+const yieldLoop = () => new Promise<void>((r) => setImmediate(r));
 
 export class DurableBridge {
   private readonly log: LoggerPort;
   private readonly pending = new Set<Promise<unknown>>();
+  private readonly blobs?: BlobStore;
+  private lastRetention = 0;
   /** Admission's `admitNext`: called whenever a slot frees or a run is re-queued. */
   kick: () => Promise<void> = async () => {};
   /** Posts a gate's "review & decide" message. Notify lands in slice 4c. */
@@ -89,9 +97,10 @@ export class DurableBridge {
   constructor(
     private readonly db: StateDb,
     private readonly runtime: DurableRuntime,
-    opts: { log?: LoggerPort } = {},
+    opts: { log?: LoggerPort; blobs?: BlobStore } = {},
   ) {
     this.log = opts.log ?? logger("durable-bridge");
+    this.blobs = opts.blobs;
     db.runs.addTerminalObserver((run, status) => {
       if (run.engine !== DURABLE_ENGINE || status !== "cancelled" || !run.durableRunId) return;
       const id = run.durableRunId;
@@ -202,6 +211,97 @@ export class DurableBridge {
     const run = await this.db.runs.getRun(runId);
     recordWorkflowRunEnd({ "workflow.name": run?.workflowName, "workflow.engine": DURABLE_ENGINE, status: rowStatus });
     this.track(this.kick());
+  }
+
+  // ── Sweeps (admission's periodic sweep calls `sweep`) ──────────────────────
+
+  /**
+   * Heal what a crash or a lost race left behind, for every RUNNING durable row:
+   * - no engine run yet (a crash between the admission CAS and the start) →
+   *   dispatch again (the start is idempotent on the row id);
+   * - the engine run is terminal but the row is not (a missed settle) → finish;
+   * - a wake still owed and the engine run parked (a delivery that found no
+   *   waiter, or was dropped) → send it again.
+   * First, retire runs of unregistered workflow versions (`retired-versions.ts`).
+   * Then reject the gates past `gateTimeoutHours`, and (at most hourly) run
+   * retention when `retentionDays` is set.
+   */
+  async sweep(opts: { gateTimeoutHours?: number | null; retentionDays?: number } = {}): Promise<void> {
+    // Retire before reconciling, so a retired run's row is already failed.
+    await sweepRetiredVersions(this.db, this.runtime, { log: this.log }).catch((err: unknown) =>
+      this.log.warn("retired-version sweep failed", { err }),
+    );
+    const active = (await this.db.runs.listActive()).filter((r) => r.engine === DURABLE_ENGINE);
+    for (const run of active) {
+      await yieldLoop();
+      if (run.status !== "running") continue;
+      try {
+        if (!run.durableRunId) {
+          this.log.warn("reconcile: a running durable row has no engine run; dispatching it again", { runId: run.id });
+          await this.dispatch(run);
+          continue;
+        }
+        const snap = await this.runtime.engine.snapshot(run.durableRunId);
+        if (!snap) continue;
+        if (snap.status === "completed" || snap.status === "failed" || snap.status === "cancelled") {
+          await this.finish(run.id, snap.status, snap.output, snap.error);
+        } else if (run.wakeSignal && snap.status === "parked") {
+          this.log.info("reconcile: re-sending an owed wake", { runId: run.id, signal: run.wakeSignal });
+          await this.deliver(run.id, run.wakeSignal, run.wakeData);
+        }
+      } catch (err) {
+        this.log.warn("reconcile failed for a durable run", { runId: run.id, err });
+      }
+    }
+    if (opts.gateTimeoutHours) await this.expireGates(active, opts.gateTimeoutHours);
+    if (opts.retentionDays && Date.now() - this.lastRetention >= RETENTION_EVERY_MS) {
+      this.lastRetention = Date.now();
+      await this.retention(opts.retentionDays);
+    }
+  }
+
+  /**
+   * Retention (decision 19): for durable runs that ended more than `days` ago,
+   * delete the engine history (`ow_*` rows) and the run's blobs
+   * (`runs/<runId>/`: step outputs, prompts, checkpoints). The
+   * `workflow_runs` row, its approvals and its `executions` rows stay: they
+   * are Last Light's record of the run. Bounded per call; returns how many
+   * runs it purged.
+   */
+  async retention(days: number, opts: { limit?: number; now?: number } = {}): Promise<number> {
+    const before = new Date((opts.now ?? Date.now()) - days * 86_400_000).toISOString();
+    let purged = 0;
+    for (const run of await this.db.runs.listPurgeable(DURABLE_ENGINE, before, opts.limit ?? 100)) {
+      await yieldLoop();
+      try {
+        await this.runtime.engine.purge(run.durableRunId!);
+        if (this.blobs) await new RunBlobs(this.blobs, run.id).deleteAll();
+        // Last, so a failure above leaves the row for the next pass.
+        await this.db.runs.markDurablePurged(run.id);
+        purged++;
+      } catch (err) {
+        this.log.warn("retention: could not purge a durable run", { runId: run.id, err });
+      }
+    }
+    if (purged) this.log.info("retention: purged durable run history", { purged, days });
+    return purged;
+  }
+
+  /** Reject every pending gate of a paused durable run older than `hours`. */
+  private async expireGates(active: WorkflowRun[], hours: number): Promise<void> {
+    const cutoff = Date.now() - hours * 3_600_000;
+    for (const run of active) {
+      if (run.status !== "paused") continue;
+      await yieldLoop();
+      for (const a of await this.db.approvals.listForWorkflow(run.id)) {
+        if (a.status !== "pending" || Date.parse(a.createdAt) > cutoff) continue;
+        this.log.info("rejecting an overdue durable gate", { runId: run.id, gate: a.gate, hours });
+        await this.decide(a.id, false, "lastlight", `approval timed out after ${hours}h`).catch((err: unknown) =>
+          // Lost to a human responding at the same moment: theirs stands.
+          this.log.debug("overdue gate was resolved concurrently", { runId: run.id, gate: a.gate, err }),
+        );
+      }
+    }
   }
 
   // ── Decisions (the GitHub / Slack / dashboard responders call these) ───────

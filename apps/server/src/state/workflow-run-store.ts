@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { emitAfter, type ChangeSignal } from "./change-signal.js";
 import type { ApprovalStore, WorkflowApproval } from "./approval-store.js";
 import type { TriggerActorType } from "./user-store.js";
@@ -1599,6 +1599,51 @@ export class WorkflowRunStore {
         .update(workflowRuns)
         .set({ durableRunId, engineVersion, updatedAt: new Date().toISOString() })
         .where(and(eq(workflowRuns.id, id), isNull(workflowRuns.durableRunId), ownedRunSql(this.t))),
+    );
+  }
+
+  /**
+   * Terminal runs of `engine` that finished before `before` and still point at
+   * engine history (#435 retention, decision 19), oldest first. A terminal row
+   * with no `durable_run_id` has none: never started, or already purged.
+   */
+  async listPurgeable(engine: string, before: string, limit = 100): Promise<WorkflowRun[]> {
+    const { workflowRuns } = this.t;
+    const rows = await this.client
+      .select()
+      .from(workflowRuns)
+      .where(
+        and(
+          inArray(workflowRuns.status, ["succeeded", "failed", "cancelled"]),
+          eq(workflowRuns.engine, engine),
+          isNotNull(workflowRuns.durableRunId),
+          lt(workflowRuns.finishedAt, before),
+          ownedRunSql(this.t),
+        ),
+      )
+      .orderBy(asc(workflowRuns.finishedAt))
+      .limit(limit);
+    return rows.map((r) => this.deserialize(r));
+  }
+
+  /**
+   * Record that a terminal run's engine history is gone (retention): clears
+   * `durable_run_id`, so `listPurgeable` never returns it again. Refuses a
+   * live run. Returns rows changed.
+   */
+  async markDurablePurged(id: string): Promise<number> {
+    const { workflowRuns } = this.t;
+    return changes(
+      await this.client
+        .update(workflowRuns)
+        .set({ durableRunId: null, updatedAt: new Date().toISOString() })
+        .where(
+          and(
+            eq(workflowRuns.id, id),
+            inArray(workflowRuns.status, ["succeeded", "failed", "cancelled"]),
+            ownedRunSql(this.t),
+          ),
+        ),
     );
   }
 

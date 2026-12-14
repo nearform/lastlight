@@ -92,6 +92,11 @@ export class DurableRuntime {
     return this.defs.get(name);
   }
 
+  /** Every registered definition. */
+  definitions(): WorkflowDefinition[] {
+    return [...this.defs.values()];
+  }
+
   /**
    * Resolve the run's options and start it. Returns the engine's run id and
    * the input it stored. Starting the same `runId` again returns the same

@@ -1697,6 +1697,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           });
           return;
         }
+        if (workflowRun.engine != null) {
+          // A durable run (#435) is keyed on its row id, so restarting the row
+          // would re-find the ended engine run. Durable retry is a later phase.
+          adminLog.warn("Cannot retry: retry of a durable-engine run is not supported yet", {
+            runId: workflowRun.id,
+            engine: workflowRun.engine,
+          });
+          return;
+        }
         // Compare-and-set: flip failed/cancelled→running and clear the terminal
         // markers. If a racing retry already flipped it, changes===0 and we don't
         // dispatch.

@@ -234,6 +234,9 @@ durable:
       prefix: null           # e.g. "lastlight/" to share a bucket
       forcePathStyle: false  # true for MinIO
   retentionDays: 90
+  # A durable approval gate still pending after this many hours is rejected
+  # (the workflow sees approved: false). null: gates never expire, like YAML gates.
+  gateTimeoutHours: null
 
 # Global concurrency limiter (issue #172). Caps how many sandboxed workflow
 # runs execute at once; excess triggers are persisted as `queued` in
