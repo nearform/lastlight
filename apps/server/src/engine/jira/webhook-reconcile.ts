@@ -205,13 +205,20 @@ export function reconcileWebhooks(desired: JiraWebhookSpec, existing: JiraWebhoo
 
 /**
  * Whether Jira can be seen not to match config — `status`'s exit code. Includes
- * a webhook disabled in Jira (it delivers nothing) even though `sync` won't fix
- * that. Setting the secret isn't drift: `sync` always does it. Report-only notes
- * (near-misses, same name elsewhere, unmanageable) aren't drift either: they're
- * about webhooks that aren't ours to manage.
+ * two things `sync` can't fix: a webhook disabled in Jira (it delivers nothing),
+ * and one at our url that Jira lists without an id (it delivers every event a
+ * second time, and can only be removed in Jira). Setting the secret isn't
+ * drift: `sync` always does it. The other report-only notes (near-misses, same
+ * name elsewhere) aren't drift either: they're about webhooks at other urls.
  */
 export function hasDrift(plan: WebhookPlan): boolean {
-  return plan.action === "create" || plan.changed.length > 0 || plan.duplicates.length > 0 || plan.disabled;
+  return (
+    plan.action === "create" ||
+    plan.changed.length > 0 ||
+    plan.duplicates.length > 0 ||
+    plan.disabled ||
+    plan.unmanageable.length > 0
+  );
 }
 
 /**

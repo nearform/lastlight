@@ -225,19 +225,20 @@ export async function runJiraCli(argv: string[], io: PromptIO = terminalIO): Pro
       },
     });
     if (sub === "status") {
-      // Only a disabled webhook left: drift `sync` won't fix (report-only), so
-      // don't tell the operator to run it.
-      const onlyDisabled =
-        plan.disabled && plan.action === "update" && plan.changed.length === 0 && plan.duplicates.length === 0;
+      // Only drift `sync` won't fix left (a disabled webhook, one Jira lists
+      // without an id): don't tell the operator to run it.
+      const syncWontFix = plan.action === "update" && plan.changed.length === 0 && plan.duplicates.length === 0;
       gap();
       if (!hasDrift(plan)) {
         out("in sync.");
         return 0;
       }
       out(
-        onlyDisabled
-          ? "drift — the webhook is disabled in Jira (see note); `sync` won't change that."
-          : "drift — run `lastlight jira webhook sync` to reconcile.",
+        !syncWontFix
+          ? "drift — run `lastlight jira webhook sync` to reconcile."
+          : plan.unmanageable.length > 0
+            ? "drift — a webhook at this url has no id (see note): it delivers every event twice, and only Jira can remove it; `sync` won't change that."
+            : "drift — the webhook is disabled in Jira (see note); `sync` won't change that.",
       );
       return EXIT_DRIFT;
     }
