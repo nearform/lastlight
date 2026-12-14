@@ -14,7 +14,7 @@ Read in this order: this file, then [`README.md`](README.md) (principles, cut-ov
 
 Work the cut-over the way Phase 2 was worked: local slices stacked on one branch, the plan's Progress below updated each slice for handoff, every CI leg green before a push, push and merge only on the user's OK. Branch from `main` (Phase 2 is merged).
 
-### Where things stand (end of 2026-12-14)
+### Where things stand (end of 2026-12-14; see "Next session" below for the latest)
 
 - **Phase 2 is merged**: #558 (`f89aaa37`, 16 ports, the shared PR/issue dispatch, FakeSlack, the YAML bug fixes, scripts as files) and #560 (`a566ce36`, `ticket-comment`, the 17th, and the Jira twins). All 17 YAML agent workflows have a port. The Jira PRs #528 and #556 merged between them.
 - **The durable engine is dormant** behind `durable.enabled` (default off). With it on, `dispatchWorkflow` (`src/server.ts`, the `durable && durableDef` branch) queues a registered workflow as a durable run; `bootDurable` (`workflows/durable/boot.ts`) wires admission's durable branch, the approval and reply responders, the sweeps and the worker, and calls `registerRunEngine("durable")`.
@@ -23,13 +23,38 @@ Work the cut-over the way Phase 2 was worked: local slices stacked on one branch
 
 ### Entry checks (do these first)
 
-1. **In-flight PRs.** Re-run `gh pr list --state open` and classify each against the [criteria](README.md#when-to-cut-over-all-must-hold). Open at the end of 2026-12-14:
-   - #512 (autonomous builds per repo): reads `isAutonomousRepo()` live; the `build` port's gate (`gateIssueDispatch`) must call it too. Land and port, or park.
-   - #552 (Claude Code runtime, local only): below `ctx.agent`, carries over; confirm.
-   - #553 (`admitted_at` backfill): state only; confirm it doesn't change admission semantics the bridge relies on.
-   Any PR that changes a ported workflow's behaviour from now on needs the port changed in the same PR or a [parity-ledger](parity-ledger.md) line.
-2. **The window.** Ask the user. Late December is a poor window; early January is better ([criteria](README.md#when-to-cut-over-all-must-hold)). No other risky release may be in flight (the unreleased Postgres Phase 6, a sandbox image change).
+1. **In-flight PRs. Done 2026-12-14.** #553 (`admitted_at` backfill, data migration only) merged as `44f690a4`. #512 (autonomy toggle) merged as `ddf19c6b`; it changes `isAutonomousRepo()` itself, which both engines' dispatch reaches through `gateIssueDispatch`, so the `build` port needs nothing. #552 (Claude Code local only) has conflicts and mostly touches YAML-runner files slice 3 deletes. It is left out; if it lands first, its usage-limit requeue has to be redone in `ctx.agent`. From now on, any PR that changes a ported workflow's behaviour must change the port in the same PR or add a [parity-ledger](parity-ledger.md) line.
+2. **The window. Decided 2026-12-14:** as soon as it is ready, drizby first as the canary.
 3. **Owed before the next release** (from the #435 notes): run the survey-cache rename (`<stateDir>/unit-survey-cache` → `blobs/cache/unit-survey`) on a COPY of the canary host's state dir. **Checked 2026-12-14: nothing to move on drizby.** Its state dir has no `unit-survey-cache/` (and no `blobs/` yet): PR review is disabled there on cost grounds (last `pr-review` run 2026-08-30), and `survey-units` has never run on it. The rename returns `absent` on drizby. **Tested on real data 2026-12-14:** a copy of the nearform state volume's `unit-survey-cache/` (242 MB, 52,828 entries, all under `nearform/`, from the old GCP host, whose volumes are kept since the labs move) was placed in a scratch docker volume. The release's compiled `moveLegacyUnitSurveyCache` + `LocalBlobStore` then ran over it as uid 10001 in `node:22-alpine`. Result: `moved` in 8 ms (one same-filesystem rename); 52,828 entries before and after, every sha256 identical; `store.list("cache/unit-survey/")` sees all of them; a sample entry reads back through the store and parses (`ok: true`); a second boot reports `absent`; ownership stays 10001. The scratch volume, files and image were removed afterwards, and the original volume was mounted read-only throughout. The live labs host (same data lineage, needs an AWS SSO login) was not touched; its first boot on the release does the same move. **Entry check 3 is closed.**
+
+### Next session (2026-12-15): slice 2, then the switch-over on drizby
+
+**Branch state.** `feat/durable-phase-3` in `.claude/worktrees/durable-runtime-2`, LOCAL, rebased on `ddf19c6b` (main with #553 and #512). On top of main: slice 1 (`03e42b98`), two plan commits, the e2e race fix `6e4683e3` (the durable e2e read the gate comment at park time; it failed once on #512's CI), and this handoff. Core 6,371 passed, evals 500 passed, durable e2e passed 6 out of 6 after the rebase.
+
+**Facts the trial depends on (checked 2026-12-14):**
+- **Nothing durable is released.** v0.44.0 (drizby's pin) predates all of Phase 2; main is ~200 commits past it. drizby can only run the durable engine from a new release.
+- **Production boot registers NO durable workflows today.** `startServer` builds the registry from `opts.durableWorkflows ?? []` (`server.ts` ~1672) and `index.ts` passes nothing, so `durable.enabled: true` on today's code would run every workflow on YAML. Slice 2's "built-ins always registered" must make `startServer` register `builtInDurableWorkflows` itself (the e2e harness passes them explicitly today, which is why e2e never noticed).
+- **No pre-release.** `publish.yml` publishes to npm with no `--tag`, so a GitHub pre-release would still move npm `latest` (only the `:latest` image tag is held back). `workflow_dispatch` builds images only, but the overlay's auto-deploy runs `npm i -g lastlight@<deploy.version>` and fails without the npm package. Use a normal release. It touches no host until that host's overlay `deploy.version` is bumped, so labs stays on v0.44.0 until we choose.
+- **drizby's traffic** (last 30 days): `issue-triage` only (44 succeeded, latest 2026-12-13). PR review is off on cost, so pr-review is not exercised by the canary: evals and labs cover it. It also shows 736 failed `dependabot-pr-merge` + 243 failed `dependabot-ci-fix` runs, all before 2026-12-03: look at why before blaming the engine for any dependabot failure. drizby config: `sandbox.backend: docker`, `approval.post_architect: true`, Slack channel for `cliftonc/drizzle-cube`, `review.analysis.enabled: true` (inert while review is off), `keepImageVersions: 1`. Nothing was in flight on 2026-12-14.
+- **One deviation drizby's traffic WILL hit:** issue-triage is a skill-only turn, so its auto-generated prompt carries the durable "Context:" list (raw run vars incl. internal `_` keys) rather than the YAML one (see "Durable-only deviations" below). Ask the user to decide this before the release, and fix it in slice 2 if the answer is "match YAML" or "drop the `_` keys".
+
+**Steps:**
+1. **Build slice 2** on the branch (the list in "Suggested slices"): register the built-ins in `startServer`; remove `durable.enabled` (config key, schema, docs; keep accepting the key in an overlay with a deprecation warning so drizby's and labs' overlays don't fail to load); `KNOWN_RUN_ENGINES = ['durable']`; at boot, fail in-flight YAML runs with the re-run link; approvals, router reply gates, crons and Retry on the durable path only; e2e drops the YAML twin (the `-durable` histories become the baseline). The evals `--engine yaml` path keeps working until slice 3.
+2. **Gate:** `pnpm turbo run lint typecheck test build`, `test:e2e`, the evals suite + engine smoke. Push, open ONE PR (slice 1, the e2e fix, slice 2), and merge only with the user's OK and every CI leg green (`e2e` and `pg-integration` are not required checks: read them).
+3. **Release** a minor (v0.45.0) via `docs/RELEASING.md`. Release notes: the durable engine is the only engine; in-flight YAML runs are failed at boot with a re-run link; the survey cache moves into `blobs/`.
+4. **Before the deploy, on drizby** (`ssh lastlight-drizby`, the user OK'd SSH 2026-12-14): confirm nothing is running, paused or queued (query `workflow_runs` with `@libsql/client` via `docker exec -w /app lastlight-agent-1 node -e …`; the container has no `sqlite3`); take a DB snapshot with `VACUUM INTO` (still unverified on libsql, so test it first and check the copy opens) into `~/lastlight-prod-snapshots/`; check disk headroom (`df -h /`, a version is ~10 GB).
+5. **Deploy:** bump `deploy.version` in `~/work/lastlight-instance/config.yaml`, commit, push. The overlay Action runs `server update` (only after `npm view lastlight@0.45.0` resolves on the host).
+6. **Smoke on drizby**, one at a time, reading `lastlight server logs agent` and the dashboard:
+   - Boot: health green; log shows the durable worker started, the engine registered, the survey-cache move `absent`, no failed-YAML-run notices (nothing was in flight).
+   - `issue-triage` on a throwaway issue in a managed repo: row `engine: durable`, labels applied, transcript opens, cost recorded.
+   - An `@last-light` comment reply on that issue (`issue-comment`).
+   - `build` on a small issue: parks at `post_architect`; restart the agent while parked; approve from GitHub; it finishes and opens a PR. Then reject one.
+   - A Slack question in the drizzle-cube channel (`answer` or chat routing).
+   - Retry a failed run, and cancel a running one, from the dashboard.
+   - A cron fire (Run now from the dashboard).
+7. **Watch for a day** (the drizby-canary rule), then decide labs.
+
+**Rollback:** re-pin drizby's `deploy.version` to `v0.44.0` and push. v0.44.0 does not own `engine: durable` rows (`KNOWN_RUN_ENGINES`), so any durable run in flight is stranded and must be re-run by hand; the `ow_*` tables and `blobs/` are inert to it. So: roll back with nothing parked if at all possible.
 
 ### Missing from the contents above (found 2026-12-14)
 
