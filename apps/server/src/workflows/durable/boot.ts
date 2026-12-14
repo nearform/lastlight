@@ -19,6 +19,7 @@
  */
 import type { AgentPort, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
+import type { RepoLayer } from "../../config/repo-config.js";
 import { logger } from "../../logging/logger.js";
 import type { TransportDeps } from "../../notify/transport-for.js";
 import type { SandboxFactory } from "../../sandbox/sandbox.js";
@@ -32,6 +33,7 @@ import { OpenWorkflowEngine } from "./engine/index.js";
 import { durableRunPoster } from "./notify.js";
 import { sweepRetiredVersions } from "./retired-versions.js";
 import { DurableRuntime } from "./runtime.js";
+import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
 
 /** What the GitHub / Slack / dashboard approval responders call for a durable run. */
@@ -67,6 +69,8 @@ export interface DurableBootDeps {
   /** Test seams, as for `createWorkflowServices`. */
   agent?: AgentPort;
   sandboxFactory?: SandboxFactory;
+  /** Test seam: the repo-layer lookup a run's assets are restored through (`repo-assets.ts`). */
+  resolveRepoLayer?: (repo: string) => Promise<RepoLayer | undefined>;
   /** Engine timings (tests shorten them). */
   engine?: { leaseDurationMs?: number; cancelPollMs?: number };
   log?: LoggerPort;
@@ -85,12 +89,20 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   let bridge!: DurableBridge;
   const runtime = new DurableRuntime(
     engine,
-    (def, run) => ({
+    async (def, run) => ({
       ...createWorkflowServices(
         {
           def,
           config: deps.executorConfig,
-          assets,
+          // The run's repo layer, restored at the tree sha dispatch recorded.
+          ...(await runAssetsFor({
+            runId: run.runId,
+            globalAssets: assets,
+            store: db,
+            blobs: deps.blobs,
+            resolveLayer: deps.resolveRepoLayer,
+            log,
+          })),
           blobs: deps.blobs,
           store: db,
           ...(deps.agent ? { agent: deps.agent } : {}),

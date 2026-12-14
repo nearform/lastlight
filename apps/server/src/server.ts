@@ -67,6 +67,7 @@ import { screenForInjection, flagPrefix } from "./engine/screen/screen.js";
 import {
   runSimpleWorkflow,
   resolveRepoRunConfig,
+  repoConfigRunRecord,
   prepopulatesPrHeadRef,
   isPrFixShaped,
   type SimpleWorkflowRequest,
@@ -678,8 +679,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             ...(context.threadId ? { threadId: context.threadId } : {}),
             ...(context.sender ? { sender: context.sender } : {}),
             ...(context.issueTitle ? { issueTitle: context.issueTitle } : {}),
-            // The repo layer this run was configured from, as the YAML row records it.
-            ...(repoConfig ? { repoConfig } : {}),
+            // The repo layer this run was configured from, in the persisted
+            // form the YAML row records (`repoConfigRunRecord`): its tree sha
+            // is what every execution restores the run's assets from.
+            ...(repoConfig ? { repoConfig: repoConfigRunRecord(repoConfig) } : {}),
           },
         });
       } catch (err) {

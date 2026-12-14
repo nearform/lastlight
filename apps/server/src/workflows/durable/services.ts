@@ -10,10 +10,13 @@
  * - **executions:** a projection row per turn or command (`projection.ts`).
  * - **sessions:** `ctx.sandboxSession` over `withAgentSession` (`sessions.ts`),
  *   with the same access substitution at open.
- * - **assets / prompts:** the run's asset loader, and prompt snapshots
- *   (`prompts.ts`, decision 20) when a BlobStore is given.
+ * - **assets / prompts:** the run's asset loader (the repo layer's, built by
+ *   `repo-assets.ts`, when the run has one), and prompt snapshots
+ *   (`prompts.ts`, decision 20) over it when a BlobStore is given, so a repo's
+ *   prompt override is what gets snapshotted.
  * - **baseConfig:** the deployment's executor config, tagged with the workflow
- *   name for telemetry and the per-run skill-bundle keys.
+ *   name for telemetry and the per-run skill-bundle keys, plus the run's
+ *   composed agent context when a repo layer applies.
  *
  * Approvals, admission and notify are slice 4, beside the bridge that owns
  * `workflow_runs` and `workflow_approvals`. A workflow that reaches one of them
@@ -38,7 +41,14 @@ export interface WorkflowServicesDeps {
   def: WorkflowDefinition;
   /** The deployment's executor config: backend, state dir, sessions dir, OTel, … */
   config: ExecutorConfig;
+  /** The run's asset loader: the operator's, or the run's repo layer over it (`repo-assets.ts`). */
   assets: AssetLoader;
+  /**
+   * The run's composed agent context when a repo layer applies
+   * (`repo-assets.ts`), carried as `ExecutorConfig.agentContext`. Undefined ⇒
+   * the executor composes the operator's.
+   */
+  agentContext?: string;
   /** Run state store for prompt snapshots. Absent ⇒ prompts are read live. */
   blobs?: BlobStore;
   /**
@@ -134,6 +144,7 @@ export function createWorkflowServices(
     log,
     baseConfig: () => ({
       ...deps.config,
+      ...(deps.agentContext !== undefined ? { agentContext: deps.agentContext } : {}),
       telemetry: { ...deps.config.telemetry, workflowName: def.name },
     }),
   };

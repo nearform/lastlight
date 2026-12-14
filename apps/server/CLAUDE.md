@@ -321,7 +321,9 @@ src/
                         run keyed on its workflow_runs id, options frozen
                         at start), services.ts (core's WorkflowServices per
                         run), git-access.ts, sessions.ts, prompts.ts
-                        (prompt snapshots in the BlobStore), projection.ts
+                        (prompt snapshots in the BlobStore), repo-assets.ts
+                        (the run's `.lastlight/` assets, pinned to the
+                        dispatch tree sha), projection.ts
                         (the executions rows), middleware.ts (redaction +
                         the blob codec), checkpoint.ts (workspace
                         checkpoints + manifest, decision 17), workspace.ts
