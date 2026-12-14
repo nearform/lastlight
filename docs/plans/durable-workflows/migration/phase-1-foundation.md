@@ -105,7 +105,26 @@ In `apps/server/src/workflows/durable/`. It's constructed only when a test enabl
 - **Parked status is clock-independent.** OpenWorkflow has no parked status. A signal wakes a run by setting `available_at` to the *database's* now, and on real Postgres that was tens of milliseconds ahead of Node's clock, so "`available_at` in the future" called a just-woken run parked (three conformance cases failed on Postgres only, PGlite passed). A run is parked only while `available_at` equals its earliest running wait's deadline and that deadline is still ahead.
 - **Signal wait timeout.** Left unset, OpenWorkflow waits one year (not 30 days, as Spike B found on 0.10), which is already far beyond any Last Light gate timeout.
 
-Still to come, in later slices: everything else in this section, starting with workflow registration over `createWorkflowContext`, `AgentRunOpts.signal` through core's executors (not honoured there yet), and the projection and lifecycle pieces.
+**Slices.** Each is its own PR into main, dormant, with the plan updated in the same PR. Tests land with the slice they cover; slice 5 holds the cross-cutting ones.
+
+| Slice | Scope (bullets from the list below) | Status |
+|---|---|---|
+| 1. Engine adapter | `engine/`: the OpenWorkflow adapter, logger, conformance on three legs | Merged-pending (this PR) |
+| 2. Runtime and services | A `DurableRuntime` over `OpenWorkflowEngine` that registers `defineWorkflow` definitions through `createWorkflowContext`; the `WorkflowServices` core supplies (agent, bash, sessions, assets, notify, admission); `git-access.ts`; `sessions.ts` (the `_sandbox` row's `workflow_runs` id, a per-turn timeout, the `:` → `_` skill-key collision); `AgentRunOpts.signal` honoured through `agent-executor.ts` → orchestrator → every sandbox adapter (today nothing in core reads it); dispatch-time option resolution and prompt snapshots (decision 20) | Next |
+| 3. Middleware | `projection.ts` (plus session agent steps and survey-units' `onSessionId`), redaction ahead of the blob codec, the codec (decision 18), checkpointing and the workspace manifest and rebuild (decision 17), OTel spans, cost | |
+| 4. Run lifecycle | `retired-versions.ts`, the terminal-state observer, the wake reconciler, the gate-timeout sweep, the retention sweep (decision 19), durable branches in boot recovery and `restartRun`, `admission.ts`'s optional `durable: { dispatch, reconcile }`, #502's run events (it has landed), event-loop yields in bulk-write loops | |
+| 5. Proof | Spike A/B/C/E suites promoted on all three legs, `kill -9` reclaim on SQLite and Postgres, workspace deleted while parked, two-worker PGlite park/wake, the credential canary | |
+
+The phase exit gate (every Spike A–E scenario as a real test on SQLite, PGlite and Postgres) is met when slice 5 merges.
+
+**Picking up the next slice (handoff).**
+
+- Start from main after this PR merges. Read `engine/openworkflow-engine.ts` first: `OpenWorkflowEngine.register(name, version, fn)` takes `(step: DurableStep, run: { id, input }) => Promise<Json>`, so slice 2's runtime wraps it, building the `WorkflowContext` from `step` with `createWorkflowContext` (`packages/workflow-engine/src/durable/context.ts`) and the `WorkflowServices` core supplies.
+- Reference code from the spikes (throwaway, read only, never merge): `spike/prereqs-d2` has the most complete `runtime.ts` and `sessions.ts`; `spike/prereqs-be` has `bridge.ts` (admission and approvals) and `retired-versions.ts`; `spike/prereqs-c` has `projection.ts`, `git-access.ts` and the `kill -9` fixtures. `git show <branch>:apps/server/src/workflows/durable/<file>`. Their API predates #549, so port the behaviour, not the code.
+- Tests: `tests/workflows/durable/support/legs.ts` hands out a migrated `StateDb` per leg (`LEGS`); `support/ow-driver.ts` drives an engine by `tick()` until a run settles. Real time, so a case that sleeps 1 s costs 1 s.
+- The Postgres leg runs with `PG_INTEGRATION=1 PG_TEST_URL=…`. Locally, start a throwaway server rather than reusing one: `docker run -d --rm --name ll-durable-pg-test -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55439:5432 postgres:16`, then `PG_TEST_URL=postgres://postgres:postgres@127.0.0.1:55439/postgres`. Always run it: PGlite shares the process clock and hid the parked-status bug.
+- OpenWorkflow facts that shaped slice 1 (0.12.0): step functions take no arguments; a throw outside a step uses the workflow retry policy (set to one attempt); `worker.tick()` claims and runs in the background, so poll the run row; `Worker.stop()` waits for in-flight runs with no timeout, so a long agent step holds a shutdown until it ends or is cancelled (graceful drain on redeploy is slice 4's concern).
+
 
 
 - `engine/`: the only place that imports `openworkflow*` (decision 16), enforced in `scripts/lint-import-boundaries.mjs`. It contains the OpenWorkflow adapter for `DurableStep` and `DurableEngine`, on `openworkflow-drizzle` over `StateDb`'s client.

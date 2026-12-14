@@ -70,7 +70,7 @@ Re-check this table at every phase gate. New PRs touching the areas above go int
 | Phase | Status | Notes |
 |---|---|---|
 | 0 | Exit gate met (2026-12-13) | Items 1, 3 (#543), 4 (#544), 5 (#542) and 6 (#546) done. Item 2 posted (openworkflowdev/openworkflow#1088), waiting on the maintainer; it may run alongside Phase 1. |
-| 1 | In progress (started 2026-12-13) | PR 0 (storage foundation) merged as #547. PR 1 (schema and store) merged as #550; #497 and #502 then rebased onto it and merged. PR 2 (durable API) merged as #549. PR 3 (runtime in core) is landing in slices; slice 1, the OpenWorkflow engine adapter, is in review. |
+| 1 | In progress (started 2026-12-13) | PR 0 (storage foundation) merged as #547. PR 1 (schema and store) merged as #550; #497 and #502 then rebased onto it and merged. PR 2 (durable API) merged as #549. PR 3 (runtime in core) lands in five slices (table and handoff in `phase-1-foundation.md`); slice 1, the OpenWorkflow engine adapter, is in review. |
 | 2 | Not started | |
 | 3 | Not started | |
 | 4 | Not started | |
