@@ -406,8 +406,9 @@ is a delivery a crash interrupted, and `listRunningWithWake` is what the
 reconciler re-sends from. A decision that lands while the run is still
 `running` (it has not parked yet) is recorded and leaves the row alone; the
 run's own check-before-park step reads it. `requeueForAdmit` is the durable
-successor to `requeueRunning`: `running → queued` with priority and an optional
-`not_before`, for a `ctx.admit` capacity park. `setDurableRunId` records the
+successor to `requeueRunning`: `running → queued` with priority, an optional
+`not_before` and the admit wake (set in the same statement, so a crash cannot
+leave the row queued with nothing owed to it), for a `ctx.admit` capacity park. `setDurableRunId` records the
 backing OpenWorkflow run once, and `restartRun` clears `not_before`, the
 priority and any owed wake.
 
@@ -910,7 +911,10 @@ row written before the durable-workflow engine (#435). It exists so a release
 can be **rolled back** safely: the durable engine marks its rows
 `engine = 'durable'` and shares this table, and a build drives only the rows
 whose engine it knows (`KNOWN_RUN_ENGINES` in `workflow-run-store.ts`; empty
-on the YAML-only line, so only NULL rows are owned).
+on the YAML-only line, so only NULL rows are owned). An engine becomes known
+through `registerRunEngine(name)`, which the durable runtime's wiring calls
+together with admission's durable dispatch branch: owning durable rows without
+that branch would resume them through the YAML runner.
 
 For a run another engine owns, every **lifecycle** statement is a no-op — the
 ownership predicate is part of the statement's `WHERE`, so no caller can skip

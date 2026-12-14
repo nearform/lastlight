@@ -1907,6 +1907,19 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect(await db.runs.requeueForAdmit(id)).toBe(0);
       });
 
+      it("requeueForAdmit sets the admit wake in the same statement", async () => {
+        const id = await makeRun({ status: "running" });
+        const admit = { signal: "lastlight:admit:r:capacity" };
+        expect(await db.runs.requeueForAdmit(id, { wake: admit })).toBe(1);
+        const run = (await db.runs.getRun(id))!;
+        expect(run.status).toBe("queued");
+        expect(run.wakeSignal).toBe(admit.signal);
+        // A refused flip (not running) writes no wake either.
+        const other = await makeRun({ status: "paused" });
+        expect(await db.runs.requeueForAdmit(other, { wake: admit })).toBe(0);
+        expect((await db.runs.getRun(other))!.wakeSignal).toBeUndefined();
+      });
+
       it("a plain requeue keeps the wait and the priority; admitRun resets both", async () => {
         const id = await makeRun({ status: "running" });
         await db.runs.requeueForAdmit(id, { notBefore: "2030-01-01T00:00:00.000Z", priority: 3 });

@@ -64,7 +64,24 @@ const ACTIVE_FIRST = ({ workflowRuns }: StateTables) => sql`CASE ${workflowRuns.
  * it would only hold cap slots shut for the whole rollback window — two such
  * rows under `maxWorkflows: 2` and nothing here would ever start again.
  */
-export const KNOWN_RUN_ENGINES: readonly string[] = [];
+const knownEngines: string[] = [];
+export const KNOWN_RUN_ENGINES: readonly string[] = knownEngines;
+
+/**
+ * Declare that this process drives `engine`'s runs (#435: `"durable"`), so the
+ * store's lifecycle ops, admission and boot recovery stop treating them as
+ * foreign. Called ONLY where that engine's dispatch is wired too: a build that
+ * claims durable rows without the durable admission branch would resume them
+ * through the YAML runner. Process-wide and idempotent.
+ */
+export function registerRunEngine(engine: string): void {
+  if (!knownEngines.includes(engine)) knownEngines.push(engine);
+}
+
+/** Tests only: forget every registered engine. */
+export function resetRunEnginesForTest(): void {
+  knownEngines.length = 0;
+}
 
 /** True when this build owns (may drive) `run` — see {@link KNOWN_RUN_ENGINES}. */
 export function isOwnedRun(run: Pick<WorkflowRun, "engine">): boolean {
@@ -1554,15 +1571,19 @@ export class WorkflowRunStore {
    * durable successor to {@link requeueRunning}. `running` → `queued`, with an
    * optional `notBefore` (a usage-limit reset, #497) admission will not admit
    * before, and a priority so the run resumes ahead of fresh work. CAS-guarded
-   * on `running`; returns rows changed.
+   * on `running`; returns rows changed. `wake` is the signal admission
+   * delivers when it re-admits the run (`admitSignal(runId, key)`).
    */
   async requeueForAdmit(
     id: string,
-    opts: { notBefore?: string | null; priority?: number } = {},
+    opts: { notBefore?: string | null; priority?: number; wake?: RunWake } = {},
   ): Promise<number> {
+    // The wake rides the same statement as the flip: a crash cannot leave the
+    // run queued with nothing owed to it.
     return this.markQueued(id, "running", this.client, {
       notBefore: opts.notBefore,
       priority: opts.priority ?? ADMIT_PRIORITY.resume,
+      wake: opts.wake,
     });
   }
 

@@ -1,0 +1,176 @@
+/**
+ * The run lifecycle bridge (#435 Phase 1 PR 3, slice 4a): the real admission
+ * controller, the real state store and the OpenWorkflow adapter (SQLite leg),
+ * driven through a queue, an approval gate, a capacity park, completion, a
+ * rejection and a cancel. The engine is driven by `tick()`.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import type { AgentPort } from "lastlight-workflow-engine";
+import { defineWorkflow } from "lastlight-workflow-engine/durable";
+import { registerRunEngine, resetRunEnginesForTest, type StateDb } from "#src/state/db.js";
+import { createAdmissionController } from "#src/workflows/admission.js";
+import { DURABLE_ENGINE, DurableBridge } from "#src/workflows/durable/bridge.js";
+import { OpenWorkflowEngine } from "#src/workflows/durable/engine/index.js";
+import { DurableRuntime } from "#src/workflows/durable/runtime.js";
+import { createWorkflowServices } from "#src/workflows/durable/services.js";
+import { makeTestDb } from "../../helpers/state-db.js";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const agent: AgentPort = {
+  async runAgent() {
+    return { success: true, output: "built", turns: 1, durationMs: 1 };
+  },
+  async runCommand() {
+    return { success: true, output: "", turns: 0, durationMs: 1 };
+  },
+};
+
+const gated = defineWorkflow({
+  name: "gated",
+  version: "1",
+  options: z.object({ label: z.string().default("x") }),
+  policy: { gitAccess: "read", workspace: "per-run" },
+  async run(ctx) {
+    await ctx.step("prepare", async () => "ready");
+    const d = await ctx.approval("plan", { summary: "approve the plan?", message: "review {{approvalId}}" });
+    if (!d.approved) return { success: false, summary: `rejected: ${d.reason ?? "no reason"}` };
+    await ctx.admit("capacity");
+    const r = await ctx.agent("build", { prompt: "p.md" });
+    return { success: r.success, summary: `${ctx.options.label}:${r.output}` };
+  },
+});
+
+let db: StateDb;
+let engine: OpenWorkflowEngine;
+let bridge: DurableBridge;
+let admission: ReturnType<typeof createAdmissionController>;
+const posted: string[] = [];
+
+beforeEach(async () => {
+  registerRunEngine(DURABLE_ENGINE);
+  db = await makeTestDb();
+  engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+  const runtime: DurableRuntime = new DurableRuntime(
+    engine,
+    (def, run) => ({
+      ...createWorkflowServices(
+        { def, config: { sandbox: "none" }, assets: { loadPromptTemplate: () => "go", resolveSkillPaths: () => [] }, agent, store: db },
+        run,
+      ),
+      ...bridge.services(),
+    }),
+    { store: db, onExecutionEnd: (e) => bridge.onExecutionEnd(e) },
+  );
+  runtime.register(gated);
+  bridge = new DurableBridge(db, runtime);
+  admission = createAdmissionController({
+    db,
+    resumeOpts: {} as never,
+    maxWorkflows: 2,
+    maxQueueWaitMs: 3_600_000,
+    durable: { engine: DURABLE_ENGINE, dispatch: (run) => bridge.dispatch(run) },
+  });
+  bridge.kick = () => admission.admitNext();
+  bridge.post = async (_runId, message) => void posted.push(message);
+  posted.length = 0;
+});
+
+afterEach(async () => {
+  await bridge.settled();
+  await engine.stop();
+  await db.close();
+  resetRunEnginesForTest();
+});
+
+/** Tick the engine and let the bridge settle until `done` holds. */
+async function drive(done: () => Promise<boolean>, what: string): Promise<void> {
+  for (const deadline = Date.now() + 15_000; ; ) {
+    await bridge.settled();
+    if (await done()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await engine.tick();
+    await sleep(15);
+  }
+}
+const status = async (id: string) => (await db.runs.getRun(id))?.status;
+const pendingApproval = async (id: string) => (await db.approvals.listForWorkflow(id)).find((a) => a.status === "pending");
+
+async function enqueue(id: string, label?: string) {
+  await bridge.enqueue({
+    id,
+    workflow: "gated",
+    triggerId: "o/r#1",
+    owner: "o",
+    repo: "r",
+    issueNumber: 1,
+    vars: { owner: "o", repo: "r" },
+    optionLayers: label ? [{ label }] : [],
+  });
+}
+
+describe("DurableBridge", () => {
+  it("queues, admits, parks at a gate, resumes on approval, parks for capacity, and succeeds", async () => {
+    await enqueue("wr-1", "L");
+    await drive(async () => !!(await db.runs.getRun("wr-1"))?.durableRunId, "admission to start the engine run");
+    const row = await db.runs.getRun("wr-1");
+    expect(row).toMatchObject({ engine: DURABLE_ENGINE });
+    expect(row?.engineVersion).toMatch(/^openworkflow@\d/);
+
+    await drive(async () => (await status("wr-1")) === "paused" && !!(await pendingApproval("wr-1")), "the gate to park the run");
+    const approval = (await pendingApproval("wr-1"))!;
+    expect(approval.gate).toBe("plan");
+    expect(posted).toEqual([`review ${approval.id}`]);
+
+    expect(await bridge.decide(approval.id, true, "bob")).toEqual({ requeued: true });
+    // Admission re-admits it and delivers the decision; it then parks for capacity and is re-admitted again.
+    await drive(async () => (await status("wr-1")) === "succeeded", "the run to finish");
+    const done = await db.runs.getRun("wr-1");
+    expect(done?.wakeSignal).toBeFalsy();
+    const rows = await db.executions.getExecutionsForWorkflowRun("wr-1", "o/r#1", "gated");
+    expect(rows.map((r) => r.skill)).toEqual(["gated:build"]);
+    const snap = await engine.snapshot(done!.durableRunId!);
+    expect(snap?.output).toMatchObject({ success: true, summary: "L:built" });
+  });
+
+  it("a rejection reaches the workflow, which decides the run failed", async () => {
+    await enqueue("wr-2");
+    await drive(async () => !!(await pendingApproval("wr-2")) && (await status("wr-2")) === "paused", "the gate");
+    await bridge.decide((await pendingApproval("wr-2"))!.id, false, "bob", "wrong approach");
+    await drive(async () => (await status("wr-2")) === "failed", "the run to fail");
+    expect((await db.runs.getRun("wr-2"))?.context).toMatchObject({ error: "rejected: wrong approach" });
+  });
+
+  it("refuses invalid options before the run takes a slot", async () => {
+    await expect(
+      bridge.enqueue({ id: "wr-3", workflow: "gated", triggerId: "t", vars: {}, optionLayers: [{ label: 7 }] }),
+    ).rejects.toThrow();
+    expect(await db.runs.getRun("wr-3")).toBeNull();
+  });
+
+  it("cancelling the row cancels the engine run", async () => {
+    await enqueue("wr-4");
+    await drive(async () => !!(await pendingApproval("wr-4")), "the gate");
+    const engineRunId = (await db.runs.getRun("wr-4"))!.durableRunId!;
+    expect(await db.runs.cancelRun("wr-4")).toBe(true);
+    await drive(async () => (await engine.snapshot(engineRunId))?.status === "cancelled", "the engine run to cancel");
+  });
+
+  it("a decision on a queued run is withheld until admission gives it a slot", async () => {
+    await enqueue("wr-5");
+    await drive(async () => !!(await pendingApproval("wr-5")) && (await status("wr-5")) === "paused", "the gate");
+    const approval = (await pendingApproval("wr-5"))!;
+    // No slot: admission cannot re-admit it.
+    bridge.kick = async () => {};
+    await bridge.decide(approval.id, true, "bob");
+    expect(await status("wr-5")).toBe("queued");
+    const check = bridge.services().approvals!.decision!;
+    expect(await check("wr-5", "plan")).toBeNull();
+    expect((await db.runs.getRun("wr-5"))?.wakeSignal).toBeTruthy();
+    // Admitted: now the decision is visible (and its wake cleared).
+    await db.runs.admitRun("wr-5");
+    expect(await check("wr-5", "plan")).toMatchObject({ approved: true, by: "bob" });
+    expect((await db.runs.getRun("wr-5"))?.wakeSignal).toBeFalsy();
+  });
+});

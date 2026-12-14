@@ -54,8 +54,17 @@ export class DurableRuntime {
   constructor(
     readonly engine: OpenWorkflowEngine,
     private readonly services: ServicesFactory,
-    /** Where the run's trace coordinates go (the `workflow_runs` row). Absent ⇒ no run span. */
-    private readonly opts: { store?: Pick<StateDb, "runs"> } = {},
+    private readonly opts: {
+      /** Where the run's trace coordinates go (the `workflow_runs` row). Absent ⇒ no run span. */
+      store?: Pick<StateDb, "runs">;
+      /**
+       * Called after every execution of a run exits: it finished, failed,
+       * parked or will retry. The engine records which only after the function
+       * returns, so the call is deferred a turn; the bridge reads the engine's
+       * snapshot to tell them apart. Never awaited by the engine.
+       */
+      onExecutionEnd?: (e: { runId: string; engineRunId: string }) => void;
+    } = {},
   ) {}
 
   /** Register a definition. Every definition must be registered before the worker starts. */
@@ -64,13 +73,18 @@ export class DurableRuntime {
     this.defs.set(def.name, def);
     this.engine.register(def.name, def.version, async (step, run) => {
       const { runId, input } = run.input as unknown as DurableRunInput;
-      const ctx = createWorkflowContext({
-        step,
-        services: this.services(def, { runId, vars: input.vars }),
-        runId,
-        input,
-      });
-      return (await def.run(ctx)) as unknown as Json;
+      try {
+        const ctx = createWorkflowContext({
+          step,
+          services: this.services(def, { runId, vars: input.vars }),
+          runId,
+          input,
+        });
+        return (await def.run(ctx)) as unknown as Json;
+      } finally {
+        const onEnd = this.opts.onExecutionEnd;
+        if (onEnd) setTimeout(() => onEnd({ runId, engineRunId: run.id }), 0);
+      }
     });
   }
 

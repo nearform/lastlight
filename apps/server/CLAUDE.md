@@ -328,7 +328,10 @@ src/
                         (rebuild before a turn via the orchestrator's
                         afterProvision hook; checkpoint at session end),
                         telemetry.ts (run span recorded on the row, a
-                        step span per executed step parented on it).
+                        step span per executed step parented on it),
+                        bridge.ts (run lifecycle: queue, admission's
+                        durable branch, approvals, capacity parks, the
+                        row following the engine, cancel).
     handlers/           App-registered phase types, injected on
                         `EnginePorts.handlers` so the runtime-agnostic
                         engine needs no knowledge of GitHub or sandboxes:

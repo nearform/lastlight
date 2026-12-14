@@ -60,6 +60,13 @@ export interface AdmissionDeps {
    * promote is a quota probe; the run re-queues if the ResourceQuota is full).
    */
   backpressureMode?: boolean;
+  /**
+   * The durable engine's branch (#435): an admitted `engine: 'durable'` row is
+   * handed here (start its engine run, or deliver the wake it is owed) instead
+   * of being resumed through the YAML runner. Wired at the cut-over, together
+   * with `registerRunEngine("durable")`.
+   */
+  durable?: { engine: string; dispatch(run: WorkflowRun): Promise<void> };
 }
 
 export interface AdmissionController {
@@ -130,7 +137,7 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
         retractQueuedAck(admitted, resumeOpts).catch((err: unknown) => {
           log.warn("Failed to retract queued ack", { runId: admitted.id, err });
         });
-        dispatchAdmitted(admitted, resumeOpts);
+        dispatchAdmitted(admitted, resumeOpts, deps.durable);
       }
       // Backpressure mode: promote ONE probe per invocation. In app-count mode,
       // keep filling up to `cap` (the old behavior).
@@ -163,7 +170,19 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
 }
 
 /** Fire-and-forget: resume a newly admitted run. */
-function dispatchAdmitted(run: WorkflowRun, resumeOpts: ResumeOptions): void {
+function dispatchAdmitted(run: WorkflowRun, resumeOpts: ResumeOptions, durable?: AdmissionDeps["durable"]): void {
+  if (run.engine != null) {
+    if (durable && run.engine === durable.engine) {
+      durable.dispatch(run).catch((err: unknown) => {
+        log.error("durable dispatch failed", { runId: run.id, err });
+      });
+    } else {
+      // Unreachable while ownership and dispatch are registered together; a
+      // YAML resume of a durable row would run it as the wrong engine.
+      log.error("admitted a run whose engine has no dispatch; leaving it", { runId: run.id, engine: run.engine });
+    }
+    return;
+  }
   resumeSimpleRun(run, resumeOpts).catch((err: unknown) => {
     log.error("resumeSimpleRun failed", { runId: run.id, err });
   });

@@ -1,0 +1,312 @@
+/**
+ * The bridge between Last Light's run lifecycle and the durable engine (#435).
+ *
+ * Last Light owns ADMISSION: the `workflow_runs` row, the concurrency cap, the
+ * queue, approvals and cancel. The engine owns EXECUTION: step memoization,
+ * parking, replay. The rules:
+ *
+ * 1. **Born queued.** A durable run is created `queued` with
+ *    `engine = 'durable'`; its options are validated then, so a bad option
+ *    never takes a slot. Admission's CAS (queued → running) is the only thing
+ *    that starts its engine run, keyed on the row id, so the cap holds exactly
+ *    as for YAML runs and a retried dispatch cannot start a second one.
+ * 2. **A park hands the slot back.** An approval gate flips the row `paused`
+ *    (`pauseForApproval`); a capacity park (`ctx.admit`, a usage limit)
+ *    re-queues it (`requeueForAdmit`) with a WAKE: the signal admission owes
+ *    it on re-admission.
+ * 3. **A decision never wakes the engine directly.** It is recorded and the
+ *    paused row re-queued with priority and the wake carrying the decision
+ *    (`resolveGateAndRequeue`), in one transaction. Admission's CAS later
+ *    delivers the wake, so a resumed run waits for a free slot too.
+ * 4. **The row follows the engine.** After every execution the engine's
+ *    snapshot decides: terminal → the row finishes; parked or retrying → it
+ *    stays. A cancelled row cancels the engine run (terminal observer), so
+ *    every cancel path (dashboard, supersede, TTL) reaches it.
+ *
+ * A wake is idempotent per (run, signal), so re-sending one is safe; one that
+ * finds no waiter yet stays owed and the run's check-before-park step (or the
+ * reconciler, slice 4b) covers it.
+ *
+ * Dormant: constructed only by tests until the cut-over, which also calls
+ * `registerRunEngine(DURABLE_ENGINE)` (without it every op here is refused as
+ * a foreign engine's).
+ */
+
+import { randomUUID } from "node:crypto";
+import type { LoggerPort } from "lastlight-workflow-engine";
+import {
+  admitSignal,
+  approvalSignal,
+  resolveWorkflowOptions,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type Json,
+  type WorkflowOutcome,
+  type WorkflowServices,
+} from "lastlight-workflow-engine/durable";
+import type { StateDb } from "../../state/db.js";
+import type { WorkflowRun } from "../../state/workflow-run-store.js";
+import { recordWorkflowRunEnd } from "../../telemetry/index.js";
+import { logger } from "../../logging/logger.js";
+import { engineVersion } from "./engine/index.js";
+import type { DurableRuntime } from "./runtime.js";
+
+export const DURABLE_ENGINE = "durable";
+
+/** What a durable row's `context.durable` holds until its engine run starts. */
+interface StoredInput {
+  vars: Record<string, Json>;
+  options: Record<string, Json>;
+}
+
+export interface EnqueueRequest {
+  /** The new `workflow_runs` id. */
+  id: string;
+  workflow: string;
+  triggerId: string;
+  owner?: string;
+  repo?: string;
+  issueNumber?: number;
+  vars: Record<string, Json>;
+  /** Option layers, lowest precedence first. Resolved and validated here. */
+  optionLayers?: readonly unknown[];
+  /** Extra row context (dashboard display: issue title, sender, …). */
+  context?: Record<string, unknown>;
+}
+
+/** Re-checks after an execution ends, waiting for the engine to record its outcome. */
+const SETTLE_DELAYS_MS = [0, 25, 100, 400, 1_500];
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class DurableBridge {
+  private readonly log: LoggerPort;
+  private readonly pending = new Set<Promise<unknown>>();
+  /** Admission's `admitNext`: called whenever a slot frees or a run is re-queued. */
+  kick: () => Promise<void> = async () => {};
+  /** Posts a gate's "review & decide" message. Notify lands in slice 4c. */
+  post: (runId: string, message: string) => Promise<void> = async () => {};
+
+  constructor(
+    private readonly db: StateDb,
+    private readonly runtime: DurableRuntime,
+    opts: { log?: LoggerPort } = {},
+  ) {
+    this.log = opts.log ?? logger("durable-bridge");
+    db.runs.addTerminalObserver((run, status) => {
+      if (run.engine !== DURABLE_ENGINE || status !== "cancelled" || !run.durableRunId) return;
+      const id = run.durableRunId;
+      this.track(this.runtime.engine.cancel(id));
+    });
+  }
+
+  private track(p: Promise<unknown>): void {
+    const q = p
+      .catch((err: unknown) => this.log.warn("durable bridge background op failed", { err }))
+      .finally(() => this.pending.delete(q));
+    this.pending.add(q);
+  }
+
+  /** Await the bridge's fire-and-forget work (tests, shutdown). */
+  async settled(): Promise<void> {
+    while (this.pending.size) await Promise.all([...this.pending]);
+  }
+
+  // ── Lifecycle ──────────────────────────────────────────────────────────────
+
+  /** Create a durable run, `queued`. Throws on an unknown workflow or invalid options. */
+  async enqueue(req: EnqueueRequest): Promise<void> {
+    const def = this.runtime.definition(req.workflow);
+    if (!def) throw new Error(`durable workflow "${req.workflow}" is not registered`);
+    const options = resolveWorkflowOptions(def, req.optionLayers ?? []) as Record<string, Json>;
+    const durable: StoredInput = { vars: JSON.parse(JSON.stringify(req.vars)) as Record<string, Json>, options };
+    await this.db.runs.createRun({
+      id: req.id,
+      workflowName: req.workflow,
+      triggerId: req.triggerId,
+      owner: req.owner,
+      repo: req.repo,
+      issueNumber: req.issueNumber,
+      currentPhase: "queued",
+      status: "queued",
+      context: { ...req.context, durable },
+      startedAt: new Date().toISOString(),
+      engine: DURABLE_ENGINE,
+    } as Parameters<StateDb["runs"]["createRun"]>[0]);
+    this.track(this.kick());
+  }
+
+  /**
+   * Admission's durable branch: the row just won queued → running. The first
+   * admission starts the engine run; a re-admission delivers the wake it is owed.
+   */
+  async dispatch(run: WorkflowRun): Promise<void> {
+    if (!run.durableRunId) {
+      const stored = (run.context as { durable?: StoredInput } | undefined)?.durable;
+      if (!stored) throw new Error(`durable run ${run.id} has no stored input`);
+      const { engineRunId } = await this.runtime.start(run.workflowName, {
+        runId: run.id,
+        vars: stored.vars,
+        // Already resolved and validated at enqueue: re-resolving a resolved
+        // value is the identity.
+        optionLayers: [stored.options],
+      });
+      await this.db.runs.setDurableRunId(run.id, engineRunId, engineVersion());
+      return;
+    }
+    if (run.wakeSignal) await this.deliver(run.id, run.wakeSignal, run.wakeData);
+  }
+
+  /** Send an owed wake; clear it once a waiter took it. */
+  private async deliver(runId: string, signal: string, data: unknown): Promise<boolean> {
+    const woke = await this.runtime.engine.signal(signal, (data ?? null) as Json, `wr:${runId}:${signal}`);
+    if (woke.length > 0) {
+      await this.db.runs.clearWake(runId, signal);
+      return true;
+    }
+    this.log.info("wake found no waiter yet; the run's check-before-park step or the reconciler covers it", {
+      runId,
+      signal,
+    });
+    return false;
+  }
+
+  /** The runtime's `onExecutionEnd`: finish the row once the engine run is terminal. */
+  onExecutionEnd = (e: { runId: string; engineRunId: string }): void => {
+    this.track(this.settle(e.runId, e.engineRunId));
+  };
+
+  private async settle(runId: string, engineRunId: string): Promise<void> {
+    for (const delay of SETTLE_DELAYS_MS) {
+      if (delay) await sleep(delay);
+      const snap = await this.runtime.engine.snapshot(engineRunId);
+      if (!snap) return;
+      if (snap.status === "parked") return; // the park itself moved the row
+      if (snap.status === "completed" || snap.status === "failed" || snap.status === "cancelled") {
+        await this.finish(runId, snap.status, snap.output, snap.error);
+        return;
+      }
+      // pending / running: a retry is scheduled, or the outcome is not written yet.
+    }
+  }
+
+  private async finish(runId: string, status: "completed" | "failed" | "cancelled", output: unknown, error: unknown) {
+    const outcome = output as WorkflowOutcome | null | undefined;
+    const rowStatus =
+      status === "cancelled" ? "cancelled" : status === "completed" && outcome?.success !== false ? "succeeded" : "failed";
+    const message =
+      rowStatus === "failed"
+        ? (status === "completed" ? outcome?.summary : undefined) ??
+          ((error as { message?: string } | null)?.message || (typeof error === "string" ? error : "durable run failed"))
+        : undefined;
+    await this.db.runs.finishRun(runId, rowStatus, message ? { error: message } : {});
+    const run = await this.db.runs.getRun(runId);
+    recordWorkflowRunEnd({ "workflow.name": run?.workflowName, "workflow.engine": DURABLE_ENGINE, status: rowStatus });
+    this.track(this.kick());
+  }
+
+  // ── Decisions (the GitHub / Slack / dashboard responders call these) ───────
+
+  /** Record an approve/reject decision and re-queue the parked run with it. */
+  async decide(approvalId: string, approved: boolean, responder: string, reason?: string): Promise<{ requeued: boolean }> {
+    const approval = await this.db.approvals.getById(approvalId);
+    if (!approval) throw new Error(`approval ${approvalId} not found`);
+    const decision: ApprovalDecision = { approved, by: responder, ...(reason ? { reason } : {}) };
+    const { requeued } = await this.db.runs.resolveGateAndRequeue(approvalId, approved ? "approved" : "rejected", responder, {
+      reason,
+      wake: { signal: approvalSignal(approval.workflowRunId, approval.gate), data: decision },
+    });
+    if (requeued) this.track(this.kick());
+    return { requeued };
+  }
+
+  /** Record a reply-gate reply and re-queue the parked run with it. */
+  async reply(approvalId: string, text: string, responder: string): Promise<{ requeued: boolean }> {
+    const approval = await this.db.approvals.getById(approvalId);
+    if (!approval) throw new Error(`approval ${approvalId} not found`);
+    const decision: ApprovalDecision = { approved: true, reply: text, by: responder };
+    const { requeued } = await this.db.runs.resolveReplyGateAndRequeue(approval.workflowRunId, approvalId, text, responder, {
+      wake: { signal: approvalSignal(approval.workflowRunId, approval.gate), data: decision },
+    });
+    if (requeued) this.track(this.kick());
+    return { requeued };
+  }
+
+  // ── The services a run's context calls ─────────────────────────────────────
+
+  /** `WorkflowServices.approvals` + `.admission`, for `createWorkflowServices`. */
+  services(): Pick<WorkflowServices, "approvals" | "admission"> {
+    return {
+      approvals: {
+        request: (req) => this.request(req),
+        decision: (runId, gate) => this.decision(runId, gate),
+      },
+      admission: {
+        park: async (runId, key, { notBefore }) => {
+          await this.db.runs.requeueForAdmit(runId, { notBefore: notBefore ?? null, wake: { signal: admitSignal(runId, key) } });
+          this.track(this.kick());
+        },
+        granted: async (runId, key) => {
+          const signal = admitSignal(runId, key);
+          const run = await this.db.runs.getRun(runId);
+          if (run?.status !== "running" || run.wakeSignal !== signal) return false;
+          await this.db.runs.clearWake(runId, signal);
+          return true;
+        },
+      },
+    };
+  }
+
+  /**
+   * Persist the gate (idempotent: a retried request step finds its own pending
+   * row), pause the run, then post the message.
+   */
+  private async request(req: ApprovalRequest): Promise<{ approvalId: string }> {
+    const existing = (await this.db.approvals.listForWorkflow(req.runId)).find(
+      (a) => a.gate === req.gate && a.status === "pending",
+    );
+    if (existing) return { approvalId: existing.id };
+    const approvalId = randomUUID();
+    await this.db.runs.pauseForApproval(
+      req.runId,
+      {
+        id: approvalId,
+        workflowRunId: req.runId,
+        gate: req.gate,
+        summary: req.summary,
+        kind: req.kind,
+        ...(req.artifact ? { artifact: req.artifact } : {}),
+        createdAt: new Date().toISOString(),
+      },
+      { phase: "waiting_approval", summary: req.summary },
+    );
+    if (req.message) {
+      await this.post(req.runId, req.message(approvalId)).catch((err: unknown) =>
+        this.log.warn("could not post the approval message", { runId: req.runId, gate: req.gate, err }),
+      );
+    }
+    this.track(this.kick());
+    return { approvalId };
+  }
+
+  /**
+   * The decision recorded for `gate`, if any, but ONLY once the run holds a
+   * slot (`running`): a decided run that is still queued must park, or it
+   * would execute without one. Admission then delivers the decision as its
+   * wake. A decision that landed before the run paused left it `running`.
+   * Clears the wake the decision would have carried.
+   */
+  private async decision(runId: string, gate: string): Promise<ApprovalDecision | null> {
+    if ((await this.db.runs.getRun(runId))?.status !== "running") return null;
+    const decided = (await this.db.approvals.listForWorkflow(runId))
+      .filter((a) => a.gate === gate && a.status !== "pending")
+      .at(-1);
+    if (!decided) return null;
+    await this.db.runs.clearWake(runId, approvalSignal(runId, gate));
+    return {
+      approved: decided.status === "approved",
+      ...(decided.kind === "reply" && decided.response ? { reply: decided.response } : {}),
+      ...(decided.status === "rejected" && decided.response ? { reason: decided.response } : {}),
+      ...(decided.respondedBy ? { by: decided.respondedBy } : {}),
+    };
+  }
+}
