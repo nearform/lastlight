@@ -285,6 +285,87 @@ for (const leg of LEGS) {
   });
 }
 
+for (const leg of LEGS) {
+  describe(`lease on ${leg.name}`, () => {
+    it(
+      "a live worker's step that outlasts the lease is not reclaimed by another worker",
+      async () => {
+        const db = await leg.open();
+        const LEASE = 1_000;
+        let runs = 0;
+        const make = () => {
+          const e = new OpenWorkflowEngine(db, { leaseDurationMs: LEASE, cancelPollMs: 50 });
+          e.register("long", "1", async (step) =>
+            step.run("slow", async () => (runs++, await sleep(LEASE * 2.5), "ok"), { kind: "step" }),
+          );
+          return e;
+        };
+        const a = make();
+        const b = make();
+        try {
+          const runId = await a.start("long", null);
+          const working = a.tick();
+          while (runs === 0) await sleep(10);
+          // B polls for claimable work for the whole step, well past the lease.
+          for (let t = Date.now(); Date.now() - t < LEASE * 2.5; ) {
+            await b.tick();
+            await sleep(50);
+          }
+          await working;
+          expect(await settle(a, runId)).toMatchObject({ status: "completed", output: "ok" });
+          expect(runs).toBe(1);
+        } finally {
+          await a.stop();
+          await b.stop();
+        }
+      },
+      DB_CASE_TIMEOUT_MS,
+    );
+  });
+
+  describe(`two workers on ${leg.name}`, () => {
+    it(
+      "a run parked by one worker is woken and finished by another",
+      async () => {
+        const db = await leg.open();
+        const ran: string[] = [];
+        const make = (label: string) => {
+          const e = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+          e.register("handoff", "1", async (step) => {
+            await step.run("before", async () => (ran.push(`${label} before`), null), { kind: "step" });
+            const got = await step.waitForSignal<string>("wait", "go-handoff", "1h");
+            await step.run("after", async () => (ran.push(`${label} after ${got?.data}`), null), { kind: "step" });
+            return got?.data ?? null;
+          });
+          return e;
+        };
+        const a = make("A");
+        const b = make("B");
+        try {
+          const runId = await a.start("handoff", null);
+          // Only A works the run until it parks.
+          for (let i = 0; i < 300 && (await a.snapshot(runId))?.status !== "parked"; i++) {
+            await a.tick();
+            await sleep(10);
+          }
+          expect((await a.snapshot(runId))?.status).toBe("parked");
+          await a.stop();
+          // B delivers the wake and runs the rest; A is gone.
+          expect(await b.signal("go-handoff", "payload", "k-handoff")).toEqual([runId]);
+          const done = await settle(b, runId);
+          expect(done).toMatchObject({ status: "completed", output: "payload" });
+          // `before` was replayed from its record on B, not re-run.
+          expect(ran).toEqual(["A before", "B after payload"]);
+        } finally {
+          await a.stop();
+          await b.stop();
+        }
+      },
+      DB_CASE_TIMEOUT_MS,
+    );
+  });
+}
+
 it("StepCancelledError is what a cancel aborts with", () => {
   expect(isCancellation(new StepCancelledError())).toBe(true);
 });

@@ -136,12 +136,15 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     const approval = (await pendingApproval("wr-1"))!;
     expect(approval.gate).toBe("plan");
     expect(posted).toEqual([`review ${approval.id}`]);
+    // A parked durable run still holds its trigger's run lock, as a paused YAML run does.
+    expect((await db.runs.activeForTrigger(["gated"], "o/r#1"))?.id).toBe("wr-1");
 
     expect(await bridge.decide(approval.id, true, "bob")).toEqual({ requeued: true });
     // Admission re-admits it and delivers the decision; it then parks for capacity and is re-admitted again.
     await drive(async () => (await status("wr-1")) === "succeeded", "the run to finish");
     const done = await db.runs.getRun("wr-1");
     expect(done?.wakeSignal).toBeFalsy();
+    expect(await db.runs.activeForTrigger(["gated"], "o/r#1")).toBeNull();
     const rows = await db.executions.getExecutionsForWorkflowRun("wr-1", "o/r#1", "gated");
     expect(rows.map((r) => r.skill)).toEqual(["gated:build"]);
     const snap = await engine.snapshot(done!.durableRunId!);
