@@ -27,7 +27,7 @@ import { registerRunEngine, unregisterRunEngine, type StateDb } from "../../stat
 import type { WorkflowRun } from "../../state/workflow-run-store.js";
 import type { BlobStore } from "../../storage/blob-store.js";
 import type { DurableConfig } from "../../storage/blob-config.js";
-import { loadPromptTemplate, resolveSkillPaths } from "../loader.js";
+import { loadPromptTemplate, loadScript, resolveSkillPaths } from "../loader.js";
 import { DURABLE_ENGINE, DurableBridge, type EnqueueRequest } from "./bridge.js";
 import { OpenWorkflowEngine } from "./engine/index.js";
 import { qaImageAvailable } from "../../sandbox/images.js";
@@ -91,6 +91,7 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   const assets = {
     loadPromptTemplate: (p: string) => loadPromptTemplate(p),
     resolveSkillPaths: (names: readonly string[]) => resolveSkillPaths(names),
+    loadScript: (name: string) => loadScript(name),
   };
   // A workflow's own messages (`ctx.notify`), on the dispatch delivery rules
   // (see notify.ts): a plain post, or an update of the run's checklist when

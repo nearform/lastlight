@@ -288,6 +288,13 @@ export interface WorkflowStateStore {
 export interface AssetLoader {
   loadPromptTemplate(relativePath: string): string;
   resolveSkillPaths(names: readonly string[]): string[];
+  /**
+   * A shell script's bytes by logical name (`build/guardrails-gate.sh`,
+   * resolved under `workflows/scripts/`), operator layers only: a repo's
+   * `.lastlight/` may never supply one. Optional: only durable `ctx.bash`
+   * script steps read it.
+   */
+  loadScript?(logicalName: string): string;
 }
 
 // ── LivenessPort — container liveness (tiny) ─────────────────────────────────

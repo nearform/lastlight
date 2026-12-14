@@ -56,8 +56,17 @@ interface Binding {
   issueNumber?: number;
 }
 
-/** A command spec's text, for a condition check's recorded output. */
-const commandText = (spec: CommandSpec): string => (spec.kind === "bash" ? spec.command : spec.script);
+/**
+ * A command spec's text, for a condition check's recorded output. A script
+ * file reads as its logical name and its env NAMES, never their values (an
+ * input file's path, or a value that may be large).
+ */
+const commandText = (spec: CommandSpec): string => {
+  if (spec.kind === "bash") return spec.command;
+  if (spec.kind === "script") return spec.script;
+  const names = [...Object.keys(spec.env ?? {}), ...Object.keys(spec.inputs ?? {})].sort();
+  return `sh ${spec.path}${names.length ? ` (env: ${names.join(", ")})` : ""}`;
+};
 
 /** The YAML check row's recorded output cap (`phase-executor.ts` `MAX_UNTIL_OUTPUT_BYTES`). */
 const MAX_CHECK_OUTPUT = 8 * 1024;

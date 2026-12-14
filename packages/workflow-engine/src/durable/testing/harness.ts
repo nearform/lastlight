@@ -30,7 +30,11 @@ import { MemoryDurableEngine, type RunSnapshot, type WorkflowFn } from "./memory
 /** What a stub sees. */
 export interface StubCall {
   step: string;
-  /** The rendered prompt (agent) or command (bash). */
+  /**
+   * The rendered prompt (agent) or command (bash). A script step reads
+   * `script <name>`, then one `NAME=value` line per env var and one
+   * `NAME=<file, N chars>` line per input file, each sorted.
+   */
   text: string;
   config: ExecutorConfig;
   opts: AgentRunOpts;
@@ -56,6 +60,8 @@ export interface WorkflowTestOptions {
   bash?: Record<string, StepStub | StepStub[]>;
   /** Prompt templates by path. Unlisted paths render as the path itself. */
   prompts?: Record<string, string>;
+  /** Script sources by logical name. Unlisted names load as `# <name>`. */
+  scripts?: Record<string, string>;
   /** Override or add services (sessions, middleware, retry caps, …). */
   services?: Partial<WorkflowServices>;
   /** Simulate a crash right after this step records its result; `restart()` resumes. */
@@ -127,6 +133,18 @@ async function respond(stub: StepStub, call: StubCall): Promise<ExecutionResult>
   return { success: true, output: "", turns: 1, durationMs: 0, ...partial };
 }
 
+/** What a stub sees as a command's text ({@link StubCall.text}). */
+function commandText(spec: CommandSpec): string {
+  if (spec.kind === "bash") return spec.command;
+  if (spec.kind !== "file") return JSON.stringify(spec);
+  const sorted = (r: Record<string, string> = {}) => Object.entries(r).sort(([a], [b]) => a.localeCompare(b));
+  return [
+    `script ${spec.path}`,
+    ...sorted(spec.env).map(([k, v]) => `${k}=${v}`),
+    ...sorted(spec.inputs).map(([k, v]) => `${k}=<file, ${v.length} chars>`),
+  ].join("\n");
+}
+
 export function workflowTest<S extends OptionsSchema>(
   def: WorkflowDefinition<S>,
   opts: WorkflowTestOptions = {},
@@ -164,11 +182,12 @@ export function workflowTest<S extends OptionsSchema>(
     agent: {
       runAgent: (prompt, config, o) => runAgent(prompt, config, o),
       runCommand: (spec: CommandSpec, config, o) =>
-        runBash(spec.kind === "bash" ? spec.command : JSON.stringify(spec), config, o),
+        runBash(commandText(spec), config, o),
     },
     assets: {
       loadPromptTemplate: (path) => opts.prompts?.[path] ?? path,
       resolveSkillPaths: (names) => names.map((n) => `/skills/${n}`),
+      loadScript: (name) => opts.scripts?.[name] ?? `# ${name}`,
     },
     baseConfig: () => ({}),
     approvals: {
@@ -199,7 +218,7 @@ export function workflowTest<S extends OptionsSchema>(
         return {
           ...(opts.sessionCwd ? { hostAgentCwd: opts.sessionCwd } : {}),
           runAgent: (prompt, config, o) => runAgent(prompt, config, o),
-          runCommand: (spec: CommandSpec, config, o) => runBash(spec.kind === "bash" ? spec.command : JSON.stringify(spec), config, o),
+          runCommand: (spec: CommandSpec, config, o) => runBash(commandText(spec), config, o),
           close: async () => {},
         };
       },

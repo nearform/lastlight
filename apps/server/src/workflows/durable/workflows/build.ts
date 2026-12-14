@@ -10,8 +10,9 @@
  *   issue is a bootstrap task (label `lastlight:bootstrap`, or a title
  *   starting `guardrails:` / `[guardrails]`): then the bypass message is posted
  *   beside the checklist and the run continues.
- * - `guardrails_gate`: the YAML's `type: bash` command, verbatim
- *   ({@link GATE_COMMAND}), run once under `gate.timeoutSeconds`; the same
+ * - `guardrails_gate`: the YAML's `type: bash` command as the script file
+ *   `build/guardrails-gate.sh` ({@link gateScript}: `ISSUE_DIR`,
+ *   `GATE_TIMEOUT_SECONDS`), run once under `gate.timeoutSeconds`; the same
  *   BLOCKED rule over its stdout (READY continues).
  * - `architect` (`prompts/architect.md`), then the `post_architect` approval
  *   gate when it is on for this run.
@@ -44,7 +45,8 @@
 
 import { z } from "zod";
 import { defineWorkflow, reviewLoop } from "lastlight-workflow-engine/durable";
-import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
+import type { Json, ScriptRef, WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
+import { lookupVar, varText } from "../lib/script-vars.js";
 import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 import { phaseNote, postPrLink, type PhaseMessages } from "../lib/phase-notes.js";
 import { phase, turnFailed, type PhaseTurn } from "../lib/phase.js";
@@ -193,68 +195,16 @@ export const REVIEW_GATE_MESSAGE =
 
 export const PR_MESSAGES: PhaseMessages = { onStart: "packaging changes for review…" };
 
-/** The YAML `guardrails_gate` command, verbatim (rendered with `{{issueDir}}` and `{{gate.timeoutSeconds}}`). */
-export const GATE_COMMAND = [
-  "dir='{{issueDir}}'",
-  "limit='{{gate.timeoutSeconds}}'",
-  "gate=.git/lastlight-gate.sh",
-  "log=.git/lastlight-gate.log",
-  "mkdir -p \"$dir\"",
-  "set_status() {",
-  "  { grep -v '^guardrails_status:' \"$dir/status.md\" 2>/dev/null; echo \"guardrails_status: $1\"; } > \"$dir/status.md.tmp\"",
-  "  mv \"$dir/status.md.tmp\" \"$dir/status.md\"",
-  "}",
-  "report() {",
-  "  {",
-  "    echo ''",
-  "    echo '## Full test suite gate (run by the harness)'",
-  "    echo ''",
-  "    echo \"- Verdict: $1 — $2\"",
-  "    if [ -f \"$gate\" ]; then echo \"- Command (\\`$gate\\`):\"; echo '```sh'; cat \"$gate\"; echo '```'; fi",
-  "    if [ -n \"${code:-}\" ]; then",
-  "      echo \"- Exit code: $code · duration: ${dur}s · limit: gate.timeoutSeconds=${limit}s\"",
-  "      echo ''; echo 'Last 60 lines of output:'; echo '```'; tail -n 60 \"$log\"; echo '```'",
-  "    fi",
-  "  } >> \"$dir/guardrails-report.md\"",
-  "}",
-  "block() { set_status BLOCKED; report BLOCKED \"$1\"; echo \"BLOCKED — $1\"; exit 0; }",
-  "if grep -qs '^guardrails_status: READY' \"$dir/status.md\"; then",
-  "  echo 'READY — guardrails already verified (the full test suite passed on an earlier run)'; exit 0",
-  "fi",
-  "# BOOTSTRAP is written by the agent, so it only waives a suite that does not",
-  "# exist yet: a gate script present means there IS a suite, and it always runs.",
-  "if [ ! -f \"$gate\" ] && grep -qs '^guardrails_status: BOOTSTRAP' \"$dir/status.md\"; then",
-  "  echo 'READY — bootstrap build: no test suite to gate yet (the executor establishes it)'; exit 0",
-  "fi",
-  "case \"$limit\" in ''|*[!0-9]*) block \"gate.timeoutSeconds is not set in the run context (got '$limit')\";; esac",
-  "[ -f \"$gate\" ] || block \"guardrails did not produce a gate command ($gate is missing)\"",
-  "start=$(date +%s)",
-  "if command -v timeout >/dev/null 2>&1; then",
-  "  timeout -k 30 \"$limit\" bash \"$gate\" > \"$log\" 2>&1; code=$?",
-  "else",
-  "  echo '(no coreutils timeout on this host: bounded by the phase timeout only)' > \"$log\"",
-  "  bash \"$gate\" >> \"$log\" 2>&1; code=$?",
-  "fi",
-  "dur=$(( $(date +%s) - start ))",
-  "if [ \"$code\" -eq 0 ]; then",
-  "  set_status READY",
-  "  report READY \"full test suite passed (exit 0) in ${dur}s\"",
-  "  echo \"READY — full test suite passed (exit 0) in ${dur}s\"",
-  "  exit 0",
-  "fi",
-  "if [ \"$code\" -eq 124 ] || { [ \"$code\" -eq 137 ] && [ \"$dur\" -ge \"$limit\" ]; }; then",
-  "  reason=\"full test suite did not finish within gate.timeoutSeconds (${limit}s) — raise gate.timeoutSeconds in the overlay or .lastlight/lastlight.yml\"",
-  "else",
-  "  reason=\"full test suite failed (exit $code)\"",
-  "fi",
-  "set_status BLOCKED",
-  "report BLOCKED \"$reason\"",
-  "echo \"BLOCKED — $reason\"",
-  "echo ''",
-  "echo 'Last 60 lines of output:'",
-  "tail -n 60 \"$log\"",
-  "exit 0",
-].join("\n") + "\n";
+/** The YAML `guardrails_gate` command, as a script file (`workflows/scripts/build/guardrails-gate.sh`). */
+export const GATE_SCRIPT = "build/guardrails-gate.sh";
+
+/** The gate script's parameters: the YAML command's `{{issueDir}}` and `{{gate.timeoutSeconds}}`. */
+export function gateScript(vars: Record<string, Json>): ScriptRef {
+  return {
+    script: GATE_SCRIPT,
+    env: { ISSUE_DIR: varText(vars.issueDir) ?? "", GATE_TIMEOUT_SECONDS: varText(lookupVar(vars, "gate.timeoutSeconds")) ?? "" },
+  };
+}
 
 /** Is this a bootstrap task (the BLOCKED rules' `unless_label` / `unless_title_matches`)? */
 export function isBootstrapTask(vars: { issueLabels?: unknown; issueTitle?: unknown }): boolean {
@@ -336,7 +286,7 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
 
   // ── guardrails_gate: the harness runs the suite once, no model ────────────
   const gate = await guardedPhase(ctx, "guardrails_gate", GATE_MESSAGES, GATE_BLOCKED, bootstrap, () =>
-    ctx.bash("guardrails_gate", GATE_COMMAND, { timeoutSeconds, access: "repo-write", deferPhaseRecord: true }),
+    ctx.bash("guardrails_gate", gateScript(ctx.vars), { timeoutSeconds, access: "repo-write", deferPhaseRecord: true }),
   );
   if (gate) {
     await skipFrom(ctx, "architect");

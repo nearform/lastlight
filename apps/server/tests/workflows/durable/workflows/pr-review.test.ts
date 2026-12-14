@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
+import { renderTemplate } from "lastlight-workflow-engine";
 import type { AppEffect, Json } from "lastlight-workflow-engine/durable";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import { getWorkflow } from "#src/workflows/loader.js";
@@ -502,16 +503,20 @@ describe("pr-review port: run (analysis on)", () => {
   });
 
   it("renders each phase's YAML command over the frozen vars, on its budget", async () => {
+    // Since slice 14 each phase runs its script FILE, its parameters as env.
     const t = makeAnalysis();
     await t.run();
     const call = (step: string) => t.calls.find((c) => c.step === step)!;
-    expect(call("seed").text).toContain('CONTRACT="minimal"');
-    expect(call("site-plan").text).toContain('TOP="4"');
-    // `{{#if models.review-site-pair}}` reads the frozen pair model.
-    expect(call("site-plan").text).toContain('set -- "$@" --pair');
-    expect(call("facts").text).toContain('"repo":"acme/widget"');
-    expect(call("facts").text).not.toContain("{{");
-    expect(call("site-review_branch_site-001_check").text).toContain("sites --check site-001 --dir .lastlight/pr-review --repo .");
+    expect(call("facts").text).toBe("script pr-review/facts.sh\nBASE_BRANCH=main\nREPO_SLUG=acme/widget");
+    // `mint: ""` is a set-but-empty var, as the YAML rendered it.
+    expect(call("seed").text).toBe("script pr-review/seed.sh\nMAX_OBLIGATIONS=48\nMINT=\nOBLIGATION_CONTRACT=minimal");
+    // Empty documents write no input file (the YAML's `{{#if …}}`).
+    expect(call("units").text).toBe("script pr-review/units.sh");
+    // `SITE_PAIR` is the frozen pair model (the YAML's `{{#if models.review-site-pair}}`).
+    expect(call("site-plan").text).toBe("script pr-review/site-plan.sh\nSITE_PAIR=1\nSITE_TOP=4");
+    expect(call("units-ingest").text).toBe("script pr-review/units-ingest.sh");
+    expect(call("site-review_branch_site-001_check").text).toBe("script pr-review/site-gate.sh\nSITE_ID=site-001");
+    expect(call("select_iter_1_check").text).toBe("script pr-review/select-gate.sh");
   });
 
   it("each lane runs on its branch's model and policy, seeded with its own context file, LAST in the prompt", async () => {
@@ -788,17 +793,14 @@ describe("pr-review port: the pipeline's YAML parity", () => {
   it("every command, gate and policy is the YAML's, verbatim", () => {
     const yaml = getWorkflow("pr-review");
     const phase = (n: string) => yaml.phases.find((p) => p.name === n)!;
-    expect(commands.FACTS_COMMAND).toBe(phase("facts").command);
-    expect(commands.SEED_COMMAND).toBe(phase("seed").command);
-    expect(commands.UNITS_COMMAND).toBe(phase("units").command);
-    expect(commands.UNITS_INGEST_COMMAND).toBe(phase("units-ingest").command);
-    expect(commands.SITE_PLAN_COMMAND).toBe(phase("site-plan").command);
-    expect(commands.MERGE_COMMAND).toBe(phase("merge").command);
-    expect(commands.SITE_FINALIZE_COMMAND).toBe(phase("site-finalize").command);
-    expect(commands.RECONCILE_COMMAND).toBe(phase("reconcile").command);
-    expect(commands.SELECT_GATE_COMMAND).toBe(phase("select").generic_loop!.until_bash);
+    // The YAML keeps its inline commands until the cut-over; the port runs the
+    // script files (`tests/workflows/durable/scripts.test.ts` pins their
+    // behaviour against the commands they replaced).
     const site = phase("site-review");
-    expect(commands.SITE_FANOUT).toEqual({ name: "site-review", branches_from: site.branches_from, branch: site.branch });
+    const { until_bash: gate, ...branch } = site.branch!;
+    expect(commands.SITE_FANOUT).toEqual({ name: "site-review", branches_from: site.branches_from, branch });
+    // A regated branch is shown the check as the YAML branch renders it.
+    expect(commands.siteGateCheckText("site-001")).toBe(renderTemplate(gate!, { item: { id: "site-001" } } as never));
     expect(site.on_branch_gate_failure).toEqual({ retries: 1 });
     expect(site.on_branch_soft_failure).toEqual({ retries: 1, then: "complete" });
     expect(site.skip_satisfied_branches).toBeUndefined();

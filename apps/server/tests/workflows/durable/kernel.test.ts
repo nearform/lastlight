@@ -172,6 +172,43 @@ describe("ctx.bash and ctx.step", () => {
     expect(t.calls[0].text).toBe("test -f out.json");
   });
 
+  it("a script reference runs the file's bytes UNRENDERED, its parameters as env and input files", async () => {
+    const specs: unknown[] = [];
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.bash("gate", {
+          script: "build/gate.sh",
+          env: { ISSUE_DIR: ".lastlight/issue-1", LIMIT: 600, FLAG: undefined },
+          files: { PRIOR_FILE: '{"a":1}', EMPTY_FILE: "", ABSENT_FILE: undefined },
+        });
+        return { success: r.success, summary: r.output };
+      },
+      {
+        scripts: { "build/gate.sh": "echo {{owner}} $ISSUE_DIR" },
+        vars: { owner: "acme" },
+        bash: { gate: (call) => (specs.push(call.text), "READY") },
+      },
+    );
+    expect((await t.run()).outcome).toEqual({ success: true, summary: "READY" });
+    expect(specs).toEqual(["script build/gate.sh\nISSUE_DIR=.lastlight/issue-1\nLIMIT=600\nPRIOR_FILE=<file, 7 chars>"]);
+  });
+
+  it("a script's bytes come from services.scripts (the run's snapshot) before the asset loader", async () => {
+    let spec: { kind: string; source?: string; name?: string } | undefined;
+    const t = harness(async (ctx) => void (await ctx.bash("site-review_branch_a:check", { script: "x.sh" })), {
+      services: {
+        scripts: { load: async (runId, path) => `# snapshot of ${path} for ${runId}` },
+        agent: {
+          runAgent: async () => ({ success: true, output: "", turns: 1, durationMs: 0 }),
+          runCommand: async (s) => ((spec = s as never), { success: true, output: "", turns: 0, durationMs: 0 }),
+        },
+      },
+    });
+    await t.run();
+    // The staging key is the step name made path-safe.
+    expect(spec).toMatchObject({ kind: "file", name: "site-review_branch_a_check", source: "# snapshot of x.sh for test-kernel-test" });
+  });
+
   it("retries a throwing ctx.step three times in total by default", async () => {
     let calls = 0;
     const t = harness(async (ctx) => {

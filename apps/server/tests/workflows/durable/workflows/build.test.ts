@@ -21,8 +21,8 @@ import {
   definition,
   EXECUTOR_MESSAGES,
   GATE_BLOCKED,
-  GATE_COMMAND,
   GATE_MESSAGES,
+  GATE_SCRIPT,
   GUARDRAILS_BLOCKED,
   GUARDRAILS_MESSAGES,
   isBootstrapTask,
@@ -138,12 +138,12 @@ describe("build port: guardrails", () => {
 
 describe("build port: guardrails_gate", () => {
   it("runs the YAML command rendered with issueDir and gate.timeoutSeconds, under the phase timeout", async () => {
+    // Since slice 14: the gate script, `{{issueDir}}` / `{{gate.timeoutSeconds}}` as env.
     const t = make();
     await t.run();
     const gate = t.calls.find((c) => c.step === "guardrails_gate")!;
     expect(gate.kind).toBe("bash");
-    expect(gate.text).toBe(render(GATE_COMMAND));
-    expect(gate.text).toContain("dir='.lastlight/issue-12'\nlimit='600'\n");
+    expect(gate.text).toBe(`script ${GATE_SCRIPT}\nGATE_TIMEOUT_SECONDS=600\nISSUE_DIR=.lastlight/issue-12`);
     expect(gate.config.telemetry?.deferPhaseRecord).toBe(true);
   });
 
@@ -441,7 +441,9 @@ describe("build port: config and parity", () => {
     for (const p of [guardrails, gate, executor, reviewer]) expect(p!.timeout_seconds).toEqual({ from: "gate.phaseTimeoutSeconds" });
     expect(architect!.timeout_seconds).toBeUndefined();
     expect(pr!.timeout_seconds).toBeUndefined();
-    expect(gate!.command).toBe(GATE_COMMAND);
+    // The YAML keeps its inline command until the cut-over; the port runs the
+    // script file (`tests/workflows/durable/scripts.test.ts` pins its behaviour).
+    expect(gate!.command).toContain("gate=.git/lastlight-gate.sh");
     // The BLOCKED rules.
     const rule = (p: typeof guardrails) => p!.on_output!.contains_BLOCKED!;
     for (const [p, r] of [[guardrails, GUARDRAILS_BLOCKED], [gate, GATE_BLOCKED]] as const) {

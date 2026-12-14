@@ -26,9 +26,10 @@
  * and the seed's `skipReview` skips `review`, because `site-finalize` writes
  * findings.json):
  *
- * - `facts`, `seed`, `units`: bash steps, the YAML commands verbatim
- *   (`lib/pr-review-analysis.ts`) rendered over the frozen vars (the
- *   dispatch's `specContext` + `reviewLedgerContext`).
+ * - `facts`, `seed`, `units`: bash steps running the script files
+ *   `workflows/scripts/pr-review/<step>.sh` (`lib/pr-review-analysis.ts`),
+ *   their parameters env and input files from the frozen vars (the
+ *   dispatch's `specContext` + `reviewLedgerContext`), never rendered.
  * - `survey-units`: ONE recorded step, the app effect `pr-review:survey-units`
  *   (`services.ts`), which runs the YAML handler's own body
  *   (`surveyUnitsBody`) over the same `cache/unit-survey/` reply cache, so a
@@ -101,19 +102,13 @@ import type { AgentResult, AgentStepOptions } from "lastlight-workflow-engine/du
 import { BACKEND_MAX_CONCURRENT, branchContextAppendix, gateRetrySection, isProviderError } from "../../handlers/fanout.js";
 import { HOST_READABLE_WORKSPACE } from "../../handlers/host-repo-dir.js";
 import {
-  FACTS_COMMAND,
-  MERGE_COMMAND,
-  RECONCILE_COMMAND,
-  SEED_COMMAND,
-  SELECT_GATE_COMMAND,
+  analysisScript,
   SELECT_POLICY_REASON,
   SITE_FANOUT,
-  SITE_FINALIZE_COMMAND,
   SITE_MERGE_EMPTY,
-  SITE_PLAN_COMMAND,
   SITE_POLICY_REASON,
-  UNITS_COMMAND,
-  UNITS_INGEST_COMMAND,
+  siteGateCheckText,
+  siteGateScript,
 } from "../lib/pr-review-analysis.js";
 
 export const options = z.object({
@@ -295,7 +290,7 @@ export async function run(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewO
   // it already when on: `skipReview`) ─────────────────────────────────────
   if (depth.skipReview) {
     await phaseNote(ctx, "review", "skipped");
-    const reconcile = await ctx.bash("reconcile", RECONCILE_COMMAND, {
+    const reconcile = await ctx.bash("reconcile", analysisScript("reconcile", ctx.vars), {
       timeoutSeconds: opts.analysis.reconcileTimeoutSeconds || undefined,
       access: "review-write",
     });
@@ -379,11 +374,11 @@ async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrR
   // dispatch projects: they stay detached, as on the YAML engine.
   await phaseNote(ctx, "prepare", "skipped");
 
-  const facts = await ctx.bash("facts", FACTS_COMMAND, { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "review-write" });
+  const facts = await ctx.bash("facts", analysisScript("facts", ctx.vars), { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "review-write" });
   if (!facts.success) failures.push(phaseFailed("facts", facts));
-  const seed = await ctx.bash("seed", SEED_COMMAND, { timeoutSeconds: a.seedTimeoutSeconds || undefined, access: "review-write" });
+  const seed = await ctx.bash("seed", analysisScript("seed", ctx.vars), { timeoutSeconds: a.seedTimeoutSeconds || undefined, access: "review-write" });
   if (!seed.success) failures.push(phaseFailed("seed", seed));
-  const units = await ctx.bash("units", UNITS_COMMAND, { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "review-write" });
+  const units = await ctx.bash("units", analysisScript("units", ctx.vars), { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "review-write" });
   if (!units.success) failures.push(phaseFailed("units", units));
 
   // ── survey-units: one recorded step, in the harness, over the reply cache ─
@@ -405,12 +400,11 @@ async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrR
   );
   if (!survey.success) failures.push(`survey-units failed: ${survey.output.split("\n")[0] ?? ""}`);
 
-  const ingest = await ctx.bash("units-ingest", UNITS_INGEST_COMMAND, { timeoutSeconds: a.seedTimeoutSeconds || undefined, access: "review-write" });
+  const ingest = await ctx.bash("units-ingest", analysisScript("units-ingest", ctx.vars), { timeoutSeconds: a.seedTimeoutSeconds || undefined, access: "review-write" });
   if (!ingest.success) failures.push(phaseFailed("units-ingest", ingest));
-  const sitePlan = await ctx.bash("site-plan", SITE_PLAN_COMMAND, {
+  const sitePlan = await ctx.bash("site-plan", analysisScript("site-plan", ctx.vars, opts.sitePairModel), {
     timeoutSeconds: a.seedTimeoutSeconds || undefined,
     access: "review-write",
-    vars: { models: { "review-site-pair": opts.sitePairModel } },
   });
   if (!sitePlan.success) failures.push(phaseFailed("site-plan", sitePlan));
 
@@ -426,7 +420,7 @@ async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrR
   }
 
   // ── merge → select → site-finalize ───────────────────────────────────────
-  const merge = await ctx.bash("merge", MERGE_COMMAND, { timeoutSeconds: a.reconcileTimeoutSeconds || undefined, access: "review-write" });
+  const merge = await ctx.bash("merge", analysisScript("merge", ctx.vars), { timeoutSeconds: a.reconcileTimeoutSeconds || undefined, access: "review-write" });
   if (!merge.success) failures.push(phaseFailed("merge", merge));
   if (merge.output.startsWith(SITE_MERGE_EMPTY)) {
     await phaseNote(ctx, "select", "skipped");
@@ -446,11 +440,11 @@ async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrR
         vars: { phaseOutputs: { siteMerge: merge.output } },
         deferPhaseRecord: true,
       }),
-      untilBash: { command: SELECT_GATE_COMMAND, timeoutSeconds: timeoutVar(ctx, "untilBashSeconds"), access: "review-write" },
+      untilBash: { command: analysisScript("select-gate", ctx.vars), timeoutSeconds: timeoutVar(ctx, "untilBashSeconds"), access: "review-write" },
     });
     if (select.failed) failures.push(phaseFailed("select", select.last ?? {}));
   }
-  const finalize = await ctx.bash("site-finalize", SITE_FINALIZE_COMMAND, { timeoutSeconds: a.reconcileTimeoutSeconds || undefined, access: "review-write" });
+  const finalize = await ctx.bash("site-finalize", analysisScript("site-finalize", ctx.vars), { timeoutSeconds: a.reconcileTimeoutSeconds || undefined, access: "review-write" });
   if (!finalize.success) failures.push(phaseFailed("site-finalize", finalize));
   await phaseNote(ctx, "probe-plan", "skipped");
   await phaseNote(ctx, "falsify", "skipped");
@@ -476,7 +470,6 @@ interface SiteBranch {
   /** The pair model for a `pair` item, else the phase's. */
   model: string;
   contextFile: string;
-  gate: string;
 }
 
 /** What the manifest step records: the plan, or why the phase failed. */
@@ -511,7 +504,6 @@ function readSitePlan(hostAgentCwd: string | undefined, backend: string, opts: P
       id: b.name,
       model: b.model || opts.siteModel,
       contextFile: b.context_file ?? "",
-      gate: b.until_bash ?? "",
     })),
     truncated: resolved.truncated,
     concurrency: Math.min(wanted, ceiling, Math.max(1, count)),
@@ -571,7 +563,7 @@ async function siteReview(ctx: WorkflowContext<PrReviewOptions>, s: DurableSandb
   });
   const gate = async (o: SiteOutcome): Promise<void> => {
     o.checks += 1;
-    const r = await s.bash(o.checks === 1 ? `site-review_branch_${o.branch.id}_check` : `site-review_branch_${o.branch.id}_check_${o.checks}`, o.branch.gate, {
+    const r = await s.bash(o.checks === 1 ? `site-review_branch_${o.branch.id}_check` : `site-review_branch_${o.branch.id}_check_${o.checks}`, siteGateScript(o.branch.id), {
       condition: true,
       timeoutSeconds: gateTimeout,
     });
@@ -582,7 +574,6 @@ async function siteReview(ctx: WorkflowContext<PrReviewOptions>, s: DurableSandb
   const outcomes: SiteOutcome[] = plan.branches.map((branch) => ({ branch, result: { success: false, output: "" }, settled: false, checks: 0 }));
   if (opts.skipSatisfiedBranches) {
     for (const o of outcomes) {
-      if (!o.branch.gate) continue;
       await gate(o);
       if (o.gate?.met) {
         o.settled = true;
@@ -610,7 +601,7 @@ async function siteReview(ctx: WorkflowContext<PrReviewOptions>, s: DurableSandb
   });
 
   // The gates, AFTER the join and sequentially (the YAML `runGates`).
-  for (const o of outcomes) if (!o.settled && o.branch.gate) await gate(o);
+  for (const o of outcomes) if (!o.settled) await gate(o);
 
   // `on_branch_gate_failure: { retries: 1 }`: a gate that RAN and said no
   // buys its branch one directed re-run, then the gate again.
@@ -619,7 +610,7 @@ async function siteReview(ctx: WorkflowContext<PrReviewOptions>, s: DurableSandb
   );
   if (failing.length > 0) {
     await ctx.parallel(failing, { max: plan.concurrency }, async (o) => {
-      const rerun = await s.agent(`site-review_branch_${o.branch.id}_regate`, turn(o.branch, gateRetrySection(o.branch.gate, o.gate?.output ?? "")));
+      const rerun = await s.agent(`site-review_branch_${o.branch.id}_regate`, turn(o.branch, gateRetrySection(siteGateCheckText(o.branch.id), o.gate?.output ?? "")));
       if (rerun.success) o.result = rerun;
       return null;
     });

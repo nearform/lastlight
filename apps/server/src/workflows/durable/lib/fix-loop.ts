@@ -29,8 +29,8 @@
  *   edits the YAML run's list.
  * - **The loop is `iterate`.** At most `maxIterations` (`fix.localIterations`)
  *   rounds; `until` (`outcome=pushed tried=`) is asked first and a match skips
- *   the push gate; otherwise `until_bash` runs the agent's gate in the
- *   checkout under `gateTimeoutSeconds` (`gate.timeoutSeconds`, which on a
+ *   the push gate; otherwise `until_bash` (the script file
+ *   {@link PUSH_GATE_SCRIPT}) runs the agent's gate in the checkout under `gateTimeoutSeconds` (`gate.timeoutSeconds`, which on a
  *   `generic_loop` phase bounds only the check), recorded as the YAML
  *   `fix_iter_N_check` row. Each round defers its phase-history entry and
  *   `iterate` records it once the round succeeds: a failed round writes none,
@@ -64,9 +64,8 @@ export const DIAGNOSE_MARKER = "DIAGNOSIS_COMPLETE:";
 export const FIX_MARKER = "CI_FIX_COMPLETE:";
 /** The YAML `generic_loop.until`: `output.contains('outcome=pushed tried=')`. */
 export const UNTIL_PUSHED = "outcome=pushed tried=";
-/** The YAML `generic_loop.until_bash`, verbatim. */
-export const PUSH_GATE_COMMAND =
-  "if [ -f .git/lastlight-verify.sh ]; then bash .git/lastlight-verify.sh; else echo 'no .git/lastlight-verify.sh — gate=skipped, treated as RED'; exit 1; fi";
+/** The YAML `generic_loop.until_bash`, as a script file (`workflows/scripts/fix/push-gate.sh`; no parameters). */
+export const PUSH_GATE_SCRIPT = "fix/push-gate.sh";
 /** The fix phase's `skip_if` classes, in the YAML's order (`flaky` is the promotable one). */
 export const FIX_SKIP_CLASSES = ["flaky", "infra-dependent", "upstream-broken"] as const;
 
@@ -192,7 +191,7 @@ export async function diagnoseThenFix(ctx: WorkflowContext<unknown>, opts: FixOp
       },
     }),
     until: (output) => output.includes(UNTIL_PUSHED),
-    untilBash: { command: PUSH_GATE_COMMAND, timeoutSeconds: opts.gateTimeoutSeconds || undefined, access: "repo-write" },
+    untilBash: { command: { script: PUSH_GATE_SCRIPT }, timeoutSeconds: opts.gateTimeoutSeconds || undefined, access: "repo-write" },
   });
   const iteration = loop.iterations;
   if (loop.failed) {

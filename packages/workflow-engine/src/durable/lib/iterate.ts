@@ -24,7 +24,7 @@
 
 import { isTerminated } from "../../core/phase-executor.js";
 import type { GitAccessProfile } from "../../core/types.js";
-import type { AgentResult, AgentStepOptions, ApprovalDecision, WorkflowContext } from "../context.js";
+import type { AgentResult, AgentStepOptions, ApprovalDecision, BashCommand, WorkflowContext } from "../context.js";
 import type { Json } from "../step.js";
 
 /** One gate answered between rounds: the round's output and what the human said. */
@@ -75,7 +75,8 @@ export interface IterateOptions<P = never> {
   agent: (round: IterateRound) => AgentStepOptions<P>;
   until?: (output: string) => boolean;
   untilBash?: {
-    command: string;
+    /** A template string, or a script file (`ScriptRef`). */
+    command: BashCommand;
     timeoutSeconds?: number;
     /**
      * The git access the check runs with: on a pre-cloned workflow it is what

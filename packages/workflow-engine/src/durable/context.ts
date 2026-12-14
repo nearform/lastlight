@@ -19,7 +19,7 @@
 
 import type { AgentPort, AgentRunOpts, AssetLoader, LoggerPort, StepStatus, VerdictArtifactReader } from "../ports/ports.js";
 import { noopLogger } from "../ports/ports.js";
-import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile } from "../core/types.js";
+import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile, ShellFileSpec } from "../core/types.js";
 import { renderTemplate, type TemplateContext } from "../core/templates.js";
 import { isSoftOutcome } from "../core/phase-executor.js";
 import { parseReviewerVerdict } from "../core/verdict.js";
@@ -98,7 +98,7 @@ export interface DurableSandboxSession {
   /** @openworkflow-step kind=agent name=0 renamedFrom=1.renamedFrom */
   agent<P = never>(name: string, opts: AgentStepOptions<P>): Promise<AgentResult<P>>;
   /** @openworkflow-step kind=bash name=0 renamedFrom=2.renamedFrom */
-  bash(name: string, command: string, opts?: BashStepOptions): Promise<AgentResult>;
+  bash(name: string, command: BashCommand, opts?: BashStepOptions): Promise<AgentResult>;
   /**
    * A recorded step of deterministic TS that reads the SHARED workspace
    * host-side: `fn` gets the session's `hostAgentCwd` (undefined on a backend
@@ -263,6 +263,12 @@ export interface WorkflowServices {
    * the prompt still renders the one it started with.
    */
   prompts?: { load(runId: string, path: string): Promise<string> };
+  /**
+   * Where a {@link ScriptRef}'s bytes come from, when set; otherwise
+   * `assets.loadScript`. Core's is the script snapshot: the bytes a run first
+   * ran, so a parked run resumes under the script it started with.
+   */
+  scripts?: { load(runId: string, path: string): Promise<string> };
   /** Base executor config (sandbox, cwd, taskId plumbing) for every agent/bash step. */
   baseConfig: (input: WorkflowInput) => ExecutorConfig;
   approvals?: {
@@ -383,6 +389,31 @@ export interface AgentStepOptions<P = never> {
   renamedFrom?: string;
 }
 
+/**
+ * A shell script FILE a bash step runs (`workflows/scripts/<script>`, resolved
+ * through the layered assets like a prompt, operator layers only, and
+ * snapshotted per run). The text is never rendered: every value it needs is
+ * an env var, and large documents are input files.
+ */
+export interface ScriptRef {
+  /** Logical name under `workflows/scripts/`, e.g. `build/guardrails-gate.sh`. */
+  script: string;
+  /** Parameters, set on this one command. An `undefined` value is not set. */
+  env?: Record<string, string | number | boolean | undefined>;
+  /**
+   * Input files: env var name → content, written beside the staged script; the
+   * env var holds the file's path. An `undefined` or empty value writes no file
+   * and sets no var.
+   */
+  files?: Record<string, string | undefined>;
+}
+
+/** What `ctx.bash` / `session.bash` run: a template string, or a script file. */
+export type BashCommand = string | ScriptRef;
+
+/** The step name as a `.lastlight-scripts/<dir>/` key. */
+const scriptDirName = (step: string) => step.replace(/[^A-Za-z0-9._-]/g, "_");
+
 export interface BashStepOptions {
   timeoutSeconds?: number;
   /**
@@ -474,8 +505,14 @@ export interface WorkflowContext<O = Record<string, Json>> {
    * @openworkflow-step kind=agent name=0 renamedFrom=1.renamedFrom
    */
   agent<P = never>(name: string, opts: AgentStepOptions<P>): Promise<AgentResult<P>>;
-  /** @openworkflow-step kind=bash name=0 renamedFrom=2.renamedFrom */
-  bash(name: string, command: string, opts?: BashStepOptions): Promise<AgentResult>;
+  /**
+   * A deterministic command: a `{{…}}` template string rendered over the run
+   * vars, or a {@link ScriptRef} (a script FILE by logical name, never
+   * rendered, its parameters as env and input files).
+   *
+   * @openworkflow-step kind=bash name=0 renamedFrom=2.renamedFrom
+   */
+  bash(name: string, command: BashCommand, opts?: BashStepOptions): Promise<AgentResult>;
   /**
    * Pause for a human decision. A timeout counts as a rejection. A park point.
    *
@@ -741,7 +778,22 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     return parseWith(record, opts.parse);
   };
 
-  const bashStep = (name: string, command: string, opts: BashStepOptions, target: (env: StepEnv) => Promise<ExecTarget>) =>
+  /** A {@link ScriptRef} as the executor's spec: its bytes (snapshot first), env and inputs, all strings. */
+  const scriptSpec = async (name: string, ref: ScriptRef): Promise<ShellFileSpec> => {
+    const source = services.scripts
+      ? await services.scripts.load(runId, ref.script)
+      : services.assets.loadScript
+        ? services.assets.loadScript(ref.script)
+        : undefined;
+    if (source === undefined) throw new Error(`bash step "${name}": no script loader is wired for "${ref.script}"`);
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(ref.env ?? {})) if (v !== undefined) env[k] = String(v);
+    const inputs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(ref.files ?? {})) if (v !== undefined && v !== "") inputs[k] = v;
+    return { kind: "file", name: scriptDirName(name), path: ref.script, source, env, inputs };
+  };
+
+  const bashStep = (name: string, command: BashCommand, opts: BashStepOptions, target: (env: StepEnv) => Promise<ExecTarget>) =>
     step
       .run<AgentRecord>(
         name,
@@ -750,7 +802,9 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
           const config = stepConfig(name);
           if (opts.deferPhaseRecord) config.telemetry = { ...config.telemetry, deferPhaseRecord: true };
           if (opts.condition) config.telemetry = { ...config.telemetry, conditionCheck: true };
-          const result = await exec.runCommand({ kind: "bash", command: render(command, opts.vars) }, config, {
+          const spec: CommandSpec =
+            typeof command === "string" ? { kind: "bash", command: render(command, opts.vars) } : await scriptSpec(name, command);
+          const result = await exec.runCommand(spec, config, {
             taskId,
             timeoutSeconds: opts.timeoutSeconds,
             signal: env.signal,

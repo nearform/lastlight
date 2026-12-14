@@ -13,7 +13,8 @@
  * - **assets / prompts:** the run's asset loader (the repo layer's, built by
  *   `repo-assets.ts`, when the run has one), and prompt snapshots
  *   (`prompts.ts`, decision 20) over it when a BlobStore is given, so a repo's
- *   prompt override is what gets snapshotted.
+ *   prompt override is what gets snapshotted. Shell scripts (`ctx.bash(name,
+ *   { script })`) are snapshotted the same way (`runs/<runId>/scripts/`).
  * - **baseConfig:** the deployment's executor config, tagged with the workflow
  *   name for telemetry and the per-run skill-bundle keys, plus the run's
  *   composed agent context when a repo layer applies, plus where its handoff
@@ -33,7 +34,7 @@ import type { BlobStore } from "../../storage/blob-store.js";
 import { logger } from "../../logging/logger.js";
 import { durableGitAccess } from "./git-access.js";
 import { blobCodec, redaction } from "./middleware.js";
-import { promptSnapshots, type PromptSnapshots } from "./prompts.js";
+import { promptSnapshots, scriptSnapshots, type PromptSnapshots } from "./prompts.js";
 import { executionsProjection, type ProjectionStore } from "./projection.js";
 import { parkCheckpoints, runWorkspace } from "./workspace.js";
 import { stepSpans } from "./telemetry.js";
@@ -266,6 +267,12 @@ export function createWorkflowServices(
     workspace ? { ...opts, afterProvision: workspace.afterProvision } : opts;
 
   const prompts = deps.blobs ? promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) : undefined;
+  const scripts = deps.blobs
+    ? scriptSnapshots(deps.blobs, (path) => {
+        if (!deps.assets.loadScript) throw new Error(`no script loader for "${path}"`);
+        return deps.assets.loadScript(path);
+      })
+    : undefined;
   const sessionPort = sandboxSessionPort({ workflowName: def.name, store: deps.store, sandboxFactory: deps.sandboxFactory });
   const sessions: SandboxSessionPort = {
     open: async (req) => {
@@ -309,6 +316,7 @@ export function createWorkflowServices(
       : {}),
     effects: reviewEffects({ ...deps, ...(prompts ? { prompts } : {}) }, run, (port) => (projection ? projection.port(port) : port)),
     ...(prompts ? { prompts } : {}),
+    ...(scripts ? { scripts } : {}),
     sessions,
     // Spans outermost (they cover the whole body), then redaction ahead of the
     // codec, so the codec only writes redacted values (decision 22). Without a

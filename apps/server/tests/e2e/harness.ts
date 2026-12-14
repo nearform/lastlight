@@ -207,6 +207,28 @@ export interface AdminClient {
   ) => Promise<{ status: string; resume?: string }>;
 }
 
+/**
+ * A fan-out's lane rows (`<phase>_branch_<id>`, no `_retry`/`_check`/`_regate`
+ * suffix) start together, so which one's row lands first is scheduling, not
+ * behaviour. Each consecutive run of them is written in skill order, so a
+ * history file does not change from one run to the next.
+ */
+const LANE_ROW = /_branch_[^_]+$/;
+function lanesInOrder<T extends { skill: string }>(rows: T[]): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < rows.length; ) {
+    if (!LANE_ROW.test(rows[i]!.skill)) {
+      out.push(rows[i++]!);
+      continue;
+    }
+    let j = i;
+    while (j < rows.length && LANE_ROW.test(rows[j]!.skill)) j++;
+    out.push(...rows.slice(i, j).sort((a, b) => a.skill.localeCompare(b.skill)));
+    i = j;
+  }
+  return out;
+}
+
 const ENV_KEYS = [
   "STATE_DIR",
   "DB_PATH",
@@ -593,9 +615,9 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
       out.push({
         workflow: run.workflowName,
         status: run.status,
-        executions: execs
-          .filter((e) => e.stopReason !== "skipped")
-          .map((e) => ({ skill: e.skill, success: e.success ?? null })),
+        executions: lanesInOrder(
+          execs.filter((e) => e.stopReason !== "skipped").map((e) => ({ skill: e.skill, success: e.success ?? null })),
+        ),
         skipped: execs
           .filter((e) => e.stopReason === "skipped")
           .map((e) => e.skill)

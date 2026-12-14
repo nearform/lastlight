@@ -20,6 +20,9 @@
  *   `agentContextAdditiveOnly`: a repo file whose basename an operator layer
  *   owns (`soul.md`, `rules.md`, `security.md`) is dropped, and the drop is
  *   recorded on the row as `scratch.repoConfig.assetWarnings`.
+ * - **Scripts.** Resolved through the same resolver, which never reads a
+ *   script from the repo layer (a script is the workflow's own code), and
+ *   snapshotted like prompts (`prompts.ts`).
  * - **Skills.** Resolved per turn from the pinned tree. A tree gone between
  *   executions drops back to the operator's skills, with
  *   `scratch.repoConfig.restoreWarnings` recorded, exactly as a YAML resume.
@@ -106,6 +109,8 @@ export async function runAssetsFor(deps: RunAssetsDeps): Promise<RunAssets> {
   const assets: AssetLoader = {
     loadPromptTemplate: (path) => resolver.loadPromptTemplate(path),
     resolveSkillPaths: (names) => resolver.resolveSkillPaths(names),
+    // The resolver never consults the repo layer for a script (operator-owned).
+    loadScript: (name) => resolver.loadScript(name),
   };
   if (snapshot !== undefined) return { assets, agentContext: snapshot };
 

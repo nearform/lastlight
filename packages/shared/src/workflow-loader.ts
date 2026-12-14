@@ -369,6 +369,15 @@ export interface AssetResolver {
   resolveSkillPaths(names: readonly string[]): string[];
   loadAgentContext(): string;
   /**
+   * The absolute path of a shell script by logical name (`build/guardrails-gate.sh`
+   * → `<layer>/workflows/scripts/build/guardrails-gate.sh`), last layer wins.
+   * A `repo` layer is never consulted: a script runs in the sandbox as the
+   * workflow's own code, so it is operator-owned like the workflow YAML
+   * (`populateCache` skips repo layers for the same reason).
+   */
+  resolveScriptPath(logicalName: string): string;
+  loadScript(logicalName: string): string;
+  /**
    * Warnings from the most recent `loadAgentContext()` call — a snapshot, not
    * an append-only log, so repeated loads can't grow it unboundedly. Empty
    * until `loadAgentContext()` has run at least once.
@@ -407,6 +416,22 @@ export function createAssetResolver(
   function loadPromptTemplate(relativePath: string): string {
     const filePath = resolvePromptPath(relativePath);
     return readFileSync(filePath, "utf-8");
+  }
+
+  function resolveScriptPath(logicalName: string): string {
+    assertSafeRelative(logicalName, "Script");
+    for (const layer of [...layers].reverse()) {
+      if (layer.name === "repo") continue;
+      const root = join(layer.workflowRoot, "scripts");
+      const filePath = resolve(root, logicalName);
+      if (!isInside(filePath, root)) throw new Error(`Script path escapes scripts directory: ${logicalName}`);
+      if (existsSync(filePath)) return filePath;
+    }
+    throw new Error(`Script not found: scripts/${logicalName}`);
+  }
+
+  function loadScript(logicalName: string): string {
+    return readFileSync(resolveScriptPath(logicalName), "utf-8");
   }
 
   function loadSkillRaw(name: string): string {
@@ -532,6 +557,8 @@ export function createAssetResolver(
     listSkillNames,
     resolveSkillPaths,
     loadAgentContext,
+    resolveScriptPath,
+    loadScript,
     // A getter, not a captured array: `loadAgentContext` REPLACES the list each
     // call, so a snapshot property would go stale after the first load.
     get warnings(): readonly AssetWarning[] {
@@ -553,6 +580,14 @@ export function resolvePromptPath(relativePath: string): string {
 
 export function loadPromptTemplate(relativePath: string): string {
   return defaultResolver.loadPromptTemplate(relativePath);
+}
+
+export function resolveScriptPath(logicalName: string): string {
+  return defaultResolver.resolveScriptPath(logicalName);
+}
+
+export function loadScript(logicalName: string): string {
+  return defaultResolver.loadScript(logicalName);
 }
 
 export function loadSkillRaw(name: string): string {

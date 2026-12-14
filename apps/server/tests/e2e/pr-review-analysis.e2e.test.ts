@@ -344,5 +344,5 @@ describe("e2e: pr-review-analysis twins", () => {
   // A generic-loop round that meets its condition appends its label twice on
   // the YAML engine (`select_iter_1`), once on the durable one. The fan-out's
   // lanes start together on both engines, so their rows compare as a set.
-  it("records the same history on both engines", () => expectTwinHistories("pr-review-analysis", [], { foldRepeatedPhases: true, concurrentRows: /^pr-review:site-review_branch_site-\d+$/ }));
+  it("records the same history on both engines", () => expectTwinHistories("pr-review-analysis", [], { foldRepeatedPhases: true }));
 });

@@ -607,6 +607,14 @@ workflows/              YAML workflow definitions consumed by the loader.
 workflows/prompts/      Prompt templates referenced from phases via
                         `prompt: prompts/architect.md` etc. Rendered with
                         the template engine in src/workflows/templates.ts.
+workflows/scripts/      Shell scripts the durable ports run by logical name
+                        (`ctx.bash(name, { script: "build/guardrails-gate.sh",
+                        env, files })`), one per bash step, each headed by its
+                        inputs and output contract. Never rendered: parameters
+                        are env vars, large documents input files. Resolved
+                        like prompts (overlay `workflows/scripts/` wins; a
+                        repo `.lastlight/` layer may not supply one) and
+                        snapshotted per run. Shipped with `workflows/`.
 
 skills/                 Skill directories — each contains SKILL.md
                         (with `name`/`description` frontmatter) plus

@@ -18,7 +18,7 @@ Work the cut-over the way Phase 2 was worked: local slices stacked on one branch
 
 - **Phase 2** is built: all 16 YAML agent workflows have a port, every CI leg passes locally, and it goes up as one PR from `feat/durable-phase-2`. Its only open exit item is the merge. Confirm that before anything here.
 - **The durable engine is dormant** behind `durable.enabled` (default off). With it on, `dispatchWorkflow` (`src/server.ts`, the `durable && durableDef` branch) queues a registered workflow as a durable run; `bootDurable` (`workflows/durable/boot.ts`) wires admission's durable branch, the approval and reply responders, the sweeps and the worker, and calls `registerRunEngine("durable")`.
-- **Twin e2e.** Every port runs its e2e scenario on both engines (`tests/e2e/twins.ts`), and the YAML and `-durable` histories match (26 pairs). The accepted differences are the `expectTwinHistories` allowances (`yamlOnlyPhases`, `foldRepeatedPhases`, `foldRepeatedLabelMoves`, `concurrentRows`).
+- **Twin e2e.** Every port runs its e2e scenario on both engines (`tests/e2e/twins.ts`), and the YAML and `-durable` histories match (26 pairs). The accepted differences are the `expectTwinHistories` allowances (`yamlOnlyPhases`, `foldRepeatedPhases`, `foldRepeatedLabelMoves`; the harness writes a fan-out's lane rows in skill order).
 - **Parity ledger** is empty.
 
 ### Entry checks (do these first)

@@ -234,9 +234,9 @@
             "label": "for (let i = 1; i <= opts.maxIterations; i++)",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 116,
+              "line": 117,
               "column": 3,
-              "endLine": 171,
+              "endLine": 172,
               "endColumn": 4
             },
             "subgraph": "s10"
@@ -256,9 +256,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 123,
+              "line": 124,
               "column": 19,
-              "endLine": 123,
+              "endLine": 124,
               "endColumn": 65
             },
             "subgraph": "s10"
@@ -269,9 +269,9 @@
             "label": "for (let attempt = 1; soft(r) && attempt <= (opts.onSoftFailure?.retries ?? 0); attempt++)",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 126,
+              "line": 127,
               "column": 5,
-              "endLine": 129,
+              "endLine": 130,
               "endColumn": 6
             },
             "subgraph": "s10"
@@ -292,9 +292,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 127,
+              "line": 128,
               "column": 17,
-              "endLine": 127,
+              "endLine": 128,
               "endColumn": 104
             },
             "subgraph": "s10"
@@ -305,9 +305,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 131,
+              "line": 132,
               "column": 9,
-              "endLine": 131,
+              "endLine": 132,
               "endColumn": 59
             },
             "subgraph": "s10"
@@ -318,9 +318,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 134,
+              "line": 135,
               "column": 9,
-              "endLine": 134,
+              "endLine": 135,
               "endColumn": 19
             },
             "subgraph": "s10"
@@ -331,9 +331,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 137,
+              "line": 138,
               "column": 9,
-              "endLine": 137,
+              "endLine": 138,
               "endColumn": 35
             },
             "subgraph": "s10"
@@ -353,9 +353,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 137,
+              "line": 138,
               "column": 43,
-              "endLine": 137,
+              "endLine": 138,
               "endColumn": 132
             },
             "subgraph": "s10"
@@ -366,9 +366,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 143,
+              "line": 144,
               "column": 9,
-              "endLine": 143,
+              "endLine": 144,
               "endColumn": 32
             },
             "subgraph": "s10"
@@ -388,9 +388,9 @@
             "callee": "ctx.bash",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 144,
+              "line": 145,
               "column": 27,
-              "endLine": 148,
+              "endLine": 149,
               "endColumn": 9
             },
             "subgraph": "s10"
@@ -401,9 +401,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 151,
+              "line": 152,
               "column": 9,
-              "endLine": 151,
+              "endLine": 152,
               "endColumn": 13
             },
             "subgraph": "s10"
@@ -414,9 +414,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 154,
+              "line": 155,
               "column": 9,
-              "endLine": 154,
+              "endLine": 155,
               "endColumn": 64
             },
             "subgraph": "s10"
@@ -436,9 +436,9 @@
             "callee": "ctx.approval",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 159,
+              "line": 160,
               "column": 30,
-              "endLine": 165,
+              "endLine": 166,
               "endColumn": 9
             },
             "subgraph": "s10"
@@ -449,9 +449,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 167,
+              "line": 168,
               "column": 11,
-              "endLine": 167,
+              "endLine": 168,
               "endColumn": 29
             },
             "subgraph": "s10"
@@ -462,9 +462,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 169,
+              "line": 170,
               "column": 11,
-              "endLine": 169,
+              "endLine": 170,
               "endColumn": 20
             },
             "subgraph": "s10"
@@ -484,9 +484,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 169,
+              "line": 170,
               "column": 28,
-              "endLine": 169,
+              "endLine": 170,
               "endColumn": 128
             },
             "subgraph": "s10"
@@ -1499,9 +1499,9 @@
             },
             "definition": {
               "file": "../../packages/workflow-engine/src/durable/lib/iterate.ts",
-              "line": 111,
+              "line": 112,
               "column": 1,
-              "endLine": 173,
+              "endLine": 174,
               "endColumn": 2
             }
           },

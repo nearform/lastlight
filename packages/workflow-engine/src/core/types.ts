@@ -402,4 +402,31 @@ export interface GitSandboxAccess {
  */
 export type CommandSpec =
   | { kind: "bash"; command: string }
-  | { kind: "script"; script: string; runtime: "js" | "ts" | "python"; name: string };
+  | { kind: "script"; script: string; runtime: "js" | "ts" | "python"; name: string }
+  | ShellFileSpec;
+
+/**
+ * A durable step's shell script FILE (`ctx.bash(name, { script })`, #435): an
+ * asset resolved by logical name (`workflows/scripts/<path>`), never rendered.
+ * The executor stages `source` under `.lastlight-scripts/<name>/` (a
+ * workspace-root sibling of the checkout, never in its git tree), writes each
+ * input file beside it, and runs it with `sh` from the step's usual cwd, with
+ * `env` set on that one command.
+ */
+export interface ShellFileSpec {
+  kind: "file";
+  /** Staging key (the step name, sanitised): `.lastlight-scripts/<name>/`. */
+  name: string;
+  /** The logical script name, e.g. `build/guardrails-gate.sh`. */
+  path: string;
+  /** The script's bytes (the run's snapshot of it). */
+  source: string;
+  /** Parameters, set on this one command. Small values only: they travel as `docker exec -e`. */
+  env?: Record<string, string>;
+  /**
+   * Input files: env var name → content. Each is written beside the script as
+   * `inputs/<NAME>` and the env var is set to its path. An absent entry is no
+   * file and no env var.
+   */
+  inputs?: Record<string, string>;
+}

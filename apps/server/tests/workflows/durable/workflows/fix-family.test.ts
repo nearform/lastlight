@@ -31,7 +31,7 @@ import {
   FIX_MARKER,
   FIX_SKIP_CLASSES,
   PR_HARVEST_HOOK,
-  PUSH_GATE_COMMAND,
+  PUSH_GATE_SCRIPT,
   UNTIL_PUSHED,
   fixOptions,
 } from "#src/workflows/durable/lib/fix-loop.js";
@@ -168,7 +168,8 @@ for (const [name, port] of PORTS) {
       expect((await t.run()).outcome).toEqual({ success: true, summary: "fix complete after 2 iteration(s)" });
       expect(t.calls.map((c) => c.step)).toEqual(["diagnose", "fix_iter_1", "fix_iter_1_check", "fix_iter_2"]);
       const check = t.calls[2]!;
-      expect(check.text).toBe(PUSH_GATE_COMMAND);
+      // Since slice 14 the YAML command is the script file `fix/push-gate.sh`.
+      expect(check.text).toBe(`script ${PUSH_GATE_SCRIPT}`);
       expect(check.config.telemetry?.conditionCheck).toBe(true);
       // Round 2 carries round 1's output forward (`fresh_context: false`).
       expect(t.calls[3]!.text).toContain("iteration 2");
@@ -362,7 +363,8 @@ describe("fix family: config, dispatch-time policy and parity", () => {
       expect(fix!.generic_loop).toEqual({
         max_iterations: { from: "fix.localIterations", default: expect.any(Number) },
         until: `output.contains('${UNTIL_PUSHED}')`,
-        until_bash: PUSH_GATE_COMMAND,
+        // The YAML keeps its inline gate; the port runs `fix/push-gate.sh` (scripts.test.ts).
+        until_bash: expect.stringContaining("bash .git/lastlight-verify.sh"),
         fresh_context: false,
         interactive: false,
       });
