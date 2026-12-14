@@ -13,52 +13,18 @@ import { getWorkflow } from "#src/workflows/loader.js";
 import * as repoHealth from "#src/workflows/durable/workflows/repo-health.js";
 import * as securityReview from "#src/workflows/durable/workflows/security-review.js";
 import * as securityFeedback from "#src/workflows/durable/workflows/security-feedback.js";
-import { configOptionLayer } from "#src/workflows/durable/workflows/index.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { expectYamlParity } from "../support/yaml-parity.js";
 
 const vars = { owner: "acme", repo: "widget", taskId: "widget-run-x" };
 
 const PORTS = [
-  {
-    name: "repo-health",
-    port: repoHealth,
-    phase: "report",
-    access: "read",
-    modelTemplate: "{{models.health}}",
-    variantTemplate: undefined,
-    // model: models.health → models.report → default; variant: variants.report → default
-    layer: [
-      { models: { default: "m/d", health: "m/h", report: "m/r" }, variants: { report: "high", default: "low" } },
-      { model: "m/h", variant: "high" },
-    ],
-  },
-  {
-    name: "security-review",
-    port: securityReview,
-    phase: "scan",
-    access: "issues-write",
-    modelTemplate: "{{models.security}}",
-    variantTemplate: "{{variants.security}}",
-    layer: [
-      { models: { default: "m/d", scan: "m/s" }, variants: { security: "max", scan: "high" } },
-      { model: "m/s", variant: "max" },
-    ],
-  },
-  {
-    name: "security-feedback",
-    port: securityFeedback,
-    phase: "feedback",
-    access: "repo-write",
-    modelTemplate: "{{models.security}}",
-    variantTemplate: undefined,
-    layer: [
-      { models: { default: "m/d", security: "m/sec" }, variants: { security: "max", default: "low" } },
-      { model: "m/sec", variant: "low" },
-    ],
-  },
+  { name: "repo-health", port: repoHealth, phase: "report", access: "read" },
+  { name: "security-review", port: securityReview, phase: "scan", access: "issues-write" },
+  { name: "security-feedback", port: securityFeedback, phase: "feedback", access: "repo-write" },
 ] as const;
 
-describe.each(PORTS)("$name port", ({ name, port, phase, access, modelTemplate, variantTemplate, layer }) => {
+describe.each(PORTS)("$name port", ({ name, port, phase, access }) => {
   const { definition, configLayer } = port;
 
   it("runs one turn on its skill with its token and succeeds with it", async () => {
@@ -124,22 +90,12 @@ describe.each(PORTS)("$name port", ({ name, port, phase, access, modelTemplate, 
     }
   });
 
-  it("resolves model and variant as the YAML engine does, and is the layer dispatch picks", () => {
-    const [cfg, expected] = layer;
-    expect(configLayer(cfg as never)).toEqual(expected);
-    expect(configOptionLayer(name, { models: { default: "m/d" }, variants: {} })).toEqual({ model: "m/d", variant: "" });
-  });
-
-  it(`matches workflows/${name}.yaml`, () => {
+  it(`matches workflows/${name}.yaml: one phase on its skill, no marker; routing, policy, no messages, the model chain`, () => {
     const yaml = getWorkflow(name);
     expect(yaml.phases.map((p) => p.name)).toEqual([phase]);
     expect(yaml.phases[0].skills ?? [yaml.phases[0].skill]).toEqual([name]);
-    expect(yaml.phases[0].model).toBe(modelTemplate);
-    expect(yaml.phases[0].variant).toBe(variantTemplate);
     expect(yaml.phases[0].messages).toBeUndefined();
     expect(yaml.phases[0].on_output).toBeUndefined();
-    expect(definition.policy.gitAccess).toBe(yaml.git_access);
-    expect(definition.classification).toEqual(yaml.classification);
-    expect(definition.chat).toEqual(yaml.chat);
+    expectYamlParity(name, { definition, configLayer, models: [{ phase, model: "model", variant: "variant" }] });
   });
 });

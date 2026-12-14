@@ -12,9 +12,8 @@ import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import type { HostInfo, WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { workflowTest, type WorkflowTestOptions } from "lastlight-workflow-engine/durable/testing";
 import { getWorkflow } from "#src/workflows/loader.js";
-import { stepsFromPhases } from "#src/notify/model.js";
-import { configOptionLayer } from "#src/workflows/durable/workflows/index.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { expectYamlParity } from "../support/yaml-parity.js";
 import type { DurableConfigView } from "#src/workflows/durable/workflows/config-view.js";
 import type { PhaseMessages } from "#src/workflows/durable/lib/phase-notes.js";
 import * as verify from "#src/workflows/durable/workflows/verify.js";
@@ -28,8 +27,6 @@ interface PortCase {
   /** The YAML's phase names: text, browser, synth. */
   text: string;
   browser: string;
-  /** The model template key. */
-  key: string;
   textSkills: string[];
   browserSkills: string[];
   prompts: { text: string; browser: string; synth: string };
@@ -48,7 +45,6 @@ const PORTS: PortCase[] = [
     options: verify.options,
     text: "verify",
     browser: "verify_browser",
-    key: "verify",
     textSkills: ["verify", "building"],
     browserSkills: ["verify", "building", "browser-qa"],
     prompts: { text: "prompts/verify.md", browser: "prompts/verify-browser.md", synth: "prompts/verify-synth.md" },
@@ -64,7 +60,6 @@ const PORTS: PortCase[] = [
     options: qaTest.options,
     text: "qa_test",
     browser: "qa_browser",
-    key: "qa-test",
     textSkills: ["qa-test", "building"],
     browserSkills: ["qa-test", "building", "browser-qa"],
     prompts: { text: "prompts/qa-test.md", browser: "prompts/qa-browser.md", synth: "prompts/qa-synth.md" },
@@ -242,7 +237,7 @@ for (const port of PORTS) {
   });
 
   describe(`${port.name} port: config and parity`, () => {
-    it("defaults every option; each phase reads the template key, then its own phase name, then the default", () => {
+    it("defaults every option", () => {
       expect(port.options.parse({})).toEqual({
         model: "",
         variant: "",
@@ -252,33 +247,6 @@ for (const port of PORTS) {
         synthVariant: "",
         requiresSandbox: "docker",
       });
-      // The template key wins for every phase.
-      expect(port.configLayer({ models: { default: "m/d", [T]: "m/t", [B]: "m/b", synthesize: "m/s", [port.key]: "m/k" }, variants: { [port.key]: "high" } })).toEqual({
-        model: "m/k",
-        variant: "high",
-        browserModel: "m/k",
-        browserVariant: "high",
-        synthModel: "m/k",
-        synthVariant: "high",
-      });
-      // Without it, each phase's own name (`resolveModelVariant`'s `modelFor(phaseName)`).
-      // `verify`'s text phase IS named after the template key, so there a
-      // `models.verify` is the template and wins for every phase.
-      const textIsKey = T === port.key;
-      expect(port.configLayer({ models: { default: "m/d", [T]: "m/t", [B]: "m/b", synthesize: "m/s" }, variants: { [B]: "low", default: "min" } })).toEqual({
-        model: "m/t",
-        variant: "min",
-        browserModel: textIsKey ? "m/t" : "m/b",
-        browserVariant: "low",
-        synthModel: textIsKey ? "m/t" : "m/s",
-        synthVariant: "min",
-      });
-      expect(port.configLayer({ models: { default: "m/d", [B]: "m/b", synthesize: "m/s" }, variants: {} })).toMatchObject({
-        model: "m/d",
-        browserModel: "m/b",
-        synthModel: "m/s",
-      });
-      expect(configOptionLayer(port.name, { models: { default: "m/d" }, variants: {} })).toMatchObject({ model: "m/d", synthModel: "m/d" });
     });
 
     it(`matches workflows/${port.name}.yaml: the checklist, phases, messages, policy and routing`, () => {
@@ -291,12 +259,7 @@ for (const port of PORTS) {
         ["synthesize", "agent", [T, B], "none_failed_min_one_success"],
       ]);
       expect(yaml.status_checklist).toBe(true);
-      expect(port.definition.checklist?.steps).toEqual(stepsFromPhases(yaml).map(({ key, label }) => ({ key, label })));
       const [, text, browser, synth] = yaml.phases;
-      for (const p of [text!, browser!, synth!]) {
-        expect(p.model).toBe(`{{models.${port.key}}}`);
-        expect(p.variant).toBe(`{{variants.${port.key}}}`);
-      }
       expect([text!.prompt, browser!.prompt, synth!.prompt]).toEqual([port.prompts.text, port.prompts.browser, port.prompts.synth]);
       expect(text!.skills).toEqual(port.textSkills);
       expect(browser!.skills).toEqual(port.browserSkills);
@@ -306,21 +269,16 @@ for (const port of PORTS) {
       expect(browser!.sandbox_image).toBe("qa");
       expect([text!.output_var, browser!.output_var, synth!.output_var]).toEqual([port.textVar, port.browserVar, "synthesisResult"]);
       expect(yaml.final_message).toBe("{{synthesisResult}}");
-      const msgs = (m: PhaseMessages) =>
-        Object.fromEntries(
-          Object.entries({ on_start: m.onStart, on_success: m.onSuccess, on_failure: m.onFailure, on_skipped_done: m.onSkippedDone }).filter(([, v]) => v !== undefined),
-        );
-      expect(text!.messages).toEqual(msgs(port.messages.text));
-      expect(browser!.messages).toEqual(msgs(port.messages.browser));
-      expect(synth!.messages).toEqual(msgs(port.messages.synth));
-      expect(port.definition.policy).toEqual({
-        gitAccess: yaml.git_access,
-        workspace: yaml.workspace ?? "per-run",
-        prepopulateSynthBranch: yaml.prepopulate_synth_branch,
-        prepopulatePrHeadRef: yaml.prepopulate_pr_head_ref,
+      expectYamlParity(port.name, {
+        definition: port.definition,
+        configLayer: port.configLayer,
+        models: [
+          { phase: T, model: "model", variant: "variant" },
+          { phase: B, model: "browserModel", variant: "browserVariant" },
+          { phase: "synthesize", model: "synthModel", variant: "synthVariant" },
+        ],
+        messages: { [T]: port.messages.text, [B]: port.messages.browser, synthesize: port.messages.synth },
       });
-      expect(port.definition.classification).toEqual(yaml.classification);
-      expect(port.definition.chat).toEqual(yaml.chat);
     });
   });
 }

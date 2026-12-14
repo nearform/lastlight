@@ -11,7 +11,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 
 export const options = z.object({
   /** The `report` turn's model; empty = the executor's default. */
@@ -29,8 +29,8 @@ export type RepoHealthOptions = z.output<typeof options>;
  */
 export function configLayer(cfg: DurableConfigView): Partial<RepoHealthOptions> {
   return {
-    model: cfg.models.health || cfg.models.report || cfg.models.default || "",
-    variant: cfg.variants.report || cfg.variants.default || "",
+    model: modelFor(cfg, "health", "report"),
+    variant: variantFor(cfg, undefined, "report"),
   };
 }
 

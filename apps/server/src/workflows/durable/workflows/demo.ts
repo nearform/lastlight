@@ -27,7 +27,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 import { phaseNote, postFinal, type PhaseMessages } from "../lib/phase-notes.js";
 import { sandboxAvailable } from "../lib/sandbox.js";
 
@@ -48,8 +48,8 @@ export type DemoOptions = z.output<typeof options>;
  */
 export function configLayer(cfg: DurableConfigView): Partial<DemoOptions> {
   return {
-    model: cfg.models.demo || cfg.models.default || "",
-    variant: cfg.variants.demo || cfg.variants.default || "",
+    model: modelFor(cfg, "demo", "demo"),
+    variant: variantFor(cfg, "demo", "demo"),
   };
 }
 

@@ -22,7 +22,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 import { PR_HARVEST_HOOK } from "../lib/fix-loop.js";
 
 export const options = z.object({
@@ -41,8 +41,8 @@ export type DependabotPrMergeOptions = z.output<typeof options>;
  */
 export function configLayer(cfg: DurableConfigView): Partial<DependabotPrMergeOptions> {
   return {
-    model: cfg.models.review || cfg.models.assess || cfg.models.default || "",
-    variant: cfg.variants.assess || cfg.variants.default || "",
+    model: modelFor(cfg, "review", "assess"),
+    variant: variantFor(cfg, undefined, "assess"),
   };
 }
 

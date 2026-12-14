@@ -18,17 +18,14 @@ import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine"
 import { workflowTest, type WorkflowTestOptions } from "lastlight-workflow-engine/durable/testing";
 import type { Json, TurnHook, WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { getWorkflow } from "#src/workflows/loader.js";
-import { stepsFromPhases } from "#src/notify/model.js";
-import { ISSUE_THREAD_WORKFLOWS } from "#src/engine/issue-dispatch.js";
 import { escalateFixModel, FLAKY_SKIP_IF_EXPRESSION, isFlakyPromoted, promoteFlakyDiagnosis } from "#src/workflows/simple.js";
 import { defaultFixConfig, resetRuntimeConfigForTests } from "#src/config/config.js";
-import { configOptionLayer } from "#src/workflows/durable/workflows/index.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { expectYamlParity } from "../support/yaml-parity.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
 import { PR_NOTES_FILE_NAME } from "#src/engine/pr-notes.js";
 import { VERIFY_SCRIPT_NAME } from "#src/engine/fix-scratch.js";
 import { readHarvestedMarkers } from "#src/engine/fix-harvest.js";
-import type { PhaseMessages } from "#src/workflows/durable/lib/phase-notes.js";
 import {
   DIAGNOSE_MARKER,
   FIX_MARKER,
@@ -305,7 +302,7 @@ describe("dependabot-ci-fix port: merge-blocked PRs and bot-owned branches (#442
 });
 
 describe("fix family: config, dispatch-time policy and parity", () => {
-  it("defaults; each phase's model chain; the budgets and the frozen flaky promotion", () => {
+  it("defaults; the budgets and the frozen flaky promotion", () => {
     expect(fixOptions.parse({})).toEqual({
       diagnoseModel: "",
       diagnoseVariant: "",
@@ -318,15 +315,9 @@ describe("fix family: config, dispatch-time policy and parity", () => {
     const fix = { ...defaultFixConfig(), localIterations: 3 };
     const gate = { timeoutSeconds: 600, maxTimeoutSeconds: 3600, phaseTimeoutSeconds: 1800 };
     for (const port of [prFix, ciFix]) {
-      expect(
-        port.configLayer({ models: { default: "m/d", diagnose: "m/diag", "pr-fix": "m/pf", fix: "m/f" }, variants: { default: "low", fix: "max" }, fix, gate }),
-      ).toEqual({ diagnoseModel: "m/diag", diagnoseVariant: "low", fixModel: "m/pf", fixVariant: "max", maxIterations: 3, gateTimeoutSeconds: 600, skipFlaky: true });
-      // `{{models.pr-fix}}` empty → the phase name's key → the default.
-      expect(port.configLayer({ models: { default: "m/d", fix: "m/f" }, variants: {} })).toMatchObject({ diagnoseModel: "m/d", fixModel: "m/f" });
-      expect(port.configLayer({ models: { default: "m/d" }, variants: {}, flakyPromoted: true })).toMatchObject({ fixModel: "m/d", skipFlaky: false });
+      expect(port.configLayer({ models: { default: "m/d" }, variants: {}, fix, gate })).toMatchObject({ maxIterations: 3, gateTimeoutSeconds: 600, skipFlaky: true });
+      expect(port.configLayer({ models: { default: "m/d" }, variants: {}, flakyPromoted: true })).toMatchObject({ skipFlaky: false });
     }
-    expect(configOptionLayer("pr-fix", { models: { default: "m/d" }, variants: {} })).toMatchObject({ fixModel: "m/d" });
-    expect(configOptionLayer("dependabot-ci-fix", { models: { default: "m/d" }, variants: {} })).toMatchObject({ fixModel: "m/d" });
   });
 
   it("the model escalation and the flaky promotion are the YAML run's own policy, resolved at dispatch", () => {
@@ -355,56 +346,38 @@ describe("fix family: config, dispatch-time policy and parity", () => {
       // dependabot-ci-fix's fix runs after a SKIPPED diagnose (a merge-blocked PR), never after a failed one.
       expect(yaml.phases.map((p) => p.trigger_rule)).toEqual([undefined, name === "dependabot-ci-fix" ? "none_failed" : undefined]);
       expect(yaml.status_checklist).toBe(true);
-      expect(port.definition.checklist?.steps).toEqual(stepsFromPhases(yaml).map(({ key, label }) => ({ key, label })));
       const [diagnose, fix] = yaml.phases;
       // diagnose
-      expect([diagnose!.prompt, diagnose!.skill, diagnose!.model, diagnose!.variant, diagnose!.output_var]).toEqual([
-        "prompts/diagnose-ci.md",
-        "fixing",
-        "{{models.diagnose}}",
-        undefined,
-        "diagnosis",
-      ]);
+      expect([diagnose!.prompt, diagnose!.skill, diagnose!.output_var]).toEqual(["prompts/diagnose-ci.md", "fixing", "diagnosis"]);
       expect(diagnose!.on_output).toEqual({ requires_marker: DIAGNOSE_MARKER });
       expect(diagnose!.timeout_seconds).toBeUndefined();
-      const msgs = (p: typeof diagnose): PhaseMessages => ({
-        ...(p!.messages?.on_start ? { onStart: p!.messages.on_start } : {}),
-        ...(p!.messages?.on_success ? { onSuccess: p!.messages.on_success } : {}),
-        ...(p!.messages?.on_failure ? { onFailure: p!.messages.on_failure } : {}),
-        ...(p!.messages?.on_skipped_done ? { onSkippedDone: p!.messages.on_skipped_done } : {}),
-      });
-      expect(msgs(diagnose)).toEqual(port.DIAGNOSE_MESSAGES);
       expect(Object.keys(diagnose!.messages ?? {}).sort()).toEqual(["on_failure", "on_start"]);
       expect(diagnose!.skip_if).toEqual(name === "dependabot-ci-fix" ? ciFix.MERGE_BLOCKED_REASONS.map((r) => `reason == '${r}'`) : undefined);
       // fix
-      expect([fix!.prompt, fix!.skills, fix!.model, fix!.variant]).toEqual([`prompts/${name}.md`, ["fixing", "building"], "{{models.pr-fix}}", undefined]);
+      expect([fix!.prompt, fix!.skills]).toEqual([`prompts/${name}.md`, ["fixing", "building"]]);
       expect(fix!.skip_if).toEqual(FIX_SKIP_CLASSES.map((c) => `scratch.fixMarkers.diagnosis.class == '${c}'`));
       expect(fix!.skip_if).toContain(FLAKY_SKIP_IF_EXPRESSION);
       expect(fix!.timeout_seconds).toEqual({ from: "gate.timeoutSeconds" });
       expect(fix!.on_output).toEqual({ requires_marker: FIX_MARKER });
       expect(fix!.generic_loop).toEqual({
-        max_iterations: { from: "fix.localIterations", default: fixOptions.parse({}).maxIterations },
+        max_iterations: { from: "fix.localIterations", default: expect.any(Number) },
         until: `output.contains('${UNTIL_PUSHED}')`,
         until_bash: PUSH_GATE_COMMAND,
         fresh_context: false,
         interactive: false,
       });
-      expect(msgs(fix)).toEqual(port.FIX_MESSAGES);
       expect(Object.keys(fix!.messages ?? {}).sort()).toEqual(["on_failure", "on_skipped_done", "on_start", "on_success"]);
       expect(yaml.final_message).toBeUndefined();
-      // Policy.
-      expect(port.definition.policy).toEqual({
-        gitAccess: yaml.git_access,
-        workspace: yaml.workspace,
-        prScoped: yaml.pr_scoped,
-        prFixShaped: yaml.pr_fix_shaped,
-        ...(ISSUE_THREAD_WORKFLOWS.has(name) ? { enrichIssueThread: true } : {}),
+      expectYamlParity(name, {
+        definition: port.definition,
+        configLayer: port.configLayer,
+        models: [
+          { phase: "diagnose", model: "diagnoseModel", variant: "diagnoseVariant" },
+          { phase: "fix", model: "fixModel", variant: "fixVariant" },
+        ],
+        messages: { diagnose: port.DIAGNOSE_MESSAGES, fix: port.FIX_MESSAGES },
+        loops: { fix: fixOptions.parse({}).maxIterations },
       });
-      expect(yaml.prepopulate_pr_head_ref).toBeUndefined();
-      expect(yaml.prepopulate_synth_branch).toBeUndefined();
-      // Routing.
-      expect(port.definition.classification).toEqual(yaml.classification);
-      expect(port.definition.chat).toEqual(yaml.chat);
       expect(port.definition.description).toBe(yaml.description);
     });
   }

@@ -44,7 +44,7 @@
 import { z } from "zod";
 import { defineWorkflow, iterate } from "lastlight-workflow-engine/durable";
 import type { IterateExchange, Json, WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 import { phaseNote, postPrLink, type PhaseMessages } from "../lib/phase-notes.js";
 
 export const options = z.object({
@@ -66,17 +66,17 @@ export const options = z.object({
 export type ExploreOptions = z.output<typeof options>;
 
 export function configLayer(cfg: DurableConfigView): Partial<ExploreOptions> {
-  const m = cfg.models;
-  const v = cfg.variants;
+  // Each call names the YAML phase's template key and phase name: the YAML
+  // engine's fallback chain (`modelFor` / `variantFor`, config-view.ts).
   return {
-    model: m.explore || m.read_context || m.default || "",
-    variant: v.read_context || v.default || "",
-    askModel: m.explore || m.socratic || m.default || "",
-    askVariant: v.socratic || v.default || "",
-    synthModel: m.architect || m.synthesize || m.default || "",
-    synthVariant: v.synthesize || v.default || "",
-    publishModel: m.executor || m.publish || m.default || "",
-    publishVariant: v.publish || v.default || "",
+    model: modelFor(cfg, "explore", "read_context"),
+    variant: variantFor(cfg, undefined, "read_context"),
+    askModel: modelFor(cfg, "explore", "socratic"),
+    askVariant: variantFor(cfg, undefined, "socratic"),
+    synthModel: modelFor(cfg, "architect", "synthesize"),
+    synthVariant: variantFor(cfg, undefined, "synthesize"),
+    publishModel: modelFor(cfg, "executor", "publish"),
+    publishVariant: variantFor(cfg, undefined, "publish"),
   };
 }
 

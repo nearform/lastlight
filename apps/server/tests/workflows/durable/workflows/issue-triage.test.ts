@@ -10,6 +10,7 @@ import { getWorkflow } from "#src/workflows/loader.js";
 import { configLayer, definition, parseTriageReport } from "#src/workflows/durable/workflows/issue-triage.js";
 import { configOptionLayer } from "#src/workflows/durable/workflows/index.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { expectYamlParity } from "../support/yaml-parity.js";
 
 const vars = { owner: "acme", repo: "widgets", issueNumber: 7, taskId: "widgets-7-issue-triage-abc" };
 const DONE = "Labelled #7 as bug.\n\nTRIAGE_COMPLETE: repo=acme/widgets triaged=1 labelled=1 commented=1";
@@ -129,34 +130,16 @@ describe("issue-triage port: parseTriageReport", () => {
   });
 });
 
-describe("issue-triage port: options from config", () => {
-  it("reads models.triage and variants.triage, falling back to the defaults as {{models.triage}} does", () => {
-    expect(
-      configLayer({ models: { default: "m/default", triage: "m/triage" }, variants: { triage: "minimal" } }),
-    ).toEqual({ model: "m/triage", variant: "minimal" });
-    expect(configLayer({ models: { default: "m/default" }, variants: {} })).toEqual({ model: "m/default", variant: "" });
-  });
-
-  it("is the layer dispatch picks for issue-triage, and none for an unported workflow", () => {
-    const cfg = { models: { default: "m/default" }, variants: {} };
-    expect(configOptionLayer("issue-triage", cfg)).toEqual({ model: "m/default", variant: "" });
-    expect(configOptionLayer("durable-demo", cfg)).toBeUndefined();
-  });
-});
-
 describe("issue-triage port: parity with workflows/issue-triage.yaml", () => {
-  const yaml = getWorkflow("issue-triage");
-
-  it("has the YAML's one phase, skill, token profile and completion marker", () => {
+  it("has the YAML's one phase, skill and completion marker", () => {
+    const yaml = getWorkflow("issue-triage");
     expect(yaml.phases.map((p) => p.name)).toEqual(["triage"]);
     expect(yaml.phases[0].skills ?? [yaml.phases[0].skill]).toEqual(["issue-triage"]);
-    expect(yaml.phases[0].model).toBe("{{models.triage}}");
     expect(yaml.phases[0].on_output?.requires_marker).toBe("TRIAGE_COMPLETE");
-    expect(definition.policy.gitAccess).toBe(yaml.git_access);
   });
 
-  it("carries the YAML's routing metadata", () => {
-    expect(definition.classification).toEqual(yaml.classification);
-    expect(definition.chat).toEqual(yaml.chat);
+  it("matches the YAML's routing, policy, messages and model chain; an unported workflow has no layer", () => {
+    expectYamlParity("issue-triage", { definition, configLayer, models: [{ phase: "triage", model: "model", variant: "variant" }] });
+    expect(configOptionLayer("durable-demo", { models: { default: "m/default" }, variants: {} })).toBeUndefined();
   });
 });

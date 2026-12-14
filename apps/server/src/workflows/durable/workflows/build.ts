@@ -45,7 +45,7 @@
 import { z } from "zod";
 import { defineWorkflow, reviewLoop } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 import { phaseNote, postPrLink, type PhaseMessages } from "../lib/phase-notes.js";
 
 const MERGE = z.enum(["none", "auto", "auto-low-impact"]);
@@ -83,21 +83,21 @@ export const options = z.object({
 export type BuildOptions = z.output<typeof options>;
 
 export function configLayer(cfg: DurableConfigView): Partial<BuildOptions> {
-  const m = cfg.models;
-  const v = cfg.variants;
+  // Each call names the YAML phase's template key and phase name: the YAML
+  // engine's fallback chain (`modelFor` / `variantFor`, config-view.ts).
   return {
-    guardrailsModel: m.guardrails || m.default || "",
-    guardrailsVariant: v.guardrails || v.default || "",
-    architectModel: m.architect || m.default || "",
-    architectVariant: v.architect || v.default || "",
-    executorModel: m.executor || m.default || "",
-    executorVariant: v.executor || v.default || "",
-    reviewerModel: m.reviewer || m.default || "",
-    reviewerVariant: v.reviewer || v.default || "",
-    fixModel: m.fix || m.reviewer_fix || m.default || m.reviewer || "",
-    fixVariant: v.fix || v.reviewer_fix || v.default || v.reviewer || "",
-    prModel: m.pr || m.default || "",
-    prVariant: v.pr || v.default || "",
+    guardrailsModel: modelFor(cfg, "guardrails", "guardrails"),
+    guardrailsVariant: variantFor(cfg, "guardrails", "guardrails"),
+    architectModel: modelFor(cfg, "architect", "architect"),
+    architectVariant: variantFor(cfg, "architect", "architect"),
+    executorModel: modelFor(cfg, "executor", "executor"),
+    executorVariant: variantFor(cfg, "executor", "executor"),
+    reviewerModel: modelFor(cfg, "reviewer", "reviewer"),
+    reviewerVariant: variantFor(cfg, "reviewer", "reviewer"),
+    fixModel: modelFor(cfg, "fix", "reviewer_fix", "reviewer"),
+    fixVariant: variantFor(cfg, "fix", "reviewer_fix", "reviewer"),
+    prModel: modelFor(cfg, "pr", "pr"),
+    prVariant: variantFor(cfg, "pr", "pr"),
     ...(cfg.gate ? { phaseTimeoutSeconds: cfg.gate.phaseTimeoutSeconds } : {}),
     approvalGates: {
       post_architect: cfg.approval?.post_architect === true,

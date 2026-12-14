@@ -11,6 +11,7 @@ import { workflowTest, type WorkflowTestOptions } from "lastlight-workflow-engin
 import { getWorkflow } from "#src/workflows/loader.js";
 import { configLayer, definition, FAILURE_NOTE, START_NOTE } from "#src/workflows/durable/workflows/answer.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { expectYamlParity } from "../support/yaml-parity.js";
 
 const ANSWER = "Last Light routes by code, Eve by an LLM. Sources: [docs](https://example.com).";
 const issueVars = {
@@ -102,12 +103,16 @@ describe("answer port: run", () => {
 });
 
 describe("answer port: config and parity", () => {
-  it("reads models.answer and variants.answer, falling back to the defaults", () => {
-    expect(configLayer({ models: { default: "m/d", answer: "m/a" }, variants: { answer: "high" } })).toEqual({ model: "m/a", variant: "high" });
-    expect(configLayer({ models: { default: "m/d" }, variants: {} })).toEqual({ model: "m/d", variant: "" });
+  it("matches workflows/answer.yaml: routing, policy, messages and the model chain", () => {
+    expectYamlParity("answer", {
+      definition,
+      configLayer,
+      models: [{ phase: "answer", model: "model", variant: "variant" }],
+      messages: { answer: { onStart: START_NOTE, onSuccess: "{{answerResult}}", onFailure: FAILURE_NOTE } },
+    });
   });
 
-  it("matches workflows/answer.yaml: a context marker, then the answer phase and its messages", () => {
+  it("matches workflows/answer.yaml: a context marker, then the answer phase", () => {
     const yaml = getWorkflow("answer");
     expect(yaml.phases.map((p) => [p.name, p.type ?? "agent"])).toEqual([
       ["phase_0", "context"],
@@ -116,14 +121,8 @@ describe("answer port: config and parity", () => {
     const phase = yaml.phases[1];
     expect(phase.prompt).toBe("prompts/answer.md");
     expect(phase.skills ?? [phase.skill]).toEqual(["issue-answer"]);
-    expect(phase.model).toBe("{{models.answer}}");
-    expect(phase.variant).toBeUndefined();
     expect(phase.web_search).toBe(true);
     expect(phase.unrestricted_egress).toBe(true);
     expect(phase.output_var).toBe("answerResult");
-    expect(phase.messages).toEqual({ on_start: START_NOTE, on_success: "{{answerResult}}", on_failure: FAILURE_NOTE });
-    expect(definition.policy.gitAccess).toBe(yaml.git_access);
-    expect(definition.classification).toEqual(yaml.classification);
-    expect(definition.chat).toEqual(yaml.chat);
   });
 });

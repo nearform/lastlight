@@ -21,7 +21,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 
 export const options = z.object({
   /** The `answer` turn's model; empty = the executor's default. */
@@ -38,8 +38,8 @@ export type AnswerOptions = z.output<typeof options>;
  */
 export function configLayer(cfg: DurableConfigView): Partial<AnswerOptions> {
   return {
-    model: cfg.models.answer || cfg.models.default || "",
-    variant: cfg.variants.answer || cfg.variants.default || "",
+    model: modelFor(cfg, "answer", "answer"),
+    variant: variantFor(cfg, undefined, "answer"),
   };
 }
 

@@ -10,10 +10,9 @@ import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import type { HostInfo } from "lastlight-workflow-engine/durable";
 import { workflowTest, type WorkflowTestOptions } from "lastlight-workflow-engine/durable/testing";
 import { getWorkflow } from "#src/workflows/loader.js";
-import { stepsFromPhases } from "#src/notify/model.js";
 import { configLayer, definition, MESSAGES, options } from "#src/workflows/durable/workflows/demo.js";
-import { configOptionLayer } from "#src/workflows/durable/workflows/index.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { expectYamlParity } from "../support/yaml-parity.js";
 
 const vars = {
   owner: "acme",
@@ -126,11 +125,8 @@ describe("demo port: run", () => {
 });
 
 describe("demo port: config and parity", () => {
-  it("defaults every option and reads models.demo / variants.demo, falling back to the defaults", () => {
+  it("defaults every option", () => {
     expect(options.parse({})).toEqual({ model: "", variant: "", requiresSandbox: "docker" });
-    expect(configLayer({ models: { default: "m/d", demo: "m/demo" }, variants: { demo: "high", default: "low" } })).toEqual({ model: "m/demo", variant: "high" });
-    expect(configLayer({ models: { default: "m/d" }, variants: { default: "low" } })).toEqual({ model: "m/d", variant: "low" });
-    expect(configOptionLayer("demo", { models: { default: "m/d" }, variants: {} })).toEqual({ model: "m/d", variant: "" });
   });
 
   it("matches workflows/demo.yaml: the checklist, the demo phase, its messages, policy and routing", () => {
@@ -139,31 +135,19 @@ describe("demo port: config and parity", () => {
       ["phase_0", "context"],
       ["demo", "agent"],
     ]);
-    // The checklist the YAML reporter would seed (context phases dropped).
     expect(yaml.status_checklist).toBe(true);
-    expect(definition.checklist?.steps).toEqual(stepsFromPhases(yaml).map(({ key, label }) => ({ key, label })));
     const phase = yaml.phases[1]!;
     expect(phase.prompt).toBe("prompts/demo.md");
     expect(phase.skills).toEqual(["demo", "browser-qa", "building"]);
-    expect(phase.model).toBe("{{models.demo}}");
-    expect(phase.variant).toBe("{{variants.demo}}");
     expect(phase.requires_sandbox).toBe(options.parse({}).requiresSandbox);
     expect(phase.sandbox_image).toBe("qa");
     expect(phase.output_var).toBe("demoResult");
     expect(yaml.final_message).toBe("{{demoResult}}");
-    expect(phase.messages).toEqual({
-      on_start: MESSAGES.onStart,
-      on_success: MESSAGES.onSuccess,
-      on_failure: MESSAGES.onFailure,
-      on_skipped_done: MESSAGES.onSkippedDone,
+    expectYamlParity("demo", {
+      definition,
+      configLayer,
+      models: [{ phase: "demo", model: "model", variant: "variant" }],
+      messages: { demo: MESSAGES },
     });
-    expect(definition.policy).toEqual({
-      gitAccess: yaml.git_access,
-      workspace: yaml.workspace ?? "per-run",
-      prepopulateSynthBranch: yaml.prepopulate_synth_branch,
-      prepopulatePrHeadRef: yaml.prepopulate_pr_head_ref,
-    });
-    expect(definition.classification).toEqual(yaml.classification);
-    expect(definition.chat).toEqual(yaml.chat);
   });
 });

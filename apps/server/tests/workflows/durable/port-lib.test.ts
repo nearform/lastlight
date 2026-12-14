@@ -2,7 +2,9 @@
  * The port helpers in `workflows/durable/lib/` (#435 Phase 2) on the
  * in-memory engine: `phaseNote` / `postFinal` (the YAML `messages:` block and
  * `final_message` as checklist meta) and `sandboxAvailable` (the YAML
- * `requires_sandbox` / `sandbox_image: qa` gate as one recorded step).
+ * `requires_sandbox` / `sandbox_image: qa` gate as one recorded step), plus
+ * `modelFor` / `variantFor` (the YAML engine's model fallback; every port's
+ * chain is checked against the YAML engine itself by `support/yaml-parity.ts`).
  */
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -10,6 +12,7 @@ import { defineWorkflow, type HostInfo, type WorkflowContext } from "lastlight-w
 import { workflowTest } from "lastlight-workflow-engine/durable/testing";
 import { phaseNote, postFinal } from "#src/workflows/durable/lib/phase-notes.js";
 import { sandboxAvailable, type SandboxRequirement } from "#src/workflows/durable/lib/sandbox.js";
+import { modelFor, variantFor } from "#src/workflows/durable/workflows/config-view.js";
 
 const wf = (body: (ctx: WorkflowContext<unknown>) => Promise<string | void>) =>
   defineWorkflow({
@@ -97,5 +100,19 @@ describe("sandboxAvailable", () => {
     expect(seen.every((v) => v)).toBe(true);
     expect(checks).toBe(1);
     expect(t.executed().filter((n) => n === "demo:available")).toHaveLength(1);
+  });
+});
+
+describe("modelFor / variantFor", () => {
+  it("template key, then the phase, then the default, then the loop fix's fallback task", () => {
+    const cfg = (models: Record<string, string>, variants: Record<string, string> = {}) => ({ models: { default: "", ...models }, variants });
+    expect(modelFor(cfg({ tpl: "m/t", ph: "m/p", default: "m/d" }), "tpl", "ph")).toBe("m/t");
+    expect(modelFor(cfg({ ph: "m/p", default: "m/d" }), "tpl", "ph")).toBe("m/p");
+    expect(modelFor(cfg({ default: "m/d", fb: "m/f" }), "tpl", "ph", "fb")).toBe("m/d");
+    expect(modelFor(cfg({ fb: "m/f" }), "tpl", "ph", "fb")).toBe("m/f");
+    expect(modelFor(cfg({}), "tpl", "ph")).toBe("");
+    // No `variant:` declared: no template key.
+    expect(variantFor(cfg({}, { tpl: "high", ph: "low" }), undefined, "ph")).toBe("low");
+    expect(variantFor(cfg({}, {}), undefined, "ph")).toBe("");
   });
 });

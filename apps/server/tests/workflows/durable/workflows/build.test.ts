@@ -12,10 +12,8 @@ import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
 import { workflowTest, type StubCall, type WorkflowTestOptions } from "lastlight-workflow-engine/durable/testing";
 import { getWorkflow } from "#src/workflows/loader.js";
-import { stepsFromPhases } from "#src/notify/model.js";
-import { ISSUE_THREAD_WORKFLOWS } from "#src/engine/issue-dispatch.js";
-import { configOptionLayer } from "#src/workflows/durable/workflows/index.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { expectYamlParity } from "../support/yaml-parity.js";
 import {
   ARCHITECT_GATE_MESSAGE,
   ARCHITECT_MESSAGES,
@@ -396,7 +394,7 @@ describe("build port: durability", () => {
 });
 
 describe("build port: config and parity", () => {
-  it("defaults every option; each phase reads its template key then the default; the fix's YAML fallback chain", () => {
+  it("defaults every option; the gate budget, approval gates and autonomy from config", () => {
     expect(options.parse({})).toMatchObject({
       phaseTimeoutSeconds: 0,
       maxCycles: 2,
@@ -406,34 +404,19 @@ describe("build port: config and parity", () => {
     });
     expect(
       configLayer({
-        models: { default: "m/d", guardrails: "m/g", reviewer: "m/r", reviewer_fix: "m/rf" },
-        variants: { default: "low", fix: "max" },
+        models: { default: "m/d" },
+        variants: {},
         approval: { post_architect: true },
         gate: { timeoutSeconds: 600, maxTimeoutSeconds: 3600, phaseTimeoutSeconds: 1800 },
         autonomous: true,
         autonomyMerge: { configured: "auto", effective: "auto", auto: true },
       }),
-    ).toEqual({
-      guardrailsModel: "m/g",
-      guardrailsVariant: "low",
-      architectModel: "m/d",
-      architectVariant: "low",
-      executorModel: "m/d",
-      executorVariant: "low",
-      reviewerModel: "m/r",
-      reviewerVariant: "low",
-      fixModel: "m/rf",
-      fixVariant: "max",
-      prModel: "m/d",
-      prVariant: "low",
+    ).toMatchObject({
       phaseTimeoutSeconds: 1800,
       approvalGates: { post_architect: true, post_reviewer: false },
       autonomous: true,
       autonomyMerge: { configured: "auto", effective: "auto", auto: true },
     });
-    expect(configLayer({ models: { default: "", fix: "m/f", reviewer: "m/r" }, variants: {} })).toMatchObject({ fixModel: "m/f", reviewerModel: "m/r" });
-    expect(configLayer({ models: { default: "", reviewer: "m/r" }, variants: {} })).toMatchObject({ fixModel: "m/r" });
-    expect(configOptionLayer("build", { models: { default: "m/d" }, variants: {} })).toMatchObject({ prModel: "m/d" });
   });
 
   it("matches workflows/build.yaml: phases, prompts, models, timeouts, rules, gates, loop, messages, checklist, policy and routing", () => {
@@ -449,15 +432,10 @@ describe("build port: config and parity", () => {
     ]);
     expect(yaml.phases.some((p) => p.depends_on?.length || p.trigger_rule)).toBe(false);
     expect(yaml.status_checklist).toBe(true);
-    expect(definition.checklist?.steps).toEqual(stepsFromPhases(yaml).map(({ key, label }) => ({ key, label })));
     const [, guardrails, gate, architect, executor, reviewer, pr] = yaml.phases;
     expect([guardrails, architect, executor, reviewer, pr].map((p) => p!.prompt)).toEqual(
       ["guardrails", "architect", "executor", "reviewer", "pr"].map((p) => `prompts/${p}.md`),
     );
-    for (const p of [guardrails, architect, executor, reviewer, pr]) {
-      expect(p!.model).toBe(`{{models.${p!.name}}}`);
-      expect(p!.variant).toBe(`{{variants.${p!.name}}}`);
-    }
     expect(executor!.skill).toBe("building");
     expect(reviewer!.skills).toEqual(["code-review", "building"]);
     for (const p of [guardrails, gate, executor, reviewer]) expect(p!.timeout_seconds).toEqual({ from: "gate.phaseTimeoutSeconds" });
@@ -476,17 +454,9 @@ describe("build port: config and parity", () => {
       });
     }
     expect(gate!.on_output!.contains_READY).toEqual({ action: "continue" });
-    // Messages.
-    expect(guardrails!.messages).toEqual({ on_success: GUARDRAILS_MESSAGES.onSuccess, on_blocked: GUARDRAILS_MESSAGES.onBlocked });
-    expect(gate!.messages).toEqual({
-      on_start: GATE_MESSAGES.onStart,
-      on_skipped_done: GATE_MESSAGES.onSkippedDone,
-      on_success: GATE_MESSAGES.onSuccess,
-      on_blocked: GATE_MESSAGES.onBlocked,
-    });
-    expect(architect!.messages).toEqual({ on_success: ARCHITECT_MESSAGES.onSuccess });
-    expect(executor!.messages).toEqual({ on_start: EXECUTOR_MESSAGES.onStart, on_skipped_done: EXECUTOR_MESSAGES.onSkippedDone, on_success: EXECUTOR_MESSAGES.onSuccess });
-    expect(pr!.messages).toEqual({ on_start: PR_MESSAGES.onStart });
+    // Messages beyond the shared four (the helper below checks those).
+    expect(guardrails!.messages?.on_blocked).toBe(GUARDRAILS_MESSAGES.onBlocked);
+    expect(gate!.messages?.on_blocked).toBe(GATE_MESSAGES.onBlocked);
     // Gates.
     expect([architect!.approval_gate, architect!.approval_artifact, architect!.approval_gate_message]).toEqual(["post_architect", "architect-plan.md", ARCHITECT_GATE_MESSAGE]);
     // The loop.
@@ -513,17 +483,15 @@ describe("build port: config and parity", () => {
     });
     expect(pr!.on_success).toEqual({ set_phase: "complete" });
     expect(yaml.final_message).toBeUndefined();
-    // Policy.
-    expect(definition.policy).toEqual({
-      gitAccess: yaml.git_access,
-      workspace: yaml.workspace,
-      prepopulateSynthBranch: yaml.prepopulate_synth_branch,
-      enrichIssueThread: ISSUE_THREAD_WORKFLOWS.has("build"),
+    expectYamlParity("build", {
+      definition,
+      configLayer,
+      models: [
+        ...["guardrails", "architect", "executor", "reviewer", "pr"].map((phase) => ({ phase, model: `${phase}Model`, variant: `${phase}Variant` })),
+        { phase: "reviewer", model: "fixModel", variant: "fixVariant", loopFix: true },
+      ],
+      messages: { guardrails: GUARDRAILS_MESSAGES, guardrails_gate: GATE_MESSAGES, architect: ARCHITECT_MESSAGES, executor: EXECUTOR_MESSAGES, pr: PR_MESSAGES },
+      loops: { reviewer: options.parse({}).maxCycles },
     });
-    expect(yaml.prepopulate_pr_head_ref ?? false).toBe(false);
-    expect(yaml.pr_scoped ?? false).toBe(false);
-    // Routing, verbatim.
-    expect(definition.classification).toEqual(yaml.classification);
-    expect(definition.chat).toEqual(yaml.chat);
   });
 });

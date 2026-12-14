@@ -17,8 +17,8 @@ import {
   FAILURE_NOTE,
   parseAssessment,
 } from "#src/workflows/durable/workflows/dependabot-pr-merge.js";
-import { configOptionLayer } from "#src/workflows/durable/workflows/index.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { expectYamlParity } from "../support/yaml-parity.js";
 
 /** What dispatch puts in the run input: the context plus the snapshot's projection. */
 const vars = {
@@ -138,34 +138,19 @@ describe("dependabot-pr-merge port: parse", () => {
 });
 
 describe("dependabot-pr-merge port: config and parity", () => {
-  it("reads models.review, then models.assess, then the default; variants.assess, then the default", () => {
-    expect(configLayer({ models: { default: "m/d", review: "m/r", assess: "m/a" }, variants: { assess: "high", default: "low" } })).toEqual({
-      model: "m/r",
-      variant: "high",
-    });
-    expect(configLayer({ models: { default: "m/d", assess: "m/a" }, variants: {} })).toEqual({ model: "m/a", variant: "" });
-    expect(configOptionLayer("dependabot-pr-merge", { models: { default: "m/d" }, variants: { default: "low" } })).toEqual({
-      model: "m/d",
-      variant: "low",
-    });
-  });
-
   it("matches workflows/dependabot-pr-merge.yaml", () => {
     const yaml = getWorkflow("dependabot-pr-merge");
     expect(yaml.phases.map((p) => [p.name, p.type ?? "agent"])).toEqual([["assess", "agent"]]);
     const [phase] = yaml.phases;
     expect(phase.prompt).toBe("prompts/dependabot-pr-merge.md");
     expect(phase.skills ?? [phase.skill]).toEqual(["code-review", "dependency-impact"]);
-    expect(phase.model).toBe("{{models.review}}");
-    expect(phase.variant).toBeUndefined();
     expect(phase.on_output).toEqual({ requires_marker: "ASSESSMENT_COMPLETE" });
     expect(phase.messages).toEqual({ on_failure: FAILURE_NOTE });
-    expect(definition.policy).toEqual({
-      gitAccess: yaml.git_access,
-      workspace: yaml.workspace,
-      prScoped: yaml.pr_scoped,
+    expectYamlParity("dependabot-pr-merge", {
+      definition,
+      configLayer,
+      models: [{ phase: "assess", model: "model", variant: "variant" }],
+      messages: { assess: { onFailure: FAILURE_NOTE } },
     });
-    expect(definition.classification).toEqual(yaml.classification);
-    expect(definition.chat).toEqual(yaml.chat);
   });
 });

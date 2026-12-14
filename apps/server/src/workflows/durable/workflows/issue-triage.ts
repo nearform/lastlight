@@ -13,7 +13,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 
 export const options = z.object({
   /** The `triage` turn's model; empty = the executor's default (`models.default`). */
@@ -32,8 +32,8 @@ export type IssueTriageOptions = z.output<typeof options>;
  */
 export function configLayer(cfg: DurableConfigView): Partial<IssueTriageOptions> {
   return {
-    model: cfg.models.triage || cfg.models.default || "",
-    variant: cfg.variants.triage || cfg.variants.default || "",
+    model: modelFor(cfg, "triage", "triage"),
+    variant: variantFor(cfg, undefined, "triage"),
   };
 }
 

@@ -21,7 +21,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 import { phaseNote, postFinal, type PhaseMessages } from "../lib/phase-notes.js";
 import { sandboxAvailable } from "../lib/sandbox.js";
 
@@ -50,15 +50,15 @@ export type QaTestOptions = z.output<typeof options>;
  * default.
  */
 export function configLayer(cfg: DurableConfigView): Partial<QaTestOptions> {
-  const m = cfg.models;
-  const v = cfg.variants;
+  // Each call names the YAML phase's template key and phase name: the YAML
+  // engine's fallback chain (`modelFor` / `variantFor`, config-view.ts).
   return {
-    model: m["qa-test"] || m.qa_test || m.default || "",
-    variant: v["qa-test"] || v.qa_test || v.default || "",
-    browserModel: m["qa-test"] || m.qa_browser || m.default || "",
-    browserVariant: v["qa-test"] || v.qa_browser || v.default || "",
-    synthModel: m["qa-test"] || m.synthesize || m.default || "",
-    synthVariant: v["qa-test"] || v.synthesize || v.default || "",
+    model: modelFor(cfg, "qa-test", "qa_test"),
+    variant: variantFor(cfg, "qa-test", "qa_test"),
+    browserModel: modelFor(cfg, "qa-test", "qa_browser"),
+    browserVariant: variantFor(cfg, "qa-test", "qa_browser"),
+    synthModel: modelFor(cfg, "qa-test", "synthesize"),
+    synthVariant: variantFor(cfg, "qa-test", "synthesize"),
   };
 }
 

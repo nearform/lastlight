@@ -12,8 +12,8 @@ import { workflowTest, type WorkflowTestOptions } from "lastlight-workflow-engin
 import { getWorkflow } from "#src/workflows/loader.js";
 import * as issueComment from "#src/workflows/durable/workflows/issue-comment.js";
 import * as prComment from "#src/workflows/durable/workflows/pr-comment.js";
-import { configOptionLayer } from "#src/workflows/durable/workflows/index.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { expectYamlParity } from "../support/yaml-parity.js";
 
 const vars = { owner: "acme", repo: "widget", issueNumber: 42, commentBody: "@last-light why is login slow?", taskId: "widget-42-x" };
 const REPLY = "It's the session lookup — `src/auth.ts:42` queries without an index.";
@@ -106,25 +106,16 @@ describe.each([
     }
   });
 
-  it("reads models.comment, then the phase's own key, then the default, as {{models.comment}} does", () => {
-    expect(configLayer({ models: { default: "m/d", comment: "m/c", respond: "m/r" }, variants: { respond: "high" } })).toEqual({
-      model: "m/c",
-      variant: "high",
-    });
-    expect(configLayer({ models: { default: "m/d", respond: "m/r" }, variants: { default: "low" } })).toEqual({ model: "m/r", variant: "low" });
-    expect(configOptionLayer(name, { models: { default: "m/d" }, variants: {} })).toEqual({ model: "m/d", variant: "" });
-  });
-
-  it("matches workflows/" + name + ".yaml: one respond phase, its skill, token, model key and messages", () => {
+  it("matches workflows/" + name + ".yaml: one respond phase, its skill; routing, policy, messages and the model chain", () => {
     const yaml = getWorkflow(name);
     expect(yaml.phases.map((p) => p.name)).toEqual(["respond"]);
     expect(yaml.phases[0].skills ?? [yaml.phases[0].skill]).toEqual([name]);
-    expect(yaml.phases[0].model).toBe("{{models.comment}}");
-    expect(yaml.phases[0].variant).toBeUndefined();
     expect(yaml.phases[0].output_var).toBe("commentReply");
-    expect(yaml.phases[0].messages).toEqual({ on_success: "{{commentReply}}", on_failure: port.FAILURE_NOTE });
-    expect(definition.policy.gitAccess).toBe(yaml.git_access);
-    expect(definition.classification).toEqual(yaml.classification);
-    expect(definition.chat).toEqual(yaml.chat);
+    expectYamlParity(name, {
+      definition,
+      configLayer,
+      models: [{ phase: "respond", model: "model", variant: "variant" }],
+      messages: { respond: { onSuccess: "{{commentReply}}", onFailure: port.FAILURE_NOTE } },
+    });
   });
 });

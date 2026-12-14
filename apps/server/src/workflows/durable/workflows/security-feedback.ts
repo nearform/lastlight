@@ -12,7 +12,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 
 export const options = z.object({
   /** The `feedback` turn's model; empty = the executor's default. */
@@ -30,8 +30,8 @@ export type SecurityFeedbackOptions = z.output<typeof options>;
  */
 export function configLayer(cfg: DurableConfigView): Partial<SecurityFeedbackOptions> {
   return {
-    model: cfg.models.security || cfg.models.feedback || cfg.models.default || "",
-    variant: cfg.variants.feedback || cfg.variants.default || "",
+    model: modelFor(cfg, "security", "feedback"),
+    variant: variantFor(cfg, undefined, "feedback"),
   };
 }
 

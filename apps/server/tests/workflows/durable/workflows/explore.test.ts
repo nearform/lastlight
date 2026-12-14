@@ -10,11 +10,8 @@ import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
 import { workflowTest, type WorkflowTestOptions } from "lastlight-workflow-engine/durable/testing";
 import { getWorkflow } from "#src/workflows/loader.js";
-import { stepsFromPhases } from "#src/notify/model.js";
-import { ISSUE_THREAD_WORKFLOWS } from "#src/engine/issue-dispatch.js";
-import { configOptionLayer } from "#src/workflows/durable/workflows/index.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import type { PhaseMessages } from "#src/workflows/durable/lib/phase-notes.js";
+import { expectYamlParity } from "../support/yaml-parity.js";
 import {
   configLayer,
   definition,
@@ -262,7 +259,7 @@ describe("explore port: run", () => {
 });
 
 describe("explore port: config and parity", () => {
-  it("defaults every option; each phase reads its template key, then its phase name, then the default", () => {
+  it("defaults every option", () => {
     expect(options.parse({})).toEqual({
       model: "",
       variant: "",
@@ -273,32 +270,6 @@ describe("explore port: config and parity", () => {
       publishModel: "",
       publishVariant: "",
     });
-    expect(
-      configLayer({
-        models: { default: "m/d", explore: "m/e", architect: "m/a", executor: "m/x", read_context: "m/r", socratic: "m/s", synthesize: "m/y", publish: "m/p" },
-        variants: { default: "low", read_context: "high", socratic: "max" },
-      }),
-    ).toEqual({
-      model: "m/e",
-      variant: "high",
-      askModel: "m/e",
-      askVariant: "max",
-      synthModel: "m/a",
-      synthVariant: "low",
-      publishModel: "m/x",
-      publishVariant: "low",
-    });
-    expect(configLayer({ models: { default: "m/d", socratic: "m/s", publish: "m/p" }, variants: {} })).toEqual({
-      model: "m/d",
-      variant: "",
-      askModel: "m/s",
-      askVariant: "",
-      synthModel: "m/d",
-      synthVariant: "",
-      publishModel: "m/p",
-      publishVariant: "",
-    });
-    expect(configOptionLayer("explore", { models: { default: "m/d" }, variants: {} })).toMatchObject({ model: "m/d", publishModel: "m/d" });
   });
 
   it("matches workflows/explore.yaml: phases, loop, messages, checklist, policy and routing", () => {
@@ -312,16 +283,8 @@ describe("explore port: config and parity", () => {
     ]);
     expect(yaml.phases.some((p) => p.depends_on?.length || p.trigger_rule)).toBe(false);
     expect(yaml.status_checklist).toBe(true);
-    expect(definition.checklist?.steps).toEqual(stepsFromPhases(yaml).map(({ key, label }) => ({ key, label })));
     const [, read, ask, synth, publish] = yaml.phases;
     expect([read!.prompt, ask!.prompt, synth!.prompt, publish!.prompt]).toEqual(PROMPTS);
-    expect([read!.model, ask!.model, synth!.model, publish!.model]).toEqual([
-      "{{models.explore}}",
-      "{{models.explore}}",
-      "{{models.architect}}",
-      "{{models.executor}}",
-    ]);
-    for (const p of yaml.phases) expect(p.variant).toBeUndefined();
     expect([read, ask, synth, publish].map((p) => [p!.unrestricted_egress ?? false, p!.web_search ?? false])).toEqual([
       [true, true],
       [true, true],
@@ -344,21 +307,18 @@ describe("explore port: config and parity", () => {
       // The port passes no `previousOutput`; the prompts never read it.
       fresh_context: false,
     });
-    const msgs = (m: PhaseMessages) =>
-      Object.fromEntries(Object.entries({ on_start: m.onStart, on_success: m.onSuccess, on_failure: m.onFailure }).filter(([, v]) => v !== undefined));
-    expect(read!.messages).toEqual(msgs(READ_MESSAGES));
     expect(ask!.messages).toBeUndefined();
-    expect(synth!.messages).toEqual(msgs(SYNTH_MESSAGES));
-    expect(publish!.messages).toEqual(msgs(PUBLISH_MESSAGES));
-    expect(definition.policy).toEqual({
-      gitAccess: yaml.git_access,
-      workspace: yaml.workspace ?? "per-run",
-      enrichIssueThread: ISSUE_THREAD_WORKFLOWS.has("explore"),
+    expectYamlParity("explore", {
+      definition,
+      configLayer,
+      models: [
+        { phase: "read_context", model: "model", variant: "variant" },
+        { phase: "socratic", model: "askModel", variant: "askVariant" },
+        { phase: "synthesize", model: "synthModel", variant: "synthVariant" },
+        { phase: "publish", model: "publishModel", variant: "publishVariant" },
+      ],
+      messages: { read_context: READ_MESSAGES, synthesize: SYNTH_MESSAGES, publish: PUBLISH_MESSAGES },
+      loops: { socratic: MAX_ROUNDS },
     });
-    expect(yaml.prepopulate_synth_branch).toBeFalsy();
-    expect(yaml.prepopulate_pr_head_ref).toBeFalsy();
-    expect(yaml.pr_scoped).toBeFalsy();
-    expect(definition.classification).toEqual(yaml.classification);
-    expect(definition.chat).toEqual(yaml.chat);
   });
 });

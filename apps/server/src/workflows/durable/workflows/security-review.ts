@@ -12,7 +12,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 
 export const options = z.object({
   /** The `scan` turn's model; empty = the executor's default. */
@@ -29,8 +29,8 @@ export type SecurityReviewOptions = z.output<typeof options>;
  */
 export function configLayer(cfg: DurableConfigView): Partial<SecurityReviewOptions> {
   return {
-    model: cfg.models.security || cfg.models.scan || cfg.models.default || "",
-    variant: cfg.variants.security || cfg.variants.scan || cfg.variants.default || "",
+    model: modelFor(cfg, "security", "scan"),
+    variant: variantFor(cfg, "security", "scan"),
   };
 }
 

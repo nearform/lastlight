@@ -32,3 +32,31 @@ export interface DurableConfigView {
    */
   flakyPromoted?: boolean;
 }
+
+/**
+ * A phase's model as the YAML engine resolves it
+ * (`PhaseExecutor.resolveModelVariant`, `resolveModel`), the rule every port's
+ * `configLayer` applies:
+ *
+ *   `{{models.<template>}}` || models.<phase> || models.default
+ *     || (with a fallback task) models.<fallback> || ""
+ *
+ * `template` is the key the YAML's `model:` names (`undefined` when the phase
+ * declares none), `phase` the YAML phase name (the engine's task key), and
+ * `fallback` the second task the reviewer loop's fix turn passes
+ * (`<phase>_fix`, then `<phase>`). Empty = the executor's default.
+ */
+export function modelFor(cfg: Pick<DurableConfigView, "models">, template: string | undefined, phase: string, fallback?: string): string {
+  return yamlResolve(cfg.models, template, phase, fallback);
+}
+
+/** {@link modelFor} over `variants` (the YAML's `variant:`; most phases declare none, so `template` is `undefined`). */
+export function variantFor(cfg: Pick<DurableConfigView, "variants">, template: string | undefined, phase: string, fallback?: string): string {
+  return yamlResolve(cfg.variants, template, phase, fallback);
+}
+
+function yamlResolve(map: Record<string, string | undefined>, template: string | undefined, phase: string, fallback: string | undefined): string {
+  // `resolveModel(map, task)` is `map[task] || map.default`; the fallback's
+  // own default is the same `map.default`, already tried.
+  return (template ? map[template] : undefined) || map[phase] || map.default || (fallback ? map[fallback] : undefined) || "";
+}

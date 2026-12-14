@@ -51,7 +51,7 @@ import { z } from "zod";
 import { iterate } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import { parseDiagnosisMarker, parseFixOutcomeMarker, type DiagnosisMarker } from "../../../engine/fix-markers.js";
-import type { DurableConfigView } from "../workflows/config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "../workflows/config-view.js";
 import { phaseNote, type PhaseMessages } from "./phase-notes.js";
 
 /** The turn hook core wires (`services.ts`): the YAML `onPhaseEnd` marker/journal/gate harvest. */
@@ -93,13 +93,13 @@ export type FixOptions = z.output<typeof fixOptions>;
  * come from the run's effective `fix:` / `gate:` blocks.
  */
 export function fixConfigLayer(cfg: DurableConfigView): Partial<FixOptions> {
-  const m = cfg.models;
-  const v = cfg.variants;
+  // Each call names the YAML phase's template key and phase name: the YAML
+  // engine's fallback chain (`modelFor` / `variantFor`, config-view.ts).
   return {
-    diagnoseModel: m.diagnose || m.default || "",
-    diagnoseVariant: v.diagnose || v.default || "",
-    fixModel: m["pr-fix"] || m.fix || m.default || "",
-    fixVariant: v.fix || v.default || "",
+    diagnoseModel: modelFor(cfg, "diagnose", "diagnose"),
+    diagnoseVariant: variantFor(cfg, undefined, "diagnose"),
+    fixModel: modelFor(cfg, "pr-fix", "fix"),
+    fixVariant: variantFor(cfg, undefined, "fix"),
     ...(cfg.fix ? { maxIterations: cfg.fix.localIterations } : {}),
     ...(cfg.gate ? { gateTimeoutSeconds: cfg.gate.timeoutSeconds } : {}),
     skipFlaky: cfg.flakyPromoted !== true,
