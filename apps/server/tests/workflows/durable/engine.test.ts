@@ -181,6 +181,34 @@ for (const leg of LEGS) {
     );
 
     it(
+      "does not start a step body when the cancel lands during its renamed-step lookup",
+      async () => {
+        const db = await leg.open();
+        let bodyCalls = 0;
+        const engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+        engine.register("renamed", "1", async (step) =>
+          step.run("new-name", async () => ++bodyCalls, { kind: "step", renamedFrom: "old-name" }),
+        );
+        let runId = "";
+        // The lookup is the only await between the attempt starting and the
+        // body: cancel the run inside it.
+        const listSteps = engine.listSteps.bind(engine);
+        vi.spyOn(engine, "listSteps").mockImplementation(async (id) => {
+          await engine.cancel(runId);
+          return listSteps(id);
+        });
+        try {
+          runId = await engine.start("renamed", null);
+          expect((await settle(engine, runId)).status).toBe("cancelled");
+          expect(bodyCalls).toBe(0);
+        } finally {
+          await engine.stop();
+        }
+      },
+      DB_CASE_TIMEOUT_MS,
+    );
+
+    it(
       "settles a cancelled step that ignores its signal, without waiting for the body",
       async () => {
         const db = await leg.open();

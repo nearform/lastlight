@@ -371,6 +371,9 @@ export class OpenWorkflowEngine {
             const prior = recordedOutput(await history, opts.renamedFrom);
             if (prior) return prior.output as T;
           }
+          // Checked before the body starts: a run cancelled between steps (or
+          // during the history read above) must not begin a new side effect.
+          if (signal.aborted) throw signal.reason as Error;
           return raceAbort(fn({ signal }), signal);
         }),
       waitForSignal: <T>(name: string, signalName: string, timeout?: string) =>
