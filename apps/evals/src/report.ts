@@ -115,6 +115,8 @@ export interface RunProvenance {
   datasets?: string;
   /** `--sandbox` backend (`none` | `gondolin`). */
   sandbox?: string;
+  /** `--engine`: the workflow engine the cases ran on (`durable` | `yaml`). Absent ⇒ a run from before the durable engine, i.e. `yaml`. */
+  engine?: string;
   /** The F-beta β the pr-review judge actually used. */
   fBeta?: number;
   /** `--judge-with-diff`. */
