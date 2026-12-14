@@ -9,7 +9,7 @@ vi.mock("#src/logging/logger.js", () => {
 
 import { JiraWebhookConnector, verifyJiraSignature } from "#src/connectors/jira/connector.js";
 import type { JiraConfig } from "#src/config/config.js";
-import type { JiraClient, JiraIssue } from "#src/engine/jira/client.js";
+import { JiraApiError, type JiraClient, type JiraIssue } from "#src/engine/jira/client.js";
 import type { EventEnvelope } from "#src/connectors/types.js";
 import { ALICE, BOT, commentCreated } from "./fixtures.js";
 import { JiraHealth } from "#src/engine/jira/health.js";
@@ -78,6 +78,7 @@ describe("JiraWebhookConnector", () => {
       botName: "last-light",
       honoApp: app,
       health,
+      retryDelaysMs: [0, 0],
     });
     connector.on("event", (e: EventEnvelope) => events.push(e));
   });
@@ -155,11 +156,32 @@ describe("JiraWebhookConnector", () => {
     await vi.waitFor(() => expect(events).toHaveLength(1));
   });
 
-  it("drops the event when the ticket can't be read", async () => {
-    client.getIssue.mockRejectedValueOnce(new Error("timeout"));
+  it("retries a ticket read that failed transiently, and handles the event", async () => {
+    // Jira already has its 200 and won't redeliver, so one blip mustn't lose the mention.
+    client.getIssue.mockRejectedValueOnce(new JiraApiError("Jira 503", 503, ""));
+    await post(mention());
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(client.getIssue).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops the event without retrying when the read can't succeed (a 4xx)", async () => {
+    client.getIssue.mockRejectedValueOnce(new JiraApiError("Jira 404", 404, ""));
     await post(mention());
     await vi.waitFor(() => expect(client.getIssue).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 10));
     expect(events).toHaveLength(0);
+    expect(client.getIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the event after three failed attempts, and still handles a redelivery of it", async () => {
+    client.getIssue.mockRejectedValue(new Error("fetch failed"));
+    await post(mention());
+    await vi.waitFor(() => expect(client.getIssue).toHaveBeenCalledTimes(3));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(events).toHaveLength(0);
+    // The same delivery id again: not taken for a duplicate, since it was never handled.
+    client.getIssue.mockResolvedValue(issue);
+    await post(mention());
+    await vi.waitFor(() => expect(events).toHaveLength(1));
   });
 });
