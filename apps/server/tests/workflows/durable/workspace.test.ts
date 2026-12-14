@@ -172,5 +172,30 @@ describe("runWorkspace", () => {
     expect(await ws.latest()).not.toBe(first);
     expect(parks).toEqual(["gate", "gate2", "nap", "nap2"]);
   });
+
+  it("parkCheckpoints checkpoints at the start of a gate step's body, before it can flip the row", async () => {
+    const store = new MemoryBlobStore();
+    const ws = runWorkspace({ store, runId: "wr-1", log: noopLog });
+    const order: string[] = [];
+    const inner: DurableStep = {
+      run: (_n, fn) => fn({ signal: new AbortController().signal }),
+      waitForSignal: async () => null,
+      sleep: async () => {},
+    };
+    const step = parkCheckpoints(ws)(inner);
+    const work = preClone("work");
+    await ws.afterProvision({ hostAgentCwd: work, backend: "docker" });
+    // A non-gate step does not checkpoint.
+    await step.run("x", async () => order.push("x"), { kind: "step" });
+    expect(await ws.latest()).toBeNull();
+    await step.run(
+      "approval:plan:request",
+      async () => {
+        order.push((await ws.latest()) ? "request after checkpoint" : "request before checkpoint");
+      },
+      { kind: "gate" },
+    );
+    expect(order).toEqual(["x", "request after checkpoint"]);
+  });
 });
 

@@ -1,8 +1,9 @@
 /**
  * The run lifecycle bridge (#435 Phase 1 PR 3, slice 4a): the real admission
- * controller, the real state store and the OpenWorkflow adapter (SQLite leg),
+ * controller, the real state store and the OpenWorkflow adapter,
  * driven through a queue, an approval gate, a capacity park, completion, a
- * rejection and a cancel. The engine is driven by `tick()`.
+ * rejection and a cancel, on every database leg (SQLite, PGlite, and real
+ * Postgres with PG_INTEGRATION=1). The engine is driven by `tick()`.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -17,7 +18,7 @@ import { createWorkflowServices } from "#src/workflows/durable/services.js";
 import { sweepRetiredVersions } from "#src/workflows/durable/retired-versions.js";
 import { durableRunPoster } from "#src/workflows/durable/notify.js";
 import { installWebhookObservers } from "#src/notify/webhook/emitter.js";
-import { makeTestDb } from "../../helpers/state-db.js";
+import { LEGS } from "./support/legs.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { sql } from "drizzle-orm";
 import { run as runSql } from "#src/state/dialect.js";
@@ -57,43 +58,7 @@ const posted: string[] = [];
 /** Drop the runtime's end-of-execution callbacks, as a crash would. */
 let dropSettle = false;
 
-beforeEach(async () => {
-  registerRunEngine(DURABLE_ENGINE);
-  db = await makeTestDb();
-  engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
-  const runtime: DurableRuntime = new DurableRuntime(
-    engine,
-    (def, run) => ({
-      ...createWorkflowServices(
-        { def, config: { sandbox: "none" }, assets: { loadPromptTemplate: () => "go", resolveSkillPaths: () => [] }, agent, store: db },
-        run,
-      ),
-      ...bridge.services(),
-    }),
-    { store: db, onExecutionEnd: (e) => (dropSettle ? undefined : bridge.onExecutionEnd(e)) },
-  );
-  runtime.register(gated);
-  blobs = new MemoryBlobStore();
-  bridge = new DurableBridge(db, runtime, { blobs });
-  admission = createAdmissionController({
-    db,
-    resumeOpts: {} as never,
-    maxWorkflows: 2,
-    maxQueueWaitMs: 3_600_000,
-    durable: { engine: DURABLE_ENGINE, dispatch: (run) => bridge.dispatch(run) },
-  });
-  bridge.kick = () => admission.admitNext();
-  bridge.post = async (_run, message) => void posted.push(message);
-  posted.length = 0;
-  dropSettle = false;
-});
 
-afterEach(async () => {
-  await bridge.settled();
-  await engine.stop();
-  await db.close();
-  resetRunEnginesForTest();
-});
 
 /** Tick the engine and let the bridge settle until `done` holds. */
 async function drive(done: () => Promise<boolean>, what: string): Promise<void> {
@@ -121,7 +86,45 @@ async function enqueue(id: string, label?: string) {
   });
 }
 
-describe("DurableBridge", () => {
+for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
+  beforeEach(async () => {
+    registerRunEngine(DURABLE_ENGINE);
+    db = await leg.open();
+    engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+    const runtime: DurableRuntime = new DurableRuntime(
+      engine,
+      (def, run) => ({
+        ...createWorkflowServices(
+          { def, config: { sandbox: "none" }, assets: { loadPromptTemplate: () => "go", resolveSkillPaths: () => [] }, agent, store: db },
+          run,
+        ),
+        ...bridge.services(),
+      }),
+      { store: db, onExecutionEnd: (e) => (dropSettle ? undefined : bridge.onExecutionEnd(e)) },
+    );
+    runtime.register(gated);
+    blobs = new MemoryBlobStore();
+    bridge = new DurableBridge(db, runtime, { blobs });
+    admission = createAdmissionController({
+      db,
+      resumeOpts: {} as never,
+      maxWorkflows: 2,
+      maxQueueWaitMs: 3_600_000,
+      durable: { engine: DURABLE_ENGINE, dispatch: (run) => bridge.dispatch(run) },
+    });
+    bridge.kick = () => admission.admitNext();
+    bridge.post = async (_run, message) => void posted.push(message);
+    posted.length = 0;
+    dropSettle = false;
+  });
+
+  afterEach(async () => {
+    await bridge.settled();
+    await engine.stop();
+    if (leg.name === "sqlite") await db.close();
+    resetRunEnginesForTest();
+  });
+
   it("queues, admits, parks at a gate, resumes on approval, parks for capacity, and succeeds", async () => {
     await enqueue("wr-1", "L");
     await drive(async () => !!(await db.runs.getRun("wr-1"))?.durableRunId, "admission to start the engine run");

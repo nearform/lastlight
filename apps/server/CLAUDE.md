@@ -335,7 +335,11 @@ src/
                         reconciler, gate timeout, retention),
                         retired-versions.ts (fail runs of unregistered
                         workflow versions, before the worker starts),
-                        notify.ts (a run's messages, from its row).
+                        notify.ts (a run's messages, from its row),
+                        boot.ts (`bootDurable`: all of the above built
+                        when `durable.enabled`; startServer's wiring:
+                        dispatch's durable branch, admission, the
+                        approval responders, worker start/stop).
     handlers/           App-registered phase types, injected on
                         `EnginePorts.handlers` so the runtime-agnostic
                         engine needs no knowledge of GitHub or sandboxes:

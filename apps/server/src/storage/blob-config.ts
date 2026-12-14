@@ -10,6 +10,7 @@
  *     s3: { bucket, region, endpoint, prefix, forcePathStyle }
  *   retentionDays: 90
  *   gateTimeoutHours: null    # a durable approval gate left pending this long is rejected
+ *   enabled: false            # run the durable-workflow runtime (#435; off until the cut-over)
  * ```
  *
  * S3 credentials are NOT config: they are env-only (`s3-blob-store.ts`), so
@@ -39,6 +40,12 @@ export interface DurableConfig {
    * a YAML gate never expires.
    */
   gateTimeoutHours: number | null;
+  /**
+   * Boot the durable-workflow runtime (#435): the engine worker, admission's
+   * durable branch, the bridge's sweeps. Off by default until the cut-over;
+   * with no durable workflow registered it runs nothing even when on.
+   */
+  enabled: boolean;
 }
 
 export const DEFAULT_RETENTION_DAYS = 90;
@@ -67,7 +74,9 @@ export function normalizeDurableConfig(raw: unknown): DurableConfig {
   if (gateRaw !== null && (typeof gateRaw !== "number" || !(gateRaw > 0))) {
     throw new Error("durable.gateTimeoutHours must be a positive number of hours, or null");
   }
-  const common = { retentionDays: retentionRaw, gateTimeoutHours: gateRaw };
+  const enabledRaw = durable.enabled ?? false;
+  if (typeof enabledRaw !== "boolean") throw new Error("durable.enabled must be true or false");
+  const common = { retentionDays: retentionRaw, gateTimeoutHours: gateRaw, enabled: enabledRaw };
 
   if (adapter === "local") {
     const local = isObj(store.local) ? store.local : {};

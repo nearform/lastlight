@@ -128,8 +128,9 @@ export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPo
 
 /**
  * Checkpoint at every park point (decision 17): before the run parks on a
- * signal or a sleep, snapshot the workspace if a step used it since the last
- * checkpoint. A park is where a run may sit for days and its workspace get
+ * signal or a sleep, and at the start of a gate step (which is what moves the
+ * row to `paused` / `queued`), snapshot the workspace if a step used it since
+ * the last checkpoint. A park is where a run may sit for days and its workspace get
  * reaped. Only `dirty` work is saved, and replay never provisions, so a
  * re-executed park that was already passed does not checkpoint again.
  */
@@ -138,7 +139,21 @@ export function parkCheckpoints(ws: RunWorkspace): StepMiddleware {
     if (ws.dirty()) await ws.checkpoint();
   };
   return (next) => ({
-    run: (name, fn, opts) => next.run(name, fn, opts),
+    // A gate's steps (the approval request, the admit check) run BEFORE its
+    // park and are what flip the row (`paused` / `queued`): checkpoint at the
+    // start of their body, so a run is never seen parked ahead of its
+    // checkpoint. Inside the body = first execution only.
+    run: (name, fn, opts) =>
+      opts.kind === "gate"
+        ? next.run(
+            name,
+            async (env) => {
+              await before();
+              return fn(env);
+            },
+            opts,
+          )
+        : next.run(name, fn, opts),
     waitForSignal: async (name, signal, timeout) => {
       await before();
       return next.waitForSignal(name, signal, timeout);

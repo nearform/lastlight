@@ -47,6 +47,7 @@ import {
 import { startServer, type ServerHandle } from "#src/server.js";
 import type { StateDb, WorkflowRun } from "#src/state/db.js";
 import { resetRuntimeConfigForTests } from "#src/config/config.js";
+import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const HISTORIES_DIR = join(HERE, "histories");
@@ -92,6 +93,10 @@ export interface HarnessOptions {
   /** Extra overlay `config.yaml`, deep-merged by the server's own loader over the harness base. */
   config?: Record<string, unknown>;
   helperLlm?: HelperLlmResponder;
+  /** Durable workflows to register (#435); pair with `config: { durable: { enabled: true } }`. */
+  durableWorkflows?: readonly WorkflowDefinition[];
+  /** Extra overlay files (e.g. `workflows/prompts/x.md`), relative to the overlay root. */
+  overlayFiles?: Record<string, string>;
 }
 
 export interface TraceRun {
@@ -162,6 +167,8 @@ export interface Harness {
 }
 
 export interface AdminClient {
+  /** `POST /api/run` (the CLI's `lastlight run`), authenticated like the dashboard. */
+  run: (workflow: string, context: Record<string, unknown>) => Promise<unknown>;
   approvals: () => Promise<Array<{ id: string; gate: string; status: string; workflowRunId: string }>>;
   respond: (
     approvalId: string,
@@ -328,6 +335,10 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     cleanup: { sandbox: { enabled: false } },
   };
   writeFileSync(join(overlayDir, "config.yaml"), toYaml(deepMerge(baseConfig, opts.config ?? {})));
+  for (const [path, content] of Object.entries(opts.overlayFiles ?? {})) {
+    mkdirSync(dirname(join(overlayDir, path)), { recursive: true });
+    writeFileSync(join(overlayDir, path), content);
+  }
 
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
@@ -357,6 +368,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
       port: 0,
       hostname: "127.0.0.1",
       testing: { githubApiBaseUrl: github.url, skipOrphanedSandboxCleanup: true },
+      ...(opts.durableWorkflows ? { durableWorkflows: opts.durableWorkflows } : {}),
     });
   };
   let server = await boot();
@@ -447,6 +459,16 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     return text ? JSON.parse(text) : undefined;
   };
   const admin: AdminClient = {
+    run: async (workflow, context) => {
+      await adminFetch("/approvals"); // logs in
+      const res = await fetch(`${base()}/api/run`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ workflow, context }),
+      });
+      if (!res.ok) throw new Error(`POST /api/run → ${res.status}: ${await res.text()}`);
+      return res.json();
+    },
     approvals: async () => {
       const out = (await adminFetch("/approvals")) as unknown;
       const list = Array.isArray(out) ? out : ((out as { approvals?: unknown[] })?.approvals ?? []);

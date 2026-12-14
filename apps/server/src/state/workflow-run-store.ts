@@ -78,6 +78,12 @@ export function registerRunEngine(engine: string): void {
   if (!knownEngines.includes(engine)) knownEngines.push(engine);
 }
 
+/** Forget one engine: its runtime shut down (an in-process restart). */
+export function unregisterRunEngine(engine: string): void {
+  const i = knownEngines.indexOf(engine);
+  if (i >= 0) knownEngines.splice(i, 1);
+}
+
 /** Tests only: forget every registered engine. */
 export function resetRunEnginesForTest(): void {
   knownEngines.length = 0;
