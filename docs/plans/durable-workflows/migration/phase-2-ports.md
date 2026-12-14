@@ -71,7 +71,7 @@ Local branch `feat/durable-phase-2` (worktree `.claude/worktrees/durable-runtime
 
 ### Next session (handoff, 2026-12-14)
 
-State: `feat/durable-phase-2` = `d3a391b4` (plan) + `368f2682` (slice 1) + `ddb9fe96` (slice 2) + `6bb66270` (handoff) + `8e1cf6c0` (slice 3) + `24b9f791` (slice 4) + the slice 5 commit, unpushed, gate and e2e green. The clean eight are all ported. The branch has no upstream. Slices stay local until the user asks to push.
+State: `feat/durable-phase-2` = `d3a391b4` (plan) + `368f2682` (slice 1) + `ddb9fe96` (slice 2) + `6bb66270` (handoff) + `8e1cf6c0` (slice 3) + `24b9f791` (slice 4) + `0378acc0` (slice 5) + this handoff update, unpushed, gate and e2e green. The clean eight are all ported. The branch has no upstream. Slices stay local until the user asks to push.
 
 **Order:**
 
