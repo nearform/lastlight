@@ -1144,7 +1144,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
     const delivery = buildRunDelivery(
       { github, slackConnector, db, sessionManager, feedbackEnabled: config.feedback.enabled },
-      { workflowName, owner, repo, issueNumber, triggerId: slackTriggerId, channelId, threadId },
+      // `prNumber` too: a PR-only dispatch posts on the PR, as the run row
+      // (`issueNumber ?? prNumber`) and the durable branch already key it.
+      { workflowName, owner, repo, issueNumber, prNumber, triggerId: slackTriggerId, channelId, threadId },
     );
 
     const callbacks: RunnerCallbacks = {

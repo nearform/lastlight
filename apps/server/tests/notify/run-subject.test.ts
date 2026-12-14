@@ -22,6 +22,12 @@ describe("runSubject — what the context identifies", () => {
     });
   });
 
+  it("a PR dispatched by its PR number alone (a PR is its own issue number)", () => {
+    expect(runSubject({ ...NONE, prNumber: 8 }).github).toEqual({ owner: "acme", repo: "widgets", number: 8 });
+    expect(runSubject({ ...NONE, issueNumber: 42, prNumber: 8 }).github?.number).toBe(42);
+    expect(runSubject({ ...NONE, prNumber: "8" }).github).toBeUndefined();
+  });
+
   it("keeps a number of 0 as given (the resolver decides what it's good for)", () => {
     expect(runSubject({ ...NONE, issueNumber: 0 }).github?.number).toBe(0);
   });

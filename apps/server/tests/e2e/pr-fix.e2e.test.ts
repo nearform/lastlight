@@ -6,10 +6,11 @@
  * `pr-fix`, on a red PR whose `multiply` adds:
  *  1. Another PR-scoped run (a paused `pr-review`) holds the PR's run lock:
  *     the dispatch is dropped, no run.
- *  2. Lock released: `diagnose` reproduces the failure and writes a journal
- *     note; `fix` round 1 fixes the code, writes its push gate and publishes
- *     with `github_publish`, so `node --test` passes on the PR branch. The
- *     round reports `outcome=pushed`, so `until` ends the loop before the gate
+ *  2. Lock released, dispatched by `prNumber` alone as the failed-checks route
+ *     sends it (the status checklist still lands on the PR, on both engines):
+ *     `diagnose` reproduces the failure and writes a journal note; `fix`
+ *     round 1 fixes the code, writes its push gate and publishes with
+ *     `github_publish`, so `node --test` passes on the PR branch. The round reports `outcome=pushed`, so `until` ends the loop before the gate
  *     runs. The harvest drains the note and records the gate on the run row
  *     (`scratch.fixMarkers`), where the next dispatch reads them.
  *
@@ -152,13 +153,13 @@ for (const twin of twins("pr-fix", prFixDefinition)) {
         context: {},
         startedAt: new Date().toISOString(),
       });
-      expect(await dispatchAndDecide(h, "pr-fix", { prNumber: PR, issueNumber: PR })).toBe("skip");
+      expect(await dispatchAndDecide(h, "pr-fix", { prNumber: PR })).toBe("skip");
       expect((await h.runs()).filter((r) => r.workflowName === "pr-fix")).toEqual([]);
     });
 
     it("diagnoses, fixes and pushes in round 1: the PR branch goes green, the journal note recorded", async () => {
       await h.db.runs.finishRun(lockId, "cancelled");
-      expect(await dispatchAndDecide(h, "pr-fix", { prNumber: PR, issueNumber: PR })).toBe("run");
+      expect(await dispatchAndDecide(h, "pr-fix", { prNumber: PR })).toBe("run");
       const run = await h.waitForRun(finished("pr-fix"), { label: "pr-fix to finish", timeoutMs: 180_000 });
       expect(run.status, JSON.stringify(run.context)).toBe("succeeded");
       expect(run.engine ?? "yaml").toBe(twin.engine);
@@ -169,6 +170,13 @@ for (const twin of twins("pr-fix", prFixDefinition)) {
       expect(tip).not.toBe(head);
       expect(h.git(["--git-dir", h.remoteDir, "log", "-1", "--format=%s", tip])).toBe("fix: multiply returns the product");
       expect(h.git(["--git-dir", h.remoteDir, "show", `${tip}:src/math.js`])).toContain("return a * b;");
+
+      // Dispatched by `prNumber` alone, as the failed-checks route sends it: the
+      // checklist still lands on the PR (a PR is its own issue number).
+      const checklist = h.github.commentsOn(PR);
+      expect(checklist).toHaveLength(1);
+      expect(checklist[0]).toContain("### 🤖 pr-fix for #8");
+      expect(checklist[0]).toContain("- ✅ **Fix** — **Fix pushed** to `feature/multiply`.");
 
       // The harvest: markers, the drained journal note and the push gate, on the row.
       const markers = readHarvestedMarkers(run)!;
@@ -256,7 +264,7 @@ for (const twin of twins("dependabot-ci-fix", ciFixDefinition)) {
     });
 
     it("skips diagnose, drives the bot instead of pushing, and says no fix was pushed", async () => {
-      expect(await dispatchAndDecide(h, "dependabot-ci-fix", { prNumber: BOT_PR, issueNumber: BOT_PR, reason: "behind" })).toBe("run");
+      expect(await dispatchAndDecide(h, "dependabot-ci-fix", { prNumber: BOT_PR, reason: "behind" })).toBe("run");
       const run = await h.waitForRun(finished("dependabot-ci-fix"), { label: "dependabot-ci-fix to finish", timeoutMs: 180_000 });
       expect(run.status, JSON.stringify(run.context)).toBe("succeeded");
       expect(run.engine ?? "yaml").toBe(twin.engine);
