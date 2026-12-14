@@ -340,6 +340,10 @@ src/
                         (`provision` / `stageSkills` / `runAgent` / `runCommand`
                         / `dispose`). The orchestrator (engine/executors) drives
                         them. See CONTEXT.md → "Sandbox execution".
+    abort.ts            Stopping a turn or command early (#435): the
+                        `signal` each adapter wires into its own timeout's
+                        kill path, `SandboxAbortedError`, exit 130. Only the
+                        durable runtime sets a signal.
     docker.ts           Docker container driver (`docker run` / `exec`) the
                         DockerSandbox adapter wraps.
     smol.ts             smolvm micro-VM driver the SmolSandbox adapter wraps.

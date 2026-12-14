@@ -13,6 +13,7 @@ import {
   serviceContainerName,
   SERVICE_LABEL_SELECTOR,
 } from "./service-containers-docker.js";
+import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
 
 const execFileAsync = promisify(execFileCb);
 const log = logger("sandbox");
@@ -377,10 +378,13 @@ export class DockerSandbox {
       skillDirs?: string[];
       /** Called for each newline-terminated stdout line as it arrives. */
       onLine?: (line: string) => void;
+      /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
+      signal?: AbortSignal;
     },
   ): Promise<void> {
     const info = this.activeContainers.get(taskId);
     if (!info) throw new Error(`No sandbox for task ${taskId}`);
+    if (opts.signal?.aborted) throw new SandboxAbortedError("sandbox agent", opts.signal.reason);
 
     const model = opts?.model || "anthropic/claude-sonnet-5-5";
     const timeout = requirePositiveSeconds(opts.timeoutSeconds, "timeoutSeconds");
@@ -503,6 +507,11 @@ export class DockerSandbox {
         child.kill("SIGKILL");
         reject(new Error(`Sandbox agent timed out after ${timeout}s`));
       }, timeout * 1000);
+      const detachAbort = whenAborted(opts.signal, () => {
+        clearTimeout(timer);
+        child.kill("SIGKILL");
+        reject(new SandboxAbortedError("sandbox agent", opts.signal?.reason));
+      });
 
       child.stdout.setEncoding("utf-8");
       child.stdout.on("data", (chunk: string) => {
@@ -530,11 +539,13 @@ export class DockerSandbox {
 
       child.on("error", (err) => {
         clearTimeout(timer);
+        detachAbort();
         reject(new Error(`Sandbox agent spawn failed: ${err.message}`));
       });
 
       child.on("close", (code) => {
         clearTimeout(timer);
+        detachAbort();
         // Flush any trailing partial line
         if (buf.length > 0 && opts?.onLine) {
           try { opts.onLine(buf); } catch { /* ignore */ }
@@ -656,6 +667,8 @@ export class DockerSandbox {
       timeoutSeconds: number;
       /** Called for each newline-terminated stdout line as it arrives. */
       onLine?: (line: string) => void;
+      /** Kills the command like its timeout does; it then exits `ABORTED_EXIT_CODE`. */
+      signal?: AbortSignal;
     },
   ): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }> {
     const info = this.activeContainers.get(taskId);
@@ -695,11 +708,16 @@ export class DockerSandbox {
       let stderrTail = "";
       let buf = "";
       let timedOut = false;
+      let aborted = false;
 
       const timer = setTimeout(() => {
         timedOut = true;
         child.kill("SIGKILL");
       }, timeout * 1000);
+      const detachAbort = whenAborted(opts.signal, () => {
+        aborted = true;
+        child.kill("SIGKILL");
+      });
 
       child.stdout.setEncoding("utf-8");
       child.stdout.on("data", (chunk: string) => {
@@ -725,16 +743,18 @@ export class DockerSandbox {
 
       child.on("error", (err) => {
         clearTimeout(timer);
+        detachAbort();
         reject(new Error(`Sandbox command spawn failed: ${err.message}`));
       });
 
       child.on("close", (code) => {
         clearTimeout(timer);
+        detachAbort();
         if (buf.length > 0 && opts?.onLine) {
           try { opts.onLine(buf); } catch { /* ignore */ }
         }
         resolvePromise({
-          exitCode: timedOut ? 124 : (code ?? 1),
+          exitCode: aborted ? ABORTED_EXIT_CODE : timedOut ? 124 : (code ?? 1),
           stdout: stdoutTail,
           stderr: stderrTail,
           timedOut,

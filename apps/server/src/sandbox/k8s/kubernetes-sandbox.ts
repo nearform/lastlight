@@ -45,6 +45,7 @@ import {
 import { QuotaExceededError, isQuotaExceeded, quotaMessage } from "./quota.js";
 import { WorkspaceProvisioner, type Provisioned } from "./workspace-provisioner.js";
 import { RunSecrets, type RunSecretsResult } from "./run-secrets.js";
+import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "../abort.js";
 import { AGENTIC_PROFILES, type AgentContextSink } from "../../engine/github/profiles.js";
 
 /** Valid `--thinking` reasoning-effort levels. Mirrors the docker backend's
@@ -331,7 +332,8 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
     // `dispose`; `runAgent` has no further use for them (the orchestrator
     // reconstructs the result from the streamed events), so the return is
     // ignored here — unlike `runCommand`, which threads them into its poll.
-    await this.runPod({
+    await this.abortable(opts.signal, "kubernetes agent", () => this.runPod({
+      signal: opts.signal,
       taskId,
       command: [
         "sh",
@@ -351,7 +353,7 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       onLine: parseLine(onEvent),
       promptText: prompt,
       timeoutSeconds: opts.timeoutSeconds,
-    });
+    }));
     return undefined; // orchestrator reconstructs the result from the streamed events
   }
 
@@ -389,18 +391,45 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
     // The command runs as `$1` of a wrapper so the pod can print its cgroup
     // reading after it — bound as a positional arg, never spliced into the
     // wrapper text — and still exit with the command's own code.
-    const handles = await this.runPod({
-      taskId,
-      command: ["sh", "-c", `sh -c "$1"; rc=$?\n${CGROUP_USAGE_SCRIPT}\nexit $rc`, "sh", command],
-      env: { ...this.opts.env, ...opts.sandboxEnv },
-      cwd: opts.cwd,
-      onLine: (line) => {
-        stdout += line + "\n";
-      },
-      timeoutSeconds: opts.timeoutSeconds,
-    });
+    let handles: RunHandles;
+    try {
+      handles = await this.abortable(opts.signal, "kubernetes command", () =>
+        this.runPod({
+          signal: opts.signal,
+          taskId,
+          command: ["sh", "-c", `sh -c "$1"; rc=$?\n${CGROUP_USAGE_SCRIPT}\nexit $rc`, "sh", command],
+          env: { ...this.opts.env, ...opts.sandboxEnv },
+          cwd: opts.cwd,
+          onLine: (line) => {
+            stdout += line + "\n";
+          },
+          timeoutSeconds: opts.timeoutSeconds,
+        }),
+      );
+    } catch (err) {
+      if (err instanceof SandboxAbortedError) return { exitCode: ABORTED_EXIT_CODE, stdout, stderr: "", timedOut: false };
+      throw err;
+    }
     const { exitCode, timedOut } = await this.awaitPodResult(handles.pod);
     return { exitCode, stdout, stderr: "", timedOut };
+  }
+
+  /**
+   * Run `work`, reporting an abort as {@link SandboxAbortedError}: deleting the
+   * pod ends its log stream normally, or fails the start wait, depending on
+   * when the abort lands, and neither is the turn's own result.
+   */
+  private async abortable<T>(signal: AbortSignal | undefined, what: string, work: () => Promise<T>): Promise<T> {
+    if (signal?.aborted) throw new SandboxAbortedError(what, signal.reason);
+    let out: T;
+    try {
+      out = await work();
+    } catch (err) {
+      if (signal?.aborted) throw new SandboxAbortedError(what, signal.reason);
+      throw err;
+    }
+    if (signal?.aborted) throw new SandboxAbortedError(what, signal.reason);
+    return out;
   }
 
   /** Delegates to {@link awaitPodResult} (`pod-lifecycle.ts`) — see there for
@@ -420,8 +449,10 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
     /** Prompt text for a `runAgent` call — creates a prompt Secret mounted
      *  into the pod. Omitted for `runCommand` (no prompt to deliver). */
     promptText?: string;
+    /** Deletes the pod when it aborts: the pod IS the turn (`sandbox/abort.ts`). */
+    signal?: AbortSignal;
   }): Promise<RunHandles> {
-    const { taskId, command, env, cwd, onLine, timeoutSeconds, promptText } = input;
+    const { taskId, command, env, cwd, onLine, timeoutSeconds, promptText, signal } = input;
     // `Rfc1123Label`, not a raw string: threading the type through is what makes
     // "a Secret name is only ever derived from a pod name" a compile-time fact
     // (F6) — `RunSecrets` takes this label directly, so a raw string can't reach
@@ -477,8 +508,31 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       runId: this.currentRunId(),
     });
     const created = await this.createPodOrCleanupSecrets(manifest, secrets);
-    await this.runSecrets.patchOwnerRefs(created, podLabel.value, secrets);
-    await this.waitForContainerStart(podLabel.value);
+    // Attached once the pod exists (a delete before the create would 404 and
+    // be lost). An abort that already landed fires at once. `dispose` deletes
+    // it again later and tolerates it being gone.
+    const detachAbort = whenAborted(signal, () => {
+      this.apis.core.deleteNamespacedPod({ name: podLabel.value, namespace: this.ns }).catch(() => {
+        /* already gone */
+      });
+    });
+    try {
+      await this.streamPod(created, podLabel.value, secrets, onLine);
+    } finally {
+      detachAbort();
+    }
+    return handles;
+  }
+
+  /** Wait for the pod's container, then stream its log to `onLine` until it ends. */
+  private async streamPod(
+    created: V1Pod,
+    podName: string,
+    secrets: RunSecretsResult,
+    onLine: (line: string) => void,
+  ): Promise<void> {
+    await this.runSecrets.patchOwnerRefs(created, podName, secrets);
+    await this.waitForContainerStart(podName);
     // The pod script prints its cgroup reading as the LAST line, after the
     // agent / command has exited. So a marker-shaped line only counts if
     // nothing follows it: each one is held back a line, and released to the
@@ -494,7 +548,7 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
     // trailing newline shares its line (`done{"type":…}`). The part before it
     // is the workload's and is released as output.
     let held: string | undefined;
-    await streamPodLog(this.apis.log, this.ns, podLabel.value, "agent", (line) => {
+    await streamPodLog(this.apis.log, this.ns, podName, "agent", (line) => {
       if (held !== undefined) {
         onLine(held);
         held = undefined;
@@ -510,7 +564,6 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       // An unreadable reading (cgroup v1 prints empty fields) is still ours —
       // it ended the stream — so it is dropped, never released as output.
     }
-    return handles;
   }
 
   /** The init containers this run needs: the minimal clone (locked decision #2)

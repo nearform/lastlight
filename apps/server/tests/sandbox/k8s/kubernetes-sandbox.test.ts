@@ -661,6 +661,61 @@ describe("KubernetesSandbox", () => {
   });
 });
 
+/** A pod log that stays open until the pod is deleted, as a live pod's does. */
+function hangingLog(apis: any): void {
+  let stream: PassThrough | undefined;
+  const del = apis.core.deleteNamespacedPod;
+  apis.core.deleteNamespacedPod = vi.fn(async (args: any) => {
+    const out = await del(args);
+    stream?.end();
+    return out;
+  });
+  apis.log.log = vi.fn(async (_n: string, _p: string, _c: string, s: PassThrough) => {
+    stream = s;
+    return { abort() {} };
+  });
+}
+
+describe("KubernetesSandbox — abort signal (#435)", () => {
+  const agentOpts = { model: "openai/x", sandboxEnv: {}, agentCwd: "/home/agent/workspace", timeoutSeconds: 600, gateTimeoutSeconds: 900 };
+
+  it("deletes the turn's pod when the signal aborts and rejects with SandboxAbortedError", async () => {
+    const { apis, deleted } = fakeApis();
+    hangingLog(apis);
+    const sbx = new KubernetesSandbox(factoryOpts, cfg(apis));
+    await sbx.provision();
+    const controller = new AbortController();
+    const p = sbx.runAgent("t1", "hello", { ...agentOpts, signal: controller.signal } as any, () => {});
+    await vi.waitFor(() => expect(apis.log.log).toHaveBeenCalled());
+    controller.abort(new Error("run cancelled"));
+    await expect(p).rejects.toThrow(/kubernetes agent aborted: run cancelled/);
+    expect(deleted).toHaveLength(1);
+  });
+
+  it("creates no pod for an already-aborted turn", async () => {
+    const { apis, created } = fakeApis();
+    const sbx = new KubernetesSandbox(factoryOpts, cfg(apis));
+    await sbx.provision();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(sbx.runAgent("t1", "hello", { ...agentOpts, signal: controller.signal } as any, () => {})).rejects.toThrow(/aborted/);
+    expect(created).toHaveLength(0);
+  });
+
+  it("an aborted command reports exit 130 without polling the deleted pod's status", async () => {
+    const { apis, deleted } = fakeApis();
+    hangingLog(apis);
+    const sbx = new KubernetesSandbox(factoryOpts, cfg(apis));
+    await sbx.provision();
+    const controller = new AbortController();
+    const p = sbx.runCommand("t1", "sleep 600", { cwd: "/w", timeoutSeconds: 600, signal: controller.signal } as any);
+    await vi.waitFor(() => expect(apis.log.log).toHaveBeenCalled());
+    controller.abort();
+    await expect(p).resolves.toMatchObject({ exitCode: 130, timedOut: false });
+    expect(deleted).toHaveLength(1);
+  });
+});
+
 describe("KubernetesSandbox egress policy", () => {
   // Each test injects its OWN fresh EgressEnsurer via cfg() — isolation comes
   // from a per-test instance (the ensure-once cache is an instance field, not
