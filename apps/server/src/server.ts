@@ -1677,7 +1677,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         executorConfig: resumeOpts.config,
         blobs: blobStore,
         definitions: opts.durableWorkflows ?? [],
-        transport: { github, slackConnector, db, sessionManager, feedbackEnabled: false },
+        transport: { github, slackConnector, db, sessionManager, jiraClient, feedbackEnabled: false },
         publicUrl: config.publicUrl,
       })
     : undefined;
