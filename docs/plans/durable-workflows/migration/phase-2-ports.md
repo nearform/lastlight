@@ -219,7 +219,7 @@ State: `feat/durable-phase-2` = `d3a391b4` (plan) + `368f2682` (slice 1) + `ddb9
 11. ~~Slice 13a: `pr-review` with `review.analysis` off~~ (done; see Progress).
 12. ~~Slice 13b: `pr-review` with `review.analysis` on~~ (done; see Progress).
 13. ~~Checkpoint before Phase 3~~ (done 2026-12-14): full CI gate re-run locally (root `lint typecheck test build`, real-Postgres state + engine legs, `graphs:check --base origin/main`), all green; main unchanged since `be5ea069`; the "15" count fixed. The user chose **one PR** for all of Phase 2.
-14. **Next: merge the Phase 2 PR**, then Phase 3 from [`phase-3-cut-over.md`](phase-3-cut-over.md) → "Starting a session". The in-flight PR re-check and the cut-over window moved there.
+14. **Next: merge the Phase 2 PR (#558)**, then Phase 3 from [`phase-3-cut-over.md`](phase-3-cut-over.md) → "Starting a session". The in-flight PR re-check and the cut-over window moved there.
 
 **For every port:** after changing a port, run `pnpm --filter lastlight-core graphs` and commit the JSON; the graphs test fails otherwise. `pnpm --filter lastlight-core graphs:check --base origin/main` shows what the CI compatibility gate will say. A port's unit tests pin the step names each scenario records (`tests/workflows/durable/support/step-names.ts`): a change that means to alter them regenerates the fixture with `UPDATE_STEP_NAMES=1`. Update this Progress section each slice.
 
