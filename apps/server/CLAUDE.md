@@ -311,6 +311,11 @@ src/
                         loop iterations. The scheduler runs ONE node at a
                         time; the only concurrency is inside a `type:
                         fanout` node.
+    durable/engine/     The durable-workflow engine adapter (#435, dormant
+                        until the cut-over): `OpenWorkflowEngine` runs
+                        OpenWorkflow over StateDb's client and its `ow_*`
+                        tables behind the `DurableStep` port. The only
+                        place in core that may import `openworkflow*`.
     handlers/           App-registered phase types, injected on
                         `EnginePorts.handlers` so the runtime-agnostic
                         engine needs no knowledge of GitHub or sandboxes:

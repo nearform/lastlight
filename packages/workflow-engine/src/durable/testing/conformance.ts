@@ -228,6 +228,31 @@ export function durableStepConformance(label: string, makeDriver: () => Conforma
     );
 
     t.it(
+      "a step reached after the run was cancelled never starts its body",
+      withDriver(async (d) => {
+        const runId = id("cancel-between");
+        let afterBody = 0;
+        let reached!: () => void;
+        const atGap = new Promise<void>((r) => (reached = r));
+        let release!: () => void;
+        const gap = new Promise<void>((r) => (release = r));
+        const started = d.start(runId, async (step) => {
+          await step.run("before", async () => 1, { kind: "step" });
+          // Workflow code between two steps; the run is cancelled here.
+          reached();
+          await gap;
+          return step.run("after", async () => ++afterBody, { kind: "step", retry: { maximumAttempts: 3 } });
+        });
+        await atGap;
+        await d.cancel(runId);
+        release();
+        await started;
+        assert.equal((await d.settled(runId)).status, "cancelled");
+        assert.equal(afterBody, 0);
+      }),
+    );
+
+    t.it(
       "a parked run that is replayed parks again without re-running completed steps",
       withDriver(async (d) => {
         const runId = id("replay");

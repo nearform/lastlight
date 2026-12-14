@@ -76,7 +76,7 @@ From `spike/durable-prereqs` plus the D2 changes, behind the `./durable` export.
   - long-running steps must honour the abort signal.
 - `renamedFrom`: verify first whether OpenWorkflow 0.12's step history is readable from the adapter without executing a step. Implement it if so, and record the outcome in decision 21.
 
-**Status: in review** (branch `feat/durable-api`). What it ships, and where it differs from the bullets above:
+**Status: merged as #549 (2026-12-14).** What it ships, and where it differs from the bullets above:
 
 - `packages/workflow-engine/src/durable/` behind `./durable`, plus `./durable/testing` for the in-memory engine, the `workflowTest` harness and the conformance suite (kept out of the production import graph, like `./test-support`).
 - **The port.** `DurableStep.run(name, fn, { kind, retry, timeoutMs, renamedFrom })`, where `fn` receives `{ signal }`. A step's `kind` (`step`, `agent`, `bash`, `notify`, `gate`) is what middleware keys per-kind policy on. `StepCancelledError` is the cancel reason (never retried); `StepTimeoutError` the timeout one (retried as a failure).
@@ -94,6 +94,38 @@ From `spike/durable-prereqs` plus the D2 changes, behind the `./durable` export.
 ## PR 3: the runtime in `lastlight-core`
 
 In `apps/server/src/workflows/durable/`. It's constructed only when a test enables it explicitly.
+
+**Status (2026-12-14): landing in slices.** The list below is too large for one reviewable PR, so it lands as several, each dormant. Slice 1 is the engine adapter (`engine/`), which everything else stands on:
+
+- `OpenWorkflowEngine` runs OpenWorkflow on `openworkflow-drizzle` over `StateDb`'s client, using the `ow_*` tables PR 1 migrated (read through `tablesOf`, so `schema/pg.ts` stays out of the runtime graph). It passes `durableStepConformance` on SQLite, PGlite and real Postgres 16; CI's `pg-integration` job runs the Postgres leg.
+- **No logger wrapping is needed.** OpenWorkflow 0.12.0 takes a `logger` option on both the client and the worker; `owLogger` adapts it to the structured logger, and nothing reaches `console.*`.
+- **Step abort signal.** OpenWorkflow's step functions take no arguments, so the adapter gives each execution an `AbortController`. `cancel()` aborts it at once in the cancelling process; a cancel watcher (default every 5 s) aborts it on the worker that is executing the run. The body is raced against the abort, so a step that ignores its signal still settles. `stop()` keeps the watcher running until in-flight runs drain; clearing it first left a cancelled run holding shutdown open forever (found by the tests).
+- **`renamedFrom`** reads the old name's completed attempt from `listStepAttempts` and returns its output, which OpenWorkflow then records under the new name.
+- **Retries.** An unset policy is one attempt (the port's contract), never OpenWorkflow's default of 10; `maximumAttempts: 0` (unlimited to OpenWorkflow) is floored at 1. A throw outside any step fails the run (workflow retry policy of one attempt).
+- **Parked status is clock-independent.** OpenWorkflow has no parked status. A signal wakes a run by setting `available_at` to the *database's* now, and on real Postgres that was tens of milliseconds ahead of Node's clock, so "`available_at` in the future" called a just-woken run parked (three conformance cases failed on Postgres only, PGlite passed). A run is parked only while `available_at` equals its earliest running wait's deadline and that deadline is still ahead.
+- **Signal wait timeout.** Left unset, OpenWorkflow waits one year (not 30 days, as Spike B found on 0.10), which is already far beyond any Last Light gate timeout.
+
+**Slices.** Each is its own PR into main, dormant, with the plan updated in the same PR. Tests land with the slice they cover; slice 5 holds the cross-cutting ones.
+
+| Slice | Scope (bullets from the list below) | Status |
+|---|---|---|
+| 1. Engine adapter | `engine/`: the OpenWorkflow adapter, logger, conformance on three legs | #554 (merge, then mark it merged here in the slice 2 PR) |
+| 2. Runtime and services | A `DurableRuntime` over `OpenWorkflowEngine` that registers `defineWorkflow` definitions through `createWorkflowContext`; the `WorkflowServices` core supplies (agent, bash, sessions, assets, notify, admission); `git-access.ts`; `sessions.ts` (the `_sandbox` row's `workflow_runs` id, a per-turn timeout, the `:` → `_` skill-key collision); `AgentRunOpts.signal` honoured through `agent-executor.ts` → orchestrator → every sandbox adapter (today nothing in core reads it); dispatch-time option resolution and prompt snapshots (decision 20) | Next |
+| 3. Middleware | `projection.ts` (plus session agent steps and survey-units' `onSessionId`), redaction ahead of the blob codec, the codec (decision 18), checkpointing and the workspace manifest and rebuild (decision 17), OTel spans, cost | |
+| 4. Run lifecycle | `retired-versions.ts`, the terminal-state observer, the wake reconciler, the gate-timeout sweep, the retention sweep (decision 19), durable branches in boot recovery and `restartRun`, `admission.ts`'s optional `durable: { dispatch, reconcile }`, #502's run events (it has landed), event-loop yields in bulk-write loops | |
+| 5. Proof | Spike A/B/C/E suites promoted on all three legs, `kill -9` reclaim on SQLite and Postgres, workspace deleted while parked, two-worker PGlite park/wake, the credential canary | |
+
+The phase exit gate (every Spike A–E scenario as a real test on SQLite, PGlite and Postgres) is met when slice 5 merges.
+
+**Picking up the next slice (handoff).**
+
+- Start from main after this PR merges. Read `engine/openworkflow-engine.ts` first: `OpenWorkflowEngine.register(name, version, fn)` takes `(step: DurableStep, run: { id, input }) => Promise<Json>`, so slice 2's runtime wraps it, building the `WorkflowContext` from `step` with `createWorkflowContext` (`packages/workflow-engine/src/durable/context.ts`) and the `WorkflowServices` core supplies.
+- Reference code from the spikes (throwaway, read only, never merge): `spike/prereqs-d2` has the most complete `runtime.ts` and `sessions.ts`; `spike/prereqs-be` has `bridge.ts` (admission and approvals) and `retired-versions.ts`; `spike/prereqs-c` has `projection.ts`, `git-access.ts` and the `kill -9` fixtures. `git show <branch>:apps/server/src/workflows/durable/<file>`. Their API predates #549, so port the behaviour, not the code.
+- Tests: `tests/workflows/durable/support/legs.ts` hands out a migrated `StateDb` per leg (`LEGS`); `support/ow-driver.ts` drives an engine by `tick()` until a run settles. Real time, so a case that sleeps 1 s costs 1 s.
+- The Postgres leg runs with `PG_INTEGRATION=1 PG_TEST_URL=…`. Locally, start a throwaway server rather than reusing one: `docker run -d --rm --name ll-durable-pg-test -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55439:5432 postgres:16`, then `PG_TEST_URL=postgres://postgres:postgres@127.0.0.1:55439/postgres`. Always run it: PGlite shares the process clock and hid the parked-status bug.
+- OpenWorkflow facts that shaped slice 1 (0.12.0): step functions take no arguments; a throw outside a step uses the workflow retry policy (set to one attempt); `worker.tick()` claims and runs in the background, so poll the run row; `Worker.stop()` waits for in-flight runs with no timeout, so a long agent step holds a shutdown until it ends or is cancelled (graceful drain on redeploy is slice 4's concern).
+
+
 
 - `engine/`: the only place that imports `openworkflow*` (decision 16), enforced in `scripts/lint-import-boundaries.mjs`. It contains the OpenWorkflow adapter for `DurableStep` and `DurableEngine`, on `openworkflow-drizzle` over `StateDb`'s client.
 - Middleware:

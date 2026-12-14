@@ -22,6 +22,7 @@ should require **only a YAML file** in `workflows/`, no runner changes.
 | `verdict.ts` | `parseReviewerVerdict(output) → { verdict, viaFallback }` — the one pure parser for a reviewer phase's `VERDICT:` marker (with the fallback heuristic). Both runner verdict sites call it. |
 | `loop-eval.ts` | Expression evaluator for `generic_loop.until` conditions (`output.contains('PASS')`, `verdict == 'APPROVED'`). |
 | `resume.ts` | Startup orphan recovery + approval-gate resume entry point. Called both on harness boot (recover `running` / `paused` runs) and when a user responds to an approval gate. |
+| `durable/engine/` | The durable-workflow engine adapter (#435, dormant): `OpenWorkflowEngine` runs OpenWorkflow over `StateDb`'s client and its `ow_*` tables, and implements the `DurableStep` port (per-step abort signal plus a cancel watcher, `renamedFrom`, one-attempt default retries, a clock-independent `parked` status). The only directory in core allowed to import `openworkflow*` (`scripts/lint-import-boundaries.mjs`). Conformance runs on SQLite, PGlite and real Postgres (`tests/workflows/durable/engine*.test.ts`). Nothing in the YAML runner uses it yet. |
 
 ## Call graph
 
