@@ -29,7 +29,7 @@ Work the cut-over the way Phase 2 was worked: local slices stacked on one branch
    - #553 (`admitted_at` backfill): state only; confirm it doesn't change admission semantics the bridge relies on.
    Any PR that changes a ported workflow's behaviour from now on needs the port changed in the same PR or a [parity-ledger](parity-ledger.md) line.
 2. **The window.** Ask the user. Late December is a poor window; early January is better ([criteria](README.md#when-to-cut-over-all-must-hold)). No other risky release may be in flight (the unreleased Postgres Phase 6, a sandbox image change).
-3. **Owed before the next release** (from the #435 notes): run the survey-cache rename (`<stateDir>/unit-survey-cache` → `blobs/cache/unit-survey`) on a COPY of the canary host's state dir.
+3. **Owed before the next release** (from the #435 notes): run the survey-cache rename (`<stateDir>/unit-survey-cache` → `blobs/cache/unit-survey`) on a COPY of the canary host's state dir. **Checked 2026-12-14: nothing to move on drizby.** Its state dir has no `unit-survey-cache/` (and no `blobs/` yet): PR review is disabled there on cost grounds (last `pr-review` run 2026-08-30), and `survey-units` has never run on it. The rename returns `absent` on drizby. The host where it would actually move data is whichever one runs pr-review with `review.analysis.enabled`; check that host's state dir before the release.
 
 ### Missing from the contents above (found 2026-12-14)
 
