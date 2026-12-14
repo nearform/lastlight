@@ -33,7 +33,7 @@ import type { BlobStore } from "../../storage/blob-store.js";
 import { logger } from "../../logging/logger.js";
 import { durableGitAccess } from "./git-access.js";
 import { blobCodec, redaction } from "./middleware.js";
-import { promptSnapshots } from "./prompts.js";
+import { promptSnapshots, type PromptSnapshots } from "./prompts.js";
 import { executionsProjection, type ProjectionStore } from "./projection.js";
 import { parkCheckpoints, runWorkspace } from "./workspace.js";
 import { stepSpans } from "./telemetry.js";
@@ -44,14 +44,19 @@ import { harvestFixMarkers } from "../../engine/fix-harvest.js";
 import { PR_HARVEST_HOOK } from "./lib/fix-loop.js";
 import { reviewPoster, type PostReviewRunScope, type ReviewPostPlan } from "../handlers/post-review.js";
 import {
+  REVIEW_FANOUT_PLAN_EFFECT,
   REVIEW_LEDGER_EFFECT,
   REVIEW_PLAN_EFFECT,
   REVIEW_PUBLISH_EFFECT,
+  REVIEW_SURVEY_EFFECT,
+  type FanoutPlanArgs,
   type ReviewLedgerArgs,
   type ReviewPlanArgs,
+  type ReviewSurveyArgs,
 } from "./lib/review-effects.js";
-import type { WorkflowStateStore } from "lastlight-workflow-engine";
+import { renderTemplate, type TemplateContext, type WorkflowStateStore } from "lastlight-workflow-engine";
 import type { AppEffect } from "lastlight-workflow-engine/durable";
+import { surveyUnitsBody, type UnitModelCall } from "../handlers/survey-units.js";
 
 /**
  * The run's handoff-docs placement, as `runSimpleWorkflow` tags a YAML run's
@@ -107,6 +112,8 @@ export interface WorkflowServicesDeps {
   agent?: AgentPort;
   /** Test seam: a FakeSandbox factory for the executor and the sessions. */
   sandboxFactory?: SandboxFactory;
+  /** Test seam: pr-review's `survey-units` model call (default: the real completion, `completeUnitCall`). */
+  surveyCall?: UnitModelCall;
   log?: LoggerPort;
 }
 
@@ -118,8 +125,17 @@ export interface WorkflowServicesDeps {
  * and the policy the port froze at dispatch.
  */
 export function reviewEffects(
-  deps: { config: ExecutorConfig; store?: ProjectionStore },
+  deps: {
+    config: ExecutorConfig;
+    store?: ProjectionStore;
+    def?: Pick<WorkflowDefinition, "name">;
+    assets?: AssetLoader;
+    prompts?: PromptSnapshots;
+    surveyCall?: UnitModelCall;
+  },
   run: { runId: string; vars: Record<string, Json> },
+  /** Wraps a port in the `executions` projection (`projection.ts`): the survey's row, cost and phase entry. */
+  project: (port: AgentPort) => AgentPort = (port) => port,
 ): Record<string, AppEffect> {
   const scope = (args?: ReviewPlanArgs): PostReviewRunScope => ({
     ctx: run.vars as unknown as PostReviewRunScope["ctx"],
@@ -136,6 +152,70 @@ export function reviewEffects(
     [REVIEW_LEDGER_EFFECT]: async ({ args }) => {
       const { ledger, hostRepoDir } = args as unknown as ReviewLedgerArgs;
       await reviewPoster(scope()).ledger(ledger, hostRepoDir ?? undefined);
+      return null;
+    },
+    // `survey-units`: the YAML handler's body (`surveyUnitsBody`) behind an
+    // agent port, so the projection writes the phase's executions row (model,
+    // session id, summed cost) and its phase entry as for any turn. Degrades,
+    // never fails; the step's signal (a cancel) aborts the calls in flight.
+    [REVIEW_SURVEY_EFFECT]: async ({ args, signal }) => {
+      const a = args as unknown as ReviewSurveyArgs;
+      let system: string | undefined;
+      let promptError: unknown;
+      try {
+        const template = deps.prompts
+          ? await deps.prompts.load(run.runId, a.prompt)
+          : (deps.assets?.loadPromptTemplate(a.prompt) ?? "");
+        system = renderTemplate(template, run.vars as unknown as TemplateContext);
+      } catch (err) {
+        promptError = err;
+      }
+      const surveyPort: AgentPort = {
+        runAgent: (_prompt, _config, opts) =>
+          surveyUnitsBody(
+            {
+              config: deps.config,
+              taskId: typeof run.vars.taskId === "string" ? run.vars.taskId : "",
+              backend: deps.config.sandbox ?? "gondolin",
+              owner: String(run.vars.owner ?? ""),
+              repo: String(run.vars.repo ?? ""),
+              ...(deps.surveyCall ? { callUnit: deps.surveyCall } : {}),
+            },
+            {
+              name: a.phase,
+              model: a.model || undefined,
+              variant: a.variant || undefined,
+              prompt: a.prompt,
+              renderPrompt: () => {
+                if (system === undefined) throw promptError instanceof Error ? promptError : new Error(String(promptError));
+                return system;
+              },
+              deadlineSeconds: () => a.deadlineSeconds,
+              concurrency: a.concurrency,
+              cancel: signal,
+            },
+            opts.onSessionId ?? (() => {}),
+          ),
+        runCommand: () => Promise.reject(new Error("survey-units runs no command")),
+      };
+      const config: ExecutorConfig = {
+        ...deps.config,
+        ...(a.model ? { model: a.model } : {}),
+        telemetry: { ...deps.config.telemetry, workflowName: deps.def?.name ?? "pr-review", phaseName: a.phase },
+      };
+      const result = await project(surveyPort).runAgent("", config, {});
+      return { success: result.success, output: result.output ?? "", costUsd: result.costUsd ?? 0 };
+    },
+    // The resolved fan-out plan, onto `scratch.fanout[<phase>]` before any
+    // branch runs (the YAML `resolveManifest`). `mergeScratch` is shallow, so
+    // a sibling phase's plan is merged by hand.
+    [REVIEW_FANOUT_PLAN_EFFECT]: async ({ args }) => {
+      if (!deps.store) return null;
+      const a = args as unknown as FanoutPlanArgs;
+      const prev = ((await deps.store.runs.getRun(run.runId))?.scratch?.fanout ?? {}) as Record<string, unknown>;
+      await deps.store.runs.mergeScratch(run.runId, {
+        fanout: { ...prev, [a.phase]: { dynamic: true, planned: a.planned, truncated: a.truncated } },
+      });
       return null;
     },
   };
@@ -185,6 +265,7 @@ export function createWorkflowServices(
   const withWorkspace = (opts: AgentRunOpts): AgentRunOpts =>
     workspace ? { ...opts, afterProvision: workspace.afterProvision } : opts;
 
+  const prompts = deps.blobs ? promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) : undefined;
   const sessionPort = sandboxSessionPort({ workflowName: def.name, store: deps.store, sandboxFactory: deps.sandboxFactory });
   const sessions: SandboxSessionPort = {
     open: async (req) => {
@@ -226,8 +307,8 @@ export function createWorkflowServices(
           },
         }
       : {}),
-    effects: reviewEffects(deps, run),
-    ...(deps.blobs ? { prompts: promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) } : {}),
+    effects: reviewEffects({ ...deps, ...(prompts ? { prompts } : {}) }, run, (port) => (projection ? projection.port(port) : port)),
+    ...(prompts ? { prompts } : {}),
     sessions,
     // Spans outermost (they cover the whole body), then redaction ahead of the
     // codec, so the codec only writes redacted values (decision 22). Without a

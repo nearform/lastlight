@@ -99,6 +99,17 @@ export interface DurableSandboxSession {
   agent<P = never>(name: string, opts: AgentStepOptions<P>): Promise<AgentResult<P>>;
   /** @openworkflow-step kind=bash name=0 renamedFrom=2.renamedFrom */
   bash(name: string, command: string, opts?: BashStepOptions): Promise<AgentResult>;
+  /**
+   * A recorded step of deterministic TS that reads the SHARED workspace
+   * host-side: `fn` gets the session's `hostAgentCwd` (undefined on a backend
+   * whose workspace the harness cannot read). Running it provisions the
+   * session, as any inner step does; a replay returns the record and never
+   * provisions. How a dynamic fan-out reads the manifest a previous phase
+   * wrote before it knows its branches.
+   *
+   * @openworkflow-step kind=step name=0 renamedFrom=2.renamedFrom
+   */
+  step<T>(name: string, fn: (env: AgentStepEnv) => Promise<T> | T, opts?: StepOptions): Promise<T>;
   /** Whether THIS execution has provisioned the sandbox yet (false while everything replays). */
   readonly opened: boolean;
 }
@@ -923,6 +934,15 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
       const session: DurableSandboxSession = {
         agent: (stepName, stepOpts) => agentStep(stepName, stepOpts, inSession),
         bash: (stepName, command, stepOpts = {}) => bashStep(stepName, command, stepOpts, inSession),
+        step: (stepName, fn, stepOpts = {}) =>
+          step.run(
+            stepName,
+            async (env) => {
+              const { hostAgentCwd } = await inSession(env);
+              return fn({ ...env, hostAgentCwd });
+            },
+            { kind: "step", retry: stepOpts.retry, timeoutMs: stepOpts.timeoutMs, renamedFrom: stepOpts.renamedFrom },
+          ),
         get opened() {
           return opening !== undefined;
         },

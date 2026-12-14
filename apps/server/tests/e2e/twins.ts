@@ -57,6 +57,13 @@ export function expectTwinHistories(
      * line a YAML resume rewrites), so the rest of the transcript still has to match.
      */
     slackText?: (text: string) => string;
+    /**
+     * Executions rows that run CONCURRENTLY (a fan-out's lanes): each
+     * consecutive run of rows whose skill matches is compared as a set, in
+     * skill order, on both sides. Lanes start together, and which one's row
+     * lands first is scheduling, not behaviour.
+     */
+    concurrentRows?: RegExp;
     /** Applied to every Slack thread (both sides, after `slackText`): narrows what is compared. */
     slackThread?: (thread: NonNullable<History["slack"]>[number]) => NonNullable<History["slack"]>[number];
   } = {},
@@ -88,6 +95,22 @@ export function expectTwinHistories(
     }
     return out;
   };
+  const unorder = (execs: History["runs"][number]["executions"]) => {
+    const re = opts.concurrentRows;
+    if (!re) return execs;
+    const out: typeof execs = [];
+    for (let i = 0; i < execs.length; ) {
+      if (!re.test(execs[i]!.skill)) {
+        out.push(execs[i++]!);
+        continue;
+      }
+      let j = i;
+      while (j < execs.length && re.test(execs[j]!.skill)) j++;
+      out.push(...execs.slice(i, j).sort((a, b) => a.skill.localeCompare(b.skill)));
+      i = j;
+    }
+    return out;
+  };
   const slackText = opts.slackText ?? ((t: string) => t);
   const slackThread = opts.slackThread ?? ((t: NonNullable<History["slack"]>[number]) => t);
   const strip = (h: History): History => ({
@@ -105,7 +128,11 @@ export function expectTwinHistories(
         }
       : {}),
     scenario: "",
-    runs: h.runs.map((r) => ({ ...r, phases: fold(r.phases.filter((p) => !yamlOnlyPhases.includes(p.phase))) })),
+    runs: h.runs.map((r) => ({
+      ...r,
+      executions: unorder(r.executions),
+      phases: fold(r.phases.filter((p) => !yamlOnlyPhases.includes(p.phase))),
+    })),
   });
   expect(strip(durable)).toEqual(strip(yaml));
 }

@@ -3,7 +3,9 @@
  * `workflows/pr-review.yaml`: review one pull request and post one formal
  * review. Never modifies code.
  *
- * **Slice 13a ports the run with `review.analysis` OFF**, end to end:
+ * Both review shapes are ported (slice 13a: `review.analysis` off; 13b: on).
+ *
+ * **Analysis OFF** (the light path):
  *
  * - `triage` (`prompts/review-triage.md`, `{{models.review-triage}}`): a
  *   RE-REVIEW only (`reviewIsRereview`, from the dispatch snapshot), and only
@@ -14,31 +16,48 @@
  *   true }`), passed to the turn as a var. Every failure means a full
  *   review; a FAILED triage still reviews and posts, then fails the run (the
  *   YAML `all_done` chain, then `anyFailed`).
- * - The evidence pipeline's fourteen phases (thirteen before `review`,
- *   `reconcile` after it), each marked skipped (the YAML's
- *   `skip_if: analysisEnabled != true`), so the run's ledger reads as the
- *   YAML run's.
- * - `review` (`prompts/review.md`, skills `pr-review` + `code-review`,
- *   `{{models.review}}` / `{{variants.review}}`): writes
- *   `.lastlight/pr-review/findings.json`, under the YAML `command_policy`
- *   (installs allowed, the suite and the host blocked). A failed review posts
- *   nothing (`post-review`'s `none_failed`).
- * - `post-review`, split into three steps (design rule 4): **plan** (decide,
- *   anchor, rank; no GitHub writes), **publish** (idempotent: before each POST
- *   it reads the head's reviews and posts nothing when this run's review is
- *   already there, so a retry after a crash that landed the POST but not its
- *   record never double-posts), **ledger** (the PR's review ledger onto the
- *   row; a no-op with analysis off). All three are the YAML engine's own
- *   `post-review` code, reached as app effects (`lib/review-effects.ts`).
+ * - The evidence pipeline's fourteen phases, each marked skipped.
+ * - `review` (`prompts/review.md`, skills `pr-review` + `code-review`):
+ *   writes `.lastlight/pr-review/findings.json`, under the YAML
+ *   `command_policy`. A failed review posts nothing (`post-review`'s
+ *   `none_failed`).
  *
- * **The 13b seam: `review.analysis` ON.** Dispatch REFUSES it
- * ({@link dispatchRefusal}, checked in `dispatchWorkflow` before any gate or
- * write), and `run` refuses it again as a backstop ({@link ANALYSIS_NOT_PORTED}),
- * so nothing ever runs the light path on a deployment that asked for the
- * pipeline. Slice 13b replaces the refusal with the pipeline (survey in one
- * step over `cache/unit-survey/`, the site fan-out in one `sandboxSession`,
- * units / units-ingest, reconcile) between triage and post-review, where
- * {@link skipAnalysisPhases} stands now.
+ * **Analysis ON** (the evidence pipeline, in YAML order; triage is skipped,
+ * and the seed's `skipReview` skips `review`, because `site-finalize` writes
+ * findings.json):
+ *
+ * - `facts`, `seed`, `units`: bash steps, the YAML commands verbatim
+ *   (`lib/pr-review-analysis.ts`) rendered over the frozen vars (the
+ *   dispatch's `specContext` + `reviewLedgerContext`).
+ * - `survey-units`: ONE recorded step, the app effect `pr-review:survey-units`
+ *   (`services.ts`), which runs the YAML handler's own body
+ *   (`surveyUnitsBody`) over the same `cache/unit-survey/` reply cache, so a
+ *   replay never re-asks a unit and both engines share keys.
+ * - `units-ingest`, `site-plan`: bash steps.
+ * - `site-review`: the dynamic fan-out, inside ONE `ctx.sandboxSession`
+ *   (`site-review`, opened on the phase model): the manifest read as one
+ *   session step (`site-review:manifest`, host-side through `hostAgentCwd`,
+ *   resolved by the engine's `resolveDynamicBranches`, concurrency clamped
+ *   to the backend ceiling), the plan onto `scratch.fanout` (effect
+ *   `site-review:plan`) before any branch, the branches as `ctx.parallel`
+ *   lanes (each `site-review_branch_<id>`, its `_retry` on a soft or provider
+ *   failure), then every branch's gate after the join, sequentially
+ *   (`_check`), one `_regate` turn per branch whose gate said no, and its
+ *   gate again (`_check_2`). The node fails only when every branch failed.
+ * - `merge` (its stdout is `siteMerge`), `select` (`iterate`, the YAML
+ *   `generic_loop`: `select_iter_<i>`, gated by `sites --check-select`;
+ *   skipped on `SITE_MERGE_EMPTY`), `site-finalize`, and `reconcile` after
+ *   the skipped review.
+ *
+ * A pipeline phase that fails does not stop the run (the YAML `all_done`
+ * chain): the review still posts, then the run fails.
+ *
+ * **Post-review** (both shapes), three steps (design rule 4): **plan**
+ * (decide, anchor, rank; no GitHub writes), **publish** (idempotent: before
+ * each POST it reads the head's reviews and posts nothing when this run's
+ * review is already there), **ledger** (the PR's review ledger onto the
+ * row). All three are the YAML engine's own `post-review` code, reached as
+ * app effects (`lib/review-effects.ts`).
  *
  * Dispatch (shared with the YAML branch, `engine/pr-dispatch.ts`): the PR
  * gate (`resolveReviewTrigger`: mode, draft, dedup, supersede) decides BEFORE
@@ -54,8 +73,9 @@
  * never needs a version bump (decision 21).
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
-import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { Json, WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 import { phaseNote } from "../lib/phase-notes.js";
@@ -65,12 +85,36 @@ import {
   REVIEW_LEDGER_EFFECT,
   REVIEW_PLAN_EFFECT,
   REVIEW_PUBLISH_EFFECT,
+  REVIEW_FANOUT_PLAN_EFFECT,
+  REVIEW_SURVEY_EFFECT,
+  type FanoutPlanArgs,
+  type ReviewSurveyArgs,
   type ReviewLedgerArgs,
   type ReviewPlan,
   type ReviewPlanArgs,
   type ReviewPublishResult,
 } from "../lib/review-effects.js";
 import { parseTriageMarker, type ReviewTriageScratch } from "../../../engine/review-triage.js";
+import { defineWorkflow, iterate, type DurableSandboxSession } from "lastlight-workflow-engine/durable";
+import { isSoftOutcome, parseBranchManifest, resolveDynamicBranches } from "lastlight-workflow-engine";
+import type { AgentResult, AgentStepOptions } from "lastlight-workflow-engine/durable";
+import { BACKEND_MAX_CONCURRENT, branchContextAppendix, gateRetrySection, isProviderError } from "../../handlers/fanout.js";
+import { HOST_READABLE_WORKSPACE } from "../../handlers/host-repo-dir.js";
+import {
+  FACTS_COMMAND,
+  MERGE_COMMAND,
+  RECONCILE_COMMAND,
+  SEED_COMMAND,
+  SELECT_GATE_COMMAND,
+  SELECT_POLICY_REASON,
+  SITE_FANOUT,
+  SITE_FINALIZE_COMMAND,
+  SITE_MERGE_EMPTY,
+  SITE_PLAN_COMMAND,
+  SITE_POLICY_REASON,
+  UNITS_COMMAND,
+  UNITS_INGEST_COMMAND,
+} from "../lib/pr-review-analysis.js";
 
 export const options = z.object({
   triageModel: z.string().default(""),
@@ -83,8 +127,43 @@ export const options = z.object({
   triage: z
     .object({ enabled: z.boolean().default(false), timeoutSeconds: z.number().int().nonnegative().default(0) })
     .default({ enabled: false, timeoutSeconds: 0 }),
-  /** `review.analysis.enabled` (operator-only). Refused at dispatch until slice 13b. */
+  /** `review.analysis.enabled` (operator-only): the evidence pipeline. */
   analysisEnabled: z.boolean().default(false),
+  /** `survey-units`: `{{models.review-survey}}` / `{{variants.review-survey}}`, else the phase's keys. */
+  surveyModel: z.string().default(""),
+  surveyVariant: z.string().default(""),
+  /** `site-review`'s phase model (`review-site`, else `review-survey`): the session's, and every unpaired branch's. */
+  siteModel: z.string().default(""),
+  siteVariant: z.string().default(""),
+  /** `models["review-site-pair"]`: a manifest item with `pair: true` runs on it (and `sites --plan --pair`). */
+  sitePairModel: z.string().default(""),
+  /** `select`: `review-select`, else `review`. */
+  selectModel: z.string().default(""),
+  selectVariant: z.string().default(""),
+  /**
+   * The YAML fan-out's `skip_satisfied_branches`: run each branch's gate
+   * before the pool and start no session for a branch it already closes.
+   * The packaged `site-review` does not set it.
+   */
+  skipSatisfiedBranches: z.boolean().default(false),
+  /** `review.analysis`'s phase budgets and ceilings (seconds; 0 = the sandbox default). */
+  analysis: z
+    .object({
+      factsTimeoutSeconds: z.number().int().nonnegative().default(0),
+      seedTimeoutSeconds: z.number().int().nonnegative().default(0),
+      reconcileTimeoutSeconds: z.number().int().nonnegative().default(0),
+      surveyUnitsTimeoutSeconds: z.number().int().nonnegative().default(0),
+      surveyUnitConcurrency: z.number().int().nonnegative().default(0),
+      siteConcurrency: z.number().int().nonnegative().default(0),
+    })
+    .default({
+      factsTimeoutSeconds: 0,
+      seedTimeoutSeconds: 0,
+      reconcileTimeoutSeconds: 0,
+      surveyUnitsTimeoutSeconds: 0,
+      surveyUnitConcurrency: 0,
+      siteConcurrency: 0,
+    }),
   /** `review.trigger`: `post-review`'s stale guard never drops a review under `on-request`. */
   trigger: z.enum(["eager", "after-checks", "on-request"]).default("on-request"),
   /** `review.generatedPaths`: a push touching only these is not material (the stale guard). */
@@ -107,10 +186,27 @@ export function configLayer(cfg: DurableConfigView): Partial<PrReviewOptions> {
     reviewModel: modelFor(cfg, "review", "review"),
     reviewVariant: variantFor(cfg, "review", "review"),
     summaryModel: modelFor(cfg, undefined, "review-summary"),
+    surveyModel: modelFor(cfg, "review-survey", "survey-units"),
+    surveyVariant: variantFor(cfg, "review-survey", "survey-units"),
+    // `{{#if models.review-site}}…{{/if}}{{#if !models.review-site}}{{models.review-survey}}{{/if}}`.
+    siteModel: cfg.models["review-site"] || modelFor(cfg, "review-survey", "site-review"),
+    siteVariant: variantFor(cfg, undefined, "site-review"),
+    sitePairModel: cfg.models["review-site-pair"] || "",
+    // `{{#if models.review-select}}…{{/if}}{{#if !models.review-select}}{{models.review}}{{/if}}`.
+    selectModel: cfg.models["review-select"] || modelFor(cfg, "review", "select"),
+    selectVariant: variantFor(cfg, "review", "select"),
     ...(cfg.review
       ? {
           triage: { enabled: cfg.review.triage.enabled, timeoutSeconds: cfg.review.triage.timeoutSeconds },
           analysisEnabled: cfg.review.analysis.enabled,
+          analysis: {
+            factsTimeoutSeconds: cfg.review.analysis.factsTimeoutSeconds,
+            seedTimeoutSeconds: cfg.review.analysis.seedTimeoutSeconds,
+            reconcileTimeoutSeconds: cfg.review.analysis.reconcileTimeoutSeconds,
+            surveyUnitsTimeoutSeconds: cfg.review.analysis.surveyUnitsTimeoutSeconds,
+            surveyUnitConcurrency: cfg.review.analysis.surveyUnitConcurrency,
+            siteConcurrency: cfg.review.analysis.siteConcurrency,
+          },
           trigger: cfg.review.trigger,
           generatedPaths: [...cfg.review.generatedPaths],
         }
@@ -118,16 +214,11 @@ export function configLayer(cfg: DurableConfigView): Partial<PrReviewOptions> {
   };
 }
 
-/** The typed refusal for `review.analysis` on, until slice 13b ports the evidence pipeline. */
-export const ANALYSIS_NOT_PORTED =
-  "pr-review with review.analysis.enabled is not ported to the durable engine yet (#435 slice 13b); run it on the YAML engine";
-
-/** Dispatch refuses what the port cannot run yet (`durableDispatchRefusal`). */
-export function dispatchRefusal(cfg: DurableConfigView): string | undefined {
-  return cfg.review?.analysis.enabled ? ANALYSIS_NOT_PORTED : undefined;
-}
-
-/** The `review` phase's YAML `command_policy`, with the pipeline off (`reviewInstallPolicy` absent → `allow`). */
+/**
+ * The `review` phase's YAML `command_policy` with the pipeline off
+ * (`reviewInstallPolicy` absent → `allow`). With it on, `install` is
+ * `block` (`reviewInstallPolicy: "block"`, {@link reviewCommandPolicy}).
+ */
 export const REVIEW_COMMAND_POLICY = {
   install: "allow",
   test: "block",
@@ -136,16 +227,22 @@ export const REVIEW_COMMAND_POLICY = {
     "This phase does not run the build, the linter or the test suite: CI already answered those, in the Context section. Cite it, or report the claim as unverified. Nothing outside the checkout counts: never search the machine for a missing dependency — stop, and leave the claim unprobed.",
 } as const;
 
+/** The `review` turn's policy: the YAML `install: { from: reviewInstallPolicy, default: allow }`. */
+export function reviewCommandPolicy(analysisEnabled: boolean) {
+  return { ...REVIEW_COMMAND_POLICY, install: analysisEnabled ? ("block" as const) : REVIEW_COMMAND_POLICY.install };
+}
+
 /** The YAML run's `scratch.reviewTriage` seed with the pipeline off (`reviewTriageSeed`). */
 const FULL_REVIEW: ReviewTriageScratch = { depth: "full", baseline: true };
+/** The seed with the pipeline on: `site-finalize` writes findings.json, so `review` is skipped. */
+const PIPELINE_REVIEW: ReviewTriageScratch = { depth: "full", baseline: true, skipReview: true };
 /** What the YAML harvest writes over it on `REVIEW_DEPTH: light`. */
 const LIGHT_REVIEW: ReviewTriageScratch = { depth: "light", light: true };
 
 /**
  * The evidence pipeline's phases ahead of `review`, skipped with
  * `review.analysis` off (the YAML's `analysisEnabled != true`), in
- * declaration order (`reconcile`, after `review`, is skipped there). Slice
- * 13b runs them here instead.
+ * declaration order (`reconcile`, after `review`, is skipped there).
  */
 async function skipAnalysisPhases(ctx: WorkflowContext<unknown>): Promise<void> {
   await phaseNote(ctx, "prepare", "skipped");
@@ -164,13 +261,11 @@ async function skipAnalysisPhases(ctx: WorkflowContext<unknown>): Promise<void> 
 }
 
 export async function run(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewOptions = ctx.options): Promise<WorkflowOutcome> {
-  // ── The 13b seam. Dispatch refuses first; this is the backstop. ──────────
-  if (opts.analysisEnabled) return { success: false, summary: ANALYSIS_NOT_PORTED };
-
-  // ── triage: how much review this push is owed (a re-review only) ────────
-  let depth = FULL_REVIEW;
+  // ── triage: how much review this push is owed (a re-review only; never
+  // with the pipeline on, the YAML's `analysisEnabled == true` skip) ──────
+  let depth = opts.analysisEnabled ? PIPELINE_REVIEW : FULL_REVIEW;
   let triageError: string | undefined;
-  if (opts.triage.enabled && ctx.vars.reviewIsRereview === "true") {
+  if (!opts.analysisEnabled && opts.triage.enabled && ctx.vars.reviewIsRereview === "true") {
     const triage = await ctx.agent("triage", {
       prompt: "prompts/review-triage.md",
       model: opts.triageModel || undefined,
@@ -191,16 +286,29 @@ export async function run(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewO
     await phaseNote(ctx, "triage", "skipped");
   }
 
-  await skipAnalysisPhases(ctx);
+  // ── the evidence pipeline (analysis on), or its skips ───────────────────
+  const failures: string[] = [];
+  if (opts.analysisEnabled) failures.push(...(await evidencePipeline(ctx, opts)));
+  else await skipAnalysisPhases(ctx);
 
-  // ── review: writes .lastlight/pr-review/findings.json ───────────────────
+  // ── review: writes .lastlight/pr-review/findings.json (the pipeline wrote
+  // it already when on: `skipReview`) ─────────────────────────────────────
+  if (depth.skipReview) {
+    await phaseNote(ctx, "review", "skipped");
+    const reconcile = await ctx.bash("reconcile", RECONCILE_COMMAND, {
+      timeoutSeconds: opts.analysis.reconcileTimeoutSeconds || undefined,
+      access: "review-write",
+    });
+    if (!reconcile.success) failures.push(phaseFailed("reconcile", reconcile));
+    return postReview(ctx, opts, [...failures, ...(triageError ? [triageError] : [])]);
+  }
   const review = await ctx.agent("review", {
     prompt: "prompts/review.md",
     skills: ["pr-review", "code-review"],
     model: opts.reviewModel || undefined,
     variant: opts.reviewVariant || undefined,
     access: "review-write",
-    commandPolicy: { ...REVIEW_COMMAND_POLICY },
+    commandPolicy: reviewCommandPolicy(opts.analysisEnabled),
     vars: { scratch: { reviewTriage: depth as unknown as Json } },
     turnHook: PR_HARVEST_HOOK,
     deferPhaseRecord: true,
@@ -212,8 +320,15 @@ export async function run(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewO
   }
   await phaseNote(ctx, "review", "success", {}, undefined, "phase");
   await phaseNote(ctx, "reconcile", "skipped");
+  return postReview(ctx, opts, triageError ? [triageError] : []);
+}
 
-  // ── post-review: plan → publish (idempotent) → ledger ───────────────────
+/**
+ * `post-review`: plan → publish (idempotent) → ledger. `failures` are the
+ * earlier phases that failed without stopping the run (the YAML `all_done`
+ * chain): the review posts, then the run fails with the first.
+ */
+async function postReview(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewOptions, failures: string[]): Promise<WorkflowOutcome> {
   const planArgs: ReviewPlanArgs = {
     policy: { analysisEnabled: opts.analysisEnabled, trigger: opts.trigger, generatedPaths: [...opts.generatedPaths] },
     summaryModel: opts.summaryModel,
@@ -236,8 +351,294 @@ export async function run(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewO
   await ctx.effect("post-review:ledger", REVIEW_LEDGER_EFFECT, ledgerArgs as unknown as Json);
   await phaseNote(ctx, "post-review", "success", {}, undefined, "phase");
 
-  if (triageError) return { success: false, summary: triageError };
+  if (failures.length > 0) return { success: false, summary: failures[0]! };
   return { success: true, summary };
+}
+
+/** A failed phase's one-line reason. */
+function phaseFailed(phase: string, r: { error?: string; stopReason?: string }): string {
+  return `${phase} failed: ${r.error || r.stopReason || "unknown error"}`;
+}
+
+/** A positive number of seconds off the frozen vars' `timeouts` (the YAML ctx's), else undefined. */
+function timeoutVar(ctx: WorkflowContext<unknown>, key: "agentSeconds" | "untilBashSeconds"): number | undefined {
+  const t = ctx.vars.timeouts;
+  const v = t && typeof t === "object" && !Array.isArray(t) ? (t as Record<string, Json>)[key] : undefined;
+  return typeof v === "number" && v > 0 ? v : undefined;
+}
+
+/**
+ * The evidence pipeline, `facts` through `site-finalize` (`reconcile` runs
+ * after the skipped `review`). Returns the phases that failed; none of them
+ * stops the pipeline (each YAML phase is `trigger_rule: all_done`).
+ */
+async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewOptions): Promise<string[]> {
+  const failures: string[] = [];
+  const a = opts.analysis;
+  // `prepare` / `probe-plan` / `falsify` need `falsifyAttached`, which no
+  // dispatch projects: they stay detached, as on the YAML engine.
+  await phaseNote(ctx, "prepare", "skipped");
+
+  const facts = await ctx.bash("facts", FACTS_COMMAND, { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "review-write" });
+  if (!facts.success) failures.push(phaseFailed("facts", facts));
+  const seed = await ctx.bash("seed", SEED_COMMAND, { timeoutSeconds: a.seedTimeoutSeconds || undefined, access: "review-write" });
+  if (!seed.success) failures.push(phaseFailed("seed", seed));
+  const units = await ctx.bash("units", UNITS_COMMAND, { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "review-write" });
+  if (!units.success) failures.push(phaseFailed("units", units));
+
+  // ── survey-units: one recorded step, in the harness, over the reply cache ─
+  const deadlineSeconds = a.surveyUnitsTimeoutSeconds || timeoutVar(ctx, "agentSeconds") || 0;
+  const surveyArgs: ReviewSurveyArgs = {
+    phase: "survey-units",
+    model: opts.surveyModel,
+    variant: opts.surveyVariant,
+    prompt: "prompts/survey-unit.md",
+    deadlineSeconds,
+    concurrency: Math.max(1, a.surveyUnitConcurrency || 1),
+  };
+  const survey = await ctx.effect<{ success: boolean; output: string; costUsd: number }>(
+    "survey-units",
+    REVIEW_SURVEY_EFFECT,
+    surveyArgs as unknown as Json,
+    // The body has its own deadline; the step's must not cut it short.
+    deadlineSeconds > 0 ? { timeoutMs: (deadlineSeconds + SURVEY_GRACE_SECONDS) * 1000 } : {},
+  );
+  if (!survey.success) failures.push(`survey-units failed: ${survey.output.split("\n")[0] ?? ""}`);
+
+  const ingest = await ctx.bash("units-ingest", UNITS_INGEST_COMMAND, { timeoutSeconds: a.seedTimeoutSeconds || undefined, access: "review-write" });
+  if (!ingest.success) failures.push(phaseFailed("units-ingest", ingest));
+  const sitePlan = await ctx.bash("site-plan", SITE_PLAN_COMMAND, {
+    timeoutSeconds: a.seedTimeoutSeconds || undefined,
+    access: "review-write",
+    vars: { models: { "review-site-pair": opts.sitePairModel } },
+  });
+  if (!sitePlan.success) failures.push(phaseFailed("site-plan", sitePlan));
+
+  // ── site-review: the fan-out, in one session ─────────────────────────────
+  const fanout = await ctx.sandboxSession("site-review", { model: opts.siteModel || undefined, variant: opts.siteVariant || undefined, access: "review-write" }, (s) =>
+    siteReview(ctx, s, opts),
+  );
+  if (fanout.error) {
+    await phaseNote(ctx, "site-review", "failure", {}, undefined, "phase");
+    failures.push(fanout.error);
+  } else {
+    await phaseNote(ctx, "site-review", "success", {}, undefined, "phase");
+  }
+
+  // ── merge → select → site-finalize ───────────────────────────────────────
+  const merge = await ctx.bash("merge", MERGE_COMMAND, { timeoutSeconds: a.reconcileTimeoutSeconds || undefined, access: "review-write" });
+  if (!merge.success) failures.push(phaseFailed("merge", merge));
+  if (merge.output.startsWith(SITE_MERGE_EMPTY)) {
+    await phaseNote(ctx, "select", "skipped");
+  } else {
+    const select = await iterate(ctx, {
+      name: "select",
+      maxIterations: 2,
+      freshContext: true,
+      onSoftFailure: { retries: 1, then: "complete" },
+      agent: () => ({
+        prompt: "prompts/review-select.md",
+        model: opts.selectModel || undefined,
+        variant: opts.selectVariant || undefined,
+        access: "review-write",
+        commandPolicy: { ...SELECT_COMMAND_POLICY },
+        // `{{phaseOutputs.siteMerge}}`: merge's stdout (`output_var: siteMerge`).
+        vars: { phaseOutputs: { siteMerge: merge.output } },
+        deferPhaseRecord: true,
+      }),
+      untilBash: { command: SELECT_GATE_COMMAND, timeoutSeconds: timeoutVar(ctx, "untilBashSeconds"), access: "review-write" },
+    });
+    if (select.failed) failures.push(phaseFailed("select", select.last ?? {}));
+  }
+  const finalize = await ctx.bash("site-finalize", SITE_FINALIZE_COMMAND, { timeoutSeconds: a.reconcileTimeoutSeconds || undefined, access: "review-write" });
+  if (!finalize.success) failures.push(phaseFailed("site-finalize", finalize));
+  await phaseNote(ctx, "probe-plan", "skipped");
+  await phaseNote(ctx, "falsify", "skipped");
+  return failures;
+}
+
+/** Headroom over the survey's own deadline before the step's timeout fires. */
+const SURVEY_GRACE_SECONDS = 60;
+
+/** `site-review`'s branch `command_policy` (`install-scratch: { from: probeScratchInstallPolicy, default: block }`). */
+function siteCommandPolicy(ctx: WorkflowContext<unknown>) {
+  const scratch = ctx.vars.probeScratchInstallPolicy;
+  const mode = scratch === "allow" || scratch === "log" || scratch === "block" ? scratch : "block";
+  return { install: "block", "install-scratch": mode, test: "block", host: "block", reason: SITE_POLICY_REASON } as const;
+}
+
+/** `select`'s YAML `command_policy`. */
+export const SELECT_COMMAND_POLICY = { install: "block", test: "block", host: "block", reason: SELECT_POLICY_REASON } as const;
+
+/** One planned branch: a manifest item, resolved through the YAML `branch:` template. */
+interface SiteBranch {
+  id: string;
+  /** The pair model for a `pair` item, else the phase's. */
+  model: string;
+  contextFile: string;
+  gate: string;
+}
+
+/** What the manifest step records: the plan, or why the phase failed. */
+type SitePlan =
+  | { error: string }
+  | { branches: SiteBranch[]; truncated: number; concurrency: number; hostReadable: boolean; backend: string };
+
+/**
+ * Read and resolve `branches_from` host-side (the YAML `resolveManifest`),
+ * and clamp the concurrency to the backend's ceiling (`resolveConcurrency`).
+ * A missing or bad manifest is the plan's `error`: the phase fails, no
+ * branch starts, the run goes on.
+ */
+function readSitePlan(hostAgentCwd: string | undefined, backend: string, opts: PrReviewOptions): SitePlan {
+  const file = SITE_FANOUT.branches_from!.file;
+  const readable = HOST_READABLE_WORKSPACE[backend as keyof typeof HOST_READABLE_WORKSPACE] ?? false;
+  if (!readable || !hostAgentCwd) {
+    return { error: `site-review: \`branches_from\` needs a host-readable workspace; backend \`${backend}\` is not` };
+  }
+  let resolved: ReturnType<typeof resolveDynamicBranches>;
+  try {
+    const raw = readFileSync(join(hostAgentCwd, file), "utf8");
+    resolved = resolveDynamicBranches(SITE_FANOUT, parseBranchManifest(raw), { models: { "review-site-pair": opts.sitePairModel } } as never);
+  } catch (err: unknown) {
+    return { error: `site-review: branches_from \`${file}\`: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  const count = resolved.branches.length;
+  const wanted = Math.max(1, opts.analysis.siteConcurrency || count);
+  const ceiling = BACKEND_MAX_CONCURRENT[backend as keyof typeof BACKEND_MAX_CONCURRENT] ?? 1;
+  return {
+    branches: resolved.branches.map((b) => ({
+      id: b.name,
+      model: b.model || opts.siteModel,
+      contextFile: b.context_file ?? "",
+      gate: b.until_bash ?? "",
+    })),
+    truncated: resolved.truncated,
+    concurrency: Math.min(wanted, ceiling, Math.max(1, count)),
+    hostReadable: readable,
+    backend,
+  };
+}
+
+/** A branch's outcome, as the YAML fan-out folds it. */
+interface SiteOutcome {
+  branch: SiteBranch;
+  result: AgentResult;
+  /** Settled by the pre-gate: no turn ran, no gate runs after the join. */
+  settled: boolean;
+  gate?: { met: boolean; timedOut: boolean; output: string };
+  /** Gates run so far (names the next one: `_check`, `_check_2`). */
+  checks: number;
+}
+
+/**
+ * The `site-review` fan-out, inside its session: the manifest, the plan on
+ * the row, the lanes, the gates after the join, one regate round. Returns
+ * the phase's failure, if it failed (no manifest, or every branch failed).
+ */
+async function siteReview(ctx: WorkflowContext<PrReviewOptions>, s: DurableSandboxSession, opts: PrReviewOptions): Promise<{ error?: string }> {
+  const plan = await s.step("site-review:manifest", (env) =>
+    readSitePlan(env.hostAgentCwd, ctx.host?.sandbox ?? "gondolin", opts) as unknown as Json,
+  ) as unknown as SitePlan;
+  if ("error" in plan) {
+    ctx.log.error("fan-out failed before any branch ran", { phase: "site-review", error: plan.error });
+    return { error: plan.error };
+  }
+  if (plan.truncated > 0) ctx.log.warn("dynamic fan-out manifest exceeds max; extra items dropped", { phase: "site-review", truncated: plan.truncated });
+  const planArgs: FanoutPlanArgs = {
+    phase: "site-review",
+    planned: plan.branches.map((b) => ({ name: b.id, model: b.model || null })),
+    truncated: plan.truncated,
+  };
+  await ctx.effect("site-review:plan", REVIEW_FANOUT_PLAN_EFFECT, planArgs as unknown as Json);
+
+  const gateTimeout = timeoutVar(ctx, "untilBashSeconds");
+  const turn = (b: SiteBranch, gateFeedback?: string): AgentStepOptions => ({
+    prompt: "prompts/review-site.md",
+    model: b.model || undefined,
+    variant: opts.siteVariant || undefined,
+    access: "review-write",
+    commandPolicy: siteCommandPolicy(ctx),
+    deferPhaseRecord: true,
+    // The context file LAST (the shared prompt prefix stays cacheable), then
+    // the gate's feedback on a regate.
+    appendPrompt: (env) => {
+      const context = b.contextFile
+        ? branchContextAppendix(plan.hostReadable ? env.hostAgentCwd : undefined, b.contextFile, { phase: "site-review", branch: b.id })
+        : "";
+      return [context.trimEnd(), gateFeedback ?? ""].filter(Boolean).join("\n\n");
+    },
+  });
+  const gate = async (o: SiteOutcome): Promise<void> => {
+    o.checks += 1;
+    const r = await s.bash(o.checks === 1 ? `site-review_branch_${o.branch.id}_check` : `site-review_branch_${o.branch.id}_check_${o.checks}`, o.branch.gate, {
+      condition: true,
+      timeoutSeconds: gateTimeout,
+    });
+    o.gate = { met: r.success, timedOut: r.stopReason === "error_timeout", output: r.output };
+  };
+
+  // `skip_satisfied_branches`: each gate BEFORE the pool, sequentially.
+  const outcomes: SiteOutcome[] = plan.branches.map((branch) => ({ branch, result: { success: false, output: "" }, settled: false, checks: 0 }));
+  if (opts.skipSatisfiedBranches) {
+    for (const o of outcomes) {
+      if (!o.branch.gate) continue;
+      await gate(o);
+      if (o.gate?.met) {
+        o.settled = true;
+        o.result = { success: true, output: "" };
+      }
+    }
+  }
+
+  // The lanes: each branch's turn, its one soft retry (`on_branch_soft_failure:
+  // { retries: 1 }`) and its one provider-error retry.
+  await ctx.parallel(outcomes, { max: plan.concurrency }, async (o) => {
+    if (o.settled) return null;
+    const id = o.branch.id;
+    let result: AgentResult = await s.agent(`site-review_branch_${id}`, turn(o.branch));
+    // The YAML attempt loop: a provider error is retried once whatever the
+    // soft policy says, and counts as the attempt a soft retry would use.
+    let providerRetried = false;
+    for (let attempt = 1; ; attempt++) {
+      if (!providerRetried && isProviderError(result)) providerRetried = true;
+      else if (attempt > 1 || result.success || !isSoftOutcome(result)) break;
+      result = await s.agent(attempt === 1 ? `site-review_branch_${id}_retry` : `site-review_branch_${id}_retry_${attempt}`, turn(o.branch));
+    }
+    o.result = result;
+    return null;
+  });
+
+  // The gates, AFTER the join and sequentially (the YAML `runGates`).
+  for (const o of outcomes) if (!o.settled && o.branch.gate) await gate(o);
+
+  // `on_branch_gate_failure: { retries: 1 }`: a gate that RAN and said no
+  // buys its branch one directed re-run, then the gate again.
+  const failing = outcomes.filter(
+    (o) => !o.settled && o.gate && !o.gate.met && !o.gate.timedOut && (o.result.success || isSoftOutcome(o.result)),
+  );
+  if (failing.length > 0) {
+    await ctx.parallel(failing, { max: plan.concurrency }, async (o) => {
+      const rerun = await s.agent(`site-review_branch_${o.branch.id}_regate`, turn(o.branch, gateRetrySection(o.branch.gate, o.gate?.output ?? "")));
+      if (rerun.success) o.result = rerun;
+      return null;
+    });
+    for (const o of failing) await gate(o);
+  }
+
+  // The fold (`report`): a soft branch completes (`then: complete`); the
+  // node fails only when every branch failed.
+  const failed = outcomes.filter((o) => !(o.result.success || isSoftOutcome(o.result)));
+  if (outcomes.length > 0 && failed.length === outcomes.length) {
+    return {
+      error: `every fan-out branch failed: ${failed.map((o) => o.result.error || `site-review_branch_${o.branch.id}`).join("; ")}`,
+    };
+  }
+  ctx.log.info("site-review fan-out done", {
+    branches: `${outcomes.length - failed.length}/${outcomes.length}`,
+    failed: failed.map((o) => o.branch.id),
+  });
+  return {};
 }
 
 export const definition = defineWorkflow({

@@ -1,26 +1,38 @@
 /**
- * The `pr-review` port with `review.analysis` off (#435 Phase 2, slice 13a):
- * triage (a re-review only) → the fourteen analysis phases skipped → review
- * → post-review as plan → publish → ledger, the three effects stubbed here
+ * The `pr-review` port (#435 Phase 2). With `review.analysis` off (slice
+ * 13a): triage (a re-review only) → the fourteen analysis phases skipped →
+ * review → post-review as plan → publish → ledger, the effects stubbed here
  * (core's wiring onto `handlers/post-review.ts` is covered by the e2e twin).
  * Publish idempotency against a crash that landed the POST is driven through
  * the real `publishReviewPost`, over a fake GitHub that remembers its reviews.
+ *
+ * With it on (slice 13b): the evidence pipeline, the survey as one effect
+ * (its real wiring: `survey-effect.test.ts`), the `site-review` fan-out in
+ * one session over a manifest in a temp workspace, `select`, `reconcile`.
  */
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import type { AppEffect, Json } from "lastlight-workflow-engine/durable";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import { getWorkflow } from "#src/workflows/loader.js";
 import {
-  ANALYSIS_NOT_PORTED,
   configLayer,
   definition,
-  dispatchRefusal,
   REVIEW_COMMAND_POLICY,
+  SELECT_COMMAND_POLICY,
 } from "#src/workflows/durable/workflows/pr-review.js";
-import { durableDispatchRefusal } from "#src/workflows/durable/workflows/index.js";
-import { REVIEW_LEDGER_EFFECT, REVIEW_PLAN_EFFECT, REVIEW_PUBLISH_EFFECT } from "#src/workflows/durable/lib/review-effects.js";
+import {
+  REVIEW_FANOUT_PLAN_EFFECT,
+  REVIEW_LEDGER_EFFECT,
+  REVIEW_PLAN_EFFECT,
+  REVIEW_PUBLISH_EFFECT,
+  REVIEW_SURVEY_EFFECT,
+} from "#src/workflows/durable/lib/review-effects.js";
+import * as commands from "#src/workflows/durable/lib/pr-review-analysis.js";
+import { BRANCH_CONTEXT_HEADING } from "#src/workflows/handlers/fanout.js";
 import { publishReviewPost, type ReviewPostPlan } from "#src/workflows/handlers/post-review.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
 import { defaultReviewConfig } from "#src/config/config.js";
@@ -85,6 +97,11 @@ function effects(over: Partial<Record<string, AppEffect>> = {}) {
       over[REVIEW_PUBLISH_EFFECT] ?? (async () => ({ success: true, summary: POST_PLAN.summary, posted: "inline" })),
     ),
     [REVIEW_LEDGER_EFFECT]: wrap(REVIEW_LEDGER_EFFECT, over[REVIEW_LEDGER_EFFECT] ?? (async () => null)),
+    [REVIEW_SURVEY_EFFECT]: wrap(
+      REVIEW_SURVEY_EFFECT,
+      over[REVIEW_SURVEY_EFFECT] ?? (async () => ({ success: true, output: "survey: 3 unit(s), 3 ok", costUsd: 0.02 })),
+    ),
+    [REVIEW_FANOUT_PLAN_EFFECT]: wrap(REVIEW_FANOUT_PLAN_EFFECT, over[REVIEW_FANOUT_PLAN_EFFECT] ?? (async () => null)),
   };
   return { fx, seen };
 }
@@ -293,20 +310,6 @@ describe("pr-review port: run (analysis off)", () => {
     expect(t.calls).toHaveLength(2);
   });
 
-  it("refuses review.analysis on: at dispatch, and in the run as a backstop", async () => {
-    const review = defaultReviewConfig();
-    const on = { ...review, analysis: { ...review.analysis, enabled: true } };
-    expect(dispatchRefusal({ models: { default: "m" }, variants: {}, review: on })).toBe(ANALYSIS_NOT_PORTED);
-    expect(durableDispatchRefusal("pr-review", { models: { default: "m" }, variants: {}, review: on })).toBe(ANALYSIS_NOT_PORTED);
-    expect(durableDispatchRefusal("pr-review", { models: { default: "m" }, variants: {}, review })).toBeUndefined();
-    expect(durableDispatchRefusal("pr-fix", { models: { default: "m" }, variants: {}, review: on })).toBeUndefined();
-    const { fx, seen } = effects();
-    const t = make({ fx, options: { analysisEnabled: true } });
-    expect((await t.run()).outcome).toEqual({ success: false, summary: ANALYSIS_NOT_PORTED });
-    expect(t.calls).toEqual([]);
-    expect(seen).toEqual([]);
-  });
-
   it("records only step names its committed graph has a node for (decision 10)", async () => {
     const graph = JSON.parse(
       readFileSync(new URL("../../../../workflow-graphs/pr-review@1.json", import.meta.url), "utf8"),
@@ -363,5 +366,498 @@ describe("pr-review port: config and parity", () => {
       generatedPaths: ["gen/**"],
     });
     expect(configLayer({ models: { default: "m/d" }, variants: {} }).summaryModel).toBe("m/d");
+  });
+});
+
+// ── review.analysis on (slice 13b) ─────────────────────────────────────────
+
+const analysisVars = {
+  ...vars,
+  analysisEnabled: "true",
+  reviewInstallPolicy: "block",
+  siteTop: "4",
+  obligationContract: "minimal",
+  maxObligations: "48",
+  mint: "",
+  priorReviewJson: "",
+  riskRulesJson: "",
+  specObligationsJson: "",
+  priorLedger: "",
+  priorDiscussion: "",
+  prIntent: "Adds divide().",
+  timeouts: { agentSeconds: 900, commandSeconds: 600, untilBashSeconds: 45 },
+};
+const analysisOn = {
+  analysisEnabled: true,
+  surveyModel: "m/survey",
+  siteModel: "m/site",
+  sitePairModel: "m/pair",
+  selectModel: "m/select",
+  analysis: {
+    factsTimeoutSeconds: 300,
+    seedTimeoutSeconds: 120,
+    reconcileTimeoutSeconds: 180,
+    surveyUnitsTimeoutSeconds: 600,
+    surveyUnitConcurrency: 8,
+    siteConcurrency: 6,
+  },
+};
+
+/** The pipeline's bash phases, all green; merge reports findings so `select` runs. */
+const PIPELINE_BASH = {
+  facts: "facts: 900 bytes",
+  seed: "seed: contract minimal",
+  units: "units: exit 0, 3 unit(s)",
+  "units-ingest": "discharge contract: ok",
+  "site-plan": "sites: 2 planned",
+  merge: "F1 F2 merged",
+  "site-finalize": "findings.json written",
+  reconcile: "reconcile: ok",
+  "site-review_branch_*_check*": "site ok",
+  "select_iter_*_check": "select ok",
+};
+
+let workspaces: string[] = [];
+afterEach(() => {
+  for (const w of workspaces) rmSync(w, { recursive: true, force: true });
+  workspaces = [];
+});
+
+/** A session workspace holding `sites/branches.json` (and each site's seed file). */
+function workspace(items: Array<Record<string, string | number | boolean>> | string): string {
+  const cwd = mkdtempSync(join(tmpdir(), "pr-review-sites-"));
+  workspaces.push(cwd);
+  const sites = join(cwd, ".lastlight", "pr-review", "sites");
+  mkdirSync(sites, { recursive: true });
+  if (typeof items === "string") {
+    if (items) writeFileSync(join(sites, "branches.json"), items);
+    return cwd;
+  }
+  writeFileSync(join(sites, "branches.json"), JSON.stringify({ items }));
+  for (const it of items) writeFileSync(join(sites, `${it.id}.md`), `# Site ${it.id}\nObligation for ${it.id}.`);
+  return cwd;
+}
+
+const TWO_SITES: Array<Record<string, string | boolean>> = [{ id: "site-001", pair: true }, { id: "site-002" }];
+
+function makeAnalysis(opts: WorkflowTestOptions & { fx?: Record<string, AppEffect>; items?: Parameters<typeof workspace>[0] } = {}) {
+  const { items, ...rest } = opts;
+  return make({
+    vars: analysisVars,
+    options: analysisOn,
+    sessionCwd: workspace(items ?? TWO_SITES),
+    agents: {
+      "site-review_branch_*": "Wrote the site's findings.",
+      "select_iter_*": "Selected.",
+    },
+    ...rest,
+    bash: { ...PIPELINE_BASH, ...rest.bash },
+  });
+}
+
+const steps = (t: ReturnType<typeof make>, kind?: "agent" | "bash") =>
+  t.calls.filter((c) => !kind || c.kind === kind).map((c) => c.step);
+
+describe("pr-review port: run (analysis on)", () => {
+  it("runs the pipeline in YAML order, skips triage and review, and posts", async () => {
+    const { fx, seen } = effects();
+    const t = makeAnalysis({ fx });
+    const r = await t.run();
+    expect(r.outcome).toEqual({ success: true, summary: POST_PLAN.summary });
+    expect(steps(t)).toEqual([
+      "facts", "seed", "units", "units-ingest", "site-plan",
+      "site-review_branch_site-001", "site-review_branch_site-002",
+      "site-review_branch_site-001_check", "site-review_branch_site-002_check",
+      "merge", "select_iter_1", "select_iter_1_check", "site-finalize", "reconcile",
+    ]);
+    expect(ledger(t)).toEqual([
+      "triage:skipped",
+      "prepare:skipped",
+      "site-review:done:phase",
+      "select_iter_1:undefined:phase",
+      "probe-plan:skipped",
+      "falsify:skipped",
+      "review:skipped",
+      "post-review:done:phase",
+    ]);
+    expect(seen.map((x) => [x.effect, x.step])).toEqual([
+      [REVIEW_SURVEY_EFFECT, "survey-units"],
+      [REVIEW_FANOUT_PLAN_EFFECT, "site-review:plan"],
+      [REVIEW_PLAN_EFFECT, "post-review:plan"],
+      [REVIEW_PUBLISH_EFFECT, "post-review:publish"],
+      [REVIEW_LEDGER_EFFECT, "post-review:ledger"],
+    ]);
+    // The survey on its frozen model, budget and ceiling; the plan before any branch.
+    expect(seen[0]!.args).toEqual({
+      phase: "survey-units", model: "m/survey", variant: "", prompt: "prompts/survey-unit.md", deadlineSeconds: 600, concurrency: 8,
+    });
+    expect(seen[1]!.args).toEqual({
+      phase: "site-review",
+      planned: [{ name: "site-001", model: "m/pair" }, { name: "site-002", model: "m/site" }],
+      truncated: 0,
+    });
+    expect((seen[2]!.args as { policy: { analysisEnabled: boolean } }).policy.analysisEnabled).toBe(true);
+    // One session for the fan-out; every other phase provisions its own.
+    expect(t.sessions).toEqual(["site-review"]);
+  });
+
+  it("renders each phase's YAML command over the frozen vars, on its budget", async () => {
+    const t = makeAnalysis();
+    await t.run();
+    const call = (step: string) => t.calls.find((c) => c.step === step)!;
+    expect(call("seed").text).toContain('CONTRACT="minimal"');
+    expect(call("site-plan").text).toContain('TOP="4"');
+    // `{{#if models.review-site-pair}}` reads the frozen pair model.
+    expect(call("site-plan").text).toContain('set -- "$@" --pair');
+    expect(call("facts").text).toContain('"repo":"acme/widget"');
+    expect(call("facts").text).not.toContain("{{");
+    expect(call("site-review_branch_site-001_check").text).toContain("sites --check site-001 --dir .lastlight/pr-review --repo .");
+  });
+
+  it("each lane runs on its branch's model and policy, seeded with its own context file, LAST in the prompt", async () => {
+    const t = makeAnalysis({ vars: { ...analysisVars, probeScratchInstallPolicy: "allow" } });
+    await t.run();
+    const [a, b] = t.calls.filter((c) => c.step.startsWith("site-review_branch_") && !c.step.endsWith("_check"));
+    expect(a!.config.model).toBe("m/pair");
+    expect(b!.config.model).toBe("m/site");
+    // Each branch its own skill-bundle key (`telemetry.phaseName`).
+    expect([a!.config.telemetry?.phaseName, b!.config.telemetry?.phaseName]).toEqual(["site-review_branch_site-001", "site-review_branch_site-002"]);
+    expect(a!.config.commandPolicy).toMatchObject({ install: "block", "install-scratch": "allow", test: "block", host: "block" });
+    expect(a!.text).toContain(BRANCH_CONTEXT_HEADING);
+    expect(a!.text.indexOf("Obligation for site-001.")).toBeGreaterThan(a!.text.indexOf(BRANCH_CONTEXT_HEADING));
+    expect(a!.text).not.toContain("Obligation for site-002.");
+    expect(a!.text.indexOf("prompts/review-site.md")).toBe(0);
+    // `select`'s own policy and model.
+    const select = t.calls.find((c) => c.step === "select_iter_1")!;
+    expect(select.config).toMatchObject({ model: "m/select", commandPolicy: SELECT_COMMAND_POLICY });
+  });
+
+  it("zero items: the session opens, no branch runs, the phase succeeds", async () => {
+    const { fx, seen } = effects();
+    const t = makeAnalysis({ fx, items: [], bash: { merge: "SITE_MERGE_EMPTY — no finding" } });
+    expect((await t.run()).outcome?.success).toBe(true);
+    expect(steps(t, "agent")).toEqual([]);
+    expect(t.sessions).toEqual(["site-review"]);
+    expect(ledger(t)).toContain("site-review:done:phase");
+    // `select` skips on SITE_MERGE_EMPTY.
+    expect(ledger(t)).toContain("select:skipped");
+    expect(seen.find((x) => x.effect === REVIEW_FANOUT_PLAN_EFFECT)!.args).toEqual({ phase: "site-review", planned: [], truncated: 0 });
+  });
+
+  it("truncates past branches_from.max (16) and clamps lanes to the backend ceiling", async () => {
+    const { fx, seen } = effects();
+    const items = Array.from({ length: 18 }, (_, i) => ({ id: `site-${String(i + 1).padStart(3, "0")}` }));
+    let inFlight = 0;
+    let peak = 0;
+    const t = makeAnalysis({
+      fx,
+      items,
+      services: { host: { sandbox: "docker", qaImageAvailable: () => false } },
+      agents: {
+        "site-review_branch_*": async () => {
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          await new Promise((r) => setTimeout(r, 5));
+          inFlight--;
+          return "ok";
+        },
+        "select_iter_*": "ok",
+      },
+    });
+    expect((await t.run()).outcome?.success).toBe(true);
+    const plan = seen.find((x) => x.effect === REVIEW_FANOUT_PLAN_EFFECT)!.args as { planned: unknown[]; truncated: number };
+    expect(plan.planned).toHaveLength(16);
+    expect(plan.truncated).toBe(2);
+    expect(steps(t, "agent").filter((s) => s.startsWith("site-review_branch_"))).toHaveLength(16);
+    // docker's ceiling is 6, siteConcurrency 6.
+    expect(peak).toBe(6);
+  });
+
+  it("gondolin runs the lanes one at a time", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const t = makeAnalysis({
+      services: { host: { sandbox: "gondolin", qaImageAvailable: () => false } },
+      agents: {
+        "site-review_branch_*": async () => {
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          await new Promise((r) => setTimeout(r, 5));
+          inFlight--;
+          return "ok";
+        },
+        "select_iter_*": "ok",
+      },
+    });
+    await t.run();
+    expect(peak).toBe(1);
+  });
+
+  it("a bad or missing manifest fails the phase with no branch started; the run goes on, posts, then fails", async () => {
+    for (const bad of ["", "{not json", JSON.stringify({ items: [{ id: "has_underscore" }] })]) {
+      const { fx, seen } = effects();
+      const t = makeAnalysis({ fx, items: bad });
+      const r = await t.run();
+      expect(r.outcome?.success).toBe(false);
+      expect(r.outcome?.summary).toMatch(/^site-review: /);
+      expect(steps(t, "agent").filter((s) => s.startsWith("site-review"))).toEqual([]);
+      expect(seen.map((x) => x.effect)).not.toContain(REVIEW_FANOUT_PLAN_EFFECT);
+      expect(ledger(t)).toContain("site-review:failed:phase");
+      // merge, select, site-finalize, reconcile and the post still ran.
+      expect(steps(t)).toEqual(expect.arrayContaining(["merge", "site-finalize", "reconcile"]));
+      expect(seen.map((x) => x.effect)).toContain(REVIEW_PUBLISH_EFFECT);
+    }
+  });
+
+  it("one branch failed is tolerated; every branch failed fails the node", async () => {
+    const one = makeAnalysis({
+      agents: {
+        "site-review_branch_site-001": { success: false, output: "", error: "turn died", stopReason: "error_fatal" },
+        "site-review_branch_*": "ok",
+        "select_iter_*": "ok",
+      },
+    });
+    expect((await one.run()).outcome?.success).toBe(true);
+    expect(ledger(one)).toContain("site-review:done:phase");
+    // A hard failure is never retried, and the failed branch's gate still runs.
+    expect(steps(one).filter((s) => s.includes("_retry"))).toEqual([]);
+
+    const all = makeAnalysis({
+      agents: { "site-review_branch_*": { success: false, output: "", error: "turn died", stopReason: "error_fatal" }, "select_iter_*": "ok" },
+    });
+    const r = await all.run();
+    expect(r.outcome).toEqual({ success: false, summary: "every fan-out branch failed: turn died; turn died" });
+    expect(ledger(all)).toContain("site-review:failed:phase");
+    expect(ledger(all)).toContain("post-review:done:phase");
+  });
+
+  it("a gate that ran and said no re-runs its branch once with the gate's output, then gates again", async () => {
+    const t = makeAnalysis({
+      items: [{ id: "site-001" }],
+      bash: { "site-review_branch_site-001_check": { success: false, output: "site-001: no checked suspicion" } },
+      agents: { "site-review_branch_site-001*": "ok", "select_iter_*": "ok" },
+    });
+    await t.run();
+    expect(steps(t).filter((s) => s.startsWith("site-review"))).toEqual([
+      "site-review_branch_site-001",
+      "site-review_branch_site-001_check",
+      "site-review_branch_site-001_regate",
+      "site-review_branch_site-001_check_2",
+    ]);
+    const regate = t.calls.find((c) => c.step === "site-review_branch_site-001_regate")!;
+    expect(regate.text).toContain("site-001: no checked suspicion");
+    // The context file stays ahead of the gate's feedback.
+    expect(regate.text.indexOf("Obligation for site-001.")).toBeLessThan(regate.text.indexOf("site-001: no checked suspicion"));
+  });
+
+  it("a timed-out gate buys no regate", async () => {
+    const t = makeAnalysis({
+      items: [{ id: "site-001" }],
+      bash: { "site-review_branch_site-001_check": { success: false, output: "", stopReason: "error_timeout" } },
+    });
+    await t.run();
+    expect(steps(t)).not.toContain("site-review_branch_site-001_regate");
+  });
+
+  it("skipSatisfiedBranches: a branch whose gate already closes starts no turn", async () => {
+    const t = makeAnalysis({
+      options: { ...analysisOn, skipSatisfiedBranches: true },
+      bash: {
+        "site-review_branch_site-001_check": "already done",
+        "site-review_branch_site-002_check": [{ success: false, output: "not yet" }, "done"],
+      },
+    });
+    expect((await t.run()).outcome?.success).toBe(true);
+    expect(steps(t).filter((s) => s.startsWith("site-review"))).toEqual([
+      "site-review_branch_site-001_check",
+      "site-review_branch_site-002_check",
+      "site-review_branch_site-002",
+      "site-review_branch_site-002_check_2",
+    ]);
+  });
+
+  it("a provider error (error_agent) is re-run once; a soft outcome once; never both", async () => {
+    const provider = makeAnalysis({
+      items: [{ id: "site-001" }],
+      agents: {
+        "site-review_branch_site-001": { success: false, output: "", error: "404 status code (no body)", stopReason: "error_agent" },
+        "site-review_branch_site-001_retry": "ok",
+        "select_iter_*": "ok",
+      },
+    });
+    expect((await provider.run()).outcome?.success).toBe(true);
+    expect(steps(provider, "agent").filter((s) => s.startsWith("site-review"))).toEqual(["site-review_branch_site-001", "site-review_branch_site-001_retry"]);
+
+    const soft = makeAnalysis({
+      items: [{ id: "site-001" }],
+      agents: {
+        "site-review_branch_site-001": { success: false, output: "", stopReason: "unknown" },
+        "site-review_branch_site-001_retry": { success: false, output: "", stopReason: "unknown" },
+        "select_iter_*": "ok",
+      },
+    });
+    // Still soft after its retry: `then: complete`, the phase succeeds.
+    expect((await soft.run()).outcome?.success).toBe(true);
+    expect(steps(soft, "agent").filter((s) => s.startsWith("site-review"))).toEqual(["site-review_branch_site-001", "site-review_branch_site-001_retry"]);
+    expect(ledger(soft)).toContain("site-review:done:phase");
+  });
+
+  it("a crash mid-fan-out resumes without re-running a finished lane, and the session re-provisions", async () => {
+    const t = makeAnalysis({ crashAfter: "site-review_branch_site-001" });
+    await t.run();
+    const before = steps(t, "agent").filter((s) => s.startsWith("site-review"));
+    expect(before).toContain("site-review_branch_site-001");
+    const r = await t.restart();
+    expect(r.outcome?.success).toBe(true);
+    const agents = steps(t, "agent").filter((s) => s.startsWith("site-review"));
+    expect(agents.filter((s) => s === "site-review_branch_site-001")).toHaveLength(1);
+    expect(agents).toContain("site-review_branch_site-002");
+    expect(t.sessions).toEqual(["site-review", "site-review"]);
+  });
+
+  it("a usage limit inside a lane parks the run; admitted, the lane resumes and the run finishes", async () => {
+    const t = makeAnalysis({
+      agents: {
+        "site-review_branch_site-002": { success: false, output: "", stopReason: "usage_limit" },
+        "site-review_branch_site-002:resume:1": "ok",
+        "site-review_branch_*": "ok",
+        "select_iter_*": "ok",
+      },
+    });
+    expect((await t.run()).status).toBe("parked");
+    expect(t.parks.map((p) => p.key)).toEqual(["site-review_branch_site-002:usage-limit:1"]);
+    const r = await t.admit("site-review_branch_site-002:usage-limit:1");
+    expect(r.outcome?.success).toBe(true);
+    expect(steps(t, "agent").filter((s) => s === "site-review_branch_site-001")).toHaveLength(1);
+    expect(steps(t, "agent")).toContain("site-review_branch_site-002:resume:1");
+  });
+
+  it("a finished run replays without re-running a step or re-posting", async () => {
+    let posts = 0;
+    const { fx } = effects({
+      [REVIEW_PUBLISH_EFFECT]: async () => {
+        posts++;
+        return { success: true, summary: POST_PLAN.summary, posted: "inline" };
+      },
+    });
+    const t = makeAnalysis({ fx });
+    await t.run();
+    const calls = t.calls.length;
+    const sessions = t.sessions.length;
+    await t.restart();
+    expect(t.calls).toHaveLength(calls);
+    expect(t.sessions).toHaveLength(sessions);
+    expect(posts).toBe(1);
+  });
+
+  it("a failed pipeline phase does not stop the run: it posts, then fails with the first", async () => {
+    const { seen, fx } = effects();
+    const t = makeAnalysis({ fx, bash: { facts: { success: false, output: "", error: "timed out", stopReason: "error_timeout" } } });
+    const r = await t.run();
+    expect(r.outcome).toEqual({ success: false, summary: "facts failed: timed out" });
+    expect(steps(t)).toContain("reconcile");
+    expect(seen.map((x) => x.effect)).toContain(REVIEW_PUBLISH_EFFECT);
+  });
+
+  it("records only step names its committed graph has a node for (decision 10)", async () => {
+    const graph = JSON.parse(
+      readFileSync(new URL("../../../../workflow-graphs/pr-review@1.json", import.meta.url), "utf8"),
+    ) as GraphDocument;
+    const scenarios = [
+      makeAnalysis(),
+      makeAnalysis({ items: [], bash: { merge: "SITE_MERGE_EMPTY" } }),
+      makeAnalysis({
+        items: [{ id: "site-001" }],
+        options: { ...analysisOn, skipSatisfiedBranches: true },
+        bash: { "site-review_branch_site-001_check": { success: false, output: "no" } },
+        agents: {
+          "site-review_branch_site-001": { success: false, output: "", stopReason: "error_agent", error: "x" },
+          "site-review_branch_site-001_*": "ok",
+          "select_iter_*": "ok",
+        },
+      }),
+    ];
+    for (const t of scenarios) {
+      await t.run();
+      expect(matchSteps(graph.workflows[0]!, t.executed().map(graphStepName)).unmatched).toEqual([]);
+    }
+  });
+});
+
+describe("pr-review port: the pipeline's YAML parity", () => {
+  it("every command, gate and policy is the YAML's, verbatim", () => {
+    const yaml = getWorkflow("pr-review");
+    const phase = (n: string) => yaml.phases.find((p) => p.name === n)!;
+    expect(commands.FACTS_COMMAND).toBe(phase("facts").command);
+    expect(commands.SEED_COMMAND).toBe(phase("seed").command);
+    expect(commands.UNITS_COMMAND).toBe(phase("units").command);
+    expect(commands.UNITS_INGEST_COMMAND).toBe(phase("units-ingest").command);
+    expect(commands.SITE_PLAN_COMMAND).toBe(phase("site-plan").command);
+    expect(commands.MERGE_COMMAND).toBe(phase("merge").command);
+    expect(commands.SITE_FINALIZE_COMMAND).toBe(phase("site-finalize").command);
+    expect(commands.RECONCILE_COMMAND).toBe(phase("reconcile").command);
+    expect(commands.SELECT_GATE_COMMAND).toBe(phase("select").generic_loop!.until_bash);
+    const site = phase("site-review");
+    expect(commands.SITE_FANOUT).toEqual({ name: "site-review", branches_from: site.branches_from, branch: site.branch });
+    expect(site.on_branch_gate_failure).toEqual({ retries: 1 });
+    expect(site.on_branch_soft_failure).toEqual({ retries: 1, then: "complete" });
+    expect(site.skip_satisfied_branches).toBeUndefined();
+    expect(site.max_concurrent).toEqual({ from: "siteConcurrency", default: 6 });
+    expect(site.command_policy).toEqual({
+      install: "block",
+      "install-scratch": { from: "probeScratchInstallPolicy", default: "block" },
+      test: "block",
+      host: "block",
+      reason: commands.SITE_POLICY_REASON,
+    });
+    expect(phase("select").command_policy).toEqual({ ...SELECT_COMMAND_POLICY });
+    expect(phase("select").generic_loop).toMatchObject({ max_iterations: 2, fresh_context: true, on_soft_failure: { retries: 1, then: "complete" } });
+    expect(phase("survey-units")).toMatchObject({ prompt: "prompts/survey-unit.md", timeout_seconds: { from: "surveyUnitsTimeoutSeconds" } });
+    expect(phase("site-review").prompt).toBe("prompts/review-site.md");
+    expect(phase("select").prompt).toBe("prompts/review-select.md");
+    // Each bash phase's budget key, and the one the port reads.
+    expect(
+      Object.fromEntries(["facts", "seed", "units", "units-ingest", "site-plan", "merge", "site-finalize", "reconcile"].map((n) => [n, phase(n).timeout_seconds])),
+    ).toEqual({
+      facts: { from: "factsTimeoutSeconds" },
+      seed: { from: "seedTimeoutSeconds" },
+      units: { from: "factsTimeoutSeconds" },
+      "units-ingest": { from: "seedTimeoutSeconds" },
+      "site-plan": { from: "seedTimeoutSeconds" },
+      merge: { from: "reconcileTimeoutSeconds" },
+      "site-finalize": { from: "reconcileTimeoutSeconds" },
+      reconcile: { from: "reconcileTimeoutSeconds" },
+    });
+  });
+
+  it("resolves the pipeline's models as the YAML templates do", () => {
+    const review = defaultReviewConfig();
+    const on = { ...review, analysis: { ...review.analysis, enabled: true } };
+    const full = configLayer({
+      models: { default: "m/d", review: "m/r", "review-survey": "m/sv", "review-site": "m/st", "review-site-pair": "m/p", "review-select": "m/sel" },
+      variants: { "review-survey": "low", review: "high" },
+      review: on,
+    });
+    expect(full).toMatchObject({
+      analysisEnabled: true,
+      surveyModel: "m/sv",
+      surveyVariant: "low",
+      siteModel: "m/st",
+      sitePairModel: "m/p",
+      selectModel: "m/sel",
+      selectVariant: "high",
+      analysis: {
+        factsTimeoutSeconds: on.analysis.factsTimeoutSeconds,
+        seedTimeoutSeconds: on.analysis.seedTimeoutSeconds,
+        reconcileTimeoutSeconds: on.analysis.reconcileTimeoutSeconds,
+        surveyUnitsTimeoutSeconds: on.analysis.surveyUnitsTimeoutSeconds,
+        surveyUnitConcurrency: on.analysis.surveyUnitConcurrency,
+        siteConcurrency: on.analysis.siteConcurrency,
+      },
+    });
+    // `{{#if !models.review-site}}{{models.review-survey}}`, `{{#if !models.review-select}}{{models.review}}`.
+    const fallback = configLayer({ models: { default: "m/d", review: "m/r", "review-survey": "m/sv" }, variants: {}, review: on });
+    expect(fallback).toMatchObject({ siteModel: "m/sv", sitePairModel: "", selectModel: "m/r" });
+    expect(configLayer({ models: { default: "m/d" }, variants: {}, review: on })).toMatchObject({ surveyModel: "m/d", siteModel: "m/d", selectModel: "m/d" });
   });
 });

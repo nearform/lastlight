@@ -75,7 +75,7 @@ const log = logger("fanout");
  * in the sandbox image (WP2), and until then the only thing that fans out is the
  * eval harness on `none`.
  */
-const BACKEND_MAX_CONCURRENT: Record<SandboxBackend, number> = {
+export const BACKEND_MAX_CONCURRENT: Record<SandboxBackend, number> = {
   none: 16,
   docker: 6,
   gondolin: 1,
@@ -91,7 +91,7 @@ const BACKEND_MAX_CONCURRENT: Record<SandboxBackend, number> = {
  * (no body)" in one second, four turns into their sessions), and a second
  * attempt is cheap next to a lost site.
  */
-function isProviderError(r: { success: boolean; stopReason?: string; error?: string }): boolean {
+export function isProviderError(r: { success: boolean; stopReason?: string; error?: string }): boolean {
   return !r.success && r.stopReason === "error_agent" && !isTerminated(r.error);
 }
 
@@ -223,6 +223,35 @@ function branchContextSection(
       "",
     ].join("\n"),
   };
+}
+
+/**
+ * The text a branch's `context_file` appends to its prompt, for a caller
+ * outside this handler (the durable `site-review` fan-out): the file's bytes
+ * read from `hostAgentCwd`, or the loud NOT AVAILABLE notice, or, with no
+ * host-readable workspace (`hostAgentCwd` undefined), the pointer that names
+ * the relative path. Logged exactly as {@link FanoutHandler} logs it.
+ */
+export function branchContextAppendix(
+  hostAgentCwd: string | undefined,
+  relPath: string,
+  where: { phase: string; branch: string },
+): string {
+  if (hostAgentCwd === undefined) {
+    log.info("backend has no host-readable workspace — the branch is given the path instead", { ...where, path: relPath });
+    return branchContextPointer(relPath);
+  }
+  const section = branchContextSection(hostAgentCwd, relPath);
+  if (section.ok) log.debug("attached a fan-out branch's context file", { ...where, path: relPath });
+  else {
+    log.warn("fan-out branch context file could not be read — the pass runs UNSEEDED", {
+      ...where,
+      path: relPath,
+      hostAgentCwd,
+      reason: section.reason,
+    });
+  }
+  return section.text;
 }
 
 /** A `branches_from:` manifest that could not be read or resolved. */

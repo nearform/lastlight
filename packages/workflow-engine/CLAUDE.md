@@ -88,7 +88,9 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      step: pr-review's publish, #435 slice 13a), agent (with
                      `parse`, and usage-limit park/resume), bash, approval,
                      notify, sleep, admit, parallel (settles every lane),
-                     sandboxSession. Adding a kernel method needs a recorded
+                     sandboxSession (its handle: agent, bash, and `step`:
+                     a recorded TS step given the session's `hostAgentCwd`,
+                     how pr-review reads its fan-out manifest). Adding a kernel method needs a recorded
                      decision. `notify` takes optional `NotifyMeta`
                      (`step`/`status`/`footer`), passed to
                      `services.notify(runId, message, meta)`: the app routes
@@ -119,7 +121,8 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      `MemoryDurableEngine` (fake clock, unbuffered signals,
                      retries, cancel, crash + replay, determinism check), the
                      `workflowTest` harness (agents/bash stubbed BY STEP NAME,
-                     `t.restart()` / `t.approve()` / `t.admit()` / `t.elapse()`),
+                     `t.restart()` / `t.approve()` / `t.admit()` / `t.elapse()`;
+                     `sessionCwd` + `t.sessions` fake a session's workspace),
                      and `durableStepConformance` — the suite every engine
                      adapter must pass (framework-agnostic, node:assert).
 ```

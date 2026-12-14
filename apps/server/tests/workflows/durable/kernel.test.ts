@@ -547,6 +547,31 @@ describe("ctx.sandboxSession", () => {
     expect(events.filter((e) => e.startsWith("open"))).toHaveLength(1);
   });
 
+  it("session.step runs TS against the workspace host-side, provisioning it; a replay returns the record", async () => {
+    const { events, port } = recordingSessions();
+    let reads = 0;
+    let seen: unknown;
+    const t = harness(
+      async (ctx) => {
+        await ctx.sandboxSession("sites", {}, async (s) => {
+          seen = await s.step("sites:manifest", (env) => {
+            reads++;
+            return { cwd: env.hostAgentCwd ?? null, aborted: env.signal.aborted };
+          });
+        });
+        await ctx.approval("after", { summary: "s" });
+      },
+      { services: { sessions: port } },
+    );
+    await t.run();
+    expect(seen).toEqual({ cwd: "/work/agent", aborted: false });
+    expect(events).toEqual(["open:sites:", "close"]);
+    await t.restart();
+    expect(reads).toBe(1);
+    expect(seen).toEqual({ cwd: "/work/agent", aborted: false });
+    expect(events.filter((e) => e.startsWith("open"))).toHaveLength(1);
+  });
+
   it("closes the sandbox even when a step inside fails the run", async () => {
     const { events, port } = recordingSessions();
     const t = harness(

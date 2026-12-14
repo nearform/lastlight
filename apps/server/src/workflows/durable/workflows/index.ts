@@ -27,12 +27,6 @@ interface Port {
   definition: WorkflowDefinition;
   /** The option layer this port reads from the run's effective config. */
   configLayer(cfg: DurableConfigView): Record<string, unknown>;
-  /**
-   * Why this port cannot run under `cfg` yet, or undefined. Checked at
-   * dispatch before anything is created, so a config the port does not
-   * support yet refuses loudly instead of running a different path.
-   */
-  dispatchRefusal?(cfg: DurableConfigView): string | undefined;
 }
 
 const PORTS: readonly Port[] = [
@@ -64,11 +58,6 @@ export const builtInDurableWorkflows: readonly WorkflowDefinition[] = PORTS.map(
  */
 export function configOptionLayer(workflow: string, cfg: DurableConfigView): Record<string, unknown> | undefined {
   return PORTS.find((p) => p.definition.name === workflow)?.configLayer(cfg);
-}
-
-/** Why `workflow`'s port refuses to run under `cfg` (see {@link Port.dispatchRefusal}), or undefined. */
-export function durableDispatchRefusal(workflow: string, cfg: DurableConfigView): string | undefined {
-  return PORTS.find((p) => p.definition.name === workflow)?.dispatchRefusal?.(cfg);
 }
 
 export type { DurableConfigView };

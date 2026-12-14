@@ -24,11 +24,17 @@
  * gateway seam); the investigators and `select` are scripted agentic-pi
  * sessions. The `review` phase does not run: with the pipeline on,
  * `site-finalize` writes findings.json and `skipReview` skips it.
+ *
+ * On both engines (#435 slice 13b): the YAML run writes
+ * `histories/pr-review-analysis.json`, the durable port
+ * `pr-review-analysis-durable.json`, and the two must match.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { BOT_NAME, defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { pullRequest } from "./payloads.js";
+import { expectTwinHistories, twins } from "./twins.js";
+import { definition } from "#src/workflows/durable/workflows/pr-review.js";
 
 const PR = 4;
 const HEAD = "feature/divide";
@@ -183,13 +189,13 @@ function select() {
   ]);
 }
 
-describe("e2e: pr-review with review.analysis on (sites pipeline, thread resolution, ledger)", () => {
+for (const twin of twins("pr-review-analysis", definition)) describe(`e2e: pr-review with review.analysis on (sites pipeline, thread resolution, ledger) (${twin.engine})`, () => {
   let h: Harness;
   const scripts: ScriptHandle[] = [];
 
   beforeAll(async () => {
     h = await startHarness({
-      scenario: "pr-review-analysis",
+      ...twin.options,
       files: FILES,
       github: {
         pulls: [
@@ -198,6 +204,7 @@ describe("e2e: pr-review with review.analysis on (sites pipeline, thread resolut
       },
       models: { "review-site": "review-site", "review-select": "review-select" },
       config: {
+        ...twin.options.config,
         review: { trigger: "eager", analysis: { enabled: true } },
         models: { "review-survey": "e2ehelper/survey" },
       },
@@ -238,6 +245,7 @@ describe("e2e: pr-review with review.analysis on (sites pipeline, thread resolut
     );
     expect(failures()).toEqual([]);
     expect(first.status).toBe("succeeded");
+    expect(first.engine ?? "yaml").toBe(twin.engine);
 
     const surveyed = h.helperLlmCalls.filter((c) => c.model === "survey");
     expect(surveyed.length).toBeGreaterThan(0);
@@ -306,7 +314,16 @@ describe("e2e: pr-review with review.analysis on (sites pipeline, thread resolut
 
     const history = await h.recordHistory();
     const [review, rereview] = history.runs.filter((x) => x.workflow === "pr-review");
-    const phases = (run: typeof review) => run!.executions.map((e) => e.skill.replace(/^pr-review:/, ""));
+    // The fan-out's lanes start together: their rows are compared as a set.
+    const lane = /^site-review_branch_site-\d+$/;
+    const phases = (run: typeof review) => {
+      const names = run!.executions.map((e) => e.skill.replace(/^pr-review:/, ""));
+      const first = names.findIndex((n) => lane.test(n));
+      if (first < 0) return names;
+      let end = first;
+      while (end < names.length && lane.test(names[end]!)) end++;
+      return [...names.slice(0, first), ...names.slice(first, end).sort(), ...names.slice(end)];
+    };
     // With the pipeline on, triage and `review` are skipped (site-finalize
     // writes findings.json); the probe phases stay detached.
     const detached = ["pr-review:falsify", "pr-review:prepare", "pr-review:probe-plan", "pr-review:review", "pr-review:triage"];
@@ -321,4 +338,11 @@ describe("e2e: pr-review with review.analysis on (sites pipeline, thread resolut
     expect(rereview!.skipped).toEqual([...detached, "pr-review:select"].sort());
     expect(phases(rereview)).toEqual(["facts", "seed", "units", "survey-units", "units-ingest", "site-plan", "merge", "site-finalize", "reconcile"]);
   });
+});
+
+describe("e2e: pr-review-analysis twins", () => {
+  // A generic-loop round that meets its condition appends its label twice on
+  // the YAML engine (`select_iter_1`), once on the durable one. The fan-out's
+  // lanes start together on both engines, so their rows compare as a set.
+  it("records the same history on both engines", () => expectTwinHistories("pr-review-analysis", [], { foldRepeatedPhases: true, concurrentRows: /^pr-review:site-review_branch_site-\d+$/ }));
 });

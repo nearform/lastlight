@@ -111,7 +111,8 @@ import type { RunnerCallbacks } from "./workflows/runner.js";
 import { resumeOrphanedWorkflows, resumeSimpleRun, type ResumeOptions } from "./workflows/resume.js";
 import { createAdmissionController, type AdmissionController } from "./workflows/admission.js";
 import { bootDurable, type DurableBoot } from "./workflows/durable/boot.js";
-import { configOptionLayer, durableDispatchRefusal } from "./workflows/durable/workflows/index.js";
+import { configOptionLayer } from "./workflows/durable/workflows/index.js";
+import { reviewLedgerContext } from "./engine/pr-decisions.js";
 import { durableTaskId } from "./workflows/durable/git-access.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { EventEnvelope } from "./connectors/types.js";
@@ -683,19 +684,6 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         log.warn(msg, { workflowName, refusal });
         return { success: false, error: msg };
       }
-      // A port that cannot run under this config yet refuses here, before any
-      // gate or GitHub write (pr-review with `review.analysis` on, until #435
-      // slice 13b ports the evidence pipeline): never a silent fallback.
-      const portRefusal = durableDispatchRefusal(workflowName, {
-        models: repoConfig?.models ?? config.models,
-        variants: repoConfig?.variants ?? config.variants,
-        review: repoConfig?.review ?? config.review,
-      });
-      if (portRefusal) {
-        const msg = `dispatchWorkflow(${workflowName}): refusing durable dispatch: ${portRefusal}`;
-        log.warn(msg, { workflowName, refusal: portRefusal });
-        return { success: false, error: msg };
-      }
       // The build (stage) gate, shared with the YAML branch below. Its result
       // is frozen into the run: `_autonomous` / `_stage` / `_autonomyGates`
       // onto the row context (build-gate.ts reads active rows' `_autonomous`
@@ -876,6 +864,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               // plus `prState` and `explicitRequest`): the run reads the PR as
               // it was when the gate let it through.
               ...prProjection,
+              // pr-review with the evidence pipeline on: the review ledger's
+              // template keys (`priorReviewJson` for `units`, `priorLedger`
+              // for `select`), which the YAML runner derives from the row's
+              // snapshot at run time (#429). Vars only, never the row: the
+              // row already carries the snapshot they come from.
+              ...(prProjection.analysisEnabled === "true" ? reviewLedgerContext(prProjection.prState) : {}),
               // Where the sandbox pre-clones (`durableGitAccess` reads
               // `prePopulateBranch`, `baseBranch`, `headFetchRef`), and the
               // rest of the run scope.

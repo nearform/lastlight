@@ -60,6 +60,8 @@ export interface WorkflowTestOptions {
   services?: Partial<WorkflowServices>;
   /** Simulate a crash right after this step records its result; `restart()` resumes. */
   crashAfter?: string;
+  /** Every `ctx.sandboxSession`'s `hostAgentCwd` (a temp dir holding the files a session step reads). */
+  sessionCwd?: string;
 }
 
 export interface CallRecord {
@@ -84,6 +86,8 @@ export interface WorkflowTest {
   readonly approvalRequests: ApprovalRequest[];
   /** Admission parks, as `{ key, notBefore }`. */
   readonly parks: Array<{ key: string; notBefore?: string }>;
+  /** Every sandbox session provisioned (by block name), in order: a replay that provisions nothing adds none. */
+  readonly sessions: string[];
   /** Names of steps that executed (not replayed) and completed, in order. */
   executed(): string[];
   /** Start the run; resolves when it parks or finishes. */
@@ -136,6 +140,7 @@ export function workflowTest<S extends OptionsSchema>(
   const notifications: string[] = [];
   const notifyCalls: Array<{ message: string; meta?: NotifyMeta }> = [];
   const approvalRequests: ApprovalRequest[] = [];
+  const sessions: string[] = [];
   const parks: Array<{ key: string; notBefore?: string }> = [];
   const decisions = new Map<string, ApprovalDecision>();
   const granted = new Set<string>();
@@ -187,6 +192,18 @@ export function workflowTest<S extends OptionsSchema>(
       notifications.push(message);
       notifyCalls.push(meta ? { message, meta } : { message });
     },
+    // A session is the stubs, with `sessionCwd` as its workspace.
+    sessions: {
+      async open(req) {
+        sessions.push(req.name);
+        return {
+          ...(opts.sessionCwd ? { hostAgentCwd: opts.sessionCwd } : {}),
+          runAgent: (prompt, config, o) => runAgent(prompt, config, o),
+          runCommand: (spec: CommandSpec, config, o) => runBash(spec.kind === "bash" ? spec.command : JSON.stringify(spec), config, o),
+          close: async () => {},
+        };
+      },
+    },
     // A host with no docker: override with `services.host` to exercise a gate.
     host: { sandbox: "none", qaImageAvailable: () => false },
     ...opts.services,
@@ -209,6 +226,7 @@ export function workflowTest<S extends OptionsSchema>(
     notifyCalls,
     approvalRequests,
     parks,
+    sessions,
     executed: () => engine.attempts.filter((a) => a.runId === runId && a.outcome === "completed").map((a) => a.name),
     run: async () => result(await engine.start(runId, fn, { crashAfter: opts.crashAfter })),
     restart: async () => result(await engine.replay(runId)),
