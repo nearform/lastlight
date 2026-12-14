@@ -2998,7 +2998,13 @@ export function createAdminRoutes(
       // and the run continues when admission gives it a slot.
       try {
         const { requeued } = await config.durable.decide(id, body.decision === "approved", actor, body.reason);
-        resume = requeued ? "queued" : "inactive";
+        // Not re-queued: either the run has not parked yet (still `running`,
+        // and it picks the decision up before it parks), or it is over.
+        resume = requeued
+          ? "queued"
+          : (await db.runs.getRun(approval.workflowRunId))?.status === "running"
+            ? "resumed"
+            : "inactive";
       } catch (err) {
         if (err instanceof ApprovalNotPendingError) return c.json({ error: "already resolved" }, 409);
         throw err;

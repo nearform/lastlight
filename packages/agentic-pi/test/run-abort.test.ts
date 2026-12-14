@@ -51,9 +51,17 @@ describe("run() abort signal", () => {
         { text: "must never be reached" },
       ]);
       const controller = new AbortController();
-      setTimeout(() => controller.abort(), 300);
+      // Abort once the model has been called and its `sleep 30` tool call is
+      // under way, not on a fixed timer: a slow runner may not reach the first
+      // model call within any fixed delay (CI did not within 300 ms).
+      const abortInTool = (async () => {
+        while (handle.calls.length === 0) await new Promise((r) => setTimeout(r, 10));
+        await new Promise((r) => setTimeout(r, 200));
+        controller.abort();
+      })();
       const started = Date.now();
       const result = await run(options(cwd, "scripted/slow", controller.signal));
+      await abortInTool;
       assert.ok(Date.now() - started < 15_000, `took ${Date.now() - started} ms`);
       assert.equal(handle.calls.length, 1);
       assert.equal(result.agentEnded, true);
