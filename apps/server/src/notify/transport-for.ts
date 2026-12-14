@@ -151,18 +151,11 @@ export function transportFor(
     plain,
     checklistAvailable: githubChecklist || slackChecklist,
     checklist: (runId, saved, persist) => {
-      // Read-modify-write of the notifier handles. The transports' `save`
-      // hooks stay SYNCHRONOUS on purpose — they fire from inside
-      // `publish()`, mid-post — so this runs fire-and-forget. Losing a handle
-      // is cosmetic: a fresh status comment after a restart, never a lost run.
-      const save = persist ?? ((patch: Partial<NotifierState>) => {
-        void (async () => {
-          const cur = (((await db.runs.getRun(runId))?.scratch?.notifier) ?? {}) as NotifierState;
-          await db.runs.mergeScratch(runId, { notifier: { ...cur, ...patch } });
-        })().catch((err: unknown) => {
-          log.warn("Failed to persist notifier handle", { runId, err });
-        });
-      });
+      // The transports' `save` hooks stay SYNCHRONOUS on purpose — they fire
+      // from inside `publish()`, mid-post — so this runs fire-and-forget.
+      // Losing a handle is cosmetic: a fresh status comment after a restart,
+      // never a lost run.
+      const save = persist ?? notifierHandleSaver(db, runId, log).save;
       const transports: NotifierTransport[] = [];
       if (githubChecklist && github && issue) {
         transports.push(
@@ -226,5 +219,34 @@ export function storedGitHubComment(
   return {
     edit: (markdown) => github.updateComment(owner, repo, commentId, markdown),
     remove: () => github.deleteComment(owner, repo, commentId),
+  };
+}
+
+/**
+ * Persists a run's checklist handles (`scratch.notifier`): the GitHub comment
+ * id, the Slack ts, and any surface added later. Each save is a
+ * read-modify-write of the WHOLE record, and the transports publish (and so
+ * save) concurrently, so the saves run one after another: unserialized, the
+ * later write dropped the other transport's handle, and the next process
+ * posted a second checklist instead of editing the first. `save` never
+ * rejects (a failure is logged); its promise resolves once that save, and
+ * every one queued before it, is written.
+ */
+export function notifierHandleSaver(
+  db: StateDb,
+  runId: string,
+  log: LoggerPort,
+): { save: (patch: Partial<NotifierState>) => Promise<void> } {
+  let chain: Promise<void> = Promise.resolve();
+  return {
+    save: (patch) => {
+      chain = chain
+        .then(async () => {
+          const cur = ((await db.runs.getRun(runId))?.scratch?.notifier ?? {}) as NotifierState;
+          await db.runs.mergeScratch(runId, { notifier: { ...cur, ...patch } });
+        })
+        .catch((err: unknown) => log.warn("Failed to persist notifier handle", { runId, err }));
+      return chain;
+    },
   };
 }

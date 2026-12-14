@@ -341,3 +341,36 @@ describe("durable checklist on Slack", () => {
     expect(updates.at(-1)).toContain("❌ **Plan**");
   }, 30_000);
 });
+
+describe("durable checklist on GitHub AND Slack (an issue run started from a Slack thread)", () => {
+  it("keeps both transports' handles: the comment id and the Slack ts, saved together by one publish", async () => {
+    const gh = fakeGitHub();
+    const slack = {
+      sendMessage: vi.fn(async () => "ts-1"),
+      updateMessage: vi.fn(async () => {}),
+      showTyping: vi.fn(async () => {}),
+    } as unknown as SlackConnector;
+    const def = define("both-demo", true, async (ctx) => {
+      await phaseNote(ctx, "plan", "start", PLAN);
+      return { success: true, summary: "ok" };
+    });
+    const { boot, admission } = start({ defs: [def], agent: agent("ok"), github: gh.github, slack });
+    await boot.start();
+    const base = issueRun("wr-b1", def.name);
+    await boot.enqueue({ ...base, context: { ...base.context, channelId: "C1", threadId: "111.222" } });
+    await admission.admitNext();
+    await waitFor(boot, async () => (await status("wr-b1")) === "succeeded", "the run to finish");
+
+    expect(gh.posts).toHaveLength(1);
+    // Both handles survive: each transport's save is a read-modify-write of
+    // the one `scratch.notifier` record, and run concurrently they used to
+    // overwrite each other, losing one handle (a restart would then post a
+    // second checklist instead of editing the first).
+    expect((await db.runs.getRun("wr-b1"))?.scratch?.notifier).toMatchObject({
+      githubCommentId: gh.posts[0]!.id,
+      slackTs: "ts-1",
+      slackChannel: "C1",
+      slackThread: "111.222",
+    });
+  }, 30_000);
+});

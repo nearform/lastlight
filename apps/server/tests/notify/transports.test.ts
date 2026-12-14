@@ -144,3 +144,29 @@ describe("SlackTransport", () => {
     expect(updateMessage).toHaveBeenCalledWith("C", "900.1", "edit", undefined);
   });
 });
+
+describe("notifierHandleSaver (both engines' checklist handle saves)", () => {
+  it("keeps every transport's handle when they save concurrently (each save is a read-modify-write of one record)", async () => {
+    const { notifierHandleSaver } = await import("#src/notify/transport-for.js");
+    let notifier: Record<string, unknown> = {};
+    // A read that copies the record, then yields before returning it: two
+    // unserialized saves both read the empty record before either writes.
+    const db = {
+      runs: {
+        getRun: async () => {
+          const copy = { ...notifier };
+          await new Promise((r) => setTimeout(r, 5));
+          return { scratch: { notifier: copy } };
+        },
+        mergeScratch: async (_id: string, patch: { notifier: Record<string, unknown> }) => {
+          notifier = patch.notifier;
+        },
+      },
+    };
+    const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { save } = notifierHandleSaver(db as never, "run-1", log as never);
+    await Promise.all([save({ githubCommentId: 7 }), save({ slackTs: "1.2", slackChannel: "C1", slackThread: "1.0" })]);
+    expect(notifier).toEqual({ githubCommentId: 7, slackTs: "1.2", slackChannel: "C1", slackThread: "1.0" });
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+});

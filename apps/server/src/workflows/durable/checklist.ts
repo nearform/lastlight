@@ -12,9 +12,11 @@
  *   in `scratch.notifier`, the same key and shape a YAML run uses, so every
  *   execution edits the SAME comment / message in place.
  * - **The notifier** (with the transports' in-memory handles) is cached per
- *   run in this process; a new process rebuilds it from the row. Every write
- *   to the two scratch keys goes through one per-run chain, the handle save
- *   included (`transportFor`'s `persist` hook), so they never race each other.
+ *   run in this process; a new process rebuilds it from the row. Model
+ *   updates go through one per-run chain; the handle saves the transports
+ *   fire mid-publish (`transportFor`'s `persist` hook) go through
+ *   `notifierHandleSaver`, one after another, and each update awaits them
+ *   before writing the model.
  *
  * Where it posts is resolved from the row through `runSubject` →
  * `transportFor` on the DISPATCH rules (as every `ctx.notify` message is, see
@@ -43,7 +45,7 @@ import type { Json, NotifyMeta, WorkflowDefinition } from "lastlight-workflow-en
 import { ProgressNotifier, type NotifierState, type ProgressModel } from "../../notify/index.js";
 import { progressModelFor, runDashboardUrl, setStep, upsertBefore } from "../../notify/model.js";
 import { collapseDetail } from "../../notify/render.js";
-import { transportFor, type TransportDeps } from "../../notify/transport-for.js";
+import { notifierHandleSaver, transportFor, type TransportDeps } from "../../notify/transport-for.js";
 import type { StateDb } from "../../state/db.js";
 import type { WorkflowRun } from "../../state/workflow-run-store.js";
 import { logger } from "../../logging/logger.js";
@@ -115,14 +117,9 @@ export function durableChecklist(deps: DurableChecklistDeps): DurableChecklist {
     if (!transports.checklistAvailable) return undefined;
     const saved = ((run.scratch as { notifier?: NotifierState } | undefined)?.notifier ?? {}) as NotifierState;
     const surface: Surface = { notifier: undefined as never, saves: [], chain: Promise.resolve() };
-    const list = transports.checklist(run.id, saved, (patch) => {
-      surface.saves.push(
-        (async () => {
-          const cur = (((await db.runs.getRun(run.id))?.scratch?.notifier) ?? {}) as NotifierState;
-          await db.runs.mergeScratch(run.id, { notifier: { ...cur, ...patch } });
-        })().catch((err: unknown) => log.warn("could not persist a checklist handle", { runId: run.id, err })),
-      );
-    });
+    // One after another (`notifierHandleSaver`): concurrent saves used to drop a handle.
+    const handles = notifierHandleSaver(db, run.id, log);
+    const list = transports.checklist(run.id, saved, (patch) => void surface.saves.push(handles.save(patch)));
     if (list.length === 0) return undefined;
     surface.notifier = new ProgressNotifier(list);
     live.set(run.id, surface);
