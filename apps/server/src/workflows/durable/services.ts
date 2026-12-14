@@ -30,7 +30,7 @@ import { durableGitAccess } from "./git-access.js";
 import { blobCodec, redaction } from "./middleware.js";
 import { promptSnapshots } from "./prompts.js";
 import { executionsProjection, type ProjectionStore } from "./projection.js";
-import { runWorkspace } from "./workspace.js";
+import { parkCheckpoints, runWorkspace } from "./workspace.js";
 import { stepSpans } from "./telemetry.js";
 import { sandboxSessionPort } from "./sessions.js";
 
@@ -127,6 +127,7 @@ export function createWorkflowServices(
     // BlobStore, outputs stay inline in the engine.
     middleware: [
       ...(deps.store ? [stepSpans({ runId: run.runId, workflowName: def.name, parent: () => deps.store!.runs.getRun(run.runId).then((r) => r ?? undefined) })] : []),
+      ...(workspace ? [parkCheckpoints(workspace)] : []),
       redaction(),
       ...(deps.blobs ? [blobCodec(deps.blobs, run.runId)] : []),
     ],

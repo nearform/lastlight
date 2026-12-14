@@ -15,6 +15,8 @@ import { OpenWorkflowEngine } from "#src/workflows/durable/engine/index.js";
 import { DurableRuntime } from "#src/workflows/durable/runtime.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
 import { sweepRetiredVersions } from "#src/workflows/durable/retired-versions.js";
+import { durableRunPoster } from "#src/workflows/durable/notify.js";
+import { installWebhookObservers } from "#src/notify/webhook/emitter.js";
 import { makeTestDb } from "../../helpers/state-db.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { sql } from "drizzle-orm";
@@ -81,7 +83,7 @@ beforeEach(async () => {
     durable: { engine: DURABLE_ENGINE, dispatch: (run) => bridge.dispatch(run) },
   });
   bridge.kick = () => admission.admitNext();
-  bridge.post = async (_runId, message) => void posted.push(message);
+  bridge.post = async (_run, message) => void posted.push(message);
   posted.length = 0;
   dropSettle = false;
 });
@@ -276,13 +278,43 @@ describe("DurableBridge", () => {
     engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
     const v2 = new DurableRuntime(engine, () => ({}) as never, { store: db });
     v2.register({ ...gated, version: "2" });
-    const retired = await sweepRetiredVersions(db, v2);
+    const notices: Array<[string, string]> = [];
+    const retired = await sweepRetiredVersions(db, v2, {
+      post: async (run, msg) => void notices.push([run.id, msg]),
+      publicUrl: "https://ll.example",
+    });
 
     expect(retired).toEqual([{ engineRunId, runId: "wr-12", workflow: "gated", version: "1" }]);
     expect(await db.runs.getRun("wr-12")).toMatchObject({ status: "failed", context: expect.objectContaining({ error: "workflow version retired: gated@1" }) });
     expect((await db.approvals.listForWorkflow("wr-12"))[0]).toMatchObject({ status: "rejected", respondedBy: "lastlight" });
     expect((await engine.snapshot(engineRunId))?.status).toBe("cancelled");
+    expect(notices).toEqual([["wr-12", expect.stringContaining("version 1) was stopped")]]);
+    expect(notices[0][1]).toContain("https://ll.example/admin/?run=wr-12");
     // Idempotent.
     expect(await sweepRetiredVersions(db, v2)).toEqual([]);
+  });
+
+  it("emits #502's run events for a durable run: started once, approval requested, finished", async () => {
+    const events: string[] = [];
+    installWebhookObservers(db, { emit: (p) => void events.push(p.type) }, { botName: "ll" });
+    await enqueue("wr-13");
+    await drive(async () => !!(await pendingApproval("wr-13")) && (await status("wr-13")) === "paused", "the gate");
+    await bridge.decide((await pendingApproval("wr-13"))!.id, true, "bob");
+    await drive(async () => (await status("wr-13")) === "succeeded", "the run to finish");
+    // Re-admitted twice (after the gate, after the capacity park): still one run.started.
+    expect(events).toEqual(["run.started", "run.approval_requested", "run.finished"]);
+  });
+
+  it("durableRunPoster posts to the run's issue from its row, on the resume rules", async () => {
+    const comments: Array<[string, string, number, string]> = [];
+    const github = { postComment: async (o: string, r: string, n: number, body: string) => (comments.push([o, r, n, body]), 1) };
+    const post = durableRunPoster({ github: github as never, slackConnector: null, db, feedbackEnabled: true });
+    await enqueue("wr-14");
+    await post((await db.runs.getRun("wr-14"))!, "hello");
+    expect(comments).toEqual([["o", "r", 1, "hello"]]);
+    // No surface: dropped, not thrown.
+    await db.runs.createRun({ id: "wr-15", workflowName: "gated", triggerId: "cron:x", currentPhase: "q", status: "queued", startedAt: new Date().toISOString(), engine: DURABLE_ENGINE });
+    await post((await db.runs.getRun("wr-15"))!, "nowhere");
+    expect(comments).toHaveLength(1);
   });
 });

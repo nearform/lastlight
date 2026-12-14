@@ -8,8 +8,10 @@
  *   checkpoint. The executor's own pre-clone has already produced a fresh
  *   checkout of the run's branch; the checkpoint is applied on top of it. A
  *   run with no checkpoint yet just stamps the manifest with its base commit.
- * - **At a checkpoint** (the end of each `sandboxSession`; slice 4 adds the
- *   park points): snapshot the checkout, store it, then move the run's
+ * - **At a checkpoint** (the end of each `sandboxSession`, and every park
+ *   point: `parkCheckpoints` runs one before a `waitForSignal` or `sleep`
+ *   when a step has used the workspace since the last one, so a replayed park
+ *   never checkpoints again): snapshot the checkout, store it, then move the run's
  *   `checkpoints/LATEST` pointer, last, so a crash mid-save leaves the old
  *   checkpoint current.
  *
@@ -26,6 +28,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { LoggerPort } from "lastlight-workflow-engine";
+import type { StepMiddleware } from "lastlight-workflow-engine/durable";
 import type { BlobStore } from "../../storage/blob-store.js";
 import { RunBlobs } from "../../storage/namespaces.js";
 import {
@@ -47,12 +50,15 @@ export interface RunWorkspace {
   checkpoint(dir?: string): Promise<string | null>;
   /** The run's latest checkpoint id, or null. */
   latest(): Promise<string | null>;
+  /** A step used the workspace since the last checkpoint (this execution). */
+  dirty(): boolean;
 }
 
 export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPort }): RunWorkspace {
   const blobs = new RunBlobs(o.store, o.runId);
   let lastDir: string | undefined;
   let warnedBackend = false;
+  let dirty = false;
   // Two parallel lanes on one checkout must not restore into it at once.
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -68,6 +74,7 @@ export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPo
 
   return {
     latest,
+    dirty: () => dirty,
 
     afterProvision: ({ hostAgentCwd: dir, backend }) => serial(async () => {
       if (backend === "kubernetes") {
@@ -78,6 +85,7 @@ export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPo
       // A step with no pre-cloned repo has nothing to keep.
       if (!isCheckout(dir)) return;
       lastDir = dir;
+      dirty = true;
       const cp = await latest();
       if (workspaceIsCurrent(dir, o.runId, cp)) return;
       if (cp) {
@@ -104,6 +112,7 @@ export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPo
         await saveCheckpoint(o.store, o.runId, await takeCheckpoint(dir, { id, baseCommit: m.baseCommit }));
         await blobs.put(LATEST, Buffer.from(id));
         writeManifest(dir, { ...m, checkpoint: id });
+        dirty = false;
         return id;
       } catch (err) {
         o.log.warn("workspace checkpoint failed; a lost workspace could not be rebuilt past the previous one", {
@@ -115,4 +124,28 @@ export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPo
       }
     }),
   };
+}
+
+/**
+ * Checkpoint at every park point (decision 17): before the run parks on a
+ * signal or a sleep, snapshot the workspace if a step used it since the last
+ * checkpoint. A park is where a run may sit for days and its workspace get
+ * reaped. Only `dirty` work is saved, and replay never provisions, so a
+ * re-executed park that was already passed does not checkpoint again.
+ */
+export function parkCheckpoints(ws: RunWorkspace): StepMiddleware {
+  const before = async () => {
+    if (ws.dirty()) await ws.checkpoint();
+  };
+  return (next) => ({
+    run: (name, fn, opts) => next.run(name, fn, opts),
+    waitForSignal: async (name, signal, timeout) => {
+      await before();
+      return next.waitForSignal(name, signal, timeout);
+    },
+    sleep: async (name, duration) => {
+      await before();
+      return next.sleep(name, duration);
+    },
+  });
 }

@@ -334,7 +334,8 @@ src/
                         row following the engine, cancel; its sweep:
                         reconciler, gate timeout, retention),
                         retired-versions.ts (fail runs of unregistered
-                        workflow versions, before the worker starts).
+                        workflow versions, before the worker starts),
+                        notify.ts (a run's messages, from its row).
     handlers/           App-registered phase types, injected on
                         `EnginePorts.handlers` so the runtime-agnostic
                         engine needs no knowledge of GitHub or sandboxes:

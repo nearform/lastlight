@@ -12,7 +12,8 @@ import { executeAgent } from "#src/engine/agent-executor.js";
 import { FakeSandbox } from "#src/sandbox/sandbox.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { readManifest } from "#src/workflows/durable/checkpoint.js";
-import { runWorkspace } from "#src/workflows/durable/workspace.js";
+import { parkCheckpoints, runWorkspace } from "#src/workflows/durable/workspace.js";
+import type { DurableStep } from "lastlight-workflow-engine/durable";
 
 const ENV = {
   ...process.env,
@@ -137,4 +138,39 @@ describe("runWorkspace", () => {
     expect(await ws.checkpoint()).toBeNull();
     expect(await store.list("runs/wr-1/")).toEqual([]);
   });
+
+  it("parkCheckpoints checkpoints before a park only when a step used the workspace since the last one", async () => {
+    const store = new MemoryBlobStore();
+    const ws = runWorkspace({ store, runId: "wr-1", log: noopLog });
+    const parks: string[] = [];
+    const inner: DurableStep = {
+      run: (_n, fn) => fn({ signal: new AbortController().signal }),
+      waitForSignal: async (name) => (parks.push(name), null),
+      sleep: async (name) => void parks.push(name),
+    };
+    const step = parkCheckpoints(ws)(inner);
+
+    // Nothing provisioned yet (or a replay, which never provisions): no checkpoint.
+    await step.waitForSignal("gate", "sig", "1h");
+    expect(await ws.latest()).toBeNull();
+
+    const work = preClone("work");
+    await ws.afterProvision({ hostAgentCwd: work, backend: "docker" });
+    writeFileSync(join(work, "plan.md"), "# plan\n");
+    await step.waitForSignal("gate2", "sig", "1h");
+    const first = await ws.latest();
+    expect(first).toBeTruthy();
+    expect(ws.dirty()).toBe(false);
+
+    // A second park with no new work since: no new checkpoint.
+    await step.sleep("nap", "1s");
+    expect(await ws.latest()).toBe(first);
+
+    // New work, then a sleep: a new one.
+    await ws.afterProvision({ hostAgentCwd: work, backend: "docker" });
+    await step.sleep("nap2", "1s");
+    expect(await ws.latest()).not.toBe(first);
+    expect(parks).toEqual(["gate", "gate2", "nap", "nap2"]);
+  });
 });
+

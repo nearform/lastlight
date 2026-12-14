@@ -17,12 +17,14 @@
  *
  * Row first, engine second: a crash in between leaves the engine run active
  * and the next sweep finishes the job (`finishRun` on a failed row is a
- * no-op). Telling the run's surface (comment, Slack) is slice 4c's notify;
- * the returned list is what it needs.
+ * no-op). Then the run's surface (issue/PR comment, Slack thread) is told
+ * the run stopped and how to get it going again, best-effort.
  */
 import type { LoggerPort } from "lastlight-workflow-engine";
 import type { StateDb } from "../../state/db.js";
 import { logger } from "../../logging/logger.js";
+import { runDashboardUrl } from "../../notify/model.js";
+import type { RunPoster } from "./notify.js";
 import type { DurableRunInput, DurableRuntime } from "./runtime.js";
 
 export interface RetiredRun {
@@ -38,7 +40,7 @@ const key = (name: string, version: string | null) => `${name}@${version ?? ""}`
 export async function sweepRetiredVersions(
   db: StateDb,
   runtime: DurableRuntime,
-  opts: { log?: LoggerPort } = {},
+  opts: { log?: LoggerPort; post?: RunPoster; publicUrl?: string } = {},
 ): Promise<RetiredRun[]> {
   const log = opts.log ?? logger("durable-retired");
   const known = new Set(runtime.definitions().map((d) => key(d.name, d.version)));
@@ -67,6 +69,21 @@ export async function sweepRetiredVersions(
       version: run.version,
     });
     retired.push({ engineRunId: run.id, runId, workflow: run.workflowName, version: run.version });
+    const row = runId && opts.post ? await db.runs.getRun(runId) : null;
+    if (row && opts.post) {
+      const link = runDashboardUrl(opts.publicUrl, row.id, row.workflowName);
+      await opts
+        .post(row, retiredNotice(run.workflowName, run.version, link))
+        .catch((err: unknown) => log.warn("could not post the retired-run notice", { runId, err }));
+    }
   }
   return retired;
+}
+
+/** What the run's surface is told when a deploy retires its version. */
+export function retiredNotice(workflow: string, version: string | null, link?: string): string {
+  return (
+    `This \`${workflow}\` run (version ${version ?? "unversioned"}) was stopped: a deploy retired that workflow version, ` +
+    `so it cannot continue.${link ? ` [Run details](${link}).` : ""} Start it again to run on the current version.`
+  );
 }

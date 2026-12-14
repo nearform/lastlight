@@ -51,6 +51,7 @@ import type { WorkflowRun } from "../../state/workflow-run-store.js";
 import { recordWorkflowRunEnd } from "../../telemetry/index.js";
 import { logger } from "../../logging/logger.js";
 import { engineVersion } from "./engine/index.js";
+import type { RunPoster } from "./notify.js";
 import { sweepRetiredVersions } from "./retired-versions.js";
 import type { DurableRuntime } from "./runtime.js";
 
@@ -89,18 +90,23 @@ export class DurableBridge {
   private readonly pending = new Set<Promise<unknown>>();
   private readonly blobs?: BlobStore;
   private lastRetention = 0;
+  private readonly publicUrl?: string;
   /** Admission's `admitNext`: called whenever a slot frees or a run is re-queued. */
   kick: () => Promise<void> = async () => {};
-  /** Posts a gate's "review & decide" message. Notify lands in slice 4c. */
-  post: (runId: string, message: string) => Promise<void> = async () => {};
+  /**
+   * Posts a message to the run's surface (`durableRunPoster` in production):
+   * a gate's "review & decide", a retired-version notice. Unset: nowhere.
+   */
+  post: RunPoster = async () => {};
 
   constructor(
     private readonly db: StateDb,
     private readonly runtime: DurableRuntime,
-    opts: { log?: LoggerPort; blobs?: BlobStore } = {},
+    opts: { log?: LoggerPort; blobs?: BlobStore; publicUrl?: string } = {},
   ) {
     this.log = opts.log ?? logger("durable-bridge");
     this.blobs = opts.blobs;
+    this.publicUrl = opts.publicUrl;
     db.runs.addTerminalObserver((run, status) => {
       if (run.engine !== DURABLE_ENGINE || status !== "cancelled" || !run.durableRunId) return;
       const id = run.durableRunId;
@@ -228,7 +234,7 @@ export class DurableBridge {
    */
   async sweep(opts: { gateTimeoutHours?: number | null; retentionDays?: number } = {}): Promise<void> {
     // Retire before reconciling, so a retired run's row is already failed.
-    await sweepRetiredVersions(this.db, this.runtime, { log: this.log }).catch((err: unknown) =>
+    await sweepRetiredVersions(this.db, this.runtime, { log: this.log, post: this.post, publicUrl: this.publicUrl }).catch((err: unknown) =>
       this.log.warn("retired-version sweep failed", { err }),
     );
     const active = (await this.db.runs.listActive()).filter((r) => r.engine === DURABLE_ENGINE);
@@ -379,8 +385,9 @@ export class DurableBridge {
       },
       { phase: "waiting_approval", summary: req.summary },
     );
-    if (req.message) {
-      await this.post(req.runId, req.message(approvalId)).catch((err: unknown) =>
+    const run = req.message ? await this.db.runs.getRun(req.runId) : null;
+    if (req.message && run) {
+      await this.post(run, req.message(approvalId)).catch((err: unknown) =>
         this.log.warn("could not post the approval message", { runId: req.runId, gate: req.gate, err }),
       );
     }
