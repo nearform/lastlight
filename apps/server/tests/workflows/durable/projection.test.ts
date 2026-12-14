@@ -12,7 +12,9 @@ import { OpenWorkflowEngine } from "#src/workflows/durable/engine/index.js";
 import { executionsProjection } from "#src/workflows/durable/projection.js";
 import { DurableRuntime } from "#src/workflows/durable/runtime.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
-import { makeTestDb } from "../../helpers/state-db.js";
+import { createAdminRoutes } from "#src/admin/routes.js";
+import type { SessionSource } from "#src/admin/sessions.js";
+import { LEGS } from "./support/legs.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const noopLog = { debug() {}, info() {}, warn() {}, error() {} } as never;
@@ -46,7 +48,7 @@ afterEach(async () => {
   cleanup = undefined;
 });
 
-async function runOnce(db: StateDb, runId: string): Promise<void> {
+async function runOnce(db: StateDb, runId: string, closeDb: boolean): Promise<void> {
   const engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
   const runtime = new DurableRuntime(engine, (def, run) =>
     createWorkflowServices(
@@ -63,7 +65,7 @@ async function runOnce(db: StateDb, runId: string): Promise<void> {
   runtime.register(twoSteps);
   cleanup = async () => {
     await engine.stop();
-    await db.close();
+    if (closeDb) await db.close();
   };
   const { engineRunId } = await runtime.start("proj-test", { runId, vars: { owner: "acme", repo: "widgets" } });
   for (const deadline = Date.now() + 15_000; Date.now() < deadline; ) {
@@ -75,9 +77,20 @@ async function runOnce(db: StateDb, runId: string): Promise<void> {
   throw new Error("run did not settle");
 }
 
-describe("executions projection", () => {
+const noSessions = {
+  listSessionIds: async () => [],
+  exists: async () => false,
+  getSessionMeta: async () => null,
+  read: async () => [],
+  getFilePath: async () => null,
+  normalizeRawLine: () => [],
+} as unknown as SessionSource;
+
+for (const leg of LEGS) describe(`executions projection on ${leg.name}`, () => {
+  // PGlite's instance is shared by the file and reset per test: never close it.
+  const closeDb = leg.name === "sqlite";
   it("writes one row per step that ran (none on replay), linked to the run, with session, cost and outcome", async () => {
-    const db = await makeTestDb();
+    const db = await leg.open();
     await db.runs.createRun({
       id: "wr-p1",
       workflowName: "proj-test",
@@ -89,7 +102,7 @@ describe("executions projection", () => {
       status: "running",
       startedAt: new Date().toISOString(),
     } as never);
-    await runOnce(db, "wr-p1");
+    await runOnce(db, "wr-p1", closeDb);
 
     const rows = await db.executions.getExecutionsForWorkflowRun("wr-p1", "acme/widgets#4", "proj-test");
     // The workflow function re-executes after each step; only real executions project.
@@ -112,11 +125,27 @@ describe("executions projection", () => {
       ["plan", true],
       ["gate", false],
     ]);
+
+    // The dashboard's run panel reads the same rows through the admin route.
+    const app = createAdminRoutes(db, noSessions, noSessions, {
+      stateDir: "/tmp",
+      sessionsDir: "/tmp/sessions",
+      adminPassword: "",
+      adminSecret: "test-secret",
+    });
+    const res = await app.fetch(new Request("http://localhost/workflow-runs/wr-p1/executions"));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { executions: Array<{ phase: string; sessionId?: string; costUsd?: number; success?: boolean }> };
+    expect(body.executions.map((e) => [e.phase, e.success]).sort()).toEqual([
+      ["gate", false],
+      ["plan", true],
+    ]);
+    expect(body.executions.find((e) => e.phase === "plan")).toMatchObject({ sessionId: "sess-plan", costUsd: 0.25 });
   });
 
   it("projects nothing for a run with no workflow_runs row, and never fails the step", async () => {
-    const db = await makeTestDb();
-    await runOnce(db, "wr-missing");
+    const db = await leg.open();
+    await runOnce(db, "wr-missing", closeDb);
     expect(await db.executions.getExecutionsForWorkflowRun("wr-missing", "", "proj-test")).toEqual([]);
   });
 });

@@ -17,6 +17,8 @@ import { DurableRuntime } from "#src/workflows/durable/runtime.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
 import { sweepRetiredVersions } from "#src/workflows/durable/retired-versions.js";
 import { durableRunPoster } from "#src/workflows/durable/notify.js";
+import { bootDurable } from "#src/workflows/durable/boot.js";
+import { ApprovalNotPendingError } from "#src/state/db.js";
 import { installWebhookObservers } from "#src/notify/webhook/emitter.js";
 import { LEGS } from "./support/legs.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
@@ -46,6 +48,22 @@ const gated = defineWorkflow({
     await ctx.admit("capacity");
     const r = await ctx.agent("build", { prompt: "p.md" });
     return { success: r.success, summary: `${ctx.options.label}:${r.output}` };
+  },
+});
+
+/** Explore's shape: a Socratic loop of reply gates, each answer feeding the next question. */
+const socratic = defineWorkflow({
+  name: "socratic",
+  version: "1",
+  options: z.object({}),
+  policy: { gitAccess: "read", workspace: "per-run" },
+  async run(ctx) {
+    const answers: string[] = [];
+    for (const q of ["q1", "q2"]) {
+      const d = await ctx.approval(q, { kind: "reply", summary: `question ${q}`, message: `${q}? {{approvalId}}` });
+      answers.push(d.reply ?? "");
+    }
+    return { success: true, summary: answers.join(" | ") };
   },
 });
 
@@ -103,6 +121,7 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
       { store: db, onExecutionEnd: (e) => (dropSettle ? undefined : bridge.onExecutionEnd(e)) },
     );
     runtime.register(gated);
+    runtime.register(socratic);
     blobs = new MemoryBlobStore();
     bridge = new DurableBridge(db, runtime, { blobs });
     admission = createAdmissionController({
@@ -173,6 +192,75 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     expect(await db.runs.cancelRun("wr-4")).toBe(true);
     await drive(async () => (await engine.snapshot(engineRunId))?.status === "cancelled", "the engine run to cancel");
   });
+
+  it("a reply gate loop: each reply reaches the workflow through the gate the dispatcher looks up", async () => {
+    await bridge.enqueue({ id: "wr-20", workflow: "socratic", triggerId: "o/r#2", owner: "o", repo: "r", issueNumber: 2, vars: { owner: "o", repo: "r" }, optionLayers: [] });
+    for (const [gate, answer] of [["q1", "use postgres"], ["q2", "ship it"]] as const) {
+      // The dispatcher's explore-reply lookup.
+      let pending: Awaited<ReturnType<typeof db.approvals.getPendingForWorkflow>> = null;
+      await drive(async () => {
+        pending = await db.approvals.getPendingForWorkflow("wr-20");
+        return pending?.gate === gate && (await status("wr-20")) === "paused";
+      }, `reply gate ${gate}`);
+      expect(pending).toMatchObject({ kind: "reply", gate });
+      expect(await bridge.reply(pending!.id, answer, "alice")).toEqual({ requeued: true });
+      await expect(bridge.reply(pending!.id, "again", "alice")).rejects.toBeInstanceOf(ApprovalNotPendingError);
+    }
+    await drive(async () => (await status("wr-20")) === "succeeded", "the loop to finish");
+    const snap = await engine.snapshot((await db.runs.getRun("wr-20"))!.durableRunId!);
+    expect(snap?.output).toMatchObject({ success: true, summary: "use postgres | ship it" });
+    expect((await db.approvals.listForWorkflow("wr-20")).map((a) => [a.gate, a.status, a.response])).toEqual([
+      ["q1", "approved", "use postgres"],
+      ["q2", "approved", "ship it"],
+    ]);
+  });
+
+  it("cancelling a parked run makes a late approve fail, and nothing resumes", async () => {
+    await enqueue("wr-18");
+    await drive(async () => !!(await pendingApproval("wr-18")) && (await status("wr-18")) === "paused", "the gate");
+    const approval = (await pendingApproval("wr-18"))!;
+    const engineRunId = (await db.runs.getRun("wr-18"))!.durableRunId!;
+    expect(await db.runs.cancelRun("wr-18")).toBe(true);
+    await drive(async () => (await engine.snapshot(engineRunId))?.status === "cancelled", "the engine run to cancel");
+    await bridge.settled();
+    // The cancel closed the gate.
+    expect((await db.approvals.listForWorkflow("wr-18"))[0]).toMatchObject({ status: "rejected", respondedBy: "lastlight", response: "run cancelled" });
+    await expect(bridge.decide(approval.id, true, "bob")).rejects.toBeInstanceOf(ApprovalNotPendingError);
+    await bridge.settled();
+    expect(await status("wr-18")).toBe("cancelled");
+    expect((await db.executions.getExecutionsForWorkflowRun("wr-18", "o/r#1", "gated")).map((r) => r.skill)).toEqual([]);
+  });
+
+  for (const slot of ["a free slot", "no free slot"] as const) {
+    it(`a decision that lands before the run parks is honoured, with ${slot}`, async () => {
+      // The approver answers while the gate message is being posted: the gate
+      // exists and the row is paused, but the run has not reached its park yet.
+      const decided: string[] = [];
+      const fillers = ["wr-fill-1", "wr-fill-2"];
+      bridge.post = async (_run, message) => {
+        // At the cap: the slot the pausing run frees is taken before the decision lands.
+        if (slot === "no free slot") {
+          for (const id of fillers) {
+            await db.runs.createRun({ id, workflowName: "other", triggerId: `t-${id}`, currentPhase: "x", status: "running", startedAt: new Date().toISOString() });
+          }
+        }
+        const id = message.replace(/^review /, "");
+        await bridge.decide(id, true, "fast-bob");
+        decided.push(id);
+      };
+      await enqueue("wr-19");
+      await drive(async () => decided.length === 1, "the early decision");
+      if (slot === "no free slot") {
+        // At the cap the decision waits on the queue, never lost.
+        await drive(async () => (await status("wr-19")) === "queued", "the row to wait for a slot");
+        for (const id of fillers) await db.runs.finishRun(id, "succeeded");
+        await admission.admitNext();
+      }
+      await drive(async () => (await status("wr-19")) === "succeeded", "the run to finish");
+      expect((await db.approvals.listForWorkflow("wr-19"))[0]).toMatchObject({ status: "approved", respondedBy: "fast-bob" });
+      expect((await db.executions.getExecutionsForWorkflowRun("wr-19", "o/r#1", "gated")).map((r) => r.skill)).toEqual(["gated:build"]);
+    });
+  }
 
   it("a decision on a queued run is withheld until admission gives it a slot", async () => {
     await enqueue("wr-5");
@@ -299,6 +387,72 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     // Idempotent.
     expect(await sweepRetiredVersions(db, v2)).toEqual([]);
   });
+
+  it("bootDurable: a deploy retiring a parked run's version fails it before the worker starts, refuses a late approve, and runs a new one on v2", async () => {
+    await enqueue("wr-16");
+    await drive(async () => !!(await pendingApproval("wr-16")) && (await status("wr-16")) === "paused", "the gate");
+    const approval = (await pendingApproval("wr-16"))!;
+    await engine.stop();
+
+    // The next deploy ships version 2 only.
+    const gatedV2 = defineWorkflow({
+      name: "gated",
+      version: "2",
+      options: z.object({}),
+      policy: { gitAccess: "read", workspace: "per-run" },
+      async run(ctx) {
+        await ctx.step("prepare", async () => "ready");
+        return { success: true, summary: "v2" };
+      },
+    });
+    const comments: string[] = [];
+    const github = { postComment: async (_o: string, _r: string, _n: number, body: string) => (comments.push(body), 1) };
+    const boot = bootDurable({
+      db,
+      config: { blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null, enabled: true },
+      executorConfig: { sandbox: "none" },
+      blobs,
+      definitions: [gatedV2],
+      transport: { github: github as never, slackConnector: null, db, feedbackEnabled: false },
+      agent,
+      engine: { leaseDurationMs: 2_000, cancelPollMs: 50 },
+    });
+    const bootAdmission = createAdmissionController({
+      db,
+      resumeOpts: {} as never,
+      maxWorkflows: 2,
+      maxQueueWaitMs: 3_600_000,
+      durable: boot.admission,
+    });
+    boot.setAdmitNext(() => bootAdmission.admitNext());
+    let statusWhenWorkerStarted: string | undefined;
+    const startWorker = boot.engine.startWorker.bind(boot.engine);
+    boot.engine.startWorker = async () => {
+      statusWhenWorkerStarted = (await db.runs.getRun("wr-16"))?.status;
+      return startWorker();
+    };
+    try {
+      await boot.start();
+      // The sweep ran first: no worker ever saw the retired run as claimable.
+      expect(statusWhenWorkerStarted).toBe("failed");
+      expect(comments).toEqual([expect.stringContaining("version 1) was stopped")]);
+      await expect(boot.responder.decide(approval.id, true, "bob")).rejects.toBeInstanceOf(ApprovalNotPendingError);
+
+      expect(boot.handles("gated")).toBe(true);
+      await boot.enqueue({ id: "wr-17", workflow: "gated", triggerId: "o/r#1", owner: "o", repo: "r", issueNumber: 1, vars: { owner: "o", repo: "r" }, optionLayers: [] });
+      await bootAdmission.admitNext();
+      for (const deadline = Date.now() + 15_000; (await status("wr-17")) !== "succeeded"; ) {
+        if (Date.now() > deadline) throw new Error(`wr-17 did not finish (${await status("wr-17")})`);
+        await boot.bridge.settled();
+        await sleep(25);
+      }
+      const snap = await boot.engine.snapshot((await db.runs.getRun("wr-17"))!.durableRunId!);
+      expect(snap?.output).toMatchObject({ success: true, summary: "v2" });
+    } finally {
+      await boot.stop();
+      registerRunEngine(DURABLE_ENGINE);
+    }
+  }, 30_000);
 
   it("emits #502's run events for a durable run: started once, approval requested, finished", async () => {
     const events: string[] = [];

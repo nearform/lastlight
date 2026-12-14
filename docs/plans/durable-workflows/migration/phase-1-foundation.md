@@ -114,9 +114,9 @@ In `apps/server/src/workflows/durable/`. It's constructed only when a test enabl
 | 2b. Runtime and services | A `DurableRuntime` over `OpenWorkflowEngine` that registers `defineWorkflow` definitions through `createWorkflowContext`; the `WorkflowServices` core supplies (agent, bash, sessions, assets, prompts); `git-access.ts`; `sessions.ts` (the `_sandbox` row's `workflow_runs` id, a per-turn timeout, the `:` → `_` skill-key collision); dispatch-time option resolution and prompt snapshots (decision 20). Approvals, admission and notify services move to slice 4, beside the bridge they need | Built, local branch `feat/durable-runtime-services` (stacked on 2a) |
 | 3. Middleware | `projection.ts` (plus session agent steps and survey-units' `onSessionId`), redaction ahead of the blob codec, the codec (decision 18), checkpointing and the workspace manifest and rebuild (decision 17), OTel spans, cost | Built, local branch `feat/durable-middleware` (stacked on 2b), in five commits 3a–3e |
 | 4. Run lifecycle | `retired-versions.ts`, the terminal-state observer, the wake reconciler, the gate-timeout sweep, the retention sweep (decision 19), durable branches in boot recovery and `restartRun`, `admission.ts`'s optional `durable: { dispatch, reconcile }`, #502's run events (it has landed), event-loop yields in bulk-write loops | Built, local branch `feat/durable-run-lifecycle` (stacked on 3): 4a (the bridge), 4b (sweeps and recovery), 4c (events, notify, park checkpoints) |
-| 5. Proof | Spike A/B/C/E suites promoted on all three legs, `kill -9` reclaim on SQLite and Postgres, workspace deleted while parked, two-worker PGlite park/wake, the credential canary | Built, local branch `feat/durable-run-lifecycle`: boot wiring behind `durable.enabled`, the workspace-deleted-while-parked e2e, `kill -9` reclaim (SQLite, Postgres), lease and two-worker park/wake (three legs), the credential canary. Remaining spike scenarios listed below for a follow-up PR |
+| 5. Proof | Spike A/B/C/E suites promoted on all three legs, `kill -9` reclaim on SQLite and Postgres, workspace deleted while parked, two-worker PGlite park/wake, the credential canary | Built, local branch `feat/durable-run-lifecycle`: boot wiring behind `durable.enabled`, the workspace-deleted-while-parked e2e, `kill -9` reclaim (SQLite, Postgres), lease and two-worker park/wake (three legs), the credential canary, and the remaining spike scenarios (load, crash mid-session, reorder replay, early decision, reply loop, boot ordering) |
 
-The phase exit gate (every Spike A–E scenario as a real test on SQLite, PGlite and Postgres) is met by slice 5 plus the coverage follow-up listed under it.
+The phase exit gate (every Spike A–E scenario as a real test on SQLite, PGlite and Postgres) is met by #555.
 
 **Slice 2a: the abort signal (2026-12-14).** Slice 2 was split in two: the signal plumbing touches every sandbox adapter and is reviewable on its own. A step's `AbortSignal` now reaches the work:
 
@@ -204,16 +204,18 @@ The phase exit gate (every Spike A–E scenario as a real test on SQLite, PGlite
 - **The credential canary** (`canary.test.ts`): an ungated and a `sandboxGateway` agent step through the real executor (docker backend, FakeSandbox), each model echoing the credential it was handed. The gated turn's `credentialEnv` is the placeholder; neither key is in any sandbox env, a blob, an `ow_*` row, the engine snapshot, the `workflow_runs`/`executions` rows or a span; the ungated echo arrives `[REDACTED]`.
 - A parked durable run holds its trigger's PR run lock (`activeForTrigger`) and releases it on finish (`bridge.test.ts`).
 
-**Spike coverage audit (2026-12-14).** Every Spike B/C/E scenario that maps onto merged code is now a real test, most on all three legs. Not yet covered, deliberately left out of PR 3 (each is a small test, none blocks the dormant runtime; do them as a Phase 1 follow-up PR before Phase 2 turns a workflow on):
-- Spike A **hammer**: concurrent runs on a short lease against a flood of store writes; each step once, no `SQLITE_BUSY`.
-- D2 **crash mid-session**: kill during a `ctx.sandboxSession` fan-out; one fresh provision, only the unfinished branch re-runs.
-- E **insert/reorder steps without a version bump** replays by name (a conformance case in the engine package).
-- B **check-before-park** through the bridge with and without a free slot; the **explore reply gate** end to end (router lookup → bridge reply → scratch); a **late approve after cancel** refused.
-- E **boot ordering**: `bootDurable.start()` sweeps before `startWorker` (unit test of `boot.ts`), a re-run lands on v2.
-- C: `projection.test.ts` over all three legs, and the admin `/workflow-runs/:id/executions` route for a durable run.
-- D2: the per-deployment `services.retry` cap.
+**Spike coverage, completed in #555 (2026-12-14, the user asked for it in the same PR).** An audit mapped every Spike A–E scenario onto the merged code; the ones not yet covered were added, so every scenario that maps onto merged code is now a real test:
+- Spike A **load** (`load.test.ts`, three legs): eight runs on one worker (concurrency 4, 800 ms lease) beside a flood of Last Light writes; no write fails, no engine error, every step once.
+- D2 **crash mid-session** (`crash.test.ts`, SQLite + Postgres): a child killed while one of two parallel turns in a `sandboxSession` is running; the reclaiming worker provisions one sandbox and runs only the unfinished turn.
+- E **steps inserted or reordered without a version bump** replay by name (a `durableStepConformance` case: memory, SQLite, PGlite, Postgres).
+- B **a decision landing before the run parks** is honoured, with and without a free slot; the **reply-gate loop** through the gate the dispatcher looks up; **a late approve after cancel** is refused (`bridge.test.ts`).
+- E **boot ordering** (`bridge.test.ts`): `bootDurable.start()` fails a retired-version run before the worker starts, a late approve is refused, a new run lands on v2.
+- C `projection.test.ts` on all three legs, plus the admin `/workflow-runs/:id/executions` route for a durable run.
+- D2 the per-deployment `services.retry` cap (`kernel.test.ts`).
 
-**PR 3 is open as #555** (slices 2a–5 in one PR, branch `feat/durable-run-lifecycle`). Next: review and merge it. Owed alongside: agentic-pi release notes for the `signal` option. Then the coverage follow-up PR above, which meets the phase exit gate. Phase 2 then brings the first built-in on the durable engine: the PR gate and repo layer for durable dispatch, durable Retry with a per-attempt key.
+**Behaviour fix found by the late-approve test:** cancelling a parked durable run left its gate `pending`, so an approve recorded a decision nothing would read. The bridge's terminal observer now closes a finished durable run's pending gates (rejected by `lastlight`, response `run <status>`); a late approve gets `ApprovalNotPendingError`, which every responder already reports as "already resolved". (A YAML cancel still leaves the gate pending; not changed here.)
+
+**PR 3 is open as #555** (slices 2a–5 plus the spike coverage, one PR, branch `feat/durable-run-lifecycle`). It meets the phase exit gate. Next: review and merge it. Owed alongside: agentic-pi release notes for the `signal` option. Phase 2 then brings the first built-in on the durable engine: the PR gate and repo layer for durable dispatch, durable Retry with a per-attempt key.
 
 **Picking up the next slice (handoff).**
 

@@ -22,9 +22,16 @@ import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { resetRunEnginesForTest, StateDb } from "#src/state/db.js";
-import { run as runSql } from "#src/state/dialect.js";
+import { rows as sqlRows, run as runSql } from "#src/state/dialect.js";
 import { makePgClient } from "#src/state/pg-client.js";
-import { CRASH_RUN_ID, CRASH_TRIGGER, crashAgent, crashRuntime } from "./fixtures/crash-workflow.js";
+import {
+  CRASH_RUN_ID,
+  CRASH_TRIGGER,
+  crashAgent,
+  crashRuntime,
+  crashSandboxes,
+  sessionCrashRuntime,
+} from "./fixtures/crash-workflow.js";
 
 const LEASE_MS = 2_000;
 const SERVER_DIR = fileURLToPath(new URL("../../../", import.meta.url));
@@ -61,6 +68,25 @@ async function freshDatabase(leg: "sqlite" | "postgres", dir: string): Promise<s
   return PG_BASE.replace(/\/[^/?]*(\?|$)/, `/${name}$1`);
 }
 
+/** Run a crash child on `url` until `ready` holds, then SIGKILL it. */
+async function runChildUntil(url: string, dir: string, mode: "steps" | "session", ready: () => Promise<boolean>): Promise<void> {
+  let stderr = "";
+  const child = spawn(process.execPath, ["--import", "tsx", CHILD, url, dir, String(LEASE_MS), mode], {
+    cwd: SERVER_DIR,
+    env: { ...process.env, LOG_LEVEL: "warn" },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  child.stderr.on("data", (b) => (stderr += String(b)));
+  cleanup.push(() => child.kill("SIGKILL"));
+  const exited = new Promise((r) => child.on("exit", r));
+  await until(`the child to reach the kill point (${mode})`, async () => {
+    if (child.exitCode !== null) throw new Error(`child exited early (${child.exitCode}):\n${stderr}`);
+    return (await ready()) ? true : undefined;
+  });
+  child.kill("SIGKILL");
+  await exited;
+}
+
 const LEGS: Array<"sqlite" | "postgres"> = ["sqlite", ...(pgEnabled ? (["postgres"] as const) : [])];
 
 for (const leg of LEGS) {
@@ -95,23 +121,8 @@ for (const leg of LEGS) {
         };
 
         // ── The worker process: runs until it hangs inside `b` ─────────────
-        let stderr = "";
-        const child = spawn(process.execPath, ["--import", "tsx", CHILD, url, dir, String(LEASE_MS)], {
-          cwd: SERVER_DIR,
-          env: { ...process.env, LOG_LEVEL: "warn" },
-          stdio: ["ignore", "ignore", "pipe"],
-        });
-        child.stderr.on("data", (b) => (stderr += String(b)));
-        cleanup.push(() => child.kill("SIGKILL"));
-        const exited = new Promise((r) => child.on("exit", r));
-
-        const inflight = await until("step b in flight in the child", async () => {
-          if (child.exitCode !== null) throw new Error(`child exited early (${child.exitCode}):\n${stderr}`);
-          const r = (await rows()).find((x) => x.skill === "crashy:b");
-          return r?.sessionId ? r : undefined;
-        });
-        child.kill("SIGKILL");
-        await exited;
+        await runChildUntil(url, dir, "steps", async () => !!(await rows()).find((x) => x.skill === "crashy:b")?.sessionId);
+        const inflight = (await rows()).find((x) => x.skill === "crashy:b")!;
         expect(inflight.finishedAt).toBeUndefined();
         expect(calls()).toEqual(["child a", "child b"]);
 
@@ -137,6 +148,57 @@ for (const leg of LEGS) {
         expect(b.find((r) => r.sessionId === "parent-b")).toMatchObject({ success: true });
         expect((await bySkill("crashy:c")).map((r) => r.success)).toEqual([true]);
         expect((await rows()).filter((r) => r.finishedAt === undefined)).toEqual([]);
+      },
+      90_000,
+    );
+
+    it(
+      "a run killed inside a parallel sandbox session reopens ONE session and re-runs only the unfinished turn",
+      async () => {
+        const dir = mkdtempSync(join(tmpdir(), "ll-durable-crash-session-"));
+        cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+        const url = await freshDatabase(leg, dir);
+        const db = await StateDb.open(url);
+        cleanup.push(() => db.close());
+        await db.runs.createRun({
+          id: CRASH_RUN_ID,
+          workflowName: "session-crashy",
+          triggerId: CRASH_TRIGGER,
+          owner: "o",
+          repo: "r",
+          issueNumber: 9,
+          currentPhase: "running",
+          status: "running",
+          startedAt: new Date().toISOString(),
+          engine: "durable",
+        });
+        const calls = () => {
+          try {
+            return readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n");
+          } catch {
+            return [];
+          }
+        };
+
+        // Kill once turn a's result is recorded by the engine and turn b is running.
+        await runChildUntil(url, dir, "session", async () => {
+          const steps = await sqlRows<{ step_name: string; status: string }>(db.client, sql.raw("SELECT step_name, status FROM ow_step_attempts"));
+          const a = steps.some((r) => r.step_name === "site-a" && r.status === "completed");
+          return a && calls().includes("child agent b");
+        });
+        expect(calls().filter((c) => c.startsWith("child")).sort()).toEqual(["child agent a", "child agent b", "child open"]);
+
+        const { engine, runtime } = sessionCrashRuntime(db, crashSandboxes(dir, "parent"), dir, LEASE_MS);
+        cleanup.push(() => engine.stop());
+        const { engineRunId } = await runtime.start("session-crashy", { runId: CRASH_RUN_ID, vars: { owner: "o", repo: "r" } });
+        await engine.startWorker();
+        const snap = await until("the reclaimed run to finish", async () => {
+          const s = await engine.snapshot(engineRunId);
+          return s && s.status !== "running" && s.status !== "pending" ? s : undefined;
+        });
+        expect(snap.status, snap.error).toBe("completed");
+        // One fresh provision, and only the turn that never finished.
+        expect(calls().filter((c) => c.startsWith("parent"))).toEqual(["parent open", "parent agent b"]);
       },
       90_000,
     );

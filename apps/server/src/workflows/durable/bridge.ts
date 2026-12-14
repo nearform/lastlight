@@ -21,7 +21,8 @@
  * 4. **The row follows the engine.** After every execution the engine's
  *    snapshot decides: terminal → the row finishes; parked or retrying → it
  *    stays. A cancelled row cancels the engine run (terminal observer), so
- *    every cancel path (dashboard, supersede, TTL) reaches it.
+ *    every cancel path (dashboard, supersede, TTL) reaches it; any finished
+ *    row has its still-pending gates closed, so a late approve is refused.
  *
  * A wake is idempotent per (run, signal), so re-sending one is safe; one that
  * finds no waiter yet stays owed and the run's check-before-park step (or the
@@ -108,9 +109,11 @@ export class DurableBridge {
     this.blobs = opts.blobs;
     this.publicUrl = opts.publicUrl;
     db.runs.addTerminalObserver((run, status) => {
-      if (run.engine !== DURABLE_ENGINE || status !== "cancelled" || !run.durableRunId) return;
-      const id = run.durableRunId;
-      this.track(this.runtime.engine.cancel(id));
+      if (run.engine !== DURABLE_ENGINE) return;
+      // A finished run answers no more gates: close any still pending, so a
+      // late approve is "already resolved" rather than a decision nobody reads.
+      this.track(this.closeGates(run.id, `run ${status}`));
+      if (status === "cancelled" && run.durableRunId) this.track(this.runtime.engine.cancel(run.durableRunId));
     });
   }
 
@@ -119,6 +122,13 @@ export class DurableBridge {
       .catch((err: unknown) => this.log.warn("durable bridge background op failed", { err }))
       .finally(() => this.pending.delete(q));
     this.pending.add(q);
+  }
+
+  private async closeGates(runId: string, reason: string): Promise<void> {
+    for (const a of await this.db.approvals.listForWorkflow(runId)) {
+      // Compare-and-set on `pending`: one answered in the meantime is left alone.
+      if (a.status === "pending") await this.db.approvals.respond(a.id, "rejected", "lastlight", reason);
+    }
   }
 
   /** Await the bridge's fire-and-forget work (tests, shutdown). */

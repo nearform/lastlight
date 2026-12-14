@@ -291,5 +291,36 @@ export function durableStepConformance(label: string, makeDriver: () => Conforma
         assert.equal(newBody, 0);
       }),
     );
+
+    t.it(
+      "replay is by step name: steps reordered or inserted while a run was parked reuse their records and run only what is new",
+      withDriver(async (d) => {
+        const runId = id("reorder");
+        let deployed = false;
+        const ran: string[] = [];
+        const body = (name: string, v: number) => async () => (ran.push(name), v);
+        await d.start(runId, async (step) => {
+          let a: Json, b: Json, c: Json = null;
+          if (!deployed) {
+            a = await step.run("a", body("a", 1), { kind: "step" });
+            b = await step.run("b", body("b", 2), { kind: "step" });
+          } else {
+            // A deploy without a version bump swapped a and b and inserted c between them.
+            b = await step.run("b", body("b", 20), { kind: "step" });
+            c = await step.run("c", body("c", 3), { kind: "step" });
+            a = await step.run("a", body("a", 10), { kind: "step" });
+          }
+          const got = await step.waitForSignal<string>("wait", `reorder:${runId}`);
+          return { a, b, c, got: got?.data ?? null } as Json;
+        });
+        deployed = true;
+        await d.signal(`reorder:${runId}`, "go");
+        const done = await d.settled(runId);
+        assert.equal(done.status, "completed");
+        // a and b keep their recorded values; only c, which is new, executed.
+        assert.deepEqual(done.output, { a: 1, b: 2, c: 3, got: "go" });
+        assert.deepEqual(ran, ["a", "b", "c"]);
+      }),
+    );
   });
 }
