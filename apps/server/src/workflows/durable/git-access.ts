@@ -42,3 +42,24 @@ export function durableGitAccess(req: {
     recreateFromBase: policy.workspace === "per-target-recreate",
   };
 }
+
+/**
+ * A durable run's workspace key (`taskId`), from the definition's `policy`
+ * rather than a lookup of the YAML by name, in the YAML engine's shapes
+ * (`workflowScopedTaskId`): the fix family shares `<repo>-<n>-fix`, a
+ * per-target workspace is `<repo>-<n>-<workflow>` so a re-run lands on the same
+ * directory, and anything else gets its own directory per run.
+ */
+export function durableTaskId(req: {
+  policy: WorkflowPolicy;
+  workflow: string;
+  repo: string;
+  /** The issue or PR number, if the run has one. */
+  number?: number;
+  runId: string;
+}): string {
+  const { policy, workflow, repo, number } = req;
+  if (number !== undefined && policy.prFixShaped) return `${repo}-${number}-fix`;
+  if (number !== undefined && policy.workspace !== "per-run") return `${repo}-${number}-${workflow}`;
+  return `${repo || "slack"}-${number ?? "run"}-${workflow}-${req.runId.slice(0, 8)}`;
+}

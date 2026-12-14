@@ -1,0 +1,149 @@
+{
+  "repo-health port > fails on a failed turn, with its error": [
+    [
+      "agent:report"
+    ]
+  ],
+  "repo-health port > leaves model and variant to the executor when the options are empty": [
+    [
+      "agent:report"
+    ]
+  ],
+  "repo-health port > parks on a usage limit, resumes, and replays without re-running the turn": [
+    [
+      "agent:report",
+      "gate:admit:report:usage-limit:1:park",
+      "gate:admit:report:usage-limit:1:check",
+      "wait:admit:report:usage-limit:1",
+      "agent:report",
+      "gate:admit:report:usage-limit:1:park",
+      "gate:admit:report:usage-limit:1:check",
+      "wait:admit:report:usage-limit:1",
+      "agent:report:resume:1",
+      "agent:report",
+      "gate:admit:report:usage-limit:1:park",
+      "gate:admit:report:usage-limit:1:check",
+      "wait:admit:report:usage-limit:1",
+      "agent:report:resume:1"
+    ]
+  ],
+  "repo-health port > records only step names its committed graph has a node for (decision 10)": [
+    [
+      "agent:report"
+    ],
+    [
+      "agent:report",
+      "gate:admit:report:usage-limit:1:park",
+      "gate:admit:report:usage-limit:1:check",
+      "wait:admit:report:usage-limit:1",
+      "agent:report",
+      "gate:admit:report:usage-limit:1:park",
+      "gate:admit:report:usage-limit:1:check",
+      "wait:admit:report:usage-limit:1",
+      "agent:report:resume:1"
+    ]
+  ],
+  "repo-health port > runs one turn on its skill with its token and succeeds with it": [
+    [
+      "agent:report"
+    ]
+  ],
+  "security-feedback port > fails on a failed turn, with its error": [
+    [
+      "agent:feedback"
+    ]
+  ],
+  "security-feedback port > leaves model and variant to the executor when the options are empty": [
+    [
+      "agent:feedback"
+    ]
+  ],
+  "security-feedback port > parks on a usage limit, resumes, and replays without re-running the turn": [
+    [
+      "agent:feedback",
+      "gate:admit:feedback:usage-limit:1:park",
+      "gate:admit:feedback:usage-limit:1:check",
+      "wait:admit:feedback:usage-limit:1",
+      "agent:feedback",
+      "gate:admit:feedback:usage-limit:1:park",
+      "gate:admit:feedback:usage-limit:1:check",
+      "wait:admit:feedback:usage-limit:1",
+      "agent:feedback:resume:1",
+      "agent:feedback",
+      "gate:admit:feedback:usage-limit:1:park",
+      "gate:admit:feedback:usage-limit:1:check",
+      "wait:admit:feedback:usage-limit:1",
+      "agent:feedback:resume:1"
+    ]
+  ],
+  "security-feedback port > records only step names its committed graph has a node for (decision 10)": [
+    [
+      "agent:feedback"
+    ],
+    [
+      "agent:feedback",
+      "gate:admit:feedback:usage-limit:1:park",
+      "gate:admit:feedback:usage-limit:1:check",
+      "wait:admit:feedback:usage-limit:1",
+      "agent:feedback",
+      "gate:admit:feedback:usage-limit:1:park",
+      "gate:admit:feedback:usage-limit:1:check",
+      "wait:admit:feedback:usage-limit:1",
+      "agent:feedback:resume:1"
+    ]
+  ],
+  "security-feedback port > runs one turn on its skill with its token and succeeds with it": [
+    [
+      "agent:feedback"
+    ]
+  ],
+  "security-review port > fails on a failed turn, with its error": [
+    [
+      "agent:scan"
+    ]
+  ],
+  "security-review port > leaves model and variant to the executor when the options are empty": [
+    [
+      "agent:scan"
+    ]
+  ],
+  "security-review port > parks on a usage limit, resumes, and replays without re-running the turn": [
+    [
+      "agent:scan",
+      "gate:admit:scan:usage-limit:1:park",
+      "gate:admit:scan:usage-limit:1:check",
+      "wait:admit:scan:usage-limit:1",
+      "agent:scan",
+      "gate:admit:scan:usage-limit:1:park",
+      "gate:admit:scan:usage-limit:1:check",
+      "wait:admit:scan:usage-limit:1",
+      "agent:scan:resume:1",
+      "agent:scan",
+      "gate:admit:scan:usage-limit:1:park",
+      "gate:admit:scan:usage-limit:1:check",
+      "wait:admit:scan:usage-limit:1",
+      "agent:scan:resume:1"
+    ]
+  ],
+  "security-review port > records only step names its committed graph has a node for (decision 10)": [
+    [
+      "agent:scan"
+    ],
+    [
+      "agent:scan",
+      "gate:admit:scan:usage-limit:1:park",
+      "gate:admit:scan:usage-limit:1:check",
+      "wait:admit:scan:usage-limit:1",
+      "agent:scan",
+      "gate:admit:scan:usage-limit:1:park",
+      "gate:admit:scan:usage-limit:1:check",
+      "wait:admit:scan:usage-limit:1",
+      "agent:scan:resume:1"
+    ]
+  ],
+  "security-review port > runs one turn on its skill with its token and succeeds with it": [
+    [
+      "agent:scan"
+    ]
+  ]
+}

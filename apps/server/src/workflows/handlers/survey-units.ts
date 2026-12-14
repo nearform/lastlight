@@ -1131,6 +1131,281 @@ function failedRecord(
 const PHASE_DEADLINE = "phase deadline";
 const RUN_CANCELLED = "run cancelled";
 
+/** Where {@link surveyUnitsBody} runs: the run's checkout and identity. */
+export interface SurveyUnitsBodyScope {
+  config: ExecutorConfig;
+  /** The run's workspace key (the host checkout is `resolveHostRepoDir(config, taskId, repo)`). */
+  taskId: string;
+  backend: SandboxBackend;
+  owner: string;
+  /** BARE repo name. */
+  repo: string;
+  /** Test seam — the model call. Defaults to {@link completeUnitCall}. */
+  callUnit?: UnitModelCall;
+}
+
+/** The phase {@link surveyUnitsBody} runs, already resolved by its engine. */
+export interface SurveyUnitsBodyPhase {
+  /** The phase name: the transcript's label and every log line's. */
+  name: string;
+  /** The resolved `provider/model`; undefined degrades the survey. */
+  model: string | undefined;
+  /** The thinking level; undefined = the provider default. */
+  variant: string | undefined;
+  /** The `prompt:` path; undefined degrades the survey. */
+  prompt: string | undefined;
+  /** Render the system prompt at `path` (may throw: the survey degrades). */
+  renderPrompt(path: string): string;
+  /** The whole-phase deadline in seconds (may throw: the survey degrades). */
+  deadlineSeconds(): number;
+  concurrency: number;
+  /** Aborted on a run cancel: every call in flight stops, recorded `run cancelled`. */
+  cancel?: AbortSignal;
+}
+
+/**
+ * The survey-units phase BODY, shared by both engines: the YAML handler runs
+ * it inside `runLedgeredPhase`, a durable pr-review run inside one recorded
+ * app effect (`workflows/durable/services.ts`) whose `executions` row comes
+ * from the durable projection. Same transcript, same reply cache and keys,
+ * same response files. Returns an {@link ExecutionResult} whose cost and
+ * tokens are the sum of every call.
+ *
+ * SUCCEEDS on every path (see the module header): a degraded survey is a
+ * loud summary on a green phase, never a red one.
+ */
+export async function surveyUnitsBody(
+  scope: SurveyUnitsBodyScope,
+  phase: SurveyUnitsBodyPhase,
+  onSessionId: (sessionId: string, transcriptPath?: string) => void,
+): Promise<ExecutionResult> {
+  const startedAt = Date.now();
+  const { repo, owner } = scope;
+  const model = phase.model;
+    const hostRepoDir = resolveHostRepoDir(scope.config, scope.taskId, repo);
+  const prDir = join(hostRepoDir, PR_REVIEW_DIR);
+
+  let totals: UnitCallUsage = { ...ZERO_USAGE };
+  let turns = 0;
+  let transcript: UnitSurveyTranscript | undefined;
+
+  /** Nothing (more) was surveyed: say why, loudly, and SUCCEED. */
+  const degrade = async (reason: string, opening = ""): Promise<ExecutionResult> => {
+    const text =
+      `SURVEY DEGRADED — ${reason}\n` +
+      "No survey reading exists for any unit not answered above. `units-ingest` records every obligation " +
+      "those units owned as unanswered (routed to a probe), so nothing here may be read as \"no findings\".";
+    log.warn("unit survey degraded", { phase: phase.name, reason });
+    if (!transcript) {
+      transcript = surveyTranscript(scope.config, phase.name, model ?? "", hostRepoDir, (opening || reason).trim());
+      transcript.open();
+      onSessionId(transcript.sessionId, transcript.transcriptPath);
+    }
+    transcript.say(text);
+    await transcript.close({ text, turns, usage: totals, durationMs: Date.now() - startedAt, stopReason: "success" });
+    return surveyExecutionResult(text, turns, totals, startedAt, transcript.sessionId);
+  };
+
+  // A backend with no host checkout is refused at config load
+  // (`assertReviewAnalysisSupported`); this is the belt to that. It comes
+  // FIRST and touches nothing on disk: on kubernetes a `units.json` may even
+  // be readable (the artifact upload unpacks `.lastlight/` host-side), but a
+  // response written here would never reach the pod `units-ingest` runs in.
+  if (!HOST_READABLE_WORKSPACE[scope.backend]) {
+    return degrade(
+      `the ${scope.backend} backend has no host checkout, so the harness cannot read units.json or write ` +
+        "the responses. `review.analysis.enabled` should have been refused at startup on this backend.",
+    );
+  }
+
+  let evict = new Set<string>();
+  try {
+    // Read what the LAST run's ingest rejected before its evidence is
+    // cleared, then clear: a reused per-target workspace still holds the
+    // last head's responses, and any unit id this document no longer lists
+    // would be ingested as if it had been asked. Cleared on EVERY path below,
+    // degraded ones included — a stale response is worse than none.
+    evict = previousBadRequests(prDir, phase.name);
+    const responsesDir = join(prDir, RESPONSES_DIR);
+    rmSync(responsesDir, { recursive: true, force: true });
+    mkdirSync(responsesDir, { recursive: true });
+  } catch (err) {
+    return degrade(`could not prepare ${join(prDir, RESPONSES_DIR)}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  if (!model) {
+    return degrade(
+      `no model resolved for phase \`${phase.name}\` — set \`models.review-survey\` (or the phase's \`model:\`)`,
+    );
+  }
+  if (!phase.prompt) return degrade(`phase \`${phase.name}\` has no \`prompt:\``);
+
+  let systemPrompt: string;
+  let doc: UnitsDocument;
+  let deadlineSeconds: number;
+  try {
+    systemPrompt = phase.renderPrompt(phase.prompt);
+    deadlineSeconds = phase.deadlineSeconds();
+  } catch (err) {
+    return degrade(err instanceof Error ? err.message : String(err));
+  }
+  try {
+    doc = readUnitsDocument(join(prDir, UNITS_FILE));
+  } catch (err) {
+    return degrade(err instanceof Error ? err.message : String(err), systemPrompt);
+  }
+
+  const units = doc.units;
+  const { sharedPrefix, splitPrefix } = unitSurveySystemText(systemPrompt, doc);
+  if (sharedPrefix && units.length > 0 && !splitPrefix) {
+    log.warn("units.json sharedPrefix is not the head of every request — sending each request verbatim", {
+      phase: phase.name,
+    });
+  }
+
+  transcript = surveyTranscript(scope.config, phase.name, model, hostRepoDir, `${systemPrompt.trimEnd()}\n\n${manifest(units, doc, !!splitPrefix)}`);
+  transcript.open();
+  onSessionId(transcript.sessionId, transcript.transcriptPath);
+
+  if (units.length === 0) {
+    const reasons = (doc.degraded ?? []).map((d) => d.reason).filter((r): r is string => typeof r === "string" && r.length > 0);
+    if (doc.coverage === "none" || reasons.length > 0) {
+      // The shell fallback's shape: `units` could not cut the PR at all. NOT
+      // "there was nothing to survey".
+      return degrade(
+        `No units to survey — \`units.json\` lists none and its coverage is "${doc.coverage ?? "unknown"}"` +
+          (reasons.length ? `: ${reasons.join("; ")}` : "") +
+          ". No model call was made.",
+      );
+    }
+    const text =
+      `No units to survey — \`units.json\` lists none (coverage: ${doc.coverage ?? "unknown"}). ` +
+      "No model call was made; `units-ingest` reports what that means for each family.";
+    transcript.say(text);
+    await transcript.close({ text, turns: 0, usage: totals, durationMs: Date.now() - startedAt, stopReason: "success" });
+    log.info("unit survey: nothing to survey", { phase: phase.name, coverage: doc.coverage });
+    return surveyExecutionResult(text, 0, totals, startedAt, transcript.sessionId);
+  }
+
+  // One controller over every call of the phase: the deadline, and a run
+  // cancel noticed by polling the run row (the handler scope carries no
+  // signal of its own; the scheduler checks the same row between phases).
+  const controller = new AbortController();
+  const deadlineAt = Date.now() + deadlineSeconds * 1000;
+  const deadline = setTimeout(() => controller.abort(PHASE_DEADLINE), deadlineSeconds * 1000);
+  deadline.unref?.();
+  const onCancel = () => {
+    if (!controller.signal.aborted) controller.abort(RUN_CANCELLED);
+  };
+  phase.cancel?.addEventListener("abort", onCancel, { once: true });
+  if (phase.cancel?.aborted) onCancel();
+
+  const t = transcript;
+  try {
+    const concurrency = phase.concurrency;
+    // Every unit settles inside the runner, so the pool always drains before
+    // the transcript is finalized and nothing writes a line after the
+    // `result`. Totals accumulate as units settle, so a degrade below still
+    // reports what was spent.
+    const { outcomes } = await runUnitSurvey({
+      doc,
+      systemPrompt,
+      model,
+      variant: phase.variant,
+      concurrency,
+      deadlineAt,
+      signal: controller.signal,
+      responsesDir: join(prDir, RESPONSES_DIR),
+      cache: unitSurveyCache(getBlobStore(scope.config.stateDir || resolve("data")), owner, repo),
+      evict,
+      call: scope.callUnit ?? completeUnitCall,
+      transcript: t,
+      onSettled: (o) => {
+        totals = addUsage(totals, o.record.usage);
+        turns += o.calls;
+      },
+    });
+
+    const ok = outcomes.filter((o) => o.record.ok).length;
+    const cached = outcomes.filter((o) => o.record.cached).length;
+    const failedUnits = outcomes.filter((o) => !o.record.ok);
+    const stopped = controller.signal.aborted ? String(controller.signal.reason) : undefined;
+    const head =
+      `Surveyed ${units.length} unit(s): ${ok} ok, ${failedUnits.length} failed, ${cached} from cache — ` +
+      `${turns} model call(s), $${totals.costUsd.toFixed(4)}.`;
+    const failures = failedUnits.length
+      ? `\nFailed: ${failedUnits.map((o) => `${o.record.unitId} (${o.record.error ?? "unknown"})`).join(", ")}. ` +
+        "`units-ingest` records every obligation those units owned as unanswered — never dropped."
+      : "";
+    const summary =
+      ok === 0
+        ? `SURVEY DEGRADED — EVERY one of ${units.length} unit(s) failed (first error: ${failedUnits[0]?.record.error ?? "unknown"}). ` +
+          "This looks like a bad key, an unknown model or a provider outage, not a thin survey.\n" +
+          head +
+          failures
+        : `${stopped ? `SURVEY STOPPED EARLY (${stopped}). ` : ""}${head}${failures}`;
+    transcript.say(summary);
+    await transcript.close({ text: summary, turns, usage: totals, durationMs: Date.now() - startedAt, stopReason: "success" });
+    const fields = {
+      phase: phase.name,
+      units: units.length,
+      ok,
+      failed: failedUnits.length,
+      cached,
+      calls: turns,
+      costUsd: totals.costUsd,
+      concurrency,
+      stopped,
+      durationMs: Date.now() - startedAt,
+    };
+    if (ok === 0 || stopped) log.warn("unit survey finished degraded", fields);
+    else log.info("unit survey finished", fields);
+    return surveyExecutionResult(summary, turns, totals, startedAt, transcript.sessionId);
+  } catch (err) {
+    return degrade(err instanceof Error ? err.message : String(err));
+  } finally {
+    clearTimeout(deadline);
+    phase.cancel?.removeEventListener("abort", onCancel);
+  }
+}
+
+function surveyTranscript(config: ExecutorConfig, phaseName: string, model: string, hostRepoDir: string, initialPrompt: string): UnitSurveyTranscript {
+  // The checkout's own slug, as the phase's bash siblings use on `none`.
+  // Never the chat slug: SessionReader's sandbox scope excludes it outright.
+  const slug = projectSlugForCwd(hostRepoDir);
+  return new UnitSurveyTranscript({
+    sessionsDir: resolveSessionsDir(config),
+    projectSlug: slug === CHAT_PROJECT_SLUG ? `${slug}-survey-units` : slug,
+    model,
+    phase: phaseName,
+    initialPrompt,
+  });
+}
+
+/** Always a SUCCESS — every outcome of the survey itself degrades, never fails. */
+function surveyExecutionResult(
+  output: string,
+  turns: number,
+  usage: UnitCallUsage,
+  startedAt: number,
+  sessionId: string | undefined,
+): ExecutionResult {
+  return {
+    success: true,
+    output,
+    turns,
+    durationMs: Date.now() - startedAt,
+    sessionId,
+    costUsd: usage.costUsd,
+    inputTokens: usage.input,
+    outputTokens: usage.output,
+    cacheReadInputTokens: usage.cacheRead,
+    cacheCreationInputTokens: usage.cacheWrite,
+    stopReason: "success",
+  };
+}
+
+
 export class SurveyUnitsHandler implements PhaseTypeHandler {
   constructor(
     private readonly run: SurveyUnitsRunScope,
@@ -1222,188 +1497,33 @@ export class SurveyUnitsHandler implements PhaseTypeHandler {
     model: string | undefined,
     onSessionId: (sessionId: string, transcriptPath?: string) => void,
   ): Promise<ExecutionResult> {
-    const startedAt = Date.now();
-    const repo = String(this.run.ctx.repo ?? this.run.githubAccess.repo);
-    const owner = String(this.run.ctx.owner ?? this.run.githubAccess.owner ?? "");
-    const hostRepoDir = resolveHostRepoDir(this.run.config, this.run.taskId, repo);
-    const prDir = join(hostRepoDir, PR_REVIEW_DIR);
-
-    let totals: UnitCallUsage = { ...ZERO_USAGE };
-    let turns = 0;
-    let transcript: UnitSurveyTranscript | undefined;
-
-    /** Nothing (more) was surveyed: say why, loudly, and SUCCEED. */
-    const degrade = async (reason: string, opening = ""): Promise<ExecutionResult> => {
-      const text =
-        `SURVEY DEGRADED — ${reason}\n` +
-        "No survey reading exists for any unit not answered above. `units-ingest` records every obligation " +
-        "those units owned as unanswered (routed to a probe), so nothing here may be read as \"no findings\".";
-      log.warn("unit survey degraded", { phase: phase.name, reason });
-      if (!transcript) {
-        transcript = this.transcript(phase, model ?? "", hostRepoDir, (opening || reason).trim());
-        transcript.open();
-        onSessionId(transcript.sessionId, transcript.transcriptPath);
-      }
-      transcript.say(text);
-      await transcript.close({ text, turns, usage: totals, durationMs: Date.now() - startedAt, stopReason: "success" });
-      return this.executionResult(text, turns, totals, startedAt, transcript.sessionId);
-    };
-
-    // A backend with no host checkout is refused at config load
-    // (`assertReviewAnalysisSupported`); this is the belt to that. It comes
-    // FIRST and touches nothing on disk: on kubernetes a `units.json` may even
-    // be readable (the artifact upload unpacks `.lastlight/` host-side), but a
-    // response written here would never reach the pod `units-ingest` runs in.
-    if (!HOST_READABLE_WORKSPACE[this.run.backend]) {
-      return degrade(
-        `the ${this.run.backend} backend has no host checkout, so the harness cannot read units.json or write ` +
-          "the responses. `review.analysis.enabled` should have been refused at startup on this backend.",
-      );
-    }
-
-    let evict = new Set<string>();
+    // A run cancel, noticed by polling the run row (the handler scope carries
+    // no signal of its own; the scheduler checks the same row between phases).
+    const cancel = new AbortController();
+    const stopCancelPoll = this.pollForCancel(cancel);
     try {
-      // Read what the LAST run's ingest rejected before its evidence is
-      // cleared, then clear: a reused per-target workspace still holds the
-      // last head's responses, and any unit id this document no longer lists
-      // would be ingested as if it had been asked. Cleared on EVERY path below,
-      // degraded ones included — a stale response is worse than none.
-      evict = previousBadRequests(prDir, phase.name);
-      const responsesDir = join(prDir, RESPONSES_DIR);
-      rmSync(responsesDir, { recursive: true, force: true });
-      mkdirSync(responsesDir, { recursive: true });
-    } catch (err) {
-      return degrade(`could not prepare ${join(prDir, RESPONSES_DIR)}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-
-    if (!model) {
-      return degrade(
-        `no model resolved for phase \`${phase.name}\` — set \`models.review-survey\` (or the phase's \`model:\`)`,
-      );
-    }
-    if (!phase.prompt) return degrade(`phase \`${phase.name}\` has no \`prompt:\``);
-
-    let systemPrompt: string;
-    let doc: UnitsDocument;
-    let deadlineSeconds: number;
-    try {
-      systemPrompt = renderTemplate(this.run.assets.loadPromptTemplate(phase.prompt), this.run.ctx);
-      deadlineSeconds = this.deadlineSeconds(phase);
-    } catch (err) {
-      return degrade(err instanceof Error ? err.message : String(err));
-    }
-    try {
-      doc = readUnitsDocument(join(prDir, UNITS_FILE));
-    } catch (err) {
-      return degrade(err instanceof Error ? err.message : String(err), systemPrompt);
-    }
-
-    const units = doc.units;
-    const { sharedPrefix, splitPrefix } = unitSurveySystemText(systemPrompt, doc);
-    if (sharedPrefix && units.length > 0 && !splitPrefix) {
-      log.warn("units.json sharedPrefix is not the head of every request — sending each request verbatim", {
-        phase: phase.name,
-      });
-    }
-
-    transcript = this.transcript(phase, model, hostRepoDir, `${systemPrompt.trimEnd()}\n\n${manifest(units, doc, !!splitPrefix)}`);
-    transcript.open();
-    onSessionId(transcript.sessionId, transcript.transcriptPath);
-
-    if (units.length === 0) {
-      const reasons = (doc.degraded ?? []).map((d) => d.reason).filter((r): r is string => typeof r === "string" && r.length > 0);
-      if (doc.coverage === "none" || reasons.length > 0) {
-        // The shell fallback's shape: `units` could not cut the PR at all. NOT
-        // "there was nothing to survey".
-        return degrade(
-          `No units to survey — \`units.json\` lists none and its coverage is "${doc.coverage ?? "unknown"}"` +
-            (reasons.length ? `: ${reasons.join("; ")}` : "") +
-            ". No model call was made.",
-        );
-      }
-      const text =
-        `No units to survey — \`units.json\` lists none (coverage: ${doc.coverage ?? "unknown"}). ` +
-        "No model call was made; `units-ingest` reports what that means for each family.";
-      transcript.say(text);
-      await transcript.close({ text, turns: 0, usage: totals, durationMs: Date.now() - startedAt, stopReason: "success" });
-      log.info("unit survey: nothing to survey", { phase: phase.name, coverage: doc.coverage });
-      return this.executionResult(text, 0, totals, startedAt, transcript.sessionId);
-    }
-
-    // One controller over every call of the phase: the deadline, and a run
-    // cancel noticed by polling the run row (the handler scope carries no
-    // signal of its own; the scheduler checks the same row between phases).
-    const controller = new AbortController();
-    const deadlineAt = Date.now() + deadlineSeconds * 1000;
-    const deadline = setTimeout(() => controller.abort(PHASE_DEADLINE), deadlineSeconds * 1000);
-    deadline.unref?.();
-    const stopCancelPoll = this.pollForCancel(controller);
-
-    const t = transcript;
-    try {
-      const concurrency = this.concurrency();
-      // Every unit settles inside the runner, so the pool always drains before
-      // the transcript is finalized and nothing writes a line after the
-      // `result`. Totals accumulate as units settle, so a degrade below still
-      // reports what was spent.
-      const { outcomes } = await runUnitSurvey({
-        doc,
-        systemPrompt,
-        model,
-        variant: this.resolveVariant(phase),
-        concurrency,
-        deadlineAt,
-        signal: controller.signal,
-        responsesDir: join(prDir, RESPONSES_DIR),
-        cache: unitSurveyCache(getBlobStore(this.run.config.stateDir || resolve("data")), owner, repo),
-        evict,
-        call: this.run.callUnit ?? completeUnitCall,
-        transcript: t,
-        onSettled: (o) => {
-          totals = addUsage(totals, o.record.usage);
-          turns += o.calls;
+      return await surveyUnitsBody(
+        {
+          config: this.run.config,
+          taskId: this.run.taskId,
+          backend: this.run.backend,
+          owner: String(this.run.ctx.owner ?? this.run.githubAccess.owner ?? ""),
+          repo: String(this.run.ctx.repo ?? this.run.githubAccess.repo),
+          ...(this.run.callUnit ? { callUnit: this.run.callUnit } : {}),
         },
-      });
-
-      const ok = outcomes.filter((o) => o.record.ok).length;
-      const cached = outcomes.filter((o) => o.record.cached).length;
-      const failedUnits = outcomes.filter((o) => !o.record.ok);
-      const stopped = controller.signal.aborted ? String(controller.signal.reason) : undefined;
-      const head =
-        `Surveyed ${units.length} unit(s): ${ok} ok, ${failedUnits.length} failed, ${cached} from cache — ` +
-        `${turns} model call(s), $${totals.costUsd.toFixed(4)}.`;
-      const failures = failedUnits.length
-        ? `\nFailed: ${failedUnits.map((o) => `${o.record.unitId} (${o.record.error ?? "unknown"})`).join(", ")}. ` +
-          "`units-ingest` records every obligation those units owned as unanswered — never dropped."
-        : "";
-      const summary =
-        ok === 0
-          ? `SURVEY DEGRADED — EVERY one of ${units.length} unit(s) failed (first error: ${failedUnits[0]?.record.error ?? "unknown"}). ` +
-            "This looks like a bad key, an unknown model or a provider outage, not a thin survey.\n" +
-            head +
-            failures
-          : `${stopped ? `SURVEY STOPPED EARLY (${stopped}). ` : ""}${head}${failures}`;
-      transcript.say(summary);
-      await transcript.close({ text: summary, turns, usage: totals, durationMs: Date.now() - startedAt, stopReason: "success" });
-      const fields = {
-        phase: phase.name,
-        units: units.length,
-        ok,
-        failed: failedUnits.length,
-        cached,
-        calls: turns,
-        costUsd: totals.costUsd,
-        concurrency,
-        stopped,
-        durationMs: Date.now() - startedAt,
-      };
-      if (ok === 0 || stopped) log.warn("unit survey finished degraded", fields);
-      else log.info("unit survey finished", fields);
-      return this.executionResult(summary, turns, totals, startedAt, transcript.sessionId);
-    } catch (err) {
-      return degrade(err instanceof Error ? err.message : String(err));
+        {
+          name: phase.name,
+          model,
+          variant: this.resolveVariant(phase),
+          prompt: phase.prompt,
+          renderPrompt: (path) => renderTemplate(this.run.assets.loadPromptTemplate(path), this.run.ctx),
+          deadlineSeconds: () => this.deadlineSeconds(phase),
+          concurrency: this.concurrency(),
+          cancel: cancel.signal,
+        },
+        onSessionId,
+      );
     } finally {
-      clearTimeout(deadline);
       stopCancelPoll();
     }
   }
@@ -1429,42 +1549,6 @@ export class SurveyUnitsHandler implements PhaseTypeHandler {
     }, this.run.cancelPollMs ?? 5000);
     timer.unref?.();
     return () => clearInterval(timer);
-  }
-
-  private transcript(phase: PhaseDefinition, model: string, hostRepoDir: string, initialPrompt: string): UnitSurveyTranscript {
-    // The checkout's own slug, as the phase's bash siblings use on `none`.
-    // Never the chat slug: SessionReader's sandbox scope excludes it outright.
-    const slug = projectSlugForCwd(hostRepoDir);
-    return new UnitSurveyTranscript({
-      sessionsDir: resolveSessionsDir(this.run.config),
-      projectSlug: slug === CHAT_PROJECT_SLUG ? `${slug}-survey-units` : slug,
-      model,
-      phase: phase.name,
-      initialPrompt,
-    });
-  }
-
-  /** Always a SUCCESS — every outcome of the survey itself degrades, never fails. */
-  private executionResult(
-    output: string,
-    turns: number,
-    usage: UnitCallUsage,
-    startedAt: number,
-    sessionId: string | undefined,
-  ): ExecutionResult {
-    return {
-      success: true,
-      output,
-      turns,
-      durationMs: Date.now() - startedAt,
-      sessionId,
-      costUsd: usage.costUsd,
-      inputTokens: usage.input,
-      outputTokens: usage.output,
-      cacheReadInputTokens: usage.cacheRead,
-      cacheCreationInputTokens: usage.cacheWrite,
-      stopReason: "success",
-    };
   }
 
   /** YAML template first, then the resolver — `fanout.ts`'s precedence. */

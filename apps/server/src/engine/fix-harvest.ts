@@ -359,24 +359,35 @@ export function drainPrNotes(repoDir: string, provenance: NoteProvenance): PrNot
  * `index.ts` (fresh dispatch) plus both of `resume.ts`'s (GitHub and Slack
  * resume). Harvesting only in the first would silently lose every marker on a
  * run that paused for an approval gate or was resumed after a restart, which
- * is precisely the population whose attempt counter matters most.
+ * is precisely the population whose attempt counter matters most. A durable
+ * run calls it from the `pr-harvest` turn hook (`workflows/durable/services.ts`),
+ * INSIDE the agent step that produced `output`, so a replay never drains the
+ * journal twice.
  *
- * Never throws: a failed harvest must not fail the phase that produced the
- * output it was reading.
+ * Returns what it wrote to `scratch.fixMarkers`, or null when it wrote nothing
+ * (or failed). Never throws: a failed harvest must not fail the phase that
+ * produced the output it was reading.
  */
 export async function harvestFixMarkers(
-  db: StateDb,
+  db: Pick<StateDb, "runs">,
   runId: string,
   workflowName: string,
   phase: string,
   output: string,
-  /** Test seam: the checkout to drain the journal from, bypassing the run row. */
-  overrides: { repoDir?: string | null } = {},
-): Promise<void> {
+  overrides: {
+    /** Test seam: the checkout to drain the journal from, bypassing the run row. */
+    repoDir?: string | null;
+    /**
+     * Whether this workflow is fix-shaped (carries the markers). Default: its
+     * YAML `pr_fix_shaped`; a durable port passes its `policy.prFixShaped`.
+     */
+    wantsMarkers?: boolean;
+  } = {},
+): Promise<HarvestedFixMarkers | null> {
   // Only the fix family carries the MARKERS, and only it reads them back. The
   // JOURNAL is wider — see the gate below — so this is no longer an early
   // return for the whole function.
-  const wantsMarkers = isPrFixShaped(workflowName);
+  const wantsMarkers = overrides.wantsMarkers ?? isPrFixShaped(workflowName);
   try {
     const run = await db.runs.getRun(runId);
     // Which runs may write a note? Every PR-SCOPED one — `pr-review` reading
@@ -390,7 +401,7 @@ export async function harvestFixMarkers(
     // `pr_scoped: true` in an overlay.
     const wantsNotes =
       !!(run?.context as Record<string, unknown> | undefined)?.prState;
-    if (!wantsMarkers && !wantsNotes) return;
+    if (!wantsMarkers && !wantsNotes) return null;
 
     const parsed: AttemptMarkers = wantsMarkers ? parseAttemptMarkers(output ?? "") : {};
     const current = readHarvestedMarkers(run);
@@ -418,7 +429,7 @@ export async function harvestFixMarkers(
     // A PR-scoped run that is not fix-shaped and wrote no note has nothing to
     // record — leave its scratch untouched rather than stamping an empty
     // namespace on every `pr-review` phase.
-    if (!wantsMarkers && notes.length === 0) return;
+    if (!wantsMarkers && notes.length === 0) return null;
 
     const next: HarvestedFixMarkers = {
       // Last marker of each kind wins. A `generic_loop` iteration 2 supersedes
@@ -432,7 +443,9 @@ export async function harvestFixMarkers(
       verifyScript,
     };
     await db.runs.mergeScratch(runId, { [FIX_HARVEST_SCRATCH_KEY]: next });
+    return next;
   } catch (err: unknown) {
     log.warn("Harvest failed", { workflowName, phase, runId, err });
+    return null;
   }
 }

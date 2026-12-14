@@ -36,8 +36,11 @@ export interface DurableRunInput {
   input: WorkflowInput;
 }
 
-/** Services for one run of `def`. Called once per execution. */
-export type ServicesFactory = (def: WorkflowDefinition, run: { runId: string; vars: Record<string, Json> }) => WorkflowServices;
+/** Services for one run of `def`. Called once per execution, before the workflow body. */
+export type ServicesFactory = (
+  def: WorkflowDefinition,
+  run: { runId: string; vars: Record<string, Json> },
+) => WorkflowServices | Promise<WorkflowServices>;
 
 export interface StartRequest {
   /** The `workflow_runs` id this run belongs to. Also the idempotency key. */
@@ -76,7 +79,7 @@ export class DurableRuntime {
       try {
         const ctx = createWorkflowContext({
           step,
-          services: this.services(def, { runId, vars: input.vars }),
+          services: await this.services(def, { runId, vars: input.vars }),
           runId,
           input,
         });

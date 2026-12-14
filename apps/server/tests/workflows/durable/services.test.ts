@@ -12,7 +12,7 @@ import { skillBundleKey } from "#src/engine/executors/shared.js";
 import { FakeSandbox } from "#src/sandbox/sandbox.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { durableGitAccess } from "#src/workflows/durable/git-access.js";
-import { promptSnapshotKey, promptSnapshots } from "#src/workflows/durable/prompts.js";
+import { promptSnapshotKey, promptSnapshots, scriptSnapshotKey, scriptSnapshots } from "#src/workflows/durable/prompts.js";
 import { sandboxSessionPort } from "#src/workflows/durable/sessions.js";
 
 describe("prompt snapshots (decision 20)", () => {
@@ -30,6 +30,20 @@ describe("prompt snapshots (decision 20)", () => {
     const store = new MemoryBlobStore();
     await promptSnapshots(store, () => "x").load("run-a", "prompts/a.md");
     expect(await store.list("runs/run-a/")).toEqual([`runs/run-a/${promptSnapshotKey("prompts/a.md")}`]);
+  });
+});
+
+describe("script snapshots", () => {
+  it("a parked run keeps the script it first ran, under runs/<runId>/scripts/", async () => {
+    const store = new MemoryBlobStore();
+    let text = "echo v1";
+    const scripts = scriptSnapshots(store, () => text);
+    expect(await scripts.load("run-a", "build/guardrails-gate.sh")).toBe("echo v1");
+    text = "echo v2"; // a release edits the script while run-a is parked
+    expect(await scripts.load("run-a", "build/guardrails-gate.sh")).toBe("echo v1");
+    expect(await scripts.load("run-b", "build/guardrails-gate.sh")).toBe("echo v2");
+    expect(scriptSnapshotKey("build/guardrails-gate.sh")).toMatch(/^scripts\/[0-9a-f]{64}$/);
+    expect(await store.list("runs/run-a/")).toEqual([`runs/run-a/${scriptSnapshotKey("build/guardrails-gate.sh")}`]);
   });
 });
 

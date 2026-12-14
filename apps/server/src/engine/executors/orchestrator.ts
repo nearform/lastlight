@@ -1171,7 +1171,7 @@ async function withSandboxUsage(sandbox: Sandbox, result: ExecutionResult): Prom
 // `./executors/orchestrator.js` (and the `agent-executor.js` chain) resolve
 // unchanged.
 export type { CommandSpec } from "lastlight-workflow-engine";
-import type { CommandSpec } from "lastlight-workflow-engine";
+import type { CommandSpec, ShellFileSpec } from "lastlight-workflow-engine";
 
 const SCRIPT_EXT: Record<"js" | "ts" | "python", string> = { js: "mjs", ts: "mts", python: "py" };
 
@@ -1199,6 +1199,57 @@ function scriptInvocation(spec: Extract<CommandSpec, { kind: "script" }>): {
     }
   };
   return { fileName, run };
+}
+
+/** An env var name a script file may take as a parameter or input path. */
+const SCRIPT_ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+
+/**
+ * Stage a durable step's script file ({@link ShellFileSpec}) and build its
+ * invocation. The script and its input files go under
+ * `.lastlight-scripts/<step>/` (cleared first: a reused per-PR workspace must
+ * not hand this run the last one's inputs), each input's path is set as its
+ * env var, and the script runs as `sh <path>`, which is what `sh -c` gave the
+ * inline commands it replaced. On kubernetes, which has no host-shared
+ * workspace to stage into, the script text itself is the `sh -c` body (its
+ * env still per command); a script that needs input files fails there.
+ */
+function stageShellFile(
+  spec: ShellFileSpec,
+  sandbox: Sandbox,
+  prov: ProvisionResult,
+  backend: string,
+): { command: string; env: Record<string, string>; display: string; toolInput: Record<string, unknown> } {
+  if (!/^[A-Za-z0-9._-]+$/.test(spec.name)) throw new Error(`Refusing script staging key "${spec.name}"`);
+  const env = { ...(spec.env ?? {}) };
+  const inputs = spec.inputs ?? {};
+  for (const k of [...Object.keys(env), ...Object.keys(inputs)]) {
+    if (!SCRIPT_ENV_NAME.test(k)) throw new Error(`Refusing script env name "${k}" — must be UPPER_SNAKE`);
+  }
+  const names = [...Object.keys(env), ...Object.keys(inputs)].sort();
+  const toolInput = (command: string) => ({ command, script: spec.path, env: names });
+  const note = `# script ${spec.path}${names.length ? `; env: ${names.join(", ")}` : ""}`;
+  if (backend === "kubernetes") {
+    if (Object.keys(inputs).length > 0) {
+      throw new Error(
+        `script ${spec.path} needs input files, which the kubernetes backend cannot stage (no host-shared workspace); ` +
+          "run this workflow on the docker/gondolin backend",
+      );
+    }
+    return { command: spec.source, env, display: `$ sh -c <${spec.path}>\n${note}`, toolInput: toolInput(`sh -c <${spec.path}>`) };
+  }
+  const dir = `${SCRIPT_BUNDLE_ROOT}/${spec.name}`;
+  const hostDir = join(prov.hostWorkspaceDir, dir);
+  rmSync(hostDir, { recursive: true, force: true });
+  mkdirSync(join(hostDir, "inputs"), { recursive: true });
+  const file = basename(spec.path);
+  writeFileSync(join(hostDir, file), spec.source);
+  for (const [k, content] of Object.entries(inputs)) {
+    writeFileSync(join(hostDir, "inputs", k), content);
+    env[k] = sandbox.sandboxPathFor(`${dir}/inputs/${k}`);
+  }
+  const command = `sh ${sandbox.sandboxPathFor(`${dir}/${file}`)}`;
+  return { command, env, display: `$ ${command}\n${note}`, toolInput: toolInput(command) };
 }
 
 /** Options for {@link runSandboxedCommand}. */
@@ -1271,8 +1322,12 @@ export async function runCommandIn(
   const sessionsDir = resolveSessionsDir(config);
   const timeoutSeconds = cmdOpts.timeoutSeconds ?? getSandboxTimeouts().commandTimeoutSeconds;
   const startTime = Date.now();
-  const displayPrompt =
-    spec.kind === "bash" ? `$ ${spec.command}` : `${spec.runtime} script: ${spec.name}\n\n${spec.script}`;
+  let displayPrompt =
+    spec.kind === "bash"
+      ? `$ ${spec.command}`
+      : spec.kind === "script"
+        ? `${spec.runtime} script: ${spec.name}\n\n${spec.script}`
+        : "";
 
   return await (async () => {
     {
@@ -1281,9 +1336,16 @@ export async function runCommandIn(
 
       let command: string;
       let toolInput: Record<string, unknown>;
+      let scriptEnv: Record<string, string> = {};
       if (spec.kind === "bash") {
         command = spec.command;
         toolInput = { command: spec.command };
+      } else if (spec.kind === "file") {
+        const staged = stageShellFile(spec, sandbox, prov, ctx.backend);
+        command = staged.command;
+        toolInput = staged.toolInput;
+        scriptEnv = staged.env;
+        displayPrompt = staged.display;
       } else {
         const { fileName, run } = scriptInvocation(spec);
         mkdirSync(join(prov.hostWorkspaceDir, scriptDir), { recursive: true });
@@ -1304,6 +1366,7 @@ export async function runCommandIn(
       const sandboxEnv = {
         ...agentGitIdentityEnv(getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`, ctx.env.GIT_TOKEN),
         ...(cmdOpts.sandboxEnv ?? {}),
+        ...scriptEnv,
         ...(config.githubApiBaseUrl ? { GITHUB_API_URL: config.githubApiBaseUrl } : {}),
       };
       const rawRes = await sandbox.runCommand(ctx.taskId, command, {

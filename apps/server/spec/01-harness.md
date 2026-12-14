@@ -205,7 +205,7 @@ Supporting files referenced by name during boot:
 | `CronScheduler` + `getJobs()` | `src/cron/*` |
 | Admin dashboard mount | `src/admin/index.ts` |
 | Router | `src/engine/router.ts` |
-| Dispatch gate (route → workflow) | `src/engine/dispatcher.ts` |
+| Dispatch gate (route → workflow) | `src/engine/dispatcher.ts` (webhook route); `src/engine/pr-dispatch.ts` (the PR gate, and what a PR run carries, on every route and both engines) |
 | PR snapshot + pure decisions over it | `src/engine/pr-state.ts`, `src/engine/pr-decisions.ts` |
 | `dispatchWorkflow` → `runSimpleWorkflow` | `src/workflows/simple.ts` |
 | `resumeOrphanedWorkflows` | `src/workflows/resume.ts` |

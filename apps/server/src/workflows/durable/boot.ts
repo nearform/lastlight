@@ -18,7 +18,8 @@
  * deployment with the flag on runs an idle worker and nothing else.
  */
 import type { AgentPort, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
-import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
+import type { HostInfo, NotifyMeta, WorkflowDefinition } from "lastlight-workflow-engine/durable";
+import type { RepoLayer } from "../../config/repo-config.js";
 import { logger } from "../../logging/logger.js";
 import type { TransportDeps } from "../../notify/transport-for.js";
 import type { SandboxFactory } from "../../sandbox/sandbox.js";
@@ -26,18 +27,22 @@ import { registerRunEngine, unregisterRunEngine, type StateDb } from "../../stat
 import type { WorkflowRun } from "../../state/workflow-run-store.js";
 import type { BlobStore } from "../../storage/blob-store.js";
 import type { DurableConfig } from "../../storage/blob-config.js";
-import { loadPromptTemplate, resolveSkillPaths } from "../loader.js";
+import { loadPromptTemplate, loadScript, resolveSkillPaths } from "../loader.js";
 import { DURABLE_ENGINE, DurableBridge, type EnqueueRequest } from "./bridge.js";
 import { OpenWorkflowEngine } from "./engine/index.js";
-import { durableRunPoster } from "./notify.js";
+import { qaImageAvailable } from "../../sandbox/images.js";
+import { durableChecklist } from "./checklist.js";
+import { durableReplyPoster, durableRunPoster } from "./notify.js";
 import { sweepRetiredVersions } from "./retired-versions.js";
 import { DurableRuntime } from "./runtime.js";
+import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
 
 /** What the GitHub / Slack / dashboard approval responders call for a durable run. */
 export interface DurableResponder {
   engine: string;
-  decide(approvalId: string, approved: boolean, responder: string, reason?: string): Promise<{ requeued: boolean }>;
+  /** `resumed`: a re-queued run was admitted at once (see `DurableBridge.decide`). */
+  decide(approvalId: string, approved: boolean, responder: string, reason?: string): Promise<{ requeued: boolean; resumed?: boolean }>;
   reply(approvalId: string, text: string, responder: string): Promise<{ requeued: boolean }>;
 }
 
@@ -50,6 +55,8 @@ export interface DurableBoot {
   responder: DurableResponder;
   /** Whether `name` is a registered durable workflow (dispatch routes it to `enqueue`). */
   handles(name: string): boolean;
+  /** The registered definition of `name`, if any. */
+  definition(name: string): WorkflowDefinition | undefined;
   enqueue(req: EnqueueRequest): Promise<void>;
   setAdmitNext(fn: () => Promise<void>): void;
   start(): Promise<void>;
@@ -67,6 +74,10 @@ export interface DurableBootDeps {
   /** Test seams, as for `createWorkflowServices`. */
   agent?: AgentPort;
   sandboxFactory?: SandboxFactory;
+  /** Test seam: the repo-layer lookup a run's assets are restored through (`repo-assets.ts`). */
+  resolveRepoLayer?: (repo: string) => Promise<RepoLayer | undefined>;
+  /** Test seam: the host facts `ctx.host` reports (default: the executor config's backend + `qaImageAvailable`). */
+  host?: HostInfo;
   /** Engine timings (tests shorten them). */
   engine?: { leaseDurationMs?: number; cancelPollMs?: number };
   log?: LoggerPort;
@@ -80,17 +91,63 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   const assets = {
     loadPromptTemplate: (p: string) => loadPromptTemplate(p),
     resolveSkillPaths: (names: readonly string[]) => resolveSkillPaths(names),
+    loadScript: (name: string) => loadScript(name),
+  };
+  // A workflow's own messages (`ctx.notify`), on the dispatch delivery rules
+  // (see notify.ts): a plain post, or an update of the run's checklist when
+  // its definition declares one (checklist.ts).
+  const checklist = durableChecklist({ db, transport: deps.transport, publicUrl: deps.publicUrl, log });
+  const notify = async (runId: string, message: string, meta?: NotifyMeta): Promise<void> => {
+    const run = await db.runs.getRun(runId);
+    const def = run && runtime.definition(run.workflowName);
+    if (!run || !def) return;
+    await checklist.notify(run, def, message, meta);
+    // A skipped step never ran: the ledger row the YAML scheduler writes beside
+    // its `skipped` report (`recordSkippedPhase`), so the dashboard and stats
+    // see the same skip on both engines. After the checklist edit, so a retry
+    // of a failed insert only repeats an idempotent edit.
+    if (meta?.status === "skipped" && meta.step) {
+      await db.executions.recordSkippedPhase(`${run.workflowName}:${meta.step}`, run.triggerId, run.id, run.repo, run.owner);
+    }
+    // The YAML bookkeeping a port asks for beside the edit (`NotifyMeta.ledger`):
+    // a deferred phase-history entry (`persistPhase`: `success` unless the step
+    // failed), or a BLOCKED verdict's failed execution row (`markLatestAsFailed`,
+    // with the message's first line as the reason).
+    if (meta?.ledger === "phase" && meta.step) {
+      await db.runs.appendPhase(run.id, meta.step, {
+        phase: meta.step,
+        timestamp: new Date().toISOString(),
+        success: meta.status !== "failed",
+      });
+    } else if (meta?.ledger === "failed" && meta.step) {
+      const reason = message.split("\n").find((l) => l.trim())?.trim() || "BLOCKED";
+      await db.executions.markLatestAsFailed(`${run.workflowName}:${meta.step}`, run.triggerId, reason, run.id);
+    }
+  };
+  // What `requires_sandbox`-style gates read (`lib/sandbox.ts`): the backend
+  // this deployment runs, and whether the browser-QA image is built.
+  const host: HostInfo = deps.host ?? {
+    sandbox: deps.executorConfig.sandbox ?? "gondolin",
+    qaImageAvailable,
   };
   // Late-bound: the bridge needs the runtime, the runtime's services need the bridge.
   let bridge!: DurableBridge;
   const runtime = new DurableRuntime(
     engine,
-    (def, run) => ({
+    async (def, run) => ({
       ...createWorkflowServices(
         {
           def,
           config: deps.executorConfig,
-          assets,
+          // The run's repo layer, restored at the tree sha dispatch recorded.
+          ...(await runAssetsFor({
+            runId: run.runId,
+            globalAssets: assets,
+            store: db,
+            blobs: deps.blobs,
+            resolveLayer: deps.resolveRepoLayer,
+            log,
+          })),
           blobs: deps.blobs,
           store: db,
           ...(deps.agent ? { agent: deps.agent } : {}),
@@ -100,12 +157,40 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
         run,
       ),
       ...bridge.services(),
+      notify,
+      host,
     }),
     { store: db, onExecutionEnd: (e) => bridge.onExecutionEnd(e) },
   );
   for (const def of deps.definitions) runtime.register(def);
   bridge = new DurableBridge(db, runtime, { log, blobs: deps.blobs, publicUrl: deps.publicUrl });
   bridge.post = durableRunPoster(deps.transport, log);
+  bridge.replyPost = durableReplyPoster(deps.transport, log);
+  // A gate that holds a checklist step (the YAML loop's reply gate): once the
+  // gate row exists, the step goes `awaiting` and the message is a note beside
+  // the checklist (`reporter.step(…, "awaiting")` then `reporter.note`). Without
+  // a checklist the transition is dropped and the note is a plain post.
+  // An approve gate's message is the YAML `approvalNote` (Slack buttons
+  // carrying the run id); a reply gate's stays a plain note.
+  bridge.postGate = async (run, step, message, kind) => {
+    const def = runtime.definition(run.workflowName);
+    if (!def) return;
+    await checklist.notify(run, def, "", { step, status: "awaiting" });
+    if (kind === "approve") await checklist.noteApproval(run, def, message);
+    else await checklist.notify(run, def, message);
+  };
+  // The checklist's lifecycle: seeded at the first admission, failed step and
+  // completion ping when the row finishes (checklist.ts).
+  bridge.onStart = async (run) => {
+    const def = runtime.definition(run.workflowName);
+    if (def) await checklist.start(run, def);
+  };
+  bridge.onFinish = async (run, status, outcome) => {
+    const def = runtime.definition(run.workflowName);
+    if (!def) return;
+    if (status === "cancelled") return checklist.forget(run.id);
+    await checklist.finish(run, def, { status, ...(outcome?.prNumber ? { prNumber: outcome.prNumber } : {}) });
+  };
   log.info("durable runtime booted", { workflows: deps.definitions.map((d) => `${d.name}@${d.version}`) });
 
   return {
@@ -123,6 +208,7 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
       reply: (id, text, responder) => bridge.reply(id, text, responder),
     },
     handles: (name) => !!runtime.definition(name),
+    definition: (name) => runtime.definition(name),
     enqueue: (req) => bridge.enqueue(req),
     setAdmitNext: (fn) => {
       bridge.kick = fn;

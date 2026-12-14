@@ -179,6 +179,39 @@ export class ApprovalStore {
   }
 
   /**
+   * The newest pending `approve` gate of a run that reports to this Slack
+   * thread: one keyed on the thread (`triggerId`, a Slack-triggered run) or one
+   * keyed elsewhere — an issue — that stored the thread on its context
+   * (`channelId` / `threadId`, a build asked for from Slack). How a Slack text
+   * `approve` / `reject` finds its gate: the message names only the thread.
+   *
+   * The thread match is done here rather than in SQL: the context is a JSON
+   * column (no portable JSON path across both dialects), and the scan is over
+   * PENDING gates only — a handful at any time.
+   */
+  async getPendingForSlackThread(
+    channelId: string,
+    threadId: string,
+    triggerId?: string,
+  ): Promise<WorkflowApproval | null> {
+    const { workflowApprovals, workflowRuns } = this.t;
+    const rows = await this.client
+      .select({ ...approvalColumns(this.t), runTriggerId: workflowRuns.triggerId, runContext: workflowRuns.context })
+      .from(workflowApprovals)
+      .innerJoin(workflowRuns, eq(workflowApprovals.workflowRunId, workflowRuns.id))
+      .where(and(eq(workflowApprovals.status, "pending"), eq(workflowApprovals.kind, "approve")))
+      .orderBy(desc(workflowApprovals.createdAt));
+    const match = rows.find(({ runTriggerId, runContext }) => {
+      if (triggerId && runTriggerId === triggerId) return true;
+      const ctx = (runContext ?? {}) as Record<string, unknown>;
+      return ctx.channelId === channelId && ctx.threadId === threadId;
+    });
+    if (!match) return null;
+    const { runTriggerId: _t, runContext: _c, ...row } = match;
+    return deserialize(row);
+  }
+
+  /**
    * List every approval for a workflow run — all statuses (pending, approved,
    * rejected), oldest first. Powers the dashboard's per-run approval history
    * (who approved/rejected a gate, when, and any comment). Unlike

@@ -20,6 +20,7 @@ import {
   createWorkflowContext,
   type ApprovalDecision,
   type ApprovalRequest,
+  type NotifyMeta,
   type WorkflowServices,
 } from "../context.js";
 import { resolveWorkflowOptions, type OptionsSchema, type WorkflowDefinition, type WorkflowOutcome } from "../define.js";
@@ -29,7 +30,11 @@ import { MemoryDurableEngine, type RunSnapshot, type WorkflowFn } from "./memory
 /** What a stub sees. */
 export interface StubCall {
   step: string;
-  /** The rendered prompt (agent) or command (bash). */
+  /**
+   * The rendered prompt (agent) or command (bash). A script step reads
+   * `script <name>`, then one `NAME=value` line per env var and one
+   * `NAME=<file, N chars>` line per input file, each sorted.
+   */
   text: string;
   config: ExecutorConfig;
   opts: AgentRunOpts;
@@ -55,10 +60,14 @@ export interface WorkflowTestOptions {
   bash?: Record<string, StepStub | StepStub[]>;
   /** Prompt templates by path. Unlisted paths render as the path itself. */
   prompts?: Record<string, string>;
+  /** Script sources by logical name. Unlisted names load as `# <name>`. */
+  scripts?: Record<string, string>;
   /** Override or add services (sessions, middleware, retry caps, …). */
   services?: Partial<WorkflowServices>;
   /** Simulate a crash right after this step records its result; `restart()` resumes. */
   crashAfter?: string;
+  /** Every `ctx.sandboxSession`'s `hostAgentCwd` (a temp dir holding the files a session step reads). */
+  sessionCwd?: string;
 }
 
 export interface CallRecord {
@@ -78,9 +87,13 @@ export interface WorkflowTest {
   /** Every agent and bash call that actually executed, in order. */
   readonly calls: CallRecord[];
   readonly notifications: string[];
+  /** Every notify, with the meta it carried (`notifications` is the text alone). */
+  readonly notifyCalls: Array<{ message: string; meta?: NotifyMeta }>;
   readonly approvalRequests: ApprovalRequest[];
   /** Admission parks, as `{ key, notBefore }`. */
   readonly parks: Array<{ key: string; notBefore?: string }>;
+  /** Every sandbox session provisioned (by block name), in order: a replay that provisions nothing adds none. */
+  readonly sessions: string[];
   /** Names of steps that executed (not replayed) and completed, in order. */
   executed(): string[];
   /** Start the run; resolves when it parks or finishes. */
@@ -89,8 +102,8 @@ export interface WorkflowTest {
   restart(): Promise<WorkflowTestResult>;
   approve(gate: string, extra?: Partial<ApprovalDecision>): Promise<WorkflowTestResult>;
   reject(gate: string, reason?: string): Promise<WorkflowTestResult>;
-  /** Answer a `kind: "reply"` gate. */
-  reply(gate: string, text: string): Promise<WorkflowTestResult>;
+  /** Answer a `kind: "reply"` gate (`extra`: who answered and when, as the app records them). */
+  reply(gate: string, text: string, extra?: Pick<ApprovalDecision, "by" | "at">): Promise<WorkflowTestResult>;
   /** Re-admit a run parked by `ctx.admit(key)` (or a usage limit). */
   admit(key: string): Promise<WorkflowTestResult>;
   /** Move the fake clock ("10m", "3d", or ms). */
@@ -120,6 +133,18 @@ async function respond(stub: StepStub, call: StubCall): Promise<ExecutionResult>
   return { success: true, output: "", turns: 1, durationMs: 0, ...partial };
 }
 
+/** What a stub sees as a command's text ({@link StubCall.text}). */
+function commandText(spec: CommandSpec): string {
+  if (spec.kind === "bash") return spec.command;
+  if (spec.kind !== "file") return JSON.stringify(spec);
+  const sorted = (r: Record<string, string> = {}) => Object.entries(r).sort(([a], [b]) => a.localeCompare(b));
+  return [
+    `script ${spec.path}`,
+    ...sorted(spec.env).map(([k, v]) => `${k}=${v}`),
+    ...sorted(spec.inputs).map(([k, v]) => `${k}=<file, ${v.length} chars>`),
+  ].join("\n");
+}
+
 export function workflowTest<S extends OptionsSchema>(
   def: WorkflowDefinition<S>,
   opts: WorkflowTestOptions = {},
@@ -131,7 +156,9 @@ export function workflowTest<S extends OptionsSchema>(
 
   const calls: CallRecord[] = [];
   const notifications: string[] = [];
+  const notifyCalls: Array<{ message: string; meta?: NotifyMeta }> = [];
   const approvalRequests: ApprovalRequest[] = [];
+  const sessions: string[] = [];
   const parks: Array<{ key: string; notBefore?: string }> = [];
   const decisions = new Map<string, ApprovalDecision>();
   const granted = new Set<string>();
@@ -155,11 +182,12 @@ export function workflowTest<S extends OptionsSchema>(
     agent: {
       runAgent: (prompt, config, o) => runAgent(prompt, config, o),
       runCommand: (spec: CommandSpec, config, o) =>
-        runBash(spec.kind === "bash" ? spec.command : JSON.stringify(spec), config, o),
+        runBash(commandText(spec), config, o),
     },
     assets: {
       loadPromptTemplate: (path) => opts.prompts?.[path] ?? path,
       resolveSkillPaths: (names) => names.map((n) => `/skills/${n}`),
+      loadScript: (name) => opts.scripts?.[name] ?? `# ${name}`,
     },
     baseConfig: () => ({}),
     approvals: {
@@ -179,9 +207,24 @@ export function workflowTest<S extends OptionsSchema>(
         return granted.has(key);
       },
     },
-    async notify(_runId, message) {
+    async notify(_runId, message, meta) {
       notifications.push(message);
+      notifyCalls.push(meta ? { message, meta } : { message });
     },
+    // A session is the stubs, with `sessionCwd` as its workspace.
+    sessions: {
+      async open(req) {
+        sessions.push(req.name);
+        return {
+          ...(opts.sessionCwd ? { hostAgentCwd: opts.sessionCwd } : {}),
+          runAgent: (prompt, config, o) => runAgent(prompt, config, o),
+          runCommand: (spec: CommandSpec, config, o) => runBash(commandText(spec), config, o),
+          close: async () => {},
+        };
+      },
+    },
+    // A host with no docker: override with `services.host` to exercise a gate.
+    host: { sandbox: "none", qaImageAvailable: () => false },
     ...opts.services,
   };
 
@@ -199,14 +242,16 @@ export function workflowTest<S extends OptionsSchema>(
     runId,
     calls,
     notifications,
+    notifyCalls,
     approvalRequests,
     parks,
+    sessions,
     executed: () => engine.attempts.filter((a) => a.runId === runId && a.outcome === "completed").map((a) => a.name),
     run: async () => result(await engine.start(runId, fn, { crashAfter: opts.crashAfter })),
     restart: async () => result(await engine.replay(runId)),
     approve: (gate, extra = {}) => decide(gate, { approved: true, ...extra }),
     reject: (gate, reason = "rejected") => decide(gate, { approved: false, reason }),
-    reply: (gate, text) => decide(gate, { approved: true, reply: text }),
+    reply: (gate, text, extra = {}) => decide(gate, { approved: true, reply: text, ...extra }),
     async admit(key) {
       granted.add(key);
       await engine.signal(admitSignal(runId, key));

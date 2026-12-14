@@ -82,6 +82,18 @@ export function buildProgressModel(
   definition: AgentWorkflowDefinition,
   input: ProgressModelInput,
 ): ProgressModel {
+  return progressModelFor(stepsFromPhases(definition, input.completed ?? new Set()), input);
+}
+
+/**
+ * The same heading, subtitle and meta lines around a step list the caller
+ * built: a durable workflow's comes from its definition's `checklist`
+ * rather than YAML phases (`workflows/durable/checklist.ts`).
+ */
+export function progressModelFor(
+  steps: ProgressStep[],
+  input: Omit<ProgressModelInput, "completed">,
+): ProgressModel {
   const titleScope = input.number !== undefined ? `#${input.number}` : input.workflowName;
   const meta: string[] = [];
   if (input.owner && input.repo && input.branch) {
@@ -96,7 +108,7 @@ export function buildProgressModel(
     title: `${input.workflowName} for ${titleScope}`,
     subtitle: input.issueTitle || undefined,
     meta: meta.length > 0 ? meta : undefined,
-    steps: stepsFromPhases(definition, input.completed ?? new Set()),
+    steps,
   };
 }
 

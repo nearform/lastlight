@@ -1,0 +1,42 @@
+{
+  "scenario": "build-blocked",
+  "runs": [
+    {
+      "workflow": "build",
+      "status": "failed",
+      "executions": [
+        {
+          "skill": "build:guardrails",
+          "success": false
+        }
+      ],
+      "skipped": [
+        "build:architect",
+        "build:executor",
+        "build:guardrails_gate",
+        "build:pr",
+        "build:reviewer"
+      ],
+      "phases": [
+        {
+          "phase": "phase_0",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/12/labels",
+    "DELETE /repos/acme/widgets/issues/12/labels/ready-for-agent",
+    "DELETE /repos/acme/widgets/issues/12/labels/ready-for-human",
+    "DELETE /repos/acme/widgets/issues/12/labels/agent-blocked",
+    "POST /repos/acme/widgets/issues/12/comments",
+    "POST /repos/acme/widgets/issues/12/labels",
+    "DELETE /repos/acme/widgets/issues/12/labels/agent-building",
+    "POST /repos/acme/widgets/issues/12/labels",
+    "POST /repos/acme/widgets/issues/12/labels",
+    "DELETE /repos/acme/widgets/issues/12/labels/agent-building",
+    "DELETE /repos/acme/widgets/issues/12/labels/agent-building"
+  ]
+}

@@ -17,10 +17,12 @@
  * effects that leave the process get their own idempotent step.
  */
 
-import type { AgentPort, AgentRunOpts, AssetLoader, LoggerPort } from "../ports/ports.js";
+import type { AgentPort, AgentRunOpts, AssetLoader, LoggerPort, StepStatus, VerdictArtifactReader } from "../ports/ports.js";
 import { noopLogger } from "../ports/ports.js";
-import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile } from "../core/types.js";
+import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile, ShellFileSpec } from "../core/types.js";
 import { renderTemplate, type TemplateContext } from "../core/templates.js";
+import { isSoftOutcome } from "../core/phase-executor.js";
+import { parseReviewerVerdict } from "../core/verdict.js";
 import type { WorkflowInput } from "./define.js";
 import { composeMiddleware, retryDefaults, timeouts, type StepMiddleware } from "./middleware.js";
 import {
@@ -93,8 +95,21 @@ export interface SandboxSessionOptions {
 
 /** What a step inside a session can do. Every call is an individually recorded step. */
 export interface DurableSandboxSession {
+  /** @openworkflow-step kind=agent name=0 renamedFrom=1.renamedFrom */
   agent<P = never>(name: string, opts: AgentStepOptions<P>): Promise<AgentResult<P>>;
-  bash(name: string, command: string, opts?: BashStepOptions): Promise<AgentResult>;
+  /** @openworkflow-step kind=bash name=0 renamedFrom=2.renamedFrom */
+  bash(name: string, command: BashCommand, opts?: BashStepOptions): Promise<AgentResult>;
+  /**
+   * A recorded step of deterministic TS that reads the SHARED workspace
+   * host-side: `fn` gets the session's `hostAgentCwd` (undefined on a backend
+   * whose workspace the harness cannot read). Running it provisions the
+   * session, as any inner step does; a replay returns the record and never
+   * provisions. How a dynamic fan-out reads the manifest a previous phase
+   * wrote before it knows its branches.
+   *
+   * @openworkflow-step kind=step name=0 renamedFrom=2.renamedFrom
+   */
+  step<T>(name: string, fn: (env: AgentStepEnv) => Promise<T> | T, opts?: StepOptions): Promise<T>;
   /** Whether THIS execution has provisioned the sandbox yet (false while everything replays). */
   readonly opened: boolean;
 }
@@ -111,7 +126,45 @@ export interface AgentRecord {
   costUsd?: number;
   durationMs?: number;
   usageLimitResetAt?: string;
+  /**
+   * What the step's {@link AgentStepOptions.turnHook} returned, recorded with
+   * the turn (absent when the step named none, or the app wired no such hook).
+   */
+  hook?: Json;
 }
+
+/**
+ * An app hook run INSIDE an agent step, right after its turn ends
+ * ({@link AgentStepOptions.turnHook}): the YAML engine's `onPhaseEnd`. Its
+ * return is recorded with the turn, so a replay neither re-runs it nor loses
+ * what it said. It must not throw for a failed turn; a throw fails the
+ * attempt like a throwing turn would.
+ */
+/**
+ * An app effect ({@link WorkflowContext.effect}): side-effecting app code a
+ * port names rather than imports (GitHub writes, run-row bookkeeping), run
+ * INSIDE one recorded step, its return recorded. A replay returns the record
+ * and never calls it again; a retried attempt calls it again, so an effect
+ * that writes outside the process must be idempotent (design rule 4).
+ */
+export type AppEffect = (req: {
+  runId: string;
+  input: WorkflowInput;
+  /** The step's name. */
+  step: string;
+  /** What the port passed (JSON). */
+  args: Json;
+  signal: AbortSignal;
+}) => Promise<Json>;
+
+export type TurnHook = (req: {
+  runId: string;
+  input: WorkflowInput;
+  /** The agent step's name (a usage-limit resume reports the step it resumes). */
+  step: string;
+  result: AgentRecord;
+  signal: AbortSignal;
+}) => Promise<Json>;
 
 /**
  * An agent or bash step's result. With a `parse` function, `value` is its
@@ -130,6 +183,8 @@ export interface ApprovalDecision {
   reply?: string;
   reason?: string;
   by?: string;
+  /** When the human answered (ISO 8601), as the app recorded it. */
+  at?: string;
 }
 
 export interface ApprovalRequest {
@@ -140,6 +195,61 @@ export interface ApprovalRequest {
   /** Renders the "review & decide" message once the approval id (→ `approvalUrl`) exists. */
   message?: (approvalId: string) => string;
   artifact?: string;
+  /**
+   * The checklist step this gate holds (a key of the definition's
+   * `checklist`): the app marks it `awaiting` once the gate row exists, and
+   * posts the message beside the checklist rather than as a plain post.
+   */
+  step?: string;
+}
+
+/**
+ * What a `ctx.notify` message is FOR, beside its text. Without it a message
+ * is a standalone post (a reply, a note). With it, on a workflow that declares
+ * a {@link WorkflowSpec.checklist} and runs where a checklist surface exists,
+ * the message edits that one in-place status surface instead:
+ *
+ * - `step` + `status`: transition the checklist step `step` (a key from the
+ *   definition's checklist) to `status`, with the message's first line as
+ *   its detail. An empty message only transitions. No `status` keeps the
+ *   step's current one.
+ * - `footer`: set the surface's trailing footer (the YAML `final_message`).
+ *
+ * Without a checklist surface the app posts the message as a plain message
+ * (and drops an empty one), as the YAML engine's per-phase comments do.
+ */
+export interface NotifyMeta {
+  step?: string;
+  status?: StepStatus;
+  footer?: boolean;
+  /**
+   * A ledger effect for `step`, applied by the app beside the checklist edit
+   * (the YAML engine's bookkeeping at the same moment):
+   * - `"phase"`: append `step` to the run's phase history (the YAML
+   *   `persistPhase`), for an agent/bash step run with `deferPhaseRecord`.
+   * - `"failed"`: mark `step`'s latest execution row failed with the
+   *   message's first line (the YAML BLOCKED verdict's `markLatestAsFailed`).
+   */
+  ledger?: "phase" | "failed";
+  /**
+   * Add `step` to the checklist as a new row (the YAML reporter's
+   * `insertStep`: a re-review or fix cycle gets its own row) labelled
+   * `label`, above `before` (default: the checklist's last declared step).
+   * An existing row with that key is updated in place instead.
+   */
+  insert?: { label: string; before?: string };
+}
+
+/**
+ * Live facts about the host a run executes on, for `requires_sandbox`-style
+ * gates. Live, so read them only inside a `ctx.step` (the recorded answer is
+ * what a replay sees).
+ */
+export interface HostInfo {
+  /** The active sandbox backend (`docker`, `gondolin`, `none`, …). */
+  sandbox: string;
+  /** Whether the browser-QA sandbox image is built here (meaningful on docker). */
+  qaImageAvailable(): boolean;
 }
 
 /** App-supplied services: the same ports the YAML engine uses, plus approvals and admission. */
@@ -153,6 +263,12 @@ export interface WorkflowServices {
    * the prompt still renders the one it started with.
    */
   prompts?: { load(runId: string, path: string): Promise<string> };
+  /**
+   * Where a {@link ScriptRef}'s bytes come from, when set; otherwise
+   * `assets.loadScript`. Core's is the script snapshot: the bytes a run first
+   * ran, so a parked run resumes under the script it started with.
+   */
+  scripts?: { load(runId: string, path: string): Promise<string> };
   /** Base executor config (sandbox, cwd, taskId plumbing) for every agent/bash step. */
   baseConfig: (input: WorkflowInput) => ExecutorConfig;
   approvals?: {
@@ -176,8 +292,20 @@ export interface WorkflowServices {
     park(runId: string, key: string, opts: { notBefore?: string }): Promise<void>;
     granted?(runId: string, key: string): Promise<boolean>;
   };
-  /** Post a progress line (checklist note / comment). */
-  notify?: (runId: string, message: string) => Promise<void>;
+  /**
+   * Post a message (rendered), or with `meta`, update the run's checklist
+   * surface ({@link NotifyMeta}). Called once per `ctx.notify`, inside its
+   * recorded step, so a replay never re-posts.
+   */
+  notify?: (runId: string, message: string, meta?: NotifyMeta) => Promise<void>;
+  /** The host's sandbox facts, read by `requires_sandbox`-style gates through `ctx.host`. */
+  host?: HostInfo;
+  /** App hooks an agent step may name as its {@link AgentStepOptions.turnHook}. */
+  turnHooks?: Readonly<Record<string, TurnHook>>;
+  /** App effects a port may run by name ({@link WorkflowContext.effect}). */
+  effects?: Readonly<Record<string, AppEffect>>;
+  /** Reads a reviewer's verdict file for {@link AgentStepOptions.verdictFallback}. Absent → no fallback. */
+  verdictReader?: VerdictArtifactReader;
   /** Opens shared sandboxes for `ctx.sandboxSession`. Absent → {@link perCallSessions}. */
   sessions?: SandboxSessionPort;
   /**
@@ -229,6 +357,31 @@ export interface AgentStepOptions<P = never> {
    * file it reads is read once, when the step first runs, never on replay.
    */
   appendPrompt?: (env: AgentStepEnv) => string | Promise<string>;
+  /**
+   * Do not append this step to the run's phase history when its turn ends:
+   * the workflow records it later with a `ctx.notify` carrying
+   * `{ step, ledger: "phase" }` (a gated phase is recorded once its gate is
+   * passed, a BLOCKED one never), as the YAML engine's `persistPhase` does.
+   */
+  deferPhaseRecord?: boolean;
+  /**
+   * A reviewer turn: when its output carries no `VERDICT:` marker and the
+   * outcome is soft (a clean exit, `unknown`, truncated — never a hard
+   * failure, so a stale file cannot mask one), recover the verdict from the
+   * reviewer's `reviewer-verdict.md` through `services.verdictReader`, the
+   * YAML reviewer loop's fallback. Read INSIDE the step, so a replay returns
+   * the recorded result and never re-reads the file: the recovered turn is a
+   * success whose output leads with `VERDICT: <verdict>`.
+   */
+  verdictFallback?: boolean;
+  /**
+   * The app hook (`services.turnHooks[turnHook]`) to run inside this step
+   * once the turn ends, its return recorded as the result's `hook`: the YAML
+   * engine's `onPhaseEnd` (core's fix-marker harvest drains the PR journal
+   * here, so a replay never drains it twice). A name the app did not wire is
+   * skipped.
+   */
+  turnHook?: string;
   /** Typed reading of a successful turn's output. A throw becomes `parseError`. */
   parse?: (output: string, result: AgentRecord) => P;
   /** Retry cap for a THROWING turn (default 2 attempts). */
@@ -236,8 +389,49 @@ export interface AgentStepOptions<P = never> {
   renamedFrom?: string;
 }
 
+/**
+ * A shell script FILE a bash step runs (`workflows/scripts/<script>`, resolved
+ * through the layered assets like a prompt, operator layers only, and
+ * snapshotted per run). The text is never rendered: every value it needs is
+ * an env var, and large documents are input files.
+ */
+export interface ScriptRef {
+  /** Logical name under `workflows/scripts/`, e.g. `build/guardrails-gate.sh`. */
+  script: string;
+  /** Parameters, set on this one command. An `undefined` value is not set. */
+  env?: Record<string, string | number | boolean | undefined>;
+  /**
+   * Input files: env var name → content, written beside the staged script; the
+   * env var holds the file's path. An `undefined` or empty value writes no file
+   * and sets no var.
+   */
+  files?: Record<string, string | undefined>;
+}
+
+/** What `ctx.bash` / `session.bash` run: a template string, or a script file. */
+export type BashCommand = string | ScriptRef;
+
+/** The step name as a `.lastlight-scripts/<dir>/` key. */
+const scriptDirName = (step: string) => step.replace(/[^A-Za-z0-9._-]/g, "_");
+
 export interface BashStepOptions {
   timeoutSeconds?: number;
+  /**
+   * The git access the command runs with, as {@link AgentStepOptions.access}:
+   * on a pre-cloned workflow it is what puts the command's cwd in the
+   * checkout (the YAML `type: bash` phase runs with the run's access). Absent:
+   * none, the workspace root.
+   */
+  access?: GitAccessProfile;
+  /** As {@link AgentStepOptions.deferPhaseRecord}. */
+  deferPhaseRecord?: boolean;
+  /**
+   * A loop's exit check (the YAML `generic_loop.until_bash`): the result's
+   * `success` is still the command's verdict, but the app records the check
+   * as having RUN (`telemetry.conditionCheck`): verdict as stop reason, no
+   * phase-history entry, no session transcript.
+   */
+  condition?: boolean;
   vars?: Record<string, Json>;
   retry?: StepRetryPolicy;
   renamedFrom?: string;
@@ -249,7 +443,11 @@ export interface ApprovalOptions {
   kind?: "approve" | "reply";
   /** Message template (rendered with `approvalId` available). */
   message?: string;
+  /** Extra variables for `message` (agent output goes here, never into the template). */
+  vars?: Record<string, Json>;
   artifact?: string;
+  /** The checklist step the gate holds while it waits ({@link ApprovalRequest.step}). */
+  step?: string;
   /**
    * The engine-side backstop for how long the run may stay parked. Gate
    * timeouts are Last Light's job (a sweep rejects overdue gates through the
@@ -276,21 +474,71 @@ export interface WorkflowContext<O = Record<string, Json>> {
   readonly log: LoggerPort;
   /** Render a `{{…}}` template over `vars` (plus `extra`). */
   render(template: string, extra?: Record<string, Json>): string;
+  /**
+   * The host's sandbox facts (`services.host`), if the app wired them. LIVE:
+   * read only inside a `ctx.step`, so a replay sees the recorded answer.
+   */
+  readonly host?: HostInfo;
 
-  /** A recorded step for deterministic TS work (GitHub calls, file reads, …). */
+  /**
+   * A recorded step for deterministic TS work (GitHub calls, file reads, …).
+   *
+   * @openworkflow-step kind=step name=0 renamedFrom=2.renamedFrom
+   */
   step<T>(name: string, fn: StepFn<T>, opts?: StepOptions): Promise<T>;
+  /**
+   * Run the app effect `services.effects[effect]` with `args` as ONE recorded
+   * step named `name`: how a port reaches app code that writes outside the
+   * process (a GitHub post, a run-row write) without importing it. Its
+   * return is recorded; a replay never calls it again. A retried attempt
+   * does, so an effect that leaves the process must be idempotent. An
+   * effect the app did not wire fails the step.
+   *
+   * @openworkflow-step kind=step name=0 renamedFrom=3.renamedFrom
+   */
+  effect<T extends Json = Json>(name: string, effect: string, args?: Json, opts?: StepOptions): Promise<T>;
   /**
    * One agent turn. A failed turn is a returned value (`success: false`), not
    * a throw. A provider usage limit parks the run through admission until the
    * limit resets, then resumes under `<name>:resume:<n>` — invisible here.
+   *
+   * @openworkflow-step kind=agent name=0 renamedFrom=1.renamedFrom
    */
   agent<P = never>(name: string, opts: AgentStepOptions<P>): Promise<AgentResult<P>>;
-  bash(name: string, command: string, opts?: BashStepOptions): Promise<AgentResult>;
-  /** Pause for a human decision. A timeout counts as a rejection. */
+  /**
+   * A deterministic command: a `{{…}}` template string rendered over the run
+   * vars, or a {@link ScriptRef} (a script FILE by logical name, never
+   * rendered, its parameters as env and input files).
+   *
+   * @openworkflow-step kind=bash name=0 renamedFrom=2.renamedFrom
+   */
+  bash(name: string, command: BashCommand, opts?: BashStepOptions): Promise<AgentResult>;
+  /**
+   * Pause for a human decision. A timeout counts as a rejection. A park point.
+   *
+   * Recorded as `approval:<gate>:request`, `approval:<gate>:check` and the
+   * wait `approval:<gate>`; the graph node carries the wait's name.
+   *
+   * @openworkflow-step kind=approval name=0 recorded="approval:{name}"
+   */
   approval(gate: string, opts: ApprovalOptions): Promise<ApprovalDecision>;
-  notify(name: string, message: string, vars?: Record<string, Json>): Promise<void>;
+  /**
+   * Post `message` (a template rendered over `vars`; pass agent output as a
+   * VAR, never as the template). `meta` routes it onto the run's checklist
+   * ({@link NotifyMeta}). One recorded step: a replay never re-posts.
+   *
+   * @openworkflow-step kind=notify name=0 recorded="notify:{name}"
+   */
+  notify(name: string, message: string, vars?: Record<string, Json>, meta?: NotifyMeta): Promise<void>;
+  /** A park point. @openworkflow-step kind=sleep name=0 */
   sleep(name: string, duration: string): Promise<void>;
-  /** Give the run's admission slot back and wait to be re-admitted. `key` is unique per park. */
+  /**
+   * Give the run's admission slot back and wait to be re-admitted. `key` is
+   * unique per park. A park point; recorded as `admit:<key>:park`,
+   * `admit:<key>:check` and the wait `admit:<key>`.
+   *
+   * @openworkflow-step kind=admit name=0 recorded="admit:{name}"
+   */
   admit(key: string, opts?: AdmitOptions): Promise<void>;
   /**
    * Run `fn` over `items` with at most `max` in flight. Each branch names its
@@ -298,6 +546,8 @@ export interface WorkflowContext<O = Record<string, Json>> {
    * starts, but every lane already running is awaited before the first error
    * is re-thrown: no agent turn is left running (and billing) after the run
    * was rescheduled or failed, and no session is closed under a live turn.
+   *
+   * @openworkflow-parallel items=0 fn=2
    */
   parallel<I, R>(items: readonly I[], opts: { max: number }, fn: (item: I, index: number) => Promise<R>): Promise<R[]>;
   /**
@@ -309,6 +559,8 @@ export interface WorkflowContext<O = Record<string, Json>> {
    * executes, so a block whose steps all replay provisions nothing. It is
    * closed when `fn` settles, either way, and torn down at once if the run is
    * cancelled.
+   *
+   * @openworkflow-inline fn=2
    */
   sandboxSession<T>(name: string, opts: SandboxSessionOptions, fn: (session: DurableSandboxSession) => Promise<T>): Promise<T>;
 }
@@ -429,7 +681,30 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
 
   const direct = async (): Promise<ExecTarget> => ({ exec: services.agent });
 
-  const runTurn = (name: string, opts: AgentStepOptions<unknown>, target: (env: StepEnv) => Promise<ExecTarget>) =>
+  /** {@link AgentStepOptions.verdictFallback}: the YAML reviewer loop's `verdictReader` recovery. */
+  const recoverVerdict = (name: string, result: ExecutionResult, config: ExecutorConfig): ExecutionResult => {
+    const reader = services.verdictReader;
+    if (!reader || !isSoftOutcome(result)) return result;
+    const output = (result.output || "").trim();
+    if (!parseReviewerVerdict(output).viaFallback) return result;
+    const fromFile = reader.read({
+      config,
+      repo: String(input.vars.repo ?? ""),
+      issueDir: typeof input.vars.issueDir === "string" ? input.vars.issueDir : "",
+      taskId: taskId ?? "",
+    });
+    if (!fromFile) return result;
+    log.warn("reviewer stdout missing VERDICT marker — recovered from reviewer-verdict.md", { step: name, verdict: fromFile.verdict });
+    return { ...result, success: true, error: undefined, output: `VERDICT: ${fromFile.verdict}\n${output}` };
+  };
+
+  const runTurn = (
+    name: string,
+    opts: AgentStepOptions<unknown>,
+    target: (env: StepEnv) => Promise<ExecTarget>,
+    /** The step a usage-limit resume belongs to (the hook's `step`). */
+    hookStep = name,
+  ) =>
     step.run<AgentRecord>(
       name,
       async (env) => {
@@ -443,6 +718,7 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
         const appendix = opts.appendPrompt ? await opts.appendPrompt({ ...env, hostAgentCwd }) : "";
         const prompt = appendix ? `${base.trimEnd()}\n\n${appendix}` : base;
         const config = stepConfig(name);
+        if (opts.deferPhaseRecord) config.telemetry = { ...config.telemetry, deferPhaseRecord: true };
         if (opts.model) config.model = opts.model;
         if (opts.variant) config.variant = opts.variant;
         if (opts.skills?.length) config.skillPaths = services.assets.resolveSkillPaths(opts.skills);
@@ -456,7 +732,10 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
           githubAccess: opts.access ? githubAccess(opts.access) : undefined,
           signal: env.signal,
         });
-        return toRecord(result);
+        const record = toRecord(opts.verdictFallback ? recoverVerdict(name, result, config) : result);
+        const hook = opts.turnHook ? services.turnHooks?.[opts.turnHook] : undefined;
+        if (hook) record.hook = await hook({ runId, input, step: hookStep, result: record, signal: env.signal });
+        return record;
       },
       {
         kind: "agent",
@@ -494,21 +773,44 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     for (let n = 1; record.stopReason === "usage_limit" && services.admission && n <= MAX_USAGE_LIMIT_RESUMES; n++) {
       const resetAt = record.usageLimitResetAt;
       await park(`${name}:usage-limit:${n}`, { notBeforeFrom: () => usageLimitNotBefore(resetAt, Date.now()) });
-      record = await runTurn(`${name}:resume:${n}`, opts as AgentStepOptions<unknown>, target);
+      record = await runTurn(`${name}:resume:${n}`, opts as AgentStepOptions<unknown>, target, name);
     }
     return parseWith(record, opts.parse);
   };
 
-  const bashStep = (name: string, command: string, opts: BashStepOptions, target: (env: StepEnv) => Promise<ExecTarget>) =>
+  /** A {@link ScriptRef} as the executor's spec: its bytes (snapshot first), env and inputs, all strings. */
+  const scriptSpec = async (name: string, ref: ScriptRef): Promise<ShellFileSpec> => {
+    const source = services.scripts
+      ? await services.scripts.load(runId, ref.script)
+      : services.assets.loadScript
+        ? services.assets.loadScript(ref.script)
+        : undefined;
+    if (source === undefined) throw new Error(`bash step "${name}": no script loader is wired for "${ref.script}"`);
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(ref.env ?? {})) if (v !== undefined) env[k] = String(v);
+    const inputs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(ref.files ?? {})) if (v !== undefined && v !== "") inputs[k] = v;
+    return { kind: "file", name: scriptDirName(name), path: ref.script, source, env, inputs };
+  };
+
+  const bashStep = (name: string, command: BashCommand, opts: BashStepOptions, target: (env: StepEnv) => Promise<ExecTarget>) =>
     step
       .run<AgentRecord>(
         name,
         async (env) => {
           const { exec } = await target(env);
-          const result = await exec.runCommand({ kind: "bash", command: render(command, opts.vars) }, stepConfig(name), {
+          const config = stepConfig(name);
+          if (opts.deferPhaseRecord) config.telemetry = { ...config.telemetry, deferPhaseRecord: true };
+          if (opts.condition) config.telemetry = { ...config.telemetry, conditionCheck: true };
+          const spec: CommandSpec =
+            typeof command === "string" ? { kind: "bash", command: render(command, opts.vars) } : await scriptSpec(name, command);
+          const result = await exec.runCommand(spec, config, {
             taskId,
             timeoutSeconds: opts.timeoutSeconds,
             signal: env.signal,
+            // A loop's check writes no transcript, as the YAML `until_bash`.
+            ...(opts.condition ? { writeSession: false } : {}),
+            ...(opts.access ? { githubAccess: githubAccess(opts.access) } : {}),
           });
           return toRecord(result);
         },
@@ -530,9 +832,20 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     options: input.options as O,
     log,
     render,
+    ...(services.host ? { host: services.host } : {}),
 
     step: (name, fn, opts = {}) =>
       step.run(name, fn, { kind: "step", retry: opts.retry, timeoutMs: opts.timeoutMs, renamedFrom: opts.renamedFrom }),
+    effect: <T extends Json = Json>(name: string, effect: string, args: Json = null, opts: StepOptions = {}) =>
+      step.run<T>(
+        name,
+        async (env) => {
+          const fn = services.effects?.[effect];
+          if (!fn) throw new Error(`effect "${effect}" (step "${name}") is not wired`);
+          return (await fn({ runId, input, step: name, args, signal: env.signal })) as T;
+        },
+        { kind: "step", retry: opts.retry, timeoutMs: opts.timeoutMs, renamedFrom: opts.renamedFrom },
+      ),
     agent: (name, opts) => agentStep(name, opts, direct),
     bash: (name, command, opts = {}) => bashStep(name, command, opts, direct),
     sleep: (name, duration) => step.sleep(name, duration),
@@ -550,7 +863,8 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
             kind: opts.kind ?? "approve",
             summary: opts.summary,
             artifact: opts.artifact,
-            message: opts.message ? (approvalId) => render(opts.message!, { approvalId }) : undefined,
+            ...(opts.step ? { step: opts.step } : {}),
+            message: opts.message ? (approvalId) => render(opts.message!, { ...opts.vars, approvalId }) : undefined,
           });
           return approvalId;
         },
@@ -576,13 +890,15 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
       return got?.data ?? { approved: false, reason: "approval timed out" };
     },
 
-    async notify(name, message, vars) {
+    async notify(name, message, vars, meta) {
       const notify = services.notify;
       if (!notify) return;
       await step.run(
         `notify:${name}`,
         async () => {
-          await notify(runId, render(message, vars));
+          const rendered = render(message, vars);
+          if (meta) await notify(runId, rendered, { ...meta });
+          else await notify(runId, rendered);
           return null;
         },
         { kind: "notify" },
@@ -672,6 +988,15 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
       const session: DurableSandboxSession = {
         agent: (stepName, stepOpts) => agentStep(stepName, stepOpts, inSession),
         bash: (stepName, command, stepOpts = {}) => bashStep(stepName, command, stepOpts, inSession),
+        step: (stepName, fn, stepOpts = {}) =>
+          step.run(
+            stepName,
+            async (env) => {
+              const { hostAgentCwd } = await inSession(env);
+              return fn({ ...env, hostAgentCwd });
+            },
+            { kind: "step", retry: stepOpts.retry, timeoutMs: stepOpts.timeoutMs, renamedFrom: stepOpts.renamedFrom },
+          ),
         get opened() {
           return opening !== undefined;
         },

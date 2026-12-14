@@ -79,6 +79,8 @@ instead. Only the configured handle matches — there is no legacy fallback (see
 | `comment.created` on issue with `security-scan` label | `skill: security-feedback` | Overrides classifier — every comment on a scan summary issue is feedback |
 | `@last-light`-mention on a Dependabot / Renovate PR | classifier → `dependabot-ci-fix` (red) / `dependabot-pr-merge` (green) | For a dependency-authored PR the router fetches the PR + `getChecksConclusion` and passes `prAuthor` + `checksState` to the classifier, so an ambiguous "@bot can you look at this?" routes like the webhooks would. Gated on the cheap author/title predicate (`isDependencyPr`) and best-effort — a fetch failure or an explicit "review this" falls back to normal classification. Needs `github` in `RouterDeps` |
 | `message` with pending reply gate on this Slack thread | `skill: explore-reply` | Same short-circuit as GitHub |
+| `message` classified APPROVE / REJECT | `skill: approval-response` | A typed `approve` / `reject [reason]` (with or without the @mention) names no run, repo or issue: the context carries the thread (`channelId`, `threadId`, the `slack:` `triggerId`), and the dispatcher resolves the gate of the run reporting to that thread — one keyed on it, or one keyed on an issue that stored it (`approvals.getPendingForSlackThread`). Both engines. Until the thread was passed, every one answered "No pending approval found." |
+| `message` classified BUILD with a managed repo | `skill: build` (`slack.build`) | The thread is the **requester**, the issue the **subject** (`docs/plans/jira-connector.md` §10): the context carries `channelId` / `threadId` but no `slack:` trigger, so the run keys on `owner/repo#N` (dedup, `@bot approve` on the issue), its plain messages go to the issue, and its checklist and approval note — with Approve/Reject buttons — reach the thread as well (`notify/transport-for.ts`). The dispatcher acks the start; a build parked at a gate posts no "Build cycle complete."; a durable run's closing line goes to the thread |
 | `pr_review.submitted` / `pr_review_comment.created` | `ignore` | "not yet handled" — placeholder |
 
 The remaining comment types — maintainer @-mentions without a special
@@ -1170,8 +1172,9 @@ unbounded full-window retries that cap becomes the only backstop, which is why
 it is a prerequisite rather than an enhancement.
 
 `dispatchWorkflow` runs the same gate for the routes that never cross the
-dispatcher — the cron fan-outs and `/api/run` — and persists the snapshot
-on the run row (see [State](/spec/10-state)). That is what makes a nightly
+dispatcher — the cron fan-outs and `/api/run` — through `preparePrDispatch`
+(`src/engine/pr-dispatch.ts`, called by both the YAML and the durable
+branch), and persists the snapshot on the run row (see [State](/spec/10-state)). That is what makes a nightly
 `fix-red-dependency-prs` run and a live webhook carry byte-identical
 context, and it is why the escalation above is one shared call rather than
 two call-site implementations: a skip that labels the PR on the webhook
@@ -1327,7 +1330,8 @@ unchanged.
 | Pure decisions over the snapshot | `src/engine/pr-decisions.ts` |
 | Escalation (label + one comment + the run row) | `src/engine/pr-escalation.ts` |
 | Retry record (`PrState.intervention`, `recordIntervention`) | `src/engine/pr-state.ts`, `src/engine/pr-escalation.ts` |
-| Dispatch gate (router result → workflow) | `src/engine/dispatcher.ts` |
+| Dispatch gate (router result → workflow) | `src/engine/dispatcher.ts` (the webhook route, its replies) |
+| The PR dispatch gate and what a PR run carries (`applyPrDispatchGate`, `preparePrDispatch`: snapshot, gate, projection, checkout) | `src/engine/pr-dispatch.ts` |
 | Injection screener | `src/engine/screen/screen.ts` |
 | Direct provider calls + model auto-detect | `src/engine/llm.ts` |
 | Harness consumer (skill → handler) | `src/server.ts:560–1124` |

@@ -1,0 +1,14 @@
+{
+  "//": "openworkflow-graph only (scripts/workflow-graphs.ts). Maps the engine to its SOURCE: through dist/*.d.ts the extractor sees no body for library helpers (reviewLoop, iterate) and leaves their steps out.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../..",
+    "paths": {
+      "#src/*": ["./src/*"],
+      "lastlight-workflow-engine/durable": ["../../packages/workflow-engine/src/durable/index.ts"],
+      "lastlight-workflow-engine": ["../../packages/workflow-engine/src/index.ts"]
+    }
+  },
+  "include": ["src/workflows/durable/workflows/**/*"]
+}

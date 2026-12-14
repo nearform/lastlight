@@ -1,0 +1,24 @@
+{
+  "scenario": "repo-health-durable",
+  "runs": [
+    {
+      "workflow": "repo-health",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "repo-health:report",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "report",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": []
+}

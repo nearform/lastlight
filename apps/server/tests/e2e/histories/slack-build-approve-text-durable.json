@@ -1,0 +1,144 @@
+{
+  "scenario": "slack-build-approve-text-durable",
+  "runs": [
+    {
+      "workflow": "build",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "build:guardrails",
+          "success": true
+        },
+        {
+          "skill": "build:guardrails_gate",
+          "success": true
+        },
+        {
+          "skill": "build:architect",
+          "success": true
+        },
+        {
+          "skill": "build:executor",
+          "success": true
+        },
+        {
+          "skill": "build:reviewer",
+          "success": true
+        },
+        {
+          "skill": "build:pr",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "guardrails",
+          "success": true
+        },
+        {
+          "phase": "guardrails_gate",
+          "success": true
+        },
+        {
+          "phase": "waiting_approval",
+          "success": true
+        },
+        {
+          "phase": "architect",
+          "success": true
+        },
+        {
+          "phase": "executor",
+          "success": true
+        },
+        {
+          "phase": "reviewer",
+          "success": true
+        },
+        {
+          "phase": "pr",
+          "success": true
+        },
+        {
+          "phase": "complete",
+          "success": true
+        }
+      ],
+      "approvals": [
+        {
+          "gate": "post_architect",
+          "status": "approved"
+        }
+      ]
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/12/comments",
+    "POST /repos/acme/widgets/git/refs",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /repos/acme/widgets/issues/12/comments",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /repos/acme/widgets/pulls"
+  ],
+  "slack": [
+    {
+      "thread": "thread 1",
+      "messages": [
+        {
+          "from": "user:alice",
+          "text": "<@U0BOT> build acme/widgets#12",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "Starting build cycle for acme/widgets#12...",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "*🤖 build for #12*\n\n*Add a multiply helper*\n\nBranch: <https://github.com/acme/widgets/tree/lastlight/12-add-a-multiply-helper|`lastlight/12-add-a-multiply-helper`>\nLive run: <http://127.0.0.1/admin/?run=<id>&tab=runs&wf=build|watch on the dashboard>\n\n- ✅ *Guardrails · setup* — Setup verified (install, typecheck, lint) — running the full test suite next\n- ✅ *Guardrails · full test suite* — READY — full test suite passed — <https://github.com/acme/widgets/blob/lastlight%2F12-add-a-multiply-helper/.lastlight/issue-12/guardrails-report.md|guardrails-report.md>\n- ✅ *Architect*\n- ✅ *Executor* — Implemented — <https://github.com/acme/widgets/blob/lastlight%2F12-add-a-multiply-helper/.lastlight/issue-12/executor-summary.md|executor-summary.md>\n- ✅ *Reviewer* — Approved — <https://github.com/acme/widgets/blob/lastlight%2F12-add-a-multiply-helper/.lastlight/issue-12/reviewer-verdict.md|reviewer-verdict.md>\n- ✅ *PR* — <https://github.com/acme/widgets/pull/1|PR #1>",
+          "edited": true
+        },
+        {
+          "from": "bot",
+          "text": "*Architect analysis complete* — approval required before implementation.\n\n- Branch: `lastlight/12-add-a-multiply-helper`\n- Plan: `.lastlight/issue-12/architect-plan.md`\n\n*Review & decide:* http://127.0.0.1/admin/?approval=<id>\n*Or comment:* `@last-light approve` / `@last-light reject [reason]`\n",
+          "edited": false,
+          "actions": [
+            "approval_approve",
+            "approval_reject"
+          ]
+        },
+        {
+          "from": "user:alice",
+          "text": "approve",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "Approved by alice. Resuming `build`...",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "✅ *build complete* — PR #1.",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "*build* completed.",
+          "edited": false
+        }
+      ],
+      "conversation": [
+        "user: build acme/widgets#12",
+        "assistant: Starting build cycle for acme/widgets#12...",
+        "user: approve",
+        "assistant: Approved by alice. Resuming `build`...",
+        "assistant: *build* completed."
+      ]
+    }
+  ]
+}
