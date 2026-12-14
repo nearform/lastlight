@@ -13,22 +13,11 @@
  *   skills), output `synthesisResult` = the workflow's `final_message`, so the
  *   checklist's footer. `depends_on: [verify, verify_browser]`.
  *
- * The skips are the YAML scheduler's, exactly. `verify` and `verify_browser`
- * use the default `all_success` trigger rule (`core/dag.ts`
- * `evaluateTriggerRule`: every dep `succeeded`); `synthesize` uses
- * `none_failed_min_one_success` (no dep `failed`, at least one `succeeded`),
- * because a `requires_sandbox` / `sandbox_image` skip sets the node `skipped`,
- * not `succeeded` (`core/scheduler.ts`). So:
- * - Browser pass unavailable (no docker, or docker without the QA image):
- *   `verify_browser` is skipped with `on_skipped_done`, then `synthesize` runs
- *   on the text report alone (`verifyBrowserResult` absent, as in the YAML
- *   context, so the prompt's `{{#if verifyBrowserResult}}` blocks drop out)
- *   and its output is the footer: the text verdict stands.
- * - `verify` fails: `on_failure`, then both downstream phases trigger-rule
- *   skipped (no message), and the run fails.
- * - `verify_browser` fails: it has no `on_failure`, so a bare failed mark,
- *   then `synthesize` skipped; the run fails.
- * - `synthesize` fails: `on_failure`, the run fails, no footer.
+ * The run is `lib/text-browser-synth.ts`, shared with `qa-test`: the skips
+ * are the YAML scheduler's trigger rules (`verify` and `verify_browser`
+ * `all_success`; `synthesize` `none_failed_min_one_success`, so a browser pass
+ * that cannot run here is skipped with `on_skipped_done` and the text verdict
+ * stands as the footer). The lib's header spells out every failure path.
  *
  * Models follow the YAML engine's `resolveModelVariant`: the phase's
  * `{{models.verify}}` template, else `models.<phase name>`, else the default,
@@ -41,8 +30,8 @@ import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import { phaseNote, postFinal, type PhaseMessages } from "../lib/phase-notes.js";
-import { sandboxAvailable } from "../lib/sandbox.js";
+import type { PhaseMessages } from "../lib/phase-notes.js";
+import { textBrowserSynth } from "../lib/text-browser-synth.js";
 
 export const options = z.object({
   /** The `verify` turn's model; empty = the executor's default. */
@@ -102,66 +91,30 @@ export const SYNTH_MESSAGES: PhaseMessages = {
   onFailure: "I couldn't synthesize the final verdict — see the logs.",
 };
 
-export async function run(ctx: WorkflowContext<VerifyOptions>, opts: VerifyOptions = ctx.options): Promise<WorkflowOutcome> {
-  await phaseNote(ctx, "verify", "start", VERIFY_MESSAGES);
-  const text = await ctx.agent("verify", {
-    prompt: "prompts/verify.md",
-    skills: ["verify", "building"],
-    model: opts.model || undefined,
-    variant: opts.variant || undefined,
-    access: "issues-write",
-  });
-  if (!text.success) {
-    await phaseNote(ctx, "verify", "failure", VERIFY_MESSAGES);
-    // `all_success`: a failed dep trigger-skips both dependants, with no message.
-    await phaseNote(ctx, "verify_browser", "skipped");
-    await phaseNote(ctx, "synthesize", "skipped");
-    return { success: false, summary: text.error || `verify failed (${text.stopReason ?? "unknown"})` };
-  }
-  await phaseNote(ctx, "verify", "success", VERIFY_MESSAGES);
-
-  // `verifyBrowserResult` is absent unless the browser pass ran and succeeded.
-  const synthVars: Record<string, string> = { verifyResult: text.output };
-  if (!(await sandboxAvailable(ctx, "verify_browser", { requires: opts.requiresSandbox, image: "qa" }))) {
-    // `synthesize` is `none_failed_min_one_success`: a skipped dep beside a
-    // succeeded one still lets it run, on the text report alone.
-    await phaseNote(ctx, "verify_browser", "skipped", BROWSER_MESSAGES);
-  } else {
-    await phaseNote(ctx, "verify_browser", "start", BROWSER_MESSAGES);
-    const browser = await ctx.agent("verify_browser", {
+export function run(ctx: WorkflowContext<VerifyOptions>, opts: VerifyOptions = ctx.options): Promise<WorkflowOutcome> {
+  return textBrowserSynth(ctx, {
+    text: {
+      key: "verify",
+      messages: VERIFY_MESSAGES,
+      prompt: "prompts/verify.md",
+      skills: ["verify", "building"],
+      model: opts.model,
+      variant: opts.variant,
+      outputVar: "verifyResult",
+    },
+    browser: {
+      key: "verify_browser",
+      messages: BROWSER_MESSAGES,
       prompt: "prompts/verify-browser.md",
       skills: ["verify", "building", "browser-qa"],
-      model: opts.browserModel || undefined,
-      variant: opts.browserVariant || undefined,
-      access: "issues-write",
-      sandboxImage: "qa",
-    });
-    if (!browser.success) {
-      await phaseNote(ctx, "verify_browser", "failure", BROWSER_MESSAGES);
-      await phaseNote(ctx, "synthesize", "skipped");
-      return { success: false, summary: browser.error || `verify_browser failed (${browser.stopReason ?? "unknown"})` };
-    }
-    await phaseNote(ctx, "verify_browser", "success", BROWSER_MESSAGES);
-    synthVars.verifyBrowserResult = browser.output;
-  }
-
-  await phaseNote(ctx, "synthesize", "start", SYNTH_MESSAGES);
-  // The reports are vars, never template text: `{{…}}` in them stays literal.
-  const synth = await ctx.agent("synthesize", {
-    prompt: "prompts/verify-synth.md",
-    model: opts.synthModel || undefined,
-    variant: opts.synthVariant || undefined,
-    access: "issues-write",
-    vars: synthVars,
+      model: opts.browserModel,
+      variant: opts.browserVariant,
+      outputVar: "verifyBrowserResult",
+    },
+    synth: { key: "synthesize", messages: SYNTH_MESSAGES, prompt: "prompts/verify-synth.md", model: opts.synthModel, variant: opts.synthVariant },
+    requiresSandbox: opts.requiresSandbox,
+    summary: "Verdict posted",
   });
-  if (!synth.success) {
-    await phaseNote(ctx, "synthesize", "failure", SYNTH_MESSAGES);
-    return { success: false, summary: synth.error || `synthesize failed (${synth.stopReason ?? "unknown"})` };
-  }
-  await phaseNote(ctx, "synthesize", "success", SYNTH_MESSAGES);
-  // `final_message: "{{synthesisResult}}"`: the output as a var, never the template.
-  await postFinal(ctx, "final", synth.output.trim());
-  return { success: true, summary: "Verdict posted" };
 }
 
 export const definition = defineWorkflow({

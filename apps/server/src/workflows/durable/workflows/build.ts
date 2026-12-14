@@ -47,6 +47,7 @@ import { defineWorkflow, reviewLoop } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 import { phaseNote, postPrLink, type PhaseMessages } from "../lib/phase-notes.js";
+import { phase, turnFailed, type PhaseTurn } from "../lib/phase.js";
 
 const MERGE = z.enum(["none", "auto", "auto-low-impact"]);
 
@@ -280,68 +281,67 @@ async function skipFrom(ctx: WorkflowContext<unknown>, from: Later): Promise<voi
   await phaseNote(ctx, "pr", "skipped");
 }
 
-const failed = (step: string, r: { error?: string; stopReason?: string }): WorkflowOutcome => ({
-  success: false,
-  summary: r.error || `${step} failed (${r.stopReason ?? "unknown"})`,
-});
+/**
+ * A guardrails phase: {@link phase}'s notes with the YAML `contains_BLOCKED`
+ * rule between the turn and the success note. A BLOCKED output stops the run
+ * (the step `blocked`, its row failed with the rule's message, which wins
+ * over `messages.on_blocked` in the YAML engine: `rule.message || on_blocked`)
+ * unless this is a bootstrap task, which posts the bypass note and goes on.
+ * Returns the run's outcome when it stops here. Pass `key` as a literal.
+ */
+async function guardedPhase(
+  ctx: WorkflowContext<unknown>,
+  key: "guardrails" | "guardrails_gate",
+  messages: PhaseMessages,
+  rule: BlockedRule,
+  bootstrap: boolean,
+  turn: () => Promise<PhaseTurn>,
+): Promise<WorkflowOutcome | undefined> {
+  await phaseNote(ctx, key, "start", messages);
+  const result = await turn();
+  if (!result.success) {
+    await phaseNote(ctx, key, "failure", messages);
+    return turnFailed(key, result);
+  }
+  if (saysBlocked(result.output)) {
+    if (!bootstrap) {
+      await ctx.notify(`${key}:blocked`, rule.message, undefined, { step: key, status: "blocked", ledger: "failed" });
+      return { success: false, summary: rule.message };
+    }
+    await ctx.notify(`${key}:bypass`, rule.bypassMessage);
+  }
+  await phaseNote(ctx, key, "success", messages, undefined, "phase");
+  return undefined;
+}
 
 export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions = ctx.options): Promise<WorkflowOutcome> {
   const timeoutSeconds = opts.phaseTimeoutSeconds || undefined;
   const bootstrap = isBootstrapTask(ctx.vars);
 
   // ── guardrails ─────────────────────────────────────────────────────────────
-  await phaseNote(ctx, "guardrails", "start", GUARDRAILS_MESSAGES);
-  const guardrails = await ctx.agent("guardrails", {
-    prompt: "prompts/guardrails.md",
-    model: opts.guardrailsModel || undefined,
-    variant: opts.guardrailsVariant || undefined,
-    timeoutSeconds,
-    access: "repo-write",
-    deferPhaseRecord: true,
-  });
-  if (!guardrails.success) {
-    await phaseNote(ctx, "guardrails", "failure", GUARDRAILS_MESSAGES);
+  const guardrails = await guardedPhase(ctx, "guardrails", GUARDRAILS_MESSAGES, GUARDRAILS_BLOCKED, bootstrap, () =>
+    ctx.agent("guardrails", {
+      prompt: "prompts/guardrails.md",
+      model: opts.guardrailsModel || undefined,
+      variant: opts.guardrailsVariant || undefined,
+      timeoutSeconds,
+      access: "repo-write",
+      deferPhaseRecord: true,
+    }),
+  );
+  if (guardrails) {
     await skipFrom(ctx, "guardrails_gate");
-    return failed("guardrails", guardrails);
+    return guardrails;
   }
-  if (saysBlocked(guardrails.output)) {
-    if (!bootstrap) {
-      // The rule's `message` wins over `messages.on_blocked` in the YAML engine
-      // (`rule.message || on_blocked`), so the step's detail and the failed
-      // row's reason are both the rule message.
-      await ctx.notify("guardrails:blocked", GUARDRAILS_BLOCKED.message, undefined, {
-        step: "guardrails",
-        status: "blocked",
-        ledger: "failed",
-      });
-      await skipFrom(ctx, "guardrails_gate");
-      return { success: false, summary: GUARDRAILS_BLOCKED.message };
-    }
-    await ctx.notify("guardrails:bypass", GUARDRAILS_BLOCKED.bypassMessage);
-  }
-  await phaseNote(ctx, "guardrails", "success", GUARDRAILS_MESSAGES, undefined, "phase");
 
   // ── guardrails_gate: the harness runs the suite once, no model ────────────
-  await phaseNote(ctx, "guardrails_gate", "start", GATE_MESSAGES);
-  const gate = await ctx.bash("guardrails_gate", GATE_COMMAND, { timeoutSeconds, access: "repo-write", deferPhaseRecord: true });
-  if (!gate.success) {
-    await phaseNote(ctx, "guardrails_gate", "failure", GATE_MESSAGES);
+  const gate = await guardedPhase(ctx, "guardrails_gate", GATE_MESSAGES, GATE_BLOCKED, bootstrap, () =>
+    ctx.bash("guardrails_gate", GATE_COMMAND, { timeoutSeconds, access: "repo-write", deferPhaseRecord: true }),
+  );
+  if (gate) {
     await skipFrom(ctx, "architect");
-    return failed("guardrails_gate", gate);
+    return gate;
   }
-  if (saysBlocked(gate.output)) {
-    if (!bootstrap) {
-      await ctx.notify("guardrails_gate:blocked", GATE_BLOCKED.message, undefined, {
-        step: "guardrails_gate",
-        status: "blocked",
-        ledger: "failed",
-      });
-      await skipFrom(ctx, "architect");
-      return { success: false, summary: GATE_BLOCKED.message };
-    }
-    await ctx.notify("guardrails_gate:bypass", GATE_BLOCKED.bypassMessage);
-  }
-  await phaseNote(ctx, "guardrails_gate", "success", GATE_MESSAGES, undefined, "phase");
 
   // ── architect, then the post_architect gate ───────────────────────────────
   await phaseNote(ctx, "architect", "start", ARCHITECT_MESSAGES);
@@ -355,7 +355,7 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
   if (!architect.success) {
     await phaseNote(ctx, "architect", "failure", ARCHITECT_MESSAGES);
     await skipFrom(ctx, "executor");
-    return failed("architect", architect);
+    return turnFailed("architect", architect);
   }
   if (opts.approvalGates.post_architect) {
     const decision = await ctx.approval("post_architect", {
@@ -375,22 +375,26 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
   }
 
   // ── executor ──────────────────────────────────────────────────────────────
-  await phaseNote(ctx, "executor", "start", EXECUTOR_MESSAGES);
-  const executor = await ctx.agent("executor", {
-    prompt: "prompts/executor.md",
-    skills: ["building"],
-    model: opts.executorModel || undefined,
-    variant: opts.executorVariant || undefined,
-    timeoutSeconds,
-    access: "repo-write",
-    deferPhaseRecord: true,
-  });
+  const executor = await phase(
+    ctx,
+    "executor",
+    EXECUTOR_MESSAGES,
+    () =>
+      ctx.agent("executor", {
+        prompt: "prompts/executor.md",
+        skills: ["building"],
+        model: opts.executorModel || undefined,
+        variant: opts.executorVariant || undefined,
+        timeoutSeconds,
+        access: "repo-write",
+        deferPhaseRecord: true,
+      }),
+    { ledger: "phase" },
+  );
   if (!executor.success) {
-    await phaseNote(ctx, "executor", "failure", EXECUTOR_MESSAGES);
     await skipFrom(ctx, "reviewer");
-    return failed("executor", executor);
+    return turnFailed("executor", executor);
   }
-  await phaseNote(ctx, "executor", "success", EXECUTOR_MESSAGES, undefined, "phase");
 
   // ── reviewer ⇄ fix ────────────────────────────────────────────────────────
   const turn = { skills: ["code-review", "building"], timeoutSeconds, access: "repo-write" as const };
@@ -412,20 +416,22 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
   const review = { approved: loop.verdict === "APPROVED", cycles: loop.cycles };
 
   // ── pr ────────────────────────────────────────────────────────────────────
-  await phaseNote(ctx, "pr", "start", PR_MESSAGES);
-  const pr = await ctx.agent("pr", {
-    prompt: "prompts/pr.md",
-    model: opts.prModel || undefined,
-    variant: opts.prVariant || undefined,
-    access: "repo-write",
-    deferPhaseRecord: true,
-    vars: { review, autonomyMerge: { ...opts.autonomyMerge } },
-  });
-  if (!pr.success) {
-    await phaseNote(ctx, "pr", "failure", PR_MESSAGES);
-    return failed("pr", pr);
-  }
-  await phaseNote(ctx, "pr", "success", PR_MESSAGES, undefined, "phase");
+  const pr = await phase(
+    ctx,
+    "pr",
+    PR_MESSAGES,
+    () =>
+      ctx.agent("pr", {
+        prompt: "prompts/pr.md",
+        model: opts.prModel || undefined,
+        variant: opts.prVariant || undefined,
+        access: "repo-write",
+        deferPhaseRecord: true,
+        vars: { review, autonomyMerge: { ...opts.autonomyMerge } },
+      }),
+    { ledger: "phase" },
+  );
+  if (!pr.success) return turnFailed("pr", pr);
   // A failed fix still reaches the PR ("Proceeding to PR with known issues"),
   // but, as in the YAML run, the failed turn fails the run: no terminal marker.
   if (loop.fixFailed) return { success: false, summary: `reviewer fix cycle ${loop.cycles} failed` };

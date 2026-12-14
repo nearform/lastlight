@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/demo.ts",
       "span": {
         "file": "src/workflows/durable/workflows/demo.ts",
-        "line": 88,
+        "line": 82,
         "column": 27,
-        "endLine": 113,
+        "endLine": 107,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "demo",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 112,
+              "line": 106,
               "column": 8,
-              "endLine": 112,
+              "endLine": 106,
               "endColumn": 25
             }
           },
@@ -46,45 +46,23 @@
               "endLine": 40,
               "endColumn": 5
             },
-            "subgraph": "s2"
+            "subgraph": "s3"
           },
           {
             "id": "n3",
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 65,
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 75,
               "column": 7,
-              "endLine": 65,
-              "endColumn": 94
+              "endLine": 75,
+              "endColumn": 52
             },
-            "subgraph": "s1"
+            "subgraph": "s2"
           },
           {
             "id": "n4",
-            "type": "step",
-            "kind": "notify",
-            "label": "notify:demo:skipped",
-            "name": {
-              "type": "literal",
-              "text": "notify:demo:skipped",
-              "patterns": [
-                "notify:demo:skipped"
-              ]
-            },
-            "callee": "ctx.notify",
-            "span": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
-              "column": 10,
-              "endLine": 59,
-              "endColumn": 124
-            },
-            "subgraph": "s3"
-          },
-          {
-            "id": "n5",
             "type": "step",
             "kind": "notify",
             "label": "notify:demo:start",
@@ -103,10 +81,10 @@
               "endLine": 59,
               "endColumn": 124
             },
-            "subgraph": "s4"
+            "subgraph": "s5"
           },
           {
-            "id": "n6",
+            "id": "n5",
             "type": "step",
             "kind": "agent",
             "label": "demo",
@@ -120,28 +98,28 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 70,
-              "column": 22,
-              "endLine": 77,
-              "endColumn": 5
+              "line": 66,
+              "column": 5,
+              "endLine": 73,
+              "endColumn": 7
             },
-            "subgraph": "s1"
+            "subgraph": "s4"
           },
           {
-            "id": "n7",
+            "id": "n6",
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 78,
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 57,
               "column": 7,
-              "endLine": 78,
-              "endColumn": 20
+              "endLine": 57,
+              "endColumn": 53
             },
-            "subgraph": "s1"
+            "subgraph": "s4"
           },
           {
-            "id": "n8",
+            "id": "n7",
             "type": "step",
             "kind": "notify",
             "label": "notify:demo:failure",
@@ -160,10 +138,10 @@
               "endLine": 59,
               "endColumn": 124
             },
-            "subgraph": "s5"
+            "subgraph": "s6"
           },
           {
-            "id": "n9",
+            "id": "n8",
             "type": "step",
             "kind": "notify",
             "label": "notify:demo:success",
@@ -182,10 +160,58 @@
               "endLine": 59,
               "endColumn": 124
             },
-            "subgraph": "s6"
+            "subgraph": "s7"
+          },
+          {
+            "id": "n9",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:demo:skipped",
+            "name": {
+              "type": "literal",
+              "text": "notify:demo:skipped",
+              "patterns": [
+                "notify:demo:skipped"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "src/workflows/durable/lib/phase-notes.ts",
+              "line": 59,
+              "column": 10,
+              "endLine": 59,
+              "endColumn": 124
+            },
+            "subgraph": "s8"
           },
           {
             "id": "n10",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/demo.ts",
+              "line": 75,
+              "column": 7,
+              "endLine": 75,
+              "endColumn": 12
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n11",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/demo.ts",
+              "line": 76,
+              "column": 7,
+              "endLine": 76,
+              "endColumn": 20
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n12",
             "type": "step",
             "kind": "notify",
             "label": "notify:final",
@@ -204,17 +230,17 @@
               "endLine": 68,
               "endColumn": 70
             },
-            "subgraph": "s7"
+            "subgraph": "s9"
           },
           {
-            "id": "n11",
+            "id": "n13",
             "type": "return",
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 112,
+              "line": 106,
               "column": 17,
-              "endLine": 112,
+              "endLine": 106,
               "endColumn": 25
             }
           }
@@ -234,13 +260,12 @@
             "from": "n3",
             "to": "n4",
             "kind": "branch",
-            "label": "!(await sandboxAvailable(ctx, \"demo\", { requires: opts.requiresSandbox, image: \"qa\" }))"
+            "label": "await sandboxAvailable(ctx, key, requirement)"
           },
           {
-            "from": "n3",
+            "from": "n4",
             "to": "n5",
-            "kind": "branch",
-            "label": "(await sandboxAvailable(ctx, \"demo\", { requires: opts.requiresSandbox, image: \"qa\" }))"
+            "kind": "next"
           },
           {
             "from": "n5",
@@ -250,19 +275,30 @@
           {
             "from": "n6",
             "to": "n7",
+            "kind": "branch",
+            "label": "!result.success || opts.ok?.(result) === false"
+          },
+          {
+            "from": "n6",
+            "to": "n8",
+            "kind": "branch",
+            "label": "!(!result.success || opts.ok?.(result) === false)"
+          },
+          {
+            "from": "n3",
+            "to": "n9",
+            "kind": "branch",
+            "label": "!(await sandboxAvailable(ctx, key, requirement))"
+          },
+          {
+            "from": "n7",
+            "to": "n10",
             "kind": "next"
           },
           {
-            "from": "n7",
-            "to": "n8",
-            "kind": "branch",
-            "label": "!demo.success"
-          },
-          {
-            "from": "n7",
-            "to": "n9",
-            "kind": "branch",
-            "label": "demo.success"
+            "from": "n8",
+            "to": "n10",
+            "kind": "next"
           },
           {
             "from": "n9",
@@ -270,18 +306,32 @@
             "kind": "next"
           },
           {
-            "from": "n4",
+            "from": "n10",
             "to": "n11",
-            "kind": "next"
+            "kind": "branch",
+            "label": "demo"
           },
           {
-            "from": "n8",
-            "to": "n11",
-            "kind": "next"
+            "from": "n11",
+            "to": "n12",
+            "kind": "branch",
+            "label": "demo.success"
           },
           {
             "from": "n10",
-            "to": "n11",
+            "to": "n13",
+            "kind": "branch",
+            "label": "!demo"
+          },
+          {
+            "from": "n11",
+            "to": "n13",
+            "kind": "branch",
+            "label": "!demo.success"
+          },
+          {
+            "from": "n12",
+            "to": "n13",
             "kind": "next"
           }
         ],
@@ -292,30 +342,50 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 112,
+              "line": 106,
               "column": 17,
-              "endLine": 112,
+              "endLine": 106,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/demo.ts",
               "line": 64,
               "column": 1,
-              "endLine": 86,
+              "endLine": 80,
               "endColumn": 2
             }
           },
           {
             "id": "s2",
             "kind": "call",
-            "label": "sandboxAvailable()",
+            "label": "phaseIfAvailable()",
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
               "line": 65,
-              "column": 15,
-              "endLine": 65,
-              "endColumn": 93
+              "column": 22,
+              "endLine": 74,
+              "endColumn": 4
+            },
+            "definition": {
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 68,
+              "column": 1,
+              "endLine": 78,
+              "endColumn": 2
+            }
+          },
+          {
+            "id": "s3",
+            "kind": "call",
+            "label": "sandboxAvailable()",
+            "parent": "s2",
+            "span": {
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 75,
+              "column": 13,
+              "endLine": 75,
+              "endColumn": 52
             },
             "definition": {
               "file": "src/workflows/durable/lib/sandbox.ts",
@@ -326,40 +396,20 @@
             }
           },
           {
-            "id": "s3",
-            "kind": "call",
-            "label": "phaseNote()",
-            "parent": "s1",
-            "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 66,
-              "column": 11,
-              "endLine": 66,
-              "endColumn": 54
-            },
-            "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
-              "column": 1,
-              "endLine": 60,
-              "endColumn": 2
-            }
-          },
-          {
             "id": "s4",
             "kind": "call",
-            "label": "phaseNote()",
-            "parent": "s1",
+            "label": "phase()",
+            "parent": "s2",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 69,
-              "column": 9,
-              "endLine": 69,
-              "endColumn": 50
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 75,
+              "column": 61,
+              "endLine": 75,
+              "endColumn": 92
             },
             "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 48,
               "column": 1,
               "endLine": 60,
               "endColumn": 2
@@ -369,13 +419,13 @@
             "id": "s5",
             "kind": "call",
             "label": "phaseNote()",
-            "parent": "s1",
+            "parent": "s4",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 79,
-              "column": 11,
-              "endLine": 79,
-              "endColumn": 54
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 55,
+              "column": 9,
+              "endLine": 55,
+              "endColumn": 47
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -389,13 +439,13 @@
             "id": "s6",
             "kind": "call",
             "label": "phaseNote()",
-            "parent": "s1",
+            "parent": "s4",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 82,
-              "column": 9,
-              "endLine": 82,
-              "endColumn": 52
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 57,
+              "column": 61,
+              "endLine": 57,
+              "endColumn": 101
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -408,13 +458,53 @@
           {
             "id": "s7",
             "kind": "call",
+            "label": "phaseNote()",
+            "parent": "s4",
+            "span": {
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 58,
+              "column": 14,
+              "endLine": 58,
+              "endColumn": 88
+            },
+            "definition": {
+              "file": "src/workflows/durable/lib/phase-notes.ts",
+              "line": 49,
+              "column": 1,
+              "endLine": 60,
+              "endColumn": 2
+            }
+          },
+          {
+            "id": "s8",
+            "kind": "call",
+            "label": "phaseNote()",
+            "parent": "s2",
+            "span": {
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 76,
+              "column": 9,
+              "endLine": 76,
+              "endColumn": 49
+            },
+            "definition": {
+              "file": "src/workflows/durable/lib/phase-notes.ts",
+              "line": 49,
+              "column": 1,
+              "endLine": 60,
+              "endColumn": 2
+            }
+          },
+          {
+            "id": "s9",
+            "kind": "call",
             "label": "postFinal()",
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 84,
+              "line": 78,
               "column": 9,
-              "endLine": 84,
+              "endLine": 78,
               "endColumn": 52
             },
             "definition": {
@@ -428,8 +518,8 @@
         ]
       },
       "stats": {
-        "nodes": 11,
-        "edges": 12,
+        "nodes": 13,
+        "edges": 16,
         "steps": 7,
         "opaque": 0,
         "opaqueNames": 0

@@ -46,6 +46,7 @@ import { defineWorkflow, iterate } from "lastlight-workflow-engine/durable";
 import type { IterateExchange, Json, WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 import { phaseNote, postPrLink, type PhaseMessages } from "../lib/phase-notes.js";
+import { phase, turnFailed } from "../lib/phase.js";
 
 export const options = z.object({
   /** `read_context`'s model; empty = the executor's default. */
@@ -130,24 +131,23 @@ function scratchVar(exchanges: readonly IterateExchange[]): Record<string, Json>
 }
 
 export async function run(ctx: WorkflowContext<ExploreOptions>, opts: ExploreOptions = ctx.options): Promise<WorkflowOutcome> {
-  await phaseNote(ctx, "read_context", "start", READ_MESSAGES);
-  const read = await ctx.agent("read_context", {
-    prompt: "prompts/explore-read.md",
-    model: opts.model || undefined,
-    variant: opts.variant || undefined,
-    access: "issues-write",
-    unrestrictedEgress: true,
-    webSearch: true,
-  });
+  const read = await phase(ctx, "read_context", READ_MESSAGES, () =>
+    ctx.agent("read_context", {
+      prompt: "prompts/explore-read.md",
+      model: opts.model || undefined,
+      variant: opts.variant || undefined,
+      access: "issues-write",
+      unrestrictedEgress: true,
+      webSearch: true,
+    }),
+  );
   if (!read.success) {
-    await phaseNote(ctx, "read_context", "failure", READ_MESSAGES);
     // The chain is `all_success`: every later phase is trigger-rule skipped.
     await phaseNote(ctx, "socratic", "skipped");
     await phaseNote(ctx, "synthesize", "skipped");
     await phaseNote(ctx, "publish", "skipped");
-    return { success: false, summary: read.error || `read_context failed (${read.stopReason ?? "unknown"})` };
+    return turnFailed("read_context", read);
   }
-  await phaseNote(ctx, "read_context", "success", READ_MESSAGES);
   const baseline = read.output;
 
   await phaseNote(ctx, "socratic", "start");
@@ -189,37 +189,38 @@ export async function run(ctx: WorkflowContext<ExploreOptions>, opts: ExploreOpt
     await phaseNote(ctx, "socratic", "failure");
   }
 
-  await phaseNote(ctx, "synthesize", "start", SYNTH_MESSAGES);
-  const synth = await ctx.agent("synthesize", {
-    prompt: "prompts/explore-synthesize.md",
-    model: opts.synthModel || undefined,
-    variant: opts.synthVariant || undefined,
-    access: "issues-write",
-    unrestrictedEgress: true,
-    webSearch: true,
-    vars: { baseline, ...scratchVar(loop.exchanges) },
-  });
+  const synth = await phase(ctx, "synthesize", SYNTH_MESSAGES, () =>
+    ctx.agent("synthesize", {
+      prompt: "prompts/explore-synthesize.md",
+      model: opts.synthModel || undefined,
+      variant: opts.synthVariant || undefined,
+      access: "issues-write",
+      unrestrictedEgress: true,
+      webSearch: true,
+      vars: { baseline, ...scratchVar(loop.exchanges) },
+    }),
+  );
   if (!synth.success) {
-    await phaseNote(ctx, "synthesize", "failure", SYNTH_MESSAGES);
     await phaseNote(ctx, "publish", "skipped");
-    return { success: false, summary: synth.error || `synthesize failed (${synth.stopReason ?? "unknown"})` };
+    return turnFailed("synthesize", synth);
   }
-  await phaseNote(ctx, "synthesize", "success", SYNTH_MESSAGES);
 
-  await phaseNote(ctx, "publish", "start", PUBLISH_MESSAGES);
-  const publish = await ctx.agent("publish", {
-    prompt: "prompts/explore-publish.md",
-    model: opts.publishModel || undefined,
-    variant: opts.publishVariant || undefined,
-    access: "issues-write",
-    vars: { baseline, spec: synth.output },
-  });
-  if (!publish.success) {
-    await phaseNote(ctx, "publish", "failure", PUBLISH_MESSAGES);
-    return { success: false, summary: publish.error || `publish failed (${publish.stopReason ?? "unknown"})` };
-  }
-  // `on_success: "{{publishResult}}"`: the output as a var, never the template.
-  await phaseNote(ctx, "publish", "success", PUBLISH_MESSAGES, { publishResult: publish.output });
+  const publish = await phase(
+    ctx,
+    "publish",
+    PUBLISH_MESSAGES,
+    () =>
+      ctx.agent("publish", {
+        prompt: "prompts/explore-publish.md",
+        model: opts.publishModel || undefined,
+        variant: opts.publishVariant || undefined,
+        access: "issues-write",
+        vars: { baseline, spec: synth.output },
+      }),
+    // `on_success: "{{publishResult}}"`: the output as a var, never the template.
+    { vars: (r) => ({ publishResult: r.output }) },
+  );
+  if (!publish.success) return turnFailed("publish", publish);
   const prNumber = await postPrLink(ctx, "publish", publish.output);
   return { success: true, summary: "Spec published", terminalPhase: "complete", ...(prNumber ? { prNumber } : {}) };
 }

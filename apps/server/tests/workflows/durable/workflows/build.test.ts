@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
-import { workflowTest, type StubCall, type WorkflowTestOptions } from "lastlight-workflow-engine/durable/testing";
+import { workflowTest, type StubCall, type WorkflowTestOptions } from "../support/step-names.js";
 import { getWorkflow } from "#src/workflows/loader.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 import { expectYamlParity } from "../support/yaml-parity.js";

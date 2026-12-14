@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
-import { workflowTest, type WorkflowTestOptions } from "lastlight-workflow-engine/durable/testing";
+import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import type { Json, TurnHook, WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { getWorkflow } from "#src/workflows/loader.js";
 import { escalateFixModel, FLAKY_SKIP_IF_EXPRESSION, isFlakyPromoted, promoteFlakyDiagnosis } from "#src/workflows/simple.js";

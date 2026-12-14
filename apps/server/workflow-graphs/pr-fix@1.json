@@ -32,9 +32,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 138,
+              "line": 135,
               "column": 7,
-              "endLine": 138,
+              "endLine": 135,
               "endColumn": 24
             },
             "subgraph": "s2"
@@ -81,7 +81,7 @@
               "endLine": 59,
               "endColumn": 124
             },
-            "subgraph": "s4"
+            "subgraph": "s5"
           },
           {
             "id": "n5",
@@ -98,25 +98,25 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 142,
-              "column": 21,
-              "endLine": 151,
-              "endColumn": 7
+              "line": 144,
+              "column": 9,
+              "endLine": 153,
+              "endColumn": 11
             },
-            "subgraph": "s2"
+            "subgraph": "s4"
           },
           {
             "id": "n6",
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 152,
-              "column": 9,
-              "endLine": 152,
-              "endColumn": 19
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 57,
+              "column": 7,
+              "endLine": 57,
+              "endColumn": 53
             },
-            "subgraph": "s2"
+            "subgraph": "s4"
           },
           {
             "id": "n7",
@@ -138,53 +138,18 @@
               "endLine": 59,
               "endColumn": 124
             },
-            "subgraph": "s5"
+            "subgraph": "s6"
           },
           {
             "id": "n8",
             "type": "step",
             "kind": "notify",
-            "label": "notify:fix:skipped",
+            "label": "notify:diagnose:success",
             "name": {
               "type": "literal",
-              "text": "notify:fix:skipped",
+              "text": "notify:diagnose:success",
               "patterns": [
-                "notify:fix:skipped"
-              ]
-            },
-            "callee": "ctx.notify",
-            "span": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
-              "column": 10,
-              "endLine": 59,
-              "endColumn": 124
-            },
-            "subgraph": "s6"
-          },
-          {
-            "id": "n9",
-            "type": "branch",
-            "label": "if",
-            "span": {
-              "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 157,
-              "column": 9,
-              "endLine": 157,
-              "endColumn": 44
-            },
-            "subgraph": "s2"
-          },
-          {
-            "id": "n10",
-            "type": "step",
-            "kind": "notify",
-            "label": "notify:diagnose:failure",
-            "name": {
-              "type": "literal",
-              "text": "notify:diagnose:failure",
-              "patterns": [
-                "notify:diagnose:failure"
+                "notify:diagnose:success"
               ]
             },
             "callee": "ctx.notify",
@@ -198,7 +163,20 @@
             "subgraph": "s7"
           },
           {
-            "id": "n11",
+            "id": "n9",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/lib/fix-loop.ts",
+              "line": 156,
+              "column": 9,
+              "endLine": 156,
+              "endColumn": 36
+            },
+            "subgraph": "s2"
+          },
+          {
+            "id": "n10",
             "type": "step",
             "kind": "notify",
             "label": "notify:fix:skipped",
@@ -220,42 +198,20 @@
             "subgraph": "s8"
           },
           {
-            "id": "n12",
-            "type": "step",
-            "kind": "notify",
-            "label": "notify:diagnose:success",
-            "name": {
-              "type": "literal",
-              "text": "notify:diagnose:success",
-              "patterns": [
-                "notify:diagnose:success"
-              ]
-            },
-            "callee": "ctx.notify",
-            "span": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
-              "column": 10,
-              "endLine": 59,
-              "endColumn": 124
-            },
-            "subgraph": "s9"
-          },
-          {
-            "id": "n13",
+            "id": "n11",
             "type": "branch",
             "label": "if",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 167,
+              "line": 164,
               "column": 7,
-              "endLine": 167,
+              "endLine": 164,
               "endColumn": 50
             },
             "subgraph": "s2"
           },
           {
-            "id": "n14",
+            "id": "n12",
             "type": "step",
             "kind": "notify",
             "label": "notify:fix:skipped",
@@ -274,10 +230,10 @@
               "endLine": 59,
               "endColumn": 124
             },
-            "subgraph": "s10"
+            "subgraph": "s9"
           },
           {
-            "id": "n15",
+            "id": "n13",
             "type": "step",
             "kind": "notify",
             "label": "notify:fix:start",
@@ -296,10 +252,10 @@
               "endLine": 59,
               "endColumn": 124
             },
-            "subgraph": "s11"
+            "subgraph": "s10"
           },
           {
-            "id": "n16",
+            "id": "n14",
             "type": "loop",
             "label": "for (let i = 1; i <= opts.maxIterations; i++)",
             "span": {
@@ -309,10 +265,10 @@
               "endLine": 171,
               "endColumn": 4
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n17",
+            "id": "n15",
             "type": "step",
             "kind": "agent",
             "label": "fix_iter_*",
@@ -331,10 +287,10 @@
               "endLine": 123,
               "endColumn": 65
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n18",
+            "id": "n16",
             "type": "loop",
             "label": "for (let attempt = 1; soft(r) && attempt <= (opts.onSoftFailure?.retries ?? 0); attempt++)",
             "span": {
@@ -344,10 +300,10 @@
               "endLine": 129,
               "endColumn": 6
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n19",
+            "id": "n17",
             "type": "step",
             "kind": "agent",
             "label": "fix_iter_*_retry_* | fix_iter_*_retry",
@@ -367,10 +323,10 @@
               "endLine": 127,
               "endColumn": 104
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n20",
+            "id": "n18",
             "type": "branch",
             "label": "if",
             "span": {
@@ -380,10 +336,10 @@
               "endLine": 131,
               "endColumn": 59
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n21",
+            "id": "n19",
             "type": "branch",
             "label": "if",
             "span": {
@@ -393,10 +349,10 @@
               "endLine": 134,
               "endColumn": 19
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n22",
+            "id": "n20",
             "type": "branch",
             "label": "if",
             "span": {
@@ -406,10 +362,10 @@
               "endLine": 137,
               "endColumn": 35
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n23",
+            "id": "n21",
             "type": "step",
             "kind": "notify",
             "label": "notify:fix_iter_*:phase",
@@ -428,10 +384,10 @@
               "endLine": 137,
               "endColumn": 132
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n24",
+            "id": "n22",
             "type": "branch",
             "label": "if",
             "span": {
@@ -441,10 +397,10 @@
               "endLine": 143,
               "endColumn": 32
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n25",
+            "id": "n23",
             "type": "step",
             "kind": "bash",
             "label": "fix_iter_*_check",
@@ -463,10 +419,10 @@
               "endLine": 148,
               "endColumn": 9
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n26",
+            "id": "n24",
             "type": "branch",
             "label": "if",
             "span": {
@@ -476,10 +432,10 @@
               "endLine": 151,
               "endColumn": 13
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n27",
+            "id": "n25",
             "type": "branch",
             "label": "if",
             "span": {
@@ -489,10 +445,10 @@
               "endLine": 154,
               "endColumn": 64
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n28",
+            "id": "n26",
             "type": "step",
             "kind": "approval",
             "label": "approval:fix_iter_*",
@@ -511,10 +467,10 @@
               "endLine": 165,
               "endColumn": 9
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n29",
+            "id": "n27",
             "type": "branch",
             "label": "if",
             "span": {
@@ -524,10 +480,10 @@
               "endLine": 167,
               "endColumn": 29
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n30",
+            "id": "n28",
             "type": "branch",
             "label": "if",
             "span": {
@@ -537,10 +493,10 @@
               "endLine": 169,
               "endColumn": 20
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n31",
+            "id": "n29",
             "type": "step",
             "kind": "notify",
             "label": "notify:fix_iter_*:answered",
@@ -559,23 +515,23 @@
               "endLine": 169,
               "endColumn": 128
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n32",
+            "id": "n30",
             "type": "branch",
             "label": "if",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 201,
+              "line": 198,
               "column": 7,
-              "endLine": 201,
+              "endLine": 198,
               "endColumn": 18
             },
             "subgraph": "s2"
           },
           {
-            "id": "n33",
+            "id": "n31",
             "type": "step",
             "kind": "notify",
             "label": "notify:fix:failure",
@@ -594,23 +550,23 @@
               "endLine": 59,
               "endColumn": 124
             },
-            "subgraph": "s13"
+            "subgraph": "s12"
           },
           {
-            "id": "n34",
+            "id": "n32",
             "type": "branch",
             "label": "if",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 205,
+              "line": 202,
               "column": 7,
-              "endLine": 205,
+              "endLine": 202,
               "endColumn": 21
             },
             "subgraph": "s2"
           },
           {
-            "id": "n35",
+            "id": "n33",
             "type": "step",
             "kind": "notify",
             "label": "notify:fix:success",
@@ -629,10 +585,10 @@
               "endLine": 59,
               "endColumn": 124
             },
-            "subgraph": "s14"
+            "subgraph": "s13"
           },
           {
-            "id": "n36",
+            "id": "n34",
             "type": "step",
             "kind": "notify",
             "label": "notify:fix:failure",
@@ -651,23 +607,23 @@
               "endLine": 59,
               "endColumn": 124
             },
-            "subgraph": "s15"
+            "subgraph": "s14"
           },
           {
-            "id": "n37",
+            "id": "n35",
             "type": "branch",
             "label": "if",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 208,
+              "line": 205,
               "column": 7,
-              "endLine": 208,
+              "endLine": 205,
               "endColumn": 40
             },
             "subgraph": "s2"
           },
           {
-            "id": "n38",
+            "id": "n36",
             "type": "step",
             "kind": "notify",
             "label": "notify:fix:no-marker",
@@ -681,15 +637,15 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 209,
+              "line": 206,
               "column": 11,
-              "endLine": 209,
+              "endLine": 206,
               "endColumn": 137
             },
             "subgraph": "s2"
           },
           {
-            "id": "n39",
+            "id": "n37",
             "type": "return",
             "label": "return",
             "span": {
@@ -733,57 +689,62 @@
             "from": "n6",
             "to": "n7",
             "kind": "branch",
-            "label": "!d.success"
-          },
-          {
-            "from": "n7",
-            "to": "n8",
-            "kind": "next"
+            "label": "!result.success || opts.ok?.(result) === false"
           },
           {
             "from": "n6",
-            "to": "n9",
+            "to": "n8",
             "kind": "branch",
-            "label": "d.success"
+            "label": "!(!result.success || opts.ok?.(result) === false)"
+          },
+          {
+            "from": "n7",
+            "to": "n9",
+            "kind": "next"
+          },
+          {
+            "from": "n8",
+            "to": "n9",
+            "kind": "next"
           },
           {
             "from": "n9",
             "to": "n10",
             "kind": "branch",
-            "label": "!d.output.includes(DIAGNOSE_MARKER)"
+            "label": "!d.success || !hasMarker(d)"
           },
           {
-            "from": "n10",
+            "from": "n3",
             "to": "n11",
             "kind": "next"
           },
           {
             "from": "n9",
-            "to": "n12",
+            "to": "n11",
             "kind": "branch",
-            "label": "d.output.includes(DIAGNOSE_MARKER)"
+            "label": "!(!d.success || !hasMarker(d))"
           },
           {
-            "from": "n3",
-            "to": "n13",
-            "kind": "next"
-          },
-          {
-            "from": "n12",
-            "to": "n13",
-            "kind": "next"
-          },
-          {
-            "from": "n13",
-            "to": "n14",
+            "from": "n11",
+            "to": "n12",
             "kind": "branch",
             "label": "skipsFix(diagnosis?.marker, opts.skipFlaky)"
           },
           {
-            "from": "n13",
-            "to": "n15",
+            "from": "n11",
+            "to": "n13",
             "kind": "branch",
             "label": "!skipsFix(diagnosis?.marker, opts.skipFlaky)"
+          },
+          {
+            "from": "n13",
+            "to": "n14",
+            "kind": "next"
+          },
+          {
+            "from": "n14",
+            "to": "n15",
+            "kind": "loop"
           },
           {
             "from": "n15",
@@ -797,43 +758,50 @@
           },
           {
             "from": "n17",
-            "to": "n18",
-            "kind": "next"
-          },
-          {
-            "from": "n18",
-            "to": "n19",
-            "kind": "loop"
-          },
-          {
-            "from": "n19",
-            "to": "n18",
+            "to": "n16",
             "kind": "back",
             "label": "soft(r) && attempt <= (opts.onSoftFailure?.retries ?? 0)"
           },
           {
-            "from": "n18",
-            "to": "n20",
+            "from": "n16",
+            "to": "n18",
             "kind": "exit",
             "label": "!(soft(r) && attempt <= (opts.onSoftFailure?.retries ?? 0))"
+          },
+          {
+            "from": "n18",
+            "to": "n19",
+            "kind": "branch",
+            "label": "!(soft(r) && opts.onSoftFailure?.then === \"complete\")"
+          },
+          {
+            "from": "n19",
+            "to": "n20",
+            "kind": "branch",
+            "label": "r.success"
           },
           {
             "from": "n20",
             "to": "n21",
             "kind": "branch",
-            "label": "!(soft(r) && opts.onSoftFailure?.then === \"complete\")"
+            "label": "agentOpts.deferPhaseRecord"
           },
           {
             "from": "n21",
             "to": "n22",
+            "kind": "next"
+          },
+          {
+            "from": "n20",
+            "to": "n22",
             "kind": "branch",
-            "label": "r.success"
+            "label": "!agentOpts.deferPhaseRecord"
           },
           {
             "from": "n22",
             "to": "n23",
             "kind": "branch",
-            "label": "agentOpts.deferPhaseRecord"
+            "label": "!done && opts.untilBash"
           },
           {
             "from": "n23",
@@ -844,128 +812,137 @@
             "from": "n22",
             "to": "n24",
             "kind": "branch",
-            "label": "!agentOpts.deferPhaseRecord"
+            "label": "!(!done && opts.untilBash)"
           },
           {
             "from": "n24",
             "to": "n25",
             "kind": "branch",
-            "label": "!done && opts.untilBash"
+            "label": "!done"
           },
           {
             "from": "n25",
             "to": "n26",
-            "kind": "next"
-          },
-          {
-            "from": "n24",
-            "to": "n26",
             "kind": "branch",
-            "label": "!(!done && opts.untilBash)"
+            "label": "gate && (i < opts.maxIterations || gate.afterLastRound)"
           },
           {
             "from": "n26",
             "to": "n27",
-            "kind": "branch",
-            "label": "!done"
+            "kind": "next"
           },
           {
             "from": "n27",
             "to": "n28",
             "kind": "branch",
-            "label": "gate && (i < opts.maxIterations || gate.afterLastRound)"
+            "label": "decision.approved"
           },
           {
             "from": "n28",
             "to": "n29",
-            "kind": "next"
+            "kind": "branch",
+            "label": "gate.step"
           },
           {
             "from": "n29",
+            "to": "n14",
+            "kind": "back",
+            "label": "i <= opts.maxIterations"
+          },
+          {
+            "from": "n28",
+            "to": "n14",
+            "kind": "back",
+            "label": "!gate.step"
+          },
+          {
+            "from": "n25",
+            "to": "n14",
+            "kind": "back",
+            "label": "!(gate && (i < opts.maxIterations || gate.afterLastRound))"
+          },
+          {
+            "from": "n18",
             "to": "n30",
             "kind": "branch",
-            "label": "decision.approved"
+            "label": "soft(r) && opts.onSoftFailure?.then === \"complete\""
+          },
+          {
+            "from": "n19",
+            "to": "n30",
+            "kind": "branch",
+            "label": "!r.success"
+          },
+          {
+            "from": "n24",
+            "to": "n30",
+            "kind": "branch",
+            "label": "done"
+          },
+          {
+            "from": "n27",
+            "to": "n30",
+            "kind": "branch",
+            "label": "!decision.approved"
+          },
+          {
+            "from": "n14",
+            "to": "n30",
+            "kind": "exit",
+            "label": "!(i <= opts.maxIterations)"
           },
           {
             "from": "n30",
             "to": "n31",
             "kind": "branch",
-            "label": "gate.step"
-          },
-          {
-            "from": "n31",
-            "to": "n16",
-            "kind": "back",
-            "label": "i <= opts.maxIterations"
+            "label": "loop.failed"
           },
           {
             "from": "n30",
-            "to": "n16",
-            "kind": "back",
-            "label": "!gate.step"
-          },
-          {
-            "from": "n27",
-            "to": "n16",
-            "kind": "back",
-            "label": "!(gate && (i < opts.maxIterations || gate.afterLastRound))"
-          },
-          {
-            "from": "n20",
             "to": "n32",
             "kind": "branch",
-            "label": "soft(r) && opts.onSoftFailure?.then === \"complete\""
-          },
-          {
-            "from": "n21",
-            "to": "n32",
-            "kind": "branch",
-            "label": "!r.success"
-          },
-          {
-            "from": "n26",
-            "to": "n32",
-            "kind": "branch",
-            "label": "done"
-          },
-          {
-            "from": "n29",
-            "to": "n32",
-            "kind": "branch",
-            "label": "!decision.approved"
-          },
-          {
-            "from": "n16",
-            "to": "n32",
-            "kind": "exit",
-            "label": "!(i <= opts.maxIterations)"
+            "label": "!loop.failed"
           },
           {
             "from": "n32",
             "to": "n33",
             "kind": "branch",
-            "label": "loop.failed"
+            "label": "loop.completed"
           },
           {
             "from": "n32",
             "to": "n34",
             "kind": "branch",
-            "label": "!loop.failed"
+            "label": "!loop.completed"
+          },
+          {
+            "from": "n33",
+            "to": "n35",
+            "kind": "next"
           },
           {
             "from": "n34",
             "to": "n35",
-            "kind": "branch",
-            "label": "loop.completed"
-          },
-          {
-            "from": "n34",
-            "to": "n36",
-            "kind": "branch",
-            "label": "!loop.completed"
+            "kind": "next"
           },
           {
             "from": "n35",
+            "to": "n36",
+            "kind": "branch",
+            "label": "!loop.output.includes(FIX_MARKER)"
+          },
+          {
+            "from": "n10",
+            "to": "n37",
+            "kind": "next"
+          },
+          {
+            "from": "n12",
+            "to": "n37",
+            "kind": "next"
+          },
+          {
+            "from": "n31",
             "to": "n37",
             "kind": "next"
           },
@@ -975,39 +952,8 @@
             "kind": "next"
           },
           {
-            "from": "n37",
-            "to": "n38",
-            "kind": "branch",
-            "label": "!loop.output.includes(FIX_MARKER)"
-          },
-          {
-            "from": "n8",
-            "to": "n39",
-            "kind": "next"
-          },
-          {
-            "from": "n11",
-            "to": "n39",
-            "kind": "next"
-          },
-          {
-            "from": "n14",
-            "to": "n39",
-            "kind": "next"
-          },
-          {
-            "from": "n33",
-            "to": "n39",
-            "kind": "next"
-          },
-          {
-            "from": "n38",
-            "to": "n39",
-            "kind": "next"
-          },
-          {
-            "from": "n37",
-            "to": "n39",
+            "from": "n35",
+            "to": "n37",
             "kind": "branch",
             "label": "loop.output.includes(FIX_MARKER)"
           }
@@ -1046,9 +992,9 @@
             },
             "definition": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 135,
+              "line": 132,
               "column": 1,
-              "endLine": 215,
+              "endLine": 212,
               "endColumn": 2
             }
           },
@@ -1059,9 +1005,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 139,
+              "line": 136,
               "column": 11,
-              "endLine": 139,
+              "endLine": 136,
               "endColumn": 71
             },
             "definition": {
@@ -1075,18 +1021,18 @@
           {
             "id": "s4",
             "kind": "call",
-            "label": "phaseNote()",
+            "label": "phase()",
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 141,
-              "column": 11,
-              "endLine": 141,
-              "endColumn": 69
+              "line": 139,
+              "column": 21,
+              "endLine": 155,
+              "endColumn": 6
             },
             "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 48,
               "column": 1,
               "endLine": 60,
               "endColumn": 2
@@ -1096,13 +1042,13 @@
             "id": "s5",
             "kind": "call",
             "label": "phaseNote()",
-            "parent": "s2",
+            "parent": "s4",
             "span": {
-              "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 153,
-              "column": 13,
-              "endLine": 153,
-              "endColumn": 73
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 55,
+              "column": 9,
+              "endLine": 55,
+              "endColumn": 47
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -1116,13 +1062,13 @@
             "id": "s6",
             "kind": "call",
             "label": "phaseNote()",
-            "parent": "s2",
+            "parent": "s4",
             "span": {
-              "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 154,
-              "column": 13,
-              "endLine": 154,
-              "endColumn": 45
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 57,
+              "column": 61,
+              "endLine": 57,
+              "endColumn": 101
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -1136,13 +1082,13 @@
             "id": "s7",
             "kind": "call",
             "label": "phaseNote()",
-            "parent": "s2",
+            "parent": "s4",
             "span": {
-              "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 158,
-              "column": 13,
-              "endLine": 158,
-              "endColumn": 73
+              "file": "src/workflows/durable/lib/phase.ts",
+              "line": 58,
+              "column": 14,
+              "endLine": 58,
+              "endColumn": 88
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -1159,9 +1105,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 159,
+              "line": 157,
               "column": 13,
-              "endLine": 159,
+              "endLine": 157,
               "endColumn": 45
             },
             "definition": {
@@ -1179,10 +1125,10 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 162,
+              "line": 165,
               "column": 11,
-              "endLine": 162,
-              "endColumn": 91
+              "endLine": 165,
+              "endColumn": 61
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -1199,10 +1145,10 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 168,
-              "column": 11,
-              "endLine": 168,
-              "endColumn": 61
+              "line": 171,
+              "column": 9,
+              "endLine": 171,
+              "endColumn": 90
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -1215,33 +1161,13 @@
           {
             "id": "s11",
             "kind": "call",
-            "label": "phaseNote()",
-            "parent": "s2",
-            "span": {
-              "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 174,
-              "column": 9,
-              "endLine": 174,
-              "endColumn": 90
-            },
-            "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
-              "column": 1,
-              "endLine": 60,
-              "endColumn": 2
-            }
-          },
-          {
-            "id": "s12",
-            "kind": "call",
             "label": "iterate()",
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 175,
+              "line": 172,
               "column": 22,
-              "endLine": 199,
+              "endLine": 196,
               "endColumn": 5
             },
             "definition": {
@@ -1253,6 +1179,26 @@
             }
           },
           {
+            "id": "s12",
+            "kind": "call",
+            "label": "phaseNote()",
+            "parent": "s2",
+            "span": {
+              "file": "src/workflows/durable/lib/fix-loop.ts",
+              "line": 199,
+              "column": 11,
+              "endLine": 199,
+              "endColumn": 76
+            },
+            "definition": {
+              "file": "src/workflows/durable/lib/phase-notes.ts",
+              "line": 49,
+              "column": 1,
+              "endLine": 60,
+              "endColumn": 2
+            }
+          },
+          {
             "id": "s13",
             "kind": "call",
             "label": "phaseNote()",
@@ -1260,9 +1206,9 @@
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
               "line": 202,
-              "column": 11,
+              "column": 29,
               "endLine": 202,
-              "endColumn": 76
+              "endColumn": 109
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -1279,29 +1225,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 205,
-              "column": 29,
-              "endLine": 205,
-              "endColumn": 109
-            },
-            "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
-              "column": 1,
-              "endLine": 60,
-              "endColumn": 2
-            }
-          },
-          {
-            "id": "s15",
-            "kind": "call",
-            "label": "phaseNote()",
-            "parent": "s2",
-            "span": {
-              "file": "src/workflows/durable/lib/fix-loop.ts",
-              "line": 206,
+              "line": 203,
               "column": 14,
-              "endLine": 206,
+              "endLine": 203,
               "endColumn": 94
             },
             "definition": {
@@ -1315,9 +1241,9 @@
         ]
       },
       "stats": {
-        "nodes": 39,
-        "edges": 55,
-        "steps": 20,
+        "nodes": 37,
+        "edges": 53,
+        "steps": 18,
         "opaque": 0,
         "opaqueNames": 0
       }

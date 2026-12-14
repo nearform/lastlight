@@ -53,6 +53,7 @@ import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine
 import { parseDiagnosisMarker, parseFixOutcomeMarker, type DiagnosisMarker } from "../../../engine/fix-markers.js";
 import { modelFor, variantFor, type DurableConfigView } from "../workflows/config-view.js";
 import { phaseNote, type PhaseMessages } from "./phase-notes.js";
+import { phase, turnFailed } from "./phase.js";
 
 /** The turn hook core wires (`services.ts`): the YAML `onPhaseEnd` marker/journal/gate harvest. */
 export const PR_HARVEST_HOOK = "pr-harvest";
@@ -123,10 +124,6 @@ export function skipsFix(diagnosis: DiagnosisMarker | null | undefined, skipFlak
   return (FIX_SKIP_CLASSES as readonly string[]).includes(cls);
 }
 
-const failedTurn = (step: string, r: { error?: string; stopReason?: string }): WorkflowOutcome => ({
-  success: false,
-  summary: r.error || `${step} failed (${r.stopReason ?? "unknown"})`,
-});
 const noMarker = (marker: string): WorkflowOutcome => ({
   success: false,
   summary: `phase produced no outcome — missing completion marker "${marker}"`,
@@ -138,28 +135,28 @@ export async function diagnoseThenFix(ctx: WorkflowContext<unknown>, opts: FixOp
   if (spec.skipDiagnose) {
     await phaseNote(ctx, "diagnose", "skipped", spec.diagnoseMessages);
   } else {
-    await phaseNote(ctx, "diagnose", "start", spec.diagnoseMessages);
-    const d = await ctx.agent("diagnose", {
-      prompt: "prompts/diagnose-ci.md",
-      skills: ["fixing"],
-      model: opts.diagnoseModel || undefined,
-      variant: opts.diagnoseVariant || undefined,
-      access: "repo-write",
-      deferPhaseRecord: true,
-      turnHook: PR_HARVEST_HOOK,
-      parse: (output) => parseDiagnosisMarker(output),
-    });
-    if (!d.success) {
-      await phaseNote(ctx, "diagnose", "failure", spec.diagnoseMessages);
+    const hasMarker = (r: { output: string }) => r.output.includes(DIAGNOSE_MARKER);
+    const d = await phase(
+      ctx,
+      "diagnose",
+      spec.diagnoseMessages,
+      () =>
+        ctx.agent("diagnose", {
+          prompt: "prompts/diagnose-ci.md",
+          skills: ["fixing"],
+          model: opts.diagnoseModel || undefined,
+          variant: opts.diagnoseVariant || undefined,
+          access: "repo-write",
+          deferPhaseRecord: true,
+          turnHook: PR_HARVEST_HOOK,
+          parse: (output) => parseDiagnosisMarker(output),
+        }),
+      { ok: hasMarker, ledger: "phase" },
+    );
+    if (!d.success || !hasMarker(d)) {
       await phaseNote(ctx, "fix", "skipped");
-      return failedTurn("diagnose", d);
+      return d.success ? noMarker(DIAGNOSE_MARKER) : turnFailed("diagnose", d);
     }
-    if (!d.output.includes(DIAGNOSE_MARKER)) {
-      await phaseNote(ctx, "diagnose", "failure", spec.diagnoseMessages);
-      await phaseNote(ctx, "fix", "skipped");
-      return noMarker(DIAGNOSE_MARKER);
-    }
-    await phaseNote(ctx, "diagnose", "success", spec.diagnoseMessages, undefined, "phase");
     diagnosis = { output: d.output, marker: d.value ?? null };
   }
 
@@ -200,7 +197,7 @@ export async function diagnoseThenFix(ctx: WorkflowContext<unknown>, opts: FixOp
   const iteration = loop.iterations;
   if (loop.failed) {
     await phaseNote(ctx, "fix", "failure", spec.fixMessages, { iteration });
-    return failedTurn(`fix_iter_${iteration}`, loop.last ?? {});
+    return turnFailed(`fix_iter_${iteration}`, loop.last ?? {});
   }
   if (loop.completed) await phaseNote(ctx, "fix", "success", spec.fixMessages, { iteration, maxIterations });
   else await phaseNote(ctx, "fix", "failure", spec.fixMessages, { iteration, maxIterations });

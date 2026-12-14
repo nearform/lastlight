@@ -1,7 +1,7 @@
 /**
  * `qa-test` on the durable engine (#435 Phase 2): the `verify` port's shape
- * (see `verify.ts` for the skip and failure semantics, which are the YAML
- * scheduler's), over `workflows/qa-test.yaml`:
+ * (`lib/text-browser-synth.ts`, whose header has the skip and failure
+ * semantics, the YAML scheduler's), over `workflows/qa-test.yaml`:
  * - `phase_0`, `type: context`: no durable step, no checklist row.
  * - `qa_test`: the text QA flow (`prompts/qa-test.md`, skills `qa-test`,
  *   `building`), output `qaResult`.
@@ -22,8 +22,8 @@ import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import { phaseNote, postFinal, type PhaseMessages } from "../lib/phase-notes.js";
-import { sandboxAvailable } from "../lib/sandbox.js";
+import type { PhaseMessages } from "../lib/phase-notes.js";
+import { textBrowserSynth } from "../lib/text-browser-synth.js";
 
 export const options = z.object({
   /** The `qa_test` turn's model; empty = the executor's default. */
@@ -83,66 +83,30 @@ export const SYNTH_MESSAGES: PhaseMessages = {
   onFailure: "I couldn't synthesize the final report — see the logs.",
 };
 
-export async function run(ctx: WorkflowContext<QaTestOptions>, opts: QaTestOptions = ctx.options): Promise<WorkflowOutcome> {
-  await phaseNote(ctx, "qa_test", "start", QA_MESSAGES);
-  const text = await ctx.agent("qa_test", {
-    prompt: "prompts/qa-test.md",
-    skills: ["qa-test", "building"],
-    model: opts.model || undefined,
-    variant: opts.variant || undefined,
-    access: "issues-write",
-  });
-  if (!text.success) {
-    await phaseNote(ctx, "qa_test", "failure", QA_MESSAGES);
-    // `all_success`: a failed dep trigger-skips both dependants, with no message.
-    await phaseNote(ctx, "qa_browser", "skipped");
-    await phaseNote(ctx, "synthesize", "skipped");
-    return { success: false, summary: text.error || `qa_test failed (${text.stopReason ?? "unknown"})` };
-  }
-  await phaseNote(ctx, "qa_test", "success", QA_MESSAGES);
-
-  // `qaBrowserResult` is absent unless the browser pass ran and succeeded.
-  const synthVars: Record<string, string> = { qaResult: text.output };
-  if (!(await sandboxAvailable(ctx, "qa_browser", { requires: opts.requiresSandbox, image: "qa" }))) {
-    // `synthesize` is `none_failed_min_one_success`: a skipped dep beside a
-    // succeeded one still lets it run, on the text report alone.
-    await phaseNote(ctx, "qa_browser", "skipped", BROWSER_MESSAGES);
-  } else {
-    await phaseNote(ctx, "qa_browser", "start", BROWSER_MESSAGES);
-    const browser = await ctx.agent("qa_browser", {
+export function run(ctx: WorkflowContext<QaTestOptions>, opts: QaTestOptions = ctx.options): Promise<WorkflowOutcome> {
+  return textBrowserSynth(ctx, {
+    text: {
+      key: "qa_test",
+      messages: QA_MESSAGES,
+      prompt: "prompts/qa-test.md",
+      skills: ["qa-test", "building"],
+      model: opts.model,
+      variant: opts.variant,
+      outputVar: "qaResult",
+    },
+    browser: {
+      key: "qa_browser",
+      messages: BROWSER_MESSAGES,
       prompt: "prompts/qa-browser.md",
       skills: ["qa-test", "building", "browser-qa"],
-      model: opts.browserModel || undefined,
-      variant: opts.browserVariant || undefined,
-      access: "issues-write",
-      sandboxImage: "qa",
-    });
-    if (!browser.success) {
-      await phaseNote(ctx, "qa_browser", "failure", BROWSER_MESSAGES);
-      await phaseNote(ctx, "synthesize", "skipped");
-      return { success: false, summary: browser.error || `qa_browser failed (${browser.stopReason ?? "unknown"})` };
-    }
-    await phaseNote(ctx, "qa_browser", "success", BROWSER_MESSAGES);
-    synthVars.qaBrowserResult = browser.output;
-  }
-
-  await phaseNote(ctx, "synthesize", "start", SYNTH_MESSAGES);
-  // The reports are vars, never template text: `{{…}}` in them stays literal.
-  const synth = await ctx.agent("synthesize", {
-    prompt: "prompts/qa-synth.md",
-    model: opts.synthModel || undefined,
-    variant: opts.synthVariant || undefined,
-    access: "issues-write",
-    vars: synthVars,
+      model: opts.browserModel,
+      variant: opts.browserVariant,
+      outputVar: "qaBrowserResult",
+    },
+    synth: { key: "synthesize", messages: SYNTH_MESSAGES, prompt: "prompts/qa-synth.md", model: opts.synthModel, variant: opts.synthVariant },
+    requiresSandbox: opts.requiresSandbox,
+    summary: "Report posted",
   });
-  if (!synth.success) {
-    await phaseNote(ctx, "synthesize", "failure", SYNTH_MESSAGES);
-    return { success: false, summary: synth.error || `synthesize failed (${synth.stopReason ?? "unknown"})` };
-  }
-  await phaseNote(ctx, "synthesize", "success", SYNTH_MESSAGES);
-  // `final_message: "{{synthesisResult}}"`: the output as a var, never the template.
-  await postFinal(ctx, "final", synth.output.trim());
-  return { success: true, summary: "Report posted" };
 }
 
 export const definition = defineWorkflow({

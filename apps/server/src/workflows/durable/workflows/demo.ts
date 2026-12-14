@@ -28,8 +28,8 @@ import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import { phaseNote, postFinal, type PhaseMessages } from "../lib/phase-notes.js";
-import { sandboxAvailable } from "../lib/sandbox.js";
+import { postFinal, type PhaseMessages } from "../lib/phase-notes.js";
+import { phaseIfAvailable, turnFailed } from "../lib/phase.js";
 
 export const options = z.object({
   /** The `demo` turn's model; empty = the executor's default. */
@@ -62,24 +62,18 @@ export const MESSAGES: PhaseMessages = {
 };
 
 export async function run(ctx: WorkflowContext<DemoOptions>, opts: DemoOptions = ctx.options): Promise<WorkflowOutcome> {
-  if (!(await sandboxAvailable(ctx, "demo", { requires: opts.requiresSandbox, image: "qa" }))) {
-    await phaseNote(ctx, "demo", "skipped", MESSAGES);
-    return { success: true, summary: "Demo skipped: needs the docker browser-QA image" };
-  }
-  await phaseNote(ctx, "demo", "start", MESSAGES);
-  const demo = await ctx.agent("demo", {
-    prompt: "prompts/demo.md",
-    skills: ["demo", "browser-qa", "building"],
-    model: opts.model || undefined,
-    variant: opts.variant || undefined,
-    access: "issues-write",
-    sandboxImage: "qa",
-  });
-  if (!demo.success) {
-    await phaseNote(ctx, "demo", "failure", MESSAGES);
-    return { success: false, summary: demo.error || `demo failed (${demo.stopReason ?? "unknown"})` };
-  }
-  await phaseNote(ctx, "demo", "success", MESSAGES);
+  const demo = await phaseIfAvailable(ctx, "demo", MESSAGES, { requires: opts.requiresSandbox, image: "qa" }, () =>
+    ctx.agent("demo", {
+      prompt: "prompts/demo.md",
+      skills: ["demo", "browser-qa", "building"],
+      model: opts.model || undefined,
+      variant: opts.variant || undefined,
+      access: "issues-write",
+      sandboxImage: "qa",
+    }),
+  );
+  if (!demo) return { success: true, summary: "Demo skipped: needs the docker browser-QA image" };
+  if (!demo.success) return turnFailed("demo", demo);
   // `final_message: "{{demoResult}}"`: the output as a var, never the template.
   await postFinal(ctx, "final", demo.output.trim());
   return { success: true, summary: "Demo recorded" };

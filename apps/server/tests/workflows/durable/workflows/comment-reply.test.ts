@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
-import { workflowTest, type WorkflowTestOptions } from "lastlight-workflow-engine/durable/testing";
+import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import { getWorkflow } from "#src/workflows/loader.js";
 import * as issueComment from "#src/workflows/durable/workflows/issue-comment.js";
 import * as prComment from "#src/workflows/durable/workflows/pr-comment.js";
