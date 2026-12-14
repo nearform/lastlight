@@ -316,6 +316,12 @@ src/
                         OpenWorkflow over StateDb's client and its `ow_*`
                         tables behind the `DurableStep` port. The only
                         place in core that may import `openworkflow*`.
+    durable/            The runtime over it (dormant): runtime.ts
+                        (`DurableRuntime`: register definitions, start a
+                        run keyed on its workflow_runs id, options frozen
+                        at start), services.ts (core's WorkflowServices per
+                        run), git-access.ts, sessions.ts, prompts.ts
+                        (prompt snapshots in the BlobStore).
     handlers/           App-registered phase types, injected on
                         `EnginePorts.handlers` so the runtime-agnostic
                         engine needs no knowledge of GitHub or sandboxes:

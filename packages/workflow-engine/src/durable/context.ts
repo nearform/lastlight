@@ -146,6 +146,13 @@ export interface ApprovalRequest {
 export interface WorkflowServices {
   agent: AgentPort;
   assets: AssetLoader;
+  /**
+   * Where an agent step's prompt template comes from, when set; otherwise
+   * `assets.loadPromptTemplate`. Core's is the prompt snapshot (decision 20):
+   * the text a run first used, so a run resumed after a release that edited
+   * the prompt still renders the one it started with.
+   */
+  prompts?: { load(runId: string, path: string): Promise<string> };
   /** Base executor config (sandbox, cwd, taskId plumbing) for every agent/bash step. */
   baseConfig: (input: WorkflowInput) => ExecutorConfig;
   approvals?: {
@@ -428,7 +435,10 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
       async (env) => {
         const { exec, hostAgentCwd } = await target(env);
         const base = opts.prompt
-          ? render(services.assets.loadPromptTemplate(opts.prompt), opts.vars)
+          ? render(
+              services.prompts ? await services.prompts.load(runId, opts.prompt) : services.assets.loadPromptTemplate(opts.prompt),
+              opts.vars,
+            )
           : skillPrompt(opts.skills ?? [], { ...input.vars, ...opts.vars });
         const appendix = opts.appendPrompt ? await opts.appendPrompt({ ...env, hostAgentCwd }) : "";
         const prompt = appendix ? `${base.trimEnd()}\n\n${appendix}` : base;

@@ -1364,7 +1364,13 @@ export interface SandboxSession {
   runAgent(
     prompt: string,
     config: ExecutorConfig,
-    opts?: { onSessionId?: (id: string, transcriptPath?: string) => void; span?: Span; signal?: AbortSignal },
+    opts?: {
+      onSessionId?: (id: string, transcriptPath?: string) => void;
+      span?: Span;
+      signal?: AbortSignal;
+      /** This turn's own budget (a durable step's `timeoutSeconds`); absent ⇒ the session's. */
+      timeoutSeconds?: number;
+    },
   ): Promise<ExecutionResult>;
   runCommand(
     spec: CommandSpec,
@@ -1407,7 +1413,13 @@ export async function withSandboxSession<T>(
             sandbox,
             prov,
             prompt,
-            { ...ctx, config, onSessionId: opts?.onSessionId ?? ctx.onSessionId, signal: opts?.signal ?? ctx.signal },
+            {
+              ...ctx,
+              config,
+              onSessionId: opts?.onSessionId ?? ctx.onSessionId,
+              signal: opts?.signal ?? ctx.signal,
+              agentTimeoutSeconds: opts?.timeoutSeconds ?? ctx.agentTimeoutSeconds,
+            },
             { span: opts?.span },
           ),
         runCommand: (spec, config, opts) =>
