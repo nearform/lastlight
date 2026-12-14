@@ -316,6 +316,30 @@ src/
                         OpenWorkflow over StateDb's client and its `ow_*`
                         tables behind the `DurableStep` port. The only
                         place in core that may import `openworkflow*`.
+    durable/            The runtime over it (dormant): runtime.ts
+                        (`DurableRuntime`: register definitions, start a
+                        run keyed on its workflow_runs id, options frozen
+                        at start), services.ts (core's WorkflowServices per
+                        run), git-access.ts, sessions.ts, prompts.ts
+                        (prompt snapshots in the BlobStore), projection.ts
+                        (the executions rows), middleware.ts (redaction +
+                        the blob codec), checkpoint.ts (workspace
+                        checkpoints + manifest, decision 17), workspace.ts
+                        (rebuild before a turn via the orchestrator's
+                        afterProvision hook; checkpoint at session end),
+                        telemetry.ts (run span recorded on the row, a
+                        step span per executed step parented on it),
+                        bridge.ts (run lifecycle: queue, admission's
+                        durable branch, approvals, capacity parks, the
+                        row following the engine, cancel; its sweep:
+                        reconciler, gate timeout, retention),
+                        retired-versions.ts (fail runs of unregistered
+                        workflow versions, before the worker starts),
+                        notify.ts (a run's messages, from its row),
+                        boot.ts (`bootDurable`: all of the above built
+                        when `durable.enabled`; startServer's wiring:
+                        dispatch's durable branch, admission, the
+                        approval responders, worker start/stop).
     handlers/           App-registered phase types, injected on
                         `EnginePorts.handlers` so the runtime-agnostic
                         engine needs no knowledge of GitHub or sandboxes:
@@ -340,6 +364,10 @@ src/
                         (`provision` / `stageSkills` / `runAgent` / `runCommand`
                         / `dispose`). The orchestrator (engine/executors) drives
                         them. See CONTEXT.md → "Sandbox execution".
+    abort.ts            Stopping a turn or command early (#435): the
+                        `signal` each adapter wires into its own timeout's
+                        kill path, `SandboxAbortedError`, exit 130. Only the
+                        durable runtime sets a signal.
     docker.ts           Docker container driver (`docker run` / `exec`) the
                         DockerSandbox adapter wraps.
     smol.ts             smolvm micro-VM driver the SmolSandbox adapter wraps.

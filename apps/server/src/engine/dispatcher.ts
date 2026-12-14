@@ -5,7 +5,8 @@ import type { SessionManager } from "../connectors/index.js";
 // value import that would drag every connector (Slack, the GitHub webhook)
 // into the dispatcher's module graph.
 import { withThreadTranscript } from "../connectors/messaging/thread-transcript.js";
-import { foreignEngineMessage, isOwnedRun, type StateDb } from "../state/db.js";
+import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb } from "../state/db.js";
+import type { DurableResponder } from "../workflows/durable/boot.js";
 import { qualifyRepo } from "../state/repo-ref.js";
 import type { GitHubClient } from "./github/github.js";
 import type { ChatResult } from "./chat/chat.js";
@@ -110,6 +111,12 @@ export interface DispatchDeps {
     approvalId: string,
     sender: string,
   ) => Promise<"resumed" | "queued" | "inactive" | "already-resolved">;
+  /**
+   * The durable runtime's decision path (#435): a gate on a run of this engine
+   * is decided through it (recorded, and the parked run re-queued with the
+   * decision as its wake) instead of the YAML resume. Absent: off.
+   */
+  durable?: DurableResponder;
   sessionManager: SessionManager;
   runChat: RunChatFn;
   route?: (envelope: EventEnvelope, deps: RouterDeps) => Promise<Route>;
@@ -1034,6 +1041,16 @@ async function handleExploreReply(
     eventLog.warn("explore-reply: no pending reply gate", { workflowRunId });
     return handled;
   }
+  if (deps.durable && run.engine === deps.durable.engine) {
+    // A durable run receives the reply as its wake's payload; no scratch Q&A.
+    try {
+      await deps.durable.reply(pending.id, replyText, sender);
+    } catch (err) {
+      if (!(err instanceof ApprovalNotPendingError)) throw err;
+      eventLog.warn("explore-reply: reply gate already resolved", { pendingId: pending.id });
+    }
+    return handled;
+  }
   // Append the QA entry to scratch.socratic.qa. The runner reads this via
   // {{scratch.socratic.qa}} on the next iteration. The bot's last question
   // lives on the execution row that produced it — resolve
@@ -1135,7 +1152,22 @@ async function handleApprovalResponse(
     return handled;
   }
 
-  if (decision === "approved") {
+  if (gatedRun && deps.durable && gatedRun.engine === deps.durable.engine) {
+    // A durable run decides what a rejection means, so both go to its engine.
+    try {
+      const { requeued } = await deps.durable.decide(approval.id, decision === "approved", sender, reason);
+      const verb = decision === "approved" ? "Approved" : "Rejected";
+      await envelope.reply(
+        requeued
+          ? `${verb} by ${sender}. \`${gatedRun.workflowName}\` will continue when a run slot frees.`
+          : `${verb} by ${sender}. Decision recorded for \`${gatedRun.workflowName}\`.`,
+      );
+    } catch (err) {
+      if (!(err instanceof ApprovalNotPendingError)) throw err;
+      await envelope.reply("This approval gate was already resolved by another response.");
+      return handled;
+    }
+  } else if (decision === "approved") {
     // Re-trigger the workflow — resume logic picks up from DB state.
     const workflowRun = await deps.db.runs.getRun(approval.workflowRunId);
     if (workflowRun && !deps.github) {

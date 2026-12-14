@@ -100,6 +100,8 @@ import { drainFeedbackExport } from "./engine/feedback/ingest.js";
 import type { RunnerCallbacks } from "./workflows/runner.js";
 import { resumeOrphanedWorkflows, resumeSimpleRun, type ResumeOptions } from "./workflows/resume.js";
 import { createAdmissionController, type AdmissionController } from "./workflows/admission.js";
+import { bootDurable, type DurableBoot } from "./workflows/durable/boot.js";
+import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { EventEnvelope } from "./connectors/types.js";
 import { logger } from "./logging/logger.js";
 import { indexTranscripts } from "./admin/transcript-index.js";
@@ -177,6 +179,12 @@ export interface StartServerOptions {
    * production sets them, and none of them loosens a validation: each one
    * redirects an external dependency the harness has a fake for.
    */
+  /**
+   * Durable workflows (#435) to register when `durable.enabled` is set. Phase 1
+   * ships none built in; this is where they are handed in until then (the e2e
+   * harness passes its fixtures). Ignored when the runtime is off.
+   */
+  durableWorkflows?: readonly WorkflowDefinition[];
   testing?: {
     /**
      * Point every GitHub client at this REST base URL — the App-authed harness
@@ -548,6 +556,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // resumeOpts. dispatchWorkflow closures run long after boot, so assignment
   // before first use is safe. Mirrors the cron/notifier late-bound patterns.
   let admissionController: AdmissionController;
+  // Late-bound like the controller: dispatchWorkflow closes over it.
+  let durable: DurableBoot | undefined;
 
   /**
    * Dispatch a workflow by name. Used by webhook events, cron jobs, and the
@@ -617,6 +627,48 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     if (!(await db.isWorkflowEnabled(workflowName))) {
       log.info("Skipped — disabled in admin dashboard", { workflowName, repo: repoStr });
       return { success: true };
+    }
+
+    // A registered durable workflow (#435) is queued as a durable run; admission
+    // starts it. Only reachable with `durable.enabled` AND a definition of this
+    // name registered, so every YAML workflow keeps the path below. Its own
+    // gates (PR lock, repo layer) are Phase 2, with the first built-in.
+    if (durable?.handles(workflowName)) {
+      const issueNumber = typeof context.issueNumber === "number" ? context.issueNumber : undefined;
+      const triggerId =
+        slackTriggerId ??
+        (typeof context.triggerId === "string" ? context.triggerId : `${owner}/${repo}${issueNumber ? `#${issueNumber}` : ""}`);
+      const id = randomUUID();
+      // One workspace per run (the YAML engine's per-run taskId shape), named in
+      // the vars the steps read and on the row the cancel route reads.
+      const taskId =
+        typeof context.taskId === "string"
+          ? context.taskId
+          : `${repo || "slack"}-${issueNumber ?? "run"}-${workflowName}-${id.slice(0, 8)}`;
+      try {
+        await durable.enqueue({
+          id,
+          workflow: workflowName,
+          triggerId,
+          owner: owner || undefined,
+          repo: repo || undefined,
+          issueNumber,
+          // `owner` + BARE `repo`, as a step's git access reads them.
+          vars: JSON.parse(JSON.stringify({ ...context, owner, repo, taskId })) as Record<string, never>,
+          context: {
+            taskId,
+            ...(context.channelId ? { channelId: context.channelId } : {}),
+            ...(context.threadId ? { threadId: context.threadId } : {}),
+            ...(context.sender ? { sender: context.sender } : {}),
+            ...(context.issueTitle ? { issueTitle: context.issueTitle } : {}),
+          },
+        });
+      } catch (err) {
+        log.warn("durable enqueue refused", { workflowName, err });
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+      await onRunStart?.(id);
+      return { success: true, queued: true };
     }
 
     // Per-repository config layer (issue #180). Resolved at the SAME choke
@@ -1597,6 +1649,21 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     sessionManager,
   };
 
+  // The durable-workflow runtime (#435), only when enabled. Built before the
+  // admission controller, which takes its `durable` branch; see boot.ts for
+  // the order the rest of boot keeps.
+  durable = config.durable.enabled
+    ? bootDurable({
+        db,
+        config: config.durable,
+        executorConfig: resumeOpts.config,
+        blobs: blobStore,
+        definitions: opts.durableWorkflows ?? [],
+        transport: { github, slackConnector, db, sessionManager, feedbackEnabled: false },
+        publicUrl: config.publicUrl,
+      })
+    : undefined;
+
   // Construct the admission controller now that resumeOpts is ready.
   // `admissionController` was declared (let) above dispatchWorkflow so the
   // closure can reference it; we assign here, after resumeOpts.
@@ -1606,12 +1673,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     maxWorkflows: config.concurrency.maxWorkflows,
     maxQueueWaitMs: config.concurrency.maxQueueWaitMs,
     backpressureMode: config.sandbox === "kubernetes",
+    ...(durable ? { durable: durable.admission } : {}),
   });
+  durable?.setAdmitNext(() => admissionController.admitNext());
 
   // Mount admin dashboard on the shared HTTP server (always available).
   {
     const adminLog = logger("admin");
     mountAdmin(app, db, {
+      ...(durable ? { durable: durable.responder } : {}),
       cronScheduler: cron,
       triggerCron: cronRunner,
       // "Run now" for a host-side cron. Resolved against the SAME registry the
@@ -1694,6 +1764,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           adminLog.warn("Cannot retry: not in a retryable status", {
             runId: workflowRun.id,
             status: workflowRun.status,
+          });
+          return;
+        }
+        if (workflowRun.engine != null) {
+          // A durable run (#435) is keyed on its row id, so restarting the row
+          // would re-find the ended engine run. Durable retry is a later phase.
+          adminLog.warn("Cannot retry: retry of a durable-engine run is not supported yet", {
+            runId: workflowRun.id,
+            engine: workflowRun.engine,
           });
           return;
         }
@@ -1850,6 +1929,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     db,
     github,
     dispatchWorkflow,
+    ...(durable ? { durable: durable.responder } : {}),
     // Resolve an approved gate and admit its run under the concurrency cap:
     // resume now (under cap), queue for admission (at cap), or inactive
     // (cancelled while the approval sat pending). Full-context resume, so a
@@ -2120,6 +2200,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // human approval and are resumed via the dashboard / GitHub comment flow.
   resumeOrphanedWorkflows(resumeOpts).catch((err) => mainLog.error("Resume sweep failed", { err }));
 
+  // The durable runtime's retired-version sweep, then its worker — before
+  // admission starts promoting rows (boot.ts).
+  if (durable) await durable.start();
+
   // Start the periodic admission sweeper. Also admits any queued runs that
   // were persisted before the harness restarted (e.g. a queued run survived
   // a crash; the sweeper picks it up on the first tick).
@@ -2139,6 +2223,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     mainLog.info("Shutting down");
     cron.stopAll();
     admissionController.stop();
+    await durable?.stop();
     await registry.stopAll();
     // The shared HTTP server is owned here now (no longer by the webhook
     // connector's stop()), so close it explicitly.

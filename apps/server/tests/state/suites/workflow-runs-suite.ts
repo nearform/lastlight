@@ -21,6 +21,8 @@ import {
   ForeignEngineRunError,
   WorkflowRunStore,
   isOwnedRun,
+  registerRunEngine,
+  resetRunEnginesForTest,
 } from "#src/state/workflow-run-store.js";
 import type { MakeDb, SuiteOpts } from "../store-suite.js";
 
@@ -1905,6 +1907,59 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect(run.enqueuedAt).toBeTypeOf("string");
         // Already queued → no-op.
         expect(await db.runs.requeueForAdmit(id)).toBe(0);
+      });
+
+      it("listPurgeable / markDurablePurged: old terminal runs with engine history, once (retention)", async () => {
+        registerRunEngine("durable");
+        try {
+          const old = "2024-01-01T00:00:00.000Z";
+          const mk = async (status: "succeeded" | "failed" | "running", finishedAt?: string, engine: string | null = "durable") => {
+            const id = await makeRun({ status, ...(engine ? { engine } : {}) });
+            if (engine === "durable") await db.runs.setDurableRunId(id, `ow-${id}`, "openworkflow@test");
+            if (finishedAt) await db.runs.finishRun(id, status === "running" ? "failed" : status);
+            if (finishedAt) {
+              await runSql(db.client, sql`UPDATE workflow_runs SET finished_at = ${finishedAt} WHERE id = ${id}`);
+            }
+            return id;
+          };
+          const purgeable = await mk("succeeded", old);
+          const failedOld = await mk("failed", old);
+          await mk("succeeded", new Date().toISOString()); // too recent
+          await mk("running"); // live
+          await mk("succeeded", old, null); // YAML row
+          const cutoff = "2025-01-01T00:00:00.000Z";
+          expect((await db.runs.listPurgeable("durable", cutoff)).map((r) => r.id).sort()).toEqual([purgeable, failedOld].sort());
+          expect(await db.runs.markDurablePurged(purgeable)).toBe(1);
+          expect((await db.runs.getRun(purgeable))!.durableRunId).toBeUndefined();
+          expect((await db.runs.listPurgeable("durable", cutoff)).map((r) => r.id)).toEqual([failedOld]);
+        } finally {
+          resetRunEnginesForTest();
+        }
+      });
+
+      it("markDurablePurged refuses a live run", async () => {
+        registerRunEngine("durable");
+        try {
+          const id = await makeRun({ status: "running", engine: "durable" });
+          await db.runs.setDurableRunId(id, "ow-live", "openworkflow@test");
+          expect(await db.runs.markDurablePurged(id)).toBe(0);
+          expect((await db.runs.getRun(id))!.durableRunId).toBe("ow-live");
+        } finally {
+          resetRunEnginesForTest();
+        }
+      });
+
+      it("requeueForAdmit sets the admit wake in the same statement", async () => {
+        const id = await makeRun({ status: "running" });
+        const admit = { signal: "lastlight:admit:r:capacity" };
+        expect(await db.runs.requeueForAdmit(id, { wake: admit })).toBe(1);
+        const run = (await db.runs.getRun(id))!;
+        expect(run.status).toBe("queued");
+        expect(run.wakeSignal).toBe(admit.signal);
+        // A refused flip (not running) writes no wake either.
+        const other = await makeRun({ status: "paused" });
+        expect(await db.runs.requeueForAdmit(other, { wake: admit })).toBe(0);
+        expect((await db.runs.getRun(other))!.wakeSignal).toBeUndefined();
       });
 
       it("a plain requeue keeps the wait and the priority; admitRun resets both", async () => {

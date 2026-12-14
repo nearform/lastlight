@@ -5,6 +5,7 @@ import { existsSync, readdirSync } from "fs";
 import { join, resolve } from "path";
 import { randomUUID } from "crypto";
 import { logger } from "../logging/logger.js";
+import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
 
 const execFileAsync = promisify(execFileCb);
 const log = logger("smol");
@@ -253,10 +254,13 @@ export class SmolSandbox {
       webSearchProvider?: "tavily" | "brave" | "exa";
       skillDirs?: string[];
       onLine?: (line: string) => void;
+      /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
+      signal?: AbortSignal;
     },
   ): Promise<void> {
     const info = this.machines.get(taskId);
     if (!info) throw new Error(`No smol machine for task ${taskId}`);
+    if (opts.signal?.aborted) throw new SandboxAbortedError("smol agent", opts.signal.reason);
 
     const model = opts?.model || "anthropic/claude-sonnet-5-5";
     const timeout = requirePositiveSeconds(opts.timeoutSeconds, "timeoutSeconds");
@@ -340,6 +344,11 @@ export class SmolSandbox {
         child.kill("SIGKILL");
         reject(new Error(`Smol agent timed out after ${timeout}s`));
       }, timeout * 1000);
+      const detachAbort = whenAborted(opts.signal, () => {
+        clearTimeout(timer);
+        child.kill("SIGKILL");
+        reject(new SandboxAbortedError("smol agent", opts.signal?.reason));
+      });
 
       child.stdout.setEncoding("utf-8");
       child.stdout.on("data", (chunk: string) => {
@@ -363,11 +372,13 @@ export class SmolSandbox {
 
       child.on("error", (err) => {
         clearTimeout(timer);
+        detachAbort();
         reject(new Error(`Smol agent spawn failed: ${err.message}`));
       });
 
       child.on("close", (code) => {
         clearTimeout(timer);
+        detachAbort();
         if (buf.length > 0 && opts?.onLine) {
           try { opts.onLine(buf); } catch { /* ignore */ }
         }
@@ -392,6 +403,8 @@ export class SmolSandbox {
       sandboxEnv?: Record<string, string>;
       timeoutSeconds: number;
       onLine?: (line: string) => void;
+      /** Kills the command like its timeout does; it then exits `ABORTED_EXIT_CODE`. */
+      signal?: AbortSignal;
     },
   ): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }> {
     const info = this.machines.get(taskId);
@@ -426,11 +439,16 @@ export class SmolSandbox {
       let stderrTail = "";
       let buf = "";
       let timedOut = false;
+      let aborted = false;
 
       const timer = setTimeout(() => {
         timedOut = true;
         child.kill("SIGKILL");
       }, timeout * 1000);
+      const detachAbort = whenAborted(opts.signal, () => {
+        aborted = true;
+        child.kill("SIGKILL");
+      });
 
       child.stdout.setEncoding("utf-8");
       child.stdout.on("data", (chunk: string) => {
@@ -456,16 +474,18 @@ export class SmolSandbox {
 
       child.on("error", (err) => {
         clearTimeout(timer);
+        detachAbort();
         reject(new Error(`Smol command spawn failed: ${err.message}`));
       });
 
       child.on("close", (code) => {
         clearTimeout(timer);
+        detachAbort();
         if (buf.length > 0 && opts?.onLine) {
           try { opts.onLine(buf); } catch { /* ignore */ }
         }
         resolvePromise({
-          exitCode: timedOut ? 124 : (code ?? 1),
+          exitCode: aborted ? ABORTED_EXIT_CODE : timedOut ? 124 : (code ?? 1),
           stdout: stdoutTail,
           stderr: stderrTail,
           timedOut,

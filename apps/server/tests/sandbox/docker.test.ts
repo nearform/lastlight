@@ -395,3 +395,54 @@ describe("DockerSandbox.claudeCodePort", () => {
     expect(fakeChild.kill).toHaveBeenCalled();
   });
 });
+
+describe("DockerSandbox — abort signal (#435)", () => {
+  const RUN = { timeoutSeconds: 5, gateTimeoutSeconds: 900 };
+  let manager: DockerSandbox;
+  let fakeChild: ReturnType<typeof makeFakeChild>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fakeChild = makeFakeChild();
+    mockSpawn.mockReturnValue(fakeChild as unknown as ReturnType<typeof spawn>);
+    manager = new DockerSandbox({ imageName: "test-image", env: {} });
+    (manager as unknown as { activeContainers: Map<string, unknown> }).activeContainers.set("task-001", {
+      containerId: "abc123",
+      containerName: "test-container",
+      worktreePath: "/tmp/work",
+    });
+  });
+
+  it("kills the agent's exec and rejects with SandboxAbortedError when the signal aborts", async () => {
+    const controller = new AbortController();
+    const p = manager.runAgent("task-001", "go", { ...RUN, signal: controller.signal });
+    controller.abort(new Error("run cancelled"));
+    await expect(p).rejects.toThrow(/sandbox agent aborted: run cancelled/);
+    expect(fakeChild.kill).toHaveBeenCalledWith("SIGKILL");
+  });
+
+  it("never spawns an agent whose signal has already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(manager.runAgent("task-001", "go", { ...RUN, signal: controller.signal })).rejects.toThrow(/aborted/);
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it("kills a command on abort and reports exit 130", async () => {
+    const controller = new AbortController();
+    const p = manager.runCommand("task-001", "sleep 30", { timeoutSeconds: 60, signal: controller.signal });
+    controller.abort();
+    expect(fakeChild.kill).toHaveBeenCalledWith("SIGKILL");
+    fakeChild.emit("close", null);
+    await expect(p).resolves.toMatchObject({ exitCode: 130, timedOut: false });
+  });
+
+  it("detaches from the signal once the agent finishes on its own", async () => {
+    const controller = new AbortController();
+    const p = manager.runAgent("task-001", "go", { ...RUN, signal: controller.signal });
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await p;
+    controller.abort();
+    expect(fakeChild.kill).not.toHaveBeenCalled();
+  });
+});

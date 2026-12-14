@@ -126,6 +126,14 @@ export interface AgentRunOpts {
    * command's process group when it fires. The YAML engine never sets it.
    */
   signal?: AbortSignal;
+  /**
+   * Called once the workspace is provisioned, before anything runs in it, with
+   * the checkout's path as the harness sees it (#435: the durable runtime
+   * rebuilds a lost workspace from its checkpoint here). A rejection fails the
+   * call as a provision failure would. On `kubernetes` the path is in-pod and
+   * not readable from the harness. The YAML engine never sets it.
+   */
+  afterProvision?: (workspace: { hostAgentCwd: string; backend: string }) => Promise<void>;
 }
 
 /**

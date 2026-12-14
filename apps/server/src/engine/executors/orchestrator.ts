@@ -20,6 +20,7 @@ import {
   type SandboxFactory,
 } from "../../sandbox/sandbox.js";
 import { SANDBOX_IMAGE_QA } from "../../sandbox/index.js";
+import { SandboxAbortedError } from "../../sandbox/abort.js";
 import { defaultAllowlist, mergeAllowlist } from "../../sandbox/egress-allowlist.js";
 import { providerEndpointOverrides } from "../../config/provider-registry.js";
 import { COMMAND_POLICY_ENV } from "agentic-pi/dist/command-policy.js";
@@ -97,6 +98,9 @@ const log = logger("executor");
  */
 
 /** Shared run context threaded into the orchestrator by the executors. */
+/** Run once the workspace exists, before any turn (see `AgentRunOpts.afterProvision`). */
+export type AfterProvision = (workspace: { hostAgentCwd: string; backend: string }) => Promise<void>;
+
 export interface SandboxRunContext {
   config: ExecutorConfig;
   taskId: string;
@@ -131,6 +135,16 @@ export interface SandboxRunContext {
    * claude-code phase): Last Light publishes such a phase's notes with it.
    */
   hostGitToken?: string;
+  /**
+   * Stops this turn or command early — a cancelled durable run or a timed-out
+   * step (#435). Passed to the adapter (`sandbox/abort.ts`); an aborted agent
+   * turn returns `stopReason: "aborted"`. Never set by the YAML engine.
+   * A `claude-code` turn does not observe it yet: it stops at its own timeout
+   * or when the sandbox is disposed.
+   */
+  signal?: AbortSignal;
+  /** {@link AgentRunOpts.afterProvision}: run once the workspace exists, before any turn. */
+  afterProvision?: AfterProvision;
 }
 
 /**
@@ -252,9 +266,12 @@ export async function withSandbox<T>(
     otel: ctx.config.otel,
   });
   if (ctx.backend === "docker") ensureClaudeCodeStateDir(ctx.stateDir);
+  // Nothing is provisioned for work that is already cancelled.
+  if (ctx.signal?.aborted) throw new SandboxAbortedError("sandbox", ctx.signal.reason);
   let provisioned: ProvisionResult | undefined;
   try {
     provisioned = await sandbox.provision(ctx.prePopulate);
+    await ctx.afterProvision?.({ hostAgentCwd: provisioned.hostAgentCwd, backend: ctx.backend });
     return await fn(sandbox, provisioned);
   } finally {
     if (provisioned) await sandbox.dispose();
@@ -563,6 +580,7 @@ export async function runAgentIn(
           timeoutSeconds: ctx.agentTimeoutSeconds ?? getSandboxTimeouts().agentTimeoutSeconds,
           gateTimeoutSeconds: gateTimeoutFor(config),
           commandPolicy: config.commandPolicy,
+          signal: ctx.signal,
         },
         onEvent,
       );
@@ -575,7 +593,9 @@ export async function runAgentIn(
       const durationMs = Date.now() - startTime;
       // A k8s ResourceQuota rejection is backpressure, not a sandbox failure:
       // a distinct stop reason lets the runner requeue the run (spec/09-sandbox.md (Concurrency)).
-      const stopReason = err instanceof QuotaExceededError ? "error_quota" : "error_sandbox";
+      // An abort is the caller stopping the turn, not the sandbox failing.
+      const aborted = ctx.signal?.aborted === true;
+      const stopReason = aborted ? "aborted" : err instanceof QuotaExceededError ? "error_quota" : "error_sandbox";
       const tags = {
         "sandbox.backend": ctx.backend,
         model,
@@ -586,7 +606,7 @@ export async function runAgentIn(
       };
       // A quota rejection is backpressure, not an error — don't pollute the
       // error telemetry with it (the run requeues; see the outer .catch).
-      if (!(err instanceof QuotaExceededError)) recordError("agent", redactedError(err, msg), tags);
+      if (!aborted && !(err instanceof QuotaExceededError)) recordError("agent", redactedError(err, msg), tags);
       recordExecutionMetrics("agent", { ...tags, durationMs });
       tree.end();
       const synthesizedId = await shim
@@ -1081,6 +1101,11 @@ async function withWorkspaceArtifacts<T>(
  */
 function quotaAsResult(startTime: number) {
   return (err: unknown): ExecutionResult => {
+    // Aborted after the executor's own check but before provisioning
+    // (`withSandbox` refuses to provision): the same result as any abort.
+    if (err instanceof SandboxAbortedError) {
+      return { success: false, output: "", turns: 0, error: err.message, durationMs: Date.now() - startTime, stopReason: "aborted" };
+    }
     if (err instanceof QuotaExceededError) {
       return {
         success: false,
@@ -1285,6 +1310,7 @@ export async function runCommandIn(
         cwd: prov.agentCwd,
         sandboxEnv,
         timeoutSeconds,
+        signal: ctx.signal,
       });
       // Masked before the transcript, the result and any downstream phase that
       // reads this output see it.
@@ -1344,12 +1370,18 @@ export interface SandboxSession {
   runAgent(
     prompt: string,
     config: ExecutorConfig,
-    opts?: { onSessionId?: (id: string, transcriptPath?: string) => void; span?: Span },
+    opts?: {
+      onSessionId?: (id: string, transcriptPath?: string) => void;
+      span?: Span;
+      signal?: AbortSignal;
+      /** This turn's own budget (a durable step's `timeoutSeconds`); absent ⇒ the session's. */
+      timeoutSeconds?: number;
+    },
   ): Promise<ExecutionResult>;
   runCommand(
     spec: CommandSpec,
     config: ExecutorConfig,
-    opts?: CommandRunOpts & { onSessionId?: (id: string, transcriptPath?: string) => void },
+    opts?: CommandRunOpts & { onSessionId?: (id: string, transcriptPath?: string) => void; signal?: AbortSignal },
   ): Promise<ExecutionResult>;
   /**
    * The shared sandbox's cumulative CPU / memory so far. On docker every turn
@@ -1387,7 +1419,13 @@ export async function withSandboxSession<T>(
             sandbox,
             prov,
             prompt,
-            { ...ctx, config, onSessionId: opts?.onSessionId ?? ctx.onSessionId },
+            {
+              ...ctx,
+              config,
+              onSessionId: opts?.onSessionId ?? ctx.onSessionId,
+              signal: opts?.signal ?? ctx.signal,
+              agentTimeoutSeconds: opts?.timeoutSeconds ?? ctx.agentTimeoutSeconds,
+            },
             { span: opts?.span },
           ),
         runCommand: (spec, config, opts) =>
@@ -1395,7 +1433,7 @@ export async function withSandboxSession<T>(
             sandbox,
             prov,
             spec,
-            { ...ctx, config, onSessionId: opts?.onSessionId ?? ctx.onSessionId },
+            { ...ctx, config, onSessionId: opts?.onSessionId ?? ctx.onSessionId, signal: opts?.signal ?? ctx.signal },
             {
               timeoutSeconds: opts?.timeoutSeconds,
               sandboxEnv: opts?.sandboxEnv,

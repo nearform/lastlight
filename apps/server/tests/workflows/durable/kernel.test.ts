@@ -184,6 +184,24 @@ describe("ctx.bash and ctx.step", () => {
     expect(calls).toBe(3);
   });
 
+  it("a deployment's services.retry replaces the kind's default cap, and a per-call policy still wins", async () => {
+    let calls = 0;
+    const throwing = async () => {
+      calls++;
+      throw new Error("502 from GitHub");
+    };
+    const deployment = { services: { retry: { step: { maximumAttempts: 5, initialInterval: "1ms" } } } };
+    expect((await harness(async (ctx) => void (await ctx.step("github", throwing)), deployment).run()).status).toBe("failed");
+    expect(calls).toBe(5);
+
+    calls = 0;
+    await harness(
+      async (ctx) => void (await ctx.step("github", throwing, { retry: { maximumAttempts: 2 } })),
+      deployment,
+    ).run();
+    expect(calls).toBe(2);
+  });
+
   it("a per-call retry policy overrides the kind's default", async () => {
     let calls = 0;
     const t = harness(async (ctx) => {

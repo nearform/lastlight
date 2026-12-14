@@ -68,6 +68,30 @@ re-exported through `src/engine/github/profiles.ts`) carries:
 `stopReason`, and — where the backend can measure it — the sandbox's
 `cpuSeconds` / `peakMemoryBytes` / `memoryLimitBytes` (see "Resource usage").
 
+### Stopping a turn early (`signal`)
+
+`executeAgent` and `executeCommand` take an optional `signal: AbortSignal`
+(and so does each turn of a `withAgentSession` session). The durable workflow
+runtime (#435) sets it from the step's abort signal, which fires when the run
+is cancelled or the step times out. The YAML engine never sets it.
+
+- **Already aborted:** nothing runs. No token is minted and no sandbox is
+  provisioned. The result is `success: false`, `stopReason: "aborted"`.
+- **Aborted mid-turn:** the adapter stops the work through the same kill path
+  its own timeout uses (`src/sandbox/abort.ts`). An agent turn returns
+  `stopReason: "aborted"` and records no error telemetry. A command exits
+  `130`. The sandbox is still disposed as usual, and a shared session stays
+  usable for its next turn.
+
+| Backend | What an abort does |
+|---|---|
+| `docker`, `smol` | Kills the `exec` client. As with a timeout, a process it started inside the container runs until the container is disposed (the end of the bracket, or the session's close). |
+| `kubernetes` | Deletes the turn's pod (the pod is the turn). An aborted command skips the exit-status poll. |
+| `gondolin`, `none` | Aborts the agentic-pi session (`run({ signal })`). The running tool call is killed and no further model turn starts. A host command's process group is killed. |
+
+A `claude-code` turn does not observe the signal yet. It stops at its own
+timeout, or when the sandbox is disposed.
+
 ## Backends
 
 Five backends, all behind the **Sandbox port** (`src/sandbox/sandbox.ts`):

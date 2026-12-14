@@ -38,6 +38,8 @@ interface LastLightConfig {
       | { adapter: "s3"; bucket: string; region?: string; endpoint?: string;
           prefix?: string; forcePathStyle: boolean }; // credentials are env-only
     retentionDays: number;                //   whole days ≥ 1; default 90
+    gateTimeoutHours: number | null;      //   > 0, or null = durable gates never expire (default)
+    enabled: boolean;                     //   boot the durable-workflow runtime; default false
   };
   overlayDir?: string;                    // resolved $LASTLIGHT_OVERLAY_DIR, if set
   builtInRoot: string;                    // packaged asset root (parent of config/default.yaml)
@@ -1107,6 +1109,8 @@ cache). The sandbox `ArtifactBackend` sits on the same port.
 | `durable.blobStore.s3.bucket` | required for `s3` | — |
 | `durable.blobStore.s3.region` / `.endpoint` / `.prefix` / `.forcePathStyle` | region (`auto` for R2); non-AWS endpoint (no credentials in the URL — refused); key prefix to share a bucket; path-style addressing (MinIO) | unset / unset / unset / `false` |
 | `durable.retentionDays` | how long a terminal run's durable history and `runs/` blobs are kept (whole days ≥ 1) | `90` |
+| `durable.enabled` | boot the durable-workflow runtime (#435): the engine worker, admission's durable branch, the bridge's sweeps, and the approval responders' durable path. Off until the cut-over; with no durable workflow registered it runs an idle worker and nothing else | `false` |
+| `durable.gateTimeoutHours` | a durable approval gate still pending this long is rejected through the decision path (the workflow sees `approved: false`, responder `lastlight`); `null` = never, as for YAML gates | `null` |
 
 | Env var | Purpose |
 |---|---|

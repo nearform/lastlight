@@ -13,3 +13,4 @@ export {
   type EngineWorkflowFn,
   type OpenWorkflowEngineOptions,
 } from "./openworkflow-engine.js";
+export { engineVersion } from "./version.js";

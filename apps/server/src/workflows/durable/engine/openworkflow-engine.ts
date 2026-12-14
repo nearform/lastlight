@@ -33,7 +33,8 @@
  */
 
 import { OpenWorkflow, type RetryPolicy as OwRetryPolicy } from "openworkflow";
-import type { Backend, StepAttempt, WorkflowRun } from "openworkflow/backend";
+import { DEFAULT_NAMESPACE_ID, type Backend, type StepAttempt, type WorkflowRun } from "openworkflow/backend";
+import { and, eq } from "drizzle-orm";
 import {
   BackendDrizzlePg,
   BackendDrizzleSqlite,
@@ -209,11 +210,13 @@ export class OpenWorkflowEngine {
   private readonly active = new Map<string, Set<AbortController>>();
   private worker?: Worker;
   private cancelWatch?: ReturnType<typeof setInterval>;
+  private readonly db: StateDb;
 
   constructor(
     db: StateDb,
     private readonly opts: OpenWorkflowEngineOptions = {},
   ) {
+    this.db = db;
     this.owLog = owLogger(opts.log ?? logger("durable-engine"));
     const t = tablesOf(db.client);
     const tables = {
@@ -303,6 +306,49 @@ export class OpenWorkflowEngine {
       ...(status === "completed" ? { output: run.output as Json } : {}),
       ...(run.error ? { error: run.error.message } : {}),
     };
+  }
+
+  /**
+   * Delete a TERMINAL run's whole engine history: its signals, step attempts
+   * and run row (decision 19, retention). Refuses a run that is not terminal,
+   * so it can never pull state out from under a live execution. Returns
+   * whether there was anything to delete.
+   */
+  async purge(runId: string): Promise<boolean> {
+    const run = await this.backend.getWorkflowRun({ workflowRunId: runId });
+    if (!run) return false;
+    if (!["completed", "succeeded", "failed", "canceled"].includes(run.status)) {
+      throw new Error(`refusing to purge engine run ${runId}: status ${run.status} is not terminal`);
+    }
+    const t = tablesOf(this.db.client);
+    const ns = this.opts.namespaceId ?? DEFAULT_NAMESPACE_ID;
+    // Children first; the same client either dialect, one statement each.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the union client's delete() overloads don't unify
+    const client = this.db.client as any;
+    await client
+      .delete(t.owWorkflowSignals)
+      .where(and(eq(t.owWorkflowSignals.namespaceId, ns), eq(t.owWorkflowSignals.workflowRunId, runId)));
+    await client
+      .delete(t.owStepAttempts)
+      .where(and(eq(t.owStepAttempts.namespaceId, ns), eq(t.owStepAttempts.workflowRunId, runId)));
+    await client.delete(t.owWorkflowRuns).where(and(eq(t.owWorkflowRuns.namespaceId, ns), eq(t.owWorkflowRuns.id, runId)));
+    return true;
+  }
+
+  /**
+   * Every non-terminal run (pending, running, sleeping), with the
+   * `(name, version)` it was started under and its input. For the
+   * retired-version sweep.
+   */
+  async *activeRuns(): AsyncGenerator<{ id: string; workflowName: string; version: string | null; input: unknown }> {
+    for (const status of ["pending", "running", "sleeping"] as const) {
+      let after: string | undefined;
+      do {
+        const page = await this.backend.listWorkflowRuns({ status, limit: 100, ...(after ? { after } : {}) });
+        for (const r of page.data) yield { id: r.id, workflowName: r.workflowName, version: r.version, input: r.input };
+        after = page.pagination.next ?? undefined;
+      } while (after);
+    }
   }
 
   /** Every step attempt of a run, oldest first. */

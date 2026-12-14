@@ -6,7 +6,8 @@ import { streamSSE } from "hono/streaming";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { Slack, GitHub } from "arctic";
 import type { SessionSource, SessionMeta } from "./sessions.js";
-import { foreignEngineMessage, isOwnedRun, type StateDb, type WorkflowRun } from "../state/db.js";
+import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb, type WorkflowRun } from "../state/db.js";
+import type { DurableResponder } from "../workflows/durable/boot.js";
 import { tailJsonl } from "./tail.js";
 import {
   listRunningContainers,
@@ -342,6 +343,11 @@ export interface AdminConfig {
    * the retry endpoint reports 503.
    */
   retryWorkflow?: (workflowRun: WorkflowRun, sender: string) => Promise<void>;
+  /**
+   * The durable runtime's decision path (#435): a gate on a run of this engine
+   * is decided through it. Absent: the runtime is off.
+   */
+  durable?: DurableResponder;
   /**
    * Cron scheduler. When supplied, the admin Crons tab can list/toggle/edit
    * registered cron jobs. Optional so the admin routes still mount in
@@ -2133,6 +2139,7 @@ export function createAdminRoutes(
       return c.json({ error: `cannot retry a run with status '${run.status}'` }, 400);
     }
     if (!isOwnedRun(run)) return c.json({ error: foreignEngineMessage(run) }, 409);
+    if (run.engine != null) return c.json({ error: "retry of a durable-workflow run is not supported yet" }, 409);
     if (!config.retryWorkflow) {
       return c.json({ error: "retry not available (runner not wired)" }, 503);
     }
@@ -2986,7 +2993,23 @@ export function createAdminRoutes(
     // user, falling back to `admin` for password/anonymous sessions.
     const actor = actorFromContext(c) ?? "admin";
     let resume: "resumed" | "queued" | "inactive" | "unavailable" | "error" | undefined;
-    if (body.decision === "rejected") {
+    if (gatedRun && config.durable && gatedRun.engine === config.durable.engine) {
+      // A durable run decides what a rejection means: both go to its engine,
+      // and the run continues when admission gives it a slot.
+      try {
+        const { requeued } = await config.durable.decide(id, body.decision === "approved", actor, body.reason);
+        // Not re-queued: either the run has not parked yet (still `running`,
+        // and it picks the decision up before it parks), or it is over.
+        resume = requeued
+          ? "queued"
+          : (await db.runs.getRun(approval.workflowRunId))?.status === "running"
+            ? "resumed"
+            : "inactive";
+      } catch (err) {
+        if (err instanceof ApprovalNotPendingError) return c.json({ error: "already resolved" }, 409);
+        throw err;
+      }
+    } else if (body.decision === "rejected") {
       // One transaction: respond 'rejected' + fail the run.
       await db.runs.resolveGateAndFail(id, actor, body.reason);
     } else {

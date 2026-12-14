@@ -25,6 +25,8 @@ describe("normalizeDurableConfig", () => {
     expect(normalizeDurableConfig(undefined)).toEqual({
       blobStore: { adapter: "local", root: null },
       retentionDays: DEFAULT_RETENTION_DAYS,
+      gateTimeoutHours: null,
+      enabled: false,
     });
     expect(DEFAULT_RETENTION_DAYS).toBe(90);
   });
@@ -37,6 +39,8 @@ describe("normalizeDurableConfig", () => {
     expect(cfg).toEqual({
       blobStore: { adapter: "s3", bucket: "b", region: "auto", endpoint: "https://x.r2.cloudflarestorage.com", prefix: "ll/", forcePathStyle: false },
       retentionDays: 30,
+      gateTimeoutHours: null,
+      enabled: false,
     });
   });
 
@@ -49,8 +53,15 @@ describe("normalizeDurableConfig", () => {
     [{ blobStore: { adapter: "s3", s3: { bucket: "b", forcePathStyle: "yes" } } }, /forcePathStyle must be true or false/],
     [{ retentionDays: 0 }, /retentionDays/],
     [{ retentionDays: 1.5 }, /retentionDays/],
+    [{ gateTimeoutHours: 0 }, /gateTimeoutHours/],
+    [{ gateTimeoutHours: "72" }, /gateTimeoutHours/],
+    [{ enabled: "yes" }, /durable\.enabled/],
   ])("refuses %j", (raw, msg) => {
     expect(() => normalizeDurableConfig(raw)).toThrow(msg);
+  });
+
+  it("reads a gate timeout in hours", () => {
+    expect(normalizeDurableConfig({ gateTimeoutHours: 72 }).gateTimeoutHours).toBe(72);
   });
 
   it("builds the configured adapter", () => {
@@ -92,7 +103,7 @@ describe("durable: through loadConfig", () => {
 
   it("ships the defaults", () => {
     vi.stubEnv("LASTLIGHT_OVERLAY_DIR", "");
-    expect(loadConfig().durable).toEqual({ blobStore: { adapter: "local", root: null }, retentionDays: 90 });
+    expect(loadConfig().durable).toEqual({ blobStore: { adapter: "local", root: null }, retentionDays: 90, gateTimeoutHours: null, enabled: false });
   });
 
   it("an overlay selects s3, and a malformed block fails the load", () => {
