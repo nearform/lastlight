@@ -806,10 +806,11 @@ async function handleExploreReply(
   const prevScratch = (run.scratch || {}) as Record<string, unknown>;
   const prevSocratic = (prevScratch.socratic || {}) as Record<string, unknown>;
   const qaList = Array.isArray(prevSocratic.qa) ? [...(prevSocratic.qa as unknown[])] : [];
-  const lastQuestion =
-    (prevSocratic.lastOutputExecutionId
-      ? deps.db.executions.getExecutionOutput(prevSocratic.lastOutputExecutionId as string) ?? ""
-      : (prevSocratic.lastOutput as string | undefined) ?? "");
+  // Awaited: the store is async, and an un-awaited read recorded the question
+  // as a Promise, which the prompt's `{{scratch.socratic.qa}}` rendered as `{}`.
+  const lastQuestion = prevSocratic.lastOutputExecutionId
+    ? ((await deps.db.executions.getExecutionOutput(prevSocratic.lastOutputExecutionId as string)) ?? "")
+    : ((prevSocratic.lastOutput as string | undefined) ?? "");
   qaList.push({
     question: lastQuestion,
     answer: replyText,

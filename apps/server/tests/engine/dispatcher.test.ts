@@ -630,6 +630,32 @@ describe('dispatch — explore-reply handler', () => {
       expect.objectContaining({ triggerId: 'slack:team:chan:thread', channelId: 'chan', threadId: 'thread' }),
     );
   });
+
+  it('records the question from the execution row the round wrote (awaited: the store is async)', async () => {
+    const envelope = makeEnvelope({ type: 'message' });
+    const db = mockDb({
+      getRun: vi.fn().mockReturnValue({
+        id: 'run-1',
+        triggerId: 'slack:team:chan:thread',
+        repo: 'lastlight',
+        context: { owner: 'cliftonc' },
+        scratch: { socratic: { lastOutputExecutionId: 'exec-7', qa: [] } },
+      }),
+      getPendingForWorkflow: vi.fn().mockReturnValue({ id: 'gate-1', kind: 'reply' }),
+      getExecutionOutput: vi.fn().mockResolvedValue('Should deliveries retry?'),
+    });
+    const deps = makeDeps(replyRoute({ channelId: 'chan', threadId: 'thread' }), {
+      db: db as any,
+      dispatchWorkflow: vi.fn().mockResolvedValue({ success: true }),
+    });
+
+    await dispatch(envelope, deps);
+
+    const scratchPatch = (db.runs.resolveReplyGateAndResume as any).mock.calls[0][4];
+    expect(db.executions.getExecutionOutput).toHaveBeenCalledWith('exec-7');
+    // A string, not a Promise (which `{{scratch.socratic.qa}}` rendered as `{}`).
+    expect(scratchPatch.socratic.qa[0].question).toBe('Should deliveries retry?');
+  });
 });
 
 describe('dispatch — build dispatch', () => {
