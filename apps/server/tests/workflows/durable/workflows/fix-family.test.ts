@@ -147,12 +147,15 @@ for (const [name, port] of PORTS) {
       expect(t.calls.map((c) => c.step)).toEqual(["diagnose", "fix_iter_1"]);
       const fix = t.calls[1]!;
       expect(fix.config).toMatchObject({ model: "m/fix", variant: "high", skillPaths: ["/skills/fixing", "/skills/building"] });
-      expect(fix.config.telemetry?.deferPhaseRecord).toBeUndefined();
+      // The round defers its phase entry and records it once it succeeds (a
+      // failed round writes none, as the YAML loop: see the soft-round test).
+      expect(fix.config.telemetry?.deferPhaseRecord).toBe(true);
       // The diagnosis reaches the fix prompt (`{{phaseOutputs.diagnosis}}`), and the round counter.
       expect(fix.text).toContain("a test asserts the old output");
       expect(fix.text).toContain("iteration 1");
       expect(t.notifyCalls.slice(2)).toEqual([
         note("fix", "running", render(F.onStart, { iteration: 0, maxIterations: 2 })),
+        { message: "", meta: { step: "fix_iter_1", ledger: "phase" } },
         note("fix", "done", render(F.onSuccess, { iteration: 1, maxIterations: 2 })),
       ]);
       expect(t.hooks).toEqual(["diagnose", "fix_iter_1"]);
@@ -211,6 +214,21 @@ for (const [name, port] of PORTS) {
       expect((await t.run()).outcome).toEqual({ success: false, summary: "fix_iter_1 failed (unknown)" });
       expect(t.calls.map((c) => c.step)).toEqual(["diagnose", "fix_iter_1"]);
       expect(t.notifyCalls.at(-1)).toEqual(note("fix", "failed", render(F.onFailure, { iteration: 1 })));
+    });
+
+    it("a failed round writes no phase-history entry, as the YAML loop; a good round before it keeps its own", async () => {
+      const t = make(
+        port,
+        { diagnose: diag("reproducible"), fix_iter_1: fixed("no-change", "red"), fix_iter_2: { success: false, output: "", error: "sandbox died" } },
+        { bash: { fix_iter_1_check: { success: false } } },
+      );
+      expect((await t.run()).outcome).toEqual({ success: false, summary: "sandbox died" });
+      // Every round defers its entry; only the successful one records it.
+      expect(t.calls.filter((c) => c.step.startsWith("fix_iter_") && !c.step.endsWith("_check")).map((c) => c.config.telemetry?.deferPhaseRecord)).toEqual([true, true]);
+      expect(t.notifyCalls.filter((c) => (c.meta as { ledger?: string }).ledger === "phase").map((c) => c.meta)).toEqual([
+        { step: "diagnose", status: "done", ledger: "phase" },
+        { step: "fix_iter_1", ledger: "phase" },
+      ]);
     });
 
     it("a usage limit parks the round and resumes it; the journal is drained once per turn, a replay drains nothing", async () => {

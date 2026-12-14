@@ -15,6 +15,11 @@
  * skips it),
  * and the gate `<name>_iter_<i>` (an approval, so recorded as
  * `approval:<name>_iter_<i>`, never clashing with the round's agent step).
+ *
+ * A round whose agent options set `deferPhaseRecord` gets its phase-history
+ * entry from the loop (a `ledger: "phase"` note, `<name>_iter_<i>:phase`) once it
+ * succeeds, under the step that ran (the round or its retry); a failed round
+ * gets none, as the YAML `generic_loop` writes none.
  */
 
 import { isTerminated } from "../../core/phase-executor.js";
@@ -116,14 +121,20 @@ export async function iterate<P = never>(ctx: WorkflowContext<unknown>, opts: It
       exchanges: [...exchanges],
     });
     let r = await ctx.agent(`${opts.name}_iter_${i}`, agentOpts);
+    /** The step whose result `r` is: the round, or its last retry. */
+    let ran = `${opts.name}_iter_${i}`;
     for (let attempt = 1; soft(r) && attempt <= (opts.onSoftFailure?.retries ?? 0); attempt++) {
       r = await ctx.agent(`${opts.name}_iter_${i}_retry${attempt > 1 ? `_${attempt}` : ""}`, agentOpts);
+      ran = `${opts.name}_iter_${i}_retry${attempt > 1 ? `_${attempt}` : ""}`;
     }
     last = r;
     if (soft(r) && opts.onSoftFailure?.then === "complete") {
       return { completed: true, iterations: i, output: r.output || previous, last, failed: false, exchanges, softCompleted: true };
     }
     if (!r.success) return { completed: false, iterations: i, output: r.output, last, failed: true, exchanges };
+    // A round run with `deferPhaseRecord` records its own phase entry here,
+    // only once it succeeded: a failed round writes none, as the YAML loop.
+    if (agentOpts.deferPhaseRecord) await ctx.notify(`${opts.name}_iter_${i}:phase`, "", undefined, { step: ran, ledger: "phase" });
 
     const combined = previous ? `${previous}\n${r.output}` : r.output;
     previous = combined.length > MAX_PREV_OUTPUT ? combined.slice(-MAX_PREV_OUTPUT) : combined;

@@ -32,7 +32,9 @@
  *   the push gate; otherwise `until_bash` runs the agent's gate in the
  *   checkout under `gateTimeoutSeconds` (`gate.timeoutSeconds`, which on a
  *   `generic_loop` phase bounds only the check), recorded as the YAML
- *   `fix_iter_N_check` row. Out of rounds is a failed STEP but not a failed run
+ *   `fix_iter_N_check` row. Each round defers its phase-history entry and
+ *   `iterate` records it once the round succeeds: a failed round writes none,
+ *   as on the YAML path. Out of rounds is a failed STEP but not a failed run
  *   (`gave-up` is an outcome); a round that fails (soft or hard: no
  *   `on_soft_failure`) fails the run.
  * - **`requires_marker`.** `diagnose` without `DIAGNOSIS_COMPLETE:` fails the
@@ -179,6 +181,9 @@ export async function diagnoseThenFix(ctx: WorkflowContext<unknown>, opts: FixOp
       model: opts.fixModel || undefined,
       variant: opts.fixVariant || undefined,
       access: "repo-write",
+      // `iterate` records a round's phase entry once it succeeds, so a failed
+      // round writes none, as the YAML loop.
+      deferPhaseRecord: true,
       turnHook: PR_HARVEST_HOOK,
       parse: (output) => parseFixOutcomeMarker(output),
       vars: {

@@ -384,9 +384,10 @@ run's context names (a GitHub issue/PR, a Slack thread), and `transportFor`
   and Slack is configured, else to the GitHub issue/PR if its number is truthy
   (so #0 gets none), else nowhere. A Slack
   message is recorded into the thread's conversation ([Chat](/spec/11-chat)); on
-  a fresh dispatch it also registers a feedback anchor. A fresh PR-only dispatch
-  carries no issue number, so it has no poster; a resumed one does, because the
-  stored run falls back to the PR number.
+  a fresh dispatch it also registers a feedback anchor. A PR-only dispatch (the
+  failed-checks route, the cron fan-outs: `prNumber`, no `issueNumber`) posts on
+  the PR, since a PR is its own issue number; a resumed one does too, because
+  the stored run's number is `issueNumber ?? prNumber`.
 - **The checklist** goes to every surface the subject names on a fresh
   dispatch. A resumed run re-attaches only a GitHub checklist, and none when its
   plain messages go to Slack (so a Slack-delivered run on an issue loses it).

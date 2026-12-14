@@ -409,6 +409,49 @@ describe("iterate: the YAML `until` + `until_bash` pairing (the fix loop)", () =
   });
 });
 
+describe("iterate: a round that defers its phase entry (`deferPhaseRecord`)", () => {
+  const deferred = (ctx: Ctx) =>
+    iterate(ctx, {
+      name: "fix",
+      maxIterations: 2,
+      agent: () => ({ prompt: "fix", deferPhaseRecord: true }),
+      until: (out) => out.includes("pushed"),
+      onSoftFailure: { retries: 1, then: "fail" },
+    }).then((r) => `${r.completed}:${r.iterations}:${r.failed}`);
+  const ledger = (t: { notifyCalls: Array<{ meta?: unknown }> }) =>
+    t.notifyCalls.filter((c) => (c.meta as { ledger?: string } | undefined)?.ledger).map((c) => c.meta);
+
+  it("a successful round records its own entry once it ends, under the step that ran; a replay records nothing", async () => {
+    const t = harness(deferred, {
+      agents: { fix_iter_1: "nope", fix_iter_2: { success: false, stopReason: "unknown" }, fix_iter_2_retry: "pushed" },
+    });
+    expect((await t.run()).outcome?.summary).toBe("true:2:false");
+    expect(t.calls.map((c) => c.config.telemetry?.deferPhaseRecord)).toEqual([true, true, true]);
+    expect(ledger(t)).toEqual([
+      { step: "fix_iter_1", ledger: "phase" },
+      { step: "fix_iter_2_retry", ledger: "phase" },
+    ]);
+    const posted = t.notifyCalls.length;
+    await t.restart();
+    expect(t.notifyCalls).toHaveLength(posted);
+  });
+
+  it("a failed round records none, as the YAML loop", async () => {
+    const t = harness(deferred, { agents: { fix_iter_1: { success: false, output: "", error: "sandbox died" } } });
+    expect((await t.run()).outcome?.summary).toBe("false:1:true");
+    expect(ledger(t)).toEqual([]);
+  });
+
+  it("without `deferPhaseRecord` a round sends no ledger note (the projection records it)", async () => {
+    const t = harness(
+      (ctx) => iterate(ctx, { name: "qa", maxIterations: 1, agent: () => ({ prompt: "qa" }), until: () => true }).then(String),
+      { agents: { qa_iter_1: "ok" } },
+    );
+    await t.run();
+    expect(t.notifyCalls).toEqual([]);
+  });
+});
+
 describe("agent steps: the turn hook (the YAML `onPhaseEnd`)", () => {
   it("runs inside the step after the turn, its return recorded on the result; a replay runs it again never", async () => {
     const hookCalls: string[] = [];
