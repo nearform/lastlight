@@ -332,7 +332,15 @@ extend when a deployment needs a step the engine should not know about.
   **dispatch snapshot** saw: still the same one ⇒ prior, and an explicit request
   overrides it; appeared since ⇒ ours, and nothing overrides that. The two used
   to be one guard, so an explicit re-review ran the whole pipeline, reported
-  `succeeded` and posted nothing. This replaced
+  `succeeded` and posted nothing. The handler is two halves
+  (`plan()` decides, anchors and ranks with no GitHub write;
+  `publishReviewPost` posts), and the guard runs in the post half before
+  EVERY POST: an inline POST that errors is re-checked before the body-only
+  retry, so a POST that landed despite the error (a timeout after GitHub
+  accepted it) is not followed by a second, body-only copy. A durable run
+  records the halves as separate steps (`post-review:plan` →
+  `post-review:publish` → `post-review:ledger`), so a retry of the publish
+  step after a crash is the same guarded call. This replaced
   the earlier in-sandbox `type: script` poster, which depended on the AI
   hand-writing `pr_number`/`base_ref`/`head_sha` into the JSON and silently
   `exit 0`'d on any mismatch.

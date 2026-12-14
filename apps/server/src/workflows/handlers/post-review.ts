@@ -21,6 +21,8 @@ import {
   worstAxis,
   type AttentionBoundary,
   type DiffFile,
+  type InlineComment,
+  type ReviewEvent,
   type ReviewFindingsDoc,
   type ReviewFinding,
   type TieredFindings,
@@ -79,6 +81,22 @@ export interface PostReviewRunScope {
   taskId: string;
   store?: WorkflowStateStore;
   workflowId?: string;
+  /**
+   * The run's review policy, frozen at dispatch from its EFFECTIVE
+   * (repo-clamped) `review:` block — a durable run (#435 decision 20). Absent
+   * (a YAML run): the boot config, read where each guard needs it.
+   */
+  reviewPolicy?: PostReviewPolicy;
+}
+
+/** The `review:` leaves `post-review` reads. */
+export interface PostReviewPolicy {
+  /** `review.analysis.enabled`: the split verdict, the attention boundary and the ledger. */
+  analysisEnabled: boolean;
+  /** `review.trigger`: an `on-request` run never drops a stale review. */
+  trigger: string;
+  /** `review.generatedPaths`: what a push may change and still not be material. */
+  generatedPaths: string[];
 }
 
 /**
@@ -491,6 +509,134 @@ function toBudget(v: unknown, fallback: number): number {
 }
 
 /**
+ * What {@link GitHubPostReviewHandler.plan} decided — a JSON value, so a
+ * durable run records it as one step's output (#435 slice 13a: plan →
+ * publish → ledger, design rule 4).
+ *
+ * - `fail`: the phase fails (no findings, the wrong tree, …).
+ * - `done`: nothing to post (a `skip`, a head already reviewed, a stale head,
+ *   a word-for-word repeat); `ledger` is set only on the repeat path, which
+ *   still records the fold.
+ * - `post`: the review to publish, its body-only fallback, the success lines,
+ *   and the ledger to record once it has posted.
+ */
+export type ReviewPlan =
+  | { action: "fail"; error: string }
+  | { action: "done"; summary: string; ledger?: ReviewLedger | null; hostRepoDir?: string }
+  | ReviewPostPlan;
+
+export interface ReviewPostPlan {
+  action: "post";
+  owner: string;
+  repo: string;
+  prNumber: number;
+  /** The head the review is anchored to; null when no checkout and the API read failed. */
+  headSha: string | null;
+  /**
+   * The publish step's idempotency key, with `headSha`: our review the
+   * DISPATCH snapshot saw on the head. A review of ours on `headSha` that
+   * is not this one was posted by this run ({@link resolveReviewPost}).
+   */
+  atDispatch: HeadReview | null;
+  explicitRequest: boolean;
+  review: { body: string; event: ReviewEvent; comments: InlineComment[] };
+  bodyOnly: { body: string; event: ReviewEvent };
+  summary: string;
+  bodyOnlySummary: string;
+  ledger: ReviewLedger | null;
+  hostRepoDir: string;
+}
+
+export type ReviewPublishResult =
+  | { success: true; summary: string; posted: "inline" | "body-only" | "already" }
+  | { success: false; error: string };
+
+/**
+ * Has THIS run's review already landed on the plan's head? Read off GitHub
+ * just now, through the same {@link resolveReviewPost} the plan asked: a
+ * review of ours on the head that the dispatch snapshot did not see is
+ * ours. Null = post (no head to key on, or nothing new there); a failed
+ * read is null too — the same fail-open direction the plan's own check takes.
+ */
+async function alreadyPosted(plan: ReviewPostPlan, github: GitHubClient): Promise<string | null> {
+  if (!plan.headSha) return null;
+  const atHead = await github
+    .getBotReviewHistory(plan.owner, plan.repo, plan.prNumber, plan.headSha, getRuntimeConfig()?.botLogin)
+    .then((h) => h.atHead)
+    .catch(() => null);
+  const post = resolveReviewPost({ atHead, atDispatch: plan.atDispatch, explicitRequest: plan.explicitRequest });
+  return post.decision === "skip" ? post.reason : null;
+}
+
+/**
+ * PUBLISH a planned review — idempotently. Before each POST it asks GitHub
+ * whether this run's review is already on the head ({@link alreadyPosted},
+ * keyed on the head SHA and the dispatch snapshot's review there), so:
+ *
+ * - a retry or replay after a crash that landed the POST but not its record
+ *   posts nothing (`posted: "already"`);
+ * - an inline POST that errored but actually landed is not followed by a
+ *   second, body-only copy.
+ *
+ * Otherwise the inline review, then on a rejection the body-only fallback;
+ * both rejected fails the phase.
+ */
+export async function publishReviewPost(plan: ReviewPostPlan, github: GitHubClient): Promise<ReviewPublishResult> {
+  const { owner, repo, prNumber } = plan;
+  const commitId = plan.headSha ?? undefined;
+  const landed = await alreadyPosted(plan, github);
+  if (landed) {
+    log.info("Not posting a review — this run's review is already on the head", { repo: `${owner}/${repo}`, prNumber, reason: landed });
+    return { success: true, summary: `${landed} — ${plan.headSha!.slice(0, 7)}`, posted: "already" };
+  }
+  try {
+    await github.createPullRequestReview(owner, repo, prNumber, { ...plan.review, commitId });
+    return { success: true, summary: plan.summary, posted: "inline" };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // An error is not proof nothing landed (a timeout after GitHub accepted
+    // the review): ask before posting a second copy.
+    const after = await alreadyPosted(plan, github);
+    if (after) {
+      log.warn("Inline review POST errored but the review landed; not posting the body-only copy", { err, reason: after });
+      return { success: true, summary: plan.summary, posted: "inline" };
+    }
+    log.warn("Inline review POST failed; retrying body-only", { err });
+    try {
+      await github.createPullRequestReview(owner, repo, prNumber, { ...plan.bodyOnly, commitId });
+      return { success: true, summary: plan.bodyOnlySummary, posted: "body-only" };
+    } catch (err2) {
+      const msg2 = err2 instanceof Error ? err2.message : String(err2);
+      return { success: false, error: `post-review: GitHub rejected the review (inline: ${msg}; body-only: ${msg2})` };
+    }
+  }
+}
+
+/**
+ * Write the folded ledger — and the run's coverage record beside it — to the
+ * run's scratch, where the next dispatch reads it back onto
+ * `PrState.reviewLedger`. Best-effort: a failure costs the next round its
+ * memory, never this review. A no-op without a ledger (the evidence pipeline
+ * off) or a store. Idempotent: a top-level scratch merge of the same value.
+ */
+export async function recordReviewLedger(
+  run: Pick<PostReviewRunScope, "store" | "workflowId">,
+  ledger: ReviewLedger | null,
+  hostRepoDir: string | undefined,
+): Promise<void> {
+  if (!ledger || !run.store || !run.workflowId || !hostRepoDir) return;
+  try {
+    const coverage = readCoverageSummary(join(hostRepoDir, ".lastlight", "pr-review", "review-coverage.json"));
+    await run.store.runs.mergeScratch(run.workflowId, {
+      [REVIEW_LEDGER_SCRATCH_KEY]: ledger,
+      ...(coverage ? { [REVIEW_COVERAGE_SCRATCH_KEY]: coverage } : {}),
+    });
+  } catch (err) {
+    log.warn("Could not record the PR's review ledger", { err });
+  }
+}
+
+/**
  * The `type: post-review` phase — the one workflow body genuinely coupled to
  * GitHub, lifted out of the engine into an app-registered {@link PhaseTypeHandler}.
  *
@@ -560,6 +706,29 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
       return { results: [result], status: "failed" };
     };
 
+    const plan = await this.plan();
+    if (plan.action === "fail") return fail(plan.error);
+    if (plan.action === "done") {
+      await recordReviewLedger(this.run, plan.ledger ?? null, plan.hostRepoDir);
+      return succeed(plan.summary);
+    }
+    const published = await publishReviewPost(plan, this.buildReviewClient());
+    if (!published.success) return fail(published.error);
+    await recordReviewLedger(this.run, plan.ledger, plan.hostRepoDir);
+    return succeed(published.summary);
+  }
+
+  /**
+   * PLAN the review (#435 slice 13a): everything up to the POST — read the
+   * findings, decide whether to post at all ({@link resolveReviewPost}, the
+   * stale and duplicate guards), anchor, rank, write the summary and fold the
+   * ledger — and return what to post as a JSON value. Writes nothing to
+   * GitHub. A durable run records it as one step, so a replay re-plans
+   * nothing; the YAML handler calls it then {@link publishReviewPost} in turn.
+   */
+  async plan(): Promise<ReviewPlan> {
+    const planFail = (error: string): ReviewPlan => ({ action: "fail", error });
+    const planDone = (summary: string): ReviewPlan => ({ action: "done", summary });
     const ctx = this.run.ctx;
     const owner = String(ctx.owner);
     const repo = String(ctx.repo);
@@ -569,7 +738,7 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
         ? ctx.issueNumber
         : undefined);
     if (!prNumber)
-      return fail(
+      return planFail(
         "post-review: no PR number in run context; cannot post review",
       );
 
@@ -597,7 +766,7 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
       const msg = err instanceof Error ? err.message : String(err);
       // A missing/unreadable file after a completed review means the review
       // phase didn't honour its contract — surface it, don't post silently.
-      return fail(
+      return planFail(
         `post-review: could not read findings (${findingsPath}): ${msg}`,
       );
     }
@@ -622,7 +791,7 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
     }
 
     if (doc.skip) {
-      return succeed(`skipped: ${doc.summary || "agent skipped review"}`);
+      return planDone(`skipped: ${doc.summary || "agent skipped review"}`);
     }
 
     const github = this.buildReviewClient();
@@ -649,7 +818,7 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
     if (localHeadSha && baseRef && localHeadSha !== dispatchedHeadSha) {
       const ahead = this.gitCommitsAhead(hostRepoDir, baseRef);
       if (ahead === 0) {
-        return fail(
+        return planFail(
           `post-review: the checkout (${localHeadSha.slice(0, 7)}) carries no commits beyond ` +
             `origin/${baseRef}, so it is not the PR head` +
             (dispatchedHeadSha ? ` (${dispatchedHeadSha.slice(0, 7)})` : "") +
@@ -706,7 +875,7 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
           reason: post.reason,
           inputs: post.inputs,
         });
-        return succeed(`${post.reason} — ${headSha.slice(0, 7)}`);
+        return planDone(`${post.reason} — ${headSha.slice(0, 7)}`);
       }
 
       const stale = await this.staleAgainstCurrentHead(
@@ -716,7 +885,7 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
         prNumber,
         headSha,
       );
-      if (stale) return succeed(stale);
+      if (stale) return planDone(stale);
     }
 
     // Commentable line set from the local checkout diff. Failure → null → all
@@ -948,65 +1117,49 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
         prNumber,
         summary: repeat,
       });
-      await this.persistLedger(ledger, hostRepoDir);
-      return succeed(repeat);
+      return { action: "done", summary: repeat, ledger, hostRepoDir };
     }
 
-    try {
-      await github.createPullRequestReview(owner, repo, prNumber, {
-        body: review.body,
-        event: review.event,
-        comments: review.comments,
-        commitId: headSha,
-      });
-      // Name the downgrade in the ledger row when the split verdict caused one.
-      // Without it "event=COMMENT" on a doc whose `event` says APPROVE reads as
-      // a bug rather than as the axis floor doing its job.
-      const downgraded =
-        doc.event === "APPROVE" &&
-        review.event !== "APPROVE" &&
-        worstAxis(doc.verdict) === "fail"
-          ? `, downgraded from APPROVE by verdict spec=${doc.verdict?.spec ?? "-"}/standards=${doc.verdict?.standards ?? "-"}`
-          : "";
-      // The `internal` count is reported even when it is zero, and only when a
-      // boundary applied: "recorded, not posted" is a number nobody can read off
-      // the review itself, and leaving it out of the one line the ledger keeps
-      // is how a dark drop would look exactly like a quiet review.
-      const withheld = review.tiered
-        ? `, ${review.internalCount} recorded-only`
+    // The success lines, decided here so the publish step only has to post.
+    // Name the downgrade in the ledger row when the split verdict caused one.
+    // Without it "event=COMMENT" on a doc whose `event` says APPROVE reads as
+    // a bug rather than as the axis floor doing its job.
+    const downgraded =
+      doc.event === "APPROVE" &&
+      review.event !== "APPROVE" &&
+      worstAxis(doc.verdict) === "fail"
+        ? `, downgraded from APPROVE by verdict spec=${doc.verdict?.spec ?? "-"}/standards=${doc.verdict?.standards ?? "-"}`
         : "";
-      await this.persistLedger(ledger, hostRepoDir);
-      return succeed(
-        `posted review: ${review.inlineCount} inline, ${review.demotedCount} in body${withheld}, event=${review.event}${downgraded}${heldBack ? `, not approving: ${heldBack}` : ""}`,
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.warn("Inline review POST failed; retrying body-only", { err });
-      // Off-diff anchors (e.g. a stale diff) 422 — retry with everything in the
-      // body so the review still lands.
-      // The tiering, when there was one: the retry must not republish what the
-      // boundary recorded-and-withheld just because GitHub rejected an anchor.
-      const bodyOnly = buildBodyOnlyReview(
-        postedSummary === undefined ? doc : { ...doc, summary: postedSummary },
-        review.tiered,
-      );
-      try {
-        await github.createPullRequestReview(owner, repo, prNumber, {
-          body: bodyOnly.body,
-          event: bodyOnly.event,
-          commitId: headSha,
-        });
-        await this.persistLedger(ledger, hostRepoDir);
-        return succeed(
-          `posted review (body-only fallback): ${bodyOnly.demotedCount} findings, event=${bodyOnly.event}`,
-        );
-      } catch (err2) {
-        const msg2 = err2 instanceof Error ? err2.message : String(err2);
-        return fail(
-          `post-review: GitHub rejected the review (inline: ${msg}; body-only: ${msg2})`,
-        );
-      }
-    }
+    // The `internal` count is reported even when it is zero, and only when a
+    // boundary applied: "recorded, not posted" is a number nobody can read off
+    // the review itself, and leaving it out of the one line the ledger keeps
+    // is how a dark drop would look exactly like a quiet review.
+    const withheld = review.tiered
+      ? `, ${review.internalCount} recorded-only`
+      : "";
+    // Off-diff anchors (e.g. a stale diff) 422 — the publish step then retries
+    // with everything in the body so the review still lands. The tiering,
+    // when there was one: the retry must not republish what the boundary
+    // recorded-and-withheld just because GitHub rejected an anchor.
+    const bodyOnly = buildBodyOnlyReview(
+      postedSummary === undefined ? doc : { ...doc, summary: postedSummary },
+      review.tiered,
+    );
+    return {
+      action: "post",
+      owner,
+      repo,
+      prNumber,
+      headSha: headSha ?? null,
+      atDispatch: dispatchReview(ctx),
+      explicitRequest,
+      review: { body: review.body, event: review.event, comments: review.comments },
+      bodyOnly: { body: bodyOnly.body, event: bodyOnly.event },
+      summary: `posted review: ${review.inlineCount} inline, ${review.demotedCount} in body${withheld}, event=${review.event}${downgraded}${heldBack ? `, not approving: ${heldBack}` : ""}`,
+      bodyOnlySummary: `posted review (body-only fallback): ${bodyOnly.demotedCount} findings, event=${bodyOnly.event}`,
+      ledger,
+      hostRepoDir,
+    };
   }
 
   /**
@@ -1090,7 +1243,7 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
     prNumber: number,
     reviewedSha: string,
   ): Promise<string | null> {
-    const review = getRuntimeConfig()?.review;
+    const review = this.run.reviewPolicy ?? getRuntimeConfig()?.review;
     if (!review || review.trigger === "on-request") return null;
 
     const currentSha = await github
@@ -1206,6 +1359,7 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
    * deployment that has not opted in, and neither authority can be satisfied.
    */
   private analysisEnabled(): boolean {
+    if (this.run.reviewPolicy) return this.run.reviewPolicy.analysisEnabled;
     if (getRuntimeConfig()?.review?.analysis?.enabled) return true;
     return this.run.ctx.analysisEnabled === "true";
   }
@@ -1303,25 +1457,6 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
     } catch (err) {
       log.warn("Could not fold the review into the PR's review ledger", { err });
       return null;
-    }
-  }
-
-  /**
-   * Write the folded ledger — and the run's coverage record beside it — to the
-   * run's scratch, where the next dispatch reads it back onto
-   * `PrState.reviewLedger`. Best-effort: a failure costs the next round its
-   * memory, never this review.
-   */
-  private async persistLedger(ledger: ReviewLedger | null, hostRepoDir: string): Promise<void> {
-    if (!ledger || !this.run.store || !this.run.workflowId) return;
-    try {
-      const coverage = readCoverageSummary(join(hostRepoDir, ".lastlight", "pr-review", "review-coverage.json"));
-      await this.run.store.runs.mergeScratch(this.run.workflowId, {
-        [REVIEW_LEDGER_SCRATCH_KEY]: ledger,
-        ...(coverage ? { [REVIEW_COVERAGE_SCRATCH_KEY]: coverage } : {}),
-      });
-    } catch (err) {
-      log.warn("Could not record the PR's review ledger", { err });
     }
   }
 
@@ -1491,6 +1626,25 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
       return this.diffFailed(err instanceof Error ? err.message : String(err));
     }
   }
+}
+
+/**
+ * The three halves of a `post-review` phase as separate calls, for a durable
+ * run's plan → publish → ledger steps (#435 slice 13a). The YAML handler runs
+ * the same three in one phase.
+ */
+export function reviewPoster(run: PostReviewRunScope): {
+  plan(): Promise<ReviewPlan>;
+  publish(plan: ReviewPostPlan): Promise<ReviewPublishResult>;
+  ledger(ledger: ReviewLedger | null, hostRepoDir: string | undefined): Promise<void>;
+} {
+  const noReporter = {} as PhaseReporter;
+  const handler = new GitHubPostReviewHandler(run, noReporter);
+  return {
+    plan: () => handler.plan(),
+    publish: (plan) => publishReviewPost(plan, resolveReviewGitHubClient(run.config)),
+    ledger: (ledger, hostRepoDir) => recordReviewLedger(run, ledger, hostRepoDir),
+  };
 }
 
 /** Build the app-registered `post-review` phase-type handler for a run. */

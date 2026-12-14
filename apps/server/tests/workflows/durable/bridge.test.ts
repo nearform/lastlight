@@ -20,6 +20,7 @@ import { durableRunPoster } from "#src/workflows/durable/notify.js";
 import { bootDurable } from "#src/workflows/durable/boot.js";
 import { ApprovalNotPendingError } from "#src/state/db.js";
 import { installWebhookObservers } from "#src/notify/webhook/emitter.js";
+import { installReviewCheckObserver, openAndBindReviewCheck, readReviewCheck } from "#src/engine/review-check.js";
 import { LEGS } from "./support/legs.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { sql } from "drizzle-orm";
@@ -477,5 +478,82 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     await db.runs.createRun({ id: "wr-15", workflowName: "gated", triggerId: "cron:x", currentPhase: "q", status: "queued", startedAt: new Date().toISOString(), engine: DURABLE_ENGINE });
     await post((await db.runs.getRun("wr-15"))!, "nowhere");
     expect(comments).toHaveLength(1);
+  });
+
+  // pr-review's `last-light/review` check on a durable run (#435 slice 13a):
+  // `dispatchWorkflow` binds it in `afterCreate`, while the row is queued and
+  // before admission can run it, and the store's terminal observer concludes
+  // it on whatever ends the row: success, failure, cancel.
+  describe("the review check on a durable row", () => {
+    const checks = () => {
+      const updates: Array<Record<string, unknown>> = [];
+      const github = {
+        createCheckRun: async () => 4242,
+        updateCheckRun: async (_o: string, _r: string, _id: number, u: Record<string, unknown>) => void updates.push(u),
+        getLatestBotReview: async () => null,
+      } as never;
+      installReviewCheckObserver(db, { github });
+      return { github, updates };
+    };
+    const enqueueWithCheck = async (id: string, github: never, seen: Array<string | undefined>) =>
+      bridge.enqueue({
+        id,
+        workflow: "gated",
+        triggerId: `o/r#${id}`,
+        owner: "o",
+        repo: "r",
+        vars: { owner: "o", repo: "r" },
+        afterCreate: async (runId) => {
+          seen.push((await db.runs.getRun(runId))?.status);
+          await openAndBindReviewCheck(db, runId, { owner: "o", repo: "r", headSha: "sha-1" }, { github });
+        },
+      });
+    const concluded = (updates: Array<Record<string, unknown>>) => async () =>
+      updates.some((u) => u.status === "completed");
+
+    it("binds while the row is queued, and concludes on success", async () => {
+      const { github, updates } = checks();
+      const seen: Array<string | undefined> = [];
+      await enqueueWithCheck("wr-c1", github, seen);
+      expect(seen).toEqual(["queued"]);
+      expect(readReviewCheck((await db.runs.getRun("wr-c1"))!)).toMatchObject({ checkRunId: 4242, headSha: "sha-1" });
+      await drive(async () => !!(await pendingApproval("wr-c1")), "the gate");
+      await bridge.decide((await pendingApproval("wr-c1"))!.id, true, "bob");
+      await drive(concluded(updates), "the check to conclude");
+      expect(await status("wr-c1")).toBe("succeeded");
+      expect(updates.find((u) => u.status === "completed")).toMatchObject({ conclusion: "neutral" });
+    });
+
+    it("concludes on failure", async () => {
+      const { github, updates } = checks();
+      await enqueueWithCheck("wr-c2", github, []);
+      await drive(async () => !!(await pendingApproval("wr-c2")), "the gate");
+      await bridge.decide((await pendingApproval("wr-c2"))!.id, false, "bob", "no");
+      await drive(concluded(updates), "the check to conclude");
+      expect(await status("wr-c2")).toBe("failed");
+      expect((updates.find((u) => u.status === "completed")?.output as { title?: string })?.title).toMatch(/didn't complete/);
+    });
+
+    it("concludes on cancel, queued or parked", async () => {
+      const { github, updates } = checks();
+      await enqueueWithCheck("wr-c3", github, []);
+      await drive(async () => !!(await pendingApproval("wr-c3")), "the gate");
+      expect(await db.runs.cancelRun("wr-c3")).toBe(true);
+      await drive(concluded(updates), "the check to conclude");
+      expect(updates.find((u) => u.status === "completed")).toMatchObject({ conclusion: "cancelled" });
+    });
+
+    it("a failing afterCreate is logged and the run still queues", async () => {
+      await bridge.enqueue({
+        id: "wr-c4",
+        workflow: "gated",
+        triggerId: "o/r#c4",
+        vars: {},
+        afterCreate: async () => {
+          throw new Error("github down");
+        },
+      });
+      await drive(async () => !!(await pendingApproval("wr-c4")), "the gate");
+    });
   });
 });

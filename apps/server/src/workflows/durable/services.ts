@@ -42,6 +42,16 @@ import { buildAssetIssueKey } from "../../state/build-assets.js";
 import { isNotesDir } from "../../engine/claude-code/publish-notes.js";
 import { harvestFixMarkers } from "../../engine/fix-harvest.js";
 import { PR_HARVEST_HOOK } from "./lib/fix-loop.js";
+import { reviewPoster, type PostReviewRunScope, type ReviewPostPlan } from "../handlers/post-review.js";
+import {
+  REVIEW_LEDGER_EFFECT,
+  REVIEW_PLAN_EFFECT,
+  REVIEW_PUBLISH_EFFECT,
+  type ReviewLedgerArgs,
+  type ReviewPlanArgs,
+} from "./lib/review-effects.js";
+import type { WorkflowStateStore } from "lastlight-workflow-engine";
+import type { AppEffect } from "lastlight-workflow-engine/durable";
 
 /**
  * The run's handoff-docs placement, as `runSimpleWorkflow` tags a YAML run's
@@ -98,6 +108,37 @@ export interface WorkflowServicesDeps {
   /** Test seam: a FakeSandbox factory for the executor and the sessions. */
   sandboxFactory?: SandboxFactory;
   log?: LoggerPort;
+}
+
+/**
+ * pr-review's post-review as app effects (`lib/review-effects.ts`): the
+ * YAML engine's own `post-review` code (`reviewPoster`), scoped to the run
+ * from its frozen vars (the template context the YAML handler reads), the
+ * deployment's executor config (the checkout's host path, the GitHub client)
+ * and the policy the port froze at dispatch.
+ */
+export function reviewEffects(
+  deps: { config: ExecutorConfig; store?: ProjectionStore },
+  run: { runId: string; vars: Record<string, Json> },
+): Record<string, AppEffect> {
+  const scope = (args?: ReviewPlanArgs): PostReviewRunScope => ({
+    ctx: run.vars as unknown as PostReviewRunScope["ctx"],
+    config: deps.config,
+    taskId: typeof run.vars.taskId === "string" ? run.vars.taskId : "",
+    ...(deps.store ? { store: deps.store as unknown as WorkflowStateStore, workflowId: run.runId } : {}),
+    ...(args ? { reviewPolicy: args.policy, modelFor: () => args.summaryModel || undefined } : {}),
+  });
+  return {
+    [REVIEW_PLAN_EFFECT]: async ({ args }) =>
+      (await reviewPoster(scope(args as unknown as ReviewPlanArgs)).plan()) as unknown as Json,
+    [REVIEW_PUBLISH_EFFECT]: async ({ args }) =>
+      (await reviewPoster(scope()).publish(args as unknown as ReviewPostPlan)) as unknown as Json,
+    [REVIEW_LEDGER_EFFECT]: async ({ args }) => {
+      const { ledger, hostRepoDir } = args as unknown as ReviewLedgerArgs;
+      await reviewPoster(scope()).ledger(ledger, hostRepoDir ?? undefined);
+      return null;
+    },
+  };
 }
 
 /** The executor as an {@link AgentPort}, forwarding every per-call option. */
@@ -185,6 +226,7 @@ export function createWorkflowServices(
           },
         }
       : {}),
+    effects: reviewEffects(deps, run),
     ...(deps.blobs ? { prompts: promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) } : {}),
     sessions,
     // Spans outermost (they cover the whole body), then redaction ahead of the

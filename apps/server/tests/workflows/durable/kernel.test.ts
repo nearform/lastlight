@@ -289,6 +289,45 @@ describe("ctx.bash and ctx.step", () => {
   });
 });
 
+describe("ctx.effect", () => {
+  it("runs the named app effect once as a recorded step, with the run, its input and the args", async () => {
+    const seen: unknown[] = [];
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.effect<{ posted: boolean }>("post-review:publish", "review:publish", { sha: "abc" });
+        return { summary: `posted=${r.posted}` };
+      },
+      {
+        vars: { owner: "o" },
+        crashAfter: "post-review:publish",
+        services: {
+          effects: {
+            "review:publish": async ({ runId, input, step, args, signal }) => {
+              seen.push({ runId, owner: input.vars.owner, step, args, aborted: signal.aborted });
+              return { posted: true };
+            },
+          },
+        },
+      },
+    );
+    await t.run();
+    const r = await t.restart();
+    expect(r.outcome).toMatchObject({ success: true, summary: "posted=true" });
+    // The crash came after the step recorded: the replay reads the result back.
+    expect(seen).toEqual([{ runId: t.runId, owner: "o", step: "post-review:publish", args: { sha: "abc" }, aborted: false }]);
+    expect(t.executed()).toContain("post-review:publish");
+  });
+
+  it("an effect that is not wired fails the step loudly", async () => {
+    const t = harness(async (ctx) => {
+      await ctx.effect("x", "missing");
+    });
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(String(r.error)).toMatch(/effect "missing" \(step "x"\) is not wired/);
+  });
+});
+
 describe("ctx.approval", () => {
   it("records the request, parks, and resumes with the decision", async () => {
     const t = harness(async (ctx) => {

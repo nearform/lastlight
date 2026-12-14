@@ -77,6 +77,13 @@ export interface EnqueueRequest {
   optionLayers?: readonly unknown[];
   /** Extra row context (dashboard display: issue title, sender, …). */
   context?: Record<string, unknown>;
+  /**
+   * Runs once the row exists and before admission is kicked, so whatever it
+   * binds to the row (pr-review's `last-light/review` check) is there before
+   * any execution or terminal transition can read it. A failure is logged;
+   * the run is queued regardless.
+   */
+  afterCreate?: (runId: string) => Promise<void>;
 }
 
 /** Re-checks after an execution ends, waiting for the engine to record its outcome. */
@@ -185,6 +192,11 @@ export class DurableBridge {
       startedAt: new Date().toISOString(),
       engine: DURABLE_ENGINE,
     } as Parameters<StateDb["runs"]["createRun"]>[0]);
+    if (req.afterCreate) {
+      await req.afterCreate(req.id).catch((err: unknown) =>
+        this.log.warn("durable run afterCreate hook failed", { runId: req.id, workflow: req.workflow, err }),
+      );
+    }
     this.track(this.kick());
   }
 

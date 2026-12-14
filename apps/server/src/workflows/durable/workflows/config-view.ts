@@ -5,7 +5,7 @@
  * never read config themselves: no `getRuntimeConfig` under this directory.
  */
 
-import type { FixConfig, GateConfig, ModelConfig, VariantConfig } from "../../../config/config.js";
+import type { FixConfig, GateConfig, ModelConfig, ReviewConfig, VariantConfig } from "../../../config/config.js";
 import type { AutonomyMergeContext } from "../../simple.js";
 
 export interface DurableConfigView {
@@ -31,6 +31,12 @@ export interface DurableConfigView {
    * (The model escalation is already folded into `models`.)
    */
   flakyPromoted?: boolean;
+  /**
+   * The effective (repo-clamped) `review:` block (#252): what pr-review reads
+   * at run time (triage, the analysis switch, the post's stale guard). The
+   * dispatch-time parts (`trigger` gate, `postsCheck`) are read at dispatch.
+   */
+  review?: ReviewConfig;
 }
 
 /**

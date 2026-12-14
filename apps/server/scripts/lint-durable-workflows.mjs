@@ -51,8 +51,8 @@ import { existsSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const KERNEL_TYPES = new Set(["WorkflowContext", "DurableSandboxSession"]);
-const KERNEL = new Set(["step", "agent", "bash", "approval", "notify", "sleep", "admit", "parallel", "sandboxSession"]);
-const NAMED = new Set(["step", "agent", "bash", "approval", "notify", "sleep", "admit", "sandboxSession"]);
+const KERNEL = new Set(["step", "effect", "agent", "bash", "approval", "notify", "sleep", "admit", "parallel", "sandboxSession"]);
+const NAMED = new Set(["step", "effect", "agent", "bash", "approval", "notify", "sleep", "admit", "sandboxSession"]);
 const NONDETERMINISTIC = /^(Date\.now|Math\.random|performance\.now|(crypto\.)?randomUUID|process\.hrtime(\.bigint)?)$/;
 const LONG_RUNNING = /^(fetch|spawn|exec|execFile|execSync|execa|setTimeout|setInterval)$|\.(runAgent|runCommand|spawn|exec|execFile)$/;
 

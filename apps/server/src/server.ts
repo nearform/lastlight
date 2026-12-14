@@ -111,7 +111,7 @@ import type { RunnerCallbacks } from "./workflows/runner.js";
 import { resumeOrphanedWorkflows, resumeSimpleRun, type ResumeOptions } from "./workflows/resume.js";
 import { createAdmissionController, type AdmissionController } from "./workflows/admission.js";
 import { bootDurable, type DurableBoot } from "./workflows/durable/boot.js";
-import { configOptionLayer } from "./workflows/durable/workflows/index.js";
+import { configOptionLayer, durableDispatchRefusal } from "./workflows/durable/workflows/index.js";
 import { durableTaskId } from "./workflows/durable/git-access.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { EventEnvelope } from "./connectors/types.js";
@@ -683,6 +683,19 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         log.warn(msg, { workflowName, refusal });
         return { success: false, error: msg };
       }
+      // A port that cannot run under this config yet refuses here, before any
+      // gate or GitHub write (pr-review with `review.analysis` on, until #435
+      // slice 13b ports the evidence pipeline): never a silent fallback.
+      const portRefusal = durableDispatchRefusal(workflowName, {
+        models: repoConfig?.models ?? config.models,
+        variants: repoConfig?.variants ?? config.variants,
+        review: repoConfig?.review ?? config.review,
+      });
+      if (portRefusal) {
+        const msg = `dispatchWorkflow(${workflowName}): refusing durable dispatch: ${portRefusal}`;
+        log.warn(msg, { workflowName, refusal: portRefusal });
+        return { success: false, error: msg };
+      }
       // The build (stage) gate, shared with the YAML branch below. Its result
       // is frozen into the run: `_autonomous` / `_stage` / `_autonomyGates`
       // onto the row context (build-gate.ts reads active rows' `_autonomous`
@@ -731,7 +744,18 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         gate: runGate,
         autonomous: context._autonomous === true,
         autonomyMerge,
+        review: repoConfig?.review ?? config.review,
       });
+
+      // The YAML branch's `wantsReviewCheck`, on the run's effective review block.
+      const reviewCheckHead =
+        workflowName === REVIEW_WORKFLOW &&
+        (repoConfig?.review ?? config.review).postsCheck &&
+        typeof prProjection.headSha === "string" &&
+        prProjection.headSha
+          ? prProjection.headSha
+          : undefined;
+
       const issueNumber = typeof context.issueNumber === "number" ? context.issueNumber : undefined;
       const prNumber = typeof context.prNumber === "number" ? context.prNumber : undefined;
       // A PR is its own GitHub number: the YAML path keys its row, trigger and
@@ -891,6 +915,23 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             // escalation record (`context.prState`) read it back from here.
             ...prProjection,
           },
+          // The `last-light/review` check, opened and bound to the row the
+          // moment it exists, before admission can run (or finish) it: a
+          // durable run is always created `queued`, so this is the YAML
+          // path's `bindQueuedReviewCheck` and `onRunStart` binding in one.
+          // The run store's terminal observer concludes it, as for a YAML row.
+          ...(reviewCheckHead
+            ? {
+                afterCreate: async (runId: string) => {
+                  await openAndBindReviewCheck(
+                    db,
+                    runId,
+                    { owner, repo, headSha: reviewCheckHead, detailsUrl: runDashboardUrl(config.publicUrl, runId, workflowName) },
+                    { github, botLogin: config.botLogin },
+                  );
+                },
+              }
+            : {}),
         });
       } catch (err) {
         log.warn("durable enqueue refused", { workflowName, err });

@@ -83,7 +83,9 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      — every option needs a default — and `resolveWorkflowOptions`
                      (layers deep-merged, validated, deep-frozen, JSON-safe),
                      resolved ONCE at dispatch and never on resume.
-  context.ts         `WorkflowContext` and its CLOSED kernel: step, agent (with
+  context.ts         `WorkflowContext` and its CLOSED kernel: step, effect (an
+                     app effect `services.effects[name]` run as one recorded
+                     step: pr-review's publish, #435 slice 13a), agent (with
                      `parse`, and usage-limit park/resume), bash, approval,
                      notify, sleep, admit, parallel (settles every lane),
                      sandboxSession. Adding a kernel method needs a recorded

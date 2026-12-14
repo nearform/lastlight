@@ -129,6 +129,23 @@ export interface AgentRecord {
  * what it said. It must not throw for a failed turn; a throw fails the
  * attempt like a throwing turn would.
  */
+/**
+ * An app effect ({@link WorkflowContext.effect}): side-effecting app code a
+ * port names rather than imports (GitHub writes, run-row bookkeeping), run
+ * INSIDE one recorded step, its return recorded. A replay returns the record
+ * and never calls it again; a retried attempt calls it again, so an effect
+ * that writes outside the process must be idempotent (design rule 4).
+ */
+export type AppEffect = (req: {
+  runId: string;
+  input: WorkflowInput;
+  /** The step's name. */
+  step: string;
+  /** What the port passed (JSON). */
+  args: Json;
+  signal: AbortSignal;
+}) => Promise<Json>;
+
 export type TurnHook = (req: {
   runId: string;
   input: WorkflowInput;
@@ -268,6 +285,8 @@ export interface WorkflowServices {
   host?: HostInfo;
   /** App hooks an agent step may name as its {@link AgentStepOptions.turnHook}. */
   turnHooks?: Readonly<Record<string, TurnHook>>;
+  /** App effects a port may run by name ({@link WorkflowContext.effect}). */
+  effects?: Readonly<Record<string, AppEffect>>;
   /** Reads a reviewer's verdict file for {@link AgentStepOptions.verdictFallback}. Absent → no fallback. */
   verdictReader?: VerdictArtifactReader;
   /** Opens shared sandboxes for `ctx.sandboxSession`. Absent → {@link perCallSessions}. */
@@ -425,6 +444,17 @@ export interface WorkflowContext<O = Record<string, Json>> {
    * @openworkflow-step kind=step name=0 renamedFrom=2.renamedFrom
    */
   step<T>(name: string, fn: StepFn<T>, opts?: StepOptions): Promise<T>;
+  /**
+   * Run the app effect `services.effects[effect]` with `args` as ONE recorded
+   * step named `name`: how a port reaches app code that writes outside the
+   * process (a GitHub post, a run-row write) without importing it. Its
+   * return is recorded; a replay never calls it again. A retried attempt
+   * does, so an effect that leaves the process must be idempotent. An
+   * effect the app did not wire fails the step.
+   *
+   * @openworkflow-step kind=step name=0 renamedFrom=3.renamedFrom
+   */
+  effect<T extends Json = Json>(name: string, effect: string, args?: Json, opts?: StepOptions): Promise<T>;
   /**
    * One agent turn. A failed turn is a returned value (`success: false`), not
    * a throw. A provider usage limit parks the run through admission until the
@@ -741,6 +771,16 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
 
     step: (name, fn, opts = {}) =>
       step.run(name, fn, { kind: "step", retry: opts.retry, timeoutMs: opts.timeoutMs, renamedFrom: opts.renamedFrom }),
+    effect: <T extends Json = Json>(name: string, effect: string, args: Json = null, opts: StepOptions = {}) =>
+      step.run<T>(
+        name,
+        async (env) => {
+          const fn = services.effects?.[effect];
+          if (!fn) throw new Error(`effect "${effect}" (step "${name}") is not wired`);
+          return (await fn({ runId, input, step: name, args, signal: env.signal })) as T;
+        },
+        { kind: "step", retry: opts.retry, timeoutMs: opts.timeoutMs, renamedFrom: opts.renamedFrom },
+      ),
     agent: (name, opts) => agentStep(name, opts, direct),
     bash: (name, command, opts = {}) => bashStep(name, command, opts, direct),
     sleep: (name, duration) => step.sleep(name, duration),
