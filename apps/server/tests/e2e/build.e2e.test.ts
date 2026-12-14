@@ -100,9 +100,15 @@ describe(`e2e: build (${twin.engine}: post_architect gate, restart, fix cycle)`,
     for (const s of scripts) s.assertConsumed();
     // The checklist's last edit (the PR link on the PR row) can land just after
     // the row flips: wait for it before reading the comment.
+    // So can the stage observer's label move (it follows the terminal
+    // transition): wait for both before reading the comment or the history.
     await h.waitForRun(
-      (runs) => (h.github.commentsOn(ISSUE.number)[0]?.includes("[PR #1]") ? runs[0] : undefined),
-      { label: "the checklist's PR link" },
+      (runs) =>
+        h.github.commentsOn(ISSUE.number)[0]?.includes("[PR #1]") &&
+        h.github.calls.some((c) => c.method === "DELETE" && c.path.endsWith("/labels/agent-building"))
+          ? runs[0]
+          : undefined,
+      { label: "the checklist's PR link and the label move" },
     );
     checklistComment[twin.engine] = h.github.commentsOn(ISSUE.number)[0]!.replace(/run=[0-9a-f-]+/g, "run=<id>");
 

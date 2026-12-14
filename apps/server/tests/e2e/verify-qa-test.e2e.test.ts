@@ -155,6 +155,11 @@ for (const s of SCENARIOS) {
         expect(run.status, JSON.stringify(run.context)).toBe("succeeded");
         expect(run.engine ?? "yaml").toBe(twin.engine);
         script.assertConsumed();
+        // The checklist's last edit (the synthesis footer) can land just after
+        // the row flips: wait for it before reading the comment.
+        await h.waitForRun((runs) => (h.github.commentsOn(n)[0]?.includes(SYNTH) ? runs[0] : undefined), {
+          label: "the checklist's synthesis footer",
+        });
 
         const comments = h.github.commentsOn(n);
         expect(comments).toHaveLength(1);
