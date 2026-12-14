@@ -36,7 +36,7 @@ import {
 import type { SweBenchInstance, InstanceResult, PhaseSession } from "./schema.js";
 import type { Arm } from "./arm.js";
 import { modelTemplateForRow } from "./phase-models.js";
-import { startFakeGitHub } from "./fake-github.js";
+import { startFakeGitHub } from "lastlight-shared/test-support";
 import { appliedRepoConfigKeys, loadRepoConfigFixture, resolveEvalRepoConfig, type RepoConfigClient } from "./repo-config.js";
 import { seedWorkspace, seedWorkspaceFromGit, seedWorkspacePrReview, prFilesFromGit, mergeBaseOf, isRealSha, injectRepoContext, checkoutRound, type SeedResult } from "./seed.js";
 import {

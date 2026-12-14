@@ -22,6 +22,9 @@
 import { asStateClient, type StateClient } from "./client.js";
 import * as pgSchema from "./schema/pg.js";
 import { type PgDriver } from "lastlight-shared/database-url";
+import { logger } from "../logging/logger.js";
+
+const log = logger("pg");
 
 export type { PgDriver };
 export { resolvePgDriver } from "lastlight-shared/database-url";
@@ -53,12 +56,43 @@ export interface PgClientOptions {
 const INT8_OID = 20;
 const parseInt8 = (v: string): number => Number(v);
 
+/** The one pool event this module relies on. Both drivers' `Pool` is an EventEmitter with it. */
+interface PoolErrorSource {
+  on(event: "error", listener: (err: Error) => void): unknown;
+}
+
+/**
+ * Log a pool's `'error'` event instead of letting it crash the process.
+ *
+ * A client sitting IDLE in the pool has no query to reject when its connection
+ * dies — a server restart or failover (`57P01 admin_shutdown`), an idle-timeout
+ * on a managed service or proxy, a dropped network. The pool removes that
+ * client and re-emits the error on itself, and an EventEmitter `'error'` with
+ * no listener is thrown: an uncaught exception that takes the whole harness
+ * down between queries. With a listener the pool simply carries on and the next
+ * checkout opens a fresh connection, so logging is the whole of the handling.
+ *
+ * Errors on a CHECKED-OUT client reject that query and reach its caller as
+ * usual; this listener never sees those.
+ */
+export function watchPoolErrors(pool: PoolErrorSource, driver: PgDriver): void {
+  pool.on("error", (err) => {
+    const code = (err as { code?: unknown }).code;
+    log.error("Postgres pool connection failed while idle; the pool dropped it and will reconnect", {
+      driver,
+      ...(typeof code === "string" ? { code } : {}),
+      err,
+    });
+  });
+}
+
 /** node-postgres — a standard TCP pool. Self-hosted PG and most managed services. */
 async function makeNodePgClient(url: string, poolMax: number): Promise<PgClientHandle> {
   const pg = (await import("pg")).default;
   const { drizzle } = await import("drizzle-orm/node-postgres");
   pg.types.setTypeParser(INT8_OID, parseInt8);
   const pool = new pg.Pool({ connectionString: url, max: poolMax });
+  watchPoolErrors(pool, "pg");
   return {
     client: asStateClient(drizzle(pool, { schema: pgSchema })),
     close: () => pool.end(),
@@ -78,6 +112,7 @@ async function makeNeonClient(url: string, poolMax: number): Promise<PgClientHan
   const { drizzle } = await import("drizzle-orm/neon-serverless");
   types.setTypeParser(INT8_OID, parseInt8);
   const pool = new Pool({ connectionString: url, max: poolMax });
+  watchPoolErrors(pool, "neon");
   return {
     client: asStateClient(drizzle(pool, { schema: pgSchema })),
     close: () => pool.end(),

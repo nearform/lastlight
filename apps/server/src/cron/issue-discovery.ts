@@ -4,7 +4,7 @@
  * Finds the open issues across `repos` that are sitting at the entry of an
  * `autonomy.stages` stage, in code (no LLM). The caller fans out one bounded
  * single-issue run of the stage's workflow per result, with `issueNumber` +
- * `labels` + `_stage` set (see `src/index.ts`) — the exact shape the
+ * `labels` + `_stage` set (see `src/server.ts`) — the exact shape the
  * `issue.labeled` webhook produces, so the sweep and the webhook reach the
  * dispatch gate carrying the same facts.
  *

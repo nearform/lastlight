@@ -1,0 +1,154 @@
+/**
+ * `DurableRuntime` (#435 Phase 1 PR 3, slice 2b): definitions registered on
+ * the real OpenWorkflow adapter, run through `createWorkflowContext` with
+ * core's services. The runtime layer is engine-agnostic, so this runs on the
+ * SQLite leg; the adapter's three-leg proof is `engine.conformance.test.ts`.
+ */
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import type { AgentPort, AgentRunOpts } from "lastlight-workflow-engine";
+import { WorkflowOptionsError, defineWorkflow, type Json } from "lastlight-workflow-engine/durable";
+import { OpenWorkflowEngine } from "#src/workflows/durable/engine/index.js";
+import { DurableRuntime } from "#src/workflows/durable/runtime.js";
+import { createWorkflowServices } from "#src/workflows/durable/services.js";
+import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
+import { promptSnapshotKey } from "#src/workflows/durable/prompts.js";
+import { makeTestDb } from "../../helpers/state-db.js";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A fake executor: every turn answers `ok:<step name>` and is recorded. */
+function recordingAgent() {
+  const calls: Array<{ prompt: string; step?: string; opts: AgentRunOpts }> = [];
+  const agent: AgentPort = {
+    async runAgent(prompt, config, opts) {
+      calls.push({ prompt, step: config.telemetry?.phaseName, opts });
+      return { success: true, output: `ok:${config.telemetry?.phaseName}`, turns: 1, durationMs: 1 };
+    },
+    async runCommand(_spec, config, opts) {
+      calls.push({ prompt: "", step: config.telemetry?.phaseName, opts });
+      return { success: true, output: "", turns: 0, durationMs: 1 };
+    },
+  };
+  return { agent, calls };
+}
+
+const triage = defineWorkflow({
+  name: "triage-test",
+  version: "1",
+  options: z.object({ model: z.string().default("anthropic/default"), maxLabels: z.number().default(3) }),
+  policy: { gitAccess: "issues-write", workspace: "per-run" },
+  async run(ctx) {
+    const r = await ctx.agent("triage", { prompt: "prompts/triage.md", model: ctx.options.model, access: "issues-write" });
+    return { success: r.success, summary: `${ctx.runId}|${r.output}|${ctx.options.maxLabels}` };
+  },
+});
+
+let stop: (() => Promise<void>) | undefined;
+afterEach(async () => {
+  await stop?.();
+  stop = undefined;
+});
+
+async function harness(opts: { blobs?: MemoryBlobStore; prompt?: () => string } = {}) {
+  const db = await makeTestDb();
+  const engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+  const { agent, calls } = recordingAgent();
+  const runtime = new DurableRuntime(engine, (def, run) =>
+    createWorkflowServices(
+      {
+        def,
+        config: { sandbox: "none" },
+        assets: {
+          loadPromptTemplate: opts.prompt ?? (() => "Triage {{owner}}/{{repo}}#{{issueNumber}}"),
+          resolveSkillPaths: () => [],
+        },
+        blobs: opts.blobs,
+        agent,
+      },
+      run,
+    ),
+  );
+  runtime.register(triage);
+  stop = async () => {
+    await engine.stop();
+    await db.close();
+  };
+  const settle = async (engineRunId: string) => {
+    for (const deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+      const snap = await engine.snapshot(engineRunId);
+      if (snap && snap.status !== "running" && snap.status !== "pending") return snap;
+      await engine.tick();
+      await sleep(10);
+    }
+    throw new Error("run did not settle");
+  };
+  return { runtime, engine, calls, settle };
+}
+
+const vars = { owner: "acme", repo: "widgets", issueNumber: 7, taskId: "widgets-7-triage" } satisfies Record<string, Json>;
+
+describe("DurableRuntime", () => {
+  it("runs a definition with ctx.runId = the workflow_runs id and options frozen at start", async () => {
+    const { runtime, calls, settle } = await harness();
+    const { engineRunId, input } = await runtime.start("triage-test", {
+      runId: "wr-1",
+      vars,
+      optionLayers: [{ model: "openai/operator" }, { maxLabels: 5 }],
+    });
+    expect(engineRunId).not.toBe("wr-1");
+    expect(input.options).toEqual({ model: "openai/operator", maxLabels: 5 });
+    const snap = await settle(engineRunId);
+    expect(snap.status).toBe("completed");
+    expect(snap.output).toMatchObject({ success: true, summary: "wr-1|ok:triage|5" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].prompt).toBe("Triage acme/widgets#7");
+  });
+
+  it("gives an agent turn the policy's full git access, owned by the run", async () => {
+    const { runtime, calls, settle } = await harness();
+    const { engineRunId } = await runtime.start("triage-test", { runId: "wr-2", vars: { ...vars, baseBranch: "main" } });
+    await settle(engineRunId);
+    expect(calls[0].opts.githubAccess).toMatchObject({
+      owner: "acme",
+      repo: "widgets",
+      profile: "issues-write",
+      runId: "wr-2",
+      baseBranch: "main",
+      shallow: true,
+      allowMcpAppAuth: false,
+    });
+    expect(calls[0].opts.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("starting the same workflow_runs id twice is one engine run", async () => {
+    const { runtime } = await harness();
+    const a = await runtime.start("triage-test", { runId: "wr-3", vars });
+    const b = await runtime.start("triage-test", { runId: "wr-3", vars });
+    expect(b.engineRunId).toBe(a.engineRunId);
+  });
+
+  it("refuses options the schema rejects, before anything starts", async () => {
+    const { runtime } = await harness();
+    await expect(
+      runtime.start("triage-test", { runId: "wr-4", vars, optionLayers: [{ maxLabels: "lots" }] }),
+    ).rejects.toBeInstanceOf(WorkflowOptionsError);
+  });
+
+  it("refuses an unknown workflow and a duplicate registration", async () => {
+    const { runtime } = await harness();
+    await expect(runtime.start("nope", { runId: "wr-5", vars })).rejects.toThrow(/not registered/);
+    expect(() => runtime.register(triage)).toThrow(/already registered/);
+  });
+
+  it("renders an agent step's prompt from the run's snapshot when a BlobStore is wired", async () => {
+    const blobs = new MemoryBlobStore();
+    const { runtime, calls, settle } = await harness({ blobs, prompt: () => "Snapshotted {{repo}}" });
+    const { engineRunId } = await runtime.start("triage-test", { runId: "wr-6", vars });
+    await settle(engineRunId);
+    expect(calls[0].prompt).toBe("Snapshotted widgets");
+    expect(await blobs.list("runs/wr-6/prompts/")).toEqual([`runs/wr-6/${promptSnapshotKey("prompts/triage.md")}`]);
+    // The step output went to the store too; the engine memoized only a ref (decision 18).
+    expect((await blobs.list("runs/wr-6/steps/")).length).toBeGreaterThan(0);
+  });
+});

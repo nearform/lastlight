@@ -32,6 +32,7 @@
  *    equivalence impact. Existing rows already hold valid JSON text and 0/1.
  */
 import { sql } from "drizzle-orm";
+import { createSqliteTables } from "openworkflow-drizzle";
 import {
   index,
   integer,
@@ -150,6 +151,8 @@ export const workflowRuns = sqliteTable(
     triggerActorType: text("trigger_actor_type"),
     scratch: text("scratch", { mode: "json" }).$type<Record<string, unknown>>(),
     restartCount: integer("restart_count").notNull().default(0),
+    /** ISO time a queued run waiting for a usage-limit reset may be admitted again; null = now. */
+    notBefore: text("not_before"),
     // The run's OTel trace/span context (issue #255) — a feedback signal can
     // arrive days after the span closed, so we remember where the trace was.
     traceId: text("trace_id"),
@@ -167,6 +170,26 @@ export const workflowRuns = sqliteTable(
     // a run that never queued, and for rows predating this column — readers fall
     // back to `started_at`, which is exactly the pre-split behaviour.
     enqueuedAt: text("enqueued_at"),
+    // ── Durable engine (#435, Phase 1 PR 1). Dormant until the cut-over: no
+    // YAML-engine path writes them. `admit_priority` orders the admission
+    // queue (higher first), so a run woken by an approval or a quota reset is
+    // admitted ahead of fresh work; 0 everywhere else.
+    admitPriority: integer("admit_priority").notNull().default(0),
+    // The OpenWorkflow run backing this row. Last Light's identity stays `id`.
+    durableRunId: text("durable_run_id"),
+    // A pending wake: the signal (and payload) admission delivers when it
+    // re-admits the run. Set in the same transaction as the decision that
+    // queued it; cleared once delivered. A reconciler re-sends one left set.
+    wakeSignal: text("wake_signal"),
+    wakeData: text("wake_data", { mode: "json" }).$type<unknown>(),
+    // The engine package version the run started under, e.g. `openworkflow@0.12.0`.
+    engineVersion: text("engine_version"),
+    // When the run FIRST went `running`: set once (at creation for a run created
+    // running, else by its first `admitRun`) and never re-stamped, so
+    // `run.started` fires once per run through approval-resume, quota requeues
+    // and restarts, which all go back through admission (#519). The migration
+    // backfills it from `started_at` for every row that is not `queued`.
+    admittedAt: text("admitted_at"),
   },
   (t) => [
     index("idx_workflow_runs_trigger").on(t.triggerId, t.status),
@@ -473,6 +496,18 @@ export const githubVisibilitySync = sqliteTable("github_visibility_sync", {
 });
 
 /**
+ * Operator settings the dashboard changes live, one JSON value per key. First
+ * user: `managed-repos` (approved list + requireApproval flag, see
+ * src/managed-repos.ts). A missing row means "use the YAML config value".
+ */
+export const harnessSettings = sqliteTable("harness_settings", {
+  key: text("key").primaryKey(),
+  value: text("value", { mode: "json" }).$type<unknown>().notNull(),
+  updatedAt: text("updated_at").notNull(),
+  updatedBy: text("updated_by"),
+});
+
+/**
  * Per-thread messaging conversations. Legacy owner: `SessionManager`, which
  * self-migrated this DDL against the raw handle.
  */
@@ -532,3 +567,18 @@ export const messagingMessages = sqliteTable(
   },
   (t) => [index("idx_msg_messages_session").on(t.sessionId, t.timestamp)],
 );
+
+// ── OpenWorkflow's tables (#435, decision 16) ─────────────────────────────────
+//
+// The durable engine's own run and step history, created by
+// `openworkflow-drizzle` and exported here so drizzle-kit migrates them with
+// everything else. The `ow_` prefix keeps them apart from Last Light's own
+// `workflow_runs`. Their DDL is OpenWorkflow's, not ours: it does not follow
+// this file's conventions (pg timestamps are native, JSON is text on sqlite),
+// and only `apps/server/src/workflows/durable/engine/` may read or write them.
+// `data-migrate.ts` refuses to move a database whose `ow_*` tables hold rows.
+const ow = createSqliteTables({ prefix: "ow_" });
+export const owWorkflowRuns = ow.workflowRuns;
+export const owStepAttempts = ow.stepAttempts;
+export const owWorkflowSignals = ow.workflowSignals;
+export const owWorkflowSchedules = ow.workflowSchedules;

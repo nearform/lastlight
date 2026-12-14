@@ -26,6 +26,7 @@
  * grepped in Phase 4's verification.
  */
 import { sql } from "drizzle-orm";
+import { createPgTables } from "openworkflow-drizzle";
 import {
   bigint,
   boolean,
@@ -129,11 +130,21 @@ export const workflowRuns = pgTable(
     triggerActorType: text("trigger_actor_type"),
     scratch: jsonb("scratch").$type<Record<string, unknown>>(),
     restartCount: integer("restart_count").notNull().default(0),
+    /** ISO time a queued run waiting for a usage-limit reset may be admitted again; null = now. */
+    notBefore: text("not_before"),
     traceId: text("trace_id"),
     spanId: text("span_id"),
     engine: text("engine"),
     // The admission queue clock (#519) — @see sqlite.ts for the rationale.
     enqueuedAt: text("enqueued_at"),
+    // Durable engine (#435) — @see sqlite.ts for the rationale.
+    admitPriority: integer("admit_priority").notNull().default(0),
+    durableRunId: text("durable_run_id"),
+    wakeSignal: text("wake_signal"),
+    wakeData: jsonb("wake_data").$type<unknown>(),
+    engineVersion: text("engine_version"),
+    // First admission — @see sqlite.ts.
+    admittedAt: text("admitted_at"),
   },
   (t) => [
     index("idx_workflow_runs_trigger").on(t.triggerId, t.status),
@@ -373,6 +384,14 @@ export const githubVisibilitySync = pgTable("github_visibility_sync", {
   detail: text("detail"),
 });
 
+/** @see sqlite.ts → `harnessSettings` */
+export const harnessSettings = pgTable("harness_settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").$type<unknown>().notNull(),
+  updatedAt: text("updated_at").notNull(),
+  updatedBy: text("updated_by"),
+});
+
 /** @see sqlite.ts → `messagingSessions` */
 export const messagingSessions = pgTable(
   "messaging_sessions",
@@ -422,3 +441,10 @@ export const messagingMessages = pgTable(
   },
   (t) => [index("idx_msg_messages_session").on(t.sessionId, t.timestamp)],
 );
+
+/** @see sqlite.ts → OpenWorkflow's tables */
+const ow = createPgTables({ prefix: "ow_" });
+export const owWorkflowRuns = ow.workflowRuns;
+export const owStepAttempts = ow.stepAttempts;
+export const owWorkflowSignals = ow.workflowSignals;
+export const owWorkflowSchedules = ow.workflowSchedules;

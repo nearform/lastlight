@@ -7,6 +7,9 @@
 # to a subset of repos need not maintain a second copy here. See
 # src/managed-repos.ts.
 managedRepos: []
+# true: a repo gets work only once approved (here or in the dashboard),
+# even when managedRepos is empty. See spec/02-configuration.md.
+requireRepoApproval: false
 
 # The GitHub App slug (no `[bot]` suffix). Single source of truth for the bot's
 # identity: the incoming `@mention` handle (e.g. `@last-light`), the derived
@@ -172,6 +175,16 @@ gate:
 buildAssets:
   location: repo
 
+# Claude Code runtime. Off unless a role names it: set `models.<role>:
+# claude-code/<model>` in your overlay to run that role's phases in the real,
+# interactive Claude Code CLI (docker sandbox only), signed in with your own
+# subscription token from `claude setup-token`. See docs/claude-code-runtime.md.
+# claudeCode:
+#   tokenEnv: CLAUDE_CODE_OAUTH_TOKEN   # env var holding the token
+#   readyTimeoutSeconds: 60             # session must reach its prompt by then
+#   stallMinutes: 15                    # no transcript growth this long = stalled
+#   pollSeconds: 2                      # done-marker check interval
+
 # State database. `url` is either a libsql-style URL
 # ("file:/app/data/lastlight.db", ":memory:") or a "postgres://…" URL for an
 # external/managed Postgres. null/absent → `file:` + the DB_PATH /
@@ -195,6 +208,38 @@ database:
   url: null
   driver: null
   poolMax: null
+
+# Durable-workflow run state (#435, engine design decisions 17-19). The BlobStore
+# holds run state that must outlive a workspace (step outputs, checkpoints,
+# prompt snapshots, under runs/<runId>/) and disposable caches (under
+# cache/<kind>/, today the pr-review unit-survey reply cache).
+#   adapter: local  files under local.root (default <stateDir>/blobs)
+#   adapter: s3     any S3-compatible store: AWS S3, Cloudflare R2, MinIO, GCS
+#                   interop. Credentials are ENV-ONLY, never here:
+#                   LASTLIGHT_BLOB_S3_ACCESS_KEY_ID / _SECRET_ACCESS_KEY
+#                   (+ optional _SESSION_TOKEN); unset = the AWS SDK's default
+#                   chain (instance role, AWS_* env, shared profile).
+# retentionDays: how long a terminal run's durable history and runs/ blobs are
+# kept before the retention sweep removes them. workflow_runs and executions
+# rows are kept regardless.
+durable:
+  blobStore:
+    adapter: local
+    local:
+      root: null
+    s3:
+      bucket: null
+      region: null
+      endpoint: null         # set for R2 / MinIO / GCS interop
+      prefix: null           # e.g. "lastlight/" to share a bucket
+      forcePathStyle: false  # true for MinIO
+  retentionDays: 90
+  # A durable approval gate still pending after this many hours is rejected
+  # (the workflow sees approved: false). null: gates never expire, like YAML gates.
+  gateTimeoutHours: null
+  # Boot the durable-workflow runtime (#435). Off until the cut-over; with no
+  # durable workflow registered it runs nothing even when on.
+  enabled: false
 
 # Global concurrency limiter (issue #172). Caps how many sandboxed workflow
 # runs execute at once; excess triggers are persisted as `queued` in
@@ -290,6 +335,20 @@ deploy:
   version: null
 
 approval: {}
+
+# Outgoing webhooks: POST a signed JSON event to each endpoint when a run starts,
+# waits for an approval, or finishes. Operator only (a repo's .lastlight/ cannot set this key). None by default.
+#
+# webhooks:
+#   - url: https://hooks.example.com/lastlight
+#     secretEnv: LASTLIGHT_WEBHOOK_SECRET   # env var holding the HMAC key (required, never inline)
+#     events: [run.started, run.approval_requested, run.finished]   # default: all
+#     repos: []                             # owner/repo filter; default: all repos
+#
+# Each POST carries X-Hub-Signature-256: sha256=<HMAC-SHA256(key, raw body)>,
+# X-Lastlight-Event and X-Request-ID (the payload's deliveryId, kept on retries).
+# See spec/03-integrations.md.
+webhooks: []
 
 # Per-repository configuration (issue #180). A managed repo may commit a
 # `.lastlight/` directory — mirroring the instance overlay's on-disk shape

@@ -26,16 +26,22 @@
  *   different schema versions is the failure this prevents.
  * - **FK order is load-bearing** for exactly one pair —
  *   `messaging_sessions` → `messaging_messages`, the only declared foreign key
- *   in the 15-table schema. {@link TABLE_ORDER} encodes it.
+ *   in the schema. {@link TABLE_ORDER} encodes it.
  * - **The target must be empty**, unless `truncate` is passed. Copying into a
  *   populated database would half-succeed on primary-key collisions and leave
  *   an interleaved mess that is worse than either input.
+ * - **Values are translated where the two schemas store a column differently.**
+ *   Our own tables never need it (the `$type` parity above), but OpenWorkflow's
+ *   `ow_*` tables are built by `openworkflow-drizzle` with its own DDL: ISO-8601
+ *   text and JSON text on SQLite, `timestamptz` and `jsonb` on Postgres. Each
+ *   such pair is found from the two columns' types — see {@link translatorFor}
+ *   — so a column upstream adds later is translated without a list to update.
  * - **Every table is covered or the migration refuses to start.** The coverage
  *   check against the schema's own exports is what stops a 16th table added
  *   later from being silently left behind — the failure mode of a hand-kept
  *   list, and one nobody would notice until the data was already gone.
  */
-import { is, Table, asc, sql, type Column } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, is, isNotNull, or, sql, Table, type Column } from "drizzle-orm";
 import { StateDb } from "./db.js";
 import { tablesOf, type StateClient, type StateTables } from "./client.js";
 import * as sqliteSchema from "./schema/sqlite.js";
@@ -56,6 +62,14 @@ interface TableSpec {
    * it loses nothing; reading in id order keeps the message sequence intact.
    */
   omit?: string[];
+  /**
+   * Columns of a foreign key that closes a CYCLE, so no table order can
+   * satisfy it: `ow_workflow_runs.parent_step_attempt_*` points at
+   * `ow_step_attempts`, whose rows point back at their run. They are inserted
+   * NULL and filled in by a second pass once every table is copied, keyed on
+   * `orderBy` — which is therefore the table's primary key.
+   */
+  deferred?: string[];
 }
 
 export const TABLE_ORDER: readonly TableSpec[] = [
@@ -75,9 +89,22 @@ export const TABLE_ORDER: readonly TableSpec[] = [
   { key: "githubTeamRepos", orderBy: ["org", "teamSlug", "repo"] },
   { key: "githubTeamMembers", orderBy: ["org", "teamSlug", "login"] },
   { key: "githubVisibilitySync", orderBy: ["login"] },
+  { key: "harnessSettings", orderBy: ["key"] },
   // ── The one foreign key in the schema: sessions before their messages. ──
   { key: "messagingSessions", orderBy: ["id"] },
   { key: "messagingMessages", orderBy: ["id"], omit: ["id"] },
+  // ── OpenWorkflow's tables (#435). Runs before the step attempts that point
+  // at them; the run → parent step attempt edge closes a cycle, so it is
+  // `deferred`. Reverse order (`--truncate`) deletes attempts first, which
+  // nulls a run's parent link (ON DELETE SET NULL) rather than failing. ──
+  {
+    key: "owWorkflowRuns",
+    orderBy: ["namespaceId", "id"],
+    deferred: ["parentStepAttemptNamespaceId", "parentStepAttemptId"],
+  },
+  { key: "owStepAttempts", orderBy: ["namespaceId", "id"] },
+  { key: "owWorkflowSignals", orderBy: ["namespaceId", "id"] },
+  { key: "owWorkflowSchedules", orderBy: ["namespaceId", "id"] },
 ];
 
 export interface MigrateStateDataOptions {
@@ -234,6 +261,21 @@ export async function copyStateData(
     }
   }
 
+  if (!opts.dryRun) {
+    for (const spec of TABLE_ORDER) {
+      if (!spec.deferred) continue;
+      try {
+        await fillDeferred(spec, source.client, target.client, srcTables, dstTables);
+      } catch (err) {
+        throw new StateMigrationError(
+          `Linking ${String(spec.key)} (${spec.deferred.join(", ")}) failed: ${describeError(err)}`,
+          true,
+          { cause: err },
+        );
+      }
+    }
+  }
+
   const totalRows = results.reduce((n, r) => n + r.copied, 0);
   const durationMs = Date.now() - started;
   report({ type: "done", totalRows, durationMs });
@@ -326,6 +368,7 @@ async function copyTable(
   const srcTable = tableOf(srcTables, spec.key);
   const dstTable = tableOf(dstTables, spec.key);
   const name = tableName(srcTable);
+  const translate = translatorFor(srcTable, dstTable);
   const sourceRows = await countRows(srcClient, srcTable);
   report({ type: "table-start", table: name, rows: sourceRows });
 
@@ -344,9 +387,11 @@ async function copyTable(
         .limit(batchSize)
         .offset(offset)) as Record<string, unknown>[];
       if (!batch.length) break;
-      const values = spec.omit
-        ? batch.map((row) => omitKeys(row, spec.omit!))
-        : batch;
+      const values = batch.map((row) => {
+        const out = translate(spec.omit ? omitKeys(row, spec.omit) : { ...row });
+        for (const prop of spec.deferred ?? []) out[prop] = null;
+        return out;
+      });
       await dstClient.insert(dstTable as never).values(values as never);
       copied += batch.length;
       report({ type: "batch", table: name, copied, rows: sourceRows });
@@ -359,6 +404,79 @@ async function copyTable(
     source: sourceRows,
     copied,
     target: dryRun ? 0 : await countRows(dstClient, dstTable),
+  };
+}
+
+/**
+ * The second pass for {@link TableSpec.deferred}: every table is in place now,
+ * so the cyclic foreign key can be set. Only rows that carry a value are read,
+ * and each is matched on the primary key (`orderBy`).
+ */
+async function fillDeferred(
+  spec: TableSpec,
+  srcClient: StateClient,
+  dstClient: StateClient,
+  srcTables: StateTables,
+  dstTables: StateTables,
+): Promise<void> {
+  const deferred = spec.deferred ?? [];
+  const srcTable = tableOf(srcTables, spec.key);
+  const dstTable = tableOf(dstTables, spec.key);
+  const rows = (await srcClient
+    .select()
+    .from(srcTable as never)
+    .where(or(...deferred.map((prop) => isNotNull(columnOf(srcTable, prop))))!)) as Record<string, unknown>[];
+  for (const row of rows) {
+    const set = Object.fromEntries(deferred.map((prop) => [prop, row[prop]]));
+    await dstClient
+      .update(dstTable as never)
+      .set(set as never)
+      .where(and(...spec.orderBy.map((prop) => eq(columnOf(dstTable, prop), row[prop] as never)))!);
+  }
+}
+
+/**
+ * The value translation between two columns that store the same thing
+ * differently, derived from the columns' own types rather than listed:
+ *
+ * - a plain-text SQLite column (not `mode: "json"`) whose Postgres twin is
+ *   `jsonb` holds JSON TEXT, which is parsed — inserting the string would store
+ *   a JSON string, not the document;
+ * - a Postgres `timestamp` column in `mode: "date"` takes a `Date`, so the
+ *   SQLite ISO-8601 text is parsed, and an unparseable one fails loudly rather
+ *   than inserting an Invalid Date.
+ *
+ * Our own tables need neither (ISO text and `$type`-matched JSON on both
+ * sides), so for them this is the identity; OpenWorkflow's `ow_*` tables need
+ * both.
+ */
+function translatorFor(srcTable: Table, dstTable: Table): (row: Record<string, unknown>) => Record<string, unknown> {
+  const src = getTableColumns(srcTable) as Record<string, Column>;
+  const dst = getTableColumns(dstTable) as Record<string, Column>;
+  const steps: [string, (v: string) => unknown][] = [];
+  for (const [prop, d] of Object.entries(dst)) {
+    const s = src[prop];
+    if (!s) continue;
+    if (d.columnType === "PgJsonb" && s.columnType === "SQLiteText") {
+      steps.push([prop, (v) => JSON.parse(v)]);
+    } else if (d.columnType === "PgTimestamp") {
+      steps.push([
+        prop,
+        (v) => {
+          const date = new Date(v);
+          if (Number.isNaN(date.getTime())) throw new Error(`${d.name}: not a timestamp: ${JSON.stringify(v)}`);
+          return date;
+        },
+      ]);
+    }
+  }
+  if (!steps.length) return (row) => row;
+  return (row) => {
+    for (const [prop, fn] of steps) {
+      const v = row[prop];
+      if (typeof v === "string") row[prop] = fn(v);
+    }
+    return row;
   };
 }
 

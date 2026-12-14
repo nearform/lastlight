@@ -387,7 +387,7 @@ describe("loadConfig — a config still pinning removed analysis keys", () => {
       ),
     );
 
-    const analysis = loadConfig().review.analysis as Record<string, unknown>;
+    const analysis: Record<string, unknown> = { ...loadConfig().review.analysis };
     expect(analysis.enabled).toBe(true);
     expect(analysis.maxBodyComments).toBe(3);
     // Gone from the shape entirely, not carried through as dead config.
@@ -403,7 +403,7 @@ describe("loadConfig — a config still pinning removed analysis keys", () => {
           "    adjudicate: dossier\n    admit: top:40\n    jevTimeoutSeconds: 60\n    independentReview: true\n",
       ),
     );
-    const analysis = loadConfig().review.analysis as Record<string, unknown>;
+    const analysis: Record<string, unknown> = { ...loadConfig().review.analysis };
     for (const key of ["surveyEngine", "reviewEngine", "adjudicate", "admit", "jevTimeoutSeconds", "independentReview"]) {
       expect(analysis[key], key).toBeUndefined();
     }

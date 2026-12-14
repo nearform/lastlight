@@ -183,7 +183,7 @@ describe("units node — the prior review and the risk rules (issue #429)", () =
     writeFileSync(PRIOR_FILE(), "{}");
     writeFileSync(RISK_FILE(), "{}");
     const review = defaultReviewConfig();
-    const ctx = {
+    const ctx: Record<string, unknown> = {
       ...(renderContext(pr(null), defaultFixConfig(), defaultDependenciesConfig(), { ...review, analysis: { ...review.analysis, enabled: true } }) as unknown as Record<string, unknown>),
       ...reviewLedgerContext(pr(null)),
     };

@@ -33,7 +33,7 @@ import { runSessionManagerSuite, type SessionSuiteCtx } from "./session-manager-
 const MIGRATIONS_FOLDER = fileURLToPath(new URL("../../../drizzle/sqlite", import.meta.url));
 
 /**
- * The same construction path `src/index.ts` uses — raw client → compat pre-step
+ * The same construction path `src/server.ts` uses — raw client → compat pre-step
  * → migrator → `new SessionManager(client, dialect)` — rather than a `StateDb`,
  * because `SessionManager` is not reachable through one. Phase 4's PGlite
  * `makeCtx` has the identical shape.

@@ -366,11 +366,14 @@ export interface ProviderOverride {
    */
   readonly headers?: Readonly<Record<string, string>>;
   /**
-   * Custom providers only, docker backend only: the sandbox never holds this
-   * provider's key. Docker runs get a placeholder key and reach the provider
-   * through the model-gateway sidecar, which adds the real key and `headers`
-   * on the way out (and the provider's host leaves the sandbox allowlist).
-   * Host-side callers (the in-process helpers, gondolin, none) are unchanged.
+   * Docker backend only: the sandbox never holds this provider's key. Docker
+   * runs get a placeholder key and reach the provider through the
+   * model-gateway sidecar, which adds the real key (and a custom provider's
+   * `headers`) on the way out, and the provider's host leaves the sandbox
+   * allowlist. Works on a built-in (`anthropic:`, `openai:`, …) as well as on a
+   * provider of your own: for a built-in the gateway takes each request
+   * family's upstream from pi's own model catalogue. Host-side callers (the
+   * in-process helpers, gondolin, none) are unchanged.
    */
   readonly sandboxGateway?: boolean;
 }
@@ -396,7 +399,15 @@ export interface ProviderEndpoint {
   readonly contextWindow?: number;
   readonly maxTokens?: number;
   readonly headers?: Readonly<Record<string, string>>;
-  /** Set only when the override said `sandboxGateway: true` (custom providers). */
+  /**
+   * True when this deployment moved the endpoint: always for a custom provider,
+   * and for a built-in only when the override gave a different `baseUrl`. When
+   * false the in-sandbox endpoint is pi's own catalogue entry, not `baseUrl`
+   * (the registry's base URL does not always match pi's: `anthropic` is `…/v1`
+   * here and bare in pi's catalogue).
+   */
+  readonly baseUrlOverridden?: boolean;
+  /** Set only when the override said `sandboxGateway: true`. */
   readonly sandboxGateway?: true;
 }
 
@@ -430,6 +441,24 @@ export interface ProviderRegistry {
  */
 export function providerBaseUrlEnvVar(prefix: string): string {
   return `${prefix.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_BASE_URL`;
+}
+
+/**
+ * What an `envKey` must look like: a portable env var name. The key travels to a
+ * container sandbox by NAME (docker `exec -e NAME`, smol `--secret-env`, a k8s
+ * Secret key), and each of those refuses anything else — so a malformed name is
+ * refused here, at config load, rather than failing every agent turn later.
+ */
+const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function assertEnvKeyName(envKey: string, prefix: string): string {
+  if (!ENV_VAR_NAME_RE.test(envKey)) {
+    throw new Error(
+      `providers.${prefix}.envKey "${envKey}" is not a valid env var name — use letters, digits and ` +
+        `underscores, not starting with a digit (e.g. ${defaultProviderEnvKey(prefix)})`,
+    );
+  }
+  return envKey;
 }
 
 /** Default env var for a custom provider's API key: `acme` → `ACME_API_KEY`. */
@@ -595,17 +624,10 @@ export function resolveProviderRegistry(
           `built in. Declare a new prefix with baseUrl + api + envKey + headers and use it in models:.`,
       );
     }
-    // Refused for the same reason: a built-in's in-sandbox endpoint is pi's own,
-    // so there is no baseUrl here the gateway could stand in for.
-    if (override.sandboxGateway) {
-      throw new Error(
-        `providers.${spec.prefix}.sandboxGateway is only supported on a provider of your own: "${spec.prefix}" is ` +
-          `built in. Declare a new prefix with baseUrl + api + envKey + sandboxGateway and use it in models:.`,
-      );
-    }
     const baseUrl = override.baseUrl
       ? normalizeProviderBaseUrl(override.baseUrl, { prefix: spec.prefix, allowInsecure: opts.allowInsecure })
       : spec.baseUrl;
+    if (override.envKey) assertEnvKeyName(override.envKey, spec.prefix);
     const envKeyOverridden = !!override.envKey && override.envKey !== spec.envKey;
     const patched: ProviderSpec = {
       ...spec,
@@ -617,7 +639,11 @@ export function resolveProviderRegistry(
       sampleModel: override.sampleModel ?? override.fastModel ?? spec.sampleModel,
     };
     providers.push(patched);
-    if (baseUrl !== spec.baseUrl || envKeyOverridden) {
+    const baseUrlOverridden = baseUrl !== spec.baseUrl;
+    // A gated built-in needs an endpoint entry even when nothing moved: it is
+    // what the sandbox's gateway URL replaces, and what the gateway renders.
+    const gated = override.sandboxGateway === true;
+    if (baseUrlOverridden || envKeyOverridden || gated) {
       endpoints.push({
         prefix: patched.prefix,
         baseUrl: patched.baseUrl,
@@ -625,6 +651,8 @@ export function resolveProviderRegistry(
         envKey: patched.envKey,
         custom: false,
         envKeyOverridden,
+        baseUrlOverridden,
+        ...(gated ? { sandboxGateway: true as const } : {}),
       });
     }
   }
@@ -639,7 +667,7 @@ export function resolveProviderRegistry(
     }
     const baseUrl = normalizeProviderBaseUrl(override.baseUrl, { prefix, allowInsecure: opts.allowInsecure });
     const api = override.api ?? "openai-completions";
-    const envKey = override.envKey ?? defaultProviderEnvKey(prefix);
+    const envKey = assertEnvKeyName(override.envKey ?? defaultProviderEnvKey(prefix), prefix);
     const fastModel = override.fastModel ?? "";
     const headers = override.headers ? normalizeProviderHeaders(override.headers, { prefix }) : {};
     const hasHeaders = Object.keys(headers).length > 0;
@@ -662,6 +690,7 @@ export function resolveProviderRegistry(
       custom: true,
       // Nothing else knows this provider, so nothing else can find its key.
       envKeyOverridden: true,
+      baseUrlOverridden: true,
       contextWindow: override.contextWindow,
       maxTokens: override.maxTokens,
       ...(hasHeaders ? { headers } : {}),

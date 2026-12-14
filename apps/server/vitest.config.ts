@@ -23,7 +23,9 @@ export default defineConfig({
     // (`tests/engine/agent-executor.seam.test.ts`) proving it still forwards
     // `githubApiBaseUrl` into agentic-pi.
     include: ['tests/**/*.test.ts'],
-    exclude: [...configDefaults.exclude],
+    // The e2e suite boots the whole server per file — its own project and
+    // script (`test:e2e`, vitest.e2e.config.ts), never the unit run.
+    exclude: [...configDefaults.exclude, 'tests/e2e/**'],
     // Force LASTLIGHT_LOCAL_DEV=1 so any test that touches configureGitAuth
     // (or imports a code path that does) skips the `git config --global`
     // writes that would otherwise overwrite the contributor's real git

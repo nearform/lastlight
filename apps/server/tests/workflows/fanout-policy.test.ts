@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { getWorkflow } from "#src/workflows/loader.js";
-import { AgentWorkflowSchema, resolveDynamicBranches, type TemplateContext } from "lastlight-workflow-engine";
+import { AgentWorkflowSchema, resolveDynamicBranches, type BranchManifest, type TemplateContext } from "lastlight-workflow-engine";
 
 /**
  * The soft-failure policy of the `site-review` fan-out, read off the SHIPPED
@@ -58,7 +58,7 @@ describe("the site-review fan-out's soft-failure policy survives parsing", () =>
 
   it("runs the pair slots on their own model, and the primaries on the phase's", () => {
     // The shape `sites --plan --pair` writes: primaries, then `-b` pairs.
-    const manifest = { items: [{ id: "site-001" }, { id: "site-001-b", pair: true }] };
+    const manifest: BranchManifest = { items: [{ id: "site-001" }, { id: "site-001-b", pair: true }] };
     const ctx = { models: { "review-site-pair": "pair/model" } } as unknown as TemplateContext;
     const { branches } = resolveDynamicBranches(survey!, manifest, ctx);
     expect(branches.map((b) => [b.name, b.model ?? null, b.context_file])).toEqual([

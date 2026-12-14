@@ -5,6 +5,7 @@ import type { ModelConfig, VariantConfig } from "../config/config.js";
 import { runWorkflow, type ApprovalGateConfig, type RunnerCallbacks } from "./runner.js";
 import { getWorkflow } from "./loader.js";
 import {
+  enabledGatesFrom,
   resolveRunBranch,
   restoreRepoRunConfig,
   workflowScopedTaskId,
@@ -30,6 +31,7 @@ import { logger } from "../logging/logger.js";
 import { logPhaseEnd, logPhaseStart } from "../logging/phase-log.js";
 import { adfToMarkdown } from "../engine/jira/adf.js";
 import { formatTicketContext, toTicketComments, JIRA_CONTEXT_COMMENTS } from "../engine/jira/ticket-context.js";
+import { isNotesDir } from "../engine/claude-code/publish-notes.js";
 
 const log = logger("resume");
 
@@ -247,6 +249,18 @@ interface ResumedRunConfig {
  * persisted, which is byte-identical to the pre-issue-#180 resume path.
  */
 async function resumedRunConfig(run: WorkflowRun, opts: ResumeOptions): Promise<ResumedRunConfig> {
+  const resumed = await resumedRunConfigWithoutStageGates(run, opts);
+  // An autonomous dispatch adds its stage's gates (`_autonomyGates`, stored on
+  // the run context) on top of the base ⊕ repo map (`simple.ts`). Neither the
+  // operator's map nor the restored repo layer carries them, so re-apply them
+  // here, add-only, or a resumed autonomous build (approval resume, admission,
+  // retry, boot recovery) runs straight through its remaining stage gates.
+  const stageGates = enabledGatesFrom((run.context as Record<string, unknown> | undefined)?._autonomyGates);
+  if (Object.keys(stageGates).length === 0) return resumed;
+  return { ...resumed, approval: { ...(resumed.approval ?? {}), ...stageGates } };
+}
+
+async function resumedRunConfigWithoutStageGates(run: WorkflowRun, opts: ResumeOptions): Promise<ResumedRunConfig> {
   const stored = (run.context || {}) as Record<string, unknown>;
   const models = (storedStringMap(stored.models) as ModelConfig | undefined) ?? opts.models;
   const variants = (storedStringMap(stored.variants) as VariantConfig | undefined) ?? opts.variants;
@@ -339,7 +353,7 @@ export function restoredDispatchContext(stored: Record<string, unknown>): Record
  *
  * Two callers, same machinery:
  *  - `resumeOrphanedWorkflows` — boot recovery of `running` runs after a crash.
- *  - the admin/CLI **retry** path (`config.retryWorkflow` in `src/index.ts`) —
+ *  - the admin/CLI **retry** path (`config.retryWorkflow` in `src/server.ts`) —
  *    a user retrying a `failed` run. The failed phase's ledger row is
  *    `success=0`, so it re-runs while already-succeeded phases skip; context is
  *    reconstructed here from the stored `run.context` + `run.scratch`, which is
@@ -355,8 +369,11 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
   // retry): a run another engine owns is never re-run here — see
   // KNOWN_RUN_ENGINES. The store's lifecycle predicates already keep such a
   // row out of those paths; this catches a caller holding a stale row.
-  if (!isOwnedRun(run)) {
-    log.warn("Skipping — run is owned by another workflow engine", {
+  // Owned is not enough: a durable row (#435) is owned once its engine is
+  // registered, and its recovery is the durable bridge's (admission dispatch
+  // + its reconciler), never a YAML re-run.
+  if (!isOwnedRun(run) || run.engine != null) {
+    log.warn("Skipping — run is not a YAML-engine run", {
       runId: run.id,
       workflowName: run.workflowName,
       engine: run.engine,
@@ -447,6 +464,9 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     // externalizing (and linking docs to the dashboard) instead of silently
     // reverting to committing them on the branch.
     externalizeArtifacts: opts.config.buildAssets === "server",
+    // The agent publishes its own notes unless they are externalized; a
+    // claude-code phase also skips it (runner `promptContextFor`).
+    skipAgentPublish: opts.config.buildAssets === "server",
     publicUrl: opts.publicUrl,
     bootstrapLabel: opts.bootstrapLabel || "lastlight:bootstrap",
     contextSnapshot: "",
@@ -533,7 +553,9 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
         buildAssetsKey: { owner, repo, issueKey: issueDir.replace(/^(\.\.\/)?\.lastlight\//, "") },
         buildAssetsRelocated: issueDir.startsWith("../"),
       }
-    : opts.config;
+    : isNotesDir(issueDir)
+      ? { ...opts.config, notesDir: issueDir }
+      : opts.config;
 
   try {
     const result = await runWorkflow(
@@ -564,8 +586,12 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     } else if (result.backpressure) {
       // Same backpressure requeue as the fresh-dispatch path: a promoted run
       // that re-hits the quota goes back to `queued` for the next admission tick.
-      await opts.db.runs.requeueRunning(run.id);
-      log.info("Requeued — cluster at capacity", { workflowName: run.workflowName, runId: run.id });
+      await opts.db.runs.requeueRunning(run.id, result.notBefore ? { notBefore: result.notBefore } : {});
+      log.info(result.notBefore ? "Requeued — waiting for the usage limit to reset" : "Requeued — cluster at capacity", {
+        workflowName: run.workflowName,
+        runId: run.id,
+        ...(result.notBefore ? { notBefore: result.notBefore } : {}),
+      });
     } else {
       await opts.db.runs.finishRun(run.id, "failed", {
         error: result.phases.find((p) => !p.success)?.error || "workflow failed during resume",
@@ -606,7 +632,7 @@ async function restoreGateStrandedRuns(db: StateDb): Promise<void> {
     let restored = 0;
     for (const approval of await db.approvals.listPending()) {
       const run = await db.runs.getRun(approval.workflowRunId);
-      if (run?.status !== "succeeded" || run.currentPhase !== "waiting_approval") continue;
+      if (run?.status !== "succeeded" || run.currentPhase !== "waiting_approval" || run.engine != null) continue;
       const changed = await db.runs.restorePaused(run.id);
       if (changed > 0) {
         restored += changed;
@@ -661,7 +687,16 @@ export async function resumeOrphanedWorkflows(opts: ResumeOptions): Promise<void
     log.info("Refreshed queue clock for queued orphan(s) — admission will promote them", { requeued });
   }
 
-  const orphans = active.filter((r) => r.status === "running");
+  // A running durable row (#435) is not an orphan to re-run: its engine run
+  // is re-claimed by the engine's worker once the lease lapses, and the
+  // durable bridge's reconciler (admission's sweep) heals the row — a missing
+  // engine run, an undelivered wake, a finish nobody recorded. Its queued
+  // rows took the clock refresh above like any other.
+  const durableRunning = active.filter((r) => r.status === "running" && r.engine != null);
+  if (durableRunning.length > 0) {
+    log.info("Leaving running durable run(s) to the durable reconciler", { count: durableRunning.length });
+  }
+  const orphans = active.filter((r) => r.status === "running" && r.engine == null);
 
   if (orphans.length === 0) {
     log.info("No orphaned running workflow runs to recover");

@@ -320,3 +320,129 @@ describe("DockerSandbox.create — /data/proxy is masked (model gateway key)", (
     expect(argv.indexOf(mask)).toBeGreaterThan(argv.findIndex((a) => a.endsWith(":/data")));
   });
 });
+
+describe("DockerSandbox.create — kept Claude transcripts are masked", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockExecFileSync.mockReturnValue("container-xyz\n");
+  });
+
+  it("covers /data/claude-code with an empty root-only tmpfs after the /data mount", async () => {
+    const manager = new DockerSandbox({ imageName: "img", env: {} });
+    await manager.create({ taskId: "t", worktreePath: "/tmp/work", workspaceMount: { type: "bind", hostPath: "/tmp/work" } });
+    const call = mockExecFileSync.mock.calls.find((c) => Array.isArray(c[1]) && (c[1] as string[])[0] === "run");
+    const argv = (call?.[1] as string[]) ?? [];
+    const mask = "type=tmpfs,destination=/data/claude-code,tmpfs-size=4096,tmpfs-mode=0500";
+    expect(argv).toContain(mask);
+    expect(argv.indexOf(mask)).toBeGreaterThan(argv.findIndex((a) => a.endsWith(":/data")));
+  });
+});
+
+describe("DockerSandbox.claudeCodePort", () => {
+  let manager: DockerSandbox;
+  let fakeChild: ReturnType<typeof makeFakeChild>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fakeChild = makeFakeChild();
+    mockSpawn.mockReturnValue(fakeChild as unknown as ReturnType<typeof spawn>);
+    manager = new DockerSandbox({ imageName: "test-image", env: {} });
+    (manager as unknown as { activeContainers: Map<string, unknown> }).activeContainers.set("task-001", {
+      containerId: "abc123",
+      containerName: "test-container",
+      worktreePath: "/tmp/work",
+    });
+  });
+
+  it("execs argv as agent, stdin piped, resolving with the exit code", async () => {
+    const port = manager.claudeCodePort("task-001");
+    const p = port.exec(["tmux", "load-buffer", "-"], { stdin: "/exit", cwd: "/home/agent/workspace/repo" });
+    process.nextTick(() => {
+      fakeChild.stdout.emit("data", "ok");
+      fakeChild.emit("close", 3);
+    });
+    await expect(p).resolves.toEqual({ code: 3, stdout: "ok", stderr: "" });
+    expect(mockSpawn.mock.calls[0][1]).toEqual([
+      "exec", "-i", "--user", "agent", "-w", "/home/agent/workspace/repo", "test-container", "tmux", "load-buffer", "-",
+    ]);
+    expect(fakeChild.stdin.write).toHaveBeenCalledWith("/exit");
+  });
+
+  it("passes a credential as a bare -e NAME, its value only in the docker CLI's env", async () => {
+    const port = manager.claudeCodePort("task-001");
+    const p = port.exec(["tmux", "new-session"], { credentialEnv: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-SECRET" } });
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await p;
+    const [, args, spawnOpts] = mockSpawn.mock.calls[0];
+    expect(args).toEqual(["exec", "-i", "--user", "agent", "-e", "CLAUDE_CODE_OAUTH_TOKEN", "test-container", "tmux", "new-session"]);
+    expect(JSON.stringify(args)).not.toContain("SECRET");
+    expect(spawnOpts.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe("sk-ant-oat01-SECRET");
+  });
+
+  it("refuses a cwd outside the workspace", () => {
+    const port = manager.claudeCodePort("task-001");
+    expect(() => port.exec(["true"], { cwd: "/etc" })).toThrow(/workspace/);
+  });
+
+  it("streams stdout lines until stopped", async () => {
+    const port = manager.claudeCodePort("task-001");
+    const lines: string[] = [];
+    const s = port.stream(["tail", "-F", "x"], (l) => lines.push(l));
+    fakeChild.stdout.emit("data", "a\nb");
+    fakeChild.stdout.emit("data", "c\n");
+    s.stop();
+    expect(lines).toEqual(["a", "bc"]);
+    expect(fakeChild.kill).toHaveBeenCalled();
+  });
+});
+
+describe("DockerSandbox — abort signal (#435)", () => {
+  const RUN = { timeoutSeconds: 5, gateTimeoutSeconds: 900 };
+  let manager: DockerSandbox;
+  let fakeChild: ReturnType<typeof makeFakeChild>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fakeChild = makeFakeChild();
+    mockSpawn.mockReturnValue(fakeChild as unknown as ReturnType<typeof spawn>);
+    manager = new DockerSandbox({ imageName: "test-image", env: {} });
+    (manager as unknown as { activeContainers: Map<string, unknown> }).activeContainers.set("task-001", {
+      containerId: "abc123",
+      containerName: "test-container",
+      worktreePath: "/tmp/work",
+    });
+  });
+
+  it("kills the agent's exec and rejects with SandboxAbortedError when the signal aborts", async () => {
+    const controller = new AbortController();
+    const p = manager.runAgent("task-001", "go", { ...RUN, signal: controller.signal });
+    controller.abort(new Error("run cancelled"));
+    await expect(p).rejects.toThrow(/sandbox agent aborted: run cancelled/);
+    expect(fakeChild.kill).toHaveBeenCalledWith("SIGKILL");
+  });
+
+  it("never spawns an agent whose signal has already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(manager.runAgent("task-001", "go", { ...RUN, signal: controller.signal })).rejects.toThrow(/aborted/);
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it("kills a command on abort and reports exit 130", async () => {
+    const controller = new AbortController();
+    const p = manager.runCommand("task-001", "sleep 30", { timeoutSeconds: 60, signal: controller.signal });
+    controller.abort();
+    expect(fakeChild.kill).toHaveBeenCalledWith("SIGKILL");
+    fakeChild.emit("close", null);
+    await expect(p).resolves.toMatchObject({ exitCode: 130, timedOut: false });
+  });
+
+  it("detaches from the signal once the agent finishes on its own", async () => {
+    const controller = new AbortController();
+    const p = manager.runAgent("task-001", "go", { ...RUN, signal: controller.signal });
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await p;
+    controller.abort();
+    expect(fakeChild.kill).not.toHaveBeenCalled();
+  });
+});

@@ -42,6 +42,8 @@ let policy: RepoConfigPolicy = {
   allowKeys: [...DEFAULT_ALLOW_KEYS],
   allowedModels: null,
   allowAssets: true,
+  allowedImages: null,
+  maxServices: 2,
 };
 
 vi.mock("#src/config/repo-config.js", () => ({
@@ -126,7 +128,7 @@ beforeEach(() => {
   cachedLayers.clear();
   getCachedRepoLayer.mockClear();
   fetchRepoLayer.mockClear();
-  policy = { enabled: true, allowKeys: [...DEFAULT_ALLOW_KEYS], allowedModels: null, allowAssets: true };
+  policy = { enabled: true, allowKeys: [...DEFAULT_ALLOW_KEYS], allowedModels: null, allowAssets: true, allowedImages: null, maxServices: 2 };
   setRuntimeConfig({
     stateDir: "/tmp",
     managedRepos: ["acme/in", "acme/out", "acme/quiet"],

@@ -20,11 +20,11 @@ import {
 } from "lastlight-workflow-engine/test-support";
 import { FakeSandbox } from "#src/sandbox/sandbox.js";
 import { RESOURCE_USAGE_STOP_REASON, type ResourceUsage } from "#src/sandbox/resource-usage.js";
+import type { RunResult } from "agentic-pi";
 import type {
   PrePopulateSpec,
   ProvisionResult,
   RunAgentOpts,
-  RunResult,
   SandboxEvent,
 } from "#src/sandbox/sandbox.js";
 import {

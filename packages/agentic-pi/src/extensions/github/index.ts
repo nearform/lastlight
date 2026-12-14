@@ -66,7 +66,7 @@ export interface GitHubExtensionResult {
  */
 export function loadGitHubExtension(
   profileName?: string,
-  opts: { baseUrl?: string; env?: GitHubAuthEnv } = {},
+  opts: { baseUrl?: string; env?: GitHubAuthEnv; cwd?: string } = {},
 ): GitHubExtensionResult {
   if (!profileName) {
     return {
@@ -95,7 +95,7 @@ export function loadGitHubExtension(
   }
 
   const allowed = new Set(PROFILE_TOOLS[profileName]);
-  const allTools = buildGitHubTools(auth, { baseUrl: opts.baseUrl });
+  const allTools = buildGitHubTools(auth, { baseUrl: opts.baseUrl, ...(opts.cwd ? { cwd: opts.cwd } : {}) });
   const profileTools = allTools.filter((t) => allowed.has(t.name));
 
   return {

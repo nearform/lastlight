@@ -53,7 +53,7 @@ describe("dependabot-pr-merge — built-in workflow + cron", () => {
   it("registers a per-PR discovery cron that always runs (no webhooksEnabled gate)", () => {
     const cron = getCronWorkflows().find((c) => c.workflow === "dependabot-pr-merge");
     expect(cron).toBeDefined();
-    // The cron runner (src/index.ts) keys the per-PR fan-out off this flag —
+    // The cron runner (src/server.ts) keys the per-PR fan-out off this flag —
     // find green dependency PRs in code, dispatch one bounded run each. The old
     // `mode: scan` agent sweep (which overflowed on busy repos) is retired.
     expect(cron!.context?.discover).toBe("green-dependency-prs");

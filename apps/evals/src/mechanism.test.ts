@@ -9,13 +9,13 @@
  */
 
 import { describe, it, expect, afterAll } from "vitest";
-import { GitHubClient } from "agentic-pi/dist/extensions/github/client.js";
+import { GitHubClient, isStaleDataError } from "agentic-pi/dist/extensions/github/client.js";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { startFakeGitHub, closingIssueNumbers } from "./fake-github.js";
+import { startFakeGitHub, closingIssueNumbers } from "lastlight-shared/test-support";
 import {
   appliedRepoConfigKeys,
   loadRepoConfigFixture,
@@ -1740,6 +1740,176 @@ describe("fake GitHub — merge, auto-merge, diff and Actions", () => {
     try {
       const res = await fetch(`${fake.url}/repos/acme/app/actions/runs`);
       expect(res.status).toBe(404);
+    } finally {
+      await fake.close();
+    }
+  });
+});
+
+describe("fake GitHub — git data behind github_publish (bare remote)", () => {
+  const git = (cwd: string, args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+  /** A bare remote with one commit on main holding `a.txt`. */
+  function bareRemote(): { root: string; remote: string; main: string } {
+    const root = mkdtempSync(join(tmpdir(), "fake-git-data-"));
+    const remote = join(root, "remote.git");
+    const seed = join(root, "seed");
+    git(root, ["init", "-q", "--bare", "--initial-branch=main", remote]);
+    git(root, ["init", "-q", "--initial-branch=main", seed]);
+    writeFileSync(join(seed, "a.txt"), "one\n");
+    writeFileSync(join(seed, "gone.txt"), "bye\n");
+    git(seed, ["add", "-A"]);
+    git(seed, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "initial"]);
+    git(seed, ["push", "-q", remote, "main"]);
+    return { root, remote, main: git(remote, ["rev-parse", "main"]) };
+  }
+
+  it("serves refs and builds the commit createCommitOnBranch describes", async () => {
+    const { root, remote, main } = bareRemote();
+    const fake = await startFakeGitHub({
+      owner: "acme",
+      repo: "app",
+      gitRemote: { dir: remote, author: { name: "bot[bot]", email: "bot@x" } },
+    });
+    try {
+      const gh = new GitHubClient(staticAuth, { baseUrl: fake.url });
+      expect(await gh.getBranchTip("acme", "app", "main")).toBe(main);
+      expect(await gh.getBranchTip("acme", "app", "feature")).toBeNull();
+      await gh.createBranchAt("acme", "app", "feature", main);
+      expect(await gh.getBranchTip("acme", "app", "feature")).toBe(main);
+
+      const commit = await gh.publishSignedCommit({
+        owner: "acme",
+        repo: "app",
+        branch: "feature",
+        expectedHeadOid: main,
+        headline: "feat: two",
+        body: "why",
+        additions: [
+          { path: "a.txt", contents: Buffer.from("two\n").toString("base64"), status: "M" as const },
+          { path: "dir/b.bin", contents: Buffer.from([0xff, 0x00, 0xe9]).toString("base64"), status: "A" as const },
+        ],
+        deletions: [{ path: "gone.txt" }],
+      });
+      expect(commit.signature).toEqual({ isValid: true, state: "VALID", wasSignedByGitHub: true });
+      expect(git(remote, ["rev-parse", "feature"])).toBe(commit.oid);
+      expect(git(remote, ["rev-parse", `${commit.oid}^`])).toBe(main);
+      expect(git(remote, ["show", `${commit.oid}:a.txt`])).toBe("two");
+      expect(execFileSync("git", ["show", `${commit.oid}:dir/b.bin`], { cwd: remote })).toEqual(
+        Buffer.from([0xff, 0x00, 0xe9]),
+      );
+      expect(git(remote, ["ls-tree", "--name-only", commit.oid])).not.toContain("gone.txt");
+      expect(git(remote, ["log", "-1", "--format=%an|%cn|%B", commit.oid])).toBe("bot[bot]|GitHub|feat: two\n\nwhy");
+    } finally {
+      await fake.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a stale expectedHeadOid with STALE_DATA and an existing ref with 422", async () => {
+    const { root, remote, main } = bareRemote();
+    const fake = await startFakeGitHub({ owner: "acme", repo: "app", gitRemote: { dir: remote } });
+    try {
+      const gh = new GitHubClient(staticAuth, { baseUrl: fake.url });
+      await expect(gh.createBranchAt("acme", "app", "main", main)).rejects.toMatchObject({ status: 422 });
+      const stale = gh.publishSignedCommit({
+        owner: "acme",
+        repo: "app",
+        branch: "main",
+        expectedHeadOid: "1".repeat(40),
+        headline: "x",
+        additions: [{ path: "a.txt", contents: Buffer.from("x").toString("base64"), status: "M" as const }],
+        deletions: [],
+      });
+      await expect(stale).rejects.toSatisfy(isStaleDataError);
+      expect(git(remote, ["rev-parse", "main"])).toBe(main);
+    } finally {
+      await fake.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the git-data routes 404 without a gitRemote", async () => {
+    const fake = await startFakeGitHub({ owner: "acme", repo: "app" });
+    try {
+      const gh = new GitHubClient(staticAuth, { baseUrl: fake.url });
+      expect(await gh.getBranchTip("acme", "app", "main")).toBeNull();
+    } finally {
+      await fake.close();
+    }
+  });
+});
+
+describe("fake GitHub — review threads: ids, resolution and paging", () => {
+  const seed = {
+    owner: "acme",
+    repo: "widgets",
+    pulls: [
+      {
+        number: 77,
+        title: "t",
+        body: "",
+        base_ref: "main",
+        head_ref: "x",
+        base_commit: "a".repeat(40),
+        head_commit: "b".repeat(40),
+        review_comments: [
+          { user: "last-light[bot]", path: "src/a.ts", line: 3, body: "Null deref on miss." },
+          { user: "bob", path: "src/a.ts", line: 9, body: "Off by one?" },
+          { user: "last-light[bot]", path: "src/b.ts", line: 1, body: "Unchecked input." },
+        ],
+      },
+    ],
+  };
+
+  const gql = async (url: string, query: string, variables: Record<string, unknown>) =>
+    (await (
+      await fetch(`${url}/graphql`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query, variables }) })
+    ).json()) as { data: Record<string, any> | null; errors?: Array<{ type?: string }> };
+
+  it("a resolveReviewThread mutation is what the next discussion read sees", async () => {
+    const fake = await startFakeGitHub(seed);
+    try {
+      const [first] = fake.threads(77);
+      expect(first).toMatchObject({ path: "src/a.ts", line: 3, author: "last-light[bot]", isResolved: false });
+      const res = await gql(fake.url, "mutation($input: ResolveReviewThreadInput!) { resolveReviewThread(input: $input) { thread { id isResolved } } }", {
+        input: { threadId: first!.id },
+      });
+      expect(res.data?.resolveReviewThread.thread).toEqual({ id: first!.id, isResolved: true });
+
+      const gh = resolveReviewGitHubClient({ githubApiBaseUrl: fake.url });
+      const d = await gh.getPullRequestDiscussion("acme", "widgets", 77);
+      expect(d.threads.map((t) => [t.path, t.line, t.isResolved])).toEqual([
+        ["src/a.ts", 3, true],
+        ["src/a.ts", 9, false],
+        ["src/b.ts", 1, false],
+      ]);
+
+      await gql(fake.url, "mutation($input: UnresolveReviewThreadInput!) { unresolveReviewThread(input: $input) { thread { id isResolved } } }", {
+        input: { threadId: first!.id },
+      });
+      expect(fake.threads(77)[0]!.isResolved).toBe(false);
+
+      const missing = await gql(fake.url, "mutation($input: ResolveReviewThreadInput!) { resolveReviewThread(input: $input) { thread { id } } }", {
+        input: { threadId: "PRRT_nope" },
+      });
+      expect(missing.errors?.[0]?.type).toBe("NOT_FOUND");
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("pages threads by cursor, so core follows it and reports truncation at its cap", async () => {
+    const fake = await startFakeGitHub(seed);
+    try {
+      const gh = resolveReviewGitHubClient({ githubApiBaseUrl: fake.url });
+      const all = await gh.getPullRequestDiscussion("acme", "widgets", 77, { threadPageSize: 1 });
+      expect(all.threads.map((t) => t.line)).toEqual([3, 9, 1]);
+      expect(all.threadsTruncated).toBe(false);
+      const capped = await gh.getPullRequestDiscussion("acme", "widgets", 77, { threadPageSize: 1, threadMaxPages: 2 });
+      expect(capped.threads.map((t) => t.line)).toEqual([3, 9]);
+      expect(capped.threadsTruncated).toBe(true);
     } finally {
       await fake.close();
     }

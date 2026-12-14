@@ -1,0 +1,1048 @@
+{
+  "schemaVersion": 1,
+  "workflows": [
+    {
+      "name": "build",
+      "version": "1",
+      "file": "src/workflows/durable/workflows/build.ts",
+      "span": {
+        "file": "src/workflows/durable/workflows/build.ts",
+        "line": 93,
+        "column": 16,
+        "endLine": 191,
+        "endColumn": 3
+      },
+      "graph": {
+        "nodes": [
+          {
+            "id": "n1",
+            "type": "start",
+            "label": "build",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 124,
+              "column": 3,
+              "endLine": 190,
+              "endColumn": 4
+            }
+          },
+          {
+            "id": "n2",
+            "type": "step",
+            "kind": "agent",
+            "label": "guardrails",
+            "name": {
+              "type": "literal",
+              "text": "guardrails",
+              "patterns": [
+                "guardrails"
+              ]
+            },
+            "callee": "ctx.agent",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 135,
+              "column": 25,
+              "endLine": 135,
+              "endColumn": 128
+            }
+          },
+          {
+            "id": "n3",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 136,
+              "column": 9,
+              "endLine": 136,
+              "endColumn": 23
+            }
+          },
+          {
+            "id": "n4",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 136,
+              "column": 25,
+              "endLine": 136,
+              "endColumn": 97
+            }
+          },
+          {
+            "id": "n5",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 137,
+              "column": 9,
+              "endLine": 137,
+              "endColumn": 37
+            }
+          },
+          {
+            "id": "n6",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:guardrails:blocked",
+            "name": {
+              "type": "literal",
+              "text": "notify:guardrails:blocked",
+              "patterns": [
+                "notify:guardrails:blocked"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 138,
+              "column": 13,
+              "endLine": 138,
+              "endColumn": 202
+            }
+          },
+          {
+            "id": "n7",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 139,
+              "column": 7,
+              "endLine": 139,
+              "endColumn": 48
+            }
+          },
+          {
+            "id": "n8",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:guardrails:ok",
+            "name": {
+              "type": "literal",
+              "text": "notify:guardrails:ok",
+              "patterns": [
+                "notify:guardrails:ok"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 141,
+              "column": 11,
+              "endLine": 141,
+              "endColumn": 118
+            }
+          },
+          {
+            "id": "n9",
+            "type": "step",
+            "kind": "bash",
+            "label": "guardrails_gate",
+            "name": {
+              "type": "literal",
+              "text": "guardrails_gate",
+              "patterns": [
+                "guardrails_gate"
+              ]
+            },
+            "callee": "ctx.bash",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 143,
+              "column": 24,
+              "endLine": 146,
+              "endColumn": 7
+            }
+          },
+          {
+            "id": "n10",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 147,
+              "column": 9,
+              "endLine": 147,
+              "endColumn": 22
+            }
+          },
+          {
+            "id": "n11",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 147,
+              "column": 24,
+              "endLine": 147,
+              "endColumn": 106
+            }
+          },
+          {
+            "id": "n12",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 148,
+              "column": 9,
+              "endLine": 148,
+              "endColumn": 36
+            }
+          },
+          {
+            "id": "n13",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:guardrails_gate:blocked",
+            "name": {
+              "type": "literal",
+              "text": "notify:guardrails_gate:blocked",
+              "patterns": [
+                "notify:guardrails_gate:blocked"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 149,
+              "column": 13,
+              "endLine": 149,
+              "endColumn": 163
+            }
+          },
+          {
+            "id": "n14",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 150,
+              "column": 7,
+              "endLine": 150,
+              "endColumn": 71
+            }
+          },
+          {
+            "id": "n15",
+            "type": "step",
+            "kind": "agent",
+            "label": "architect",
+            "name": {
+              "type": "literal",
+              "text": "architect",
+              "patterns": [
+                "architect"
+              ]
+            },
+            "callee": "ctx.agent",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 154,
+              "column": 24,
+              "endLine": 154,
+              "endColumn": 90
+            }
+          },
+          {
+            "id": "n16",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 155,
+              "column": 9,
+              "endLine": 155,
+              "endColumn": 22
+            }
+          },
+          {
+            "id": "n17",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 155,
+              "column": 24,
+              "endLine": 155,
+              "endColumn": 56
+            }
+          },
+          {
+            "id": "n18",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:architect:ok",
+            "name": {
+              "type": "literal",
+              "text": "notify:architect:ok",
+              "patterns": [
+                "notify:architect:ok"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 156,
+              "column": 11,
+              "endLine": 156,
+              "endColumn": 86
+            }
+          },
+          {
+            "id": "n19",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 157,
+              "column": 9,
+              "endLine": 157,
+              "endColumn": 42
+            }
+          },
+          {
+            "id": "n20",
+            "type": "step",
+            "kind": "approval",
+            "label": "approval:post_architect",
+            "name": {
+              "type": "literal",
+              "text": "approval:post_architect",
+              "patterns": [
+                "approval:post_architect"
+              ]
+            },
+            "callee": "ctx.approval",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 158,
+              "column": 30,
+              "endLine": 162,
+              "endColumn": 9
+            }
+          },
+          {
+            "id": "n21",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 163,
+              "column": 11,
+              "endLine": 163,
+              "endColumn": 29
+            }
+          },
+          {
+            "id": "n22",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 163,
+              "column": 31,
+              "endLine": 163,
+              "endColumn": 121
+            }
+          },
+          {
+            "id": "n23",
+            "type": "step",
+            "kind": "agent",
+            "label": "executor",
+            "name": {
+              "type": "literal",
+              "text": "executor",
+              "patterns": [
+                "executor"
+              ]
+            },
+            "callee": "ctx.agent",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 167,
+              "column": 24,
+              "endLine": 167,
+              "endColumn": 143
+            }
+          },
+          {
+            "id": "n24",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 168,
+              "column": 9,
+              "endLine": 168,
+              "endColumn": 22
+            }
+          },
+          {
+            "id": "n25",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 168,
+              "column": 24,
+              "endLine": 168,
+              "endColumn": 55
+            }
+          },
+          {
+            "id": "n26",
+            "type": "step",
+            "kind": "agent",
+            "label": "reviewer",
+            "name": {
+              "type": "literal",
+              "text": "reviewer",
+              "patterns": [
+                "reviewer"
+              ]
+            },
+            "callee": "ctx.agent",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 39,
+              "column": 22,
+              "endLine": 39,
+              "endColumn": 60
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n27",
+            "type": "loop",
+            "label": "for (let cycle = 1; ; cycle++)",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 40,
+              "column": 3,
+              "endLine": 73,
+              "endColumn": 4
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n28",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 42,
+              "column": 9,
+              "endLine": 42,
+              "endColumn": 31
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n29",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:reviewer:approved:*",
+            "name": {
+              "type": "pattern",
+              "text": "notify:reviewer:approved:*",
+              "patterns": [
+                "notify:reviewer:approved:*"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 43,
+              "column": 13,
+              "endLine": 43,
+              "endColumn": 107
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n30",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 46,
+              "column": 9,
+              "endLine": 46,
+              "endColumn": 31
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n31",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:reviewer:max-cycles",
+            "name": {
+              "type": "literal",
+              "text": "notify:reviewer:max-cycles",
+              "patterns": [
+                "notify:reviewer:max-cycles"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 47,
+              "column": 13,
+              "endLine": 49,
+              "endColumn": 9
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n32",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 52,
+              "column": 9,
+              "endLine": 52,
+              "endColumn": 69
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n33",
+            "type": "step",
+            "kind": "approval",
+            "label": "approval:post_reviewer:*",
+            "name": {
+              "type": "pattern",
+              "text": "approval:post_reviewer:*",
+              "patterns": [
+                "approval:post_reviewer:*"
+              ]
+            },
+            "callee": "ctx.approval",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 53,
+              "column": 30,
+              "endLine": 57,
+              "endColumn": 9
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n34",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 58,
+              "column": 11,
+              "endLine": 58,
+              "endColumn": 29
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n35",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:reviewer:request-changes:*",
+            "name": {
+              "type": "pattern",
+              "text": "notify:reviewer:request-changes:*",
+              "patterns": [
+                "notify:reviewer:request-changes:*"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 60,
+              "column": 11,
+              "endLine": 63,
+              "endColumn": 7
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n36",
+            "type": "step",
+            "kind": "agent",
+            "label": "reviewer:fix:*",
+            "name": {
+              "type": "pattern",
+              "text": "reviewer:fix:*",
+              "patterns": [
+                "reviewer:fix:*"
+              ]
+            },
+            "callee": "ctx.agent",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 64,
+              "column": 23,
+              "endLine": 64,
+              "endColumn": 123
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n37",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 65,
+              "column": 9,
+              "endLine": 65,
+              "endColumn": 21
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n38",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:reviewer:fix-failed:*",
+            "name": {
+              "type": "pattern",
+              "text": "notify:reviewer:fix-failed:*",
+              "patterns": [
+                "notify:reviewer:fix-failed:*"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 66,
+              "column": 13,
+              "endLine": 66,
+              "endColumn": 112
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n39",
+            "type": "step",
+            "kind": "agent",
+            "label": "reviewer:recheck:*",
+            "name": {
+              "type": "pattern",
+              "text": "reviewer:recheck:*",
+              "patterns": [
+                "reviewer:recheck:*"
+              ]
+            },
+            "callee": "ctx.agent",
+            "span": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 69,
+              "column": 20,
+              "endLine": 72,
+              "endColumn": 7
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n40",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 184,
+              "column": 9,
+              "endLine": 184,
+              "endColumn": 24
+            }
+          },
+          {
+            "id": "n41",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 184,
+              "column": 26,
+              "endLine": 184,
+              "endColumn": 67
+            }
+          },
+          {
+            "id": "n42",
+            "type": "step",
+            "kind": "agent",
+            "label": "pr",
+            "name": {
+              "type": "literal",
+              "text": "pr",
+              "patterns": [
+                "pr"
+              ]
+            },
+            "callee": "ctx.agent",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 186,
+              "column": 22,
+              "endLine": 186,
+              "endColumn": 67
+            }
+          },
+          {
+            "id": "n43",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 187,
+              "column": 9,
+              "endLine": 187,
+              "endColumn": 20
+            }
+          },
+          {
+            "id": "n44",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 187,
+              "column": 22,
+              "endLine": 187,
+              "endColumn": 53
+            }
+          },
+          {
+            "id": "n45",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 189,
+              "column": 5,
+              "endLine": 189,
+              "endColumn": 102
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": "n1",
+            "to": "n2",
+            "kind": "next"
+          },
+          {
+            "from": "n2",
+            "to": "n3",
+            "kind": "next"
+          },
+          {
+            "from": "n3",
+            "to": "n4",
+            "kind": "branch",
+            "label": "!setup.success"
+          },
+          {
+            "from": "n3",
+            "to": "n5",
+            "kind": "branch",
+            "label": "setup.success"
+          },
+          {
+            "from": "n5",
+            "to": "n6",
+            "kind": "branch",
+            "label": "blocked(setup) && !bootstrap"
+          },
+          {
+            "from": "n6",
+            "to": "n7",
+            "kind": "next"
+          },
+          {
+            "from": "n5",
+            "to": "n8",
+            "kind": "branch",
+            "label": "!(blocked(setup) && !bootstrap)"
+          },
+          {
+            "from": "n8",
+            "to": "n9",
+            "kind": "next"
+          },
+          {
+            "from": "n9",
+            "to": "n10",
+            "kind": "next"
+          },
+          {
+            "from": "n10",
+            "to": "n11",
+            "kind": "branch",
+            "label": "!gate.success"
+          },
+          {
+            "from": "n10",
+            "to": "n12",
+            "kind": "branch",
+            "label": "gate.success"
+          },
+          {
+            "from": "n12",
+            "to": "n13",
+            "kind": "branch",
+            "label": "blocked(gate) && !bootstrap"
+          },
+          {
+            "from": "n13",
+            "to": "n14",
+            "kind": "next"
+          },
+          {
+            "from": "n12",
+            "to": "n15",
+            "kind": "branch",
+            "label": "!(blocked(gate) && !bootstrap)"
+          },
+          {
+            "from": "n15",
+            "to": "n16",
+            "kind": "next"
+          },
+          {
+            "from": "n16",
+            "to": "n17",
+            "kind": "branch",
+            "label": "!plan.success"
+          },
+          {
+            "from": "n16",
+            "to": "n18",
+            "kind": "branch",
+            "label": "plan.success"
+          },
+          {
+            "from": "n18",
+            "to": "n19",
+            "kind": "next"
+          },
+          {
+            "from": "n19",
+            "to": "n20",
+            "kind": "branch",
+            "label": "ctx.gateEnabled(\"post_architect\")"
+          },
+          {
+            "from": "n20",
+            "to": "n21",
+            "kind": "next"
+          },
+          {
+            "from": "n21",
+            "to": "n22",
+            "kind": "branch",
+            "label": "!decision.approved"
+          },
+          {
+            "from": "n21",
+            "to": "n23",
+            "kind": "branch",
+            "label": "decision.approved"
+          },
+          {
+            "from": "n19",
+            "to": "n23",
+            "kind": "branch",
+            "label": "!ctx.gateEnabled(\"post_architect\")"
+          },
+          {
+            "from": "n23",
+            "to": "n24",
+            "kind": "next"
+          },
+          {
+            "from": "n24",
+            "to": "n25",
+            "kind": "branch",
+            "label": "!exec.success"
+          },
+          {
+            "from": "n24",
+            "to": "n26",
+            "kind": "branch",
+            "label": "exec.success"
+          },
+          {
+            "from": "n26",
+            "to": "n27",
+            "kind": "next"
+          },
+          {
+            "from": "n27",
+            "to": "n28",
+            "kind": "loop"
+          },
+          {
+            "from": "n28",
+            "to": "n29",
+            "kind": "branch",
+            "label": "verdict === \"APPROVED\""
+          },
+          {
+            "from": "n28",
+            "to": "n30",
+            "kind": "branch",
+            "label": "!(verdict === \"APPROVED\")"
+          },
+          {
+            "from": "n30",
+            "to": "n31",
+            "kind": "branch",
+            "label": "cycle > opts.maxCycles"
+          },
+          {
+            "from": "n30",
+            "to": "n32",
+            "kind": "branch",
+            "label": "!(cycle > opts.maxCycles)"
+          },
+          {
+            "from": "n32",
+            "to": "n33",
+            "kind": "branch",
+            "label": "opts.approvalGate && ctx.gateEnabled(opts.approvalGate.gate)"
+          },
+          {
+            "from": "n33",
+            "to": "n34",
+            "kind": "next"
+          },
+          {
+            "from": "n34",
+            "to": "n35",
+            "kind": "branch",
+            "label": "decision.approved"
+          },
+          {
+            "from": "n32",
+            "to": "n35",
+            "kind": "branch",
+            "label": "!(opts.approvalGate && ctx.gateEnabled(opts.approvalGate.gate))"
+          },
+          {
+            "from": "n35",
+            "to": "n36",
+            "kind": "next"
+          },
+          {
+            "from": "n36",
+            "to": "n37",
+            "kind": "next"
+          },
+          {
+            "from": "n37",
+            "to": "n38",
+            "kind": "branch",
+            "label": "!fix.success"
+          },
+          {
+            "from": "n37",
+            "to": "n39",
+            "kind": "branch",
+            "label": "fix.success"
+          },
+          {
+            "from": "n39",
+            "to": "n27",
+            "kind": "back"
+          },
+          {
+            "from": "n29",
+            "to": "n40",
+            "kind": "next"
+          },
+          {
+            "from": "n31",
+            "to": "n40",
+            "kind": "next"
+          },
+          {
+            "from": "n34",
+            "to": "n40",
+            "kind": "branch",
+            "label": "!decision.approved"
+          },
+          {
+            "from": "n38",
+            "to": "n40",
+            "kind": "next"
+          },
+          {
+            "from": "n40",
+            "to": "n41",
+            "kind": "branch",
+            "label": "review.rejected"
+          },
+          {
+            "from": "n40",
+            "to": "n42",
+            "kind": "branch",
+            "label": "!review.rejected"
+          },
+          {
+            "from": "n42",
+            "to": "n43",
+            "kind": "next"
+          },
+          {
+            "from": "n43",
+            "to": "n44",
+            "kind": "branch",
+            "label": "!pr.success"
+          },
+          {
+            "from": "n43",
+            "to": "n45",
+            "kind": "branch",
+            "label": "pr.success"
+          }
+        ],
+        "subgraphs": [
+          {
+            "id": "s1",
+            "kind": "call",
+            "label": "reviewLoop()",
+            "span": {
+              "file": "src/workflows/durable/workflows/build.ts",
+              "line": 170,
+              "column": 26,
+              "endLine": 183,
+              "endColumn": 7
+            },
+            "definition": {
+              "file": "../../packages/workflow-engine/src/durable/review-loop.ts",
+              "line": 38,
+              "column": 1,
+              "endLine": 74,
+              "endColumn": 2
+            }
+          }
+        ]
+      },
+      "stats": {
+        "nodes": 45,
+        "edges": 50,
+        "steps": 18,
+        "opaque": 0,
+        "opaqueNames": 0
+      }
+    }
+  ],
+  "diagnostics": []
+}

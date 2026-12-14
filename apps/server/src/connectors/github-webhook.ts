@@ -204,7 +204,7 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
 
   private setupRoutes() {
     // GitHub webhook endpoint. (`/health` is owned by main()'s shared app so it
-    // exists in chat-only mode too — see src/index.ts.)
+    // exists in chat-only mode too — see src/server.ts.)
     this.app.post("/webhooks/github", async (c) => {
       const body = await c.req.text();
 

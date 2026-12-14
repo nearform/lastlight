@@ -25,7 +25,7 @@ import type { GitHubClient } from "#src/engine/github/github.js";
  *
  * The dependabot/pr-review crons don't fan out per repo — they discover PRs
  * across the repo list first and then fan out one run per PR — so they take a
- * different branch in `src/index.ts` than `dispatchCronWorkflow`. That branch
+ * different branch in `src/server.ts` than `dispatchCronWorkflow`. That branch
  * used to read `context.repos` verbatim, which meant a repo that opted out of
  * e.g. `dependabot-merge` in its `.lastlight/lastlight.yml` still got runs.
  *
@@ -34,7 +34,7 @@ import type { GitHubClient } from "#src/engine/github/github.js";
  * stubbed at the `repo-config` seam.
  *
  * They used to reproduce `index.ts`'s discovery branch in a local helper and
- * pin the original by reading its source, because `src/index.ts` calls `main()`
+ * pin the original by reading its source, because `src/server.ts` calls `main()`
  * at module scope and cannot be imported. That branch now lives in
  * `src/cron/runner.ts` behind `makeCronRunner`, so these drive the shipping
  * code directly and the source-scrape guard is gone with the copy it guarded.

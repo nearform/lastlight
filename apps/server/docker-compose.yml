@@ -75,6 +75,10 @@ services:
     build:
       context: .
       dockerfile: apps/server/sandbox.Dockerfile
+      args:
+        # Opt-in only (the `claude-code` runtime, local use): never set for a
+        # shared deployment, and the published images never carry it.
+        INSTALL_CLAUDE_CODE: ${LASTLIGHT_INSTALL_CLAUDE_CODE:-false}
     image: lastlight-sandbox:latest
     profiles:
       - build-only     # never started as a service, just built
@@ -87,6 +91,10 @@ services:
     build:
       context: .
       dockerfile: apps/server/sandbox-qa.Dockerfile
+      args:
+        # Opt-in only (the `claude-code` runtime, local use): never set for a
+        # shared deployment, and the published images never carry it.
+        INSTALL_CLAUDE_CODE: ${LASTLIGHT_INSTALL_CLAUDE_CODE:-false}
     image: lastlight-sandbox-qa:latest
     profiles:
       - build-only     # never started as a service, just built
@@ -127,7 +135,7 @@ services:
       - agent-data:/app/data
     command:
       ["node", "-e",
-       "const c=require('/app/dist/config/config.js').loadConfig();const m=require('/app/dist/sandbox/egress-firewall-config.js');const d=c.stateDir;m.writeEgressFirewallConfigs(d);m.writeOtelCollectorConfig(d,{active:c.otel.enabled&&c.otel.forwardToSandbox});require('/app/dist/sandbox/model-gateway.js').writeModelGatewayConfig(d,process.env,c.sandbox)"]
+       "const c=require('/app/dist/config/config.js').loadConfig();const m=require('/app/dist/sandbox/egress-firewall-config.js');const d=c.stateDir;m.writeEgressFirewallConfigs(d);m.writeOtelCollectorConfig(d,{active:c.otel.enabled&&c.otel.forwardToSandbox});require('/app/dist/sandbox/model-gateway.js').writeModelGatewayConfig(d,process.env,c.sandbox).catch((e)=>{console.error(e.message);process.exit(1)})"]
     depends_on:
       - agent          # ensures the image has been built when init runs
 

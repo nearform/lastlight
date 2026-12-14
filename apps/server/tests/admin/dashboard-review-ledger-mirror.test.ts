@@ -44,7 +44,7 @@ function expectFields(name: string, keys: string[]) {
 }
 
 const LEDGER: Record<keyof ReviewLedger, true> = {
-  version: true, head: true, at: true, rounds: true, units: true, findings: true, truncated: true,
+  version: true, head: true, at: true, rounds: true, units: true, lines: true, findings: true, truncated: true,
 };
 const FINDING: Record<keyof LedgerFinding, true> = {
   fp: true, path: true, line: true, excerpt: true, title: true, severity: true, importance: true,

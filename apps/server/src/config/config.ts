@@ -17,14 +17,25 @@ import {
   type PgDriver,
 } from "lastlight-shared/database-url";
 import {
+  OAUTH_PROVIDERS,
   providerOverridesFromEnv,
   type ProviderOverride,
   type ProviderOverrides,
 } from "lastlight-shared/providers";
+import { parseClaudeCodeConfig, type ClaudeCodeConfig } from "../engine/claude-code/model-ref.js";
 import { installProviderOverrides } from "./provider-registry.js";
+import { registerSecretsFromEnv } from "../security/secret-redaction.js";
+import { normalizeDurableConfig, type DurableConfig } from "../storage/blob-config.js";
+import { S3_CREDENTIAL_ENV } from "../storage/s3-blob-store.js";
 import { HOST_READABLE_WORKSPACE } from "../workflows/handlers/host-repo-dir.js";
 import type { SandboxBackend, BuildAssetsLocation, OtelConfig } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
+import {
+  assertWebhookSecrets,
+  displayWebhookUrl,
+  normalizeWebhooks,
+  type WebhookEndpointConfig,
+} from "../notify/webhook/types.js";
 
 const log = logger("config");
 
@@ -251,6 +262,8 @@ export interface LastLightConfig {
    * anything.
    */
   database: { url?: string; driver?: PgDriver; poolMax?: number };
+  /** The durable-workflow `BlobStore` and retention (`src/storage/blob-config.ts`). */
+  durable: DurableConfig;
   overlayDir?: string;
   builtInRoot: string;
   stateDir: string;
@@ -281,6 +294,8 @@ export interface LastLightConfig {
   buildAssets: BuildAssetsLocation;
   /** Filesystem root for server-mode build assets (default $STATE_DIR/build-assets). */
   buildAssetsDir: string;
+  /** Session settings for roles on the `claude-code/` runtime (`claudeCode:` block). */
+  claudeCode: ClaudeCodeConfig;
   /**
    * Core-version pin the overlay declares (`deploy.version` in config.yaml, or
    * the `LASTLIGHT_CORE_VERSION` env override). A git tag/ref (e.g. `v0.10.6`)
@@ -290,6 +305,13 @@ export interface LastLightConfig {
    */
   deploy: { version: string | null };
   managedRepos: string[];
+  /**
+   * When true, a repo gets work only once approved (overlay `managedRepos`, or
+   * the dashboard's stored approval list) — a repo newly granted to the App
+   * waits in the gap. False (default) keeps "empty list ⇒ follow the App".
+   * See src/managed-repos.ts.
+   */
+  requireRepoApproval: boolean;
   routes: RouteConfig;
   disabled: DisabledConfig;
   /**
@@ -315,6 +337,13 @@ export interface LastLightConfig {
      * old single-installation behaviour rather than to none.
      */
     installationId?: string;
+    /**
+     * TEST-ONLY: the GitHub REST base URL every App-authenticated client talks
+     * to. Never read from env or config files — only `startServer`'s
+     * `testing.githubApiBaseUrl` sets it (the e2e harness's fake GitHub). Unset
+     * → `api.github.com`.
+     */
+    baseUrl?: string;
   };
   /**
    * Fallback GitHub auth: a raw Personal Access Token, used ONLY when no GitHub
@@ -345,7 +374,7 @@ export interface LastLightConfig {
   publicUrl?: string;
   /**
    * `review.postsCheck`, flattened. Predates the `review:` block below and is
-   * still what `src/index.ts` hands the dispatcher; kept as the same value read
+   * still what `src/server.ts` hands the dispatcher; kept as the same value read
    * two ways rather than a second source of truth.
    */
   reviewPostsCheck: boolean;
@@ -417,6 +446,12 @@ export interface LastLightConfig {
    * by default: it only starts mattering once a repo commits `.lastlight/`.
    */
   repoConfig: RepoConfigPolicy;
+  /**
+   * Outgoing webhook endpoints (`webhooks:`), operator-only: a top-level key,
+   * not under `notifications`, because a repo's `.lastlight/` may set
+   * `notifications`. Empty by default. See spec/03-integrations.md.
+   */
+  webhooks: WebhookEndpointConfig[];
 }
 
 /**
@@ -1062,6 +1097,13 @@ export function redactPublic<T>(value: T): T {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
       const tokenCount = TOKEN_COUNT_KEY_RE.test(k) && typeof v === "number" && Number.isFinite(v);
+      if (k === "webhooks" && Array.isArray(v)) {
+        // An endpoint URL may carry a token in its query string; show it without.
+        out[k] = v.map((e) =>
+          isPlainObject(e) && typeof e.url === "string" ? redactPublic({ ...e, url: displayWebhookUrl(e.url) }) : redactPublic(e),
+        );
+        continue;
+      }
       out[k] = SENSITIVE_KEY_RE.test(k) && !tokenCount ? "[redacted]" : redactPublic(v);
     }
     return out as unknown as T;
@@ -1131,9 +1173,20 @@ export function loadConfig(): LastLightConfig {
   // resolved registry rather than the shipped constants, so a deployment can
   // point any provider at its own gateway. Throws on a malformed override:
   // booting anyway would quietly send the traffic to the vendor instead.
-  installProviderOverrides(fileCfg.providers, {
+  const registry = installProviderOverrides(fileCfg.providers, {
     allowInsecure: parseBool(process.env.LASTLIGHT_ALLOW_INSECURE_PROVIDER_URLS),
   });
+  // Every model credential this deployment holds is masked in logs and
+  // transcripts from boot, not only once a run first uses it.
+  registerSecretsFromEnv(process.env, [
+    ...registry.envKeys,
+    ...OAUTH_PROVIDERS.flatMap((p) => (p.sandboxEnvVar ? [p.sandboxEnvVar] : [])),
+    "TAVILY_API_KEY",
+    "BRAVE_SEARCH_API_KEY",
+    "EXA_API_KEY",
+    // The S3 BlobStore's credentials (env-only by design; see s3-blob-store.ts).
+    ...Object.values(S3_CREDENTIAL_ENV),
+  ]);
   const variants = fileCfg.variants;
   const sandbox = fileCfg.sandbox.backend;
   assertSandboxGatewaySupported(fileCfg.providers, sandbox);
@@ -1287,6 +1340,7 @@ export function loadConfig(): LastLightConfig {
     sessionsDir: resolve(process.env.LASTLIGHT_SESSIONS_DIR || join(stateDir, "agent-sessions")),
     dbPath: process.env.DB_PATH || join(stateDir, "lastlight.db"),
     database: { ...fileCfg.database },
+    durable: fileCfg.durable,
     builtInRoot,
     overlayDir,
     model,
@@ -1298,8 +1352,10 @@ export function loadConfig(): LastLightConfig {
     kubernetes: fileCfg.kubernetes,
     buildAssets,
     buildAssetsDir,
+    claudeCode: fileCfg.claudeCode,
     deploy: fileCfg.deploy,
     managedRepos: fileCfg.managedRepos,
+    requireRepoApproval: fileCfg.requireRepoApproval,
     routes: fileCfg.routes,
     disabled: fileCfg.disabled,
     crons: fileCfg.crons,
@@ -1332,7 +1388,9 @@ export function loadConfig(): LastLightConfig {
     digest: fileCfg.digest,
     teamVisibility: fileCfg.teamVisibility,
     repoConfig: fileCfg.repoConfig,
+    webhooks: fileCfg.webhooks,
   };
+  assertWebhookSecrets(config.webhooks, process.env);
   setRuntimeConfig(config);
   return config;
 }
@@ -1346,6 +1404,7 @@ type NormalizedFileConfig = ReturnType<typeof normalizeFileConfig>;
 
 function normalizeFileConfig(raw: Record<string, unknown>): {
   managedRepos: string[];
+  requireRepoApproval: boolean;
   botName: string;
   routes: RouteConfig;
   disabled: DisabledConfig;
@@ -1356,7 +1415,9 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   sandbox: { backend: SandboxBackend; maxTurns: number };
   kubernetes?: Partial<KubernetesConfig>;
   buildAssets: BuildAssetsLocation;
+  claudeCode: ClaudeCodeConfig;
   database: { url?: string; driver?: PgDriver; poolMax?: number };
+  durable: DurableConfig;
   deploy: { version: string | null };
   approval: Record<string, boolean>;
   bootstrapLabel: string;
@@ -1390,8 +1451,10 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   };
   teamVisibility: TeamVisibilityConfig;
   repoConfig: RepoConfigPolicy;
+  webhooks: WebhookEndpointConfig[];
 } {
   const managedRepos = stringArray(raw.managedRepos, "managedRepos");
+  const requireRepoApproval = optionalBoolean(raw.requireRepoApproval, "requireRepoApproval") ?? false;
   const botName = typeof raw.botName === "string" && raw.botName.trim() ? raw.botName.trim() : "last-light";
   const routes = normalizeRoutes(raw.routes);
   const disabledRaw = isPlainObject(raw.disabled) ? raw.disabled : {};
@@ -1875,6 +1938,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
 
   return {
     managedRepos,
+    requireRepoApproval,
     botName,
     routes,
     disabled: {
@@ -1891,7 +1955,9 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     sandbox: { backend, maxTurns },
     kubernetes,
     buildAssets,
+    claudeCode: parseClaudeCodeConfig(raw.claudeCode),
     database: { url: databaseUrl, driver: databaseDriver, poolMax: databasePoolMax },
+    durable: normalizeDurableConfig(raw.durable),
     deploy: { version: deployVersion },
     approval,
     bootstrapLabel,
@@ -1919,6 +1985,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     },
     teamVisibility,
     repoConfig,
+    webhooks: normalizeWebhooks(raw.webhooks),
   };
 }
 
@@ -2206,6 +2273,12 @@ function stringArray(raw: unknown, path: string): string[] {
     throw new Error(`${path} must be an array of non-empty strings`);
   }
   return raw as string[];
+}
+
+function optionalBoolean(raw: unknown, path: string): boolean | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "boolean") throw new Error(`${path} must be true or false`);
+  return raw;
 }
 
 function optionalStringArray(raw: unknown, path: string): string[] {

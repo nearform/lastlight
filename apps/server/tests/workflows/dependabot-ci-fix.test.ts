@@ -94,7 +94,7 @@ describe("dependabot-ci-fix — built-in workflow + cron", () => {
   it("registers a per-PR red-discovery cron that always runs (no webhooksEnabled gate)", () => {
     const cron = getCronWorkflows().find((c) => c.workflow === "dependabot-ci-fix");
     expect(cron).toBeDefined();
-    // The cron runner (src/index.ts) keys the per-PR fan-out off this flag — find
+    // The cron runner (src/server.ts) keys the per-PR fan-out off this flag — find
     // settled-red dependency PRs in code, dispatch one bounded run each.
     expect(cron!.context?.discover).toBe("red-dependency-prs");
     // Additive backstop alongside the real-time pr.checks_failed webhook.

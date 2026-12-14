@@ -32,6 +32,15 @@ interface LastLightConfig {
     driver?: "pg" | "neon";               //   postgres only; absent = auto-detect from the host
     poolMax?: number;                     //   postgres only; default 10
   };
+  durable: {                              // durable-workflow run state (#435) — src/storage/
+    blobStore:
+      | { adapter: "local"; root: string | null }   // null = $STATE_DIR/blobs
+      | { adapter: "s3"; bucket: string; region?: string; endpoint?: string;
+          prefix?: string; forcePathStyle: boolean }; // credentials are env-only
+    retentionDays: number;                //   whole days ≥ 1; default 90
+    gateTimeoutHours: number | null;      //   > 0, or null = durable gates never expire (default)
+    enabled: boolean;                     //   boot the durable-workflow runtime; default false
+  };
   overlayDir?: string;                    // resolved $LASTLIGHT_OVERLAY_DIR, if set
   builtInRoot: string;                    // packaged asset root (parent of config/default.yaml)
   stateDir: string;
@@ -49,6 +58,7 @@ interface LastLightConfig {
   buildAssetsDir: string;                  // server-mode store root ($STATE_DIR/build-assets)
   deploy: { version: string | null };      // core-version pin (git tag/ref) or null = track main
   managedRepos: string[];                 // empty = source the list from the App installation
+  requireRepoApproval: boolean;           // true = only approved repos get work, even with an empty list
   routes: RouteConfig;                    // { github, slack, jira }: each Record<string,string>
                                           // mirrored by defaultRouteConfig() for the
                                           // no-config-loaded case; pinned equal in tests
@@ -566,7 +576,7 @@ short-circuits with zero fetches and the operator's `crons.disable` is final.
   `REPO_CONFIG_MAX_BYTES` = 2 MiB. Symlinks and non-regular blobs are rejected on
   sight.
 - **Resolution** — once per dispatch, at the `dispatchWorkflow` choke point in
-  `src/index.ts` (beside the unmanaged-repo guard), so webhook, router, cron,
+  `src/server.ts` (beside the unmanaged-repo guard), so webhook, router, cron,
   `/api/run`, `/api/build` and approval resume all get the same answer.
   Only a context naming exactly **one** repo resolves a layer
   (`soleRepoInContext`).
@@ -620,7 +630,7 @@ missing `GITHUB_APP_ID` is fine for a chat-only deployment.
 | `GITHUB_APP_BOT_NAME` | bot slug — `@mention` handle + `botLogin` + git author (also overlay `botName`) | `last-light` |
 | `BOT_LOGIN` | self-event filtering (overrides the `<botName>[bot]` derivation) | `<botName>[bot]` |
 
-The PEM is validated at boot (`validateConfig()` in `src/index.ts`): it must exist and
+The PEM is validated at boot (`validateConfig()` in `src/server.ts`): it must exist and
 parse as PEM. Missing or malformed PEM exits `78` (`EX_CONFIG`).
 `resolveGithubAuth()` is the single place the App-vs-PAT precedence lives.
 
@@ -753,11 +763,17 @@ sandbox. So are control characters and anything above U+00FF, which `fetch`
 would reject on every request.
 
 **Keeping the key out of the sandbox (`sandboxGateway`, docker backend).** By
-default a container sandbox holds every provider key it might need, because the
-model call runs inside it. A custom provider can opt out:
+default an agent turn in a container sandbox holds its own model's provider key
+(only that one, and never in the container's env — see
+[Sandbox §LLM provider routing](/spec/09-sandbox#llm-provider-routing)), because
+the model call runs inside it. Any provider, built-in or your own, can opt out:
 
 ```yaml
 providers:
+  anthropic:
+    sandboxGateway: true       # a built-in: nothing else to set
+  openai:
+    sandboxGateway: true
   commandcode:
     baseUrl: https://api.commandcode.ai/provider/v1
     api: openai-completions
@@ -772,11 +788,36 @@ With `sandboxGateway: true`, a docker run gets the placeholder
 `http://172.30.0.40/commandcode`, the **model gateway** sidecar. The gateway
 holds the real key in a mode-0600 nginx config the harness writes at boot
 (`$STATE_DIR/proxy/model-gateway.conf`, removed again when no provider uses the
-gateway). It drops the credential the sandbox sent, adds the real key and the
-provider's `headers`, and forwards over verified TLS. It forwards only the model
-calls (`chat/completions` and `models` for `openai-completions`;
-`v1/messages` and `v1/models` for `anthropic-messages`) and answers 404 to
-everything else. The provider's host also leaves the docker strict egress
+gateway). It drops the credential the sandbox sent, adds the real key and a
+custom provider's `headers`, and forwards over verified TLS. It forwards only the
+model calls (`chat/completions` and `models` for `openai-completions`;
+`responses` and `models` for `openai-responses`; `v1/messages` and `v1/models`
+for `anthropic-messages`) and answers 404 to everything else.
+
+**On a built-in the upstream comes from pi's catalogue, not the registry.** pi
+moves every model of a provider onto the gateway URL, but a built-in's models
+need not share one upstream: pi's catalogue gives each its own base URL and
+request family (`openai`'s GPT models use the Responses API at
+`https://api.openai.com/v1`; `anthropic` is the bare `https://api.anthropic.com`,
+not the registry's `…/v1`; `opencode` sends Claude to `/inference/anthropic` and
+GPT to `/inference/openai/v1`). Each family appends different paths, so the
+gateway routes by path back to that family's upstream. A built-in whose
+`baseUrl` the deployment also moved sends every family to the moved URL, as pi
+does. The registry's own family is routed too, at the registry's URL, for a model
+id pi's catalogue doesn't know yet. Three consequences:
+
+- **Families the gateway doesn't speak.** Google's `generateContent` and
+  Mistral's conversations dialects aren't forwarded. A gated provider *all* of
+  whose models need one (`google`, `mistral`) fails the boot; one with only some
+  (`opencode`'s Gemini models) boots with a warning naming the family and the
+  model count, and a docker run on one of those models fails at the gateway.
+- **Anthropic message threads stay on.** pi enables them only for a URL naming
+  `api.anthropic.com`, because some proxies drop the request's `thread` field.
+  The gateway forwards the body untouched, so for a gated `anthropic` whose
+  endpoint wasn't moved the sandbox is told to keep them on.
+- **No subscription token.** A gated provider's turn gets only the placeholder,
+  so an `anthropic` OAuth login is never used on docker for it: the gateway needs
+  `ANTHROPIC_API_KEY`, and the boot fails without it. The provider's host also leaves the docker strict egress
 allowlist, so the sandbox can't call it directly, unless another allowlist entry
 still covers it (entries match the apex and every subdomain, so a gateway
 provider on `api.deepseek.com` stays reachable through the built-in
@@ -786,7 +827,6 @@ Either way the sandbox has only the placeholder ([Sandbox](/spec/09-sandbox)).
 - **Docker only.** `smol` and `kubernetes` have no gateway and refuse the flag at
   boot rather than hand the sandbox the key anyway. `gondolin` and `none` call
   the provider host-side, where the key already is, so they ignore it.
-- **Custom providers only**, like `headers`: a built-in refuses it.
 - **The key must be one nginx can carry**: printable ASCII without whitespace,
   quotes, backslashes, `$`, `;`, `{` or `}`. A missing or unsafe key fails the
   boot, naming the env var and never the value. `headers` values must be ASCII
@@ -810,8 +850,8 @@ Either way the sandbox has only the placeholder ([Sandbox](/spec/09-sandbox)).
 - **The gateway down means model calls fail** for that provider. In compose it is
   opt-in: set `COMPOSE_PROFILES=model-gateway`.
 
-Three rules about which fields a **built-in** override may carry, and all exist so
-the four paths below cannot disagree:
+Three rules about which fields a **built-in** override may carry (beyond
+`sandboxGateway`, above), and all exist so the four paths below cannot disagree:
 
 - **`envKey` may be re-pointed.** That is how a gateway keeps custody of its own
   credential (`GATEWAY_API_KEY` rather than the vendor's `ANTHROPIC_API_KEY`).
@@ -1078,6 +1118,34 @@ are masked by VALUE wherever they appear in the `/config` provenance tree and
 in the boot log — never by key, since `url` must keep matching `publicUrl` and
 `avatarUrl`, and a `file:` URL should stay legible.
 
+### Durable run state (`durable:`)
+
+The `BlobStore` port (`src/storage/`, #435 engine design decisions 17–19) holds
+run state that must outlive a workspace, and disposable caches. Two namespaces
+with opposite failure rules: `runs/<runId>/…` (step outputs, checkpoints — a
+missing blob is a loud `RunBlobMissingError`) and `cache/<kind>/…` (a miss, or
+a failing store, is just a slower path; today only the unit-survey reply
+cache). The sandbox `ArtifactBackend` sits on the same port.
+
+| Key | Purpose | Default |
+|---|---|---|
+| `durable.blobStore.adapter` | `local` (files) or `s3` (AWS S3, Cloudflare R2, MinIO, GCS interop) | `local` |
+| `durable.blobStore.local.root` | local store directory | `$STATE_DIR/blobs` |
+| `durable.blobStore.s3.bucket` | required for `s3` | — |
+| `durable.blobStore.s3.region` / `.endpoint` / `.prefix` / `.forcePathStyle` | region (`auto` for R2); non-AWS endpoint (no credentials in the URL — refused); key prefix to share a bucket; path-style addressing (MinIO) | unset / unset / unset / `false` |
+| `durable.retentionDays` | how long a terminal run's durable history and `runs/` blobs are kept (whole days ≥ 1) | `90` |
+| `durable.enabled` | boot the durable-workflow runtime (#435): the engine worker, admission's durable branch, the bridge's sweeps, and the approval responders' durable path. Off until the cut-over; with no durable workflow registered it runs an idle worker and nothing else | `false` |
+| `durable.gateTimeoutHours` | a durable approval gate still pending this long is rejected through the decision path (the workflow sees `approved: false`, responder `lastlight`); `null` = never, as for YAML gates | `null` |
+
+| Env var | Purpose |
+|---|---|
+| `LASTLIGHT_BLOB_S3_ACCESS_KEY_ID` / `LASTLIGHT_BLOB_S3_SECRET_ACCESS_KEY` / `LASTLIGHT_BLOB_S3_SESSION_TOKEN` | S3 credentials. Env-only; registered for log redaction at boot. Unset = the AWS SDK's default chain (instance/task role, `AWS_*` env, shared profile). |
+
+The S3 SDK is imported dynamically on first use, so a local-store deployment
+never loads it, and its type declarations are kept out of the program
+(`tests/storage/s3-sdk-isolation.test.ts`). A malformed `durable:` block fails
+the boot, naming the key.
+
 There is **no** `WORKFLOW_DIR` env var and no `workflowDir` config field: assets
 resolve layer-wise (built-in root ⊕ overlay root, plus a per-run repo layer), not
 from a single directory. `builtInRoot` is derived from the location of
@@ -1333,7 +1401,9 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | Key | Type / default | Meaning | Repo-settable |
 |---|---|---|---|
 | `managedRepos` | `string[]`, `[]` | The repos Last Light acts on. **Empty is meaningful**: the effective list is then sourced from the GitHub App *installation* (fetched at boot, kept live by `installation` / `installation_repositories` webhooks). A non-empty list wins and restricts to exactly those repos. Enforced at ingress **and** at the `dispatchWorkflow` choke point. Surfaced by `GET /admin/api/managed-repos` (configured / installation / effective / source). | no |
+| `requireRepoApproval` | `boolean`, `false` | When `true`, a repo gets work only once approved: the effective list is the approved list even when it is empty, so a repo newly granted to the App waits until an operator approves it. The approved list and this flag can also be changed live from the dashboard (Config → Managed repos); the first dashboard change stores both in the state database, and from then on the stored values win over these two keys. | no |
 | `botName` | `string`, `last-light` | The GitHub App slug, no `[bot]` suffix. Single source of truth for the bot's identity — derives the `@mention` handle the router triggers on, `botLogin` (`<botName>[bot]`, the self-comment/self-review filter), and the git commit author. Env: `GITHUB_APP_BOT_NAME`. | no |
+| `webhooks` | list, `[]` | Outgoing webhook endpoints: `{ url, secretEnv, events?, repos? }`. `url` is http(s) without credentials; `secretEnv` names the env var holding the HMAC key (unset or shorter than 16 characters = boot error); `events` defaults to all of `run.started`, `run.approval_requested`, `run.finished`; `repos` (exactly `owner/repo`) defaults to every repo. A malformed entry stops the boot, naming it. The dashboard's config view shows each URL's origin only. See `03-integrations.md` § Outgoing webhooks. | no (top-level on purpose: a repo may set `notifications`) |
 | `routes` | `{ github, slack }` maps | Deterministic event/intent → workflow name routing. Deep-merges over the defaults, so an overlay adds or repoints one key without restating the table. See `05-router.md`. | no |
 | `disabled.workflows` | `string[]`, `[]` | Workflow names dropped at asset-load time. | **yes** (a repo opting *itself* out; refused at dispatch) |
 | `disabled.crons` | `string[]`, `[]` | Legacy spelling of `crons.disable`, unioned into it — and additionally drops the cron's definition at load time, so it is the harder kill. | **yes** |
@@ -1343,6 +1413,7 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `models` / `variants` | maps | Per-task model / reasoning-effort. | **yes** |
 | `sandbox.backend` / `sandbox.maxTurns` / `sandbox.kubernetes` | see Sandbox above | Backend selection + the k8s block. | no |
 | `sandbox.{agentTimeoutSeconds,commandTimeoutSeconds,untilBashTimeoutSeconds}` | `1800` / `300` / `30` | Default budgets when a phase sets no `timeout_seconds`: one agent phase run (every backend — docker, smol, kubernetes `activeDeadlineSeconds`, gondolin), a `type: bash` / `type: script` phase, and a `generic_loop.until_bash` check. | no |
+| `claudeCode.{tokenEnv,readyTimeoutSeconds,stallMinutes,pollSeconds}` | `CLAUDE_CODE_OAUTH_TOKEN` / `60` / `15` / `2` | The `claude-code` runtime ([Sandbox](09-sandbox.md#claude-code-runtime), `docs/claude-code-runtime.md`): the harness env var holding the operator's `claude setup-token` token, how long the CLI may take to show its input box, how long a quiet transcript may last before the phase is `error_stalled`, and the end-of-turn poll interval. Inert unless a `models.<role>` names `claude-code/<model>`. A malformed value stops the boot. | no |
 | `gate.{timeoutSeconds,maxTimeoutSeconds,phaseTimeoutSeconds}` | `900` / `1500` / `2400` | One full build/test gate command; the operator ceiling on a repo's `timeoutSeconds`; the budget for a phase that runs a gate (build `guardrails_gate`, executor). Validated at load: `timeoutSeconds <= maxTimeoutSeconds < phaseTimeoutSeconds`. Seeded on the run context as `{{gate.timeoutSeconds}}` etc. | `timeoutSeconds` only, clamped |
 | `buildAssets.location` | `repo` \| `server` | Where build handoff docs live. | no |
 | `concurrency.maxWorkflows` / `.maxQueueWaitMs` | `4` / `3600000` | Global admission cap. | no |
@@ -1356,7 +1427,7 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `review.{postsCheck,placeholderCheck,sweepPendingGraceMinutes,trigger,requestLabel,skipDraft,generatedPaths,skipUnchangedDiff,triage}` | `false` / `true` / `60` / `after-checks` / `null` / `true` | When a `pr-review` run is triggered, and whether it posts the `last-light/review` check. `after-checks` means "once the head SHA's checks **settle**, either colour" — so the review can read and cite the CI result, and a push-storm collapses to one review per settled SHA. There is no settled-*and-passing* sub-mode: a PR whose CI never goes green would then never be reviewed at all. Enforced by `resolveReviewTrigger` (`src/engine/pr-decisions.ts`) at the [dispatch gate](/spec/05-router#reviewtrigger--one-resolver-every-route) — **one** implementation, on every route, with `src/cron/review-discovery.ts` reduced to a candidate finder. `on-request` is served by `requestLabel`, an `@bot review` comment, and the Re-run button on the check; `review_requested` is opportunistic only, since GitHub App bot users are not selectable in the reviewer picker. `generatedPaths` lists paths whose contents are DERIVED rather than authored — lock files, minified bundles, generator output. When **every** path changed since the review we posted matches one, the re-review is skipped: per-head dedup was the only suppression gate, so a lock-file re-derivation was a new head SHA and therefore a second formal review (issue #271). It never suppresses a first review, an explicit request, or a push that also touched a hand-written file; `[]` turns it off. Patterns: `*` stops at a `/`, `**` crosses one, and a pattern with no `/` matches a basename anywhere in the tree. `skipUnchangedDiff` (default **on**, issue #378) is the gate `generatedPaths` structurally cannot be: it skips a re-review whose **three-dot diff `base...head` is byte-identical** to the one we reviewed. A `Merge branch 'main' into feature` push changes no line the author wrote but produces a new head SHA whose delta since the last review is every file the base brought in, so no path-based rule could ever suppress it; comparing a hash of the PR's own patch at the two head SHAs asks the question directly. It also covers a rebase that preserves the tree and an empty force-push, and correctly does **not** fire when the base touched a file the PR also touches. Every degraded read — a compare truncated at GitHub's 300-file cap, a binary file with no `patch`, a failed request — is `null` and dispatches. `placeholderCheck` (default **on**) governs only the `queued`/`neutral` placeholder a *deferred* review leaves on PR attention: `false` means the check appears only once a review actually dispatches, so under `after-checks` nothing of ours sits on a PR while its CI runs — it still shows in-progress and then the verdict (or "didn't complete"); the cost is that a required `last-light/review` has nothing to wait on until the review starts. `sweepPendingGraceMinutes` (default **60**) bounds the sweep's exemption from the `pending` deferral: it reviews a still-pending head only once the oldest pending check started that long ago (`PrState.checksPendingSince`), so the next :00/:30 tick after a push no longer reviews mid-CI; an undatable pending state still dispatches. `triage` is the depth pass at the head of `pr-review.yaml` — see [the workflow engine](/spec/06-workflow-engine) and the router page. Env: `REVIEW_POSTS_CHECK` (`postsCheck` only). | **yes** — `postsCheck`/`skipDraft` add-only, `trigger` clamped to the lower automation tier, `generatedPaths` superset-only, `skipUnchangedDiff` downward-only, `requestLabel` free; `placeholderCheck`, `sweepPendingGraceMinutes` and `triage` operator-only |
 | `review.analysis.{enabled,maxSpecObligations,maxObligations,obligationContract,mint,siteConcurrency,siteTop,surveyUnitConcurrency,surveyUnitsTimeoutSeconds,probes,probeLifecycleScripts,probeTypecheck,probeCoverage,prepareTimeoutSeconds,coverageTimeoutSeconds,probeRounds,maxProbes,falsifyTimeoutSeconds,maxInlineComments,maxBodyComments}` | `false` / `40` / `48` / `minimal` / `all-in-diff,registrations` / `6` / `5` / `16` / `600` / `off` / `false` ×3 / `300` / `900` / `2` / `8` (`null` = no cap) / `600` / `5` / `5` (`null` = unlimited) | The **review evidence pipeline** (`docs/plans/pr-review-units-sites.md`). `enabled: false` reproduces the two-phase review: every analysis phase skips, and the `review` phase's prompt (`prompts/review.md`) renders its `baseline` arm — the classic skill nudge plus a curated Context section. Every variable the block governs stays *absent* from the template context rather than present-and-empty, a locked decision: `skip_if` coercion reads absence as off. Anything that is not literally `true` is off. With `enabled: true` there is **one analysis path**, and it writes the `findings.json` that `post-review` posts: `facts` → `seed` → `units` → `survey-units` → `units-ingest` → `site-plan` → `site-review` → `merge` → `select` → `site-finalize` → `reconcile` (described in the paragraph below the table); `review` then runs only on a `light` re-review. `facts` runs `lastlight-facts all` and **stages the diff once** (`--stage-diff`: `.lastlight/pr-review/diff/index.md` plus one patch per changed file, which the site investigators read), and `seed` turns its envelope into `obligations.json` — obligations naming **both ends** of a mechanism, because a one-ended seed measures *worse* than no seed (IRIS ablation: −3). The **`spec` axis** (issue #271's fix 6) adds one obligation per acceptance criterion in the linked issue or PR body — the criterion verbatim, and the PR's changed files as candidates with `found: false` — built harness-side (`buildSpecObligations`, `src/engine/review-spec.ts`) and projected as one line of JSON, `specObligationsJson`, which the `units` phase writes to `spec-obligations.json` and cuts into units with the rest. It costs two extra best-effort GitHub reads per dispatch (`resolveSpecContext`, `src/engine/pr-state.ts`). **Obligations are bounded PER FAMILY, and `maxObligations` is only the total backstop**: `contract` 12 · `enforcement` 12 · `state` 8 · `security` 8 · `tests` 8 (`FAMILY_CAPS`, `packages/code-facts/src/seed.ts`), because cross-family ranking prices incommensurable mechanism classes against each other (measured across the eight gate cases: `contract` minted 89 while `security` minted 3); `maxObligations` defaults to `48`, the ceilings' sum, so it cannot bind unless one is raised, and it is threaded to the CLI as `--max-obligations`. Every truncation is counted in `dropped[]`. `maxSpecObligations` bounds the `spec` family alone — a **safety bound**, not a clamp (it shipped at `6` and discarded 5 of 11 human-written criteria once the axis worked). **`obligationContract`** (`minimal` ships; `full`) is stamped into `obligations.json` by `lastlight-facts seed --contract`; today it only changes how strictly the `discharge` post-check in `units-ingest` grades — `minimal` degrades it to its `test -s` floor. (It was the control of 2026-08-23's regression on the since-removed agent survey: `full` moved discharge compliance 0/33 → 33/33 and matched gold 4-of-5 → 0-of-5.) **`mint` widens the seeder, and both rules are ON by default** — `all-in-diff` (a `contract` obligation for a changed symbol whose every reference is also in the diff) and `registrations` (a `security` obligation ordering route/hook registrations); `""` restores the pre-D2 set (8-case confirm: internal paired +10/−1, p=0.006). It reaches the CLI as `--mint <spec>` only when non-empty, an unknown token exits 2, and what was asked is stamped into `obligations.json`. **`siteConcurrency`** is the `site-review` fan-out's declared width, **clamped by the active sandbox backend** — as written on `none`/`docker`, one on `gondolin` (the production default), `smol` and `kubernetes`; its old name `surveyConcurrency` is mapped onto it per config layer before the merge. **`maxProbes`** caps how many hypotheses `probe-plan` puts in front of `falsify` (`null` = no cap) — inert while the probe phases are not attached (below). The keys `surveyEngine`, `reviewEngine`, `independentReview`, `adjudicate`, `jevModel`, `admit`, `jevTimeoutSeconds` and `surveyPasses` were **removed** with the engines they selected (as were `internalFloor` / `thresholds` before them): an overlay that still pins one boots, and `loadConfig` names each ignored key in one warning. | no |
 
-**The one analysis path.** The unit survey (`docs/plans/pr-review-units-sites.md`) is three phases ending in `hypotheses/<family>.jsonl`: `units` (bash: `lastlight-facts units` cuts the PR into deterministic units — a changed symbol, a file's module-scope regions, one `pr` unit for obligations no unit holds — renders each unit's complete model request into `units.json`, and writes the harness-built spec obligations to `spec-obligations.json` for it to place), `survey-units` (in-process, below) and `units-ingest` (bash: `lastlight-facts units-ingest` validates each reply and writes the hypothesis rows; an obligation whose unit never answered still gets a row saying so, then each family's `discharge` post-check is **reported, never failed on**). `survey-units` is a phase type that runs on the harness, with no sandbox and no agent: **one bounded, non-agentic model call per unit** on `models.review-survey` (thinking level from `variants.review-survey`), up to `surveyUnitConcurrency` in flight (no backend clamp — they are HTTP requests, not sandboxes, so lower it only for provider rate limits; it floors at 1), all under one whole-phase deadline, `surveyUnitsTimeoutSeconds`. A unit not finished by the deadline is recorded `ok: false` (`phase deadline`) and the phase still succeeds — it succeeds on every path inside the phase, because a red phase here would post nothing and `units-ingest` already records every gap. Its calls write one virtual transcript and one `executions` row, and replies are cached under `<stateDir>/unit-survey-cache/<owner>/<repo>/`, keyed on the resolved endpoint, thinking level, system text and request, so a re-review re-asks only the units whose request changed. Because the phase reads and writes the workspace from the harness, **config load refuses `review.analysis.enabled: true` on the `kubernetes` backend** (no host checkout), naming both keys. The `sites` engine (`docs/plans/pr-review-units-sites.md`) then turns the rows into the review. The hypothesis rows are only a VOLUME signal — where many independent units pointed is where an investigator looks — and five phases run: `site-plan` (bash: `lastlight-facts sites --plan` clusters the rows into sites — distinct-unit votes, window 20, span ≤ 60, test-file sites ranked after every other site so they fill only free slots — and writes `sites/plan.json`, one brief per site for the top `siteTop` — 5 by default, 1–8; with `models.review-site-pair` set, a second `site-00N-b` slot per site re-briefs it for the second model — and `sites/branches.json`, the manifest listing only those real slots), `site-review` (a dynamic `branches_from:` fan-out over that manifest, capped at 16, so a PR with two sites runs two investigators; one investigator per slot on `models.review-site`, or `models.review-site-pair` for the `-b` slots, each reading the PR's title, body and closed issues as `{{prIntent}}` — a claim to check, never a reason to close — each gated by `sites --check <site-id>`: 1–3 grounded findings each carrying an `importance` of `must-fix` / `worth-mentioning` / `nit`, or a probe-backed `none`; `on_branch_gate_failure` re-runs a failing branch once), `merge` (bash: `sites --merge` pools the findings as `F1…Fn` and proposes cross-site duplicate groups by line proximity), `select` (one agent call on `models.review-select`, a two-iteration `generic_loop` gated by `sites --check-select` — every pooled finding in exactly one item; it reads the PR's prior reviews, inline threads and comments as `{{priorDiscussion}}` — one GraphQL read, `src/engine/pr-discussion.ts` — and marks an item that repeats an already-raised point `alreadyRaised`, which `site-finalize` files `internal`) and `site-finalize` (bash: `sites --finalize` writes `findings.json`, severity from importance, a `nit` filed `internal`, every hypothesis row in `internal[]`; a missing or invalid selection falls back to one item per pooled finding). `reconcile` (`lastlight-facts findings --repair`) is the floor under `site-finalize`: every hypothesis `findings.json` does not account for is filed `internal`, and hypothesis-derived severities are stamped. Every step is `all_done`, so each runs on whatever the last one left, and `post-review` depends on `review` alone with **`none_failed`**: a failed `review` never posts, but a `review` skipped by its own guard (the pipeline is on) posts what `site-finalize` + `reconcile` wrote — so a failed `select`, `site-finalize` or `reconcile` still posts. `review` skips on one scratch flag, not a context key: `runner.ts` seeds `scratch.reviewTriage.skipReview` (`reviewTriageSeed`, `src/engine/review-triage.ts`) whenever the pipeline is on, and the light harvest replaces the whole namespace, which drops the flag — so a `light` re-review runs `review` (and every analysis phase skips on the tier guard). A context-key guard would survive the harvest and a light review would post nothing; an absent flag runs `review`, the direction every failure here points. The agent survey fan-out, the adjudicator and its `dossier` / `jev-classify` phases were removed (docs/plans/pr-review-units-sites.md): on the Martian held-out 18, `sites` with cheap investigators beat the Haiku-investigated arm on recall and posted precision at ¼–½ of the cost.
+**The one analysis path.** The unit survey (`docs/plans/pr-review-units-sites.md`) is three phases ending in `hypotheses/<family>.jsonl`: `units` (bash: `lastlight-facts units` cuts the PR into deterministic units — a changed symbol, a file's module-scope regions, one `pr` unit for obligations no unit holds — renders each unit's complete model request into `units.json`, and writes the harness-built spec obligations to `spec-obligations.json` for it to place), `survey-units` (in-process, below) and `units-ingest` (bash: `lastlight-facts units-ingest` validates each reply and writes the hypothesis rows; an obligation whose unit never answered still gets a row saying so, then each family's `discharge` post-check is **reported, never failed on**). `survey-units` is a phase type that runs on the harness, with no sandbox and no agent: **one bounded, non-agentic model call per unit** on `models.review-survey` (thinking level from `variants.review-survey`), up to `surveyUnitConcurrency` in flight (no backend clamp — they are HTTP requests, not sandboxes, so lower it only for provider rate limits; it floors at 1), all under one whole-phase deadline, `surveyUnitsTimeoutSeconds`. A unit not finished by the deadline is recorded `ok: false` (`phase deadline`) and the phase still succeeds — it succeeds on every path inside the phase, because a red phase here would post nothing and `units-ingest` already records every gap. Its calls write one virtual transcript and one `executions` row, and replies are cached in the BlobStore's `cache/unit-survey/<owner>/<repo>/` namespace (`$STATE_DIR/blobs/…` on the default local store), keyed on the resolved endpoint, thinking level, system text and request, so a re-review re-asks only the units whose request changed. Because the phase reads and writes the workspace from the harness, **config load refuses `review.analysis.enabled: true` on the `kubernetes` backend** (no host checkout), naming both keys. The `sites` engine (`docs/plans/pr-review-units-sites.md`) then turns the rows into the review. The hypothesis rows are only a VOLUME signal — where many independent units pointed is where an investigator looks — and five phases run: `site-plan` (bash: `lastlight-facts sites --plan` clusters the rows into sites — distinct-unit votes, window 20, span ≤ 60, test-file sites ranked after every other site so they fill only free slots — and writes `sites/plan.json`, one brief per site for the top `siteTop` — 5 by default, 1–8; with `models.review-site-pair` set, a second `site-00N-b` slot per site re-briefs it for the second model — and `sites/branches.json`, the manifest listing only those real slots), `site-review` (a dynamic `branches_from:` fan-out over that manifest, capped at 16, so a PR with two sites runs two investigators; one investigator per slot on `models.review-site`, or `models.review-site-pair` for the `-b` slots, each reading the PR's title, body and closed issues as `{{prIntent}}` — a claim to check, never a reason to close — each gated by `sites --check <site-id>`: 1–3 grounded findings each carrying an `importance` of `must-fix` / `worth-mentioning` / `nit`, or a probe-backed `none`; `on_branch_gate_failure` re-runs a failing branch once), `merge` (bash: `sites --merge` pools the findings as `F1…Fn` and proposes cross-site duplicate groups by line proximity), `select` (one agent call on `models.review-select`, a two-iteration `generic_loop` gated by `sites --check-select` — every pooled finding in exactly one item; it reads the PR's prior reviews, inline threads and comments as `{{priorDiscussion}}` — one GraphQL read, `src/engine/pr-discussion.ts` — and marks an item that repeats an already-raised point `alreadyRaised`, which `site-finalize` files `internal`) and `site-finalize` (bash: `sites --finalize` writes `findings.json`, severity from importance, a `nit` filed `internal`, every hypothesis row in `internal[]`; a missing or invalid selection falls back to one item per pooled finding). `reconcile` (`lastlight-facts findings --repair`) is the floor under `site-finalize`: every hypothesis `findings.json` does not account for is filed `internal`, and hypothesis-derived severities are stamped. Every step is `all_done`, so each runs on whatever the last one left, and `post-review` depends on `review` alone with **`none_failed`**: a failed `review` never posts, but a `review` skipped by its own guard (the pipeline is on) posts what `site-finalize` + `reconcile` wrote — so a failed `select`, `site-finalize` or `reconcile` still posts. `review` skips on one scratch flag, not a context key: `runner.ts` seeds `scratch.reviewTriage.skipReview` (`reviewTriageSeed`, `src/engine/review-triage.ts`) whenever the pipeline is on, and the light harvest replaces the whole namespace, which drops the flag — so a `light` re-review runs `review` (and every analysis phase skips on the tier guard). A context-key guard would survive the harvest and a light review would post nothing; an absent flag runs `review`, the direction every failure here points. The agent survey fan-out, the adjudicator and its `dossier` / `jev-classify` phases were removed (docs/plans/pr-review-units-sites.md): on the Martian held-out 18, `sites` with cheap investigators beat the Haiku-investigated arm on recall and posted precision at ¼–½ of the cost.
 
 **The probe phases are kept but NOT ATTACHED.** `prepare`, `probe-plan` and `falsify` each also skip on `falsifyAttached != true`, a key no code projects — nothing in the sites engine reads their output yet, so `probes` buys nothing until they are wired back in (docs/plans/pr-review-units-sites.md, stage 5). What follows describes them as they will run once attached.
 
@@ -1364,7 +1435,7 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `fix.{maxAttempts,localIterations,escalateModelAfterAttempt,maxCostUsd,maxFlakyDeferrals,retryableClasses}` | `3` / `2` / `1` / `5.0` / `2` / `[reproducible, env-mismatch]` | Retry budgets shared by every PR_FIX_SHAPED workflow (`pr-fix`, `dependabot-ci-fix`). `maxAttempts` counts *across runs* for one PR; the cost ceiling is cumulative per PR and ships **on**. A diagnosis class outside `retryableClasses` escalates immediately rather than burning budget on a retry that can't help. `localIterations` and the gate budget reach the fix phase through a **templated phase budget**: `generic_loop.max_iterations: { from: fix.localIterations }` and `timeout_seconds: { from: gate.timeoutSeconds }` in both fix workflow YAMLs. The `from:` path resolves against the run's EFFECTIVE (already repo-clamped) blocks, and there is no literal fallback — an unresolved key fails the phase (issue #385). The until_bash budget moved to `gate.timeoutSeconds`; `fix.gateTimeoutSeconds` survives only as a deprecated overlay alias. See `06-workflow-engine.md` → "Templated phase budgets". | **yes**, clamped one-way (`escalateModelAfterAttempt` operator-only) |
 | `dependencies.{autoMergeMaxImpact,requireSettledChecks,minSettledChecks,auditComment}` | `medium` / `true` / `1` / `true` | How far up the impact scale a **major** dependency bump may auto-merge. Impact, not semver magnitude, is the gate: a `@types/*` major is not a framework rewrite. Enforced in two different ways — `requireSettledChecks` / `minSettledChecks` are code (`mayMerge`, decided before the run and handed to the prompt as a verdict), `autoMergeMaxImpact` is prompt-level (the tier is the agent's self-report; nothing parses it or compares it to the ceiling). See "Where `dependencies` is enforced" above. | **yes**, clamped one-way (`minSettledChecks` operator-only) |
 | `otel.*` | see Telemetry | Env-overridable per key; `collectorHosts` is *unioned* with env, not replaced. | no |
-| `cron.webhooksEnabledCondition` | `true` | Present in `default.yaml` but **inert** — `normalizeFileConfig` never reads a `cron:` block. The real condition is declared per cron YAML (`condition.unless: webhooksEnabled`) and applied by `getJobs`, with `webhooksEnabled` derived in `src/index.ts` as `webhookSecret && githubApp`. | no |
+| `cron.webhooksEnabledCondition` | `true` | Present in `default.yaml` but **inert** — `normalizeFileConfig` never reads a `cron:` block. The real condition is declared per cron YAML (`condition.unless: webhooksEnabled`) and applied by `getJobs`, with `webhooksEnabled` derived in `src/server.ts` as `webhookSecret && githubApp`. | no |
 
 The lenient-vs-strict split matters: blocks whose job is to **bound untrusted
 input** (`crons`, `repoConfig.allowKeys`, `repoConfig.allowedModels`, and the
@@ -1446,7 +1517,7 @@ has to be blanked out — and the map is never spliced into the harness's shared
 ## STATE_DIR tree
 
 `sessions/`, `logs/` and `sandboxes/` are created at boot (`main()` in
-`src/index.ts`); the rest appear on first use:
+`src/server.ts`); the rest appear on first use:
 
 ```
 $STATE_DIR/
@@ -1464,8 +1535,12 @@ $STATE_DIR/
 │   └── <owner>/<repo>/
 │       ├── meta.json      sidecar — default branch, tree sha, etag, warnings
 │       └── files/         the unpacked .lastlight/ tree
-├── unit-survey-cache/     `survey-units` reply cache (only with
-│   └── <owner>/<repo>/    review.analysis.enabled)
+├── blobs/                 the local BlobStore (durable.blobStore.adapter = local,
+│   │                      the default; local.root moves it)
+│   ├── runs/<runId>/      durable run state — a miss is a failure
+│   └── cache/
+│       └── unit-survey/   `survey-units` reply cache (only with
+│           └── <owner>/<repo>/  review.analysis.enabled)
 └── proxy/                 generated egress firewall configs
     ├── nginx-strict.conf
     ├── nginx-open.conf
@@ -1481,9 +1556,12 @@ collector config) — bind-mounted read-only into the firewall + collector
 containers. `repo-config/` is a *cache*: safe to delete, refilled by the next
 conditional fetch. It holds untrusted bytes from managed repos, so nothing in it
 is ever executed — only read as prompts / skills / agent-context / YAML.
-`unit-survey-cache/` is a cache too: each entry is keyed on the resolved model
-endpoint, thinking level, system text and request, so a re-review re-asks only
-the units whose request changed; deleting it just re-asks every unit.
+`blobs/cache/unit-survey/` is a cache too: each entry is keyed on the resolved
+model endpoint, thinking level, system text and request, so a re-review re-asks
+only the units whose request changed; deleting it just re-asks every unit. It
+used to live at `$STATE_DIR/unit-survey-cache/`; the first boot on the local
+store renames that directory into place (`src/storage/legacy-cache-migration.ts`),
+and on any other store leaves it unused.
 
 ## Invariants
 
@@ -1596,7 +1674,7 @@ default rather than inheriting the (expensive) workflow default.
   process user. Last Light's current check is structural (the file
   exists and parses); a hardened version should check the FS metadata
   too.
-- **Forward per-provider keys conservatively.** Provider API keys reach
-  the sandbox; web-search keys reach it only when the phase opts in.
+- **Forward per-provider keys conservatively.** A turn gets only its own
+  model's API key; web-search keys reach the sandbox only when the phase opts in.
   A new key category should default to *not* forwarded — opt-in is the
   safe default.

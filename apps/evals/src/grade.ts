@@ -27,7 +27,7 @@ import {
 } from "lastlight-core/evals";
 
 import type { ExpectGithub, ExpectMarkers, GoldComment } from "./schema.js";
-import type { FakeGitHub, SubmittedReview } from "./fake-github.js";
+import type { FakeGitHub, SubmittedReview } from "lastlight-shared/test-support";
 import { judge, parseJudgeJson, defaultJudgeModel } from "./judge.js";
 
 /**

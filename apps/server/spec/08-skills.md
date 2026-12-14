@@ -254,7 +254,7 @@ same progressive-disclosure model, `src/engine/chat/chat-skills.ts`:
    could neither add a chat skill nor override a built-in one.
 2. Formats an XML `<available_skills>` block (name + description per
    skill) and prepends it to the chat system prompt at boot
-   (`src/index.ts`).
+   (`src/server.ts`).
 3. Registers a `read_skill` tool — pi-ai `Tool` shape, parameters
    `{ name: <enum-of-loaded-skill-names> }` — that resolves the name
    through `resolveSkillPaths` and returns the SKILL.md text.
@@ -451,7 +451,7 @@ than from one directory.
 ### In-process (chat)
 
 ```ts
-// src/index.ts (chat boot)
+// src/server.ts (chat boot)
 systemPrompt: () => agentContext + chatSystemSuffix(hasGithub, { isWorkflowEnabled }) + chatSkills.catalogueXml
 ```
 
@@ -515,7 +515,7 @@ state belongs in `workflows/prompts/`.
 | User prompt generation | `src/workflows/runner.ts` (`buildPhasePrompt`) |
 | Per-phase bundle staging (symlink/copy) | `src/engine/agent-executor.ts` (`stageSkillBundle`, `skillBundleKey`, `excludeFromGit`) |
 | Chat catalogue + `read_skill` tool | `src/engine/chat/chat-skills.ts` |
-| Chat catalogue wiring | `src/index.ts` (ChatRunner boot) |
+| Chat catalogue wiring | `src/server.ts` (ChatRunner boot) |
 | Skills | `skills/<name>/SKILL.md` |
 | Agent context layer | `agent-context/{rules,security,soul}.md` |
 | In-process `loadAgentContext()` / per-run `agentContextFor()` / `AgentContextSink` | `src/engine/github/profiles.ts` |

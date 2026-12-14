@@ -42,6 +42,8 @@ function state(over: Partial<PrState> = {}): PrState {
     headSha: "abcdef1234567890",
     headAuthor: "octocat",
     headIsOurs: false,
+    authorIsOurs: false,
+    authorLogin: "octocat",
     headRef: "dependabot/npm/lodash-4.17.21",
     baseRef: "main",
     isDraft: false,
@@ -57,8 +59,10 @@ function state(over: Partial<PrState> = {}): PrState {
     botReviewAtHead: null,
     lastBotReview: null,
     pathsSinceLastBotReview: null,
+    prDiffUnchangedSinceLastReview: null,
     ciReport: null,
     closes: [],
+    discussion: null,
     changedFiles: null,
     attempt: 1,
     flakyDeferrals: 0,
@@ -67,6 +71,7 @@ function state(over: Partial<PrState> = {}): PrState {
     forkNoticedAtSha: null,
     priorAttempts: [],
     notes: [],
+    reviewLedger: null,
     priorDiagnosisClass: null,
     cumulativeCostUsd: 0,
     costBaselineUsd: 0,
@@ -618,7 +623,7 @@ describe("resolveReviewTrigger", () => {
       // Today this carve-out is accidental — the comment path simply never
       // crosses these code paths. As one branch of the resolver it is a decision.
       "an explicit @bot review always dispatches, overriding mode, draft and dedup",
-      { isDraft: true, botReviewAtHead: { state: "APPROVED" }, checksState: "pending" },
+      { isDraft: true, botReviewAtHead: { state: "APPROVED", submittedAt: null }, checksState: "pending" },
       { trigger: "on-request" },
       { explicitRequest: true },
       "dispatch",
@@ -670,7 +675,7 @@ describe("resolveReviewTrigger", () => {
     ],
     [
       "we do not review the same head twice",
-      { botReviewAtHead: { state: "CHANGES_REQUESTED" } },
+      { botReviewAtHead: { state: "CHANGES_REQUESTED", submittedAt: null } },
       { trigger: "eager" },
       {},
       "skip",
@@ -1040,7 +1045,7 @@ describe("resolveReviewTrigger — nothing new to say", () => {
   const moved = (paths: string[] | null, over: Partial<PrState> = {}) =>
     state({
       checksState: "passing",
-      lastBotReview: { state: "APPROVED", sha: "0ld5ha0000000000" },
+      lastBotReview: { state: "APPROVED", sha: "0ld5ha0000000000", body: null },
       pathsSinceLastBotReview: paths,
       ...over,
     });
@@ -1118,7 +1123,7 @@ describe("resolveReviewTrigger — nothing new to say", () => {
   // the more specific one and `resolvePrState` doesn't even fetch the delta.
   it("stays behind the per-head dedup", () => {
     const d = resolveReviewTrigger(
-      moved(["pnpm-lock.yaml"], { botReviewAtHead: { state: "APPROVED" } }),
+      moved(["pnpm-lock.yaml"], { botReviewAtHead: { state: "APPROVED", submittedAt: null } }),
       eager,
     );
     expect(d.reason).toMatch(/^already-reviewed:/);
@@ -1216,7 +1221,7 @@ describe("resolveReviewTrigger — the diff did not move", () => {
   });
 
   it("stays behind the per-head dedup", () => {
-    const d = resolveReviewTrigger(merged(true, { botReviewAtHead: { state: "APPROVED" } }), eager);
+    const d = resolveReviewTrigger(merged(true, { botReviewAtHead: { state: "APPROVED", submittedAt: null } }), eager);
     expect(d.reason).toMatch(/^already-reviewed:/);
   });
 
@@ -1381,7 +1386,7 @@ describe("resolveDispatchDisposition", () => {
   it("routes pr-review through the review trigger — every route crosses ONE gate", () => {
     const d = resolveDispatchDisposition(
       "pr-review",
-      state({ isDraft: true, botReviewAtHead: { state: "APPROVED" } }),
+      state({ isDraft: true, botReviewAtHead: { state: "APPROVED", submittedAt: null } }),
       cfg,
     );
     expect(d.decision).toBe("skip");

@@ -6,7 +6,7 @@ import { Hono } from "hono";
 import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
 import { mountAdmin } from "#src/admin/index.js";
 import { BuildAssetStore } from "#src/state/build-assets.js";
-import type { StateDb } from "#src/state/db.js";
+import { registerRunEngine, resetRunEnginesForTest, type StateDb } from "#src/state/db.js";
 import type { SessionReader } from "#src/admin/sessions.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import {
@@ -1284,9 +1284,11 @@ describe("POST /approvals/:id/respond", () => {
 
   it("approves and dispatches a resume when resumeWorkflow is wired", async () => {
     const { db, calls } = makeApprovalDb();
-    const resumeWorkflow = vi.fn(async () => {});
+    const resumeWorkflow = vi.fn(async () => "resumed" as const);
     const res = await respond(db, "appr-1", { decision: "approved" }, { resumeWorkflow });
     expect(res.status).toBe(200);
+    // ...and the response reports how the resume went.
+    expect(await res.json()).toEqual({ status: "approved", resume: "resumed" });
     // The approval is recorded and the resume helper is handed the run...
     expect(calls.respond).toEqual([["appr-1", "approved", "admin", undefined]]);
     expect(resumeWorkflow).toHaveBeenCalledWith(
@@ -1321,6 +1323,29 @@ describe("POST /approvals/:id/respond", () => {
     expect(((await res.json()) as { resume?: string }).resume).toBe("error");
   });
 
+  it("a durable run's decision goes to its engine; the outcome reflects where the run is (#555 review)", async () => {
+    registerRunEngine("durable");
+    try {
+      const cases = [
+        // Parked: re-queued for a slot.
+        { status: "paused", requeued: true, resume: "queued" },
+        // Not parked yet: the run reads the decision before it parks, so it continues.
+        { status: "running", requeued: false, resume: "resumed" },
+        { status: "failed", requeued: false, resume: "inactive" },
+      ] as const;
+      for (const c of cases) {
+        const { db } = makeApprovalDb({ run: { id: "run-1", workflowName: "gated", triggerId: "o/r#3", issueNumber: 3, engine: "durable", status: c.status } });
+        const decide = vi.fn(async () => ({ requeued: c.requeued }));
+        const res = await respond(db, "appr-1", { decision: "approved" }, { durable: { engine: "durable", decide, reply: vi.fn() } });
+        expect(res.status).toBe(200);
+        expect(await res.json(), c.status).toEqual({ status: "approved", resume: c.resume });
+        expect(decide).toHaveBeenCalledWith("appr-1", true, "admin", undefined);
+      }
+    } finally {
+      resetRunEnginesForTest();
+    }
+  });
+
   it("hands a Slack-keyed run with no issueNumber to resumeWorkflow (regression for #518)", async () => {
     // The dashboard approval path must resume a Slack-thread run, not drop it
     // for lacking an issueNumber. The route hands it to resumeWorkflow, which
@@ -1329,7 +1354,7 @@ describe("POST /approvals/:id/respond", () => {
       approval: { id: "appr-s", status: "pending", workflowRunId: "run-s" },
       run: { id: "run-s", workflowName: "build", triggerId: "slack:T1:C1:1680.1", issueNumber: null },
     });
-    const resumeWorkflow = vi.fn(async () => {});
+    const resumeWorkflow = vi.fn(async () => "resumed" as const);
     const res = await respond(db, "appr-s", { decision: "approved" }, { resumeWorkflow });
     expect(res.status).toBe(200);
     expect(calls.respond).toEqual([["appr-s", "approved", "admin", undefined]]);
@@ -1353,7 +1378,7 @@ describe("POST /approvals/:id/respond", () => {
     // respond() changes 0 rows. The loser must 409 and never hand the run to
     // resumeWorkflow for a second dispatch.
     const { db, calls } = makeApprovalDb({ respondChanges: 0 });
-    const resumeWorkflow = vi.fn(async () => {});
+    const resumeWorkflow = vi.fn(async () => "resumed" as const);
     const res = await respond(db, "appr-1", { decision: "approved" }, { resumeWorkflow });
     expect(res.status).toBe(409);
     expect(resumeWorkflow).not.toHaveBeenCalled();
@@ -1827,6 +1852,21 @@ describe("GET /repos", () => {
     expect(api.runCount).toBe(3);
     // No overlay managedRepos in tests → repos with activity are unmanaged.
     expect(api.managed).toBe(false);
+  });
+
+  it("matches managed repos case-insensitively and lists each repo once", async () => {
+    setRuntimeConfig({ managedRepos: ["Acme/Web"] } as unknown as LastLightConfig);
+    try {
+      vi.mocked(mockDb.runs.distinctRepos).mockResolvedValueOnce([
+        { repo: "acme/web", runCount: 2, lastRunAt: "2026-01-01T00:00:00.000Z" },
+      ]);
+      const app = createAdminRoutes(mockDb, mockSessions, mockSessions, makeConfig({ adminPassword: "" }));
+      const body = (await (await request(app, "/repos")).json()) as { repos: { repo: string; managed: boolean }[] };
+      expect(body.repos).toHaveLength(1);
+      expect(body.repos[0]).toMatchObject({ repo: "acme/web", managed: true });
+    } finally {
+      resetRuntimeConfigForTests();
+    }
   });
 });
 

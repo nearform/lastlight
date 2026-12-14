@@ -677,7 +677,7 @@ GITHUB_TOKEN=ghp_…
 | `--otel-include-content` | Attach prompt/message/tool content to spans (bounded + truncated). Default: metadata-only. |
 | `--otel-service-name <n>` | Override `OTEL_SERVICE_NAME` (default: `agentic-pi`). |
 | `--otel-endpoint <url>` | Override `OTEL_EXPORTER_OTLP_ENDPOINT` base URL. |
-| `--providers <json>` | Point providers at a different endpoint — a self-hosted or corporate LLM gateway rather than the vendor. `{"anthropic":{"baseUrl":"https://gw.internal/anthropic"}}` is enough for a provider pi knows (models, auth and request shape are inherited); one it doesn't also needs `"api"` (`openai-completions` \| `anthropic-messages`) and `"apiKeyEnv"`, and its model is registered on the fly with zero cost rates, since a gateway publishes no price list. `"headers"` adds literal request headers for that provider (a gateway's routing or retention flag, never a credential); a value starting with `!` or containing `$` is refused, since pi would run or expand it, as are `authorization` / `x-api-key` (the key travels through `apiKeyEnv`), malformed names, control characters and characters above U+00FF. `run({ providers })` applies the same checks. Env fallback: `AGENTIC_PI_PROVIDERS` — the route into a run executing inside a container. |
+| `--providers <json>` | Point providers at a different endpoint — a self-hosted or corporate LLM gateway rather than the vendor. `{"anthropic":{"baseUrl":"https://gw.internal/anthropic"}}` is enough for a provider pi knows (models, auth and request shape are inherited); one it doesn't also needs `"api"` (`openai-completions` \| `anthropic-messages`) and `"apiKeyEnv"`, and its model is registered on the fly with zero cost rates, since a gateway publishes no price list. `"headers"` adds literal request headers for that provider (a gateway's routing or retention flag, never a credential); a value starting with `!` or containing `$` is refused, since pi would run or expand it, as are `authorization` / `x-api-key` (the key travels through `apiKeyEnv`), malformed names, control characters and characters above U+00FF. `"messageThreads": true` keeps Anthropic message threads on for an Anthropic-dialect model behind an endpoint that passes the request body through untouched (pi otherwise enables them only for `api.anthropic.com`). `run({ providers })` applies the same checks. Env fallback: `AGENTIC_PI_PROVIDERS` — the route into a run executing inside a container. |
 | `--command-policy <json>` | Allow, log or block classes of bash command: `{"install":"block","test":"log"}`. Classes: `install` (npm/pnpm/yarn/bun, pip/uv/poetry, bundle/gem, cargo, go, composer, dotnet, maven/gradle, system package managers), `install-scratch` (an install whose directory — a `cd` before it, `--prefix`/`-C`/`--dir`, or `-g` — is outside the cwd; falls back to `install`'s mode), `test` (test runners plus `npm test` / `run test|lint|typecheck` scripts), and `host` (a command reaching outside the workspace: `find`/`ls`/`du`/`tree`/`grep -r`/`rg` rooted at `/`, `~` or an outside absolute path; a read of `~/.nvm`, `~/.npm`, `~/.cache`, `~/.yarn`, `~/.pnpm-store`, a global `node_modules` or `/opt`; `PATH=`/`NODE_PATH=` naming an outside dir; `node -e` requiring an outside absolute path — measured against the cwd's parent, or the guest mount under gondolin; `/tmp` is never `host`). `log` runs the command and emits a `command_policy` event; `block` refuses it, the model gets the reason as the tool result, and the event is emitted too. `"reason"` replaces the default block text. Matching is per segment (split on `&&`, `;`, `\|`, newlines) after stripping `cd`, env assignments, `env`, `timeout`, `time`, `nice`, `sudo`. A pattern guard, not a security boundary. Programmatic: `commandPolicy`. Env fallback: `AGENTIC_PI_COMMAND_POLICY`. Default: unset (everything runs, no events). |
 
 Reads the prompt from stdin. Emits JSONL on stdout. Exits 0 on `agent_end`,
@@ -782,6 +782,11 @@ const result = await run({
   // unless you do something with the values.
   onEvent: (record) => myShim.writeJsonl(record),
   onWarn: (msg) => myLogger.warn(msg),
+
+  // Optional cancellation. Aborting stops the agent session (a running tool
+  // call is killed and no further model turn starts); run() then resolves
+  // with what was recorded so far. Already aborted ⇒ no model call at all.
+  signal: controller.signal,
 });
 
 if (!result.ok) {
@@ -828,7 +833,7 @@ console.log(result.records.length);      // full event log
 | The same observable stream the CLI produces, captured to a file or proxied to a UI | `run({ ..., onEvent })` |
 | A single object describing the outcome (lastlight's `ExecutionResult` mapping) | `run()` and read `result.finalText`/`result.stats` |
 | Direct control over the sink (e.g. write straight to a writable stream you already have) | `run({ ..., extraSink })` or drop down to `runOnce(config, prompt, { sink, onWarn })` |
-| Cancellation | Not supported yet — kill the host process. Open an issue if you need this. |
+| Cancellation | `run({ ..., signal })` — an `AbortSignal`; aborting ends the session after killing any running tool call |
 
 ### Notes for in-process callers
 
@@ -859,6 +864,49 @@ console.log(result.records.length);      // full event log
 - The sandbox boots and tears down per call. If you're processing many
   short tasks against the same workspace, the per-task VM cost adds up;
   consider batching or just leaving `sandbox: "none"`.
+
+### Testing without a model: `agentic-pi/testing`
+
+A **test-only** scripted provider replays assistant turns through pi-ai's
+provider seam, so a test drives a real session (Pi's tool loop, the real
+`edit`/`bash`/`github_*` tools) with no model and no API key. Select it with the
+model spec `scripted/<key>`; the runner loads it only for that prefix.
+
+```ts
+import { run } from "agentic-pi";
+import { registerScript, clearScripts } from "agentic-pi/testing";
+
+const script = registerScript("triage", [
+  { toolCalls: [{ name: "bash", args: { command: "git status" } }], usage: { input: 900, output: 40 } },
+  {
+    text: "Clean tree.",
+    usage: { input: 1000, output: 10 },
+    expect: (ctx) => assert.match(ctx.toolResults[0].content[0].text, /nothing to commit/),
+  },
+], { cost: { input: 1, output: 10 } }); // $ per million tokens
+
+const result = await run({ model: "scripted/triage", prompt: "…", cwd, noSession: true });
+script.assertConsumed(); // throws on leftover turns or any failed turn
+clearScripts();
+```
+
+- A turn is optional `text` / `thinking`, optional `toolCalls`, a `stopReason`
+  (default `toolUse` with tool calls, else `stop`) and exact `usage`; cost is
+  computed from the registered rates, so `result.stats` is deterministic.
+- `expect(ctx)` sees the conversation so far and the previous turn's tool
+  results; a throw — or a call past the end of the script — ends the run with an
+  assistant `error` message naming the key and turn (worded so Pi does not retry
+  it), and is recorded on `script.failures`.
+- Calling `registerScript` again on a key appends a session; each new run binds
+  the next session (or the next whose `match` substring/RegExp fits its prompt).
+- Out of process (CLI, subprocess), point `AGENTIC_PI_SCRIPT_FILE` at a JSON
+  file `{ "<key>": Turn[] | { "sessions": [{ "match"?, "turns" }] } }`; it is
+  loaded when nothing is registered in-process for the key.
+
+The package now declares an `exports` map: `.` (the library), `./testing`, and a
+`./dist/*` passthrough, so existing deep imports such as
+`agentic-pi/dist/models.js` keep resolving. Files outside `dist/` are no longer
+importable.
 
 ## Development
 

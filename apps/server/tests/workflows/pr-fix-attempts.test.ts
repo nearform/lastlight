@@ -43,6 +43,7 @@ import {
   defaultFixConfig,
   defaultNotificationsConfig,
   defaultReviewConfig,
+  effectiveGate,
   type FixConfig,
   type ModelConfig,
 } from "#src/config/config.js";
@@ -230,6 +231,10 @@ function runRepoConfig(models: ModelConfig): RunRepoConfig {
     dependencies: defaultDependenciesConfig(),
     review: defaultReviewConfig(),
     notifications: defaultNotificationsConfig(),
+    // What resolveRepoRunConfig yields for a repo that declares no services or gate.
+    services: {},
+    serviceBounds: { allowedImages: null, maxServices: 2 },
+    gate: effectiveGate(),
     sources: {
       models: { default: "default" },
       variants: {},
@@ -245,6 +250,7 @@ function runRepoConfig(models: ModelConfig): RunRepoConfig {
       dependencies: {},
       review: {},
       notifications: {},
+      gate: {},
     },
     warnings: [],
   };
@@ -292,7 +298,7 @@ describe("pr-fix — the per-attempt policy reaches a real run", () => {
       makeConfig(),
       {
         onRunStart: async (id: string) => { runId = id; },
-        // The REAL harvest, wired exactly as `src/index.ts` wires it. The
+        // The REAL harvest, wired exactly as `src/server.ts` wires it. The
         // `fix` phase's `skip_if` reads `scratch.fixMarkers.diagnosis.class`,
         // so a test that omitted this would drive a workflow whose guard can
         // never match — and would have gone green while asserting nothing.

@@ -1,0 +1,688 @@
+/**
+ * `WorkflowContext` — the authoring surface a code-defined workflow sees, and
+ * its closed kernel (#435, decision 22): `step`, `agent`, `bash`, `approval`,
+ * `notify`, `sleep`, `admit`, `parallel`, `sandboxSession`. Only these touch
+ * durability. Everything else (`reviewLoop`, `iterate`, a GitHub comment
+ * helper, …) is a library function composing them. Adding a kernel method
+ * needs a decision recorded in `09-decisions.md`.
+ *
+ * Every method is a thin layer over the {@link DurableStep} port, wrapped in
+ * the step middleware chain. Step outputs are recorded, so a resumed run gets
+ * the SAME `AgentResult` back for a completed step.
+ *
+ * Design rules every workflow follows (`docs/plans/durable-workflows/10-prerequisites.md`):
+ * step names are explicit, unique and stable, with `:` as the separator; a
+ * step failure is never caught in workflow code (a caught failure re-runs on
+ * every replay — return failures as values, or let them fail the run); side
+ * effects that leave the process get their own idempotent step.
+ */
+
+import type { AgentPort, AgentRunOpts, AssetLoader, LoggerPort } from "../ports/ports.js";
+import { noopLogger } from "../ports/ports.js";
+import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile } from "../core/types.js";
+import { renderTemplate, type TemplateContext } from "../core/templates.js";
+import type { WorkflowInput } from "./define.js";
+import { composeMiddleware, retryDefaults, timeouts, type StepMiddleware } from "./middleware.js";
+import {
+  admitSignal,
+  approvalSignal,
+  guardStepNames,
+  isCancellation,
+  type DurableStep,
+  type Json,
+  type StepEnv,
+  type StepFn,
+  type StepKind,
+  type StepRetryPolicy,
+} from "./step.js";
+
+// ── Sandbox sessions (one workspace, many recorded steps) ────────────────────
+
+/**
+ * One provisioned sandbox/workspace that many agent turns and commands run in.
+ * Opened by a {@link SandboxSessionPort}; core's adapter is a thin bracket over
+ * the existing session API (`withAgentSession`).
+ */
+export interface SandboxSessionHandle {
+  /** The agent's cwd as the harness sees it (for host-side reads of workspace files). */
+  readonly hostAgentCwd?: string;
+  runAgent(prompt: string, config: ExecutorConfig, opts: AgentRunOpts): Promise<ExecutionResult>;
+  runCommand(spec: CommandSpec, config: ExecutorConfig, opts: AgentRunOpts): Promise<ExecutionResult>;
+  /** Dispose the sandbox (after recording its resource usage). Called at most once. */
+  close(): Promise<void>;
+}
+
+export interface SandboxSessionPort {
+  open(req: {
+    runId: string;
+    /** The block's name; labels the session's usage row. */
+    name: string;
+    /** The session-level config: backend, egress, credential — fixed for every turn inside. */
+    config: ExecutorConfig;
+    opts: AgentRunOpts;
+  }): Promise<SandboxSessionHandle>;
+}
+
+/**
+ * The fallback when no {@link SandboxSessionPort} is wired: every turn goes
+ * through the plain {@link AgentPort}, one provision per call. Correct, just
+ * not shared.
+ */
+export function perCallSessions(agent: AgentPort): SandboxSessionPort {
+  return {
+    async open() {
+      return {
+        runAgent: (prompt, config, opts) => agent.runAgent(prompt, config, opts),
+        runCommand: (spec, config, opts) => agent.runCommand(spec, config, opts),
+        close: async () => {},
+      };
+    },
+  };
+}
+
+/** Session-level options: what is fixed when the workspace is provisioned. */
+export interface SandboxSessionOptions {
+  /** Decides the credential/provider for the whole session (as a fan-out's phase model does). */
+  model?: string;
+  variant?: string;
+  access?: GitAccessProfile;
+  unrestrictedEgress?: boolean;
+  webSearch?: boolean;
+  sandboxImage?: "default" | "qa";
+}
+
+/** What a step inside a session can do. Every call is an individually recorded step. */
+export interface DurableSandboxSession {
+  agent<P = never>(name: string, opts: AgentStepOptions<P>): Promise<AgentResult<P>>;
+  bash(name: string, command: string, opts?: BashStepOptions): Promise<AgentResult>;
+  /** Whether THIS execution has provisioned the sandbox yet (false while everything replays). */
+  readonly opened: boolean;
+}
+
+// ── Results and options ──────────────────────────────────────────────────────
+
+/** The serialisable slice of an {@link ExecutionResult} a step records. */
+export interface AgentRecord {
+  success: boolean;
+  output: string;
+  error?: string;
+  stopReason?: string;
+  sessionId?: string;
+  costUsd?: number;
+  durationMs?: number;
+  usageLimitResetAt?: string;
+}
+
+/**
+ * An agent or bash step's result. With a `parse` function, `value` is its
+ * typed reading of the output, or `parseError` says why there is none. Parsing
+ * runs on every execution over the RECORDED output (it is pure), so a parse
+ * fix reaches parked runs without a version bump.
+ */
+export interface AgentResult<P = never> extends AgentRecord {
+  value?: P;
+  parseError?: string;
+}
+
+export interface ApprovalDecision {
+  approved: boolean;
+  /** For `kind: "reply"` gates: the human's reply text. */
+  reply?: string;
+  reason?: string;
+  by?: string;
+}
+
+export interface ApprovalRequest {
+  runId: string;
+  gate: string;
+  kind: "approve" | "reply";
+  summary: string;
+  /** Renders the "review & decide" message once the approval id (→ `approvalUrl`) exists. */
+  message?: (approvalId: string) => string;
+  artifact?: string;
+}
+
+/** App-supplied services: the same ports the YAML engine uses, plus approvals and admission. */
+export interface WorkflowServices {
+  agent: AgentPort;
+  assets: AssetLoader;
+  /**
+   * Where an agent step's prompt template comes from, when set; otherwise
+   * `assets.loadPromptTemplate`. Core's is the prompt snapshot (decision 20):
+   * the text a run first used, so a run resumed after a release that edited
+   * the prompt still renders the one it started with.
+   */
+  prompts?: { load(runId: string, path: string): Promise<string> };
+  /** Base executor config (sandbox, cwd, taskId plumbing) for every agent/bash step. */
+  baseConfig: (input: WorkflowInput) => ExecutorConfig;
+  approvals?: {
+    /** Persist an approval row and post the "review & decide" message; returns its id. */
+    request(req: ApprovalRequest): Promise<{ approvalId: string }>;
+    /**
+     * The decision already recorded for this gate, if any — the check before
+     * parking, recorded as the step `approval:<gate>:check`. Signals are not buffered, so the approval row stays the source
+     * of truth (covers a crash between "request" and "wait", and a decision
+     * that lands before the run parks).
+     */
+    decision?(runId: string, gate: string): Promise<ApprovalDecision | null>;
+  };
+  /**
+   * Admission backpressure. `park` hands the run's slot back and re-queues it
+   * (no earlier than `notBefore`); admission sends `admitSignal(runId, key)`
+   * when it re-admits the run. `granted` is the check before parking: true
+   * when admission already re-admitted the run for `key`.
+   */
+  admission?: {
+    park(runId: string, key: string, opts: { notBefore?: string }): Promise<void>;
+    granted?(runId: string, key: string): Promise<boolean>;
+  };
+  /** Post a progress line (checklist note / comment). */
+  notify?: (runId: string, message: string) => Promise<void>;
+  /** Opens shared sandboxes for `ctx.sandboxSession`. Absent → {@link perCallSessions}. */
+  sessions?: SandboxSessionPort;
+  /**
+   * Core's middlewares (projection, codec, checkpoint, spans, cost, redaction),
+   * outermost first. The engine puts retry defaults outside them and
+   * timeouts inside them.
+   */
+  middleware?: readonly StepMiddleware[];
+  /** Override the per-kind retry caps (`DEFAULT_RETRY`). */
+  retry?: Partial<Record<StepKind, StepRetryPolicy>>;
+  /** Override the per-kind attempt timeouts (`DEFAULT_TIMEOUT_MS`). */
+  timeoutMs?: Partial<Record<StepKind, number>>;
+  log?: LoggerPort;
+}
+
+export interface StepOptions {
+  retry?: StepRetryPolicy;
+  timeoutMs?: number;
+  /** A previous name of this step, so a rename needs no version bump (decision 21). */
+  renamedFrom?: string;
+}
+
+/** What an agent step's prompt appendix knows about where it runs. */
+export interface AgentStepEnv extends StepEnv {
+  /** Set inside `ctx.sandboxSession`: the shared workspace's agent cwd, host-side. */
+  hostAgentCwd?: string;
+}
+
+export interface AgentStepOptions<P = never> {
+  /**
+   * Prompt template path, resolved through the layered AssetLoader. Omit for a
+   * skill-only step: the agent is told to use `skills[0]` with the run vars as
+   * context (the YAML engine's `buildPhasePrompt` fallback).
+   */
+  prompt?: string;
+  /** Extra template variables merged over `input.vars`. */
+  vars?: Record<string, Json>;
+  model?: string;
+  variant?: string;
+  skills?: string[];
+  timeoutSeconds?: number;
+  access?: GitAccessProfile;
+  unrestrictedEgress?: boolean;
+  webSearch?: boolean;
+  sandboxImage?: "default" | "qa";
+  commandPolicy?: ExecutorConfig["commandPolicy"];
+  /**
+   * Text appended after the rendered prompt, computed INSIDE the step, so a
+   * file it reads is read once, when the step first runs, never on replay.
+   */
+  appendPrompt?: (env: AgentStepEnv) => string | Promise<string>;
+  /** Typed reading of a successful turn's output. A throw becomes `parseError`. */
+  parse?: (output: string, result: AgentRecord) => P;
+  /** Retry cap for a THROWING turn (default 2 attempts). */
+  retry?: StepRetryPolicy;
+  renamedFrom?: string;
+}
+
+export interface BashStepOptions {
+  timeoutSeconds?: number;
+  vars?: Record<string, Json>;
+  retry?: StepRetryPolicy;
+  renamedFrom?: string;
+}
+
+export interface ApprovalOptions {
+  summary: string;
+  /** `reply` gates wait for free text (explore's Socratic loop); default `approve`. */
+  kind?: "approve" | "reply";
+  /** Message template (rendered with `approvalId` available). */
+  message?: string;
+  artifact?: string;
+  /**
+   * The engine-side backstop for how long the run may stay parked. Gate
+   * timeouts are Last Light's job (a sweep rejects overdue gates through the
+   * decision path), so this sits well beyond them. Default one year.
+   */
+  timeout?: string;
+}
+
+export interface AdmitOptions {
+  /** Do not re-admit before this ISO time (a usage-limit reset). */
+  notBefore?: string;
+  /** Engine-side backstop for the park. Default one year. */
+  timeout?: string;
+}
+
+export interface WorkflowContext<O = Record<string, Json>> {
+  /** The `workflow_runs` id. Never the engine's own run id. */
+  readonly runId: string;
+  readonly input: WorkflowInput;
+  /** Template variables: `input.vars`. */
+  readonly vars: Record<string, Json>;
+  /** The options resolved and frozen at dispatch (decision 20). */
+  readonly options: O;
+  readonly log: LoggerPort;
+  /** Render a `{{…}}` template over `vars` (plus `extra`). */
+  render(template: string, extra?: Record<string, Json>): string;
+
+  /** A recorded step for deterministic TS work (GitHub calls, file reads, …). */
+  step<T>(name: string, fn: StepFn<T>, opts?: StepOptions): Promise<T>;
+  /**
+   * One agent turn. A failed turn is a returned value (`success: false`), not
+   * a throw. A provider usage limit parks the run through admission until the
+   * limit resets, then resumes under `<name>:resume:<n>` — invisible here.
+   */
+  agent<P = never>(name: string, opts: AgentStepOptions<P>): Promise<AgentResult<P>>;
+  bash(name: string, command: string, opts?: BashStepOptions): Promise<AgentResult>;
+  /** Pause for a human decision. A timeout counts as a rejection. */
+  approval(gate: string, opts: ApprovalOptions): Promise<ApprovalDecision>;
+  notify(name: string, message: string, vars?: Record<string, Json>): Promise<void>;
+  sleep(name: string, duration: string): Promise<void>;
+  /** Give the run's admission slot back and wait to be re-admitted. `key` is unique per park. */
+  admit(key: string, opts?: AdmitOptions): Promise<void>;
+  /**
+   * Run `fn` over `items` with at most `max` in flight. Each branch names its
+   * steps uniquely (suffix with the item id). If a lane throws, no NEW item
+   * starts, but every lane already running is awaited before the first error
+   * is re-thrown: no agent turn is left running (and billing) after the run
+   * was rescheduled or failed, and no session is closed under a live turn.
+   */
+  parallel<I, R>(items: readonly I[], opts: { max: number }, fn: (item: I, index: number) => Promise<R>): Promise<R[]>;
+  /**
+   * Run `fn` with ONE sandbox shared by every `session.agent` / `session.bash`
+   * inside it — the durable form of the YAML `type: fanout`.
+   *
+   * The block is not a step: it runs on every execution. The steps inside are.
+   * The sandbox is provisioned lazily by the first inner step that actually
+   * executes, so a block whose steps all replay provisions nothing. It is
+   * closed when `fn` settles, either way, and torn down at once if the run is
+   * cancelled.
+   */
+  sandboxSession<T>(name: string, opts: SandboxSessionOptions, fn: (session: DurableSandboxSession) => Promise<T>): Promise<T>;
+}
+
+// ── Implementation ───────────────────────────────────────────────────────────
+
+/** How many usage-limit parks one agent step may take before the limit result is returned as is. */
+export const MAX_USAGE_LIMIT_RESUMES = 10;
+const USAGE_LIMIT_MIN_MS = 5 * 60_000;
+const USAGE_LIMIT_MAX_MS = 7 * 86_400_000;
+const USAGE_LIMIT_UNKNOWN_MS = 60 * 60_000;
+
+/**
+ * When a usage-limited run may be re-admitted: the reported reset, clamped to
+ * at least 5 minutes and at most 7 days from `now`; 1 hour when unknown.
+ */
+export function usageLimitNotBefore(resetAt: string | undefined, now: number): string {
+  const reset = resetAt ? Date.parse(resetAt) : NaN;
+  const wait = Number.isFinite(reset)
+    ? Math.min(USAGE_LIMIT_MAX_MS, Math.max(USAGE_LIMIT_MIN_MS, reset - now))
+    : USAGE_LIMIT_UNKNOWN_MS;
+  return new Date(now + wait).toISOString();
+}
+
+/** The engine-side park backstop. Last Light's own sweeps act long before it. */
+const PARK_BACKSTOP = "365d";
+/** Grace on top of a turn's own `timeoutSeconds`, so the executor's richer timeout result normally wins. */
+const TURN_TIMEOUT_GRACE_MS = 30_000;
+
+function toRecord(r: ExecutionResult): AgentRecord {
+  const out: AgentRecord = { success: r.success, output: r.output ?? "" };
+  if (r.error !== undefined) out.error = r.error;
+  if (r.stopReason !== undefined) out.stopReason = r.stopReason;
+  if (r.sessionId !== undefined) out.sessionId = r.sessionId;
+  if (r.costUsd !== undefined) out.costUsd = r.costUsd;
+  if (r.durationMs !== undefined) out.durationMs = r.durationMs;
+  if (r.usageLimitResetAt !== undefined) out.usageLimitResetAt = r.usageLimitResetAt;
+  return out;
+}
+
+function skillPrompt(skills: readonly string[], vars: Record<string, Json>): string {
+  if (!skills.length) throw new Error("agent step needs a prompt or at least one skill");
+  const [primary, ...rest] = skills;
+  const context = Object.entries(vars)
+    .filter(([, v]) => v !== undefined && v !== null)
+    .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`)
+    .join("\n");
+  return [
+    `Use the **${primary}** skill to handle this request.`,
+    rest.length ? `Other skills available if you need them: ${rest.join(", ")}.` : "",
+    "Context:",
+    context,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function parseWith<P>(record: AgentRecord, parse?: (output: string, result: AgentRecord) => P): AgentResult<P> {
+  if (!parse || !record.success) return { ...record };
+  try {
+    return { ...record, value: parse(record.output, record) };
+  } catch (err) {
+    return { ...record, parseError: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+type Exec = Pick<SandboxSessionHandle, "runAgent" | "runCommand">;
+interface ExecTarget {
+  exec: Exec;
+  hostAgentCwd?: string;
+}
+
+export interface CreateContextArgs {
+  /** The engine's port for this execution of the run. */
+  step: DurableStep;
+  services: WorkflowServices;
+  runId: string;
+  input: WorkflowInput;
+}
+
+/**
+ * Build the context for ONE execution of a run. Build a fresh one per
+ * execution: the duplicate-name guard and the session bookkeeping are
+ * per-execution state.
+ */
+export function createWorkflowContext<O = Record<string, Json>>(args: CreateContextArgs): WorkflowContext<O> {
+  const { services, runId, input } = args;
+  // Outermost: the name guard (a duplicate is refused before any middleware
+  // sees it), then retry defaults, so every middleware sees the resolved
+  // policy. Then core's chain. Timeouts sit innermost, closest to the
+  // engine: a timeout aborts the whole attempt core's middlewares wrap.
+  const step = guardStepNames(
+    composeMiddleware(args.step, [
+      retryDefaults(services.retry),
+      ...(services.middleware ?? []),
+      timeouts(services.timeoutMs),
+    ]),
+  );
+  const log = services.log ?? noopLogger;
+  const render = (template: string, extra?: Record<string, Json>) =>
+    renderTemplate(template, { ...input.vars, ...extra } as unknown as TemplateContext);
+  const taskId = typeof input.vars.taskId === "string" ? input.vars.taskId : undefined;
+  const githubAccess = (profile: GitAccessProfile) => ({
+    owner: String(input.vars.owner ?? ""),
+    repo: String(input.vars.repo ?? ""),
+    profile,
+  });
+
+  /**
+   * Every step's config carries its own name as `telemetry.phaseName`. That
+   * key is the skill-bundle key, so concurrent steps in one workspace stage
+   * into separate directories instead of clobbering each other's catalogue.
+   */
+  const stepConfig = (name: string): ExecutorConfig => {
+    const base = services.baseConfig(input);
+    return { ...base, telemetry: { ...base.telemetry, phaseName: name } };
+  };
+
+  const direct = async (): Promise<ExecTarget> => ({ exec: services.agent });
+
+  const runTurn = (name: string, opts: AgentStepOptions<unknown>, target: (env: StepEnv) => Promise<ExecTarget>) =>
+    step.run<AgentRecord>(
+      name,
+      async (env) => {
+        const { exec, hostAgentCwd } = await target(env);
+        const base = opts.prompt
+          ? render(
+              services.prompts ? await services.prompts.load(runId, opts.prompt) : services.assets.loadPromptTemplate(opts.prompt),
+              opts.vars,
+            )
+          : skillPrompt(opts.skills ?? [], { ...input.vars, ...opts.vars });
+        const appendix = opts.appendPrompt ? await opts.appendPrompt({ ...env, hostAgentCwd }) : "";
+        const prompt = appendix ? `${base.trimEnd()}\n\n${appendix}` : base;
+        const config = stepConfig(name);
+        if (opts.model) config.model = opts.model;
+        if (opts.variant) config.variant = opts.variant;
+        if (opts.skills?.length) config.skillPaths = services.assets.resolveSkillPaths(opts.skills);
+        if (opts.unrestrictedEgress !== undefined) config.unrestrictedEgress = opts.unrestrictedEgress;
+        if (opts.webSearch !== undefined) config.webSearch = opts.webSearch;
+        if (opts.sandboxImage !== undefined) config.sandboxImage = opts.sandboxImage;
+        if (opts.commandPolicy !== undefined) config.commandPolicy = opts.commandPolicy;
+        const result = await exec.runAgent(prompt, config, {
+          taskId,
+          timeoutSeconds: opts.timeoutSeconds,
+          githubAccess: opts.access ? githubAccess(opts.access) : undefined,
+          signal: env.signal,
+        });
+        return toRecord(result);
+      },
+      {
+        kind: "agent",
+        retry: opts.retry,
+        timeoutMs: opts.timeoutSeconds ? opts.timeoutSeconds * 1000 + TURN_TIMEOUT_GRACE_MS : undefined,
+        renamedFrom: opts.renamedFrom,
+      },
+    );
+
+  const park = async (key: string, opts: AdmitOptions & { notBeforeFrom?: () => string }) => {
+    if (!services.admission) throw new Error(`ctx.admit("${key}") reached but no admission service is wired`);
+    const admission = services.admission;
+    await step.run(
+      `admit:${key}:park`,
+      async () => {
+        const notBefore = opts.notBeforeFrom ? opts.notBeforeFrom() : opts.notBefore;
+        await admission.park(runId, key, { notBefore });
+        return notBefore ?? null;
+      },
+      { kind: "gate" },
+    );
+    const grantedFn = admission.granted;
+    if (grantedFn && (await step.run(`admit:${key}:check`, () => grantedFn(runId, key), { kind: "gate" }))) return;
+    await step.waitForSignal(`admit:${key}`, admitSignal(runId, key), opts.timeout ?? PARK_BACKSTOP);
+  };
+
+  const agentStep = async <P>(
+    name: string,
+    opts: AgentStepOptions<P>,
+    target: (env: StepEnv) => Promise<ExecTarget>,
+  ): Promise<AgentResult<P>> => {
+    let record = await runTurn(name, opts as AgentStepOptions<unknown>, target);
+    // A usage limit is backpressure, not failure (decision 22): park through
+    // admission until it resets, then resume under a new step name.
+    for (let n = 1; record.stopReason === "usage_limit" && services.admission && n <= MAX_USAGE_LIMIT_RESUMES; n++) {
+      const resetAt = record.usageLimitResetAt;
+      await park(`${name}:usage-limit:${n}`, { notBeforeFrom: () => usageLimitNotBefore(resetAt, Date.now()) });
+      record = await runTurn(`${name}:resume:${n}`, opts as AgentStepOptions<unknown>, target);
+    }
+    return parseWith(record, opts.parse);
+  };
+
+  const bashStep = (name: string, command: string, opts: BashStepOptions, target: (env: StepEnv) => Promise<ExecTarget>) =>
+    step
+      .run<AgentRecord>(
+        name,
+        async (env) => {
+          const { exec } = await target(env);
+          const result = await exec.runCommand({ kind: "bash", command: render(command, opts.vars) }, stepConfig(name), {
+            taskId,
+            timeoutSeconds: opts.timeoutSeconds,
+            signal: env.signal,
+          });
+          return toRecord(result);
+        },
+        {
+          kind: "bash",
+          retry: opts.retry,
+          timeoutMs: opts.timeoutSeconds ? opts.timeoutSeconds * 1000 + TURN_TIMEOUT_GRACE_MS : undefined,
+          renamedFrom: opts.renamedFrom,
+        },
+      )
+      .then((r): AgentResult => ({ ...r }));
+
+  const sessionNames = new Set<string>();
+
+  const ctx: WorkflowContext<O> = {
+    runId,
+    input,
+    vars: input.vars,
+    options: input.options as O,
+    log,
+    render,
+
+    step: (name, fn, opts = {}) =>
+      step.run(name, fn, { kind: "step", retry: opts.retry, timeoutMs: opts.timeoutMs, renamedFrom: opts.renamedFrom }),
+    agent: (name, opts) => agentStep(name, opts, direct),
+    bash: (name, command, opts = {}) => bashStep(name, command, opts, direct),
+    sleep: (name, duration) => step.sleep(name, duration),
+    admit: (key, opts = {}) => park(key, opts),
+
+    async approval(gate, opts) {
+      const approvals = services.approvals;
+      if (!approvals) throw new Error(`approval gate "${gate}" reached but no approvals service is wired`);
+      await step.run(
+        `approval:${gate}:request`,
+        async () => {
+          const { approvalId } = await approvals.request({
+            runId,
+            gate,
+            kind: opts.kind ?? "approve",
+            summary: opts.summary,
+            artifact: opts.artifact,
+            message: opts.message ? (approvalId) => render(opts.message!, { approvalId }) : undefined,
+          });
+          return approvalId;
+        },
+        { kind: "gate" },
+      );
+      // The check before parking is itself a recorded step. Read live, a
+      // decision row that appeared after this gate timed out would change
+      // what a replay sees.
+      const decisionFn = approvals.decision;
+      if (decisionFn) {
+        const recorded = await step.run(
+          `approval:${gate}:check`,
+          async () => ((await decisionFn(runId, gate)) ?? null) as ApprovalDecision | null,
+          { kind: "gate" },
+        );
+        if (recorded) return recorded;
+      }
+      const got = await step.waitForSignal<ApprovalDecision>(
+        `approval:${gate}`,
+        approvalSignal(runId, gate),
+        opts.timeout ?? PARK_BACKSTOP,
+      );
+      return got?.data ?? { approved: false, reason: "approval timed out" };
+    },
+
+    async notify(name, message, vars) {
+      const notify = services.notify;
+      if (!notify) return;
+      await step.run(
+        `notify:${name}`,
+        async () => {
+          await notify(runId, render(message, vars));
+          return null;
+        },
+        { kind: "notify" },
+      );
+    },
+
+    async parallel<I, R>(items: readonly I[], { max }: { max: number }, fn: (item: I, index: number) => Promise<R>) {
+      const results = new Array<R>(items.length);
+      let next = 0;
+      let failed = false;
+      let firstError: unknown;
+      const lane = async () => {
+        while (!failed && next < items.length) {
+          const i = next++;
+          try {
+            results[i] = await fn(items[i], i);
+          } catch (err) {
+            if (!failed) firstError = err;
+            failed = true;
+          }
+        }
+      };
+      // Lanes never reject, so this resolves only once EVERY in-flight item
+      // has settled; then the first error (if any) is re-thrown.
+      await Promise.all(Array.from({ length: Math.max(1, Math.min(max, items.length)) }, lane));
+      if (failed) throw firstError;
+      return results;
+    },
+
+    async sandboxSession(name, opts, fn) {
+      if (sessionNames.has(name)) {
+        throw new Error(`non-deterministic workflow: sandbox session "${name}" opened twice in one execution`);
+      }
+      sessionNames.add(name);
+      const port = services.sessions ?? perCallSessions(services.agent);
+      let opening: Promise<SandboxSessionHandle> | undefined;
+      let closed = false;
+      let closing: Promise<void> | undefined;
+      const close = (): Promise<void> => {
+        closing ??= (async () => {
+          if (!opening) return;
+          const handle = await opening.catch(() => undefined);
+          await handle?.close().catch((err: unknown) => log.warn("sandbox session close failed", { runId, session: name, err }));
+        })();
+        return closing;
+      };
+      const open = (): Promise<SandboxSessionHandle> => {
+        if (closed) return Promise.reject(new Error(`sandbox session "${name}" is closed: a step ran after its block ended`));
+        if (opening) return opening;
+        const attempt = (async () => {
+          const config = stepConfig(name);
+          if (opts.model) config.model = opts.model;
+          if (opts.variant) config.variant = opts.variant;
+          if (opts.unrestrictedEgress !== undefined) config.unrestrictedEgress = opts.unrestrictedEgress;
+          if (opts.webSearch !== undefined) config.webSearch = opts.webSearch;
+          if (opts.sandboxImage !== undefined) config.sandboxImage = opts.sandboxImage;
+          log.info("opening sandbox session", { runId, session: name });
+          return port.open({
+            runId,
+            name,
+            config,
+            opts: { taskId, githubAccess: opts.access ? githubAccess(opts.access) : undefined },
+          });
+        })();
+        // A failed open is forgotten, so the next step (or the retry of this one)
+        // provisions again rather than inheriting the rejection.
+        opening = attempt;
+        attempt.catch(() => {
+          if (opening === attempt) opening = undefined;
+        });
+        return attempt;
+      };
+      const inSession = async (env: StepEnv): Promise<ExecTarget> => {
+        // A cancelled run tears the sandbox down at once, not when the block settles.
+        env.signal.addEventListener(
+          "abort",
+          () => {
+            if (!isCancellation(env.signal.reason)) return;
+            closed = true;
+            void close();
+          },
+          { once: true },
+        );
+        const handle = await open();
+        return { exec: handle, hostAgentCwd: handle.hostAgentCwd };
+      };
+      const session: DurableSandboxSession = {
+        agent: (stepName, stepOpts) => agentStep(stepName, stepOpts, inSession),
+        bash: (stepName, command, stepOpts = {}) => bashStep(stepName, command, stepOpts, inSession),
+        get opened() {
+          return opening !== undefined;
+        },
+      };
+      try {
+        return await fn(session);
+      } finally {
+        closed = true;
+        await close();
+      }
+    },
+  };
+  return ctx;
+}
