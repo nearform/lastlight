@@ -1919,6 +1919,15 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     },
   );
 
+  it("carries the triggering comment and its thread on context.jira, for the reply to land there", async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'question' });
+    const result = await routeEvent(jiraEnvelope({ jira: { ...ticket, commentId: '105', threadRootId: '100' } }), makeDeps());
+    expect(result).toMatchObject({
+      action: 'handler',
+      context: { jira: { key: 'KAN-1', url: 'https://acme.atlassian.net/browse/KAN-1', commentId: '105', threadRootId: '100' } },
+    });
+  });
+
   it("carries the ticket's earlier comments in its body, naming its own as its own", async () => {
     mockClassifyComment.mockResolvedValue({ intent: 'chat' });
     const withComments = {

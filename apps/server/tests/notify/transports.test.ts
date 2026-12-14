@@ -152,6 +152,12 @@ describe("JiraTransport", () => {
   it("note posts one comment on the ticket, in ADF, and returns its id", async () => {
     const client = { addComment: vi.fn(async () => "10010") } as unknown as JiraClient;
     expect(await new JiraTransport({ client, key: "KAN-1" }).note("**hi**")).toBe("10010");
-    expect(client.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("**hi**"));
+    expect(client.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("**hi**"), { parentId: undefined });
+  });
+
+  it("note replies in the thread it was given", async () => {
+    const client = { addComment: vi.fn(async () => "10010") } as unknown as JiraClient;
+    await new JiraTransport({ client, key: "KAN-1", threadRootId: "10001" }).note("hi");
+    expect(client.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("hi"), { parentId: "10001" });
   });
 });

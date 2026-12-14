@@ -1462,10 +1462,16 @@ async function routeJiraTicket(
     triggerId: `jira:${jira.site}:${jira.key}`,
     // What the run needs of the ticket beyond its text (which travels in
     // `body`/`commentBody`): which ticket it is, for the skill, and the
-    // triggering comment's id, so a resumed run's re-read leaves it out. Every
-    // context key reaches the skill's prompt and the run row, so the handle's
-    // description and comments stay out of it.
-    jira: { key: jira.key, url: jira.url, ...(jira.commentId ? { commentId: jira.commentId } : {}) },
+    // triggering comment's id, so a resumed run's re-read leaves it out, and
+    // its thread, so the reply lands there. Every context key reaches the
+    // skill's prompt and the run row, so the handle's description and comments
+    // stay out of it.
+    jira: {
+      key: jira.key,
+      url: jira.url,
+      ...(jira.commentId ? { commentId: jira.commentId } : {}),
+      ...(jira.threadRootId ? { threadRootId: jira.threadRootId } : {}),
+    },
   };
 
   if (intent === undefined) {

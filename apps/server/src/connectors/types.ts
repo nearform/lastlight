@@ -142,6 +142,12 @@ export interface JiraTicketHandle {
   url: string;
   accountId: string;
   commentId?: string;
+  /**
+   * The thread the triggering comment is in — its root comment's id (the
+   * comment itself when it's top-level; Jira threads are one level deep). A
+   * reply to the comment is posted in this thread.
+   */
+  threadRootId?: string;
   description: string;
   /** The ticket's latest comments, oldest first, without the triggering one. */
   comments: TicketComment[];

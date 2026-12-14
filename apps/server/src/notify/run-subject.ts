@@ -16,8 +16,11 @@ export interface RunSubject {
    * a `slack:` trigger id — today only then does it receive plain messages.
    */
   slackThread?: { channel: string; thread: string; viaSlackTrigger: boolean };
-  /** The Jira ticket a `jira:{site}:{KEY}` trigger id names (#501). */
-  jira?: { site: string; key: string };
+  /**
+   * The Jira ticket a `jira:{site}:{KEY}` trigger id names (#501), and the
+   * comment thread the run replies in when a comment started it.
+   */
+  jira?: { site: string; key: string; threadRootId?: string };
 }
 
 /** The context fields a subject is read from — a dispatch context or a stored run's. */
@@ -28,6 +31,8 @@ export interface SubjectFields {
   triggerId: unknown;
   channelId: unknown;
   threadId: unknown;
+  /** The run context's `jira` handle (`{ key, url, commentId?, threadRootId? }`). */
+  jira: unknown;
 }
 
 export function runSubject(f: SubjectFields): RunSubject {
@@ -43,7 +48,10 @@ export function runSubject(f: SubjectFields): RunSubject {
     };
   }
   const jira = typeof f.triggerId === "string" ? parseJiraTrigger(f.triggerId) : undefined;
-  if (jira) subject.jira = jira;
+  if (jira) {
+    const thread = (f.jira as { threadRootId?: unknown } | undefined)?.threadRootId;
+    subject.jira = typeof thread === "string" && thread ? { ...jira, threadRootId: thread } : jira;
+  }
   return subject;
 }
 

@@ -58,7 +58,7 @@ function fakes() {
     },
     sessionManager: { findActiveThreadSession: vi.fn(async () => null) },
     jira: {
-      addComment: vi.fn(async (_key: string, _body: unknown) => "10010"),
+      addComment: vi.fn(async (_key: string, _body: unknown, _opts?: unknown) => "10010"),
       updateComment: vi.fn(async (_key: string, _commentId: string, _body: unknown) => {}),
       deleteComment: vi.fn(async (_key: string, _commentId: string) => {}),
     },
@@ -105,6 +105,7 @@ describe("fresh dispatch — buildRunDelivery", () => {
         triggerId: undefined,
         channelId: undefined,
         threadId: undefined,
+        jira: undefined,
         ...target,
       },
     );
@@ -241,7 +242,7 @@ describe("fresh dispatch — buildRunDelivery", () => {
   it("a slack: trigger with Slack not configured: plain posts fall back to the GitHub issue", async () => {
     const d = buildRunDelivery(
       { github: f.github as unknown as GitHubClient, slackConnector: null, db, feedbackEnabled: true },
-      { workflowName: "answer", owner: "acme", repo: "widgets", issueNumber: 42, ...SLACK },
+      { workflowName: "answer", owner: "acme", repo: "widgets", issueNumber: 42, jira: undefined, ...SLACK },
     );
     await d.postComment!("hello");
     expect(f.github.postComment).toHaveBeenCalledWith("acme", "widgets", 42, "hello");
@@ -284,6 +285,7 @@ describe("fresh dispatch — buildRunDelivery", () => {
           triggerId: JIRA_TRIGGER,
           channelId: undefined,
           threadId: undefined,
+          jira: undefined,
           ...over,
         },
       );
@@ -291,9 +293,15 @@ describe("fresh dispatch — buildRunDelivery", () => {
     it("a Jira ticket: each message is a comment on the ticket, in ADF, returning where it landed", async () => {
       const d = jiraDeliver();
       expect(await d.postComment!("**hello**")).toEqual({ surface: "jira", key: "KAN-1", commentId: "10010" });
-      expect(f.jira.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("**hello**"));
+      expect(f.jira.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("**hello**"), { parentId: undefined });
       expect(f.github.postComment).not.toHaveBeenCalled();
       expect(f.slack.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it("a comment-started Jira run replies in that comment's thread", async () => {
+      const d = jiraDeliver({ jira: { key: "KAN-1", commentId: "10005", threadRootId: "10001" } });
+      await d.postComment!("hello");
+      expect(f.jira.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("hello"), { parentId: "10001" });
     });
 
     it("Jira not configured: posts nowhere, not even to the mapped repo", () => {
@@ -578,8 +586,16 @@ phases:
   });
 
   it("JIRA (1c) — a Jira run: posts on its ticket, keyed by the stored trigger id", async () => {
-    await resume({ id: "jira-r", workflowName: "reply-once", triggerId: JIRA_TRIGGER, owner: "acme", repo: "widgets" });
-    expect(f.jira.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("reply: done"));
+    await resume({
+      id: "jira-r",
+      workflowName: "reply-once",
+      triggerId: JIRA_TRIGGER,
+      owner: "acme",
+      repo: "widgets",
+      context: { jira: { key: "KAN-1", commentId: "10005", threadRootId: "10001" } },
+    });
+    // Still in the triggering comment's thread, read back from the stored handle.
+    expect(f.jira.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("reply: done"), { parentId: "10001" });
     expect(f.github.postComment).not.toHaveBeenCalled();
     expect(f.slack.sendMessage).not.toHaveBeenCalled();
   });

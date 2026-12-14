@@ -116,6 +116,10 @@ export function buildJiraEnvelopeFields(
   if (candidate.needsTriggerLabel && !issue.labels.includes(opts.triggerLabel)) return null;
   const site = new URL(opts.siteUrl);
   const description = adfToMarkdown(issue.description);
+  // The triggering comment is normally the newest, so it's among those read;
+  // if it isn't, it's taken as a top-level comment of its own.
+  const trigger = candidate.commentId ? recentComments.find((c) => c.id === candidate.commentId) : undefined;
+  const threadRootId = candidate.commentId ? (trigger?.parentId ?? candidate.commentId) : undefined;
   const comments = toTicketComments(recentComments, {
     botAccountId: opts.botAccountId,
     excludeId: candidate.commentId,
@@ -133,6 +137,7 @@ export function buildJiraEnvelopeFields(
       url: `${site.origin}/browse/${candidate.key}`,
       accountId: candidate.accountId,
       ...(candidate.commentId ? { commentId: candidate.commentId } : {}),
+      ...(threadRootId ? { threadRootId } : {}),
       description,
       comments,
     },

@@ -117,6 +117,29 @@ describe("JiraClient issue reads/writes", () => {
     expect(f.calls[0].headers["Content-Type"]).toBe("application/json");
   });
 
+  it("addComment with a parentId posts a reply in that thread, the id as a number", async () => {
+    const f = stubFetch([{ status: 201, json: { id: "556" } }]);
+    const body = { type: "doc" as const, version: 1, content: [] };
+    expect(await new JiraClient(CREDS, { fetch: f.impl }).addComment("PROJ-1", body, { parentId: "100" })).toBe("556");
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0].body).toEqual({ body, parentId: 100 });
+  });
+
+  it("addComment posts top-level when Jira refuses the parentId with a 400, rather than losing the comment", async () => {
+    // parentId on create is undocumented: if Jira ever rejects it, degrade to today's behaviour.
+    const f = stubFetch([{ status: 400, json: { errors: { parentId: "unknown field" } } }, { status: 201, json: { id: "557" } }]);
+    const body = { type: "doc" as const, version: 1, content: [] };
+    expect(await new JiraClient(CREDS, { fetch: f.impl }).addComment("PROJ-1", body, { parentId: "100" })).toBe("557");
+    expect(f.calls.map((c) => c.body)).toEqual([{ body, parentId: 100 }, { body }]);
+  });
+
+  it("addComment with a parentId still throws on anything but a 400", async () => {
+    const f = stubFetch([{ status: 404, json: { errorMessages: ["Issue does not exist"] } }]);
+    const body = { type: "doc" as const, version: 1, content: [] };
+    await expect(new JiraClient(CREDS, { fetch: f.impl }).addComment("PROJ-1", body, { parentId: "100" })).rejects.toThrow();
+    expect(f.calls).toHaveLength(1);
+  });
+
   it("transition posts the transition id", async () => {
     const f = stubFetch([{ status: 204 }]);
     await new JiraClient(CREDS, { fetch: f.impl }).transition("PROJ-1", "21");

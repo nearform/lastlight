@@ -189,6 +189,7 @@ export function resumeTransports(
       triggerId: run.triggerId,
       channelId: stored.channelId,
       threadId: stored.threadId,
+      jira: stored.jira,
     }),
     {
       github: opts.github,
@@ -408,7 +409,13 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
   }
 
   // A Jira run's subject is its ticket, named by the trigger id.
-  const jiraTicket = runSubject({ triggerId: run.triggerId, issueNumber: undefined, channelId: undefined, threadId: undefined }).jira;
+  const jiraTicket = runSubject({
+    triggerId: run.triggerId,
+    issueNumber: undefined,
+    channelId: undefined,
+    threadId: undefined,
+    jira: undefined,
+  }).jira;
   const issue = jiraTicket
     ? await refetchJiraTicket(opts.jiraClient, jiraTicket, `${owner}/${repo}`, stored)
     : issueNumber && owner && repo

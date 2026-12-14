@@ -200,7 +200,7 @@ Gates, in order:
 Then the connector emits one of two event types:
 
 - **`ticket.labeled`.** Emitted for `jira:issue_created` carrying the trigger label, or for `jira:issue_updated` whose `changelog` shows the trigger label being *added*. Removing the label does nothing.
-- **`ticket.comment`.** Emitted for `comment_created` when the comment mentions the bot anywhere in it: a mention of the bot's account (delivered as `[~accountid:<id>]`) or a typed `@<botName>`. Jira's comment Reply fills in a mention of the comment being answered (verified on the test board), so replying to the bot addresses it. A reply with that mention deleted is deliberately not addressed to the bot and is dropped, as a comment without a mention is on GitHub.
+- **`ticket.comment`.** Emitted for `comment_created` when the comment mentions the bot anywhere in it: a mention of the bot's account (delivered as `[~accountid:<id>]`) or a typed `@<botName>`. Jira's comment Reply fills in a mention of the comment being answered (verified on the test board), so replying to the bot addresses it. It fills in the author of the comment being replied to, not the thread's: inside a thread, a reply to someone else's comment mentions them, not the bot, and is dropped (verified on the test board). A reply with that mention deleted is deliberately not addressed to the bot and is dropped, as a comment without a mention is on GitHub.
   - From phase 2, a comment without a mention is also emitted when the ticket has a **pending reply gate**, as GitHub does for `explore`. Not for every active run: an active run takes no input from comments. (This needs the connector to look the gate up by trigger id.)
 
   Other comments are dropped before the ticket is read, so people talking on a ticket cost nothing. They still reach a later run as context: each event reads the ticket's latest comments. Comments the bot posted itself are already dropped by the own-account gate.
@@ -208,7 +208,7 @@ Then the connector emits one of two event types:
 The envelope:
 
 - `source: "jira"`, with `repo` resolved per §1 and `issueNumber` unset;
-- a new optional field `jira?: { site, key, url, accountId, commentId?, description, comments }`: `description` is the ticket's text, and `comments` its latest 10, oldest first, with `parentId` for a reply (Jira threads are one level deep). They are the reply's context (§10a). The router passes on only `{ key, url, commentId }`, since every context key reaches the skill's prompt and the run row; the ticket's text travels once, as the issue body;
+- a new optional field `jira?: { site, key, url, accountId, commentId?, threadRootId?, description, comments }`: `description` is the ticket's text, and `comments` its latest 10, oldest first, with `parentId` for a reply (Jira threads are one level deep). They are the reply's context (§10a). `threadRootId` is the triggering comment's thread: its root comment, or the comment itself when it's top-level. The router passes on only `{ key, url, commentId, threadRootId }`, since every context key reaches the skill's prompt and the run row; the ticket's text travels once, as the issue body;
 - `title` set to the ticket summary, and `body` to the comment text (or the description, for `ticket.labeled`);
 - `sender` set to the Jira display name, and `authorAssociation: "MEMBER"`, since the sender already passed the allowlist;
 - `reply` posts a Jira comment.
@@ -271,7 +271,7 @@ This is the core engineering work. It also fixes Slack: a Slack-keyed run that h
 
 - `JiraTransport implements NotifierTransport`:
   - `publish(markdown, model)` creates one checklist comment on the first call and edits it in place after that;
-  - `note()` posts a new comment;
+  - `note()` posts a new comment, in the triggering comment's thread when a comment started the run (`threadRootId`, carried on `context.jira` so a resumed or queued run keeps it), and top-level otherwise (the trigger label). Jira's REST API reads `parentId` on every threaded comment but doesn't document it on create; a create with it was verified on the test board (December 2026). In case Jira ever refuses it, a 400 posts the comment top-level instead of losing it;
   - `noteApproval()` posts the approval text: the `{{approvalUrl}}` dashboard link plus "comment `approve` or `reject`";
   - `terminalPing = false`, the same as GitHub.
 - `NotifierState` (`types.ts:116-121`) gains `jiraKey` and `jiraCommentId`.

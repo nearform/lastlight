@@ -218,14 +218,24 @@ export class JiraClient {
       .reverse();
   }
 
-  /** Create a comment; returns its id. */
-  async addComment(key: string, body: AdfDoc): Promise<string> {
-    const res = await this.json<{ id: string }>(
-      "POST",
-      `/rest/api/3/issue/${encodeURIComponent(key)}/comment`,
-      { body },
-    );
-    return res.id;
+  /**
+   * Create a comment; returns its id. With `parentId` (a thread's root comment)
+   * it is a reply in that thread. Jira's API doesn't document `parentId` on
+   * create (it reads back on every threaded comment, and a create with it was
+   * verified on a live site), so if Jira ever answers it with a 400 the comment
+   * is posted top-level instead, rather than lost.
+   */
+  async addComment(key: string, body: AdfDoc, opts: { parentId?: string } = {}): Promise<string> {
+    const path = `/rest/api/3/issue/${encodeURIComponent(key)}/comment`;
+    if (opts.parentId) {
+      try {
+        return (await this.json<{ id: string }>("POST", path, { body, parentId: Number(opts.parentId) })).id;
+      } catch (err) {
+        if (!(err instanceof JiraApiError && err.status === 400)) throw err;
+        log.warn("Jira refused a threaded reply; posting it top-level", { key, parentId: opts.parentId, err });
+      }
+    }
+    return (await this.json<{ id: string }>("POST", path, { body })).id;
   }
 
   async updateComment(key: string, commentId: string, body: AdfDoc): Promise<void> {

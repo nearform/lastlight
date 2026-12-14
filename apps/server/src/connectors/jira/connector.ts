@@ -120,6 +120,7 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
       return;
     }
     const key = candidate.key;
+    const parentId = fields.jira.threadRootId;
     const envelope: EventEnvelope = {
       id: `jira-${deliveryId}`,
       source: this.name,
@@ -131,7 +132,7 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
       // Best effort (decision 8): a failed Jira post is logged, never thrown.
       reply: async (msg: string) => {
         try {
-          await client.addComment(key, markdownToAdf(msg));
+          await client.addComment(key, markdownToAdf(msg), { parentId });
         } catch (err) {
           log.warn("Failed to post a Jira comment", { key, err });
         }

@@ -8,6 +8,7 @@ const NONE: SubjectFields = {
   triggerId: undefined,
   channelId: undefined,
   threadId: undefined,
+  jira: undefined,
 };
 const THREAD = { channelId: "C1", threadId: "111.222" };
 
@@ -56,6 +57,21 @@ describe("runSubject — what the context identifies", () => {
   it("a Jira ticket, from a jira:{site}:{KEY} trigger id", () => {
     expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net:KAN-12" })).toEqual({
       jira: { site: "acme.atlassian.net", key: "KAN-12" },
+    });
+  });
+
+  it("a Jira ticket's comment thread, from the run's jira handle", () => {
+    const jira = { key: "KAN-12", url: "https://acme.atlassian.net/browse/KAN-12", commentId: "105", threadRootId: "100" };
+    expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net:KAN-12", jira }).jira).toEqual({
+      site: "acme.atlassian.net",
+      key: "KAN-12",
+      threadRootId: "100",
+    });
+    // No thread without a jira: trigger id, and none from a handle without one.
+    expect(runSubject({ ...NONE, jira }).jira).toBeUndefined();
+    expect(runSubject({ ...NONE, triggerId: "jira:acme.atlassian.net:KAN-12", jira: { key: "KAN-12" } }).jira).toEqual({
+      site: "acme.atlassian.net",
+      key: "KAN-12",
     });
   });
 

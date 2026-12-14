@@ -164,6 +164,22 @@ describe("buildJiraEnvelopeFields", () => {
     expect(f.jira.comments[0]).toEqual({ id: "2", author: "Alice", fromBot: false, body: "comment 2" });
   });
 
+  it("puts a reply in the triggering comment's thread: its own for a top-level comment, its root's for a reply", () => {
+    const text = (t: string) => ({ type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: t }] }] });
+    const c: JiraCandidate = { ...labeled, type: "ticket.comment", commentId: "12", commentText: "@last-light hi" };
+    const topLevel = [{ id: "12", authorAccountId: ALICE, body: text("hi") }] as JiraComment[];
+    expect(buildJiraEnvelopeFields(c, issue, topLevel, opts)!.jira.threadRootId).toBe("12");
+    const inThread = [
+      { id: "10", authorAccountId: "bot-1", body: text("earlier reply") },
+      { id: "12", parentId: "10", authorAccountId: ALICE, body: text("hi") },
+    ] as JiraComment[];
+    expect(buildJiraEnvelopeFields(c, issue, inThread, opts)!.jira.threadRootId).toBe("10");
+    // Not among those read: taken as top-level.
+    expect(buildJiraEnvelopeFields(c, issue, [], opts)!.jira.threadRootId).toBe("12");
+    // A label has no comment, so no thread.
+    expect(buildJiraEnvelopeFields(labeled, issue, [], opts)!.jira.threadRootId).toBeUndefined();
+  });
+
   it("drops an issue created without the trigger label", () => {
     const c = { ...labeled, needsTriggerLabel: true };
     expect(buildJiraEnvelopeFields(c, issue, [], opts)).not.toBeNull();

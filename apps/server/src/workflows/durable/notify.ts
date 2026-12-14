@@ -25,6 +25,7 @@ export function durableRunPoster(deps: TransportDeps, log?: LoggerPort): RunPost
         triggerId: run.triggerId,
         channelId: stored.channelId,
         threadId: stored.threadId,
+        jira: stored.jira,
       }),
       deps,
       { workflowName: run.workflowName, runId: () => run.id, ...(log ? { log } : {}) },

@@ -1223,7 +1223,16 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
     const delivery = buildRunDelivery(
       { github, slackConnector, db, sessionManager, jiraClient, feedbackEnabled: config.feedback.enabled },
-      { workflowName, owner, repo, issueNumber, triggerId: slackTriggerId ?? jiraTriggerId, channelId, threadId },
+      {
+        workflowName,
+        owner,
+        repo,
+        issueNumber,
+        triggerId: slackTriggerId ?? jiraTriggerId,
+        channelId,
+        threadId,
+        jira: context.jira,
+      },
     );
 
     const callbacks: RunnerCallbacks = {

@@ -137,7 +137,10 @@ describe("JiraWebhookConnector", () => {
     await post(mention());
     await vi.waitFor(() => expect(events).toHaveLength(1));
     await events[0].reply("**done**");
-    expect(client.addComment).toHaveBeenCalledWith("KAN-1", expect.objectContaining({ type: "doc" }));
+    // In the triggering comment's thread — a top-level comment roots its own.
+    expect(client.addComment).toHaveBeenCalledWith("KAN-1", expect.objectContaining({ type: "doc" }), {
+      parentId: "10100",
+    });
     client.addComment.mockRejectedValueOnce(new Error("jira down"));
     await expect(events[0].reply("again")).resolves.toBeUndefined();
   });

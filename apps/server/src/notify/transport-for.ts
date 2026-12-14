@@ -135,8 +135,8 @@ export function transportFor(
       },
     };
   } else if (subject.jira && deps.jiraClient) {
-    const { key } = subject.jira;
-    const transport = new JiraTransport({ client: deps.jiraClient, key });
+    const { key, threadRootId } = subject.jira;
+    const transport = new JiraTransport({ client: deps.jiraClient, key, threadRootId });
     plain = {
       slack: false,
       post: async (msg: string) => {

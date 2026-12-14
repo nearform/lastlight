@@ -37,12 +37,14 @@ export interface FakeJira {
   botAccountId: string;
   /** Every request, in order (query strings dropped). */
   calls: FakeJiraCall[];
-  /** A comment a person left on the ticket before the delivery that mentions it. */
-  addHumanComment: (key: string, authorAccountId: string, markdown: string) => FakeJiraComment;
+  /** A comment a person left on the ticket before the delivery that mentions it; `parentId` puts it in a thread. */
+  addHumanComment: (key: string, authorAccountId: string, markdown: string, parentId?: string) => FakeJiraComment;
   /** The ticket's comments as markdown, oldest first — edits applied, deletions gone. */
   commentsOn: (key: string) => string[];
   /** The bot's comments only, as markdown. */
   botCommentsOn: (key: string) => string[];
+  /** The bot's comments with the thread each is in (`parentId`, absent for top-level). */
+  botRepliesOn: (key: string) => Array<{ markdown: string; parentId?: string }>;
   /** Answer every request with a 401, as Jira does for a revoked token. */
   rejectToken: (on: boolean) => void;
   close: () => Promise<void>;
@@ -59,12 +61,13 @@ export async function startFakeJira(opts: {
   let clock = Date.parse("2026-12-01T10:00:00.000Z");
   let rejecting = false;
 
-  const newComment = (key: string, authorAccountId: string, body: AdfDoc): FakeJiraComment => {
+  const newComment = (key: string, authorAccountId: string, body: AdfDoc, parentId?: string): FakeJiraComment => {
     const c: FakeJiraComment = {
       id: String(nextId++),
       authorAccountId,
       body,
       created: new Date((clock += 1000)).toISOString(),
+      ...(parentId ? { parentId } : {}),
     };
     comments.get(key)!.push(c);
     return c;
@@ -139,8 +142,9 @@ export async function startFakeJira(opts: {
       });
     }
     if (m[2] && !m[3] && method === "POST") {
-      const { body } = (await readBody(req)) as { body: AdfDoc };
-      const c = newComment(key, opts.botAccountId, body);
+      // `parentId` (undocumented on create) makes it a reply in that thread, as on a live site.
+      const { body, parentId } = (await readBody(req)) as { body: AdfDoc; parentId?: number };
+      const c = newComment(key, opts.botAccountId, body, parentId !== undefined ? String(parentId) : undefined);
       return send(res, 201, { id: c.id });
     }
     const target = m[3] ? list.find((c) => c.id === m[3]) : undefined;
@@ -171,9 +175,13 @@ export async function startFakeJira(opts: {
     url: `http://127.0.0.1:${port}`,
     botAccountId: opts.botAccountId,
     calls,
-    addHumanComment: (key, author, markdown) => newComment(key, author, markdownToAdf(markdown)),
+    addHumanComment: (key, author, markdown, parentId) => newComment(key, author, markdownToAdf(markdown), parentId),
     commentsOn: (key) => asMarkdown(key, false),
     botCommentsOn: (key) => asMarkdown(key, true),
+    botRepliesOn: (key) =>
+      (comments.get(key) ?? [])
+        .filter((c) => c.authorAccountId === opts.botAccountId)
+        .map((c) => ({ markdown: adfToMarkdown(c.body), ...(c.parentId ? { parentId: c.parentId } : {}) })),
     rejectToken: (on) => {
       rejecting = on;
     },

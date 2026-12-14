@@ -3,7 +3,8 @@
  *
  *  - a mention that asks a question → router (classifier: QUESTION) →
  *    `ticket-comment` → one scripted agent turn whose final message the harness
- *    posts back on the ticket;
+ *    posts back on the ticket, in the mention's thread — and a mention inside
+ *    that thread gets its reply in the same thread;
  *  - the trigger label → `answer`, unclassified → its "Researching…" start
  *    message and the answer, both on the ticket;
  *  - a mention asking for something Jira can't start yet (build) → a short
@@ -33,6 +34,7 @@ const LABELLED = {
 const BUILD_ASK = { key: "KAN-3", summary: "Add a dark mode", description: "Users keep asking for it." };
 
 const REPLY = "The slow step is the session lookup: it scans every session row. An index on `user_id` would fix it.";
+const FOLLOW_UP = "The `sessions` table.";
 const ANSWER = "The login service depends on `openid-client` (see `package.json`).";
 
 /** Poll until `check` stops throwing, or fail with its last error. */
@@ -88,9 +90,35 @@ describe("e2e: jira", () => {
     expect(run.triggerId).toMatch(new RegExp(`^jira:.+:${ASKED.key}$`));
     expect(run.triggerActorType).toBe("jira");
 
-    await eventually(() => expect(jira.botCommentsOn(ASKED.key)).toEqual([REPLY]), "the reply on the ticket");
+    // A top-level mention roots its own thread; the reply goes in it.
+    await eventually(
+      () => expect(jira.botRepliesOn(ASKED.key)).toEqual([{ markdown: REPLY, parentId: asked.id }]),
+      "the reply in the mention's thread",
+    );
     // Read-only on GitHub, and nothing posted there.
     expect(h.github.calls.filter((c) => c.method !== "GET" && !c.path.startsWith("/app/"))).toEqual([]);
+  });
+
+  it("replies to a mention made inside a thread in that same thread", async () => {
+    const jira = h.jira!;
+    const turn = registerScript("comment", [{ text: FOLLOW_UP, usage: { input: 900, output: 30 } }]);
+    const root = jira.botRepliesOn(ASKED.key)[0]!.parentId!;
+    const asked = jira.addHumanComment(ASKED.key, ALICE.accountId, `${MENTION} which table?`, root);
+    const earlier = new Set((await h.runs()).map((r) => r.id));
+
+    await h.deliverJiraWebhook(
+      jiraCommentCreated(ASKED.key, { id: asked.id, body: `${MENTION} which table?`, author: ALICE }),
+    );
+    const run = await h.waitForRun(
+      (runs) => runs.find((r) => !earlier.has(r.id) && ["succeeded", "failed"].includes(r.status)),
+      { label: "the second ticket-comment to finish" },
+    );
+    expect(run.status).toBe("succeeded");
+    turn.assertConsumed();
+    await eventually(
+      () => expect(jira.botRepliesOn(ASKED.key).at(-1)).toEqual({ markdown: FOLLOW_UP, parentId: root }),
+      "the follow-up in the same thread",
+    );
   });
 
   it("answers a ticket given the trigger label, with its start message", async () => {
@@ -107,8 +135,13 @@ describe("e2e: jira", () => {
     expect(run.status).toBe("succeeded");
     turn.assertConsumed();
 
+    // No comment started it, so no thread: both are top-level.
     await eventually(
-      () => expect(jira.botCommentsOn(LABELLED.key)).toEqual(["Researching and drafting an answer...", ANSWER]),
+      () =>
+        expect(jira.botRepliesOn(LABELLED.key)).toEqual([
+          { markdown: "Researching and drafting an answer..." },
+          { markdown: ANSWER },
+        ]),
       "the start message and the answer on the ticket",
     );
   });
@@ -123,10 +156,11 @@ describe("e2e: jira", () => {
     );
 
     await eventually(() => {
-      const posted = jira.botCommentsOn(BUILD_ASK.key);
+      const posted = jira.botRepliesOn(BUILD_ASK.key);
       expect(posted).toHaveLength(1);
-      expect(posted[0]).toMatch(/isn't available from Jira yet/);
-    }, "the not-available note");
+      expect(posted[0]!.markdown).toMatch(/isn't available from Jira yet/);
+      expect(posted[0]!.parentId).toBe(asked.id);
+    }, "the not-available note, in the ask's thread");
     expect((await h.runs()).length).toBe(before);
   });
 
