@@ -494,6 +494,8 @@ describe("hasDrift — what status counts", () => {
     ["no secret at all", plan({ changed: ["secret"] })],
     ["a duplicate", plan({ duplicates: [{ id: "7", name: NAME }] })],
     ["a disabled webhook", plan({ disabled: true })],
+    // Ours to worry about though not to manage: it delivers every event again.
+    ["a webhook at our url Jira gives no id for", plan({ unmanageable: [{ name: "ghost", url: URL }] })],
   ])("%s is drift", (_l, p) => {
     expect(hasDrift(p)).toBe(true);
   });

@@ -156,6 +156,14 @@ describe("status — exit codes", () => {
     expect(text).not.toMatch(/run `lastlight jira webhook sync`/);
   });
 
+  it("3 for a second webhook at our url with no id — without telling them sync will fix it", async () => {
+    returns(plan({ unmanageable: [{ name: "ghost", url: "https://ll.example.com/webhooks/jira" }] }));
+    const { code, text } = await cli("webhook", "status");
+    expect(code).toBe(3);
+    expect(text).toMatch(/has no id \(see note\): it delivers every event twice, and only Jira can remove it/);
+    expect(text).not.toMatch(/run `lastlight jira webhook sync`/);
+  });
+
   it("report-only notes alone aren't drift (they're not our webhooks)", async () => {
     returns(plan({ sameNameElsewhere: [{ name: "ll-test", url: "https://old/webhooks/jira" }] }));
     expect((await cli("webhook", "status")).code).toBe(0);
