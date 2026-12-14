@@ -788,6 +788,18 @@ describe('routeEvent — message events (classifier-driven)', () => {
     }
   });
 
+  it('a Slack build in a thread carries the thread as the requester, keyed on the issue', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'build', repo: 'cliftonc/drizzle-cube', issueNumber: 42 });
+    const result = await routeEvent(makeEnvelope({
+      type: 'message',
+      body: 'build cliftonc/drizzle-cube#42',
+      raw: { channelId: 'C1', threadId: '1700.1', team: 'T1' },
+    }));
+    expect(result.action === 'handler' && result.context).toMatchObject({ channelId: 'C1', threadId: '1700.1' });
+    // The subject is the issue: no `slack:` trigger id, so the run keys on it.
+    expect(result.action === 'handler' && result.context.triggerId).toBeUndefined();
+  });
+
   it('routes build intent with unmanaged repo to reply', async () => {
     mockClassifyComment.mockResolvedValue({ intent: 'build', repo: 'unknown/repo' });
     const result = await routeEvent(makeEnvelope({ type: 'message', body: 'build unknown/repo' }));
@@ -973,6 +985,22 @@ describe('routeEvent — message events (classifier-driven)', () => {
       expect(result.handler).toBe('approval-response');
       expect(result.context.decision).toBe('rejected');
       expect(result.context.reason).toBe('too complex');
+    }
+  });
+
+  it('a Slack approve / reject in a thread carries the thread (the only thing it names)', async () => {
+    const raw = { channelId: 'C1', threadId: '1700.1', team: 'T1' };
+    mockClassifyComment.mockResolvedValue({ intent: 'approve' });
+    const approve = await routeEvent(makeEnvelope({ type: 'message', body: 'approve', raw }));
+    mockClassifyComment.mockResolvedValue({ intent: 'reject', reason: 'not now' });
+    const reject = await routeEvent(makeEnvelope({ type: 'message', body: 'reject not now', raw }));
+    for (const [result, decision] of [[approve, 'approved'], [reject, 'rejected']] as const) {
+      expect(result.action === 'handler' && result.context).toMatchObject({
+        decision,
+        triggerId: 'slack:T1:C1:1700.1',
+        channelId: 'C1',
+        threadId: '1700.1',
+      });
     }
   });
 

@@ -94,6 +94,11 @@
         },
         {
           "from": "bot",
+          "text": "Starting build cycle for acme/widgets#12...",
+          "edited": false
+        },
+        {
+          "from": "bot",
           "text": "*🤖 build for #12*\n\n*Add a multiply helper*\n\nBranch: <https://github.com/acme/widgets/tree/lastlight/12-add-a-multiply-helper|`lastlight/12-add-a-multiply-helper`>\nLive run: <http://127.0.0.1/admin/?run=<id>&tab=runs&wf=build|watch on the dashboard>\n\n- ✅ *Guardrails · setup* — Setup verified (install, typecheck, lint) — running the full test suite next\n- ✅ *Guardrails · full test suite* — READY — full test suite passed — <https://github.com/acme/widgets/blob/lastlight%2F12-add-a-multiply-helper/.lastlight/issue-12/guardrails-report.md|guardrails-report.md>\n- ✅ *Architect*\n- ✅ *Executor* — Implemented — <https://github.com/acme/widgets/blob/lastlight%2F12-add-a-multiply-helper/.lastlight/issue-12/executor-summary.md|executor-summary.md>\n- ✅ *Reviewer* — Approved — <https://github.com/acme/widgets/blob/lastlight%2F12-add-a-multiply-helper/.lastlight/issue-12/reviewer-verdict.md|reviewer-verdict.md>\n- ✅ *PR* — <https://github.com/acme/widgets/pull/1|PR #1>",
           "edited": true
         },
@@ -111,7 +116,17 @@
           "from": "bot",
           "text": "✅ *build complete* — PR #1.",
           "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "*build* completed.",
+          "edited": false
         }
+      ],
+      "conversation": [
+        "user: build acme/widgets#12",
+        "assistant: Starting build cycle for acme/widgets#12...",
+        "assistant: *build* completed."
       ]
     }
   ]

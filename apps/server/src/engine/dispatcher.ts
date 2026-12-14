@@ -674,6 +674,11 @@ async function handleBuild(
     labels: issueLabels,
     commentBody: context.commentBody as string,
     sender: (context.sender as string) || "unknown",
+    // A build asked for from a Slack thread reports there too: the thread is
+    // its requester, the issue its subject (`notify/transport-for.ts`).
+    ...(typeof context.channelId === "string" && typeof context.threadId === "string"
+      ? { channelId: context.channelId, threadId: context.threadId }
+      : {}),
     _triggerType: envelope.type === "message" ? "chat" : "webhook",
   // Deliberately un-awaited: the handler returns while the build runs. The
   // callbacks are async so the ledger write is awaited INSIDE them — which
@@ -685,7 +690,9 @@ async function handleBuild(
       error: result.success ? undefined : "Build cycle failed",
       durationMs: 0,
     });
-    if (!result.queued && envelope.type === "message") {
+    // A build parked at a gate has not completed: its approval note is in the
+    // thread, and the run's own finish reports the rest.
+    if (!result.queued && !result.paused && envelope.type === "message") {
       await envelope.reply(result.success ? `Build cycle complete.` : `Build cycle failed.`);
     }
   }).catch(async (err) => {
@@ -891,11 +898,21 @@ async function handleApprovalResponse(
     ? `${context.repo}#${context.issueNumber}`
     : undefined;
 
+  // A Slack text `approve` / `reject` names only its thread: the gate is the
+  // one of a run reporting there (keyed on the thread, or on an issue with the
+  // thread on its context), whichever engine runs it.
+  const channelId = typeof context.channelId === "string" ? context.channelId : undefined;
+  const threadId = typeof context.threadId === "string" ? context.threadId : undefined;
+  const slackTriggerId =
+    typeof context.triggerId === "string" && context.triggerId.startsWith("slack:") ? context.triggerId : undefined;
+
   const approval = context.workflowRunId
     ? await deps.db.approvals.getPendingForWorkflow(context.workflowRunId as string)
     : triggerId
       ? await deps.db.approvals.getPendingByTrigger(triggerId)
-      : null;
+      : channelId && threadId
+        ? await deps.db.approvals.getPendingForSlackThread(channelId, threadId, slackTriggerId)
+        : null;
 
   if (!approval) {
     await envelope.reply("No pending approval found.");
@@ -915,14 +932,18 @@ async function handleApprovalResponse(
     // A durable run decides what a rejection means, so both go to its engine.
     try {
       const { requeued, resumed } = await deps.durable.decide(approval.id, decision === "approved", sender, reason);
-      const verb = decision === "approved" ? "Approved" : "Rejected";
       await envelope.reply(
-        // An approved run admitted at once is resuming, as the YAML path says.
-        requeued && resumed && decision === "approved"
-          ? `${verb} by ${sender}. Resuming \`${gatedRun.workflowName}\`...`
-          : requeued
-            ? `${verb} by ${sender}. \`${gatedRun.workflowName}\` will continue when a run slot frees.`
-            : `${verb} by ${sender}. Decision recorded for \`${gatedRun.workflowName}\`.`,
+        // A rejected gate ends the run (every port's gate fails it, as the YAML
+        // `resolveGateAndFail` does), so the reply is the YAML path's: it
+        // never "continues when a run slot frees".
+        decision === "rejected"
+          ? `Rejected by ${sender}. Build cycle aborted.${reason ? ` Reason: ${reason}` : ""}`
+          : // An approved run admitted at once is resuming, as the YAML path says.
+            requeued && resumed
+            ? `Approved by ${sender}. Resuming \`${gatedRun.workflowName}\`...`
+            : requeued
+              ? `Approved by ${sender}. \`${gatedRun.workflowName}\` will continue when a run slot frees.`
+              : `Approved by ${sender}. Decision recorded for \`${gatedRun.workflowName}\`.`,
       );
     } catch (err) {
       if (!(err instanceof ApprovalNotPendingError)) throw err;

@@ -12,6 +12,8 @@ import type { PrState } from '#src/engine/pr-state.js';
 import { HOLD_LABEL } from '#src/cron/dependabot-discovery.js';
 import { dispatch, type DispatchDeps } from '#src/engine/dispatcher.js';
 import { applyPrDispatchGate, prPolicyConfig } from '#src/engine/pr-dispatch.js';
+import { registerRunEngine, resetRunEnginesForTest, type StateDb } from '#src/state/db.js';
+import { makeTestDb } from '../helpers/state-db.js';
 
 /** Minimal EventEnvelope for dispatcher tests. */
 function makeEnvelope(overrides: Partial<EventEnvelope> = {}): EventEnvelope {
@@ -555,6 +557,112 @@ describe('dispatch — approval-response handler', () => {
   });
 });
 
+describe('dispatch — a Slack text approve/reject finds the gate by its thread', () => {
+  // What the router hands `approval-response` for a Slack `approve` / `reject
+  // [reason]` typed in a thread: no run id, repo or issue — only the thread.
+  const CHANNEL = 'C0E2E';
+  const THREAD = '1700000000.000100';
+  const SLACK_TRIGGER = `slack:T0E2E:${CHANNEL}:${THREAD}`;
+  const slackApproval = (ctx: Record<string, unknown>): Route => ({
+    action: 'handler',
+    handler: 'approval-response',
+    context: { sender: 'alice', source: 'slack', channelId: CHANNEL, threadId: THREAD, triggerId: SLACK_TRIGGER, ...ctx },
+  });
+
+  /** A run paused at `post_architect`, with its pending gate. */
+  async function parkedRun(db: StateDb, id: string, run: { triggerId: string; issueNumber?: number; context?: Record<string, unknown> }) {
+    await db.runs.createRun({
+      id,
+      workflowName: 'build',
+      currentPhase: 'waiting_approval',
+      status: 'paused',
+      startedAt: new Date().toISOString(),
+      ...run,
+    });
+    await db.approvals.create({ id: `${id}-gate`, workflowRunId: id, gate: 'post_architect', summary: 'plan ready', createdAt: new Date().toISOString() });
+  }
+
+  it('approves the gate of a run keyed on the thread (a Slack-triggered run)', async () => {
+    const db = await makeTestDb();
+    await parkedRun(db, 'run-thread', { triggerId: SLACK_TRIGGER, context: { channelId: CHANNEL, threadId: THREAD } });
+    const resumeGatedRun = vi.fn().mockResolvedValue('resumed');
+    const envelope = makeEnvelope({ type: 'message', source: 'slack' });
+
+    await dispatch(envelope, makeDeps(slackApproval({ decision: 'approved' }), { db, github: {} as any, resumeGatedRun }));
+
+    expect(resumeGatedRun).toHaveBeenCalledWith('run-thread-gate', 'alice');
+    expect(envelope.reply).toHaveBeenCalledWith('Approved by alice. Resuming `build`...');
+  });
+
+  it('approves the gate of a run on an issue that reports to the thread (a Slack-started build)', async () => {
+    const db = await makeTestDb();
+    // Another thread's run, paused later: must not be the one resolved.
+    await parkedRun(db, 'run-issue', {
+      triggerId: 'acme/widgets#7',
+      issueNumber: 7,
+      context: { channelId: CHANNEL, threadId: THREAD },
+    });
+    await parkedRun(db, 'run-other', {
+      triggerId: 'acme/widgets#8',
+      issueNumber: 8,
+      context: { channelId: CHANNEL, threadId: '1700000000.999999' },
+    });
+    const resumeGatedRun = vi.fn().mockResolvedValue('resumed');
+    const envelope = makeEnvelope({ type: 'message', source: 'slack' });
+
+    await dispatch(envelope, makeDeps(slackApproval({ decision: 'approved' }), { db, github: {} as any, resumeGatedRun }));
+
+    expect(resumeGatedRun).toHaveBeenCalledWith('run-issue-gate', 'alice');
+  });
+
+  it('rejects with the reason: the gate resolved rejected, the run failed', async () => {
+    const db = await makeTestDb();
+    await parkedRun(db, 'run-thread', { triggerId: SLACK_TRIGGER, context: { channelId: CHANNEL, threadId: THREAD } });
+    const envelope = makeEnvelope({ type: 'message', source: 'slack' });
+
+    await dispatch(envelope, makeDeps(slackApproval({ decision: 'rejected', reason: 'too risky' }), { db }));
+
+    expect(envelope.reply).toHaveBeenCalledWith('Rejected by alice. Build cycle aborted. Reason: too risky');
+    expect((await db.approvals.listForWorkflow('run-thread')).map((a) => [a.status, a.respondedBy, a.response])).toEqual([
+      ['rejected', 'alice', 'too risky'],
+    ]);
+    expect((await db.runs.getRun('run-thread'))!.status).toBe('failed');
+  });
+
+  it('rejects a durable run\'s gate through its engine, and answers as the YAML path does', async () => {
+    const db = await makeTestDb();
+    await parkedRun(db, 'run-durable', { triggerId: 'acme/widgets#7', issueNumber: 7, context: { channelId: CHANNEL, threadId: THREAD } });
+    const decide = vi.fn().mockResolvedValue({ requeued: true, resumed: false });
+    const envelope = makeEnvelope({ type: 'message', source: 'slack' });
+    // The gated row is the durable engine's.
+    const getRun = db.runs.getRun.bind(db.runs);
+    db.runs.getRun = (async (id: string) => ({ ...(await getRun(id))!, engine: 'durable' })) as typeof db.runs.getRun;
+    registerRunEngine('durable');
+    try {
+      await dispatch(
+        envelope,
+        makeDeps(slackApproval({ decision: 'rejected', reason: 'too risky' }), { db, durable: { engine: 'durable', decide } as any }),
+      );
+    } finally {
+      resetRunEnginesForTest();
+    }
+
+    expect(decide).toHaveBeenCalledWith('run-durable-gate', false, 'alice', 'too risky');
+    // Not "`build` will continue when a run slot frees": a rejection ends the run.
+    expect(envelope.reply).toHaveBeenCalledWith('Rejected by alice. Build cycle aborted. Reason: too risky');
+  });
+
+  it('a thread with no gated run still answers "No pending approval found."', async () => {
+    const db = await makeTestDb();
+    await parkedRun(db, 'run-other', { triggerId: 'acme/widgets#8', issueNumber: 8, context: { channelId: CHANNEL, threadId: '1700000000.999999' } });
+    const envelope = makeEnvelope({ type: 'message', source: 'slack' });
+
+    await dispatch(envelope, makeDeps(slackApproval({ decision: 'approved' }), { db, github: {} as any, resumeGatedRun: vi.fn() }));
+
+    expect(envelope.reply).toHaveBeenCalledWith('No pending approval found.');
+  });
+});
+
 describe('dispatch — explore-reply handler', () => {
   const replyRoute = (ctx: Record<string, unknown>): Route => ({
     action: 'handler',
@@ -712,6 +820,24 @@ describe('dispatch — build dispatch', () => {
 
     expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/starting build/i));
     expect(dispatchWorkflow).toHaveBeenCalledWith('build', expect.objectContaining({ _triggerType: 'chat' }));
+  });
+
+  it('a Slack build hands the run its thread (keyed on the issue), and says nothing when it parks', async () => {
+    const envelope = makeEnvelope({ type: 'message', source: 'slack' });
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true, paused: true });
+    const db = mockDb();
+    const deps = makeDeps(
+      buildRoute({ _routeKey: 'slack.build', channelId: 'C1', threadId: '1700.1' }),
+      { db: db as any, github: null, dispatchWorkflow },
+    );
+
+    await dispatch(envelope, deps);
+    await vi.waitFor(() => expect(db.executions.recordFinish).toHaveBeenCalled());
+
+    expect(dispatchWorkflow.mock.calls[0][1]).toMatchObject({ channelId: 'C1', threadId: '1700.1', issueNumber: 27 });
+    expect(dispatchWorkflow.mock.calls[0][1]).not.toHaveProperty('triggerId');
+    // Only the start ack: a parked build has not completed.
+    expect((envelope.reply as any).mock.calls.map((c: unknown[]) => c[0])).toEqual(['Starting build cycle for cliftonc/lastlight#27...']);
   });
 });
 

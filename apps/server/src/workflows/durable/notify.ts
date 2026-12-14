@@ -64,13 +64,17 @@ export function durableRunPoster(deps: TransportDeps, log?: LoggerPort, path: De
  * durable run has no envelope by the time it finishes, so this does the same
  * from the row. Without a Slack thread (a chat-started run always has one) it
  * falls back to the resume-rule poster.
+ *
+ * Any thread on the row, not only a `slack:`-keyed one: a build asked for from
+ * a thread is keyed on its issue, and the thread (its requester, #501 §10) is
+ * owed the "done", as the YAML dispatcher's `envelope.reply` gives it.
  */
 export function durableReplyPoster(deps: TransportDeps, log?: LoggerPort): RunPoster {
   const fallback = durableRunPoster(deps, log);
   return async (run, message) => {
     const thread = durableRunSubject(run).slackThread;
     const { slackConnector, sessionManager, db } = deps;
-    if (!thread?.viaSlackTrigger || !thread.channel || !thread.thread || !slackConnector) {
+    if (!thread?.channel || !thread.thread || !slackConnector) {
       await fallback(run, message);
       return;
     }

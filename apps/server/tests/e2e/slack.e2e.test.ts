@@ -12,13 +12,14 @@
  *    question parks it on the reply gate; restartServer(); a plain thread
  *    reply (no mention) is the answer; READY; synthesize; publish files the
  *    spec as a new issue in `EXPLORE_DEFAULT_REPO`.
- *  - `slack-build`: a `build` run whose subject names a Slack thread parks at
- *    `post_architect`; the approval note in the thread carries Block Kit
- *    Approve/Reject buttons; a signed click on Approve (the interactivity
- *    endpoint) resumes it to the PR. Started through `/api/run` with the
- *    thread's fields: the Slack `build owner/repo#N` route drops the thread
- *    (`handleBuild` passes no channel/thread), so its approval note goes to
- *    the issue only and has no buttons.
+ *  - `slack-build`: `build owner/repo#N` @mentioned in a channel (the real
+ *    Slack route) runs `build` on the issue with the thread as its requester
+ *    (#501 §10): keyed on the issue, the checklist on both surfaces, the
+ *    approval note in the thread with Block Kit Approve/Reject buttons; a
+ *    signed click on Approve (the interactivity endpoint) resumes it to the PR.
+ *  - `slack-build-approve-text` / `slack-build-reject-text`: the same run,
+ *    resolved by typing `approve` (a plain thread reply) or `@bot reject
+ *    <reason>` in the thread.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
@@ -26,9 +27,9 @@ import { definition as answer, START_NOTE } from "#src/workflows/durable/workflo
 import { definition as explore } from "#src/workflows/durable/workflows/explore.js";
 import { definition as build } from "#src/workflows/durable/workflows/build.js";
 import { BRANCH, FILES, ISSUE as BUILD_ISSUE, LABELS, registerBuildScripts } from "./build-fixtures.js";
-import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
+import { defaultHelperReply, startHarness, type Harness, type History } from "./harness.js";
 import { SLACK_CHANNEL } from "./fake-slack.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { expectTwinHistories, twins, type Twin } from "./twins.js";
 
 const USER = "U0ALICE";
 const USERS = { [USER]: "alice" };
@@ -262,20 +263,96 @@ describe("e2e: explore from Slack twins", () => {
     }));
 });
 
+/**
+ * The classifier for the build scenarios, by what was said: `build
+ * owner/repo#N` → BUILD, `approve` → APPROVE, `reject <reason>` → REJECT.
+ */
+function classifySlackBuild(req: { system: string; user: string }): string {
+  if (/INJECTION:/.test(req.system)) return defaultHelperReply(req);
+  const said = req.user.replace(/^Classify this comment:\s*/, "").replace(/<@[A-Z0-9]+>\s*/g, "").trim();
+  const build = said.match(/^build ([\w.-]+\/[\w.-]+)#(\d+)/);
+  if (build) return `INTENT: BUILD\nREPO: ${build[1]}\nISSUE: ${build[2]}\nREASON: NONE`;
+  const reject = said.match(/^reject\s*(.*)$/);
+  if (reject) return `INTENT: REJECT\nREPO: NONE\nISSUE: NONE\nREASON: ${reject[1] || "NONE"}`;
+  if (/^approve\b/.test(said)) return "INTENT: APPROVE\nREPO: NONE\nISSUE: NONE\nREASON: NONE";
+  return "INTENT: CHAT\nREPO: NONE\nISSUE: NONE\nREASON: NONE";
+}
+
+/** A `build` twin harness: the build fixtures, `post_architect` gated, Slack on. */
+async function startSlackBuild(twin: Twin): Promise<{ h: Harness; scripts: ScriptHandle[] }> {
+  const h = await startHarness({
+    ...twin.options,
+    slack: { users: USERS },
+    files: FILES,
+    github: { issues: [BUILD_ISSUE], existingLabels: LABELS },
+    config: { ...twin.options.config, approval: { post_architect: true, post_reviewer: false } },
+    helperLlm: classifySlackBuild,
+  });
+  return { h, scripts: registerBuildScripts(h, { fixCycle: false }) };
+}
+
+/**
+ * `build owner/repo#N` @mentioned in a channel (the real Slack route), up to
+ * the run parked at `post_architect` with its approval note, buttons and all,
+ * in the thread.
+ */
+async function slackBuildToGate(h: Harness, engine: string) {
+  const { event, ts: root } = h.slack!.userMessage({ user: USER, text: `build ${h.fullName}#${BUILD_ISSUE.number}`, mention: true });
+  expect(await h.deliverSlackEvent(event)).toBe(200);
+  const thread = () => h.slack!.thread(SLACK_CHANNEL, root);
+  const withButtons = () => thread().find((m) => (m.blocks ?? []).some((b) => (b as { type?: string }).type === "actions"));
+  const parked = await h.waitForRun(
+    (runs) => (withButtons() ? runs.find((r) => r.workflowName === "build" && r.status === "paused") : undefined),
+    { label: "build to park at post_architect with the Slack buttons", timeoutMs: 180_000 },
+  );
+  expect(parked.engine ?? "yaml").toBe(engine);
+  // The subject is the issue (#501 §10); the thread is the requester.
+  expect(parked.triggerId).toBe(`${h.fullName}#${BUILD_ISSUE.number}`);
+  expect(parked.context).toMatchObject({ channelId: SLACK_CHANNEL, threadId: root });
+  const note = withButtons()!;
+  expect(note.text).toContain("Architect analysis complete");
+  const buttons = (note.blocks ?? [])
+    .filter((b) => (b as { type?: string }).type === "actions")
+    .flatMap((b) => ((b as { elements?: { action_id?: string; value?: string }[] }).elements ?? []));
+  expect(buttons.map((b) => [b.action_id, b.value])).toEqual([
+    ["approval_approve", parked.id],
+    ["approval_reject", parked.id],
+  ]);
+  const bot = () => thread().filter((m) => m.user === "bot").map((m) => m.text);
+  // The dispatcher's start ack, and nothing claiming the parked build is done.
+  expect(bot()[0]).toBe(`Starting build cycle for ${h.fullName}#${BUILD_ISSUE.number}...`);
+  expect(bot()).not.toContain("Build cycle complete.");
+  return { root, thread, bot, note, parked };
+}
+
+/** The approved run goes on to the PR; its last Slack message, per engine. */
+async function expectBuildFinishes(h: Harness, engine: string, scripts: ScriptHandle[], parkedId: string, bot: () => string[]) {
+  const done = await h.waitForRun(
+    (runs) => runs.find((r) => r.id === parkedId && ["failed", "succeeded"].includes(r.status)),
+    { label: "build to finish after the approval", timeoutMs: 240_000 },
+  );
+  expect(done.status, JSON.stringify(done.context)).toBe("succeeded");
+  for (const sc of scripts) sc.assertConsumed();
+  const prs = h.github.pulls();
+  expect(prs).toHaveLength(1);
+  expect(prs[0]!.head.ref).toBe(BRANCH);
+  expect((await h.db.approvals.listForWorkflow(parkedId)).map((a) => [a.gate, a.status, a.respondedBy])).toEqual([
+    ["post_architect", "approved", "alice"],
+  ]);
+  expect(bot()).toContain("Approved by alice. Resuming `build`...");
+  // The durable run's Slack checklist pings, then the closing line goes to the
+  // requester. A resumed YAML run re-attaches no Slack checklist and its
+  // closing line was owed by the first dispatch (which ended at the gate).
+  if (engine === "durable") await until(h, "the closing line in the thread", () => bot().at(-1) === "*build* completed.");
+}
+
 for (const twin of twins("slack-build", build)) {
-  describe(`e2e: build approved by a Slack button (${twin.engine})`, () => {
+  describe(`e2e: build started from Slack, approved by a button (${twin.engine})`, () => {
     let h: Harness;
     let scripts: ScriptHandle[] = [];
 
     beforeAll(async () => {
-      h = await startHarness({
-        ...twin.options,
-        slack: { users: USERS },
-        files: FILES,
-        github: { issues: [BUILD_ISSUE], existingLabels: LABELS },
-        config: { ...twin.options.config, approval: { post_architect: true, post_reviewer: false } },
-      });
-      scripts = registerBuildScripts(h, { fixCycle: false });
+      ({ h, scripts } = await startSlackBuild(twin));
     });
 
     afterAll(async () => {
@@ -283,73 +360,31 @@ for (const twin of twins("slack-build", build)) {
       await h?.stop();
     });
 
-    it("parks at post_architect with Approve/Reject buttons in the thread; a signed Approve click resumes it to the PR", async () => {
-      // The thread the run reports to.
-      const { ts: root } = h.slack!.userMessage({ user: USER, text: `build ${h.fullName}#${BUILD_ISSUE.number}`, mention: true });
-      await h.admin.run("build", {
-        repo: h.fullName,
-        issueNumber: BUILD_ISSUE.number,
-        title: BUILD_ISSUE.title,
-        body: BUILD_ISSUE.body,
-        sender: "alice",
-        triggerId: `slack:T0E2E:${SLACK_CHANNEL}:${root}`,
-        channelId: SLACK_CHANNEL,
-        threadId: root,
-      });
-      const thread = () => h.slack!.thread(SLACK_CHANNEL, root);
-      const withButtons = () => thread().find((m) => (m.blocks ?? []).some((b) => (b as { type?: string }).type === "actions"));
-
-      const parked = await h.waitForRun(
-        (runs) => (withButtons() ? runs.find((r) => r.workflowName === "build" && r.status === "paused") : undefined),
-        { label: "build to park at post_architect with the Slack buttons", timeoutMs: 180_000 },
-      );
+    it("`build owner/repo#N` in a thread parks with Approve/Reject buttons there; a signed Approve click resumes it to the PR", async () => {
+      const { thread, bot, note, parked } = await slackBuildToGate(h, twin.engine);
       expect(scripts.flatMap((sc) => sc.failures.map((f) => f.message))).toEqual([]);
-      expect(parked.engine ?? "yaml").toBe(twin.engine);
-      const note = withButtons()!;
-      expect(note.text).toContain("Architect analysis complete");
-      const buttons = (note.blocks ?? [])
-        .filter((b) => (b as { type?: string }).type === "actions")
-        .flatMap((b) => ((b as { elements?: { action_id?: string; value?: string }[] }).elements ?? []));
-      expect(buttons.map((b) => [b.action_id, b.value])).toEqual([
-        ["approval_approve", parked.id],
-        ["approval_reject", parked.id],
-      ]);
 
       // Click Approve: Slack's signed, form-encoded `payload=` POST.
       const status = await h.deliverSlackInteraction(h.slack!.clickPayload({ ts: note.ts, actionId: "approval_approve", user: USER }));
       expect(status).toBe(200);
-
-      const done = await h.waitForRun(
-        (runs) => runs.find((r) => r.id === parked.id && ["failed", "succeeded"].includes(r.status)),
-        { label: "build to finish after the Approve click", timeoutMs: 240_000 },
-      );
-      expect(done.status, JSON.stringify(done.context)).toBe("succeeded");
-      for (const sc of scripts) sc.assertConsumed();
-      const prs = h.github.pulls();
-      expect(prs).toHaveLength(1);
-      expect(prs[0]!.head.ref).toBe(BRANCH);
+      await expectBuildFinishes(h, twin.engine, scripts, parked.id, bot);
 
       // The buttons are gone: the note rewritten to its resolved state.
       expect(note.edits).toHaveLength(1);
       expect(note.blocks?.some((b) => (b as { type?: string }).type === "actions")).toBe(false);
       expect(note.text).toBe("✅ Approved by alice");
-      const approvals = await h.db.approvals.listForWorkflow(parked.id);
-      expect(approvals.map((a) => [a.gate, a.status, a.respondedBy])).toEqual([["post_architect", "approved", "alice"]]);
 
-      // The reply to the click, in the thread (the dispatcher's
-      // `approval-response`, the same path as `/approve`).
-      const bot = () => thread().filter((m) => m.user === "bot").map((m) => m.text);
-      expect(bot()).toContain("Approved by alice. Resuming `build`...");
+      // The issue (the subject) gets the run's plain messages, so on both
+      // engines its checklist follows the run to the PR.
+      await until(h, "the issue checklist's PR link", () => !!h.github.commentsOn(BUILD_ISSUE.number)[0]?.includes("[PR #1]"));
 
-      // The run's last Slack message, per engine (the accepted difference below).
-      const last = twin.engine === "durable" ? "✅ *build complete* — PR #1." : "packaging changes for review…";
-      await until(h, "the run's last Slack message", () => bot().includes(last));
       const history = await h.recordHistory();
       expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "approved" }]);
       const checklistLines = (t: string) => t.split("\n").filter((l) => l.startsWith("- ")).map((l) => l.replace(/ — .*$/, ""));
+      const slackChecklist = thread().find((m) => m.user === "bot" && m.text.includes("Guardrails · setup"))!;
       if (twin.engine === "durable") {
-        // The Slack checklist kept across the resume, edited to the end, then the ping.
-        expect(checklistLines(thread()[1]!.text)).toEqual([
+        // The Slack checklist kept across the resume and edited to the end.
+        expect(checklistLines(slackChecklist.text)).toEqual([
           "- ✅ *Guardrails · setup*",
           "- ✅ *Guardrails · full test suite*",
           "- ✅ *Architect*",
@@ -357,34 +392,108 @@ for (const twin of twins("slack-build", build)) {
           "- ✅ *Reviewer*",
           "- ✅ *PR*",
         ]);
-        expect(bot().at(-1)).toBe(last);
       } else {
-        // The YAML resume rules (`notify/transport-for.ts`, pinned by
-        // delivery-characterisation.test.ts): a resumed run re-attaches no Slack
-        // checklist, and with plain messages going to Slack none on GitHub
-        // either. So the checklist stays frozen at the gate, and the runner
-        // posts each phase's notes into the thread instead.
-        expect(checklistLines(thread()[1]!.text)).toContain("- ⏸️ *Architect*");
-        expect(bot().slice(3)).toContain("implementing the architect's plan…");
+        // The YAML resume rules (`notify/transport-for.ts`): a resumed run
+        // re-attaches no Slack checklist, so it stays at the gate.
+        expect(checklistLines(slackChecklist.text)).toContain("- ⏸️ *Architect*");
       }
     }, 600_000);
   });
 }
 
-describe("e2e: build approved by a Slack button twins", () => {
-  // The accepted difference is the YAML resume rule above: everything after
-  // the approval reply in the thread, and the checklist's text past the gate.
+for (const twin of twins("slack-build-approve-text", build)) {
+  describe(`e2e: build started from Slack, approved by a text \`approve\` (${twin.engine})`, () => {
+    let h: Harness;
+    let scripts: ScriptHandle[] = [];
+
+    beforeAll(async () => {
+      ({ h, scripts } = await startSlackBuild(twin));
+    });
+
+    afterAll(async () => {
+      clearScripts();
+      await h?.stop();
+    });
+
+    it("a plain `approve` reply in the thread resolves the gate and the run goes to the PR", async () => {
+      const { root, bot, note, parked } = await slackBuildToGate(h, twin.engine);
+      const reply = h.slack!.userMessage({ user: USER, text: "approve", threadTs: root });
+      expect(await h.deliverSlackEvent(reply.event)).toBe(200);
+      await expectBuildFinishes(h, twin.engine, scripts, parked.id, bot);
+      expect(bot()).not.toContain("No pending approval found.");
+      // A text approval leaves the note's buttons (only a click rewrites it);
+      // a late click answers "No pending approval found."
+      expect(note.edits).toHaveLength(0);
+      const history = await h.recordHistory();
+      expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "approved" }]);
+    }, 600_000);
+  });
+}
+
+for (const twin of twins("slack-build-reject-text", build)) {
+  describe(`e2e: build started from Slack, rejected by a text \`reject\` (${twin.engine})`, () => {
+    let h: Harness;
+    let scripts: ScriptHandle[] = [];
+
+    beforeAll(async () => {
+      ({ h, scripts } = await startSlackBuild(twin));
+    });
+
+    afterAll(async () => {
+      clearScripts();
+      await h?.stop();
+    });
+
+    it("an @mentioned `reject <reason>` in the thread rejects the gate and the run fails there", async () => {
+      const { root, bot, parked } = await slackBuildToGate(h, twin.engine);
+      const reply = h.slack!.userMessage({ user: USER, text: "reject the plan is too broad", threadTs: root, mention: true });
+      expect(await h.deliverSlackEvent(reply.event)).toBe(200);
+      const done = await h.waitForRun(
+        (runs) => runs.find((r) => r.id === parked.id && ["failed", "succeeded"].includes(r.status)),
+        { label: "build to end after the rejection", timeoutMs: 120_000 },
+      );
+      expect(done.status).toBe("failed");
+      // Only the turns before the gate ran.
+      scripts[0]!.assertConsumed();
+      scripts[1]!.assertConsumed();
+      expect(h.github.pulls()).toHaveLength(0);
+      expect((await h.db.approvals.listForWorkflow(parked.id)).map((a) => [a.status, a.respondedBy, a.response])).toEqual([
+        ["rejected", "alice", "the plan is too broad"],
+      ]);
+      await until(h, "the rejection reply", () => bot().some((t) => t.startsWith("Rejected by alice.")));
+      const history = await h.recordHistory();
+      expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "rejected" }]);
+    }, 600_000);
+  });
+}
+
+/** The thread (and its recorded conversation) up to the reply to the decision. */
+type SlackThread = NonNullable<History["slack"]>[number];
+const DECISION = /^(assistant: )?(Approved|Rejected) by alice\./;
+const through = <T,>(items: T[], text: (i: T) => string) => items.slice(0, items.findIndex((i) => DECISION.test(text(i))) + 1 || undefined);
+const throughDecision = (t: SlackThread): SlackThread => ({
+  ...t,
+  messages: through(t.messages, (m) => m.text).map((m) =>
+    m.text.includes("Guardrails · setup") ? { ...m, text: m.text.slice(0, m.text.indexOf("- ✅ *Guardrails · setup*")) } : m,
+  ),
+  // A button's reply is not recorded in the conversation, so there the cut
+  // finds nothing: drop the durable run's closing line (owed to the requester
+  // when it finishes; a resumed YAML run has no dispatch left to post it).
+  ...(t.conversation
+    ? { conversation: through(t.conversation, (c) => c).filter((c) => !/^assistant: \*build\* (completed|failed)/.test(c)) }
+    : {}),
+});
+
+describe("e2e: build started from Slack twins", () => {
+  // The accepted difference is the YAML resume rule: everything after the
+  // decision's reply in the thread, and the checklist's text past the gate.
   // The thread up to that reply, the runs and the GitHub writes must match.
-  it("record the same history (the Slack thread up to the approval reply) on both engines", () =>
-    expectTwinHistories("slack-build", ["phase_0"], {
-      foldRepeatedPhases: true,
-      foldRepeatedLabelMoves: true,
-      slackThread: (t) => ({
-        ...t,
-        messages: t.messages
-          // Through the approval reply (each engine's test asserts it is there).
-          .slice(0, t.messages.findIndex((m) => m.text.startsWith("Approved by alice.")) + 1 || undefined)
-          .map((m) => (m.text.includes("Guardrails · setup") ? { ...m, text: m.text.slice(0, m.text.indexOf("- ✅ *Guardrails · setup*")) } : m)),
-      }),
-    }));
+  for (const scenario of ["slack-build", "slack-build-approve-text", "slack-build-reject-text"]) {
+    it(`${scenario}: the same history (the Slack thread up to the decision's reply) on both engines`, () =>
+      expectTwinHistories(scenario, ["phase_0"], {
+        foldRepeatedPhases: true,
+        foldRepeatedLabelMoves: true,
+        slackThread: throughDecision,
+      }));
+  }
 });
