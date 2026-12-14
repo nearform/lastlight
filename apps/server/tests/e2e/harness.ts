@@ -21,6 +21,8 @@
  *  - **Agent models** → agentic-pi's test-only scripted provider: every
  *    `models.*` key maps to `scripted/<key>` and the test registers the turns
  *    with `registerScript` from `agentic-pi/testing`.
+ *  - **Jira REST** (only when `jira` is given) → `FakeJira` (./fake-jira.ts),
+ *    through `JIRA_SITE_URL` — the seam a real site uses.
  *  - **The cheap LLM helpers** (classifier / screener, `engine/llm.ts`) → a
  *    loopback OpenAI-compatible endpoint, declared as an ordinary `providers:`
  *    entry — the deployment seam for a self-hosted gateway, nothing test-only.
@@ -48,6 +50,7 @@ import { startServer, type ServerHandle } from "#src/server.js";
 import type { StateDb, WorkflowRun } from "#src/state/db.js";
 import { resetRuntimeConfigForTests } from "#src/config/config.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
+import { startFakeJira, type FakeJira, type FakeJiraTicket } from "./fake-jira.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const HISTORIES_DIR = join(HERE, "histories");
@@ -55,6 +58,8 @@ export const HISTORIES_DIR = join(HERE, "histories");
 export const WEBHOOK_SECRET = "e2e-webhook-secret";
 export const ADMIN_PASSWORD = "e2e-admin-password";
 export const BOT_NAME = "last-light";
+export const JIRA_WEBHOOK_SECRET = "e2e-jira-webhook-secret";
+export const JIRA_BOT_ACCOUNT_ID = "acct-bot";
 
 /** One chat-completions request the helper-LLM fake served. */
 export interface HelperLlmCall {
@@ -97,6 +102,12 @@ export interface HarnessOptions {
   durableWorkflows?: readonly WorkflowDefinition[];
   /** Extra overlay files (e.g. `workflows/prompts/x.md`), relative to the overlay root. */
   overlayFiles?: Record<string, string>;
+  /**
+   * Enable the Jira connector (#501) against a {@link FakeJira} holding these
+   * tickets. Every ticket's project maps to the harness repo; `allowedAccountIds`
+   * is the connector's allowlist.
+   */
+  jira?: { tickets: FakeJiraTicket[]; allowedAccountIds: string[] };
 }
 
 export interface TraceRun {
@@ -129,6 +140,8 @@ export interface Harness {
   /** `owner/repo`. */
   fullName: string;
   github: FakeGitHub;
+  /** Present only when the harness was started with `jira`. */
+  jira: FakeJira | undefined;
   helperLlmCalls: HelperLlmCall[];
   /** The live server (replaced by {@link Harness.restartServer}). */
   readonly server: ServerHandle;
@@ -150,6 +163,8 @@ export interface Harness {
   /** `main`'s SHA on the remote. */
   mainSha: () => string;
   deliverWebhook: (event: string, payload: Record<string, unknown>) => Promise<{ status: number; body: unknown }>;
+  /** POST a Jira admin-webhook delivery, signed as Jira signs it (or with `secret` instead). */
+  deliverJiraWebhook: (payload: Record<string, unknown>, opts?: { secret?: string }) => Promise<{ status: number }>;
   /** Close the server and boot a fresh one on the same state dir + DB — exercises boot recovery. */
   restartServer: () => Promise<void>;
   admin: AdminClient;
@@ -167,6 +182,8 @@ export interface Harness {
 }
 
 export interface AdminClient {
+  /** An authenticated `GET /admin/api<path>`. */
+  get: (path: string) => Promise<unknown>;
   /** `POST /api/run` (the CLI's `lastlight run`), authenticated like the dashboard. */
   run: (workflow: string, context: Record<string, unknown>) => Promise<unknown>;
   approvals: () => Promise<Array<{ id: string; gate: string; status: string; workflowRunId: string }>>;
@@ -215,6 +232,11 @@ const ENV_KEYS = [
   "OPENROUTER_API_KEY",
   "AGENTIC_PI_SCRIPT_FILE",
   "LASTLIGHT_FACTS_BIN",
+  "JIRA_SITE_URL",
+  "JIRA_CLOUD_ID",
+  "JIRA_EMAIL",
+  "JIRA_API_TOKEN",
+  "JIRA_WEBHOOK_SECRET",
 ] as const;
 
 /**
@@ -240,6 +262,7 @@ const DEFAULT_MODEL_KEYS = [
   "review-survey",
   "pr-fix",
   "pr-comment",
+  "comment",
   "explore",
   "chat",
 ];
@@ -300,6 +323,9 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     // `github_publish` builds its commits here, as GitHub does, attributed to the App.
     gitRemote: { dir: remoteDir, author: { name: `${BOT_NAME}[bot]`, email: `${BOT_NAME}[bot]@users.noreply.github.com` } },
   });
+  const jira = opts.jira
+    ? await startFakeJira({ botAccountId: JIRA_BOT_ACCOUNT_ID, tickets: opts.jira.tickets })
+    : undefined;
   const helperLlmCalls: HelperLlmCall[] = [];
   const helper = await startHelperLlm(opts.helperLlm ?? defaultHelperReply, helperLlmCalls);
 
@@ -333,6 +359,17 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     },
     // Nothing in a test should tick on its own.
     cleanup: { sandbox: { enabled: false } },
+    ...(opts.jira
+      ? {
+          jira: {
+            enabled: true,
+            allowedAccountIds: opts.jira.allowedAccountIds,
+            projects: Object.fromEntries(
+              opts.jira.tickets.map((t) => [t.key.split("-")[0], { repo: fullName }]),
+            ),
+          },
+        }
+      : {}),
   };
   writeFileSync(join(overlayDir, "config.yaml"), toYaml(deepMerge(baseConfig, opts.config ?? {})));
   for (const [path, content] of Object.entries(opts.overlayFiles ?? {})) {
@@ -358,6 +395,14 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     E2E_HELPER_LLM_KEY: "e2e",
     PUBLIC_URL: "http://127.0.0.1",
     LASTLIGHT_FACTS_BIN: FACTS_BIN,
+    ...(jira
+      ? {
+          JIRA_SITE_URL: jira.url,
+          JIRA_EMAIL: "bot@example.invalid",
+          JIRA_API_TOKEN: "e2e-jira-token",
+          JIRA_WEBHOOK_SECRET,
+        }
+      : {}),
   };
   for (const k of ENV_KEYS) if (!(k in env) && !k.startsWith("GIT_")) delete process.env[k];
   Object.assign(process.env, env);
@@ -439,6 +484,21 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     return { status: res.status, body: await res.json().catch(() => undefined) };
   };
 
+  const deliverJiraWebhook: Harness["deliverJiraWebhook"] = async (payload, o) => {
+    const body = JSON.stringify(payload);
+    const sig = `sha256=${createHmac("sha256", o?.secret ?? JIRA_WEBHOOK_SECRET).update(body).digest("hex")}`;
+    const res = await fetch(`${base()}/webhooks/jira`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-atlassian-webhook-identifier": randomUUID(),
+        "x-hub-signature": sig,
+      },
+      body,
+    });
+    return { status: res.status };
+  };
+
   let adminToken: string | undefined;
   const adminFetch = async (path: string, init?: RequestInit): Promise<unknown> => {
     if (!adminToken) {
@@ -459,6 +519,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     return text ? JSON.parse(text) : undefined;
   };
   const admin: AdminClient = {
+    get: (path) => adminFetch(path),
     run: async (workflow, context) => {
       await adminFetch("/approvals"); // logs in
       const res = await fetch(`${base()}/api/run`, {
@@ -543,6 +604,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     stopped = true;
     await server.close().catch(() => {});
     await github.close();
+    await jira?.close();
     await new Promise<void>((r) => helper.server.close(() => r()));
     resetRuntimeConfigForTests();
     for (const [k, v] of savedEnv) {
@@ -558,6 +620,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     repo,
     fullName,
     github,
+    jira,
     helperLlmCalls,
     get server() {
       return server;
@@ -572,6 +635,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     diffFiles,
     mainSha,
     deliverWebhook,
+    deliverJiraWebhook,
     restartServer: async () => {
       await server.close();
       adminToken = undefined;
