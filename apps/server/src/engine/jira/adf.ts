@@ -132,7 +132,7 @@ function applyMarks(text: string, marks?: AdfMark[]): string {
 /**
  * Convert markdown to an ADF document. Covers the constructs the harness emits
  * in note()/reply() text: paragraphs, ATX headings, bullet/numbered lists,
- * fenced code blocks, and inline links/bold/italic/code. Only the asterisk
+ * fenced code blocks, `>` blockquotes, and inline links/bold/italic/code. Only the asterisk
  * emphasis forms are honoured (`**bold**`, `*italic*`) so identifiers and URLs
  * with underscores are not mangled.
  */
@@ -144,7 +144,7 @@ function blocksFromMarkdown(markdown: string): AdfNode[] {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const blocks: AdfNode[] = [];
   let i = 0;
-  const isBlockStart = (l: string) => /^(```|#{1,6}\s|[-*]\s|\d+\.\s)/.test(l);
+  const isBlockStart = (l: string) => /^(```|#{1,6}\s|[-*]\s|\d+\.\s|>)/.test(l);
 
   while (i < lines.length) {
     const line = lines[i];
@@ -175,6 +175,15 @@ function blocksFromMarkdown(markdown: string): AdfNode[] {
       continue;
     }
 
+    // A run of `>` lines is one quote; its text, prefix stripped, is parsed as
+    // markdown in its own right.
+    if (line.startsWith(">")) {
+      const quoted: string[] = [];
+      while (i < lines.length && lines[i].startsWith(">")) quoted.push(lines[i++].replace(/^> ?/, ""));
+      blocks.push({ type: "blockquote", content: quoteContent(blocksFromMarkdown(quoted.join("\n"))) });
+      continue;
+    }
+
     if (/^[-*]\s+/.test(line)) {
       const items: AdfNode[] = [];
       while (i < lines.length && /^[-*]\s+/.test(lines[i])) {
@@ -202,6 +211,22 @@ function blocksFromMarkdown(markdown: string): AdfNode[] {
     blocks.push({ type: "paragraph", content: parseInline(para.join(" ")) });
   }
   return blocks;
+}
+
+/**
+ * What ADF lets a blockquote hold: paragraphs, lists and code blocks — not a
+ * heading or another quote, and Jira rejects the whole comment over one. So a
+ * heading becomes a paragraph of its text, and a nested quote is flattened
+ * into this one.
+ */
+function quoteContent(blocks: AdfNode[]): AdfNode[] {
+  return blocks.flatMap((b) =>
+    b.type === "heading"
+      ? [{ type: "paragraph", content: b.content ?? [] }]
+      : b.type === "blockquote"
+        ? (b.content ?? [])
+        : [b],
+  );
 }
 
 function listItem(text: string): AdfNode {
