@@ -1,0 +1,33 @@
+{
+  "scenario": "verify",
+  "runs": [
+    {
+      "workflow": "verify",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "verify:verify",
+          "success": true
+        }
+      ],
+      "skipped": [
+        "verify:synthesize",
+        "verify:verify_browser"
+      ],
+      "phases": [
+        {
+          "phase": "phase_0",
+          "success": true
+        },
+        {
+          "phase": "verify",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/21/comments"
+  ]
+}

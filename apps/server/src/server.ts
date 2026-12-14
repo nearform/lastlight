@@ -738,6 +738,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               issueTitle,
               issueBody: typeof context.body === "string" ? context.body : typeof context.issueBody === "string" ? context.issueBody : "",
               ...(Array.isArray(context.labels) ? { issueLabels: context.labels } : {}),
+              // As the YAML ctx's `commentBody: request.commentBody || ""`.
+              commentBody: typeof context.commentBody === "string" ? context.commentBody : "",
               // The dispatch-time PR snapshot, projected as the YAML run's
               // template context is (`checksState`, `mayMerge`, `prLabels`, …,
               // plus `prState` and `explicitRequest`): the run reads the PR as

@@ -1,0 +1,29 @@
+{
+  "scenario": "verify-durable",
+  "runs": [
+    {
+      "workflow": "verify",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "verify:verify",
+          "success": true
+        }
+      ],
+      "skipped": [
+        "verify:synthesize",
+        "verify:verify_browser"
+      ],
+      "phases": [
+        {
+          "phase": "verify",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/21/comments"
+  ]
+}

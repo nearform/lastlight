@@ -1,0 +1,29 @@
+{
+  "scenario": "qa-test-durable",
+  "runs": [
+    {
+      "workflow": "qa-test",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "qa-test:qa_test",
+          "success": true
+        }
+      ],
+      "skipped": [
+        "qa-test:qa_browser",
+        "qa-test:synthesize"
+      ],
+      "phases": [
+        {
+          "phase": "qa_test",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/22/comments"
+  ]
+}

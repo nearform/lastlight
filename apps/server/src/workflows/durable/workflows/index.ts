@@ -12,9 +12,11 @@ import * as demo from "./demo.js";
 import * as issueComment from "./issue-comment.js";
 import * as issueTriage from "./issue-triage.js";
 import * as prComment from "./pr-comment.js";
+import * as qaTest from "./qa-test.js";
 import * as repoHealth from "./repo-health.js";
 import * as securityFeedback from "./security-feedback.js";
 import * as securityReview from "./security-review.js";
+import * as verify from "./verify.js";
 
 interface Port {
   definition: WorkflowDefinition;
@@ -29,9 +31,11 @@ const PORTS: readonly Port[] = [
   issueComment,
   issueTriage,
   prComment,
+  qaTest,
   repoHealth,
   securityFeedback,
   securityReview,
+  verify,
 ] as Port[];
 
 /** Every built-in port's definition. */
