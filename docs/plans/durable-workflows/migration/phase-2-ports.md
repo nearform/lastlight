@@ -15,7 +15,7 @@
 
 ## Starting a session
 
-Phase 1 is merged (#555); everything below runs on `main`.
+Phase 1 is merged (#555); everything below runs on `main`. **Resuming Phase 2? Read [Next session](#next-session-handoff-2026-12-14) under Progress first.**
 
 - **What exists.** `apps/server/src/workflows/durable/`: `engine/` (the OpenWorkflow adapter), `runtime.ts`, `services.ts` (+ `git-access`, `sessions`, `prompts`, `projection`, `middleware`, `checkpoint`, `workspace`, `telemetry`), `bridge.ts` (queue, admission, gates, capacity parks, cancel, sweeps), `retired-versions.ts`, `notify.ts`, `boot.ts` (`bootDurable`, built by `startServer` only when `durable.enabled`). The kernel and the `defineWorkflow` API are in `packages/workflow-engine/src/durable/`. Orientation: `apps/server/src/workflows/CLAUDE.md` (the `durable/` rows) and `phase-1-foundation.md` (decisions and deviations, per slice).
 - **How a port is reached.** `startServer({ durableWorkflows: [definition] })` plus `durable.enabled: true`: `dispatchWorkflow` sends that workflow name to `DurableBoot.enqueue` instead of `runSimpleWorkflow`. Production ships neither until Phase 3.
@@ -38,6 +38,19 @@ Local branch `feat/durable-phase-2` (worktree `.claude/worktrees/durable-runtime
   - **Matching runs:** `src/workflows/durable/graph-names.ts` (`graphStepName`) folds the kernel's extra recorded names (`:request`, `:check`, `:park`, `:usage-limit:N`, `:resume:N`) onto the node they belong to. The issue-triage test matches every recorded name of a normal and a usage-limited run onto its committed graph.
   - **Deviations from decision 21:** the report goes to the CI job summary, not a PR comment (no write permission on the CI token, and the summary is equally quiet). A gate that a helper only MAY open (`reviewLoop`'s optional `approvalGate`) still counts as a park point, so changes before it warn even when a port never passes one.
 - **Open: repo ASSETS for durable runs.** `services.ts` hands every run the global asset loader, so a repo's `.lastlight/` prompts, skills and additive `agent-context/` do not reach a durable run. The YAML path builds a per-run resolver (`runAssetResolver`, pinned to the layer's tree sha on resume). This is a parity gap for every port, so it must close before Phase 3. The run's `repoConfig` is already on the row.
+
+### Next session (handoff, 2026-12-14)
+
+State: `feat/durable-phase-2` = `d3a391b4` (plan) + `368f2682` (slice 1) + `ddb9fe96` (slice 2), unpushed, gate green. The branch has no upstream. Slices stay local until the user asks to push (the first Phase 2 PR would be these three commits).
+
+**Order:**
+
+1. **Slice 3: repo assets per durable run.** Build the per-run `AssetResolver` in `services.ts` from the row's `repoConfig` (the same `createAssetResolver([...getAssetLayers(), makeLayer("repo", assetRoot)], getDisabledAssets(), { agentContextAdditiveOnly: true })` the YAML path builds in `runAssetResolver`), and pass the composed agent context as `ExecutorConfig.agentContext`. On resume, pin to the recorded tree sha the way `restoreRepoRunConfig` does, never today's tree. Prompt snapshots (`prompts.ts`) must snapshot the repo's prompt text when the repo overrides one. Do this before porting more, so every port inherits it. Test: a unit test over `services.ts` with a repo layer (prompt override, skill override, an additive agent-context file, a shadowing one dropped), plus resume after the tree moves.
+2. **Slice 4: the simple single-agent ports.** `issue-comment`, `pr-comment`, `repo-health`, `security-review`, `security-feedback` (`repo-write`), and `answer` (two phases: a `type: context` marker, then the agent; Slack-triggered, so check the `slack:` triggerId path through the durable branch of `dispatchWorkflow`). None has an approval gate or is `pr_scoped`. Use `issue-triage.ts` as the template: options plus `configLayer`, `run(ctx, opts)` exported, the YAML's marker as a typed `parse`, `classification`/`chat` copied verbatim with a parity test, registered in `workflows/durable/workflows/index.ts`, `pnpm --filter lastlight-core graphs`, and the unit tests. Each needs an e2e scenario on the durable engine. Only issue-triage, build and pr-review have scenarios today, so write a YAML scenario and its `-durable` twin together, with matching histories. One commit per port, or a few per slice.
+3. **Slice 5: `dependabot-pr-merge` plus the PR-scoped dispatch gate.** It is the only `pr_scoped` workflow in the clean eight. The durable branch of `dispatchWorkflow` must resolve `PrState` and cross `applyPrDispatchGate` exactly as the YAML path does (run lock, dedup, escalation), and the dispatch-time `prState` belongs in the run input.
+4. Then the next group in "Order" below (build, explore, verify, qa-test, demo).
+
+**For every port:** after changing a port, run `pnpm --filter lastlight-core graphs` and commit the JSON; the graphs test fails otherwise. `pnpm --filter lastlight-core graphs:check --base origin/main` shows what the CI compatibility gate will say. Update this Progress section each slice.
 
 ## Carried over from Phase 1
 
