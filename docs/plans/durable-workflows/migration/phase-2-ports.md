@@ -210,15 +210,15 @@ Local branch `feat/durable-phase-2` (worktree `.claude/worktrees/durable-runtime
 
 ### Phase 2 status against the exit gate (2026-12-14)
 
-- **All ports.** 17 YAML agent workflows (`apps/server/workflows/*.yaml` minus the ten `cron-*` dispatchers; `ticket-comment` arrived with #556), 17 ports: answer, build, demo, dependabot-ci-fix, dependabot-pr-merge, explore, issue-comment, issue-triage, pr-comment, pr-fix, pr-review (analysis off and on), qa-test, repo-health, security-feedback, security-review, ticket-comment, verify. None unported. Not met as written: none is MERGED; every slice is on the local branch.
+- **All ports.** 17 YAML agent workflows (`apps/server/workflows/*.yaml` minus the ten `cron-*` dispatchers; `ticket-comment` arrived with #556), 17 ports: answer, build, demo, dependabot-ci-fix, dependabot-pr-merge, explore, issue-comment, issue-triage, pr-comment, pr-fix, pr-review (analysis off and on), qa-test, repo-health, security-feedback, security-review, ticket-comment, verify. None unported. All merged: #558 (`f89aaa37`) and #560 (`a566ce36`).
 - **Graph gate.** Green: every port has a committed `workflow-graphs/<name>@1.json` with 0 opaque nodes and 0 opaque names; the graphs test passes.
-- **Decision 8 must-pass e2e on the durable engine.** issue-triage, build (the BLOCKED stop; park → restart → approve → fix cycle → PR) and pr-review with analysis on (inline comments, a re-review that resolves threads) all green as twins. Still open from `10-prerequisites.md`: the scripted agents push with git rather than `github_publish` (FakeGitHub has no git-data / GraphQL endpoints), on both engines.
+- **Decision 8 must-pass e2e on the durable engine.** issue-triage, build (the BLOCKED stop; park → restart → approve → fix cycle → PR) and pr-review with analysis on (inline comments, a re-review that resolves threads) all green as twins. The `github_publish` path is covered too: `build` and `pr-fix` publish through it on both engines.
 - **Recorded histories.** Every port has a `-durable` history beside its YAML one, each pair compared by `expectTwinHistories` (28 pairs, including the Slack, Jira, repo-layer and pr-review-check scenarios).
 - **Parity ledger.** Empty (#556's `ticket-comment` line closed by slice 15).
 
 ### Next session (handoff, 2026-12-14)
 
-State: `feat/durable-phase-2` = `d3a391b4` (plan) + `368f2682` (slice 1) + `ddb9fe96` (slice 2) + `6bb66270` (handoff) + `8e1cf6c0` (slice 3) + `24b9f791` (slice 4) + `0378acc0` (slice 5) + `2fa3f492` (handoff) + `ec7bab9c` (slice 6, `demo` and the shared run scope) + `91331702` (slice 7, `verify` + `qa-test`) + `8a88a99b` (the `synthesize` trigger-rule fix, both YAMLs and both ports, see slice 7) + `2b5cabac` (slice 8, `explore`) + `fe2a8fd0` (slice 9, `build`) + `0d6b0912` (slice 10, FakeSlack and the Slack twins) + `f271a158` / `18a93313` (the Slack fixes after slice 10) + slice 11 (`pr-fix` + `dependabot-ci-fix`) + its fixes (to `49b17513`) + `b34bc88c` (slice 12 part 1: `modelFor`/`variantFor`, the shared parity helper) + slice 12 part 2 (`phase()`, `textBrowserSynth`, the step-name fixture, `8b2275a5`) + slice 13a (`pr-review` with `review.analysis` off, `1b791380`) + `00868865` (slice 13b, `pr-review` with `review.analysis` on) + the plan update for Phase 3, gate and e2e green. To go up as ONE PR (the user's choice, 2026-12-14). Every port is written (Order items 1–5 done), and Slack is covered end to end on both engines. Push and merge only on the user's OK.
+State: **Phase 2 is merged** (2026-12-14): #558 (`f89aaa37`, slices 1–14 and the review fixes) and #560 (`a566ce36`, slice 15, `ticket-comment` and the Jira twins); the Jira PRs #528 and #556 merged between them. This section is history; continue from [`phase-3-cut-over.md`](phase-3-cut-over.md) → "Starting a session".
 
 **Order:**
 
@@ -235,9 +235,9 @@ State: `feat/durable-phase-2` = `d3a391b4` (plan) + `368f2682` (slice 1) + `ddb9
 11. ~~Slice 13a: `pr-review` with `review.analysis` off~~ (done; see Progress).
 12. ~~Slice 13b: `pr-review` with `review.analysis` on~~ (done; see Progress).
 13. ~~Checkpoint before Phase 3~~ (done 2026-12-14): full CI gate re-run locally (root `lint typecheck test build`, real-Postgres state + engine legs, `graphs:check --base origin/main`), all green; main unchanged since `be5ea069`; the "15" count fixed. The user chose **one PR** for all of Phase 2.
-14. ~~Slice 14: shell scripts as files~~ (done locally; see Progress). Commit it onto `feat/durable-phase-2` (part of #558) when the user OKs.
+14. ~~Slice 14: shell scripts as files~~ (done, in #558; see Progress).
 15. ~~Slice 15: `ticket-comment` + Jira twins~~ (done; see Progress), closing #556's parity-ledger line.
-16. **Next: merge the Phase 2 PR (#558)**, then Phase 3 from [`phase-3-cut-over.md`](phase-3-cut-over.md) → "Starting a session". The in-flight PR re-check and the cut-over window moved there.
+16. ~~Merge Phase 2~~ (done: #558, #560). **Next: Phase 3** from [`phase-3-cut-over.md`](phase-3-cut-over.md) → "Starting a session".
 
 **For every port:** after changing a port, run `pnpm --filter lastlight-core graphs` and commit the JSON; the graphs test fails otherwise. `pnpm --filter lastlight-core graphs:check --base origin/main` shows what the CI compatibility gate will say. A port's unit tests pin the step names each scenario records (`tests/workflows/durable/support/step-names.ts`): a change that means to alter them regenerates the fixture with `UPDATE_STEP_NAMES=1`. Update this Progress section each slice.
 
