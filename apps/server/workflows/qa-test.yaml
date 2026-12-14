@@ -68,6 +68,12 @@ phases:
   - name: synthesize
     label: Summary
     depends_on: [qa_test, qa_browser]
+    # Not the default `all_success`: `qa_browser` is SKIPPED (not succeeded) on any
+    # host without the docker backend + browser-QA image, and `synthesize` must
+    # still run then so the text result is posted as the footer. `min_one_success`
+    # (not plain `none_failed`) also keeps it from running when every dep was
+    # skipped, e.g. after phase_0 failed and `qa_test` never ran.
+    trigger_rule: none_failed_min_one_success
     prompt: prompts/qa-synth.md
     model: "{{models.qa-test}}"
     variant: "{{variants.qa-test}}"

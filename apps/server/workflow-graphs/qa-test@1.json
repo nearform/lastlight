@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/qa-test.ts",
       "span": {
         "file": "src/workflows/durable/workflows/qa-test.ts",
-        "line": 146,
+        "line": 148,
         "column": 27,
-        "endLine": 177,
+        "endLine": 179,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "qa-test",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 176,
+              "line": 178,
               "column": 8,
-              "endLine": 176,
+              "endLine": 178,
               "endColumn": 25
             }
           },
@@ -63,9 +63,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 87,
+              "line": 88,
               "column": 22,
-              "endLine": 93,
+              "endLine": 94,
               "endColumn": 5
             },
             "subgraph": "s1"
@@ -76,9 +76,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 94,
+              "line": 95,
               "column": 7,
-              "endLine": 94,
+              "endLine": 95,
               "endColumn": 20
             },
             "subgraph": "s1"
@@ -199,9 +199,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 103,
+              "line": 106,
               "column": 7,
-              "endLine": 103,
+              "endLine": 106,
               "endColumn": 100
             },
             "subgraph": "s1"
@@ -232,28 +232,6 @@
             "id": "n12",
             "type": "step",
             "kind": "notify",
-            "label": "notify:synthesize:skipped",
-            "name": {
-              "type": "literal",
-              "text": "notify:synthesize:skipped",
-              "patterns": [
-                "notify:synthesize:skipped"
-              ]
-            },
-            "callee": "ctx.notify",
-            "span": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 57,
-              "column": 10,
-              "endLine": 57,
-              "endColumn": 93
-            },
-            "subgraph": "s9"
-          },
-          {
-            "id": "n13",
-            "type": "step",
-            "kind": "notify",
             "label": "notify:qa_browser:start",
             "name": {
               "type": "literal",
@@ -270,10 +248,10 @@
               "endLine": 57,
               "endColumn": 93
             },
-            "subgraph": "s10"
+            "subgraph": "s9"
           },
           {
-            "id": "n14",
+            "id": "n13",
             "type": "step",
             "kind": "agent",
             "label": "qa_browser",
@@ -288,27 +266,27 @@
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
               "line": 112,
-              "column": 25,
+              "column": 27,
               "endLine": 119,
-              "endColumn": 5
+              "endColumn": 7
             },
             "subgraph": "s1"
           },
           {
-            "id": "n15",
+            "id": "n14",
             "type": "branch",
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
               "line": 120,
-              "column": 7,
+              "column": 9,
               "endLine": 120,
-              "endColumn": 23
+              "endColumn": 25
             },
             "subgraph": "s1"
           },
           {
-            "id": "n16",
+            "id": "n15",
             "type": "step",
             "kind": "notify",
             "label": "notify:qa_browser:failure",
@@ -327,10 +305,10 @@
               "endLine": 57,
               "endColumn": 93
             },
-            "subgraph": "s11"
+            "subgraph": "s10"
           },
           {
-            "id": "n17",
+            "id": "n16",
             "type": "step",
             "kind": "notify",
             "label": "notify:synthesize:skipped",
@@ -349,10 +327,10 @@
               "endLine": 57,
               "endColumn": 93
             },
-            "subgraph": "s12"
+            "subgraph": "s11"
           },
           {
-            "id": "n18",
+            "id": "n17",
             "type": "step",
             "kind": "notify",
             "label": "notify:qa_browser:success",
@@ -371,10 +349,10 @@
               "endLine": 57,
               "endColumn": 93
             },
-            "subgraph": "s13"
+            "subgraph": "s12"
           },
           {
-            "id": "n19",
+            "id": "n18",
             "type": "step",
             "kind": "notify",
             "label": "notify:synthesize:start",
@@ -393,10 +371,10 @@
               "endLine": 57,
               "endColumn": 93
             },
-            "subgraph": "s14"
+            "subgraph": "s13"
           },
           {
-            "id": "n20",
+            "id": "n19",
             "type": "step",
             "kind": "agent",
             "label": "synthesize",
@@ -410,28 +388,28 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 129,
+              "line": 131,
               "column": 23,
-              "endLine": 135,
+              "endLine": 137,
               "endColumn": 5
             },
             "subgraph": "s1"
           },
           {
-            "id": "n21",
+            "id": "n20",
             "type": "branch",
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 136,
+              "line": 138,
               "column": 7,
-              "endLine": 136,
+              "endLine": 138,
               "endColumn": 21
             },
             "subgraph": "s1"
           },
           {
-            "id": "n22",
+            "id": "n21",
             "type": "step",
             "kind": "notify",
             "label": "notify:synthesize:failure",
@@ -450,10 +428,10 @@
               "endLine": 57,
               "endColumn": 93
             },
-            "subgraph": "s15"
+            "subgraph": "s14"
           },
           {
-            "id": "n23",
+            "id": "n22",
             "type": "step",
             "kind": "notify",
             "label": "notify:synthesize:success",
@@ -472,10 +450,10 @@
               "endLine": 57,
               "endColumn": 93
             },
-            "subgraph": "s16"
+            "subgraph": "s15"
           },
           {
-            "id": "n24",
+            "id": "n23",
             "type": "step",
             "kind": "notify",
             "label": "notify:final",
@@ -494,17 +472,17 @@
               "endLine": 66,
               "endColumn": 70
             },
-            "subgraph": "s17"
+            "subgraph": "s16"
           },
           {
-            "id": "n25",
+            "id": "n24",
             "type": "return",
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 176,
+              "line": 178,
               "column": 17,
-              "endLine": 176,
+              "endLine": 178,
               "endColumn": 25
             }
           }
@@ -564,15 +542,15 @@
             "label": "!(await sandboxAvailable(ctx, \"qa_browser\", { requires: opts.requiresSandbox, image: \"qa\" }))"
           },
           {
-            "from": "n11",
-            "to": "n12",
-            "kind": "next"
-          },
-          {
             "from": "n10",
-            "to": "n13",
+            "to": "n12",
             "kind": "branch",
             "label": "(await sandboxAvailable(ctx, \"qa_browser\", { requires: opts.requiresSandbox, image: \"qa\" }))"
+          },
+          {
+            "from": "n12",
+            "to": "n13",
+            "kind": "next"
           },
           {
             "from": "n13",
@@ -582,24 +560,29 @@
           {
             "from": "n14",
             "to": "n15",
-            "kind": "next"
-          },
-          {
-            "from": "n15",
-            "to": "n16",
             "kind": "branch",
             "label": "!browser.success"
           },
           {
-            "from": "n16",
-            "to": "n17",
+            "from": "n15",
+            "to": "n16",
             "kind": "next"
           },
           {
-            "from": "n15",
-            "to": "n18",
+            "from": "n14",
+            "to": "n17",
             "kind": "branch",
             "label": "browser.success"
+          },
+          {
+            "from": "n11",
+            "to": "n18",
+            "kind": "next"
+          },
+          {
+            "from": "n17",
+            "to": "n18",
+            "kind": "next"
           },
           {
             "from": "n18",
@@ -614,48 +597,38 @@
           {
             "from": "n20",
             "to": "n21",
-            "kind": "next"
-          },
-          {
-            "from": "n21",
-            "to": "n22",
             "kind": "branch",
             "label": "!synth.success"
           },
           {
-            "from": "n21",
-            "to": "n23",
+            "from": "n20",
+            "to": "n22",
             "kind": "branch",
             "label": "synth.success"
           },
           {
-            "from": "n23",
-            "to": "n24",
+            "from": "n22",
+            "to": "n23",
             "kind": "next"
           },
           {
             "from": "n7",
-            "to": "n25",
+            "to": "n24",
             "kind": "next"
           },
           {
-            "from": "n12",
-            "to": "n25",
+            "from": "n16",
+            "to": "n24",
             "kind": "next"
           },
           {
-            "from": "n17",
-            "to": "n25",
+            "from": "n21",
+            "to": "n24",
             "kind": "next"
           },
           {
-            "from": "n22",
-            "to": "n25",
-            "kind": "next"
-          },
-          {
-            "from": "n24",
-            "to": "n25",
+            "from": "n23",
+            "to": "n24",
             "kind": "next"
           }
         ],
@@ -666,16 +639,16 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 176,
+              "line": 178,
               "column": 17,
-              "endLine": 176,
+              "endLine": 178,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 85,
+              "line": 86,
               "column": 1,
-              "endLine": 144,
+              "endLine": 146,
               "endColumn": 2
             }
           },
@@ -686,9 +659,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 86,
+              "line": 87,
               "column": 9,
-              "endLine": 86,
+              "endLine": 87,
               "endColumn": 56
             },
             "definition": {
@@ -706,9 +679,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 95,
+              "line": 96,
               "column": 11,
-              "endLine": 95,
+              "endLine": 96,
               "endColumn": 60
             },
             "definition": {
@@ -721,26 +694,6 @@
           },
           {
             "id": "s4",
-            "kind": "call",
-            "label": "phaseNote()",
-            "parent": "s1",
-            "span": {
-              "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 97,
-              "column": 11,
-              "endLine": 97,
-              "endColumn": 50
-            },
-            "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
-              "column": 1,
-              "endLine": 58,
-              "endColumn": 2
-            }
-          },
-          {
-            "id": "s5",
             "kind": "call",
             "label": "phaseNote()",
             "parent": "s1",
@@ -760,15 +713,35 @@
             }
           },
           {
+            "id": "s5",
+            "kind": "call",
+            "label": "phaseNote()",
+            "parent": "s1",
+            "span": {
+              "file": "src/workflows/durable/workflows/qa-test.ts",
+              "line": 99,
+              "column": 11,
+              "endLine": 99,
+              "endColumn": 50
+            },
+            "definition": {
+              "file": "src/workflows/durable/lib/phase-notes.ts",
+              "line": 49,
+              "column": 1,
+              "endLine": 58,
+              "endColumn": 2
+            }
+          },
+          {
             "id": "s6",
             "kind": "call",
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 101,
+              "line": 102,
               "column": 9,
-              "endLine": 101,
+              "endLine": 102,
               "endColumn": 58
             },
             "definition": {
@@ -786,9 +759,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 103,
+              "line": 106,
               "column": 15,
-              "endLine": 103,
+              "endLine": 106,
               "endColumn": 99
             },
             "definition": {
@@ -806,9 +779,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 104,
+              "line": 109,
               "column": 11,
-              "endLine": 104,
+              "endLine": 109,
               "endColumn": 68
             },
             "definition": {
@@ -826,10 +799,10 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 107,
+              "line": 111,
               "column": 11,
-              "endLine": 107,
-              "endColumn": 50
+              "endLine": 111,
+              "endColumn": 66
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -846,10 +819,10 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 111,
-              "column": 9,
-              "endLine": 111,
-              "endColumn": 64
+              "line": 121,
+              "column": 13,
+              "endLine": 121,
+              "endColumn": 70
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -866,10 +839,10 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 121,
-              "column": 11,
-              "endLine": 121,
-              "endColumn": 68
+              "line": 122,
+              "column": 13,
+              "endLine": 122,
+              "endColumn": 52
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -886,10 +859,10 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 122,
+              "line": 125,
               "column": 11,
-              "endLine": 122,
-              "endColumn": 50
+              "endLine": 125,
+              "endColumn": 68
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -906,10 +879,10 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 125,
+              "line": 129,
               "column": 9,
-              "endLine": 125,
-              "endColumn": 66
+              "endLine": 129,
+              "endColumn": 62
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -926,10 +899,10 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 127,
-              "column": 9,
-              "endLine": 127,
-              "endColumn": 62
+              "line": 139,
+              "column": 11,
+              "endLine": 139,
+              "endColumn": 66
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -946,10 +919,10 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 137,
-              "column": 11,
-              "endLine": 137,
-              "endColumn": 66
+              "line": 142,
+              "column": 9,
+              "endLine": 142,
+              "endColumn": 64
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -962,33 +935,13 @@
           {
             "id": "s16",
             "kind": "call",
-            "label": "phaseNote()",
-            "parent": "s1",
-            "span": {
-              "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 140,
-              "column": 9,
-              "endLine": 140,
-              "endColumn": 64
-            },
-            "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
-              "column": 1,
-              "endLine": 58,
-              "endColumn": 2
-            }
-          },
-          {
-            "id": "s17",
-            "kind": "call",
             "label": "postFinal()",
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/qa-test.ts",
-              "line": 142,
+              "line": 144,
               "column": 9,
-              "endLine": 142,
+              "endLine": 144,
               "endColumn": 53
             },
             "definition": {
@@ -1002,9 +955,9 @@
         ]
       },
       "stats": {
-        "nodes": 25,
-        "edges": 28,
-        "steps": 19,
+        "nodes": 24,
+        "edges": 27,
+        "steps": 18,
         "opaque": 0,
         "opaqueNames": 0
       }

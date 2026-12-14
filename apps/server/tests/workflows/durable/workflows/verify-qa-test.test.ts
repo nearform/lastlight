@@ -2,8 +2,9 @@
  * The `verify` and `qa-test` ports (#435 Phase 2) on the in-memory engine.
  * One shape, two ports: a text turn, a browser turn gated on docker + the QA
  * image, and a synthesis turn whose output is the checklist's footer. The
- * skip and failure paths are the YAML scheduler's under the default
- * `all_success` trigger rule: a skipped or failed dep skips `synthesize`.
+ * skip and failure paths are the YAML scheduler's: `synthesize` is
+ * `none_failed_min_one_success`, so a skipped browser step still lets it run
+ * on the text report alone, while a failed dep skips it.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -106,19 +107,25 @@ for (const port of PORTS) {
     workflowTest(port.definition, { vars, prompts, agents: allAgents, ...opts });
 
   describe(`${port.name} port: the browser gate`, () => {
-    it("on a host with no docker, or docker without the QA image: the browser step and synthesize skip, the run succeeds with no footer", async () => {
+    it("on a host with no docker, or docker without the QA image: the browser step skips, synthesize runs on the text report alone and is the footer", async () => {
       const hosts = [undefined, docker(false), { sandbox: "gondolin", qaImageAvailable: () => true } as HostInfo];
       for (const host of hosts) {
         const t = make(host ? { services: { host } } : {});
         const r = await t.run();
-        expect(r.outcome).toEqual({ success: true, summary: "Browser pass skipped: needs the docker browser-QA image" });
-        // Only the text turn ran: synthesize is trigger-rule skipped (`all_success`).
-        expect(t.calls.map((c) => c.step)).toEqual([T]);
+        expect(r.outcome).toEqual({ success: true, summary: port.successSummary });
+        expect(t.calls.map((c) => c.step)).toEqual([T, "synthesize"]);
+        const synth = t.calls[1]!;
+        expect(synth.text).toContain(TEXT);
+        // No browser var: the prompt's `{{#if <browserVar>}}` blocks drop out.
+        expect(synth.text).not.toContain("Browser-QA report");
+        expect(synth.text).not.toContain("screenshot");
         expect(t.notifyCalls).toEqual([
           note(T, "running", M.text.onStart),
           note(T, "done", M.text.onSuccess),
           note(B, "skipped", M.browser.onSkippedDone),
-          note("synthesize", "skipped"),
+          note("synthesize", "running", M.synth.onStart),
+          note("synthesize", "done", M.synth.onSuccess),
+          { message: SYNTH, meta: { footer: true } },
         ]);
       }
     });
@@ -280,8 +287,8 @@ for (const port of PORTS) {
         ["phase_0", "context", [], undefined],
         [T, "agent", ["phase_0"], undefined],
         [B, "agent", [T], undefined],
-        // `all_success` (the default) over both: why a browser skip skips synthesize.
-        ["synthesize", "agent", [T, B], undefined],
+        // A browser skip still runs synthesize; a failed dep (or no succeeded one) does not.
+        ["synthesize", "agent", [T, B], "none_failed_min_one_success"],
       ]);
       expect(yaml.status_checklist).toBe(true);
       expect(port.definition.checklist?.steps).toEqual(stepsFromPhases(yaml).map(({ key, label }) => ({ key, label })));

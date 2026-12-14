@@ -10,8 +10,9 @@
  *   docker`, output `qaBrowserResult`.
  * - `synthesize`: one report from both (`prompts/qa-synth.md`), output
  *   `synthesisResult` = `final_message`, the checklist's footer.
- *   `depends_on: [qa_test, qa_browser]` under `all_success`, so it is skipped
- *   whenever the browser pass is, and the run then succeeds with no footer.
+ *   `depends_on: [qa_test, qa_browser]` under `none_failed_min_one_success`,
+ *   so it still runs when the browser pass is skipped, on the text report
+ *   alone (`qaBrowserResult` absent), and its output is the footer.
  *
  * Models: `{{models.qa-test}}` on every phase, else `models.<phase name>`
  * (`qa_test`, `qa_browser`, `synthesize`), else the default.
@@ -100,38 +101,39 @@ export async function run(ctx: WorkflowContext<QaTestOptions>, opts: QaTestOptio
   }
   await phaseNote(ctx, "qa_test", "success", QA_MESSAGES);
 
+  // `qaBrowserResult` is absent unless the browser pass ran and succeeded.
+  const synthVars: Record<string, string> = { qaResult: text.output };
   if (!(await sandboxAvailable(ctx, "qa_browser", { requires: opts.requiresSandbox, image: "qa" }))) {
+    // `synthesize` is `none_failed_min_one_success`: a skipped dep beside a
+    // succeeded one still lets it run, on the text report alone.
     await phaseNote(ctx, "qa_browser", "skipped", BROWSER_MESSAGES);
-    // `synthesize` depends on `qa_browser` under `all_success`: a skipped
-    // dep is not a succeeded one, so it is skipped too, and there is no footer.
-    await phaseNote(ctx, "synthesize", "skipped");
-    return { success: true, summary: "Browser pass skipped: needs the docker browser-QA image" };
+  } else {
+    await phaseNote(ctx, "qa_browser", "start", BROWSER_MESSAGES);
+    const browser = await ctx.agent("qa_browser", {
+      prompt: "prompts/qa-browser.md",
+      skills: ["qa-test", "building", "browser-qa"],
+      model: opts.browserModel || undefined,
+      variant: opts.browserVariant || undefined,
+      access: "issues-write",
+      sandboxImage: "qa",
+    });
+    if (!browser.success) {
+      await phaseNote(ctx, "qa_browser", "failure", BROWSER_MESSAGES);
+      await phaseNote(ctx, "synthesize", "skipped");
+      return { success: false, summary: browser.error || `qa_browser failed (${browser.stopReason ?? "unknown"})` };
+    }
+    await phaseNote(ctx, "qa_browser", "success", BROWSER_MESSAGES);
+    synthVars.qaBrowserResult = browser.output;
   }
-
-  await phaseNote(ctx, "qa_browser", "start", BROWSER_MESSAGES);
-  const browser = await ctx.agent("qa_browser", {
-    prompt: "prompts/qa-browser.md",
-    skills: ["qa-test", "building", "browser-qa"],
-    model: opts.browserModel || undefined,
-    variant: opts.browserVariant || undefined,
-    access: "issues-write",
-    sandboxImage: "qa",
-  });
-  if (!browser.success) {
-    await phaseNote(ctx, "qa_browser", "failure", BROWSER_MESSAGES);
-    await phaseNote(ctx, "synthesize", "skipped");
-    return { success: false, summary: browser.error || `qa_browser failed (${browser.stopReason ?? "unknown"})` };
-  }
-  await phaseNote(ctx, "qa_browser", "success", BROWSER_MESSAGES);
 
   await phaseNote(ctx, "synthesize", "start", SYNTH_MESSAGES);
-  // The two reports are vars, never template text: `{{…}}` in them stays literal.
+  // The reports are vars, never template text: `{{…}}` in them stays literal.
   const synth = await ctx.agent("synthesize", {
     prompt: "prompts/qa-synth.md",
     model: opts.synthModel || undefined,
     variant: opts.synthVariant || undefined,
     access: "issues-write",
-    vars: { qaResult: text.output, qaBrowserResult: browser.output },
+    vars: synthVars,
   });
   if (!synth.success) {
     await phaseNote(ctx, "synthesize", "failure", SYNTH_MESSAGES);
@@ -147,7 +149,7 @@ export const definition = defineWorkflow({
   name: "qa-test",
   version: "1",
   description:
-    "Run an automated QA flow against a repo's CLI or locally-served app and report step-level pass/fail with evidence. Installs and runs the code in the sandbox, exercises the flow, and posts one QA report. Never modifies code. A final synthesize phase folds the text report and the browser evidence into ONE report delivered as the status comment's footer. The browser phase needs the docker backend and the browser-QA image; anywhere else it is skipped, and so is synthesize.",
+    "Run an automated QA flow against a repo's CLI or locally-served app and report step-level pass/fail with evidence. Installs and runs the code in the sandbox, exercises the flow, and posts one QA report. Never modifies code. A final synthesize phase folds the text report and the browser evidence into ONE report delivered as the status comment's footer. The browser phase needs the docker backend and the browser-QA image; anywhere else it is skipped and the text report stands alone.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true, prepopulatePrHeadRef: true },
   // The YAML's phase labels, context phases dropped (`stepsFromPhases`).

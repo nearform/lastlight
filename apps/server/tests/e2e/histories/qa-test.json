@@ -8,11 +8,14 @@
         {
           "skill": "qa-test:qa_test",
           "success": true
+        },
+        {
+          "skill": "qa-test:synthesize",
+          "success": true
         }
       ],
       "skipped": [
-        "qa-test:qa_browser",
-        "qa-test:synthesize"
+        "qa-test:qa_browser"
       ],
       "phases": [
         {
@@ -21,6 +24,10 @@
         },
         {
           "phase": "qa_test",
+          "success": true
+        },
+        {
+          "phase": "synthesize",
           "success": true
         }
       ],

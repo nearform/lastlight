@@ -1,12 +1,11 @@
 /**
  * `verify` (against an issue) and `qa-test` (against a PR) on both engines
  * (#435 Phase 2), dispatched from `/api/run`. The e2e backend is `none`, so the
- * browser phase (`requires_sandbox: docker`) is skipped on both, and with it
- * `synthesize`: it depends on the browser phase under the default
- * `all_success` rule, and a skipped dep is not a succeeded one. So one text
- * turn runs, the run succeeds, and the one checklist comment, edited in place,
- * shows the browser skip note and carries no footer (an empty
- * `final_message` is a no-op).
+ * browser phase (`requires_sandbox: docker`) is skipped on both. `synthesize`
+ * still runs (`none_failed_min_one_success`: a skipped dep beside a succeeded
+ * one passes), on the text report alone. So a text turn and a synth turn run,
+ * the run succeeds, and the one checklist comment, edited in place, shows the
+ * browser skip note and carries the synthesis as its footer.
  *
  * The `qa-test` scenario crosses `preparePrDispatch` with
  * `prepopulate_pr_head_ref`: the scripted turn checks the prompt names the PR
@@ -23,11 +22,12 @@ import { expectTwinHistories, twins } from "./twins.js";
 
 const COMMENT = "confirm the limiter blocks at 100 req/s";
 const REPORT = "INCONCLUSIVE: the limiter blocks at request 101 in the text run. {{x}}";
+const SYNTH = "**CONFIRMED** — the limiter blocks at request 101. {{y}}";
 
 interface Scenario {
   workflow: string;
   definition: WorkflowDefinition;
-  /** The text phase (the one turn that runs). */
+  /** The text phase (the first of the two turns that run). */
   text: string;
   browser: string;
   skippedNote: string;
@@ -100,6 +100,15 @@ for (const s of SCENARIOS) {
           }
         };
         const report = { text: REPORT, usage: { input: 2500, output: 60 } };
+        // The synth turn sees the text report verbatim and no browser section.
+        const synth = {
+          text: SYNTH,
+          usage: { input: 1200, output: 40 },
+          expect: (ctx: { prompt: string }) => {
+            if (!ctx.prompt.includes(REPORT)) throw new Error("the synth prompt is missing the text report");
+            if (ctx.prompt.includes("Browser-QA report")) throw new Error("the synth prompt has a browser section");
+          },
+        };
         script = registerScript(
           s.workflow,
           s.subject.kind === "issue"
@@ -120,6 +129,8 @@ for (const s of SCENARIOS) {
                 },
               ],
         );
+        // A second session on the same key: the synth turn is its own agent run.
+        registerScript(s.workflow, [synth]);
       });
 
       afterAll(async () => {
@@ -127,7 +138,7 @@ for (const s of SCENARIOS) {
         await h?.stop();
       });
 
-      it("runs the text turn, skips the browser pass and synthesize, and edits one checklist comment with no footer", async () => {
+      it("runs the text turn, skips the browser pass, synthesizes, and edits one checklist comment whose footer is the synthesis", async () => {
         // As the router's `@bot verify|qa-test` route sends it: a PR comment
         // carries the number as both `issueNumber` and `prNumber`.
         await h.admin.run(s.workflow, {
@@ -148,7 +159,8 @@ for (const s of SCENARIOS) {
         const comments = h.github.commentsOn(n);
         expect(comments).toHaveLength(1);
         expect(comments[0]).toContain(s.skippedNote);
-        // No synthesis ran, so the text report is nowhere in the comment.
+        // The footer is the synthesis (literal `{{y}}`); the text report itself is not posted.
+        expect(comments[0]).toContain(SYNTH);
         expect(comments[0]).not.toContain(REPORT);
         checklistComment[twin.engine] = comments[0]!.replace(/run=[0-9a-f-]+/, "run=<id>");
         const posts = h.github.calls.filter((c) => c.method === "POST" && c.path.endsWith(`/issues/${n}/comments`));
@@ -157,8 +169,8 @@ for (const s of SCENARIOS) {
         expect(edits.length).toBeGreaterThan(0);
 
         const history = await h.recordHistory();
-        expect(history.runs[0]!.executions.map((e) => e.skill)).toEqual([`${s.workflow}:${s.text}`]);
-        expect(history.runs[0]!.skipped).toEqual([`${s.workflow}:${s.browser}`, `${s.workflow}:synthesize`].sort());
+        expect(history.runs[0]!.executions.map((e) => e.skill)).toEqual([`${s.workflow}:${s.text}`, `${s.workflow}:synthesize`]);
+        expect(history.runs[0]!.skipped).toEqual([`${s.workflow}:${s.browser}`]);
       });
     });
   }

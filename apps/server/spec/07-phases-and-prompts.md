@@ -369,9 +369,10 @@ wrap-up against the accumulated `output_var`s and delivered once — set as the
 checklist comment's **footer** when the checklist is active, else posted as a
 single standalone comment. `verify`/`qa-test` use this: their text and gated
 browser passes write short progress lines into the checklist and stash their
-full reports in `output_var`s; a terminal `synthesize` phase (which depends only
-on the always-run text phase, so it still runs when the browser phase is gated
-out) folds them into one verdict that `final_message` drops into the footer.
+full reports in `output_var`s; a terminal `synthesize` phase (which depends on
+both under `trigger_rule: none_failed_min_one_success`, so it still runs on the
+text report alone when the browser phase is gated out, but not after a failure)
+folds them into one verdict that `final_message` drops into the footer.
 
 **Where output goes.** Every path that delivers a run's output (a fresh
 dispatch, a resume after a restart or an approval, the admission queue) asks one

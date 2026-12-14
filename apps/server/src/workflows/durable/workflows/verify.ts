@@ -13,17 +13,17 @@
  *   skills), output `synthesisResult` = the workflow's `final_message`, so the
  *   checklist's footer. `depends_on: [verify, verify_browser]`.
  *
- * The skips are the YAML scheduler's, exactly. Every phase uses the default
- * `all_success` trigger rule (`core/dag.ts` `evaluateTriggerRule`: every dep
- * `succeeded`), and a `requires_sandbox` / `sandbox_image` skip sets the node
- * `skipped`, not `succeeded` (`core/scheduler.ts`). So:
+ * The skips are the YAML scheduler's, exactly. `verify` and `verify_browser`
+ * use the default `all_success` trigger rule (`core/dag.ts`
+ * `evaluateTriggerRule`: every dep `succeeded`); `synthesize` uses
+ * `none_failed_min_one_success` (no dep `failed`, at least one `succeeded`),
+ * because a `requires_sandbox` / `sandbox_image` skip sets the node `skipped`,
+ * not `succeeded` (`core/scheduler.ts`). So:
  * - Browser pass unavailable (no docker, or docker without the QA image):
- *   `verify_browser` is skipped with `on_skipped_done`, then `synthesize` is
- *   trigger-rule skipped (no message). The run SUCCEEDS with no footer: the
- *   YAML's `{{synthesisResult}}` renders empty, and an empty `final_message`
- *   is a no-op. (The YAML description's "the text verdict stands alone" is not
- *   what its graph does since `synthesize` gained the `verify_browser` dep;
- *   this port mirrors the graph, not the prose.)
+ *   `verify_browser` is skipped with `on_skipped_done`, then `synthesize` runs
+ *   on the text report alone (`verifyBrowserResult` absent, as in the YAML
+ *   context, so the prompt's `{{#if verifyBrowserResult}}` blocks drop out)
+ *   and its output is the footer: the text verdict stands.
  * - `verify` fails: `on_failure`, then both downstream phases trigger-rule
  *   skipped (no message), and the run fails.
  * - `verify_browser` fails: it has no `on_failure`, so a bare failed mark,
@@ -120,38 +120,39 @@ export async function run(ctx: WorkflowContext<VerifyOptions>, opts: VerifyOptio
   }
   await phaseNote(ctx, "verify", "success", VERIFY_MESSAGES);
 
+  // `verifyBrowserResult` is absent unless the browser pass ran and succeeded.
+  const synthVars: Record<string, string> = { verifyResult: text.output };
   if (!(await sandboxAvailable(ctx, "verify_browser", { requires: opts.requiresSandbox, image: "qa" }))) {
+    // `synthesize` is `none_failed_min_one_success`: a skipped dep beside a
+    // succeeded one still lets it run, on the text report alone.
     await phaseNote(ctx, "verify_browser", "skipped", BROWSER_MESSAGES);
-    // `synthesize` depends on `verify_browser` under `all_success`: a skipped
-    // dep is not a succeeded one, so it is skipped too, and there is no footer.
-    await phaseNote(ctx, "synthesize", "skipped");
-    return { success: true, summary: "Browser pass skipped: needs the docker browser-QA image" };
+  } else {
+    await phaseNote(ctx, "verify_browser", "start", BROWSER_MESSAGES);
+    const browser = await ctx.agent("verify_browser", {
+      prompt: "prompts/verify-browser.md",
+      skills: ["verify", "building", "browser-qa"],
+      model: opts.browserModel || undefined,
+      variant: opts.browserVariant || undefined,
+      access: "issues-write",
+      sandboxImage: "qa",
+    });
+    if (!browser.success) {
+      await phaseNote(ctx, "verify_browser", "failure", BROWSER_MESSAGES);
+      await phaseNote(ctx, "synthesize", "skipped");
+      return { success: false, summary: browser.error || `verify_browser failed (${browser.stopReason ?? "unknown"})` };
+    }
+    await phaseNote(ctx, "verify_browser", "success", BROWSER_MESSAGES);
+    synthVars.verifyBrowserResult = browser.output;
   }
-
-  await phaseNote(ctx, "verify_browser", "start", BROWSER_MESSAGES);
-  const browser = await ctx.agent("verify_browser", {
-    prompt: "prompts/verify-browser.md",
-    skills: ["verify", "building", "browser-qa"],
-    model: opts.browserModel || undefined,
-    variant: opts.browserVariant || undefined,
-    access: "issues-write",
-    sandboxImage: "qa",
-  });
-  if (!browser.success) {
-    await phaseNote(ctx, "verify_browser", "failure", BROWSER_MESSAGES);
-    await phaseNote(ctx, "synthesize", "skipped");
-    return { success: false, summary: browser.error || `verify_browser failed (${browser.stopReason ?? "unknown"})` };
-  }
-  await phaseNote(ctx, "verify_browser", "success", BROWSER_MESSAGES);
 
   await phaseNote(ctx, "synthesize", "start", SYNTH_MESSAGES);
-  // The two reports are vars, never template text: `{{…}}` in them stays literal.
+  // The reports are vars, never template text: `{{…}}` in them stays literal.
   const synth = await ctx.agent("synthesize", {
     prompt: "prompts/verify-synth.md",
     model: opts.synthModel || undefined,
     variant: opts.synthVariant || undefined,
     access: "issues-write",
-    vars: { verifyResult: text.output, verifyBrowserResult: browser.output },
+    vars: synthVars,
   });
   if (!synth.success) {
     await phaseNote(ctx, "synthesize", "failure", SYNTH_MESSAGES);
@@ -167,7 +168,7 @@ export const definition = defineWorkflow({
   name: "verify",
   version: "1",
   description:
-    "Verify a behaviour claim against a repo or PR and report whether the evidence confirms or refutes it. Installs and runs the code in the sandbox, captures evidence, and posts one CONFIRMED / REFUTED / INCONCLUSIVE verdict. Never modifies code. A final synthesize phase folds the text verdict and the browser evidence into ONE verdict delivered as the status comment's footer. The browser phase needs the docker backend and the browser-QA image; anywhere else it is skipped, and so is synthesize.",
+    "Verify a behaviour claim against a repo or PR and report whether the evidence confirms or refutes it. Installs and runs the code in the sandbox, captures evidence, and posts one CONFIRMED / REFUTED / INCONCLUSIVE verdict. Never modifies code. A final synthesize phase folds the text verdict and the browser evidence into ONE verdict delivered as the status comment's footer. The browser phase needs the docker backend and the browser-QA image; anywhere else it is skipped and the text verdict stands alone.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true, prepopulatePrHeadRef: true },
   // The YAML's phase labels, context phases dropped (`stepsFromPhases`).

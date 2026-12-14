@@ -8,15 +8,22 @@
         {
           "skill": "verify:verify",
           "success": true
+        },
+        {
+          "skill": "verify:synthesize",
+          "success": true
         }
       ],
       "skipped": [
-        "verify:synthesize",
         "verify:verify_browser"
       ],
       "phases": [
         {
           "phase": "verify",
+          "success": true
+        },
+        {
+          "phase": "synthesize",
           "success": true
         }
       ],
