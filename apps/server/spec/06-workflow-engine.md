@@ -332,7 +332,15 @@ extend when a deployment needs a step the engine should not know about.
   **dispatch snapshot** saw: still the same one ⇒ prior, and an explicit request
   overrides it; appeared since ⇒ ours, and nothing overrides that. The two used
   to be one guard, so an explicit re-review ran the whole pipeline, reported
-  `succeeded` and posted nothing. This replaced
+  `succeeded` and posted nothing. The handler is two halves
+  (`plan()` decides, anchors and ranks with no GitHub write;
+  `publishReviewPost` posts), and the guard runs in the post half before
+  EVERY POST: an inline POST that errors is re-checked before the body-only
+  retry, so a POST that landed despite the error (a timeout after GitHub
+  accepted it) is not followed by a second, body-only copy. A durable run
+  records the halves as separate steps (`post-review:plan` →
+  `post-review:publish` → `post-review:ledger`), so a retry of the publish
+  step after a crash is the same guarded call. This replaced
   the earlier in-sandbox `type: script` poster, which depended on the AI
   hand-writing `pr_number`/`base_ref`/`head_sha` into the JSON and silently
   `exit 0`'d on any mismatch.
@@ -705,7 +713,11 @@ grammar having no negation, because `reason` carries CI's verdict **first**
 settled-failing; a PR that is both red *and* behind arrives as
 `checks-failing` and is still diagnosed. The `fix` rows then read a
 `scratch` path that is absent, and an absent variable **fails open**, so the
-fix phase runs.
+fix phase runs. That takes `trigger_rule: none_failed` on `fix`: under the
+synthesized chain's default `all_success`, a SKIPPED `diagnose` cascades onto
+`fix` and the run ends `succeeded` having done nothing (it did, until #435's
+durable twin caught it); `none_failed` passes a skipped dependency and still
+refuses a failed one.
 
 Expressions use the `until:` grammar (see *Loop expression evaluator*
 below), evaluated against `{ ...ctx, phaseOutputs, scratch }` — the same
@@ -886,7 +898,10 @@ issue or Slack thread becomes the next iteration's input. No
 `@last-light` mention required — the router's reply-gate short-circuit
 (see [Router](/spec/05-router)) feeds it in as a `skill: explore-reply`.
 The harness merges the reply into `scratch[scratch_key]` and re-enters
-the same phase for iteration `n+1`.
+the same phase for iteration `n+1`. A run started from a Slack thread
+gets the dispatcher's closing line (`*explore* completed.` / `failed`)
+from the resume that finishes it: the start ack's own completion reply
+resolved when the run first paused.
 
 ## Template engine — data flow
 

@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "workflows": [
+    {
+      "name": "repo-health",
+      "version": "1",
+      "file": "src/workflows/durable/workflows/repo-health.ts",
+      "span": {
+        "file": "src/workflows/durable/workflows/repo-health.ts",
+        "line": 48,
+        "column": 27,
+        "endLine": 62,
+        "endColumn": 3
+      },
+      "graph": {
+        "nodes": [
+          {
+            "id": "n1",
+            "type": "start",
+            "label": "repo-health",
+            "span": {
+              "file": "src/workflows/durable/workflows/repo-health.ts",
+              "line": 61,
+              "column": 8,
+              "endLine": 61,
+              "endColumn": 25
+            }
+          },
+          {
+            "id": "n2",
+            "type": "step",
+            "kind": "agent",
+            "label": "report",
+            "name": {
+              "type": "literal",
+              "text": "report",
+              "patterns": [
+                "report"
+              ]
+            },
+            "callee": "ctx.agent",
+            "span": {
+              "file": "src/workflows/durable/workflows/repo-health.ts",
+              "line": 38,
+              "column": 24,
+              "endLine": 43,
+              "endColumn": 5
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n3",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/repo-health.ts",
+              "line": 44,
+              "column": 7,
+              "endLine": 44,
+              "endColumn": 22
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n4",
+            "type": "return",
+            "label": "return",
+            "span": {
+              "file": "src/workflows/durable/workflows/repo-health.ts",
+              "line": 61,
+              "column": 17,
+              "endLine": 61,
+              "endColumn": 25
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": "n1",
+            "to": "n2",
+            "kind": "next"
+          },
+          {
+            "from": "n2",
+            "to": "n3",
+            "kind": "next"
+          },
+          {
+            "from": "n3",
+            "to": "n4",
+            "kind": "branch",
+            "label": "!report.success"
+          },
+          {
+            "from": "n3",
+            "to": "n4",
+            "kind": "branch",
+            "label": "report.success"
+          }
+        ],
+        "subgraphs": [
+          {
+            "id": "s1",
+            "kind": "call",
+            "label": "run()",
+            "span": {
+              "file": "src/workflows/durable/workflows/repo-health.ts",
+              "line": 61,
+              "column": 17,
+              "endLine": 61,
+              "endColumn": 25
+            },
+            "definition": {
+              "file": "src/workflows/durable/workflows/repo-health.ts",
+              "line": 37,
+              "column": 1,
+              "endLine": 46,
+              "endColumn": 2
+            }
+          }
+        ]
+      },
+      "stats": {
+        "nodes": 4,
+        "edges": 4,
+        "steps": 1,
+        "opaque": 0,
+        "opaqueNames": 0
+      }
+    }
+  ],
+  "diagnostics": []
+}

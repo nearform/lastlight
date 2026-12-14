@@ -103,7 +103,8 @@ describe("e2e: durable workflow (gate, restart, workspace deleted while parked)"
     rmSync(workspace, { recursive: true, force: true });
 
     const res = await h.admin.respond(approval!.id, "approved");
-    expect(res).toMatchObject({ status: "approved", resume: "queued" });
+    // Re-queued and admitted before the answer (a free slot): resumed.
+    expect(res).toMatchObject({ status: "approved", resume: "resumed" });
 
     const done = await h.waitForRun(
       (runs) => runs.find((r) => r.id === parked.id && (r.status === "succeeded" || r.status === "failed")),

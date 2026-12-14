@@ -343,7 +343,7 @@ subset of config *for runs against that repo only*. It is the fourth layer above
 ```
 .lastlight/
 ├── lastlight.yml              # the config override
-├── workflows/prompts/*.md     # prompt overrides — a repo may NOT contribute workflow YAML
+├── workflows/prompts/*.md     # prompt overrides — a repo may NOT contribute workflow YAML or workflows/scripts/
 ├── skills/<name>/SKILL.md     # skill overrides
 └── agent-context/*.md         # ADDITIVE ONLY — may not shadow a built-in/overlay file by basename
 ```
@@ -1090,7 +1090,7 @@ file/default location.
 | `DATABASE_POOL_MAX` | Postgres pool ceiling (`database.poolMax`) | `10` |
 | `LASTLIGHT_SESSIONS_DIR` | JSONL session envelopes (dashboard reads here) | `$STATE_DIR/agent-sessions` |
 | `BUILD_ASSETS_DIR` | server-mode build-asset store root | `$STATE_DIR/build-assets` |
-| `LASTLIGHT_OVERLAY_DIR` | deployment overlay root — `config.yaml` + asset overrides (`workflows/`, `workflows/prompts/`, `skills/`, `agent-context/`) + `secrets/`. Boot fails loudly if it's set but missing or unpopulated. | unset (no overlay) |
+| `LASTLIGHT_OVERLAY_DIR` | deployment overlay root — `config.yaml` + asset overrides (`workflows/`, `workflows/prompts/`, `workflows/scripts/` (durable ports' shell scripts), `skills/`, `agent-context/`) + `secrets/`. Boot fails loudly if it's set but missing or unpopulated. | unset (no overlay) |
 | `WEBHOOK_PORT` / `PORT` | webhook listener port | `8644` |
 
 **Which one wins.** The state DB target resolves first-hit-wins:

@@ -77,6 +77,13 @@ export interface EnqueueRequest {
   optionLayers?: readonly unknown[];
   /** Extra row context (dashboard display: issue title, sender, …). */
   context?: Record<string, unknown>;
+  /**
+   * Runs once the row exists and before admission is kicked, so whatever it
+   * binds to the row (pr-review's `last-light/review` check) is there before
+   * any execution or terminal transition can read it. A failure is logged;
+   * the run is queued regardless.
+   */
+  afterCreate?: (runId: string) => Promise<void>;
 }
 
 /** Re-checks after an execution ends, waiting for the engine to record its outcome. */
@@ -99,6 +106,34 @@ export class DurableBridge {
    * a gate's "review & decide", a retired-version notice. Unset: nowhere.
    */
   post: RunPoster = async () => {};
+  /**
+   * Posts the chat closing line (`*<workflow>* completed.`) the way the
+   * dispatcher's `envelope.reply` does for a YAML run (`durableReplyPoster` in
+   * production: the Slack thread, a `chat` feedback anchor on the thread's
+   * session). Unset: {@link post}.
+   */
+  replyPost?: RunPoster;
+  /**
+   * A gate that holds a checklist step (`ApprovalRequest.step`): marks the
+   * step `awaiting` and posts the message beside the run's checklist, as the
+   * YAML loop's reply gate does (`checklist.ts` through `boot.ts`). Unset: the
+   * message goes to {@link post}.
+   */
+  postGate?: (run: WorkflowRun, step: string, message: string, kind: "approve" | "reply") => Promise<void>;
+  /**
+   * The run's first admission, before its engine run starts: seeds its
+   * checklist (`checklist.ts`). A failure is logged, never blocks the start.
+   */
+  onStart: (run: WorkflowRun) => Promise<void> = async () => {};
+  /**
+   * The run's row just finished: fails its checklist's running step and sends
+   * the completion ping (`checklist.ts`), BEFORE the chat closing line below.
+   */
+  onFinish: (
+    run: WorkflowRun,
+    status: "succeeded" | "failed" | "cancelled",
+    outcome: WorkflowOutcome | null | undefined,
+  ) => Promise<void> = async () => {};
 
   constructor(
     private readonly db: StateDb,
@@ -157,6 +192,11 @@ export class DurableBridge {
       startedAt: new Date().toISOString(),
       engine: DURABLE_ENGINE,
     } as Parameters<StateDb["runs"]["createRun"]>[0]);
+    if (req.afterCreate) {
+      await req.afterCreate(req.id).catch((err: unknown) =>
+        this.log.warn("durable run afterCreate hook failed", { runId: req.id, workflow: req.workflow, err }),
+      );
+    }
     this.track(this.kick());
   }
 
@@ -168,6 +208,9 @@ export class DurableBridge {
     if (!run.durableRunId) {
       const stored = (run.context as { durable?: StoredInput } | undefined)?.durable;
       if (!stored) throw new Error(`durable run ${run.id} has no stored input`);
+      await this.onStart(run).catch((err: unknown) =>
+        this.log.warn("durable run start hook failed", { runId: run.id, err }),
+      );
       const { engineRunId } = await this.runtime.start(run.workflowName, {
         runId: run.id,
         vars: stored.vars,
@@ -223,9 +266,35 @@ export class DurableBridge {
         ? (status === "completed" ? outcome?.summary : undefined) ??
           ((error as { message?: string } | null)?.message || (typeof error === "string" ? error : "durable run failed"))
         : undefined;
-    await this.db.runs.finishRun(runId, rowStatus, message ? { error: message } : {});
+    // The YAML `on_success.set_phase` marker, in the same transaction as the flip.
+    const terminalMarker =
+      rowStatus === "succeeded" && outcome?.terminalPhase
+        ? { phase: outcome.terminalPhase, ...(outcome.prNumber ? { summary: `PR #${outcome.prNumber}` } : {}) }
+        : undefined;
+    await this.db.runs.finishRun(runId, rowStatus, message ? { error: message } : terminalMarker ? { terminalMarker } : {});
     const run = await this.db.runs.getRun(runId);
     recordWorkflowRunEnd({ "workflow.name": run?.workflowName, "workflow.engine": DURABLE_ENGINE, status: rowStatus });
+    // A run started from a chat message gets the dispatcher's closing line, as
+    // a YAML one does from `handleMessageDispatch` (a durable dispatch returns
+    // `queued`, so the dispatcher never posts it). After the finish hook, as
+    // the YAML run's checklist ping precedes the dispatcher's line.
+    if (run) {
+      const replyOnFinish =
+        rowStatus !== "cancelled" && (run.context as { replyOnFinish?: unknown } | undefined)?.replyOnFinish === true;
+      this.track(
+        (async () => {
+          await this.onFinish(run, rowStatus, outcome).catch((err: unknown) =>
+            this.log.warn("durable run finish hook failed", { runId, err }),
+          );
+          if (!replyOnFinish) return;
+          const line =
+            rowStatus === "succeeded"
+              ? `*${run.workflowName}* completed.`
+              : `*${run.workflowName}* failed${message ? `: ${message}` : ""}.`;
+          await (this.replyPost ?? this.post)(run, line);
+        })(),
+      );
+    }
     this.track(this.kick());
   }
 
@@ -322,8 +391,18 @@ export class DurableBridge {
 
   // ── Decisions (the GitHub / Slack / dashboard responders call these) ───────
 
-  /** Record an approve/reject decision and re-queue the parked run with it. */
-  async decide(approvalId: string, approved: boolean, responder: string, reason?: string): Promise<{ requeued: boolean }> {
+  /**
+   * Record an approve/reject decision and re-queue the parked run with it.
+   * A re-queued run is offered to admission before this returns, so
+   * `resumed` says whether it got a slot at once (the YAML resume's
+   * `resumed` vs `queued`, which the responders' replies tell apart).
+   */
+  async decide(
+    approvalId: string,
+    approved: boolean,
+    responder: string,
+    reason?: string,
+  ): Promise<{ requeued: boolean; resumed?: boolean }> {
     const approval = await this.db.approvals.getById(approvalId);
     if (!approval) throw new Error(`approval ${approvalId} not found`);
     const decision: ApprovalDecision = { approved, by: responder, ...(reason ? { reason } : {}) };
@@ -331,15 +410,18 @@ export class DurableBridge {
       reason,
       wake: { signal: approvalSignal(approval.workflowRunId, approval.gate), data: decision },
     });
-    if (requeued) this.track(this.kick());
-    return { requeued };
+    if (!requeued) return { requeued };
+    const kick = this.kick();
+    this.track(kick);
+    await kick.catch(() => {});
+    return { requeued, resumed: (await this.db.runs.getRun(approval.workflowRunId))?.status === "running" };
   }
 
   /** Record a reply-gate reply and re-queue the parked run with it. */
   async reply(approvalId: string, text: string, responder: string): Promise<{ requeued: boolean }> {
     const approval = await this.db.approvals.getById(approvalId);
     if (!approval) throw new Error(`approval ${approvalId} not found`);
-    const decision: ApprovalDecision = { approved: true, reply: text, by: responder };
+    const decision: ApprovalDecision = { approved: true, reply: text, by: responder, at: new Date().toISOString() };
     const { requeued } = await this.db.runs.resolveReplyGateAndRequeue(approval.workflowRunId, approvalId, text, responder, {
       wake: { signal: approvalSignal(approval.workflowRunId, approval.gate), data: decision },
     });
@@ -395,11 +477,21 @@ export class DurableBridge {
       },
       { phase: "waiting_approval", summary: req.summary },
     );
-    const run = req.message ? await this.db.runs.getRun(req.runId) : null;
-    if (req.message && run) {
-      await this.post(run, req.message(approvalId)).catch((err: unknown) =>
-        this.log.warn("could not post the approval message", { runId: req.runId, gate: req.gate, err }),
-      );
+    const step = req.step;
+    if (step && this.postGate) {
+      const run = await this.db.runs.getRun(req.runId);
+      if (run) {
+        await this.postGate(run, step, req.message ? req.message(approvalId) : "", req.kind).catch((err: unknown) =>
+          this.log.warn("could not post the approval message", { runId: req.runId, gate: req.gate, err }),
+        );
+      }
+    } else {
+      const run = req.message ? await this.db.runs.getRun(req.runId) : null;
+      if (req.message && run) {
+        await this.post(run, req.message(approvalId)).catch((err: unknown) =>
+          this.log.warn("could not post the approval message", { runId: req.runId, gate: req.gate, err }),
+        );
+      }
     }
     this.track(this.kick());
     return { approvalId };
@@ -424,6 +516,7 @@ export class DurableBridge {
       ...(decided.kind === "reply" && decided.response ? { reply: decided.response } : {}),
       ...(decided.status === "rejected" && decided.response ? { reason: decided.response } : {}),
       ...(decided.respondedBy ? { by: decided.respondedBy } : {}),
+      ...(decided.respondedAt ? { at: decided.respondedAt } : {}),
     };
   }
 }

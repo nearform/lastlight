@@ -154,7 +154,7 @@ describe("executionsProjection", () => {
   const result: ExecutionResult = { success: true, output: "", turns: 1, durationMs: 1 };
 
   /** A store that records calls; `getRun` resolves a binding. */
-  function recordingStore(opts: { failStart?: boolean } = {}) {
+  function recordingStore(opts: { failStart?: boolean; verbose?: boolean } = {}) {
     const calls: string[] = [];
     const store = {
       runs: {
@@ -168,7 +168,9 @@ describe("executionsProjection", () => {
           calls.push(`start:${row.skill}`);
         },
         recordSessionId: async (_id: string, sid: string) => void calls.push(`session:${sid}`),
-        recordFinish: async () => void calls.push("finish"),
+        recordFinish: async (_id: string, f: { success: boolean; stopReason?: string }) =>
+          void calls.push(opts.verbose ? `finish:${f.success}:${f.stopReason}` : "finish"),
+        recordOutputText: async (_id: string, text: string) => void calls.push(`output:${text}`),
       },
     };
     return { store: store as never, calls };
@@ -208,5 +210,27 @@ describe("executionsProjection", () => {
     });
     await expect(port.runAgent("x", { telemetry: { phaseName: "a" } }, {})).rejects.toThrow("boom");
     expect(calls).toEqual(["start:w:a", "finish", "phase:a"]);
+  });
+
+  it("a condition check (`conditionCheck`) is the YAML `_check` row: it RAN, the verdict as stop reason, the command and output recorded, no phase entry", async () => {
+    const { store, calls } = recordingStore({ verbose: true });
+    const p = executionsProjection({ store, runId: "wr-1", workflowName: "pr-fix", log: noopLog });
+    const red = { success: false, output: "1 failing", turns: 0, durationMs: 3, stopReason: "error_exit_1" };
+    const port = p.port({ runAgent: async () => result, runCommand: async () => red });
+    const config = { telemetry: { phaseName: "fix_iter_1_check", conditionCheck: true } };
+    await expect(port.runCommand({ kind: "bash", command: "bash gate.sh" }, config, {})).resolves.toBe(red);
+    const green = executionsProjection({ store, runId: "wr-1", workflowName: "pr-fix", log: noopLog }).port({
+      runAgent: async () => result,
+      runCommand: async () => ({ ...red, success: true, output: "ok" }),
+    });
+    await green.runCommand({ kind: "bash", command: "bash gate.sh" }, { telemetry: { phaseName: "fix_iter_2_check", conditionCheck: true } }, {});
+    expect(calls).toEqual([
+      "start:pr-fix:fix_iter_1_check",
+      "finish:true:condition_not_met",
+      "output:$ bash gate.sh\n\n1 failing",
+      "start:pr-fix:fix_iter_2_check",
+      "finish:true:condition_met",
+      "output:$ bash gate.sh\n\nok",
+    ]);
   });
 });

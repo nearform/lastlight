@@ -1,0 +1,67 @@
+{
+  "scenario": "slack-answer",
+  "runs": [
+    {
+      "workflow": "answer",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "answer:answer",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "phase_0",
+          "success": true
+        },
+        {
+          "phase": "answer",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [],
+  "slack": [
+    {
+      "thread": "thread 1",
+      "messages": [
+        {
+          "from": "user:alice",
+          "text": "<@U0BOT> how does routing compare to Eve in acme/widgets?",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "Starting *answer*... I'll report back when it's done.\n<http://127.0.0.1/admin/?run=<id>&tab=runs&wf=answer|Live progress>",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "Researching and drafting an answer...",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "Routing is deterministic code (`src/engine/router.ts`); only intent classification calls a model.",
+          "edited": false
+        },
+        {
+          "from": "bot",
+          "text": "*answer* completed.",
+          "edited": false
+        }
+      ],
+      "conversation": [
+        "user: how does routing compare to Eve in acme/widgets?",
+        "assistant: Starting *answer*... I'll report back when it's done.\n<http://127.0.0.1/admin/?run=<id>&tab=runs&wf=answer|Live progress>",
+        "assistant: Researching and drafting an answer...",
+        "assistant: Routing is deterministic code (`src/engine/router.ts`); only intent classification calls a model.",
+        "assistant: *answer* completed."
+      ]
+    }
+  ]
+}

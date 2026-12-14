@@ -67,6 +67,8 @@
     "db:generate:pg": "drizzle-kit generate --config drizzle-pg.config.ts",
     "lint:promises": "node scripts/lint-floating-promises.mjs . ../../packages/workflow-engine ../../packages/shared",
     "lint:durable": "node scripts/lint-durable-workflows.mjs . ../../packages/workflow-engine",
+    "graphs": "tsx scripts/workflow-graphs.ts generate",
+    "graphs:check": "tsx scripts/workflow-graphs.ts check",
     "typecheck": "tsc --noEmit && pnpm run typecheck:test && pnpm run lint:boundaries && pnpm run lint:promises && pnpm run lint:durable"
   },
   "dependencies": {
@@ -116,6 +118,7 @@
     "@types/pg": "^8.23.1",
     "concurrently": "^10.1.0",
     "drizzle-kit": "^0.31.11",
+    "openworkflow-graph": "0.2.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

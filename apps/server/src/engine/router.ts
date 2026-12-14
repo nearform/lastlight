@@ -1084,11 +1084,20 @@ export async function routeEvent(
             context: { sender: envelope.sender, source: envelope.source },
           };
 
+        // The thread is the only thing a text `approve` / `reject` names: the
+        // dispatcher finds the gate of the run reporting to it.
         case "approve":
           return {
             action: "handler",
             handler: slack.approve || "approval-response",
-            context: { sender: envelope.sender, decision: "approved", source: envelope.source },
+            context: {
+              sender: envelope.sender,
+              decision: "approved",
+              source: envelope.source,
+              triggerId: slackTriggerId,
+              channelId,
+              threadId,
+            },
           };
 
         case "reject":
@@ -1100,6 +1109,9 @@ export async function routeEvent(
               decision: "rejected",
               reason: classifiedReason,
               source: envelope.source,
+              triggerId: slackTriggerId,
+              channelId,
+              threadId,
             },
           };
 
@@ -1132,6 +1144,12 @@ export async function routeEvent(
               sender: envelope.sender,
               commentBody: slackText,
               source: envelope.source,
+              // The thread is the requester (#501 §10): the run is keyed on
+              // the issue (no `slack:` trigger id), and the thread gets the
+              // checklist and the approval note with its buttons
+              // (`notify/transport-for.ts`).
+              channelId,
+              threadId,
             },
           };
         }

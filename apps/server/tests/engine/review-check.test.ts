@@ -159,6 +159,43 @@ describe("openAndBindReviewCheck + bindQueuedReviewCheck — creation and persis
     );
   });
 
+  it("concludes the check itself when the run FINISHED while the check was being created", async () => {
+    // Admission can promote a queued row while the create call is in flight,
+    // and a run that fails at once reaches its terminal transition before the
+    // ref is bound: the terminal observer saw no check, so nothing else would
+    // ever conclude it (Last Light's review on #558).
+    const db = fakeDb();
+    const run = makeRun({ status: "queued" });
+    db.rows.set(run.id, run);
+    const github = fakeGithub({
+      createCheckRun: vi.fn(async () => {
+        db.rows.get(run.id)!.status = "failed";
+        return 4242;
+      }),
+    });
+
+    await openAndBindReviewCheck(db, run.id, { owner: "cliftonc", repo: "lastlight", headSha: "sha-1" }, { github });
+
+    expect(github.updateCheckRun).toHaveBeenCalledWith(
+      "cliftonc",
+      "lastlight",
+      4242,
+      expect.objectContaining({ status: "completed", conclusion: "neutral" }),
+    );
+    // Concluded once, and the ref cleared, so a late terminal notice is a no-op.
+    expect(readReviewCheck(db.rows.get(run.id)!)).toBeNull();
+  });
+
+  it("leaves the check open for a run still in flight once it is bound", async () => {
+    const db = fakeDb();
+    const run = makeRun({ status: "queued" });
+    db.rows.set(run.id, run);
+    const github = fakeGithub();
+    await openAndBindReviewCheck(db, run.id, { owner: "cliftonc", repo: "lastlight", headSha: "sha-1" }, { github });
+    expect(github.updateCheckRun).not.toHaveBeenCalled();
+    expect(readReviewCheck(db.rows.get(run.id)!)).toMatchObject({ checkRunId: 4242 });
+  });
+
   it("binds a QUEUED run's check — the path that used to strand one on every capped review", async () => {
     // `runSimpleWorkflow` returns `{ queued: true }` BEFORE it invokes
     // `onRunStart`, and admission promotes the run through `resumeSimpleRun`,

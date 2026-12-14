@@ -21,6 +21,10 @@
  *  - **Agent models** → agentic-pi's test-only scripted provider: every
  *    `models.*` key maps to `scripted/<key>` and the test registers the turns
  *    with `registerScript` from `agentic-pi/testing`.
+ *  - **Slack Web API** (opt-in, `slack: true`) → `FakeSlack` (`./fake-slack.ts`),
+ *    through `startServer`'s `testing.slackApiUrl` seam. The connector runs in
+ *    webhook mode: inbound events and button clicks are signed with the test
+ *    signing secret and POSTed to the real `/webhooks/slack` routes.
  *  - **The cheap LLM helpers** (classifier / screener, `engine/llm.ts`) → a
  *    loopback OpenAI-compatible endpoint, declared as an ordinary `providers:`
  *    entry — the deployment seam for a self-hosted gateway, nothing test-only.
@@ -47,7 +51,10 @@ import {
 import { startServer, type ServerHandle } from "#src/server.js";
 import type { StateDb, WorkflowRun } from "#src/state/db.js";
 import { resetRuntimeConfigForTests } from "#src/config/config.js";
+import { resetRepoConfigForTests } from "#src/config/repo-config.js";
+import { SessionManager } from "#src/connectors/messaging/session-manager.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
+import { startFakeSlack, type FakeSlack, type FakeSlackOptions, type SlackThreadTranscript } from "./fake-slack.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const HISTORIES_DIR = join(HERE, "histories");
@@ -55,6 +62,7 @@ export const HISTORIES_DIR = join(HERE, "histories");
 export const WEBHOOK_SECRET = "e2e-webhook-secret";
 export const ADMIN_PASSWORD = "e2e-admin-password";
 export const BOT_NAME = "last-light";
+export const SLACK_SIGNING_SECRET = "e2e-slack-signing-secret";
 
 /** One chat-completions request the helper-LLM fake served. */
 export interface HelperLlmCall {
@@ -97,6 +105,13 @@ export interface HarnessOptions {
   durableWorkflows?: readonly WorkflowDefinition[];
   /** Extra overlay files (e.g. `workflows/prompts/x.md`), relative to the overlay root. */
   overlayFiles?: Record<string, string>;
+  /**
+   * Boot the Slack connector (webhook mode) against a FakeSlack. Off by
+   * default, so a GitHub-only scenario's server and history are untouched.
+   */
+  slack?: boolean | FakeSlackOptions;
+  /** Extra process env for the server (and so the `--sandbox none` agent); keys must be in `ENV_KEYS`. */
+  env?: Record<string, string>;
 }
 
 export interface TraceRun {
@@ -120,6 +135,8 @@ export interface History {
   runs: TraceRun[];
   /** Mutating GitHub calls, in order (method + path, ids normalised). */
   github: string[];
+  /** The Slack threads, normalised (`FakeSlack.transcript`); only on a `slack: true` harness. */
+  slack?: SlackThreadTranscript[];
 }
 
 export interface Harness {
@@ -129,7 +146,20 @@ export interface Harness {
   /** `owner/repo`. */
   fullName: string;
   github: FakeGitHub;
+  /** The FakeSlack (`slack: true` only). */
+  slack?: FakeSlack;
+  /** Sign and POST a Slack Events API `event` (from `slack.userMessage`) to `/webhooks/slack`. */
+  deliverSlackEvent: (event: Record<string, unknown>) => Promise<number>;
+  /** Sign and POST an interactivity payload (from `slack.clickPayload`) to `/webhooks/slack/interactions`. */
+  deliverSlackInteraction: (payload: Record<string, unknown>) => Promise<number>;
   helperLlmCalls: HelperLlmCall[];
+  /**
+   * Every PR dispatch gate decision, in order (`testing.onPrDispatch`). A
+   * dropped dispatch writes nothing, so this is how a test waits for one.
+   */
+  prDispatches: Array<{ workflowName: string; decision: "run" | "skip" }>;
+  /** Every build (stage) gate decision, in order (`testing.onIssueGate`). */
+  issueGates: Array<{ decision: "dispatch" | "skip"; reason?: string }>;
   /** The live server (replaced by {@link Harness.restartServer}). */
   readonly server: ServerHandle;
   readonly db: StateDb;
@@ -151,7 +181,7 @@ export interface Harness {
   mainSha: () => string;
   deliverWebhook: (event: string, payload: Record<string, unknown>) => Promise<{ status: number; body: unknown }>;
   /** Close the server and boot a fresh one on the same state dir + DB — exercises boot recovery. */
-  restartServer: () => Promise<void>;
+  restartServer: (opts?: { config?: Record<string, unknown> }) => Promise<void>;
   admin: AdminClient;
   /** Poll the DB until `pick` returns a run, or throw after `timeoutMs`. */
   waitForRun: (
@@ -175,6 +205,28 @@ export interface AdminClient {
     decision: "approved" | "rejected",
     reason?: string,
   ) => Promise<{ status: string; resume?: string }>;
+}
+
+/**
+ * A fan-out's lane rows (`<phase>_branch_<id>`, no `_retry`/`_check`/`_regate`
+ * suffix) start together, so which one's row lands first is scheduling, not
+ * behaviour. Each consecutive run of them is written in skill order, so a
+ * history file does not change from one run to the next.
+ */
+const LANE_ROW = /_branch_[^_]+$/;
+function lanesInOrder<T extends { skill: string }>(rows: T[]): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < rows.length; ) {
+    if (!LANE_ROW.test(rows[i]!.skill)) {
+      out.push(rows[i++]!);
+      continue;
+    }
+    let j = i;
+    while (j < rows.length && LANE_ROW.test(rows[j]!.skill)) j++;
+    out.push(...rows.slice(i, j).sort((a, b) => a.skill.localeCompare(b.skill)));
+    i = j;
+  }
+  return out;
 }
 
 const ENV_KEYS = [
@@ -203,6 +255,14 @@ const ENV_KEYS = [
   "PORT",
   "PUBLIC_URL",
   "SLACK_BOT_TOKEN",
+  "SLACK_SIGNING_SECRET",
+  "SLACK_MODE",
+  "SLACK_APP_TOKEN",
+  "SLACK_ALLOWED_USERS",
+  "SLACK_DELIVERY_CHANNEL",
+  "SLACK_HOME_CHANNEL",
+  "CHAT_BATCH_DEBOUNCE_MS",
+  "EXPLORE_DEFAULT_REPO",
   "OPENCODE_MODELS",
   "OPENCODE_MODEL",
   "APPROVAL_GATES",
@@ -249,6 +309,10 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
   const repo = opts.repo ?? "widgets";
   const fullName = `${owner}/${repo}`;
   const root = mkdtempSync(join(tmpdir(), `lastlight-e2e-${opts.scenario}-`));
+  // The repo-config layer cache is process-wide (its TTL entries name an
+  // unpacked tree under a state dir): every harness is a fresh deployment, so
+  // a previous scenario's layer, and its now-deleted tree, must not carry over.
+  resetRepoConfigForTests();
   const savedEnv = new Map<string, string | undefined>(ENV_KEYS.map((k) => [k, process.env[k]]));
 
   // ── git: a bare remote + the URL rewrite every git process will read ────
@@ -300,7 +364,10 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     // `github_publish` builds its commits here, as GitHub does, attributed to the App.
     gitRemote: { dir: remoteDir, author: { name: `${BOT_NAME}[bot]`, email: `${BOT_NAME}[bot]@users.noreply.github.com` } },
   });
+  const slack = opts.slack ? await startFakeSlack(opts.slack === true ? {} : opts.slack) : undefined;
   const helperLlmCalls: HelperLlmCall[] = [];
+  const prDispatches: Harness["prDispatches"] = [];
+  const issueGates: Harness["issueGates"] = [];
   const helper = await startHelperLlm(opts.helperLlm ?? defaultHelperReply, helperLlmCalls);
 
   // ── config: a throwaway App key, an overlay, the env the loader reads ────
@@ -358,6 +425,12 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     E2E_HELPER_LLM_KEY: "e2e",
     PUBLIC_URL: "http://127.0.0.1",
     LASTLIGHT_FACTS_BIN: FACTS_BIN,
+    // Slack in webhook mode against the FakeSlack. The batcher's settle window
+    // off: a message routes the moment it arrives, so nothing waits on a timer.
+    ...(slack
+      ? { SLACK_BOT_TOKEN: "xoxb-e2e", SLACK_SIGNING_SECRET, SLACK_MODE: "webhook", CHAT_BATCH_DEBOUNCE_MS: "0" }
+      : {}),
+    ...(opts.env ?? {}),
   };
   for (const k of ENV_KEYS) if (!(k in env) && !k.startsWith("GIT_")) delete process.env[k];
   Object.assign(process.env, env);
@@ -367,7 +440,13 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     return startServer({
       port: 0,
       hostname: "127.0.0.1",
-      testing: { githubApiBaseUrl: github.url, skipOrphanedSandboxCleanup: true },
+      testing: {
+        githubApiBaseUrl: github.url,
+        skipOrphanedSandboxCleanup: true,
+        onPrDispatch: (e) => prDispatches.push(e),
+        onIssueGate: (e) => issueGates.push(e),
+        ...(slack ? { slackApiUrl: slack.apiUrl } : {}),
+      },
       ...(opts.durableWorkflows ? { durableWorkflows: opts.durableWorkflows } : {}),
     });
   };
@@ -439,6 +518,30 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     return { status: res.status, body: await res.json().catch(() => undefined) };
   };
 
+  const slackPost = async (path: string, body: string, contentType: string): Promise<number> => {
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = `v0=${createHmac("sha256", SLACK_SIGNING_SECRET).update(`v0:${ts}:${body}`).digest("hex")}`;
+    const res = await fetch(`${base()}${path}`, {
+      method: "POST",
+      headers: { "content-type": contentType, "x-slack-request-timestamp": ts, "x-slack-signature": sig },
+      body,
+    });
+    await res.text();
+    return res.status;
+  };
+  const deliverSlackEvent: Harness["deliverSlackEvent"] = (event) =>
+    slackPost(
+      "/webhooks/slack",
+      JSON.stringify({ type: "event_callback", team_id: event.team, event_id: `Ev${randomUUID().slice(0, 8)}`, event }),
+      "application/json",
+    );
+  const deliverSlackInteraction: Harness["deliverSlackInteraction"] = (payload) =>
+    slackPost(
+      "/webhooks/slack/interactions",
+      new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+      "application/x-www-form-urlencoded",
+    );
+
   let adminToken: string | undefined;
   const adminFetch = async (path: string, init?: RequestInit): Promise<unknown> => {
     if (!adminToken) {
@@ -497,6 +600,13 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     }
   };
 
+  // A Slack thread's recorded conversation, through the server's own store.
+  const threadConversation = async (channel: string, threadTs: string) => {
+    const sessions = new SessionManager(server.db.client, server.db.dialect);
+    const session = await sessions.findActiveThreadSession("slack", channel, threadTs, { includeStale: true });
+    return session ? (await sessions.getHistory(session.id)).map((m) => ({ role: m.role, content: m.content })) : undefined;
+  };
+
   const trace = async (): Promise<History> => {
     const out: TraceRun[] = [];
     for (const run of await runs()) {
@@ -505,9 +615,9 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
       out.push({
         workflow: run.workflowName,
         status: run.status,
-        executions: execs
-          .filter((e) => e.stopReason !== "skipped")
-          .map((e) => ({ skill: e.skill, success: e.success ?? null })),
+        executions: lanesInOrder(
+          execs.filter((e) => e.stopReason !== "skipped").map((e) => ({ skill: e.skill, success: e.success ?? null })),
+        ),
         skipped: execs
           .filter((e) => e.stopReason === "skipped")
           .map((e) => e.skill)
@@ -527,10 +637,15 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
         .filter((c) => !c.path.startsWith("/app/"))
         .filter((c) => !(c.method === "PATCH" && /\/issues\/comments\/\d+$/.test(c.path)))
         .map((c) => `${c.method} ${c.path.replace(/\/\d{3,}(?=\/|$)/g, "/:id")}`),
+      ...(slack ? { slack: await slack.transcript(threadConversation) } : {}),
     };
   };
 
   const recordHistory = async (): Promise<History> => {
+    // A Web API method FakeSlack does not serve is a gap in the fake, never a pass.
+    if (slack?.unknownCalls.length) {
+      throw new Error(`FakeSlack: unserved Web API methods: ${slack.unknownCalls.map((c) => c.method).join(", ")}`);
+    }
     const history = await trace();
     mkdirSync(HISTORIES_DIR, { recursive: true });
     writeFileSync(join(HISTORIES_DIR, `${opts.scenario}.json`), JSON.stringify(history, null, 2) + "\n");
@@ -543,6 +658,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     stopped = true;
     await server.close().catch(() => {});
     await github.close();
+    await slack?.close();
     await new Promise<void>((r) => helper.server.close(() => r()));
     resetRuntimeConfigForTests();
     for (const [k, v] of savedEnv) {
@@ -558,7 +674,12 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     repo,
     fullName,
     github,
+    ...(slack ? { slack } : {}),
+    deliverSlackEvent,
+    deliverSlackInteraction,
     helperLlmCalls,
+    prDispatches,
+    issueGates,
     get server() {
       return server;
     },
@@ -572,8 +693,13 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     diffFiles,
     mainSha,
     deliverWebhook,
-    restartServer: async () => {
+    restartServer: async (o) => {
       await server.close();
+      // A config edit made while the server was down (deep-merged over the
+      // scenario's own overlay), read by the next boot.
+      if (o?.config) {
+        writeFileSync(join(overlayDir, "config.yaml"), toYaml(deepMerge(deepMerge(baseConfig, opts.config ?? {}), o.config)));
+      }
       adminToken = undefined;
       server = await boot();
     },

@@ -76,7 +76,7 @@ A before/after Mermaid diagram is posted as a PR comment **only on a warn or a f
 
 A bump writes a new graph file. The old one records which runs the retired-version sweep will fail, and release notes state how many parked runs that is on each host.
 
-This needs a `diff` function in `openworkflow-graph` (0.2.0).
+This needs a `diff` function in `openworkflow-graph` (0.2.0). **Built 2026-12-14** (`diffWorkflows`, plus `renamedFrom` and `@openworkflow-inline` tags); the gate is `graphs:check` in core. The report goes to the CI job summary rather than a PR comment. See [phase-2-ports.md](phase-2-ports.md), slice 2.
 
 ## 22. A closed kernel, libraries and middleware
 
