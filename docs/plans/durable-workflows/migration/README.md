@@ -70,8 +70,8 @@ Re-check this table at every phase gate. New PRs touching the areas above go int
 | Phase | Status | Notes |
 |---|---|---|
 | 0 | Exit gate met (2026-12-13) | Items 1, 3 (#543), 4 (#544), 5 (#542) and 6 (#546) done. Item 2 posted (openworkflowdev/openworkflow#1088), waiting on the maintainer; it may run alongside Phase 1. |
-| 1 | In progress (started 2026-12-13) | PR 0 (storage foundation) merged as #547. PR 1 (schema and store) merged as #550; #497 and #502 then rebased onto it and merged. PR 2 (durable API) merged as #549. PR 3 (runtime in core) lands in slices (table and handoff in `phase-1-foundation.md`): slice 1, the OpenWorkflow engine adapter, merged as #554; slices 2a (abort signal), 2b (runtime and services) 3a (redaction and the blob codec) 3b (the executions projection), 3c (the checkpoint format), 3d (checkpoint wiring) and 3e (spans, cost) are built on stacked local branches, not yet pushed, which completes slice 3; slice 4 (the run lifecycle: bridge, sweeps and recovery, events, notify, park-point checkpoints) is built too, and so is slice 5 (the proof: boot wiring behind `durable.enabled`, the workspace-deleted-while-parked e2e, kill -9 reclaim, lease and two-worker park/wake, the credential canary). PR 3 (slices 2a–5 plus every remaining spike scenario as a real test) is open as #555, which meets the phase exit gate. |
-| 2 | Not started | |
+| 1 | Done (2026-12-14) | PR 0 (storage foundation) #547, PR 1 (schema and store) #550, PR 2 (durable API) #549, PR 3 (runtime in core) slice 1 #554 and slices 2a–5 plus every Spike A–E scenario as a real test #555. The runtime is in core and dormant behind `durable.enabled` (default off), with no durable workflows registered. Build log and decisions in `phase-1-foundation.md`. |
+| 2 | Next | Start with issue-triage; read "Carried over from Phase 1" and "Starting a session" in `phase-2-ports.md` first. |
 | 3 | Not started | |
 | 4 | Not started | |
 | 5 | Not started | |
