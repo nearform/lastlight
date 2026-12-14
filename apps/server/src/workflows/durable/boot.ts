@@ -52,6 +52,8 @@ export interface DurableBoot {
   responder: DurableResponder;
   /** Whether `name` is a registered durable workflow (dispatch routes it to `enqueue`). */
   handles(name: string): boolean;
+  /** The registered definition of `name`, if any. */
+  definition(name: string): WorkflowDefinition | undefined;
   enqueue(req: EnqueueRequest): Promise<void>;
   setAdmitNext(fn: () => Promise<void>): void;
   start(): Promise<void>;
@@ -142,6 +144,7 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
       reply: (id, text, responder) => bridge.reply(id, text, responder),
     },
     handles: (name) => !!runtime.definition(name),
+    definition: (name) => runtime.definition(name),
     enqueue: (req) => bridge.enqueue(req),
     setAdmitNext: (fn) => {
       bridge.kick = fn;

@@ -7,12 +7,8 @@ import { loadConfig, resolveModel, resolveVariant, resolveGithubAuth } from "./c
 import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./storage/blob-config.js";
 import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
 import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager } from "./connectors/index.js";
-import {
-  dispatch,
-  applyPrDispatchGate,
-  prPolicyConfig,
-  type DispatchDeps,
-} from "./engine/dispatcher.js";
+import { dispatch, type DispatchDeps } from "./engine/dispatcher.js";
+import { preparePrDispatch, type PrDispatch, type PrDispatchRequest } from "./engine/pr-dispatch.js";
 import { MessageBatcher } from "./engine/chat/message-batcher.js";
 import { chatSystemSuffix, handleChatMessage, loadAgentContext } from "./engine/chat/chat.js";
 import { configureWorkflowAssets, validateAssets } from "./workflows/loader.js";
@@ -72,14 +68,7 @@ import {
   isPrFixShaped,
   type SimpleWorkflowRequest,
 } from "./workflows/simple.js";
-import {
-  resolvePrState,
-  resolveSpecContext,
-  prScopedWorkflows,
-  type PrState,
-  prStateForRun,
-} from "./engine/pr-state.js";
-import { renderContext, type ReviewTriggerOptions } from "./engine/pr-decisions.js";
+import { prScopedWorkflows } from "./engine/pr-state.js";
 import { applyBuildDispatchGate } from "./engine/build-gate.js";
 import {
   REVIEW_WORKFLOW,
@@ -103,6 +92,7 @@ import { resumeOrphanedWorkflows, resumeSimpleRun, type ResumeOptions } from "./
 import { createAdmissionController, type AdmissionController } from "./workflows/admission.js";
 import { bootDurable, type DurableBoot } from "./workflows/durable/boot.js";
 import { configOptionLayer } from "./workflows/durable/workflows/index.js";
+import { durableTaskId } from "./workflows/durable/git-access.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { EventEnvelope } from "./connectors/types.js";
 import { logger } from "./logging/logger.js";
@@ -111,22 +101,6 @@ import { SessionLog } from "./session-log.js";
 import { logPhaseEnd, logPhaseStart } from "./logging/phase-log.js";
 
 /**
-/**
- * The `review.trigger` ROUTE this dispatch arrived on, off the context key the
- * cron fan-out sets (`_reviewRoute`).
- *
- * The webhook path sets it in the dispatcher, where the event type is still in
- * hand; everything reaching `dispatchWorkflow` cold is either the sweep (which
- * says so) or a hand-triggered run, and `attention` is the conservative default
- * — the one value `after-checks` refuses.
- */
-function reviewRouteFromContext(
-  context: Record<string, unknown>,
-): NonNullable<ReviewTriggerOptions["route"]> {
-  const raw = context._reviewRoute;
-  return raw === "sweep" || raw === "checks-settled" || raw === "attention" ? raw : "attention";
-}
-
 /**
  * Pre-flight validation — checks that config is sane before starting any
  * services. Exits with code 78 (EX_CONFIG) on configuration errors so
@@ -201,6 +175,11 @@ export interface StartServerOptions {
      * test process must never reap a developer's live local sandboxes.
      */
     skipOrphanedSandboxCleanup?: boolean;
+    /**
+     * Called once per `dispatchWorkflow` after the PR dispatch gate decided. A
+     * dropped dispatch writes nothing, so this is how a test knows it ran.
+     */
+    onPrDispatch?: (e: { workflowName: string; decision: "run" | "skip" }) => void;
   };
 }
 
@@ -562,6 +541,18 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   let durable: DurableBoot | undefined;
 
   /**
+   * Gate, project and place a dispatch against a PR (`engine/pr-dispatch.ts`),
+   * for both engines' branches of `dispatchWorkflow` below.
+   */
+  const prDispatchFor = async (
+    req: PrDispatchRequest,
+  ): Promise<PrDispatch> => {
+    const result = await preparePrDispatch(req, { db, github, botLogin: config.botLogin, botName: config.botName });
+    testing.onPrDispatch?.({ workflowName: req.workflowName, decision: result.decision });
+    return result;
+  };
+
+  /**
    * Dispatch a workflow by name. Used by webhook events, cron jobs, and the
    * /api/run endpoint. Every dispatch creates a workflow_run row visible in
    * the dashboard, regardless of whether it's a single-phase workflow (like
@@ -635,33 +626,58 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // starts it. Only reachable with `durable.enabled` AND a definition of this
     // name registered, so every YAML workflow keeps the path below.
     //
-    // It crosses the repo config layer exactly as the YAML path below does
-    // (the refusal, then the effective models/variants), but reads that layer
-    // ONCE, here, into the run's frozen options (decision 20). Not yet: the PR
-    // gate and the build gate — no PR-scoped or stage-dispatched port exists
-    // yet; each lands with the first port that needs it.
-    if (durable?.handles(workflowName)) {
+    // It crosses the repo config layer and the PR-scoped dispatch gate exactly
+    // as the YAML path below does (the refusal, then the run lock / dedup /
+    // escalation through `preparePrDispatch`, shared with the YAML path), and reads both ONCE,
+    // here, into the run's frozen input (decision 20): the effective
+    // models/variants as an option layer, the PR snapshot's projection and
+    // checkout as vars.
+    // Not yet: the build gate — no stage-dispatched port exists yet; it lands
+    // with `build`.
+    const durableDef = durable?.definition(workflowName);
+    if (durable && durableDef) {
       const { repoConfig, refusal } = await resolveRepoRunConfig(workflowName, context, { client: github });
       if (refusal) {
         const msg = `dispatchWorkflow(${workflowName}): refusing repo-disabled workflow: ${refusal}`;
         log.warn(msg, { workflowName, refusal });
         return { success: false, error: msg };
       }
+      // The lock's span is still `prScopedWorkflows()` (the YAML's `pr_scoped`);
+      // a port declares the same on its policy, pinned by its parity test.
+      const prDispatch = await prDispatchFor({
+        workflowName,
+        context,
+        repoConfig,
+        owner,
+        repo,
+        policy: {
+          prScoped: prScopedWorkflows().has(workflowName) || durableDef.policy.prScoped === true,
+          prFixShaped: durableDef.policy.prFixShaped === true,
+          prepopulatePrHeadRef: durableDef.policy.prepopulatePrHeadRef === true,
+        },
+      });
+      if (prDispatch.decision === "skip") return { success: true };
+      const { projection: prProjection, checkout } = prDispatch;
       const configLayer = configOptionLayer(workflowName, {
         models: repoConfig?.models ?? config.models,
         variants: repoConfig?.variants ?? config.variants,
       });
       const issueNumber = typeof context.issueNumber === "number" ? context.issueNumber : undefined;
+      const prNumber = typeof context.prNumber === "number" ? context.prNumber : undefined;
+      // A PR is its own GitHub number: the YAML path keys its row, trigger and
+      // workspace on `issueNumber ?? prNumber`, and the PR run lock and dedup
+      // look runs up by exactly that trigger id (`prTriggerId`).
+      const number = issueNumber ?? prNumber;
       const triggerId =
         slackTriggerId ??
-        (typeof context.triggerId === "string" ? context.triggerId : `${owner}/${repo}${issueNumber ? `#${issueNumber}` : ""}`);
+        (typeof context.triggerId === "string" ? context.triggerId : `${owner}/${repo}${number ? `#${number}` : ""}`);
       const id = randomUUID();
-      // One workspace per run (the YAML engine's per-run taskId shape), named in
-      // the vars the steps read and on the row the cancel route reads.
+      // The workspace key, in the YAML engine's shapes (see `durableTaskId`),
+      // named in the vars the steps read and on the row the cancel route reads.
       const taskId =
         typeof context.taskId === "string"
           ? context.taskId
-          : `${repo || "slack"}-${issueNumber ?? "run"}-${workflowName}-${id.slice(0, 8)}`;
+          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, number, runId: id });
       try {
         await durable.enqueue({
           id,
@@ -669,14 +685,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           triggerId,
           owner: owner || undefined,
           repo: repo || undefined,
-          issueNumber,
+          issueNumber: number,
           // `owner` + BARE `repo`, as a step's git access reads them, plus the
           // template names the YAML path gives the same fields
           // (`SimpleWorkflowRequest`: `issueTitle`, `issueBody`, `issueLabels`),
           // so a port's prompt renders what its YAML prompt rendered.
           vars: JSON.parse(
             JSON.stringify({
-              ...context,
+              // Less the webhook's raw `_prState`: its projection is below.
+              ...Object.fromEntries(Object.entries(context).filter(([k]) => k !== "_prState")),
               owner,
               repo,
               taskId,
@@ -684,6 +701,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
                 typeof context.title === "string" ? context.title : typeof context.issueTitle === "string" ? context.issueTitle : "",
               issueBody: typeof context.body === "string" ? context.body : typeof context.issueBody === "string" ? context.issueBody : "",
               ...(Array.isArray(context.labels) ? { issueLabels: context.labels } : {}),
+              // The dispatch-time PR snapshot, projected as the YAML run's
+              // template context is (`checksState`, `mayMerge`, `prLabels`, …,
+              // plus `prState` and `explicitRequest`): the run reads the PR as
+              // it was when the gate let it through.
+              ...prProjection,
+              // Where the sandbox pre-clones (`durableGitAccess` reads these).
+              ...(checkout.prePopulateBranch ? { prePopulateBranch: checkout.prePopulateBranch } : {}),
+              ...(checkout.headFetchRef ? { headFetchRef: checkout.headFetchRef } : {}),
+              ...(checkout.baseBranch ? { baseBranch: checkout.baseBranch } : {}),
             }),
           ) as Record<string, never>,
           optionLayers: configLayer ? [configLayer] : [],
@@ -700,6 +726,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             // form the YAML row records (`repoConfigRunRecord`): its tree sha
             // is what every execution restores the run's assets from.
             ...(repoConfig ? { repoConfig: repoConfigRunRecord(repoConfig) } : {}),
+            // The snapshot on the row, as the YAML row carries it: the next
+            // dispatch's run lock (`context.headSha`), per-head-SHA dedup and
+            // escalation record (`context.prState`) read it back from here.
+            ...prProjection,
           },
         });
       } catch (err) {
@@ -788,100 +818,29 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       if (gate.gates) context._autonomyGates = gate.gates;
     }
 
-    // ── The PR state machine (09-state-machine.md → S3) ────────────────────
+    // ── The PR dispatch gate (09-state-machine.md → S3) ─────────────────────
     //
-    // One resolved snapshot per dispatch, at the SAME choke point and for the
-    // same reason as the two guards above: webhook, cron, `/api/*` and resume
-    // all funnel through here.
-    //
-    // The webhook route already resolved it — the dispatcher needs
-    // `runInFlight` before it can decide to dispatch at all — and hands it
-    // down on `_prState`, so this costs nothing there. The cron fan-out and
-    // the direct API triggers arrive COLD and resolve here, which is what
-    // finally closes the gap where every nightly `fix-red-dependency-prs` run
-    // carried `branch` + `reason` but an EMPTY `{{ciSection}}`, the repo's
-    // default branch instead of the PR's real base, and no fork guard at all:
-    // the fan-out calls this function directly and never crosses `handlePrFix`.
-    const inheritedPrState =
-      context._prState && typeof context._prState === "object"
-        ? (context._prState as PrState)
-        : null;
-    let prState: PrState | null = inheritedPrState;
-
-    // DID A HUMAN ASK FOR THIS RUN, BY NAME? Resolved once, here, for the same
-    // reason the snapshot above is: every route funnels through this function,
-    // and the two that can answer `true` answer it differently.
-    //
-    // It is NOT part of `PrState` and must not become one. The snapshot is what
-    // is true of the pull request — re-resolvable from GitHub, identical for
-    // every workflow that looks at the PR this minute. This is a property of
-    // one DISPATCH: the same PR, at the same SHA, is explicitly requested on
-    // the comment route and not on the sweep that follows it 30 minutes later.
-    // Putting it on the snapshot would make `renderContext` — a pure function
-    // over `PrState` — vary by how the run was triggered, and would let a
-    // persisted snapshot claim a request that belonged to a different run.
-    //
-    // So it rides the run CONTEXT, projected below beside `prState`, which is
-    // the record of what this dispatch decided rather than of what the PR is.
-    const explicitRequest =
-      // The event/comment route decided already (`dispatcher.ts`) — a
-      // `@bot review`, a Slack ask, a review requested by name.
-      context._explicitRequest === true ||
-      // A direct `/api/run` (the CLI's `lastlight review`, the dashboard) is an
-      // operator asking for a REVIEW by hand, and overrides mode, draft and
-      // dedup exactly as `@bot review` does. Deliberately narrowed to
-      // `pr-review`: the fix family's skips are budgets and live facts rather
-      // than policy, and the human override for those already exists on the
-      // comment path.
-      (workflowName === REVIEW_WORKFLOW && context._triggerType === "api");
-    if (
-      !prState &&
-      prScopedWorkflows().has(workflowName) &&
-      owner &&
-      repo &&
-      typeof context.prNumber === "number"
-    ) {
-      prState = await resolvePrState(owner, repo, context.prNumber, {
-        github,
-        db,
-        botLogin: config.botLogin,
-        botName: config.botName,
-      });
-      // Only the routes that have NOT already decided are gated here. The
-      // dispatcher decides for itself so it can reply to a human whose request
-      // it dropped; deciding twice would double every skip and every log line.
-      // It is the SAME function, reading the SAME repo-clamped config (it is
-      // handed `resolveRepoPolicy`, which is this file's `resolveRepoRunConfig`),
-      // so the two routes cannot answer differently.
-      //
-      // A skip writes NO run row, which is exactly why every gate reachable
-      // from here is a LIVE precondition rather than a prior run's verdict —
-      // a stored verdict read through a path that records nothing freezes, and
-      // the PR is then dead with no label, no comment and no explanation
-      // (09 → D1). The one exception, an ESCALATING skip, records one itself.
-      const disposition = await applyPrDispatchGate(
-        {
-          workflowName,
-          state: prState,
-          policy: prPolicyConfig(repoConfig),
-          // The cron fan-out marks itself `sweep` — the RELEASE MECHANISM for
-          // every PR whose fix chain ended without pushing, and the only route
-          // that reaches an `after-checks` PR no further `check_suite` will ever
-          // fire for.
-          route: reviewRouteFromContext(context),
-          explicitRequest,
-          logPrefix: "[dispatch]",
-        },
-        { db, github, botLogin: config.botLogin, botMention: `@${config.botName}` },
-      );
-      if (disposition.decision === "skip") {
-        // Not an error: the harness correctly determined there is nothing to
-        // do — including a run-lock drop, which the daily crons re-pick up.
-        // Reporting it as a failure would paint a cron tick red and, on the
-        // fan-out, count against `failures`.
-        return { success: true };
-      }
-    }
+    // One resolved snapshot per dispatch, the gate (run lock, per-head-SHA
+    // dedup, escalation) for the routes that have not already decided, the
+    // snapshot's projection and the PR checkout: `engine/pr-dispatch.ts`, the
+    // same call the durable branch above makes. A skip is not an error: the
+    // harness correctly determined there is nothing to do, and reporting it as
+    // a failure would paint a cron tick red and count against a fan-out's
+    // `failures`.
+    const prDispatch = await prDispatchFor({
+      workflowName,
+      context,
+      repoConfig,
+      owner,
+      repo,
+      policy: {
+        prScoped: prScopedWorkflows().has(workflowName),
+        prFixShaped: isPrFixShaped(workflowName),
+        prepopulatePrHeadRef: prepopulatesPrHeadRef(workflowName),
+      },
+    });
+    if (prDispatch.decision === "skip") return { success: true };
+    const { prState, projection: prProjection, checkout } = prDispatch;
 
     // ── The `last-light/review` check (09 → S2) ─────────────────────────────
     //
@@ -981,8 +940,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       triggerId: _triggerId,
       channelId,
       threadId,
-      prePopulateBranch: ctxPrePopulateBranch,
-      branch: ctxBranch,
+      // Plucked so they stay off the template context: `preparePrDispatch`
+      // read them for the checkout.
+      prePopulateBranch: _ctxPrePopulateBranch,
+      branch: _ctxBranch,
       triggeredBy: ctxTriggeredBy,
       triggerActorType: ctxTriggerActorType,
       source: ctxSource,
@@ -1018,139 +979,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     if (typeof channelId === "string") extra.channelId = channelId;
     if (typeof threadId === "string") extra.threadId = threadId;
 
-    // Project the snapshot into the template variables the prompts render, and
-    // persist the WHOLE thing on the run context rather than scattered leaves
-    // (§S3) — so the run detail panel can show the decisions that were actually
-    // taken, with the inputs that produced them, long after the live state has
-    // moved on. One projection at one choke point is what makes the webhook and
-    // cron dispatches of a `pr-fix`-shaped workflow carry identical context.
-    if (prState) {
-      const reviewConfig = repoConfig?.review ?? config.review;
-      // The `spec` axis's two live reads — the issues this PR closes, and its
-      // changed-file list (`docs/plans/deterministic-pr-levers.md` §Decisions,
-      // D7). Gated on
-      // `review.analysis.enabled`, which is operator-only, so a repo can neither
-      // buy itself the extra reads nor opt out of the operator's pipeline.
-      //
-      // HERE rather than inside `resolvePrState` for two reasons: the reads cost
-      // something and nothing but the reviewer consumes them, and locked
-      // decision 8 wants the disabled path to fetch nothing at all so the
-      // projection has nothing to project. Enriching at the choke point covers
-      // every route — including the webhook's, whose snapshot arrives on
-      // `_prState` already resolved and is enriched in place before it is
-      // persisted below.
-      //
-      // Never throws; a failed read degrades the obligation set and says so in
-      // the block rather than failing the dispatch.
-      //
-      // Scoped to `REVIEW_WORKFLOW` — the same constant `review-check.ts` gates
-      // its own check-run projection on — rather than to every PR-scoped
-      // workflow. The reviewer is the only consumer, and the fix family's
-      // prompts are template files that would render none of these variables
-      // while still paying for the reads. The cost of naming the workflow is
-      // that a deployment which remaps `routes.github.pr_opened` to a FORK of
-      // `pr-review` gets the plumbing but no obligations; that is a degradation
-      // the block announces, not a silent one.
-      if (reviewConfig.analysis.enabled && workflowName === REVIEW_WORKFLOW) {
-        await resolveSpecContext(prState, { github });
-      }
-      Object.assign(
-        extra,
-        renderContext(
-          prState,
-          repoConfig?.fix ?? config.fix,
-          repoConfig?.dependencies ?? config.dependencies,
-          reviewConfig,
-        ),
-      );
-      // The review ledger rides only on review rows (issue #429, `prStateForRun`).
-      extra.prState = prStateForRun(prState, workflowName);
-      // Beside the snapshot, and deliberately not inside it (see the resolution
-      // above). Scoped to PR-scoped runs because they are the only ones with a
-      // reader — `post-review`, whose `resolveReviewPost` needs to tell a
-      // maintainer's deliberate re-review from its own re-entry — and because a
-      // `false` on every issue-triage run is noise nobody can act on.
-      extra.explicitRequest = explicitRequest;
-    }
-
-    // For PR-scoped read workflows, resolve the PR head ref and ask the
-    // sandbox to pre-clone the repo at that branch. The agent then enters
-    // a workspace that's already a checkout of the PR's actual code —
-    // saves a redundant clone_repo MCP call inside the session.
-    //
-    // The snapshot's head ref is the authority for every PR-scoped workflow —
-    // one read, already taken. It replaces the second `getPullRequest` the
-    // block below used to issue for the read-only workflows, and it is the
-    // only source the cron fan-out ever had for `dependabot-ci-fix` (via the
-    // discoverer's `branch`, which stays as the fallback for a snapshot whose
-    // PR read failed).
-    let prePopulateBranch: string | undefined =
-      typeof ctxPrePopulateBranch === "string" ? ctxPrePopulateBranch : undefined;
-    if (
-      !prePopulateBranch &&
-      prState?.headRef &&
-      (isPrFixShaped(workflowName) || prepopulatesPrHeadRef(workflowName))
-    ) {
-      prePopulateBranch = prState.headRef;
-      // A fork PR's head branch lives on the fork, not on origin, so cloning
-      // it by name fails and the pre-clone's missing-branch fallback checks out
-      // the DEFAULT branch under the PR's name — every fork review reviewed
-      // `main`. The base repo always carries `refs/pull/<N>/head`.
-      if (prState.isFork && typeof prNumber === "number") {
-        extra.headFetchRef = `refs/pull/${prNumber}/head`;
-      }
-      log.info("Pre-populating workspace", {
-        workflowName,
-        repo: `${owner}/${repo}`,
-        branch: prePopulateBranch,
-        base: prState.baseRef || "?",
-        headFetchRef: extra.headFetchRef ?? null,
-      });
-    }
-    if (!prePopulateBranch && typeof ctxBranch === "string" && ctxBranch && isPrFixShaped(workflowName)) {
-      prePopulateBranch = ctxBranch;
-    }
-    // PR-scoped read workflows that benefit from a workspace pre-checked-out at
-    // the PR's *real* head ref. Each one synthesizes a `lastlight/N-<title-slug>`
-    // branch (see resolveRunBranch) that does NOT exist on the remote, so
-    // prePopulateWorkspace's missing-branch fallback silently clones the
-    // *default* branch — testing/demoing code that lacks the PR's changes
-    // (a false-negative QA, or a before/after demo whose "after" matches
-    // "before"). Resolving the head ref here pins the workspace to the actual
-    // PR code. See the `prepopulate_pr_head_ref` schema key for the why.
-    if (
-      !prePopulateBranch &&
-      prepopulatesPrHeadRef(workflowName) &&
-      typeof prNumber === "number" &&
-      github &&
-      owner &&
-      repo
-    ) {
-      try {
-        const pr = await github.getPullRequest(owner, repo, prNumber);
-        prePopulateBranch = pr.head.ref;
-        // Fork PR — fetch the head by pull ref (see the snapshot path above).
-        // A deleted fork (`head.repo` null) counts as a fork too.
-        if (pr.head.repo?.full_name !== `${owner}/${repo}`) {
-          extra.headFetchRef = `refs/pull/${prNumber}/head`;
-        }
-        // Surface the base ref so a before/after demo can fetch + check out the
-        // baseline (the read-only pre-clone is shallow + single-branch at the
-        // head ref, so `origin/<base>` isn't present until the agent fetches it).
-        if (pr.base?.ref) extra.baseBranch = pr.base.ref;
-        log.info("Pre-populating workspace", {
-          workflowName,
-          repo: `${owner}/${repo}`,
-          headRef: prePopulateBranch,
-          baseRef: pr.base?.ref ?? "?",
-        });
-      } catch (err: unknown) {
-        log.warn("Could not resolve PR head ref; agent will need to clone via MCP", {
-          workflowName,
-          err,
-        });
-      }
-    }
+    // The snapshot's projection (template variables, `prState`, `explicitRequest`)
+    // and where the sandbox pre-clones, both from `preparePrDispatch` above.
+    Object.assign(extra, prProjection);
+    const prePopulateBranch = checkout.prePopulateBranch;
+    if (checkout.headFetchRef) extra.headFetchRef = checkout.headFetchRef;
+    if (checkout.baseBranch) extra.baseBranch = checkout.baseBranch;
 
     // Base branch for scoping. PR-triggered runs set it from the PR's base ref
     // above; build/issue-triggered runs have no PR, so resolve the repo's real

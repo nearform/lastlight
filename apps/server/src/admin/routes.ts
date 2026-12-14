@@ -40,7 +40,7 @@ import {
   loadSkillRaw,
 } from "../workflows/loader.js";
 import { routeEvent, type Route } from "../engine/router.js";
-import { applyPrDispatchGate, prPolicyConfig } from "../engine/dispatcher.js";
+import { applyPrDispatchGate, prPolicyConfig } from "../engine/pr-dispatch.js";
 import { resolvePrState, prTriggerId } from "../engine/pr-state.js";
 import { holdReply, type PrPolicyConfig } from "../engine/pr-decisions.js";
 import { advanceStage } from "../engine/stage-advance.js";

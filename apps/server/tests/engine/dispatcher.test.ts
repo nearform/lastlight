@@ -10,12 +10,8 @@ import { defaultReviewConfig } from '#src/config/config.js';
 import type { Route } from '#src/engine/router.js';
 import type { PrState } from '#src/engine/pr-state.js';
 import { HOLD_LABEL } from '#src/cron/dependabot-discovery.js';
-import {
-  dispatch,
-  applyPrDispatchGate,
-  prPolicyConfig,
-  type DispatchDeps,
-} from '#src/engine/dispatcher.js';
+import { dispatch, type DispatchDeps } from '#src/engine/dispatcher.js';
+import { applyPrDispatchGate, prPolicyConfig } from '#src/engine/pr-dispatch.js';
 
 /** Minimal EventEnvelope for dispatcher tests. */
 function makeEnvelope(overrides: Partial<EventEnvelope> = {}): EventEnvelope {

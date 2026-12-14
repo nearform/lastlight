@@ -204,8 +204,17 @@ src/
                         skill-bundle staging, server-artifact stage/harvest,
                         finalizeFromRunResult, githubAuthEnvFrom).
     dispatcher.ts       Routes classified events to workflow or chat handler,
-                        and gates every PR-scoped dispatch on the snapshot
-                        below (run lock + decision, before any sandbox).
+                        and gates every PR-scoped webhook dispatch on the
+                        snapshot below (run lock + decision, before any
+                        sandbox), replying to the human it dropped.
+    pr-dispatch.ts      Dispatching a run against a PR, for every route and
+                        both engines: `resolveDispatchPrState`, THE gate
+                        (`applyPrDispatchGate`, `prPolicyConfig`), and
+                        `preparePrDispatch` — snapshot (inherited or cold),
+                        gate, the projection a run carries in its input and
+                        on its row, and the checkout the sandbox pre-clones.
+                        `dispatchWorkflow`'s YAML and durable branches both
+                        call it; the PR-side twin of `build-gate.ts`.
     pr-state.ts         The PR state machine: `resolvePrState()` — ONE
                         snapshot per dispatch of everything we know about a
                         PR (live GitHub facts + facts derived from our own

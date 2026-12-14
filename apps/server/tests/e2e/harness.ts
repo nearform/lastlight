@@ -131,6 +131,11 @@ export interface Harness {
   fullName: string;
   github: FakeGitHub;
   helperLlmCalls: HelperLlmCall[];
+  /**
+   * Every PR dispatch gate decision, in order (`testing.onPrDispatch`). A
+   * dropped dispatch writes nothing, so this is how a test waits for one.
+   */
+  prDispatches: Array<{ workflowName: string; decision: "run" | "skip" }>;
   /** The live server (replaced by {@link Harness.restartServer}). */
   readonly server: ServerHandle;
   readonly db: StateDb;
@@ -306,6 +311,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     gitRemote: { dir: remoteDir, author: { name: `${BOT_NAME}[bot]`, email: `${BOT_NAME}[bot]@users.noreply.github.com` } },
   });
   const helperLlmCalls: HelperLlmCall[] = [];
+  const prDispatches: Harness["prDispatches"] = [];
   const helper = await startHelperLlm(opts.helperLlm ?? defaultHelperReply, helperLlmCalls);
 
   // ── config: a throwaway App key, an overlay, the env the loader reads ────
@@ -372,7 +378,11 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     return startServer({
       port: 0,
       hostname: "127.0.0.1",
-      testing: { githubApiBaseUrl: github.url, skipOrphanedSandboxCleanup: true },
+      testing: {
+        githubApiBaseUrl: github.url,
+        skipOrphanedSandboxCleanup: true,
+        onPrDispatch: (e) => prDispatches.push(e),
+      },
       ...(opts.durableWorkflows ? { durableWorkflows: opts.durableWorkflows } : {}),
     });
   };
@@ -564,6 +574,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     fullName,
     github,
     helperLlmCalls,
+    prDispatches,
     get server() {
       return server;
     },

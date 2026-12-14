@@ -1170,8 +1170,9 @@ unbounded full-window retries that cap becomes the only backstop, which is why
 it is a prerequisite rather than an enhancement.
 
 `dispatchWorkflow` runs the same gate for the routes that never cross the
-dispatcher — the cron fan-outs and `/api/run` — and persists the snapshot
-on the run row (see [State](/spec/10-state)). That is what makes a nightly
+dispatcher — the cron fan-outs and `/api/run` — through `preparePrDispatch`
+(`src/engine/pr-dispatch.ts`, called by both the YAML and the durable
+branch), and persists the snapshot on the run row (see [State](/spec/10-state)). That is what makes a nightly
 `fix-red-dependency-prs` run and a live webhook carry byte-identical
 context, and it is why the escalation above is one shared call rather than
 two call-site implementations: a skip that labels the PR on the webhook
@@ -1327,7 +1328,8 @@ unchanged.
 | Pure decisions over the snapshot | `src/engine/pr-decisions.ts` |
 | Escalation (label + one comment + the run row) | `src/engine/pr-escalation.ts` |
 | Retry record (`PrState.intervention`, `recordIntervention`) | `src/engine/pr-state.ts`, `src/engine/pr-escalation.ts` |
-| Dispatch gate (router result → workflow) | `src/engine/dispatcher.ts` |
+| Dispatch gate (router result → workflow) | `src/engine/dispatcher.ts` (the webhook route, its replies) |
+| The PR dispatch gate and what a PR run carries (`applyPrDispatchGate`, `preparePrDispatch`: snapshot, gate, projection, checkout) | `src/engine/pr-dispatch.ts` |
 | Injection screener | `src/engine/screen/screen.ts` |
 | Direct provider calls + model auto-detect | `src/engine/llm.ts` |
 | Harness consumer (skill → handler) | `src/server.ts:560–1124` |
