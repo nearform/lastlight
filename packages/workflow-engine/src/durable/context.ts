@@ -132,6 +132,8 @@ export interface ApprovalDecision {
   reply?: string;
   reason?: string;
   by?: string;
+  /** When the human answered (ISO 8601), as the app recorded it. */
+  at?: string;
 }
 
 export interface ApprovalRequest {
@@ -142,6 +144,12 @@ export interface ApprovalRequest {
   /** Renders the "review & decide" message once the approval id (→ `approvalUrl`) exists. */
   message?: (approvalId: string) => string;
   artifact?: string;
+  /**
+   * The checklist step this gate holds (a key of the definition's
+   * `checklist`): the app marks it `awaiting` once the gate row exists, and
+   * posts the message beside the checklist rather than as a plain post.
+   */
+  step?: string;
 }
 
 /**
@@ -290,7 +298,11 @@ export interface ApprovalOptions {
   kind?: "approve" | "reply";
   /** Message template (rendered with `approvalId` available). */
   message?: string;
+  /** Extra variables for `message` (agent output goes here, never into the template). */
+  vars?: Record<string, Json>;
   artifact?: string;
+  /** The checklist step the gate holds while it waits ({@link ApprovalRequest.step}). */
+  step?: string;
   /**
    * The engine-side backstop for how long the run may stay parked. Gate
    * timeouts are Last Light's job (a sweep rejects overdue gates through the
@@ -629,7 +641,8 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
             kind: opts.kind ?? "approve",
             summary: opts.summary,
             artifact: opts.artifact,
-            message: opts.message ? (approvalId) => render(opts.message!, { approvalId }) : undefined,
+            ...(opts.step ? { step: opts.step } : {}),
+            message: opts.message ? (approvalId) => render(opts.message!, { ...opts.vars, approvalId }) : undefined,
           });
           return approvalId;
         },

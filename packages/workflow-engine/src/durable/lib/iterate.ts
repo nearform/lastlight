@@ -6,23 +6,68 @@
  * `reply`). Every round, retry, check and gate is its own named durable step,
  * so a resumed run re-enters the loop at the round it parked on.
  *
- * Step names: `<name>:iter:<i>`, `<name>:iter:<i>:retry:<n>`,
- * `<name>:check:<i>`, and the gate `approval:<name>:gate:<i>`.
+ * Names are the YAML engine's ledger labels (`PhaseRef`), so a durable run's
+ * executions, phase ledger and gate rows read the same as a YAML run's:
+ * the round `<name>_iter_<i>`, its soft-failure retry `<name>_iter_<i>_retry`
+ * (`_retry_<n>` from the second), the `untilBash` check `<name>_iter_<i>_check`,
+ * and the gate `<name>_iter_<i>` (an approval, so recorded as
+ * `approval:<name>_iter_<i>`, never clashing with the round's agent step).
  */
 
 import { isTerminated } from "../../core/phase-executor.js";
-import type { AgentResult, AgentStepOptions, WorkflowContext } from "../context.js";
+import type { AgentResult, AgentStepOptions, ApprovalDecision, WorkflowContext } from "../context.js";
+import type { Json } from "../step.js";
+
+/** One gate answered between rounds: the round's output and what the human said. */
+export interface IterateExchange {
+  iteration: number;
+  /** The round's output, which the gate put to the human. */
+  output: string;
+  decision: ApprovalDecision;
+}
+
+export interface IterateRound {
+  iteration: number;
+  /** "" when `freshContext`. */
+  previousOutput: string;
+  /** The latest gate's reply text, if any. */
+  reply?: string;
+  /** Every gate answered so far, oldest first. */
+  exchanges: readonly IterateExchange[];
+}
+
+export interface IterateGate {
+  kind: "approve" | "reply";
+  /**
+   * The gate's message. A string is a template rendered over the run vars,
+   * `approvalId`, `iteration` and `maxIterations`. A function gets the round
+   * and returns the FINISHED text (posted as written: agent output can go in
+   * it safely).
+   */
+  message?: string | ((round: { iteration: number; maxIterations: number; output: string }) => string);
+  /**
+   * The checklist step the loop shows: `awaiting` while the gate waits, back
+   * to `running` once it is answered (the YAML loop re-enters `running`).
+   */
+  step?: string;
+  /**
+   * Gate after the LAST round too, as the YAML engine's interactive loop does
+   * (its gate has no last-round check), so that round's answer is recorded in
+   * `exchanges`. Default false: no gate after the last round.
+   */
+  afterLastRound?: boolean;
+}
 
 export interface IterateOptions {
   name: string;
   maxIterations: number;
-  /** Agent options for round `iteration` (1-based). `previousOutput` is "" when `freshContext`. */
-  agent: (round: { iteration: number; previousOutput: string; reply?: string }) => AgentStepOptions;
+  /** Agent options for round `iteration` (1-based). */
+  agent: (round: IterateRound) => AgentStepOptions;
   until?: (output: string) => boolean;
   untilBash?: { command: string; timeoutSeconds?: number };
   freshContext?: boolean;
   onSoftFailure?: { retries: number; then: "fail" | "complete" };
-  gate?: { kind: "approve" | "reply"; message: string };
+  gate?: IterateGate;
 }
 
 export interface IterateResult {
@@ -32,6 +77,10 @@ export interface IterateResult {
   /** The last agent result (failed when the loop failed). */
   last?: AgentResult;
   failed: boolean;
+  /** Every gate answered, oldest first (a rejected one included). */
+  exchanges: IterateExchange[];
+  /** `completed` because a soft failure survived its retries under `then: "complete"`. */
+  softCompleted?: boolean;
 }
 
 const MAX_PREV_OUTPUT = 32_000;
@@ -44,39 +93,54 @@ export async function iterate(ctx: WorkflowContext<unknown>, opts: IterateOption
   let previous = "";
   let reply: string | undefined;
   let last: AgentResult | undefined;
+  const exchanges: IterateExchange[] = [];
   for (let i = 1; i <= opts.maxIterations; i++) {
-    const agentOpts = opts.agent({ iteration: i, previousOutput: opts.freshContext ? "" : previous, reply });
-    let r = await ctx.agent(`${opts.name}:iter:${i}`, agentOpts);
+    const agentOpts = opts.agent({
+      iteration: i,
+      previousOutput: opts.freshContext ? "" : previous,
+      reply,
+      exchanges: [...exchanges],
+    });
+    let r = await ctx.agent(`${opts.name}_iter_${i}`, agentOpts);
     for (let attempt = 1; soft(r) && attempt <= (opts.onSoftFailure?.retries ?? 0); attempt++) {
-      r = await ctx.agent(`${opts.name}:iter:${i}:retry:${attempt}`, agentOpts);
+      r = await ctx.agent(`${opts.name}_iter_${i}_retry${attempt > 1 ? `_${attempt}` : ""}`, agentOpts);
     }
     last = r;
     if (soft(r) && opts.onSoftFailure?.then === "complete") {
-      return { completed: true, iterations: i, output: r.output || previous, last, failed: false };
+      return { completed: true, iterations: i, output: r.output || previous, last, failed: false, exchanges, softCompleted: true };
     }
-    if (!r.success) return { completed: false, iterations: i, output: r.output, last, failed: true };
+    if (!r.success) return { completed: false, iterations: i, output: r.output, last, failed: true, exchanges };
 
     const combined = previous ? `${previous}\n${r.output}` : r.output;
     previous = combined.length > MAX_PREV_OUTPUT ? combined.slice(-MAX_PREV_OUTPUT) : combined;
 
     let done = opts.until ? opts.until(r.output) : false;
     if (!done && opts.untilBash) {
-      const check = await ctx.bash(`${opts.name}:check:${i}`, opts.untilBash.command, {
+      const check = await ctx.bash(`${opts.name}_iter_${i}_check`, opts.untilBash.command, {
         timeoutSeconds: opts.untilBash.timeoutSeconds,
       });
       done = check.success;
     }
-    if (done) return { completed: true, iterations: i, output: r.output, last, failed: false };
+    if (done) return { completed: true, iterations: i, output: r.output, last, failed: false, exchanges };
 
-    if (opts.gate && i < opts.maxIterations) {
-      const decision = await ctx.approval(`${opts.name}:gate:${i}`, {
-        kind: opts.gate.kind,
+    const gate = opts.gate;
+    if (gate && (i < opts.maxIterations || gate.afterLastRound)) {
+      const message = gate.message;
+      const text =
+        typeof message === "function" ? message({ iteration: i, maxIterations: opts.maxIterations, output: r.output }) : undefined;
+      const vars: Record<string, Json> = { iteration: i, maxIterations: opts.maxIterations, ...(text !== undefined ? { gateText: text } : {}) };
+      const decision = await ctx.approval(`${opts.name}_iter_${i}`, {
+        kind: gate.kind,
         summary: `Loop ${opts.name} iteration ${i}/${opts.maxIterations} complete.`,
-        message: opts.gate.message,
+        ...(text !== undefined ? { message: "{{gateText}}" } : typeof message === "string" ? { message } : {}),
+        vars,
+        ...(gate.step ? { step: gate.step } : {}),
       });
-      if (!decision.approved) return { completed: false, iterations: i, output: r.output, last, failed: true };
+      exchanges.push({ iteration: i, output: r.output, decision });
+      if (!decision.approved) return { completed: false, iterations: i, output: r.output, last, failed: true, exchanges };
       reply = decision.reply;
+      if (gate.step) await ctx.notify(`${opts.name}_iter_${i}:answered`, "", undefined, { step: gate.step, status: "running" });
     }
   }
-  return { completed: false, iterations: opts.maxIterations, output: last?.output ?? "", last, failed: false };
+  return { completed: false, iterations: opts.maxIterations, output: last?.output ?? "", last, failed: false, exchanges };
 }

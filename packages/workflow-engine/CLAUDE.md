@@ -103,7 +103,9 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      needs its tag, or ports using it extract as opaque.
   markers.ts         `readStatusLine` — typed status-line reading for `parse`.
   lib/               Library functions composing the kernel: `reviewLoop`,
-                     `iterate`. Not kernel — no durability of their own.
+                     `iterate` (the YAML `generic_loop`: steps named with
+                     the YAML ledger labels, `<name>_iter_<i>`; typed reply
+                     `exchanges`). Not kernel — no durability of their own.
   testing/           The `./durable/testing` export (never in a prod graph):
                      `MemoryDurableEngine` (fake clock, unbuffered signals,
                      retries, cancel, crash + replay, determinism check), the

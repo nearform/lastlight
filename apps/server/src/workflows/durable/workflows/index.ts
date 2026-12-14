@@ -9,6 +9,7 @@ import type { DurableConfigView } from "./config-view.js";
 import * as answer from "./answer.js";
 import * as dependabotPrMerge from "./dependabot-pr-merge.js";
 import * as demo from "./demo.js";
+import * as explore from "./explore.js";
 import * as issueComment from "./issue-comment.js";
 import * as issueTriage from "./issue-triage.js";
 import * as prComment from "./pr-comment.js";
@@ -28,6 +29,7 @@ const PORTS: readonly Port[] = [
   answer,
   dependabotPrMerge,
   demo,
+  explore,
   issueComment,
   issueTriage,
   prComment,

@@ -59,7 +59,6 @@ import {
   overriddenYamlApprovalKeys,
   setInstallationDiscoveryError,
 } from "./managed-repos.js";
-import { screenForInjection, flagPrefix } from "./engine/screen/screen.js";
 import {
   runSimpleWorkflow,
   resolveRepoRunConfig,
@@ -70,7 +69,7 @@ import {
 } from "./workflows/simple.js";
 import { prScopedWorkflows } from "./engine/pr-state.js";
 import { applyBuildDispatchGate } from "./engine/build-gate.js";
-import { resolveDefaultBaseBranch, resolveIssueCheckout } from "./engine/issue-dispatch.js";
+import { enrichIssueThread, ISSUE_THREAD_WORKFLOWS, resolveDefaultBaseBranch, resolveIssueCheckout } from "./engine/issue-dispatch.js";
 import {
   REVIEW_WORKFLOW,
   bindQueuedReviewCheck,
@@ -716,6 +715,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         artifactBaseUrl: publicBase ? `${publicBase}/admin/api/public/artifacts/${owner}/${repo}/${issue.issueKey}` : "",
         botMention: `@${getBotName()}`,
       };
+      // The issue thread, for a port that declares it (`build`, `pr-fix`,
+      // `explore`): after the checkout's reads, in the YAML path's order.
+      const combinedContext = durableDef.policy.enrichIssueThread
+        ? await enrichIssueThread(github, { owner, repo, issueNumber }, { log })
+        : undefined;
       try {
         await durable.enqueue({
           id,
@@ -736,7 +740,17 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               repo,
               taskId,
               issueTitle,
-              issueBody: typeof context.body === "string" ? context.body : typeof context.issueBody === "string" ? context.issueBody : "",
+              // As the YAML ctx's `issueNumber ?? prNumber ?? 0`.
+              issueNumber: number ?? 0,
+              // Cleared when the thread is enriched, as on the YAML path.
+              issueBody: combinedContext
+                ? ""
+                : typeof context.body === "string"
+                  ? context.body
+                  : typeof context.issueBody === "string"
+                    ? context.issueBody
+                    : "",
+              ...(combinedContext ? { combinedContext } : {}),
               ...(Array.isArray(context.labels) ? { issueLabels: context.labels } : {}),
               // As the YAML ctx's `commentBody: request.commentBody || ""`.
               commentBody: typeof context.commentBody === "string" ? context.commentBody : "",
@@ -1063,67 +1077,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       repoConfig,
     };
 
-    // For workflows where the architect/agent needs to see the full issue
-    // history (e.g. a build greenlit by "@last-light lets build this!" needs
-    // the spec the explore phase wrote in earlier comments), fetch the real
-    // issue body and the comment thread, combine them into a single context
-    // blob, and screen the combined text in ONE SDK call.
-    //
-    // Why single-shot: screening per-comment fans out N concurrent SDK calls,
-    // and on a busy issue (16+ comments) that exhausts memory and trips the
-    // EventEmitter listener cap. The combined-context approach keeps screen
-    // cost at exactly one haiku call regardless of thread length.
-    //
-    // For comment-triggered builds the envelope's `body` field is the
-    // triggering comment, not the issue body — we explicitly fetch the
-    // real issue body here so the architect sees both the spec (issue body
-    // + thread) and the trigger (commentBody) cleanly separated.
-    const ENRICH_WORKFLOWS = new Set(["build", "pr-fix", "explore"]);
-    if (
-      github &&
-      ENRICH_WORKFLOWS.has(workflowName) &&
-      request.issueNumber &&
-      owner && repo
-    ) {
-      try {
-        const [trueIssueBody, comments] = await Promise.all([
-          github.getIssueBody(owner, repo, request.issueNumber),
-          github.listIssueComments(owner, repo, request.issueNumber),
-        ]);
-
-        const formattedComments = comments
-          .filter((c) => c.body.trim())
-          .map((c) => `--- @${c.user} (${c.createdAt}) ---\n${c.body}`)
-          .join("\n\n");
-
-        const combinedContext = [
-          trueIssueBody ? `# Issue body\n\n${trueIssueBody}` : "",
-          formattedComments ? `# Issue thread (oldest → newest)\n\n${formattedComments}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n\n");
-
-        if (combinedContext) {
-          // Single screening call over the entire combined context.
-          const screen = await screenForInjection(combinedContext);
-          const annotated = screen.flagged
-            ? `${flagPrefix(screen.reason)}${combinedContext}`
-            : combinedContext;
-          (request.extra ||= {}).combinedContext = annotated;
-          // Clear individual issueBody so simple.ts uses combinedContext
-          // exclusively (avoids double-rendering the body).
-          request.issueBody = "";
-          if (screen.flagged) {
-            log.warn("Screener flagged combined issue context", {
-              repo: `${owner}/${repo}`,
-              issueNumber: request.issueNumber,
-              reason: screen.reason || "no reason",
-            });
-          }
-        }
-      } catch (err: unknown) {
-        log.warn("Failed to fetch/screen issue context", { err });
-        // Non-fatal — workflow proceeds with whatever context the envelope had.
+    // The full issue history for the workflows whose agent needs it
+    // (`enrichIssueThread`, shared with the durable branch): the real issue
+    // body and the comment thread, screened once, as `combinedContext`, with
+    // `issueBody` cleared so simple.ts renders the body once.
+    if (ISSUE_THREAD_WORKFLOWS.has(workflowName)) {
+      const combinedContext = await enrichIssueThread(github, { owner, repo, issueNumber: request.issueNumber }, { log });
+      if (combinedContext) {
+        (request.extra ||= {}).combinedContext = combinedContext;
+        request.issueBody = "";
       }
     }
 

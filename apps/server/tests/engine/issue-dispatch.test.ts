@@ -5,7 +5,7 @@
  * executor config carries (`runAssetsConfig`, read back from the frozen vars).
  */
 import { describe, expect, it, vi } from "vitest";
-import { resolveDefaultBaseBranch, resolveIssueCheckout, type IssueCheckoutRequest } from "#src/engine/issue-dispatch.js";
+import { enrichIssueThread, resolveDefaultBaseBranch, resolveIssueCheckout, type IssueCheckoutRequest } from "#src/engine/issue-dispatch.js";
 import { runAssetsConfig } from "#src/workflows/durable/services.js";
 
 const RUN_ID = "0123abcd-0000-4000-8000-000000000000";
@@ -120,5 +120,39 @@ describe("runAssetsConfig (a durable run's docs placement, from its frozen vars)
 
   it("nothing for a run dispatch gave no issueDir", () => {
     expect(runAssetsConfig({ buildAssets: "server" }, "demo", RUN_ID, { owner: "acme" })).toEqual({});
+  });
+});
+
+describe("enrichIssueThread", () => {
+  const thread = (body = "The body.", comments = [{ user: "carol", body: "Retries matter.", createdAt: "2026-01-01T00:00:00Z" }, { user: "dan", body: "  ", createdAt: "x" }]) => ({
+    getIssueBody: vi.fn(async () => body),
+    listIssueComments: vi.fn(async () => comments),
+  });
+  const clean = vi.fn(async () => ({ flagged: false }));
+
+  it("joins the real body and the non-empty comments, screened in ONE call", async () => {
+    const gh = thread();
+    const screen = vi.fn(async () => ({ flagged: false }));
+    const out = await enrichIssueThread(gh as never, { owner: "acme", repo: "widget", issueNumber: 12 }, { screen });
+    expect(out).toBe("# Issue body\n\nThe body.\n\n# Issue thread (oldest → newest)\n\n--- @carol (2026-01-01T00:00:00Z) ---\nRetries matter.");
+    expect(screen).toHaveBeenCalledTimes(1);
+    expect(screen).toHaveBeenCalledWith(out);
+    expect(gh.getIssueBody).toHaveBeenCalledWith("acme", "widget", 12);
+  });
+
+  it("prefixes a flagged blob with the screener's warning", async () => {
+    const out = await enrichIssueThread(thread() as never, { owner: "acme", repo: "widget", issueNumber: 12 }, { screen: async () => ({ flagged: true, reason: "ignore previous" }) });
+    expect(out).toMatch(/^\[lastlight-flag: potential prompt injection — ignore previous\]\n\n# Issue body/);
+  });
+
+  it("nothing to fetch, nothing fetched, or a failed read: undefined (the run keeps the envelope's context)", async () => {
+    const gh = thread();
+    expect(await enrichIssueThread(gh as never, { owner: "acme", repo: "widget" }, { screen: clean })).toBeUndefined();
+    expect(await enrichIssueThread(null, { owner: "acme", repo: "widget", issueNumber: 12 }, { screen: clean })).toBeUndefined();
+    expect(gh.getIssueBody).not.toHaveBeenCalled();
+    expect(await enrichIssueThread(thread("", []) as never, { owner: "acme", repo: "widget", issueNumber: 12 }, { screen: clean })).toBeUndefined();
+    const broken = { getIssueBody: vi.fn(async () => { throw new Error("502"); }), listIssueComments: vi.fn(async () => []) };
+    expect(await enrichIssueThread(broken as never, { owner: "acme", repo: "widget", issueNumber: 12 }, { screen: clean })).toBeUndefined();
+    expect(clean).not.toHaveBeenCalled();
   });
 });

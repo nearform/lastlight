@@ -13,6 +13,12 @@
  *   `runSimpleWorkflow` (`resolveRunBranch`, `artifactIssueDir`), so this
  *   composes those two functions rather than copying them.
  *
+ * - {@link enrichIssueThread}: the issue's real body and comment thread,
+ *   screened once, as `combinedContext`, for the workflows whose agents need
+ *   the whole history (`build`, `pr-fix`, `explore`). Both branches call it:
+ *   the YAML one for {@link ISSUE_THREAD_WORKFLOWS}, the durable one for a
+ *   definition whose `policy.enrichIssueThread` is set.
+ *
  * Still to join it: the build/stage gate (`./build-gate.ts`,
  * `applyBuildDispatchGate`), which moves in with the `build` port, as the PR
  * gate moved into `pr-dispatch.ts` with `dependabot-pr-merge`.
@@ -23,6 +29,7 @@ import { logger } from "../logging/logger.js";
 import { buildAssetIssueKey } from "../state/build-assets.js";
 import { artifactIssueDir, resolveRunBranch } from "../workflows/simple.js";
 import type { GitHubClient } from "./github/github.js";
+import { flagPrefix, screenForInjection } from "./screen/screen.js";
 
 const dispatchLog = logger("dispatch");
 
@@ -112,4 +119,69 @@ export async function resolveIssueCheckout(
     issueDir: artifactIssueDir(req.config, issueKey, !!prePopulateBranch),
     issueKey,
   };
+}
+
+/**
+ * The YAML workflows whose dispatch fetches the issue thread. The YAML has no
+ * key for it, so this is a name set; a durable port declares
+ * `policy.enrichIssueThread`, pinned to this set by its parity test.
+ */
+export const ISSUE_THREAD_WORKFLOWS: ReadonlySet<string> = new Set(["build", "pr-fix", "explore"]);
+
+/**
+ * For workflows whose agent needs the whole issue history (a build greenlit
+ * by "@last-light lets build this!" needs the spec an explore wrote in earlier
+ * comments): fetch the issue's real body and its comment thread, join them
+ * into one blob, and screen that blob in ONE call.
+ *
+ * One call, not one per comment: screening per comment fanned out N
+ * concurrent model calls and, on a busy issue (16+ comments), exhausted memory
+ * and tripped the EventEmitter listener cap.
+ *
+ * For a comment-triggered run the envelope's `body` is the triggering comment,
+ * not the issue body, which is why the real body is fetched here. The caller
+ * sets `combinedContext` to the result and clears `issueBody`, so nothing
+ * renders the body twice. Undefined when there is nothing to fetch, nothing
+ * came back, or the fetch failed (non-fatal: the run keeps the envelope's
+ * context).
+ */
+export async function enrichIssueThread(
+  github: Pick<GitHubClient, "getIssueBody" | "listIssueComments"> | null,
+  req: { owner: string; repo: string; issueNumber?: number },
+  deps: { log?: LoggerPort; screen?: (text: string) => Promise<{ flagged: boolean; reason?: string }> } = {},
+): Promise<string | undefined> {
+  const log = deps.log ?? dispatchLog;
+  const screen = deps.screen ?? ((text: string) => screenForInjection(text));
+  const { owner, repo, issueNumber } = req;
+  if (!github || !issueNumber || !owner || !repo) return undefined;
+  try {
+    const [trueIssueBody, comments] = await Promise.all([
+      github.getIssueBody(owner, repo, issueNumber),
+      github.listIssueComments(owner, repo, issueNumber),
+    ]);
+    const formattedComments = comments
+      .filter((c) => c.body.trim())
+      .map((c) => `--- @${c.user} (${c.createdAt}) ---\n${c.body}`)
+      .join("\n\n");
+    const combinedContext = [
+      trueIssueBody ? `# Issue body\n\n${trueIssueBody}` : "",
+      formattedComments ? `# Issue thread (oldest → newest)\n\n${formattedComments}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    if (!combinedContext) return undefined;
+    const verdict = await screen(combinedContext);
+    if (verdict.flagged) {
+      log.warn("Screener flagged combined issue context", {
+        repo: `${owner}/${repo}`,
+        issueNumber,
+        reason: verdict.reason || "no reason",
+      });
+      return `${flagPrefix(verdict.reason)}${combinedContext}`;
+    }
+    return combinedContext;
+  } catch (err: unknown) {
+    log.warn("Failed to fetch/screen issue context", { err });
+    return undefined;
+  }
 }

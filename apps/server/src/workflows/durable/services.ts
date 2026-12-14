@@ -57,7 +57,8 @@ export function runAssetsConfig(
   const issueDir = typeof vars.issueDir === "string" ? vars.issueDir : undefined;
   if (!issueDir) return {};
   if (config.buildAssets === "server") {
-    const num = (v: Json | undefined) => (typeof v === "number" ? v : undefined);
+    // `issueNumber` is 0 on a run with no number (the YAML ctx's `?? 0`).
+    const num = (v: Json | undefined) => (typeof v === "number" && v > 0 ? v : undefined);
     return {
       buildAssetsKey: {
         owner: String(vars.owner ?? ""),

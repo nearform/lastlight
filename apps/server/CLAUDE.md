@@ -220,7 +220,11 @@ src/
                         read; both branches call it) and the durable branch's
                         `resolveIssueCheckout` (`{{branch}}`, the synthesized
                         pre-clone, `{{issueDir}}` + build-asset key, via
-                        simple.ts's `resolveRunBranch` / `artifactIssueDir`).
+                        simple.ts's `resolveRunBranch` / `artifactIssueDir`),
+                        and `enrichIssueThread` (the issue body + comment
+                        thread, screened once, as `combinedContext`: the YAML
+                        branch for `ISSUE_THREAD_WORKFLOWS`, the durable one
+                        for a port's `policy.enrichIssueThread`).
                         The build gate joins it with the `build` port.
     pr-state.ts         The PR state machine: `resolvePrState()` — ONE
                         snapshot per dispatch of everything we know about a

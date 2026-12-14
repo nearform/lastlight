@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineWorkflow, iterate, reviewLoop, type WorkflowContext } from "lastlight-workflow-engine/durable";
+import { defineWorkflow, iterate, reviewLoop, type IterateGate, type WorkflowContext } from "lastlight-workflow-engine/durable";
 import { ReplayDivergenceError, workflowTest, type WorkflowTestOptions } from "lastlight-workflow-engine/durable/testing";
 
 const options = z.object({ gate: z.boolean().default(false), maxCycles: z.number().default(2) });
@@ -107,20 +107,20 @@ describe("iterate", () => {
     }).then((r) => `${r.completed}:${r.iterations}:${r.failed}:${r.output}`);
 
   it("stops when `until` holds", async () => {
-    const t = harness(body, { agents: { "qa:iter:1": "working", "qa:iter:2": "DONE" }, bash: { "qa:check:1": { success: false } } });
+    const t = harness(body, { agents: { "qa_iter_1": "working", "qa_iter_2": "DONE" }, bash: { "qa_iter_1_check": { success: false } } });
     expect((await t.run()).outcome?.summary).toBe("true:2:false:DONE");
   });
 
   it("stops when the untilBash check exits 0", async () => {
-    const t = harness(body, { agents: { "qa:iter:*": "working" }, bash: { "qa:check:1": { success: true } } });
+    const t = harness(body, { agents: { "qa_iter_*": "working" }, bash: { "qa_iter_1_check": { success: true } } });
     expect((await t.run()).outcome?.summary).toBe("true:1:false:working");
   });
 
   it("feeds the previous rounds' output into the next round", async () => {
     const t = harness(body, {
       prompts: { qa: "round {{iteration}} after [{{previousOutput}}]" },
-      agents: { "qa:iter:1": "one", "qa:iter:2": "two", "qa:iter:3": "DONE" },
-      bash: { "qa:check:*": { success: false } },
+      agents: { "qa_iter_1": "one", "qa_iter_2": "two", "qa_iter_3": "DONE" },
+      bash: { "qa_iter_*_check": { success: false } },
     });
     await t.run();
     expect(t.calls.filter((c) => c.kind === "agent").map((c) => c.text)).toEqual([
@@ -132,14 +132,92 @@ describe("iterate", () => {
 
   it("retries a soft failure under its own step name", async () => {
     const t = harness(body, {
-      agents: { "qa:iter:1": { success: false, stopReason: "unknown" }, "qa:iter:1:retry:1": "DONE" },
+      agents: { "qa_iter_1": { success: false, stopReason: "unknown" }, "qa_iter_1_retry": "DONE" },
     });
     expect((await t.run()).outcome?.summary).toBe("true:1:false:DONE");
   });
 
   it("gives up after maxIterations without completing", async () => {
-    const t = harness(body, { agents: { "qa:iter:*": "nope" }, bash: { "qa:check:*": { success: false } } });
+    const t = harness(body, { agents: { "qa_iter_*": "nope" }, bash: { "qa_iter_*_check": { success: false } } });
     expect((await t.run()).outcome?.summary).toBe("false:3:false:nope");
+  });
+
+  const gated = (gate: Partial<IterateGate> = {}) => (ctx: Ctx) =>
+    iterate(ctx, {
+      name: "ask",
+      maxIterations: 2,
+      agent: ({ iteration, reply, exchanges }) => ({
+        prompt: "ask",
+        vars: { iteration, reply: reply ?? "", seen: exchanges.map((e) => `${e.iteration}:${e.output}=${e.decision.reply ?? ""}@${e.decision.by ?? ""}`).join(",") },
+      }),
+      until: (out) => out.includes("READY"),
+      gate: { kind: "reply", ...gate },
+    }).then((r) => `${r.completed}:${r.iterations}:${r.failed}:${r.exchanges.map((e) => e.decision.reply).join("|")}`);
+
+  it("a reply gate between rounds: names the gate after the round, and hands the reply and every exchange to the next round", async () => {
+    const t = harness(gated({ message: "round {{iteration}}/{{maxIterations}} id {{approvalId}}" }), {
+      prompts: { ask: "r{{iteration}} reply=[{{reply}}] seen=[{{seen}}]" },
+      agents: { ask_iter_1: "Q1?", ask_iter_2: "READY" },
+    });
+    expect((await t.run()).status).toBe("parked");
+    expect(t.approvalRequests).toHaveLength(1);
+    expect(t.approvalRequests[0]).toMatchObject({ gate: "ask_iter_1", kind: "reply", summary: "Loop ask iteration 1/2 complete." });
+    expect(t.approvalRequests[0]!.step).toBeUndefined();
+    expect(t.approvalRequests[0]!.message!("a-1")).toBe("round 1/2 id a-1");
+    await t.reply("ask_iter_1", "use pg", { by: "alice", at: "2026-01-01T00:00:00.000Z" });
+    expect(t.state().outcome?.summary).toBe("true:2:false:use pg");
+    expect(t.calls.map((c) => c.text)).toEqual(["r1 reply=[] seen=[]", "r2 reply=[use pg] seen=[1:Q1?=use pg@alice]"]);
+    // No `step`: the loop touches no checklist.
+    expect(t.notifyCalls).toEqual([]);
+  });
+
+  it("a function message is posted as written (agent output is never a template), and `step` re-marks the step running once answered", async () => {
+    const t = harness(gated({ step: "ask", message: ({ iteration, output }) => `${iteration}: ${output}` }), {
+      agents: { ask_iter_1: "Q {{x}}", ask_iter_2: "READY" },
+    });
+    await t.run();
+    expect(t.approvalRequests[0]).toMatchObject({ step: "ask" });
+    expect(t.approvalRequests[0]!.message!("a-1")).toBe("1: Q {{x}}");
+    await t.reply("ask_iter_1", "ok");
+    expect(t.notifyCalls).toEqual([{ message: "", meta: { step: "ask", status: "running" } }]);
+    expect(t.executed()).toContain("notify:ask_iter_1:answered");
+  });
+
+  it("no gate after the last round by default; `afterLastRound` gates it too and records the answer", async () => {
+    const plain = harness(gated(), { agents: { "ask_iter_*": "Q?" } });
+    await plain.run();
+    await plain.reply("ask_iter_1", "a1");
+    expect(plain.state().outcome?.summary).toBe("false:2:false:a1");
+    expect(plain.approvalRequests.map((a) => a.gate)).toEqual(["ask_iter_1"]);
+
+    const last = harness(gated({ afterLastRound: true }), { agents: { "ask_iter_*": "Q?" } });
+    await last.run();
+    await last.reply("ask_iter_1", "a1");
+    expect(last.state().status).toBe("parked");
+    await last.reply("ask_iter_2", "a2");
+    expect(last.state().outcome?.summary).toBe("false:2:false:a1|a2");
+  });
+
+  it("a rejected gate fails the loop, the rejection kept in `exchanges`", async () => {
+    const t = harness(gated(), { agents: { "ask_iter_*": "Q?" } });
+    await t.run();
+    await t.reject("ask_iter_1", "timed out");
+    expect(t.state().outcome?.summary).toBe("false:1:true:");
+  });
+
+  it("a soft round that survives its retries under `then: complete` completes the loop", async () => {
+    const t = harness(
+      (ctx) =>
+        iterate(ctx, {
+          name: "s",
+          maxIterations: 3,
+          agent: () => ({ prompt: "p" }),
+          onSoftFailure: { retries: 2, then: "complete" },
+        }).then((r) => `${r.completed}:${r.softCompleted}:${r.iterations}`),
+      { agents: { "s_iter_*": { success: false, stopReason: "unknown" } } },
+    );
+    expect((await t.run()).outcome?.summary).toBe("true:true:1");
+    expect(t.calls.map((c) => c.step)).toEqual(["s_iter_1", "s_iter_1_retry", "s_iter_1_retry_2"]);
   });
 });
 

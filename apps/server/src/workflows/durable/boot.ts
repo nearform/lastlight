@@ -149,6 +149,16 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   for (const def of deps.definitions) runtime.register(def);
   bridge = new DurableBridge(db, runtime, { log, blobs: deps.blobs, publicUrl: deps.publicUrl });
   bridge.post = durableRunPoster(deps.transport, log);
+  // A gate that holds a checklist step (the YAML loop's reply gate): once the
+  // gate row exists, the step goes `awaiting` and the message is a note beside
+  // the checklist (`reporter.step(…, "awaiting")` then `reporter.note`). Without
+  // a checklist the transition is dropped and the note is a plain post.
+  bridge.postGate = async (run, step, message) => {
+    const def = runtime.definition(run.workflowName);
+    if (!def) return;
+    await checklist.notify(run, def, "", { step, status: "awaiting" });
+    await checklist.notify(run, def, message);
+  };
   // The checklist's lifecycle: seeded at the first admission, failed step and
   // completion ping when the row finishes (checklist.ts).
   bridge.onStart = async (run) => {

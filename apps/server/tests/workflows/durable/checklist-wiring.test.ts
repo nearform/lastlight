@@ -17,7 +17,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { defineWorkflow, type WorkflowContext, type WorkflowDefinition } from "lastlight-workflow-engine/durable";
+import { defineWorkflow, iterate, type WorkflowContext, type WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { AgentPort } from "lastlight-workflow-engine";
 import type { SlackConnector } from "#src/connectors/index.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
@@ -239,6 +239,67 @@ describe("durable checklist on GitHub", () => {
     expect(gh.posts.map((p) => p.body)).toEqual(["Planning #12...", "Planned.", "Recording...", "Recorded.", RESULT]);
     expect(gh.edits).toEqual([]);
     expect(await stored("wr-p1")).toBeUndefined();
+  }, 30_000);
+});
+
+describe("a reply gate that holds a checklist step (explore's socratic loop)", () => {
+  it("marks the step awaiting and posts the note only once the gate row exists, runs again once answered, and records the terminal marker", async () => {
+    const gh = fakeGitHub();
+    // The note's text must already name the open gate: a reply that arrives
+    // the moment it lands has to find a pending reply gate to resolve.
+    let gateRowAtPost: boolean | undefined;
+    const origPost = gh.github.postComment;
+    (gh.github as { postComment: unknown }).postComment = vi.fn(async (o: string, r: string, n: number, body: string) => {
+      if (body.startsWith("Question")) gateRowAtPost = (await db.approvals.listForWorkflow("wr-g1")).some((a) => a.status === "pending");
+      return origPost(o, r, n, body);
+    });
+    const def = defineWorkflow({
+      name: "gate-demo",
+      version: "1",
+      options: z.object({}),
+      policy: { gitAccess: "read", workspace: "per-run" },
+      checklist: { steps: [{ key: "ask", label: "Ask" }] },
+      run: async (ctx) => {
+        await phaseNote(ctx, "ask", "start");
+        const loop = await iterate(ctx, {
+          name: "ask",
+          maxIterations: 2,
+          agent: () => ({ prompt: "prompts/answer.md" }),
+          until: (out) => out.includes("READY"),
+          gate: { kind: "reply", step: "ask", message: ({ output }) => `${output}\n\n---\n\nreply below` },
+        });
+        await phaseNote(ctx, "ask", "success");
+        const qa = loop.exchanges.map((e) => `${e.decision.reply}@${e.decision.by}@${e.decision.at ? "at" : "-"}`).join(",");
+        return { success: true, summary: qa, terminalPhase: "complete" };
+      },
+    });
+    let turn = 0;
+    const turns: AgentPort = {
+      runAgent: async () => ({ success: true, output: ++turn === 1 ? "Question {{q}}?" : "READY", turns: 1, durationMs: 1 }),
+      runCommand: async () => ({ success: true, output: "", turns: 0, durationMs: 1 }),
+    };
+    const { boot, admission } = start({ defs: [def], agent: turns, github: gh.github });
+    await boot.start();
+    await boot.enqueue(issueRun("wr-g1", def.name));
+    await admission.admitNext();
+    await waitFor(boot, async () => !!(await pending("wr-g1")) && (await status("wr-g1")) === "paused", "the reply gate");
+
+    const gate = (await pending("wr-g1"))!;
+    expect(gate).toMatchObject({ gate: "ask_iter_1", kind: "reply" });
+    expect(gateRowAtPost).toBe(true);
+    // The checklist, then the note beside it (as written), and nothing else.
+    expect(gh.posts.map((p) => p.body).slice(1)).toEqual(["Question {{q}}?\n\n---\n\nreply below"]);
+    expect((await stored("wr-g1"))?.steps.map((s) => [s.key, s.status])).toEqual([["ask", "awaiting"]]);
+
+    await boot.responder.reply(gate.id, "use postgres", "alice");
+    await waitFor(boot, async () => (await status("wr-g1")) === "succeeded", "the run to finish");
+    const run = (await db.runs.getRun("wr-g1"))!;
+    expect((await stored("wr-g1"))?.steps.map((s) => [s.key, s.status])).toEqual([["ask", "done"]]);
+    // The reply, who sent it and when reached the workflow.
+    const snap = await boot.engine.snapshot(run.durableRunId!);
+    expect(snap?.output).toMatchObject({ summary: "use postgres@alice@at" });
+    // `on_success.set_phase`: the ledger's last row.
+    expect(run.phaseHistory?.at(-1)).toMatchObject({ phase: "complete", success: true });
   }, 30_000);
 });
 

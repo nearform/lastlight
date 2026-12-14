@@ -23,6 +23,12 @@ export interface WorkflowPolicy {
   prepopulateSynthBranch?: boolean;
   prepopulatePrHeadRef?: boolean;
   prFixShaped?: boolean;
+  /**
+   * Dispatch fetches the issue's real body and its comment thread, screens
+   * them once and hands them to the run as `combinedContext` (clearing
+   * `issueBody`): the YAML path does this for `build`, `pr-fix` and `explore`.
+   */
+  enrichIssueThread?: boolean;
 }
 
 export interface WorkflowOutcome {
@@ -30,6 +36,11 @@ export interface WorkflowOutcome {
   /** Terminal summary (the YAML engine's `on_success.set_phase` / failure message). */
   summary: string;
   prNumber?: number;
+  /**
+   * The YAML `on_success.set_phase` marker: on success the app appends it to
+   * the run's phase ledger as the row finishes (e.g. `complete`).
+   */
+  terminalPhase?: string;
 }
 
 /** Any zod schema whose output is a plain object. */

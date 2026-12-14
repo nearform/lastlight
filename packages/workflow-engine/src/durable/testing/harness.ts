@@ -92,8 +92,8 @@ export interface WorkflowTest {
   restart(): Promise<WorkflowTestResult>;
   approve(gate: string, extra?: Partial<ApprovalDecision>): Promise<WorkflowTestResult>;
   reject(gate: string, reason?: string): Promise<WorkflowTestResult>;
-  /** Answer a `kind: "reply"` gate. */
-  reply(gate: string, text: string): Promise<WorkflowTestResult>;
+  /** Answer a `kind: "reply"` gate (`extra`: who answered and when, as the app records them). */
+  reply(gate: string, text: string, extra?: Pick<ApprovalDecision, "by" | "at">): Promise<WorkflowTestResult>;
   /** Re-admit a run parked by `ctx.admit(key)` (or a usage limit). */
   admit(key: string): Promise<WorkflowTestResult>;
   /** Move the fake clock ("10m", "3d", or ms). */
@@ -214,7 +214,7 @@ export function workflowTest<S extends OptionsSchema>(
     restart: async () => result(await engine.replay(runId)),
     approve: (gate, extra = {}) => decide(gate, { approved: true, ...extra }),
     reject: (gate, reason = "rejected") => decide(gate, { approved: false, reason }),
-    reply: (gate, text) => decide(gate, { approved: true, reply: text }),
+    reply: (gate, text, extra = {}) => decide(gate, { approved: true, reply: text, ...extra }),
     async admit(key) {
       granted.add(key);
       await engine.signal(admitSignal(runId, key));

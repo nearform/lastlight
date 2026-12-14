@@ -65,3 +65,21 @@ export function phaseNote(
 export function postFinal(ctx: WorkflowContext<unknown>, name: string, result: string): Promise<void> {
   return ctx.notify(name, "{{result}}", { result }, { footer: true });
 }
+
+/**
+ * The YAML scheduler's terminal-phase wrap-up (`on_success.set_phase`): a `#N`
+ * in the terminal phase's output is read as the run's PR, and on a checklist
+ * that phase's step is re-marked done with the link (`[PR #N](url)` when the
+ * output carries a `…/pull/N` URL, else `PR #N`). Returns the number for the
+ * outcome's `prNumber` (the completion ping and the ledger marker read it), or
+ * undefined (nothing posted). Pass `key` as a literal.
+ */
+export async function postPrLink(ctx: WorkflowContext<unknown>, key: string, output: string): Promise<number | undefined> {
+  const prMatch = output.match(/#(\d+)/);
+  if (!prMatch) return undefined;
+  const prNumber = parseInt(prMatch[1]!, 10);
+  const url = output.match(/https?:\/\/[^\s)]+\/pull\/\d+/)?.[0];
+  const link = url ? `[PR #${prNumber}](${url})` : `PR #${prNumber}`;
+  await ctx.notify(`${key}:pr-link`, "{{link}}", { link }, { step: key, status: "done" });
+  return prNumber;
+}

@@ -37,14 +37,29 @@ const read = (scenario: string): History => JSON.parse(readFileSync(join(HISTORI
  * The two recorded histories match, bar the scenario name. `yamlOnlyPhases`
  * names phase-ledger rows only the YAML engine writes (a `type: context`
  * marker has no durable step), dropped from the YAML side before comparing.
+ *
+ * `foldRepeatedPhases`: drop a ledger row that repeats an earlier one (same
+ * phase, same outcome) on both sides first. A YAML run re-walks its phases
+ * from the top on every resume, re-appending the ones already done, and a
+ * generic-loop round that meets its condition appends its label twice ("work
+ * complete", then "condition met"); every reader folds the ledger last-wins,
+ * so neither repeat is behaviour. A durable step appends once.
  */
-export function expectTwinHistories(scenario: string, yamlOnlyPhases: readonly string[] = []): void {
+export function expectTwinHistories(
+  scenario: string,
+  yamlOnlyPhases: readonly string[] = [],
+  opts: { foldRepeatedPhases?: boolean } = {},
+): void {
   const yaml = read(scenario);
   const durable = read(`${scenario}-durable`);
+  const fold = (phases: History["runs"][number]["phases"]) =>
+    opts.foldRepeatedPhases
+      ? phases.filter((p, i) => !phases.slice(0, i).some((q) => q.phase === p.phase && q.success === p.success))
+      : phases;
   const strip = (h: History): History => ({
     ...h,
     scenario: "",
-    runs: h.runs.map((r) => ({ ...r, phases: r.phases.filter((p) => !yamlOnlyPhases.includes(p.phase)) })),
+    runs: h.runs.map((r) => ({ ...r, phases: fold(r.phases.filter((p) => !yamlOnlyPhases.includes(p.phase))) })),
   });
   expect(strip(durable)).toEqual(strip(yaml));
 }
