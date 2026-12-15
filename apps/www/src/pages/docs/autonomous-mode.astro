@@ -158,8 +158,14 @@ autonomy:
   budget:
     maxConcurrentBuilds: 2         # across every repo, at any instant
     maxBuildsPerRepoPerDay: 3      # per repo, per UTC day
-    dailyUsd: 25                   # deployment-wide model spend per day
-    repoDailyUsd: 10               # one repo's share of it</code></pre>
+    dailyUsd: 25                   # deployment-wide model spend per day; null = no dollar cap
+    repoDailyUsd: 10               # one repo's share of it; null = no dollar cap
+    usage:                         # subscription usage windows (off until source is set)
+      source: null                 # { file: /path/usage.json } or { command: [argv...] }
+      maxPercent: 80               # hold while a window is at or above this
+      windows: [five_hour, weekly]
+      staleAfterSeconds: 600
+      onUnavailable: allow         # allow | hold, when the data is missing or stale</code></pre>
 
 	<p>
 		Overlay config merges into these defaults key by key. You only set the keys
@@ -281,8 +287,9 @@ autonomy:
 			<strong>The budget</strong>, in this order:
 			<ul>
 				<li><code>maxConcurrentBuilds</code>: autonomous builds in flight across the deployment. A build paused at a gate doesn't count.</li>
+				<li><code>usage</code>: a flat-rate subscription's rolling windows (for example 5-hour and weekly). Once <code>source</code> points at a file or command that reports them, builds are held while any listed window is at or above <code>maxPercent</code>, and the sweep picks the issue up again after the reset. The dashboard's Usage panel shows the windows and the waiting issues, and can switch the gate off or change <code>maxPercent</code> at runtime.</li>
 				<li><code>maxBuildsPerRepoPerDay</code>: builds started today, whatever their outcome. A failed build still cost money.</li>
-				<li><code>dailyUsd</code> and <code>repoDailyUsd</code>: model spend today, for the deployment and for the repo.</li>
+				<li><code>dailyUsd</code> and <code>repoDailyUsd</code>: model spend today, for the deployment and for the repo. Set either to <code>null</code> to drop the dollar cap, for a deployment paced by usage windows alone.</li>
 			</ul>
 		</li>
 	</ol>

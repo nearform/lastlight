@@ -898,7 +898,8 @@ autonomy:
     #   source: { file: /path/to/usage.json }      # or { command: [argv...] } (no shell, 5 s timeout)
     # The source returns
     #   {"updatedAt": ISO, "windows": [{"provider", "id", "usedPct", "resetsAt": ISO|null}]}
-    # Human-requested builds are never held. See spec/05-router.md.
+    # Holds everything the build gate sees (labels, sweep, Board, API); only a
+    # human's `@bot build` comment bypasses it. See spec/05-router.md.
     usage:
       source: null
       maxPercent: 80            # hold at or above this percentage (1-100)

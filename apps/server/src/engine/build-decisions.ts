@@ -347,8 +347,10 @@ export function resolveBuildTrigger(
   // spend: a window at its threshold clears only at its reset, and a build
   // started now would run into the provider's own refusal mid-flight, which is
   // worse than not starting. Transient: the sweep picks the issue up again
-  // after the reset. Autonomous dispatches only, like the rest of the budget —
-  // a human's `@bot build` never reaches this function.
+  // after the reset. Like the rest of the budget it holds everything that comes
+  // through this gate — including a maintainer applying the entry label, and a
+  // dashboard Board move or admin trigger (route `api`) — and only a human's
+  // `@bot build` comment, which never reaches this function, bypasses it.
   if (inputs.usage?.held) {
     return {
       decision: "skip",

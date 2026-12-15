@@ -1186,16 +1186,6 @@ export const TOKEN_COUNT_KEY_RE =
 // tell those apart without also blanking `publicUrl`, `avatarUrl` and friends.
 
 /**
- * Recursively redact secret-looking keys from a public (non-secret) config tree.
- * Exported alongside {@link SENSITIVE_KEY_RE} for the admin routes — same rule,
- * same walk, one definition.
- *
- * Two rules, and the second is why this is not purely key-driven: **any string
- * that is a `postgres://` URL is masked wherever it appears**. Credentials live
- * in its userinfo, the config slot holding it is called `url`, and a leaf-value
- * rule cannot be defeated by someone nesting or renaming the slot later.
- */
-/**
  * `autonomy.budget.usage.source` reduced to its kind (`"file"` / `"command"`):
  * a path or an argv may name a credential, and `GET /usage` shows only the kind.
  */
@@ -1207,6 +1197,16 @@ function withUsageSourceKind(autonomy: Record<string, unknown>): Record<string, 
   return { ...autonomy, budget: { ...budget, usage: { ...budget.usage, source: kind } } };
 }
 
+/**
+ * Recursively redact secret-looking keys from a public (non-secret) config tree.
+ * Exported alongside {@link SENSITIVE_KEY_RE} for the admin routes — same rule,
+ * same walk, one definition.
+ *
+ * Two rules, and the second is why this is not purely key-driven: **any string
+ * that is a `postgres://` URL is masked wherever it appears**. Credentials live
+ * in its userinfo, the config slot holding it is called `url`, and a leaf-value
+ * rule cannot be defeated by someone nesting or renaming the slot later.
+ */
 export function redactPublic<T>(value: T): T {
   if (Array.isArray(value)) return value.map((v) => redactPublic(v)) as unknown as T;
   if (isPlainObject(value)) {
