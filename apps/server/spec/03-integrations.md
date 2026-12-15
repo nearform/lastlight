@@ -680,13 +680,14 @@ The freshest the board gets is a function of the TTL, and the highest-value leve
 ## 6. Outgoing webhooks
 
 Operator-configured endpoints (`webhooks:`, see `02-configuration.md`) receive
-a signed JSON POST on three discrete events. Nothing is sent per phase.
+a signed JSON POST on four discrete events. Nothing is sent per phase.
 
 | Event | When | Source |
 |---|---|---|
 | `run.started` | A run's **first** admission: created running, admitted from the queue, or (for a run dropped from the queue before it ever ran) restarted. The store stamps `workflow_runs.admitted_at` once, by a compare-and-set on `IS NULL`, and fires only then, so an approval resume, a quota requeue or a restart, which all go back through admission (#519), does not send it again, across server restarts too. | `WorkflowRunStore` start observer |
 | `run.approval_requested` | A run pauses on an `approve` gate. Reply gates (the explore loop) are not sent. | approval observer, after `pauseForApproval` commits |
 | `run.finished` | Every terminal status: `succeeded`, `failed`, `cancelled`. A run restarted from the dashboard keeps its id and is not started again (unless it never ran), so a receiver can see `failed` and later `succeeded` for one run with no `run.started` between. Sent once per run, status, retry and phases run: the store fires its terminal observers on each finish write, and a run is written finished twice (when its last phase ends, then by the workflow wrapper). | terminal observer |
+| `autonomy.held` | An autonomous dispatch was held by the usage check; once per (provider, window, reset). | build gate |
 
 **Payload** (`src/notify/webhook/types.ts`):
 
@@ -698,11 +699,14 @@ a signed JSON POST on three discrete events. Nothing is sent per phase.
   "text": "<one line built from fixed words and identifiers only>",
   "run": { "id", "workflow", "repo", "issueNumber", "issueUrl", "dashboardUrl", "autonomous", "trigger" },
   "approval": { "gate", "summary", "approveCommand", "rejectCommand" },
-  "result": { "status", "prUrl", "error" }
+  "result": { "status", "prUrl", "error" },
+  "hold": { "provider", "window", "usedPct", "maxPercent", "resetsAt" },
+  "subject": { "repo", "issueNumber", "issueUrl" }
 }
 ```
 
-Only the block for the event is present. `approval.summary` and `result.error`
+Only the block for the event is present; `subject` replaces `run` on
+`autonomy.held`, which has no run yet. `approval.summary` and `result.error`
 are agent- or reporter-written text: they are never copied into `text`, so a
 receiver can forward `text` as is and treat the rest as data. Before a payload
 leaves the process, every string in it has the value of each sensitive env var
