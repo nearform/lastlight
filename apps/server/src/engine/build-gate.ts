@@ -28,6 +28,7 @@ import type { AutonomyStageConfig } from "../config/config.js";
 import { issueTriggerId, resolveBuildTrigger } from "./build-decisions.js";
 import { advanceStage } from "./stage-advance.js";
 import { recordActivity } from "../activity.js";
+import { clearUsageWaiting, noteUsageHold, usageVerdictForDispatch } from "./usage-runtime.js";
 import { logger } from "../logging/logger.js";
 import type { StateDb } from "../state/db.js";
 import type { WorkflowRun } from "../state/workflow-run-store.js";
@@ -110,6 +111,10 @@ export async function applyBuildDispatchGate(
   const sweepLabel =
     args.route === "sweep" ? await resolveSweepLabel(deps, triggerId, workflow, stage.enter, owner ?? "", name ?? "", args.issueNumber) : undefined;
   const senderIsBot = sweepLabel ? !sweepLabel.humanSinceLastBuild : args.senderIsBot;
+  // The usage-window verdict (`autonomy.budget.usage`; undefined = gate off),
+  // read BEFORE the lock: it touches no state the lock protects, and an
+  // external source must never make every other gate call wait on it.
+  const usage = await usageVerdictForDispatch(deps.db);
   // Read → decide → reserve under ONE in-process lock. The fan-out gates every
   // discovered issue in parallel, and a run row is only written later, inside
   // the dispatch — so without the lock and the reservation every gate in a
@@ -181,6 +186,7 @@ export async function applyBuildDispatchGate(
       buildsForRepoToday: buildsForRepoToday + pending.filter((r) => r.repo === args.repo).length,
       spendTodayUsd,
       repoSpendTodayUsd: repoSpend.costUsd,
+      usage,
     }, budget);
     if (decision.decision === "dispatch") reserve(deps.db, workflow, triggerId, args.repo);
     return decision;
@@ -200,9 +206,19 @@ export async function applyBuildDispatchGate(
   });
 
   if (decision.decision === "skip") {
+    if (decision.usageHeld && decision.inputs.usage) {
+      // Transient, like concurrency: no comment. One activity row and one
+      // `autonomy.held` per window and reset, however many ticks re-hit it.
+      await noteUsageHold(
+        deps.db,
+        { repo: args.repo, issueNumber: args.issueNumber, workflow },
+        decision.inputs.usage as Parameters<typeof noteUsageHold>[2],
+      );
+    }
     await applySkipConsequence(args, stage, decision, deps);
     return { decision: "skip", reason: decision.reason };
   }
+  clearUsageWaiting(args.repo, args.issueNumber);
 
   // ── 4. GUARD 2 — advance the label BEFORE the run starts ─────────────────
   //

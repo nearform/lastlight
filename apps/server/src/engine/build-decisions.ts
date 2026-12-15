@@ -28,6 +28,7 @@
 
 import type { AutonomyBudgetConfig } from "../config/config.js";
 import type { Decision } from "./pr-decisions.js";
+import type { UsageVerdict, UsageWindow } from "./usage-gate.js";
 
 /**
  * Run the gated build, or don't.
@@ -106,6 +107,11 @@ export interface BuildTriggerInputs {
   spendTodayUsd: number;
   /** This repo's share of that spend, in USD. */
   repoSpendTodayUsd: number;
+  /**
+   * The usage-window verdict (`autonomy.budget.usage`), resolved by the caller.
+   * Absent when no usage source is configured: the gate is then off.
+   */
+  usage?: UsageVerdict;
 }
 
 /**
@@ -134,7 +140,7 @@ export function issueTriggerId(repo: string, issueNumber: number): string {
 export function resolveBuildTrigger(
   inputs: BuildTriggerInputs,
   budget: AutonomyBudgetConfig,
-): Decision<BuildTriggerDecision> {
+): Decision<BuildTriggerDecision> & { usageHeld?: { window?: UsageWindow; maxPercent: number } } {
   // The full input record travels on EVERY returned decision — the same rule
   // `resolveReviewTrigger` follows. A decision whose justification you cannot
   // reconstruct is a decision you cannot debug six weeks later, and the panel
@@ -155,6 +161,7 @@ export function resolveBuildTrigger(
     buildsForRepoToday: inputs.buildsForRepoToday,
     spendTodayUsd: inputs.spendTodayUsd,
     repoSpendTodayUsd: inputs.repoSpendTodayUsd,
+    usage: inputs.usage ?? null,
     // The CEILINGS travel too, not just the readings. A panel showing "3 builds
     // today" cannot tell you whether that was refused without knowing the limit
     // it was measured against, and re-reading the config later answers a
@@ -334,6 +341,28 @@ export function resolveBuildTrigger(
     };
   }
 
+  // 5a'. USAGE WINDOWS — the subscription's own rolling limits.
+  //
+  // After concurrency (which clears in minutes) and before the day quota and
+  // spend: a window at its threshold clears only at its reset, and a build
+  // started now would run into the provider's own refusal mid-flight, which is
+  // worse than not starting. Transient: the sweep picks the issue up again
+  // after the reset. Like the rest of the budget it holds everything that comes
+  // through this gate — including a maintainer applying the entry label, and a
+  // dashboard Board move or admin trigger (route `api`) — and only a human's
+  // `@bot build` comment, which never reaches this function, bypasses it.
+  if (inputs.usage?.held) {
+    return {
+      decision: "skip",
+      reason: `usage-held: ${inputs.usage.reason}`,
+      inputs: record,
+      usageHeld: {
+        ...(inputs.usage.window ? { window: inputs.usage.window } : {}),
+        maxPercent: inputs.usage.maxPercent,
+      },
+    };
+  }
+
   // 5b. THE PER-REPO DAY QUOTA — the blast-radius bound.
   //
   // This is guard 4 of the four-guard loop-safety argument, and the one that
@@ -363,11 +392,13 @@ export function resolveBuildTrigger(
   // function, because this is the one skip with a terminal-for-today
   // consequence — a label and a comment — and a consequence gated on prose
   // stops firing the day somebody rewords the prose.
-  const harnessOverspent = inputs.spendTodayUsd >= budget.dailyUsd;
-  const repoOverspent = inputs.repoSpendTodayUsd >= budget.repoDailyUsd;
+  // `null` = no dollar cap (a subscription paced by usage windows instead).
+  const harnessOverspent = budget.dailyUsd !== null && inputs.spendTodayUsd >= budget.dailyUsd;
+  const repoOverspent = budget.repoDailyUsd !== null && inputs.repoSpendTodayUsd >= budget.repoDailyUsd;
   if (harnessOverspent || repoOverspent) {
     const scope = harnessOverspent ? "harness" : "repo";
-    const limitUsd = harnessOverspent ? budget.dailyUsd : budget.repoDailyUsd;
+    // Non-null: an overspent flag is only ever set against a numeric cap.
+    const limitUsd = (harnessOverspent ? budget.dailyUsd : budget.repoDailyUsd) as number;
     const spentUsd = harnessOverspent ? inputs.spendTodayUsd : inputs.repoSpendTodayUsd;
     const subject = harnessOverspent ? "this deployment" : inputs.repo;
     return {

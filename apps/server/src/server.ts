@@ -92,6 +92,7 @@ import {
 } from "./engine/review-check.js";
 import { installStageObserver } from "./engine/stage-observer.js";
 import { installWebhooks } from "./notify/webhook/emitter.js";
+import { configureUsageGate } from "./engine/usage-runtime.js";
 import { invalidateBoard } from "./admin/board-cache.js";
 import { refreshAutonomyRepos, yamlAutonomyOverridden } from "./autonomy-repos.js";
 import { noteBoardRunChange } from "./admin/board-stream.js";
@@ -518,6 +519,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   const webhookLog = logger("webhooks");
   const webhookEmitter = installWebhooks(db, config, process.env, webhookLog);
   if (webhookEmitter) webhookLog.info("Outgoing webhooks enabled", { endpoints: config.webhooks.length });
+  // The usage gate announces a hold through the same emitter (`autonomy.held`).
+  configureUsageGate({ emitter: webhookEmitter, botName: config.botName, dashboardBase: config.publicUrl });
 
   // Feedback signals recorded while telemetry was off carry no export watermark
   // (issue #255), so enabling OTel later can still put them on the traces they
