@@ -9,6 +9,7 @@ import {
   resolveVariant,
   resolveGithubAuth,
   getBotName,
+  getRuntimeConfig,
   effectiveGate,
   getAutonomyConfig,
   getSandboxTimeouts,
@@ -102,6 +103,7 @@ import { resumeOrphanedWorkflows, resumeSimpleRun, type ResumeOptions } from "./
 import { createAdmissionController, type AdmissionController } from "./workflows/admission.js";
 import { bootDurable, type DurableBoot } from "./workflows/durable/boot.js";
 import { builtInDurableWorkflows, configOptionLayer } from "./workflows/durable/workflows/index.js";
+import { missingGraphs, type DurableGraphSource } from "./workflows/durable/graph-catalog.js";
 import { reviewLedgerContext } from "./engine/pr-decisions.js";
 import { durableTaskId } from "./workflows/durable/git-access.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
@@ -1336,6 +1338,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         transport: { github, slackConnector, db, sessionManager, jiraClient, feedbackEnabled: config.feedback.enabled },
         publicUrl: config.publicUrl,
       });
+  // A registered workflow with no committed graph still runs; the dashboard
+  // shows an empty state for it. Say so once at boot rather than crash.
+  for (const missing of missingGraphs(durable.runtime.definitions())) {
+    logger("durable").warn("registered workflow has no committed graph", {
+      workflow: missing.name,
+      version: missing.version,
+      hint: "run `pnpm --filter lastlight-core graphs` and commit workflow-graphs/",
+    });
+  }
 
   // Construct the admission controller now that resumeOpts is ready.
   // `admissionController` was declared (let) above dispatchWorkflow so the
@@ -1356,6 +1367,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     mountAdmin(app, db, {
       jiraHealth: jiraHealth ?? undefined,
       ...(durable ? { durable: durable.responder } : {}),
+      ...(durable ? { durableGraphs: durableGraphSource(durable) } : {}),
       cronScheduler: cron,
       triggerCron: cronRunner,
       // "Run now" for a host-side cron. Resolved against the SAME registry the
@@ -1916,4 +1928,42 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   };
 
   return { app, db, config, port, close };
+}
+
+/**
+ * The admin API's view of the durable runtime (#435 Phase 3, slice 3): the
+ * registry, a run's engine status and steps, and each workflow's options as
+ * the operator config resolves them today (no repo layer, no trigger context:
+ * what a plain dispatch would freeze).
+ */
+function durableGraphSource(durable: DurableBoot): DurableGraphSource {
+  return {
+    engine: durable.responder.engine,
+    definitions: () => durable.runtime.definitions(),
+    run: async (durableRunId) => {
+      const snap = await durable.engine.snapshot(durableRunId);
+      if (!snap) return undefined;
+      return {
+        status: snap.status,
+        ...(snap.version ? { version: snap.version } : {}),
+        ...(snap.error ? { error: snap.error } : {}),
+        attempts: await durable.engine.listSteps(durableRunId),
+      };
+    },
+    options: (name) => {
+      const def = durable.definition(name);
+      if (!def) return undefined;
+      const config = getRuntimeConfig();
+      if (!config) return undefined;
+      const layer = configOptionLayer(name, {
+        models: config.models,
+        variants: config.variants,
+        approval: effectiveRunApproval(config.approval, {}),
+        gate: effectiveGate(),
+        fix: config.fix,
+        review: config.review,
+      });
+      return def.options.parse(layer ?? {});
+    },
+  };
 }

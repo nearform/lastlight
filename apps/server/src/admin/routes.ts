@@ -8,6 +8,14 @@ import { Slack, GitHub } from "arctic";
 import type { SessionSource, SessionMeta } from "./sessions.js";
 import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb, type WorkflowRun } from "../state/db.js";
 import type { DurableResponder } from "../workflows/durable/boot.js";
+import {
+  graphAttempts,
+  liveRunStatus,
+  readGraphDocument,
+  summarizeDurableWorkflow,
+  WORKFLOW_GRAPHS_DIR,
+  type DurableGraphSource,
+} from "../workflows/durable/graph-catalog.js";
 import { tailJsonl } from "./tail.js";
 import {
   listRunningContainers,
@@ -357,6 +365,12 @@ export interface AdminConfig {
    * is decided through it. Absent: the runtime is off.
    */
   durable?: DurableResponder;
+  /**
+   * The durable registry and engine, for the Workflows page and the run graph
+   * (#435 Phase 3, slice 3). Absent: `/workflows` lists the YAML definitions
+   * and the graph routes 404.
+   */
+  durableGraphs?: DurableGraphSource;
   /**
    * Cron scheduler. When supplied, the admin Crons tab can list/toggle/edit
    * registered cron jobs. Optional so the admin routes still mount in
@@ -2077,6 +2091,38 @@ export function createAdminRoutes(
     return c.json({ executions });
   });
 
+  // A run drawn on its workflow's graph (#435 Phase 3, slice 3): the graph of
+  // the version the run was started under, and the engine's step attempts,
+  // each named as its graph node (`graph-names.ts`), for the dashboard's
+  // overlay. A run the YAML engine ran (no engine, or not this one) has no
+  // graph: `graph: null` with its engine, and the dashboard lists its phases.
+  app.get("/workflow-runs/:id/graph", async (c) => {
+    const id = c.req.param("id");
+    const run = await db.runs.getRun(id);
+    if (!run) return c.json({ error: "workflow run not found" }, 404);
+    const engine = run.engine ?? "yaml";
+    if (!graphs || run.engine !== graphs.engine) {
+      return c.json({ engine, graph: null, attempts: [], reason: "not a durable run" });
+    }
+    const def = durableDef(run.workflowName);
+    const engineRun = run.durableRunId ? await graphs.run(run.durableRunId).catch((err: unknown) => {
+      log.warn("could not read a durable run's steps", { runId: run.id, err });
+      return undefined;
+    }) : undefined;
+    const version = engineRun?.version ?? def?.version;
+    const graph = version ? readGraphDocument(run.workflowName, version, graphsDir, log) ?? null : null;
+    return c.json({
+      engine,
+      ...(version ? { version } : {}),
+      graph,
+      attempts: graphAttempts(engineRun?.attempts ?? []),
+      ...(engineRun
+        ? { run: { status: liveRunStatus(engineRun.status), ...(engineRun.error ? { error: engineRun.error } : {}) } }
+        : {}),
+      ...(graph ? {} : { reason: version ? `no graph committed for ${run.workflowName}@${version}` : "not started yet" }),
+    });
+  });
+
   // All approvals (pending + resolved) for a workflow run, oldest first. Powers
   // the pipeline's approval-gate nodes + the detail panel's read-only approval
   // history (status, who responded, when, and any comment). The global
@@ -2261,8 +2307,38 @@ export function createAdminRoutes(
   // it can render exactly the phases the YAML file declares — including
   // user-defined custom workflows. No hardcoded phase list, no fallback.
 
-  // List all agent workflows for the dashboard's Workflows browser.
+  // List all agent workflows for the dashboard's Workflows browser. With the
+  // durable runtime wired, the list IS its registry (every dispatch runs a
+  // registered port since the cut-over), each entry carrying its version,
+  // park points and whether a graph is committed for it.
+  const graphs = config.durableGraphs;
+  const graphsDir = graphs?.graphsDir ?? WORKFLOW_GRAPHS_DIR;
+  const durableDef = (name: string) => graphs?.definitions().find((d) => d.name === name);
   app.get("/workflows", async (c) => {
+    if (graphs) {
+      const overrides = await db.getAllWorkflowOverrides();
+      const workflows = graphs.definitions().map((def) => {
+        const summary = summarizeDurableWorkflow(def, readGraphDocument(def.name, def.version, graphsDir, log));
+        let triggerKinds: ReturnType<typeof getWorkflowTriggerKinds> = [];
+        try {
+          triggerKinds = getWorkflowTriggerKinds(def.name);
+        } catch {
+          // Trigger kinds still come from the YAML-era tables; a port they
+          // do not know simply lists none.
+        }
+        return {
+          ...summary,
+          engine: "durable" as const,
+          kind: "agent",
+          phaseCount: summary.steps ?? 0,
+          hasDag: false,
+          triggerKinds,
+          enabled: overrides.get(def.name)?.enabled ?? true,
+        };
+      });
+      workflows.sort((a, b) => a.name.localeCompare(b.name));
+      return c.json({ workflows });
+    }
     const defs = listAgentWorkflows();
     const overrides = await db.getAllWorkflowOverrides();
     const workflows = defs.map((def) => ({
@@ -2277,6 +2353,52 @@ export function createAdminRoutes(
     }));
     workflows.sort((a, b) => a.name.localeCompare(b.name));
     return c.json({ workflows });
+  });
+
+  // The registered version's flow graph (an `openworkflow-graph` document),
+  // as committed in `workflow-graphs/`. 404: not a registered workflow, or no
+  // graph committed for its version (the Workflows page's empty state).
+  app.get("/workflows/:name/graph", (c) => {
+    const name = c.req.param("name");
+    const def = durableDef(name);
+    if (!def) return c.json({ error: `unknown workflow: ${name}` }, 404);
+    const doc = readGraphDocument(def.name, def.version, graphsDir, log);
+    if (!doc) return c.json({ error: `no graph committed for ${def.name}@${def.version}`, version: def.version }, 404);
+    return c.json(doc);
+  });
+
+  // What the definition view shows beside the graph: the registry entry, its
+  // triggers, the kill switch, and its options as today's operator config
+  // resolves them (models included). Not the YAML.
+  app.get("/workflows/:name/detail", async (c) => {
+    const name = c.req.param("name");
+    const def = durableDef(name);
+    if (!def) return c.json({ error: `unknown workflow: ${name}` }, 404);
+    const summary = summarizeDurableWorkflow(def, readGraphDocument(def.name, def.version, graphsDir, log));
+    let triggers: ReturnType<typeof getWorkflowTriggers> = [];
+    try {
+      triggers = getWorkflowTriggers(name);
+    } catch {
+      // As in the list: no trigger table entry, no triggers.
+    }
+    let options: Record<string, unknown> | undefined;
+    try {
+      options = graphs?.options?.(name);
+    } catch (err) {
+      log.warn("could not resolve workflow options for the dashboard", { workflow: name, err });
+    }
+    return c.json({
+      workflow: {
+        ...summary,
+        policy: def.policy,
+        ...(def.chat ? { chat: def.chat } : {}),
+        ...(def.classification ? { classification: def.classification } : {}),
+        ...(def.checklist ? { checklist: def.checklist.steps } : {}),
+      },
+      triggers,
+      enabled: await db.isWorkflowEnabled(name),
+      ...(options ? { options } : {}),
+    });
   });
 
   app.get("/workflows/:name", (c) => {
@@ -2331,7 +2453,7 @@ export function createAdminRoutes(
     const name = c.req.param("name");
     try {
       // Validate the name actually exists before persisting an override.
-      getWorkflow(name);
+      if (!durableDef(name)) getWorkflow(name);
     } catch {
       return c.json({ error: `unknown workflow: ${name}` }, 404);
     }
