@@ -25,13 +25,16 @@ npm i -g lastlight
 ## Connect to an instance
 
 The target instance URL + token resolve from `--url` / `--token` flags →
-`LASTLIGHT_URL` / `LASTLIGHT_TOKEN` env → `~/.lastlight/config.json` (written by
-`login`) → `http://localhost:8644`.
+`LASTLIGHT_URL` / `LASTLIGHT_TOKEN` env → the current server in
+`~/.lastlight/config.json` → `http://localhost:8644`. The CLI remembers every
+instance you log in to; `lastlight use` switches between them.
 
 ```bash
 lastlight login [url]                  # browser hand-off auth, saves the token to ~/.lastlight
 lastlight login <url> --password       # headless fallback (POST /admin/api/login)
-lastlight logout                       # forget the saved instance + token
+lastlight use [server]                 # list the servers you're signed in to, or switch
+                                       # (a URL, its host, or a unique part: `use drizby`)
+lastlight logout [server]              # forget one server's token (default: the current one)
 lastlight status                       # instance URL, server health, token validity
 lastlight setup                        # first-run wizard (client login or server stack)
 ```
