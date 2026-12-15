@@ -5,19 +5,21 @@ import {
   api,
   type WorkflowRun,
   type WorkflowApproval,
-  type WorkflowDefinition,
+  type WorkflowRunGraph,
   type WorkflowRunExecution,
   type TriggeredByUser,
   type FeedbackSignal,
 } from "../api";
 import { ActorChip } from "./ActorChip";
-import { WorkflowPipeline } from "./WorkflowPipeline";
+import { RunGraphPane } from "./RunGraphPane";
+import { workflowOf } from "../lib/run-graph";
+import type { WorkflowGraph as FlowGraph } from "openworkflow-graph/schema";
 import { ApprovalBanner } from "./ApprovalBanner";
 import { PhaseDetailPanel } from "./PhaseDetailPanel";
 import { PrStatePanel, hasPrState } from "./PrStatePanel";
 import { ReviewLedgerPanel } from "./ReviewLedgerPanel";
 import { hasReviewLedger } from "../lib/review-ledger";
-import { defaultPhase } from "../lib/default-phase";
+import { defaultPhase, phasesInRunOrder } from "../lib/default-phase";
 import { Split, SplitPane, SplitHandle } from "./Split";
 import { Tabs, TabButton } from "./Tabs";
 import { useIsNarrow } from "../hooks/useIsNarrow";
@@ -172,8 +174,10 @@ interface DetailPanelProps {
 
 interface RunBodyProps {
   run: WorkflowRun;
-  definition: WorkflowDefinition | null;
-  definitionError: string | null;
+  /** The run's graph (one workflow of its committed document), stable across polls; null: no graph. */
+  graph: FlowGraph | null;
+  /** The latest run-graph answer; null while the first fetch is in flight. */
+  graphData: WorkflowRunGraph | null;
   executions: WorkflowRunExecution[];
   /** Run-scoped approvals (all statuses) for the gate nodes + approval card. */
   approvals: WorkflowApproval[];
@@ -199,8 +203,8 @@ interface RunBodyProps {
  */
 function RunBody({
   run,
-  definition,
-  definitionError,
+  graph,
+  graphData,
   executions,
   approvals,
   selectedPhase,
@@ -247,25 +251,20 @@ function RunBody({
           </div>
         </div>
       )}
-      {definitionError ? (
-        <div className="p-4 text-sm text-error border border-error/40 bg-error/5 rounded">
-          {definitionError}
-        </div>
-      ) : (
-        <WorkflowPipeline
-          run={run}
-          definition={definition}
-          executions={executions}
-          approvals={approvals}
-          selectedPhase={selectedPhase}
-          onPhaseClick={(phaseName) => {
-            onPhaseClick(phaseName);
-            // On a phone the pipeline is covering the transcript, and asking
-            // about a phase means asking what it did.
-            if (narrow) onPaneChange("transcript");
-          }}
-        />
-      )}
+      <RunGraphPane
+        run={run}
+        graph={graph}
+        data={graphData}
+        executions={executions}
+        approvals={approvals}
+        selectedPhase={selectedPhase}
+        onPhaseClick={(phaseName) => {
+          onPhaseClick(phaseName);
+          // On a phone the pipeline is covering the transcript, and asking
+          // about a phase means asking what it did.
+          if (narrow) onPaneChange("transcript");
+        }}
+      />
     </div>
   );
 
@@ -315,7 +314,7 @@ function RunBody({
           <PhaseDetailPanel
             phaseName={selectedPhase!}
             run={run}
-            definition={definition}
+            definition={null}
             execution={selectedExecution}
             totalExecutions={selectedExecutions.length}
             approvals={approvals}
@@ -382,8 +381,12 @@ function DetailPanel({
   const canCancel = run.status === "running" || run.status === "paused";
   const canRetry = run.status === "failed";
 
-  const [definition, setDefinition] = useState<WorkflowDefinition | null>(null);
-  const [definitionError, setDefinitionError] = useState<string | null>(null);
+  // The run on its workflow's graph (#435 Phase 3, slice 3). The document is
+  // kept by `<name>@<version>` so a poll that returns the same graph does not
+  // hand the component a new object (which would lay it out again); the
+  // attempts and run status refresh on every poll.
+  const [graphData, setGraphData] = useState<WorkflowRunGraph | null>(null);
+  const [graphDoc, setGraphDoc] = useState<{ key: string; graph: FlowGraph | null } | null>(null);
   const [executions, setExecutions] = useState<WorkflowRunExecution[]>([]);
 
   // Run-scoped approvals — ALL statuses (pending + resolved), unlike the global
@@ -455,26 +458,36 @@ function DetailPanel({
   // reset when the workflow run changes).
   const [feedOrder, setFeedOrder] = useState<MessageOrder>("newest");
 
-  // Fetch the workflow definition once per workflow name.
+  // Fetch the run's graph and step attempts, then poll while the run is live.
   useEffect(() => {
     let cancelled = false;
-    setDefinitionError(null);
-    setDefinition(null);
-    api
-      .workflowDefinition(run.workflowName)
-      .then((res) => {
-        if (!cancelled) setDefinition(res.workflow);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          const msg = err instanceof Error ? err.message : String(err);
-          setDefinitionError(`Failed to load workflow definition "${run.workflowName}": ${msg}`);
-        }
-      });
+    setGraphData(null);
+    setGraphDoc(null);
+    const fetchOnce = () => {
+      api
+        .workflowRunGraph(run.id)
+        .then((res) => {
+          if (cancelled) return;
+          setGraphData(res);
+          const key = `${run.workflowName}@${res.version ?? ""}:${res.graph ? "1" : "0"}`;
+          setGraphDoc((prev) => (prev?.key === key ? prev : { key, graph: workflowOf(res.graph, run.workflowName) ?? null }));
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          // An older server with no graph route: draw the run as a list.
+          setGraphData((prev) => prev ?? { engine: run.engine ?? "yaml", graph: null, attempts: [], reason: err instanceof Error ? err.message : String(err) });
+          setGraphDoc((prev) => prev ?? { key: "none", graph: null });
+        });
+    };
+    fetchOnce();
+    const isTerminal =
+      run.status === "succeeded" || run.status === "failed" || run.status === "cancelled";
+    const timer = isTerminal ? null : setInterval(fetchOnce, 3000);
     return () => {
       cancelled = true;
+      if (timer) clearInterval(timer);
     };
-  }, [run.workflowName]);
+  }, [run.id, run.status, run.workflowName, run.engine]);
 
   // Fetch the executions for this run, then poll while the run is still
   // active. The session id is persisted mid-run (as soon as the agent's
@@ -520,16 +533,18 @@ function DetailPanel({
   // revised as executions arrive (they load after the definition); a pick the
   // user made, or a ?phase= deeplink, never is, and the run-switch reset above
   // re-defaults for the new run.
+  // There is no declared phase list any more (the graph is the definition), so
+  // the run's own executions, in start order, are the order searched.
   const autoPhaseRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!definition) return;
+    if (executions.length === 0) return;
     if (selectedPhase && selectedPhase !== autoPhaseRef.current) return;
-    const pick = defaultPhase(definition.phases, executions);
+    const pick = defaultPhase(phasesInRunOrder(executions), executions);
     if (pick && pick !== selectedPhase) {
       autoPhaseRef.current = pick;
       setSelectedPhase(pick);
     }
-  }, [definition, executions, selectedPhase, setSelectedPhase]);
+  }, [executions, selectedPhase, setSelectedPhase]);
 
   // Build the per-phase grouping. For loop phases that produced multiple
   // executions (reviewer + reviewer_recheck_* / reviewer_fix_*) we always pick the most
@@ -632,8 +647,8 @@ function DetailPanel({
 
       <RunBody
         run={run}
-        definition={definition}
-        definitionError={definitionError}
+        graph={graphDoc?.graph ?? null}
+        graphData={graphData}
         executions={executions}
         approvals={runApprovals}
         selectedPhase={selectedPhase}

@@ -18,3 +18,14 @@ export function defaultPhase(
   const pick = substantive.find((p) => ran.has(p.name)) ?? substantive[0] ?? phases[0];
   return pick?.name ?? null;
 }
+
+/**
+ * The phase list {@link defaultPhase} searches when there is no declared one
+ * (#435 Phase 3, slice 3: a durable run's definition is its graph, and an old
+ * YAML run's definition is gone): the run's own step names, in the order they
+ * started, each once.
+ */
+export function phasesInRunOrder(executions: readonly { phase: string; startedAt?: string }[]): { name: string }[] {
+  const sorted = [...executions].sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""));
+  return [...new Set(sorted.map((e) => e.phase))].map((name) => ({ name }));
+}
