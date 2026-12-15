@@ -723,7 +723,10 @@ default branch** instead of refreshing the (stale) feature branch. An incomplete
 build is therefore disposable: re-running it starts again off current `main`,
 and its `lastlight/N-slug` branch is always cut from the latest default, never a
 stale pushed branch. This is driven by `recreateFromBase` on `GitSandboxAccess`
-/ `PrePopulateSpec` (set in `gitSandboxAccessForWorkflow`).
+/ `PrePopulateSpec` (set in `gitSandboxAccessForWorkflow`). The REMOTE branch of the same name is handled
+separately, at the run's first admission (`stale-build-branch.ts`, called from
+the durable bridge's `onStart`): deleted when it holds only the bot's commits
+and no open PR, otherwise kept with a warning — see `spec/09-sandbox.md`.
 
 Concurrency on a PR is held off by the **PR-scoped run lock** — the
 `runInFlight` field of the snapshot the dispatch gate resolves

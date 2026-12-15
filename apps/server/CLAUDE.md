@@ -943,9 +943,10 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   `required_signatures` PR permanently, so the tool diffs the working tree
   against the remote tip and hands the change set to GraphQL
   `createCommitOnBranch`, which builds and signs the commit server-side —
-  expected to be under the App's `[bot]` identity, though that half is
-  **unverified** (the probes used a user PAT; `docs/plans/signed-commit-publish/00-findings.md`
-  §5) (issue #268; `spec/09-sandbox.md` → "Invariant: the published commit
+  under the App's `[bot]` identity (author login `<botName>[bot]`, signature
+  verified — observed on a real build's PR, 2026-12-15; the original probes
+  used a user PAT, `docs/plans/signed-commit-publish/00-findings.md` §5,
+  and `stale-build-branch.ts` relies on that author) (issue #268; `spec/09-sandbox.md` → "Invariant: the published commit
   is built by GitHub, not by git"). Local `git commit`s remain fine — they are
   folded in — and there is no `git push` fallback.
 - **Approval gates** — phases can declare `approval_gate: post_architect`.

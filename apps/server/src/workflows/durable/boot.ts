@@ -23,6 +23,8 @@
 import type { AgentPort, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import type { HostInfo, NotifyMeta, WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { RepoLayer } from "../../config/repo-config.js";
+import { getBotName, getRuntimeConfig } from "../../config/config.js";
+import { clearStaleBuildBranch } from "../../engine/stale-build-branch.js";
 import { logger } from "../../logging/logger.js";
 import type { TransportDeps } from "../../notify/transport-for.js";
 import type { SandboxFactory } from "../../sandbox/sandbox.js";
@@ -191,7 +193,23 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   // completion ping when the row finishes (checklist.ts).
   bridge.onStart = async (run) => {
     const def = runtime.definition(run.workflowName);
-    if (def) await checklist.start(run, def);
+    if (!def) return;
+    // Before the run's first turn, never again (a park and resume does not
+    // re-admit from scratch): a branch an earlier run of this issue left on
+    // GitHub, which this run's fresh-from-base checkout could not publish over.
+    if (def.policy?.workspace === "per-target-recreate") await clearLeftoverBranch(run);
+    await checklist.start(run, def);
+  };
+  const clearLeftoverBranch = async (run: WorkflowRun): Promise<void> => {
+    const github = deps.transport.github;
+    const ctx = (run.context ?? {}) as Record<string, unknown>;
+    const branch = typeof ctx.branch === "string" ? ctx.branch : "";
+    const base = typeof ctx.baseBranch === "string" ? ctx.baseBranch : "";
+    if (!github || !run.owner || !run.repo || !branch || !base || branch === base) return;
+    await clearStaleBuildBranch(
+      { owner: run.owner, repo: run.repo, branch, base, runId: run.id },
+      { github, botLogin: getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`, log },
+    );
   };
   bridge.onFinish = async (run, status, outcome) => {
     const def = runtime.definition(run.workflowName);
