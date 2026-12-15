@@ -1,5 +1,5 @@
 /**
- * A repo's own `.lastlight/` layer reaching a run, on both engines (#180, #435
+ * A repo's own `.lastlight/` layer reaching a run, on the durable engine (#180, #435
  * Phase 2): the fake serves the seeded tree through the endpoints the real
  * client reads, so this is the production path from fetch to prompt.
  *
@@ -13,7 +13,7 @@ import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/test
 import { definition as answer } from "#src/workflows/durable/workflows/answer.js";
 import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { issueOpened } from "./payloads.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { twins } from "./twins.js";
 
 const ISSUE = { number: 11, title: "Question: is there a CLI?", body: "How do I run it locally?" };
 const ANSWER = "Yes — `lastlight` is the CLI.";
@@ -82,10 +82,6 @@ for (const twin of twins("repo-layer-answer", answer)) {
   });
 }
 
-describe("e2e: repo-layer-answer twins", () => {
-  it("record the same history on both engines", () => expectTwinHistories("repo-layer-answer", ["phase_0"]));
-});
-
 for (const twin of twins("repo-layer-refusal", answer)) {
   describe(`e2e: a repo's disabled.workflows refuses answer (${twin.engine})`, () => {
     let h: Harness;
@@ -121,7 +117,3 @@ for (const twin of twins("repo-layer-refusal", answer)) {
     });
   });
 }
-
-describe("e2e: repo-layer-refusal twins", () => {
-  it("record the same history on both engines", () => expectTwinHistories("repo-layer-refusal"));
-});

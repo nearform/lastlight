@@ -226,7 +226,7 @@ function strFlagAll(name: string): string[] {
 }
 
 /** CLI flags that take a following value (so it isn't read as a tier name). */
-const VALUE_FLAGS = new Set(["--runs", "--repeats", "--model", "--models", "--mode", "--overlay", "--datasets", "--models-file", "--instance", "--limit", "--f-beta", "--sandbox", "--concurrency", "--repeat-concurrency"]);
+const VALUE_FLAGS = new Set(["--runs", "--repeats", "--model", "--models", "--mode", "--overlay", "--datasets", "--models-file", "--instance", "--limit", "--f-beta", "--sandbox", "--engine", "--concurrency", "--repeat-concurrency"]);
 
 async function runEval(): Promise<number> {
   loadDotEnv();
@@ -527,6 +527,15 @@ async function runEval(): Promise<number> {
   const sandbox = (strFlag("sandbox") ?? "none") as (typeof SANDBOX_BACKENDS)[number];
   if (!SANDBOX_BACKENDS.includes(sandbox)) {
     p.log.error(`--sandbox must be one of ${SANDBOX_BACKENDS.join("|")}, got "${sandbox}".`);
+    return 1;
+  }
+  // Workflow engine (or EVAL_ENGINE): `durable` (default) runs core's durable
+  // port of the workflow, as production does after the #435 cut-over; `yaml`
+  // runs the YAML definition through the old runner, until it is deleted.
+  const ENGINES = ["durable", "yaml"] as const;
+  const engine = (strFlag("engine") ?? "durable") as (typeof ENGINES)[number];
+  if (!ENGINES.includes(engine)) {
+    p.log.error(`--engine must be one of ${ENGINES.join("|")}, got "${engine}".`);
     return 1;
   }
   if (sandbox === "docker" || sandbox === "smol") {
@@ -832,6 +841,7 @@ async function runEval(): Promise<number> {
     overlays: overlays.length ? overlays : undefined,
     datasets: userDatasetsDir,
     sandbox,
+    engine,
     fBeta: fBeta ?? defaultBeta(),
     judgeWithDiff: judge.withDiff,
     injectContext,
@@ -1100,6 +1110,7 @@ async function runEval(): Promise<number> {
         trial: t,
         judge,
         sandbox,
+        engine,
         keepWorkspace,
       });
       r.tier = w.tierName;
@@ -1625,6 +1636,10 @@ Run options:
                        in-process (fast, CI). gondolin isolates the agent's tools
                        in a QEMU micro-VM so it can't read host gold data (needs
                        QEMU natively — brew install qemu). Or EVAL_SANDBOX.
+  --engine <engine>    Workflow engine: durable (default) | yaml. durable runs core's
+                       durable port of the workflow, as production does; yaml runs
+                       the YAML definition through the old runner (removed with the
+                       YAML dialect). Or EVAL_ENGINE.
   --keep-workspace     Don't delete each trial's workspace — the whole checkout,
                        in a temp dir the OS reclaims within days. You do NOT need
                        this for the pipeline's artifacts: .lastlight/pr-review/ is

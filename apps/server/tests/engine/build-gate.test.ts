@@ -52,16 +52,20 @@ const ISSUE = 412;
 const HOLD = "lastlight-ignore";
 
 /** A GitHub stand-in that records the two label writes the advance is made of. */
-function fakeGithub(over: { addLabels?: () => Promise<void> } = {}) {
+function fakeGithub(
+  over: { addLabels?: () => Promise<void>; labelEvent?: { actor: string | null; createdAt: string } | null } = {},
+) {
   const addLabels = vi.fn(async (_o: string, _r: string, _n: number, _names: string[]) => {
     if (over.addLabels) await over.addLabels();
   });
   const removeLabel = vi.fn(async () => {});
   const postComment = vi.fn(async () => 1);
-  return { addLabels, removeLabel, postComment } as unknown as GitHubClient & {
+  const latestLabelEvent = vi.fn(async () => over.labelEvent ?? null);
+  return { addLabels, removeLabel, postComment, latestLabelEvent } as unknown as GitHubClient & {
     addLabels: ReturnType<typeof vi.fn>;
     removeLabel: ReturnType<typeof vi.fn>;
     postComment: ReturnType<typeof vi.fn>;
+    latestLabelEvent: ReturnType<typeof vi.fn>;
   };
 }
 
@@ -80,7 +84,11 @@ function args(over: Partial<BuildGateArgs> = {}): BuildGateArgs {
 }
 
 /** A prior `build` run for this issue — what `alreadyBuilt` reads. */
-async function seedBuildRun(db: StateDb, status: "succeeded" | "running" = "succeeded") {
+async function seedBuildRun(
+  db: StateDb,
+  status: "succeeded" | "running" = "succeeded",
+  startedAt: string = new Date().toISOString(),
+) {
   await db.runs.createRun({
     id: `run-${status}-${Math.random().toString(36).slice(2)}`,
     workflowName: "build",
@@ -90,7 +98,7 @@ async function seedBuildRun(db: StateDb, status: "succeeded" | "running" = "succ
     issueNumber: ISSUE,
     currentPhase: "architect",
     status,
-    startedAt: new Date().toISOString(),
+    startedAt,
   });
 }
 
@@ -611,5 +619,61 @@ describe("applyBuildDispatchGate — budget skip consequences", () => {
       // And the entry label stays on: the issue has not left the queue.
       expect(github.removeLabel).not.toHaveBeenCalled();
     }
+  });
+
+  describe("the sweep route (no sender of its own)", () => {
+    const BUILT_AT = "2026-12-15T10:00:00.000Z";
+    const sweep = () => args({ route: "sweep", addedLabel: undefined, senderIsBot: false });
+
+    it("skips an already-built issue whose label nobody re-applied since the build", async () => {
+      // The label the last build consumed is still on the issue (a manual
+      // build never moves stage labels). Treating the pickup as a human retry
+      // rebuilt it every tick until the day quota stopped it.
+      await seedBuildRun(db, "succeeded", BUILT_AT);
+      const github = fakeGithub({ labelEvent: { actor: "cliftonc", createdAt: "2026-12-15T09:00:00Z" } });
+
+      const result = await applyBuildDispatchGate(sweep(), { db, github });
+
+      expect(result.decision).toBe("skip");
+      expect(result.reason).toMatch(/^already-built:/);
+      expect(github.addLabels).not.toHaveBeenCalled();
+    });
+
+    it("dispatches as a retry when a human re-applied the label after the last build started", async () => {
+      await seedBuildRun(db, "succeeded", BUILT_AT);
+      const github = fakeGithub({ labelEvent: { actor: "cliftonc", createdAt: "2026-12-15T11:00:00Z" } });
+
+      const result = await applyBuildDispatchGate(sweep(), { db, github });
+
+      expect(result.decision).toBe("dispatch");
+      expect(result.reason).toMatch(/^retry: cliftonc re-applied/);
+    });
+
+    it("skips when the latest application after the build was the bot's own", async () => {
+      await seedBuildRun(db, "succeeded", BUILT_AT);
+      const github = fakeGithub({ labelEvent: { actor: "last-light[bot]", createdAt: "2026-12-15T11:00:00Z" } });
+
+      expect((await applyBuildDispatchGate(sweep(), { db, github })).decision).toBe("skip");
+    });
+
+    it("fails closed when the label history cannot be read", async () => {
+      await seedBuildRun(db, "succeeded", BUILT_AT);
+      const github = fakeGithub();
+      github.latestLabelEvent.mockRejectedValueOnce(new Error("boom"));
+
+      const result = await applyBuildDispatchGate(sweep(), { db, github });
+
+      expect(result.decision).toBe("skip");
+      expect(result.reason).toMatch(/could not be read/);
+    });
+
+    it("reads no label history for an issue that was never built", async () => {
+      const github = fakeGithub();
+
+      const result = await applyBuildDispatchGate(sweep(), { db, github });
+
+      expect(result.decision).toBe("dispatch");
+      expect(github.latestLabelEvent).not.toHaveBeenCalled();
+    });
   });
 });

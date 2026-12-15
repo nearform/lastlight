@@ -33,7 +33,7 @@ import { logger } from "../logging/logger.js";
 import type { StateDb } from "../state/db.js";
 import type { WorkflowRun } from "../state/workflow-run-store.js";
 import type { Decision } from "./pr-decisions.js";
-import type { BuildTriggerDecision } from "./build-decisions.js";
+import type { BuildTriggerDecision, SweepLabelEvidence } from "./build-decisions.js";
 import type { GitHubClient } from "./github/github.js";
 
 const log = logger("build-gate");
@@ -105,6 +105,12 @@ export async function applyBuildDispatchGate(
   const workflow = stageWorkflow(stage);
   const budget = getAutonomyConfig().budget;
   const [owner, name] = args.repo.split("/");
+  // The sweep has no sender, so `senderIsBot` cannot come from the route.
+  // Resolved OUTSIDE the lock: it is a GitHub read, and only the db reads and
+  // the reservation need to be atomic.
+  const sweepLabel =
+    args.route === "sweep" ? await resolveSweepLabel(deps, triggerId, workflow, stage.enter, owner ?? "", name ?? "", args.issueNumber) : undefined;
+  const senderIsBot = sweepLabel ? !sweepLabel.humanSinceLastBuild : args.senderIsBot;
   // The usage-window verdict (`autonomy.budget.usage`; undefined = gate off),
   // read BEFORE the lock: it touches no state the lock protects, and an
   // external source must never make every other gate call wait on it.
@@ -169,7 +175,8 @@ export async function applyBuildDispatchGate(
       labels: args.labels,
       addedLabel: args.addedLabel,
       route: args.route,
-      senderIsBot: args.senderIsBot,
+      senderIsBot,
+      ...(sweepLabel ? { sweepLabel } : {}),
       autonomyEnabled: isAutonomousRepo(args.repo),
       alreadyBuilt,
       runInFlight: !!inFlight,
@@ -285,6 +292,52 @@ interface Reservation {
 
 const RESERVATION_TTL_MS = 5 * 60_000;
 const reservationsByDb = new WeakMap<StateDb, Map<string, Reservation>>();
+
+/**
+ * The sweep's evidence about the entry label, for an issue that already has a
+ * build. The sweep is two things: the re-pickup for a HUMAN re-label the gate
+ * dropped while a run was in flight (`run-in-flight:` relies on it), and a
+ * cron that notices a label already sitting on an issue. Treating every pickup
+ * as a human made the second a retry too, so an issue whose build left the
+ * label behind (a manual build, which never moves stage labels; a failed label
+ * advance) was rebuilt every tick until the day quota stopped it, and guard 3
+ * (`hasRunForTrigger`) did nothing on this route.
+ *
+ * So: a pickup is a retry only when a non-bot applied the label AFTER the
+ * latest build started. No build yet: nothing to decide (`alreadyBuilt` is
+ * false and the flag is never read). Anything GitHub cannot tell us — no
+ * client, a failed read, no `labeled` event — counts as not-a-human: the sweep
+ * then skips, and a real human re-label still arrives through the webhook.
+ */
+async function resolveSweepLabel(
+  deps: BuildGateDeps,
+  triggerId: string,
+  workflow: string,
+  label: string,
+  owner: string,
+  repo: string,
+  issueNumber: number,
+): Promise<SweepLabelEvidence | undefined> {
+  const last = await deps.db.runs.latestForTrigger([workflow], triggerId);
+  if (!last) return undefined;
+  const lastBuildStartedAt = last.startedAt;
+  let event: { actor: string | null; createdAt: string } | null = null;
+  if (deps.github) {
+    try {
+      event = await deps.github.latestLabelEvent(owner, repo, issueNumber, label);
+    } catch (err) {
+      log.warn("Sweep could not read who applied the entry label; treating it as already built", { triggerId, label, err });
+    }
+  }
+  const human = !!event?.actor && !event.actor.endsWith("[bot]");
+  return {
+    label,
+    actor: event?.actor ?? null,
+    appliedAt: event?.createdAt ?? null,
+    lastBuildStartedAt,
+    humanSinceLastBuild: human && !!event && Date.parse(event.createdAt) > Date.parse(lastBuildStartedAt),
+  };
+}
 
 function reservationsFor(db: StateDb): Map<string, Reservation> {
   let held = reservationsByDb.get(db);

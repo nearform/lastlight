@@ -8,12 +8,7 @@
       "skipped": [
         "demo:demo"
       ],
-      "phases": [
-        {
-          "phase": "phase_0",
-          "success": true
-        }
-      ],
+      "phases": [],
       "approvals": []
     }
   ],

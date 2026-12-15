@@ -25,15 +25,14 @@
  * sessions. The `review` phase does not run: with the pipeline on,
  * `site-finalize` writes findings.json and `skipReview` skips it.
  *
- * On both engines (#435 slice 13b): the YAML run writes
- * `histories/pr-review-analysis.json`, the durable port
- * `pr-review-analysis-durable.json`, and the two must match.
+ * On the durable `pr-review` port (#435 slice 13b); the history is
+ * `histories/pr-review-analysis.json`.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { BOT_NAME, defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { pullRequest } from "./payloads.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { twins } from "./twins.js";
 import { definition } from "#src/workflows/durable/workflows/pr-review.js";
 
 const PR = 4;
@@ -338,11 +337,4 @@ for (const twin of twins("pr-review-analysis", definition)) describe(`e2e: pr-re
     expect(rereview!.skipped).toEqual([...detached, "pr-review:select"].sort());
     expect(phases(rereview)).toEqual(["facts", "seed", "units", "survey-units", "units-ingest", "site-plan", "merge", "site-finalize", "reconcile"]);
   });
-});
-
-describe("e2e: pr-review-analysis twins", () => {
-  // A generic-loop round that meets its condition appends its label twice on
-  // the YAML engine (`select_iter_1`), once on the durable one. The fan-out's
-  // lanes start together on both engines, so their rows compare as a set.
-  it("records the same history on both engines", () => expectTwinHistories("pr-review-analysis", [], { foldRepeatedPhases: true }));
 });

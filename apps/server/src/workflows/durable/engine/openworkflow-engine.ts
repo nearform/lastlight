@@ -77,6 +77,8 @@ export type EngineRunStatus = "pending" | "running" | "parked" | "completed" | "
 export interface EngineRunSnapshot {
   id: string;
   workflowName: string;
+  /** The workflow version the run was started under. */
+  version?: string;
   status: EngineRunStatus;
   output?: Json;
   error?: string;
@@ -302,6 +304,7 @@ export class OpenWorkflowEngine {
     return {
       id: run.id,
       workflowName: run.workflowName,
+      ...(run.version ? { version: run.version } : {}),
       status,
       ...(status === "completed" ? { output: run.output as Json } : {}),
       ...(run.error ? { error: run.error.message } : {}),

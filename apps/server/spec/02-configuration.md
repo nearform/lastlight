@@ -1146,7 +1146,7 @@ cache). The sandbox `ArtifactBackend` sits on the same port.
 | `durable.blobStore.s3.bucket` | required for `s3` | — |
 | `durable.blobStore.s3.region` / `.endpoint` / `.prefix` / `.forcePathStyle` | region (`auto` for R2); non-AWS endpoint (no credentials in the URL — refused); key prefix to share a bucket; path-style addressing (MinIO) | unset / unset / unset / `false` |
 | `durable.retentionDays` | how long a terminal run's durable history and `runs/` blobs are kept (whole days ≥ 1) | `90` |
-| `durable.enabled` | boot the durable-workflow runtime (#435): the engine worker, admission's durable branch, the bridge's sweeps, and the approval responders' durable path. Off until the cut-over; with no durable workflow registered it runs an idle worker and nothing else | `false` |
+| `durable.enabled` | **retired** (#435 Phase 3): the durable workflow engine is the only engine and always runs. An overlay that still sets the key loads, with a warning, and the key is ignored | — |
 | `durable.gateTimeoutHours` | a durable approval gate still pending this long is rejected through the decision path (the workflow sees `approved: false`, responder `lastlight`); `null` = never, as for YAML gates | `null` |
 
 | Env var | Purpose |

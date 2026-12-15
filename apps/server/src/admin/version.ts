@@ -114,3 +114,34 @@ export async function getServerVersion(): Promise<ServerVersion> {
     buildDate: process.env.LASTLIGHT_BUILD_DATE || null,
   };
 }
+
+/**
+ * How long a computed drift view is reused. The lookup shells out to
+ * `git ls-remote` against two remotes (the private overlay one can hang to its
+ * timeout), and the dashboard asks from several components on every page
+ * load, so uncached it cost seconds per page. Drift moves on a deploy, not
+ * by the second.
+ */
+export const SERVER_VERSION_TTL_MS = 5 * 60_000;
+
+let cached: { at: number; value: Promise<ServerVersion> } | undefined;
+
+/**
+ * `getServerVersion`, shared: concurrent callers wait on one lookup, and its
+ * answer is reused for `SERVER_VERSION_TTL_MS`. A failed lookup is not kept.
+ */
+export function cachedServerVersion(now: number = Date.now()): Promise<ServerVersion> {
+  if (cached && now - cached.at < SERVER_VERSION_TTL_MS) return cached.value;
+  const value = getServerVersion();
+  const entry = { at: now, value };
+  cached = entry;
+  value.catch(() => {
+    if (cached === entry) cached = undefined;
+  });
+  return value;
+}
+
+/** Forget the shared answer (tests). */
+export function resetServerVersionCache(): void {
+  cached = undefined;
+}

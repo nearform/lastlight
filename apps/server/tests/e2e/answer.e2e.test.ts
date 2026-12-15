@@ -1,5 +1,5 @@
 /**
- * A question issue, on both engines (#435 Phase 2): a newly opened issue the
+ * A question issue, on the durable engine (#435 Phase 2): a newly opened issue the
  * classifier calls QUESTION runs `answer`. The harness posts the start note,
  * the agent labels the issue `question`, and the harness posts its final
  * message as the answer. The scripted turn checks the prompt rendered the
@@ -11,7 +11,7 @@ import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/test
 import { definition as answer, START_NOTE } from "#src/workflows/durable/workflows/answer.js";
 import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { issueOpened } from "./payloads.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { twins } from "./twins.js";
 
 const ISSUE = {
   number: 9,
@@ -71,8 +71,3 @@ for (const twin of twins("answer", answer)) {
     });
   });
 }
-
-describe("e2e: answer twins", () => {
-  // `phase_0` is the YAML's `type: context` marker: a ledger row with no step.
-  it("record the same history on both engines", () => expectTwinHistories("answer", ["phase_0"]));
-});

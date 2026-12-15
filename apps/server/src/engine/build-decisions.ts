@@ -43,6 +43,21 @@ import type { UsageVerdict, UsageWindow } from "./usage-gate.js";
  */
 export type BuildTriggerDecision = "dispatch" | "skip";
 
+/**
+ * What the sweep found out about the entry label on an issue that already has a
+ * build: the latest application of the label, and whether it came after that
+ * build started. `actor`/`appliedAt` are null when GitHub could not answer (no
+ * client, a failed read, no `labeled` event on record).
+ */
+export interface SweepLabelEvidence {
+  label: string;
+  actor: string | null;
+  appliedAt: string | null;
+  lastBuildStartedAt: string;
+  /** A non-bot applied the label after the latest build started. */
+  humanSinceLastBuild: boolean;
+}
+
 /** Everything the build gate reads. Resolved once by the caller, per dispatch. */
 export interface BuildTriggerInputs {
   /** `"owner/repo"`. */
@@ -56,6 +71,14 @@ export interface BuildTriggerInputs {
   route: "labeled" | "sweep" | "api";
   /** Did OUR bot apply the label (vs a human)? Drives the already-built asymmetry. */
   senderIsBot: boolean;
+  /**
+   * The sweep route only: who last applied the stage's entry label, and whether
+   * that was after the issue's latest build started. The sweep has no sender of
+   * its own, so the gate (`build-gate.ts`) derives `senderIsBot` from this —
+   * a human re-label the latest build has not seen is a retry; anything else is
+   * the label that build already consumed. Here it only words the reason.
+   */
+  sweepLabel?: SweepLabelEvidence;
   /** Is this repo on the operator's autonomy allow-list? */
   autonomyEnabled: boolean;
   /** `db.runs.hasRunForTrigger(triggerId, "build")` — the idempotency key. */
@@ -129,6 +152,7 @@ export function resolveBuildTrigger(
     addedLabel: inputs.addedLabel ?? null,
     route: inputs.route,
     senderIsBot: inputs.senderIsBot,
+    ...(inputs.sweepLabel ? { sweepLabel: { ...inputs.sweepLabel } } : {}),
     autonomyEnabled: inputs.autonomyEnabled,
     alreadyBuilt: inputs.alreadyBuilt,
     runInFlight: inputs.runInFlight,
@@ -233,7 +257,9 @@ export function resolveBuildTrigger(
   if (inputs.alreadyBuilt && inputs.senderIsBot) {
     return {
       decision: "skip",
-      reason: `already-built: a build run already exists for ${triggerId} and the label was re-applied by us, not by a human`,
+      reason: inputs.sweepLabel
+        ? `already-built: a build run already exists for ${triggerId} and nobody but the bot has applied \`${inputs.sweepLabel.label}\` since it started (${describeLabelEvidence(inputs.sweepLabel)})`
+        : `already-built: a build run already exists for ${triggerId} and the label was re-applied by us, not by a human`,
       inputs: record,
     };
   }
@@ -390,8 +416,16 @@ export function resolveBuildTrigger(
   return {
     decision: "dispatch",
     reason: humanRetry
-      ? `retry: a maintainer re-applied \`${inputs.addedLabel ?? "the build label"}\` to ${triggerId}, which already has a build run — treating it as an explicit retry`
+      ? inputs.sweepLabel
+        ? `retry: ${inputs.sweepLabel.actor} re-applied \`${inputs.sweepLabel.label}\` to ${triggerId} at ${inputs.sweepLabel.appliedAt}, after its last build started (${inputs.sweepLabel.lastBuildStartedAt}) — treating it as an explicit retry`
+        : `retry: a maintainer re-applied \`${inputs.addedLabel ?? "the build label"}\` to ${triggerId}, which already has a build run — treating it as an explicit retry`
       : `ready: ${triggerId} is labelled for the agent and nothing blocks the build`,
     inputs: record,
   };
+}
+
+/** The sweep's label evidence as reason prose: who applied the label, when, against which build. */
+function describeLabelEvidence(e: SweepLabelEvidence): string {
+  if (!e.actor || !e.appliedAt) return `who applied it last could not be read; the last build started ${e.lastBuildStartedAt}`;
+  return `last applied by ${e.actor} at ${e.appliedAt}; the last build started ${e.lastBuildStartedAt}`;
 }

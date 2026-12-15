@@ -14,14 +14,14 @@
  * ledger (the ledger rides the analysis boundary). The re-review's answer to
  * an earlier finding is the light pass — it reads only the delta since the
  * prior review's SHA — and a review whose verdict moves. Those are what this
- * scenario pins, on both engines (#435 slice 13a: the durable port with
+ * scenario pins, on the durable engine (#435 slice 13a: the durable port with
  * `review.analysis` off), and the two histories must match.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { startHarness, type Harness } from "./harness.js";
 import { pullRequest } from "./payloads.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { twins } from "./twins.js";
 import { definition } from "#src/workflows/durable/workflows/pr-review.js";
 
 const PR = 3;
@@ -236,12 +236,8 @@ for (const twin of twins("pr-review", definition)) describe(`e2e: pr-review (inl
   });
 });
 
-describe("e2e: pr-review twins", () => {
-  it("records the same history on both engines", () => expectTwinHistories("pr-review"));
-});
-
 /**
- * The `last-light/review` check (`review.postsCheck: true`), on both engines:
+ * The `last-light/review` check (`review.postsCheck: true`), on the durable engine:
  * created at dispatch and bound to the run's row (a durable run binds it in
  * `afterCreate`, while the row is still queued), then concluded from the
  * row's terminal transition with the verdict actually posted.
@@ -328,8 +324,4 @@ for (const twin of twins("pr-review-check", definition)) describe(`e2e: pr-revie
     expect(check).toMatchObject({ name: "last-light/review", head_sha: head, conclusion: "failure" });
     await h.recordHistory();
   });
-});
-
-describe("e2e: pr-review-check twins", () => {
-  it("records the same history on both engines", () => expectTwinHistories("pr-review-check"));
 });

@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 const execFileMock = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ execFile: execFileMock }));
 
-import { getServerVersion } from "#src/admin/version.js";
+import { cachedServerVersion, getServerVersion, resetServerVersionCache, SERVER_VERSION_TTL_MS } from "#src/admin/version.js";
 
 const OV = "/tmp/test-overlay";
 let responses: Record<string, string | Error>;
@@ -128,5 +128,21 @@ describe("getServerVersion", () => {
       expect(v.core.latest).toBe(pinCommit);
       expect(v.core.behind).toBe(true);
     });
+  });
+});
+
+describe("cachedServerVersion", () => {
+  beforeEach(() => resetServerVersionCache());
+
+  it("runs one lookup for concurrent callers and reuses it within the TTL", async () => {
+    responses[coreLsRemote] = "bbbb2222\tHEAD";
+    const [a, b] = await Promise.all([cachedServerVersion(1_000), cachedServerVersion(1_001)]);
+    const calls = execFileMock.mock.calls.length;
+    expect(b).toBe(a);
+    expect(await cachedServerVersion(1_000 + SERVER_VERSION_TTL_MS - 1)).toBe(a);
+    expect(execFileMock.mock.calls.length).toBe(calls);
+    // after the TTL it looks again
+    await cachedServerVersion(1_000 + SERVER_VERSION_TTL_MS);
+    expect(execFileMock.mock.calls.length).toBeGreaterThan(calls);
   });
 });
