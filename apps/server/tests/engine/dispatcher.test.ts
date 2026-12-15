@@ -188,6 +188,28 @@ function chatResult(overrides: Partial<import('#src/engine/chat/chat.js').ChatRe
   };
 }
 
+describe('dispatch — state storage not writable', () => {
+  it('starts nothing and says why, while the state directory cannot be written', async () => {
+    const envelope = makeEnvelope({ type: 'message' });
+    const runChat = vi.fn().mockResolvedValue(chatResult());
+    const dispatchWorkflow = vi.fn();
+    const deps = makeDeps(
+      { action: 'handler', handler: 'chat', context: { sessionId: 's', message: 'hi', sender: 'octocat' } },
+      {
+        runChat,
+        dispatchWorkflow,
+        storage: { check: vi.fn(async () => ({ writable: false, reason: 'EROFS: read-only file system' })) },
+      } as Partial<DispatchDeps>,
+    );
+
+    const outcome = await dispatch(envelope, deps);
+
+    expect(outcome).toEqual({ kind: 'skipped', reason: 'state storage is not writable: EROFS: read-only file system' });
+    expect(runChat).not.toHaveBeenCalled();
+    expect(dispatchWorkflow).not.toHaveBeenCalled();
+  });
+});
+
 describe('dispatch — chat handler', () => {
   const chatRoute = (ctx: Record<string, unknown> = {}): Route => ({
     action: 'handler',

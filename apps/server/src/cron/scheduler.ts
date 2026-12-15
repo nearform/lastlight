@@ -2,6 +2,7 @@ import { Cron } from "croner";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import type { StateDb } from "../state/db.js";
 import { logger } from "../logging/logger.js";
+import type { StorageCheck } from "../state/storage-guard.js";
 
 const log = logger("cron");
 const tracer = () => trace.getTracer("lastlight");
@@ -52,10 +53,17 @@ export class CronScheduler {
   private running: Set<string> = new Set();
   private db: StateDb;
   private runner: WorkflowRunner;
+  private storage?: StorageCheck;
 
-  constructor(db: StateDb, runner: WorkflowRunner) {
+  /**
+   * `storage`, when given, is asked before every workflow/handler tick: while the
+   * state directory cannot be written the tick is skipped (a later tick runs
+   * once it can), instead of starting work whose every write will fail.
+   */
+  constructor(db: StateDb, runner: WorkflowRunner, storage?: StorageCheck) {
     this.db = db;
     this.runner = runner;
+    this.storage = storage;
   }
 
   register(job: CronJob): void {
@@ -68,6 +76,14 @@ export class CronScheduler {
       if (this.running.has(job.name)) {
         log.info("Skipping — still running from previous tick", { job: job.name });
         return;
+      }
+
+      if (this.storage) {
+        const storage = await this.storage.check();
+        if (!storage.writable) {
+          log.warn("Skipping — state storage is not writable", { job: job.name, reason: storage.reason });
+          return;
+        }
       }
 
       this.running.add(job.name);

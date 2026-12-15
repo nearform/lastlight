@@ -111,6 +111,7 @@ import type { EventEnvelope } from "./connectors/types.js";
 import { JiraWebhookConnector } from "./connectors/jira/connector.js";
 import { JiraClient } from "./engine/jira/client.js";
 import { logger } from "./logging/logger.js";
+import { createStorageGuard } from "./state/storage-guard.js";
 import { indexTranscripts } from "./admin/transcript-index.js";
 import { SessionLog } from "./session-log.js";
 import { triggerActorTypeFor } from "./engine/trigger-actor.js";
@@ -300,6 +301,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     mkdirSync(resolve(config.stateDir, sub), { recursive: true });
   }
   configLog.info("State dirs", { stateDir: config.stateDir, sessionsDir: config.sessionsDir });
+  // Crons, event dispatch and /health ask this before starting work: a state
+  // directory that cannot be written (full or read-only disk) pauses new work.
+  const storage = createStorageGuard({ dir: config.stateDir, log: logger("storage") });
   configLog.info("Sandbox backend", { backend: config.sandbox });
 
   // Regenerate egress firewall configs (nginx ssl_preread + coredns) from
@@ -1014,7 +1018,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // (chat-only / PAT modes). The root /health is what the CLI hits
   // (src/cli/cli.ts, cli-server.ts).
   const app = new Hono();
-  app.get("/health", (c) => c.json({ status: "ok" }));
+  app.get("/health", async (c) => {
+    const state = await storage.check();
+    return state.writable
+      ? c.json({ status: "ok" })
+      : // Unauthenticated route: the reason (an fs error with paths) stays in the server log.
+        c.json({ status: "degraded", since: state.since }, 503);
+  });
   mountSkillBundle(app, skillBundleRegistry);
   mountAgentContext(app, agentContextRegistry);
   mountArtifactUpload(app, artifactStore);
@@ -1287,7 +1297,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     discoverers: CRON_DISCOVERERS,
     dispatch: dispatchWorkflow,
   });
-  const cron = new CronScheduler(db, cronRunner);
+  const cron = new CronScheduler(db, cronRunner, storage);
 
   // Options for the ledger-driven resume machinery (`resumeSimpleRun`). Shared
   // by the boot-time orphan sweep (`resumeOrphanedWorkflows`, below) AND the
@@ -1614,6 +1624,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   const dispatchDeps: DispatchDeps = {
     db,
     github,
+    storage,
     dispatchWorkflow,
     ...(durable ? { durable: durable.responder } : {}),
     // Resolve an approved gate and admit its run under the concurrency cap:
