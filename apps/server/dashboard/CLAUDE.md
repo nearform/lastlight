@@ -151,6 +151,29 @@ renderer**. A component test that genuinely needed a DOM would have to add those
 first — prefer extracting the logic, as the board did. The server side is covered
 by `apps/server/tests/admin/board*.test.ts`.
 
+## The durable flow graphs (#435 Phase 3, slice 3)
+
+The Workflows page and the run view draw the graphs `openworkflow-graph`
+extracts from the durable ports (`apps/server/workflow-graphs/`), with the
+library's own React component (`openworkflow-graph/react`, laid out by ELK).
+`components/DurableGraphView.tsx` wraps it; `DurableWorkflowDefinition.tsx` is
+the definition view, `RunGraphPane.tsx` the run view (graph, or a list of the
+run's own rows for an old YAML run). Three rules:
+
+- **The server names attempts, the dashboard matches them.** The run-graph
+  route folds each recorded step name onto its graph node (`graph-names.ts`)
+  before it leaves the server; `lib/run-graph.ts` only matches names to nodes
+  (`openworkflow-graph/match` / `live`). Never re-derive the fold here.
+- **The selection is still a phase.** A node click selects an execution's step
+  name (or `approval:<id>` for a gate), the same string the transcript, phase
+  and cost panels already key on, so those panels stay graph-agnostic.
+- **Keep the graph object stable.** The component lays a graph out again when
+  it gets a new object, so the run view keeps the document keyed by
+  `<name>@<version>` across polls and refreshes only the attempts.
+
+All of `lib/run-graph.ts` and `lib/run-phase-list.ts` is pure and tested
+(`tests/runGraph.test.ts` lays out every committed graph in node).
+
 ## Commands
 
 ```bash
