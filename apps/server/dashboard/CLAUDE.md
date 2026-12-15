@@ -170,6 +170,14 @@ run's own rows for an old YAML run). Three rules:
 - **Keep the graph object stable.** The component lays a graph out again when
   it gets a new object, so the run view keeps the document keyed by
   `<name>@<version>` across polls and refreshes only the attempts.
+- **Summary by default.** `DurableGraphView` draws the library's summary
+  view (`summary={{ hide: ["notify"] }}`: a port's `phaseNote` status steps
+  are bookkeeping) with a "full graph" toggle, `lean="end"` and no minimap.
+  The summary is derived in the browser from the same committed graph, and
+  the run overlay moves onto it inside the library: never re-derive it here.
+- **No made-up run state.** The definition view passes no overlay; a park
+  point is marked by its step kind and listed in the side panel, not painted
+  "waiting".
 
 All of `lib/run-graph.ts` and `lib/run-phase-list.ts` is pure and tested
 (`tests/runGraph.test.ts` lays out every committed graph in node).

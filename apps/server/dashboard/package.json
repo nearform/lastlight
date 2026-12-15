@@ -23,7 +23,7 @@
     "elkjs": "^0.12.2",
     "lucide-react": "^1.88.0",
     "marked": "^18.4.0",
-    "openworkflow-graph": "0.2.0",
+    "openworkflow-graph": "0.3.0",
     "prismjs": "^1.30.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
