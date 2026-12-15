@@ -145,11 +145,12 @@ its kept transcript (`claude --resume`) with the message `continue`. This
 happens once: any other retry of the phase starts a fresh session.
 
 Only Claude Code's own `usage_limit_reached` flag counts as a usage limit, not
-wording that merely mentions a limit. One run waits out a limit at most three
-times. The fourth time it fails with a message saying so, because the signal
-comes from a transcript the session itself can write, and an uncapped wait would
-let a faked limit park a run, and comment on it, at every reset. Retrying the run
-by hand starts a fresh count.
+wording that merely mentions a limit. The durable engine caps the waits: one
+agent step parks for a usage limit at most 10 times (`MAX_USAGE_LIMIT_RESUMES`
+in the workflow engine), and after that the limit is the step's result and the
+phase fails. The cap matters because the signal comes from a transcript the
+session itself can write: without it, a faked limit could park a run at every
+reset.
 
 ## Why the token lives in the sandbox
 

@@ -33,6 +33,9 @@ export function durableGitAccess(req: {
     // gitSandboxAccessForWorkflow).
     allowMcpAppAuth: false,
     prePopulateBranch: str(vars.prePopulateBranch),
+    // The run's own branch, as the YAML runner's `runBranch`: Claude Code
+    // notes publish only to it.
+    runBranch: str(vars.branch),
     baseBranch: str(vars.baseBranch),
     headFetchRef: str(vars.headFetchRef),
     runId: req.runId,

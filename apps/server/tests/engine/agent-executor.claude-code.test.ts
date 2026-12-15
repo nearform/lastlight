@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { durableGitAccess } from "#src/workflows/durable/git-access.js";
 
 vi.mock("#src/logging/logger.js", () => {
   const noopLogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => noopLogger };
@@ -45,7 +46,8 @@ async function run(
     prompt?: string;
     phase?: string;
     buildAssets?: "repo" | "server";
-    access?: boolean;
+    /** `"durable"`: the access a durable step is minted with (`durableGitAccess`). */
+    access?: boolean | "durable";
     stateDir?: string;
     runId?: string;
     runBranch?: string;
@@ -79,7 +81,15 @@ async function run(
     {
       sandboxFactory: fake.asFactory(),
       taskId: "run-42-architect",
-      ...(opts.access
+      ...(opts.access === "durable"
+        ? {
+            githubAccess: durableGitAccess({
+              policy: { gitAccess: "repo-write", workspace: "per-target-recreate" },
+              runId: opts.runId ?? "run-42",
+              vars: { owner: "acme", repo: "widget", branch: "lastlight/7-x", prePopulateBranch: "lastlight/7-x" },
+            }),
+          }
+        : opts.access
         ? {
             githubAccess: {
               owner: "acme",
@@ -473,6 +483,14 @@ describe("executeAgent on a claude-code model", () => {
     expect(result).toMatchObject({ success: false, stopReason: "error_publish" });
     expect(result.error).toContain("plan.md (symlink)");
     expect(publishSpy).not.toHaveBeenCalled();
+  });
+
+  it("publishes on a durable run, whose access carries the run's branch", async () => {
+    emitsBasicSession();
+    const { result } = await run({ access: "durable", buildAssets: "repo" });
+    expect(result.success).toBe(true);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(publishSpy.mock.calls[0]![0]).toMatchObject({ owner: "acme", repo: "widget", branch: "lastlight/7-x" });
   });
 
   it("refuses to publish to a branch that is not the run's own", async () => {

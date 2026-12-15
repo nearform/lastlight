@@ -69,14 +69,6 @@ export function warnClaudeCodeLocalOnly(warn: (msg: string) => void): void {
   warn(CLAUDE_CODE_LOCAL_ONLY_WARNING);
 }
 
-/**
- * How many times one run may wait out a usage limit before it fails instead.
- * A real limit resets within the subscription's window, so a run that keeps
- * hitting one is more likely fed a fake limit line than unlucky. A restart
- * starts a fresh count.
- */
-export const MAX_USAGE_LIMIT_REQUEUES = 3;
-
 /** True when any model role resolves to the `claude-code/` runtime. */
 export function claudeCodeConfigured(models: Record<string, string | undefined>): boolean {
   return Object.values(models).some(isClaudeCodeModel);

@@ -32,7 +32,6 @@ import { logPhaseEnd, logPhaseStart } from "../logging/phase-log.js";
 import { adfToMarkdown } from "../engine/jira/adf.js";
 import { formatTicketContext, toTicketComments, JIRA_CONTEXT_COMMENTS } from "../engine/jira/ticket-context.js";
 import { isNotesDir } from "../engine/claude-code/publish-notes.js";
-import { requeueOnBackpressure } from "./backpressure-requeue.js";
 
 const log = logger("resume");
 
@@ -594,10 +593,7 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     } else if (result.backpressure) {
       // Same backpressure requeue as the fresh-dispatch path: a promoted run
       // that re-hits the quota goes back to `queued` for the next admission tick.
-      if ((await requeueOnBackpressure(opts.db, run.id, result.notBefore)) === "capped") {
-        log.warn("Failed — usage limit hit too many times", { workflowName: run.workflowName, runId: run.id });
-        return;
-      }
+      await opts.db.runs.requeueRunning(run.id, result.notBefore ? { notBefore: result.notBefore } : {});
       log.info(result.notBefore ? "Requeued — waiting for the usage limit to reset" : "Requeued — cluster at capacity", {
         workflowName: run.workflowName,
         runId: run.id,
