@@ -267,8 +267,8 @@ importers:
         specifier: ^0.31.11
         version: 0.31.11
       openworkflow-graph:
-        specifier: 0.2.0
-        version: 0.2.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: 0.3.0
+        version: 0.3.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(elkjs@0.12.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       tsx:
         specifier: ^4.23.15
         version: 4.23.15
@@ -305,12 +305,18 @@ importers:
       dompurify:
         specifier: ^3.5.1
         version: 3.5.1
+      elkjs:
+        specifier: ^0.12.2
+        version: 0.12.2
       lucide-react:
         specifier: ^1.88.0
         version: 1.88.0(@types/react@19.3.3)(react@19.3.1)
       marked:
         specifier: ^18.4.0
         version: 18.4.0
+      openworkflow-graph:
+        specifier: 0.3.0
+        version: 0.3.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(elkjs@0.12.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       prismjs:
         specifier: ^1.30.0
         version: 1.30.0
@@ -1801,13 +1807,11 @@ packages:
   '@ff-labs/fff-bun@0.11.0':
     resolution: {integrity: sha512-IWN7pKGcYYX/g0KxZkPp2fuLrLydbKstnFswb1RfRxr0lXaw7WBchefMKUFvpfbxCWOAi3sUXHIlbfDA/Vpo4Q==}
     engines: {bun: '>=1.0.0'}
-    cpu: [x64, arm64]
     os: [darwin, linux, win32, android]
 
   '@ff-labs/fff-node@0.11.0':
     resolution: {integrity: sha512-/7fX4kgy28pFZghxuXCAcIPQKb2+VqVirpFcDqMKgrFLTz56tVzHjOkFSdKGq7fa6wRb6eS5Dg9SaX1qyCcKxQ==}
     engines: {node: '>=18.0.0'}
-    cpu: [x64, arm64]
     os: [darwin, linux, win32, android]
 
   '@ff-labs/pi-fff@0.11.0':
@@ -4952,6 +4956,9 @@ packages:
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
+  elkjs@0.12.2:
+    resolution: {integrity: sha512-YC42gyUwsOeKWB/EVTr1abEnNhDEoz+qeLshCBufNW0qrJPcxk+/s1lih4Sbke4BOgjficJGvJ2D9jL/QTC/ew==}
+
   emmet@2.4.11:
     resolution: {integrity: sha512-23QPJB3moh/U9sT4rQzGgeyyGIrcM+GH5uVYg2C6wZIxAIJq7Ng3QLT79tl8FUwDXhyq9SusfknOrofAKqvgyQ==}
 
@@ -5490,7 +5497,6 @@ packages:
 
   libsql@0.5.29:
     resolution: {integrity: sha512-8lMP8iMgiBzzoNbAPQ59qdVcj6UaE/Vnm+fiwX4doX4Narook0a4GPKWBEv+CR8a1OwbfkgL18uBfBjWdF0Fzg==}
-    cpu: [x64, arm64, wasm32, arm]
     os: [darwin, linux, win32]
 
   lightningcss-android-arm64@1.33.0:
@@ -6006,8 +6012,8 @@ packages:
       drizzle-orm: '>=0.45.0 <2'
       openworkflow: '>=0.12.0 <0.13.0'
 
-  openworkflow-graph@0.2.0:
-    resolution: {integrity: sha512-Fwf4dVD02M4rtyGmLpV3YfJepWAPe0Fpw8MyerCGgnh//QgE0PD1I9GD9kZMM8HEWH9KqcL3eY1WmaTJvOzdgg==}
+  openworkflow-graph@0.3.0:
+    resolution: {integrity: sha512-23zzDq17aGTQ8O4Pu05X8B8KI0kgdi/P/WTZZEvin58x+kovUZqcfnXccIKEw40mlM/Ma4WBWfd0SEGcUiaqhw==}
     engines: {node: '>=22.12.0'}
     hasBin: true
     peerDependencies:
@@ -11946,6 +11952,8 @@ snapshots:
 
   ee-first@1.1.1: {}
 
+  elkjs@0.12.2: {}
+
   emmet@2.4.11:
     dependencies:
       '@emmetio/abbreviation': 2.3.3
@@ -13318,11 +13326,12 @@ snapshots:
       drizzle-orm: 0.45.4(@electric-sql/pglite@0.6.1)(@libsql/client@0.18.0)(@neondatabase/serverless@1.2.2)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@7.6.13)(@types/pg@8.23.1)(better-sqlite3@13.0.3)(pg@8.23.1)
       openworkflow: 0.12.0(@opentelemetry/api@1.10.0)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))
 
-  openworkflow-graph@0.2.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  openworkflow-graph@0.3.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(elkjs@0.12.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       ts-morph: 28.0.0
     optionalDependencies:
       '@xyflow/react': 13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
+      elkjs: 0.12.2
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 

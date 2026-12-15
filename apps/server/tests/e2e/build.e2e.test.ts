@@ -35,6 +35,15 @@ import { twins } from "./twins.js";
 const AUTONOMY = { repos: ["acme/widgets"], stages: { build: { gates: { post_architect: true, post_reviewer: false } } } };
 
 for (const twin of twins("build", definition)) {
+/** `GET /admin/api/workflow-runs/:id/graph`, as far as the scenario reads it. */
+interface RunGraphAnswer {
+  engine: string;
+  version?: string;
+  graph: { workflows: { name: string }[] } | null;
+  attempts: { stepName: string; recordedName: string }[];
+  run?: { status: string };
+}
+
 describe(`e2e: build (${twin.engine}: post_architect gate, restart, fix cycle)`, () => {
   let h: Harness;
   const scripts: ScriptHandle[] = [];
@@ -85,6 +94,16 @@ describe(`e2e: build (${twin.engine}: post_architect gate, restart, fix cycle)`,
 
     const pending = await h.admin.approvals();
     expect(pending.map((a) => a.gate)).toEqual(["post_architect"]);
+
+    // The dashboard's run graph (#435 Phase 3, slice 3): the build graph at the
+    // run's version, its steps named as graph nodes, parked on the gate.
+    const parkedGraph = (await h.admin.get(`/workflow-runs/${parked.id}/graph`)) as RunGraphAnswer;
+    expect(parkedGraph).toMatchObject({ engine: "durable", version: "1", run: { status: "sleeping" } });
+    expect(parkedGraph.graph?.workflows[0]?.name).toBe("build");
+    const parkedSteps = parkedGraph.attempts.map((a) => a.stepName);
+    expect(parkedSteps).toEqual(expect.arrayContaining(["guardrails", "guardrails_gate", "architect", "approval:post_architect"]));
+    expect(parkedSteps).not.toContain("approval:post_architect:request");
+    expect(parkedSteps).not.toContain("executor");
     const answer = await h.admin.respond(pending[0]!.id, "approved");
     expect(answer.status).toBe("approved");
 
@@ -94,6 +113,12 @@ describe(`e2e: build (${twin.engine}: post_architect gate, restart, fix cycle)`,
     );
     expect(done.status).toBe("succeeded");
     for (const s of scripts) s.assertConsumed();
+    // The finished run's graph carries the fix loop's own step names.
+    const doneGraph = (await h.admin.get(`/workflow-runs/${parked.id}/graph`)) as RunGraphAnswer;
+    expect(doneGraph.run?.status).toBe("completed");
+    expect(doneGraph.attempts.map((a) => a.stepName)).toEqual(
+      expect.arrayContaining(["executor", "reviewer", "reviewer_fix_1", "reviewer_recheck_1", "pr"]),
+    );
     // The checklist's last edit (the PR link on the PR row) can land just after
     // the row flips: wait for it before reading the comment.
     // So can the stage observer's label move (it follows the terminal

@@ -1,4 +1,6 @@
 import type { ResumeOutcome } from "./lib/resume-outcome";
+import type { GraphDocument } from "openworkflow-graph/schema";
+import type { RunGraphAttempt } from "./lib/run-graph";
 
 const TOKEN_KEY = "lastlight-token";
 const BASE = "/admin/api";
@@ -460,6 +462,15 @@ export interface WorkflowRun {
   totalCpuSeconds?: number;
   /** The run's largest single sandbox memory peak (list rows only). */
   peakMemoryBytes?: number;
+  /**
+   * The engine that owns the run (#435): `durable` since the cut-over; absent
+   * on a row the YAML engine ran, which has no graph and is drawn as a list.
+   */
+  engine?: string;
+  /** The OpenWorkflow run id of a durable run. */
+  durableRunId?: string;
+  /** ISO time a queued/parked run may be admitted again (a usage-limit or `ctx.admit` wait). */
+  notBefore?: string;
 }
 
 /**
@@ -523,6 +534,46 @@ export interface WorkflowSummary {
   triggerKinds: TriggerKind[];
   /** Per-workflow kill switch. Disabled workflows skip every dispatch path. */
   enabled: boolean;
+  /**
+   * Present when the list is the durable registry (#435 Phase 3, slice 3);
+   * mirrors `DurableWorkflowSummary` in `src/workflows/durable/graph-catalog.ts`.
+   */
+  engine?: "durable";
+  version?: string;
+  intent?: string;
+  /** The graph's park points (approval / sleep / admit steps). */
+  parks?: { kind: string; label: string }[];
+  /** A graph is committed for the registered version. */
+  hasGraph?: boolean;
+  /** The port's source file, relative to `apps/server`. */
+  source?: string;
+  steps?: number;
+}
+
+/** `GET /workflows/:name/detail`: what the definition view shows beside the graph. */
+export interface DurableWorkflowDetail {
+  workflow: WorkflowSummary & {
+    policy: { gitAccess: string; workspace: string; [key: string]: unknown };
+    chat?: { trigger?: string; summary: string };
+    classification?: { intent: string; description: string; examples?: string[] };
+    checklist?: { key: string; label: string }[];
+  };
+  triggers: TriggerInfo[];
+  enabled: boolean;
+  /** The workflow's options as today's operator config resolves them (models included). */
+  options?: Record<string, unknown>;
+}
+
+/** `GET /workflow-runs/:id/graph`: a run on its workflow's graph, or `graph: null` (a YAML run). */
+export interface WorkflowRunGraph {
+  engine: string;
+  version?: string;
+  graph: GraphDocument | null;
+  /** Step attempts, each named as its graph node (the server's `graph-names.ts`). */
+  attempts: RunGraphAttempt[];
+  run?: { status: string; error?: string };
+  /** Why there is no graph, when there isn't one. */
+  reason?: string;
 }
 
 /**
@@ -1439,6 +1490,8 @@ export const api = {
   // approval-gate nodes and the detail panel's approval history.
   workflowRunApprovals: (id: string) =>
     req<{ approvals: WorkflowApproval[] }>(`/workflow-runs/${id}/approvals`),
+  // A durable run on its workflow's graph (#435 Phase 3, slice 3).
+  workflowRunGraph: (id: string) => req<WorkflowRunGraph>(`/workflow-runs/${encodeURIComponent(id)}/graph`),
   cancelWorkflowRun: (id: string) =>
     reqAction<{ cancelled: string }>(`/workflow-runs/${encodeURIComponent(id)}/cancel`, {
       method: "POST",
@@ -1452,6 +1505,8 @@ export const api = {
   workflowDefinition: (name: string) =>
     req<{ workflow: WorkflowDefinition }>(`/workflows/${encodeURIComponent(name)}`),
   workflows: () => req<{ workflows: WorkflowSummary[] }>("/workflows"),
+  workflowGraph: (name: string) => req<GraphDocument>(`/workflows/${encodeURIComponent(name)}/graph`),
+  workflowDetail: (name: string) => req<DurableWorkflowDetail>(`/workflows/${encodeURIComponent(name)}/detail`),
   workflowFull: (name: string) =>
     req<{ workflow: WorkflowFullDefinition; triggers: TriggerInfo[]; enabled: boolean }>(
       `/workflows/${encodeURIComponent(name)}/full`,

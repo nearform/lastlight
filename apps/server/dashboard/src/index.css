@@ -648,3 +648,38 @@ body {
 .ll-prose-editor table {
   @apply text-sm;
 }
+
+/* ── openworkflow-graph (the durable flow graphs, #435 Phase 3 slice 3) ──
+   The component injects its own light stylesheet; every colour is a variable
+   on `.owg-root`, so the dark theme only re-points them. A first pass, tuned
+   by eye — adjust freely. */
+[data-theme="lastlight"] .owg-root {
+  --owg-font: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --owg-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --owg-ink: #e6edf3;
+  --owg-ink-2: #adbac7;
+  --owg-ink-3: #768390;
+  --owg-card: #161b22;
+  --owg-border: #30363d;
+  --owg-edge: #545d68;
+  --owg-ok: #3fb950;
+  --owg-ok-bg: #12261e;
+  --owg-run: #d29922;
+  --owg-run-bg: #2b2111;
+  --owg-retry: #a371f7;
+  --owg-retry-bg: #221a33;
+  --owg-fail: #f85149;
+  --owg-fail-bg: #2d1414;
+  --owg-park: #58a6ff;
+  --owg-park-bg: #10223a;
+  --owg-cancel: #8b949e;
+  --owg-cancel-bg: #1c2128;
+  --owg-select: #a78bfa;
+}
+[data-theme="neaform"] .owg-root {
+  --owg-font: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --owg-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+}
+.owg-root .react-flow__minimap {
+  background: var(--owg-card);
+}
