@@ -18,6 +18,8 @@ import type { InterventionRequest, PrState } from "./pr-state.js";
 import { holdReply, type PrPolicyConfig, type ReviewTriggerOptions } from "./pr-decisions.js";
 import { applyPrDispatchGate, prPolicyConfig, resolveDispatchPrState } from "./pr-dispatch.js";
 import { noticeForkPr } from "./pr-escalation.js";
+import { alreadyReplied, onceMarker } from "./once-reply.js";
+import { getBotName } from "../config/config.js";
 import { logger } from "../logging/logger.js";
 import { recordActivity } from "../activity.js";
 
@@ -209,7 +211,16 @@ export async function dispatch(
     : withThreadTranscript(inbound, deps.sessionManager);
 
   if (route.action === "reply") {
-    await envelope.reply(route.message);
+    let message = route.message;
+    if (route.once && envelope.source === "github" && deps.github && envelope.repo && envelope.issueNumber) {
+      const [owner, repo] = envelope.repo.split("/");
+      const target = { owner, repo, issueNumber: envelope.issueNumber, botLogin: `${getBotName()}[bot]` };
+      if (await alreadyReplied(deps.github, target, route.once)) {
+        return { kind: "ignored", reason: `already replied on this thread (${route.once})` };
+      }
+      message = `${message}\n\n${onceMarker(route.once)}`;
+    }
+    await envelope.reply(message);
     return { kind: "replied", message: route.message };
   }
 
@@ -948,10 +959,10 @@ async function handleApprovalResponse(
       const { requeued, resumed } = await deps.durable.decide(approval.id, decision === "approved", sender, reason);
       await envelope.reply(
         // A rejected gate ends the run (every port's gate fails it, as the YAML
-        // `resolveGateAndFail` does), so the reply is the YAML path's: it
-        // never "continues when a run slot frees".
+        // `resolveGateAndFail` does), so it never "continues when a run slot
+        // frees". It names the workflow: not every gated run is a build.
         decision === "rejected"
-          ? `Rejected by ${sender}. Build cycle aborted.${reason ? ` Reason: ${reason}` : ""}`
+          ? `Rejected by ${sender}. \`${gatedRun.workflowName}\` stopped.${reason ? ` Reason: ${reason}` : ""}`
           : // An approved run admitted at once is resuming, as the YAML path says.
             requeued && resumed
             ? `Approved by ${sender}. Resuming \`${gatedRun.workflowName}\`...`

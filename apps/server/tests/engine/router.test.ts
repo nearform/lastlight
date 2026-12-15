@@ -409,6 +409,16 @@ describe('routeEvent — comment.created', () => {
     }
   });
 
+  it('keys the maintainer-gate reply to the person, so it posts once each (#534)', async () => {
+    const result = await routeEvent(makeEnvelope({
+      type: 'comment.created',
+      body: '@last-light please fix this',
+      authorAssociation: 'CONTRIBUTOR',
+      sender: 'SomeUser',
+    }));
+    expect(result).toMatchObject({ action: 'reply', once: 'maintainer-gate:someuser' });
+  });
+
   it('returns reply for NONE association', async () => {
     const result = await routeEvent(makeEnvelope({
       type: 'comment.created',

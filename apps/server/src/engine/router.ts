@@ -43,7 +43,11 @@ function fallbackWorkflowForIntent(intent: string): string | undefined {
  */
 export type Route =
   | { action: "handler"; handler: string; context: Record<string, unknown> }
-  | { action: "reply"; message: string }
+  /**
+   * `once` makes the reply once-only on a GitHub thread: the dispatcher skips
+   * it when the bot already posted the reply with that key there (#534).
+   */
+  | { action: "reply"; message: string; once?: string }
   | { action: "ignore"; reason: string };
 
 /** Optional dependencies the router needs to short-circuit paused runs. */
@@ -723,14 +727,16 @@ export async function routeEvent(
       // @-mention path: approve/reject, retry, security-review, verify, qa-test,
       // demo and every classified route below all sit behind it, so a non-maintainer
       // mentioning the bot gets the canned reply and nothing dispatches. The
-      // reply goes out via the connector — no agent invocation needed.
+      // reply goes out via the connector — no agent invocation needed. Once per
+      // person per thread (#534): a repeat mention from them is silent.
       if (!MAINTAINER_ROLES.has(envelope.authorAssociation || "")) {
         return {
           action: "reply",
           message:
-            `Thanks for the report, @${envelope.sender}! ` +
-            `I only act on requests from repository maintainers — a maintainer ` +
-            `(owner / member / collaborator) needs to mention me to trigger a build.`,
+            `Thanks for the mention, @${envelope.sender}! I only act on requests from this ` +
+            `repository's maintainers (owners, members and collaborators), so one of them ` +
+            `needs to mention me for me to pick this up.`,
+          once: `maintainer-gate:${envelope.sender.toLowerCase()}`,
         };
       }
 

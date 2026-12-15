@@ -84,7 +84,7 @@
         },
         {
           "from": "bot",
-          "text": "Rejected by alice. Build cycle aborted. Reason: the plan is too broad",
+          "text": "Rejected by alice. `build` stopped. Reason: the plan is too broad",
           "edited": false
         },
         {
@@ -102,7 +102,7 @@
         "user: build acme/widgets#12",
         "assistant: Starting build cycle for acme/widgets#12...",
         "user: reject the plan is too broad",
-        "assistant: Rejected by alice. Build cycle aborted. Reason: the plan is too broad",
+        "assistant: Rejected by alice. `build` stopped. Reason: the plan is too broad",
         "assistant: *build* failed: Rejected: the plan is too broad."
       ]
     }

@@ -201,6 +201,12 @@ export interface StartServerOptions {
     /** The same for the build (stage) gate: once per STAGE dispatch, after it decided. */
     onIssueGate?: (e: { decision: "dispatch" | "skip"; reason?: string }) => void;
     /**
+     * Called once per connector event after `dispatch()` returns, with its
+     * outcome. An event answered with silence posts nothing, so this is how a
+     * test knows it was handled.
+     */
+    onDispatched?: (e: { source: string; type: string; kind: string; reason?: string }) => void;
+    /**
      * Point the Slack connector's Web API client at this base URL (the e2e
      * harness's FakeSlack). Needs Slack configured (`SLACK_BOT_TOKEN`).
      */
@@ -1042,6 +1048,19 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       webhookSecret: config.webhookSecret,
       botLogin: config.botLogin,
       app,
+      // `envelope.reply` for a GitHub event: the router's and dispatcher's own
+      // short replies (the maintainer gate, a hold, approval confirmations),
+      // posted as a comment on the issue or PR (#534). A failed post is logged,
+      // as Jira's and Slack's are, so a reply never fails the dispatch.
+      replyFn: github
+        ? async (owner, repo, issueNumber, body) => {
+            try {
+              await github.postComment(owner, repo, issueNumber, body);
+            } catch (err) {
+              logger("github").warn("Failed to post a reply comment", { repo: `${owner}/${repo}`, issueNumber, err });
+            }
+          }
+        : undefined,
       // Settle-aware gate: emit a dependency-PR checks event only once the head
       // SHA's checks have fully settled (green/red), so a multi-app repo fires
       // one event per SHA — the last suite to complete — not one per suite.
@@ -1756,6 +1775,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     });
     try {
       const outcome = await dispatch(envelope, dispatchDeps);
+      testing.onDispatched?.({
+        source: envelope.source,
+        type: envelope.type,
+        kind: outcome.kind,
+        ...("reason" in outcome ? { reason: outcome.reason } : {}),
+      });
       if (outcome.kind === "ignored") {
         eventLog.info("Ignored", { reason: outcome.reason });
       } else if (outcome.kind === "skipped") {
