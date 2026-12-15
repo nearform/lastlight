@@ -23,6 +23,7 @@ import { WorkflowDefinitionDiagram } from "./WorkflowDefinitionDiagram";
 import { Split, SplitPane, SplitHandle } from "./Split";
 import { Tabs, TabButton } from "./Tabs";
 import { useIsNarrow } from "../hooks/useIsNarrow";
+import { DurableWorkflowDefinition } from "./DurableWorkflowDefinition";
 
 /**
  * The panes of this page, in tab order.
@@ -86,6 +87,16 @@ export function WorkflowDefinitions() {
 
   const [selectedPhaseName, setSelectedPhaseName] = useState<string | null>(null);
 
+  // A durable workflow (#435 Phase 3, slice 3) draws its extracted graph
+  // (`DurableWorkflowDefinition`); the YAML view below stays only for a server
+  // whose list is still the YAML definitions.
+  const selectedSummary = workflows.find((w) => w.name === selectedName);
+  const durable = selectedSummary?.engine === "durable";
+  const listLoaded = workflows.length > 0 || listError !== null;
+  const onDurableToggled = useCallback((name: string, on: boolean) => {
+    setWorkflows((prev) => prev.map((wf) => (wf.name === name ? { ...wf, enabled: on } : wf)));
+  }, []);
+
   // Load the workflow list.
   useEffect(() => {
     let cancelled = false;
@@ -111,6 +122,9 @@ export function WorkflowDefinitions() {
 
   // Load the selected workflow's full structured definition + raw YAML.
   useEffect(() => {
+    // Wait for the list to know which engine the workflow is on; a durable one
+    // has no YAML to load.
+    if (!listLoaded || durable) return;
     if (!selectedName) {
       setDefinition(null);
       setYamlText(null);
@@ -152,7 +166,7 @@ export function WorkflowDefinitions() {
     return () => {
       cancelled = true;
     };
-  }, [selectedName]);
+  }, [selectedName, durable, listLoaded]);
 
   const selectedPhase = useMemo<WorkflowFullPhase | null>(() => {
     if (!definition || !selectedPhaseName) return null;
@@ -213,8 +227,23 @@ export function WorkflowDefinitions() {
                   <span className="text-2xs text-muted line-clamp-2">{wf.description}</span>
                 )}
                 <div className="flex gap-2 items-center text-2xs text-faint font-mono">
-                  <span>{wf.phaseCount} phases</span>
-                  {wf.hasDag && <span className="text-info">dag</span>}
+                  {wf.engine === "durable" ? (
+                    <>
+                      {wf.version && <span>v{wf.version}</span>}
+                      {wf.steps !== undefined && <span>{wf.steps} steps</span>}
+                      {wf.parks && wf.parks.length > 0 && (
+                        <span className="text-info" title={wf.parks.map((p) => p.label).join(", ")}>
+                          parks
+                        </span>
+                      )}
+                      {wf.hasGraph === false && <span className="text-warning">no graph</span>}
+                    </>
+                  ) : (
+                    <>
+                      <span>{wf.phaseCount} phases</span>
+                      {wf.hasDag && <span className="text-info">dag</span>}
+                    </>
+                  )}
                   {wf.triggerKinds.length > 0 && (
                     <span className="ml-auto flex items-center gap-1">
                       {wf.triggerKinds.map((k) => (
@@ -343,6 +372,33 @@ export function WorkflowDefinitions() {
           </div>
   );
 
+  const durableView =
+    durable && selectedSummary ? (
+      <DurableWorkflowDefinition
+        key={selectedSummary.name}
+        summary={selectedSummary}
+        narrow={narrow}
+        onToggled={onDurableToggled}
+        renderTriggers={(t) => <TriggerList triggers={t} />}
+      />
+    ) : null;
+
+  if (narrow && durableView) {
+    return (
+      <div className="flex flex-col flex-1 min-h-0">
+        <Tabs className="px-2 bg-base-200/40">
+          <TabButton active={pane === "workflows"} onClick={() => setPane("workflows")}>
+            Workflows
+          </TabButton>
+          <TabButton active={pane !== "workflows"} onClick={() => setPane("diagram")}>
+            Workflow
+          </TabButton>
+        </Tabs>
+        {pane === "workflows" ? <div className="flex-1 min-h-0">{listPane}</div> : durableView}
+      </div>
+    );
+  }
+
   if (narrow) {
     return (
       <div className="flex flex-col flex-1 min-h-0">
@@ -393,7 +449,9 @@ export function WorkflowDefinitions() {
       </SplitPane>
       <SplitHandle />
       <SplitPane id="detail" minSize="40%">
-        {selectedName ? (
+        {durableView ? (
+          durableView
+        ) : selectedName ? (
           <div className="h-full overflow-hidden flex flex-col p-4 gap-3 min-h-0 min-w-0">
             {detailHeader}
             {/* Two content columns, both tabbed. The centre is the workflow —
