@@ -1,5 +1,5 @@
 /**
- * `verify` (against an issue) and `qa-test` (against a PR) on both engines
+ * `verify` (against an issue) and `qa-test` (against a PR) on the durable engine
  * (#435 Phase 2), dispatched from `/api/run`. The e2e backend is `none`, so the
  * browser phase (`requires_sandbox: docker`) is skipped on both. `synthesize`
  * still runs (`none_failed_min_one_success`: a skipped dep beside a succeeded
@@ -18,7 +18,7 @@ import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import * as verify from "#src/workflows/durable/workflows/verify.js";
 import * as qaTest from "#src/workflows/durable/workflows/qa-test.js";
 import { startHarness, type Harness } from "./harness.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { twins } from "./twins.js";
 
 const COMMENT = "confirm the limiter blocks at 100 req/s";
 const REPORT = "INCONCLUSIVE: the limiter blocks at request 101 in the text run. {{x}}";
@@ -56,8 +56,6 @@ const SCENARIOS: Scenario[] = [
 const PR_HEAD = "feat/signup-v2";
 
 for (const s of SCENARIOS) {
-  /** Each engine's final checklist comment, compared once both have run. */
-  const checklistComment: Partial<Record<string, string>> = {};
   const n = s.subject.number;
 
   for (const twin of twins(s.workflow, s.definition)) {
@@ -167,7 +165,6 @@ for (const s of SCENARIOS) {
         // The footer is the synthesis (literal `{{y}}`); the text report itself is not posted.
         expect(comments[0]).toContain(SYNTH);
         expect(comments[0]).not.toContain(REPORT);
-        checklistComment[twin.engine] = comments[0]!.replace(/run=[0-9a-f-]+/, "run=<id>");
         const posts = h.github.calls.filter((c) => c.method === "POST" && c.path.endsWith(`/issues/${n}/comments`));
         const edits = h.github.calls.filter((c) => c.method === "PATCH" && /\/issues\/comments\/\d+$/.test(c.path));
         expect(posts).toHaveLength(1);
@@ -179,14 +176,4 @@ for (const s of SCENARIOS) {
       });
     });
   }
-
-  describe(`e2e: ${s.workflow} twins`, () => {
-    // `phase_0` is the YAML's `type: context` marker: a ledger row with no step.
-    it("record the same history on both engines", () => expectTwinHistories(s.workflow, ["phase_0"]));
-
-    it("leave the same checklist comment on both engines", () => {
-      expect(checklistComment.durable).toBeDefined();
-      expect(checklistComment.durable).toBe(checklistComment.yaml);
-    });
-  });
 }

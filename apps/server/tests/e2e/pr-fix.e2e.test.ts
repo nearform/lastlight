@@ -1,5 +1,5 @@
 /**
- * The fix family on both engines (#435 Phase 2, slice 11): `pr-fix` and
+ * The fix family on the durable engine (#435 Phase 2, slice 11): `pr-fix` and
  * `dependabot-ci-fix`, dispatched cold through `/api/run`, so each crosses the
  * PR dispatch gate in `dispatchWorkflow`.
  *
@@ -7,7 +7,7 @@
  *  1. Another PR-scoped run (a paused `pr-review`) holds the PR's run lock:
  *     the dispatch is dropped, no run.
  *  2. Lock released, dispatched by `prNumber` alone as the failed-checks route
- *     sends it (the status checklist still lands on the PR, on both engines):
+ *     sends it (the status checklist still lands on the PR, on the durable engine):
  *     `diagnose` reproduces the failure and writes a journal note; `fix`
  *     round 1 fixes the code, writes its push gate and publishes with
  *     `github_publish`, so `node --test` passes on the PR branch. The round reports `outcome=pushed`, so `until` ends the loop before the gate
@@ -19,8 +19,6 @@
  * to rebase instead of pushing, writes a no-op gate and reports `no-change`;
  * the gate exits 0, the loop completes, and the success note says no fix was
  * pushed. Nothing lands on the bot's branch.
- *
- * The YAML histories are the baselines the durable ones must match.
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -29,7 +27,7 @@ import { definition as prFixDefinition } from "#src/workflows/durable/workflows/
 import { definition as ciFixDefinition } from "#src/workflows/durable/workflows/dependabot-ci-fix.js";
 import { readHarvestedMarkers } from "#src/engine/fix-harvest.js";
 import { startHarness, type Harness } from "./harness.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { twins } from "./twins.js";
 import { published, usage } from "./build-fixtures.js";
 
 const FILES = {
@@ -198,10 +196,6 @@ for (const twin of twins("pr-fix", prFixDefinition)) {
   });
 }
 
-describe("e2e: pr-fix twins", () => {
-  it("records the same history on both engines", () => expectTwinHistories("pr-fix", [], { foldRepeatedPhases: true }));
-});
-
 // ── dependabot-ci-fix on a bot-owned branch (#442) ──────────────────────────
 
 const BOT_PR = 9;
@@ -288,7 +282,3 @@ for (const twin of twins("dependabot-ci-fix", ciFixDefinition)) {
     });
   });
 }
-
-describe("e2e: dependabot-ci-fix twins", () => {
-  it("records the same history on both engines", () => expectTwinHistories("dependabot-ci-fix", [], { foldRepeatedPhases: true }));
-});

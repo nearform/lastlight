@@ -1,5 +1,5 @@
 /**
- * The security pair, on both engines (#435 Phase 2):
+ * The security pair, on the durable engine (#435 Phase 2):
  * - `security-review`, triggered through `/api/run` with only a repo (no issue
  *   or PR): one scan turn with an issues-write token, which files the summary
  *   issue itself.
@@ -13,7 +13,7 @@ import { definition as securityReview } from "#src/workflows/durable/workflows/s
 import { definition as securityFeedback } from "#src/workflows/durable/workflows/security-feedback.js";
 import { startHarness, type Harness } from "./harness.js";
 import { issueComment } from "./payloads.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { twins } from "./twins.js";
 
 const SUMMARY = {
   number: 21,
@@ -105,8 +105,3 @@ for (const twin of twins("security-feedback", securityFeedback)) {
     });
   });
 }
-
-describe("e2e: security twins", () => {
-  it("security-review records the same history on both engines", () => expectTwinHistories("security-review"));
-  it("security-feedback records the same history on both engines", () => expectTwinHistories("security-feedback"));
-});

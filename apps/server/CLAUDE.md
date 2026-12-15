@@ -344,12 +344,12 @@ src/
                         loop iterations. The scheduler runs ONE node at a
                         time; the only concurrency is inside a `type:
                         fanout` node.
-    durable/engine/     The durable-workflow engine adapter (#435, dormant
-                        until the cut-over): `OpenWorkflowEngine` runs
+    durable/engine/     The durable-workflow engine adapter (#435; the only
+                        engine since the Phase 3 cut-over): `OpenWorkflowEngine` runs
                         OpenWorkflow over StateDb's client and its `ow_*`
                         tables behind the `DurableStep` port. The only
                         place in core that may import `openworkflow*`.
-    durable/            The runtime over it (dormant): runtime.ts
+    durable/            The runtime over it (the only engine): runtime.ts
                         (`DurableRuntime`: register definitions, start a
                         run keyed on its workflow_runs id, options frozen
                         at start), services.ts (core's WorkflowServices per
@@ -373,7 +373,7 @@ src/
                         notify.ts (a run's messages, from its row,
                         through transportFor),
                         boot.ts (`bootDurable`: all of the above built
-                        when `durable.enabled`; startServer's wiring:
+                        on every boot; startServer's wiring:
                         dispatch's durable branch, admission, the
                         approval responders, worker start/stop).
     handlers/           App-registered phase types, injected on

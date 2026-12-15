@@ -1,6 +1,7 @@
 /**
  * Booting the durable-workflow runtime (#435): everything `startServer` needs,
- * built in one place, only when `durable.enabled` is set.
+ * built in one place. Since the cut-over (Phase 3) it is the only engine and
+ * always boots.
  *
  * Ownership and dispatch arrive together (the rule `registerRunEngine`'s doc
  * states): this registers the `durable` engine AND hands admission its
@@ -9,13 +10,15 @@
  *
  * 1. `bootDurable(...)` before the admission controller (it takes `.admission`);
  * 2. `setAdmitNext(admission.admitNext)` once the controller exists;
- * 3. `start()` after boot recovery and before `admission.start()`: the
+ * 3. `retireYamlRuns()` before boot recovery: YAML runs left in flight by the
+ *    upgrade are failed, so nothing tries to resume them;
+ * 4. `start()` after boot recovery and before `admission.start()`: the
  *    retired-version sweep runs BEFORE the engine worker starts, so a run of a
  *    retired version is never claimed;
- * 4. `stop()` on shutdown, before the database closes.
+ * 5. `stop()` on shutdown, before the database closes.
  *
- * Definitions come from the caller. Phase 1 ships none built in, so a default
- * deployment with the flag on runs an idle worker and nothing else.
+ * Definitions come from the caller: `startServer` passes the built-in ports
+ * (`builtInDurableWorkflows`), with any test fixtures layered on top.
  */
 import type { AgentPort, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import type { HostInfo, NotifyMeta, WorkflowDefinition } from "lastlight-workflow-engine/durable";
@@ -23,7 +26,7 @@ import type { RepoLayer } from "../../config/repo-config.js";
 import { logger } from "../../logging/logger.js";
 import type { TransportDeps } from "../../notify/transport-for.js";
 import type { SandboxFactory } from "../../sandbox/sandbox.js";
-import { registerRunEngine, unregisterRunEngine, type StateDb } from "../../state/db.js";
+import { registerRunEngine, type StateDb } from "../../state/db.js";
 import type { WorkflowRun } from "../../state/workflow-run-store.js";
 import type { BlobStore } from "../../storage/blob-store.js";
 import type { DurableConfig } from "../../storage/blob-config.js";
@@ -34,6 +37,7 @@ import { qaImageAvailable } from "../../sandbox/images.js";
 import { durableChecklist } from "./checklist.js";
 import { durableReplyPoster, durableRunPoster } from "./notify.js";
 import { sweepRetiredVersions } from "./retired-versions.js";
+import { retireYamlRuns, type RetiredYamlRun } from "./retire-yaml-runs.js";
 import { DurableRuntime } from "./runtime.js";
 import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
@@ -58,6 +62,10 @@ export interface DurableBoot {
   /** The registered definition of `name`, if any. */
   definition(name: string): WorkflowDefinition | undefined;
   enqueue(req: EnqueueRequest): Promise<void>;
+  /** Retry a failed/cancelled durable run as a new run (`DurableBridge.retry`). */
+  retry(run: WorkflowRun, sender: string): Promise<string | null>;
+  /** Fail the YAML runs the upgrade left in flight (`retire-yaml-runs.ts`); boot, before recovery. */
+  retireYamlRuns(): Promise<RetiredYamlRun[]>;
   setAdmitNext(fn: () => Promise<void>): void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -210,6 +218,8 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     handles: (name) => !!runtime.definition(name),
     definition: (name) => runtime.definition(name),
     enqueue: (req) => bridge.enqueue(req),
+    retry: (run, sender) => bridge.retry(run, sender),
+    retireYamlRuns: () => retireYamlRuns(db, { log, post: bridge.post, publicUrl: deps.publicUrl }),
     setAdmitNext: (fn) => {
       bridge.kick = fn;
     },
@@ -220,7 +230,8 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     stop: async () => {
       await engine.stop();
       await bridge.settled();
-      unregisterRunEngine(DURABLE_ENGINE);
+      // No `unregisterRunEngine`: `durable` is a built-in engine since the
+      // cut-over (`KNOWN_RUN_ENGINES`), owned whether or not a runtime is up.
     },
   };
 }

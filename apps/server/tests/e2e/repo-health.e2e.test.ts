@@ -1,13 +1,13 @@
 /**
- * `repo-health`, on both engines (#435 Phase 2): a repo-scoped run from
+ * `repo-health`, on the durable engine (#435 Phase 2): a repo-scoped run from
  * `/api/run` (as its cron fan-out dispatches it), one report turn with a read
- * token. The durable run must record the same history as the YAML one.
+ * token.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { definition as repoHealth } from "#src/workflows/durable/workflows/repo-health.js";
 import { startHarness, type Harness } from "./harness.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { twins } from "./twins.js";
 
 for (const twin of twins("repo-health", repoHealth)) {
   describe(`e2e: repo-health (${twin.engine})`, () => {
@@ -45,7 +45,3 @@ for (const twin of twins("repo-health", repoHealth)) {
     });
   });
 }
-
-describe("e2e: repo-health twins", () => {
-  it("record the same history on both engines", () => expectTwinHistories("repo-health"));
-});

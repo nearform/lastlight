@@ -31,10 +31,6 @@
         {
           "phase": "fix_iter_1",
           "success": true
-        },
-        {
-          "phase": "fix_iter_1",
-          "success": true
         }
       ],
       "approvals": []

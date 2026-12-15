@@ -180,6 +180,46 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     expect((await db.runs.getRun("wr-2"))?.context).toMatchObject({ error: "rejected: wrong approach" });
   });
 
+  it("Retry: a failed run is re-run as a new run from its frozen input, linked both ways, once", async () => {
+    await enqueue("wr-r1", "L");
+    await drive(async () => !!(await pendingApproval("wr-r1")) && (await status("wr-r1")) === "paused", "the gate");
+    await bridge.decide((await pendingApproval("wr-r1"))!.id, false, "bob", "not yet");
+    await drive(async () => (await status("wr-r1")) === "failed", "the run to fail");
+    const failed = (await db.runs.getRun("wr-r1"))!;
+
+    const retryId = await bridge.retry(failed, "carol");
+    expect(retryId).toBeTruthy();
+    expect(retryId).not.toBe("wr-r1");
+    const retried = (await db.runs.getRun(retryId!))!;
+    expect(retried).toMatchObject({
+      workflowName: "gated",
+      triggerId: "o/r#1",
+      engine: DURABLE_ENGINE,
+      triggeredBy: "carol",
+      triggerActorType: "admin",
+    });
+    // The same frozen input (the `label` option resolved at the first enqueue);
+    // none of the old run's lifecycle (its error).
+    expect((retried.context as { durable: unknown }).durable).toEqual((failed.context as { durable: unknown }).durable);
+    expect(retried.context).toMatchObject({ retryOf: "wr-r1" });
+    expect(retried.context).not.toHaveProperty("error");
+    expect((await db.runs.getRun("wr-r1"))?.scratch).toMatchObject({ retriedAs: retryId });
+
+    // A second click on the old run gets the same new run back.
+    expect(await bridge.retry((await db.runs.getRun("wr-r1"))!, "carol")).toBe(retryId);
+
+    // The new run starts from the top and runs through on approval.
+    await drive(async () => !!(await pendingApproval(retryId!)) && (await status(retryId!)) === "paused", "the retry's gate");
+    await bridge.decide((await pendingApproval(retryId!))!.id, true, "bob");
+    await drive(async () => (await status(retryId!)) === "succeeded", "the retry to succeed");
+    expect((await db.executions.getExecutionsForWorkflowRun(retryId!, "o/r#1", "gated")).map((r) => r.skill)).toEqual(["gated:build"]);
+  });
+
+  it("Retry: a row with no stored durable input is not retried", async () => {
+    await db.runs.createRun({ id: "wr-yaml", workflowName: "gated", triggerId: "o/r#1", currentPhase: "x", status: "failed", startedAt: new Date().toISOString() });
+    expect(await bridge.retry((await db.runs.getRun("wr-yaml"))!, "carol")).toBeNull();
+  });
+
   it("refuses invalid options before the run takes a slot", async () => {
     await expect(
       bridge.enqueue({ id: "wr-3", workflow: "gated", triggerId: "t", vars: {}, optionLayers: [{ label: 7 }] }),
@@ -429,7 +469,7 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     const github = { postComment: async (_o: string, _r: string, _n: number, body: string) => (comments.push(body), 1) };
     const boot = bootDurable({
       db,
-      config: { blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null, enabled: true },
+      config: { blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null },
       executorConfig: { sandbox: "none" },
       blobs,
       definitions: [gatedV2],

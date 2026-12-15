@@ -1443,9 +1443,10 @@ export const api = {
     reqAction<{ cancelled: string }>(`/workflow-runs/${encodeURIComponent(id)}/cancel`, {
       method: "POST",
     }),
-  // Retry a FAILED run — resumes from the phase that failed with the same context.
+  // Retry a FAILED or cancelled run. A durable run (#435) is retried as a NEW
+  // run from the same frozen input: `runId` names it.
   retryWorkflowRun: (id: string) =>
-    reqAction<{ retrying: string }>(`/workflow-runs/${encodeURIComponent(id)}/retry`, {
+    reqAction<{ retrying: string; runId?: string }>(`/workflow-runs/${encodeURIComponent(id)}/retry`, {
       method: "POST",
     }),
   workflowDefinition: (name: string) =>

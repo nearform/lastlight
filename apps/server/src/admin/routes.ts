@@ -350,7 +350,8 @@ export interface AdminConfig {
    * absent in environments without the runner (tests, CLI-only), in which case
    * the retry endpoint reports 503.
    */
-  retryWorkflow?: (workflowRun: WorkflowRun, sender: string) => Promise<void>;
+  /** Resolves to the new run's id when the retry is a new run (a durable run, #435). */
+  retryWorkflow?: (workflowRun: WorkflowRun, sender: string) => Promise<string | undefined | void>;
   /**
    * The durable runtime's decision path (#435): a gate on a run of this engine
    * is decided through it. Absent: the runtime is off.
@@ -2224,21 +2225,34 @@ export function createAdminRoutes(
       return c.json({ error: `cannot retry a run with status '${run.status}'` }, 400);
     }
     if (!isOwnedRun(run)) return c.json({ error: foreignEngineMessage(run) }, 409);
-    if (run.engine != null) return c.json({ error: "retry of a durable-workflow run is not supported yet" }, 409);
+    // A run the YAML engine started cannot be resumed since the durable
+    // cut-over (#435 Phase 3): it has to be started again from its trigger.
+    if (run.engine == null) {
+      return c.json(
+        { error: `this run was started by the retired YAML workflow engine and cannot be retried; start \`${run.workflowName}\` again` },
+        409,
+      );
+    }
     if (!config.retryWorkflow) {
       return c.json({ error: "retry not available (runner not wired)" }, 503);
     }
-    // Fire-and-forget: restartRun (inside the callback) flips status→running
-    // atomically, so a second immediate retry click 400s on the status guard.
-    config.retryWorkflow(run, actorFromContext(c) ?? "admin").catch((err) =>
-      log.error("Retry failed", { id, err }));
+    // A durable retry is a NEW run (`DurableBridge.retry`); awaited so the
+    // response can name it. A second click gets the same new run back.
+    let retryRunId: string | undefined;
+    try {
+      retryRunId = (await config.retryWorkflow(run, actorFromContext(c) ?? "admin")) ?? undefined;
+    } catch (err) {
+      log.error("Retry failed", { id, err });
+      return c.json({ error: "retry failed" }, 500);
+    }
+    if (!retryRunId) return c.json({ error: "this run has no stored input to retry from" }, 409);
     await recordActivityFor(c, db, {
       action: "workflow.retry",
       targetType: "workflow_run",
       targetId: id,
-      detail: { workflow: run.workflowName, from: run.status },
+      detail: { workflow: run.workflowName, from: run.status, retryRunId },
     });
-    return c.json({ retrying: id });
+    return c.json({ retrying: id, runId: retryRunId });
   });
 
   // ── Workflow definitions ─────────────────────────────────────────

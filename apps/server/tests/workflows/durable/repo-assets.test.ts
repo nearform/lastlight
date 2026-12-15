@@ -232,7 +232,7 @@ describe("bootDurable: repo assets across a park", () => {
     let current = layer("t1", repoT1);
     const boot = bootDurable({
       db,
-      config: { blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null, enabled: true },
+      config: { blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null },
       executorConfig: { sandbox: "none" },
       blobs: new MemoryBlobStore(),
       definitions: [gated],

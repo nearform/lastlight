@@ -10,8 +10,8 @@
  *   re-admission delivers the decision → `build` turn on a fresh clone, which
  *   the checkpoint rebuilt: it must read plan.md → succeeded.
  *
- * Runs with `durable.enabled: true` and the fixture registered through
- * `startServer`'s `durableWorkflows`; everything else is the production boot.
+ * The fixture is registered through `startServer`'s `durableWorkflows`, beside
+ * the built-in ports; everything else is the production boot.
  */
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -48,7 +48,6 @@ describe("e2e: durable workflow (gate, restart, workspace deleted while parked)"
     h = await startHarness({
       scenario: "durable",
       github: { issues: [ISSUE] },
-      config: { durable: { enabled: true } },
       durableWorkflows: [demo],
       overlayFiles: { "workflows/prompts/durable-demo.md": "Work on {{owner}}/{{repo}}#{{issueNumber}}.\n" },
     });

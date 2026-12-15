@@ -1018,8 +1018,10 @@ export function WorkflowList({ timeRange, query, repo, onOpenDefinition }: Workf
 
   const handleRetry = async (id: string) => {
     try {
-      await api.retryWorkflowRun(id);
+      const res = await api.retryWorkflowRun(id);
       await load();
+      // A durable retry is a new run: follow it.
+      if (res?.runId && res.runId !== id) setSelectedId(res.runId);
     } catch {
       /* ignore */
     }

@@ -114,7 +114,7 @@ function start(opts: {
 }) {
   const boot = bootDurable({
     db,
-    config: { blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null, enabled: true },
+    config: { blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null },
     executorConfig: { sandbox: "docker" },
     blobs,
     definitions: opts.defs,

@@ -8,12 +8,11 @@
  *   → restartServer() → approve via the admin API → executor → reviewer
  *   (REQUEST_CHANGES) → fix → re-review (APPROVED) → pr → PR in FakeGitHub.
  *
- * Twinned (#435 Phase 2): the same webhook and scripts once on the YAML
- * engine and once on the durable `build` port. The restart also edits the
- * autonomy stage's gates (`post_reviewer` on): the run's gates were frozen
- * at dispatch, so neither engine parks again at the review. While the run is
- * parked, the label is re-delivered: the build gate finds the live row (the
- * durable one too) and skips it as `run-in-flight`.
+ * On the durable `build` port (the YAML twin went with #435 Phase 3). The
+ * restart also edits the autonomy stage's gates (`post_reviewer` on): the
+ * run's gates were frozen at dispatch, so it does not park again at the
+ * review. While the run is parked, the label is re-delivered: the build gate
+ * finds the live row and skips it as `run-in-flight`.
  *
  * A second scenario, `build-blocked`: guardrails says BLOCKED, the run stops
  * there with every later step skipped.
@@ -30,10 +29,7 @@ import { BOT_NAME, startHarness, type Harness } from "./harness.js";
 import { issueLabeled } from "./payloads.js";
 import { BRANCH, DIR, FILES, ISSUE, LABELS, registerBuildScripts, usage } from "./build-fixtures.js";
 import { definition, GUARDRAILS_BLOCKED } from "#src/workflows/durable/workflows/build.js";
-import { expectTwinHistories, twins } from "./twins.js";
-
-/** Each engine's final checklist comment (run id normalised), compared once both have run. */
-const checklistComment: Partial<Record<string, string>> = {};
+import { twins } from "./twins.js";
 
 /** The architect gate is the one under test; the reviewer gate would park the fix loop a second time. */
 const AUTONOMY = { repos: ["acme/widgets"], stages: { build: { gates: { post_architect: true, post_reviewer: false } } } };
@@ -70,7 +66,7 @@ describe(`e2e: build (${twin.engine}: post_architect gate, restart, fix cycle)`,
     expect(scripts.flatMap((s) => s.failures.map((f) => f.message))).toEqual([]);
     expect(parked.status, JSON.stringify({ error: parked.context?.error, phase: parked.currentPhase })).toBe("paused");
     expect(parked.engine ?? "yaml").toBe(twin.engine);
-    // The build gate's marks, on the row of both engines.
+    // The build gate's marks, on the row.
     expect(parked.context).toMatchObject({ _stage: "build", _autonomous: true, _autonomyGates: AUTONOMY.stages.build.gates });
 
     // The architect pushed its plan before the gate.
@@ -110,7 +106,14 @@ describe(`e2e: build (${twin.engine}: post_architect gate, restart, fix cycle)`,
           : undefined,
       { label: "the checklist's PR link and the label move" },
     );
-    checklistComment[twin.engine] = h.github.commentsOn(ISSUE.number)[0]!.replace(/run=[0-9a-f-]+/g, "run=<id>");
+    // The checklist: the fix and re-review rows the loop inserts sit above
+    // PR, and the steps before the gate keep their own done notes (a durable
+    // run replays and never walks them again).
+    const checklist = h.github.commentsOn(ISSUE.number)[0]!;
+    expect(checklist).toMatch(/\*\*Reviewer\*\*[^\n]*\n- [^\n]*\*\*Fix \(cycle 1\)\*\*[^\n]*\n- [^\n]*\*\*Reviewer \(cycle 2\)\*\*[^\n]*\n- [^\n]*\*\*PR\*\*/);
+    const line = (label: string) => checklist.split("\n").find((l) => l.includes(`**${label}**`))!;
+    expect(line("Guardrails · setup")).toContain("— Setup verified");
+    expect(line("Guardrails · full test suite")).toContain("— READY — full test suite passed");
 
     // Real git work: the branch on the remote carries the implementation, the
     // fix and every phase's artifacts, each one a commit GitHub built through
@@ -148,8 +151,7 @@ describe(`e2e: build-blocked (${twin.engine}: guardrails BLOCKED)`, () => {
 
   beforeAll(async () => {
     h = await startHarness({
-      scenario: `build-blocked${twin.engine === "durable" ? "-durable" : ""}`,
-      ...(twin.engine === "durable" ? { durableWorkflows: [definition] } : {}),
+      scenario: "build-blocked",
       files: FILES,
       github: { issues: [ISSUE], existingLabels: LABELS },
       config: { ...twin.options.config, autonomy: AUTONOMY },
@@ -190,34 +192,3 @@ describe(`e2e: build-blocked (${twin.engine}: guardrails BLOCKED)`, () => {
   }, 240_000);
 });
 }
-
-describe("e2e: build twins", () => {
-  // `phase_0` is the YAML's `type: context` marker: a ledger row with no step.
-  // The YAML resume re-walks the phases already done: repeats every ledger
-  // reader folds last-wins. A YAML row is finished more than once, and the
-  // stage observer re-asserts the same label move each time.
-  const fold = { foldRepeatedPhases: true, foldRepeatedLabelMoves: true };
-  it("record the same history on both engines", () => expectTwinHistories("build", ["phase_0"], fold));
-  it("leave the same checklist comment on both engines (bar the YAML resume's re-walk of the steps before the gate)", () => {
-    const yaml = checklistComment.yaml!;
-    const durable = checklistComment.durable!;
-    expect(durable).toBeDefined();
-    // The fix and re-review rows the loop inserts, above PR, on both.
-    for (const c of [yaml, durable]) {
-      expect(c).toMatch(/\*\*Reviewer\*\*[^\n]*\n- [^\n]*\*\*Fix \(cycle 1\)\*\*[^\n]*\n- [^\n]*\*\*Reviewer \(cycle 2\)\*\*[^\n]*\n- [^\n]*\*\*PR\*\*/);
-    }
-    // The YAML resume rebuilds the checklist and re-walks the steps before the
-    // gate, dedup-skipping each: `guardrails` (no `on_skipped_done`) loses its
-    // detail and `guardrails_gate` shows its `on_skipped_done`. A durable run
-    // replays and never walks them again, so both keep their own lines.
-    const line = (c: string, label: string) => c.split("\n").find((l) => l.includes(`**${label}**`))!;
-    expect(line(yaml, "Guardrails · setup")).toBe("- ✅ **Guardrails · setup**");
-    expect(line(durable, "Guardrails · setup")).toContain("— Setup verified");
-    expect(line(yaml, "Guardrails · full test suite")).toContain("— already verified");
-    expect(line(durable, "Guardrails · full test suite")).toContain("— READY — full test suite passed");
-    const rest = (c: string) =>
-      c.replace(line(c, "Guardrails · setup"), "<guardrails>").replace(line(c, "Guardrails · full test suite"), "<gate>");
-    expect(rest(durable)).toBe(rest(yaml));
-  });
-  it("record the same BLOCKED history on both engines", () => expectTwinHistories("build-blocked", ["phase_0"], fold));
-});
