@@ -161,7 +161,7 @@ autonomy:
     dailyUsd: 25                   # deployment-wide model spend per day; null = no dollar cap
     repoDailyUsd: 10               # one repo's share of it; null = no dollar cap
     usage:                         # subscription usage windows (off until source is set)
-      source: null                 # { file: /path/usage.json } or { command: [argv...] }
+      source: null                 # &#123; file: /path/usage.json &#125; or &#123; command: [argv...] &#125;
       maxPercent: 80               # hold while a window is at or above this
       windows: [five_hour, weekly]
       staleAfterSeconds: 600
