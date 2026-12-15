@@ -173,6 +173,10 @@ run's own rows for an old YAML run). Three rules:
 - **Summary by default.** `DurableGraphView` draws the library's summary
   view (`summary={{ hide: ["notify"] }}`: a port's `phaseNote` status steps
   are bookkeeping) with a "full graph" toggle, `lean="end"` and no minimap.
+  The run view adds a third option, `list`: the same time-ordered rows an old
+  YAML run shows (`lib/run-phase-list.ts`). The pick is remembered in
+  `localStorage` (`ll.durableGraph.view`); a page with no run falls back to the
+  summary.
   The summary is derived in the browser from the same committed graph, and
   the run overlay moves onto it inside the library: never re-derive it here.
 - **No made-up run state.** The definition view passes no overlay; a park
