@@ -704,6 +704,15 @@ export function getBotName(): string {
 }
 
 /**
+ * The bot's GitHub login, the author on its comments and reviews:
+ * `<botName>[bot]`, or the `BOT_LOGIN` override. For code that reads the
+ * runtime config rather than being handed `config.botLogin`.
+ */
+export function getBotLogin(): string {
+  return currentConfig?.botLogin || `${getBotName()}[bot]`;
+}
+
+/**
  * The OPERATOR's `review:` block, with the packaged defaults when config isn't
  * loaded yet (unit tests).
  *

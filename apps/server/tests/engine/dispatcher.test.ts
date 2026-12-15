@@ -2408,6 +2408,22 @@ describe("dispatch — a once-only reply on GitHub (#534)", () => {
     expect(envelope.reply).toHaveBeenCalledWith(`Maintainers only.\n\n${MARKER}`);
   });
 
+  it("recognises its own comment under a configured BOT_LOGIN", async () => {
+    setRuntimeConfig({ botName: "last-light", botLogin: "custom-bot[bot]" } as any);
+    try {
+      const silent = makeEnvelope({ issueNumber: 7 });
+      await dispatch(silent, makeDeps(route, { github: github([{ user: "custom-bot[bot]", body: MARKER }]) }));
+      expect(silent.reply).not.toHaveBeenCalled();
+
+      // The derived `last-light[bot]` is not the bot here.
+      const posted = makeEnvelope({ issueNumber: 7 });
+      await dispatch(posted, makeDeps(route, { github: github([{ user: "last-light[bot]", body: MARKER }]) }));
+      expect(posted.reply).toHaveBeenCalledWith(`Maintainers only.\n\n${MARKER}`);
+    } finally {
+      resetRuntimeConfigForTests();
+    }
+  });
+
   it("posts a reply without `once` as it is, with no read", async () => {
     const envelope = makeEnvelope({ issueNumber: 7 });
     const gh = github([]);

@@ -19,7 +19,7 @@ import { holdReply, type PrPolicyConfig, type ReviewTriggerOptions } from "./pr-
 import { applyPrDispatchGate, prPolicyConfig, resolveDispatchPrState } from "./pr-dispatch.js";
 import { noticeForkPr } from "./pr-escalation.js";
 import { alreadyReplied, onceMarker } from "./once-reply.js";
-import { getBotName } from "../config/config.js";
+import { getBotLogin } from "../config/config.js";
 import { logger } from "../logging/logger.js";
 import { recordActivity } from "../activity.js";
 
@@ -214,7 +214,7 @@ export async function dispatch(
     let message = route.message;
     if (route.once && envelope.source === "github" && deps.github && envelope.repo && envelope.issueNumber) {
       const [owner, repo] = envelope.repo.split("/");
-      const target = { owner, repo, issueNumber: envelope.issueNumber, botLogin: `${getBotName()}[bot]` };
+      const target = { owner, repo, issueNumber: envelope.issueNumber, botLogin: getBotLogin() };
       if (await alreadyReplied(deps.github, target, route.once)) {
         return { kind: "ignored", reason: `already replied on this thread (${route.once})` };
       }

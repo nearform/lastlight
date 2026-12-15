@@ -6,6 +6,7 @@ import { getWorkflowByIntent } from "../workflows/loader.js";
 import {
   getRoutes,
   getBotName,
+  getBotLogin,
   getHoldLabel,
   getReviewConfig,
   getAutonomyConfig,
@@ -540,7 +541,7 @@ export async function routeEvent(
       // Re-run button on our own `last-light/review` check arrives here too, and
       // that one is the documented affordance. Either way, a request naming
       // somebody else is not ours to answer.
-      const botLogin = `${getBotName()}[bot]`;
+      const botLogin = getBotLogin();
       if (envelope.requestedReviewer !== botLogin && envelope.requestedReviewer !== getBotName()) {
         return {
           action: "ignore",
