@@ -30,6 +30,11 @@ export function usageState(u: UsageView, now: Date): UsagePanelState {
   if (verdictReason.startsWith("usage data stale")) {
     return { kind: "unavailable", reason: `usage data stale, ${dataAge(u.snapshot.updatedAt, now)}` };
   }
+  // A snapshot the gate refused to trust (an `updatedAt` in the future): the
+  // bars would show figures the gate is not using.
+  if (verdictReason.startsWith("usage data unavailable")) {
+    return { kind: "unavailable", reason: verdictReason };
+  }
   if (u.verdict?.held) {
     const since = u.waiting.length ? u.waiting.map((w) => w.since).sort()[0] : null;
     const w = u.verdict.window;
