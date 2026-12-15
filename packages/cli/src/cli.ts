@@ -7,6 +7,7 @@
  * itself; it POSTs triggers and reads the instance's admin API over HTTP.
  *
  *   lastlight login [url]            Authenticate (browser) + save the token
+ *   lastlight use [server]           List the servers signed in to, or switch
  *   lastlight <github-url|ref>       Triage that issue (default — cheap)
  *   lastlight build <ref>            Run the FULL build cycle
  *   lastlight workflow list          Inspect recent workflow runs
@@ -15,8 +16,9 @@
  *   lastlight logs search "<text>"   Search execution errors / transcripts
  *
  * Auth + target resolution (`src/cli-config.ts`): `--url`/`--token` →
- * `LASTLIGHT_URL`/`LASTLIGHT_TOKEN` env → `~/.lastlight/config.json` (written
- * by `login`) → `http://localhost:8644`.
+ * `LASTLIGHT_URL`/`LASTLIGHT_TOKEN` env → the current server in
+ * `~/.lastlight/config.json` (which remembers every server `login` signed in
+ * to; `use` switches) → `http://localhost:8644`.
  */
 import http from "node:http";
 import crypto from "node:crypto";
@@ -30,8 +32,12 @@ import chalk from "chalk";
 import {
   resolveTarget,
   saveConfig,
-  clearConfig,
   loadConfig,
+  listServers,
+  useServer,
+  forgetServer,
+  matchServer,
+  normalizeServerUrl,
   tokenExpiry,
   tokenIsExpired,
   DEFAULT_URL,
@@ -134,10 +140,14 @@ function cliVersion(): string {
 // ── HTTP helpers ─────────────────────────────────────────────────────────────
 
 function target() {
-  return resolveTarget({
-    url: typeof flags.url === "string" ? flags.url : undefined,
-    token: typeof flags.token === "string" ? flags.token : undefined,
-  });
+  try {
+    return resolveTarget({
+      url: typeof flags.url === "string" ? flags.url : undefined,
+      token: typeof flags.token === "string" ? flags.token : undefined,
+    });
+  } catch (err) {
+    die((err as Error).message);
+  }
 }
 
 function authHeaders(token: string): Record<string, string> {
@@ -173,7 +183,8 @@ let refreshChecked = false;
 
 /**
  * Proactively swap a near-expiry (or grace-window-lapsed) saved token for a
- * fresh one before it dies. Only touches the file-persisted token — never an
+ * fresh one before it dies. Only touches the file-persisted token of the server
+ * this command targets (which need not be the current one) — never an
  * env/flag-supplied one, which we don't own. Best-effort: a failed refresh
  * leaves the old token in place and the command proceeds (a real 401 is handled
  * downstream). Runs at most once per process.
@@ -182,8 +193,8 @@ async function ensureFreshToken(): Promise<void> {
   if (refreshChecked) return;
   refreshChecked = true;
   if (typeof flags.token === "string" || process.env.LASTLIGHT_TOKEN) return;
-  const saved = loadConfig();
-  if (!saved?.token) return;
+  const saved = target();
+  if (!saved.remembered || !saved.token) return;
   const exp = tokenExpiry(saved.token);
   if (exp === null) return;
   const remaining = exp - Math.floor(Date.now() / 1000);
@@ -195,7 +206,7 @@ async function ensureFreshToken(): Promise<void> {
     });
     if (!res.ok) return; // expired beyond grace, or unreachable — leave it be
     const { token } = (await res.json()) as { token?: string };
-    if (token) saveConfig({ url: saved.url, token });
+    if (token) saveConfig({ url: saved.url, token }, { makeCurrent: false });
   } catch {
     /* offline / unreachable — proceed with the existing token */
   }
@@ -495,12 +506,27 @@ HELP_TOPICS.sessions = HELP_TOPICS.session;
 HELP_TOPICS.log = HELP_TOPICS.logs;
 HELP_TOPICS.crons = HELP_TOPICS.cron;
 HELP_TOPICS.auth = HELP_TOPICS.oauth;
+HELP_TOPICS.login = `
+${chalk.bold("Servers")} — the CLI remembers every instance you log in to; one is current.
+  lastlight login [url]             Sign in (browser) and make it current. Other servers are kept.
+  lastlight login <url> --password  Headless: sign in with the admin password
+  lastlight use                     List the servers you're signed in to (* = current)
+  lastlight use <server>            Switch: a URL, its host, or any part of the host only one has
+                                    (e.g. lastlight use drizby)
+  lastlight logout [server]         Forget a server's token (default: the current one)
+  lastlight status                  The current server: health and token
+
+  ${chalk.dim("One command against another server, without switching: --url <server> (brings its saved token).")}
+  ${chalk.dim("Or for a shell: LASTLIGHT_URL=<server>. --token / LASTLIGHT_TOKEN override the token.")}`;
+HELP_TOPICS.use = HELP_TOPICS.login;
+HELP_TOPICS.logout = HELP_TOPICS.login;
 
 const HELP = `
 ${chalk.bold("Last Light CLI")} ${chalk.dim("v" + cliVersion())}
 
 ${chalk.bold("Auth")}
   lastlight login [url] / logout / status      Authenticate, forget, or inspect the instance
+  lastlight use [server]                        List the servers you're signed in to, or switch
 
 ${chalk.bold("Chat")}
   lastlight chat [message]                      Chat with the bot (REPL if no message)
@@ -533,7 +559,7 @@ ${chalk.bold("Other")}
   lastlight version                             Print the CLI version (also --version / -v)
 
 ${chalk.dim("Global flags: --json (machine output), --url <u>, --token <t>.  Command detail: lastlight <command> help")}
-${chalk.dim("Target resolves from --url/--token, then LASTLIGHT_URL/LASTLIGHT_TOKEN, then ~/.lastlight, then " + DEFAULT_URL + ".")}
+${chalk.dim("Target resolves from --url/--token, then LASTLIGHT_URL/LASTLIGHT_TOKEN, then the current server (lastlight use), then " + DEFAULT_URL + ".")}
 `;
 
 // ── browser-handoff login ────────────────────────────────────────────────────
@@ -553,7 +579,14 @@ function openBrowser(url: string): void {
 async function cmdLogin(): Promise<void> {
   const saved = loadConfig();
   let url = positionals[1]; // positionals[0] is the "login" command itself
-  if (!url) {
+  if (url) {
+    // `login drizby` signs in again to a remembered server.
+    try {
+      url = matchServer(listServers().servers.map((s) => s.url), url).url;
+    } catch (err) {
+      die((err as Error).message);
+    }
+  } else {
     const answer = await p.text({
       message: "Last Light instance URL",
       placeholder: saved?.url ?? "https://lastlight.example.com",
@@ -563,7 +596,11 @@ async function cmdLogin(): Promise<void> {
     if (p.isCancel(answer)) { p.cancel("Login cancelled."); process.exit(1); }
     url = answer;
   }
-  url = url.replace(/\/+$/, "");
+  try {
+    url = normalizeServerUrl(url);
+  } catch (err) {
+    die((err as Error).message);
+  }
 
   // Password fallback: headless / no browser.
   if (flags.password === true || flags["no-browser"] === true) {
@@ -577,7 +614,8 @@ async function cmdLogin(): Promise<void> {
     if (!res.ok) die(`Login failed (${res.status}).`);
     const { token } = (await res.json()) as { token: string };
     saveConfig({ url, token });
-    console.log(chalk.green(`✓ Logged in to ${url}`) + chalk.dim(" (token valid ~30 days)"));
+    console.log(chalk.green(`✓ Logged in to ${url}`) + chalk.dim(" (now current; token valid ~30 days)"));
+    hintOtherServers();
     return;
   }
 
@@ -633,17 +671,93 @@ async function cmdLogin(): Promise<void> {
   }
 
   saveConfig({ url, token });
-  console.log(chalk.green(`✓ Logged in to ${url}`) + chalk.dim(" (token valid ~30 days)"));
+  console.log(chalk.green(`✓ Logged in to ${url}`) + chalk.dim(" (now current; token valid ~30 days)"));
+  hintOtherServers();
   // The loopback server's keep-alive socket can keep the event loop alive even
   // after server.close(); exit explicitly now that the token is saved.
   process.exit(0);
+}
+
+/** After a login: say how to get back to the other servers, if there are any. */
+function hintOtherServers(): void {
+  const others = listServers().servers.filter((s) => !s.current);
+  if (others.length > 0) {
+    console.log(chalk.dim(`  Also signed in to ${others.map((s) => s.url).join(", ")} — switch with: lastlight use <server>`));
+  }
+}
+
+// ── servers ──────────────────────────────────────────────────────────────────
+
+/** Where `--url` / `LASTLIGHT_URL` send commands instead of the current server, if anywhere. */
+function overrideNote(): string | null {
+  if (typeof flags.url === "string") return `--url is set: this command uses ${target().url}`;
+  if (process.env.LASTLIGHT_URL) return `LASTLIGHT_URL is set: commands use ${target().url}`;
+  return null;
+}
+
+/** `lastlight use [server]` — list the servers signed in to, or switch the current one. */
+function cmdUse(): void {
+  const name = positionals[1];
+  if (name === undefined) {
+    const { current, servers } = listServers();
+    if (JSON_OUT) {
+      out("", { current: current ?? null, servers });
+      return;
+    }
+    if (servers.length === 0) {
+      console.log("Not signed in to any server — run: lastlight login <url>");
+      return;
+    }
+    const width = Math.max(...servers.map((s) => s.url.length));
+    for (const s of servers) {
+      const line = `${s.current ? "*" : " "} ${s.url.padEnd(width)}  ${chalk.dim(s.savedAt ? `saved ${age(s.savedAt)}` : "")}`;
+      console.log(s.current ? chalk.bold(line) : line);
+    }
+    console.log(chalk.dim(current ? "* = current. Switch with: lastlight use <server>" : "None is current. Pick one with: lastlight use <server>"));
+    const note = overrideNote();
+    if (note) console.log(chalk.yellow(note));
+    return;
+  }
+  let url: string;
+  try {
+    url = useServer(name);
+  } catch (err) {
+    die((err as Error).message);
+  }
+  if (JSON_OUT) {
+    out("", { current: url });
+    return;
+  }
+  console.log(chalk.green(`✓ Now using ${url}`));
+  const note = overrideNote();
+  if (note) console.log(chalk.yellow(note));
+}
+
+/** `lastlight logout [server]` — forget one server's token (default: the current one's). */
+function cmdLogout(): void {
+  let url: string | null;
+  try {
+    url = forgetServer(positionals[1]);
+  } catch (err) {
+    die((err as Error).message);
+  }
+  if (!url) {
+    console.log(positionals[1] ? `Not signed in to ${positionals[1]}.` : "Not signed in to any server.");
+    return;
+  }
+  console.log(chalk.green(`✓ Logged out of ${url}`));
+  const { current, servers } = listServers();
+  if (!current && servers.length > 0) {
+    console.log(chalk.dim(`  Still signed in to ${servers.map((s) => s.url).join(", ")} — pick one with: lastlight use <server>`));
+  }
 }
 
 // ── status ───────────────────────────────────────────────────────────────────
 
 async function cmdStatus(): Promise<void> {
   const t = target();
-  const saved = loadConfig();
+  const { servers } = listServers();
+  const saved = servers.find((s) => s.url === t.url);
   let health: unknown = null;
   let healthOk = false;
   try {
@@ -669,7 +783,7 @@ async function cmdStatus(): Promise<void> {
   }
 
   if (JSON_OUT) {
-    out("", { url: t.url, tokenPresent: Boolean(t.token), tokenValid, healthOk, health, authMethods, savedAt: saved?.savedAt });
+    out("", { url: t.url, tokenPresent: Boolean(t.token), tokenValid, healthOk, health, authMethods, savedAt: saved?.savedAt, servers: servers.length });
     return;
   }
   console.log(`${chalk.bold("Instance")}   ${t.url}`);
@@ -681,6 +795,9 @@ async function cmdStatus(): Promise<void> {
     : chalk.dim("present (unverified)")
   }`);
   if (saved?.savedAt) console.log(`${chalk.bold("Saved")}      ${age(saved.savedAt)}`);
+  if (servers.length > 1) {
+    console.log(`${chalk.bold("Servers")}    ${servers.length} signed in ${chalk.dim("— list or switch: lastlight use")}`);
+  }
   if (authMethods && typeof authMethods === "object") {
     const m = authMethods as { required?: boolean; slackOAuth?: boolean; githubOAuth?: boolean };
     const methods = [m.required ? "password" : null, m.slackOAuth ? "slack" : null, m.githubOAuth ? "github" : null].filter(Boolean);
@@ -1553,7 +1670,8 @@ async function main() {
   switch (cmd) {
     case "setup": return cmdSetup();
     case "login": return cmdLogin();
-    case "logout": clearConfig(); console.log(chalk.green("✓ Logged out (cleared ~/.lastlight/config.json)")); return;
+    case "logout": return cmdLogout();
+    case "use": return cmdUse();
     case "status":
     case "whoami": return cmdStatus();
     case "workflow":

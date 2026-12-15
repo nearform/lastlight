@@ -5,8 +5,12 @@ distinct roles live here:
 
 1. **A thin client** for a running instance — POSTs triggers and reads the admin
    API over HTTP. Target + token resolve from `--url`/`--token` →
-   `LASTLIGHT_URL`/`LASTLIGHT_TOKEN` env → `~/.lastlight/config.json` (written by
-   `login`) → `http://localhost:8644`.
+   `LASTLIGHT_URL`/`LASTLIGHT_TOKEN` env → the current server in
+   `~/.lastlight/config.json` → `http://localhost:8644`. The file remembers every
+   server `login` signed in to (`{ current, servers: { <url>: { token, savedAt } } }`;
+   an old single-server file reads as one, current); `use` switches. A token is
+   only ever sent to the server that issued it: `--url <server>` brings that
+   server's saved token, and an unknown URL gets none.
 2. **Host-local server lifecycle** (`lastlight server …`) — runs *on the deploy
    host*, wrapping `docker compose`. Never goes over HTTP.
 
@@ -56,7 +60,9 @@ startup path.
 ```bash
 lastlight login [url]                  # browser-handoff auth, save token (~/.lastlight)
 lastlight login <url> --password       # headless fallback (POST /admin/api/login)
-lastlight logout                       # clear ~/.lastlight/config.json
+lastlight use [server]                 # list the servers signed in to (* = current), or switch:
+                                       # a URL, its host, or a unique part of the host (`use drizby`)
+lastlight logout [server]              # forget one server's token (default: the current one)
 lastlight status                       # instance URL, server health, token validity
 lastlight chat [message]               # chat with the bot (REPL if no message; POST /api/chat)
 # Triggers (POST /api/run, /api/build):
