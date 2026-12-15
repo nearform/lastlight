@@ -128,3 +128,27 @@ export async function followSSE(
     }
   }
 }
+
+/**
+ * What `/health` said, for `lastlight status`. A 503 with `status: "degraded"`
+ * is the server's storage guard: the server answered, but its state directory
+ * cannot be written, so it is not starting new work. Anything else that is not
+ * a 2xx (or no answer at all) is unreachable.
+ */
+export type ServerHealth = { kind: "healthy" } | { kind: "degraded"; since?: string } | { kind: "unreachable" };
+
+export function serverHealth(res: { ok: boolean; status: number } | null, body: unknown): ServerHealth {
+  if (!res) return { kind: "unreachable" };
+  if (res.ok) return { kind: "healthy" };
+  const b = body as { status?: unknown; since?: unknown } | null;
+  if (res.status === 503 && b?.status === "degraded") {
+    return typeof b.since === "string" ? { kind: "degraded", since: b.since } : { kind: "degraded" };
+  }
+  return { kind: "unreachable" };
+}
+
+export function renderServerHealth(h: ServerHealth): string {
+  if (h.kind === "healthy") return chalk.green("healthy");
+  if (h.kind === "unreachable") return chalk.red("unreachable");
+  return chalk.yellow(`degraded: state storage not writable${h.since ? ` (since ${age(h.since)})` : ""}, no new work starts`);
+}
