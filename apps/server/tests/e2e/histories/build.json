@@ -41,10 +41,6 @@
       "skipped": [],
       "phases": [
         {
-          "phase": "phase_0",
-          "success": true
-        },
-        {
           "phase": "guardrails",
           "success": true
         },
@@ -54,18 +50,6 @@
         },
         {
           "phase": "waiting_approval",
-          "success": true
-        },
-        {
-          "phase": "phase_0",
-          "success": true
-        },
-        {
-          "phase": "guardrails",
-          "success": true
-        },
-        {
-          "phase": "guardrails_gate",
           "success": true
         },
         {
@@ -120,8 +104,6 @@
     "POST /graphql",
     "POST /graphql",
     "POST /repos/acme/widgets/pulls",
-    "POST /repos/acme/widgets/issues/12/labels",
-    "DELETE /repos/acme/widgets/issues/12/labels/agent-building",
     "POST /repos/acme/widgets/issues/12/labels",
     "DELETE /repos/acme/widgets/issues/12/labels/agent-building"
   ]

@@ -25,8 +25,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import {
+  getDurableWorkflow,
   getWorkflow,
   resolveReviewGitHubClient,
+  runDurableWorkflow,
   runWorkflow,
   type ExecutorConfig,
   type TemplateContext,
@@ -52,7 +54,7 @@ import { modelCost } from "./env.js";
 import { gradeBehavioral, gradeExecution, gradeTriage, gradeReview, gradeInternalRecall, gradeMarkers } from "./grade.js";
 import { readPipelineStats, persistPipelineArtifacts, internalJudgeInputs, withInternalRecall } from "./review-pipeline-stats.js";
 import { writeStoredRunContext } from "./phase-replay-context.js";
-import { caseHeadSha, prContextPatch, type PrStateSeed, type ReviewOverride } from "./pr-context.js";
+import { caseHeadSha, prContextPatch, prPolicy, type PrStateSeed, type ReviewOverride } from "./pr-context.js";
 import { resolveFactsBin } from "./paths.js";
 import type { RereviewRound } from "./schema.js";
 import type { PriorReview } from "lastlight-code-facts";
@@ -89,6 +91,20 @@ import {
  * order `lastBotReview` and every "latest review" read depends on.
  */
 const ROUND_GAP_MS = 60 * 60 * 1000;
+
+
+/**
+ * One run's outcome on either engine, in the YAML `WorkflowResult` shape the
+ * grading below reads: per-step rows (output for the marker grade, the model
+ * a durable step ran on), whether it ended on a deliberate BLOCKED verdict,
+ * and the run's own failure when no row carries one.
+ */
+interface EngineRun {
+  success: boolean;
+  phases: Array<{ phase: string; success: boolean; output: string; error?: string; model?: string; modelTemplate?: string }>;
+  blocked: boolean;
+  error?: string;
+}
 
 export interface RunInstanceOptions {
   /**
@@ -156,6 +172,13 @@ export interface RunInstanceOptions {
    * break the GitHub mock as wired today (a documented follow-up).
    */
   sandbox?: NonNullable<ExecutorConfig["sandbox"]>;
+  /**
+   * The workflow engine (`--engine`). `durable` (the default) runs core's
+   * durable port of the workflow through `runDurableWorkflow`, as production
+   * does after the #435 cut-over; `yaml` runs the YAML definition through
+   * `runWorkflow`, until the YAML dialect is deleted.
+   */
+  engine?: "durable" | "yaml";
   /**
    * When `false`, this call does NOT touch `process.env` — the caller has
    * already installed the eval's static-token env around the whole batch (see
@@ -367,6 +390,15 @@ export async function runInstance(inst: SweBenchInstance, opts: RunInstanceOptio
 
     // Every round of a case runs the same workflow definition.
     const def = getWorkflow(workflowName);
+    const engine = opts.engine ?? "durable";
+    // An overlay workflow with no built-in port has nothing to run on the
+    // durable engine: a harness error, not a measured failure.
+    if (engine === "durable" && !getDurableWorkflow(workflowName)) {
+      throw new Error(`no durable port of workflow "${workflowName}" (an overlay-only workflow?) — run it with --engine yaml`);
+    }
+    // A durable round's run scratch, by workflow id (a chained case reads it
+    // between rounds, as it reads the YAML round store's).
+    const durableScratch = new Map<string, Record<string, unknown>>();
     const trialDir = opts.sessionTrialDir;
 
     /**
@@ -658,20 +690,44 @@ export async function runInstance(inst: SweBenchInstance, opts: RunInstanceOptio
       // chained case, the in-memory run store post-review persists the review
       // ledger to (`rereview-node.ts`); `approvalConfig` stays empty either way.
       const flushTimer = fullFile ? setInterval(flushFull, 1000) : undefined;
-      let wf;
+      let wf: EngineRun;
       try {
-        wf = await runWorkflow(
-          def,
-          ctx,
-          config,
-          callbacks,
-          round.store as never,
-          prepared.models,
-          {},
-          round.workflowId,
-          prepared.variants,
-          repoRun.repoConfig,
-        );
+        if (engine === "durable") {
+          // The durable port, over the same context, executor config, repo
+          // layer and arm model maps. The config view is what dispatch hands a
+          // port's `configLayer`: a `models` arm's empty map leaves every step
+          // on `config.model`, as the YAML engine does. Gates are always off.
+          const policy = wantsPrContext ? prPolicy(round.seed, opts.arm.review as ReviewOverride | undefined) : undefined;
+          const run = await runDurableWorkflow({
+            workflow: workflowName,
+            vars: ctx as Record<string, unknown>,
+            config: {
+              models: (prepared.models ?? {}) as never,
+              variants: (prepared.variants ?? {}) as never,
+              ...(policy ? { fix: policy.fix, review: policy.review } : {}),
+            },
+            executorConfig: config,
+            ...(repoRun.repoConfig ? { repoConfig: repoRun.repoConfig } : {}),
+            ...(round.workflowId ? { runId: round.workflowId } : {}),
+            hooks: { onStepStart: callbacks.onPhaseStart, onStepEnd: callbacks.onPhaseEnd },
+          });
+          if (round.workflowId) durableScratch.set(round.workflowId, run.scratch);
+          wf = { success: run.success, phases: run.phases, blocked: run.blocked, ...(run.error ? { error: run.error } : {}) };
+        } else {
+          const r = await runWorkflow(
+            def,
+            ctx,
+            config,
+            callbacks,
+            round.store as never,
+            prepared.models,
+            {},
+            round.workflowId,
+            prepared.variants,
+            repoRun.repoConfig,
+          );
+          wf = { success: r.success, phases: r.phases, blocked: r.phases.some((p) => !p.success && p.error === "BLOCKED") };
+        }
       } finally {
         if (flushTimer) clearInterval(flushTimer);
       }
@@ -711,7 +767,7 @@ export async function runInstance(inst: SweBenchInstance, opts: RunInstanceOptio
       const reviews = fake.submittedReviews(inst.pr!.number);
       const inline = reviews.flatMap((r) => r.comments);
       const disposition = readFreshJson(prDir, "disposition.json", before) as { findings?: DispositionRowLike[] } | undefined;
-      const scratch = store ? await roundScratch(store, roundWorkflowId(k)) : {};
+      const scratch = durableScratch.get(roundWorkflowId(k)) ?? (store ? await roundScratch(store, roundWorkflowId(k)) : {});
       const record: RereviewRound = {
         round: k + 1,
         headSha: head,
@@ -898,7 +954,9 @@ export async function runInstance(inst: SweBenchInstance, opts: RunInstanceOptio
     // carry ledger labels (`survey_branch_contract`), not YAML names, so the
     // template lookup goes through modelTemplateForRow (phase-models.ts), which
     // parses branch rows back to their declaration via core's PhaseRef.
+    // A durable row carries the model its step actually ran on.
     result.phases = wf.phases.map((p) => {
+      if (p.model) return { phase: p.phase, success: p.success, model: p.model };
       const { template, fallbackPhase } = modelTemplateForRow(def.phases, p.phase, p.modelTemplate);
       return {
         phase: p.phase,
@@ -918,12 +976,12 @@ export async function runInstance(inst: SweBenchInstance, opts: RunInstanceOptio
     //     it under errors instead of a bare behavioral✗.
     if (!wf.success) {
       const failed = wf.phases.find((p) => !p.success && p.error);
-      if (failed?.error === "BLOCKED") {
+      if (wf.blocked) {
         result.blocked = true;
       } else {
         result.error = failed?.error
           ? `${failed.phase}: ${failed.error}`.slice(0, 300)
-          : "workflow failed";
+          : (wf.error?.slice(0, 300) ?? "workflow failed");
       }
     }
 

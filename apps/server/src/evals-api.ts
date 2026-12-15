@@ -23,6 +23,15 @@ export type { RunnerCallbacks, WorkflowResult } from "./workflows/runner.js";
 export type { ExecutorConfig } from "./engine/github/profiles.js";
 export type { TemplateContext } from "./workflows/templates.js";
 
+// ── the durable engine (#435 Phase 3) ───────────────────────────────────────
+// The same built-in ports production registers, run to completion in process
+// over an in-memory StateDb. The caller hands over the vars (its template
+// context) and the run's effective config; approval gates are always off.
+// `runWorkflow` above (the YAML engine) goes away with the YAML dialect.
+export { runDurableWorkflow, getDurableWorkflow } from "./workflows/durable/evals.js";
+export type { DurableEvalRequest, DurableEvalResult, DurableEvalHooks } from "./workflows/durable/evals.js";
+export type { DurableConfigView } from "./workflows/durable/workflows/config-view.js";
+
 // ── per-repo config layer (issue #180) ──────────────────────────────────────
 // A harness that wants to exercise a managed repo's own `.lastlight/` layer
 // drives the same entry point `dispatchWorkflow` uses, then hands the result to

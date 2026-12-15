@@ -106,7 +106,7 @@ export interface HarnessOptions {
   /** Extra overlay `config.yaml`, deep-merged by the server's own loader over the harness base. */
   config?: Record<string, unknown>;
   helperLlm?: HelperLlmResponder;
-  /** Durable workflows to register (#435); pair with `config: { durable: { enabled: true } }`. */
+  /** Test durable workflows (#435) to register beside the built-in ports (a same-name one replaces it). */
   durableWorkflows?: readonly WorkflowDefinition[];
   /** Extra overlay files (e.g. `workflows/prompts/x.md`), relative to the overlay root. */
   overlayFiles?: Record<string, string>;

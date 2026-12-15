@@ -344,12 +344,12 @@ src/
                         loop iterations. The scheduler runs ONE node at a
                         time; the only concurrency is inside a `type:
                         fanout` node.
-    durable/engine/     The durable-workflow engine adapter (#435, dormant
-                        until the cut-over): `OpenWorkflowEngine` runs
+    durable/engine/     The durable-workflow engine adapter (#435; the only
+                        engine since the Phase 3 cut-over): `OpenWorkflowEngine` runs
                         OpenWorkflow over StateDb's client and its `ow_*`
                         tables behind the `DurableStep` port. The only
                         place in core that may import `openworkflow*`.
-    durable/            The runtime over it (dormant): runtime.ts
+    durable/            The runtime over it (the only engine): runtime.ts
                         (`DurableRuntime`: register definitions, start a
                         run keyed on its workflow_runs id, options frozen
                         at start), services.ts (core's WorkflowServices per
@@ -373,7 +373,7 @@ src/
                         notify.ts (a run's messages, from its row,
                         through transportFor),
                         boot.ts (`bootDurable`: all of the above built
-                        when `durable.enabled`; startServer's wiring:
+                        on every boot; startServer's wiring:
                         dispatch's durable branch, admission, the
                         approval responders, worker start/stop).
     handlers/           App-registered phase types, injected on
@@ -943,9 +943,10 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   `required_signatures` PR permanently, so the tool diffs the working tree
   against the remote tip and hands the change set to GraphQL
   `createCommitOnBranch`, which builds and signs the commit server-side —
-  expected to be under the App's `[bot]` identity, though that half is
-  **unverified** (the probes used a user PAT; `docs/plans/signed-commit-publish/00-findings.md`
-  §5) (issue #268; `spec/09-sandbox.md` → "Invariant: the published commit
+  under the App's `[bot]` identity (author login `<botName>[bot]`, signature
+  verified — observed on a real build's PR, 2026-12-15; the original probes
+  used a user PAT, `docs/plans/signed-commit-publish/00-findings.md` §5,
+  and `stale-build-branch.ts` relies on that author) (issue #268; `spec/09-sandbox.md` → "Invariant: the published commit
   is built by GitHub, not by git"). Local `git commit`s remain fine — they are
   folded in — and there is no `git push` fallback.
 - **Approval gates** — phases can declare `approval_gate: post_architect`.

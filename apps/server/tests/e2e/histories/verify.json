@@ -19,10 +19,6 @@
       ],
       "phases": [
         {
-          "phase": "phase_0",
-          "success": true
-        },
-        {
           "phase": "verify",
           "success": true
         },

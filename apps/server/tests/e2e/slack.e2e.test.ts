@@ -1,8 +1,8 @@
 /**
- * Slack twins (#435 Phase 2, slice 10): workflows started and steered from a
- * Slack thread, once on each engine, against the FakeSlack (`./fake-slack.ts`).
- * Each history carries the normalised Slack transcript, so a Slack difference
- * between the engines fails the twin check like a GitHub one does.
+ * Slack scenarios (#435 Phase 2, slice 10; the YAML twin went with the Phase 3
+ * cut-over): workflows started and steered from a Slack thread against the
+ * FakeSlack (`./fake-slack.ts`). Each history carries the normalised Slack
+ * transcript, so a Slack behaviour change shows as a history diff.
  *
  *  - `slack-answer`: an @mention the classifier calls QUESTION runs `answer`
  *    in the thread: the dispatcher's start ack, the start note, the answer,
@@ -27,9 +27,9 @@ import { definition as answer, START_NOTE } from "#src/workflows/durable/workflo
 import { definition as explore } from "#src/workflows/durable/workflows/explore.js";
 import { definition as build } from "#src/workflows/durable/workflows/build.js";
 import { BRANCH, FILES, ISSUE as BUILD_ISSUE, LABELS, registerBuildScripts } from "./build-fixtures.js";
-import { defaultHelperReply, startHarness, type Harness, type History } from "./harness.js";
+import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { SLACK_CHANNEL } from "./fake-slack.js";
-import { expectTwinHistories, twins, type Twin } from "./twins.js";
+import { twins, type Twin } from "./twins.js";
 
 const USER = "U0ALICE";
 const USERS = { [USER]: "alice" };
@@ -105,32 +105,21 @@ for (const twin of twins("slack-answer", answer)) {
       for (const m of [bot[1]!, bot[2]!]) {
         expect(await anchor(m.ts)).toMatchObject({ workflowRunId: run.id, workflowName: "answer" });
       }
-      // The ack and the closing line are the dispatcher's replies (the
-      // connector's `onBotMessage` hook on YAML, the bridge's `replyPost` on
-      // durable): `chat` anchors on the thread's messaging session.
-      anchors[twin.engine] = await Promise.all(
+      // The ack and the closing line are the dispatcher's replies (the ack
+      // through the connector's `onBotMessage` hook, the closing line through
+      // the bridge's `replyPost`): `chat` anchors on the thread's messaging session.
+      const anchors = await Promise.all(
         bot.map(async (m) => {
           const a = await anchor(m.ts);
           return a ? `${a.workflowName}${a.messagingSessionId ? "+session" : ""}${a.workflowRunId ? "+run" : ""}` : null;
         }),
       );
-      expect(anchors[twin.engine]).toEqual(["chat+session", "answer+run", "answer+run", "chat+session"]);
+      expect(anchors).toEqual(["chat+session", "answer+run", "answer+run", "chat+session"]);
 
       await h.recordHistory();
     }, 240_000);
   });
 }
-
-/** Each engine's anchor per bot message (workflow name, or null), compared below. */
-const anchors: Partial<Record<string, (string | null)[]>> = {};
-
-describe("e2e: answer from Slack twins", () => {
-  it("record the same history (Slack transcript included) on both engines", () => expectTwinHistories("slack-answer", ["phase_0"]));
-  it("register the same feedback anchors on both engines", () => {
-    expect(anchors.durable).toBeDefined();
-    expect(anchors.durable).toEqual(anchors.yaml);
-  });
-});
 
 const IDEA = "explore adding outgoing webhooks to acme/widgets";
 const BASELINE = "What we know: no webhook code yet. What's unclear: retries.";
@@ -232,8 +221,7 @@ for (const twin of twins("slack-explore", explore)) {
 
       // Wait for the run's last Slack messages before reading the thread.
       await until(h, "the publish result in the thread", () => thread().some((m) => m.text.includes("Spec published")));
-      // The closing line is the LAST message: on YAML the resume that finished the
-      // run posts it after the row is already `succeeded`, so wait for it too.
+      // The closing line is the LAST message, posted once the row finished: wait for it too.
       await until(h, "the closing line in the thread", () => thread().some((m) => m.text === "*explore* completed."));
       const history = await h.recordHistory();
       expect(history.runs[0]!.approvals).toEqual([{ gate: "socratic_iter_1", status: "approved" }]);
@@ -253,18 +241,6 @@ for (const twin of twins("slack-explore", explore)) {
     }, 240_000);
   });
 }
-
-describe("e2e: explore from Slack twins", () => {
-  // `phase_0` and the folded repeats as in the GitHub explore twin. The one
-  // accepted Slack difference is that twin's too: the YAML resume re-walks
-  // `read_context` and re-runs its `on_start` before the dedup skip, so the
-  // checklist line keeps that note instead of the step's own done note.
-  it("record the same history (Slack transcript included) on both engines", () =>
-    expectTwinHistories("slack-explore", ["phase_0"], {
-      foldRepeatedPhases: true,
-      slackText: (t) => t.replace(/(Read existing context\*) — [^\n]*/, "$1 — <detail>"),
-    }));
-});
 
 /**
  * The classifier for the build scenarios, by what was said: `build
@@ -343,10 +319,8 @@ async function expectBuildFinishes(h: Harness, engine: string, scripts: ScriptHa
     ["post_architect", "approved", "alice"],
   ]);
   expect(bot()).toContain("Approved by alice. Resuming `build`...");
-  // The durable run's Slack checklist pings, then the closing line goes to the
-  // requester. A resumed YAML run re-attaches no Slack checklist and its
-  // closing line was owed by the first dispatch (which ended at the gate).
-  if (engine === "durable") await until(h, "the closing line in the thread", () => bot().at(-1) === "*build* completed.");
+  // The run's Slack checklist pings, then the closing line goes to the requester.
+  await until(h, "the closing line in the thread", () => bot().at(-1) === "*build* completed.");
 }
 
 for (const twin of twins("slack-build", build)) {
@@ -385,21 +359,15 @@ for (const twin of twins("slack-build", build)) {
       expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "approved" }]);
       const checklistLines = (t: string) => t.split("\n").filter((l) => l.startsWith("- ")).map((l) => l.replace(/ — .*$/, ""));
       const slackChecklist = thread().find((m) => m.user === "bot" && m.text.includes("Guardrails · setup"))!;
-      if (twin.engine === "durable") {
-        // The Slack checklist kept across the resume and edited to the end.
-        expect(checklistLines(slackChecklist.text)).toEqual([
-          "- ✅ *Guardrails · setup*",
-          "- ✅ *Guardrails · full test suite*",
-          "- ✅ *Architect*",
-          "- ✅ *Executor*",
-          "- ✅ *Reviewer*",
-          "- ✅ *PR*",
-        ]);
-      } else {
-        // The YAML resume rules (`notify/transport-for.ts`): a resumed run
-        // re-attaches no Slack checklist, so it stays at the gate.
-        expect(checklistLines(slackChecklist.text)).toContain("- ⏸️ *Architect*");
-      }
+      // The Slack checklist kept across the resume and edited to the end.
+      expect(checklistLines(slackChecklist.text)).toEqual([
+        "- ✅ *Guardrails · setup*",
+        "- ✅ *Guardrails · full test suite*",
+        "- ✅ *Architect*",
+        "- ✅ *Executor*",
+        "- ✅ *Reviewer*",
+        "- ✅ *PR*",
+      ]);
     }, 600_000);
   });
 }
@@ -469,34 +437,3 @@ for (const twin of twins("slack-build-reject-text", build)) {
     }, 600_000);
   });
 }
-
-/** The thread (and its recorded conversation) up to the reply to the decision. */
-type SlackThread = NonNullable<History["slack"]>[number];
-const DECISION = /^(assistant: )?(Approved|Rejected) by alice\./;
-const through = <T,>(items: T[], text: (i: T) => string) => items.slice(0, items.findIndex((i) => DECISION.test(text(i))) + 1 || undefined);
-const throughDecision = (t: SlackThread): SlackThread => ({
-  ...t,
-  messages: through(t.messages, (m) => m.text).map((m) =>
-    m.text.includes("Guardrails · setup") ? { ...m, text: m.text.slice(0, m.text.indexOf("- ✅ *Guardrails · setup*")) } : m,
-  ),
-  // A button's reply is not recorded in the conversation, so there the cut
-  // finds nothing: drop the durable run's closing line (owed to the requester
-  // when it finishes; a resumed YAML run has no dispatch left to post it).
-  ...(t.conversation
-    ? { conversation: through(t.conversation, (c) => c).filter((c) => !/^assistant: \*build\* (completed|failed)/.test(c)) }
-    : {}),
-});
-
-describe("e2e: build started from Slack twins", () => {
-  // The accepted difference is the YAML resume rule: everything after the
-  // decision's reply in the thread, and the checklist's text past the gate.
-  // The thread up to that reply, the runs and the GitHub writes must match.
-  for (const scenario of ["slack-build", "slack-build-approve-text", "slack-build-reject-text"]) {
-    it(`${scenario}: the same history (the Slack thread up to the decision's reply) on both engines`, () =>
-      expectTwinHistories(scenario, ["phase_0"], {
-        foldRepeatedPhases: true,
-        foldRepeatedLabelMoves: true,
-        slackThread: throughDecision,
-      }));
-  }
-});

@@ -523,10 +523,11 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
     });
 
     describe("foreign-engine runs — the rollback guard (#435)", () => {
-      // A row a NEWER engine wrote (`engine = 'durable'`) must be invisible to
-      // every lifecycle path of this build, so rolling back never re-runs it
-      // on the YAML engine. Display and lock reads still see it.
-      const foreign = { engine: "durable" };
+      // A row a NEWER engine wrote must be invisible to every lifecycle path
+      // of this build, so rolling back never re-runs it on the wrong engine.
+      // Display and lock reads still see it. (`durable` is built in since the
+      // #435 Phase 3 cut-over, so the foreign engine here is a future one.)
+      const foreign = { engine: "next-engine" };
 
       async function pendingGate(runId: string): Promise<string> {
         const id = randomUUID();
@@ -545,7 +546,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         const mine = await makeRun();
         const theirs = await makeRun(foreign);
         expect((await db.runs.getRun(mine))!.engine).toBeUndefined();
-        expect((await db.runs.getRun(theirs))!.engine).toBe("durable");
+        expect((await db.runs.getRun(theirs))!.engine).toBe("next-engine");
         expect(isOwnedRun((await db.runs.getRun(mine))!)).toBe(true);
         expect(isOwnedRun((await db.runs.getRun(theirs))!)).toBe(false);
       });

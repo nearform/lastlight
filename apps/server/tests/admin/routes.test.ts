@@ -1069,7 +1069,7 @@ describe("POST /workflow-runs/:id/cancel", () => {
 });
 
 describe("POST /workflow-runs/:id/retry", () => {
-  function makeRetryDb(run: { id: string; status: string } | null) {
+  function makeRetryDb(run: { id: string; status: string; engine?: string | null } | null) {
     return {
       ...((mockDb as unknown) as Record<string, unknown>),
       runs: {
@@ -1083,6 +1083,7 @@ describe("POST /workflow-runs/:id/retry", () => {
                 currentPhase: "read_context",
                 phaseHistory: [],
                 status: run.status,
+                engine: run.engine === undefined ? "durable" : run.engine,
                 context: {},
                 startedAt: "",
                 updatedAt: "",
@@ -1118,15 +1119,33 @@ describe("POST /workflow-runs/:id/retry", () => {
     expect(res.status).toBe(503);
   });
 
-  it("dispatches the retry callback for a failed run and returns 200", async () => {
+  it("retries a failed durable run as a new run and names it", async () => {
     const db = makeRetryDb({ id: "r1", status: "failed" });
-    const retryWorkflow = vi.fn(async (_run: unknown, _sender: string) => {});
+    const retryWorkflow = vi.fn(async (_run: unknown, _sender: string) => "r2");
     const app = createAdminRoutes(db, mockSessions, mockSessions, makeConfig({ adminPassword: "", retryWorkflow }));
     const res = await request(app, "/workflow-runs/r1/retry", { method: "POST" });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ retrying: "r1" });
+    expect(await res.json()).toEqual({ retrying: "r1", runId: "r2" });
     expect(retryWorkflow).toHaveBeenCalledTimes(1);
     expect(retryWorkflow.mock.calls[0][1]).toBe("admin");
+  });
+
+  it("refuses a run the retired YAML engine started (409), without calling the callback", async () => {
+    const db = makeRetryDb({ id: "r1", status: "failed", engine: null });
+    const retryWorkflow = vi.fn(async () => "r2");
+    const app = createAdminRoutes(db, mockSessions, mockSessions, makeConfig({ adminPassword: "", retryWorkflow }));
+    const res = await request(app, "/workflow-runs/r1/retry", { method: "POST" });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/retired YAML workflow engine/);
+    expect(retryWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("409s when the run has no stored input to retry from", async () => {
+    const db = makeRetryDb({ id: "r1", status: "failed" });
+    const retryWorkflow = vi.fn(async () => undefined);
+    const app = createAdminRoutes(db, mockSessions, mockSessions, makeConfig({ adminPassword: "", retryWorkflow }));
+    const res = await request(app, "/workflow-runs/r1/retry", { method: "POST" });
+    expect(res.status).toBe(409);
   });
 });
 

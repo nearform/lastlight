@@ -16,10 +16,8 @@
  * signature, screening, ticket read, routing, the run's Jira subject, and
  * delivery to the ticket.
  *
- * The two that start a run are twins (#435 Phase 2): each runs once on the YAML
- * engine and once on the durable one (`ticket-comment` and `answer` ports), and
- * the two recorded histories — the ticket's comments and their threads
- * included — must match. The other two start no run and stay single.
+ * The two that start a run run on the durable `ticket-comment` and `answer`
+ * ports; their recorded histories include the ticket's comments and threads.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript } from "agentic-pi/testing";
@@ -27,7 +25,7 @@ import { definition as answer } from "#src/workflows/durable/workflows/answer.js
 import { definition as ticketComment } from "#src/workflows/durable/workflows/ticket-comment.js";
 import { JIRA_BOT_ACCOUNT_ID, startHarness, type Harness, type HelperLlmResponder } from "./harness.js";
 import { jiraCommentCreated, jiraLabelAdded, type JiraActor } from "./payloads.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { twins } from "./twins.js";
 
 const ALICE: JiraActor = { accountId: "acct-alice", displayName: "Alice Example" };
 const MENTION = `[~accountid:${JIRA_BOT_ACCOUNT_ID}]`;
@@ -162,11 +160,6 @@ for (const twin of twins("jira-ticket-comment", ticketComment)) {
   });
 }
 
-describe("e2e: jira mention → ticket-comment twins", () => {
-  it("record the same history (the ticket's comments and threads included) on both engines", () =>
-    expectTwinHistories("jira-ticket-comment"));
-});
-
 for (const twin of twins("jira-answer", answer)) {
   describe(`e2e: jira trigger label → answer (${twin.engine})`, () => {
     let h: Harness;
@@ -217,12 +210,6 @@ for (const twin of twins("jira-answer", answer)) {
     });
   });
 }
-
-describe("e2e: jira trigger label → answer twins", () => {
-  // `phase_0` is answer's `type: context` marker: a YAML ledger row with no durable step.
-  it("record the same history (the ticket's comments included) on both engines", () =>
-    expectTwinHistories("jira-answer", ["phase_0"]));
-});
 
 describe("e2e: jira (no run)", () => {
   let h: Harness;

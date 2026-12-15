@@ -10,8 +10,8 @@
  *   re-admission delivers the decision → `build` turn on a fresh clone, which
  *   the checkpoint rebuilt: it must read plan.md → succeeded.
  *
- * Runs with `durable.enabled: true` and the fixture registered through
- * `startServer`'s `durableWorkflows`; everything else is the production boot.
+ * The fixture is registered through `startServer`'s `durableWorkflows`, beside
+ * the built-in ports; everything else is the production boot.
  */
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -48,7 +48,6 @@ describe("e2e: durable workflow (gate, restart, workspace deleted while parked)"
     h = await startHarness({
       scenario: "durable",
       github: { issues: [ISSUE] },
-      config: { durable: { enabled: true } },
       durableWorkflows: [demo],
       overlayFiles: { "workflows/prompts/durable-demo.md": "Work on {{owner}}/{{repo}}#{{issueNumber}}.\n" },
     });
@@ -92,9 +91,16 @@ describe("e2e: durable workflow (gate, restart, workspace deleted while parked)"
 
     const [approval] = (await h.admin.approvals()).filter((a) => a.workflowRunId === parked.id);
     expect(approval).toMatchObject({ gate: "plan", status: "pending" });
-    // The gate's message went to the issue, with its approval id.
-    const comments = h.github.calls.filter((c) => c.method === "POST" && c.path.endsWith(`/issues/${ISSUE.number}/comments`));
-    expect(JSON.stringify(comments)).toContain(approval!.id);
+    // The gate's message went to the issue, with its approval id. The bridge
+    // flips the row to `paused` BEFORE it posts the message, so wait for the
+    // comment rather than read it at the instant the row parked (a slow CI
+    // runner read `[]` here).
+    const gateComments = () =>
+      h.github.calls.filter((c) => c.method === "POST" && c.path.endsWith(`/issues/${ISSUE.number}/comments`));
+    await h.waitForRun((runs) => (JSON.stringify(gateComments()).includes(approval!.id) ? runs[0] : undefined), {
+      label: "the gate message to reach the issue",
+    });
+    expect(JSON.stringify(gateComments())).toContain(approval!.id);
     // The park point checkpointed the plan turn's edits.
     const blobs = join(h.root, "state", "blobs", "runs", parked.id, "checkpoints");
     expect(readdirSync(blobs).length).toBeGreaterThan(0);

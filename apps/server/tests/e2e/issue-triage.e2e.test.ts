@@ -2,7 +2,9 @@
  * Scenario a — issue triage. `issues.opened` → router (the classifier, served
  * by the helper-LLM fake, says WORK) → `issue-triage` → one scripted agent
  * session that labels + comments through the real `github_*` tools against the
- * fake, and ends on the `TRIAGE_COMPLETE` marker the phase requires.
+ * fake, and ends on the `TRIAGE_COMPLETE` marker the phase requires. Runs on
+ * the durable engine (the only one since #435 Phase 3): dispatch queues a
+ * durable run and admission starts it.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
@@ -64,7 +66,11 @@ describe("e2e: issue-triage", () => {
       (runs) => runs.find((r) => r.workflowName === "issue-triage" && ["succeeded", "failed"].includes(r.status)),
       { label: "issue-triage to finish" },
     );
-    expect(run.status).toBe("succeeded");
+    expect(run.status, JSON.stringify(run.context)).toBe("succeeded");
+    expect(run.engine).toBe("durable");
+    // The harness maps `models.triage` to `scripted/triage`, and `models.default`
+    // to a script nobody registered: the turn reaching THIS script proves the
+    // config layer froze `models.triage` into the run's options at dispatch.
     triage.assertConsumed();
 
     // The classifier ran against the helper fake (and only it).

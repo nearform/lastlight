@@ -17,6 +17,7 @@ import { PhaseDetailPanel } from "./PhaseDetailPanel";
 import { PrStatePanel, hasPrState } from "./PrStatePanel";
 import { ReviewLedgerPanel } from "./ReviewLedgerPanel";
 import { hasReviewLedger } from "../lib/review-ledger";
+import { defaultPhase } from "../lib/default-phase";
 import { Split, SplitPane, SplitHandle } from "./Split";
 import { Tabs, TabButton } from "./Tabs";
 import { useIsNarrow } from "../hooks/useIsNarrow";
@@ -513,17 +514,22 @@ function DetailPanel({
     prevRunIdRef.current = run.id;
   }, [run.id, setSelectedPhase]);
 
-  // Default the selection to the run's first substantive phase once the
-  // definition loads, so opening a run — whether by deeplink (?run=… with no
-  // ?phase=) or a click — lands on real logs instead of an empty right pane.
-  // Skips `context` markers (they never have a session). Only fills a NULL
-  // selection, so an explicit ?run=…&phase=… deeplink still wins, and the
-  // run-switch reset above re-defaults to the new run's first phase.
+  // Default the selection to the run's first phase that ran (`defaultPhase`),
+  // so opening a run — whether by deeplink (?run=… with no ?phase=) or a click
+  // — lands on real logs instead of an empty right pane. An automatic pick is
+  // revised as executions arrive (they load after the definition); a pick the
+  // user made, or a ?phase= deeplink, never is, and the run-switch reset above
+  // re-defaults for the new run.
+  const autoPhaseRef = useRef<string | null>(null);
   useEffect(() => {
-    if (selectedPhase || !definition) return;
-    const first = definition.phases.find((p) => p.type !== "context") ?? definition.phases[0];
-    if (first) setSelectedPhase(first.name);
-  }, [definition, selectedPhase, setSelectedPhase]);
+    if (!definition) return;
+    if (selectedPhase && selectedPhase !== autoPhaseRef.current) return;
+    const pick = defaultPhase(definition.phases, executions);
+    if (pick && pick !== selectedPhase) {
+      autoPhaseRef.current = pick;
+      setSelectedPhase(pick);
+    }
+  }, [definition, executions, selectedPhase, setSelectedPhase]);
 
   // Build the per-phase grouping. For loop phases that produced multiple
   // executions (reviewer + reviewer_recheck_* / reviewer_fix_*) we always pick the most
@@ -1018,8 +1024,10 @@ export function WorkflowList({ timeRange, query, repo, onOpenDefinition }: Workf
 
   const handleRetry = async (id: string) => {
     try {
-      await api.retryWorkflowRun(id);
+      const res = await api.retryWorkflowRun(id);
       await load();
+      // A durable retry is a new run: follow it.
+      if (res?.runId && res.runId !== id) setSelectedId(res.runId);
     } catch {
       /* ignore */
     }

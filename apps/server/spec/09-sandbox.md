@@ -410,7 +410,19 @@ against the run id passed as argv:
   #153) → discard the
   stale checkout and re-clone the default branch, cutting the feature branch
   locally off it, so a re-triggered incomplete build starts again off current
-  `main` rather than a stale feature branch.
+  `main` rather than a stale feature branch. That covers the LOCAL checkout
+  only: the branch NAME comes from the issue, so an earlier run that published
+  and failed left the same name on GitHub with its own commits, and the new
+  run's `github_publish` refuses (the remote tip is not in its history) and
+  tells the agent to reset onto it — resurrecting the stale work after all. So
+  before a durable `per-target-recreate` run's first admission, the bridge's
+  `onStart` (`src/engine/stale-build-branch.ts`) deletes that remote branch
+  when nothing on it is anyone else's: no open pull request has it as head and
+  every commit beyond the base is the bot's own (`botLogin`; commits made by
+  `github_publish` carry that author). A human commit, an open PR or commits it
+  could not read keep the branch, with a warning. Never a reset: force-moving
+  an open PR's head to the base reads as merged. Best-effort; a GitHub failure
+  starts the run anyway. Same on every backend, being a GitHub API call.
 
 For PR-diff workflows the base branch (`PrePopulateSpec.baseBranch`, threaded
 into the clone init) is fetched as a real `origin/<base>` ref and both refs are

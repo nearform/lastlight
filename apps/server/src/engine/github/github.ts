@@ -1037,6 +1037,76 @@ export class GitHubClient {
   }
 
   /**
+   * What `branch` holds beyond `base`: the commits only it has and who wrote
+   * them (author login, else the commit's author name). `null` when the branch
+   * does not exist. Read by `stale-build-branch.ts` before a build reuses the
+   * branch name.
+   */
+  async compareBranch(
+    owner: string,
+    repo: string,
+    base: string,
+    branch: string,
+  ): Promise<{ aheadBy: number; authors: string[] } | null> {
+    const kit = await this.kit(owner);
+    try {
+      const { data } = await kit.rest.repos.compareCommitsWithBasehead({
+        owner,
+        repo,
+        basehead: `${base}...${branch}`,
+        per_page: 100,
+      });
+      return {
+        aheadBy: data.ahead_by,
+        authors: data.commits.map((c) => c.author?.login ?? c.commit.author?.name ?? ""),
+      };
+    } catch (err) {
+      if ((err as { status?: number }).status === 404) return null;
+      throw err;
+    }
+  }
+
+  /** Open pull requests whose head is `branch` in this repo. */
+  async listOpenPullRequestsForHead(owner: string, repo: string, branch: string): Promise<number[]> {
+    const kit = await this.kit(owner);
+    const { data } = await kit.rest.pulls.list({ owner, repo, state: "open", head: `${owner}:${branch}`, per_page: 10 });
+    return data.map((p) => p.number);
+  }
+
+  /** Delete `refs/heads/<branch>`. */
+  async deleteBranch(owner: string, repo: string, branch: string): Promise<void> {
+    const kit = await this.kit(owner);
+    await kit.rest.git.deleteRef({ owner, repo, ref: `heads/${branch}` });
+  }
+
+  /**
+   * The latest time `label` was applied to an issue, and by whom — from the
+   * issue's event log (`labeled` events). `null` when it was never applied, as
+   * far as the log shows. The autonomy sweep uses it to tell a human re-label
+   * from the label an earlier build already consumed (`build-gate.ts`).
+   */
+  async latestLabelEvent(
+    owner: string,
+    repo: string,
+    issueNumber: number,
+    label: string,
+  ): Promise<{ actor: string | null; createdAt: string } | null> {
+    const kit = await this.kit(owner);
+    const events = await kit.paginate(kit.rest.issues.listEvents, {
+      owner,
+      repo,
+      issue_number: issueNumber,
+      per_page: 100,
+    });
+    let latest: { actor: string | null; createdAt: string } | null = null;
+    for (const e of events as Array<{ event?: string; label?: { name?: string }; actor?: { login?: string } | null; created_at?: string }>) {
+      if (e.event !== "labeled" || e.label?.name !== label || !e.created_at) continue;
+      if (!latest || e.created_at >= latest.createdAt) latest = { actor: e.actor?.login ?? null, createdAt: e.created_at };
+    }
+    return latest;
+  }
+
+  /**
    * Fetch the issue body. Used by the dispatch path so build/explore/pr-fix
    * workflows always see the real issue body, even when triggered from a
    * comment (where the EventEnvelope.body field is the comment, not the

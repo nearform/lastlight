@@ -1006,6 +1006,23 @@ function applyDeprecatedGateAlias(layer: Record<string, unknown> | null, label: 
 }
 
 /**
+ * `durable.enabled`, the switch the durable runtime sat behind until the
+ * cut-over (#435 Phase 3). It is now the only engine, so the key means
+ * nothing; an overlay that still sets it is told once and loads. Dropped per
+ * layer, before the merge, like the aliases above.
+ */
+function dropRetiredDurableSwitch(layer: Record<string, unknown> | null, label: string): void {
+  const durable = layer && isPlainObject(layer.durable) ? layer.durable : undefined;
+  if (!durable || !("enabled" in durable)) return;
+  const was = durable.enabled;
+  delete durable.enabled;
+  log.warn("durable.enabled is retired and ignored: the durable workflow engine is the only engine; remove the key", {
+    layer: label,
+    was,
+  });
+}
+
+/**
  * `review.analysis.surveyConcurrency`, the old name of `siteConcurrency`
  * (it bounded the agent survey fan-out, removed with it), applied to ONE layer
  * in place before the merge — as {@link applyDeprecatedGateAlias} does, and for
@@ -1171,6 +1188,7 @@ export function loadConfig(): LastLightConfig {
   }
   applyDeprecatedGateAlias(overlayRaw, "overlay");
   applySiteConcurrencyAlias(overlayRaw, "overlay");
+  dropRetiredDurableSwitch(overlayRaw, "overlay");
 
   // Build the env layer once: a partial config tree in the same shape as the
   // YAML layers. This is the single place that maps env vars onto config paths

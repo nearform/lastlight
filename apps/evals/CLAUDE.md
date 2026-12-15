@@ -375,7 +375,9 @@ human's own label.
 ## Package architecture (the extraction seams)
 
 - **The barrel — the ONLY core coupling.** `run-instance.ts` imports
-  `getWorkflow`, `runWorkflow`, `ExecutorConfig`, `TemplateContext` from
+  `runDurableWorkflow` / `getDurableWorkflow` (the default `--engine durable`),
+  `getWorkflow`, `runWorkflow` (`--engine yaml`, removed with the YAML
+  dialect), `ExecutorConfig`, `TemplateContext` from
   `lastlight/evals` (core's `src/evals-api.ts`). Never reach into
   `lastlight/dist/...` deep paths — the barrel is the stable contract. `init.ts`
   also pulls `detectGh` / `bootstrapOverlayRepo` from it, and `src/repo-config.ts`
@@ -413,6 +415,25 @@ production are the two we can't do unattended:
 
 If a change makes the eval diverge from prod in any *other* way, it's wrong —
 the whole point is to test what ships.
+
+## The two engines (`--engine`, #435 Phase 3)
+
+`--engine durable` (the default, `EVAL_ENGINE`) runs core's durable PORT of the
+workflow through `runDurableWorkflow` (`apps/server/src/workflows/durable/evals.ts`):
+the production engine adapter, runtime and services over a fresh `:memory:`
+StateDb, driven by `tick()` until the run finishes. The harness hands it the same
+context it built for the YAML runner (as the run's vars), the executor config,
+the repo layer, and a config view — the arm's `models`/`variants` and, for a
+PR-scoped case, `prPolicy`'s `fix`/`review` — which the port's own `configLayer`
+turns into options, exactly as dispatch does. The approval map is forced empty.
+A turn observer gives back YAML-shaped rows (`phase`, `success`, `output`,
+`error`) plus the `model` each step actually ran on, and brackets the phase
+windows; a chained re-review reads each round's scratch off the result rather
+than an in-memory store. `--engine yaml` keeps the old `runWorkflow` path until
+the YAML dialect is deleted; an overlay-only workflow (no built-in port) needs
+it. `src/engine-smoke.test.ts` is the $0 guard: one triage case end to end on
+BOTH engines with agentic-pi's scripted model. The scorecard stamps
+`meta.engine`.
 
 ## How the mock actually works (don't break these)
 

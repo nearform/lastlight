@@ -773,10 +773,11 @@ async function cmdWorkflow(): Promise<void> {
   if (sub === "retry") {
     const id = positionals[2];
     if (!id) die("Usage: lastlight workflow retry <id>");
-    // Resumes a FAILED run from the phase that failed, keeping the same
-    // context. The server rejects any non-failed run with a 400.
-    const data = await apiPost(`/admin/api/workflow-runs/${id}/retry`, {});
-    out(chalk.green(`✓ retrying ${id}`), data);
+    // Retries a FAILED or cancelled run. A durable run is retried as a NEW run
+    // from the same input, whose id the server returns. A non-failed run is a
+    // 400; a run from the retired YAML engine a 409 (start it again instead).
+    const data = (await apiPost(`/admin/api/workflow-runs/${id}/retry`, {})) as { runId?: string } | undefined;
+    out(chalk.green(data?.runId && data.runId !== id ? `✓ retrying ${id} as ${data.runId}` : `✓ retrying ${id}`), data);
     return;
   }
   die("Usage: lastlight workflow list|log|retry");

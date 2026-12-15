@@ -26,7 +26,7 @@
  */
 
 import { fileVerdictReader } from "../handlers/verdict-reader.js";
-import type { AgentPort, AgentRunOpts, AssetLoader, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
+import type { AgentPort, AgentRunOpts, AssetLoader, ExecutionResult, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import type { Json, SandboxSessionPort, WorkflowDefinition, WorkflowServices } from "lastlight-workflow-engine/durable";
 import { executeAgent, executeCommand } from "../../engine/agent-executor.js";
 import type { SandboxFactory } from "../../sandbox/sandbox.js";
@@ -115,7 +115,44 @@ export interface WorkflowServicesDeps {
   sandboxFactory?: SandboxFactory;
   /** Test seam: pr-review's `survey-units` model call (default: the real completion, `completeUnitCall`). */
   surveyCall?: UnitModelCall;
+  /**
+   * Sees every turn or command a step really runs (never a replay), outermost,
+   * so it brackets the projection's own work: the evals harness's phase
+   * windows and per-step results (`evals.ts`). Absent in production.
+   */
+  observe?: TurnObserver;
   log?: LoggerPort;
+}
+
+/** One executed turn or command, as {@link WorkflowServicesDeps.observe} sees it. */
+export interface TurnObserver {
+  start(step: string): void;
+  end(step: string, result: ExecutionResult, config: ExecutorConfig): void;
+}
+
+/** `port` with every call bracketed by `observer` (the step is the call's `telemetry.phaseName`). */
+export function observedPort<P extends Pick<AgentPort, "runAgent" | "runCommand">>(port: P, observer: TurnObserver | undefined): P {
+  if (!observer) return port;
+  const bracket = async (config: ExecutorConfig, call: () => Promise<ExecutionResult>): Promise<ExecutionResult> => {
+    const step = config.telemetry?.phaseName ?? "step";
+    observer.start(step);
+    let result: ExecutionResult | undefined;
+    try {
+      result = await call();
+      return result;
+    } finally {
+      observer.end(
+        step,
+        result ?? { success: false, output: "", error: "step threw", turns: 0, durationMs: 0, stopReason: "error" },
+        config,
+      );
+    }
+  };
+  return {
+    ...port,
+    runAgent: (prompt, config, opts) => bracket(config, () => port.runAgent(prompt, config, opts)),
+    runCommand: (spec, config, opts) => bracket(config, () => port.runCommand(spec, config, opts)),
+  };
 }
 
 /**
@@ -260,7 +297,7 @@ export function createWorkflowServices(
   const projection = deps.store
     ? executionsProjection({ store: deps.store, runId: run.runId, workflowName: def.name, log })
     : undefined;
-  const exec = projection ? projection.port(base) : base;
+  const exec = observedPort(projection ? projection.port(base) : base, deps.observe);
   // Checkpoints need a BlobStore; without one a lost workspace is simply re-cloned.
   const workspace = deps.blobs ? runWorkspace({ store: deps.blobs, runId: run.runId, log }) : undefined;
   const withWorkspace = (opts: AgentRunOpts): AgentRunOpts =>
@@ -277,7 +314,7 @@ export function createWorkflowServices(
   const sessions: SandboxSessionPort = {
     open: async (req) => {
       const opened = await sessionPort.open({ ...req, opts: withWorkspace(withAccess(req.opts)) });
-      const handle = projection ? projection.session(opened) : opened;
+      const handle = observedPort(projection ? projection.session(opened) : opened, deps.observe);
       if (!workspace) return handle;
       // The end of a session is a checkpoint (decision 17).
       return {
@@ -314,7 +351,7 @@ export function createWorkflowServices(
           },
         }
       : {}),
-    effects: reviewEffects({ ...deps, ...(prompts ? { prompts } : {}) }, run, (port) => (projection ? projection.port(port) : port)),
+    effects: reviewEffects({ ...deps, ...(prompts ? { prompts } : {}) }, run, (port) => observedPort(projection ? projection.port(port) : port, deps.observe)),
     ...(prompts ? { prompts } : {}),
     ...(scripts ? { scripts } : {}),
     sessions,
