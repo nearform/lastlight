@@ -42,6 +42,7 @@
     }
   ],
   "github": [
+    "DELETE /repos/acme/widgets/git/refs/heads%2Flastlight%2F12-add-a-multiply-helper",
     "POST /repos/acme/widgets/issues/12/comments",
     "POST /repos/acme/widgets/git/refs",
     "POST /graphql",
