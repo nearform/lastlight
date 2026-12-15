@@ -25,8 +25,11 @@ interface Props {
  * component memoises its node handlers, and a fresh arrow per render would
  * re-wire them on every poll of a live run.
  */
+/** A port's status messages (`phaseNote`) are bookkeeping, not flow. */
+const SUMMARY = { hide: ["notify"] } as const;
+
 export function DurableGraphView({ graph, overlay, selectedId, onNodeClick, toolbar }: Props) {
-  const [collapse, setCollapse] = useState(false);
+  const [view, setView] = useState<"summary" | "full">("summary");
   const [direction, setDirection] = useState<"TD" | "LR">("TD");
   const clickRef = useRef(onNodeClick);
   clickRef.current = onNodeClick;
@@ -37,10 +40,17 @@ export function DurableGraphView({ graph, overlay, selectedId, onNodeClick, tool
     <div className="flex flex-col h-full min-h-0">
       <div className="shrink-0 flex items-center gap-3 px-2 py-1 text-2xs text-muted border-b border-hairline">
         {toolbar}
-        <label className="ml-auto flex items-center gap-1 cursor-pointer" title="Fold helper calls (phase notes, guarded phases) into one node each">
-          <input type="checkbox" className="checkbox checkbox-xs" checked={collapse} onChange={(e) => setCollapse(e.target.checked)} />
-          collapse helpers
-        </label>
+        <div className="ml-auto join" title="Summary hides status messages, folds guards and conditions into their steps, and boxes large helpers">
+          {(["summary", "full"] as const).map((v) => (
+            <button
+              key={v}
+              className={`join-item btn btn-xs ${view === v ? "btn-active" : "btn-ghost"}`}
+              onClick={() => setView(v)}
+            >
+              {v === "summary" ? "summary" : "full graph"}
+            </button>
+          ))}
+        </div>
         <button
           className="btn btn-ghost btn-xs font-mono"
           onClick={() => setDirection((d) => (d === "TD" ? "LR" : "TD"))}
@@ -53,7 +63,9 @@ export function DurableGraphView({ graph, overlay, selectedId, onNodeClick, tool
         <WorkflowGraph
           graph={graph}
           direction={direction}
-          collapse={collapse}
+          lean="end"
+          minimap={false}
+          summary={view === "summary" ? SUMMARY : false}
           {...(overlay ? { overlay } : {})}
           {...(selectedId ? { selectedId } : {})}
           onNodeClick={handleClick}

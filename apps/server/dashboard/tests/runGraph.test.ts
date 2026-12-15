@@ -17,7 +17,6 @@ import {
   executionsByNode,
   nodeIdForSelection,
   opaqueNodes,
-  parkPointOverlay,
   parkPoints,
   runOverlay,
   selectionForNode,
@@ -82,11 +81,9 @@ describe("the definition view's graphs", () => {
     });
   }
 
-  it("marks the park points: build parks on its approvals", () => {
+  it("lists the park points: build parks on its approvals", () => {
     const parks = parkPoints(build).map((n) => n.label);
     expect(parks).toContain("approval:post_architect");
-    const overlay = parkPointOverlay(build);
-    for (const n of parkPoints(build)) expect(overlay.states?.[n.id]?.status).toBe("waiting");
   });
 });
 

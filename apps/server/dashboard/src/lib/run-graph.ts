@@ -184,26 +184,6 @@ export function runOverlay(
   return { ...overlay, states };
 }
 
-/**
- * The definition view's overlay: no run, just the park points marked, so a
- * reader sees at a glance where a run of this workflow can wait (and so where a
- * deploy can find it waiting).
- */
-export function parkPointOverlay(graph: WorkflowGraph): RunOverlay {
-  const states: Record<string, NodeRunState> = {};
-  for (const n of graph.graph.nodes) {
-    if (n.type !== "step" || !(PARK_KINDS as readonly string[]).includes(n.kind ?? "")) continue;
-    states[n.id] = {
-      status: n.kind === "sleep" ? "sleeping" : "waiting",
-      attempts: 0,
-      runs: 0,
-      succeeded: 0,
-      detail: `park point (${n.kind})`,
-    };
-  }
-  return { states };
-}
-
 /** The park-point nodes of a graph, in graph order (the definition view's legend). */
 export function parkPoints(graph: WorkflowGraph): GraphNode[] {
   return graph.graph.nodes.filter((n) => n.type === "step" && (PARK_KINDS as readonly string[]).includes(n.kind ?? ""));

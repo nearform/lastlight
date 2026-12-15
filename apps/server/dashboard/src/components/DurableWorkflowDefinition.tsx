@@ -3,7 +3,7 @@ import { ExternalLink, X } from "lucide-react";
 import clsx from "clsx";
 import type { GraphDocument, GraphNode } from "openworkflow-graph/schema";
 import { api, type DurableWorkflowDetail, type TriggerInfo, type WorkflowSummary } from "../api";
-import { parkPointOverlay, parkPoints, sourceUrl, workflowOf } from "../lib/run-graph";
+import { parkPoints, sourceUrl, workflowOf } from "../lib/run-graph";
 import { DurableGraphView } from "./DurableGraphView";
 import { CodeBlock } from "./timeline/CodeBlock";
 import { Split, SplitPane, SplitHandle } from "./Split";
@@ -72,7 +72,6 @@ export function DurableWorkflowDefinition({ summary, narrow, onToggled, renderTr
   }, [name]);
 
   const graph = useMemo(() => workflowOf(doc, name), [doc, name]);
-  const overlay = useMemo(() => (graph ? parkPointOverlay(graph) : undefined), [graph]);
   const parks = useMemo(() => (graph ? parkPoints(graph) : []), [graph]);
   const source = summary.source ?? graph?.file;
 
@@ -145,7 +144,6 @@ export function DurableWorkflowDefinition({ summary, narrow, onToggled, renderTr
   ) : graph ? (
     <DurableGraphView
       graph={graph}
-      {...(overlay ? { overlay } : {})}
       {...(selected ? { selectedId: selected.id } : {})}
       onNodeClick={onNodeClick}
       toolbar={
