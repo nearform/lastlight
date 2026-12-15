@@ -222,7 +222,7 @@ import { artifactStore } from "../sandbox/artifact-store.js";
 import { reclaimSandbox } from "../sandbox/k8s/reclaim.js";
 import { makeK8sApis } from "../sandbox/k8s/client.js";
 import { RunId } from "../sandbox/k8s/run-id.js";
-import { getServerVersion } from "./version.js";
+import { cachedServerVersion } from "./version.js";
 import { BuildAssetStore, buildAssetIssueKey } from "../state/build-assets.js";
 import type { WorkflowApproval } from "../state/approval-store.js";
 import type { PublicConfigBundle, BuildAssetsLocation } from "../config/config.js";
@@ -1776,7 +1776,7 @@ export function createAdminRoutes(
   // a false positive. The authoritative view is `lastlight server status`.
   app.get("/server/info", async (c) => {
     try {
-      return c.json(await getServerVersion());
+      return c.json(await cachedServerVersion());
     } catch (err) {
       return c.json({ error: `version lookup failed: ${(err as Error).message}` }, 500);
     }
