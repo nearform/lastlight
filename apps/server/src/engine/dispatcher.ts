@@ -1,3 +1,4 @@
+import type { StorageCheck } from "../state/storage-guard.js";
 import { randomUUID } from "crypto";
 import type { EventEnvelope } from "../connectors/types.js";
 import type { SessionManager } from "../connectors/index.js";
@@ -71,6 +72,12 @@ export type RunChatFn = (
 export interface DispatchDeps {
   db: StateDb;
   github: GitHubClient | null;
+  /**
+   * Asked before anything is started: while the state directory cannot be
+   * written, an event is skipped rather than starting work whose every write
+   * fails. Omitted (tests, chat-only wiring) means "always writable".
+   */
+  storage?: StorageCheck;
   dispatchWorkflow: DispatchWorkflowFn;
   /**
    * Resolve an approved gate and admit its run respecting the concurrency cap:
@@ -172,6 +179,13 @@ export async function dispatch(
 
   if (route.action === "ignore") {
     return { kind: "ignored", reason: route.reason };
+  }
+
+  if (deps.storage) {
+    const storage = await deps.storage.check();
+    if (!storage.writable) {
+      return { kind: "skipped", reason: `state storage is not writable: ${storage.reason ?? "unknown error"}` };
+    }
   }
 
   // ── The thread transcript ──────────────────────────────────────────────────
