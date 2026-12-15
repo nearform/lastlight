@@ -63,12 +63,14 @@ describe("supersedeRun — replacing a stale in-flight review", () => {
   });
 
   it("leaves a run another engine owns completely alone — no cancel, no kill, no failed phases (#435)", async () => {
+    // A future engine this build does not know (`durable` is built in since
+    // the Phase 3 cut-over, so it is no longer "another engine").
     const db = fakeDb(
       {
         id: "run-durable",
         status: "running",
         workflowName: "pr-review",
-        engine: "durable",
+        engine: "next-engine",
         context: { taskId: "skillspro-2008-pr-review" },
       },
       [{ id: 1, workflowRunId: "run-durable" }],

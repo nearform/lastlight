@@ -13,10 +13,6 @@
       "skipped": [],
       "phases": [
         {
-          "phase": "phase_0",
-          "success": true
-        },
-        {
           "phase": "answer",
           "success": true
         }

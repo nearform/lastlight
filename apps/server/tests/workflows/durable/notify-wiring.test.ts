@@ -56,7 +56,7 @@ afterEach(async () => {
 async function runSlackAnswer(agent: AgentPort, runId: string): Promise<string | undefined> {
   boot = bootDurable({
     db,
-    config: { blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null, enabled: true },
+    config: { blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null },
     executorConfig: { sandbox: "none" },
     blobs: new MemoryBlobStore(),
     definitions: [answer],

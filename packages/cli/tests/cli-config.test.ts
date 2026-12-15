@@ -5,7 +5,10 @@ import path from "node:path";
 import {
   loadConfig,
   saveConfig,
-  clearConfig,
+  forgetServer,
+  listServers,
+  useServer,
+  matchServer,
   resolveTarget,
   saveServerHome,
   resolveServerHome,
@@ -52,11 +55,11 @@ describe("cli-config", () => {
     expect(mode).toBe(0o600);
   });
 
-  it("clearConfig removes the file", () => {
+  it("logging out of the only server leaves none", () => {
     saveConfig({ url: "https://x", token: "t" });
-    clearConfig();
+    expect(forgetServer()).toBe("https://x");
     expect(loadConfig()).toBeNull();
-    expect(() => clearConfig()).not.toThrow(); // idempotent
+    expect(forgetServer()).toBeNull(); // idempotent
   });
 
   it("env vars override the saved file", () => {
@@ -99,5 +102,95 @@ describe("cli-config", () => {
     expect(t.token).toBe("");
     saveConfig({ url: "https://ll.example.com/", token: "t" });
     expect(resolveTarget().url).toBe("https://ll.example.com");
+  });
+});
+
+describe("cli-config: several servers", () => {
+  const labs = "https://lastlight.labs.example.com";
+  const drizby = "https://lastlight.drizby.example.com";
+
+  it("a login adds a server and makes it current, keeping the others", () => {
+    saveConfig({ url: labs, token: "labs-tok" });
+    saveConfig({ url: drizby, token: "drizby-tok" });
+    expect(loadConfig()?.url).toBe(drizby);
+    expect(listServers().servers.map((s) => [s.url, s.current])).toEqual([
+      [labs, false],
+      [drizby, true],
+    ]);
+  });
+
+  it("use switches by URL, host, or a part of the host only one has", () => {
+    saveConfig({ url: labs, token: "labs-tok" });
+    saveConfig({ url: drizby, token: "drizby-tok" });
+    expect(useServer("labs")).toBe(labs);
+    expect(resolveTarget()).toMatchObject({ url: labs, token: "labs-tok" });
+    expect(useServer("lastlight.drizby.example.com")).toBe(drizby);
+    expect(useServer(`${labs}/`)).toBe(labs);
+    expect(() => useServer("lastlight")).toThrow(/more than one server/);
+    expect(() => useServer("https://elsewhere.example.com")).toThrow(/Not signed in/);
+    expect(() => useServer("nearform")).toThrow(/No server you're signed in to matches "nearform"/);
+    expect(loadConfig()?.url).toBe(labs); // a failed switch changes nothing
+  });
+
+  it("--url picks a remembered server and brings its own token, never another's", () => {
+    saveConfig({ url: labs, token: "labs-tok" });
+    saveConfig({ url: drizby, token: "drizby-tok" });
+    expect(resolveTarget({ url: "labs" })).toMatchObject({ url: labs, token: "labs-tok", remembered: true });
+    process.env.LASTLIGHT_URL = "drizby";
+    expect(resolveTarget()).toMatchObject({ url: drizby, token: "drizby-tok" });
+    // A server we never signed in to gets no token at all.
+    expect(resolveTarget({ url: "https://other.example.com" })).toMatchObject({
+      url: "https://other.example.com",
+      token: "",
+      remembered: false,
+    });
+  });
+
+  it("logout forgets one server and keeps the rest", () => {
+    saveConfig({ url: labs, token: "labs-tok" });
+    saveConfig({ url: drizby, token: "drizby-tok" });
+    expect(forgetServer("labs")).toBe(labs);
+    expect(loadConfig()?.url).toBe(drizby); // the current one is untouched
+    expect(forgetServer()).toBe(drizby);
+    expect(listServers()).toEqual({ current: undefined, servers: [] });
+  });
+
+  it("a refreshed token can be saved without switching servers", () => {
+    saveConfig({ url: labs, token: "labs-tok" });
+    saveConfig({ url: drizby, token: "drizby-tok" });
+    saveConfig({ url: labs, token: "labs-new" }, { makeCurrent: false });
+    expect(loadConfig()?.url).toBe(drizby);
+    expect(resolveTarget({ url: "labs" }).token).toBe("labs-new");
+  });
+
+  it("reads the single-server file older CLIs wrote as one current server", () => {
+    fs.mkdirSync(path.dirname(configPath()), { recursive: true });
+    fs.writeFileSync(
+      configPath(),
+      JSON.stringify({ url: `${labs}/`, token: "old-tok", savedAt: "2026-12-13T06:14:07.501Z", serverHome: "/srv/ll" }),
+    );
+    expect(loadConfig()).toEqual({
+      url: labs,
+      token: "old-tok",
+      savedAt: "2026-12-13T06:14:07.501Z",
+      serverHome: "/srv/ll",
+    });
+    // The next save writes the new shape and keeps both the old server and serverHome.
+    saveConfig({ url: drizby, token: "drizby-tok" });
+    const raw = JSON.parse(fs.readFileSync(configPath(), "utf8"));
+    expect(raw).toMatchObject({ current: drizby, serverHome: "/srv/ll" });
+    expect(Object.keys(raw.servers)).toEqual([labs, drizby]);
+    // ...mirroring the current server where an older CLI looks for it.
+    expect(raw).toMatchObject({ url: drizby, token: "drizby-tok" });
+    // A forgotten current server takes its mirror with it.
+    forgetServer();
+    const after = JSON.parse(fs.readFileSync(configPath(), "utf8"));
+    expect(after.url).toBeUndefined();
+    expect(after.token).toBeUndefined();
+  });
+
+  it("matchServer leaves an unknown URL as given, and rejects a non-URL", () => {
+    expect(matchServer([labs], "ll.example.com")).toEqual({ url: "https://ll.example.com", remembered: false });
+    expect(() => matchServer([labs], "ftp://x")).toThrow(/not a server URL/);
   });
 });

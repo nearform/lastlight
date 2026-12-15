@@ -64,7 +64,14 @@ const ACTIVE_FIRST = ({ workflowRuns }: StateTables) => sql`CASE ${workflowRuns.
  * it would only hold cap slots shut for the whole rollback window — two such
  * rows under `maxWorkflows: 2` and nothing here would ever start again.
  */
-const knownEngines: string[] = [];
+/**
+ * `durable` is owned from the start: since the #435 Phase 3 cut-over it is
+ * the only engine, and its dispatch is always wired (`bootDurable`). A row
+ * with no engine is a YAML row: still "owned" (it can be displayed, cancelled
+ * and is failed at boot by `retire-yaml-runs.ts`), never resumed.
+ */
+const BUILT_IN_ENGINES = ["durable"] as const;
+const knownEngines: string[] = [...BUILT_IN_ENGINES];
 export const KNOWN_RUN_ENGINES: readonly string[] = knownEngines;
 
 /**
@@ -84,9 +91,10 @@ export function unregisterRunEngine(engine: string): void {
   if (i >= 0) knownEngines.splice(i, 1);
 }
 
-/** Tests only: forget every registered engine. */
-export function resetRunEnginesForTest(): void {
+/** Tests only: back to the built-in engines; `{ none: true }` forgets every one (a build that owns none). */
+export function resetRunEnginesForTest(opts: { none?: boolean } = {}): void {
   knownEngines.length = 0;
+  if (!opts.none) knownEngines.push(...BUILT_IN_ENGINES);
 }
 
 /** True when this build owns (may drive) `run` — see {@link KNOWN_RUN_ENGINES}. */

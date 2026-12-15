@@ -34,6 +34,11 @@
  *  2. **`hasRunForTrigger` is checked at the gate regardless** (guard 3). That
  *     is a fact in our own database, written before any sandbox starts, so it
  *     survives a failed label write and even a run that crashed in phase one.
+ *     On this route it binds only because the gate derives the missing sender
+ *     from the issue's label history: a pickup is a retry only when a non-bot
+ *     applied the entry label after the latest build started
+ *     (`resolveSweepLabel`). Until that, the sweep's `_senderIsBot: false` made
+ *     every already-built pickup a "human retry" and guard 3 never fired.
  *  3. **Budget ceilings** (`autonomy.budget`) bound the blast radius if 1 and 2
  *     both fail, and every refusal is visible in the `cron_runs` ledger's
  *     `dispatched` count.

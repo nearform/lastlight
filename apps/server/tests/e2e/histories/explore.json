@@ -29,10 +29,6 @@
       "skipped": [],
       "phases": [
         {
-          "phase": "phase_0",
-          "success": true
-        },
-        {
           "phase": "read_context",
           "success": true
         },
@@ -42,18 +38,6 @@
         },
         {
           "phase": "waiting_approval",
-          "success": true
-        },
-        {
-          "phase": "phase_0",
-          "success": true
-        },
-        {
-          "phase": "read_context",
-          "success": true
-        },
-        {
-          "phase": "socratic_iter_2",
           "success": true
         },
         {

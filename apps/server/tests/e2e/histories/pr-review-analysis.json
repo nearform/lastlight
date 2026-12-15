@@ -127,10 +127,6 @@
           "success": true
         },
         {
-          "phase": "select_iter_1",
-          "success": true
-        },
-        {
           "phase": "site-finalize",
           "success": true
         },

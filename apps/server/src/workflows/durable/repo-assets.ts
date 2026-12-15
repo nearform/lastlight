@@ -97,21 +97,9 @@ export async function runAssetsFor(deps: RunAssetsDeps): Promise<RunAssets> {
   const root = repoConfig.assetRoot;
   if (!root) return snapshot === undefined ? fallback : { ...fallback, agentContext: snapshot };
 
-  let resolver;
-  try {
-    resolver = createAssetResolver([...getAssetLayers(), makeLayer("repo", root)], getDisabledAssets(), {
-      agentContextAdditiveOnly: true,
-    });
-  } catch (err: unknown) {
-    log.warn("Could not build the per-run asset resolver", { repo: record.repo, err });
-    return snapshot === undefined ? fallback : { ...fallback, agentContext: snapshot };
-  }
-  const assets: AssetLoader = {
-    loadPromptTemplate: (path) => resolver.loadPromptTemplate(path),
-    resolveSkillPaths: (names) => resolver.resolveSkillPaths(names),
-    // The resolver never consults the repo layer for a script (operator-owned).
-    loadScript: (name) => resolver.loadScript(name),
-  };
+  const layer = repoLayerResolver(root, record.repo, log);
+  if (!layer) return snapshot === undefined ? fallback : { ...fallback, agentContext: snapshot };
+  const { resolver, assets } = layer;
   if (snapshot !== undefined) return { assets, agentContext: snapshot };
 
   let agentContext: string | undefined;
@@ -160,4 +148,36 @@ async function recordScratch(deps: RunAssetsDeps, patch: Record<string, unknown>
   } catch (err: unknown) {
     log.warn("Could not record repo-config warnings", { runId: deps.runId, err });
   }
+}
+
+/**
+ * The run's asset loader over an unpacked repo layer at `root`: the operator's
+ * layers with the repo's on top, a repo agent-context file additive only.
+ * Undefined (logged) when the resolver cannot be built; the caller then keeps
+ * the operator's assets. Shared with the evals entry (`evals.ts`), which holds
+ * a freshly resolved layer rather than a recorded one.
+ */
+export function repoLayerResolver(
+  root: string,
+  repo: string,
+  log: LoggerPort,
+): { resolver: ReturnType<typeof createAssetResolver>; assets: AssetLoader } | undefined {
+  let resolver: ReturnType<typeof createAssetResolver>;
+  try {
+    resolver = createAssetResolver([...getAssetLayers(), makeLayer("repo", root)], getDisabledAssets(), {
+      agentContextAdditiveOnly: true,
+    });
+  } catch (err: unknown) {
+    log.warn("Could not build the per-run asset resolver", { repo, err });
+    return undefined;
+  }
+  return {
+    resolver,
+    assets: {
+      loadPromptTemplate: (path) => resolver.loadPromptTemplate(path),
+      resolveSkillPaths: (names) => resolver.resolveSkillPaths(names),
+      // The resolver never consults the repo layer for a script (operator-owned).
+      loadScript: (name) => resolver.loadScript(name),
+    },
+  };
 }

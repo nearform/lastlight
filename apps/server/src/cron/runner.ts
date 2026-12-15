@@ -364,16 +364,14 @@ function prContext(pr: CronCandidate, discoverKey: string | undefined): Record<s
  * cannot resolve), and `labels` is what its hold check and its
  * budget-comment de-duplication read.
  *
- * **`_senderIsBot` is explicitly `false`.** A sweep has no sender — nobody
- * applied a label, the cron simply noticed one that was already there. That
- * matters because the gate's `already-built` branch is ASYMMETRIC on this flag:
- * a bot sender is a hard skip (it is the harness's own label write echoing
- * back), while a human sender is an explicit retry instruction and is allowed
- * through, subject to every budget. Stamping `true` would be a lie that reads
- * as a loop guard; omitting it lands on the same place (`=== true` is false),
- * but saying it out loud is the point — this is the one key on this context
- * whose wrong value would be silently safe today and silently wrong the moment
- * anyone inverts that test.
+ * **`_senderIsBot` is `false`, and the gate does not read it on this route.**
+ * A sweep has no sender — nobody applied a label, the cron noticed one already
+ * there. The gate's `already-built` branch is asymmetric on the sender (bot:
+ * skip; human: an explicit retry), so for a sweep it derives the answer itself
+ * from the issue's label history (`build-gate.ts` → `resolveSweepLabel`): a
+ * retry only when a non-bot applied the entry label after the latest build
+ * started. Taking this `false` at face value made every already-built pickup a
+ * retry, rebuilding the same issue every tick until the day quota stopped it.
  *
  * The `route: "sweep"` the gate logs is derived from `_triggerType: "cron"`,
  * not passed separately.

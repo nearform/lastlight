@@ -1,9 +1,8 @@
 /**
- * Mentions on an issue and on a PR (#435 Phase 2, #501 1c-0a), on both engines:
+ * Mentions on an issue and on a PR (#435 Phase 2, #501 1c-0a), on the durable engine:
  * an `@last-light` comment the classifier calls CHAT runs `issue-comment` (on a
  * PR, `pr-comment`), the agent's final message is the reply, and the harness
- * posts it as exactly one comment. The durable run must record the same
- * history as the YAML one.
+ * posts it as exactly one comment.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript } from "agentic-pi/testing";
@@ -11,7 +10,7 @@ import { definition as issueComment } from "#src/workflows/durable/workflows/iss
 import { definition as prComment } from "#src/workflows/durable/workflows/pr-comment.js";
 import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { issueComment as commentPayload } from "./payloads.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { twins } from "./twins.js";
 
 const ISSUE = { number: 7, title: "CSV export is empty", body: "Exporting gives an empty file." };
 const PULL = { number: 12, title: "Add an index on sessions", body: "Speeds up login." };
@@ -95,8 +94,4 @@ for (const c of CASES) {
       });
     });
   }
-
-  describe(`e2e: ${c.workflow} twins`, () => {
-    it("record the same history on both engines", () => expectTwinHistories(c.workflow));
-  });
 }

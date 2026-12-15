@@ -1,5 +1,5 @@
 /**
- * `dependabot-pr-merge` on both engines (#435 Phase 2): the first PR-scoped
+ * `dependabot-pr-merge` on the durable engine (#435 Phase 2): the first PR-scoped
  * port, so this is the scenario for the PR dispatch gate on the durable branch
  * of `dispatchWorkflow`. Three cold dispatches through `/api/run` (the CLI's
  * `lastlight run`, which crosses the gate in `dispatchWorkflow` itself rather
@@ -12,15 +12,13 @@
  *     auto-merge.
  *  3. The same head again: dropped by the per-head-SHA dedup, which reads the
  *     run from step 2 back off its row (`context.prState.headSha`).
- *
- * The YAML history is the baseline the durable one must match.
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { definition } from "#src/workflows/durable/workflows/dependabot-pr-merge.js";
 import { startHarness, type Harness } from "./harness.js";
-import { expectTwinHistories, twins } from "./twins.js";
+import { twins } from "./twins.js";
 
 const PR = 7;
 const HEAD_SHA = "d".repeat(40);
@@ -138,7 +136,3 @@ for (const twin of twins("dependabot-pr-merge", definition)) {
     });
   });
 }
-
-describe("e2e: dependabot-pr-merge twins", () => {
-  it("records the same history on both engines", () => expectTwinHistories("dependabot-pr-merge"));
-});

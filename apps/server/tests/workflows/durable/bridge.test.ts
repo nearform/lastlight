@@ -24,7 +24,22 @@ import { installReviewCheckObserver, openAndBindReviewCheck, readReviewCheck } f
 import { LEGS } from "./support/legs.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { sql } from "drizzle-orm";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createAdminRoutes } from "#src/admin/routes.js";
+import type { SessionSource } from "#src/admin/sessions.js";
+import { clearGraphCacheForTest } from "#src/workflows/durable/graph-catalog.js";
 import { run as runSql } from "#src/state/dialect.js";
+
+const noSessions = {
+  listSessionIds: async () => [],
+  exists: async () => false,
+  getSessionMeta: async () => null,
+  read: async () => [],
+  getFilePath: async () => null,
+  normalizeRawLine: () => [],
+} as unknown as SessionSource;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -172,12 +187,128 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     expect(snap?.output).toMatchObject({ success: true, summary: "L:built" });
   });
 
+  it("the admin run-graph route draws a parked run: its version, its steps named as graph nodes, parked", async () => {
+    const graphsDir = mkdtempSync(join(tmpdir(), "ll-graphs-"));
+    const node = (id: string, kind: string, label: string) => ({
+      id,
+      type: "step",
+      kind,
+      label,
+      name: { type: "literal", text: label, patterns: [label] },
+      span: { file: "gated.ts", line: 1, column: 1, endLine: 1, endColumn: 1 },
+    });
+    writeFileSync(
+      join(graphsDir, "gated@1.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        diagnostics: [],
+        workflows: [
+          {
+            name: "gated",
+            version: "1",
+            file: "gated.ts",
+            graph: {
+              nodes: [node("n1", "step", "prepare"), node("n2", "approval", "approval:plan"), node("n3", "admit", "admit:capacity"), node("n4", "agent", "build")],
+              edges: [],
+              subgraphs: [],
+            },
+            stats: { steps: 4 },
+          },
+        ],
+      }),
+    );
+    clearGraphCacheForTest();
+    await enqueue("wr-g1");
+    await drive(async () => (await status("wr-g1")) === "paused" && !!(await pendingApproval("wr-g1")), "the gate");
+    const app = createAdminRoutes(db, noSessions, noSessions, {
+      stateDir: "/tmp",
+      sessionsDir: "/tmp/sessions",
+      adminPassword: "",
+      adminSecret: "s",
+      durableGraphs: {
+        engine: DURABLE_ENGINE,
+        definitions: () => [gated, socratic],
+        graphsDir,
+        run: async (id) => {
+          const snap = await engine.snapshot(id);
+          return snap ? { status: snap.status, version: snap.version, attempts: await engine.listSteps(id) } : undefined;
+        },
+      },
+    });
+    const res = await app.fetch(new Request("http://localhost/workflow-runs/wr-g1/graph"));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      engine: string;
+      version: string;
+      graph: { workflows: { name: string }[] } | null;
+      attempts: { stepName: string; recordedName: string }[];
+      run: { status: string };
+    };
+    expect(body.engine).toBe(DURABLE_ENGINE);
+    expect(body.version).toBe("1");
+    expect(body.graph?.workflows[0]?.name).toBe("gated");
+    expect(body.run.status).toBe("sleeping");
+    const names = body.attempts.map((a) => a.stepName);
+    expect(names[0]).toBe("prepare");
+    // Every recorded approval step folds onto the one graph node.
+    expect(new Set(names.slice(1))).toEqual(new Set(["approval:plan"]));
+    expect(body.attempts.map((a) => a.recordedName)).toContain("approval:plan:request");
+
+    // The definition route serves the registered version's document; an unknown name 404s.
+    const graphRes = await app.fetch(new Request("http://localhost/workflows/gated/graph"));
+    expect(graphRes.status).toBe(200);
+    expect(((await graphRes.json()) as { workflows: { version: string }[] }).workflows[0]?.version).toBe("1");
+    expect((await app.fetch(new Request("http://localhost/workflows/socratic/graph"))).status).toBe(404);
+    expect((await app.fetch(new Request("http://localhost/workflows/nope/graph"))).status).toBe(404);
+    rmSync(graphsDir, { recursive: true, force: true });
+  });
+
   it("a rejection reaches the workflow, which decides the run failed", async () => {
     await enqueue("wr-2");
     await drive(async () => !!(await pendingApproval("wr-2")) && (await status("wr-2")) === "paused", "the gate");
     await bridge.decide((await pendingApproval("wr-2"))!.id, false, "bob", "wrong approach");
     await drive(async () => (await status("wr-2")) === "failed", "the run to fail");
     expect((await db.runs.getRun("wr-2"))?.context).toMatchObject({ error: "rejected: wrong approach" });
+  });
+
+  it("Retry: a failed run is re-run as a new run from its frozen input, linked both ways, once", async () => {
+    await enqueue("wr-r1", "L");
+    await drive(async () => !!(await pendingApproval("wr-r1")) && (await status("wr-r1")) === "paused", "the gate");
+    await bridge.decide((await pendingApproval("wr-r1"))!.id, false, "bob", "not yet");
+    await drive(async () => (await status("wr-r1")) === "failed", "the run to fail");
+    const failed = (await db.runs.getRun("wr-r1"))!;
+
+    const retryId = await bridge.retry(failed, "carol");
+    expect(retryId).toBeTruthy();
+    expect(retryId).not.toBe("wr-r1");
+    const retried = (await db.runs.getRun(retryId!))!;
+    expect(retried).toMatchObject({
+      workflowName: "gated",
+      triggerId: "o/r#1",
+      engine: DURABLE_ENGINE,
+      triggeredBy: "carol",
+      triggerActorType: "admin",
+    });
+    // The same frozen input (the `label` option resolved at the first enqueue);
+    // none of the old run's lifecycle (its error).
+    expect((retried.context as { durable: unknown }).durable).toEqual((failed.context as { durable: unknown }).durable);
+    expect(retried.context).toMatchObject({ retryOf: "wr-r1" });
+    expect(retried.context).not.toHaveProperty("error");
+    expect((await db.runs.getRun("wr-r1"))?.scratch).toMatchObject({ retriedAs: retryId });
+
+    // A second click on the old run gets the same new run back.
+    expect(await bridge.retry((await db.runs.getRun("wr-r1"))!, "carol")).toBe(retryId);
+
+    // The new run starts from the top and runs through on approval.
+    await drive(async () => !!(await pendingApproval(retryId!)) && (await status(retryId!)) === "paused", "the retry's gate");
+    await bridge.decide((await pendingApproval(retryId!))!.id, true, "bob");
+    await drive(async () => (await status(retryId!)) === "succeeded", "the retry to succeed");
+    expect((await db.executions.getExecutionsForWorkflowRun(retryId!, "o/r#1", "gated")).map((r) => r.skill)).toEqual(["gated:build"]);
+  });
+
+  it("Retry: a row with no stored durable input is not retried", async () => {
+    await db.runs.createRun({ id: "wr-yaml", workflowName: "gated", triggerId: "o/r#1", currentPhase: "x", status: "failed", startedAt: new Date().toISOString() });
+    expect(await bridge.retry((await db.runs.getRun("wr-yaml"))!, "carol")).toBeNull();
   });
 
   it("refuses invalid options before the run takes a slot", async () => {
@@ -429,7 +560,7 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     const github = { postComment: async (_o: string, _r: string, _n: number, body: string) => (comments.push(body), 1) };
     const boot = bootDurable({
       db,
-      config: { blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null, enabled: true },
+      config: { blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null },
       executorConfig: { sandbox: "none" },
       blobs,
       definitions: [gatedV2],

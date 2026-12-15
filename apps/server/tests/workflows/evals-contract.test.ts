@@ -3,6 +3,8 @@ import { runWorkflow } from "#src/workflows/runner.js";
 import type { RunnerCallbacks, WorkflowResult } from "#src/workflows/runner.js";
 import type { ExecutorConfig } from "#src/engine/github/profiles.js";
 import type { StoredNotice } from "#src/notify/stored-notice.js";
+import * as barrel from "#src/evals-api.js";
+import type { DurableEvalRequest, DurableEvalResult } from "#src/workflows/durable/evals.js";
 
 /**
  * Fence for the frozen `lastlight/evals` surface (extraction design §7). The
@@ -26,5 +28,17 @@ describe("lastlight/evals barrel contract", () => {
     expectTypeOf<RunnerCallbacks>().toHaveProperty("postComment");
     expectTypeOf<RunnerCallbacks>().toHaveProperty("reporter");
     expectTypeOf<RunnerCallbacks["postComment"]>().toEqualTypeOf<((body: string) => Promise<StoredNotice | void>) | undefined>();
+  });
+
+  it("exposes the durable entry: runDurableWorkflow over a request, a YAML-shaped result", () => {
+    expect(typeof barrel.runDurableWorkflow).toBe("function");
+    expect(typeof barrel.getDurableWorkflow).toBe("function");
+    expectTypeOf<DurableEvalRequest>().toHaveProperty("workflow").toEqualTypeOf<string>();
+    expectTypeOf<DurableEvalRequest>().toHaveProperty("vars");
+    expectTypeOf<DurableEvalRequest>().toHaveProperty("config");
+    expectTypeOf<DurableEvalRequest>().toHaveProperty("executorConfig").toEqualTypeOf<ExecutorConfig>();
+    expectTypeOf<DurableEvalResult>().toHaveProperty("success").toEqualTypeOf<boolean>();
+    expectTypeOf<DurableEvalResult>().toHaveProperty("phases");
+    expectTypeOf<DurableEvalResult>().toHaveProperty("scratch");
   });
 });

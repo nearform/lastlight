@@ -211,6 +211,56 @@ export class DurableBridge {
   }
 
   /**
+   * Retry a failed or cancelled durable run (#435 Phase 3): a NEW run of the
+   * same workflow from the same frozen input (the stored vars and resolved
+   * options), on the same trigger and workspace key. An engine run is keyed on
+   * its row id and an ended one cannot be reopened, so a retry is a fresh run
+   * that starts from the top, not a resume from the failed step. The two rows
+   * link both ways (`context.retryOf` on the new one, `scratch.retriedAs` on
+   * the old one), and a run already retried is not retried again: the second
+   * click of a double-click gets the first one's id back.
+   *
+   * Returns the new run's id, or null when the row has no stored input (not a
+   * durable row, or one created before inputs were stored).
+   */
+  async retry(run: WorkflowRun, sender: string): Promise<string | null> {
+    const stored = (run.context as { durable?: StoredInput } | undefined)?.durable;
+    if (!stored) return null;
+    const already = (run.scratch as { retriedAs?: unknown } | undefined)?.retriedAs;
+    if (typeof already === "string") return already;
+    if (this.retrying.has(run.id)) return this.retrying.get(run.id)!;
+    const id = randomUUID();
+    this.retrying.set(run.id, id);
+    try {
+      // The row context, less what belongs to the old run's lifecycle: its
+      // stored input (re-stored by enqueue), an error, a wake.
+      const { durable: _input, error: _error, retryOf: _retryOf, ...context } = (run.context ?? {}) as Record<string, unknown>;
+      await this.enqueue({
+        id,
+        workflow: run.workflowName,
+        triggerId: run.triggerId,
+        ...(run.owner ? { owner: run.owner } : {}),
+        ...(run.repo ? { repo: run.repo } : {}),
+        ...(run.issueNumber != null ? { issueNumber: run.issueNumber } : {}),
+        triggeredBy: sender,
+        triggerActorType: "admin",
+        vars: stored.vars,
+        // Already resolved: re-resolving a resolved value is the identity.
+        optionLayers: [stored.options],
+        context: { ...context, retryOf: run.id },
+      });
+      await this.db.runs.mergeScratch(run.id, { retriedAs: id });
+      this.log.info("retried a durable run as a new run", { runId: run.id, retryRunId: id, workflow: run.workflowName, sender });
+      return id;
+    } finally {
+      this.retrying.delete(run.id);
+    }
+  }
+
+  /** In-flight retries, by the run being retried (a double-click in one process). */
+  private readonly retrying = new Map<string, string>();
+
+  /**
    * Admission's durable branch: the row just won queued → running. The first
    * admission starts the engine run; a re-admission delivers the wake it is owed.
    */

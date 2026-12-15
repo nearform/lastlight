@@ -17,9 +17,9 @@ first.
 
 ## 1. Connect
 
-The CLI talks to whatever instance you logged into (saved in
-`~/.lastlight/config.json`). Confirm you're pointed at the right one and the
-token is valid:
+The CLI talks to the current server: the instance you last logged in to or
+switched to with `lastlight use <server>` (`lastlight use` lists every saved
+one). Confirm you're pointed at the right one and the token is valid:
 
 ```bash
 lastlight status            # instance URL, server health, token validity

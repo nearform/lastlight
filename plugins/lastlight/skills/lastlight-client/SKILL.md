@@ -40,7 +40,10 @@ Two paths — pick based on environment:
   Prompts for the admin password and POSTs it to `/admin/api/login`. Requires the
   server to have `ADMIN_PASSWORD` set.
 
-The token (≈7-day TTL) is saved to `~/.lastlight/config.json`.
+The token (≈30-day TTL, renewed on use) is saved to `~/.lastlight/config.json`,
+and that server becomes the current one. Logging in to a second instance keeps
+the first: `lastlight use` lists them and `lastlight use <server>` switches (a
+URL, its host, or a unique part of the host, e.g. `lastlight use drizby`).
 
 ## 4. Verify
 
@@ -53,13 +56,15 @@ Confirm: **Server healthy**, **Token valid**. If the token shows
 
 ## Overrides & alternatives
 
-- Skip the saved file with env vars or flags (precedence: flags → env → saved
-  file → default `http://localhost:8644`):
+- Skip the saved file with env vars or flags (precedence: flags → env → the
+  current saved server → default `http://localhost:8644`):
   ```bash
   LASTLIGHT_URL=https://ll.example.com LASTLIGHT_TOKEN=... lastlight status
   lastlight status --url https://ll.example.com --token ...
   ```
-- `lastlight logout` clears the saved config.
+- `lastlight logout [server]` forgets one server's token (default: the current one).
+- One command against another saved server, without switching: `--url <server>`
+  (it brings that server's saved token).
 - One-shot wizard: `lastlight setup --client` is equivalent to `lastlight login`.
 
 ## What you can do once connected

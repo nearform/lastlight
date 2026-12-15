@@ -26,7 +26,6 @@ describe("normalizeDurableConfig", () => {
       blobStore: { adapter: "local", root: null },
       retentionDays: DEFAULT_RETENTION_DAYS,
       gateTimeoutHours: null,
-      enabled: false,
     });
     expect(DEFAULT_RETENTION_DAYS).toBe(90);
   });
@@ -40,7 +39,6 @@ describe("normalizeDurableConfig", () => {
       blobStore: { adapter: "s3", bucket: "b", region: "auto", endpoint: "https://x.r2.cloudflarestorage.com", prefix: "ll/", forcePathStyle: false },
       retentionDays: 30,
       gateTimeoutHours: null,
-      enabled: false,
     });
   });
 
@@ -55,7 +53,6 @@ describe("normalizeDurableConfig", () => {
     [{ retentionDays: 1.5 }, /retentionDays/],
     [{ gateTimeoutHours: 0 }, /gateTimeoutHours/],
     [{ gateTimeoutHours: "72" }, /gateTimeoutHours/],
-    [{ enabled: "yes" }, /durable\.enabled/],
   ])("refuses %j", (raw, msg) => {
     expect(() => normalizeDurableConfig(raw)).toThrow(msg);
   });
@@ -103,7 +100,14 @@ describe("durable: through loadConfig", () => {
 
   it("ships the defaults", () => {
     vi.stubEnv("LASTLIGHT_OVERLAY_DIR", "");
-    expect(loadConfig().durable).toEqual({ blobStore: { adapter: "local", root: null }, retentionDays: 90, gateTimeoutHours: null, enabled: false });
+    expect(loadConfig().durable).toEqual({ blobStore: { adapter: "local", root: null }, retentionDays: 90, gateTimeoutHours: null });
+  });
+
+  it("an overlay that still sets the retired durable.enabled loads, with the key dropped", () => {
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlay("durable:\n  enabled: true\n  retentionDays: 30\n"));
+    const durable = loadConfig().durable;
+    expect(durable).toEqual({ blobStore: { adapter: "local", root: null }, retentionDays: 30, gateTimeoutHours: null });
+    expect(durable).not.toHaveProperty("enabled");
   });
 
   it("an overlay selects s3, and a malformed block fails the load", () => {
