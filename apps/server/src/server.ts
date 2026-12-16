@@ -21,9 +21,6 @@ import { dispatch, type DispatchDeps } from "./engine/dispatcher.js";
 import { preparePrDispatch, type PrDispatch, type PrDispatchRequest } from "./engine/pr-dispatch.js";
 import { MessageBatcher } from "./engine/chat/message-batcher.js";
 import { chatSystemSuffix, handleChatMessage, loadAgentContext } from "./engine/chat/chat.js";
-import { configureWorkflowAssets, validateAssets } from "./workflows/loader.js";
-import { setWorkflowCatalog } from "./workflows/catalog.js";
-import { validateWorkflowCatalog } from "./workflows/catalog-validate.js";
 import { ChatRunner } from "./engine/chat/chat-runner.js";
 import { buildReadSkillTool, loadChatSkillCatalogue } from "./engine/chat/chat-skills.js";
 import { configureGitAuth } from "./engine/github/git-auth.js";
@@ -105,12 +102,11 @@ import { bootDurable, type DurableBoot } from "./workflows/durable/boot.js";
 import {
   builtInDurableWorkflows,
   configOptionLayer,
-  installOverlayWorkflows,
   registeredWorkflows,
 } from "./workflows/durable/workflows/index.js";
-import { loadOverlayWorkflows, type OverlayWorkflow } from "./workflows/overlay/load.js";
+import type { OverlayWorkflow } from "./workflows/overlay/load.js";
+import { runBootChecks, withTestWorkflows } from "./workflows/overlay/boot-checks.js";
 import { checkOverlayVersions } from "./workflows/overlay/versions.js";
-import { validateWorkflowOptionBlocks } from "./workflows/workflow-options.js";
 import { missingGraphs, overlayGraphs, staleOverlayGraphs, type DurableGraphSource, type OverlayGraphs } from "./workflows/durable/graph-catalog.js";
 import { reviewLedgerContext } from "./engine/pr-decisions.js";
 import { durableTaskId } from "./workflows/durable/git-access.js";
@@ -233,19 +229,6 @@ export interface ServerHandle {
 }
 
 /**
- * The built-in durable ports with a test's fixtures layered on: a fixture with
- * a built-in's name replaces it, any other is added.
- */
-function withTestWorkflows(
-  builtIns: readonly WorkflowDefinition[],
-  extra: readonly WorkflowDefinition[] | undefined,
-): WorkflowDefinition[] {
-  if (!extra?.length) return [...builtIns];
-  const names = new Set(extra.map((d) => d.name));
-  return [...builtIns.filter((d) => !names.has(d.name)), ...extra];
-}
-
-/**
  * Boot Last Light: load + validate config, open the state DB, wire connectors,
  * the dispatch pipeline, cron and the admin dashboard, open the HTTP listener
  * and start boot recovery. `src/server.ts` is the process entry around it.
@@ -263,23 +246,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   let config: ReturnType<typeof loadConfig>;
   let overlayLoaded: OverlayWorkflow[] = [];
   try {
-    config = loadConfig();
-    configureWorkflowAssets({
-      builtInRoot: config.builtInRoot,
-      overlayRoot: config.overlayDir,
-      disabled: config.disabled,
-    });
-    validateAssets();
-    // The overlay's TypeScript workflows (#435 Phase 6, slice 3): imported
-    // from `<overlay>/workflows/*.ts`, each replacing the built-in of its
-    // name or adding a workflow. Only the operator overlay is scanned.
-    overlayLoaded = config.overlayDir ? await loadOverlayWorkflows(config.overlayDir) : [];
-    installOverlayWorkflows(overlayLoaded);
-    // The registered definitions are what routes, classifies and scopes a run
-    // (#435 Phase 3, slice 4): install them before anything reads the catalog.
-    setWorkflowCatalog(withTestWorkflows(registeredWorkflows(), opts.durableWorkflows));
-    validateWorkflowCatalog(logger("workflows"));
-    validateWorkflowOptionBlocks(config.workflows, withTestWorkflows(registeredWorkflows(), opts.durableWorkflows));
+    // Every DB-free boot refusal, shared with `lastlight-workflows check` so a
+    // deploy's pre-restart check refuses exactly what this boot would
+    // (`workflows/overlay/boot-checks.ts`).
+    ({ config, overlay: overlayLoaded } = await runBootChecks({
+      durableWorkflows: opts.durableWorkflows,
+      log: logger("workflows"),
+    }));
   } catch (err: unknown) {
     startupLog.fatal((err as Error).message, { err });
     startupLog.fatal("Fix your config/overlay and restart.");

@@ -13,6 +13,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkOverlay, formatProblem } from "#src/workflows/overlay/check.js";
+import { runBootChecks } from "#src/workflows/overlay/boot-checks.js";
+import { checkOverlayVersions, OVERLAY_SOURCES_SETTING, type OverlaySourceRecords } from "#src/workflows/overlay/versions.js";
+import { overlaySourceHash } from "#src/workflows/overlay/load.js";
+import { resetRuntimeConfigForTests } from "#src/config/config.js";
+import { resetWorkflowCatalogForTest } from "#src/workflows/catalog.js";
+import { resetOverlayWorkflowsForTest } from "#src/workflows/durable/workflows/index.js";
+import { configureWorkflowAssets } from "#src/workflows/loader.js";
 
 const SERVER = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const TIMEOUT = 120_000;
@@ -20,6 +27,11 @@ const dirs: string[] = [];
 
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  // The boot pass leaves the process configured as boot would.
+  resetRuntimeConfigForTests();
+  resetWorkflowCatalogForTest();
+  resetOverlayWorkflowsForTest();
+  configureWorkflowAssets();
 });
 
 function overlay(files: Record<string, string>): string {
@@ -33,7 +45,7 @@ function overlay(files: Record<string, string>): string {
 }
 
 /** An added workflow; `body` goes inside `run`. */
-const added = (name: string, opts: { head?: string; body?: string; assets?: string; fileName?: string } = {}) => `
+const added = (name: string, opts: { head?: string; body?: string; assets?: string; extra?: string; fileName?: string } = {}) => `
 import { defineWorkflow, type WorkflowContext } from "lastlight-workflow-engine/durable";
 import { z } from "zod";
 ${opts.head ?? ""}
@@ -43,7 +55,7 @@ export const definition = defineWorkflow({
   version: "1",
   options,
   policy: { gitAccess: "read", workspace: "per-run" },
-  ${opts.assets ?? ""}
+  ${opts.assets ?? ""}${opts.extra ?? ""}
   on: [{ command: "${name}" }],
   async run(ctx: WorkflowContext<z.output<typeof options>>) {
     ${opts.body ?? ""}
@@ -177,5 +189,122 @@ describe("lastlight-workflows check", () => {
     expect(passed.status).toBe(0);
     expect(passed.stdout).toContain("1 overlay workflow(s) OK: workflows/foo.ts");
     expect(run("").status).toBe(2);
+  }, TIMEOUT);
+});
+
+/** A stage dispatching `workflow`, in the shape `config/default.yaml` gives `build`. */
+const stage = (workflow: string) => `autonomy:
+  stages:
+    design:
+      enter: ready-for-design
+      running: agent-designing
+      on_success: designed
+      on_failure: design-blocked
+      workflow: ${workflow}
+      on_merge: none
+`;
+
+/** The boot refusals the deploy check must see too (review fix: deploy safety). */
+const BROKEN: Record<string, { files: Record<string, string>; file: string; message: RegExp }> = {
+  "a retired routes: block, with no workflows at all": {
+    files: { "config.yaml": "routes:\n  github:\n    issues.opened: issue-triage\n" },
+    file: "config.yaml",
+    message: /`routes:` is no longer supported/,
+  },
+  "an added workflow claiming a built-in's classifier intent": {
+    files: {
+      "workflows/asker.ts": added("asker", { extra: `classification: { intent: "question", description: "QUESTION: asks" },` }),
+    },
+    file: "workflows",
+    message: /Workflows "answer" and "asker" both claim classifier intent "question"/,
+  },
+  "an autonomy stage naming a workflow without the autonomyStage matcher": {
+    files: { "workflows/designer.ts": added("designer"), "config.yaml": stage("designer") },
+    file: "workflows",
+    message: /Autonomy stage "design" dispatches workflow "designer", which does not react to its label/,
+  },
+};
+
+describe("lastlight-workflows check: the boot's own refusals", () => {
+  for (const [what, c] of Object.entries(BROKEN)) {
+    it(`refuses ${what}`, async () => {
+      const root = overlay(c.files);
+      const { problems } = await checkOverlay(root);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]!.file).toBe(c.file);
+      expect(problems[0]!.message).toMatch(c.message);
+    }, TIMEOUT);
+
+    it(`agrees with boot on ${what}: the same function, the same refusal`, async () => {
+      const root = overlay(c.files);
+      const { problems } = await checkOverlay(root);
+      const prev = process.env.LASTLIGHT_OVERLAY_DIR;
+      process.env.LASTLIGHT_OVERLAY_DIR = root;
+      try {
+        await expect(runBootChecks()).rejects.toThrow(problems[0]!.message);
+      } finally {
+        if (prev === undefined) delete process.env.LASTLIGHT_OVERLAY_DIR;
+        else process.env.LASTLIGHT_OVERLAY_DIR = prev;
+      }
+    }, TIMEOUT);
+  }
+
+  it("passes the stage's own workflow once it declares the autonomyStage matcher", async () => {
+    const src = added("designer", {
+      head: `import { autonomyStage } from "lastlight-core/workflows";`,
+    }).replace('on: [{ command: "designer" }]', 'on: [{ event: "issue.labeled", guard: autonomyStage }]');
+    const root = overlay({ "workflows/designer.ts": src, "config.yaml": stage("designer") });
+    expect(lines((await checkOverlay(root)).problems)).toEqual([]);
+  }, TIMEOUT);
+
+  it("applies the version rule to the running server's records, and agrees with boot", async () => {
+    const root = overlay({ "workflows/greeter.ts": added("greeter") });
+    const file = join(root, "workflows/greeter.ts");
+    const current = overlaySourceHash(file);
+    // Records from a boot of the same version with the same source: nothing to say.
+    expect((await checkOverlay(root, { previousHashes: { greeter: { version: "1", hash: current } } })).problems).toEqual([]);
+    // A bumped version, or no record: passes.
+    expect((await checkOverlay(root, { previousHashes: { greeter: { version: "0", hash: "old" } } })).problems).toEqual([]);
+    // The same version over a different source: refused, at the version.
+    const stored: OverlaySourceRecords = { greeter: { version: "1", hash: "edited-since" } };
+    const { problems } = await checkOverlay(root, { previousHashes: stored });
+    const line = readFileSync(file, "utf8").split("\n").findIndex((l) => l.includes('version: "1"')) + 1;
+    expect(lines(problems)).toEqual([
+      expect.stringMatching(new RegExp(`^workflows/greeter\\.ts:${line}:3: workflow "greeter" changed since the last boot but its version is still "1"`)),
+    ]);
+    // Boot, given the same records in its state db, refuses the same thing.
+    const settings = new Map<string, unknown>([[OVERLAY_SOURCES_SETTING, stored]]);
+    const db = {
+      getSetting: async <T>(key: string) =>
+        settings.has(key) ? { value: settings.get(key) as T, updatedAt: "", updatedBy: null } : null,
+      setSetting: async (key: string, value: unknown) => void settings.set(key, value),
+    };
+    const loaded = [{ definition: { name: "greeter", version: "1" }, file, hash: current }] as never;
+    await expect(checkOverlayVersions(db, loaded)).rejects.toThrow(
+      `${file}: workflow "greeter" changed since the last boot but its version is still "1"`,
+    );
+  }, TIMEOUT);
+
+  it("`hashes` prints the records the last boot stored, and {} before any boot", async () => {
+    const { StateDb } = await import("#src/state/db.js");
+    const dir = mkdtempSync(join(tmpdir(), "lastlight-hashes-"));
+    dirs.push(dir);
+    const dbPath = join(dir, "lastlight.db");
+    const run = () =>
+      spawnSync(process.execPath, ["--import", "tsx", join(SERVER, "src/workflows/overlay/check-cli.ts"), "hashes"], {
+        cwd: SERVER,
+        encoding: "utf8",
+        env: { ...process.env, DB_PATH: dbPath, STATE_DIR: dir, LASTLIGHT_OVERLAY_DIR: "", DATABASE_URL: "" },
+      });
+    const before = run();
+    expect(before.status).toBe(0);
+    expect(JSON.parse(before.stdout)).toEqual({});
+    const records: OverlaySourceRecords = { greeter: { version: "2", hash: "abc" } };
+    const db = await StateDb.open(dbPath);
+    await db.setSetting(OVERLAY_SOURCES_SETTING, records, "lastlight");
+    await db.close();
+    const after = run();
+    expect(after.status).toBe(0);
+    expect(JSON.parse(after.stdout)).toEqual(records);
   }, TIMEOUT);
 });

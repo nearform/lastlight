@@ -25,9 +25,20 @@
  *    prompt or skill the source names is declared in `assets`, and
  *    `config.yaml`'s `workflows.<name>:` blocks fit the workflows' options.
  *
- * What still needs a database (a source edited without a version bump) and the
- * catalog-wide checks that need the full runtime config (triggers against the
- * autonomy stages, classification) stay at boot.
+ * 3. **Every DB-free boot refusal** (only when 1 and 2 are clean, and ALWAYS,
+ *    even for an overlay with no `workflows/*.ts`): {@link runBootChecks}, the
+ *    very function `startServer` runs, with `LASTLIGHT_OVERLAY_DIR` pointed at
+ *    the overlay: `loadConfig` (a retired `routes:`, every config shape
+ *    check), the asset layers, the overlay registry, the whole catalog
+ *    (classification-intent clashes, policy, cron targets, `on:` triggers and
+ *    the autonomy stages' `autonomyStage` matcher) and the option blocks.
+ *    The first refusal is reported, as boot would log it.
+ * 4. **The version rule** when the running server's records are given
+ *    (`previousHashes`, from `lastlight-workflows hashes` in the live
+ *    container): `overlayVersionProblems`, the rule boot applies to the state
+ *    db, so an edited workflow without a version bump fails here instead of
+ *    exiting 78 after the restart. Without records (a first deploy, the
+ *    overlay's PR CI) it is skipped; boot still enforces it.
  */
 
 import { spawnSync } from "node:child_process";
@@ -42,8 +53,10 @@ import { createAssetResolver, makeLayer } from "lastlight-shared";
 import { overlaySourceClosure, overlayWorkflowFiles } from "lastlight-shared/overlay-workflow-files";
 import { builtInDurableWorkflows } from "../durable/workflows/index.js";
 import { validateWorkflowOptionBlocks } from "../workflow-options.js";
+import { runBootChecks } from "./boot-checks.js";
 import { registerOverlayRoot } from "./hooks.js";
 import { loadOverlayWorkflowFile, OverlayWorkflowError, type OverlayWorkflow } from "./load.js";
+import { overlayVersionProblems, type OverlaySourceRecords } from "./versions.js";
 
 /** One problem, located in the overlay. */
 export interface CheckProblem {
@@ -340,12 +353,60 @@ async function loaderChecks(overlayDir: string): Promise<CheckProblem[]> {
   return problems;
 }
 
-/** Both passes over `<overlayDir>`; the loader pass only when the typecheck is clean. */
-export async function checkOverlay(overlayDir: string): Promise<CheckResult> {
+// ── pass 3 + 4: the boot's own refusals ─────────────────────────────────────
+
+/** Where a boot refusal points: the file it names, else config.yaml or the workflows directory. */
+function bootProblem(overlayDir: string, err: unknown): CheckProblem {
+  const message = err instanceof Error ? err.message : String(err);
+  if (err instanceof OverlayWorkflowError) {
+    return { file: relative(overlayDir, err.file), line: 1, col: 1, message: message.slice(err.file.length + 2) };
+  }
+  const file = /config\.yaml|`routes:`/.test(message) ? "config.yaml" : "workflows";
+  return { file, line: 1, col: 1, message };
+}
+
+async function bootChecks(overlayDir: string, previousHashes: OverlaySourceRecords | undefined): Promise<CheckProblem[]> {
+  const prev = process.env.LASTLIGHT_OVERLAY_DIR;
+  process.env.LASTLIGHT_OVERLAY_DIR = overlayDir;
+  let overlay: OverlayWorkflow[];
+  try {
+    ({ overlay } = await runBootChecks());
+  } catch (err) {
+    return [bootProblem(overlayDir, err)];
+  } finally {
+    if (prev === undefined) delete process.env.LASTLIGHT_OVERLAY_DIR;
+    else process.env.LASTLIGHT_OVERLAY_DIR = prev;
+  }
+  if (!previousHashes) return [];
+  return overlayVersionProblems(previousHashes, overlay).map((p) => ({
+    file: relative(overlayDir, p.file),
+    ...locate(p.file, /\bversion\s*:\s*["'`]/),
+    message: `${p.message} (the running server recorded a different source under this version)`,
+  }));
+}
+
+export interface CheckOptions {
+  /**
+   * The running server's `overlay-workflow-sources` records
+   * (`lastlight-workflows hashes`). Given, the version rule is applied;
+   * omitted (first deploy, PR CI), it is left to boot.
+   */
+  previousHashes?: OverlaySourceRecords;
+}
+
+/**
+ * Every pass over `<overlayDir>`, each only when the ones before it are clean:
+ * the typecheck and the loader's located checks (when the overlay has
+ * workflows), then the boot's own refusals and the version rule (always).
+ */
+export async function checkOverlay(overlayDir: string, opts: CheckOptions = {}): Promise<CheckResult> {
   const root = resolve(overlayDir);
   const workflows = overlayWorkflowFiles(root).map((f) => relative(root, f));
-  if (!workflows.length) return { workflows, problems: [] };
-  const typed = typecheckOverlay(root);
-  if (typed.length) return { workflows, problems: typed };
-  return { workflows, problems: await loaderChecks(root) };
+  if (workflows.length) {
+    const typed = typecheckOverlay(root);
+    if (typed.length) return { workflows, problems: typed };
+    const loader = await loaderChecks(root);
+    if (loader.length) return { workflows, problems: loader };
+  }
+  return { workflows, problems: await bootChecks(root, opts.previousHashes) };
 }

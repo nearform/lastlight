@@ -49,7 +49,7 @@ const log = logger("config");
  * leaked into every `loadConfig()` a test ran — and, since the values land in the
  * worker's shared `process.env`, into every test after it (issue #388).
  */
-function loadDotEnv(path: string): void {
+export function loadDotEnv(path: string): void {
   if (process.env.LASTLIGHT_SKIP_DOTENV === "1") return;
   if (!existsSync(path)) return;
   const content = readFileSync(path, "utf-8");

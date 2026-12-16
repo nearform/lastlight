@@ -23,7 +23,48 @@ export interface OverlaySourceRecord {
   hash: string;
 }
 
-type Records = Record<string, OverlaySourceRecord>;
+/** `{ [workflow]: { version, hash } }`, as recorded at the last boot. */
+export type OverlaySourceRecords = Record<string, OverlaySourceRecord>;
+
+/** One overlay workflow edited without a version bump. */
+export interface OverlayVersionProblem {
+  /** The workflow's file, as loaded. */
+  file: string;
+  workflow: string;
+  message: string;
+}
+
+/**
+ * THE rule (decision 3), shared by boot ({@link checkOverlayVersions}) and the
+ * deploy check (`check.ts`, given the running server's records): a workflow
+ * whose recorded version equals its current one while its source hash
+ * differs. A workflow with no record, or a bumped version, passes.
+ */
+export function overlayVersionProblems(
+  stored: OverlaySourceRecords,
+  loaded: readonly Pick<OverlayWorkflow, "definition" | "file" | "hash">[],
+): OverlayVersionProblem[] {
+  const problems: OverlayVersionProblem[] = [];
+  for (const w of loaded) {
+    const prev = stored[w.definition.name];
+    if (prev && prev.version === w.definition.version && prev.hash !== w.hash) {
+      problems.push({
+        file: w.file,
+        workflow: w.definition.name,
+        message:
+          `workflow "${w.definition.name}" changed since the last boot but its version is still ` +
+          `"${w.definition.version}". Bump \`version\` in its defineWorkflow (runs parked under the old version ` +
+          "are then stopped with a re-run link instead of replaying changed code).",
+      });
+    }
+  }
+  return problems;
+}
+
+/** The records the last boot wrote (empty when none). */
+export async function readOverlaySourceRecords(db: Pick<StateDb, "getSetting">): Promise<OverlaySourceRecords> {
+  return (await db.getSetting<OverlaySourceRecords>(OVERLAY_SOURCES_SETTING))?.value ?? {};
+}
 
 /**
  * Check every loaded overlay workflow against the last recorded boot, then
@@ -36,20 +77,10 @@ export async function checkOverlayVersions(
   loaded: readonly OverlayWorkflow[],
 ): Promise<void> {
   if (!loaded.length) return;
-  const stored = (await db.getSetting<Records>(OVERLAY_SOURCES_SETTING))?.value ?? {};
-  const problems: string[] = [];
-  for (const w of loaded) {
-    const prev = stored[w.definition.name];
-    if (prev && prev.version === w.definition.version && prev.hash !== w.hash) {
-      problems.push(
-        `${w.file}: workflow "${w.definition.name}" changed since the last boot but its version is still ` +
-          `"${w.definition.version}". Bump \`version\` in its defineWorkflow (runs parked under the old version ` +
-          "are then stopped with a re-run link instead of replaying changed code).",
-      );
-    }
-  }
-  if (problems.length) throw new Error(problems.join("\n"));
-  const next: Records = { ...stored };
+  const stored = await readOverlaySourceRecords(db);
+  const problems = overlayVersionProblems(stored, loaded);
+  if (problems.length) throw new Error(problems.map((p) => `${p.file}: ${p.message}`).join("\n"));
+  const next: OverlaySourceRecords = { ...stored };
   for (const w of loaded) next[w.definition.name] = { version: w.definition.version, hash: w.hash };
   if (JSON.stringify(next) !== JSON.stringify(stored)) await db.setSetting(OVERLAY_SOURCES_SETTING, next, "lastlight");
 }
