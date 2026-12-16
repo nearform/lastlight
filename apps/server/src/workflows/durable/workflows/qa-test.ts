@@ -19,9 +19,13 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import type { PhaseMessages } from "../lib/phase-notes.js";
-import { textBrowserSynth } from "../lib/text-browser-synth.js";
+import {
+  modelFor,
+  textBrowserSynth,
+  variantFor,
+  type DurableConfigView,
+  type PhaseMessages,
+} from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `qa_test` turn's model; empty = the executor's default. */
@@ -136,6 +140,10 @@ export const definition = defineWorkflow({
     trigger: "qa-test owner/repo#N -- <steps>",
     summary: "Drive an app or CLI through a flow and report step-level pass/fail",
     deflect: ["qa test the <flow> flow", "run through <flow> and tell me what breaks", "smoke-test the CLI commands"],
+  },
+  assets: {
+    prompts: ["prompts/qa-browser.md", "prompts/qa-synth.md", "prompts/qa-test.md"],
+    skills: ["browser-qa", "building", "qa-test"],
   },
   run: (ctx) => run(ctx),
 });

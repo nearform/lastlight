@@ -12,7 +12,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `scan` turn's model; empty = the executor's default. */
@@ -68,5 +68,6 @@ export const definition = defineWorkflow({
     summary: "Security-scan a repo",
     deflect: ["security review", "scan for vulnerabilities", "check security of <repo>"],
   },
+  assets: { prompts: [], skills: ["security-review"] },
   run: (ctx) => run(ctx),
 });

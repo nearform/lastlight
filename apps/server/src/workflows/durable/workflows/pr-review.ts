@@ -77,38 +77,44 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Json, WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import { phaseNote } from "../lib/phase-notes.js";
-import { turnFailed } from "../lib/phase.js";
-import { PR_HARVEST_HOOK } from "../lib/fix-loop.js";
 import {
+  analysisScript,
+  BACKEND_MAX_CONCURRENT,
+  branchContextAppendix,
+  gateRetrySection,
+  HOST_READABLE_WORKSPACE,
+  isProviderError,
+  isSoftOutcome,
+  modelFor,
+  parseBranchManifest,
+  parseTriageMarker,
+  phaseNote,
+  PR_HARVEST_HOOK,
+  resolveDynamicBranches,
+  REVIEW_FANOUT_PLAN_EFFECT,
   REVIEW_LEDGER_EFFECT,
   REVIEW_PLAN_EFFECT,
   REVIEW_PUBLISH_EFFECT,
-  REVIEW_FANOUT_PLAN_EFFECT,
   REVIEW_SURVEY_EFFECT,
-  type FanoutPlanArgs,
-  type ReviewSurveyArgs,
-  type ReviewLedgerArgs,
-  type ReviewPlan,
-  type ReviewPlanArgs,
-  type ReviewPublishResult,
-} from "../lib/review-effects.js";
-import { parseTriageMarker, type ReviewTriageScratch } from "../../../engine/review-triage.js";
-import { defineWorkflow, iterate, type DurableSandboxSession } from "lastlight-workflow-engine/durable";
-import { isSoftOutcome, parseBranchManifest, resolveDynamicBranches } from "lastlight-workflow-engine";
-import type { AgentResult, AgentStepOptions } from "lastlight-workflow-engine/durable";
-import { BACKEND_MAX_CONCURRENT, branchContextAppendix, gateRetrySection, isProviderError } from "../../handlers/fanout.js";
-import { HOST_READABLE_WORKSPACE } from "../../handlers/host-repo-dir.js";
-import {
-  analysisScript,
   SELECT_POLICY_REASON,
   SITE_FANOUT,
   SITE_MERGE_EMPTY,
   SITE_POLICY_REASON,
   siteGateCheckText,
   siteGateScript,
-} from "../lib/pr-review-analysis.js";
+  turnFailed,
+  variantFor,
+  type DurableConfigView,
+  type FanoutPlanArgs,
+  type ReviewLedgerArgs,
+  type ReviewPlan,
+  type ReviewPlanArgs,
+  type ReviewPublishResult,
+  type ReviewSurveyArgs,
+  type ReviewTriageScratch,
+} from "lastlight-core/workflows";
+import { defineWorkflow, iterate, type DurableSandboxSession } from "lastlight-workflow-engine/durable";
+import type { AgentResult, AgentStepOptions } from "lastlight-workflow-engine/durable";
 
 export const options = z.object({
   triageModel: z.string().default(""),
@@ -653,6 +659,16 @@ export const definition = defineWorkflow({
     trigger: "review PRs on owner/repo",
     summary: "Review the open PRs on a repo",
     deflect: ["review PRs on <repo>", "check open PRs"],
+  },
+  assets: {
+    prompts: [
+      "prompts/review-select.md",
+      "prompts/review-site.md",
+      "prompts/review-triage.md",
+      "prompts/review.md",
+      "prompts/survey-unit.md",
+    ],
+    skills: ["code-review", "pr-review"],
   },
   run: (ctx) => run(ctx),
 });

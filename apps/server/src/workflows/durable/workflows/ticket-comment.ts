@@ -19,7 +19,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `respond` turn's model; empty = the executor's default. */
@@ -69,5 +69,6 @@ export const definition = defineWorkflow({
     "Reply to a mention on a Jira ticket that asks or discusses: the `issue-comment` skill, with the ticket as its subject. The harness posts the agent's final message as one comment on the ticket, with read-only GitHub access; a failed run posts a short note.",
   options,
   policy: { gitAccess: "read", workspace: "per-run" },
+  assets: { prompts: [], skills: ["issue-comment"] },
   run: (ctx) => run(ctx),
 });

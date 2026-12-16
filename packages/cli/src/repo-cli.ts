@@ -38,7 +38,6 @@ import fs from "node:fs";
 import path from "node:path";
 import chalk from "chalk";
 import {
-  builtInWorkflowNames,
   configureWorkflowAssets,
   resolveSkillPaths,
   DEFAULT_REPO_CONFIG_ALLOW_KEYS,
@@ -55,6 +54,7 @@ import {
 } from "lastlight-shared";
 import {
   CLASSIFIER_PROMPTS,
+  builtInWorkflowNames,
   builtinAgentContext,
   copyDir,
   copyFile,
@@ -143,7 +143,7 @@ function resolveBuiltInRoot(opts: RepoOpts): string {
  * phases run, with which skills, under which permission profile.
  */
 function forkWorkflowAssets(coreRoot: string, layerDir: string, name: string, force: boolean): CopyResult[] {
-  const { prompts, skills } = workflowAssetRefs(name);
+  const { prompts, skills } = workflowAssetRefs(coreRoot, name);
   const results: CopyResult[] = [];
 
   for (const rel of prompts) {
@@ -194,7 +194,7 @@ function forkAllRepoAssets(coreRoot: string, layerDir: string, force: boolean): 
     // Prefer the most informative action: a real write beats a later skip.
     if (!prev || (prev.action === "skipped" && r.action !== "skipped")) byRel.set(r.rel, r);
   };
-  for (const name of builtInWorkflowNames()) {
+  for (const name of builtInWorkflowNames(coreRoot)) {
     for (const r of forkWorkflowAssets(coreRoot, layerDir, name, force)) add(r);
   }
   for (const r of forkAgentContext(coreRoot, layerDir, builtinAgentContext(coreRoot), force)) add(r);
@@ -257,7 +257,7 @@ function listRepoForkable(coreRoot: string, layerDir: string): void {
 
   console.log(chalk.bold("Forkable into .lastlight/") + chalk.dim(`  →  ${layerDir}\n`));
   console.log(chalk.bold("Workflows") + chalk.dim("  (prompts + skills only — a repo may not override workflow YAML)\n"));
-  for (const name of builtInWorkflowNames()) console.log(`  ${name}`);
+  for (const name of builtInWorkflowNames(coreRoot)) console.log(`  ${name}`);
   const context = builtinAgentContext(coreRoot);
   if (context.length) {
     console.log(chalk.bold("\nAgent-context") + chalk.dim("  (additive only — rename before committing)\n"));
@@ -311,7 +311,7 @@ function repoFork(args: string[], opts: RepoOpts): void {
   }
 
   // Otherwise a workflow name — prompts + skills, never the YAML.
-  const names = builtInWorkflowNames();
+  const names = builtInWorkflowNames(coreRoot);
   if (!names.includes(target)) {
     throw new Error(
       `Unknown repo fork target: ${target}\n  Workflows: ${names.join(", ")}\n` +

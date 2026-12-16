@@ -45,10 +45,19 @@
 import { z } from "zod";
 import { defineWorkflow, reviewLoop } from "lastlight-workflow-engine/durable";
 import type { Json, ScriptRef, WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { lookupVar, varText } from "../lib/script-vars.js";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import { phaseNote, postPrLink, type PhaseMessages } from "../lib/phase-notes.js";
-import { phase, turnFailed, type PhaseTurn } from "../lib/phase.js";
+import {
+  lookupVar,
+  modelFor,
+  phase,
+  phaseNote,
+  postPrLink,
+  turnFailed,
+  variantFor,
+  varText,
+  type DurableConfigView,
+  type PhaseMessages,
+  type PhaseTurn,
+} from "lastlight-core/workflows";
 
 const MERGE = z.enum(["none", "auto", "auto-low-impact"]);
 
@@ -437,6 +446,18 @@ export const definition = defineWorkflow({
     summary: "Implement or fix a specific issue",
     deflect: ["build this","implement this","fix this bug"],
     reply: "reply: \"tell me `build owner/repo#N` (open the GitHub issue first if needed)\"",
+  },
+  assets: {
+    prompts: [
+      "prompts/architect.md",
+      "prompts/executor.md",
+      "prompts/fix.md",
+      "prompts/guardrails.md",
+      "prompts/pr.md",
+      "prompts/re-reviewer.md",
+      "prompts/reviewer.md",
+    ],
+    skills: ["building", "code-review"],
   },
   run: (ctx) => run(ctx),
 });

@@ -17,7 +17,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `respond` turn's model; empty = the executor's default. */
@@ -68,5 +68,6 @@ export const definition = defineWorkflow({
     "Respond conversationally to a comment on an issue, without invoking the full Architect → Executor cycle. The harness posts the agent's final message as one comment; a failed run posts a short note.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run" },
+  assets: { prompts: [], skills: ["issue-comment"] },
   run: (ctx) => run(ctx),
 });

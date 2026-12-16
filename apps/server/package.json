@@ -14,6 +14,10 @@
       "types": "./dist/evals-api.d.ts",
       "import": "./dist/evals-api.js"
     },
+    "./workflows": {
+      "types": "./dist/workflows/public.d.ts",
+      "import": "./dist/workflows/public.js"
+    },
     "./dist/*": "./dist/*",
     "./package.json": "./package.json"
   },
@@ -24,6 +28,7 @@
     "workflows",
     "crons",
     "workflow-graphs",
+    "workflow-assets.json",
     "skills",
     "agent-context",
     "deploy",

@@ -18,7 +18,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `answer` turn's model; empty = the executor's default. */
@@ -89,5 +89,6 @@ export const definition = defineWorkflow({
     deflect: ["how does <repo> compare to <other tool>?", "what do the upstream docs say about <X>?", "a research-heavy question that needs web search or deep doc reading"],
     reply: "this runs as a sandboxed answer workflow, but only when you name a managed repo. If the user asked such a question without a repo, ask them to include it (e.g. \"how does cliftonc/lastlight compare to X?\") and the answer will be researched and posted back here. Don't attempt the deep research yourself in-process.",
   },
+  assets: { prompts: ["prompts/answer.md"], skills: ["issue-answer"] },
   run: (ctx) => run(ctx),
 });

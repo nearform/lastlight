@@ -74,6 +74,8 @@ defineWorkflow({
   classification?: { intent: string; description: string; examples?: string[] };
   chat?: { trigger?: string; summary: string; deflect?: string[]; reply?: string };
   checklist?: { steps: { key: string; label: string }[] };
+  assets?: { prompts: string[]; skills: string[] };  // what it uses (checked at boot)
+  forkedFrom?: { workflow: string; version: string }; // an overlay fork's base
   run(ctx: WorkflowContext<Options>): Promise<WorkflowOutcome>;
 });
 
@@ -89,12 +91,35 @@ interface WorkflowPolicy {
 ```
 
 `defineWorkflow` throws on an invalid name, an empty version, a duplicate
-checklist key, or an options schema that rejects `{}` — every option must
-have a default, so a workflow always runs with no configuration at all.
-The result is frozen. Each built-in is one module under
+checklist key or asset, or an options schema that rejects `{}` — every
+option must have a default, so a workflow always runs with no configuration
+at all. The result is frozen. Each built-in is one module under
 `apps/server/src/workflows/durable/workflows/` exporting `definition`, a
 composable `run`, and `configLayer(cfg)`; `index.ts` is the registry
 (`builtInDurableWorkflows`, `configOptionLayer`).
+
+### The public workflow module
+
+A built-in imports only what an overlay fork can: `lastlight-workflow-engine/durable`,
+`lastlight-core/workflows`, `zod`, `node:*` and other ports beside it. The
+public module `lastlight-core/workflows` (`src/workflows/public.ts`, a
+package `exports` subpath) re-exports the helpers real workflows use: the
+config view and `modelFor` / `variantFor`, phase notes and `phase`, the fix
+loop, `textBrowserSynth`, the script-var readers, pr-review's effects,
+triage and fan-out helpers, the engine's dynamic-branch parsers, and `z`.
+So a built-in copied byte-for-byte into an overlay compiles, and a change to
+a helper breaks the built-ins in core's CI first
+(`tests/workflows/durable/port-imports.test.ts` fails on any other import,
+naming the file and specifier). Inside core the self-reference resolves
+through the package's own `exports` at run time; `tsconfig.json` `paths` and
+the vitest alias point it at the source for typechecking and tests.
+
+Each built-in declares `assets`, the prompts and skills it uses;
+`tests/workflows/workflow-assets-manifest.test.ts` pins each declaration
+against a scan of the port's source (following the helpers it calls through
+the public module) and writes `apps/server/workflow-assets.json` from them,
+which `lastlight fork` / `repo fork` read from the core checkout (the CLI may
+never import core).
 
 ### Options are resolved once and frozen
 
@@ -146,12 +171,11 @@ no head-ref pinning (issues #256, #368).
 boot and refuses: `prFixShaped` without `prScoped` (the fix handler reads
 the head branch and CI evidence off a snapshot only the PR gate resolves);
 `per-target-recreate` with no pre-populate source; duplicate, reserved or
-token-colliding classifier intents; a prompt or skill an enabled built-in
-workflow uses (its `BUILT_IN_WORKFLOW_ASSETS` entry in `lastlight-shared`,
-pinned against the port sources by `workflow-assets-manifest.test.ts`) that
-resolves on no asset layer or is named in `disabled.prompts` /
-`disabled.skills` (a workflow in `disabled.workflows` does not count, and a
-registered definition that is not a built-in is skipped); a cron whose
+token-colliding classifier intents; a prompt or skill an enabled workflow
+declares in `assets` that resolves on no asset layer or is named in
+`disabled.prompts` / `disabled.skills` (a workflow in `disabled.workflows`
+does not count, and a definition that declares no `assets` is skipped); a
+cron whose
 `workflow:` is missing or disabled; and a route target that is neither an
 in-process handler nor an enabled workflow. It warns when a
 `routes.github.pr_*` target is not PR-scoped.

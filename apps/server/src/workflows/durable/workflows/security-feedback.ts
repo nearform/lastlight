@@ -12,7 +12,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `feedback` turn's model; empty = the executor's default. */
@@ -54,5 +54,6 @@ export const definition = defineWorkflow({
     "Process maintainer feedback on a security-labelled issue, usually a scan summary. Classifies the comment and acts: break selected findings out into their own issues (the primary flow), update SECURITY.md via PR to suppress a finding as accepted-risk or a false positive, ask for a re-run, or simply reply. The scan-summary grammar it parses is defined in `skills/security-review/SKILL.md § Issue format` and version-checked on entry.",
   options,
   policy: { gitAccess: "repo-write", workspace: "per-run" },
+  assets: { prompts: [], skills: ["security-feedback"] },
   run: (ctx) => run(ctx),
 });

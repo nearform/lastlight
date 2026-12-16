@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/verify.ts",
       "span": {
         "file": "src/workflows/durable/workflows/verify.ts",
-        "line": 117,
+        "line": 121,
         "column": 27,
-        "endLine": 149,
+        "endLine": 157,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "verify",
             "span": {
               "file": "src/workflows/durable/workflows/verify.ts",
-              "line": 148,
+              "line": 156,
               "column": 8,
-              "endLine": 148,
+              "endLine": 156,
               "endColumn": 25
             }
           },
@@ -519,9 +519,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/verify.ts",
-              "line": 148,
+              "line": 156,
               "column": 17,
-              "endLine": 148,
+              "endLine": 156,
               "endColumn": 25
             }
           }
@@ -714,16 +714,16 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/verify.ts",
-              "line": 148,
+              "line": 156,
               "column": 17,
-              "endLine": 148,
+              "endLine": 156,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/verify.ts",
-              "line": 91,
+              "line": 95,
               "column": 1,
-              "endLine": 115,
+              "endLine": 119,
               "endColumn": 2
             }
           },
@@ -734,9 +734,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/verify.ts",
-              "line": 92,
+              "line": 96,
               "column": 10,
-              "endLine": 114,
+              "endLine": 118,
               "endColumn": 5
             },
             "definition": {

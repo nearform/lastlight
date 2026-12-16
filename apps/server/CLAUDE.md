@@ -131,6 +131,12 @@ src/
                         — production passes none.
   evals-api.ts          Public barrel for `lastlight/evals` — workflow driving
                         + overlay bootstrap symbols for external eval harnesses.
+  workflows/public.ts   The public module `lastlight-core/workflows` (#435
+                        Phase 6): the helpers a durable workflow compiles
+                        against. Built-in ports import only it, the engine's
+                        `/durable` entry, zod and node:* (pinned by
+                        tests/workflows/durable/port-imports.test.ts), so an
+                        overlay fork is a verbatim copy.
   managed-repos.ts      getManagedRepos / isManagedRepo /
                         unmanagedReposInContext helpers. The allowlist is
                         enforced at ingress (webhook connector, router) AND at
@@ -748,9 +754,9 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   built-ins are the fallback). An overlay `workflows/*.yaml` fails the boot:
   workflows are TypeScript compiled into core (overlay TS workflows are #435
   Phase 6). Boot also fails (`validateWorkflowCatalog`) when a prompt or
-  skill an enabled built-in workflow uses (its `BUILT_IN_WORKFLOW_ASSETS`
-  entry) resolves on no layer or is named in `disabled.prompts` /
-  `disabled.skills`, naming the workflow and the asset. The public `config/default.yaml` ships an **empty** `managedRepos`
+  skill an enabled workflow declares (its definition's `assets`) resolves
+  on no layer or is named in `disabled.prompts` / `disabled.skills`, naming
+  the workflow and the asset. The public `config/default.yaml` ships an **empty** `managedRepos`
   list and no private values; `src/managed-repos.ts` reads the effective list
   via `getManagedRepos()` (runtime config, not a baked constant). **Effective
   managed-repo list:** the approved list wins and restricts to exactly those

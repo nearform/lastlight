@@ -1,8 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { fork, resolveForkTarget } from "../src/fork-cli.js";
+
+/** A slice of core's `workflow-assets.json`: the prompts and skills each built-in declares. */
+const WORKFLOW_ASSETS = {
+  build: {
+    prompts: ["prompts/architect.md", "prompts/fix.md", "prompts/re-reviewer.md", "prompts/reviewer.md"],
+    skills: ["building", "code-review"],
+  },
+  "issue-triage": { prompts: [], skills: ["issue-triage"] },
+};
 
 
 function makeCore(): string {
@@ -23,6 +32,8 @@ function makeCore(): string {
   writeFileSync(join(core, "skills", "code-review", "SKILL.md"), "# code-review (core)");
   writeFileSync(join(core, "agent-context", "soul.md"), "# soul (core)");
   writeFileSync(join(core, "agent-context", "rules.md"), "# rules (core)");
+  // The built-ins' declared assets, shaped as core ships them (`apps/server/workflow-assets.json`).
+  writeFileSync(join(core, "workflow-assets.json"), JSON.stringify({ workflows: WORKFLOW_ASSETS }));
   return core;
 }
 
@@ -148,6 +159,11 @@ describe("fork-cli", () => {
     // `soul` is not a workflow and not the explicit agent-context target → error.
     await expect(fork(["soul"], { home: core })).rejects.toThrow(/process\.exit/);
     expect(existsSync(join(core, "instance", "agent-context", "soul.md"))).toBe(false);
+  });
+
+  it("names the manifest when the core checkout ships no workflow-assets.json", async () => {
+    rmSync(join(core, "workflow-assets.json"));
+    await expect(fork(["build"], { home: core })).rejects.toThrow(/workflow-assets\.json/);
   });
 
   it("errors on an unknown workflow target", async () => {

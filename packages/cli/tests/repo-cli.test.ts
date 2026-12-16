@@ -4,6 +4,15 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { repoCommand } from "../src/repo-cli.js";
 
+/** A slice of core's `workflow-assets.json`: the prompts and skills each built-in declares. */
+const WORKFLOW_ASSETS = {
+  build: {
+    prompts: ["prompts/architect.md", "prompts/fix.md", "prompts/re-reviewer.md", "prompts/reviewer.md"],
+    skills: ["building", "code-review"],
+  },
+  "issue-triage": { prompts: [], skills: ["issue-triage"] },
+};
+
 
 /** A minimal core checkout to fork the built-ins FROM. */
 function makeCore(): string {
@@ -23,6 +32,8 @@ function makeCore(): string {
   writeFileSync(join(core, "skills", "code-review", "SKILL.md"), "# code-review (core)");
   writeFileSync(join(core, "agent-context", "soul.md"), "# soul (core)");
   writeFileSync(join(core, "agent-context", "rules.md"), "# rules (core)");
+  // The built-ins' declared assets, shaped as core ships them (`apps/server/workflow-assets.json`).
+  writeFileSync(join(core, "workflow-assets.json"), JSON.stringify({ workflows: WORKFLOW_ASSETS }));
   return core;
 }
 

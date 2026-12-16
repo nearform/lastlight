@@ -26,9 +26,13 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import type { PhaseMessages } from "../lib/phase-notes.js";
-import { textBrowserSynth } from "../lib/text-browser-synth.js";
+import {
+  modelFor,
+  textBrowserSynth,
+  variantFor,
+  type DurableConfigView,
+  type PhaseMessages,
+} from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `verify` turn's model; empty = the executor's default. */
@@ -144,6 +148,10 @@ export const definition = defineWorkflow({
     trigger: "verify owner/repo#N -- <claim>",
     summary: "Test whether a specific claim or behaviour actually holds, with evidence",
     deflect: ["verify that <X> works", "does this PR really fix <Y>?", "confirm <Z> actually happens"],
+  },
+  assets: {
+    prompts: ["prompts/verify-browser.md", "prompts/verify-synth.md", "prompts/verify.md"],
+    skills: ["browser-qa", "building", "verify"],
   },
   run: (ctx) => run(ctx),
 });

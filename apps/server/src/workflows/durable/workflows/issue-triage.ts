@@ -11,7 +11,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `triage` turn's model; empty = the executor's default (`models.default`). */
@@ -110,5 +110,6 @@ export const definition = defineWorkflow({
     summary: "Triage one issue — classify and label it",
     deflect: ["triage this issue", "triage <repo>#<n>", "label this issue"],
   },
+  assets: { prompts: [], skills: ["issue-triage"] },
   run: (ctx) => run(ctx),
 });

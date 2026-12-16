@@ -9,7 +9,7 @@
         "file": "src/workflows/durable/workflows/issue-comment.ts",
         "line": 64,
         "column": 27,
-        "endLine": 72,
+        "endLine": 73,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "issue-comment",
             "span": {
               "file": "src/workflows/durable/workflows/issue-comment.ts",
-              "line": 71,
+              "line": 72,
               "column": 8,
-              "endLine": 71,
+              "endLine": 72,
               "endColumn": 25
             }
           },
@@ -111,9 +111,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/issue-comment.ts",
-              "line": 71,
+              "line": 72,
               "column": 17,
-              "endLine": 71,
+              "endLine": 72,
               "endColumn": 25
             }
           }
@@ -159,9 +159,9 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/issue-comment.ts",
-              "line": 71,
+              "line": 72,
               "column": 17,
-              "endLine": 71,
+              "endLine": 72,
               "endColumn": 25
             },
             "definition": {

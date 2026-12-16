@@ -23,9 +23,14 @@
 
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
-import { diagnoseThenFix, fixConfigLayer, fixOptions, type FixOptions } from "../lib/fix-loop.js";
-import type { PhaseMessages } from "../lib/phase-notes.js";
+import {
+  diagnoseThenFix,
+  fixConfigLayer,
+  fixOptions,
+  type DurableConfigView,
+  type FixOptions,
+  type PhaseMessages,
+} from "lastlight-core/workflows";
 
 export const options = fixOptions;
 export type PrFixOptions = FixOptions;
@@ -74,5 +79,6 @@ export const definition = defineWorkflow({
     ],
   },
   // The YAML declares neither `classification:` nor `chat:`.
+  assets: { prompts: ["prompts/diagnose-ci.md", "prompts/pr-fix.md"], skills: ["building", "fixing"] },
   run: (ctx) => run(ctx),
 });

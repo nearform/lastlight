@@ -151,11 +151,6 @@ workflow-loader.ts    Layer-aware asset loading (overlay wins by logical name;
                       skipped) and, under `agentContextAdditiveOnly`, may only
                       ADD agent-context files; drops surface as `AssetWarning`s.
 cron-schema.ts        `CronSchema` — the shape of one `crons/<name>.yaml`.
-workflow-assets.ts    `BUILT_IN_WORKFLOW_ASSETS`: the prompts and skills each
-                      built-in workflow uses, as data — what `lastlight fork` /
-                      `repo fork` copy, since the workflows are TS in core and
-                      the CLI may never import core. Pinned against the ports by
-                      core's `tests/workflows/workflow-assets-manifest.test.ts`.
 index.ts              Public barrel.
 ```
 

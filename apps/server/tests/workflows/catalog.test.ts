@@ -186,9 +186,19 @@ describe("validateWorkflowCatalog — each workflow's prompts and skills", () =>
     expect(() => validateWorkflowCatalog()).not.toThrow();
   });
 
-  it("skips a registered workflow with no manifest entry (a test fixture)", () => {
+  it("skips a registered workflow that declares no assets (a test fixture)", () => {
     configureWorkflowAssets({ builtInRoot: process.cwd() });
     installCatalog([fixtureWorkflow({ name: "fixture-only" })], { builtIns: true });
     expect(() => validateWorkflowCatalog()).not.toThrow();
+  });
+
+  it("checks a workflow that is not a built-in when it declares assets", () => {
+    configureWorkflowAssets({ builtInRoot: process.cwd() });
+    installCatalog([fixtureWorkflow({ name: "added", assets: { prompts: ["prompts/review.md"], skills: ["code-review"] } })], { builtIns: true });
+    expect(() => validateWorkflowCatalog()).not.toThrow();
+    installCatalog([fixtureWorkflow({ name: "added", assets: { prompts: ["prompts/no-such.md"], skills: [] } })], { builtIns: true });
+    expect(() => validateWorkflowCatalog()).toThrow(/Workflow "added" prompt "prompts\/no-such\.md"/);
+    installCatalog([fixtureWorkflow({ name: "added", assets: { prompts: [], skills: ["no-such-skill"] } })], { builtIns: true });
+    expect(() => validateWorkflowCatalog()).toThrow(/Workflow "added" skill "no-such-skill"/);
   });
 });

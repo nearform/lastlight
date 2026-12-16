@@ -78,7 +78,10 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      every replay). Ships `retryDefaults` (agent 2 attempts,
                      everything else 3) and `timeouts`; core registers the rest.
   define.ts          `defineWorkflow({ name, version, options: zod, policy, run })`
-                     — every option needs a default — and `resolveWorkflowOptions`
+                     — every option needs a default; optional `assets`
+                     (`{ prompts, skills }` it uses, decision 9 of #435
+                     Phase 6) and `forkedFrom` (an overlay fork's base) —
+                     and `resolveWorkflowOptions`
                      (layers deep-merged, validated, deep-frozen, JSON-safe),
                      resolved ONCE at dispatch and never on resume.
   context.ts         `WorkflowContext` and its CLOSED kernel: step, effect (an

@@ -24,9 +24,14 @@
 
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
-import { diagnoseThenFix, fixConfigLayer, fixOptions, type FixOptions } from "../lib/fix-loop.js";
-import type { PhaseMessages } from "../lib/phase-notes.js";
+import {
+  diagnoseThenFix,
+  fixConfigLayer,
+  fixOptions,
+  type DurableConfigView,
+  type FixOptions,
+  type PhaseMessages,
+} from "lastlight-core/workflows";
 
 export const options = fixOptions;
 export type DependabotCiFixOptions = FixOptions;
@@ -91,5 +96,6 @@ export const definition = defineWorkflow({
       'PR AUTHOR: dependabot[bot], PR CHECKS: failing, COMMENT: "@bot can you take a look at this?" → INTENT: DEPENDABOTCIFIX, REPO: NONE, ISSUE: NONE, REASON: NONE',
     ],
   },
+  assets: { prompts: ["prompts/dependabot-ci-fix.md", "prompts/diagnose-ci.md"], skills: ["building", "fixing"] },
   run: (ctx) => run(ctx),
 });

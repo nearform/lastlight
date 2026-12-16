@@ -20,9 +20,15 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import { postFinal, type PhaseMessages } from "../lib/phase-notes.js";
-import { phaseIfAvailable, turnFailed } from "../lib/phase.js";
+import {
+  modelFor,
+  phaseIfAvailable,
+  postFinal,
+  turnFailed,
+  variantFor,
+  type DurableConfigView,
+  type PhaseMessages,
+} from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `demo` turn's model; empty = the executor's default. */
@@ -96,5 +102,6 @@ export const definition = defineWorkflow({
     summary: "Record a short demo video of a feature or PR",
     deflect: ["demo this", "record a demo of <feature>", "make a video showing <X>", "show me a before/after of the fix"],
   },
+  assets: { prompts: ["prompts/demo.md"], skills: ["browser-qa", "building", "demo"] },
   run: (ctx) => run(ctx),
 });

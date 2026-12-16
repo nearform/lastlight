@@ -17,17 +17,17 @@
  * Targets are explicit: a bare name is a workflow, agent-context is forked only
  * via the literal `agent-context` target — never guessed from a filename.
  *
- * Which prompts and skills a workflow uses comes from `lastlight-shared`'s
- * static manifest (`BUILT_IN_WORKFLOW_ASSETS`): the workflows themselves are
- * TypeScript in `lastlight-core`, which the CLI may never import. Core's tests
- * pin the manifest against the registered definitions.
+ * Which prompts and skills a workflow uses comes from `workflow-assets.json` in
+ * the core checkout it forks from: each built-in declares its `assets` on its
+ * definition (#435 Phase 6, decision 9), and core's
+ * `workflow-assets-manifest.test.ts` writes and pins that file against the
+ * declarations. The CLI reads the file, like the prompts it copies, because it
+ * may never import `lastlight-core`.
  */
 import fs from "node:fs";
 import path from "node:path";
 import chalk from "chalk";
 import {
-  builtInWorkflowAssets,
-  builtInWorkflowNames,
   configureWorkflowAssets,
   resolveSkillPaths,
 } from "lastlight-shared";
@@ -168,15 +168,54 @@ export function copyDir(src: string, destAbs: string, rel: string, force: boolea
 
 // ── fork actions ───────────────────────────────────────────────────────────
 
+/** The per-workflow asset manifest core ships beside its prompts (`apps/server/workflow-assets.json`). */
+export const WORKFLOW_ASSETS_FILE = "workflow-assets.json";
+
+/** What one built-in workflow declares it uses (its definition's `assets`). */
+export interface WorkflowAssetRefs {
+  /** Prompt templates, relative to `workflows/` (e.g. `prompts/review.md`). */
+  prompts: string[];
+  /** Skill names (`skills/<name>/SKILL.md`). */
+  skills: string[];
+}
+
 /**
- * The assets one workflow travels with: the prompt templates and skills it
- * uses (`BUILT_IN_WORKFLOW_ASSETS`). Throws for an unknown name.
+ * Every built-in's declared assets, read from `<coreRoot>/workflow-assets.json`.
+ * Throws, naming the file, when the checkout has none (a core older than #435
+ * Phase 6) or it does not parse.
+ */
+export function readWorkflowAssets(coreRoot: string): Record<string, WorkflowAssetRefs> {
+  const file = path.join(coreRoot, WORKFLOW_ASSETS_FILE);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err: unknown) {
+    throw new Error(
+      `Could not read the built-in workflow manifest ${file}: ${(err as Error).message}. ` +
+        "Point --home at a core checkout at the version this CLI matches.",
+    );
+  }
+  const workflows = (parsed as { workflows?: unknown } | null)?.workflows;
+  if (!workflows || typeof workflows !== "object") throw new Error(`${file} has no "workflows" map`);
+  return workflows as Record<string, WorkflowAssetRefs>;
+}
+
+/** Every built-in workflow name, sorted. */
+export function builtInWorkflowNames(coreRoot: string): string[] {
+  return Object.keys(readWorkflowAssets(coreRoot)).sort();
+}
+
+/**
+ * The assets one workflow travels with: the prompt templates and skills its
+ * definition declares. Throws for an unknown name.
  *
  * Shared with `repo-cli.ts`, which forks the same prompts + skills into a
  * repo's `.lastlight/`.
  */
-export function workflowAssetRefs(name: string): { prompts: string[]; skills: string[] } {
-  const refs = builtInWorkflowAssets(name);
+export function workflowAssetRefs(coreRoot: string, name: string): WorkflowAssetRefs {
+  const all = readWorkflowAssets(coreRoot);
+  const refs = Object.hasOwn(all, name) ? all[name] : undefined;
+  if (!refs) throw new Error(`Unknown workflow: "${name}" (built-ins: ${Object.keys(all).sort().join(", ")})`);
   return { prompts: [...refs.prompts].sort(), skills: [...refs.skills].sort() };
 }
 
@@ -190,7 +229,7 @@ export function workflowAssetRefs(name: string): { prompts: string[]; skills: st
  * TypeScript workflows are #435 Phase 6.
  */
 function forkWorkflow(t: ForkTarget, name: string, force: boolean): CopyResult[] {
-  const { prompts, skills } = workflowAssetRefs(name);
+  const { prompts, skills } = workflowAssetRefs(t.coreRoot, name);
   const results: CopyResult[] = [];
 
   for (const rel of prompts) {
@@ -225,7 +264,7 @@ function forkAll(t: ForkTarget, force: boolean): CopyResult[] {
     // Prefer the most informative action: a real write beats a later skip.
     if (!prev || (prev.action === "skipped" && r.action !== "skipped")) byRel.set(r.rel, r);
   };
-  for (const name of builtInWorkflowNames()) {
+  for (const name of builtInWorkflowNames(t.coreRoot)) {
     for (const r of forkWorkflow(t, name, force)) add(r);
   }
   for (const r of forkAgentContext(t, builtinAgentContext(t.coreRoot), force)) add(r);
@@ -304,7 +343,7 @@ function listForkable(t: ForkTarget): void {
   const mark = (key: string): string => (forked.has(key) ? chalk.green(" (forked)") : "");
 
   console.log(chalk.bold("Forkable workflows") + chalk.dim(`  (prompts + skills)  →  ${t.instanceDir}\n`));
-  for (const name of builtInWorkflowNames()) console.log(`  ${name}`);
+  for (const name of builtInWorkflowNames(t.coreRoot)) console.log(`  ${name}`);
   const context = builtinAgentContext(t.coreRoot);
   if (context.length) {
     console.log(chalk.bold("\nForkable agent-context") + chalk.dim("  (lastlight fork agent-context)\n"));
@@ -382,7 +421,7 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
   }
 
   // Otherwise treat it as a workflow name.
-  const names = builtInWorkflowNames();
+  const names = builtInWorkflowNames(t.coreRoot);
   if (!names.includes(target)) {
     console.error(
       chalk.red(`Unknown fork target: ${target}`) +
