@@ -1,15 +1,17 @@
 /**
- * Host-local `lastlight fork <target>` — copy a built-in workflow (plus every
- * prompt and skill its phases reference) or the agent-context files
- * (`soul.md` and friends) into the deployment overlay so they can be edited
- * per-deployment.
+ * Host-local `lastlight fork <target>` — copy a built-in workflow's TypeScript
+ * (and, with `--with-assets`, every prompt and skill it declares), or the
+ * agent-context files (`soul.md` and friends), into the deployment overlay so
+ * they can be edited per-deployment.
  *
  * Like `lastlight server …`, this operates on files in a working directory —
- * not over HTTP. The overlay wins by logical name at startup (see
- * `src/workflows/loader.ts`), so a forked copy under `instance/` transparently
- * shadows the built-in once the agent restarts.
+ * not over HTTP. The overlay wins by name at startup: `workflows/<name>.ts`
+ * replaces the built-in of that name (#435 Phase 6), and a prompt or skill
+ * shadows the built-in by logical name.
  *
- *   lastlight fork build              # build's prompts + skills → instance/ (never its YAML)
+ *   lastlight fork pr-review          # workflows/pr-review.ts → instance/
+ *   lastlight fork pr-review --with-assets   # … plus its prompts + skills
+ *   lastlight fork pr-review --upstream-diff # what changed upstream since the fork
  *   lastlight fork agent-context      # soul.md / rules.md / security.md → instance/
  *   lastlight fork agent-context soul.md   # just one context file (explicit)
  *   lastlight fork                    # list forkable targets (and what's already forked)
@@ -17,16 +19,21 @@
  * Targets are explicit: a bare name is a workflow, agent-context is forked only
  * via the literal `agent-context` target — never guessed from a filename.
  *
- * Which prompts and skills a workflow uses comes from `workflow-assets.json` in
- * the core checkout it forks from: each built-in declares its `assets` on its
- * definition (#435 Phase 6, decision 9), and core's
- * `workflow-assets-manifest.test.ts` writes and pins that file against the
- * declarations. The CLI reads the file, like the prompts it copies, because it
- * may never import `lastlight-core`.
+ * Everything comes from the core checkout as DATA, because the CLI may never
+ * import `lastlight-core`:
+ * - the workflow's source is core's snapshot `workflow-sources/<name>@<version>.ts`
+ *   at the version `workflow-sources/current.json` names (a byte copy of the
+ *   port, pinned by core's `workflow-sources.test.ts`). The fork rewrites only
+ *   `version: "<v>"` to `"<v>-fork.1"` and adds `forkedFrom: { workflow, version }`;
+ *   the port imports only public modules, so the copy compiles in the overlay.
+ * - which prompts and skills it uses is `workflow-assets.json` (each
+ *   built-in's declared `assets`, written and pinned by core's
+ *   `workflow-assets-manifest.test.ts`).
  */
 import fs from "node:fs";
 import path from "node:path";
 import chalk from "chalk";
+import { createTwoFilesPatch } from "diff";
 import {
   configureWorkflowAssets,
   resolveSkillPaths,
@@ -37,8 +44,12 @@ import { enumerateOverlayAssets } from "lastlight-shared";
 export interface ForkOpts {
   /** `--home <dir>` override for the working directory (the core checkout). */
   home?: string;
-  /** `--force` — overwrite assets that already exist in the overlay. */
+  /** `--force` — overwrite files that already exist in the overlay. */
   force?: boolean;
+  /** `--with-assets` — `fork <workflow>` also copies the prompts + skills it declares. */
+  withAssets?: boolean;
+  /** `--upstream-diff` — `fork <workflow>` prints what changed upstream since the fork instead. */
+  upstreamDiff?: boolean;
 }
 
 // ── path resolution ────────────────────────────────────────────────────────
@@ -219,16 +230,8 @@ export function workflowAssetRefs(coreRoot: string, name: string): WorkflowAsset
   return { prompts: [...refs.prompts].sort(), skills: [...refs.skills].sort() };
 }
 
-/**
- * Copy every prompt and skill a workflow's phases reference — never its YAML.
- * Workflows run on the durable engine, as TypeScript compiled into the image;
- * no server or eval harness runs an overlay's workflow YAML. A copy was worse
- * than useless: its phases were ignored while its
- * `classification:` block still fed the intent classifier, so an edited or
- * added workflow was routed to and then refused at dispatch. Overlay
- * TypeScript workflows are #435 Phase 6.
- */
-function forkWorkflow(t: ForkTarget, name: string, force: boolean): CopyResult[] {
+/** Copy every prompt and skill a workflow declares (`--with-assets`, `fork all`, `repo fork`). */
+function forkWorkflowAssets(t: ForkTarget, name: string, force: boolean): CopyResult[] {
   const { prompts, skills } = workflowAssetRefs(t.coreRoot, name);
   const results: CopyResult[] = [];
 
@@ -251,9 +254,151 @@ function forkWorkflow(t: ForkTarget, name: string, force: boolean): CopyResult[]
   return results;
 }
 
+// ── workflow source (TypeScript) ──────────────────────────────────────────
+
+/** Core's built-in source snapshots (`apps/server/workflow-sources/`). */
+export const WORKFLOW_SOURCES_DIR = "workflow-sources";
+
+/** Each built-in's current version, from `<coreRoot>/workflow-sources/current.json`. */
+export function currentBuiltInVersions(coreRoot: string): Record<string, string> {
+  const file = path.join(coreRoot, WORKFLOW_SOURCES_DIR, "current.json");
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string>;
+  } catch (err: unknown) {
+    throw new Error(
+      `Could not read ${file}: ${(err as Error).message}. ` +
+        "Point --home at a core checkout at the version this CLI matches (one that ships workflow-sources/).",
+    );
+  }
+}
+
+/** A built-in's snapshot at `version` (`workflow-sources/<name>@<version>.ts`). */
+export function builtInSource(coreRoot: string, name: string, version: string): string {
+  const file = path.join(coreRoot, WORKFLOW_SOURCES_DIR, `${name}@${version}.ts`);
+  if (!fs.existsSync(file)) throw new Error(`No source snapshot for ${name}@${version} (${file})`);
+  return fs.readFileSync(file, "utf8");
+}
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /**
- * Fork *everything* — every agent workflow (and the prompts + skills each
- * references) plus all agent-context files. Shared assets (a skill or prompt
+ * The fork of a built-in's source: `version: "<v>"` becomes `"<v>-fork.1"`
+ * (a replacement must not reuse the built-in's version) and
+ * `forkedFrom: { workflow, version }` is added after it. Nothing else changes.
+ * Throws unless the definition's version line appears exactly once.
+ */
+export function rewriteForFork(source: string, name: string, version: string): string {
+  const line = new RegExp(`^([ \\t]*)version:\\s*"${escapeRe(version)}",[ \\t]*$`, "gm");
+  const matches = [...source.matchAll(line)];
+  if (matches.length !== 1) {
+    throw new Error(`${name}@${version}: expected one \`version: "${version}",\` line in its source, found ${matches.length}`);
+  }
+  const indent = matches[0]![1]!;
+  return source.replace(
+    line,
+    () => `${indent}version: "${version}-fork.1",\n${indent}forkedFrom: { workflow: "${name}", version: "${version}" },`,
+  );
+}
+
+/** A fork's `forkedFrom: { workflow, version }`, read from its source; undefined when it has none. */
+export function readForkedFrom(source: string): { workflow: string; version: string } | undefined {
+  const block = /\bforkedFrom\s*:\s*\{([^}]*)\}/.exec(source)?.[1];
+  if (!block) return undefined;
+  const workflow = /\bworkflow\s*:\s*["'`]([^"'`]+)["'`]/.exec(block)?.[1];
+  const version = /\bversion\s*:\s*["'`]([^"'`]+)["'`]/.exec(block)?.[1];
+  return workflow && version ? { workflow, version } : undefined;
+}
+
+/** `<overlay>/workflows/<name>.ts`. */
+export const forkedWorkflowPath = (instanceDir: string, name: string): string =>
+  path.join(instanceDir, "workflows", `${name}.ts`);
+
+/**
+ * Write the fork of a built-in's current source into `<overlay>/workflows/<name>.ts`.
+ * Throws when the file exists and `force` is not set: a fork is the
+ * operator's code from then on, never silently replaced.
+ */
+function forkWorkflowSource(t: ForkTarget, name: string, force: boolean): CopyResult {
+  const version = currentBuiltInVersions(t.coreRoot)[name];
+  if (!version) throw new Error(`${name} has no source snapshot in ${path.join(t.coreRoot, WORKFLOW_SOURCES_DIR)}`);
+  const dest = forkedWorkflowPath(t.instanceDir, name);
+  const rel = `workflows/${name}.ts`;
+  const exists = fs.existsSync(dest);
+  if (exists && !force) {
+    throw new ForkExistsError(
+      `${dest} already exists: ${name} is already forked.\n` +
+        `  Edit it (bump its version on every change), see what changed upstream with ` +
+        `lastlight fork ${name} --upstream-diff, or pass --force to overwrite it (your edits are lost).`,
+    );
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, rewriteForFork(builtInSource(t.coreRoot, name, version), name, version));
+  return { rel, action: exists ? "overwritten" : "copied" };
+}
+
+/** A refused fork: the overlay already has the file. */
+export class ForkExistsError extends Error {}
+
+/** A minimal unified diff of two texts, coloured for a terminal. */
+function colourPatch(patch: string): string {
+  return patch
+    .split("\n")
+    .map((l) =>
+      l.startsWith("+++") || l.startsWith("---")
+        ? chalk.bold(l)
+        : l.startsWith("+")
+          ? chalk.green(l)
+          : l.startsWith("-")
+            ? chalk.red(l)
+            : l.startsWith("@@")
+              ? chalk.cyan(l)
+              : l,
+    )
+    .join("\n");
+}
+
+/**
+ * `fork <name> --upstream-diff`: the diff between the built-in the fork was
+ * taken from (`forkedFrom.version`) and the current built-in, both from core's
+ * snapshots. Returns the text to print; "up to date" when the versions match.
+ */
+export function upstreamDiff(t: ForkTarget, name: string): { upToDate: boolean; text: string } {
+  const file = forkedWorkflowPath(t.instanceDir, name);
+  if (!fs.existsSync(file)) {
+    throw new Error(`${file} does not exist: ${name} is not forked here (lastlight fork ${name} forks it).`);
+  }
+  const from = readForkedFrom(fs.readFileSync(file, "utf8"));
+  if (!from) {
+    throw new Error(`${file} has no forkedFrom: { workflow, version }, so there is no upstream to diff against.`);
+  }
+  const current = currentBuiltInVersions(t.coreRoot)[from.workflow];
+  if (!current) throw new Error(`${from.workflow} is no longer a built-in workflow: there is no upstream to diff against.`);
+  if (current === from.version) {
+    return { upToDate: true, text: `${name}: up to date (forked from ${from.workflow}@${from.version}, the current built-in).` };
+  }
+  const before = builtInSource(t.coreRoot, from.workflow, from.version);
+  const after = builtInSource(t.coreRoot, from.workflow, current);
+  const patch = createTwoFilesPatch(
+    `${from.workflow}@${from.version}.ts`,
+    `${from.workflow}@${current}.ts`,
+    before,
+    after,
+    "forked from",
+    "current built-in",
+  );
+  return {
+    upToDate: false,
+    text:
+      `${name}: forked from ${from.workflow}@${from.version}; the built-in is now ${from.workflow}@${current}.\n` +
+      `Upstream changes since the fork (apply what you want to ${file}, then bump its version):\n\n${patch}`,
+  };
+}
+
+/**
+ * Fork every ASSET — the prompts + skills every built-in workflow declares,
+ * plus all agent-context files and the classifier prompts. No workflow code:
+ * forking a workflow's TypeScript replaces it, which is one decision per
+ * workflow (`fork <workflow>`). Shared assets (a skill or prompt
  * used by several workflows) are physically copied once; the per-`rel` dedup
  * here keeps the report from listing them N times as "skipped".
  */
@@ -265,7 +410,7 @@ function forkAll(t: ForkTarget, force: boolean): CopyResult[] {
     if (!prev || (prev.action === "skipped" && r.action !== "skipped")) byRel.set(r.rel, r);
   };
   for (const name of builtInWorkflowNames(t.coreRoot)) {
-    for (const r of forkWorkflow(t, name, force)) add(r);
+    for (const r of forkWorkflowAssets(t, name, force)) add(r);
   }
   for (const r of forkAgentContext(t, builtinAgentContext(t.coreRoot), force)) add(r);
   for (const r of forkClassifier(t, force)) add(r);
@@ -284,7 +429,7 @@ function forkAgentContext(t: ForkTarget, files: string[], force: boolean): CopyR
  * The base classifier prompt files (issue #164) — the framing/disambiguation
  * template the intent classifier composes per-workflow categories into, plus
  * the re-triage novelty gate. Each workflow's own category text lives in its
- * YAML, so it already travels with `fork <workflow>`; these are the standalone
+ * definition's `classification`, so it travels with `fork <workflow>`; these are the standalone
  * base prompts a deployment forks to retune the router's classification.
  */
 export const CLASSIFIER_PROMPTS = ["prompts/classifier.md", "prompts/classify-adds-info.md"];
@@ -309,7 +454,7 @@ export function builtinAgentContext(coreRoot: string): string[] {
 
 // ── reporting ──────────────────────────────────────────────────────────────
 
-function printSummary(t: ForkTarget, results: CopyResult[]): void {
+function printSummary(t: ForkTarget, results: CopyResult[], restartHint = true): void {
   const sym: Record<Action, string> = {
     copied: chalk.green("＋ copied"),
     overwritten: chalk.yellow("↻ overwritten"),
@@ -327,10 +472,26 @@ function printSummary(t: ForkTarget, results: CopyResult[]): void {
         (skipped ? "  Re-run with --force to overwrite." : ""),
     ),
   );
+  if (!restartHint) return;
   console.log(
     chalk.dim("\nNext: edit the files in instance/, commit the overlay, then ") +
       chalk.cyan("lastlight server restart agent") +
       chalk.dim("."),
+  );
+}
+
+/** What to do with a freshly forked workflow. */
+function printWorkflowNext(name: string): void {
+  console.log(
+    chalk.dim(`\nworkflows/${name}.ts now replaces the built-in ${name} (version "<v>-fork.1"). Edit it, bumping`) +
+      chalk.dim("\nits version on every change (boot refuses an edit under the same version). Its prompts and skills") +
+      chalk.dim("\nstill come from core unless forked too (") +
+      chalk.cyan(`lastlight fork ${name} --with-assets`) +
+      chalk.dim(").\nCommit the overlay; ") +
+      chalk.cyan("lastlight server update") +
+      chalk.dim(" typechecks it in the release's image before restarting. Later, ") +
+      chalk.cyan(`lastlight fork ${name} --upstream-diff`) +
+      chalk.dim(" shows what changed upstream."),
   );
 }
 
@@ -342,8 +503,11 @@ function listForkable(t: ForkTarget): void {
   );
   const mark = (key: string): string => (forked.has(key) ? chalk.green(" (forked)") : "");
 
-  console.log(chalk.bold("Forkable workflows") + chalk.dim(`  (prompts + skills)  →  ${t.instanceDir}\n`));
-  for (const name of builtInWorkflowNames(t.coreRoot)) console.log(`  ${name}`);
+  console.log(chalk.bold("Forkable workflows") + chalk.dim(`  (TypeScript; --with-assets adds its prompts + skills)  →  ${t.instanceDir}\n`));
+  for (const name of builtInWorkflowNames(t.coreRoot)) {
+    const forkedHere = fs.existsSync(forkedWorkflowPath(t.instanceDir, name));
+    console.log(`  ${name}${forkedHere ? chalk.green(" (forked)") : ""}`);
+  }
   const context = builtinAgentContext(t.coreRoot);
   if (context.length) {
     console.log(chalk.bold("\nForkable agent-context") + chalk.dim("  (lastlight fork agent-context)\n"));
@@ -354,7 +518,7 @@ function listForkable(t: ForkTarget): void {
     console.log(`  ${rel}${mark(`prompt:${path.basename(rel)}`)}`);
   }
   console.log(chalk.dim("\nFork one with: ") + chalk.cyan("lastlight fork <name>"));
-  console.log(chalk.dim("Fork everything with: ") + chalk.cyan("lastlight fork all"));
+  console.log(chalk.dim("Fork every prompt, skill and agent-context file (no workflow code): ") + chalk.cyan("lastlight fork all"));
 }
 
 // ── entry point ────────────────────────────────────────────────────────────
@@ -362,10 +526,11 @@ function listForkable(t: ForkTarget): void {
 /**
  * `lastlight fork [target] [sub]` — dispatch on an explicit target.
  *   - (none)                       → list forkable targets
- *   - "all"                        → every workflow (+ prompts & skills) + context + classifier
+ *   - "all"                        → every workflow's prompts & skills + context + classifier (no code)
  *   - "agent-context" [file]       → all context files, or one named file
  *   - "classifier"                 → the base intent-classifier prompt files
- *   - "<workflow>"                 → the workflow's prompts + skills (never its YAML)
+ *   - "<workflow>"                 → the workflow's TypeScript (`--with-assets`: + prompts & skills;
+ *                                    `--upstream-diff`: what changed upstream since the fork)
  * Agent-context is never inferred from a bare filename — it's only reached via
  * the literal `agent-context` target.
  */
@@ -393,7 +558,7 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
   // `fork all` — every workflow (+ its prompts & skills) plus all agent-context.
   if (target === "all") {
     printSummary(t, forkAll(t, opts.force ?? false));
-    console.log(WORKFLOW_YAML_NOTE);
+    console.log(chalk.dim("\nNo workflow code was copied: fork one workflow's TypeScript with ") + chalk.cyan("lastlight fork <workflow>") + chalk.dim("."));
     return;
   }
 
@@ -432,15 +597,24 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
     );
     process.exit(1);
   }
-  printSummary(t, forkWorkflow(t, target, opts.force ?? false));
-  console.log(WORKFLOW_YAML_NOTE);
+  if (opts.upstreamDiff) {
+    try {
+      const { upToDate, text } = upstreamDiff(t, target);
+      console.log(upToDate ? chalk.green(text) : colourPatch(text));
+    } catch (err: unknown) {
+      console.error(chalk.red((err as Error).message));
+      process.exit(1);
+    }
+    return;
+  }
+  let results: CopyResult[];
+  try {
+    results = [forkWorkflowSource(t, target, opts.force ?? false)];
+  } catch (err: unknown) {
+    console.error(chalk.red((err as Error).message));
+    process.exit(1);
+  }
+  if (opts.withAssets) results.push(...forkWorkflowAssets(t, target, opts.force ?? false));
+  printSummary(t, results, false);
+  printWorkflowNext(target);
 }
-
-const WORKFLOW_YAML_NOTE =
-  chalk.yellow("\n! The workflow YAML was NOT copied.") +
-  chalk.dim(
-    " Workflows run on the durable engine, compiled into the image, so an overlay can't change a" +
-      " workflow's steps or add a workflow yet (overlay TypeScript workflows are planned). Its" +
-      " prompts and skills, copied above, do take effect; so do config.yaml's models, variants," +
-      " approval, gate, fix and review settings.",
-  );

@@ -74,7 +74,7 @@ describe("repo-cli", () => {
 
   // ── repo fork ────────────────────────────────────────────────────────────
 
-  it("forks a workflow's prompts + skills into .lastlight/ and NEVER its YAML", async () => {
+  it("forks a workflow's prompts + skills into .lastlight/ and NEVER its code", async () => {
     await repoCommand(["fork", "build"], { home: core, dir: repo });
     const layer = join(repo, ".lastlight");
 
@@ -85,10 +85,10 @@ describe("repo-cli", () => {
     expect(existsSync(join(layer, "skills", "building", "scripts", "run.sh"))).toBe(true);
     expect(existsSync(join(layer, "skills", "code-review", "SKILL.md"))).toBe(true);
 
-    expect(output()).toContain("workflow YAML was NOT copied");
+    expect(output()).toContain("workflow's code was NOT copied");
   });
 
-  it("forks everything a repo may contribute via `all`, still without workflow YAML", async () => {
+  it("forks everything a repo may contribute via `all`, still without workflow code", async () => {
     await repoCommand(["fork", "all"], { home: core, dir: repo });
     const layer = join(repo, ".lastlight");
 

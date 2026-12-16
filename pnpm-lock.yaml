@@ -486,6 +486,9 @@ importers:
       cli-table3:
         specifier: ^0.6.5
         version: 0.6.5
+      diff:
+        specifier: ^9.0.0
+        version: 9.0.0
       lastlight-code-facts:
         specifier: workspace:*
         version: link:../code-facts
@@ -495,6 +498,9 @@ importers:
       lastlight-workflow-engine:
         specifier: workspace:*
         version: link:../workflow-engine
+      openworkflow-graph:
+        specifier: 0.4.0
+        version: 0.4.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(elkjs@0.12.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
     devDependencies:
       '@types/node':
         specifier: ^26.6.11

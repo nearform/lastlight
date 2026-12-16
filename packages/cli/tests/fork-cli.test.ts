@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { fork, resolveForkTarget } from "../src/fork-cli.js";
+import { fork, readForkedFrom, resolveForkTarget, rewriteForFork } from "../src/fork-cli.js";
 
 /** A slice of core's `workflow-assets.json`: the prompts and skills each built-in declares. */
 const WORKFLOW_ASSETS = {
@@ -34,7 +34,32 @@ function makeCore(): string {
   writeFileSync(join(core, "agent-context", "rules.md"), "# rules (core)");
   // The built-ins' declared assets, shaped as core ships them (`apps/server/workflow-assets.json`).
   writeFileSync(join(core, "workflow-assets.json"), JSON.stringify({ workflows: WORKFLOW_ASSETS }));
+  // The source snapshots (`apps/server/workflow-sources/`): build is at version 2, its v1 kept.
+  mkdirSync(join(core, "workflow-sources"), { recursive: true });
+  writeFileSync(join(core, "workflow-sources", "current.json"), JSON.stringify({ build: "2", "issue-triage": "1" }));
+  writeFileSync(join(core, "workflow-sources", "build@1.ts"), buildSource("1", "architect"));
+  writeFileSync(join(core, "workflow-sources", "build@2.ts"), buildSource("2", "planner"));
+  writeFileSync(join(core, "workflow-sources", "issue-triage@1.ts"), buildSource("1", "triage").replace('"build"', '"issue-triage"'));
   return core;
+}
+
+/** A port's source, shaped like the built-ins (the version line inside defineWorkflow). */
+function buildSource(version: string, step: string): string {
+  return [
+    'import { defineWorkflow } from "lastlight-workflow-engine/durable";',
+    'import { z } from "zod";',
+    "",
+    "export const definition = defineWorkflow({",
+    '  name: "build",',
+    `  version: "${version}",`,
+    "  options: z.object({}),",
+    "  async run(ctx) {",
+    `    await ctx.agent("${step}", { skills: ["building"] });`,
+    '    return { success: true, summary: "ok" };',
+    "  },",
+    "});",
+    "",
+  ].join("\n");
 }
 
 describe("fork-cli", () => {
@@ -51,6 +76,9 @@ describe("fork-cli", () => {
       throw new Error(`process.exit(${code})`);
     }) as never);
   });
+
+  const output = (): string => logSpy.mock.calls.map((c) => c.join(" ")).join("\n");
+  const errors = (): string => errSpy.mock.calls.map((c) => c.join(" ")).join("\n");
 
   afterEach(() => {
     logSpy.mockRestore();
@@ -87,9 +115,26 @@ describe("fork-cli", () => {
     }
   });
 
-  it("forks every prompt and skill the manifest lists for a workflow", async () => {
+  it("forks a workflow's TypeScript: only the version rewritten, forkedFrom added", async () => {
     await fork(["build"], { home: core });
     const inst = join(core, "instance");
+    const forked = readFileSync(join(inst, "workflows", "build.ts"), "utf8");
+    const want = readFileSync(join(core, "workflow-sources", "build@2.ts"), "utf8").replace(
+      '  version: "2",',
+      '  version: "2-fork.1",\n  forkedFrom: { workflow: "build", version: "2" },',
+    );
+    expect(forked).toBe(want);
+    expect(readForkedFrom(forked)).toEqual({ workflow: "build", version: "2" });
+    // The assets stay core's unless asked for.
+    expect(existsSync(join(inst, "workflows", "prompts", "architect.md"))).toBe(false);
+    expect(existsSync(join(inst, "skills", "building"))).toBe(false);
+    expect(output()).toContain("lastlight server update");
+  });
+
+  it("--with-assets also copies every prompt and skill the workflow declares", async () => {
+    await fork(["build"], { home: core, withAssets: true });
+    const inst = join(core, "instance");
+    expect(existsSync(join(inst, "workflows", "build.ts"))).toBe(true);
     for (const p of ["architect", "reviewer", "fix", "re-reviewer"]) {
       expect(existsSync(join(inst, "workflows", "prompts", `${p}.md`))).toBe(true);
     }
@@ -99,6 +144,57 @@ describe("fork-cli", () => {
     expect(existsSync(join(inst, "skills", "code-review", "SKILL.md"))).toBe(true);
   });
 
+  it("refuses to overwrite an existing fork, saying why, and overwrites with --force", async () => {
+    const file = join(core, "instance", "workflows", "build.ts");
+    mkdirSync(join(core, "instance", "workflows"), { recursive: true });
+    writeFileSync(file, "MY EDITS");
+    await expect(fork(["build"], { home: core })).rejects.toThrow(/process\.exit\(1\)/);
+    expect(errors()).toContain("already forked");
+    expect(errors()).toContain("--upstream-diff");
+    expect(errors()).toContain("--force");
+    expect(readFileSync(file, "utf8")).toBe("MY EDITS");
+
+    await fork(["build"], { home: core, force: true });
+    expect(readFileSync(file, "utf8")).toContain('version: "2-fork.1"');
+  });
+
+  it("rewriteForFork refuses a source without exactly one version line", () => {
+    expect(() => rewriteForFork("const x = 1;\n", "x", "1")).toThrow(/found 0/);
+    expect(() => rewriteForFork('  version: "1",\n  version: "1",\n', "x", "1")).toThrow(/found 2/);
+  });
+
+  it("--upstream-diff prints the diff from the fork's version to the current built-in", async () => {
+    // A fork taken at build@1 (the overlay's copy, edited since).
+    mkdirSync(join(core, "instance", "workflows"), { recursive: true });
+    writeFileSync(
+      join(core, "instance", "workflows", "build.ts"),
+      rewriteForFork(readFileSync(join(core, "workflow-sources", "build@1.ts"), "utf8"), "build", "1").replace("architect", "my-step"),
+    );
+    await fork(["build"], { home: core, upstreamDiff: true });
+    const text = output();
+    expect(text).toContain("forked from build@1; the built-in is now build@2");
+    expect(text).toContain("--- build@1.ts");
+    expect(text).toContain("+++ build@2.ts");
+    expect(text).toContain('-  version: "1",');
+    expect(text).toContain('+  version: "2",');
+    expect(text).toContain('-    await ctx.agent("architect"');
+    expect(text).toContain('+    await ctx.agent("planner"');
+  });
+
+  it("--upstream-diff says up to date when the fork's version is the current one", async () => {
+    await fork(["build"], { home: core });
+    await fork(["build"], { home: core, upstreamDiff: true });
+    expect(output()).toContain("build: up to date (forked from build@2, the current built-in)");
+  });
+
+  it("--upstream-diff explains a workflow that is not forked, or a fork with no forkedFrom", async () => {
+    await expect(fork(["build"], { home: core, upstreamDiff: true })).rejects.toThrow(/process\.exit\(1\)/);
+    expect(errors()).toContain("build is not forked here");
+    mkdirSync(join(core, "instance", "workflows"), { recursive: true });
+    writeFileSync(join(core, "instance", "workflows", "build.ts"), 'export const definition = { version: "9" };\n');
+    await expect(fork(["build"], { home: core, upstreamDiff: true })).rejects.toThrow(/process\.exit\(1\)/);
+    expect(errors()).toContain("has no forkedFrom");
+  });
 
   it("errors with a --home pointer when forking with no checkout anywhere", async () => {
     // No core checkout anywhere — just an overlay dir. The lean CLI bundles no
@@ -107,22 +203,23 @@ describe("fork-cli", () => {
     await expect(fork(["build"], { home: overlayOnly })).rejects.toThrow(/--home/);
   });
 
-  it("skips existing assets by default and overwrites with --force", async () => {
+  it("--with-assets skips existing assets by default and overwrites them with --force", async () => {
     const inst = join(core, "instance");
     const prompt = join(inst, "workflows", "prompts", "architect.md");
     mkdirSync(join(inst, "workflows", "prompts"), { recursive: true });
     writeFileSync(prompt, "SENTINEL");
 
-    await fork(["build"], { home: core });
+    await fork(["build"], { home: core, withAssets: true });
     expect(readFileSync(prompt, "utf8")).toBe("SENTINEL");
 
-    await fork(["build"], { home: core, force: true });
+    await fork(["build"], { home: core, withAssets: true, force: true });
     expect(readFileSync(prompt, "utf8")).not.toBe("SENTINEL");
   });
 
-  it("forks everything via the `all` target", async () => {
+  it("forks every asset via the `all` target, and no workflow code", async () => {
     await fork(["all"], { home: core });
     const inst = join(core, "instance");
+    expect(existsSync(join(inst, "workflows", "build.ts"))).toBe(false);
     // A workflow's prompts/skills…
     expect(existsSync(join(inst, "skills", "building", "SKILL.md"))).toBe(true);
     // …and every agent-context file.
