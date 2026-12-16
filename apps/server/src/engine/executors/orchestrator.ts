@@ -69,9 +69,11 @@ import {
   emptyResult,
   finalizeFromRunResult,
   harvestArtifactsOut,
+  harvestChangedArtifactsOut,
   resolveSessionsDir,
   serverArtifacts,
   skillBundleKey,
+  snapshotArtifacts,
   stageArtifactsIn,
 } from "./shared.js";
 
@@ -1093,6 +1095,28 @@ async function withWorkspaceArtifacts<T>(
 }
 
 /**
+ * Persist the server-mode build assets a command phase writes, so the next agent
+ * phase's stage-in doesn't replace them with older stored copies. Nothing is
+ * staged in here: that could overwrite what an earlier command phase wrote.
+ */
+async function withCommandArtifacts<T>(
+  prov: ProvisionResult,
+  ctx: SandboxRunContext,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const artifacts = serverArtifacts(
+    ctx.config,
+    hostRepoDirFor(prov, ctx.prePopulate, ctx.config.buildAssetsRelocated === true),
+  );
+  const before = snapshotArtifacts(artifacts);
+  try {
+    return await fn();
+  } finally {
+    harvestChangedArtifactsOut(artifacts, before);
+  }
+}
+
+/**
  * A k8s ResourceQuota rejection during PROVISIONING (pod-create) throws OUTSIDE
  * the in-callback runAgent catch — `withSandbox` provisions before it runs `fn`.
  * Surface it as an `error_quota` RESULT (not a throw) so the runner flags
@@ -1292,7 +1316,10 @@ export async function runSandboxedCommand(
   const startTime = Date.now();
   try {
     return await withSandbox(ctx, async (sandbox, prov) =>
-      withSandboxUsage(sandbox, await runCommandIn(sandbox, prov, spec, ctx, cmdOpts)),
+      withSandboxUsage(
+        sandbox,
+        await withCommandArtifacts(prov, ctx, () => runCommandIn(sandbox, prov, spec, ctx, cmdOpts)),
+      ),
     );
   } catch (err: unknown) {
     // A k8s ResourceQuota rejection on a bash/script phase is backpressure too:

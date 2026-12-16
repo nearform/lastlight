@@ -339,7 +339,8 @@ and reads what it needs.
 are **not** committed into the target repo. Instead the executor stages the
 server store's copy into the workspace before each phase and harvests changes
 back afterwards (`stageArtifactsIn`/`harvestArtifactsOut`,
-`src/engine/agent-executor.ts`). For **pre-cloned** workflows on a
+`src/engine/agent-executor.ts`). A `bash`/`script` phase gets no stage-in, so
+only the files it changed are saved (`harvestChangedArtifactsOut`). For **pre-cloned** workflows on a
 whole-workspace backend (docker/none/smol) the staged dir is the **workspace
 root** — a sibling of the checkout — and `{{issueDir}}` becomes
 `../.lastlight/<issueKey>`, so the docs live entirely outside the repo tree and
