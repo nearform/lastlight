@@ -36,8 +36,11 @@ setup.ts          First-run setup wizard (client | server). Its provider picker
                   the key still goes to secrets/.env, and validates the URL with
                   the same shared function the server applies at boot.
 fork-cli.ts       `lastlight fork` — copy a built-in workflow's TypeScript (and
-                  assets) into the overlay. Everything is read as DATA from the
-                  core checkout it forks from, so no code edge to core: the
+                  assets) into the overlay. Everything is read as DATA, so no
+                  code edge to core, and by default from the copy this package
+                  SHIPS: `core-assets/` (below), so fork works offline in an
+                  overlay repo with no checkout, at the CLI's own version.
+                  `--home <core checkout>` reads a checkout instead (dev). The
                   source is core's snapshot `workflow-sources/<name>@<version>.ts`
                   at the version `workflow-sources/current.json` names (pinned
                   to the ports by core's workflow-sources test), and which
@@ -51,6 +54,12 @@ workflow-graph-cli.ts  `lastlight workflow graph` — extract the overlay workfl
                   openworkflow-graph brings ts-morph (~14 MB, its own bundled
                   TypeScript); the import is dynamic so it stays off every
                   other command's startup path, like `lastlight facts`.
+                  Helpers from `lastlight-core/workflows` resolve to core's
+                  SOURCE in a checkout (`findCoreCheckout`: `--home`, cwd, its
+                  parent, the server home); the bundle carries no core source
+                  (public.ts's closure is ~100 files / 1.4 MB, state layer
+                  included), so without a checkout a helper's own steps are
+                  opaque. `server update` always has one (the server home).
 pr-cli.ts         `lastlight pr retry` — the admin-API client for the PR retry surface.
 repo-cli.ts       `lastlight repo` — a managed repo's own `.lastlight/` config layer
                   (fork prompts/skills into it, validate it offline, show the server's
@@ -271,9 +280,27 @@ as drift.
 
 Copies the chosen built-ins into `instance/`: a workflow's TypeScript replaces
 the built-in by name; prompts, skills and agent-context shadow the defaults by
-logical name. Resolution: explicit `--home` wins; else cwd if it's an
-overlay/checkout; else the server home. The built-ins are read from a core
-checkout (`apps/server/` of the server home or `--home`).
+logical name. Destination: explicit `--home` → `<home>/instance`; else cwd if
+it's an overlay (`config.yaml` or `secrets/`, and not a core checkout — one
+with `workflow-assets.json`, because an overlay that forked a workflow with its
+assets has `workflows/` + `skills/` too); else `<checkout>/instance` in a
+checkout; else a workspace's `instance/`; else the server home's.
+
+**The built-ins are bundled** (#435 Phase 6, user decision 2026-12-16).
+`scripts/copy-core-assets.mjs` copies, as data, from `apps/server/` into
+`packages/cli/core-assets/` (gitignored, in `files`): `workflow-assets.json`,
+`workflow-sources/**` (every version, for `--upstream-diff`),
+`workflows/prompts/**`, `skills/**`, `agent-context/**` — ~545 KB unpacked,
+~200 KB of tarball. It runs on `prebuild` and `prepack` (missing source = hard
+failure, so no tarball ships without it) and on `prepare` with `--if-present`
+(the docker install stage has no `apps/server/`; the three Dockerfiles' CLI
+build stages COPY those paths in before `pnpm --filter lastlight build`).
+`turbo.json` lists them as `lastlight#build` / `lastlight#test` inputs and
+`core-assets/**` as a build output, so a prompt edit re-stages. `fork` and
+`repo fork` read it through `builtInCoreRoot(home)` — `--home` wins (and must
+be a checkout; never a silent fallback). `tests/core-assets-bundle.test.ts`
+pins the copy byte-for-byte to `apps/server/` (fails until you rebuild after
+editing a prompt) and forks from it with no checkout anywhere.
 
 ```bash
 lastlight fork                         # list forkable workflows + agent-context (marks forked)
@@ -287,7 +314,7 @@ lastlight fork <workflow> --upstream-diff # in the overlay: unified diff of work
 lastlight fork all                     # every prompt + skill + agent-context + classifier (no workflow code)
 lastlight fork agent-context [file]    # all agent-context/*.md (soul/rules/security), or one file
 lastlight fork classifier              # the base intent-classifier prompts (classifier.md +
-                                        # classify-adds-info.md) [--home dir] [--force]
+                                        # classify-adds-info.md) [--home <core checkout>] [--force]
 ```
 
 ## Per-repo config layer (`repo-cli.ts`, issue #180)
@@ -319,8 +346,9 @@ Three rules the commands enforce and explain in their output:
   (`soul.md`, `rules.md`, …) is ignored at runtime, so `repo fork agent-context`
   warns to rename what it just copied.
 - **No guessed destination.** Unlike `fork`, this never falls back to the server
-  home's `instance/` — it refuses outside a git repo. (`--home` still points at
-  a core checkout to read the *built-ins* from.)
+  home's `instance/` — it refuses outside a git repo. (The built-ins are the
+  CLI's bundled copy, as for `fork`; `--home` points at a core checkout to read
+  them from instead.)
 
 `validate` runs the SAME pure validators the server runs
 (`lastlight-shared/repo-config-schema` — the schema, operator bounds and merger

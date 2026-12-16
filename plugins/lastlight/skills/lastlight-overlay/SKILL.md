@@ -84,10 +84,12 @@ skill or persona file, into `instance/` so your copy replaces or shadows the
 default. Read **`references/forking.md`** for exactly what each fork copies,
 the version rule for an edited workflow, and `--upstream-diff`.
 
-It reads the built-ins from a core checkout: the server home's (cloned by
-`lastlight server setup`), or `--home <checkout>`. Run it from inside the
-overlay, or from a workspace that contains one (an evals workspace's root
-targets `./instance`).
+It needs no core checkout: the CLI ships the built-ins it forks from, at its
+own version, so it works offline in an overlay repo on a laptop (keep the CLI
+at the release you deploy). Run it from inside the overlay, or from a workspace
+that contains one (an evals workspace's root targets `./instance`).
+`--home <core checkout>` reads a local checkout's built-ins instead (core
+development).
 
 ```bash
 lastlight fork                     # list forkable workflows + agent-context + classifier (marks what's already forked)
@@ -97,7 +99,7 @@ lastlight fork <workflow> --upstream-diff  # what changed in the built-in since 
 lastlight fork agent-context       # copy soul.md / rules.md / security.md (the persona)
 lastlight fork agent-context soul.md   # just one persona file
 lastlight fork classifier          # copy the base intent-classifier prompts (classifier.md + classify-adds-info.md)
-#   add --force to overwrite an existing overlay copy; --home <dir> to target a specific working dir
+#   add --force to overwrite an existing overlay copy; --home <core checkout> to fork from a checkout into its instance/
 ```
 
 > **Routing / the intent classifier.** The classifier prompt is composed from a

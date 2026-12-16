@@ -782,7 +782,8 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   **Tooling (slice 4):** `lastlight fork <workflow>` copies core's source
   snapshot `workflow-sources/<name>@<version>.ts` (committed byte copies of the
   ports, `pnpm --filter lastlight-core sources`, pinned by
-  `workflow-sources.test.ts`, older versions kept forever) into the overlay with
+  `workflow-sources.test.ts`, older versions kept forever; the CLI ships a copy,
+  `packages/cli/core-assets/`, so no checkout is needed) into the overlay with
   only the version rewritten (`<v>-fork.1`) and `forkedFrom` added;
   `--upstream-diff` diffs the snapshot at `forkedFrom.version` against the
   current one. `lastlight-workflows check <overlayDir>` (this package's bin,

@@ -4,14 +4,19 @@
 replaces or shadows the default. It's host-local: it reads and writes files in
 the working directory, not over HTTP.
 
-**It reads the built-ins from a core checkout** (the server home's, which
-`lastlight server setup` clones, or one you name with `--home <checkout>`). It
-never imports core; it copies core's files as data: the workflow source
-snapshots (`apps/server/workflow-sources/`), the asset manifest
-(`apps/server/workflow-assets.json`), the prompts, skills and persona files.
+**It needs no core checkout.** The `lastlight` CLI ships the built-ins it
+forks from (`core-assets/` in the package), copied from core at the CLI's own
+version: the workflow source snapshots, every version of them
+(`apps/server/workflow-sources/`), the asset manifest
+(`apps/server/workflow-assets.json`), the prompts, skills and persona files. So
+fork works offline in an overlay repo on a laptop, and what it copies matches
+the CLI's version: keep the CLI at the release you deploy (`npm i -g
+lastlight@<deploy.version>`). It never imports core; the copies are data.
+`--home <core checkout>` reads a local checkout's built-ins instead (core
+development).
 
 Destination (where the fork is written) resolution:
-- an explicit `--home <dir>` → `<dir>/instance`;
+- an explicit `--home <checkout>` → `<checkout>/instance`;
 - standing inside an overlay (`instance/` itself) → writes there;
 - standing in a core checkout → `<checkout>/instance`;
 - standing in a workspace that *contains* an overlay (e.g. an **evals
@@ -32,7 +37,7 @@ lastlight fork classifier              # the base intent-classifier prompts
 
 Flags: `--force` overwrites an existing overlay copy (otherwise an existing
 prompt or skill is skipped, and an existing workflow fork is refused);
-`--home <dir>` targets a specific working directory.
+`--home <core checkout>` forks from that checkout's built-ins into its `instance/`.
 
 ## What each fork copies
 
@@ -63,7 +68,7 @@ bare name is always treated as a workflow.
 
 ## Editing a forked workflow
 
-1. `lastlight fork <workflow>` (from inside the overlay, or with `--home`).
+1. `lastlight fork <workflow>` (from inside the overlay).
 2. Edit `instance/workflows/<workflow>.ts`. **Bump its `version` on every
    change** (`1-fork.1` → `1-fork.2`): the server records each overlay
    workflow's source hash and refuses to boot when the file changed but the
@@ -78,7 +83,10 @@ bare name is always treated as a workflow.
    the same check (`lastlight-workflows check`) inside the new release's image,
    and stops the deploy with `file:line` errors if it fails (the running
    version stays up). It then extracts each workflow's graph into the
-   gitignored `instance/workflow-graphs/` for the dashboard.
+   gitignored `instance/workflow-graphs/` for the dashboard, reading core's
+   helper sources from the server's checkout. (`lastlight workflow graph` run
+   by hand needs a core checkout too, found beside the overlay or named with
+   `--home`; without one the helpers' own steps are drawn as opaque nodes.)
 
 To check by hand, in the overlay: `docker run --rm --entrypoint
 lastlight-workflows -v "$PWD:/overlay:ro" ghcr.io/nearform/lastlight-agent:<version>

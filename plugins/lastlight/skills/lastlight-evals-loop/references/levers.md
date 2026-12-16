@@ -47,7 +47,8 @@ fork the workflow's TypeScript into the overlay and edit that. The harness loads
 booted with that overlay.
 
 ```bash
-lastlight fork pr-review --home <core checkout>   # run from the evals workspace or inside instance/
+lastlight fork pr-review   # run from the evals workspace or inside instance/ (no checkout needed;
+                           # keep the lastlight CLI at the same version as lastlight-evals)
 # → instance/workflows/pr-review.ts, version "1-fork.1", forkedFrom { pr-review, 1 }
 ```
 

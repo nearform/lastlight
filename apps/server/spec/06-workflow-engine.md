@@ -118,8 +118,8 @@ Each built-in declares `assets`, the prompts and skills it uses;
 `tests/workflows/workflow-assets-manifest.test.ts` pins each declaration
 against a scan of the port's source (following the helpers it calls through
 the public module) and writes `apps/server/workflow-assets.json` from them,
-which `lastlight fork` / `repo fork` read from the core checkout (the CLI may
-never import core).
+which `lastlight fork` / `repo fork` read as data from the copy the CLI ships
+(`packages/cli/core-assets/`; the CLI may never import core).
 
 ### Options are resolved once and frozen
 
@@ -916,7 +916,12 @@ docs page; it is never silently ignored.
   of the ports (`scripts/workflow-sources.ts`, `pnpm --filter lastlight-core
   sources`), shipped in core's `files` and pinned by
   `tests/workflows/durable/workflow-sources.test.ts`; a snapshot of an older
-  version is never deleted. `lastlight fork <workflow> --upstream-diff`
+  version is never deleted. The CLI ships a copy of the snapshots, the
+  manifest, the prompts, skills and persona files (`core-assets/`, staged
+  from `apps/server/` at its build, pinned byte-for-byte by
+  `packages/cli/tests/core-assets-bundle.test.ts`), so fork needs no core
+  checkout and copies the CLI's own version; `--home <core checkout>` reads a
+  checkout instead. `lastlight fork <workflow> --upstream-diff`
   prints the unified diff between the snapshot at the fork's
   `forkedFrom.version` and the current one, or "up to date". There is no boot
   warning or dashboard badge for a fork behind upstream.
