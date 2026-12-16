@@ -177,15 +177,16 @@ lastlight server build                 # build the docker images FROM SOURCE (ag
 lastlight server start|stop|restart [service]   # docker compose up -d / stop|down / restart
                                         # (start pre-checks the lastlight-agent image exists; if
                                         # not it points at `server update`)
-lastlight server update                # the canonical deploy: pull core+overlay, then PULL the
+lastlight server update                # the canonical deploy: stage+check the overlay, pull core, then PULL the
                                         # prebuilt images from GHCR (ghcr.io/nearform/lastlight-*)
                                         # tagged by deploy.version (else :latest) + re-tag to the
                                         # local names, up -d --remove-orphans, recreate sidecars,
                                         # health-check, then prune superseded image versions
                                         # (keeps the newest two per repo, or deploy.keepImageVersions). --local builds from
-                                        # source instead. An overlay's workflows/*.ts are typechecked
-                                        # in the new agent image (and their graphs extracted) BEFORE
-                                        # anything restarts. [--no-core --no-overlay --no-build
+                                        # source instead. The overlay's new commit is checked in the
+                                        # new agent image (workflows + every DB-free boot refusal)
+                                        # BEFORE instance/ moves, the image is re-tagged or anything
+                                        # restarts. [--no-core --no-overlay --no-build
                                         # --no-prune --local --yes --skip-workflow-check]
 lastlight server status                # compose ps + core/overlay version drift +
                                         # forked-asset overrides (shadows default / added)
@@ -224,8 +225,9 @@ no), because a home directory that is itself a dotfiles repo makes `~/lastlight`
 to ask.
 
 `server update` (`cli-server.ts`) is the single source of truth for a deploy:
-pull the `instance/` overlay first (so a freshly-bumped `deploy.version` core pin
-is visible), converge the core checkout to that pin (`readCorePin`, else `main`),
+fetch and stage the `instance/` overlay's new commit first (so a freshly-bumped
+`deploy.version` core pin is visible; the live checkout moves only after the
+check below), converge the core checkout to that pin (`readCorePin`, else `main`),
 **pull** the prebuilt GHCR images (`--local` builds from source in dependency
 waves: `sandbox-base` before `sandbox`/`sandbox-qa`), check the overlay's
 TypeScript workflows (below), `up -d --remove-orphans`,
@@ -234,18 +236,33 @@ force-recreate the egress sidecars and check each is on its static
 superseded image versions (keeps the newest `KEEP_IMAGE_VERSIONS` = 2 per repo,
 or the overlay's `deploy.keepImageVersions`; a pinned deploy also drops a stale
 `:latest`).
-**Overlay workflows (#435 Phase 6).** When `instance/workflows/*.ts` exist,
-`server update` checks them before anything restarts: `docker run --rm
---entrypoint lastlight-workflows -v <instance>:/overlay:ro <image> check
-/overlay` against the agent image it is deploying (on the pull path the pulled
-`ghcr.io/nearform/lastlight-agent:<tag>`, before it is re-tagged
-`lastlight-agent`; with `--local` / `--no-build` the local `lastlight-agent`).
-The check is core's bin (it needs core's dependencies, which the CLI may never
-import); an image without it (a release before overlay workflows) is a warning,
-not a failure. A failed check prints the `file:line` errors and exits 1, so the
-running version stays up. Then `extractOverlayGraphs` writes the graphs (never
-fails the deploy). `--skip-workflow-check` skips both.
-`tests/server-update-workflows.test.ts` pins the order with docker mocked.
+**The overlay check (#435 Phase 6; deploy safety).** `instance/` is
+bind-mounted into the running agent, so `server update` never pulls into it
+blind: it `git fetch`es the overlay, extracts the upstream commit (`git
+archive` + `tar`) into a temp tree (`stageOverlay`), and reads that tree's
+`deploy.version` for the core pin and image tag. Then, for EVERY overlay
+(workflows or not), before anything live changes: `docker run --rm
+--entrypoint lastlight-workflows -v <candidate>:/overlay:ro [-v
+instance/secrets:/overlay/secrets:ro] [-v <records>:/previous-hashes.json:ro]
+<image> check /overlay [--previous-hashes /previous-hashes.json]`, where
+`<image>` is the pulled `ghcr.io/nearform/lastlight-agent:<tag>` not yet
+re-tagged, or with `--local` `lastlight-agent:candidate` (`docker build`,
+`buildCandidateAgentArgv`; the sandbox images are built only after the check),
+or with `--no-build` the local `lastlight-agent`. The check is core's bin (core's
+dependencies, which the CLI may never import): the workflows' typecheck and
+loader checks plus every DB-free boot refusal (core's `runBootChecks`: config
+incl. `routes:`, the catalog, triggers, option blocks). `<records>` is the
+running server's `overlay-workflow-sources`, read by `docker compose exec -T
+--user lastlight agent lastlight-workflows hashes` (no running agent or an
+older image: skipped, boot enforces the version rule). The graphs are extracted
+into the candidate. Only after a pass: `git merge --ff-only <sha>` in
+`instance/` (`promoteOverlay`), the graphs copied into
+`instance/workflow-graphs/`, the image re-tagged `lastlight-agent`, then
+restart. A failed check exits 1 having changed nothing (live overlay, image
+tags, sandbox images); an image without the bin is a warning.
+`--skip-workflow-check` skips the check and graphs. `--no-overlay` checks the
+live `instance/` in place. `tests/server-update-workflows.test.ts` pins the
+order with git/docker/tar mocked.
 
 The CLI is the **control plane** — npm-versioned and separate from the agent image
 it builds, so it survives the agent container recreating itself. For the full

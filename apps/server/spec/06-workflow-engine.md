@@ -945,9 +945,20 @@ label (an opened issue runs nothing; the label runs it).
   the built-in's version, every declared prompt and skill resolves on the
   overlay + built-in layers (minus `disabled.*`), every prompt or skill the
   source names is declared, and `config.yaml`'s `workflows.<name>:` blocks
-  fit. Problems print as `file:line:col: message` relative to the overlay;
-  exit 1. What needs the database (an edit without a version bump) and the
-  catalog-wide checks stay at boot.
+  fit. Then, for every overlay (with or without `workflows/*.ts`), it runs
+  `runBootChecks` (`src/workflows/overlay/boot-checks.ts`), the very function
+  `startServer` runs for every refusal that needs no database: `loadConfig`
+  (a retired `routes:`, every config check), the asset layers, the overlay
+  registry, the whole catalog (`validateWorkflowCatalog`: classifier-intent
+  clashes, policy, cron targets, `on:` triggers, an autonomy stage whose
+  workflow lacks the `autonomyStage` matcher) and the `workflows.<name>:`
+  blocks; `<overlay>/secrets/.env` is read first, as the entrypoint reads it.
+  Given `--previous-hashes <file>` (the running server's
+  `overlay-workflow-sources` records, printed by `lastlight-workflows hashes`
+  inside the live container), it also applies the version rule
+  (`overlayVersionProblems`, `versions.ts`, the same function boot's
+  `checkOverlayVersions` applies to the state db). Problems print as
+  `file:line:col: message` relative to the overlay; exit 1.
 - **Graphs.** `lastlight workflow graph [overlayDir]` (CLI,
   `src/workflow-graph-cli.ts`, `openworkflow-graph`) extracts each overlay
   workflow's graph into `<overlay>/workflow-graphs/<name>@<version>.json`
@@ -959,16 +970,28 @@ label (an opened issue runs nothing; the label runs it).
   the step list. An older version of an overlay workflow reads its overlay
   graph if present, else the committed one (a fork's runs of the built-in it
   replaced).
-- **Deploy.** `lastlight server update` runs the check inside the agent
-  image it is about to deploy (`docker run --rm --entrypoint
-  lastlight-workflows -v <overlay>:/overlay:ro <image> check /overlay`; on
-  the pull path before the image takes the local `lastlight-agent` name),
-  then the graph extraction, before anything restarts. A failed check stops
-  the deploy with the errors; the running version stays up. Both are skipped
-  when the overlay has no `workflows/*.ts`; `--skip-workflow-check` skips
-  them. The overlay scaffold writes `.github/workflows/validate.yml`, which
-  runs the same check on every pull request at the overlay's pinned
-  `deploy.version`.
+- **Deploy.** `lastlight server update` never checks the live overlay in
+  place, because `instance/` is bind-mounted into the running agent: it
+  `git fetch`es the overlay and extracts the upstream commit (`git archive`)
+  into a temp tree, reads `deploy.version` from there, and runs the check on
+  that tree inside the agent image it is about to deploy (`docker run --rm
+  --entrypoint lastlight-workflows -v <candidate>:/overlay:ro
+  [-v instance/secrets:/overlay/secrets:ro] [-v <records>:/previous-hashes.json:ro]
+  <image> check /overlay [--previous-hashes /previous-hashes.json]`), with
+  the image still under its registry name (pull) or `lastlight-agent:candidate`
+  (`--local`, built with `docker build`). The records come from
+  `docker compose exec -T --user lastlight agent lastlight-workflows hashes`;
+  with no running agent (a first deploy) the version rule is left to boot.
+  The graphs are extracted into the candidate tree. Only after a passing
+  check does it fast-forward `instance/` to the checked commit, copy the
+  graphs into `instance/workflow-graphs/`, re-tag `lastlight-agent` (and,
+  with `--local`, build the sandbox images) and restart. A failed check
+  stops the deploy with the errors and changes nothing: the running
+  version, its overlay checkout and its image tags stay as they were, so a
+  later restart boots them unchanged. `--skip-workflow-check` skips the check
+  and the graphs. The overlay scaffold writes `.github/workflows/validate.yml`,
+  which runs the same check on every pull request at the overlay's pinned
+  `deploy.version` (no records: the version rule is boot's there).
 
 ## Concurrency cap and admission
 

@@ -791,8 +791,12 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   overlay's `workflows/**/*.ts` with core's own `typescript` against core's
   `node_modules` (so `typescript` and `@types/node` are runtime dependencies,
   ~33 MB of image) and runs the loader's DB-free checks, printing
-  `file:line:col`. `lastlight server update` runs it in the new image before
-  restarting, then `lastlight workflow graph` writes
+  `file:line:col`, then (every overlay) every DB-free boot refusal through
+  `runBootChecks` (`overlay/boot-checks.ts`, shared with `startServer`) and,
+  given the running server's records (`lastlight-workflows hashes`), the
+  version-bump rule. `lastlight server update` runs it on the overlay's new
+  commit, staged in a temp tree, in the new image before `instance/` moves or
+  anything restarts, then `lastlight workflow graph` writes
   `<overlay>/workflow-graphs/<name>@<version>.json` stamped with the source
   hash; the dashboard serves an overlay graph only while that hash matches
   (`graph-catalog.ts` `lookupGraph`), else shows the step list. The overlay
@@ -1678,7 +1682,7 @@ sudo -u lastlight -i lastlight server update
 
 `lastlight server update` (`packages/cli/src/cli-server.ts`) is the single source of truth. It:
 
-1. `git pull` the `instance/` overlay **first** as the `lastlight` user (its
+1. Fetch the `instance/` overlay **first** as the `lastlight` user and stage its new commit for step 4's check (its
    read-only deploy key, `git@github-instance:cliftonc/lastlight-instance.git`;
    clones it if missing) and symlinks `instance/docker-compose.override.yml`
    into the project root — so a freshly-bumped core-version pin is visible
@@ -1726,13 +1730,22 @@ sudo -u lastlight -i lastlight server update
    lockfile-pinned — no npm round-trip), COPY'd in above the base's toolchain;
    the COPY layer is content-addressed on the bundle, so an unchanged agentic-pi
    doesn't rebuild the tail and sandbox-qa's ~300 MB Chromium stays cached.
-4. **Checks the overlay's TypeScript workflows** (only when
-   `instance/workflows/*.ts` exist): `docker run --rm --entrypoint
-   lastlight-workflows -v instance:/overlay:ro <the agent image being deployed>
-   check /overlay` (on the pull path, before that image is re-tagged
-   `lastlight-agent`). A failure prints `file:line` errors and stops here, so
-   the running version stays up (`--skip-workflow-check` to deploy anyway).
-   Then extracts their graphs into the gitignored `instance/workflow-graphs/`.
+4. **Checks the overlay** (every overlay, workflows or not) before anything
+   live changes. Step 1 does not pull into `instance/` (it is bind-mounted
+   into the running agent): it `git fetch`es and extracts the upstream commit
+   into a temp tree, whose `deploy.version` drives steps 2-3. The check runs
+   on that tree in the image being deployed (`docker run --rm --entrypoint
+   lastlight-workflows -v <candidate>:/overlay:ro <image> check /overlay`; the
+   pulled image before it is re-tagged, or `--local`'s `lastlight-agent:candidate`):
+   the workflows' typecheck + loader checks and every DB-free boot refusal
+   (`runBootChecks`, `src/workflows/overlay/boot-checks.ts`, the function boot
+   itself runs), plus the version-bump rule against the running server's
+   records (`lastlight-workflows hashes`, via `docker compose exec`). Only
+   after it passes does `instance/` fast-forward to the checked commit, the
+   graphs land in the gitignored `instance/workflow-graphs/` and the image take
+   its local name; a failure changes nothing, so the running version (and any
+   later restart of it) keeps its overlay and image (`--skip-workflow-check`
+   to deploy anyway).
 5. `docker compose up -d --remove-orphans` (recreates only what changed).
 6. Force-**recreates** the egress sidecars (`coredns-strict`, `coredns-open`,
    `nginx-egress-strict`, `nginx-egress-open`, `otel-collector`) so they

@@ -286,6 +286,11 @@ export const notDraftTitle = defineGuard("notDraftTitle", (&#123; event &#125;) 
 		loader's checks: each file exports a valid definition named after it, a
 		replacement does not reuse the built-in's version, every declared asset
 		resolves, and every <code>workflows.&lt;name&gt;</code> block fits its schema.
+		Then, for every overlay, with or without workflows, it runs the same checks
+		the server runs at boot before it opens its database: the whole
+		<code>config.yaml</code> (a leftover <code>routes:</code> block included),
+		two workflows claiming one classifier intent, an autonomy stage whose
+		workflow does not react to its label, and every <code>on:</code> trigger.
 		Errors print as <code>file:line:col</code>.
 	</p>
 
@@ -296,15 +301,16 @@ export const notDraftTitle = defineGuard("notDraftTitle", (&#123; event &#125;) 
 
 	<ul>
 		<li><strong>On every overlay pull request.</strong> The overlay scaffold writes <code>.github/workflows/validate.yml</code>, which runs the check in the image of the release <code>deploy.version</code> pins. An overlay created before this needs the file added by hand.</li>
-		<li><strong>On deploy.</strong> <code>lastlight server update</code> runs it in the new release's image before restarting anything. If it fails, the deploy stops and the running version stays up. <code>--skip-workflow-check</code> deploys anyway.</li>
-		<li><strong>At boot.</strong> The server loads each file and stops (exit 78) on a file it cannot load, naming the file.</li>
+		<li><strong>On deploy.</strong> <code>lastlight server update</code> fetches the overlay's new commit into a temporary directory and runs the check there, in the new release's image. It also asks the running server which source each overlay workflow had at its last boot, so a workflow edited without a version bump fails here rather than at the restart. Only when the check passes does it move <code>instance/</code> to the new commit, give the image its local name and restart. If the check fails, nothing changes: the running version keeps its overlay and its image. <code>--skip-workflow-check</code> deploys anyway.</li>
+		<li><strong>At boot.</strong> The server runs the same checks and stops (exit 78) on the first problem, naming the file. Boot also refuses a workflow whose source changed while its version did not, which on a pull request (no running server to ask) only boot can see.</li>
 	</ul>
 
 	<h2 id="graphs">Graphs</h2>
 
 	<p>
 		After the check, <code>lastlight server update</code> extracts a graph of each
-		overlay workflow into <code>instance/workflow-graphs/</code> (gitignored),
+		overlay workflow and, once the check has passed, copies it into
+		<code>instance/workflow-graphs/</code> (gitignored),
 		stamped with the source hash. The dashboard draws a run's graph from it while
 		the hash matches the running source. When it does not, the dashboard shows
 		the run's step list instead. To extract by hand: <code>lastlight workflow graph</code>
