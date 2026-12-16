@@ -10,7 +10,8 @@
   "scripts": {
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
-    "test": "turbo run test",
+    "test": "turbo run test --concurrency=2",
+    "check": "turbo run lint typecheck build && turbo run test --concurrency=2",
     "dev": "pnpm --filter lastlight-core dev",
     "cli": "pnpm --filter lastlight cli"
   },

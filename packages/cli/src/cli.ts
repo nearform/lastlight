@@ -500,6 +500,14 @@ ${chalk.bold(name)} (${TRIGGER_BLURB[name]})
   ${triggerUsage(name)}${scanLine}${claimLine}`;
 }
 
+// `build` dispatches through its own route (`cmdBuild`, not `cmdSkill`), so it
+// needs its own topic too: without one `lastlight build help` parsed "help" as
+// an issue reference.
+HELP_TOPICS.build = `
+${chalk.bold("build")} (run the FULL build cycle: architect → executor → reviewer → PR)
+  lastlight build <owner/repo#N | github issue url>
+  ${chalk.dim("Pauses at the workflow's approval gates; approve from the dashboard, GitHub or Slack.")}`;
+
 // Aliases so `<alias> help` resolves to the same topic as the primary command.
 HELP_TOPICS.workflows = HELP_TOPICS.workflow;
 HELP_TOPICS.sessions = HELP_TOPICS.session;

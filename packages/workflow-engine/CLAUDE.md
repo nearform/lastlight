@@ -86,7 +86,9 @@ durable/             The `./durable` export: code-defined workflows over a durab
   context.ts         `WorkflowContext` and its CLOSED kernel: step, effect (an
                      app effect `services.effects[name]` run as one recorded
                      step: pr-review's publish, #435 slice 13a), agent (with
-                     `parse`, and usage-limit park/resume), bash (a `{{…}}`
+                     `parse`, usage-limit park/resume, and — for a
+                     skill-only step, required — `context: [...]`, the
+                     only run vars its prompt lists), bash (a `{{…}}`
                      template string, or a `ScriptRef` — `{ script, env?,
                      files? }`: a shell script FILE by logical name, loaded
                      through `services.scripts` (core's per-run snapshot) or

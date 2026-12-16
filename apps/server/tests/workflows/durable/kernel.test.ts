@@ -52,6 +52,43 @@ describe("ctx.agent", () => {
     expect(t.calls[0].config.telemetry?.phaseName).toBe("architect");
   });
 
+  it("lists only the named context keys in a skill-only step's prompt, in order, skipping empty ones", async () => {
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("triage", { skills: ["issue-triage"], context: ["repo", "issueNumber", "missing", "empty", "labels"] });
+        return { summary: r.output };
+      },
+      {
+        vars: {
+          owner: "acme",
+          repo: "app",
+          issueNumber: 7,
+          empty: "",
+          labels: ["bug"],
+          body: "raw user text",
+          _triggerType: "webhook",
+          timeouts: { agentSeconds: 1 },
+        },
+        agents: { triage: "ok" },
+      },
+    );
+    await t.run();
+    expect(t.calls[0].text).toBe(
+      'Use the **issue-triage** skill to handle this request.\nContext:\nrepo: app\nissueNumber: 7\nlabels: ["bug"]',
+    );
+  });
+
+  it("fails a skill-only step that names no context keys, rather than dumping every run var", async () => {
+    const t = harness(async (ctx) => void (await ctx.agent("triage", { skills: ["issue-triage"] })), {
+      vars: { owner: "acme" },
+      agents: { triage: "ok" },
+    });
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(r.error).toMatch(/must name its context keys/);
+    expect(t.calls).toHaveLength(0);
+  });
+
   it("returns a failed turn as a value, never a throw, and does not retry it", async () => {
     const t = harness(
       async (ctx) => {

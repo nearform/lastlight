@@ -1,7 +1,7 @@
 {
   "name": "lastlight-evals",
-  "version": "0.21.2",
-  "description": "Eval harness for Last Light workflows — drives the real production workflows against a mocked GitHub and grades deterministically (SWE-bench compatible).",
+  "version": "0.21.3",
+  "description": "Eval harness for Last Light workflows \u2014 drives the real production workflows against a mocked GitHub and grades deterministically (SWE-bench compatible).",
   "type": "module",
   "bin": {
     "lastlight-evals": "dist/run.js"
@@ -14,7 +14,8 @@
     "dashboard/dist"
   ],
   "scripts": {
-    "build": "npm run build:harness && npm run build:dashboard",
+    "build": "npm run build:harness",
+    "build:all": "npm run build:harness && npm run build:dashboard",
     "build:harness": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc && node -e \"require('fs').chmodSync('dist/run.js', 0o755)\"",
     "build:dashboard": "pnpm --filter @lastlight/evals-dashboard build",
     "build:site": "npm run build:dashboard && tsx scripts/build-site.ts",

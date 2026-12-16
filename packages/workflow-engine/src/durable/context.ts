@@ -337,10 +337,19 @@ export interface AgentStepEnv extends StepEnv {
 export interface AgentStepOptions<P = never> {
   /**
    * Prompt template path, resolved through the layered AssetLoader. Omit for a
-   * skill-only step: the agent is told to use `skills[0]` with the run vars as
-   * context (the YAML engine's `buildPhasePrompt` fallback).
+   * skill-only step: the agent is told to use `skills[0]`, with the run vars
+   * named in `context` as its Context block.
    */
   prompt?: string;
+  /**
+   * A skill-only step's Context block: the run vars (`input.vars` + `vars`) to
+   * list, in this order. Required when there is no `prompt`. Only these are
+   * listed, so harness plumbing (`_`-prefixed keys, `gate`, `timeouts`, …) and
+   * unwrapped copies of user text never reach the model; user text goes in
+   * through `contextSnapshot`, which wraps it in the untrusted-content markers.
+   * A key whose value is missing, null or empty is left out.
+   */
+  context?: readonly string[];
   /** Extra template variables merged over `input.vars`. */
   vars?: Record<string, Json>;
   model?: string;
@@ -601,11 +610,13 @@ function toRecord(r: ExecutionResult): AgentRecord {
   return out;
 }
 
-function skillPrompt(skills: readonly string[], vars: Record<string, Json>): string {
+function skillPrompt(skills: readonly string[], vars: Record<string, Json>, keys: readonly string[] | undefined): string {
   if (!skills.length) throw new Error("agent step needs a prompt or at least one skill");
+  if (!keys) throw new Error("a skill-only agent step must name its context keys (`context: [...]`)");
   const [primary, ...rest] = skills;
-  const context = Object.entries(vars)
-    .filter(([, v]) => v !== undefined && v !== null)
+  const context = keys
+    .map((k) => [k, vars[k]] as const)
+    .filter(([, v]) => v !== undefined && v !== null && v !== "")
     .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`)
     .join("\n");
   return [
@@ -714,7 +725,7 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
               services.prompts ? await services.prompts.load(runId, opts.prompt) : services.assets.loadPromptTemplate(opts.prompt),
               opts.vars,
             )
-          : skillPrompt(opts.skills ?? [], { ...input.vars, ...opts.vars });
+          : skillPrompt(opts.skills ?? [], { ...input.vars, ...opts.vars }, opts.context);
         const appendix = opts.appendPrompt ? await opts.appendPrompt({ ...env, hostAgentCwd }) : "";
         const prompt = appendix ? `${base.trimEnd()}\n\n${appendix}` : base;
         const config = stepConfig(name);
