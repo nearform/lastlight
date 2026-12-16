@@ -94,12 +94,23 @@ export interface Decision<T> {
    * {@link Decision.forkPr}. The one response it does earn is a REPLY when a human asked
    * directly: a maintainer who is silently dropped will just ask again.
    *
-   * Drop-and-reply (rather than queue) is only sound because every dropped case
-   * has a cron re-pickup — `merge-green-dependency-prs`, `fix-red-dependency-prs`
-   * and `check-prs-awaiting-review`. A future phase must convert
-   * drop-on-lock into queue-on-lock before removing any of them.
+   * The pure decision is always the drop. The gate (`applyPrDispatchGate`)
+   * turns it into a QUEUE when the run would be a different kind of work from
+   * the holder's (#435 Phase 6, slice 2f; see {@link queuedBehind}); a drop
+   * that stays a drop is a duplicate of the work in flight or already waiting,
+   * and the cron re-pickups (`merge-green-dependency-prs`,
+   * `fix-red-dependency-prs`, `check-prs-awaiting-review`) still cover it.
    */
   runInFlight?: { workflow: string; runId: string; headSha?: string | null };
+  /**
+   * Set ONLY by the dispatch gate on a `run` that must wait for the PR's run in
+   * flight (#435 Phase 6, slice 2f): a different kind of work from the
+   * holder's, which the disposition would run were the PR free. The run is
+   * created `queued`, marked on its row (`context.queuedBehind`), and admission
+   * admits it once no PR-scoped run on the PR is running or paused — so two
+   * runs never share a PR, and the second is not lost.
+   */
+  queuedBehind?: { workflow: string; runId: string };
   /**
    * Set ONLY on a `pr-review` dispatch that REPLACES an in-flight review of an
    * older head (see `resolveReviewTrigger`). The gate cancels that run and
@@ -1549,6 +1560,12 @@ export function resolveDispatchDisposition(
       ...(review.reviewUnchanged ? { reviewUnchanged: review.reviewUnchanged } : {}),
     };
   }
+  // Any other PR-scoped workflow (an overlay's, #435 Phase 6) has no policy of
+  // its own, but the run lock is a physical constraint, not policy: it applies
+  // to every workflow in its span. Only a PR-scoped dispatch carries a
+  // snapshot here, so the lock is that span.
+  const locked = runLockDrop<FixDisposition>("skip", state, { workflowName });
+  if (locked) return locked;
   return {
     decision: "run",
     reason: `ungated: no dispatch policy governs ${workflowName}`,

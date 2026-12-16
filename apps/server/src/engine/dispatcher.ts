@@ -467,6 +467,17 @@ async function dispatchRoute(
       }
       return { kind: "skipped", reason: `${handler}: ${disposition.reason}` };
     }
+    // A run that waits for the PR's run in flight (#435 Phase 6, slice 2f):
+    // `dispatchWorkflow` marks its row and admission holds it until the PR is
+    // free. A human who asked is told it is coming, not dropped.
+    if (disposition.queuedBehind) {
+      context._queuedBehind = disposition.queuedBehind;
+      if (explicitRequest) {
+        await envelope.reply(
+          `I'm already working on this PR (\`${disposition.queuedBehind.workflow}\`). I've queued \`${handler}\` to start as soon as that run finishes.`,
+        );
+      }
+    }
   }
 
   // PR fix: lightweight fix-and-push driven by CI failures / a comment. Also
@@ -808,6 +819,8 @@ async function handlePrFix(
     // Cron-only: WHY the red sweep summoned this PR (checks-failing | behind |
     // dirty | blocked). Nothing in the snapshot can reconstruct it.
     ...(typeof context.reason === "string" ? { reason: context.reason } : {}),
+    // The gate's verdict that this run waits for the PR's run in flight.
+    ...(context._queuedBehind ? { _queuedBehind: context._queuedBehind } : {}),
     _prState: state,
     _triggerType: "webhook",
   }).catch((err) => {

@@ -702,11 +702,50 @@ Two properties are load-bearing:
   dispatch of `dependabot-ci-fix` — two agents, two clones of the same
   branch, both pushing. It also closes the case where
   `dependabot-pr-merge` enables auto-merge on a PR whose fix run is still
-  running. The loser of the lock is **dropped with a reason, not queued**,
-  which is only sound because every dropped case has a cron re-pickup
-  (`merge-green-dependency-prs`, `fix-red-dependency-prs`,
-  `check-prs-awaiting-review`); converting drop-on-lock into queue-on-lock
-  is a prerequisite for retiring any of them.
+  running.
+
+  **The loser waits when it is different work, and is dropped when it is
+  the same** (#435 Phase 6, slice 2f). Several workflows may react to one
+  event, and an overlay may add PR-scoped workflows, so a drop would lose
+  work nothing re-picks up. The pure decision is still the drop; the gate
+  (`applyPrDispatchGate` → `queueBehindLock` in `pr-dispatch.ts`) turns it
+  into a `run` marked `queuedBehind` when all of these hold:
+
+  - the run is a **different kind of work** from the holder's (the fix
+    family, `policy.prFixShaped`, is one kind: one workspace, and which of
+    its workflows an event reaches varies by route). The same kind is a
+    duplicate of the work in flight — a redelivery, a second push while the
+    review runs, `@bot retry` aimed at a fix that is happening — and stays
+    a drop, replied to as before. `pr-review`'s supersede of a review of
+    an older head is decided before this and is unchanged;
+  - it is **not `dependabot-pr-merge`**. The merge decides on live check
+    state the holder can invalidate by pushing (the sequence above) and
+    what it does is irreversible, so a merge decided now never runs later
+    on a frozen snapshot. It stays a drop; the next `pr.checks_passed` and
+    `merge-green-dependency-prs` re-decide on fresh state;
+  - the disposition, decided **as though the PR were free**, would run it.
+    A run that would be skipped, deferred or escalated anyway stays the lock
+    drop: queueing it would only postpone the skip, and an escalation must
+    not label a PR another run is still working;
+  - **no run of the same kind already waits** on the PR at this head. One
+    waiting at an older head is cancelled in its favour (`expireQueued`,
+    the queue's counterpart of the review supersede); one at the same head
+    makes this a duplicate, dropped.
+
+  A waiting run is created `queued` like any other, its row carrying
+  `context.queuedBehind`, and a human who asked is told it will start when
+  the current run finishes. **Admission enforces the lock** for every queued
+  PR-scoped row, marked or not (several workflows matched by one event are
+  created together, before either can see the other): it admits only the
+  first queued PR-scoped run on a PR, and only while no PR-scoped run on
+  that PR is `running` or `paused` (`startedForTrigger`). The queue TTL
+  never expires a run held this way, so nothing is lost. Its vars are frozen
+  at dispatch, as for any queued run. The cron re-pickups still cover every
+  drop that remains.
+
+  A PR-scoped workflow with no disposition of its own (an overlay's)
+  crosses the lock too: `resolveDispatchDisposition` applies `runLockDrop`
+  to it before answering `ungated`.
 
   The lock is enforced **inside the decision functions** (`runLockDrop`,
   called first by `resolveFixDisposition`, `resolveMergeDisposition` and
@@ -715,9 +754,10 @@ Two properties are load-bearing:
   fan-out and `/api/run` did not — so the daily `fix-red-dependency-prs`
   could dispatch onto a PR with a live `pr-fix` run, which is the very
   sequence the lock exists to prevent, made worse by the fix family now
-  sharing one workspace per PR. The PR-scoped set is exactly the union
-  of the three dispositions, so placing it there covers every route by
-  construction, including a caller that reaches a disposition directly.
+  sharing one workspace per PR. Every PR-scoped workflow reaches a
+  disposition (the generic one included), so placing it there covers every
+  route by construction, including a caller that reaches a disposition
+  directly.
   It is checked **before every other skip**: ordering it after the
   escalating skips would label a PR `requires-human` for a budget a live run
   is still spending, and ordering it after `explicitRequest` would let an

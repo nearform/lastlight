@@ -719,8 +719,10 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   fan-out calls `dispatchWorkflow` directly and used to bypass every enrichment;
   and a `{ decision, reason, inputs }` verdict per gate, rendered in the log, the
   escalation comment and the admin panel from one source. The loser of the lock
-  is **dropped with a reason, not queued** — sound only because each dropped
-  case has a cron re-pickup. A skip that is **terminal** for the problem
+  **waits** when it is different work (admission admits one PR-scoped run per
+  PR at a time; `queuedBehind`, #435 Phase 6 slice 2f) and is **dropped with a
+  reason** when it duplicates the work in flight or is the merge — each
+  remaining drop has a cron re-pickup. A skip that is **terminal** for the problem
   (attempts or cost exhausted, or a diagnosis outside `fix.retryableClasses`)
   is not dropped silently: `pr-escalation.ts` records a run row, labels the PR
   `requires-human` and posts one comment. The row is the load-bearing part —

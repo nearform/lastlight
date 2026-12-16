@@ -768,7 +768,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         },
       });
       if (prDispatch.decision === "skip") return { success: true };
-      const { projection: prProjection, checkout } = prDispatch;
+      const { projection: prProjection, checkout, queuedBehind } = prDispatch;
       // The run's effective config, frozen into its options (decision 20): the
       // approval map (operator ⊕ repo, then for an autonomous dispatch the
       // stage's gates and the repo's `autonomy.gates`, true or false), the gate
@@ -910,8 +910,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           // so a port's prompt renders what its YAML prompt rendered.
           vars: JSON.parse(
             JSON.stringify({
-              // Less the webhook's raw `_prState`: its projection is below.
-              ...Object.fromEntries(Object.entries(context).filter(([k]) => k !== "_prState")),
+              // Less the webhook's raw `_prState` (its projection is below) and
+              // the gate's `_queuedBehind` (the row's, below).
+              ...Object.fromEntries(Object.entries(context).filter(([k]) => k !== "_prState" && k !== "_queuedBehind")),
               owner,
               repo,
               taskId,
@@ -974,6 +975,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             ...(typeof context._stage === "string" ? { _stage: context._stage } : {}),
             ...(context._autonomous === true ? { _autonomous: true } : {}),
             ...(context._autonomyGates ? { _autonomyGates: context._autonomyGates } : {}),
+            // The PR's run in flight this run waits for (#435 Phase 6, slice
+            // 2f): admission holds it until the PR is free, and the queue TTL
+            // never drops it.
+            ...(queuedBehind ? { queuedBehind } : {}),
             // Started from a chat message: the bridge posts the dispatcher's
             // closing line when the run finishes (see `DurableBridge.finish`).
             ...(context._triggerType === "chat" ? { replyOnFinish: true } : {}),

@@ -37,6 +37,7 @@ import { transportFor, type TransportDeps } from "../notify/transport-for.js";
 import { durableRunSubject } from "./durable/notify.js";
 import { PREDATES_DURABLE_ERROR } from "./durable/retire-yaml-runs.js";
 import { logger } from "../logging/logger.js";
+import { isPrScoped, prScopedWorkflows } from "./pr-scope.js";
 export { nextNotBefore } from "./usage-wait.js";
 
 const log = logger("admission");
@@ -128,10 +129,7 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
     for (;;) {
       if ((await db.runs.countRunning()) >= cap) break;
       const queued = await db.runs.listQueued();
-      // A run waiting out a usage-limit reset (#497 `notBefore`) stays queued
-      // without blocking the runs behind it. ISO strings compare in time order.
-      const nowIso = new Date().toISOString();
-      const next = queued.find((r) => !r.notBefore || r.notBefore <= nowIso);
+      const next = await nextAdmissible(db, queued);
       if (!next) break;
       const changes = await db.runs.admitRun(next.id);
       if (changes !== 1) {
@@ -183,6 +181,45 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
   return { admitNext, sweep, start, stop };
 }
 
+/**
+ * The PR a queued run would hold the run lock on, or null when it is not
+ * PR-scoped (`policy.prScoped`): one PR-scoped run per PR at a time.
+ */
+function prLockKey(run: WorkflowRun): string | null {
+  return isPrScoped(run.workflowName) && run.triggerId ? run.triggerId : null;
+}
+
+/**
+ * The first queued run admission may promote now, in queue order.
+ *
+ * A run waiting out a usage-limit reset (#497 `notBefore`) stays queued
+ * without blocking the runs behind it — unless they are on the same PR.
+ *
+ * The PR run lock's admission half (#435 Phase 6, slice 2f): a PR-scoped run
+ * is admitted only when no PR-scoped run on its PR is running or paused, and
+ * only the FIRST queued PR-scoped run on a PR is a candidate (a later one waits
+ * its turn behind it, whatever holds the earlier one back). The dispatch gate
+ * lets a second workflow's run on a busy PR through to the queue instead of
+ * dropping it (`queuedBehind`), and several workflows matching one event are
+ * created together; this is what keeps them from ever running at once.
+ */
+async function nextAdmissible(db: StateDb, queued: readonly WorkflowRun[]): Promise<WorkflowRun | undefined> {
+  // ISO strings compare in time order.
+  const nowIso = new Date().toISOString();
+  const prTurnTaken = new Set<string>();
+  for (const run of queued) {
+    const pr = prLockKey(run);
+    if (pr) {
+      if (prTurnTaken.has(pr)) continue;
+      prTurnTaken.add(pr);
+    }
+    if (run.notBefore && run.notBefore > nowIso) continue;
+    if (pr && (await db.runs.startedForTrigger([...prScopedWorkflows()], pr))) continue;
+    return run;
+  }
+  return undefined;
+}
+
 /** Fire-and-forget: hand a newly admitted run to its engine. */
 function dispatchAdmitted(db: StateDb, run: WorkflowRun, durable?: AdmissionDeps["durable"]): void {
   if (run.engine == null) {
@@ -218,6 +255,13 @@ async function expireStaleRuns(
     // a durable capacity park — #435). Dropping it would discard that work, so
     // it waits as long as it takes.
     if ((run.admitPriority ?? 0) > 0) continue;
+    // A run waiting for its PR's run in flight (#435 Phase 6, slice 2f) is not
+    // waiting for capacity: it runs when that run finishes, however long it
+    // takes, so the PR loses nothing. Marked at dispatch (`queuedBehind`), or
+    // found blocked now (several workflows created on one event).
+    if ((run.context as { queuedBehind?: unknown } | undefined)?.queuedBehind) continue;
+    const pr = prLockKey(run);
+    if (pr && (await db.runs.startedForTrigger([...prScopedWorkflows()], pr))) continue;
     // The enqueue clock, not the run's start — split in #519 so a requeue no
     // longer rewrites `startedAt`. Falls back to `startedAt` for rows predating
     // `enqueuedAt`, which is exactly the pre-split behaviour. A run that may

@@ -876,6 +876,15 @@ one free slot. An admitted row goes to the durable branch
 re-admission delivers the wake it is owed. A paused or parked run holds no
 slot.
 
+**One PR-scoped run per PR** (#435 Phase 6, slice 2f — the PR run lock's
+admission half, `spec/05-router.md` → "The PR-scoped dispatch gate"). Among
+the queued rows of `policy.prScoped` workflows on one trigger (`owner/repo#N`),
+only the first in queue order is a candidate, and only while no PR-scoped row
+on that trigger is `running` or `paused` (`startedForTrigger`). A paused run
+holds no slot but still holds its PR. Other work is admitted past a held
+row. The TTL below skips a row held this way (marked `queuedBehind` at
+dispatch, or blocked now), so a run waiting for its PR is never dropped.
+
 Two promotion paths:
 
 1. **Event-driven** — `admitNext()` runs whenever a run finishes, parks or is

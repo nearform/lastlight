@@ -917,6 +917,31 @@ export class WorkflowRunStore {
   }
 
   /**
+   * A run among `workflowNames` for this trigger that has been ADMITTED and not
+   * finished — `running`, or `paused` at a gate — or null. Admission's half of
+   * the PR run lock (#435 Phase 6, slice 2f): while one exists, no queued
+   * PR-scoped run on the same PR is admitted. Unlike {@link activeForTrigger}
+   * it ignores `queued` rows, which are the waiters, not the holder.
+   */
+  async startedForTrigger(workflowNames: string[], triggerId: string): Promise<WorkflowRun | null> {
+    const { workflowRuns } = this.t;
+    if (workflowNames.length === 0) return null;
+    const [row] = await this.client
+      .select()
+      .from(workflowRuns)
+      .where(
+        and(
+          eq(workflowRuns.triggerId, triggerId),
+          inArray(workflowRuns.workflowName, workflowNames),
+          inArray(workflowRuns.status, ["running", "paused"]),
+        ),
+      )
+      .orderBy(asc(workflowRuns.startedAt))
+      .limit(1);
+    return row ? this.deserialize(row) : null;
+  }
+
+  /**
    * The most recent SUCCEEDED run of EACH of `workflowNames` for this trigger,
    * keyed by workflow name. Absent keys mean "never succeeded here".
    *

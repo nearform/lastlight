@@ -63,6 +63,9 @@ function mockDb(over: Record<string, any> = {}) {
     // workflow-run-store — the escalation record a terminal skip writes
     createRun: vi.fn(),
     finishRun: vi.fn(),
+    // workflow-run-store — the queue a run waits in behind the PR lock (2f)
+    listQueued: vi.fn().mockResolvedValue([]),
+    expireQueued: vi.fn().mockResolvedValue(1),
     // approval-store
     respond: vi.fn(),
     getPendingByTrigger: vi.fn(),
@@ -93,6 +96,8 @@ function mockDb(over: Record<string, any> = {}) {
       latestSucceededForTriggers: m.latestSucceededForTriggers,
       createRun: m.createRun,
       finishRun: m.finishRun,
+      listQueued: m.listQueued,
+      expireQueued: m.expireQueued,
     },
     approvals: {
       respond: m.respond,
@@ -1056,15 +1061,39 @@ describe('dispatch — the PR-scoped run lock', () => {
     expect(deps.dispatchWorkflow).not.toHaveBeenCalled();
   });
 
-  it('does not override the lock for an explicit @bot request — it replies instead', async () => {
-    // The lock is not policy but a physical constraint (one workspace, one
-    // branch, one agent), so `explicitRequest` — which DOES override the label
-    // guard, the mode, the draft filter and the per-SHA dedup — cannot buy past
-    // it. `resolveReviewTrigger` used to answer `dispatch` here; only the
-    // dispatcher's own inline guard stopped it, and that guard is gone.
+  it('queues an explicit @bot request for other work behind the run in flight, and says so (#435 Phase 6, 2f)', async () => {
+    // The lock is a physical constraint (one workspace, one branch, one agent),
+    // so `explicitRequest` cannot buy past it — but a review asked for while a
+    // FIX runs is different work, so it waits for the PR instead of being lost.
     const envelope = makeEnvelope({ type: 'comment.created', prNumber: 190, body: '@last-light review' });
     const db = mockDb({
       activeForTrigger: vi.fn().mockReturnValue({ id: 'run-7', workflowName: 'pr-fix' }),
+    });
+    const deps = makeDeps(
+      {
+        action: 'handler',
+        handler: 'pr-review',
+        context: { repo: 'cliftonc/lastlight', prNumber: 190 },
+      },
+      { db: db as any, github: prGithubStub() },
+    );
+
+    const outcome = await dispatch(envelope, deps);
+
+    expect(outcome).toEqual({ kind: 'dispatched', workflow: 'pr-review' });
+    expect(deps.dispatchWorkflow).toHaveBeenCalledWith(
+      'pr-review',
+      expect.objectContaining({ _queuedBehind: { workflow: 'pr-fix', runId: 'run-7' } }),
+    );
+    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/already working on this PR.*queued `pr-review`/i));
+  });
+
+  it('does not override the lock for an explicit @bot request for the SAME work — it replies instead', async () => {
+    // A review asked for while a review of this very head is mid-flight is a
+    // duplicate of the work in flight: dropped, with the reply.
+    const envelope = makeEnvelope({ type: 'comment.created', prNumber: 190, body: '@last-light review' });
+    const db = mockDb({
+      activeForTrigger: vi.fn().mockReturnValue({ id: 'run-7', workflowName: 'pr-review', context: { headSha: 'sha-current' } }),
     });
     const deps = makeDeps(
       {
@@ -1392,6 +1421,94 @@ describe('applyPrDispatchGate — the cron / api route crosses the same gate', (
 
     expect(d.decision).toBe('skip');
     expect(d.reason).toMatch(/^run-in-flight: dependabot-ci-fix run-99/);
+  });
+
+  describe('a lock loss for DIFFERENT work waits instead (#435 Phase 6, slice 2f)', () => {
+    const reviewArgs = (state: PrState) => ({
+      workflowName: 'pr-review',
+      state,
+      policy: policy(),
+      route: 'checks-settled' as const,
+      explicitRequest: true,
+      logPrefix: '[event]',
+    });
+    const fixHolder = { workflow: 'pr-fix', runId: 'run-fix', headSha: 'abcdef1234567890' };
+
+    it('queues a review behind a fix in flight', async () => {
+      const db = mockDb();
+      const d = await applyPrDispatchGate(reviewArgs(prState({ checksState: 'passing', runInFlight: fixHolder })), {
+        db: db as any,
+        github: prGithubStub(),
+      });
+      expect(d.decision).toBe('run');
+      expect(d.queuedBehind).toEqual({ workflow: 'pr-fix', runId: 'run-fix' });
+      expect(d.reason).toMatch(/^queued-behind: pr-fix run-fix/);
+    });
+
+    it('drops it when the same work already waits at this head', async () => {
+      const db = mockDb({
+        listQueued: vi.fn().mockResolvedValue([
+          { id: 'run-waiting', workflowName: 'pr-review', triggerId: 'cliftonc/lastlight#190', context: { headSha: 'abcdef1234567890' } },
+        ]),
+      });
+      const d = await applyPrDispatchGate(reviewArgs(prState({ checksState: 'passing', runInFlight: fixHolder })), {
+        db: db as any,
+        github: prGithubStub(),
+      });
+      expect(d.decision).toBe('skip');
+      expect(d.runInFlight?.runId).toBe('run-fix');
+      expect(d.reason).toMatch(/^queued-duplicate: pr-review run-waiting/);
+      expect(db.runs.expireQueued).not.toHaveBeenCalled();
+    });
+
+    it('replaces a waiter for an older head', async () => {
+      const db = mockDb({
+        listQueued: vi.fn().mockResolvedValue([
+          { id: 'run-stale', workflowName: 'pr-review', triggerId: 'cliftonc/lastlight#190', context: { headSha: '0ld0ld0' } },
+        ]),
+      });
+      const d = await applyPrDispatchGate(reviewArgs(prState({ checksState: 'passing', runInFlight: fixHolder })), {
+        db: db as any,
+        github: prGithubStub(),
+      });
+      expect(d.decision).toBe('run');
+      expect(d.queuedBehind?.runId).toBe('run-fix');
+      expect(db.runs.expireQueued).toHaveBeenCalledWith('run-stale', expect.stringMatching(/superseded/));
+    });
+
+    it('keeps the drop for the SAME kind of work: the fix family is one kind', async () => {
+      const db = mockDb();
+      const d = await applyPrDispatchGate(
+        {
+          workflowName: 'dependabot-ci-fix',
+          state: prState({ runInFlight: { workflow: 'pr-fix', runId: 'run-fix' } }),
+          policy: policy(),
+          route: 'attention',
+          logPrefix: '[dispatch]',
+        },
+        { db: db as any, github: prGithubStub() },
+      );
+      expect(d.decision).toBe('skip');
+      expect(d.queuedBehind).toBeUndefined();
+      expect(db.runs.listQueued).not.toHaveBeenCalled();
+    });
+
+    it('keeps the drop when the run would not run on a free PR either', async () => {
+      // A review of a head already reviewed: the disposition skips it without
+      // the lock, so there is nothing to wait for.
+      const db = mockDb();
+      const d = await applyPrDispatchGate(
+        {
+          ...reviewArgs(
+            prState({ checksState: 'passing', runInFlight: fixHolder, botReviewAtHead: { state: 'COMMENTED' } as any }),
+          ),
+          explicitRequest: false,
+        },
+        { db: db as any, github: prGithubStub() },
+      );
+      expect(d.decision).toBe('skip');
+      expect(d.queuedBehind).toBeUndefined();
+    });
   });
 
   it('still escalates a genuinely terminal skip on this route — the crons reach most exhausted PRs', async () => {

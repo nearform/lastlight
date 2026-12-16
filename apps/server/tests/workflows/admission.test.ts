@@ -10,6 +10,7 @@ import type { StateDb } from "#src/state/db.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import { run as runSql } from "#src/state/dialect.js";
 import { PREDATES_DURABLE_ERROR } from "#src/workflows/durable/retire-yaml-runs.js";
+import { fixtureWorkflow, installCatalog, resetWorkflowCatalogForTest } from "./support/catalog.js";
 
 /** The durable engine's admission branch: every admitted durable row lands here. */
 const mockDispatch = vi.fn(async (_run: { id: string }) => {});
@@ -619,5 +620,84 @@ describe("createAdmissionController — a run that predates the durable engine",
     expect(run.status).toBe("failed");
     expect(run.context?.error).toBe(PREDATES_DURABLE_ERROR);
     expect(mockDispatch).not.toHaveBeenCalled();
+  });
+});
+
+describe("createAdmissionController — the PR run lock (#435 Phase 6, slice 2f)", () => {
+  let db: StateDb;
+  const PR = "acme/widgets#7";
+
+  beforeEach(async () => {
+    db = await makeDb();
+    mockDispatch.mockClear();
+    installCatalog([
+      fixtureWorkflow({ name: "pr-alpha", policy: { prScoped: true } }),
+      fixtureWorkflow({ name: "pr-beta", policy: { prScoped: true } }),
+      fixtureWorkflow({ name: "plain" }),
+    ]);
+  });
+
+  afterEach(() => {
+    resetWorkflowCatalogForTest();
+    vi.clearAllMocks();
+  });
+
+  const controller = () =>
+    createAdmissionController({ db, ...admissionDeps(), maxWorkflows: 4, maxQueueWaitMs: 1_800_000 });
+
+  async function row(id: string, workflowName: string, status: "queued" | "running" | "paused", triggerId = PR, ageMs = 0) {
+    await db.runs.createRun({
+      id,
+      workflowName,
+      triggerId,
+      currentPhase: status === "queued" ? "queued" : "work",
+      status,
+      startedAt: new Date(Date.now() - ageMs).toISOString(),
+      engine: "durable",
+    });
+  }
+
+  it("admits only the first of two PR-scoped runs queued on one PR", async () => {
+    await row("run-a", "pr-alpha", "queued", PR, 2_000);
+    await row("run-b", "pr-beta", "queued", PR, 1_000);
+
+    await controller().admitNext();
+
+    expect((await db.runs.getRun("run-a"))!.status).toBe("running");
+    expect((await db.runs.getRun("run-b"))!.status).toBe("queued");
+  });
+
+  it("holds a PR-scoped run while another is PAUSED on its PR, and admits other work past it", async () => {
+    await row("run-a", "pr-alpha", "paused");
+    await row("run-b", "pr-beta", "queued", PR, 2_000);
+    await row("run-other-pr", "pr-beta", "queued", "acme/widgets#8", 1_000);
+    await row("run-plain", "plain", "queued", PR);
+
+    await controller().admitNext();
+
+    expect((await db.runs.getRun("run-b"))!.status).toBe("queued");
+    expect((await db.runs.getRun("run-other-pr"))!.status).toBe("running");
+    // Not PR-scoped: outside the lock.
+    expect((await db.runs.getRun("run-plain"))!.status).toBe("running");
+  });
+
+  it("admits the waiter once the PR's run has finished", async () => {
+    await row("run-a", "pr-alpha", "running");
+    await row("run-b", "pr-beta", "queued");
+    await controller().admitNext();
+    expect((await db.runs.getRun("run-b"))!.status).toBe("queued");
+
+    await db.runs.finishRun("run-a", "succeeded");
+    await controller().admitNext();
+    expect((await db.runs.getRun("run-b"))!.status).toBe("running");
+  });
+
+  it("sweep: never expires a run waiting for its PR, however long it has waited", async () => {
+    await row("run-a", "pr-alpha", "paused");
+    await row("run-b", "pr-beta", "queued", PR, 3_600_000);
+
+    await controller().sweep();
+
+    expect((await db.runs.getRun("run-b"))!.status).toBe("queued");
   });
 });

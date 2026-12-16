@@ -16,7 +16,7 @@ harness) lives in `packages/workflow-engine/src/durable/`; see
 | File | Role |
 |---|---|
 | `loader.ts` | Re-export of `lastlight-shared/workflow-loader`: layered prompts, scripts, skills, agent-context and crons. Reads no workflow YAML; an overlay `workflows/*.yaml` fails the boot (#435 Phase 3, slice 4c). |
-| `admission.ts` | The workflow cap: admits `queued` rows (durable branch: `durable.dispatch`), expires a row queued past `maxQueueWaitMs` (its notice through `transportFor`), and fails an engine-less (pre-durable) queued row with `PREDATES_DURABLE_ERROR`. |
+| `admission.ts` | The workflow cap: admits `queued` rows (durable branch: `durable.dispatch`), one PR-scoped run per PR at a time (the first queued, and only while none on the PR is running or paused: the PR run lock's admission half, #435 Phase 6 slice 2f, whose waiters the TTL never expires), expires a row queued past `maxQueueWaitMs` (its notice through `transportFor`), and fails an engine-less (pre-durable) queued row with `PREDATES_DURABLE_ERROR`. |
 | `boot-recovery.ts` | Boot requeue of `queued` rows left by the last process (after `retireYamlRuns`). |
 | `live-runs.ts` | In-process registry of live runs (`isRunLive`, `waitForRunToStop`), read by the supersede wait and the prePopulate guard. `DurableRuntime` registers a run for each execution and for each step body until it settles (a cancelled step's body can outlive the execution the engine ended). |
 | `handlers/` | What the durable pr-review effects run: `post-review.ts` (`reviewPoster`, `publishReviewPost`), `survey-units.ts` (`surveyUnitsBody`), `fanout.ts` (the site-review lane helpers: `BACKEND_MAX_CONCURRENT`, `branchContextAppendix`, `gateRetrySection`, `isProviderError`). No phase-type handlers remain. |
@@ -229,7 +229,8 @@ sandbox sweep (`src/cron/sandbox-sweep.ts`).
 
 PR concurrency is the **PR-scoped run lock**: `runInFlight` on the snapshot the
 dispatch gate resolves (`src/engine/pr-state.ts`; one live run across the
-`policy.prScoped` workflows, `paused` included). The old
+`policy.prScoped` workflows, `paused` included). A different kind of work
+waits in admission instead of being dropped (`queuedBehind`, slice 2f). The old
 `db.executions.isRunning(skill, triggerId)` guard never matched a row; it
 survives only for non-PR workflows (`dispatcher.ts`).
 
