@@ -50,6 +50,7 @@ export const FAILURE_NOTE = "I couldn't put together a reply — see the logs fo
 export async function run(ctx: WorkflowContext<TicketCommentOptions>, opts: TicketCommentOptions = ctx.options): Promise<WorkflowOutcome> {
   const respond = await ctx.agent("respond", {
     skills: ["issue-comment"],
+    context: ["owner", "repo", "jira", "contextSnapshot"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
     access: "read",

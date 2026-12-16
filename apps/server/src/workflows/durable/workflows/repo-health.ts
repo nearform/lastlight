@@ -37,6 +37,7 @@ export function configLayer(cfg: DurableConfigView): Partial<RepoHealthOptions> 
 export async function run(ctx: WorkflowContext<RepoHealthOptions>, opts: RepoHealthOptions = ctx.options): Promise<WorkflowOutcome> {
   const report = await ctx.agent("report", {
     skills: ["repo-health"],
+    context: ["owner", "repo"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
     access: "read",

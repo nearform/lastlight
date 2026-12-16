@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/issue-triage.ts",
       "span": {
         "file": "src/workflows/durable/workflows/issue-triage.ts",
-        "line": 86,
+        "line": 87,
         "column": 27,
-        "endLine": 116,
+        "endLine": 117,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "issue-triage",
             "span": {
               "file": "src/workflows/durable/workflows/issue-triage.ts",
-              "line": 115,
+              "line": 116,
               "column": 8,
-              "endLine": 115,
+              "endLine": 116,
               "endColumn": 25
             }
           },
@@ -43,7 +43,7 @@
               "file": "src/workflows/durable/workflows/issue-triage.ts",
               "line": 70,
               "column": 24,
-              "endLine": 76,
+              "endLine": 77,
               "endColumn": 5
             },
             "subgraph": "s1"
@@ -54,9 +54,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/issue-triage.ts",
-              "line": 77,
+              "line": 78,
               "column": 7,
-              "endLine": 77,
+              "endLine": 78,
               "endColumn": 22
             },
             "subgraph": "s1"
@@ -67,9 +67,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/issue-triage.ts",
-              "line": 78,
+              "line": 79,
               "column": 7,
-              "endLine": 78,
+              "endLine": 79,
               "endColumn": 20
             },
             "subgraph": "s1"
@@ -80,9 +80,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/issue-triage.ts",
-              "line": 115,
+              "line": 116,
               "column": 17,
-              "endLine": 115,
+              "endLine": 116,
               "endColumn": 25
             }
           }
@@ -130,16 +130,16 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/issue-triage.ts",
-              "line": 115,
+              "line": 116,
               "column": 17,
-              "endLine": 115,
+              "endLine": 116,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/issue-triage.ts",
               "line": 69,
               "column": 1,
-              "endLine": 84,
+              "endLine": 85,
               "endColumn": 2
             }
           }
