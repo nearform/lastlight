@@ -1023,11 +1023,11 @@ export function buildContextSnapshot(req: {
     `Requested by: ${req.sender}`,
     `Branch: ${req.branch}`,
     combinedContext
-      ? jira
-        ? `Ticket and its latest comments:\n${wrapUntrusted(combinedContext, { source: "jira-ticket" })}`
-        : `Issue body and full thread:\n${wrapUntrusted(combinedContext, { source: "github-issue-thread" })}`
+      ? `Issue body and full thread:\n${wrapUntrusted(combinedContext, { source: "github-issue-thread" })}`
       : req.issueBody
-      ? `${jira ? "Ticket" : "Issue body"}:\n${wrapUntrusted(req.issueBody, { source: jira ? "jira-ticket" : "github-issue-body" })}`
+      ? jira
+        ? `Ticket and its latest comments:\n${wrapUntrusted(req.issueBody, { source: "jira-ticket" })}`
+        : `Issue body:\n${wrapUntrusted(req.issueBody, { source: "github-issue-body" })}`
       : "",
   ]
     .filter(Boolean)

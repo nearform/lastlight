@@ -82,7 +82,6 @@ import {
   buildContextSnapshot,
   effectiveRunApproval,
   enrichIssueThread,
-  enrichJiraTicket,
   gateIssueDispatch,
   resolveIssueCheckout,
 } from "./engine/issue-dispatch.js";
@@ -884,21 +883,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       };
       // The issue thread, for a port that declares it (`build`, `pr-fix`,
       // `explore`): after the checkout's reads, in the YAML path's order. A
-      // Jira run's is its ticket and latest comments.
-      const jiraCommentId = (context.jira as { commentId?: unknown } | undefined)?.commentId;
-      const combinedContext = !durableDef.policy.enrichIssueThread
-        ? undefined
-        : ticket
-          ? await enrichJiraTicket(
-              jiraClient,
-              {
-                ticket,
-                repo: `${owner}/${repo}`,
-                ...(typeof jiraCommentId === "string" ? { excludeCommentId: jiraCommentId } : {}),
-              },
-              { log },
-            )
-          : await enrichIssueThread(github, { owner, repo, issueNumber }, { log });
+      // Jira run has none to fetch: the connector reads the ticket and its
+      // latest comments for every event, and the router passes that read as
+      // the run's `body`, so the ticket is already its `issueBody`.
+      const combinedContext = durableDef.policy.enrichIssueThread
+        ? await enrichIssueThread(github, { owner, repo, issueNumber }, { log })
+        : undefined;
       const rawBody = typeof context.body === "string" ? context.body : typeof context.issueBody === "string" ? context.issueBody : "";
       const sender = typeof context.sender === "string" ? context.sender : "unknown";
       // `{{contextSnapshot}}`, as `runSimpleWorkflow` builds it (shared code).
@@ -946,11 +936,6 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               sender,
               contextSnapshot,
               ...(combinedContext ? { combinedContext } : {}),
-              // A Jira run's ticket, as read and screened above, for a prompt
-              // that renders its source material itself (`explore-read.md`):
-              // set only when the ticket was read, so a failed read falls back
-              // to `issueBody` (the router's copy), and never on GitHub.
-              ...(ticket && combinedContext ? { ticketContext: combinedContext } : {}),
               ...(Array.isArray(context.labels) ? { issueLabels: context.labels } : {}),
               // As the YAML ctx's `commentBody: request.commentBody || ""`.
               commentBody: typeof context.commentBody === "string" ? context.commentBody : "",

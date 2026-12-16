@@ -39,8 +39,6 @@ import type { StateDb } from "../state/db.js";
 import { applyBuildDispatchGate, type BuildGateResult } from "./build-gate.js";
 import type { GitHubClient } from "./github/github.js";
 import { flagPrefix, screenForInjection } from "./screen/screen.js";
-import type { JiraClient } from "./jira/client.js";
-import { readJiraTicket } from "./jira/ticket-context.js";
 
 const dispatchLog = logger("dispatch");
 
@@ -193,36 +191,6 @@ export async function enrichIssueThread(
     return combinedContext;
   } catch (err: unknown) {
     log.warn("Failed to fetch/screen issue context", { err });
-    return undefined;
-  }
-}
-
-/**
- * {@link enrichIssueThread} for a Jira ticket (#501 §6): the ticket text and
- * its latest comments, read as the router reads them (`readJiraTicket`), then
- * screened in one call. The triggering comment stays out: it is the run's
- * `commentBody`. Undefined when the ticket couldn't be read (non-fatal: the run
- * keeps the dispatch's body).
- */
-export async function enrichJiraTicket(
-  client: Pick<JiraClient, "getIssue" | "getRecentComments" | "myself"> | null,
-  req: { ticket: { site: string; key: string }; repo: string; excludeCommentId?: string },
-  deps: { log?: LoggerPort; screen?: (text: string) => Promise<{ flagged: boolean; reason?: string }> } = {},
-): Promise<string | undefined> {
-  const log = deps.log ?? dispatchLog;
-  const screen = deps.screen ?? ((text: string) => screenForInjection(text));
-  if (!client) return undefined;
-  const read = await readJiraTicket(client, req.ticket, req.repo, { excludeCommentId: req.excludeCommentId, log });
-  if (!read.read) return undefined;
-  try {
-    const verdict = await screen(read.body);
-    if (verdict.flagged) {
-      log.warn("Screener flagged the Jira ticket context", { key: req.ticket.key, reason: verdict.reason || "no reason" });
-      return `${flagPrefix(verdict.reason)}${read.body}`;
-    }
-    return read.body;
-  } catch (err: unknown) {
-    log.warn("Failed to screen the Jira ticket context", { key: req.ticket.key, err });
     return undefined;
   }
 }

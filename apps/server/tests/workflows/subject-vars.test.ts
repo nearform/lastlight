@@ -100,16 +100,11 @@ describe("the build prompts with each subject", () => {
   });
 });
 
-describe("explore-read.md with a Jira ticket's context", () => {
-  it("renders the ticket a Jira run read, and nothing new for a GitHub run", () => {
+describe("explore-read.md for a Jira run", () => {
+  it("renders the ticket, which reaches it as issueBody (the router's read), and asks for no GitHub fetch", () => {
     const ticket = "Jira ticket KAN-7: Add dark mode\nhttps://acme.atlassian.net/browse/KAN-7";
-    const jira = renderTemplate(prompt("explore-read.md"), { issueNumber: 0, issueTitle: "Add dark mode", ticketContext: ticket });
-    expect(jira).toContain("**Jira ticket**");
+    const jira = renderTemplate(prompt("explore-read.md"), { issueNumber: 0, issueTitle: "Add dark mode", issueBody: ticket });
     expect(jira).toContain(ticket);
     expect(jira).not.toContain("Fetch issue #");
-
-    const github = renderTemplate(prompt("explore-read.md"), { issueNumber: 42, issueTitle: "Add dark mode", issueBody: "" });
-    expect(github).not.toContain("Jira ticket");
-    expect(github).toContain("Fetch issue #42");
   });
 });
