@@ -111,7 +111,7 @@ import {
 import { loadOverlayWorkflows, type OverlayWorkflow } from "./workflows/overlay/load.js";
 import { checkOverlayVersions } from "./workflows/overlay/versions.js";
 import { validateWorkflowOptionBlocks } from "./workflows/workflow-options.js";
-import { missingGraphs, type DurableGraphSource } from "./workflows/durable/graph-catalog.js";
+import { missingGraphs, overlayGraphs, staleOverlayGraphs, type DurableGraphSource, type OverlayGraphs } from "./workflows/durable/graph-catalog.js";
 import { reviewLedgerContext } from "./engine/pr-decisions.js";
 import { durableTaskId } from "./workflows/durable/git-access.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
@@ -1402,12 +1402,24 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         publicUrl: config.publicUrl,
       });
   // A registered workflow with no committed graph still runs; the dashboard
-  // shows an empty state for it. Say so once at boot rather than crash.
-  for (const missing of missingGraphs(durable.runtime.definitions())) {
+  // shows an empty state for it. Say so once at boot rather than crash. An
+  // overlay workflow's graph is not committed but extracted on deploy
+  // (`lastlight workflow graph`, run by `server update`); without a current one
+  // the dashboard shows its step list, which is fine, so that is debug only.
+  const overlayNames = new Set(overlayLoaded.map((w) => w.definition.name));
+  for (const missing of missingGraphs(durable.runtime.definitions().filter((d) => !overlayNames.has(d.name)))) {
     logger("durable").warn("registered workflow has no committed graph", {
       workflow: missing.name,
       version: missing.version,
       hint: "run `pnpm --filter lastlight-core graphs` and commit workflow-graphs/",
+    });
+  }
+  const overlayGraphSource = config.overlayDir && overlayLoaded.length ? overlayGraphs(config.overlayDir, overlayLoaded) : undefined;
+  for (const stale of overlayGraphSource ? staleOverlayGraphs(overlayGraphSource) : []) {
+    logger("durable").debug("overlay workflow has no graph matching its source; the dashboard shows its step list", {
+      workflow: stale.name,
+      version: stale.version,
+      hint: "`lastlight server update` extracts it, or run `lastlight workflow graph` in the overlay",
     });
   }
 
@@ -1433,7 +1445,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     mountAdmin(app, db, {
       jiraHealth: jiraHealth ?? undefined,
       ...(durable ? { durable: durable.responder } : {}),
-      ...(durable ? { durableGraphs: durableGraphSource(durable) } : {}),
+      ...(durable ? { durableGraphs: durableGraphSource(durable, overlayGraphSource) } : {}),
       cronScheduler: cron,
       triggerCron: cronRunner,
       // "Run now" for a host-side cron. Resolved against the SAME registry the
@@ -1923,9 +1935,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
  * the operator config resolves them today (no repo layer, no trigger context:
  * what a plain dispatch would freeze).
  */
-function durableGraphSource(durable: DurableBoot): DurableGraphSource {
+function durableGraphSource(durable: DurableBoot, overlay?: OverlayGraphs): DurableGraphSource {
   return {
     engine: durable.responder.engine,
+    ...(overlay ? { overlayGraphs: overlay } : {}),
     definitions: () => durable.runtime.definitions(),
     run: async (durableRunId) => {
       const snap = await durable.engine.snapshot(durableRunId);

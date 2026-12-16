@@ -179,6 +179,13 @@ RUN mkdir -p /opt/lastlight/bin \
  && ln -sf /opt/lastlight/bin/lastlight-facts /usr/local/bin/lastlight-facts
 
 COPY --from=build /app /app
+# `lastlight-workflows check /overlay` (#435 Phase 6): typechecks an overlay's
+# TypeScript workflows against THIS image's core + node_modules (core ships
+# `typescript` and `@types/node` as runtime deps for it, ~33 MB). On PATH so
+# `lastlight server update` and an overlay's validate.yml can run it with
+# `docker run --rm --entrypoint lastlight-workflows -v <overlay>:/overlay:ro <image> check /overlay`.
+RUN chmod +x /app/dist/workflows/overlay/check-cli.js \
+ && ln -sf /app/dist/workflows/overlay/check-cli.js /usr/local/bin/lastlight-workflows
 # pnpm deploy packs per the `files` field — restore what it omits (do NOT
 # widen `files`: the npm tarball file list is a fence).
 COPY --from=build /repo/apps/server/dashboard/dist /app/dashboard/dist

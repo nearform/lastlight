@@ -17,6 +17,7 @@ export * from "./providers.js";
 export * from "./oauth.js";
 export * from "./overlay-bootstrap.js";
 export * from "./overlay-assets.js";
+export * from "./overlay-workflow-files.js";
 export * from "./core-pin.js";
 export * from "./workflow-loader.js";
 export * from "./cron-schema.js";

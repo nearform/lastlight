@@ -131,6 +131,11 @@ core-pin.ts           readCorePin() — resolve the overlay's `deploy.version` c
                       pin (a git tag/ref). Read host-side by the CLI's server
                       lifecycle and in-container for the drift banner.
 overlay-assets.ts     Enumerate overlay vs core asset overrides/additions.
+overlay-workflow-files.ts  Overlay TypeScript workflows (#435 Phase 6): which
+                      files are workflows (`overlayWorkflowFiles`) and each
+                      one's source hash (`overlaySourceHash`: the file plus its
+                      relative-import closure). Here so core's boot loader and
+                      the CLI's `lastlight workflow graph` compute the same hash.
 overlay-bootstrap.ts  Overlay-repo scaffolding (detectGh, scaffoldOverlayFiles,
                       bootstrapOverlayRepo) used by `lastlight server setup`.
 workflow-loader.ts    Layer-aware asset loading (overlay wins by logical name;

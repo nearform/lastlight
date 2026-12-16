@@ -16,13 +16,14 @@
  * workflow that imports it (`versions.ts` enforces the version bump).
  */
 
-import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { DurableConfigView } from "../durable/workflows/config-view.js";
+import { overlaySourceHash, overlayWorkflowFiles } from "lastlight-shared/overlay-workflow-files";
 import { registerOverlayRoot } from "./hooks.js";
+
+export { overlaySourceHash, overlayWorkflowFiles };
 
 /** One loaded overlay workflow. */
 export interface OverlayWorkflow {
@@ -46,49 +47,6 @@ export class OverlayWorkflowError extends Error {
   }
 }
 
-/** `<overlay>/workflows/*.ts`, sorted, `.d.ts` excluded. */
-export function overlayWorkflowFiles(overlayDir: string): string[] {
-  const dir = join(resolve(overlayDir), "workflows");
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.isFile() && e.name.endsWith(".ts") && !e.name.endsWith(".d.ts"))
-    .map((e) => join(dir, e.name))
-    .sort();
-}
-
-const RELATIVE_IMPORT =
-  /(?:\bimport\s*(?:type\s+)?(?:[^'"()]*?\bfrom\s*)?|\bexport\s+(?:type\s+)?[^'"()]*?\bfrom\s*|\bimport\s*\(\s*)["'](\.{1,2}\/[^"']+)["']/g;
-
-function resolveRelative(from: string, specifier: string): string | undefined {
-  const target = resolve(dirname(from), specifier);
-  const candidates = specifier.endsWith(".js")
-    ? [target, `${target.slice(0, -3)}.ts`]
-    : [target, `${target}.ts`, join(target, "index.ts")];
-  return candidates.find((c) => existsSync(c) && statSync(c).isFile());
-}
-
-/** sha256 over `file` and every file reachable from it by a relative import. */
-export function overlaySourceHash(file: string): string {
-  const seen = new Set<string>();
-  const queue = [resolve(file)];
-  while (queue.length) {
-    const next = queue.pop()!;
-    if (seen.has(next)) continue;
-    seen.add(next);
-    const text = readFileSync(next, "utf8");
-    for (const m of text.matchAll(RELATIVE_IMPORT)) {
-      const dep = resolveRelative(next, m[1]!);
-      if (dep) queue.push(dep);
-    }
-  }
-  const root = dirname(resolve(file));
-  const hash = createHash("sha256");
-  for (const path of [...seen].sort()) {
-    hash.update(relative(root, path)).update("\0").update(readFileSync(path)).update("\0");
-  }
-  return hash.digest("hex");
-}
-
 function isDefinition(value: unknown): value is WorkflowDefinition {
   const d = value as Partial<WorkflowDefinition> | null;
   return (
@@ -105,6 +63,47 @@ function isDefinition(value: unknown): value is WorkflowDefinition {
 }
 
 /**
+ * Import one overlay workflow file. Throws an {@link OverlayWorkflowError}
+ * naming the file when it fails to import or does not export a usable
+ * definition named after it. The overlay root must already be registered
+ * ({@link registerOverlayRoot}).
+ */
+export async function loadOverlayWorkflowFile(file: string): Promise<OverlayWorkflow> {
+  let mod: Record<string, unknown>;
+  try {
+    mod = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
+  } catch (err) {
+    throw new OverlayWorkflowError(file, `could not be loaded: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const name = basename(file, ".ts");
+  if (!("definition" in mod)) {
+    throw new OverlayWorkflowError(file, "must export `definition` (`export const definition = defineWorkflow({ … })`)");
+  }
+  if (!isDefinition(mod.definition)) {
+    throw new OverlayWorkflowError(
+      file,
+      "`definition` is not a workflow definition: build it with `defineWorkflow` from `lastlight-workflow-engine/durable`",
+    );
+  }
+  if (mod.definition.name !== name) {
+    throw new OverlayWorkflowError(
+      file,
+      `defines workflow "${mod.definition.name}", but an overlay workflow file must be named after its workflow: ` +
+        `rename the file to ${mod.definition.name}.ts or the workflow to "${name}"`,
+    );
+  }
+  if (mod.configLayer !== undefined && typeof mod.configLayer !== "function") {
+    throw new OverlayWorkflowError(file, "`configLayer` must be a function `(cfg) => options`");
+  }
+  return {
+    definition: mod.definition,
+    ...(mod.configLayer ? { configLayer: mod.configLayer as OverlayWorkflow["configLayer"] } : {}),
+    file,
+    hash: overlaySourceHash(file),
+  };
+}
+
+/**
  * Import every overlay workflow under `<overlayDir>/workflows/`. Throws an
  * {@link OverlayWorkflowError} naming the file on the first one that fails to
  * import or does not export a usable definition.
@@ -114,39 +113,6 @@ export async function loadOverlayWorkflows(overlayDir: string): Promise<OverlayW
   if (!files.length) return [];
   registerOverlayRoot(overlayDir);
   const out: OverlayWorkflow[] = [];
-  for (const file of files) {
-    let mod: Record<string, unknown>;
-    try {
-      mod = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
-    } catch (err) {
-      throw new OverlayWorkflowError(file, `could not be loaded: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    const name = basename(file, ".ts");
-    if (!("definition" in mod)) {
-      throw new OverlayWorkflowError(file, "must export `definition` (`export const definition = defineWorkflow({ … })`)");
-    }
-    if (!isDefinition(mod.definition)) {
-      throw new OverlayWorkflowError(
-        file,
-        "`definition` is not a workflow definition: build it with `defineWorkflow` from `lastlight-workflow-engine/durable`",
-      );
-    }
-    if (mod.definition.name !== name) {
-      throw new OverlayWorkflowError(
-        file,
-        `defines workflow "${mod.definition.name}", but an overlay workflow file must be named after its workflow: ` +
-          `rename the file to ${mod.definition.name}.ts or the workflow to "${name}"`,
-      );
-    }
-    if (mod.configLayer !== undefined && typeof mod.configLayer !== "function") {
-      throw new OverlayWorkflowError(file, "`configLayer` must be a function `(cfg) => options`");
-    }
-    out.push({
-      definition: mod.definition,
-      ...(mod.configLayer ? { configLayer: mod.configLayer as OverlayWorkflow["configLayer"] } : {}),
-      file,
-      hash: overlaySourceHash(file),
-    });
-  }
+  for (const file of files) out.push(await loadOverlayWorkflowFile(file));
   return out;
 }

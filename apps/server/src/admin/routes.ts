@@ -14,7 +14,7 @@ import { PREDATES_DURABLE_ERROR } from "../workflows/durable/retire-yaml-runs.js
 import {
   graphAttempts,
   liveRunStatus,
-  readGraphDocument,
+  lookupGraph,
   summarizeDurableWorkflow,
   WORKFLOW_GRAPHS_DIR,
   type DurableGraphSource,
@@ -2111,7 +2111,7 @@ export function createAdminRoutes(
       return undefined;
     }) : undefined;
     const version = engineRun?.version ?? def?.version;
-    const graph = version ? readGraphDocument(run.workflowName, version, graphsDir, log) ?? null : null;
+    const graph = version ? lookupGraph(run.workflowName, version, graphLookup, log) ?? null : null;
     return c.json({
       engine,
       ...(version ? { version } : {}),
@@ -2307,13 +2307,16 @@ export function createAdminRoutes(
   // park points and whether a graph is committed for it. Without the durable
   // runtime wired there is nothing registered to list.
   const graphs = config.durableGraphs;
-  const graphsDir = graphs?.graphsDir ?? WORKFLOW_GRAPHS_DIR;
+  const graphLookup = {
+    graphsDir: graphs?.graphsDir ?? WORKFLOW_GRAPHS_DIR,
+    ...(graphs?.overlayGraphs ? { overlay: graphs.overlayGraphs } : {}),
+  };
   const durableDef = (name: string) => graphs?.definitions().find((d) => d.name === name);
   app.get("/workflows", async (c) => {
     if (graphs) {
       const overrides = await db.getAllWorkflowOverrides();
       const workflows = graphs.definitions().map((def) => {
-        const summary = summarizeDurableWorkflow(def, readGraphDocument(def.name, def.version, graphsDir, log));
+        const summary = summarizeDurableWorkflow(def, lookupGraph(def.name, def.version, graphLookup, log));
         let triggerKinds: ReturnType<typeof getWorkflowTriggerKinds> = [];
         try {
           triggerKinds = getWorkflowTriggerKinds(def.name);
@@ -2342,7 +2345,7 @@ export function createAdminRoutes(
     const name = c.req.param("name");
     const def = durableDef(name);
     if (!def) return c.json({ error: `unknown workflow: ${name}` }, 404);
-    const doc = readGraphDocument(def.name, def.version, graphsDir, log);
+    const doc = lookupGraph(def.name, def.version, graphLookup, log);
     if (!doc) return c.json({ error: `no graph committed for ${def.name}@${def.version}`, version: def.version }, 404);
     return c.json(doc);
   });
@@ -2354,7 +2357,7 @@ export function createAdminRoutes(
     const name = c.req.param("name");
     const def = durableDef(name);
     if (!def) return c.json({ error: `unknown workflow: ${name}` }, 404);
-    const summary = summarizeDurableWorkflow(def, readGraphDocument(def.name, def.version, graphsDir, log));
+    const summary = summarizeDurableWorkflow(def, lookupGraph(def.name, def.version, graphLookup, log));
     let triggers: ReturnType<typeof getWorkflowTriggers> = [];
     try {
       triggers = getWorkflowTriggers(name);
