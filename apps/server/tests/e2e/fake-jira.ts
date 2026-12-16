@@ -1,7 +1,9 @@
 /**
  * A loopback Jira Cloud REST v3 — only the endpoints the Jira connector and the
  * Jira transport call (#501): `myself`, one ticket's fields, and its comments
- * (list newest-first, create, edit, delete). The server reaches it through
+ * (list newest-first, read one, create, edit, delete). Every edit is kept with
+ * whether it asked Jira to email watchers (`notifyUsers`), so a test can tell
+ * the checklist's silent edits from its final one. The server reaches it through
  * `JIRA_SITE_URL`, the same seam a real site uses, so nothing in core knows it
  * is a fake.
  */
@@ -25,6 +27,8 @@ export interface FakeJiraComment {
   body: AdfDoc;
   created: string;
   parentId?: string;
+  /** Each edit, in order: the body it set, and whether watchers were emailed (no `notifyUsers=false`). */
+  edits: Array<{ markdown: string; notifyUsers: boolean }>;
 }
 
 /** One ticket's comments as a recorded history holds them (`FakeJira.transcript`). */
@@ -42,12 +46,14 @@ export interface JiraTicketTranscript {
 export interface FakeJiraCall {
   method: string;
   path: string;
+  /** The query string, without its `?` (`notifyUsers=false`); empty when there is none. */
+  query: string;
 }
 
 export interface FakeJira {
   url: string;
   botAccountId: string;
-  /** Every request, in order (query strings dropped). */
+  /** Every request, in order. */
   calls: FakeJiraCall[];
   /** A comment a person left on the ticket before the delivery that mentions it; `parentId` puts it in a thread. */
   addHumanComment: (key: string, authorAccountId: string, markdown: string, parentId?: string) => FakeJiraComment;
@@ -57,6 +63,8 @@ export interface FakeJira {
   botCommentsOn: (key: string) => string[];
   /** The bot's comments with the thread each is in (`parentId`, absent for top-level). */
   botRepliesOn: (key: string) => Array<{ markdown: string; parentId?: string }>;
+  /** The bot's comments with their ids and every edit made to each (a checklist's in-place updates). */
+  botComments: (key: string) => Array<{ id: string; markdown: string; parentId?: string; edits: FakeJiraComment["edits"] }>;
   /**
    * Every ticket that has comments, by key, each comment with its author and
    * thread: what the run posted where, for a recorded history.
@@ -85,6 +93,7 @@ export async function startFakeJira(opts: {
       body,
       created: new Date((clock += 1000)).toISOString(),
       ...(parentId ? { parentId } : {}),
+      edits: [],
     };
     comments.get(key)!.push(c);
     return c;
@@ -119,7 +128,7 @@ export async function startFakeJira(opts: {
     const url = new URL(req.url ?? "/", "http://fake");
     const method = req.method ?? "GET";
     const path = decodeURIComponent(url.pathname);
-    calls.push({ method, path });
+    calls.push({ method, path, query: url.search.replace(/^\?/, "") });
     if (rejecting) return send(res, 401, { errorMessages: ["Unauthorized"] });
 
     if (method === "GET" && path === "/rest/api/3/myself") {
@@ -166,8 +175,18 @@ export async function startFakeJira(opts: {
     }
     const target = m[3] ? list.find((c) => c.id === m[3]) : undefined;
     if (m[3] && !target) return send(res, 404, { errorMessages: ["Comment not found"] });
+    if (target && method === "GET") {
+      return send(res, 200, {
+        id: target.id,
+        author: { accountId: target.authorAccountId },
+        body: target.body,
+        created: target.created,
+        ...(target.parentId ? { parentId: Number(target.parentId) } : {}),
+      });
+    }
     if (target && method === "PUT") {
       target.body = ((await readBody(req)) as { body: AdfDoc }).body;
+      target.edits.push({ markdown: adfToMarkdown(target.body), notifyUsers: url.searchParams.get("notifyUsers") !== "false" });
       return send(res, 200, { id: target.id });
     }
     if (target && method === "DELETE") {
@@ -199,6 +218,10 @@ export async function startFakeJira(opts: {
       (comments.get(key) ?? [])
         .filter((c) => c.authorAccountId === opts.botAccountId)
         .map((c) => ({ markdown: adfToMarkdown(c.body), ...(c.parentId ? { parentId: c.parentId } : {}) })),
+    botComments: (key) =>
+      (comments.get(key) ?? [])
+        .filter((c) => c.authorAccountId === opts.botAccountId)
+        .map((c) => ({ id: c.id, markdown: adfToMarkdown(c.body), ...(c.parentId ? { parentId: c.parentId } : {}), edits: c.edits })),
     transcript: () =>
       [...comments.entries()]
         .filter(([, list]) => list.length > 0)
