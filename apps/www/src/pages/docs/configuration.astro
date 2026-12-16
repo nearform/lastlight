@@ -63,6 +63,26 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		Default / Overlay / Merged non-secret config.
 	</p>
 
+	<h3 id="workflow-options">Per-workflow options — <code>workflows.&lt;name&gt;</code></h3>
+
+	<p>
+		A <code>workflows:</code> block sets a workflow's own options, by workflow
+		name. It works for built-ins, forks and workflows the overlay adds:
+	</p>
+
+	<pre><code>workflows:
+  license-audit:
+    allowed: [MIT, Apache-2.0]</code></pre>
+
+	<p>
+		Boot checks each block against that workflow's <code>options</code> schema. An
+		unknown workflow, an undeclared key or a rejected value stops the boot and
+		names the key. The values are laid over what the workflow reads from the rest
+		of the config, and frozen into each run at dispatch. A repository's
+		<code>.lastlight/</code> cannot set them. See
+		<a href="/docs/workflows/authoring#options">Fork or add a workflow</a>.
+	</p>
+
 	<h3>Managed repos and repo approval</h3>
 
 	<p>

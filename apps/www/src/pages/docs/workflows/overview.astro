@@ -344,9 +344,12 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		with a TypeScript file, <code>workflows/&lt;name&gt;.ts</code> (a file named
 		after a built-in replaces it); a workflow YAML file in an overlay's
 		<code>workflows/</code> directory stops the server at boot with a message
-		saying so. An overlay also changes what a workflow <em>does</em> through
-		its prompts, scripts, skills, agent context and config. See
-		<a href="/docs/workflows/durable-engine#customising">the durable engine</a>.
+		saying so. Each workflow declares the events and requests it reacts to in
+		its own <code>on:</code>, so a fork can change its triggers too. See
+		<a href="/docs/workflows/authoring">Fork or add a workflow</a>. Short of
+		that, an overlay changes what a workflow does through its prompts, scripts,
+		skills, agent context and config
+		(<a href="/docs/workflows/durable-engine#customising">the durable engine</a>).
 	</p>
 
 	<div class="docs-next">

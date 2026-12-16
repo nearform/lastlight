@@ -69,7 +69,10 @@ decide, and `context.ts` builds each route's context — the exact shape and
 `_routeKey` each historical branch produced. With no route and no reply the
 event is ignored with every skip reason, or "no workflow reacts to <type>".
 Two PR-scoped workflows matched by one event both run, one after the other
-(see [the run lock](#the-pr-scoped-dispatch-gate)).
+(see [the run lock](#the-pr-scoped-dispatch-gate)). An `issue.labeled`
+matcher without the `autonomyStage` guard (a fork that reacts to a label of
+its own) is an ordinary event route: the build (stage) gate applies only to a
+dispatch the guard stamped with `_stage`.
 
 **`routes:` is retired.** The `routes.github` / `routes.slack` / `routes.jira`
 maps that once named each branch's workflow are gone; an overlay
@@ -342,7 +345,7 @@ workflow's matcher names its own surfaces. The dependency intents
 (`dependabot-ci-fix`, `dependabot-pr-merge`) declare `in: ["pr", "issue"]`
 only, so a Slack message classified that way falls through to chat (there is
 no PR to fix from a Slack thread). The classifier's old `WELL_KNOWN_INTENTS` /
-`GITHUB_ONLY_INTENTS` sets are gone (#435 Phase 6, slice 2e).
+`GITHUB_ONLY_INTENTS` sets are gone (#435 Phase 6).
 
 **New issues** (`issue.opened`) route through the same composed classifier:
 `classifyIssueIntent()` runs the main classifier over the issue title + body and
@@ -732,7 +735,7 @@ Two properties are load-bearing:
   running.
 
   **The loser waits when it is different work, and is dropped when it is
-  the same** (#435 Phase 6, slice 2f). Several workflows may react to one
+  the same** (#435 Phase 6). Several workflows may react to one
   event, and an overlay may add PR-scoped workflows, so a drop would lose
   work nothing re-picks up. The pure decision is still the drop; the gate
   (`applyPrDispatchGate` → `queueBehindLock` in `pr-dispatch.ts`) turns it

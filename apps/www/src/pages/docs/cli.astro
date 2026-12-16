@@ -201,27 +201,36 @@ lastlight server db migrate           # copy the SQLite state into Postgres — 
 		&rarr; SQLite is not supported.
 	</p>
 
-	<h2>Forking built-in assets</h2>
+	<h2>Forking built-ins</h2>
 	<p>
-		The <code>instance/</code> overlay can override any built-in prompt, skill,
-		or persona file — it wins by logical name at startup.
+		The <code>instance/</code> overlay can replace any built-in workflow and
+		override any prompt, skill or persona file, by name, at startup.
 		<code>lastlight fork</code> (host-local) copies the built-ins you want to
-		customise into the overlay so you can edit them per-deployment, instead of
-		hand-copying files. Workflows themselves are TypeScript compiled into the
-		image and run on the <a href="/docs/workflows/durable-engine">durable
-		engine</a>, so <code>fork</code> copies what a workflow <em>uses</em>, never
-		the workflow: an overlay cannot change a workflow's steps or add one yet
-		(overlay TypeScript workflows are planned), and a workflow YAML file left in
-		an overlay stops the server at boot.
+		customise into the overlay so you can edit them per deployment. The CLI
+		ships the built-ins it copies, so it needs no checkout of Last Light and
+		works offline; keep it at the release you deploy.
 	</p>
 	<pre><code>lastlight fork                        # list forkable workflows + agent-context (marks what's forked)
-lastlight fork &lt;workflow&gt;              # copy every prompt &amp; skill a workflow uses
+lastlight fork &lt;workflow&gt;              # the workflow's TypeScript → instance/workflows/&lt;workflow&gt;.ts
+lastlight fork &lt;workflow&gt; --with-assets   # … plus every prompt &amp; skill it declares
+lastlight fork &lt;workflow&gt; --upstream-diff # what changed in the built-in since the fork
+lastlight fork all                    # every prompt, skill, persona and classifier file (no workflow code)
 lastlight fork agent-context [file]   # copy soul.md / rules.md / security.md (all, or one named file)
-lastlight fork classifier             # copy the base intent-classifier prompts (classifier.md + adds-info)</code></pre>
+lastlight fork classifier             # copy the base intent-classifier prompts (classifier.md + adds-info)
+lastlight workflow graph [overlayDir] # extract the overlay workflows' graphs (server update runs it)</code></pre>
+	<p>
+		A forked workflow replaces the built-in of that name: its steps, triggers
+		and policy. The copy is the built-in's source with its version set to
+		<code>&lt;version&gt;-fork.1</code> and a <code>forkedFrom</code> field added.
+		Bump the version on every edit; the server refuses to boot on an edited
+		file whose version did not change. Writing and deploying a workflow is
+		covered in <a href="/docs/workflows/authoring">Fork or add a workflow</a>.
+	</p>
 	<p>
 		It writes into the overlay resolved from <code>--home</code> (else the cwd
-		if it's an overlay or checkout, else the server home); pass
-		<code>--force</code> to overwrite assets already present. Forked assets then
+		if it's an overlay or checkout, else the server home). An existing workflow
+		fork is refused, and an existing prompt or skill is skipped; pass
+		<code>--force</code> to overwrite either. Forked assets then
 		show up as <strong>overrides</strong> — in <code>lastlight server status</code>
 		and in the dashboard's Config → Overrides pane — each tagged "shadows
 		default" or "added".

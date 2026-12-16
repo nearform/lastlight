@@ -902,9 +902,19 @@ scanned; a repo's `.lastlight/` never supplies workflow code (a
 
 A workflow YAML file at the top of an overlay's `workflows/` is refused at
 boot, pointing at `workflows/<name>.ts`, `lastlight fork <workflow>` and the
-docs page; it is never silently ignored.
+docs page; it is never silently ignored. The operator's how-to (forking,
+adding, `on:` and guards, the check, deploys, evals) is the site's
+[Fork or add a workflow](/docs/workflows/authoring) page.
 
-**Tooling** (slice 4):
+Three end-to-end scenarios pin the whole path (`tests/e2e/overlay-workflows.e2e.test.ts`,
+histories `overlay-added-workflow`, `overlay-fork-pr-review`,
+`overlay-fork-triggers`): an added workflow on `pr.opened` beside the built-in
+pr-review on one PR (both run, never at once), a fork of pr-review made by the
+CLI's own `fork` with one step added (the built-in never runs; the run is at
+`1-fork.1`), and a fork of issue-triage whose `on:` is one `issue.labeled`
+label (an opened issue runs nothing; the label runs it).
+
+**Tooling:**
 
 - **`lastlight fork <workflow>`** (CLI, `packages/cli/src/fork-cli.ts`) writes
   `<overlay>/workflows/<workflow>.ts` from core's source snapshot
@@ -977,7 +987,7 @@ one free slot. An admitted row goes to the durable branch
 re-admission delivers the wake it is owed. A paused or parked run holds no
 slot.
 
-**One PR-scoped run per PR** (#435 Phase 6, slice 2f — the PR run lock's
+**One PR-scoped run per PR** (#435 Phase 6 — the PR run lock's
 admission half, `spec/05-router.md` → "The PR-scoped dispatch gate"). Among
 the queued rows of `policy.prScoped` workflows on one trigger (`owner/repo#N`),
 only the first in queue order is a candidate, and only while no PR-scoped row

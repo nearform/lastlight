@@ -779,7 +779,7 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   laid over its `configLayer` and frozen at dispatch. Only the operator overlay
   is scanned, never a repo's `.lastlight/`. An overlay `workflows/*.yaml` fails
   the boot, pointing at `workflows/<name>.ts` and `lastlight fork`.
-  **Tooling (slice 4):** `lastlight fork <workflow>` copies core's source
+  **Tooling:** `lastlight fork <workflow>` copies core's source
   snapshot `workflow-sources/<name>@<version>.ts` (committed byte copies of the
   ports, `pnpm --filter lastlight-core sources`, pinned by
   `workflow-sources.test.ts`, older versions kept forever; the CLI ships a copy,
@@ -796,7 +796,13 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   `<overlay>/workflow-graphs/<name>@<version>.json` stamped with the source
   hash; the dashboard serves an overlay graph only while that hash matches
   (`graph-catalog.ts` `lookupGraph`), else shows the step list. The overlay
-  scaffold's `.github/workflows/validate.yml` runs the same check on PRs. An overlay `config.yaml` with a top-level `routes:` fails the boot
+  scaffold's `.github/workflows/validate.yml` runs the same check on PRs.
+  Several matching workflows on one PR run one at a time (the PR lock queues
+  the second). The operator's how-to is the site's `/docs/workflows/authoring`
+  page (`apps/www/src/pages/docs/workflows/authoring.astro`); the end-to-end
+  proof is `tests/e2e/overlay-workflows.e2e.test.ts` (an added workflow beside
+  pr-review, a `lastlight fork`ed pr-review with an extra step, a fork with new
+  triggers). An overlay `config.yaml` with a top-level `routes:` fails the boot
   too (exit 78; #435 Phase 6): which workflow reacts to which event or request
   is each workflow's own `on:`, and redirecting one means forking it
   (`lastlight fork <workflow>`) and editing its `on:`. Boot also fails

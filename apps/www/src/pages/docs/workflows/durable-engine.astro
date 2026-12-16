@@ -163,9 +163,9 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	<h2 id="customising">Customising</h2>
 
 	<p>
-		The workflows are compiled into Last Light. What they <em>say</em> to an agent
-		is not, and an <a href="/docs/configuration">instance overlay</a> overrides it
-		file by file, by logical name:
+		The built-in workflows are compiled into Last Light. What they <em>say</em> to
+		an agent is not, and an <a href="/docs/configuration">instance overlay</a>
+		overrides it file by file, by logical name:
 	</p>
 
 	<ul>
@@ -177,19 +177,26 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	</ul>
 
 	<p>
-		<code>lastlight fork &lt;workflow&gt;</code> copies a workflow's prompts and
-		skills into the overlay to edit (see <a href="/docs/cli">CLI</a>). A managed
-		repository can override prompts, skills and a bounded part of the config for
-		its own runs; see <a href="/docs/repo-config">Per-repo config</a>.
+		<code>lastlight fork &lt;workflow&gt; --with-assets</code> copies a workflow and
+		its prompts and skills into the overlay to edit (see <a href="/docs/cli">CLI</a>).
+		A managed repository can override prompts, skills and a bounded part of the
+		config for its own runs; see <a href="/docs/repo-config">Per-repo config</a>.
+	</p>
+
+	<p>
+		To change the code itself, an overlay forks a built-in or adds a workflow of
+		its own: a TypeScript file, <code>workflows/&lt;name&gt;.ts</code>, loaded at
+		boot. A file named after a built-in replaces it, including its triggers. See
+		<a href="/docs/workflows/authoring">Fork or add a workflow</a>.
 	</p>
 
 	<div class="docs-callout">
 		<div class="docs-callout-body">
-			<strong>Workflow YAML is no longer read.</strong> An overlay adds or replaces
-			a workflow with a TypeScript file, <code>workflows/&lt;name&gt;.ts</code>, loaded
-			at boot; a file named after a built-in replaces it. A YAML file left at the top
+			<strong>Workflow YAML is no longer read.</strong> A YAML file left at the top
 			of an overlay's <code>workflows/</code> directory stops the server at boot with
-			a message naming the file, rather than being silently ignored.
+			a message naming the file and pointing at
+			<a href="/docs/workflows/authoring">the TypeScript form</a>, rather than being
+			silently ignored.
 		</div>
 	</div>
 
@@ -223,9 +230,9 @@ condition:
 			<span class="label">&larr; Prev</span>
 			<span class="title">Workflows overview</span>
 		</a>
-		<a href="/docs/workflows/build" class="next">
+		<a href="/docs/workflows/authoring" class="next">
 			<span class="label">Next &rarr;</span>
-			<span class="title">Build workflow</span>
+			<span class="title">Fork or add a workflow</span>
 		</a>
 	</div>
 </DocsLayout>

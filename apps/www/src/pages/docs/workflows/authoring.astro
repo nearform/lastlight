@@ -1,0 +1,362 @@
+---
+import DocsLayout from '../../../layouts/DocsLayout.astro';
+---
+<DocsLayout
+	slug="workflows/authoring"
+	description="Fork a built-in Last Light workflow or add your own, in TypeScript, from a deployment overlay: triggers, guards, options, assets, the deploy check, graphs and evals."
+>
+	<p>
+		A deployment overlay can change what Last Light does, not only what it says.
+		It can <strong>fork</strong> a built-in workflow and change anything in it, or
+		<strong>add</strong> a workflow of its own. Both are TypeScript files in the
+		overlay's <code>workflows/</code> directory, loaded when the server boots.
+	</p>
+
+	<p>
+		This page is the how-to. For what a workflow is and how it runs, read
+		<a href="/docs/workflows/durable-engine">the durable engine</a> first. The
+		contract is in the spec: <a href="/spec/06-workflow-engine">Workflow engine</a>.
+	</p>
+
+	<h2>Where the files go</h2>
+
+	<pre><code>instance/
+├── config.yaml
+└── workflows/
+    ├── pr-review.ts          # a fork: replaces the built-in pr-review
+    ├── license-audit.ts      # an added workflow
+    ├── lib/
+    │   └── licenses.ts       # a helper, imported as ./lib/licenses.js
+    └── prompts/              # forked or added prompts (unchanged)</code></pre>
+
+	<ul>
+		<li>Each <code>.ts</code> file at the top of <code>workflows/</code> is one workflow. It is named after the workflow it defines.</li>
+		<li>It exports <code>definition</code>, the result of <code>defineWorkflow</code>. It may also export <code>configLayer</code> (below).</li>
+		<li>A file named after a built-in replaces that built-in. Any other name adds a workflow.</li>
+		<li>Helpers go in a subdirectory and are imported with a relative path. Write <code>./lib/licenses.js</code>; the loader finds the <code>.ts</code> file.</li>
+		<li>Only the operator's overlay supplies workflow code. A managed repository's <code>.lastlight/</code> directory never does.</li>
+	</ul>
+
+	<h2 id="forking">Forking a built-in</h2>
+
+	<p>
+		Run <code>lastlight fork &lt;workflow&gt;</code> inside the overlay. It writes
+		<code>workflows/&lt;workflow&gt;.ts</code>, a copy of the built-in's source.
+		The CLI ships the built-in sources, so this works offline with no checkout of
+		Last Light. Keep the CLI at the release you deploy.
+	</p>
+
+	<pre><code>lastlight fork pr-review                  # workflows/pr-review.ts
+lastlight fork pr-review --with-assets    # … plus the prompts and skills it declares
+lastlight fork pr-review --upstream-diff  # what changed in the built-in since you forked it</code></pre>
+
+	<p>
+		The copy is byte for byte, with two changes. Its <code>version</code> becomes
+		<code>"1-fork.1"</code> (for a built-in at version <code>"1"</code>), and it
+		gains <code>forkedFrom: &#123; workflow: "pr-review", version: "1" &#125;</code>.
+		The built-ins import only public modules, so the copy compiles as it is.
+	</p>
+
+	<p>
+		The fork replaces the built-in whole: its steps, its policy, its options and
+		its triggers. Its prompts and skills still come from Last Light unless you fork
+		them too (<code>--with-assets</code>, or later with <code>lastlight fork all</code>).
+		From then on the code is yours. Fixes to the built-in do not flow into it.
+	</p>
+
+	<h3>Versions</h3>
+
+	<p>
+		Bump the version every time you edit a workflow file: <code>1-fork.1</code>,
+		then <code>1-fork.2</code>, and so on. The server records a hash of each overlay
+		workflow's source (the file and the helpers it imports) with its version. If
+		the source changed and the version did not, the boot stops and names the file.
+		A replacement may never reuse the built-in's own version.
+	</p>
+
+	<p>
+		A version is how a run is matched to its code. A run that parked or crashed
+		resumes only on the version it started on, so an edit under the same version
+		would replay recorded steps against different code.
+	</p>
+
+	<h3>Staying current</h3>
+
+	<p>
+		<code>lastlight fork &lt;workflow&gt; --upstream-diff</code> prints a unified
+		diff between the built-in at the version you forked and the built-in now. It
+		says "up to date" when they match. Apply what you want by hand, then bump your
+		version. To start over, <code>lastlight fork &lt;workflow&gt; --force</code>
+		overwrites the fork, and your edits are lost.
+	</p>
+
+	<h2 id="adding">Adding a workflow</h2>
+
+	<p>
+		An added workflow is a new file with a new name. This one reads a pull
+		request's <code>package.json</code> and comments if its license is not on an
+		allowed list:
+	</p>
+
+	<pre><code>// workflows/license-audit.ts
+import &#123; defineWorkflow &#125; from "lastlight-workflow-engine/durable";
+import &#123; z &#125; from "zod";
+import &#123; auditManifest &#125; from "./lib/licenses.js";
+
+export const definition = defineWorkflow(&#123;
+  name: "license-audit",
+  version: "1",
+  description: "Check that a pull request's package.json declares an allowed license.",
+  options: z.object(&#123; allowed: z.array(z.string()).default(["MIT"]) &#125;),
+  policy: &#123; gitAccess: "read", workspace: "per-run", prScoped: true, prepopulatePrHeadRef: true &#125;,
+  classification: &#123;
+    intent: "license-audit",
+    description: "LICENSE-AUDIT: the user asks whether this pull request's license is allowed.",
+    examples: ['"is this license ok?" on a PR → INTENT: LICENSE-AUDIT, REPO: NONE, ISSUE: NONE, REASON: NONE'],
+  &#125;,
+  on: [&#123; event: "pr.opened" &#125;, &#123; intent: "license-audit", in: ["pr"] &#125;],
+  assets: &#123; prompts: [], skills: [] &#125;,
+  async run(ctx) &#123;
+    const manifest = await ctx.bash("read-manifest", "cat package.json", &#123; access: "read" &#125;);
+    if (!manifest.success) return &#123; success: false, summary: "could not read package.json" &#125;;
+    const verdict = await ctx.step("audit", () => auditManifest(manifest.output, ctx.options.allowed));
+    await ctx.notify("verdict", "&#123;&#123;message&#125;&#125;", &#123; message: verdict.message &#125;);
+    return &#123; success: true, summary: verdict.message &#125;;
+  &#125;,
+&#125;);</code></pre>
+
+	<p>What each field does:</p>
+
+	<table class="docs-table">
+		<thead>
+			<tr><th>Field</th><th>Meaning</th></tr>
+		</thead>
+		<tbody>
+			<tr><td><code>name</code>, <code>version</code></td><td>The workflow's identity. The name matches the file name.</td></tr>
+			<tr><td><code>options</code></td><td>A zod object. Every setting the workflow reads is here, each with a default. Options are resolved once, when the run is dispatched, and frozen for the life of the run.</td></tr>
+			<tr><td><code>policy</code></td><td><code>gitAccess</code> is the GitHub permission profile its token is minted with: <code>read</code>, <code>issues-write</code>, <code>review-write</code> or <code>repo-write</code>. <code>workspace</code> is how its sandbox workspace is keyed: <code>per-run</code>, <code>per-target-reuse</code> or <code>per-target-recreate</code>. <code>prScoped: true</code> puts it under the pull request run lock. <code>prepopulatePrHeadRef</code> checks out the PR head.</td></tr>
+			<tr><td><code>classification</code></td><td>Teaches the intent classifier a new word for free-text requests. It does not route anything by itself; an <code>&#123; intent &#125;</code> matcher in <code>on:</code> does.</td></tr>
+			<tr><td><code>on</code></td><td>What the workflow reacts to (next section).</td></tr>
+			<tr><td><code>assets</code></td><td>Every prompt and skill an agent step uses. Boot fails if one does not resolve. An agent step that names an undeclared prompt or skill fails the run.</td></tr>
+			<tr><td><code>run(ctx)</code></td><td>The work, written with the recorded operations on <code>ctx</code>: <code>agent</code>, <code>bash</code>, <code>step</code>, <code>approval</code>, <code>notify</code> and the rest. See <a href="/docs/workflows/durable-engine">the durable engine</a>.</td></tr>
+		</tbody>
+	</table>
+
+	<h3 id="options">Setting its options in <code>config.yaml</code></h3>
+
+	<p>
+		A <code>workflows.&lt;name&gt;</code> block in the overlay's
+		<code>config.yaml</code> sets that workflow's options:
+	</p>
+
+	<pre><code>workflows:
+  license-audit:
+    allowed: [MIT, Apache-2.0]</code></pre>
+
+	<p>
+		Boot checks each block against the workflow's <code>options</code> schema. An
+		unknown workflow, a key the schema does not declare, or a value it rejects
+		stops the boot and names the key. The block works for built-ins and forks too.
+		Only the operator's config may set it; a repository's <code>.lastlight/</code>
+		may not.
+	</p>
+
+	<p>
+		A workflow may also export <code>configLayer(cfg)</code>, a function from the
+		effective config to a partial options object. The built-ins use it to read
+		shared settings such as <code>models</code>, <code>variants</code>,
+		<code>review</code> and <code>fix</code>. The <code>workflows.&lt;name&gt;</code>
+		block is laid over its result. <code>models.&lt;name&gt;</code>,
+		<code>variants</code>, <code>approval</code> and
+		<code>disabled.workflows</code> apply by name, as for a built-in.
+	</p>
+
+	<h2 id="triggers">Triggers: <code>on:</code></h2>
+
+	<p>
+		<code>on:</code> is a list of matchers. When an event arrives, every workflow
+		with a matcher that fits it, and whose guard lets it, runs. Each run is
+		independent. A workflow with no <code>on:</code> runs only when dispatched
+		directly: by a cron, <code>lastlight run</code> or the dashboard.
+	</p>
+
+	<table class="docs-table">
+		<thead>
+			<tr><th>Matcher</th><th>Matches</th></tr>
+		</thead>
+		<tbody>
+			<tr>
+				<td><code>&#123; event: "pr.opened" &#125;</code></td>
+				<td>A GitHub or Jira event. One name or a list: <code>issue.opened</code>, <code>issue.reopened</code>, <code>issue.labeled</code>, <code>pr.opened</code>, <code>pr.synchronize</code>, <code>pr.reopened</code>, <code>pr.labeled</code>, <code>pr.review_requested</code>, <code>pr.checks_failed</code>, <code>pr.checks_passed</code>, <code>pr.checks_settled</code>, <code>comment.created</code>, <code>ticket.labeled</code>.</td>
+			</tr>
+			<tr>
+				<td><code>&#123; event: "issue.labeled", label: "triage-me" &#125;</code></td>
+				<td>Only when that label was the one added. <code>label</code> is allowed only on a <code>*.labeled</code> event.</td>
+			</tr>
+			<tr>
+				<td><code>&#123; command: "license-audit", in: ["pr"] &#125;</code></td>
+				<td>A typed <code>@bot license-audit</code> comment. A typed command is never sent to the classifier. Verbs are lower-case kebab-case; <code>approve</code> and <code>reject</code> are reserved. <code>in</code> is <code>issue</code>, <code>pr</code> or both (the default).</td>
+			</tr>
+			<tr>
+				<td><code>&#123; intent: "license-audit", in: ["pr"] &#125;</code></td>
+				<td>A free-text request the classifier labelled with that intent. <code>in</code> names the surfaces: <code>issue</code>, <code>pr</code>, <code>slack</code>, <code>jira</code> (default: issue, PR and Slack). <code>"*"</code> matches any intent; <code>tier: "claim"</code> takes the request from every other intent matcher, and <code>tier: "fallback"</code> runs only when nothing else did.</td>
+			</tr>
+		</tbody>
+	</table>
+
+	<p>
+		To change what a built-in reacts to, fork it and edit its <code>on:</code>.
+		This fork of issue-triage ignores new issues and runs only when someone adds
+		the <code>triage-me</code> label:
+	</p>
+
+	<pre><code>on: [&#123; event: "issue.labeled", label: "triage-me" &#125;],</code></pre>
+
+	<p>
+		The <code>routes:</code> block that used to do this in <code>config.yaml</code>
+		is retired. An overlay that still sets it stops at boot with a pointer to
+		forking.
+	</p>
+
+	<h3 id="guards">Guards</h3>
+
+	<p>
+		A matcher may carry a <code>guard</code>: a named policy function that decides,
+		for one event, whether the workflow runs. The built-in guards are exported from
+		<code>lastlight-core/workflows</code>, so a fork keeps the policy its built-in had:
+	</p>
+
+	<table class="docs-table">
+		<thead>
+			<tr><th>Guard</th><th>Lets the workflow run when</th></tr>
+		</thead>
+		<tbody>
+			<tr><td><code>issueIsQuestion</code></td><td>A new issue is a question (one classifier call per event, shared).</td></tr>
+			<tr><td><code>issueIsWork</code></td><td>A new issue is not a question.</td></tr>
+			<tr><td><code>autonomyStage</code></td><td>The added label enters an <a href="/docs/autonomous-mode">autonomy stage</a> whose workflow is this one.</td></tr>
+			<tr><td><code>reviewRequestLabel</code></td><td>The added label is the review-request label.</td></tr>
+			<tr><td><code>requestedFromBot</code></td><td>The review was requested from the bot.</td></tr>
+			<tr><td><code>dependencyPr</code> / <code>notDependencyPr</code></td><td>The pull request is, or is not, a dependency update.</td></tr>
+			<tr><td><code>retryDependency</code> / <code>retryNonDependency</code></td><td>An <code>@bot retry</code> on a dependency PR, or on any other PR.</td></tr>
+			<tr><td><code>reporterRetriage</code></td><td>A comment answers what triage asked the reporter.</td></tr>
+			<tr><td><code>securityScanSummary</code></td><td>A comment replies on a security-scan summary issue.</td></tr>
+			<tr><td><code>slackRepoTarget(&#123; missing &#125;)</code></td><td>A Slack request names a repository; otherwise it replies with <code>missing</code>.</td></tr>
+			<tr><td><code>slackRepoOptional</code></td><td>A Slack request, with or without a repository.</td></tr>
+		</tbody>
+	</table>
+
+	<p>Write your own with <code>defineGuard</code>. A guard returns one of three answers:</p>
+
+	<pre><code>import &#123; defineGuard &#125; from "lastlight-core/workflows";
+
+export const notDraftTitle = defineGuard("notDraftTitle", (&#123; event &#125;) =>
+  "title" in event &amp;&amp; /^\[?wip\b/i.test(event.title ?? "")
+    ? &#123; run: false, reason: "work-in-progress title" &#125;   // skip, with a reason in the log
+    : &#123; run: true &#125;,                                      // run (may add context)
+);
+// or &#123; reply: "…" &#125; to answer the person instead of running</code></pre>
+
+	<h2 id="imports">Imports</h2>
+
+	<p>
+		A workflow may import anything Last Light has installed. Bare imports resolve
+		against Last Light's own packages, so there is no <code>package.json</code> and
+		no install step in the overlay. Relative imports work within
+		<code>workflows/</code>. The modules you will use:
+	</p>
+
+	<ul>
+		<li><code>lastlight-workflow-engine/durable</code>: <code>defineWorkflow</code>, the <code>ctx</code> types, <code>iterate</code> and <code>reviewLoop</code>.</li>
+		<li><code>lastlight-core/workflows</code>: the helper API the built-ins use. The guards, <code>defineGuard</code>, <code>modelFor</code> / <code>variantFor</code> for a <code>configLayer</code>, phase notes, the fix loop and pr-review's helpers.</li>
+		<li><code>zod</code> and <code>node:*</code>.</li>
+	</ul>
+
+	<p>
+		The built-ins import only these, which is why a fork compiles unchanged.
+		Release notes call out changes to <code>lastlight-core/workflows</code>.
+		Anything else Last Light has installed may change between releases without
+		notice. The check below catches a break before it deploys.
+	</p>
+
+	<h2 id="check">The check</h2>
+
+	<p>
+		<code>lastlight-workflows check</code> ships in the agent image. It typechecks
+		the overlay's <code>workflows/</code> against the exact release, then runs the
+		loader's checks: each file exports a valid definition named after it, a
+		replacement does not reuse the built-in's version, every declared asset
+		resolves, and every <code>workflows.&lt;name&gt;</code> block fits its schema.
+		Errors print as <code>file:line:col</code>.
+	</p>
+
+	<pre><code>docker run --rm --entrypoint lastlight-workflows \
+  -v "$PWD:/overlay:ro" ghcr.io/nearform/lastlight-agent:&lt;version&gt; check /overlay</code></pre>
+
+	<p>It runs in three places:</p>
+
+	<ul>
+		<li><strong>On every overlay pull request.</strong> The overlay scaffold writes <code>.github/workflows/validate.yml</code>, which runs the check in the image of the release <code>deploy.version</code> pins. An overlay created before this needs the file added by hand.</li>
+		<li><strong>On deploy.</strong> <code>lastlight server update</code> runs it in the new release's image before restarting anything. If it fails, the deploy stops and the running version stays up. <code>--skip-workflow-check</code> deploys anyway.</li>
+		<li><strong>At boot.</strong> The server loads each file and stops (exit 78) on a file it cannot load, naming the file.</li>
+	</ul>
+
+	<h2 id="graphs">Graphs</h2>
+
+	<p>
+		After the check, <code>lastlight server update</code> extracts a graph of each
+		overlay workflow into <code>instance/workflow-graphs/</code> (gitignored),
+		stamped with the source hash. The dashboard draws a run's graph from it while
+		the hash matches the running source. When it does not, the dashboard shows
+		the run's step list instead. To extract by hand: <code>lastlight workflow graph</code>
+		in the overlay, beside a checkout of Last Light (or with <code>--home</code>).
+		Without a checkout, steps inside Last Light's helpers are drawn as one node.
+	</p>
+
+	<h2 id="deploying">What happens to runs in flight</h2>
+
+	<p>
+		Deploying a fork, a new fork version, or removing a fork changes which version
+		of the workflow is registered. A run started on a version that is no longer
+		registered cannot resume: on boot it fails, and its issue, pull request or
+		Slack thread is told so with a link to the run. Start it again to run on the
+		new version. Runs are not drained first, so deploy when nothing long is
+		parked, or expect to re-run it. Other workflows' runs are not affected.
+	</p>
+
+	<h2 id="pr-lock">Several workflows on one pull request</h2>
+
+	<p>
+		Every matching workflow runs, so one <code>pr.opened</code> can start both the
+		built-in pr-review and an added license-audit. Workflows with
+		<code>policy.prScoped: true</code> share a lock per pull request: only one runs
+		on a PR at a time. A second, different workflow waits in the queue until the
+		first finishes, then runs. It waits for as long as the first is parked at an
+		approval gate. A duplicate of the work already running (the same workflow
+		again, or the fix family twice) is dropped instead, with a reason in the log.
+	</p>
+
+	<h2 id="evals">Evals with forks</h2>
+
+	<p>
+		The eval harness loads the <code>workflows/*.ts</code> of an
+		<a href="/evals/workspaces">evals workspace</a>'s overlay (its <code>instance/</code>,
+		or the one <code>--overlay</code> names) with the same loader the server uses. A fork in the workspace runs instead of the built-in; an added
+		workflow can be run by name. The overlay's <code>config.yaml</code>
+		<code>workflows.&lt;name&gt;</code> blocks apply. Every result is stamped with the
+		workflow's name, version and source hash, and the dashboard shows it, so two
+		arms that ran different code are visible. Bump the fork's version for each
+		candidate you measure. Evals do not apply the boot's version check, because
+		each eval starts from an empty database.
+	</p>
+
+	<div class="docs-next">
+		<a href="/docs/workflows/durable-engine" class="prev">
+			<span class="label">&larr; Prev</span>
+			<span class="title">The durable engine</span>
+		</a>
+		<a href="/docs/workflows/build" class="next">
+			<span class="label">Next &rarr;</span>
+			<span class="title">Build workflow</span>
+		</a>
+	</div>
+</DocsLayout>
