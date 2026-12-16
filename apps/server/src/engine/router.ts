@@ -97,9 +97,9 @@ export interface RouterDeps {
  *
  * A SET rather than one value, because both are legitimate: an operator's label
  * is the deployment-wide affordance and a repo's is that repo's own, and
- * honouring only one of them makes the other silently inert. The repo layer is
- * add-only everywhere else in this codebase, and this is the same shape — a
- * repo can name an ADDITIONAL label, never take the operator's away.
+ * honouring only one of them makes the other silently inert. Like the repo
+ * layer's one-way policy clamps, this is add-only — a repo can name an
+ * ADDITIONAL label, never take the operator's away.
  *
  * Never throws and never blocks the route: the repo layer is best-effort
  * everywhere it is read (`resolveRepoRunConfig` degrades to the operator config

@@ -246,6 +246,7 @@ function runRepoConfig(models: ModelConfig): RunRepoConfig {
         agentContext: "default",
       },
       approval: {},
+      autonomy: {},
       fix: {},
       dependencies: {},
       review: {},

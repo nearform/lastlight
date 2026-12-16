@@ -65,8 +65,9 @@ export interface BuildGateResult {
   decision: "dispatch" | "skip";
   reason: string;
   /**
-   * The stage's approval gates, for the caller to union onto the run's
-   * effective approval map. Only ever present on a `dispatch`.
+   * The stage's approval gates (`true` raises, `false` clears), for the caller
+   * to lay over the run's effective approval map. Only ever present on a
+   * `dispatch`.
    */
   gates?: Record<string, boolean>;
 }
@@ -264,8 +265,8 @@ export async function applyBuildDispatchGate(
   }
 
   // The stage's gates travel back to the caller rather than being applied here:
-  // they belong to the RUN, which does not exist yet. The union happens where
-  // the run's effective approval map is composed (`workflows/simple.ts`).
+  // they belong to the RUN, which does not exist yet. They are applied where
+  // the run's effective approval map is composed (`composeRunApproval`).
   return { decision: "dispatch", reason: decision.reason, gates: stage.gates };
 }
 

@@ -623,9 +623,12 @@ export interface AutonomyStageConfig {
   /** The workflow this stage dispatches (`build`). */
   workflow: string;
   /**
-   * HITL approval gates, merged ADD-ONLY onto the run's effective approval
-   * map: this may turn a gate ON, never off one the operator's `approval:`
-   * block asked for. The names are the ones `workflows/build.yaml` declares.
+   * HITL approval gates for the stage's (autonomous) runs, laid over the run's
+   * effective approval map: `true` turns a gate on, `false` turns it off, even
+   * one the operator's `approval:` block asked for — so an operator can keep
+   * plan approval on a human's `@bot build` and lift it for the pipeline. A
+   * repo's `autonomy.gates` is applied after these. See `composeRunApproval`.
+   * The names are the gates the `build` workflow declares.
    */
   gates: Record<string, boolean>;
   /**

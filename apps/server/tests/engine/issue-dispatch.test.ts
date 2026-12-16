@@ -285,14 +285,61 @@ describe("gateIssueDispatch (the build/stage gate, both branches)", () => {
 });
 
 describe("effectiveRunApproval", () => {
-  it("unions the stage's TRUE gates over the base, add-only; no stage gates: the base by identity", () => {
+  it("lays the stage's gates over the base, true AND false; no stage gates: the base by identity", () => {
     const base = { post_architect: false, post_reviewer: true };
+    const auto = { _stage: "build", _autonomous: true };
     expect(effectiveRunApproval(base, {})).toBe(base);
-    expect(effectiveRunApproval(base, { _autonomyGates: { post_reviewer: false } })).toBe(base);
-    expect(effectiveRunApproval(base, { _autonomyGates: { post_architect: true, post_reviewer: false } })).toEqual({
+    expect(effectiveRunApproval(base, auto)).toBe(base);
+    expect(effectiveRunApproval(base, { ...auto, _autonomyGates: { post_reviewer: false } })).toEqual({
+      post_architect: false,
+      post_reviewer: false,
+    });
+    expect(effectiveRunApproval(base, { ...auto, _autonomyGates: { post_architect: true } })).toEqual({
       post_architect: true,
       post_reviewer: true,
     });
-    expect(effectiveRunApproval(undefined, { _autonomyGates: { post_architect: true } })).toEqual({ post_architect: true });
+    expect(effectiveRunApproval(undefined, { ...auto, _autonomyGates: { post_architect: true } })).toEqual({
+      post_architect: true,
+    });
+  });
+
+  it("operator approval true + stage false: the autonomous run is off, a human's build stays on", () => {
+    // The mirevue-www case: plan approval on `@bot build`, none for the pipeline.
+    const operator = { post_architect: true };
+    const stage = { _stage: "build", _autonomous: true, _autonomyGates: { post_architect: false } };
+    expect(effectiveRunApproval(operator, stage)?.post_architect).toBe(false);
+    expect(effectiveRunApproval(operator, {})?.post_architect).toBe(true);
+  });
+
+  it("the repo's autonomy.gates go last, over the operator's stage gates", () => {
+    const stage = { _stage: "build", _autonomous: true, _autonomyGates: { post_architect: false } };
+    expect(effectiveRunApproval({ post_architect: true }, stage, { post_architect: true })).toEqual({
+      post_architect: true,
+    });
+    // …and clear a stage gate just as well.
+    expect(
+      effectiveRunApproval({}, { _autonomous: true, _autonomyGates: { post_reviewer: true } }, { post_reviewer: false }),
+    ).toEqual({ post_reviewer: false });
+  });
+
+  it("ignores the repo's autonomy.gates for a non-autonomous run", () => {
+    const base = { post_architect: true };
+    expect(effectiveRunApproval(base, {}, { post_architect: false })).toBe(base);
+    expect(effectiveRunApproval(base, undefined, { post_architect: false })).toBe(base);
+  });
+
+  it("applies the repo's autonomy.gates to an autonomous run whose stage sets no gates", () => {
+    expect(effectiveRunApproval({ post_architect: true }, { _autonomous: true }, { post_architect: false })).toEqual({
+      post_architect: false,
+    });
+  });
+
+  it("drops non-boolean leaves from both autonomy layers", () => {
+    const base = { post_architect: true };
+    expect(
+      effectiveRunApproval(base, { _autonomous: true, _autonomyGates: { post_architect: "no" } }, {
+        post_architect: 1 as unknown as boolean,
+      }),
+    ).toBe(base);
   });
 });

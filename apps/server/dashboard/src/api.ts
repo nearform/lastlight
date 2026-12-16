@@ -275,7 +275,10 @@ export interface RepoMergedConfig {
   models: Record<string, string>;
   variants: Record<string, string>;
   disabled: Record<string, string[]>;
+  /** Gates for every run against the repo: operator ⊕ repo, true or false. */
   approval: Record<string, boolean>;
+  /** The repo's own gates for its AUTONOMOUS runs only (`autonomy.gates`). */
+  autonomy: { gates: Record<string, boolean> };
   /** Retry/escalation budgets for the fix family (issue #251). */
   fix: Record<string, unknown>;
   /** Major-bump auto-merge policy (issue #252). */
@@ -309,6 +312,8 @@ export interface RepoConfigSources {
   variants: Record<string, ConfigSource>;
   disabled: Record<string, ConfigSource>;
   approval: Record<string, ConfigSource>;
+  /** Keyed by DOTTED leaf, e.g. `"gates.post_architect"`. */
+  autonomy: Record<string, ConfigSource>;
   fix: Record<string, ConfigSource>;
   dependencies: Record<string, ConfigSource>;
   /** Scalar leaves flat; the nested `analysis` block by DOTTED leaf, e.g. `"analysis.enabled"`. */
