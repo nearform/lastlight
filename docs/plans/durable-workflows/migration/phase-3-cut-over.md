@@ -14,7 +14,34 @@ Read in this order: this file, then [`README.md`](README.md) (principles, cut-ov
 
 Work the cut-over the way Phase 2 was worked: local slices stacked on one branch, the plan's Progress below updated each slice for handoff, every CI leg green before a push, push and merge only on the user's OK. Branch from `main` (Phase 2 is merged).
 
-### Where things stand (end of 2026-12-14; see "Next session" below for the latest)
+### Where things stand (2026-12-16): slice 4 is next
+
+Slices 1–3 and the trial fixes are merged (#565 `5f212c2b`, #566 `5b9a4c45`) and in production: drizby since v0.45.0, labs since v0.47.1, both moving to v0.48.0. Every run is durable. **Slices 4 and 5 remain**, and [Phase 6](phase-6-overlay-workflows.md) is blocked on slice 4. Branch from `main`.
+
+The YAML files still matter even though nothing runs them: **the metadata readers still read workflow YAML** through the loader (`listAgentWorkflows`, `getWorkflowByIntent`, `getWorkflow`, `getCronWorkflows`). The ports carry the same facts (`classification`, `policy.gitAccess`, `policy.workspace`, triggers), so each reader moves onto the durable registry (`builtInDurableWorkflows`, or the runtime's `definition(name)`) before the YAML can go. Inventory on 2026-12-16 (`grep -rn "listAgentWorkflows\|getWorkflowByIntent\|getWorkflow(\|getCronWorkflows" apps/server/src`):
+
+| Reader | Reads | Used for |
+|---|---|---|
+| `engine/router.ts` (5) | `getWorkflowByIntent` | intent → workflow routing |
+| `engine/screen/classifier.ts` (5) | `listAgentWorkflows().classification` | the classifier prompt's categories |
+| `engine/chat/chat-prompt.ts` (3) | the workflow list | what chat says it can do |
+| `workflows/triggers.ts` (4) | `classification.intent`, YAML triggers | `getWorkflowTriggers` (dashboard, slice 3's deviation) |
+| `workflows/pr-scope.ts` (2) | `pr_scoped` | the PR-scoped run lock's span |
+| `workflows/target-policy.ts` (2) | `git_access`, `workspace` | the minted token's profile, workspace reuse |
+| `cron/jobs.ts` (2) | `getCronWorkflows` (`workflows/cron-*.yaml`) | every cron |
+| `admin/routes.ts` (15) | definitions | Workflows page, triggers, intents, kill switch |
+| `notify/run-delivery.ts`, `workflows/resume.ts`, `workflows/simple.ts` | `getWorkflow` | delivery; the YAML runner (deleted with it) |
+
+Also outstanding for slice 4:
+
+- **Crons as data** (Phase 1 PR 6, decision 13) was never built: there is no `crons/` directory and no loader. The nine `cron-*.yaml` move to the standalone cron schema (`name`, `schedule`, `workflow`, `context`/`discover`, `condition`), honouring `isAutonomousRepo()`, before the YAML loader goes.
+- **The boot rejection was never built.** Today a workflow that exists only as overlay YAML is still classified and routed, then refused at dispatch (`server.ts`: "no durable workflow of that name is registered"). The loader must reject `instance/workflows/*.yaml` at boot, naming Phase 6.
+- **`lastlight fork <workflow>`** has stopped copying YAML into a server overlay since v0.48.0 (#573). It still copies it into an evals workspace, for `lastlight-evals run --engine yaml`. Remove that exception, `isEvalsWorkspace` in `packages/cli/src/fork-cli.ts`, with the evals `--engine yaml` path.
+- **Evals:** delete `--engine yaml` and the `runWorkflow` export from `evals-api.ts`. `runDurableWorkflow` stays the only path.
+- **Dashboard:** `WorkflowPipeline.tsx`, `WorkflowDefinitionDiagram.tsx`, `pipeline-node.tsx` and the YAML half of `WorkflowDefinitions.tsx` are unreferenced on a durable server (slice 3's note).
+- The rest of "Contents → Delete the YAML dialect" below. YAML-only tables and columns stay until Phase 5.
+
+### Where things stand (end of 2026-12-14, historical)
 
 - **Phase 2 is merged**: #558 (`f89aaa37`, 16 ports, the shared PR/issue dispatch, FakeSlack, the YAML bug fixes, scripts as files) and #560 (`a566ce36`, `ticket-comment`, the 17th, and the Jira twins). All 17 YAML agent workflows have a port. The Jira PRs #528 and #556 merged between them.
 - **The durable engine is dormant** behind `durable.enabled` (default off). With it on, `dispatchWorkflow` (`src/server.ts`, the `durable && durableDef` branch) queues a registered workflow as a durable run; `bootDurable` (`workflows/durable/boot.ts`) wires admission's durable branch, the approval and reply responders, the sweeps and the worker, and calls `registerRunEngine("durable")`.
