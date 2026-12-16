@@ -30,8 +30,7 @@ import type { SlackConnector, SessionManager } from "../connectors/index.js";
 import type { JiraClient } from "../engine/jira/client.js";
 import { logger } from "../logging/logger.js";
 import { logPhaseEnd, logPhaseStart } from "../logging/phase-log.js";
-import { adfToMarkdown } from "../engine/jira/adf.js";
-import { formatTicketContext, toTicketComments, JIRA_CONTEXT_COMMENTS } from "../engine/jira/ticket-context.js";
+import { readJiraTicket } from "../engine/jira/ticket-context.js";
 import { isNotesDir } from "../engine/claude-code/publish-notes.js";
 
 const log = logger("resume");
@@ -121,52 +120,10 @@ async function refetchIssue(
   }
 }
 
-/**
- * A Jira run's ticket, read afresh as the router first read it (#501, 1c): the
- * summary as the title and the ticket text plus its latest comments as the
- * body, as GitHub's `refetchIssue` does for an issue. The triggering comment
- * (the stored `jira.commentId`) stays out: it is the run's `commentBody`. When
- * the ticket can't be read, the body is just the ticket's header and link.
- */
-async function refetchJiraTicket(
-  client: JiraClient | null | undefined,
-  ticket: { site: string; key: string },
-  repo: string,
-  stored: Record<string, unknown>,
-): Promise<{ title: string; body: string; labels: string[] }> {
-  const commentId = (stored.jira as { commentId?: unknown } | undefined)?.commentId;
-  const url = `https://${ticket.site}/browse/${ticket.key}`;
-  const fallback = {
-    title: `Jira ticket ${ticket.key}`,
-    body: formatTicketContext({ key: ticket.key, url, repo, title: "", description: "", comments: [] }),
-    labels: [] as string[],
-  };
-  if (!client) return fallback;
-  try {
-    const [issue, recent, me] = await Promise.all([
-      client.getIssue(ticket.key),
-      client.getRecentComments(ticket.key, JIRA_CONTEXT_COMMENTS + 1),
-      client.myself(),
-    ]);
-    return {
-      title: issue.summary,
-      body: formatTicketContext({
-        key: ticket.key,
-        url,
-        repo,
-        title: issue.summary,
-        description: adfToMarkdown(issue.description),
-        comments: toTicketComments(recent, {
-          botAccountId: me.accountId,
-          excludeId: typeof commentId === "string" ? commentId : undefined,
-        }),
-      }),
-      labels: issue.labels,
-    };
-  } catch (err) {
-    log.warn("Could not re-read the Jira ticket", { key: ticket.key, err });
-    return fallback;
-  }
+/** The stored Jira run's triggering comment, which its ticket read leaves out (it is the `commentBody`). */
+function jiraCommentId(stored: Record<string, unknown>): string | undefined {
+  const id = (stored.jira as { commentId?: unknown } | undefined)?.commentId;
+  return typeof id === "string" ? id : undefined;
 }
 
 /**
@@ -424,7 +381,10 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     jira: undefined,
   }).jira;
   const issue = jiraTicket
-    ? await refetchJiraTicket(opts.jiraClient, jiraTicket, `${owner}/${repo}`, stored)
+    ? await readJiraTicket(opts.jiraClient, jiraTicket, `${owner}/${repo}`, {
+        excludeCommentId: jiraCommentId(stored),
+        log,
+      })
     : issueNumber && owner && repo
     ? await refetchIssue(opts.github, owner, repo, issueNumber)
     : { title: "", body: "", labels: [] as string[] };
