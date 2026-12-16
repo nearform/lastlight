@@ -192,9 +192,13 @@ src/
                         persistence into chat-runner isn't reintroduced. See
                         spec/11-chat.md → "The thread transcript".
   engine/
-    router.ts           Deterministic, code-based routing of EventEnvelope
-                        → { skill, context }. Classifies build intent via a
-                        small LLM call. No LLM decides the tab.
+    router.ts           Routing of an EventEnvelope → every workflow whose
+                        `on:` matchers fit and whose guard lets it (#435
+                        Phase 6): global gates (hold, reply gates, mention →
+                        maintainer → approve/reject, Slack control intents),
+                        then `workflows/triggers/match.ts` + the guards, with
+                        contexts from `workflows/triggers/context.ts`.
+                        Classifies comments via a small LLM call.
     agent-executor.ts   Public executor surface: `executeAgent` /
                         `executeCommand`. Mints the scoped GitHub token,
                         assembles the sandbox env, then delegates to the

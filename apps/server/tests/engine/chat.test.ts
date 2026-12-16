@@ -50,8 +50,8 @@ describe("chatSystemSuffix — composed from the packaged workflows", () => {
   it("does not advertise workflows that chat cannot actually dispatch", () => {
     const p = prompt();
     // Both dependency workflows are pr_scoped and reach `handlePrFix` through
-    // `context.prNumber`, which no Slack branch ever sets. They are now in
-    // WELL_KNOWN_INTENTS so the fallback won't half-dispatch them either.
+    // `context.prNumber`, which no Slack request ever sets, so their intent
+    // matchers name only the GitHub surfaces.
     expect(p).not.toContain("dependabot-ci-fix");
     expect(p).not.toContain("dependabot-pr-merge");
   });

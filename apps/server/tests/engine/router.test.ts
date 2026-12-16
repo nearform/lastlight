@@ -6,23 +6,7 @@ vi.mock('#src/engine/screen/classifier.js', () => ({
   classifyComment: vi.fn().mockResolvedValue({ intent: 'chat' }),
   classifyIssueIntent: vi.fn().mockResolvedValue(false),
   classifyCommentAddsInfo: vi.fn().mockResolvedValue(false),
-  // Real well-known set so the router's novel-intent fallback only fires for
-  // intents outside it (issue #164).
-  WELL_KNOWN_INTENTS: new Set([
-    'build', 'explore', 'question', 'triage', 'review', 'security',
-    'verify', 'qa-test', 'demo', 'approve', 'reject', 'status', 'reset', 'chat',
-  ]),
-  // Deliberately NOT in WELL_KNOWN_INTENTS — the GitHub comment ladder routes
-  // these two THROUGH the fallback. The Slack `message` case excludes them
-  // separately, because no Slack branch sets the `prNumber` they need.
-  GITHUB_ONLY_INTENTS: new Set(['dependabot-ci-fix', 'dependabot-pr-merge']),
 }));
-// Mock only the catalog's workflowByIntent (the router's data-driven fallback
-// for intents it has no bespoke branch for), keeping the rest of the module real.
-vi.mock('#src/workflows/catalog.js', async () => {
-  const actual = await vi.importActual<typeof import('#src/workflows/catalog.js')>('#src/workflows/catalog.js');
-  return { ...actual, workflowByIntent: vi.fn().mockReturnValue(undefined) };
-});
 vi.mock('#src/engine/screen/screen.js', async () => {
   const actual = await vi.importActual<typeof import('#src/engine/screen/screen.js')>('#src/engine/screen/screen.js');
   return {
@@ -31,9 +15,13 @@ vi.mock('#src/engine/screen/screen.js', async () => {
   };
 });
 
-import { routeEvent, type RouterDeps } from '#src/engine/router.js';
+import { routeEvent as routeEventRaw, type Route, type RouterDeps } from '#src/engine/router.js';
 import { classifyComment, classifyCommentAddsInfo, classifyIssueIntent } from '#src/engine/screen/classifier.js';
-import { workflowByIntent } from '#src/workflows/catalog.js';
+import { resetWorkflowCatalogForTest, setWorkflowCatalog } from '#src/workflows/catalog.js';
+import { builtInDurableWorkflows } from '#src/workflows/durable/workflows/index.js';
+import { defineWorkflow, type WorkflowDefinition } from 'lastlight-workflow-engine/durable';
+import { z } from 'zod';
+import { autonomyStage, slackRepoOptional } from '#src/workflows/triggers/index.js';
 import { screenForInjection } from '#src/engine/screen/screen.js';
 import { setRuntimeConfig, resetRuntimeConfigForTests, type LastLightConfig } from '#src/config/config.js';
 import type { TicketComment } from '#src/engine/jira/ticket-context.js';
@@ -41,7 +29,40 @@ import type { TicketComment } from '#src/engine/jira/ticket-context.js';
 const mockClassifyComment = vi.mocked(classifyComment);
 const mockClassifyAddsInfo = vi.mocked(classifyCommentAddsInfo);
 const mockClassifyIssue = vi.mocked(classifyIssueIntent);
-const mockGetWorkflowByIntent = vi.mocked(workflowByIntent);
+
+/**
+ * Routing reads the workflows' own `on:` matchers (#435 Phase 6, slice 2e), so
+ * these tests route against REAL definitions: the built-ins, plus fixtures for
+ * an overlay's novel intent, installed with `setWorkflowCatalog`.
+ */
+const incidentWorkflow: WorkflowDefinition = defineWorkflow({
+  name: 'incident',
+  version: '1',
+  options: z.object({}),
+  policy: { gitAccess: 'read', workspace: 'per-run' },
+  classification: { intent: 'incident', description: 'Declare an incident' },
+  on: [
+    { intent: 'incident', in: ['issue', 'pr'] },
+    { intent: 'incident', in: ['slack'], guard: slackRepoOptional },
+  ],
+  run: async () => ({ success: true, summary: '' }),
+});
+
+/** Install the built-ins minus `without`, plus `extra`. */
+function useCatalog({ without = [], extra = [] }: { without?: string[]; extra?: WorkflowDefinition[] }): void {
+  setWorkflowCatalog([...builtInDurableWorkflows.filter((d) => !without.includes(d.name)), ...extra]);
+}
+
+/**
+ * The router returns a route list; every case here expects at most one
+ * workflow, so read it as the single-handler shape (and fail on several).
+ */
+async function routeEvent(envelope: EventEnvelope, deps?: RouterDeps): Promise<Route> {
+  const routing = await routeEventRaw(envelope, deps);
+  if (routing.action !== 'handlers') return routing;
+  if (routing.routes.length !== 1) throw new Error(`expected one route, got ${routing.routes.map((r) => r.handler).join(', ')}`);
+  return { action: 'handler', ...routing.routes[0] };
+}
 const mockScreen = vi.mocked(screenForInjection);
 
 /** Build RouterDeps with a stubbed workflow-run store. `buildStarted` controls
@@ -61,11 +82,8 @@ beforeEach(() => {
   // Default: new issues are work items (→ triage). Question-routing tests
   // opt in by overriding this per-case.
   mockClassifyIssue.mockResolvedValue(false);
-  // Default: no workflow claims a novel intent (fallback disabled). Overlay
-  // fallback tests opt in per-case. Reset call history too — one case asserts
-  // the fallback was NOT consulted.
-  mockGetWorkflowByIntent.mockReset();
-  mockGetWorkflowByIntent.mockReturnValue(undefined);
+  // Default: the built-ins. Overlay and disabled-workflow cases install their own.
+  resetWorkflowCatalogForTest();
   // The check-outcome routes assert the classifier is NOT consulted (09 → D5),
   // so their call history must start clean.
   mockClassifyComment.mockClear();
@@ -73,7 +91,10 @@ beforeEach(() => {
     managedRepos: ['cliftonc/drizzle-cube', 'cliftonc/drizby', 'cliftonc/lastlight'],
   } as unknown as LastLightConfig);
 });
-afterEach(() => resetRuntimeConfigForTests());
+afterEach(() => {
+  resetRuntimeConfigForTests();
+  resetWorkflowCatalogForTest();
+});
 
 /** Helper: build a minimal EventEnvelope */
 function makeEnvelope(overrides: Partial<EventEnvelope>): EventEnvelope {
@@ -308,7 +329,6 @@ describe('routeEvent — the Phase 7 review signals', () => {
 
 describe('routeEvent — pr.checks_failed', () => {
   it('routes a dependency PR to dependabot-ci-fix without a classifier call', async () => {
-    mockGetWorkflowByIntent.mockReturnValue({ name: 'dependabot-ci-fix' } as any);
     const result = await routeEvent(
       makeEnvelope({
         type: 'pr.checks_failed',
@@ -334,7 +354,6 @@ describe('routeEvent — pr.checks_failed', () => {
     // its head commit. `pr-fix.yaml` has no `classification:` block, so the old
     // classifier route could never select it — every such PR ran a
     // dependency-bump prompt instead.
-    mockGetWorkflowByIntent.mockReturnValue({ name: 'dependabot-ci-fix' } as any);
     const result = await routeEvent(
       makeEnvelope({
         type: 'pr.checks_failed',
@@ -352,7 +371,7 @@ describe('routeEvent — pr.checks_failed', () => {
   });
 
   it('ignores a dependency PR when no workflow claims the dependabot-ci-fix intent', async () => {
-    mockGetWorkflowByIntent.mockReturnValue(undefined);
+    useCatalog({ without: ['dependabot-ci-fix'] });
     const result = await routeEvent(
       makeEnvelope({ type: 'pr.checks_failed', prNumber: 5, title: 'Some PR', isDependencyPr: true }),
     );
@@ -363,7 +382,6 @@ describe('routeEvent — pr.checks_failed', () => {
 describe('routeEvent — pr.checks_passed', () => {
   it('routes to the workflow claiming the dependabot-pr-merge intent (no classifier call)', async () => {
     mockClassifyComment.mockClear();
-    mockGetWorkflowByIntent.mockReturnValue({ name: 'dependabot-pr-merge' } as any);
     const result = await routeEvent(
       makeEnvelope({
         type: 'pr.checks_passed',
@@ -375,7 +393,6 @@ describe('routeEvent — pr.checks_passed', () => {
     // Deterministic route: the connector already filtered to a dependency PR,
     // so the router looks the intent up directly rather than classifying.
     expect(mockClassifyComment).not.toHaveBeenCalled();
-    expect(mockGetWorkflowByIntent).toHaveBeenCalledWith('dependabot-pr-merge');
     expect(result.action).toBe('handler');
     if (result.action === 'handler') {
       expect(result.handler).toBe('dependabot-pr-merge');
@@ -385,7 +402,7 @@ describe('routeEvent — pr.checks_passed', () => {
   });
 
   it('ignores the event when no workflow claims the intent', async () => {
-    mockGetWorkflowByIntent.mockReturnValue(undefined);
+    useCatalog({ without: ['dependabot-pr-merge'] });
     const result = await routeEvent(
       makeEnvelope({ type: 'pr.checks_passed', prNumber: 5, title: 'Some PR' }),
     );
@@ -534,7 +551,6 @@ describe('routeEvent — comment.created', () => {
     }
 
     it('feeds the classifier the dep-PR author + red check state → dependabot-ci-fix', async () => {
-      mockGetWorkflowByIntent.mockReturnValue({ name: 'dependabot-ci-fix' } as any);
       mockClassifyComment.mockResolvedValue({ intent: 'dependabot-ci-fix' } as any);
       const { deps, getChecksConclusion } = fakeGithub({ mergeable_state: 'unstable', checks: 'failing' });
 
@@ -568,7 +584,6 @@ describe('routeEvent — comment.created', () => {
     });
 
     it('a clean (green) dep PR → checksState passing (no checks call) → dependabot-pr-merge', async () => {
-      mockGetWorkflowByIntent.mockReturnValue({ name: 'dependabot-pr-merge' } as any);
       mockClassifyComment.mockResolvedValue({ intent: 'dependabot-pr-merge' } as any);
       const { deps, getChecksConclusion } = fakeGithub({ author: 'renovate[bot]', mergeable_state: 'clean' });
 
@@ -687,7 +702,7 @@ describe('routeEvent — comment.created', () => {
 
   it('routes a novel overlay intent on an issue to its owning workflow (issue #164)', async () => {
     mockClassifyComment.mockResolvedValue({ intent: 'incident' });
-    mockGetWorkflowByIntent.mockReturnValue({ name: 'incident' } as any);
+    useCatalog({ extra: [incidentWorkflow] });
     const result = await routeEvent(makeEnvelope({
       type: 'comment.created',
       body: '@last-light declare an incident for this outage',
@@ -699,14 +714,12 @@ describe('routeEvent — comment.created', () => {
       expect(result.handler).toBe('incident');
       expect(result.context._routeKey).toBe('intent.incident');
     }
-    expect(mockGetWorkflowByIntent).toHaveBeenCalledWith('incident');
   });
 
   it('does NOT fire the fallback for a well-known intent excluded on this surface', async () => {
     // `explore` is a no-op on a PR → pr-comment; the fallback must not divert it
     // even if a workflow claims the intent.
     mockClassifyComment.mockResolvedValue({ intent: 'explore' });
-    mockGetWorkflowByIntent.mockReturnValue({ name: 'explore' } as any);
     const result = await routeEvent(makeEnvelope({
       type: 'comment.created',
       body: '@last-light explore this',
@@ -718,7 +731,6 @@ describe('routeEvent — comment.created', () => {
     if (result.action === 'handler') {
       expect(result.handler).toBe('pr-comment');
     }
-    expect(mockGetWorkflowByIntent).not.toHaveBeenCalled();
   });
 
   it('passes issue title to classifier on comment events', async () => {
@@ -832,10 +844,9 @@ describe('routeEvent — message events (classifier-driven)', () => {
   });
 
   it('routes demo intent to the demo workflow', async () => {
-    // `demo` shipped with a classification block AND a routes.slack.demo entry
-    // but no branch here, and it sits in WELL_KNOWN_INTENTS — so the novel-intent
-    // fallback skipped it too and every demo message fell through to chat. The
-    // route was configured and structurally unreachable.
+    // `demo` once shipped with a classification block but no Slack branch, so
+    // every demo message fell through to chat. Its `{ intent: "demo", in:
+    // ["slack"] }` matcher is what reaches it now.
     mockClassifyComment.mockResolvedValue({ intent: 'demo', repo: 'cliftonc/lastlight', issueNumber: 42 });
     const result = await routeEvent(makeEnvelope({
       type: 'message',
@@ -858,11 +869,9 @@ describe('routeEvent — message events (classifier-driven)', () => {
   for (const intent of ['dependabot-ci-fix', 'dependabot-pr-merge']) {
     it(`falls back to chat for ${intent} rather than dispatching it PR-less`, async () => {
       // Both are pr_scoped and reach `handlePrFix` via `context.prNumber`, which
-      // no Slack branch sets — so the novel-intent fallback used to dispatch
-      // them straight past the PR-fix path with no PR at all. They belong in
-      // WELL_KNOWN_INTENTS, which keeps the fallback off them.
+      // no Slack request sets — so their intent matchers name only the GitHub
+      // surfaces, and a Slack message classified as one is chat.
       mockClassifyComment.mockResolvedValue({ intent, repo: 'cliftonc/lastlight' });
-      mockGetWorkflowByIntent.mockReturnValue({ name: intent } as any);
       const result = await routeEvent(makeEnvelope({
         type: 'message',
         body: 'can you sort out the dependabot PR on cliftonc/lastlight',
@@ -874,7 +883,7 @@ describe('routeEvent — message events (classifier-driven)', () => {
 
   it('routes a novel overlay intent to its owning workflow (issue #164)', async () => {
     mockClassifyComment.mockResolvedValue({ intent: 'incident', repo: 'cliftonc/lastlight' });
-    mockGetWorkflowByIntent.mockReturnValue({ name: 'incident' } as any);
+    useCatalog({ extra: [incidentWorkflow] });
     const result = await routeEvent(makeEnvelope({ type: 'message', body: 'declare an incident on cliftonc/lastlight' }));
     expect(result.action).toBe('handler');
     if (result.action === 'handler') {
@@ -882,12 +891,11 @@ describe('routeEvent — message events (classifier-driven)', () => {
       expect(result.context._routeKey).toBe('intent.incident');
       expect(result.context.repo).toBe('cliftonc/lastlight');
     }
-    expect(mockGetWorkflowByIntent).toHaveBeenCalledWith('incident');
   });
 
   it('rejects a novel overlay intent naming an unmanaged repo', async () => {
     mockClassifyComment.mockResolvedValue({ intent: 'incident', repo: 'unknown/repo' });
-    mockGetWorkflowByIntent.mockReturnValue({ name: 'incident' } as any);
+    useCatalog({ extra: [incidentWorkflow] });
     const result = await routeEvent(makeEnvelope({ type: 'message', body: 'incident on unknown/repo' }));
     expect(result.action).toBe('reply');
     if (result.action === 'reply') {
@@ -1702,7 +1710,6 @@ describe('routeEvent — @bot retry', () => {
   });
 
   it('routes a DEPENDENCY PR to the ci-fix workflow, as the red-PR webhook would', async () => {
-    mockGetWorkflowByIntent.mockReturnValue({ name: 'dependabot-ci-fix' } as never);
     const result = await routeEvent(
       retry({ issueAuthor: 'dependabot[bot]', title: 'Bump lodash from 4.17.20 to 4.17.21' }),
     );
@@ -1827,7 +1834,8 @@ describe('routeEvent — issue.labeled (the autonomy pipeline)', () => {
 
   it("dispatches each stage's own workflow over the issue_labeled route (#452)", async () => {
     // The packaged `routes.github.issue_labeled: build` used to win over every
-    // stage, so a second stage's entry label still dispatched `build`.
+    // stage, so a second stage's entry label still dispatched `build`. Now the
+    // stage's workflow is the only one whose `autonomyStage` guard runs.
     setRuntimeConfig({
       managedRepos: ['cliftonc/drizzle-cube'],
       autonomy: {
@@ -1841,13 +1849,26 @@ describe('routeEvent — issue.labeled (the autonomy pipeline)', () => {
       },
     } as unknown as LastLightConfig);
 
+    // A stage's own workflow declares the stage matcher, as every one must.
+    useCatalog({
+      extra: [
+        defineWorkflow({
+          name: 'build-ui',
+          version: '1',
+          options: z.object({}),
+          policy: { gitAccess: 'read', workspace: 'per-run' },
+          on: [{ event: 'issue.labeled', guard: autonomyStage }],
+          run: async () => ({ success: true, summary: '' }),
+        }),
+      ],
+    });
     const handlerFor = async (label: string) => {
       const result = await routeEvent(labeled({ addedLabel: label, labels: [label] }));
       return result.action === 'handler' ? result.handler : result.action;
     };
     expect(await handlerFor('ready-for-agent-ui')).toBe('build-ui');
     expect(await handlerFor('ready-for-agent')).toBe('build');
-    // A stage that names no workflow falls back to the route.
+    // A stage that names no workflow runs `build`.
     expect(await handlerFor('ready-for-agent-x')).toBe('build');
   });
 
@@ -2045,5 +2066,65 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
   it('ignores the trigger label on a held ticket silently', async () => {
     const result = await routeEvent(jiraEnvelope({ type: 'ticket.labeled', labels: ['lastlight-ignore'] }), makeDeps());
     expect(result).toEqual({ action: 'ignore', reason: 'on-hold: `lastlight-ignore` is applied to KAN-1' });
+  });
+});
+
+describe('routeEvent — every matching workflow runs (#435 Phase 6, slice 2e)', () => {
+  const extra = (name: string, on: WorkflowDefinition['on']) =>
+    defineWorkflow({
+      name,
+      version: '1',
+      options: z.object({}),
+      policy: { gitAccess: 'read', workspace: 'per-run' },
+      on,
+      run: async () => ({ success: true, summary: '' }),
+    });
+
+  it('routes one event to every workflow whose matcher fits, in catalog name order', async () => {
+    useCatalog({ extra: [extra('audit', [{ event: 'pr.opened' }])] });
+    const routing = await routeEventRaw(makeEnvelope({ type: 'pr.opened', prNumber: 4, issueNumber: 4 }));
+    expect(routing.action).toBe('handlers');
+    if (routing.action === 'handlers') {
+      expect(routing.routes.map((r) => r.handler)).toEqual(['audit', 'pr-review']);
+      // Each route gets the event's context, its own copy.
+      expect(routing.routes[0].context).toEqual(routing.routes[1].context);
+      expect(routing.routes[0].context).not.toBe(routing.routes[1].context);
+    }
+  });
+
+  it('a label matcher fires only for that label', async () => {
+    useCatalog({ extra: [extra('security-triage', [{ event: 'issue.labeled', label: 'needs-security' }])] });
+    const hit = await routeEvent(makeEnvelope({ type: 'issue.labeled', issueNumber: 3, addedLabel: 'needs-security' }));
+    expect(hit.action === 'handler' && hit.handler).toBe('security-triage');
+    const miss = await routeEvent(makeEnvelope({ type: 'issue.labeled', issueNumber: 3, addedLabel: 'docs' }));
+    expect(miss.action).toBe('ignore');
+  });
+
+  it("an overlay's typed command is tried after the built-in verbs", async () => {
+    useCatalog({ extra: [extra('deploy', [{ command: 'deploy', in: ['pr'] }])] });
+    const result = await routeEvent(
+      makeEnvelope({ type: 'comment.created', body: '@last-light deploy staging', authorAssociation: 'OWNER', prNumber: 9, issueNumber: 9 }),
+    );
+    expect(result.action === 'handler' && result.handler).toBe('deploy');
+    if (result.action === 'handler') expect(result.context.commentBody).toBe('staging');
+    // A typed command is never classified.
+    expect(mockClassifyComment).not.toHaveBeenCalled();
+  });
+
+  it('an intent claimed by an overlay beats the comment fallback; a claim tier beats both', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'question' });
+    useCatalog({ extra: [extra('chatty', [{ intent: 'question', in: ['issue'] }])] });
+    const named = await routeEvent(
+      makeEnvelope({ type: 'comment.created', body: '@last-light hi', authorAssociation: 'OWNER', issueNumber: 2 }),
+    );
+    expect(named.action === 'handler' && named.handler).toBe('chatty');
+
+    useCatalog({
+      extra: [extra('chatty', [{ intent: 'question', in: ['issue'] }]), extra('claimer', [{ intent: '*', in: ['issue'], tier: 'claim' }])],
+    });
+    const claimed = await routeEvent(
+      makeEnvelope({ type: 'comment.created', body: '@last-light hi', authorAssociation: 'OWNER', issueNumber: 2 }),
+    );
+    expect(claimed.action === 'handler' && claimed.handler).toBe('claimer');
   });
 });

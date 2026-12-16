@@ -372,7 +372,7 @@ exports[`router golden: today's routing, pinned > PR intent question → pr-comm
 }
 `;
 
-exports[`router golden: today's routing, pinned > PR intent review with pr-review disabled still → pr-review (route default) 1`] = `
+exports[`router golden: today's routing, pinned > PR intent review with pr-review disabled → pr-comment 1`] = `
 {
   "calls": [
     {
@@ -395,7 +395,7 @@ exports[`router golden: today's routing, pinned > PR intent review with pr-revie
   "route": {
     "action": "handler",
     "context": {
-      "_routeKey": "github.pr_review",
+      "_routeKey": "github.pr_comment",
       "body": "@last-light review",
       "commentBody": "@last-light review",
       "issueNumber": 12,
@@ -404,7 +404,7 @@ exports[`router golden: today's routing, pinned > PR intent review with pr-revie
       "sender": "maint",
       "title": "PR title",
     },
-    "handler": "pr-review",
+    "handler": "pr-comment",
   },
 }
 `;
@@ -2165,32 +2165,6 @@ exports[`router golden: today's routing, pinned > issue.labeled: stage label wit
 }
 `;
 
-exports[`router golden: today's routing, pinned > issue.opened: question with answer disabled still → answer (route default) 1`] = `
-{
-  "calls": [
-    {
-      "args": [
-        "How?",
-        "",
-      ],
-      "fn": "classifyIssueIntent",
-    },
-  ],
-  "route": {
-    "action": "handler",
-    "context": {
-      "body": "",
-      "issueNumber": 3,
-      "labels": undefined,
-      "repo": "acme/app",
-      "sender": "maint",
-      "title": "How?",
-    },
-    "handler": "answer",
-  },
-}
-`;
-
 exports[`router golden: today's routing, pinned > issue.opened: question → answer 1`] = `
 {
   "calls": [
@@ -2213,6 +2187,24 @@ exports[`router golden: today's routing, pinned > issue.opened: question → ans
       "title": "How does X work?",
     },
     "handler": "answer",
+  },
+}
+`;
+
+exports[`router golden: today's routing, pinned > issue.opened: with answer disabled every issue → issue-triage, no classifier call 1`] = `
+{
+  "calls": [],
+  "route": {
+    "action": "handler",
+    "context": {
+      "body": "",
+      "issueNumber": 3,
+      "labels": undefined,
+      "repo": "acme/app",
+      "sender": "maint",
+      "title": "How?",
+    },
+    "handler": "issue-triage",
   },
 }
 `;
@@ -2817,12 +2809,12 @@ exports[`router golden: today's routing, pinned > pr.checks_failed: human PR →
 }
 `;
 
-exports[`router golden: today's routing, pinned > pr.checks_passed with merge disabled → ignored 1`] = `
+exports[`router golden: today's routing, pinned > pr.checks_passed with merge disabled → ignored, no workflow reacts 1`] = `
 {
   "calls": [],
   "route": {
     "action": "ignore",
-    "reason": "no workflow claims the dependabot-pr-merge intent",
+    "reason": "no workflow reacts to pr.checks_passed",
   },
 }
 `;

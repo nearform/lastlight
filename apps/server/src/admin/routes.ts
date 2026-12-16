@@ -1283,9 +1283,17 @@ export function createAdminRoutes(
       );
     }
 
-    const route = await routeEvent(envelope, {});
+    const routing = await routeEvent(envelope, {});
+    // The response keeps its single-route shape (`RouterPlayground.tsx`): the
+    // first route, with every route that matched in `routes` (#435 Phase 6).
+    const route: Route =
+      routing.action === "handlers" ? { action: "handler", ...routing.routes[0] } : routing;
+    const routes = routing.action === "handlers" ? routing.routes : [];
     const explanation = buildExplanation(type, classification, route);
-    return c.json({ route, classification, explanation });
+    if (routes.length > 1) {
+      explanation.notes.push(`Every matching workflow runs: ${routes.map((r) => r.handler).join(", ")}`);
+    }
+    return c.json({ route, routes, classification, explanation });
   });
 
   // Auth endpoints

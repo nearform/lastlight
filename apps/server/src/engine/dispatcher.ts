@@ -13,7 +13,7 @@ import { PREDATES_DURABLE_ERROR } from "../workflows/durable/retire-yaml-runs.js
 import { qualifyRepo } from "../state/repo-ref.js";
 import type { GitHubClient } from "./github/github.js";
 import type { ChatResult } from "./chat/chat.js";
-import { routeEvent, type Route, type RouterDeps } from "./router.js";
+import { routeEvent, toRouting, type HandlerRoute, type Route, type RouterDeps, type Routing } from "./router.js";
 import { runDashboardUrl } from "../notify/model.js";
 import { isPrFixShaped } from "../workflows/target-policy.js";
 import type { InterventionRequest, PrState } from "./pr-state.js";
@@ -92,7 +92,7 @@ export interface DispatchDeps {
   durable?: DurableResponder;
   sessionManager: SessionManager;
   runChat: RunChatFn;
-  route?: (envelope: EventEnvelope, deps: RouterDeps) => Promise<Route>;
+  route?: (envelope: EventEnvelope, deps: RouterDeps) => Promise<Route | Routing>;
   publicUrl?: string;
   /**
    * Resolve the target repo's `.lastlight/` POLICY layer for this dispatch.
@@ -150,7 +150,9 @@ export type DispatchOutcome =
    * Fire-and-forget webhook paths return `dispatched` before the promise
    * resolves, so they never see this variant synchronously.
    */
-  | { kind: "queued"; workflow: string };
+  | { kind: "queued"; workflow: string }
+  /** Several workflows matched one event (#435 Phase 6): each route's own outcome, in route order. */
+  | { kind: "multiple"; outcomes: DispatchOutcome[] };
 
 /**
  * Turn an EventEnvelope into a workflow dispatch (or an in-process handler
@@ -161,17 +163,19 @@ export async function dispatch(
   inbound: EventEnvelope,
   deps: DispatchDeps,
 ): Promise<DispatchOutcome> {
-  const route = await (deps.route ?? routeEvent)(inbound, {
-    db: deps.db,
-    github: deps.github,
-    // Threaded one level up so the `pr.labeled` branch can see a repo's own
-    // `review.requestLabel`. Same resolver, same 60 s cache, so the resolution
-    // this triggers usually warms the one the dispatch gate makes below.
-    resolveRepoPolicy: deps.resolveRepoPolicy,
-  });
+  const routing = toRouting(
+    await (deps.route ?? routeEvent)(inbound, {
+      db: deps.db,
+      github: deps.github,
+      // Threaded one level up so the `reviewRequestLabel` guard can see a repo's
+      // own `review.requestLabel`. Same resolver, same 60 s cache, so the
+      // resolution this triggers usually warms the one the dispatch gate makes.
+      resolveRepoPolicy: deps.resolveRepoPolicy,
+    }),
+  );
 
-  if (route.action === "ignore") {
-    return { kind: "ignored", reason: route.reason };
+  if (routing.action === "ignore") {
+    return { kind: "ignored", reason: routing.reason };
   }
 
   if (deps.storage) {
@@ -196,26 +200,59 @@ export async function dispatch(
   // first place); `chat-reset` is skipped because it deactivates the session it
   // would be writing to.
   const chatOwnsTranscript =
-    route.action === "handler" && (route.handler === "chat" || route.handler === "chat-reset");
+    routing.action === "handlers" &&
+    routing.routes.length === 1 &&
+    (routing.routes[0].handler === "chat" || routing.routes[0].handler === "chat-reset");
   const envelope = chatOwnsTranscript
     ? inbound
     : withThreadTranscript(inbound, deps.sessionManager);
 
-  if (route.action === "reply") {
-    let message = route.message;
-    if (route.once && envelope.source === "github" && deps.github && envelope.repo && envelope.issueNumber) {
+  if (routing.action === "reply") {
+    let message = routing.message;
+    if (routing.once && envelope.source === "github" && deps.github && envelope.repo && envelope.issueNumber) {
       const [owner, repo] = envelope.repo.split("/");
       const target = { owner, repo, issueNumber: envelope.issueNumber, botLogin: getBotLogin() };
-      if (await alreadyReplied(deps.github, target, route.once)) {
-        return { kind: "ignored", reason: `already replied on this thread (${route.once})` };
+      if (await alreadyReplied(deps.github, target, routing.once)) {
+        return { kind: "ignored", reason: `already replied on this thread (${routing.once})` };
       }
-      message = `${message}\n\n${onceMarker(route.once)}`;
+      message = `${message}\n\n${onceMarker(routing.once)}`;
     }
     await envelope.reply(message);
-    return { kind: "replied", message: route.message };
+    return { kind: "replied", message: routing.message };
   }
 
-  // route.action === "handler"
+
+  // Every workflow that matched runs (#435 Phase 6, slice 2e). The transcript
+  // wrap above and the 👀 ack are once per EVENT; the kill switch, the PR state,
+  // the gate and the handler are per route. One route takes exactly the path a
+  // single-handler event always took, and returns its own outcome.
+  let acked = false;
+  const ack = () => {
+    if (acked) return;
+    acked = true;
+    ackGithubEvent(envelope, deps.github);
+  };
+  if (routing.routes.length === 1) {
+    return dispatchRoute(envelope, routing.routes[0], deps, ack);
+  }
+  const outcomes: DispatchOutcome[] = [];
+  for (const route of routing.routes) {
+    outcomes.push(await dispatchRoute(envelope, route, deps, ack));
+  }
+  return { kind: "multiple", outcomes };
+}
+
+/**
+ * One route of a routed event: the kill switch, the in-process handlers, the PR
+ * state machine and its gate, then the workflow dispatch. `ack` reacts 👀 on
+ * the triggering subject the first time any route gets past the kill switch.
+ */
+async function dispatchRoute(
+  envelope: EventEnvelope,
+  route: HandlerRoute,
+  deps: DispatchDeps,
+  ack: () => void,
+): Promise<DispatchOutcome> {
   const { handler, context } = route;
   const routeKey = typeof context._routeKey === "string" ? context._routeKey : undefined;
 
@@ -259,7 +296,7 @@ export async function dispatch(
   // issue/PR comments, review comments, opened issues/PRs — and every explore
   // socratic reply (each arrives here as its own comment.created → explore-reply).
   // Fire-and-forget; the build path additionally reacts 🚀 when it starts.
-  ackGithubEvent(envelope, deps.github);
+  ack();
 
   // Chat messages: handle in-process (no sandbox, low latency).
   if (handler === "chat") {

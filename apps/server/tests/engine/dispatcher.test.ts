@@ -1693,6 +1693,83 @@ describe('dispatch — the Slack thread transcript', () => {
   });
 });
 
+describe('dispatch — several workflows match one event (#435 Phase 6, slice 2e)', () => {
+  /** A SessionManager stub recording the transcript's writes. */
+  const sessionSpy = () => ({
+    addMessage: vi.fn(),
+    touchSession: vi.fn(),
+    getSession: vi.fn().mockReturnValue(undefined),
+    setAgentSessionId: vi.fn(),
+    findActiveThreadSession: vi.fn().mockReturnValue(null),
+  });
+  const twoRoutes = (a: string, b: string) => ({
+    action: 'handlers' as const,
+    routes: [
+      { handler: a, context: { repo: 'cliftonc/lastlight', issueNumber: 7, sender: 'octocat' } },
+      { handler: b, context: { repo: 'cliftonc/lastlight', issueNumber: 7, sender: 'octocat' } },
+    ],
+  });
+
+  it('dispatches every route, acks the event once, and reports each outcome', async () => {
+    const github = { reactToIssue: vi.fn().mockResolvedValue(undefined) } as any;
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
+    const deps = makeDeps({ action: 'ignore', reason: 'unused' }, { github, dispatchWorkflow });
+    deps.route = vi.fn().mockResolvedValue(twoRoutes('issue-triage', 'issue-audit'));
+
+    const outcome = await dispatch(makeEnvelope({ type: 'issue.opened', issueNumber: 7 }), deps);
+
+    expect(outcome).toEqual({
+      kind: 'multiple',
+      outcomes: [
+        { kind: 'dispatched', workflow: 'issue-triage' },
+        { kind: 'dispatched', workflow: 'issue-audit' },
+      ],
+    });
+    expect(dispatchWorkflow.mock.calls.map((c) => c[0])).toEqual(['issue-triage', 'issue-audit']);
+    expect(github.reactToIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it('wraps the thread transcript once, not once per route', async () => {
+    const sessionManager = sessionSpy();
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ queued: true, success: true });
+    const deps = makeDeps({ action: 'ignore', reason: 'unused' }, { sessionManager: sessionManager as any, dispatchWorkflow });
+    deps.route = vi.fn().mockResolvedValue(twoRoutes('answer', 'incident'));
+    const envelope = makeEnvelope({
+      type: 'message',
+      source: 'slack',
+      body: 'what broke in cliftonc/lastlight?',
+      raw: { sessionId: 'sess-1', channelId: 'C1', threadId: 'T1' },
+    });
+
+    await dispatch(envelope, deps);
+    await new Promise((r) => setImmediate(r));
+
+    const inbound = sessionManager.addMessage.mock.calls.filter((c) => c[1] === 'user');
+    expect(inbound).toEqual([[expect.anything(), 'user', 'what broke in cliftonc/lastlight?']]);
+    expect(dispatchWorkflow.mock.calls.map((c) => c[0])).toEqual(['answer', 'incident']);
+  });
+
+  it('applies the kill switch per route: a disabled one is skipped, the other runs and acks', async () => {
+    const github = { reactToIssue: vi.fn().mockResolvedValue(undefined) } as any;
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
+    const db = mockDb({ isWorkflowEnabled: vi.fn(async (name: string) => name !== 'issue-triage') });
+    const deps = makeDeps({ action: 'ignore', reason: 'unused' }, { db: db as any, github, dispatchWorkflow });
+    deps.route = vi.fn().mockResolvedValue(twoRoutes('issue-triage', 'issue-audit'));
+
+    const outcome = await dispatch(makeEnvelope({ type: 'issue.opened', issueNumber: 7 }), deps);
+
+    expect(outcome).toEqual({
+      kind: 'multiple',
+      outcomes: [
+        { kind: 'skipped', reason: 'workflow disabled: issue-triage' },
+        { kind: 'dispatched', workflow: 'issue-audit' },
+      ],
+    });
+    expect(dispatchWorkflow.mock.calls.map((c) => c[0])).toEqual(['issue-audit']);
+    expect(github.reactToIssue).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('dispatch — the pr-review trigger gate (Phase 7)', () => {
   // `review.trigger` used to be enforceable in four places, only one of which
   // was config-aware. It is now ONE pure function over the PR snapshot, called
