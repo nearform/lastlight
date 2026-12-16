@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import { unknownOptionKeys, validateWorkflowOptionBlocks } from "#src/workflows/workflow-options.js";
-import { builtInDurableWorkflows } from "#src/workflows/durable/workflows/index.js";
+import { builtInDurableWorkflows, portConfigLayer } from "#src/workflows/durable/workflows/index.js";
+import type { DurableConfigView } from "#src/workflows/durable/workflows/config-view.js";
 
 const notes = defineWorkflow({
   name: "release-notes",
@@ -63,6 +64,53 @@ describe("validateWorkflowOptionBlocks", () => {
     expect(() => validateWorkflowOptionBlocks({ "release-note": {} }, defs)).toThrow(
       'config.yaml `workflows.release-note`: no workflow named "release-note" is registered',
     );
+  });
+});
+
+describe("validateWorkflowOptionBlocks — over the workflow's configLayer", () => {
+  /** An overlay workflow whose `strict` mode needs an option its own configLayer supplies. */
+  const audit = defineWorkflow({
+    name: "license-audit",
+    version: "1",
+    options: z
+      .object({ allowed: z.array(z.string()).default([]), strict: z.boolean().default(false) })
+      .refine((o) => !o.strict || o.allowed.length > 0, { message: "strict needs an allowed list" }),
+    policy: { gitAccess: "read", workspace: "per-run" },
+    async run() {
+      return { success: true, summary: "" };
+    },
+  });
+  const auditLayer = () => ({ allowed: ["MIT"] });
+  const view: DurableConfigView = { models: {}, variants: {}, approval: {} };
+  const base = {
+    view,
+    configLayer: (name: string, cfg: DurableConfigView) =>
+      name === "license-audit" ? auditLayer() : portConfigLayer(name, cfg, []),
+  };
+  const all = [...builtInDurableWorkflows, audit];
+
+  it("accepts a block that relies on a required option its configLayer supplies", () => {
+    expect(() => validateWorkflowOptionBlocks({ "license-audit": { strict: true } }, all, base)).not.toThrow();
+  });
+
+  it("still refuses a value the schema rejects once merged", () => {
+    expect(() => validateWorkflowOptionBlocks({ "license-audit": { strict: "yes" } }, all, base)).toThrow(/invalid options/);
+    // Without the configLayer under it, the same block is refused.
+    expect(() => validateWorkflowOptionBlocks({ "license-audit": { strict: true } }, all)).toThrow(/strict needs an allowed list/);
+  });
+
+  it("refuses an option composed from the approval / autonomy config, pointing at approval:", () => {
+    expect(() =>
+      validateWorkflowOptionBlocks({ build: { approvalGates: { post_architect: false } } }, all, base),
+    ).toThrow(/`workflows.build`: "approvalGates" is set per run from the `approval:` \/ `autonomy:` config/);
+    expect(() => validateWorkflowOptionBlocks({ build: { autonomous: true } }, all, base)).toThrow(/"autonomous"/);
+    expect(() =>
+      validateWorkflowOptionBlocks({ build: { autonomyMerge: { effective: "auto" } } }, all, base),
+    ).toThrow(/"autonomyMerge"/);
+  });
+
+  it("lets a build block set an operator option the approval config does not compose", () => {
+    expect(() => validateWorkflowOptionBlocks({ build: { maxCycles: 3 } }, all, base)).not.toThrow();
   });
 });
 

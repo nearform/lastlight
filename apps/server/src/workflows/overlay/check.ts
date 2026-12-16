@@ -52,7 +52,7 @@ import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { createAssetResolver, makeLayer } from "lastlight-shared";
 import { overlaySourceClosure, overlayWorkflowFiles } from "lastlight-shared/overlay-workflow-files";
 import { builtInDurableWorkflows } from "../durable/workflows/index.js";
-import { validateWorkflowOptionBlocks } from "../workflow-options.js";
+import { bootOptionBlockBase, validateWorkflowOptionBlocks } from "../workflow-options.js";
 import { runBootChecks } from "./boot-checks.js";
 import { registerOverlayRoot } from "./hooks.js";
 import { loadOverlayWorkflowFile, OverlayWorkflowError, type OverlayWorkflow } from "./load.js";
@@ -344,7 +344,7 @@ async function loaderChecks(overlayDir: string): Promise<CheckProblem[]> {
     // One block at a time, so every bad block is reported, each at its own line.
     for (const [name, block] of Object.entries(config.workflows)) {
       try {
-        validateWorkflowOptionBlocks({ [name]: block }, registered);
+        validateWorkflowOptionBlocks({ [name]: block }, registered, bootOptionBlockBase(loaded));
       } catch (err) {
         problems.push({ file: "config.yaml", ...config.where(name), message: (err as Error).message });
       }

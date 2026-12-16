@@ -113,6 +113,20 @@ export function registeredWorkflows(ports: readonly OverlayPort[] = overlay): Wo
 }
 
 /**
+ * The port's own `configLayer` for `workflow` (the overlay's module when it
+ * replaced or added the workflow, else the built-in's), WITHOUT the operator's
+ * `workflows.<name>:` block — what boot validates that block over.
+ */
+export function portConfigLayer(
+  workflow: string,
+  cfg: DurableConfigView,
+  ports: readonly OverlayPort[] = overlay,
+): Record<string, unknown> | undefined {
+  const port = ports.find((p) => p.definition.name === workflow) ?? PORTS.find((p) => p.definition.name === workflow);
+  return port ? port.configLayer?.(cfg) : undefined;
+}
+
+/**
  * The config option layer for `workflow`: its port's `configLayer` (the
  * overlay's module when it replaced or added the workflow, else the
  * built-in's), then the operator's `workflows.<name>:` block from config.yaml
@@ -125,9 +139,7 @@ export function configOptionLayer(
   cfg: DurableConfigView,
   ports: readonly OverlayPort[] = overlay,
 ): Record<string, unknown> | undefined {
-  const fromOverlay = ports.find((p) => p.definition.name === workflow);
-  const port = fromOverlay ?? PORTS.find((p) => p.definition.name === workflow);
-  const base = port ? port.configLayer?.(cfg) : undefined;
+  const base = portConfigLayer(workflow, cfg, ports);
   const block = cfg.workflows?.[workflow];
   if (!block) return base;
   return mergeOptionLayers([base ?? {}, block]);

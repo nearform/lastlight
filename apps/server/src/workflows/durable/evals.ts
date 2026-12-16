@@ -62,6 +62,7 @@ import {
   builtInDurableWorkflows,
   checkOverlayPorts,
   configOptionLayer,
+  portConfigLayer,
   registeredWorkflows,
   type DurableConfigView,
 } from "./workflows/index.js";
@@ -224,7 +225,12 @@ export async function runDurableWorkflow(req: DurableEvalRequest): Promise<Durab
   const { definition: def, overlay, stamp } = resolved;
   // The workspace's `workflows.<name>:` blocks, refused as boot refuses them
   // (an unregistered workflow, an undeclared key, a rejected value).
-  if (req.config.workflows) validateWorkflowOptionBlocks(req.config.workflows, registeredWorkflows(overlay));
+  if (req.config.workflows) {
+    validateWorkflowOptionBlocks(req.config.workflows, registeredWorkflows(overlay), {
+      configLayer: (name, cfg) => portConfigLayer(name, cfg, overlay),
+      view: { ...req.config, approval: {} },
+    });
+  }
   const runId = req.runId ?? randomUUID();
   // What dispatch would have frozen into the vars and handed the config
   // layer, for a caller that built its own context: the effective gate budget
