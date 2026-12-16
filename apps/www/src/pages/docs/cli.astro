@@ -207,13 +207,15 @@ lastlight server db migrate           # copy the SQLite state into Postgres — 
 		or persona file — it wins by logical name at startup.
 		<code>lastlight fork</code> (host-local) copies the built-ins you want to
 		customise into the overlay so you can edit them per-deployment, instead of
-		hand-copying files. Workflows themselves run as TypeScript compiled into
-		the image, so a server ignores overlay workflow YAML and
-		<code>fork</code> doesn't copy it (except into an evals workspace, where
-		<code>lastlight-evals run --engine yaml</code> can still run it).
+		hand-copying files. Workflows themselves are TypeScript compiled into the
+		image and run on the <a href="/docs/workflows/durable-engine">durable
+		engine</a>, so <code>fork</code> copies what a workflow <em>uses</em>, never
+		the workflow: an overlay cannot change a workflow's steps or add one yet
+		(overlay TypeScript workflows are planned), and a workflow YAML file left in
+		an overlay stops the server at boot.
 	</p>
 	<pre><code>lastlight fork                        # list forkable workflows + agent-context (marks what's forked)
-lastlight fork &lt;workflow&gt;              # copy every prompt &amp; skill a workflow uses (its YAML only in an evals workspace)
+lastlight fork &lt;workflow&gt;              # copy every prompt &amp; skill a workflow uses
 lastlight fork agent-context [file]   # copy soul.md / rules.md / security.md (all, or one named file)
 lastlight fork classifier             # copy the base intent-classifier prompts (classifier.md + adds-info)</code></pre>
 	<p>
@@ -237,7 +239,7 @@ lastlight fork classifier             # copy the base intent-classifier prompts 
 	</p>
 	<pre><code>lastlight repo fork                      # list what a repo may override
 lastlight repo fork all                  # every workflow's prompts + skills + agent-context + classifier
-lastlight repo fork &lt;workflow&gt;           # one workflow's PROMPTS + SKILLS — never its YAML
+lastlight repo fork &lt;workflow&gt;           # one workflow's PROMPTS + SKILLS
 lastlight repo fork agent-context [file] # persona files (ADDITIVE — rename before committing)
 lastlight repo fork classifier           # the base intent-classifier prompts [--home dir] [--force]
 lastlight repo config validate           # check ./.lastlight/ offline, exactly as the server would [--json]

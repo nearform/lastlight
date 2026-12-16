@@ -21,7 +21,7 @@ State is split deliberately between two stores:
 
 The split rule is load-bearing: unbounded text never lands in
 `workflow_runs` blobs. Large LLM outputs live in JSONL or in
-`executions.output_text` (a row the runner points at), never inlined
+`executions.output_text` (a row the run links to), never inlined
 into the resume state read by every dashboard query.
 
 ## State tables
@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   finished_at TEXT,
   triggered_by TEXT,                           -- ORIGINAL trigger's actor (joins users.login)
   trigger_actor_type TEXT,                      -- github | slack | cli | cron | admin | system
-  engine TEXT,                                 -- owning workflow engine; NULL = the YAML engine
+  engine TEXT,                                 -- owning workflow engine: 'durable'; NULL = a pre-cut-over YAML run
   enqueued_at TEXT,                            -- admission queue clock; re-stamped on every enqueue, read by the TTL sweep (NULL = never queued / pre-#519)
   not_before TEXT,                             -- a queued run is not admitted before this (usage-limit reset, #497); NULL = now
   admit_priority INTEGER NOT NULL DEFAULT 0,   -- queue order, higher first; >0 = resuming started work, never TTL-expired (#435)
@@ -178,16 +178,17 @@ CREATE INDEX idx_workflow_runs_name_started ON workflow_runs(workflow_name, star
 ```
 
 `scratch` is the only mutable JSON. `context` is set on creation and
-never changed. `phase_history` is technically a JSON array that the
-runner appends to. `restart_count` is the [Workflow Engine](/spec/06-workflow-engine)
-crash-loop circuit breaker. `not_before` is set only by the backpressure requeue
-of a run whose phase hit a model provider's usage limit (`stopReason:
+never changed. `phase_history` is a JSON array the run's projection appends
+to as steps complete. `restart_count` was the YAML runner's crash-loop circuit
+breaker; the durable path does not read it (a crashed durable run is
+re-claimed by the engine worker once its lease lapses — see
+[Workflow Engine](/spec/06-workflow-engine#replay-and-resume)). `not_before` is
+set by a capacity park (`ctx.admit`, through `requeueForAdmit`) — in practice an
+agent step that hit a model provider's usage limit (`stopReason:
 usage_limit`): admission skips the run until then, its queue-wait TTL counts
 from `max(enqueued_at, not_before)`, and admitting it clears the column. The
-requeue goes through `markQueued`, so it re-stamps `enqueued_at` and keeps
-`started_at` (#519). An operator restart clears it too, so a stale wait cannot
-hold the run back at a later approval resume; a run paused at a gate has none,
-because only a running run is requeued with one. It is never earlier than five
+requeue re-stamps `enqueued_at` and keeps `started_at` (#519); a run paused at
+a gate has none, because only a running run is requeued with one. It is never earlier than five
 minutes after the requeue nor later than seven days (the reset is parsed from
 the session transcript), and an hour out when the reset time is unknown.
 
@@ -245,17 +246,18 @@ intervention back and does not re-arm again.
 
 **The marker harvest on the row.** The snapshot is written at *dispatch*, before
 any phase runs, so what the run then *concluded* cannot live there. For the fix
-family, `RunnerCallbacks.onPhaseEnd` parses each phase's `DIAGNOSIS_COMPLETE` /
-`CI_FIX_COMPLETE` marker and merges it into `scratch.fixMarkers` — the run's
+family, the `pr-harvest` turn hook (run inside each agent step, its return
+recorded, so a replay never harvests twice) parses each turn's
+`DIAGNOSIS_COMPLETE` / `CI_FIX_COMPLETE` marker and merges it into
+`scratch.fixMarkers` — the run's
 mutable side — where the next dispatch reads it back off the same
 `latestForTrigger` row to derive `attempt`, `flakyDeferrals` and
 `priorAttempts` (see the
 [dispatch gate](/spec/05-router#the-pr-scoped-dispatch-gate)). It rides the
-existing row and the existing query: no new column, no second write path. The
-harvest is wired at **all three** `onPhaseEnd` call sites (fresh dispatch plus
-both resume paths), because a fix run that paused for an approval gate or was
-picked back up after a restart finishes its phases on the resume path — exactly
-the population whose attempt counter matters most. Presence of the
+existing row and the existing query: no new column, no second write path.
+Because the hook runs inside the step, a fix run that parked or was picked back
+up after a restart harvests exactly once per turn, whichever execution ran it.
+Presence of the
 `fixMarkers` key, not of a marker inside it, is what distinguishes "the harvest
 ran and the agent emitted nothing" from a row written before the harvest
 existed; the latter falls back to the `diagnose` ledger row, which cannot exist
@@ -265,11 +267,10 @@ without the marker having been emitted.
 can leave behind *in its output*; the **PR journal** is the only thing it can
 leave behind by choosing to. It travels the workspace instead: the agent
 appends one line per note to `.git/lastlight-notes` in the checkout, and the same
-`onPhaseEnd` harvest drains the file — reading it and deleting it, so it is a
+`pr-harvest` hook drains the file — reading it and deleting it, so it is a
 per-phase outbox rather than an accumulator — into `scratch.fixMarkers.notes`,
 where the next dispatch folds it onto `PrState.notes`. One hook and one scratch
-namespace on purpose: a second hook is a second thing to wire at three call
-sites and a second thing to forget at the fourth. Unlike the markers the
+namespace on purpose: a second hook is a second thing to wire and to forget. Unlike the markers the
 journal is open to *every* PR-scoped workflow, gated on the run carrying a
 `context.prState` (which is precisely what makes a run PR-scoped), so
 `pr-review` reads what `dependabot-ci-fix` learned. The file lives inside the
@@ -332,7 +333,7 @@ it.
 
 **The autonomy budget reads are three queries over this table and the ledger, resolved together.** `countRunsForRepoSince(workflowName, repo, sinceIso)` is the one method added for them: a `COUNT(*)` over `(workflow_name, started_at >= since)` with the repo pair as a residual filter, answering "how many builds has this repo started today?". It deliberately counts **every status** — a build that failed still spent the repo's allowance, and a repo whose builds keep crashing is exactly where an unbounded retry loop is most expensive. It matches the repo through the same `repoMatchClause` the rest of the store uses (the column pair *and* the legacy `owner/repo`-in-`repo` shape), because dropping a row from a filter is the failure mode that hides things silently. Beside it the gate reads `listActive()` (filtered to the stage's workflow and `context._autonomous === true`, for the concurrency ceiling) and `executions`' `dailyStats(1)` / `repoCostSince(...)` for spend. All of them take the same resolved midnight-UTC instant, so two reads cannot straddle the boundary and answer about different days. No schema change was needed for any of it. See [Router](/spec/05-router#the-build-dispatch-gate).
 
-**Why a FAILED run's reason comes from `executions`, not from `workflow_runs`.** The board puts a short explanation under a FAILED card, and `workflow_runs` has no `error` column — but the two obvious substitutes are both traps, so `failureReasonsForRuns(runIds)` reads the ledger instead (one batched query over `idx_executions_workflow_run`, newest failed row per run, and only for the runs that actually failed). `workflow_runs.context.error` is **overwritten** on the path that matters most: a guardrails block writes the useful sentence via `failWorkflow(rule.message)`, and `simple.ts` then calls `finishRun` a second time with the failing phase's own `error`, which on that path is the bare literal `"BLOCKED"`. And `phase_history` only ever records a failure on a **throw** — `persistPhase` hardcodes `success: true`, while a BLOCKED verdict *returns* a failed outcome rather than throwing — so it would confidently name the last phase that SUCCEEDED. The ledger is the one place that keeps both the failing phase and its sentence, because `markLatestAsFailed` stamps `rule.message` on the exact row that blocked. The distinction it buys is the whole point: on the bootstrap path, "blocked by guardrails" and "crashed" are otherwise the same red band. Note the query compares `success` as a **bound** false, for the dialect reason `markLatestAsFailed` documents.
+**Why a FAILED run's reason comes from `executions`, not from `workflow_runs`.** The board puts a short explanation under a FAILED card, and `workflow_runs` has no `error` column — but the two obvious substitutes are both traps, so `failureReasonsForRuns(runIds)` reads the ledger instead (one batched query over `idx_executions_workflow_run`, newest failed row per run, and only for the runs that actually failed). `workflow_runs.context.error` is the run's outcome summary, but the YAML engine overwrote it with the bare literal `"BLOCKED"` on the guardrails path, so it cannot be trusted across the run history. And `phase_history` records only the phases that completed (a BLOCKED verdict *returns* a failed outcome rather than throwing, and the blocked step defers its phase entry), so it would confidently name the last phase that SUCCEEDED. The ledger is the one place that keeps both the failing phase and its sentence, because the port's `ctx.notify(…, { step, ledger: "failed" })` has `markLatestAsFailed` stamp the rule's message on the exact row that blocked. The distinction it buys is the whole point: on the bootstrap path, "blocked by guardrails" and "crashed" are otherwise the same red band. Note the query compares `success` as a **bound** false, for the dialect reason `markLatestAsFailed` documents.
 
 **`latestForTriggers` is the pipeline board's join, and it is one query.** The plural of `latestForTrigger`: given the `owner/repo#N` trigger ids of every card on screen it returns a `Map<triggerId, WorkflowRun>` of each subject's most recent run — one `inArray(trigger_id, …)` ordered `started_at DESC`, first row per trigger wins, chunked at 200 ids so a wide scope cannot build a statement with thousands of bound parameters. It selects the **light column set** and never `context` / `scratch` / `node_statuses`, which is the same projection rule the list queries follow and matters more here than anywhere else: a build run's `context` is routinely multi-MB, and reading it for fifty cards to render a title and a status would dominate a poll that fires every twenty seconds. The optional `statuses` filter is there for callers that want only live runs; the board passes none, because a finished run is exactly what a terminal column is showing. See [Integrations](/spec/03-integrations#the-pipeline-board).
 
@@ -384,8 +385,7 @@ sweep.
 
 **Queue order, the admission floor and the TTL exemptions (#435, #497).**
 `listQueued` orders by `admit_priority DESC`, then the enqueue clock, so FIFO
-holds within a priority — and every YAML run is priority 0, so on the YAML line
-the order is unchanged. `admitNext` promotes the first row whose `not_before` is
+holds within a priority; fresh work is priority 0. `admitNext` promotes the first row whose `not_before` is
 NULL or past; a run waiting out a usage-limit reset stays queued without
 blocking the runs behind it. The TTL sweep never expires a row with
 `admit_priority > 0` (it is resuming work it already started, and dropping it
@@ -393,8 +393,8 @@ would throw that work away), and counts a row's wait from the later of
 `enqueued_at` and `not_before`. `admitRun` resets both fields, since they
 describe the wait just ended — a later requeue must not inherit them.
 
-**The durable decision path (#435; dormant until the durable engine is a known
-run engine).** A durable workflow parks on a gate as `paused` like a YAML one,
+**The durable decision path (#435).** A durable workflow parks on a gate as
+`paused`,
 but a decision does not flip it to `running`: `resolveGateAndRequeue` (approve
 *or* reject — the workflow decides what a rejection means) and
 `resolveReplyGateAndRequeue` record the decision, move the row `paused →
@@ -487,7 +487,7 @@ CREATE TABLE IF NOT EXISTS workflow_approvals (
 message resolves it; no explicit approve / reject needed.
 
 `artifact` (nullable) names the handoff doc a gate is asking a human to
-approve, set from a phase's `approval_artifact:` field. It powers the
+approve, set from the `artifact` option of `ctx.approval`. It powers the
 **focused approval view** (`/admin/?approval=<id>`): `GET
 /admin/api/approvals/:id` enriches the row with an `artifactRef` (owner /
 repo / issueKey / doc, plus a GitHub blob URL in repo mode) so the view can
@@ -929,15 +929,14 @@ wired up.
 
 ### `workflow_runs.engine`
 
-Which workflow engine owns the run. NULL means the YAML engine, which is every
-row written before the durable-workflow engine (#435). It exists so a release
-can be **rolled back** safely: the durable engine marks its rows
-`engine = 'durable'` and shares this table, and a build drives only the rows
-whose engine it knows (`KNOWN_RUN_ENGINES` in `workflow-run-store.ts`; empty
-on the YAML-only line, so only NULL rows are owned). An engine becomes known
-through `registerRunEngine(name)`, which the durable runtime's wiring calls
-together with admission's durable dispatch branch: owning durable rows without
-that branch would resume them through the YAML runner.
+Which workflow engine owns the run: `durable` for every run since the
+durable-workflow engine (#435); NULL for a run the YAML engine wrote. Boot
+fails any NULL row still in flight (`retire-yaml-runs.ts`), and admission fails
+one that is queued, since nothing can run it any more. The column exists so a
+release can be **rolled back** safely: a build drives only the rows whose
+engine it knows (`KNOWN_RUN_ENGINES` in `workflow-run-store.ts`). An engine
+becomes known through `registerRunEngine(name)`, which `bootDurable` calls
+together with admission's durable dispatch branch.
 
 For a run another engine owns, every **lifecycle** statement is a no-op — the
 ownership predicate is part of the statement's `WHERE`, so no caller can skip
@@ -974,8 +973,8 @@ allowed to import OpenWorkflow (`openworkflow-contained` in
 
 ### `workflow_runs.trace_id` / `span_id`
 
-Written by the observability adapter in `src/workflows/runner.ts` when the
-`lastlight.workflow.run` span opens. A feedback signal can arrive days after
+Written by the durable runtime's telemetry (`src/workflows/durable/telemetry.ts`)
+when the `lastlight.workflow.run` span opens. A feedback signal can arrive days after
 that span closed, and these two columns are the only way to export it *onto the
 trace it grades* rather than as a disconnected trace of its own. NULL whenever
 telemetry was disabled during the run, in which case the signal exports as its

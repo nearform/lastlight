@@ -45,7 +45,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 				<td><code>LASTLIGHT_OVERLAY_DIR</code></td>
 				<td>No</td>
 				<td>—</td>
-				<td>Trusted overlay root. Layers <code>config.yaml</code> over the defaults and overlays assets under <code>workflows/</code>, <code>workflows/prompts/</code>, <code>skills/</code>, <code>agent-context/</code> (overlay wins by logical name). Secrets are read from its <code>secrets/</code> subdir. Read at startup — <code>docker compose restart agent</code> to apply.</td>
+				<td>Trusted overlay root. Layers <code>config.yaml</code> over the defaults and overlays assets under <code>workflows/prompts/</code>, <code>workflows/scripts/</code>, <code>skills/</code>, <code>agent-context/</code> and <code>crons/</code> (overlay wins by logical name). A workflow YAML file at the top of its <code>workflows/</code> stops the boot: workflows are TypeScript compiled into Last Light (see <a href="/docs/workflows/durable-engine">the durable engine</a>). Secrets are read from its <code>secrets/</code> subdir. Read at startup — <code>docker compose restart agent</code> to apply.</td>
 			</tr>
 		</tbody>
 	</table>
@@ -472,12 +472,6 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 				<td>Credentials for an S3-compatible run-state store (<code>durable.blobStore.adapter: s3</code> in <code>config.yaml</code> — AWS S3, Cloudflare R2, MinIO). Env-only and redacted from logs; unset falls back to the AWS SDK's default chain (instance role, <code>AWS_*</code> env). The default store is local files under <code>$STATE_DIR/blobs</code>, which needs nothing.</td>
 			</tr>
 			<tr>
-				<td><code>WORKFLOW_DIR</code></td>
-				<td>No</td>
-				<td><code>./workflows</code></td>
-				<td>Directory containing YAML workflow definitions.</td>
-			</tr>
-			<tr>
 				<td><code>LASTLIGHT_SESSIONS_DIR</code></td>
 				<td>No</td>
 				<td><code>$STATE_DIR/agent-sessions</code></td>
@@ -570,11 +564,12 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 				<td>No</td>
 				<td>—</td>
 				<td>
-					Comma-separated list of gate names to enable. Gate names match
-					<code>approval_gate:</code> fields declared in workflow YAML (e.g.
-					<code>post_architect</code>, <code>post_reviewer</code>). A gate only
-					pauses the run if its name appears here, so you can ship workflows with
-					gates pre-declared and enable them per environment. Replaces the
+					Comma-separated list of gate names to enable. The gate names are the
+					ones the workflows ask about — <code>build</code>'s
+					<code>post_architect</code> and <code>post_reviewer</code>. A gate only
+					pauses the run if it is enabled, so you can turn gates on per
+					environment. The run's gates are frozen when it is dispatched: changing
+					this later does not affect a run that is already in flight. Replaces the
 					<code>approval:</code> block, which applies to every run; an autonomy
 					stage's <code>gates</code> and a repo's own <code>.lastlight/</code>
 					gates are applied after it and can turn a gate off as well as on (see
@@ -709,9 +704,9 @@ gate:                          # ONE full build/test gate command (install exclu
                                # (build guardrails_gate, executor)
 
 sandbox:
-  agentTimeoutSeconds: 1800    # one agent phase run with no timeout_seconds
-  commandTimeoutSeconds: 300   # type: bash / type: script phases
-  untilBashTimeoutSeconds: 30  # a generic_loop.until_bash check
+  agentTimeoutSeconds: 1800    # one agent turn with no budget of its own
+  commandTimeoutSeconds: 300   # one deterministic command (a bash step)
+  untilBashTimeoutSeconds: 30  # a loop's exit-check command
 
 dependencies:
   autoMergeMaxImpact: medium   # none | low | medium | high — ceiling for a MAJOR bump
@@ -722,14 +717,13 @@ dependencies:
 	<div class="docs-callout">
 		<div class="docs-callout-body">
 			<strong>How the loop budgets reach the run.</strong>
-			The fix phase declares
-			<code>max_iterations: &#123; from: fix.localIterations &#125;</code>
-			and <code>timeout_seconds: &#123; from: gate.timeoutSeconds &#125;</code>.
-			The <code>from:</code> path resolves against the run's effective — already
-			repo-clamped — config, so a repository's own <code>.lastlight/</code>
-			value is honoured. There is no fallback number in the YAML: every timeout
-			lives in <code>config/default.yaml</code>, and a missing key fails config
-			(or workflow) load with an error naming it.
+			The fix workflows read <code>fix.localIterations</code> (how many
+			rounds the fix loop may take) and <code>gate.timeoutSeconds</code> (each
+			push-gate check) from the run's effective — already repo-clamped —
+			config when the run is dispatched, so a repository's own
+			<code>.lastlight/</code> value is honoured. Every timeout lives in
+			<code>config/default.yaml</code>, and a missing key fails config load with
+			an error naming it.
 		</div>
 	</div>
 

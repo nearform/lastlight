@@ -3,7 +3,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
 	slug="workflows/overview"
-	description="Overview of Last Light's default YAML workflows — what each one does, when it triggers, and how they fit together."
+	description="Overview of Last Light's built-in workflows — what each one does, when it triggers, and how they fit together."
 >
 	<p>
 		Last Light ships with a roster of default workflows, grouped by family:
@@ -12,9 +12,11 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		<strong>review</strong> (pr-review); <strong>fix</strong> (pr-fix);
 		<strong>reporting</strong> (repo-health); and <strong>security</strong>
 		(security-review, security-feedback) — several with optional cron variants.
-		Each is a YAML file in <code>workflows/</code> that the runner executes
-		phase-by-phase. The harness itself knows nothing about "build" or "triage"
-		specifically — it just runs whatever phases a workflow declares.
+		Each is a TypeScript workflow compiled into Last Light, run by the
+		<a href="/docs/workflows/durable-engine">durable engine</a>: every step a
+		run takes is recorded, so a restart or a deploy resumes the run where it
+		stopped instead of losing it. What each workflow does is its own code; the
+		engine underneath is the same for all of them.
 	</p>
 
 	<p>
@@ -217,7 +219,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	<h2>Direct chat</h2>
 
 	<p>
-		Not a YAML workflow — Slack messages that don't match any of the above
+		Not a workflow — Slack messages that don't match any of the above
 		intents are handled by the <strong>chat skill</strong>, which runs an
 		in-process <code>@earendil-works/pi-ai</code> chat loop (no sandbox spawn)
 		for low-latency replies. Each Slack thread maps to one persistent pi-ai
@@ -327,24 +329,24 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	</table>
 
 	<p>
-		A workflow picks its own profile with a <code>git_access:</code> key in its
-		YAML, alongside four sibling keys that decide how its sandbox workspace is
-		keyed and how its checkout is pre-populated
-		(<code>workspace</code>, <code>prepopulate_synth_branch</code>,
-		<code>prepopulate_pr_head_ref</code>, <code>pr_fix_shaped</code>). All five
-		default to the least-privileged answer, so a workflow that declares nothing
-		gets a read-only token and a fresh per-run workspace.
+		A workflow picks its own profile in the <code>policy</code> block of its
+		definition (<code>gitAccess</code>), alongside the keys that decide how its
+		sandbox workspace is keyed and how its checkout is pre-populated
+		(<code>workspace</code>, <code>prepopulateSynthBranch</code>,
+		<code>prepopulatePrHeadRef</code>, <code>prFixShaped</code>). The harness
+		reads them from the registered definitions, so routing, the PR run lock and
+		the token a run is minted all follow the same object the engine executes.
 	</p>
 
 	<p>
-		That matters for an <a href="/docs/configuration">instance overlay</a>: a
-		workflow you ship only in your overlay is first-class. It can mint itself a
-		review or push token and pin its checkout to a pull request's real head ref
-		without any change to Last Light itself. Previously these were tables of
-		literal workflow names compiled into the harness, so an overlay-only
-		workflow silently got a read token — it could not submit its review — and
-		pre-cloned the base branch, reviewing the wrong code with nothing in the
-		output to say so.
+		Workflows are not YAML any more, and an
+		<a href="/docs/configuration">instance overlay</a> cannot add or replace
+		one yet: a workflow YAML file in an overlay's <code>workflows/</code>
+		directory stops the server at boot with a message saying so. An overlay
+		still changes what a workflow <em>does</em> through its prompts, scripts,
+		skills, agent context and config. Overlay workflows written in TypeScript
+		are planned. See <a href="/docs/workflows/durable-engine#customising">the
+		durable engine</a> for what can be overridden today.
 	</p>
 
 	<div class="docs-next">
@@ -352,9 +354,9 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 			<span class="label">&larr; Prev</span>
 			<span class="title">The PR state model</span>
 		</a>
-		<a href="/docs/workflows/build" class="next">
+		<a href="/docs/workflows/durable-engine" class="next">
 			<span class="label">Next &rarr;</span>
-			<span class="title">Build workflow</span>
+			<span class="title">The durable engine</span>
 		</a>
 	</div>
 </DocsLayout>

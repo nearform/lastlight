@@ -12,7 +12,7 @@ shared instructions and persona — and exist independently so a single
 skill or a single rule can be reused across many workflows.
 
 - **Skills** are reusable agent instructions referenced by name from a
-  workflow phase's `skills:` field (or sugar `skill:`). Each skill is
+  workflow's agent step (`ctx.agent(name, { skills: [...] })`). Each skill is
   a directory under `skills/<name>/` containing a `SKILL.md` plus
   optional helper files.
 - **Agent context** (`AGENTS.md`) is the persona + operational rules
@@ -138,32 +138,25 @@ runner doesn't call it.
 
 ## Phase declaration
 
-A phase declares skills via either form (mutually exclusive with each
-other, but may coexist with `prompt:`):
+An agent step names its skills in `ctx.agent`'s options, with or without a
+prompt:
 
-```yaml
-# Single skill — sugar for skills: [pr-review]
-- name: review
-  skill: pr-review
+```ts
+// Skill-only — the step's prompt is generated, listing only the `context` vars
+await ctx.agent("triage", { skills: ["issue-triage"], context: ["owner", "repo", "issueNumber"] });
 
-# Multiple skills — first entry is "primary"
-- name: triage
-  skills: [issue-triage, pr-review]
-
-# Prompt + skills — template is the user prompt, skills are staged
-# alongside; the template can reference them by name.
-- name: reviewer
-  prompt: prompts/reviewer.md
-  skills: [pr-review]
+// Prompt + skills — the template is the user prompt, the skills are staged
+// alongside; the template can reference them by name.
+await ctx.agent("reviewer", { prompt: "prompts/reviewer.md", skills: ["code-review"] });
 ```
 
-The runner's resolution order (`buildPhasePrompt` in `runner.ts`):
+The resolution order (`packages/workflow-engine/src/durable/context.ts`):
 
-1. If `prompt:` set — render the template as the user prompt. The
+1. If `prompt` is set — render the template as the user prompt. The
    staged catalogue is available alongside; the template can say
    "see the `pr-review` skill for the structured-feedback format" and
    the agent reads it via its `read` tool.
-2. Else if `skills:` (or `skill:`) set — emit a short auto-generated
+2. Else if `skills` is set — emit a short auto-generated
    nudge that points the agent at the primary skill (the mapped skills
    already appear in the system-prompt catalogue, so no path is needed):
    ```
@@ -181,7 +174,7 @@ The runner's resolution order (`buildPhasePrompt` in `runner.ts`):
 ## Workspace staging
 
 Before each agent run, `stageSkillBundle` in
-`src/engine/agent-executor.ts` materialises the named skills into a
+`src/engine/executors/shared.ts` materialises the named skills into a
 **per-phase bundle** at `<workspaceRoot>/.lastlight-skills/<phaseKey>/<name>/`,
 then maps it to the agent explicitly via pi's `--skill` (docker) /
 `skillPaths` (in-process). Behaviour:
@@ -201,7 +194,7 @@ then maps it to the agent explicitly via pi's `--skill` (docker) /
   phase's own `<phaseKey>` subtree is cleared, so a clean slate per phase
   never disturbs a sibling phase — concurrent phases sharing one workspace
   (sequential today, parallel via worktrees later) can't clobber each
-  other's catalogue. A phase with no `skills:`/`skill:` gets no bundle.
+  other's catalogue. A step with no `skills` gets no bundle.
 - **Explicit mapping, not auto-discovery.** The bundle is NOT named
   `.agents/skills` (pi's auto-discovery path); the resolved skill dirs are
   passed to pi via `--skill`/`skillPaths` so the per-phase isolation
@@ -265,27 +258,27 @@ Same UX as the sandbox path, lighter implementation.
 
 ## Skill catalogue
 
-Top-level skills referenced from at least one workflow YAML or by the
+Top-level skills referenced from at least one workflow or by the
 chat runtime:
 
 | Skill | Purpose | Used by |
 |---|---|---|
-| `issue-triage` | Label, deduplicate, request info, manage stale issues | `issue-triage.yaml`, `crons/triage-new-issues.yaml`, chat |
-| `issue-comment` | Handle non-build maintainer comments on issues: the one bounded action asked for (close, label, dedupe, a brief answer), then a reply. Its final message is the reply, which the workflow posts as one comment, as `answer.yaml` does; a failed run posts a short note. On a Jira ticket (a `jira` value in the context) it answers from the ticket text it is given and declines GitHub actions, which `ticket-comment.yaml` also denies it with read-only access | `issue-comment.yaml`, `ticket-comment.yaml` |
-| `pr-review` | Precision-first PR review: advance the discussion, keep only Critical / Important findings past a confidence gate. A **pure code review — no building** (CI validates the change builds/runs). Does **not** post the review itself — it writes review *content only* (`{ skip?, summary, event, findings[] }`) to `.lastlight/pr-review/findings.json` (schema in `references/findings-schema.md`); `pr-review.yaml`'s first-class `type: post-review` action reads that, supplies the PR number / base ref / head SHA / diff from the harness itself, and posts one formal review with the findings as line-anchored inline comments (demoting any off-diff finding to the body). A finding is anchored by its verbatim `existingCode` excerpt, not by a line number the model counted — `line`/`side` are advisory and get overwritten | `pr-review.yaml`, `crons/check-prs-awaiting-review.yaml`, chat |
-| `pr-comment` | Answer maintainer questions on open PRs, with code-cited evidence. Its final message is the reply, posted as one comment on the PR; a failed run posts a short note | `pr-comment.yaml` |
-| `repo-health` | Weekly health report (open / stale / velocity / labels) | `repo-health.yaml`, `crons/weekly-health-report.yaml`, chat |
-| `security-review` | Diff-based security scan since last review | `security-review.yaml`, `crons/weekly-security-scan.yaml` |
-| `security-feedback` | Break out scan findings into individual issues | `security-feedback.yaml` |
-| `building` | Shared craft: install deps + run the repo's CI gate (build + test + lint + typecheck, mirroring `.github/workflows` / AGENTS.md) in the sandbox (package-manager detection from lockfile, install-first, TDD discipline when implementing, a decomposition budget (~15 cyclomatic), no compiler-silencing assertions, and building a runnable in-sandbox verification path when the only test path needs an unavailable external service) | build executor + reviewer, `pr-fix.yaml`, `dependabot-ci-fix.yaml` |
-| `fixing` | Diagnose a red PR **before** repairing it: read the real failure, read the CI definition, name the CI-versus-sandbox differences explicitly, reproduce the exact failing command, then classify into exactly one of five classes — `reproducible`, `env-mismatch`, `flaky`, `infra-dependent`, `upstream-broken`. Also owns publish discipline (publish only on a green local gate; never a speculative publish; the phase's work reaches the branch through `github_publish`, never `git push`, and a successful publish IS the phase's push — so it is reported `outcome=pushed`), the runtime-written `.git/lastlight-verify.sh` gate script (inside the checkout's `.git/`, which git never walks, so it cannot be committed; deleted by the harness each attempt so a superseded diagnosis cannot gate this one; run by the loop as `bash <script>`, so it must be a bash script and the harness scores the same gate the agent ran; `gate=skipped` counts as red) and **what belongs in it** — a *targeted reproduction* of the diagnosed failure, the narrowest command that would have failed before the fix and passes after it (one test file, one lint rule, one build target, one install; under two minutes), never a clone of the repo's CI pipeline (CI runs on the published commit and is the authority), never a check already watched passing in the same session, never anything that starts a service (there is no docker in the sandbox, so the guarded branches are dead code) and never anything that mutates git state (the harness re-runs it); a repair with **nothing** to reproduce — a resolved merge conflict is the motivating case — still writes one, either the coherence check the repair implies (no conflict marker left, the lockfile installs) or an honest one-line `exit 0` saying why, because leaving it unwritten burns the loop's remaining iterations on a finished repair and reports `gate=skipped`, the `DIAGNOSIS_COMPLETE` / `CI_FIX_COMPLETE` marker formats, and the **PR journal** — `<kind>: <one line>` appended to `.git/lastlight-notes` (same placement and same per-run delete), where `finding` / `constraint` / `ruled-out` / `todo` are the four kinds, `ruled-out` is the only one recording a verified negative, `class=` in a note is rejected outright because that token is parsed, and a note read back is a hint that can never authorise a push or stand in for the gate | `pr-fix.yaml`, `dependabot-ci-fix.yaml` (primary on both, both phases) |
-| `code-review` | Shared review rubric, precision-first: post **only Critical / Important** (Suggestions / Nits are dropped as noise), each with a concrete-impact line, past a self-refutation confidence gate + what to check (correctness incl. silent-default/dropped-output as a bug, security, edge cases, complexity, duplication, type-safety, regression risk, test coverage). The confidence gate is **scoped to what you post**: it fires on the pass that *produces* the review, and explicitly not on a pass recording hypotheses for a later stage to verify and select, which is told to over-produce because every downstream stage can only remove (Google's AutoCommenter measured a single global threshold as catastrophic — ~80% of what it discarded below `t = 0.98` was correct anyway). It also owns **what is not a finding**, a *category* rule rather than a second confidence bar: pre-existing issues, anything a linter/typechecker/compiler already catches (bar an assertion that *silences* one), defects on lines the diff never touched unless the diff is what makes them wrong, restatements of what the change is deliberately doing, points already explicitly suppressed in the code, conventions the reviewed repository does not actually follow — **the repository's conventions govern, not the ones it aspires to** — and (v2.4.0, mined from measured review noise) a **repeated literal the merged code already repeats** (a finding only when the change makes the copies observably diverge; sharing the constant is a Suggestion), **"X is never validated" with no consumer that misbehaves**, and **PR-description staleness** — though a doc/comment/example asserting something *checkable* about behaviour that is **false at head** IS a finding. Posting discipline: **one defect per comment** (never fold a second defect into an "Additionally…" sentence; two comments may share a line) and distinct claims stay distinct — "out of date" is not "wrong" | build cycle's branch-diff reviewer, `pr-review.yaml` (same rubric, different procedure) |
-| `dependency-impact` | Judge a **major** dependency bump by blast radius rather than semver magnitude — `low` / `medium` / `high` from evidence gathered with **no checkout** (dev-vs-runtime, release notes in the PR body, direct import-site count via `github_search_code`, security sensitivity, the settled check result), with **unknown ⇒ high**. Also owns the audit-evidence format an auto-merged major is recorded with | `dependabot-pr-merge.yaml` (alongside `code-review`) |
-| `issue-answer` | Answer a question directly: sourced neutral reply to a GitHub issue, Slack thread or Jira ticket; research repo docs + web; label `question` (GitHub only); never write a brief, mark ready-for-agent, or change code | `answer.yaml` |
-| `verify` | Test a behaviour claim as an investigator: install + run the code in the sandbox, capture bash/text evidence, report CONFIRMED / REFUTED / INCONCLUSIVE; never fabricate or stage evidence | `verify.yaml` (text phase) |
-| `qa-test` | Drive a CLI or locally-served app through a flow and report step-level pass/fail with evidence; continue past failures unless one blocks everything | `qa-test.yaml` (text phase) |
-| `browser-qa` | Drive a web UI in a real headless Chromium and capture screenshot evidence (bundled `agent-browser` Playwright CLI: `doctor` probe + `run <flow.json>`; opt-in `--record-dir DIR` mode screen-records the whole session via Playwright `recordVideo` → `session.webm`, used by the `demo` skill). Used only in the docker-gated browser phase on the `lastlight-sandbox-qa` image; degrades to the text path when unavailable | `verify.yaml` + `qa-test.yaml` (browser phase, `sandbox_image: qa`), `demo.yaml` |
-| `demo` | Record a short DEMO VIDEO of a PR/feature: drive the repo's web UI in headless Chromium (via the browser-qa driver's `--record-dir` mode), then composite a titled, size-capped (≤ 5 MB) mp4 with ffmpeg via the bundled `scripts/compose-demo.sh` (title card, optional before/after side-by-side, trim/speed). ffmpeg-only — no Remotion. Web/Electron only; never fabricates evidence | `demo.yaml` (demo phase, `sandbox_image: qa`) |
+| `issue-triage` | Label, deduplicate, request info, manage stale issues | `issue-triage`, `crons/triage-new-issues.yaml`, chat |
+| `issue-comment` | Handle non-build maintainer comments on issues: the one bounded action asked for (close, label, dedupe, a brief answer), then a reply. Its final message is the reply, which the workflow posts as one comment, as `answer` does; a failed run posts a short note. On a Jira ticket (a `jira` value in the context) it answers from the ticket text it is given and declines GitHub actions, which `ticket-comment` also denies it with read-only access | `issue-comment`, `ticket-comment` |
+| `pr-review` | Precision-first PR review: advance the discussion, keep only Critical / Important findings past a confidence gate. A **pure code review — no building** (CI validates the change builds/runs). Does **not** post the review itself — it writes review *content only* (`{ skip?, summary, event, findings[] }`) to `.lastlight/pr-review/findings.json` (schema in `references/findings-schema.md`); `pr-review`'s first-class `type: post-review` action reads that, supplies the PR number / base ref / head SHA / diff from the harness itself, and posts one formal review with the findings as line-anchored inline comments (demoting any off-diff finding to the body). A finding is anchored by its verbatim `existingCode` excerpt, not by a line number the model counted — `line`/`side` are advisory and get overwritten | `pr-review`, `crons/check-prs-awaiting-review.yaml`, chat |
+| `pr-comment` | Answer maintainer questions on open PRs, with code-cited evidence. Its final message is the reply, posted as one comment on the PR; a failed run posts a short note | `pr-comment` |
+| `repo-health` | Weekly health report (open / stale / velocity / labels) | `repo-health`, `crons/weekly-health-report.yaml`, chat |
+| `security-review` | Diff-based security scan since last review | `security-review`, `crons/weekly-security-scan.yaml` |
+| `security-feedback` | Break out scan findings into individual issues | `security-feedback` |
+| `building` | Shared craft: install deps + run the repo's CI gate (build + test + lint + typecheck, mirroring `.github/workflows` / AGENTS.md) in the sandbox (package-manager detection from lockfile, install-first, TDD discipline when implementing, a decomposition budget (~15 cyclomatic), no compiler-silencing assertions, and building a runnable in-sandbox verification path when the only test path needs an unavailable external service) | build executor + reviewer, `pr-fix`, `dependabot-ci-fix` |
+| `fixing` | Diagnose a red PR **before** repairing it: read the real failure, read the CI definition, name the CI-versus-sandbox differences explicitly, reproduce the exact failing command, then classify into exactly one of five classes — `reproducible`, `env-mismatch`, `flaky`, `infra-dependent`, `upstream-broken`. Also owns publish discipline (publish only on a green local gate; never a speculative publish; the phase's work reaches the branch through `github_publish`, never `git push`, and a successful publish IS the phase's push — so it is reported `outcome=pushed`), the runtime-written `.git/lastlight-verify.sh` gate script (inside the checkout's `.git/`, which git never walks, so it cannot be committed; deleted by the harness each attempt so a superseded diagnosis cannot gate this one; run by the loop as `bash <script>`, so it must be a bash script and the harness scores the same gate the agent ran; `gate=skipped` counts as red) and **what belongs in it** — a *targeted reproduction* of the diagnosed failure, the narrowest command that would have failed before the fix and passes after it (one test file, one lint rule, one build target, one install; under two minutes), never a clone of the repo's CI pipeline (CI runs on the published commit and is the authority), never a check already watched passing in the same session, never anything that starts a service (there is no docker in the sandbox, so the guarded branches are dead code) and never anything that mutates git state (the harness re-runs it); a repair with **nothing** to reproduce — a resolved merge conflict is the motivating case — still writes one, either the coherence check the repair implies (no conflict marker left, the lockfile installs) or an honest one-line `exit 0` saying why, because leaving it unwritten burns the loop's remaining iterations on a finished repair and reports `gate=skipped`, the `DIAGNOSIS_COMPLETE` / `CI_FIX_COMPLETE` marker formats, and the **PR journal** — `<kind>: <one line>` appended to `.git/lastlight-notes` (same placement and same per-run delete), where `finding` / `constraint` / `ruled-out` / `todo` are the four kinds, `ruled-out` is the only one recording a verified negative, `class=` in a note is rejected outright because that token is parsed, and a note read back is a hint that can never authorise a push or stand in for the gate | `pr-fix`, `dependabot-ci-fix` (primary on both, both phases) |
+| `code-review` | Shared review rubric, precision-first: post **only Critical / Important** (Suggestions / Nits are dropped as noise), each with a concrete-impact line, past a self-refutation confidence gate + what to check (correctness incl. silent-default/dropped-output as a bug, security, edge cases, complexity, duplication, type-safety, regression risk, test coverage). The confidence gate is **scoped to what you post**: it fires on the pass that *produces* the review, and explicitly not on a pass recording hypotheses for a later stage to verify and select, which is told to over-produce because every downstream stage can only remove (Google's AutoCommenter measured a single global threshold as catastrophic — ~80% of what it discarded below `t = 0.98` was correct anyway). It also owns **what is not a finding**, a *category* rule rather than a second confidence bar: pre-existing issues, anything a linter/typechecker/compiler already catches (bar an assertion that *silences* one), defects on lines the diff never touched unless the diff is what makes them wrong, restatements of what the change is deliberately doing, points already explicitly suppressed in the code, conventions the reviewed repository does not actually follow — **the repository's conventions govern, not the ones it aspires to** — and (v2.4.0, mined from measured review noise) a **repeated literal the merged code already repeats** (a finding only when the change makes the copies observably diverge; sharing the constant is a Suggestion), **"X is never validated" with no consumer that misbehaves**, and **PR-description staleness** — though a doc/comment/example asserting something *checkable* about behaviour that is **false at head** IS a finding. Posting discipline: **one defect per comment** (never fold a second defect into an "Additionally…" sentence; two comments may share a line) and distinct claims stay distinct — "out of date" is not "wrong" | build cycle's branch-diff reviewer, `pr-review` (same rubric, different procedure) |
+| `dependency-impact` | Judge a **major** dependency bump by blast radius rather than semver magnitude — `low` / `medium` / `high` from evidence gathered with **no checkout** (dev-vs-runtime, release notes in the PR body, direct import-site count via `github_search_code`, security sensitivity, the settled check result), with **unknown ⇒ high**. Also owns the audit-evidence format an auto-merged major is recorded with | `dependabot-pr-merge` (alongside `code-review`) |
+| `issue-answer` | Answer a question directly: sourced neutral reply to a GitHub issue, Slack thread or Jira ticket; research repo docs + web; label `question` (GitHub only); never write a brief, mark ready-for-agent, or change code | `answer` |
+| `verify` | Test a behaviour claim as an investigator: install + run the code in the sandbox, capture bash/text evidence, report CONFIRMED / REFUTED / INCONCLUSIVE; never fabricate or stage evidence | `verify` (text phase) |
+| `qa-test` | Drive a CLI or locally-served app through a flow and report step-level pass/fail with evidence; continue past failures unless one blocks everything | `qa-test` (text phase) |
+| `browser-qa` | Drive a web UI in a real headless Chromium and capture screenshot evidence (bundled `agent-browser` Playwright CLI: `doctor` probe + `run <flow.json>`; opt-in `--record-dir DIR` mode screen-records the whole session via Playwright `recordVideo` → `session.webm`, used by the `demo` skill). Used only in the docker-gated browser phase on the `lastlight-sandbox-qa` image; degrades to the text path when unavailable | `verify` + `qa-test` (browser phase, `sandboxImage: "qa"`), `demo` |
+| `demo` | Record a short DEMO VIDEO of a PR/feature: drive the repo's web UI in headless Chromium (via the browser-qa driver's `--record-dir` mode), then composite a titled, size-capped (≤ 5 MB) mp4 with ffmpeg via the bundled `scripts/compose-demo.sh` (title card, optional before/after side-by-side, trim/speed). ffmpeg-only — no Remotion. Web/Electron only; never fabricates evidence | `demo` (demo phase, `sandboxImage: "qa"`) |
 | `chat` | Conversational assistant persona | chat (always-on) |
 
 `building` and `code-review` are not optional libraries — they're live
@@ -296,7 +289,7 @@ The "Used by" column lists every workflow that stages each. Note `pr-review`
 stages `code-review` but **not** `building` — it's a pure code review.
 
 **`code-review` is for a phase that produces a review FROM A DIFF; every other
-pipeline pass reads a role-scoped skill, or none.** Inside `pr-review.yaml` that
+pipeline pass reads a role-scoped skill, or none.** Inside `pr-review` that
 is one phase — `review`, where the precision gate is meant to fire, and whose
 `!analysisEnabled` branch makes `pr-review` the whole procedure. Elsewhere
 `code-review` is staged on the build cycle's branch-diff reviewer and
@@ -316,10 +309,10 @@ They divide by tense. `building` is about *implementing* — it assumes you
 know what you are trying to build. `fixing` is about **a failure that
 already happened**: find out why, decide whether it can be fixed here at
 all, and only then repair it, minimally. So on both fix workflows the
-`diagnose` phase stages `skill: fixing` alone and the `fix` phase stages
-`skills: [fixing, building]` — `fixing` first, so it is the primary, and
+`diagnose` phase stages `fixing` alone and the `fix` phase stages
+`[fixing, building]` — `fixing` first, so it is the primary, and
 `building` alongside it for the install + gate mechanics `fixing` defers
-to. Both phases set `prompt:` as well, and both prompts name the skill
+to. Both phases set a `prompt` as well, and both prompts name the skill
 explicitly rather than relying on the auto-generated nudge.
 
 The five classes are the skill's load-bearing output, because the workflow
@@ -335,7 +328,7 @@ branches on them:
 
 The last three are **stopping** verdicts. Reaching one is a *correct*
 outcome, not a failure — stopping cheaply is the entire point of diagnosing
-first — which is why the `fix` phase's `skip_if` skips rather than fails on
+first — which is why the `fix` phase is skipped rather than failed on
 them and the run still records `succeeded`
 ([Workflow Engine](/spec/06-workflow-engine)). The skill says so explicitly,
 because an agent's natural bias is to round a stopping verdict up to
@@ -473,8 +466,8 @@ When to use which:
 | **Skill** | The instructions are reusable across workflows (`issue-triage` from both webhook and cron), or you want the agent to pull them on demand via progressive disclosure. Self-contained behaviour. |
 | **Inline prompt** | The instructions are workflow-specific and read from workflow-specific shared state (architect-plan, scratch-key, fix-cycle). Lives under `workflows/prompts/`. |
 | **Prompt + skills together** | The phase's overall flow is workflow-specific (use a prompt), but it leans on reusable rules (a skill). The prompt references the skill by name. |
-| **Skill-style workflow** | A one-phase YAML wrapping a skill — `issue-triage.yaml` is just `phases: [{ name: triage, skill: issue-triage }]`. Lets the workflow runner manage dispatch even for atomic skill work. |
-| **Multi-phase workflow** | Architect → Executor → Reviewer cycles, loops, approval gates. `build.yaml`, `explore.yaml`. Each phase picks a prompt, a skill, or both. |
+| **Skill-style workflow** | A one-step workflow wrapping a skill — `issue-triage` is one skill-only `ctx.agent("triage", { skills: ["issue-triage"], context: [...] })`. Lets the engine manage dispatch, recording and retry even for atomic skill work. |
+| **Multi-phase workflow** | Architect → Executor → Reviewer cycles, loops, approval gates. `build`, `explore`. Each phase picks a prompt, a skill, or both. |
 
 The deciding question is reuse, not size. A long single skill can stay
 in `skills/`; a short prompt that's tied to one workflow's shared
@@ -511,9 +504,8 @@ state belongs in `workflows/prompts/`.
 |---|---|
 | Skill name validation + path resolution | `packages/shared/src/workflow-loader.ts` (`resolveSkillPaths`, `loadSkillRaw`), re-exported by `src/workflows/loader.ts` |
 | Layer stack + per-run resolver | `packages/shared/src/workflow-loader.ts` (`AssetLayer`, `makeLayer`, `configureWorkflowAssets`, `getAssetLayers`, `getDisabledAssets`, `createAssetResolver`, `AssetWarning`) |
-| Phase config overlay (resolves `skill:`/`skills:` into `ExecutorConfig.skillPaths`) | `src/workflows/runner.ts` (`phaseConfigFor`) |
-| User prompt generation | `src/workflows/runner.ts` (`buildPhasePrompt`) |
-| Per-phase bundle staging (symlink/copy) | `src/engine/agent-executor.ts` (`stageSkillBundle`, `skillBundleKey`, `excludeFromGit`) |
+| Step config (resolves `skills` into `ExecutorConfig.skillPaths`) and user prompt generation | `packages/workflow-engine/src/durable/context.ts` |
+| Per-step bundle staging (symlink/copy) | `src/engine/executors/shared.ts` (`stageSkillBundle`, `excludeFromGit`), re-exported by `src/engine/agent-executor.ts` |
 | Chat catalogue + `read_skill` tool | `src/engine/chat/chat-skills.ts` |
 | Chat catalogue wiring | `src/server.ts` (ChatRunner boot) |
 | Skills | `skills/<name>/SKILL.md` |
@@ -559,5 +551,5 @@ state belongs in `workflows/prompts/`.
   agent ignoring half of it. Keep it ruthless.
 - **Bot personality lives here, not in code.** A re-implementation
   should treat `agent-context/` the same way it treats
-  `workflows/*.yaml` — versioned, reviewable, behaviour-defining.
+  `workflows/prompts/` — versioned, reviewable, behaviour-defining.
   Code changes that affect tone or rules belong here, not in TypeScript.

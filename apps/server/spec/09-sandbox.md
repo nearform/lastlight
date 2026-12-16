@@ -6,8 +6,8 @@ description: "Where all agent work happens. The agentic-pi runtime, gondolin/doc
 
 ## Purpose
 
-Every workflow phase from [Workflow Engine](/spec/06-workflow-engine)
-that runs an agent does so by calling into this layer. The Sandbox is
+Every workflow step from [Workflow Engine](/spec/06-workflow-engine)
+that runs an agent or a command does so by calling into this layer. The Sandbox is
 the security boundary: it isolates the agent from the host, applies a
 default-deny network egress policy, downscopes the GitHub App token to
 what the workflow's profile allows, and hands each agent turn the one
@@ -73,7 +73,7 @@ re-exported through `src/engine/github/profiles.ts`) carries:
 `executeAgent` and `executeCommand` take an optional `signal: AbortSignal`
 (and so does each turn of a `withAgentSession` session). The durable workflow
 runtime (#435) sets it from the step's abort signal, which fires when the run
-is cancelled or the step times out. The YAML engine never sets it.
+is cancelled or the step times out.
 
 - **Already aborted:** nothing runs. No token is minted and no sandbox is
   provisioned. The result is `success: false`, `stopReason: "aborted"`.
@@ -109,7 +109,7 @@ it), `agentCwd` (the directory the agent/command process runs in, as the
 the harness. On a pre-cloned workflow the cwd is `<workspace>/<repo>`, one
 level below the root, so a harness-side reader of what a phase wrote needs
 the exact directory rather than its parent; that one level is what
-[`fanout`'s `context_file`](/spec/06-workflow-engine) resolves against, so
+[pr-review's `site-review` branch briefs](/spec/06-workflow-engine#the-site-review-fan-out) resolve against, so
 the phase that writes a file and the harness that reads it share one base by
 construction. **On `kubernetes` `hostAgentCwd` — like `hostWorkspaceDir` — is
 an in-pod path that does not exist on the harness host**, so a caller must
@@ -155,16 +155,15 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   (`sandbox-base.Dockerfile`: `node:24-slim` as the default Node, with `fnm` for
   on-demand version switches when a repo pins one via `.nvmrc` / `.node-version`
   (fetched from nodejs.org, on the egress allowlist) — no extra Node versions are
-  pre-baked — plus `python3`, `semgrep`/`gitleaks`, and `uv` for `type: script`
-  `runtime: python`). The base
+  pre-baked — plus `python3`, `semgrep`/`gitleaks`, and `uv`). The base
   holds the heavy, stable toolchain; each leaf image adds only a thin agentic-pi
   (vendored from the workspace via a `pnpm deploy` bundle built in the
   Dockerfile) + agent-context + entrypoint tail, so ordinary releases don't
   rebuild the sandbox images. The shared `/cache` package-manager volume
   is mounted with `npm_config_cache`/`YARN_CACHE_FOLDER`/`UV_CACHE_DIR` pointed
   at it; `UV_PYTHON_DOWNLOADS=never` pins `uv` to the baked-in `python3` so it
-  never fetches an interpreter off-allowlist. A phase declaring
-  `sandbox_image: qa` runs instead on
+  never fetches an interpreter off-allowlist. An agent step with
+  `sandboxImage: "qa"` runs instead on
   `lastlight-sandbox-qa:latest` (`sandbox-qa.Dockerfile` — `FROM` the shared
   `lastlight-sandbox-base:latest`, so Chromium is a cached child of the stable
   base and survives ordinary releases; adds Playwright + a pinned Chromium
@@ -174,8 +173,9 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   recording into a titled, size-capped mp4 — all offline); the egress allowlist
   never permits the Playwright CDN, so nothing is fetched at runtime). Both
   image names are fixed constants in
-  `src/sandbox/images.ts`; `qaImageAvailable()` there lets the runner skip a
-  `sandbox_image: qa` phase (a non-failing skip) when that image isn't built,
+  `src/sandbox/images.ts`; `qaImageAvailable()` there backs `ctx.host`, which
+  `sandboxAvailable(ctx, name, { requires: "docker", image: "qa" })` reads to
+  skip a browser-QA phase (a non-failing skip) when that image isn't built,
   so browser QA degrades gracefully on a lean host. Built only when QA is
   enabled — build the shared base first, then the leaves:
   `docker compose --profile build-only build sandbox-base` then
@@ -280,17 +280,18 @@ from `sandbox.agentTimeoutSeconds` — no code default), so the kubelet itself k
 `streamPodLog` resolves once the Pod terminates, so no separate
 application-level timeout watchdog is needed.
 
-**`type: bash` only, for now.** Deterministic phases run through `runCommand`
-(`sh -c <cmd>`, stdout captured verbatim). A `type: script` phase is **rejected
-up front** on this backend (`runSandboxedCommand`, `engine/executors/orchestrator.ts`):
+**Shell commands only, for now.** A bash step runs through `runCommand`: a
+template string as `sh -c <cmd>`, and a script file's text as the `sh -c` body
+(stdout captured verbatim); a script step's input files are refused. A
+`CommandSpec` of kind `script` (an inline js/ts/python program, which no
+built-in workflow uses) is **rejected up front** on this backend (`runSandboxedCommand`, `engine/executors/orchestrator.ts`):
 the harness stages a script by writing its bytes into the run's host-shared
 workspace, which every other backend bind-mounts into the guest — k8s has no
 host-shared workspace (skills and `AGENTS.md` reach the pod over the HTTP
 init-fetch channels below), and no channel yet stages the script into the pod,
-so the phase fails fast with an actionable error rather than letting the Pod hit
+so the step fails fast with an actionable error rather than letting the Pod hit
 `No such file or directory` at runtime. Delivering script bytes into the pod
-(mirroring the skill bundle) is a tracked follow-up. No built-in workflow uses
-`type: script` today.
+(mirroring the skill bundle) is a tracked follow-up.
 
 #### Credentials
 
@@ -539,8 +540,8 @@ harness's own Hono app.
   (see below), independent of the Pod/PVC teardown.
 
 **Host-side artifact reclaim.** Because those bytes are host-local, three paths
-reclaim them: reap-on-success (`simple.ts`, ephemeral runs) and the admin
-cancel route both `artifactStore.gc(taskId)` explicitly, and the backstop sweep
+reclaim them: the admin cancel route calls `artifactStore.gc(taskId)`
+explicitly, and the backstop sweep
 (`sweepK8sSandboxes`, below) age/LRU-reaps `<sandboxDir>/<taskId>` for the rest
 (cancel-missed / failed / reuse-success) — since the host-dir sweep
 (`src/cron/sandbox-sweep.ts`) is disabled on this backend, the k8s sweep covers
@@ -577,33 +578,13 @@ or tunes its value:
 - The orchestrator (`src/engine/executors/orchestrator.ts`) catches
   `QuotaExceededError` and stamps the phase result
   `stopReason: "error_quota"` instead of failing the run.
-- `runWorkflow` (`src/workflows/runner.ts`) detects
-  `stopReason: "error_quota"` and returns a
-  `WorkflowResult & { backpressure: true }` — a server-layer
-  intersection, not an engine change (see [Workflow Engine → Concurrency
-  cap and
+- On the durable engine an `error_quota` turn is an ordinary failed turn: the
+  port sees `success: false` and the run fails like any other failed turn.
+  The YAML runner re-queued a quota-rejected run (`requeueRunning`); that went
+  with it, and the durable path has no equivalent yet, so such a run is
+  retried by a human or by the next trigger (see [Workflow Engine →
+  Concurrency cap and
   admission](/spec/06-workflow-engine#concurrency-cap-and-admission)).
-  `simple.ts` reacts to `backpressure` by calling
-  `db.runs.requeueRunning()`, flipping the run `running → queued` instead
-  of `failed` — the run stays live and waits for a slot instead of
-  terminating.
-  - **Ordering invariant.** The engine is backend-agnostic: on any phase
-    failure it calls the `failWorkflow` reporter port, which normally
-    finalizes the run `failed`. Because `requeueRunning` is CAS-guarded on
-    `status = 'running'`, that finalize MUST be suppressed for a backpressure
-    failure — otherwise the row is already `failed` when `simple.ts`/`resume.ts`
-    calls `requeueRunning`, the CAS matches nothing, and the run is stuck
-    `failed` instead of re-queued. `runner.ts` tracks a `quota.hit` flag (set
-    the moment a phase returns `error_quota` OR throws `QuotaExceededError`) and
-    makes both `failWorkflow` and the terminal `❌ failed` ping no-op while it
-    is set, so the run is left `running` for the requeue to win. It also skips
-    posting a failed phase's `on_failure` message (the in-place checklist still
-    records the step): the re-queued run posts its real result later, and the
-    note would sit beside it as a second, false comment. The same
-    `runWorkflow` wrapper backs the fresh-dispatch and admission-drain
-    (`resume.ts`) paths, so both are covered. (This is the fail-flip #8/#11
-    missed: they converted the quota RESULT/THROW to backpressure but not the
-    `failWorkflow` finalize that ran first.)
 - The `AdmissionController` (`src/workflows/admission.ts`) runs in a
   **backpressure mode** for this backend
   (`backpressureMode: config.sandbox === "kubernetes"`): it gates
@@ -672,8 +653,8 @@ code is the verdict and the log tail only diagnoses, short timeouts are for
 quick commands, and a timed-out gate command is reported as timed out, never
 re-run with a larger timeout. Without the flag no gate guidance is added.
 
-**Command policy.** A phase's resolved `command_policy` (see [Workflow
-engine](/spec/06-workflow-engine)) reaches agentic-pi as the `commandPolicy`
+**Command policy.** An agent step's `commandPolicy` (see [Workflow
+engine](/spec/06-workflow-engine#command-policy)) reaches agentic-pi as the `commandPolicy`
 run option in-process, and as JSON in the `AGENTIC_PI_COMMAND_POLICY` env var
 on the container backends (docker / smol / kubernetes), set per agent run in
 the orchestrator's `sandboxEnv`. agentic-pi registers a `tool_call` extension
@@ -1001,13 +982,13 @@ the default allowlist minus every host that only gateway providers use. An entry
 that still covers that host (an apex like `deepseek.com` covers
 `api.deepseek.com`) keeps it reachable, and boot logs a warning naming both
 (`gatewayHostsStillAllowed()`); the sandbox then still holds only the
-placeholder. The open pair is unchanged: an `unrestricted_egress` phase can still
+placeholder. The open pair is unchanged: an `unrestrictedEgress` step can still
 reach the host, without a key.
 
 ### Strict vs open
 
-`unrestricted_egress: true` on a phase opts into the `open` pair
-(`coredns-open` + `nginx-egress-open`). The phase can reach hosts not
+`unrestrictedEgress: true` on an agent step opts into the `open` pair
+(`coredns-open` + `nginx-egress-open`). The step can reach hosts not
 on the allowlist — useful for explore-style phases that need to read
 arbitrary docs sites or hit a web-search API.
 
@@ -1061,15 +1042,16 @@ registration gate — not the token scope — is what stops a comment workflow
 submitting a formal review.
 
 **Which profile a workflow gets is the workflow's own metadata** — its
-`git_access:` key, read back off the loaded definitions by
-`gitAccessProfileForWorkflow()` (`workflows/runner.ts` → `target-policy.ts`) and
-defaulting to `read`. It was a `switch` over literal names until issue #368, so
-a workflow shipped only in a deployment overlay was stuck at `read` — it could
-not submit a review or push, and the only fix was a core patch. See
-[06-workflow-engine.md → Runtime-policy keys](06-workflow-engine.md#runtime-policy-keys).
-Because this key decides what the minted token *can do* rather than only adding
-restrictions, an overlay declaring `repo-write` mints itself a push token; that
-is deliberate, overlays already own prompts, skills and the agent persona.
+definition's `policy.gitAccess`, read through the catalog by
+`target-policy.ts` and turned into the run's `GitSandboxAccess` by
+`src/workflows/durable/git-access.ts`; a name with no definition defaults to
+`read`. It was a `switch` over literal names until issue #368, so a workflow
+core did not know by name was stuck at `read` — it could not submit a review or
+push. See [Workflow Engine → Policy](/spec/06-workflow-engine#policy).
+Because this field decides what the minted token *can do* rather than only
+adding restrictions, a workflow declaring `repo-write` mints itself a push
+token; workflows are compiled into Last Light, so that is a code-reviewed
+choice.
 
 Per phase:
 
@@ -1220,11 +1202,11 @@ token — see the invariant above); on the gondolin backend agentic-pi also
 auto-injects that same token into the VM as `GITHUB_TOKEN` / `GH_TOKEN` for the
 agent's own `bash`.
 
-### Web search — opt-in per phase
+### Web search — opt-in per step
 
 Three providers, auto-detected (Tavily > Exa > Brave). Keys are
-forwarded into the sandbox *only when* the phase declares
-`web_search: true`:
+forwarded into the sandbox *only when* the agent step sets
+`webSearch: true`:
 
 ```ts
 // agent-executor.ts:120–124
@@ -1261,8 +1243,7 @@ Per-phase model and variant overrides resolve through
 
 Provider keys are **never** in a container sandbox's own env. That env is fixed
 when the container starts and inherited by every process in it — the model's
-shell, the repo's tests and install scripts, every `type: bash` / `type: script`
-phase — so a key placed there is readable by all of them, whatever model the
+shell, the repo's tests and install scripts, every bash step — so a key placed there is readable by all of them, whatever model the
 phase runs.
 
 Instead each agent **turn** resolves the credential for its own model
@@ -1277,8 +1258,8 @@ Instead each agent **turn** resolves the credential for its own model
 | OAuth-backed model | its `sandboxEnvVar` token, refreshed first (see below) |
 | any model on `gondolin` / `none` | nothing — the model call runs host-side |
 
-A `type: fanout` session resolves **per turn**, so a branch on another model gets
-that model's credential and not the phase's. Commands get none.
+A `sandboxSession` resolves **per turn**, so a fan-out lane on another model gets
+that model's credential and not the session's. Commands get none.
 
 The channel keeps the value off every argv: docker passes a bare `docker exec -e
 NAME` with the value in the docker CLI's own env (`credentialSpawnEnv`), smol adds
@@ -1433,8 +1414,8 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
 
    That is the **unpushed** path, and it is the only path the harness-side gate
    still runs on. Both fix loops carry
-   `until: "output.contains('outcome=pushed tried=')"` ahead of the
-   `until_bash`, and `until` short-circuits it: once the agent reports
+   `until: (output) => output.includes("outcome=pushed tried=")` ahead of the
+   `untilBash` gate, and `until` short-circuits it: once the agent reports
    `outcome=pushed`, the commit is on the branch, GitHub's checks are running
    against it, and a fresh container re-running a slower copy of that suite can
    change nothing — the gate's exit code only decides whether to spend another
@@ -1447,7 +1428,7 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    The gate is also **recorded**: the marker harvest reads it (never drains it —
    it is the live gate the next iteration runs) onto
    `scratch.fixMarkers.verifyScript`, where the admin run detail panel renders
-   it. The script is authored by the agent being gated and `until_bash` only
+   it. The script is authored by the agent being gated and `untilBash` only
    reads its exit code, so recording it is the hardening 09-state-machine.md §S1
    asks for in place of validating its contents. That read resolves the checkout
    from the run ROW's `repo` column — not `context.repo`, which the dispatcher
@@ -1457,23 +1438,22 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    `taskId` in `activeContainers`.
 3. **Run** — `docker exec -i -w <cwd> {container} sh -c "agentic-pi run ..."`
    with streaming stdout. Stderr captured to a tail buffer for error
-   reporting. Deterministic `type: bash` / `type: script` phases (and the
-   `generic_loop.until_bash` check) take the non-agent path:
-   `DockerSandbox.runCommand` runs `docker exec --user agent -w <cwd> …
-   sh -c <cmd>` and returns the exit code + captured stdout/stderr instead of
-   an agent event stream. Script phases first write the inline source to a
-   workspace-root sibling beside the skill bundle
-   (`.lastlight-scripts/<phase>/script.<ext>`) and run it with
-   `node` (js/ts) or `uv run` (python).
+   reporting. Deterministic bash steps (and an `iterate` loop's `untilBash`
+   check) take the non-agent path: `DockerSandbox.runCommand` runs
+   `docker exec --user agent -w <cwd> … sh -c <cmd>` and returns the exit code
+   + captured stdout/stderr instead of an agent event stream. A script-file
+   step is first staged as a workspace-root sibling beside the skill bundle
+   (`.lastlight-scripts/<step>/`, its input files under `inputs/`) and run as
+   `sh <path>`.
 4. **Teardown** — `docker rm -f` on completion or error (the *container* only).
 5. **Workspace reaping (issue #106)** — the on-disk clone under
    `$STATE_DIR/sandboxes/<taskId>/` is reaped separately from the container, by
    `reapSandboxWorkspace()` (`src/sandbox/reap.ts` — path-escape guard +
-   live-container skip). An *ephemeral* run's dir is removed on terminal success
-   (`reapOnSuccess`, `workflows/simple.ts`) and on admin cancel
-   (`admin/routes.ts`); failures and the per-target workspace classes
-   (`workspace: per-target-reuse` / `per-target-recreate`) are left for the
-   backstop. An hourly in-harness direct-cron sweep
+   live-container skip). A run's dir is removed on admin cancel
+   (`admin/routes.ts`); everything else is left for the backstop. The YAML
+   runner also reaped an *ephemeral* run's dir on terminal success
+   (`cleanup.sandbox.reapOnCompletion`); that went with it, and the durable
+   engine does not reap on completion, so the key is currently inert. An hourly in-harness direct-cron sweep
    (`src/cron/sandbox-sweep.ts`, config `cleanup.sandbox.*`) removes non-live
    dirs older than `retentionHours` and LRU-evicts beyond `maxDirs`, bounding
    the reusable per-PR cache. Replaces the retired host cron
@@ -1549,8 +1529,8 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
   should pick the smallest permission set that lets each workflow do
   its job. Over-broad profiles will be regretted the first time a
   prompt-injected attacker tries to escalate.
-- **`unrestricted_egress` should be opt-in per phase, not per
-  workflow.** Phases that need broad web access (explore research)
+- **`unrestrictedEgress` should be opt-in per step, not per
+  workflow.** Steps that need broad web access (explore research)
   should declare it; phases that don't (executor commits) inherit
   strict mode.
 - **The PEM gate is not a knob; it's a wall.** A re-implementation

@@ -64,7 +64,7 @@ instead. Only the configured handle matches — there is no legacy fallback (see
 | `pr.labeled` | `skill: pr-review`, or `ignore` | Routed **only** when the added label equals the operator's `review.requestLabel` **or the target repo's** (the real `on-request` mechanism — a GitHub App bot user cannot be picked in the reviewer dropdown). The repo's value is reached through the same injected `resolveRepoPolicy` seam the dispatch gate uses, so it is one cached config resolution per label event; without it the key was inert for repos, since the shipped operator default is `null` and the event was dropped before any repo layer resolved. Every other label is a hard router-level ignore, so routine labelling never costs a `PrState` resolve |
 | `issue.labeled` | `skill: build` (the stage's workflow), or `ignore` | The software-factory pipeline's entry. Routed **only** when the added label equals a configured `autonomy.stages.*.enter` **and** the repo is on the operator's `autonomy.repos` allow-list; every other label is a hard router-level ignore, which is guard 1 of the four that replace the bot-sender filter the connector deliberately opened for `issues.labeled` (see [Integrations](/spec/03-integrations)). Unlike `pr.labeled` it consults **no** repo layer — entering a stage is operator-only (a repo's `autonomy.gates` applies later, to the run's approval map, never to routing), so it is a pure map lookup with no config fetch. The handler is the stage's own `workflow`, else `routes.github.issue_labeled`, else `build` (`stageWorkflow` in `config.ts` — the board and the build dispatch gate resolve it the same way). The stage wins because the route ships set (`issue_labeled: build`) and cannot be unset, so route-first sent every stage to one workflow (#452). It carries `_stage`, `_addedLabel` and `_senderIsBot` down to the [build dispatch gate](#the-build-dispatch-gate), which decides *whether* |
 | `pr.review_requested` | `skill: pr-review`, or `ignore` | Routed only when the request names **us** — either through GitHub's reviewer picker (opportunistic: App bot users are not generally selectable there, so `on-request` must not *depend* on it) or through the Re-run button on our own `last-light/review` check, which the connector normalizes to this type. An explicit request, so it overrides mode, draft and dedup |
-| `pr.checks_failed` | `dependabot-ci-fix` (dependency PR) / `pr-fix` (anything else) | A failing `check_suite`. Routed **deterministically** off `envelope.isDependencyPr` — the discriminator the connector already computed to decide whether to emit at all (see [Integrations](/spec/03-integrations)) — with no classifier call, exactly like the green path below. It used to go through the classifier, which could only ever land on `dependabot-ci-fix`: `fallbackWorkflowForIntent` resolves a workflow by its `classification.intent` and `pr-fix.yaml` has no `classification:` block, so `pr-fix` was structurally unselectable. That was harmless only while the connector's gate was dependency-only; now that a PR whose head **we** pushed also emits the event, a human's red PR would have run a dependency-bump prompt, the `dependency-*` label vocabulary and a `requires-human` preflight it was never designed for |
+| `pr.checks_failed` | `dependabot-ci-fix` (dependency PR) / `pr-fix` (anything else) | A failing `check_suite`. Routed **deterministically** off `envelope.isDependencyPr` — the discriminator the connector already computed to decide whether to emit at all (see [Integrations](/spec/03-integrations)) — with no classifier call, exactly like the green path below. It used to go through the classifier, which could only ever land on `dependabot-ci-fix`: `fallbackWorkflowForIntent` resolves a workflow by its `classification.intent` and `pr-fix` declares no `classification`, so `pr-fix` was structurally unselectable. That was harmless only while the connector's gate was dependency-only; now that a PR whose head **we** pushed also emits the event, a human's red PR would have run a dependency-bump prompt, the `dependency-*` label vocabulary and a `requires-human` preflight it was never designed for |
 | `pr.checks_passed` | the workflow claiming the `dependabot-pr-merge` intent (else `ignore`) | A green `check_suite` on a dependency-update PR (the connector already pre-filtered to Dependabot / Renovate). Routed **deterministically** via `getWorkflowByIntent("dependabot-pr-merge")` — no classifier call, since the dependency-PR gate is the connector's job |
 | `comment.created` with pending reply gate | `skill: explore-reply` | Reply-gate short-circuit — see below |
 | `comment.created` on a pre-build issue, plain (no `@last-light`) | `skill: issue-triage` (`mode: retriage`) | Reporter-driven re-triage — see below |
@@ -241,19 +241,19 @@ hardcoded:
   the global disambiguation rules, the five harness-owned **control** categories
   (`APPROVE`/`REJECT`/`STATUS`/`RESET`/`CHAT`), and the `{{categories}}` /
   `{{examples}}` / `{{intentTokens}}` slots.
-- **Per-workflow categories.** Each workflow YAML contributes its own category
-  via a `classification:` block (`intent` + `description` + optional `examples`);
-  `build.yaml` owns `BUILD`, `pr-review.yaml` owns `REVIEW`, and so on. The
-  classifier enumerates `listAgentWorkflows()`, merges the blocks in canonical
-  order, and derives the token→intent vocabulary (token =
+- **Per-workflow categories.** Each workflow definition contributes its own
+  category via its `classification` field (`intent` + `description` + optional
+  `examples`); `build` owns `BUILD`, `pr-review` owns `REVIEW`, and so on. The
+  classifier enumerates the catalog's `listWorkflows()`, merges the blocks in
+  canonical order, and derives the token→intent vocabulary (token =
   `intent.toUpperCase().replace(/-/g,"")`, so `qa-test` → `QATEST`) from the same
-  blocks. The composition is memoised and rebuilt when the asset layers change.
+  blocks. The composition is memoised and rebuilt when `catalogVersion()` changes.
 
-So a deployment can **add a routable intent by adding a workflow** — an overlay
-`incident.yaml` with `classification.intent: incident` teaches the classifier the
+So **adding a workflow adds a routable intent** — a definition with
+`classification: { intent: "incident", … }` teaches the classifier the
 `INCIDENT` category, the parser the token, and the router the route (see
 [data-driven routing](#data-driven-routing-for-new-intents)) with **no core
-edit**. The loader validates at boot that every `classification.intent` is unique
+edit**. `validateWorkflowCatalog` checks at boot that every `classification.intent` is unique
 and doesn't shadow a control intent.
 
 The model must reply in exactly four lines:
@@ -296,9 +296,9 @@ and (b) Slack `message`. Never on deterministic events.
 The router keeps its bespoke, context-dependent branches for the well-known
 intents (`build` → `pr-fix` on a PR vs `build` on an issue;
 `explore` is a no-op on a PR; the `security-scan` diversion). For an intent
-*outside* that well-known set — a new one an overlay workflow introduced — the
-trailing generic default falls back to `getWorkflowByIntent(intent)` (the
-workflow whose `classification.intent` matches), routing to it on both GitHub
+*outside* that well-known set — a new one a registered workflow introduced — the
+trailing generic default falls back to the catalog's `workflowByIntent(intent)`
+(the workflow whose `classification.intent` matches), routing to it on both GitHub
 comments and Slack. It routes to that single workflow uniformly across surfaces;
 a deployment needing surface-specific routing for its new intent can still add
 `routes.github` / `routes.slack` overrides. Well-known intents never hit the
@@ -307,7 +307,7 @@ fallback, so their established routing is untouched.
 **One surface-specific exception**, `GITHUB_ONLY_INTENTS` in `classifier.ts`:
 `dependabot-ci-fix` and `dependabot-pr-merge` are deliberately *outside*
 `WELL_KNOWN_INTENTS` because the GitHub comment ladder reaches them **through**
-this fallback (route key `intent.<name>`). Both are `pr_scoped` and reach their
+this fallback (route key `intent.<name>`). Both are PR-scoped (`policy.prScoped`) and reach their
 real dispatch path, `handlePrFix`, via `context.prNumber` — which the GitHub
 route supplies from the event and no Slack branch ever sets. So on a Slack
 message the same fallback dispatched them straight past the PR-fix path with no
@@ -321,19 +321,19 @@ answering it globally breaks GitHub to fix Slack.
 `classifyIssueIntent()` runs the main classifier over the issue title + body and
 sends a `QUESTION` intent to the `answer` workflow, everything else to triage
 (the safe default). This replaced a separate hardcoded question-vs-work prompt —
-`answer.yaml` now owns the `QUESTION` category, so the two share one vocabulary.
+`answer` now owns the `QUESTION` category, so the two share one vocabulary.
 
 **`QUESTION` vs `CHAT` is a CAPABILITY test, not a seriousness one.** `answer`
 provisions a sandbox; chat answers in-process in seconds — and chat is not
 toolless, it reads repos, issues and their comments, pull requests **and their
 diffs**, file contents, commit history, and both code and issue search
-(`src/engine/github/github-tools.ts`). So `answer.yaml`'s category admits only
-the two things chat genuinely cannot do: **the web** (`web_search: true` — a
+(`src/engine/github/github-tools.ts`). So `answer`'s category admits only
+the two things chat genuinely cannot do: **the web** (`webSearch: true` — a
 comparison against another tool, upstream docs, current external facts) and
 **real exploration of a checkout** (tracing a behaviour across many files,
 following call paths). A question answerable from chat's own reads classifies
 `CHAT` however technical it is, and naming a repo is explicitly *not* evidence
-of weight — the counter-examples in `answer.yaml` teach exactly that, because
+of weight — the counter-examples in `answer`'s classification teach exactly that, because
 without them the model reads `REPO: <x>` as the signal to fire.
 
 The one carve-out is the surface: the downgrade applies to **chat/Slack messages
@@ -391,12 +391,12 @@ is handled in the harness:
 | `status-report` | `664–675` — list running executions |
 | `approval-response` | `839–893` — resume or fail paused run |
 | `explore-reply` | `750–836` — feed comment into paused explore loop |
-| `pr-fix`, `dependabot-ci-fix` | `handlePrFix` — lightweight diagnose-then-fix-and-push (both declare `pr_fix_shaped: true`, and both run the same two phases — see [Phases & Prompts](/spec/07-phases-and-prompts)). It no longer reads the PR itself: the head branch, the fork verdict and the CI evidence all come off the snapshot resolved by the [dispatch gate](#the-pr-scoped-dispatch-gate) below, so it is left with one degenerate case (we could not read the PR at all, so there is no branch to fix) |
+| `pr-fix`, `dependabot-ci-fix` | `handlePrFix` — lightweight diagnose-then-fix-and-push (both set `policy.prFixShaped`, and both run the same two phases — see [Phases & Prompts](/spec/07-phases-and-prompts)). It no longer reads the PR itself: the head branch, the fork verdict and the CI evidence all come off the snapshot resolved by the [dispatch gate](#the-pr-scoped-dispatch-gate) below, so it is left with one degenerate case (we could not read the PR at all, so there is no branch to fix) |
 | `build` | `896–976` — full build cycle on an issue |
-| `answer` | `982–1014` — generic `dispatchWorkflow()` for `answer.yaml`; answers a question issue directly (routed via `routes.github.issue_answer` / `routes.slack.answer`) |
+| `answer` | `982–1014` — generic `dispatchWorkflow()` for `answer`; answers a question issue directly (routed via `routes.github.issue_answer` / `routes.slack.answer`) |
 | `pr-review`, `pr-comment`, `issue-triage`, `issue-comment`, `explore`, `security-review`, `security-feedback`, `verify`, `qa-test`, `demo` | `982–1014` — generic `dispatchWorkflow()` + ack |
 
-The generic-dispatch lane runs the YAML workflow whose name matches
+The generic-dispatch lane runs the workflow whose name matches
 the skill string. Anything bespoke (e.g. `build` first
 records an `execution` row and reacts 🚀 on the comment before
 dispatching) gets its own branch.
@@ -410,8 +410,8 @@ side-effect-free and stateless by contract, while this gate reads live
 GitHub state and our own run history.
 
 Everything it needs is one **resolved snapshot**, `PrState`
-(`src/engine/pr-state.ts`), computed once per dispatch for any workflow declaring `pr_scoped: true` in its
-YAML (`prScopedWorkflows()`, `src/workflows/pr-scope.ts`; the packaged four are
+(`src/engine/pr-state.ts`), computed once per dispatch for any workflow whose definition sets
+`policy.prScoped` (`prScopedWorkflows()`, `src/workflows/pr-scope.ts`; the packaged four are
 `pr-fix`, `dependabot-ci-fix`, `dependabot-pr-merge` and `pr-review`). It has
 two halves — live GitHub facts (head SHA and its git
 author, head/base refs, draft, fork, labels, checks state + settled count,
@@ -515,8 +515,8 @@ is that run's harvested markers (`scratch.fixMarkers` — see
   free: `fix.maxFlakyDeferrals` is the bound instead, and a third
   consecutive `flaky` means the job is not flaky but intermittently
   really failing. At the bound the verdict is **promoted to
-  `reproducible`** — the harness drops the `class=flaky` row from the
-  `fix` phase's `skip_if` for that run, so it is attempted normally
+  `reproducible`** — dispatch resolves the run's `skipFlaky` option to
+  `false` (`isFlakyPromoted`), so the `fix` phase is attempted normally
   (see [Phases & Prompts](/spec/07-phases-and-prompts)).
 - **`priorAttempts`** accumulates one rendered line per attempt, oldest
   first, and is replayed into every later prompt — so it is bounded on
@@ -583,7 +583,7 @@ it would make it read as having served the ask it was written to defer.
   harness derives; this is the one thing the *agent* can choose to
   remember. It rides the same harvest hook: the agent appends
   `<kind>: <one line>` to `.git/lastlight-notes` in the checkout, and
-  `onPhaseEnd` drains the file onto `scratch.fixMarkers.notes`. Unlike
+  the `pr-harvest` turn hook drains the file onto `scratch.fixMarkers.notes`. Unlike
   the four, it is keyed across every PR-scoped workflow rather than the
   fix family alone, so `pr-review` reads what `dependabot-ci-fix`
   learned. Bounds: 20 notes per PR (oldest evicted), 240 characters
@@ -603,7 +603,7 @@ it would make it read as having served the ask it was written to defer.
   does. **It cannot authorise anything**: no decision function reads
   `notes`. `renderContext` projects it to a single fenced string,
   `{{priorNotes}}`, and that is its only consumer — there is no boolean
-  or per-kind list a `skip_if` expression or a gate could branch on. A
+  or per-kind list a skip or a gate could branch on. A
   note may tell an agent something; it can never make a code path
   reachable, stand in for the local push gate, or cause a push.
 
@@ -1030,7 +1030,7 @@ The fix is durability, not routing (`src/engine/review-check.ts`):
    (`scratch.reviewCheck`) the moment the row exists.
 3. It is completed from the run's **terminal transition**, via a
    `TerminalRunObserver` on the run store — the same place that writes
-   `succeeded` / `failed` / `cancelled`. `simple.ts`, `resume.ts`,
+   `succeeded` / `failed` / `cancelled`. The durable bridge's `finish`,
    `expireQueued` and the admin cancel therefore all resolve it for free,
    and a ninth terminal path cannot be added without one.
 
@@ -1173,8 +1173,7 @@ it is a prerequisite rather than an enhancement.
 
 `dispatchWorkflow` runs the same gate for the routes that never cross the
 dispatcher — the cron fan-outs and `/api/run` — through `preparePrDispatch`
-(`src/engine/pr-dispatch.ts`, called by both the YAML and the durable
-branch), and persists the snapshot on the run row (see [State](/spec/10-state)). That is what makes a nightly
+(`src/engine/pr-dispatch.ts`, called for every workflow), and persists the snapshot on the run row (see [State](/spec/10-state)). That is what makes a nightly
 `fix-red-dependency-prs` run and a live webhook carry byte-identical
 context, and it is why the escalation above is one shared call rather than
 two call-site implementations: a skip that labels the PR on the webhook
@@ -1230,7 +1229,7 @@ None of the three needs a third decision value. Each is a "come back later" exac
 
 **The dispatch-time stage advance is part of the gate, not decoration.** On a `dispatch` the gate calls `advanceStage` (`src/engine/stage-advance.ts`) to put the stage's `running` label on and take the `enter` label off, **before the run exists**. That ordering is guard 2 of the four-guard argument: while the entry label is still on the issue, every sweep tick and every re-delivered webhook sees a pipeline entry it is entitled to pick up. The advance is **add first, then remove**, and never throws — the two failure modes are asymmetric. Add succeeded / remove failed leaves both labels on: visible, reconcilable, harmless. Remove succeeded / add failed leaves *neither*, and the issue has silently fallen out of the pipeline with nothing on it to see. So a failed add skips the remove entirely, and a degraded advance is logged as a warning rather than blocking the dispatch it decorates — because `hasRunForTrigger` is the fact and the labels are its human-readable projection. A failure here therefore costs visibility, not money.
 
-**The stage's approval gates ride back to the run.** The gate returns `stage.gates` rather than applying them, because they belong to a run that does not exist yet; they are laid over the run's map by `composeRunApproval` in `src/workflows/simple.ts`, `true` and `false` alike, and the repo's own `autonomy.gates` after them — see [Workflow engine](/spec/06-workflow-engine) and [Configuration](/spec/02-configuration). The effect is that an autonomous build and an `@bot build` on the same repo can differ at a gate in either direction: same workflow, same repo, different dispatch.
+**The stage's approval gates ride back to the run.** The gate returns `stage.gates` rather than applying them, because they belong to a run that does not exist yet; they are laid over the run's map by `composeRunApproval` in `src/workflows/run-approval.ts`, `true` and `false` alike, and the repo's own `autonomy.gates` after them — see [Workflow engine](/spec/06-workflow-engine) and [Configuration](/spec/02-configuration). The effect is that an autonomous build and an `@bot build` on the same repo can differ at a gate in either direction: same workflow, same repo, different dispatch.
 
 **An unknown stage fails closed.** A `_stage` naming nothing in `autonomy.stages` produces a `skip` and one warning, because the workflow, the labels and the gates are all named by the stage — an operator who renamed one gets no build rather than an ungoverned one. A skip returns `success: true` to the caller, exactly as the PR gate's does: the harness correctly determined there is nothing to do, and painting a cron tick red for it would be a lie.
 
@@ -1325,10 +1324,10 @@ unchanged.
 | `routeEvent`, `RoutingResult`, `MAINTAINER_ROLES`, `BOT_MENTION` regex | `src/engine/router.ts` |
 | Build-intent classifier (compose + parse) | `src/engine/screen/classifier.ts` |
 | Composable base prompt + adds-info prompt | `workflows/prompts/classifier.md`, `workflows/prompts/classify-adds-info.md` |
-| Per-workflow category source | `classification:` block in each `workflows/<name>.yaml` |
-| Intent → workflow fallback | `getWorkflowByIntent()` in `src/workflows/loader.ts` |
+| Per-workflow category source | the `classification` field of each workflow definition (`src/workflows/durable/workflows/*.ts`) |
+| Intent → workflow fallback | `workflowByIntent()` in `src/workflows/catalog.ts` |
 | PR snapshot | `src/engine/pr-state.ts` |
-| The PR-scoped set (the run lock's span), from `pr_scoped:` metadata | `src/workflows/pr-scope.ts` |
+| The PR-scoped set (the run lock's span), from each definition's `policy.prScoped` | `src/workflows/pr-scope.ts` |
 | Pure decisions over the snapshot | `src/engine/pr-decisions.ts` |
 | Escalation (label + one comment + the run row) | `src/engine/pr-escalation.ts` |
 | Retry record (`PrState.intervention`, `recordIntervention`) | `src/engine/pr-state.ts`, `src/engine/pr-escalation.ts` |
