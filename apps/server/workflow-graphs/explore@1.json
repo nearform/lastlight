@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/explore.ts",
       "span": {
         "file": "src/workflows/durable/workflows/explore.ts",
-        "line": 228,
+        "line": 269,
         "column": 27,
-        "endLine": 261,
+        "endLine": 302,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "explore",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 260,
+              "line": 301,
               "column": 8,
-              "endLine": 260,
+              "endLine": 301,
               "endColumn": 25
             }
           },
@@ -63,9 +63,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 135,
+              "line": 141,
               "column": 5,
-              "endLine": 142,
+              "endLine": 148,
               "endColumn": 7
             },
             "subgraph": "s2"
@@ -133,9 +133,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 144,
+              "line": 150,
               "column": 7,
-              "endLine": 144,
+              "endLine": 150,
               "endColumn": 20
             },
             "subgraph": "s1"
@@ -497,9 +497,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 177,
+              "line": 183,
               "column": 7,
-              "endLine": 177,
+              "endLine": 183,
               "endColumn": 18
             },
             "subgraph": "s1"
@@ -576,9 +576,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 184,
+              "line": 190,
               "column": 7,
-              "endLine": 184,
+              "endLine": 190,
               "endColumn": 21
             },
             "subgraph": "s1"
@@ -664,9 +664,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 193,
+              "line": 199,
               "column": 5,
-              "endLine": 201,
+              "endLine": 207,
               "endColumn": 7
             },
             "subgraph": "s16"
@@ -734,9 +734,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 203,
+              "line": 209,
               "column": 7,
-              "endLine": 203,
+              "endLine": 209,
               "endColumn": 21
             },
             "subgraph": "s1"
@@ -800,9 +800,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 213,
+              "line": 220,
               "column": 7,
-              "endLine": 219,
+              "endLine": 226,
               "endColumn": 9
             },
             "subgraph": "s21"
@@ -870,9 +870,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 223,
+              "line": 231,
               "column": 7,
-              "endLine": 223,
+              "endLine": 231,
               "endColumn": 23
             },
             "subgraph": "s1"
@@ -882,16 +882,130 @@
             "type": "branch",
             "label": "if",
             "span": {
+              "file": "src/workflows/durable/workflows/explore.ts",
+              "line": 232,
+              "column": 7,
+              "endLine": 232,
+              "endColumn": 11
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n49",
+            "type": "step",
+            "kind": "step",
+            "label": "publish:post-spec",
+            "name": {
+              "type": "literal",
+              "text": "publish:post-spec",
+              "patterns": [
+                "publish:post-spec"
+              ]
+            },
+            "callee": "ctx.effect",
+            "span": {
+              "file": "src/workflows/durable/workflows/explore.ts",
+              "line": 259,
+              "column": 25,
+              "endLine": 259,
+              "endColumn": 107
+            },
+            "subgraph": "s25"
+          },
+          {
+            "id": "n50",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "src/workflows/durable/workflows/explore.ts",
+              "line": 260,
+              "column": 7,
+              "endLine": 260,
+              "endColumn": 17
+            },
+            "subgraph": "s25"
+          },
+          {
+            "id": "n51",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:publish:not-posted",
+            "name": {
+              "type": "literal",
+              "text": "notify:publish:not-posted",
+              "patterns": [
+                "notify:publish:not-posted"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "src/workflows/durable/workflows/explore.ts",
+              "line": 261,
+              "column": 11,
+              "endLine": 261,
+              "endColumn": 108
+            },
+            "subgraph": "s25"
+          },
+          {
+            "id": "n52",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:publish:posted",
+            "name": {
+              "type": "literal",
+              "text": "notify:publish:posted",
+              "patterns": [
+                "notify:publish:posted"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "src/workflows/durable/workflows/explore.ts",
+              "line": 264,
+              "column": 9,
+              "endLine": 264,
+              "endColumn": 145
+            },
+            "subgraph": "s25"
+          },
+          {
+            "id": "n53",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:publish:closing-note",
+            "name": {
+              "type": "literal",
+              "text": "notify:publish:closing-note",
+              "patterns": [
+                "notify:publish:closing-note"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "src/workflows/durable/workflows/explore.ts",
+              "line": 265,
+              "column": 9,
+              "endLine": 265,
+              "endColumn": 82
+            },
+            "subgraph": "s25"
+          },
+          {
+            "id": "n54",
+            "type": "branch",
+            "label": "if",
+            "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
               "line": 81,
               "column": 7,
               "endLine": 81,
               "endColumn": 15
             },
-            "subgraph": "s25"
+            "subgraph": "s26"
           },
           {
-            "id": "n49",
+            "id": "n55",
             "type": "step",
             "kind": "notify",
             "label": "notify:publish:pr-link",
@@ -910,17 +1024,17 @@
               "endLine": 85,
               "endColumn": 90
             },
-            "subgraph": "s25"
+            "subgraph": "s26"
           },
           {
-            "id": "n50",
+            "id": "n56",
             "type": "return",
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 260,
+              "line": 301,
               "column": 17,
-              "endLine": 260,
+              "endLine": 301,
               "endColumn": 25
             }
           }
@@ -1270,38 +1384,82 @@
             "from": "n48",
             "to": "n49",
             "kind": "branch",
-            "label": "prMatch"
-          },
-          {
-            "from": "n10",
-            "to": "n50",
-            "kind": "next"
-          },
-          {
-            "from": "n31",
-            "to": "n50",
-            "kind": "next"
-          },
-          {
-            "from": "n41",
-            "to": "n50",
-            "kind": "next"
-          },
-          {
-            "from": "n47",
-            "to": "n50",
-            "kind": "branch",
-            "label": "!publish.success"
-          },
-          {
-            "from": "n48",
-            "to": "n50",
-            "kind": "branch",
-            "label": "!prMatch"
+            "label": "jira"
           },
           {
             "from": "n49",
             "to": "n50",
+            "kind": "next"
+          },
+          {
+            "from": "n50",
+            "to": "n51",
+            "kind": "branch",
+            "label": "!result.ok"
+          },
+          {
+            "from": "n50",
+            "to": "n52",
+            "kind": "branch",
+            "label": "result.ok"
+          },
+          {
+            "from": "n52",
+            "to": "n53",
+            "kind": "next"
+          },
+          {
+            "from": "n48",
+            "to": "n54",
+            "kind": "branch",
+            "label": "!jira"
+          },
+          {
+            "from": "n54",
+            "to": "n55",
+            "kind": "branch",
+            "label": "prMatch"
+          },
+          {
+            "from": "n10",
+            "to": "n56",
+            "kind": "next"
+          },
+          {
+            "from": "n31",
+            "to": "n56",
+            "kind": "next"
+          },
+          {
+            "from": "n41",
+            "to": "n56",
+            "kind": "next"
+          },
+          {
+            "from": "n47",
+            "to": "n56",
+            "kind": "branch",
+            "label": "!publish.success"
+          },
+          {
+            "from": "n51",
+            "to": "n56",
+            "kind": "next"
+          },
+          {
+            "from": "n53",
+            "to": "n56",
+            "kind": "next"
+          },
+          {
+            "from": "n54",
+            "to": "n56",
+            "kind": "branch",
+            "label": "!prMatch"
+          },
+          {
+            "from": "n55",
+            "to": "n56",
             "kind": "next"
           }
         ],
@@ -1312,16 +1470,16 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 260,
+              "line": 301,
               "column": 17,
-              "endLine": 260,
+              "endLine": 301,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 133,
+              "line": 139,
               "column": 1,
-              "endLine": 226,
+              "endLine": 235,
               "endColumn": 2
             }
           },
@@ -1332,9 +1490,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 134,
+              "line": 140,
               "column": 22,
-              "endLine": 143,
+              "endLine": 149,
               "endColumn": 4
             },
             "definition": {
@@ -1412,9 +1570,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 146,
+              "line": 152,
               "column": 11,
-              "endLine": 146,
+              "endLine": 152,
               "endColumn": 48
             },
             "definition": {
@@ -1432,9 +1590,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 147,
+              "line": 153,
               "column": 11,
-              "endLine": 147,
+              "endLine": 153,
               "endColumn": 50
             },
             "definition": {
@@ -1452,9 +1610,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 148,
+              "line": 154,
               "column": 11,
-              "endLine": 148,
+              "endLine": 154,
               "endColumn": 47
             },
             "definition": {
@@ -1472,9 +1630,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 153,
+              "line": 159,
               "column": 9,
-              "endLine": 153,
+              "endLine": 159,
               "endColumn": 44
             },
             "definition": {
@@ -1492,9 +1650,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 154,
+              "line": 160,
               "column": 22,
-              "endLine": 176,
+              "endLine": 182,
               "endColumn": 5
             },
             "definition": {
@@ -1512,9 +1670,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 178,
+              "line": 184,
               "column": 11,
-              "endLine": 178,
+              "endLine": 184,
               "endColumn": 48
             },
             "definition": {
@@ -1532,9 +1690,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 179,
+              "line": 185,
               "column": 11,
-              "endLine": 179,
+              "endLine": 185,
               "endColumn": 50
             },
             "definition": {
@@ -1552,9 +1710,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 180,
+              "line": 186,
               "column": 11,
-              "endLine": 180,
+              "endLine": 186,
               "endColumn": 47
             },
             "definition": {
@@ -1572,9 +1730,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 185,
+              "line": 191,
               "column": 11,
-              "endLine": 185,
+              "endLine": 191,
               "endColumn": 48
             },
             "definition": {
@@ -1592,9 +1750,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 189,
+              "line": 195,
               "column": 11,
-              "endLine": 189,
+              "endLine": 195,
               "endColumn": 48
             },
             "definition": {
@@ -1612,9 +1770,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 192,
+              "line": 198,
               "column": 23,
-              "endLine": 202,
+              "endLine": 208,
               "endColumn": 4
             },
             "definition": {
@@ -1692,9 +1850,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 204,
+              "line": 210,
               "column": 11,
-              "endLine": 204,
+              "endLine": 210,
               "endColumn": 47
             },
             "definition": {
@@ -1712,9 +1870,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 208,
+              "line": 215,
               "column": 25,
-              "endLine": 222,
+              "endLine": 230,
               "endColumn": 4
             },
             "definition": {
@@ -1788,13 +1946,33 @@
           {
             "id": "s25",
             "kind": "call",
+            "label": "publishOnTicket()",
+            "parent": "s1",
+            "span": {
+              "file": "src/workflows/durable/workflows/explore.ts",
+              "line": 232,
+              "column": 20,
+              "endLine": 232,
+              "endColumn": 56
+            },
+            "definition": {
+              "file": "src/workflows/durable/workflows/explore.ts",
+              "line": 258,
+              "column": 1,
+              "endLine": 267,
+              "endColumn": 2
+            }
+          },
+          {
+            "id": "s26",
+            "kind": "call",
             "label": "postPrLink()",
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 224,
+              "line": 233,
               "column": 26,
-              "endLine": 224,
+              "endLine": 233,
               "endColumn": 68
             },
             "definition": {
@@ -1808,9 +1986,9 @@
         ]
       },
       "stats": {
-        "nodes": 50,
-        "edges": 68,
-        "steps": 29,
+        "nodes": 56,
+        "edges": 76,
+        "steps": 33,
         "opaque": 0,
         "opaqueNames": 0
       }

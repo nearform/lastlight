@@ -47,6 +47,7 @@ import type { IterateExchange, Json, WorkflowContext, WorkflowOutcome } from "la
 import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
 import { phaseNote, postPrLink, type PhaseMessages } from "../lib/phase-notes.js";
 import { phase, turnFailed } from "../lib/phase.js";
+import { githubAccess, isJiraRun, JIRA_POST_EFFECT, type JiraPostResult } from "../lib/jira.js";
 
 export const options = z.object({
   /** `read_context`'s model; empty = the executor's default. */
@@ -107,6 +108,11 @@ export const PUBLISH_MESSAGES: PhaseMessages = {
   onFailure: "Failed to publish the spec — see the logs for details.",
 };
 
+/** A Jira run's closing note in the exploration's thread, linking the spec posted top-level (#501, 2b). */
+export const JIRA_SPEC_POSTED = "Thanks — that's everything I needed. I've written it up as a spec and posted it on the ticket: [the spec]({{url}}).";
+/** The same note when the spec couldn't be posted. */
+export const JIRA_SPEC_NOT_POSTED = "I've written the spec, but couldn't post it on the ticket — see the logs for details.";
+
 /** One entry of the YAML's `scratch.socratic.qa`, in its key order. */
 export interface SocraticQa {
   question: string;
@@ -136,7 +142,7 @@ export async function run(ctx: WorkflowContext<ExploreOptions>, opts: ExploreOpt
       prompt: "prompts/explore-read.md",
       model: opts.model || undefined,
       variant: opts.variant || undefined,
-      access: "issues-write",
+      access: githubAccess(ctx, "issues-write"),
       unrestrictedEgress: true,
       webSearch: true,
     }),
@@ -158,7 +164,7 @@ export async function run(ctx: WorkflowContext<ExploreOptions>, opts: ExploreOpt
       prompt: "prompts/explore-ask.md",
       model: opts.askModel || undefined,
       variant: opts.askVariant || undefined,
-      access: "issues-write",
+      access: githubAccess(ctx, "issues-write"),
       unrestrictedEgress: true,
       webSearch: true,
       vars: { baseline, iteration, maxIterations: MAX_ROUNDS, ...scratchVar(exchanges) },
@@ -194,7 +200,7 @@ export async function run(ctx: WorkflowContext<ExploreOptions>, opts: ExploreOpt
       prompt: "prompts/explore-synthesize.md",
       model: opts.synthModel || undefined,
       variant: opts.synthVariant || undefined,
-      access: "issues-write",
+      access: githubAccess(ctx, "issues-write"),
       unrestrictedEgress: true,
       webSearch: true,
       vars: { baseline, ...scratchVar(loop.exchanges) },
@@ -205,6 +211,7 @@ export async function run(ctx: WorkflowContext<ExploreOptions>, opts: ExploreOpt
     return turnFailed("synthesize", synth);
   }
 
+  const jira = isJiraRun(ctx.vars);
   const publish = await phase(
     ctx,
     "publish",
@@ -214,22 +221,56 @@ export async function run(ctx: WorkflowContext<ExploreOptions>, opts: ExploreOpt
         prompt: "prompts/explore-publish.md",
         model: opts.publishModel || undefined,
         variant: opts.publishVariant || undefined,
-        access: "issues-write",
-        vars: { baseline, spec: synth.output },
+        access: githubAccess(ctx, "issues-write"),
+        vars: { baseline, spec: synth.output, ...publishTo(ctx) },
       }),
     // `on_success: "{{publishResult}}"`: the output as a var, never the template.
-    { vars: (r) => ({ publishResult: r.output }) },
+    // A Jira run's output is the spec itself, posted below, not a line to show.
+    { vars: (r) => ({ publishResult: jira ? "Spec written." : r.output }) },
   );
   if (!publish.success) return turnFailed("publish", publish);
+  if (jira) return publishOnTicket(ctx, publish.output);
   const prNumber = await postPrLink(ctx, "publish", publish.output);
   return { success: true, summary: "Spec published", terminalPhase: "complete", ...(prNumber ? { prNumber } : {}) };
+}
+
+/**
+ * Where `explore-publish.md` sends the spec: a comment on the GitHub issue,
+ * a new GitHub issue (a Slack run), or, on a Jira run, nowhere: the agent
+ * returns the spec and the harness posts it on the ticket. Three flags, so
+ * the prompt needs no nested `{{#if}}`.
+ */
+function publishTo(ctx: WorkflowContext<ExploreOptions>): Record<string, Json> {
+  if (isJiraRun(ctx.vars)) return { publishToTicket: true };
+  // As the prompt always said: an issue comment for a GitHub run on an issue;
+  // a new issue for a Slack run, even one that names an issue.
+  const issue = typeof ctx.vars.issueNumber === "number" && ctx.vars.issueNumber > 0;
+  const slack = typeof ctx.vars.triggerId === "string" && ctx.vars.triggerId.startsWith("slack:");
+  return issue && !slack ? { publishToIssue: true } : { publishNewIssue: true };
+}
+
+/**
+ * A Jira run's spec: posted top-level on the ticket, as the deliverable
+ * someone scanning it wants, then a closing note in the exploration's thread
+ * linking to it. If it can't be posted, the note says so and the run fails at
+ * publish.
+ */
+async function publishOnTicket(ctx: WorkflowContext<ExploreOptions>, spec: string): Promise<WorkflowOutcome> {
+  const result = (await ctx.effect<Json>("publish:post-spec", JIRA_POST_EFFECT, { markdown: spec.trim() })) as unknown as JiraPostResult;
+  if (!result.ok) {
+    await ctx.notify("publish:not-posted", JIRA_SPEC_NOT_POSTED, {}, { step: "publish", status: "failed" });
+    return { success: false, summary: `Couldn't post the spec on the ticket: ${result.error}` };
+  }
+  await ctx.notify("publish:posted", "Spec posted on the ticket: [the spec]({{url}})", { url: result.url }, { step: "publish", status: "done" });
+  await ctx.notify("publish:closing-note", JIRA_SPEC_POSTED, { url: result.url });
+  return { success: true, summary: "Spec published", terminalPhase: "complete" };
 }
 
 export const definition = defineWorkflow({
   name: "explore",
   version: "1",
   description:
-    "Socratic idea-shaping loop: read the issue or thread, ask clarifying questions in a reply-gated loop until the shape is clear, then synthesize a spec and publish it — as a comment for GitHub runs, or as a new issue in EXPLORE_DEFAULT_REPO for Slack runs.",
+    "Socratic idea-shaping loop: read the issue or thread, ask clarifying questions in a reply-gated loop until the shape is clear, then synthesize a spec and publish it — as a comment for GitHub runs, as a new issue in EXPLORE_DEFAULT_REPO for Slack runs, or as a top-level comment on the ticket for Jira runs (read-only on GitHub).",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run", enrichIssueThread: true },
   // The YAML's phase labels, context phases dropped (`stepsFromPhases`).

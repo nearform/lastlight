@@ -43,6 +43,7 @@ import { retireYamlRuns, type RetiredYamlRun } from "./retire-yaml-runs.js";
 import { DurableRuntime } from "./runtime.js";
 import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
+import { jiraEffects } from "./lib/jira.js";
 
 /** What the GitHub / Slack / dashboard approval responders call for a durable run. */
 export interface DurableResponder {
@@ -150,8 +151,8 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   let bridge!: DurableBridge;
   const runtime = new DurableRuntime(
     engine,
-    async (def, run) => ({
-      ...createWorkflowServices(
+    async (def, run) => {
+      const services = createWorkflowServices(
         {
           def,
           config: deps.executorConfig,
@@ -171,11 +172,16 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
           log,
         },
         run,
-      ),
-      ...bridge.services(),
-      notify,
-      host,
-    }),
+      );
+      return {
+        ...services,
+        // A Jira run's ports post on the ticket through these (`lib/jira.ts`).
+        effects: { ...services.effects, ...jiraEffects({ client: deps.transport.jiraClient, db }) },
+        ...bridge.services(),
+        notify,
+        host,
+      };
+    },
     { store: db, onExecutionEnd: (e) => bridge.onExecutionEnd(e) },
   );
   for (const def of deps.definitions) runtime.register(def);
