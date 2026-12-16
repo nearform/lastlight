@@ -114,20 +114,31 @@ export function noIssueStem(workflowName: string, workflowId: string): string {
 }
 
 /**
+ * A Jira ticket's key as it names a run's branch, workspace and build assets:
+ * `KAN-7` → `jira-kan-7` (#501). The `jira-` prefix is also how the ticket is
+ * recognised from a branch name when a PR's marker is missing (plan §8).
+ */
+export function jiraSubjectKey(ticketKey: string): string {
+  return `jira-${ticketKey.toLowerCase()}`;
+}
+
+/**
  * Derive the stable per-run key used both as the store sub-path and (with a
  * `.lastlight/` prefix) as the in-repo `issueDir`. Issue-scoped runs share a
- * key by issue number; non-issue runs (explore, health, …) get a run-scoped
- * key so concurrent sessions never overlap. Mirrors the derivation that lived
- * inline in `src/workflows/simple.ts`.
+ * key by issue number, and a Jira ticket's runs by its key (`ticketKey`);
+ * other runs (explore, health, …) get a run-scoped key so concurrent sessions
+ * never overlap. Mirrors the derivation that lived inline in
+ * `src/workflows/simple.ts`.
  */
 export function buildAssetIssueKey(
   workflowName: string,
   issueNumber: number | undefined,
   workflowId: string,
+  ticketKey?: string,
 ): string {
-  return issueNumber !== undefined
-    ? `issue-${issueNumber}`
-    : noIssueStem(workflowName, workflowId);
+  if (issueNumber !== undefined) return `issue-${issueNumber}`;
+  if (ticketKey) return jiraSubjectKey(ticketKey);
+  return noIssueStem(workflowName, workflowId);
 }
 
 /**

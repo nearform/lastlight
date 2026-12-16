@@ -76,6 +76,8 @@ export interface IssueCheckoutRequest {
   repo: string;
   /** The issue or PR number (`issueNumber ?? prNumber`), if the run has one. */
   number?: number;
+  /** The run's Jira ticket (`KAN-7`), with no number: names the branch and asset dir after it. */
+  ticketKey?: string;
   issueTitle?: string;
   /** The PR checkout's pre-clone branch (`preparePrDispatch`): it wins, as on the YAML path. */
   prePopulateBranch?: string;
@@ -114,9 +116,10 @@ export async function resolveIssueCheckout(
     issueTitle: req.issueTitle,
     workflowName: req.workflowName,
     workflowId: req.runId,
+    ticketKey: req.ticketKey,
     prepopulateSynthBranch: req.prepopulateSynthBranch,
   });
-  const issueKey = buildAssetIssueKey(req.workflowName, req.number, req.runId);
+  const issueKey = buildAssetIssueKey(req.workflowName, req.number, req.runId, req.ticketKey);
   const baseBranch =
     req.baseBranch ??
     (await resolveDefaultBaseBranch(deps.github, req.owner, req.repo, { workflowName: req.workflowName, log: deps.log }));

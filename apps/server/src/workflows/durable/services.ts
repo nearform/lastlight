@@ -82,7 +82,12 @@ export function runAssetsConfig(
       buildAssetsKey: {
         owner: String(vars.owner ?? ""),
         repo: String(vars.repo ?? ""),
-        issueKey: buildAssetIssueKey(workflowName, num(vars.issueNumber) ?? num(vars.prNumber), runId),
+        issueKey: buildAssetIssueKey(
+          workflowName,
+          num(vars.issueNumber) ?? num(vars.prNumber),
+          runId,
+          typeof vars.ticketKey === "string" ? vars.ticketKey : undefined,
+        ),
       },
       buildAssetsRelocated: issueDir.startsWith("../"),
     };

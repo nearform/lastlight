@@ -85,6 +85,7 @@ import {
   gateIssueDispatch,
   resolveIssueCheckout,
 } from "./engine/issue-dispatch.js";
+import { parseJiraTrigger } from "./notify/run-subject.js";
 import {
   REVIEW_WORKFLOW,
   installReviewCheckObserver,
@@ -820,12 +821,16 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         slackTriggerId ??
         (typeof context.triggerId === "string" ? context.triggerId : `${owner}/${repo}${number ? `#${number}` : ""}`);
       const id = randomUUID();
+      // A run started from a Jira ticket (#501): it keys the run's names
+      // where an issue number would.
+      const ticket = parseJiraTrigger(triggerId);
+      const ticketKey = number === undefined ? ticket?.key : undefined;
       // The workspace key, in the YAML engine's shapes (see `durableTaskId`),
       // named in the vars the steps read and on the row the cancel route reads.
       const taskId =
         typeof context.taskId === "string"
           ? context.taskId
-          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, number, runId: id });
+          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, number, ticketKey, runId: id });
       const issueTitle =
         typeof context.title === "string" ? context.title : typeof context.issueTitle === "string" ? context.issueTitle : "";
       // The issue side of the checkout (`engine/issue-dispatch.ts`): the run's
@@ -839,6 +844,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           owner,
           repo,
           number,
+          ticketKey,
           issueTitle,
           prePopulateBranch: checkout.prePopulateBranch,
           baseBranch: checkout.baseBranch,
@@ -919,6 +925,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               issueTitle,
               // As the YAML ctx's `issueNumber ?? prNumber ?? 0`.
               issueNumber: number ?? 0,
+              // The asset store reads the ticket from the frozen vars (`services.ts`).
+              ...(ticketKey ? { ticketKey } : {}),
               // Cleared when the thread is enriched, as on the YAML path.
               issueBody: combinedContext ? "" : rawBody,
               sender,

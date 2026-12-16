@@ -30,6 +30,13 @@ describe("buildAssetIssueKey", () => {
   });
 });
 
+describe("buildAssetIssueKey — a Jira ticket (#501)", () => {
+  it("keys a ticket's run on the ticket; an issue number still wins", () => {
+    expect(buildAssetIssueKey("build", undefined, "abcdef1234567890", "KAN-7")).toBe("jira-kan-7");
+    expect(buildAssetIssueKey("build", 42, "abcdef1234567890", "KAN-7")).toBe("issue-42");
+  });
+});
+
 describe("BuildAssetStore read/write/list", () => {
   it("round-trips a doc and lists keys + files", () => {
     const store = new BuildAssetStore(root);

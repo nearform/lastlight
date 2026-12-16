@@ -104,6 +104,13 @@ describe("resolveIssueCheckout", () => {
     expect(out.issueDir).toBe(".lastlight/demo-0123abcd");
   });
 
+  it("keys a Jira ticket's run on the ticket, so its re-runs share a branch and docs (#501)", async () => {
+    const out = await resolveIssueCheckout(request({ number: undefined, ticketKey: "KAN-7" }), { github: null });
+    expect(out.branch).toBe("lastlight/jira-kan-7");
+    expect(out.issueKey).toBe("jira-kan-7");
+    expect(out.issueDir).toBe(".lastlight/jira-kan-7");
+  });
+
   it("relocates server-mode docs to the workspace root for a pre-cloned run on a whole-workspace backend", async () => {
     const server = { buildAssets: "server" as const, sandbox: "docker" as const };
     expect((await resolveIssueCheckout(request({ config: server }), { github: null })).issueDir).toBe("../.lastlight/issue-12");
@@ -134,6 +141,18 @@ describe("runAssetsConfig (a durable run's docs placement, from its frozen vars)
     expect(runAssetsConfig({ buildAssets: "repo" }, "demo", RUN_ID, { ...vars, issueDir: ".lastlight/issue-12" })).toEqual({
       notesDir: ".lastlight/issue-12",
     });
+  });
+
+  it("server mode: a Jira ticket's run keys the store on the ticket", () => {
+    expect(
+      runAssetsConfig({ buildAssets: "server" }, "build", RUN_ID, {
+        owner: "acme",
+        repo: "widget",
+        issueNumber: 0,
+        ticketKey: "KAN-7",
+        issueDir: "../.lastlight/jira-kan-7",
+      }),
+    ).toEqual({ buildAssetsKey: { owner: "acme", repo: "widget", issueKey: "jira-kan-7" }, buildAssetsRelocated: true });
   });
 
   it("nothing for a run dispatch gave no issueDir", () => {

@@ -167,6 +167,11 @@ describe("resolveRunBranch", () => {
     expect(branch).toBe("lastlight/3-issue-3");
   });
 
+  it("names a Jira ticket's branch after the ticket, with no run-id suffix (#501)", () => {
+    const { branch } = resolveRunBranch({ ticketKey: "KAN-7", issueTitle: "Add dark mode", workflowName: "build", workflowId: IGNORED_ID });
+    expect(branch).toBe("lastlight/jira-kan-7");
+  });
+
   it("prefers an explicit request prePopulateBranch (pr-review / pr-fix head ref)", () => {
     const { branch, prePopulateBranch } = resolveRunBranch({
       requestPrePopulateBranch: "feature/some-pr-head",
