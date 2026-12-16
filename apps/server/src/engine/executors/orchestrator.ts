@@ -138,7 +138,7 @@ export interface SandboxRunContext {
   /**
    * Stops this turn or command early — a cancelled durable run or a timed-out
    * step (#435). Passed to the adapter (`sandbox/abort.ts`); an aborted agent
-   * turn returns `stopReason: "aborted"`. Never set by the YAML engine.
+   * turn returns `stopReason: "aborted"`.
    * A `claude-code` turn does not observe it yet: it stops at its own timeout
    * or when the sandbox is disposed.
    */
@@ -347,8 +347,9 @@ function deliverAgentContext(sandbox: Sandbox, ctx: SandboxRunContext, prov: Pro
  * -A` can never see them; the agent reaches them via `../.lastlight/…`. Every
  * other case keeps the in-repo path: the repo checkout for pre-cloned
  * workflows, else the workspace root (non-pre-cloned clones into a subdir, so
- * the root is already outside the repo tree). The decision is computed once in
- * simple.ts and carried on `config.buildAssetsRelocated` so this never
+ * the root is already outside the repo tree). The decision is computed once per
+ * run in `durable/services.ts` (from the `{{issueDir}}` frozen at dispatch) and
+ * carried on `config.buildAssetsRelocated` so this never
  * disagrees with the agent-facing `{{issueDir}}`.
  */
 function hostRepoDirFor(

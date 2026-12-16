@@ -395,7 +395,7 @@ export interface LastLightConfig {
   /**
    * The build/test gate budget (issue #385) — see {@link GateConfig}. The
    * OPERATOR's block; a run's effective, repo-clamped value is composed by
-   * `effectiveGate` in `workflows/simple.ts`.
+   * `effectiveGate` (below), at dispatch.
    */
   gate: GateConfig;
   /** The sandbox's default wall-clock budgets (issue #385), from `sandbox:`. */

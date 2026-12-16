@@ -1669,17 +1669,17 @@ export function renderContext(
     // stay resolvable in ONE place; both are bare relative paths because the
     // agent's cwd is the checkout on every backend, and both sit under `.git/`
     // so no `git add -A` can commit them (see `engine/executors/shared.ts`).
-    // `until_bash` still carries the gate path as a literal — the engine's
-    // `validateShellCommand` rejects any command containing `{{` — and
-    // `tests/workflows/pr-fix.test.ts` pins that literal to this constant.
+    // The push gate script (`workflows/scripts/fix/push-gate.sh`) still
+    // carries the gate path as a literal; `tests/workflows/durable/workflows/
+    // fix-family.test.ts` runs it against this constant.
     notesFile: PR_NOTES_FILE_NAME,
     verifyScript: VERIFY_SCRIPT_NAME,
 
     // Flaky-deferral state. The PROMOTION itself (a third consecutive `flaky`
     // is treated as `reproducible`, 09 → S1) is ACTED ON elsewhere —
-    // `promoteFlakyDiagnosis` in `workflows/simple.ts` drops the `class=flaky`
-    // row from the `fix` phase's `skip_if` for that run, because the engine's
-    // expression grammar has no negation to express the conjunction with. What
+    // `isFlakyPromoted` (`workflows/fix-policy.ts`) is resolved at dispatch
+    // into the fix loop's frozen `flakyPromoted` option, which stops it
+    // skipping on a `class=flaky` diagnosis for that run. What
     // is exposed here is the same fact for the PROMPT, so the agent can say why
     // `flaky` is no longer being accepted for this PR.
     flakyDeferrals: state.flakyDeferrals,

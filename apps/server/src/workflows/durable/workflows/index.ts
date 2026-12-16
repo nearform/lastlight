@@ -1,7 +1,7 @@
 /**
- * The built-in durable ports (#435 Phase 2). DORMANT: nothing registers these
- * with `startServer` until the cut-over (Phase 3). Tests and the e2e harness
- * pass them in through `startServer({ durableWorkflows })`.
+ * The built-in durable ports (#435). `startServer` registers them on every
+ * boot (`bootDurable`); tests and the e2e harness layer fixtures on top
+ * through `startServer({ durableWorkflows })`.
  */
 
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";

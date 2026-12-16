@@ -42,16 +42,32 @@ core/                The pieces of the retired YAML engine that outlive it (its
   verdict.ts         Reviewer verdict parsing (APPROVE / REQUEST_CHANGES).
   types.ts           Shared engine types (`ExecutorConfig`, `TemplateContext`, …).
 ports/
-  ports.ts           The port interfaces the engine depends on (agent execution,
-                     persistence, clock, …). lastlight-core supplies concrete
-                     implementations; test-support supplies fakes.
+  ports.ts           The app-side seams the durable kernel and core's services
+                     share: `AgentPort` / `AgentRunOpts` (agent + command
+                     execution; `durable/context.ts` and the testing harness
+                     call it), `AssetLoader` (prompts, skills, scripts),
+                     `LoggerPort` + `noopLogger` (the pino-free logger every
+                     package here and in shared takes), `VerdictArtifactReader`,
+                     the checklist vocabulary (`StepStatus`, `ProgressStep`),
+                     and `PhaseResult` (the evals report row). Its
+                     `WorkflowStateStore` (`RunStore` + `ExecutionLedger`) is
+                     the retired YAML scheduler's persistence port: core's
+                     durable `sessions.ts` and `handlers/post-review.ts` still
+                     take a slice of it (`executions`), but most of its
+                     members (`shouldRunPhase`, `pauseForApproval`,
+                     `appendPhase`, …) no longer have an engine-side caller.
 test-support/
-  fakes.ts           In-memory fakes for the ports — used by both this package's
-                     tests and consumers testing workflow behaviour.
+  fakes.ts           The `./test-support` export: in-memory fakes of those
+                     ports (`FakeAgentPort`, `InMemoryStateStore`,
+                     `StubAssetLoader`). Vestigial since the YAML engine went:
+                     only core's `survey-units.test.ts` imports
+                     `InMemoryStateStore`. Durable workflow tests use
+                     `./durable/testing` instead.
 durable/             The `./durable` export: code-defined workflows over a durable
                      engine (#435; plan in docs/plans/durable-workflows/migration/,
                      decisions 16–24 in its 00-engine-design.md). The only
-                     workflow engine since the Phase 3 cut-over.
+                     workflow engine (the YAML dialect was deleted in #435
+                     Phase 3, slice 4c).
   step.ts            The `DurableStep` port (run / waitForSignal / sleep) — the
                      only way workflow code reaches an engine. Step kinds, retry
                      policy, `renamedFrom`, the `StepEnv` abort signal, signal
@@ -98,16 +114,18 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      needs its tag, or ports using it extract as opaque.
   markers.ts         `readStatusLine` — typed status-line reading for `parse`.
   lib/               Library functions composing the kernel: `reviewLoop`
-                     (the YAML reviewer loop: `<name>_fix_<n>` /
-                     `<name>_recheck_<n>`; with `step`, the YAML loop's
-                     checklist rows via `NotifyMeta.insert`; reviews set
-                     `verdictFallback`, recovered through
-                     `services.verdictReader`), `iterate` (the YAML
-                     `generic_loop`: steps named with the YAML ledger labels,
-                     `<name>_iter_<i>`; typed reply `exchanges`). Not kernel
-                     — no durability of their own. `deferPhaseRecord` on an
-                     agent/bash step + `NotifyMeta.ledger` let a port write
-                     its phase-history entry where the YAML engine does.
+                     (review → fix → re-review, steps `<name>_fix_<n>` /
+                     `<name>_recheck_<n>`, the labels the YAML reviewer loop
+                     used; with `step`, checklist rows via
+                     `NotifyMeta.insert`; reviews set `verdictFallback`,
+                     recovered through `services.verdictReader`), `iterate`
+                     (bounded rounds with an optional reply gate and
+                     `untilBash` exit check, steps `<name>_iter_<i>` as the
+                     YAML `generic_loop` named them; typed reply
+                     `exchanges`). Not kernel — no durability of their own.
+                     `deferPhaseRecord` on an agent/bash step +
+                     `NotifyMeta.ledger` let a port choose where its
+                     phase-history entry is written.
   testing/           The `./durable/testing` export (never in a prod graph):
                      `MemoryDurableEngine` (fake clock, unbuffered signals,
                      retries, cancel, crash + replay, determinism check), the
@@ -126,10 +144,11 @@ durable tests live in `apps/server/tests/workflows/durable/`.
 
 ## How it's used
 
-`lastlight-core`'s server-side runner (`apps/server/src/workflows/`) wires the real
-ports (sandbox execution, SQLite persistence, GitHub tokens) into this engine and
-drives it phase-by-phase. For the runner-side story — phase types, linear vs DAG,
-loop iteration naming, approval gates, resume, taskId scoping — see
+`lastlight-core` (`apps/server/src/workflows/durable/`) runs these definitions
+on OpenWorkflow through its engine adapter, and supplies `WorkflowServices` per
+run (sandbox execution, the `executions` projection, prompt snapshots, the
+checklist, approvals and admission). For the runtime story — dispatch, parking,
+cancel, retry, versioning, workspaces and taskId scoping — see
 [`apps/server/src/workflows/CLAUDE.md`](../../apps/server/src/workflows/CLAUDE.md).
 
 ## Commands

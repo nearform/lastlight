@@ -401,9 +401,9 @@ export function prPolicy(
 
 /**
  * The context additions a PR-scoped run carries in production: core's own
- * projection of the snapshot, plus the two policy blocks `simple.ts` seeds
- * top-level so a prompt can render `{{fix.maxAttempts}}` /
- * `{{dependencies.autoMergeMaxImpact}}`.
+ * projection of the snapshot, plus the two policy blocks a prompt renders
+ * top-level (`{{fix.maxAttempts}}` / `{{dependencies.autoMergeMaxImpact}}`;
+ * the retired YAML runner seeded them on its context).
  *
  * Returned as a patch rather than applied in place so the caller can see
  * exactly what the seam contributes — and so a workflow that is not PR-scoped

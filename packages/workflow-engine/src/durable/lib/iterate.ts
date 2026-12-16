@@ -60,8 +60,8 @@ export interface IterateGate {
    */
   step?: string;
   /**
-   * Gate after the LAST round too, as the YAML engine's interactive loop does
-   * (its gate has no last-round check), so that round's answer is recorded in
+   * Gate after the LAST round too, as the retired YAML engine's interactive
+   * loop did (its gate had no last-round check), so that round's answer is recorded in
    * `exchanges`. Default false: no gate after the last round.
    */
   afterLastRound?: boolean;

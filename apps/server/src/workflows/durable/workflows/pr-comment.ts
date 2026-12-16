@@ -3,11 +3,9 @@
  * `issue-comment` (same reply process, the `pr-comment` skill, which reads the
  * diff and has a higher file-read cap).
  *
- * The YAML (`workflows/pr-comment.yaml`) is one agent phase, `respond`, on
- * the `pr-comment` skill. Since #501's 1c-0a the agent does not post its
- * reply: its final message IS the reply (`output_var: commentReply`) and the
- * harness posts it (`messages.on_success: "{{commentReply}}"`), or one short
- * note when the run fails. That is what lets a Jira mention share this reply
+ * One agent step, `respond`, on the `pr-comment` skill. Since #501's 1c-0a
+ * the agent does not post its reply: its final message IS the reply and the
+ * harness posts it, or one short note when the run fails. That is what lets a Jira mention share this reply
  * process: the message goes through `ctx.notify`, which core delivers through
  * `transportFor` (#501 §10), so it lands wherever the run's subject is.
  *
@@ -33,9 +31,9 @@ export const options = z.object({
 export type PrCommentOptions = z.output<typeof options>;
 
 /**
- * `model: "{{models.comment}}"`, which the YAML engine falls back from to the
- * phase's own key (`models.respond || models.default`); no `variant:`, so the
- * variant is `variants.respond || variants.default`.
+ * `models.comment`, falling back (`modelFor`) to the step's own key
+ * (`models.respond || models.default`); the variant is
+ * `variants.respond || variants.default`.
  */
 export function configLayer(cfg: DurableConfigView): Partial<PrCommentOptions> {
   return {
@@ -44,7 +42,7 @@ export function configLayer(cfg: DurableConfigView): Partial<PrCommentOptions> {
   };
 }
 
-/** The YAML's `messages.on_failure`. */
+/** The note posted when the run fails. */
 export const FAILURE_NOTE = "I couldn't put together a reply — see the logs for details.";
 
 export async function run(ctx: WorkflowContext<PrCommentOptions>, opts: PrCommentOptions = ctx.options): Promise<WorkflowOutcome> {

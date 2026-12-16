@@ -22,8 +22,8 @@
  *      three workflows where those diverge.
  *   2. **The runtime kill switch.** `listWorkflows()` filters the static
  *      `disabled.workflows` config but knows nothing about the `workflow_overrides`
- *      table an admin toggles from the dashboard (enforced in `simple.ts` at
- *      dispatch). A workflow disabled there would still be advertised, and typing
+ *      table an admin toggles from the dashboard (enforced by `dispatchWorkflow`
+ *      in `src/server.ts`). A workflow disabled there would still be advertised, and typing
  *      its trigger would silently no-op. That check is a per-call predicate, not
  *      part of the cached state, because it changes without a catalog-version bump.
  *

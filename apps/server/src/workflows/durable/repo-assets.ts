@@ -1,11 +1,10 @@
 /**
  * A durable run's assets from its repo's `.lastlight/` layer (#435 Phase 2).
  *
- * The YAML runner builds one `AssetResolver` per run over the operator's layers
- * plus the repo layer (`runAssetResolver` in `runner.ts`) and composes the
- * run's agent context from it once. This is the same for a durable run, with
- * one difference: a durable run is executed many times (every park, crash and
- * retry starts a new execution), so the layer is ALWAYS restored from the
+ * One `AssetResolver` per run over the operator's layers plus the repo layer,
+ * and the run's agent context composed from it once. A durable run is executed
+ * many times (every park, crash and retry starts a new execution), so the
+ * layer is ALWAYS restored from the
  * record on the row, pinned to the tree sha dispatch resolved
  * (`restoreRepoRunConfig`), never re-read from the repo's default branch. The
  * first execution takes the same path, so a run that sat in the queue while

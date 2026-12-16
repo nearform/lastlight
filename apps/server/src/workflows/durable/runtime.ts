@@ -14,7 +14,7 @@
  *   reads them back from the input and never re-resolves, so a run parked for
  *   days resumes under the options it started with.
  *
- * Dormant: nothing constructs a runtime outside tests until the cut-over.
+ * `bootDurable` (`boot.ts`) constructs the one runtime on every boot.
  */
 
 import {

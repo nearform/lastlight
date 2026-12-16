@@ -46,8 +46,8 @@ are skipped); `--home <dir>` targets a specific working directory.
 - **`lastlight fork <workflow>`** copies **every prompt and skill the
   workflow's phases reference** (`workflows/prompts/*.md`, `skills/<name>/`),
   and **not** the workflow YAML. A server runs every workflow on the durable
-  engine, as TypeScript compiled into the image, and ignores overlay workflow
-  YAML (a workflow that exists only as overlay YAML is refused at dispatch).
+  engine, as TypeScript compiled into the image, and refuses to boot while an
+  overlay `workflows/*.yaml` is present.
   The prompts and skills do take effect, on a server and in an evals
   workspace alike. Existing destinations are skipped
   unless `--force`.
@@ -71,10 +71,9 @@ The classifier that routes free-text comments and messages composes its prompt
 from the forkable base plus one category per built-in workflow. To retune
 routing, `fork classifier` and edit the base.
 
-You **cannot add a routable intent from a server overlay** any more. A new
-overlay workflow YAML with its own `classification.intent` still teaches the
-classifier the category, but the workflow behind it never runs: dispatch
-refuses a workflow with no durable definition. Overlay workflows in TypeScript
+You **cannot add a routable intent from a server overlay** any more: intents
+come from the registered TypeScript definitions (the workflow catalog), and an
+overlay workflow YAML makes the server refuse to boot. Overlay workflows in TypeScript
 are planned; until then a new workflow is a core change.
 
 ## Editing workflow

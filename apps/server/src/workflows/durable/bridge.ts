@@ -8,8 +8,8 @@
  * 1. **Born queued.** A durable run is created `queued` with
  *    `engine = 'durable'`; its options are validated then, so a bad option
  *    never takes a slot. Admission's CAS (queued → running) is the only thing
- *    that starts its engine run, keyed on the row id, so the cap holds exactly
- *    as for YAML runs and a retried dispatch cannot start a second one.
+ *    that starts its engine run, keyed on the row id, so the cap holds and a
+ *    retried dispatch cannot start a second one.
  * 2. **A park hands the slot back.** An approval gate flips the row `paused`
  *    (`pauseForApproval`); a capacity park (`ctx.admit`, a usage limit)
  *    re-queues it (`requeueForAdmit`) with a WAKE: the signal admission owes
@@ -26,9 +26,9 @@
  *
  * A wake is idempotent per (run, signal), so re-sending one is safe; one that
  * finds no waiter yet stays owed and the run's check-before-park step (or the
- * reconciler, slice 4b) covers it.
+ * reconciler in {@link DurableBridge.sweep}) covers it.
  *
- * Dormant: constructed only by tests until the cut-over, which also calls
+ * `bootDurable` (`boot.ts`) constructs it on every boot and calls
  * `registerRunEngine(DURABLE_ENGINE)` (without it every op here is refused as
  * a foreign engine's).
  */

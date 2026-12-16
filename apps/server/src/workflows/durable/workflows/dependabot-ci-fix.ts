@@ -1,6 +1,5 @@
 /**
- * `dependabot-ci-fix` on the durable engine (#435 Phase 2), from
- * `workflows/dependabot-ci-fix.yaml`: fix a dependency-update PR (Dependabot /
+ * `dependabot-ci-fix` on the durable engine (#435 Phase 2): fix a dependency-update PR (Dependabot /
  * Renovate) that cannot merge on its own. It never classifies or merges:
  * once the checks go green, `dependabot-pr-merge` owns that decision.
  *
@@ -81,7 +80,7 @@ export const definition = defineWorkflow({
       { key: "fix", label: "Fix failing checks" },
     ],
   },
-  // Verbatim from the YAML: the router still reads the YAML copy until the cut-over. No `chat:`.
+  // What the classifier and router read for this workflow (`catalog.ts`). No `chat:`.
   classification: {
     intent: "dependabot-ci-fix",
     description:

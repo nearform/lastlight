@@ -1,20 +1,18 @@
 /**
  * `qa-test` on the durable engine (#435 Phase 2): the `verify` port's shape
  * (`lib/text-browser-synth.ts`, whose header has the skip and failure
- * semantics, the YAML scheduler's), over `workflows/qa-test.yaml`:
- * - `phase_0`, `type: context`: no durable step, no checklist row.
+ * semantics), three steps:
  * - `qa_test`: the text QA flow (`prompts/qa-test.md`, skills `qa-test`,
  *   `building`), output `qaResult`.
  * - `qa_browser`: the browser pass (`prompts/qa-browser.md`, skills
- *   `qa-test`, `building`, `browser-qa`) in the QA image, `requires_sandbox:
- *   docker`, output `qaBrowserResult`.
+ *   `qa-test`, `building`, `browser-qa`) in the QA image, docker only, output
+ *   `qaBrowserResult`.
  * - `synthesize`: one report from both (`prompts/qa-synth.md`), output
- *   `synthesisResult` = `final_message`, the checklist's footer.
- *   `depends_on: [qa_test, qa_browser]` under `none_failed_min_one_success`,
- *   so it still runs when the browser pass is skipped, on the text report
- *   alone (`qaBrowserResult` absent), and its output is the footer.
+ *   `synthesisResult` = the final message, the checklist's footer. It still
+ *   runs when the browser pass is skipped, on the text report alone
+ *   (`qaBrowserResult` absent).
  *
- * Models: `{{models.qa-test}}` on every phase, else `models.<phase name>`
+ * Models: `models.qa-test` on every step, else `models.<step name>`
  * (`qa_test`, `qa_browser`, `synthesize`), else the default.
  */
 
@@ -50,8 +48,8 @@ export type QaTestOptions = z.output<typeof options>;
  * default.
  */
 export function configLayer(cfg: DurableConfigView): Partial<QaTestOptions> {
-  // Each call names the YAML phase's template key and phase name: the YAML
-  // engine's fallback chain (`modelFor` / `variantFor`, config-view.ts).
+  // Each call names the step's model key and step name: the fallback chain
+  // in `modelFor` / `variantFor` (config-view.ts).
   return {
     model: modelFor(cfg, "qa-test", "qa_test"),
     variant: variantFor(cfg, "qa-test", "qa_test"),
@@ -62,21 +60,21 @@ export function configLayer(cfg: DurableConfigView): Partial<QaTestOptions> {
   };
 }
 
-/** The `qa_test` phase's YAML `messages`. */
+/** The `qa_test` phase's messages. */
 export const QA_MESSAGES: PhaseMessages = {
   onStart: "Running the QA flow — installing, running, and exercising each step...",
   onSuccess: "Text QA flow complete.",
   onFailure: "I couldn't complete the QA run — see the logs for details.",
 };
 
-/** The `qa_browser` phase's YAML `messages` (it has no `on_failure`). */
+/** The `qa_browser` phase's messages (it has no `on_failure`). */
 export const BROWSER_MESSAGES: PhaseMessages = {
   onStart: "Browser QA available — driving the UI and capturing screenshots...",
   onSuccess: "Browser QA complete — screenshots captured.",
   onSkippedDone: "Browser QA unavailable on this host — text report stands.",
 };
 
-/** The `synthesize` phase's YAML `messages`. */
+/** The `synthesize` phase's messages. */
 export const SYNTH_MESSAGES: PhaseMessages = {
   onStart: "Synthesizing the final report...",
   onSuccess: "Report posted below.",
@@ -124,7 +122,7 @@ export const definition = defineWorkflow({
       { key: "synthesize", label: "Summary" },
     ],
   },
-  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "qa-test",
     description:

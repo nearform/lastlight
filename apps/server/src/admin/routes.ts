@@ -2218,8 +2218,7 @@ export function createAdminRoutes(
           sandboxDir: getRuntimeConfig()?.sandboxDir,
         }).removed;
         // GC the artifact-store namespace too (Plan 8), same "only when the
-        // workspace dir actually went away" rule the retired YAML runner's
-        // reap-on-success used
+        // workspace dir actually went away" rule
         // — redundant with the rmSync above for the local backend, but the
         // hook a future S3 backend needs. Cancel is a full-run abort (not a
         // per-phase dispose), so this can never race a still-in-flight
@@ -3940,8 +3939,9 @@ export function createAdminRoutes(
       labels,
       _triggerType: "api" as const,
       // `_stage` names the stage for `stage-observer.ts`; `_autonomous` is what
-      // `build-gate.ts` counts for `maxConcurrentBuilds` and what `simple.ts`
-      // reads for the stage's `on_merge` policy. Both are stamped here because
+      // `build-gate.ts` counts for `maxConcurrentBuilds` and what
+      // `resolveAutonomyMerge` (`workflows/run-approval.ts`, at dispatch) reads
+      // for the stage's `on_merge` policy. Both are stamped here because
       // both are properties of THIS dispatch.
       _stage: stageName,
       _autonomous: true,
@@ -4039,8 +4039,8 @@ export function createAdminRoutes(
   // THEN dispatching opens a real window: between our `addLabels` and
   // `createRun` the echo arrives, reads `alreadyBuilt: false` and
   // `runInFlight: false` — so the bot skip never even applies — and dispatches
-  // a second time. `simple.ts` then reuses the run row (it dedups only a
-  // QUEUED one), which is two agents in one workspace on one branch.
+  // a second time: a second run, keyed on the same build workspace
+  // (`durableTaskId`), which is two agents in one workspace on one branch.
   //
   // So on the `enter` column we cross the gate FIRST. On a dispatch verdict the
   // gate's own guard 2 has already advanced the issue to `running`, so no
@@ -4294,7 +4294,8 @@ export function createAdminRoutes(
         // `_stage` names the stage for `stage-observer.ts` — drop it and every
         // board-started build strands on the running label forever.
         // `_autonomous` is what `build-gate.ts` counts for
-        // `maxConcurrentBuilds` and what `simple.ts` reads for `on_merge`.
+        // `maxConcurrentBuilds` and what `resolveAutonomyMerge` reads for
+        // `on_merge`.
         _stage: stageName,
         _autonomous: true,
         ...(gates ? { _autonomyGates: gates } : {}),

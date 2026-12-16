@@ -40,9 +40,8 @@ export interface DurableConfigView {
 }
 
 /**
- * A phase's model as the YAML engine resolves it
- * (`PhaseExecutor.resolveModelVariant`, `resolveModel`), the rule every port's
- * `configLayer` applies:
+ * A phase's model, the rule every port's `configLayer` applies (the deleted
+ * YAML engine's `resolveModelVariant`, kept so model keys mean what they did):
  *
  *   `{{models.<template>}}` || models.<phase> || models.default
  *     || (with a fallback task) models.<fallback> || ""

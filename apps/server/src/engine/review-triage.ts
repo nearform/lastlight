@@ -9,13 +9,14 @@
  * REVIEW_DEPTH: full | light
  * ```
  *
- * That one line is the whole tier mechanism. It is written to
- * `scratch.reviewTriage`, the scheduler re-reads the run row's scratch at the
- * top of every scheduling pass, and the seven evidence-pipeline phases carry
- * `skip_if: "scratch.reviewTriage.depth == 'light'"`. Scratch rather than
- * `{{phaseOutputs}}` because scratch is durable across a resume and phase
- * outputs are not — a run that pauses for an approval gate and is picked back
- * up would otherwise re-run the full pipeline it had just decided to skip.
+ * That one line is the whole tier mechanism. The durable `pr-review` port
+ * (`src/workflows/durable/workflows/pr-review.ts`) parses it with
+ * {@link parseTriageMarker} and skips the evidence pipeline on `light`; the
+ * depth reaches `prompts/review.md` as `{{scratch.reviewTriage.*}}` in the
+ * review step's vars, in the {@link ReviewTriageScratch} shape below. (The
+ * retired YAML engine wrote it to the run row's `scratch` instead, through
+ * {@link harvestReviewTriage}; that helper, {@link reviewTriageSeed} and
+ * {@link readReviewTriage} are now exercised only by their tests.)
  *
  * Modelled on the pure/impure split of `./fix-markers.ts` + `./fix-harvest.ts`,
  * and it inherits both traps that module's header documents:
@@ -30,8 +31,8 @@
  *
  * ## Why `light` REPLACES the namespace
  *
- * `runner.ts` seeds `{ depth: "full", baseline: true }` at run start, and
- * exactly one of `baseline` / `light` must be true so exactly one arm of
+ * The seed is `{ depth: "full", baseline: true }` (the port's `FULL_REVIEW`),
+ * and exactly one of `baseline` / `light` must be true so exactly one arm of
  * `prompts/review.md` renders — the template engine has no `else` and no
  * nesting, so mutually exclusive keys are how a choice is expressed. Writing
  * `{ depth: "light", light: true }` over the seed clears `baseline` — and
@@ -49,7 +50,7 @@ import { logger } from "../logging/logger.js";
 
 const log = logger("review-triage");
 
-/** The `scratch` key this module and `runner.ts`'s seed share. */
+/** The `scratch` key the review prompt reads the depth under. */
 export const REVIEW_TRIAGE_SCRATCH_KEY = "reviewTriage";
 
 /** How much review the rest of the run owes. */
@@ -139,11 +140,8 @@ export function readReviewTriage(
 /**
  * Harvest a `REVIEW_DEPTH` marker off one phase's output.
  *
- * Wired into `RunnerCallbacks.onPhaseEnd` at all THREE of its call sites,
- * beside `harvestFixMarkers` and for the same reason: a review that paused for
- * an approval gate or was resumed after a restart completes its triage phase on
- * a resume path, and harvesting only on the fresh dispatch would silently run
- * the full pipeline the triage had just decided against.
+ * The YAML engine's hook (its `onPhaseEnd`); nothing in the durable runtime
+ * calls it — the `pr-review` port parses the marker itself.
  *
  * Never throws: a failed harvest must not fail the phase that produced the
  * output it was reading.

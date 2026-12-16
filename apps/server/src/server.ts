@@ -775,8 +775,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       // budget, and the autonomy facts the build gate stamped on the context.
       const runGate = repoConfig?.gate ?? effectiveGate();
       const autonomyMerge = resolveAutonomyMerge(context, getAutonomyConfig().stages);
-      // The fix family's per-attempt policy, composed as the YAML runner
-      // composed it, from the same two facts the snapshot projected
+      // The fix family's per-attempt policy, from the two facts the snapshot
+      // projected
       // (`priorAttempts`, `flakyDeferrals`) and the run's effective `fix:`
       // block: the model escalation (`escalateFixModel`, above
       // `fix.escalateModelAfterAttempt`) and the `flaky` promotion
@@ -818,7 +818,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         slackTriggerId ??
         (typeof context.triggerId === "string" ? context.triggerId : `${owner}/${repo}${number ? `#${number}` : ""}`);
       const id = randomUUID();
-      // The workspace key, in the YAML engine's shapes (see `durableTaskId`),
+      // The workspace key (`durableTaskId`, from the definition's `policy`),
       // named in the vars the steps read and on the row the cancel route reads.
       const taskId =
         typeof context.taskId === "string"
@@ -845,7 +845,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         },
         { github, log },
       );
-      // The run-scope template names the YAML runner's ctx carried,
+      // The run-scope template names (`{{branch}}`, `{{issueDir}}`, …),
       // frozen into the input so every execution renders the same values.
       const publicBase = config.publicUrl ? String(config.publicUrl).replace(/\/+$/, "") : "";
       const sandboxTimeouts = getSandboxTimeouts();
@@ -862,7 +862,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         // A dependency-update bot owns the branch: `dependabot-ci-fix` drives
         // the bot instead of pushing, and its messages say so (#442).
         botOwnedBranch: isBotOwnedBranch(issue.branch),
-        // As the YAML runner's ctx: the bootstrap label the guardrails prompt
+        // The bootstrap label the guardrails prompt
         // names, the effective gate budget (`{{gate.timeoutSeconds}}`) and the
         // sandbox timeouts. (`review` is never seeded: build's reviewer loop
         // output is `{{review.*}}`.)
@@ -932,8 +932,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               ...prProjection,
               // pr-review with the evidence pipeline on: the review ledger's
               // template keys (`priorReviewJson` for `units`, `priorLedger`
-              // for `select`), which the YAML runner derives from the row's
-              // snapshot at run time (#429). Vars only, never the row: the
+              // for `select`), derived from the snapshot here, at dispatch
+              // (#429). Vars only, never the row: the
               // row already carries the snapshot they come from.
               ...(prProjection.analysisEnabled === "true" ? reviewLedgerContext(prProjection.prState) : {}),
               // Where the sandbox pre-clones (`durableGitAccess` reads

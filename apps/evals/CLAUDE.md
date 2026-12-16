@@ -626,10 +626,10 @@ provider just needs its key set + a registry id — no harness change.
 ## Adding a workflow/tier
 
 When pointing the harness at a new real workflow, check:
-- `gitAccessProfileForWorkflow` (in core, `lastlight`'s `workflows/runner.ts`;
-  a lookup over each workflow's own `git_access:` YAML key since issue #368)
-  maps it to a profile → which `github_*` tools the agent gets. This lives in
-  the installed `lastlight` package now, not here.
+- The definition's `policy.gitAccess` (read by `durableGitAccess` in core's
+  `src/workflows/durable/git-access.ts`; a step may narrow it with its own
+  `access`) maps it to a profile → which `github_*` tools the agent gets. This
+  lives in core (`lastlight-core`), not here.
 - `fake-github.ts` implements every REST endpoint that profile's tools call.
   Unimplemented routes return 404 on purpose (loud, not silent) — add the route
   rather than masking it.

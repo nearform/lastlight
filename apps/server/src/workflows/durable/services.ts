@@ -60,8 +60,7 @@ import type { AppEffect } from "lastlight-workflow-engine/durable";
 import { surveyUnitsBody, type UnitModelCall } from "../handlers/survey-units.js";
 
 /**
- * The run's handoff-docs placement, as `runSimpleWorkflow` tags a YAML run's
- * config: in server mode the store key (`buildAssetsKey`) and whether the
+ * The run's handoff-docs placement on its executor config: in server mode the store key (`buildAssetsKey`) and whether the
  * docs sit at the workspace root (`buildAssetsRelocated`, an `issueDir` the
  * dispatch made `../`-relative); in repo mode the run's own notes dir. Read
  * from the frozen input vars dispatch wrote (`issueDir`, `owner`, `repo`,
@@ -333,14 +332,14 @@ export function createWorkflowServices(
       runCommand: (spec, config, opts) => exec.runCommand(spec, config, withWorkspace(withAccess(opts))),
     },
     assets: deps.assets,
-    // The reviewer's `reviewer-verdict.md` fallback, as the YAML runner's (`verdictFallback` turns).
+    // The reviewer's `reviewer-verdict.md` fallback (`verdictFallback` turns).
     verdictReader: fileVerdictReader,
     // The turn hook a PR-scoped port names on its agent steps (`turnHook`):
-    // the YAML engine's `onPhaseEnd` harvest (`engine/fix-harvest.ts`), which
+    // the fix-marker harvest (`engine/fix-harvest.ts`), which
     // parses the fix family's marker lines, DRAINS the PR journal and READS
     // the push gate onto `scratch.fixMarkers`, from the run row's checkout,
     // inside the agent step, so a replay never drains twice. Fix-shaped is the
-    // definition's `policy.prFixShaped`, not a YAML lookup.
+    // definition's `policy.prFixShaped`.
     ...(deps.store
       ? {
           turnHooks: {

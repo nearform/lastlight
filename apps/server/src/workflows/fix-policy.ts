@@ -1,8 +1,9 @@
 /**
  * Per-attempt fix policy (issue #251 — 04-retry.md §4.4, 09-state-machine.md
  * §S1), resolved at dispatch: the model escalation (`escalateFixModel`) and
- * the `flaky` promotion predicate (`isFlakyPromoted`). Moved out of
- * `simple.ts` (#435); the durable fix family freezes both into its options.
+ * the `flaky` promotion predicate (`isFlakyPromoted`). `dispatchWorkflow`
+ * (`src/server.ts`) calls both and the fix family freezes the results into its
+ * options (#435).
  *
  * Both read `attempt` / `flakyDeferrals` — facts about the PR that
  * `renderContext` puts on the dispatch context. Absent (every non-PR route,
@@ -49,12 +50,10 @@ const FIX_RETRY_MODEL_KEY = "pr-fix-retry";
  * (issue #180) for free because the map handed in is already the merged
  * `base ⊕ repo` one.
  *
- * Done BEFORE the map is persisted on `context.models`, deliberately: the admin
- * panel renders that map, so an operator can see which model an attempt actually
- * used — and `resume.ts` reads a resumed run's models back off that same stored
- * value rather than re-deriving one, so a restart mid-attempt does not silently
- * demote the model. (A repo layer that pins its own `pr-fix` re-applies that
- * leaf on restore, which is the one case where the escalation does not survive.)
+ * Done at dispatch, deliberately: the escalated map is frozen into the run's
+ * options (decision 20), so every execution of the run — a replay after a
+ * restart, a resume after a park — uses the model the attempt started on
+ * rather than re-deriving one.
  *
  * Returns the map **by identity** when nothing applies, so a deployment with no
  * `pr-fix-retry` key cannot tell this function exists.

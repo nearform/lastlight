@@ -135,7 +135,8 @@ export interface AgentRecord {
 
 /**
  * An app hook run INSIDE an agent step, right after its turn ends
- * ({@link AgentStepOptions.turnHook}): the YAML engine's `onPhaseEnd`. Its
+ * ({@link AgentStepOptions.turnHook}; what the retired YAML engine called
+ * `onPhaseEnd`). Its
  * return is recorded with the turn, so a replay neither re-runs it nor loses
  * what it said. It must not throw for a failed turn; a throw fails the
  * attempt like a throwing turn would.
@@ -216,7 +217,7 @@ export interface ApprovalRequest {
  * - `footer`: set the surface's trailing footer (the YAML `final_message`).
  *
  * Without a checklist surface the app posts the message as a plain message
- * (and drops an empty one), as the YAML engine's per-phase comments do.
+ * (and drops an empty one), as the retired YAML engine's per-phase comments did.
  */
 export interface NotifyMeta {
   step?: string;
@@ -224,7 +225,7 @@ export interface NotifyMeta {
   footer?: boolean;
   /**
    * A ledger effect for `step`, applied by the app beside the checklist edit
-   * (the YAML engine's bookkeeping at the same moment):
+   * (the retired YAML engine's bookkeeping at the same moment):
    * - `"phase"`: append `step` to the run's phase history (the YAML
    *   `persistPhase`), for an agent/bash step run with `deferPhaseRecord`.
    * - `"failed"`: mark `step`'s latest execution row failed with the
@@ -252,7 +253,7 @@ export interface HostInfo {
   qaImageAvailable(): boolean;
 }
 
-/** App-supplied services: the same ports the YAML engine uses, plus approvals and admission. */
+/** App-supplied services: agent execution, assets and snapshots, notify, approvals, admission, … */
 export interface WorkflowServices {
   agent: AgentPort;
   assets: AssetLoader;
@@ -370,7 +371,7 @@ export interface AgentStepOptions<P = never> {
    * Do not append this step to the run's phase history when its turn ends:
    * the workflow records it later with a `ctx.notify` carrying
    * `{ step, ledger: "phase" }` (a gated phase is recorded once its gate is
-   * passed, a BLOCKED one never), as the YAML engine's `persistPhase` does.
+   * passed, a BLOCKED one never), as the retired YAML engine's `persistPhase` did.
    */
   deferPhaseRecord?: boolean;
   /**

@@ -1,14 +1,10 @@
 import type { LoggerPort, PhaseResult } from "lastlight-workflow-engine";
 
 /**
- * The single "Phase end" log call, shared by every workflow host.
- *
- * Extracted because the two call sites — `index.ts` (fresh dispatch) and
- * `workflows/resume.ts` (orphan recovery and the dashboard's Retry) — were
- * byte-identical duplicates. That is precisely the shape where one gets fixed
- * and the other silently doesn't, and the resume path is the one where
- * diagnosis matters most: a run reaching it is already known to have been
- * interrupted.
+ * The single "Phase end" log call of the retired YAML runner. Nothing in the
+ * durable runtime calls it (its steps are logged by `durable/projection.ts`
+ * and telemetry); only its own test does, so this module is a candidate for
+ * deletion. The rules below are kept for whoever logs a step end next.
  *
  * A failed phase logs at `error` and carries `result.error`. Both halves of
  * that matter and for different reasons:
@@ -21,19 +17,19 @@ import type { LoggerPort, PhaseResult } from "lastlight-workflow-engine";
  *
  * One `success: false` case is logged at `warn`, not `error`: `error_quota`
  * (a k8s ResourceQuota rejection). That is backpressure working as designed
- * — the runner requeues the run at zero cost — not a failure (#370). Every
+ * at zero cost — not a failure (#370). Every
  * other `success: false` case, including a missing `stopReason`, stays at
  * `error` so a misclassification fails safe toward visibility.
  *
- * `core/scheduler.ts` already logs `error` with the cause when a phase THROWS.
- * This covers the other path: an executor that catches a failure and returns it
+ * The YAML scheduler logged `error` with the cause when a phase THREW.
+ * This covered the other path: an executor that catches a failure and returns it
  * as a failed `PhaseResult` (`executors/orchestrator.ts` does this for sandbox
  * provisioning errors, `stopReason: "error_sandbox"`). Before this, such a
  * failure reached the run record and telemetry but never the logs.
  */
 /**
  * The matching "Phase start" call. No failure semantics — this exists only so
- * the pair stays together: the same three hosts emitted it as three separate
+ * the pair stays together: the YAML engine's hosts emitted it as three separate
  * literals, which is the duplication that let `logPhaseEnd`'s sites drift apart
  * in the first place.
  */

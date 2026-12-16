@@ -2,7 +2,7 @@
  * The cut-over's one-time stop for YAML runs (#435 Phase 3).
  *
  * From this release the durable engine is the only engine: nothing can resume
- * a run the YAML runner started. So at boot, BEFORE boot recovery and
+ * a run the (deleted) YAML runner started. So at boot, BEFORE boot recovery and
  * admission could pick one up, every non-terminal row with no engine (a YAML
  * row: `queued`, `running` or `paused`) is failed:
  *

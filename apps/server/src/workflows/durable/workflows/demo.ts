@@ -1,25 +1,18 @@
 /**
  * `demo` on the durable engine (#435 Phase 2).
  *
- * The YAML (`workflows/demo.yaml`) has two phases:
- * - `phase_0`, `type: context`: a dashboard marker with no agent call. It has
- *   no durable step, and no checklist row (the YAML checklist dropped context
- *   phases), so the checklist is the one `demo` step.
- * - `demo`: `prompts/demo.md` on the `demo`, `browser-qa` and `building`
- *   skills, in the browser-QA image, `requires_sandbox: docker`. Its output
- *   (`output_var: demoResult`) is the workflow's `final_message`, which
- *   becomes the checklist's footer.
+ * One step, `demo`: `prompts/demo.md` on the `demo`, `browser-qa` and
+ * `building` skills, in the browser-QA image, docker only. Its output is the
+ * workflow's final message, which becomes the checklist's footer.
  *
- * `status_checklist: true`: every message edits one in-place status comment
+ * A checklist workflow: every message edits one in-place status comment
  * (`lib/phase-notes.ts`), delivered through `ctx.notify` → `transportFor`, so
  * Slack and Jira need nothing here.
  *
- * The skip is the YAML scheduler's: on a host without docker, or on docker
- * without the QA image, the step is marked skipped with `on_skipped_done` and
- * the run SUCCEEDS with no footer (the YAML's `{{demoResult}}` renders empty,
- * and an empty `final_message` is a no-op). A failed turn marks the step
- * failed with `on_failure` and fails the run; the YAML posts `final_message`
- * only on success, so there is no footer then either.
+ * On a host without docker, or on docker without the QA image, the step is
+ * marked skipped with `on_skipped_done` and the run SUCCEEDS with no footer.
+ * A failed turn marks the step failed with `on_failure` and fails the run,
+ * with no footer either.
  *
  * The one park point is the usage-limit admit inside `ctx.agent`.
  */
@@ -53,7 +46,7 @@ export function configLayer(cfg: DurableConfigView): Partial<DemoOptions> {
   };
 }
 
-/** The `demo` phase's YAML `messages`. */
+/** The `demo` phase's messages. */
 export const MESSAGES: PhaseMessages = {
   onStart: "Recording a demo — installing, running the app, and capturing the UI...",
   onSuccess: "Demo recorded — see the video below.",
@@ -88,7 +81,7 @@ export const definition = defineWorkflow({
   policy: { gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true, prepopulatePrHeadRef: true },
   // The retired YAML's phase labels, its context phases dropped.
   checklist: { steps: [{ key: "demo", label: "Demo" }] },
-  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "demo",
     description:

@@ -843,7 +843,7 @@ describe("Arm seam — model-selection adapters (arm.ts)", () => {
     it("records the falsify {{#if}} pair too — it falls through to review-survey, not default", () => {
       const { root, overlay } = makeRoots();
       try {
-        // The literal template from apps/server/workflows/pr-review.yaml. The
+        // The literal template the deleted pr-review YAML used. The
         // oracle got its own key so "is this model good enough at writing AND
         // RUNNING a probe?" is one variable; the `{{#if}}` pair is what keeps
         // the unset case landing on `review-survey` rather than on `default`.
@@ -865,7 +865,7 @@ describe("Arm seam — model-selection adapters (arm.ts)", () => {
     it("records the adjudicate {{#if}} fallback pair as a real model id, never template residue", () => {
       const { root, overlay } = makeRoots();
       try {
-        // The literal template from apps/server/workflows/pr-review.yaml.
+        // The literal template the deleted pr-review YAML used.
         const tpl =
           "{{#if models.review-adjudicate}}{{models.review-adjudicate}}{{/if}}" +
           "{{#if !models.review-adjudicate}}{{models.review}}{{/if}}";

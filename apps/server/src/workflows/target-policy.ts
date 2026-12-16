@@ -7,7 +7,7 @@
  * ## Why this is a workflow's own metadata
  *
  * All five of these used to be literal name tables in compiled core code — a
- * `switch` in `runner.ts` and four `new Set([...])`s here. A workflow that
+ * `switch` in the (deleted) YAML runner and four `new Set([...])`s here. A workflow that
  * exists only in a deployment OVERLAY could therefore never register itself
  * into any of them: it silently got `git_access: read` (cannot submit a
  * review, cannot push), a cold per-run clone, and no head-ref pinning (it

@@ -1,27 +1,24 @@
 /**
  * `verify` on the durable engine (#435 Phase 2).
  *
- * The YAML (`workflows/verify.yaml`) has four phases:
- * - `phase_0`, `type: context`: a dashboard marker with no agent call, no
- *   durable step and no checklist row.
+ * Three steps:
  * - `verify`: the text verification (`prompts/verify.md`, skills `verify`,
  *   `building`), output `verifyResult`.
  * - `verify_browser`: the browser pass (`prompts/verify-browser.md`, skills
- *   `verify`, `building`, `browser-qa`) in the QA image, `requires_sandbox:
- *   docker`, output `verifyBrowserResult`, `depends_on: [verify]`.
+ *   `verify`, `building`, `browser-qa`) in the QA image, docker only, after
+ *   `verify`; output `verifyBrowserResult`.
  * - `synthesize`: one verdict from both (`prompts/verify-synth.md`, no
- *   skills), output `synthesisResult` = the workflow's `final_message`, so the
- *   checklist's footer. `depends_on: [verify, verify_browser]`.
+ *   skills), output `synthesisResult` = the workflow's final message, so the
+ *   checklist's footer.
  *
- * The run is `lib/text-browser-synth.ts`, shared with `qa-test`: the skips
- * are the YAML scheduler's trigger rules (`verify` and `verify_browser`
- * `all_success`; `synthesize` `none_failed_min_one_success`, so a browser pass
- * that cannot run here is skipped with `on_skipped_done` and the text verdict
- * stands as the footer). The lib's header spells out every failure path.
+ * The run is `lib/text-browser-synth.ts`, shared with `qa-test`: the browser
+ * pass needs `verify` to succeed; `synthesize` runs unless one of them failed
+ * and at least one succeeded, so a browser pass that cannot run here is
+ * skipped with `on_skipped_done` and the text verdict stands as the footer.
+ * The lib's header spells out every failure path.
  *
- * Models follow the YAML engine's `resolveModelVariant`: the phase's
- * `{{models.verify}}` template, else `models.<phase name>`, else the default,
- * so each phase has its own option (`configLayer`).
+ * Models (`modelFor`): the `models.verify` key, else `models.<step name>`,
+ * else the default, so each step has its own option (`configLayer`).
  *
  * The park points are the usage-limit admits inside each `ctx.agent`.
  */
@@ -58,8 +55,8 @@ export type VerifyOptions = z.output<typeof options>;
  * default.
  */
 export function configLayer(cfg: DurableConfigView): Partial<VerifyOptions> {
-  // Each call names the YAML phase's template key and phase name: the YAML
-  // engine's fallback chain (`modelFor` / `variantFor`, config-view.ts).
+  // Each call names the step's model key and step name: the fallback chain
+  // in `modelFor` / `variantFor` (config-view.ts).
   return {
     model: modelFor(cfg, "verify", "verify"),
     variant: variantFor(cfg, "verify", "verify"),
@@ -70,21 +67,21 @@ export function configLayer(cfg: DurableConfigView): Partial<VerifyOptions> {
   };
 }
 
-/** The `verify` phase's YAML `messages`. */
+/** The `verify` phase's messages. */
 export const VERIFY_MESSAGES: PhaseMessages = {
   onStart: "Verifying the claim — installing, running, and capturing evidence...",
   onSuccess: "Text verification complete.",
   onFailure: "I couldn't complete the verification — see the logs for details.",
 };
 
-/** The `verify_browser` phase's YAML `messages` (it has no `on_failure`). */
+/** The `verify_browser` phase's messages (it has no `on_failure`). */
 export const BROWSER_MESSAGES: PhaseMessages = {
   onStart: "Browser QA available — driving the UI and capturing screenshots...",
   onSuccess: "Browser QA complete — screenshots captured.",
   onSkippedDone: "Browser QA unavailable on this host — text verdict stands.",
 };
 
-/** The `synthesize` phase's YAML `messages`. */
+/** The `synthesize` phase's messages. */
 export const SYNTH_MESSAGES: PhaseMessages = {
   onStart: "Synthesizing the final verdict...",
   onSuccess: "Verdict posted below.",
@@ -132,7 +129,7 @@ export const definition = defineWorkflow({
       { key: "synthesize", label: "Summary" },
     ],
   },
-  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "verify",
     description:

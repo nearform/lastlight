@@ -343,9 +343,9 @@ export async function dispatch(
   // For a PR-scoped workflow the authority is the snapshot's `runInFlight`
   // (09 → S4), NOT `db.executions.isRunning`. **That guard has never worked at
   // all for them**: it is called with a bare workflow name and a bare issue
-  // number, while every phase ledger row was written (by the retired YAML runner)
+  // number, while every step ledger row is written (`durable/projection.ts`)
   // with `skill = "<workflow>:<phase>"` and `trigger_id = "owner/repo#N"`, so
-  // no row can ever match on both and it has always returned false. The lock
+  // no row can ever match on both and it always returns false. The lock
   // now lives in the DECISION functions (`runLockDrop`), so the cron fan-out
   // and `/api/run` obey it too — it used to be read here and in
   // `resolveReviewTrigger` only, which left `fix-red-dependency-prs` free to

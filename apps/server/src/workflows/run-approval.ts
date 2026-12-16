@@ -2,7 +2,7 @@
  * What an AUTONOMOUS dispatch changes about a run: its effective approval map
  * (`composeRunApproval`) and the merge policy its stage asks for
  * (`resolveAutonomyMerge`). Both are resolved once at dispatch and frozen on
- * the run. Moved out of `simple.ts` (#435).
+ * the run by `dispatchWorkflow` (`src/server.ts`).
  */
 import type { AutonomyStageConfig } from "../config/config.js";
 
@@ -44,9 +44,9 @@ export function isAutonomousDispatch(extra: Record<string, unknown> | undefined)
 }
 
 /**
- * THE effective approval map of a run — one definition, used by both engines
- * (`runSimpleWorkflow` and `resume.ts` for the YAML runner, `dispatchWorkflow`
- * via `effectiveRunApproval` for the durable one) and frozen at dispatch.
+ * THE effective approval map of a run — one definition, used by
+ * `dispatchWorkflow` via `effectiveRunApproval` (`engine/issue-dispatch.ts`)
+ * and frozen into the run's options at dispatch.
  *
  * Layers, later wins, each leaf `true` OR `false`:
  *
@@ -58,8 +58,8 @@ export function isAutonomousDispatch(extra: Record<string, unknown> | undefined)
  * so the autonomous scope beats the every-run scope, and within a scope the repo
  * beats the operator. `base` is layers 1–2, already merged (`repoConfig.approval`,
  * or the operator's map when the repo has no layer); this adds 3–4 when the
- * dispatch is autonomous. A `false` CLEARS the gate: `gateEnabled` (runner.ts)
- * tests `=== true`. That is what lets an operator run an autonomous pipeline
+ * dispatch is autonomous. A `false` CLEARS the gate: a port's `configLayer`
+ * (e.g. `durable/workflows/build.ts`) tests `=== true`. That is what lets an operator run an autonomous pipeline
  * without the plan approval it still wants on a human's `@bot build`.
  *
  * Nothing to add (not autonomous, or no gates in 3–4) ⇒ `base` by identity, so a

@@ -1,8 +1,9 @@
 /**
  * A run's per-repository config layer (issue #180): resolve it once at the
  * dispatch choke point, project it into the record persisted on the run row,
- * and restore it from that record when a run continues. Moved out of the YAML
- * runner's `simple.ts` (#435) — the durable dispatch and evals use it too.
+ * and restore it from that record on every execution of a durable run
+ * (`durable/repo-assets.ts`). `dispatchWorkflow` (`src/server.ts`) resolves
+ * it; evals use it too.
  */
 import { existsSync } from "fs";
 import type { DisabledConfig, NotificationsConfig } from "lastlight-shared/config-types";
@@ -461,11 +462,12 @@ async function repoLayerForTree(
 /**
  * Rebuild a {@link RunRepoConfig} from the {@link RepoConfigRunRecord} persisted
  * on a run row — the inverse of {@link repoConfigRunRecord}, used when
- * *continuing* a run rather than starting one (`resume.ts`).
+ * *continuing* a run rather than starting one: every execution of a durable
+ * run, the first one included (`durable/repo-assets.ts`).
  *
- * Why restore instead of re-resolving: a resume (boot orphan recovery, the
- * dashboard's Retry, an admission promotion) is a continuation of a run that
- * already executed phases under a specific config. Re-reading `.lastlight/` from
+ * Why restore instead of re-resolving: an execution after a park, a restart or
+ * an admission promotion is a continuation of a run that already executed
+ * steps under a specific config. Re-reading `.lastlight/` from
  * the repo's default branch would let an edit made while the run was
  * paused/queued/dead retarget it mid-flight — half the phases on one model, half
  * on another. The record holds everything needed for a faithful continuation and

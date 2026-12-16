@@ -41,15 +41,14 @@ const ACTIVE_FIRST = ({ workflowRuns }: StateTables) => sql`CASE ${workflowRuns.
            END`;
 
 /**
- * The workflow engines THIS build drives, beyond the YAML engine (a NULL
- * `engine` column). Empty today: every row this build writes is a YAML run.
+ * The workflow engines THIS build drives (`durable`, below); a NULL `engine`
+ * column is a run the retired YAML engine wrote.
  *
- * It exists for rollback (#435, decision 15). The durable-workflow engine marks
- * its rows `engine = 'durable'` and shares this table, so the image before it —
- * this one — must treat such a row as somebody else's: never resume, admit,
- * retry, re-queue, approve, cancel or finish it, and never count it against the
- * concurrency cap. Otherwise rolling back would re-run a durable run from the
- * top on the YAML engine. The guard is a predicate on the lifecycle statements
+ * It exists for rollback (#435, decision 15): an image must treat a row of an
+ * engine it does not know as somebody else's — never resume, admit, retry,
+ * re-queue, approve, cancel or finish it, and never count it against the
+ * concurrency cap — or rolling back would re-run another engine's run from
+ * the top. The guard is a predicate on the lifecycle statements
  * themselves ({@link ownedRunSql}), so a caller cannot forget it; the few call
  * sites that would otherwise act silently also check {@link isOwnedRun} to say
  * why they refused.
@@ -77,9 +76,9 @@ export const KNOWN_RUN_ENGINES: readonly string[] = knownEngines;
 /**
  * Declare that this process drives `engine`'s runs (#435: `"durable"`), so the
  * store's lifecycle ops, admission and boot recovery stop treating them as
- * foreign. Called ONLY where that engine's dispatch is wired too: a build that
- * claims durable rows without the durable admission branch would resume them
- * through the YAML runner. Process-wide and idempotent.
+ * foreign. Called ONLY where that engine's dispatch is wired too (`bootDurable`):
+ * a build that claims an engine's rows without its admission branch would
+ * admit runs it has no code to drive. Process-wide and idempotent.
  */
 export function registerRunEngine(engine: string): void {
   if (!knownEngines.includes(engine)) knownEngines.push(engine);
@@ -246,7 +245,8 @@ export interface WorkflowRun {
   /** The `lastlight.workflow.run` span id — the parent a feedback span attaches to. */
   spanId?: string;
   /**
-   * The workflow engine that owns this run. Absent = the YAML engine. A run
+   * The workflow engine that owns this run. Absent = the retired YAML engine
+   * (refused since #435 Phase 3: `retire-yaml-runs.ts`). A run
    * whose engine this build doesn't know is never driven here — see
    * {@link KNOWN_RUN_ENGINES}.
    */
@@ -320,7 +320,7 @@ type RunRowLike = Pick<
  *
  * Carved out of the old `StateDb` god-class (issue #97). The deepening: every
  * multi-step mutation that previously lived as an un-guarded read-modify-write
- * chain in `index.ts` / `admin/routes.ts` / `phase-executor.ts` is now a
+ * chain in the old entry point, `admin/routes.ts` and the YAML phase executor is now a
  * single named operation wrapped in ONE transaction — a throw partway through
  * rolls the whole thing back, so a run can never be left marked `running` with
  * its gate unresolved (the hazard the issue calls out).
@@ -361,7 +361,7 @@ type RunRowLike = Pick<
  * `expireStaleRuns` cancellation and every crash. The fix is not routing but
  * DURABILITY: make the check a projection of persisted run state, resolved
  * wherever that state becomes terminal. Hanging the hook here rather than at
- * the eight `finishRun` call sites is what makes `simple.ts`, `resume.ts`,
+ * every `finishRun` call site is what makes the durable bridge's finish,
  * `expireQueued` and the admin cancel all resolve it for free — and what stops
  * a ninth call site being added without one.
  *
@@ -1424,9 +1424,9 @@ export class WorkflowRunStore {
   /**
    * Put a run wrongly finished at an approval gate back to `paused`: one that
    * reads `succeeded` while its `currentPhase` is still the `waiting_approval`
-   * marker. A resume path before the fix in `resumeSimpleRun` stamped gate
-   * stops that way, which left the approval unanswerable — the approve path
-   * only resumes a `paused` run. CAS-guarded on exactly that shape, so a run
+   * marker. The retired YAML runner's resume path once stamped gate stops that
+   * way, which left the approval unanswerable. Nothing calls this since the
+   * YAML engine went (#435 slice 4c): a candidate for deletion. CAS-guarded on exactly that shape, so a run
    * that genuinely completed is never touched; returns rows changed.
    */
   async restorePaused(id: string): Promise<number> {
@@ -1462,9 +1462,9 @@ export class WorkflowRunStore {
    * stop left behind — `finished_at` and the `context.error` string
    * (`flipFinished` / `expireQueued` wrote it) — so the row reads live again
    * rather than "failed at …" / "dropped from queue …". The taskId, branch,
-   * scratch and phase_history are all preserved, so the ledger-driven
-   * re-dispatch (`resumeSimpleRun`) resumes from the stopped phase with the same
-   * context; a queue-dropped `cancelled` run ran no phases, so it starts clean.
+   * scratch and phase_history are all preserved. This was the retired YAML
+   * runner's ledger-driven retry; a durable retry is a NEW run
+   * (`DurableBridge.retry`), so only tests call this now.
    *
    * `cancelled` is retryable because it covers two recoverable cases — a run
    * TTL-dropped from the queue after a server death, and a manual dashboard

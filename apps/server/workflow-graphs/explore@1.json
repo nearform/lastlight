@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/explore.ts",
       "span": {
         "file": "src/workflows/durable/workflows/explore.ts",
-        "line": 228,
+        "line": 223,
         "column": 27,
-        "endLine": 261,
+        "endLine": 256,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "explore",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 260,
+              "line": 255,
               "column": 8,
-              "endLine": 260,
+              "endLine": 255,
               "endColumn": 25
             }
           },
@@ -41,9 +41,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s3"
@@ -63,9 +63,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 135,
+              "line": 130,
               "column": 5,
-              "endLine": 142,
+              "endLine": 137,
               "endColumn": 7
             },
             "subgraph": "s2"
@@ -98,9 +98,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s4"
@@ -120,9 +120,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s5"
@@ -133,9 +133,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 144,
+              "line": 139,
               "column": 7,
-              "endLine": 144,
+              "endLine": 139,
               "endColumn": 20
             },
             "subgraph": "s1"
@@ -155,9 +155,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s6"
@@ -177,9 +177,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s7"
@@ -199,9 +199,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s8"
@@ -221,9 +221,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s9"
@@ -497,9 +497,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 177,
+              "line": 172,
               "column": 7,
-              "endLine": 177,
+              "endLine": 172,
               "endColumn": 18
             },
             "subgraph": "s1"
@@ -519,9 +519,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s11"
@@ -541,9 +541,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s12"
@@ -563,9 +563,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s13"
@@ -576,9 +576,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 184,
+              "line": 179,
               "column": 7,
-              "endLine": 184,
+              "endLine": 179,
               "endColumn": 21
             },
             "subgraph": "s1"
@@ -598,9 +598,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s14"
@@ -620,9 +620,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s15"
@@ -642,9 +642,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s17"
@@ -664,9 +664,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 193,
+              "line": 188,
               "column": 5,
-              "endLine": 201,
+              "endLine": 196,
               "endColumn": 7
             },
             "subgraph": "s16"
@@ -699,9 +699,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s18"
@@ -721,9 +721,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s19"
@@ -734,9 +734,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 203,
+              "line": 198,
               "column": 7,
-              "endLine": 203,
+              "endLine": 198,
               "endColumn": 21
             },
             "subgraph": "s1"
@@ -756,9 +756,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s20"
@@ -778,9 +778,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s22"
@@ -800,9 +800,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 213,
+              "line": 208,
               "column": 7,
-              "endLine": 219,
+              "endLine": 214,
               "endColumn": 9
             },
             "subgraph": "s21"
@@ -835,9 +835,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s23"
@@ -857,9 +857,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 59,
+              "line": 60,
               "column": 10,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 124
             },
             "subgraph": "s24"
@@ -870,9 +870,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 223,
+              "line": 218,
               "column": 7,
-              "endLine": 223,
+              "endLine": 218,
               "endColumn": 23
             },
             "subgraph": "s1"
@@ -883,9 +883,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 81,
+              "line": 82,
               "column": 7,
-              "endLine": 81,
+              "endLine": 82,
               "endColumn": 15
             },
             "subgraph": "s25"
@@ -905,9 +905,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 85,
+              "line": 86,
               "column": 9,
-              "endLine": 85,
+              "endLine": 86,
               "endColumn": 90
             },
             "subgraph": "s25"
@@ -918,9 +918,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 260,
+              "line": 255,
               "column": 17,
-              "endLine": 260,
+              "endLine": 255,
               "endColumn": 25
             }
           }
@@ -1312,16 +1312,16 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 260,
+              "line": 255,
               "column": 17,
-              "endLine": 260,
+              "endLine": 255,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 133,
+              "line": 128,
               "column": 1,
-              "endLine": 226,
+              "endLine": 221,
               "endColumn": 2
             }
           },
@@ -1332,9 +1332,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 134,
+              "line": 129,
               "column": 22,
-              "endLine": 143,
+              "endLine": 138,
               "endColumn": 4
             },
             "definition": {
@@ -1359,9 +1359,9 @@
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1379,9 +1379,9 @@
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1399,9 +1399,9 @@
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1412,16 +1412,16 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 146,
+              "line": 141,
               "column": 11,
-              "endLine": 146,
+              "endLine": 141,
               "endColumn": 48
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1432,16 +1432,16 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 147,
+              "line": 142,
               "column": 11,
-              "endLine": 147,
+              "endLine": 142,
               "endColumn": 50
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1452,16 +1452,16 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 148,
+              "line": 143,
               "column": 11,
-              "endLine": 148,
+              "endLine": 143,
               "endColumn": 47
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1472,16 +1472,16 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 153,
+              "line": 148,
               "column": 9,
-              "endLine": 153,
+              "endLine": 148,
               "endColumn": 44
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1492,9 +1492,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 154,
+              "line": 149,
               "column": 22,
-              "endLine": 176,
+              "endLine": 171,
               "endColumn": 5
             },
             "definition": {
@@ -1512,16 +1512,16 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 178,
+              "line": 173,
               "column": 11,
-              "endLine": 178,
+              "endLine": 173,
               "endColumn": 48
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1532,16 +1532,16 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 179,
+              "line": 174,
               "column": 11,
-              "endLine": 179,
+              "endLine": 174,
               "endColumn": 50
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1552,16 +1552,16 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 180,
+              "line": 175,
               "column": 11,
-              "endLine": 180,
+              "endLine": 175,
               "endColumn": 47
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1572,16 +1572,16 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 185,
+              "line": 180,
               "column": 11,
-              "endLine": 185,
+              "endLine": 180,
               "endColumn": 48
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1592,16 +1592,16 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 189,
+              "line": 184,
               "column": 11,
-              "endLine": 189,
+              "endLine": 184,
               "endColumn": 48
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1612,9 +1612,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 192,
+              "line": 187,
               "column": 23,
-              "endLine": 202,
+              "endLine": 197,
               "endColumn": 4
             },
             "definition": {
@@ -1639,9 +1639,9 @@
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1659,9 +1659,9 @@
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1679,9 +1679,9 @@
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1692,16 +1692,16 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 204,
+              "line": 199,
               "column": 11,
-              "endLine": 204,
+              "endLine": 199,
               "endColumn": 47
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1712,9 +1712,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 208,
+              "line": 203,
               "column": 25,
-              "endLine": 222,
+              "endLine": 217,
               "endColumn": 4
             },
             "definition": {
@@ -1739,9 +1739,9 @@
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1759,9 +1759,9 @@
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1779,9 +1779,9 @@
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 49,
+              "line": 50,
               "column": 1,
-              "endLine": 60,
+              "endLine": 61,
               "endColumn": 2
             }
           },
@@ -1792,16 +1792,16 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/explore.ts",
-              "line": 224,
+              "line": 219,
               "column": 26,
-              "endLine": 224,
+              "endLine": 219,
               "endColumn": 68
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 79,
+              "line": 80,
               "column": 1,
-              "endLine": 87,
+              "endLine": 88,
               "endColumn": 2
             }
           }

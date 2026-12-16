@@ -15,10 +15,10 @@ logical name**, so you only fork what you want to change.
 
 > **Workflows themselves are not overlay assets on a server.** Every workflow
 > runs on the durable engine, as TypeScript compiled into the image. The server
-> runs **no workflow YAML** from an overlay: a forked or new
-> `instance/workflows/<name>.yaml` changes no step, and a workflow that exists
-> only there is classified, routed and then **refused at dispatch** ("workflow
-> YAML no longer runs"). Never write one for a server. To change what a
+> runs **no workflow YAML** from an overlay: any `instance/workflows/<name>.yaml`
+> makes the server **refuse to boot**, naming the file ("workflow YAML is no
+> longer read"; a `kind: cron` file is told to move to `crons/<name>.yaml`).
+> Never write one for a server. To change what a
 > workflow does, change what it reads — its prompts, its skills, the persona,
 > and `config.yaml` (models, variants, approval gates, `gate`, `fix`, `review`,
 > crons, `disabled.*`). Adding or reshaping a workflow from an overlay
@@ -104,8 +104,7 @@ lastlight fork classifier          # copy the base intent-classifier prompts (cl
 > forkable base (`workflows/prompts/classifier.md`) plus each built-in
 > workflow's own category text. To retune *how* free-text is routed,
 > `fork classifier` and edit the base. Don't add an overlay workflow YAML to
-> create a new intent: the router would route to it and dispatch would refuse
-> it. See `references/forking.md`.
+> create a new intent: the server refuses to boot with one. See `references/forking.md`.
 
 Then edit the copied files under `instance/…`.
 

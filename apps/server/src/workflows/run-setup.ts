@@ -1,8 +1,8 @@
 /**
- * Run-scope facts resolved at dispatch, shared by the durable dispatch
- * (`engine/issue-dispatch.ts`) and the YAML runner: the run's branch and
- * pre-clone, its build-handoff dir (`{{issueDir}}`), and the agent's view of
- * the task (`{{contextSnapshot}}`). Moved out of `simple.ts` (#435).
+ * Run-scope facts resolved once at dispatch (`dispatchWorkflow` in
+ * `src/server.ts`, via `engine/issue-dispatch.ts`) and frozen into the run's
+ * vars: the run's branch and pre-clone, its build-handoff dir (`{{issueDir}}`),
+ * and the agent's view of the task (`{{contextSnapshot}}`).
  */
 import type { ExecutorConfig } from "../engine/github/profiles.js";
 import { wrapUntrusted } from "../engine/screen/screen.js";
@@ -15,18 +15,14 @@ import { prepopulatesSynthBranch } from "./target-policy.js";
  * `prePopulateBranch`) for a dispatch.
  *
  * The branch a build-style run creates and pushes is `lastlight/N-<title-slug>`,
- * derived from the issue title at **first** dispatch. Every later re-entry of the
- * same run — an approval-gate resume, a retry — comes through `runSimpleWorkflow`
- * again, but the resume event carries an **empty** issue title, so a naive
- * recompute collapses to the `lastlight/N-issue-N` fallback. That drifted name
- * is harmless for phases that `git push origin HEAD` (the persisted workspace is
- * still on the real branch) but fatal for the PR phase, whose prompt feeds
- * `{{branch}}` straight into `github_create_pull_request`'s `head` — GitHub 422s
- * because the fallback ref was never pushed.
- *
- * So when reusing an existing run we pin to the branch stored on the run row at
- * creation, mirroring `resume.ts`'s `stored.branch ?? …` precedence. `stored`
- * is `undefined` for a fresh run (no row yet).
+ * derived from the issue title at dispatch. A recompute from a later event can
+ * drift (an approval reply carries an **empty** issue title, which collapses to
+ * the `lastlight/N-issue-N` fallback) — fatal for the PR step, whose prompt
+ * feeds `{{branch}}` straight into `github_create_pull_request`'s `head`. A
+ * durable run never recomputes: the branch is frozen into its vars at dispatch
+ * and a resume or replay reads it from there. `stored` (the branch on an
+ * existing row, which wins when present) is a leftover of the YAML runner's
+ * re-entry path; the durable dispatch passes none.
  */
 export function resolveRunBranch(args: {
   stored?: Record<string, unknown>;
@@ -99,7 +95,7 @@ export function resolveRunBranch(args: {
  * Repo mode always keeps the in-repo path (the docs are meant to be committed).
  *
  * The orchestrator's `hostRepoDirFor` must stage/harvest in the same place; it
- * keys off `config.buildAssetsRelocated`, which simple.ts derives from the
+ * keys off `config.buildAssetsRelocated`, which `durable/services.ts` derives from the
  * `../` prefix this function produces — so the two can't disagree.
  */
 export function artifactIssueDir(
