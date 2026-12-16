@@ -285,8 +285,9 @@ Three rules the commands enforce and explain in their output:
 were factored out of `lastlight-core`'s `src/config/repo-config.ts` precisely so
 the CLI can validate offline without an edge to core). It checks against the
 *shipped default* bounds — `DEFAULT_REPO_CONFIG_ALLOW_KEYS` = `models`,
-`variants`, `crons`, `disabled.workflows`, `disabled.crons`, `approval`, `fix`,
-`dependencies`, `review` — since it can't know a deployment's narrowing; `repo
+`variants`, `crons`, `disabled.workflows`, `disabled.crons`, `approval`,
+`autonomy.gates`, `fix`, `dependencies`, `review`, `notifications`, `services`,
+`gate` — since it can't know a deployment's narrowing; `repo
 config show` is the authoritative
 per-server answer. It errors if there's no `.lastlight/` directory at all, and
 prints three blocks: the accepted files grouped by role (config / prompt / skill

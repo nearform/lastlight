@@ -45,6 +45,9 @@ const SECTIONS = [
   "variants",
   "disabled",
   "approval",
+  // The repo's gates for its autonomous runs only (`autonomy.gates`); nested,
+  // so its rows read `autonomy.gates.<gate>`.
+  "autonomy",
   "fix",
   "dependencies",
   "review",

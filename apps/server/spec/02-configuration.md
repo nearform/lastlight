@@ -81,7 +81,7 @@ interface LastLightConfig {
   publicUrl?: string;
   reviewPostsCheck: boolean;              // `review.postsCheck`, flattened — predates the block below
   review: ReviewConfig;                   // when pr-review runs, + the draft/label rules
-  autonomy: AutonomyConfig;               // the label-driven software-factory pipeline; OPERATOR-ONLY,
+  autonomy: AutonomyConfig;               // the label-driven software-factory pipeline; OPERATOR-ONLY but for a repo's `autonomy.gates`,
                                           // and inert until `autonomy.repos` names a repo
   fix: FixConfig;                         // retry budgets for the PR_FIX_SHAPED workflows
   dependencies: DependenciesConfig;       // major-bump auto-merge policy
@@ -233,7 +233,7 @@ interface AutonomyStageConfig {
   on_failure: string;                     // terminal label ("agent-blocked"), on a failed OR cancelled run
                                           // — and on a budget-exhausted refusal, as the comment's dedup key
   workflow: string;                       // the workflow this stage dispatches ("build")
-  gates: Record<string, boolean>;         // HITL approval gates, unioned ADD-ONLY onto the run's map
+  gates: Record<string, boolean>;         // HITL approval gates for the stage's runs, laid over the run's map (true raises, false clears)
   on_merge: "none" | "auto" | "auto-low-impact";  // "auto-low-impact" is NOT IMPLEMENTED — behaves as "none"
 }
 
@@ -370,7 +370,7 @@ the whole file; an unknown or out-of-bounds key drops just that key; a fetch
 error falls back to the last good cached copy, or to no layer at all. Every
 rejection becomes a structured `RepoConfigWarning` (codes: `invalid-yaml`,
 `not-a-mapping`, `key-not-allowed`, `invalid-value`, `model-not-allowed`,
-`unknown-provider`, `approval-downgrade`, `policy-downgrade`, `path-escape`, `symlink`, `size-cap`,
+`unknown-provider`, `service-not-allowed`, `policy-downgrade`, `path-escape`, `symlink`, `size-cap`,
 `file-count-cap`, `workflow-not-allowed`, `assets-not-allowed`,
 `unrecognised-asset`, `fetch-failed`) surfaced on the run row, the admin API and
 the CLI. A repo's config file can never fail a run.
@@ -400,7 +400,8 @@ the fallback when config isn't in reach, and must stay identical to
 | `crons` | `{ enable, disable }` — cron participation (see below). Accepted and validated, but **not** part of the merged per-run config: it is read off the raw layer by the scheduler at tick time. |
 | `disabled.workflows` | A repo opting *itself* out of a workflow. Enforced at the `dispatchWorkflow` choke point — the dispatch is refused before any `workflow_runs` row exists. |
 | `disabled.crons` | Legacy spelling of `crons.disable`, unioned into it. |
-| `approval` | **Add-only.** A repo may raise a gate for runs against itself (`true`); every `false` is dropped with a warning (`approval-downgrade` when the operator had set that gate). A repo can never remove oversight the operator asked for. |
+| `approval` | **Both ways.** Gate → `true`/`false` for every run against this repo, laid over the operator's `approval:`: a repo may raise a gate *or clear one the operator set*. See "Approval gates: the layers" below. |
+| `autonomy.gates` | **Both ways**, for this repo's **autonomous runs only**, applied after the operator's `autonomy.stages.<stage>.gates`. The one repo-settable autonomy key: `repos`, `stages`, `budget` and `on_merge` are spend and stay operator-only (`key-not-allowed`). |
 | `fix` | Retry budgets for the PR_FIX_SHAPED workflows. **One-way clamped** — see below. |
 | `dependencies` | Major-bump auto-merge policy. **One-way clamped** — see below. |
 | `review` | When `pr-review` runs, plus the draft/label rules. **One-way clamped** — see below. |
@@ -417,13 +418,33 @@ validator for — is dropped with a `key-not-allowed` warning. Refusing unknown
 keys is deliberate: an unbounded pass-through would let an operator widen the
 layer past what has been reviewed.
 
+### Approval gates: the layers
+
+A run's effective approval map is composed once, at dispatch, by
+`composeRunApproval` (`src/workflows/simple.ts`; the durable engine reaches it
+through `effectiveRunApproval`) and frozen with the run. Later wins; every leaf
+may be `true` or `false`, and a gate fires only when its leaf is `true`:
+
+| # | Layer | Applies to |
+|---|---|---|
+| 1 | operator `approval:` | every run |
+| 2 | repo `.lastlight/lastlight.yml` `approval:` | every run against the repo |
+| 3 | operator `autonomy.stages.<stage>.gates` | autonomous runs only |
+| 4 | repo `.lastlight/lastlight.yml` `autonomy.gates` | the repo's autonomous runs only |
+
+So the autonomous scope beats the every-run scope, and within a scope the repo
+beats the operator. The case it exists for: `approval: { post_architect: true }`
+with `autonomy.stages.build.gates: { post_architect: false }` keeps plan
+approval on a human's `@bot build` and runs the pipeline without it. A run is
+autonomous when its dispatch carries `_autonomous`, `_stage` or a stage gate map.
+
 ### The policy blocks: a repo may only be *more* conservative
 
 `fix`, `dependencies` and `review` are budgets and blast-radius dials, not
 preferences, so admitting them wholesale would let a repo vote itself a bigger
-share of the operator's money and machines. The generalisation of `approval`'s
-add-only rule covers all three: **a repo may only ever be more conservative than
-the operator.** A leaf that would loosen is *dropped* — and dropping is the
+share of the operator's money and machines. One rule covers all three: **a repo
+may only ever be more conservative than the operator.** (Approval gates were the
+original add-only case; they are not any more.) A leaf that would loosen is *dropped* — and dropping is the
 clamp, because the base already carries the operator's value, so the dropped
 leaf resolves to exactly it. The repo is told why with a `policy-downgrade`
 warning; the run proceeds either way.
@@ -459,7 +480,7 @@ actually had the stricter value, and as `invalid-value` when it didn't — the k
 is add-only either way, but only the first case is a repo *losing* an argument
 with its operator.
 
-**`autonomy` is not in this table, and that is the point.** It is operator-only in the strongest sense — there is no repo-settable autonomy leaf, no clamp direction, and `repoConfig.allowKeys` must **not** gain one. Entering a stage is a spend decision on the operator's budget against the operator's agent, exactly the reasoning `review.analysis` gets above, and a repo that could add itself to `autonomy.repos` could spend the operator's money by committing a file. The affordances a repo already owns are how it opts *out*: an explicit `disabled.workflows: [build]` in its `.lastlight/lastlight.yml` turns the pipeline off for the whole repo, and the hold label turns it off for one issue. That is also why the `issue.labeled` router branch consults no repo layer at all, unlike its `pr.labeled` sibling — see [Router](/spec/05-router).
+**`autonomy` is not in this table, and that is the point.** It is operator-only in the strongest sense — no clamp direction, and `repoConfig.allowKeys` must **not** gain `autonomy.repos`, `autonomy.stages`, `autonomy.budget` or a stage's `on_merge`. The one exception is `autonomy.gates` (see the operator-bounds table and "Approval gates: the layers"): a repo's own approval gates for its autonomous runs, which decide how much a human looks at a run, not whether it runs or what it costs. Entering a stage is a spend decision on the operator's budget against the operator's agent, exactly the reasoning `review.analysis` gets above, and a repo that could add itself to `autonomy.repos` could spend the operator's money by committing a file. The affordances a repo already owns are how it opts *out*: an explicit `disabled.workflows: [build]` in its `.lastlight/lastlight.yml` turns the pipeline off for the whole repo, and the hold label turns it off for one issue. That is also why the `issue.labeled` router branch consults no repo layer at all, unlike its `pr.labeled` sibling — see [Router](/spec/05-router).
 
 **The four stage labels are also the board's columns.** The dashboard's Board tab derives one column per stage label, in the `enter` / `running` / `on_success` / `on_failure` order declared above, with each heading derived from the label itself — so renaming a label renames the column instead of leaving a stale heading, and nothing in the UI branches on a stage id. A deployment with no `stages` configured gets `configured: false`, no columns and **no GitHub reads at all**: the tab costs nothing until somebody opts in. The board both shows where an issue has got to and MOVES it: dragging a card writes the stage label, and a drop on the `enter` or `running` column also crosses the build dispatch gate as the logged-in human, so the two columns that mean "work on this" start a build while the two terminal ones do not. See [Integrations](/spec/03-integrations#the-pipeline-board).
 
@@ -1421,7 +1442,7 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `disabled.crons` | `string[]`, `[]` | Legacy spelling of `crons.disable`, unioned into it — and additionally drops the cron's definition at load time, so it is the harder kill. | **yes** |
 | `disabled.prompts` / `disabled.skills` / `disabled.agentContext` | `string[]`, `[]` | Drop a prompt (by path or basename), a skill, or an agent-context file (exact filename or stem). | no |
 | `crons` | `{ enable, disable }`, both `[]` | Cron participation — see the per-repository layer above for the per-layer meaning. | **yes** |
-| `approval` | `Record<string, boolean>`, `{}` | Gate name → enabled. `APPROVAL_GATES` replaces this wholesale. | **yes**, add-only |
+| `approval` | `Record<string, boolean>`, `{}` | Gate name → enabled, for every run. `APPROVAL_GATES` replaces this wholesale. | **yes**, both ways |
 | `models` / `variants` | maps | Per-task model / reasoning-effort. | **yes** |
 | `sandbox.backend` / `sandbox.maxTurns` / `sandbox.kubernetes` | see Sandbox above | Backend selection + the k8s block. | no |
 | `sandbox.{agentTimeoutSeconds,commandTimeoutSeconds,untilBashTimeoutSeconds}` | `1800` / `300` / `30` | Default budgets when a phase sets no `timeout_seconds`: one agent phase run (every backend — docker, smol, kubernetes `activeDeadlineSeconds`, gondolin), a `type: bash` / `type: script` phase, and a `generic_loop.until_bash` check. | no |
@@ -1615,8 +1636,12 @@ and on any other store leaves it unused.
   or `rules.md` can't neuter the operator's rules. Enforced once, at composition
   time (`agentContextAdditiveOnly`); every downstream consumer uses the composed
   value verbatim.
-- **Repo `approval` is add-only.** A repo may raise a gate for runs against
-  itself, never clear one.
+- **Repo approval gates go both ways.** A repo's `approval:` (every run) and
+  `autonomy.gates` (its autonomous runs) may raise or clear a gate. Safe because
+  of the trust rule: only the repo's merged default-branch config can change
+  them, never the PR under review. An operator who wants a gate pinned narrows
+  `allowKeys` (e.g. drops `approval` / `autonomy.gates`, or lists only the
+  `approval.<gate>` leaves a repo may set).
 - **A repo may only ever be more conservative than the operator.** The same rule
   generalised to the `fix` / `dependencies` / `review` policy blocks: a leaf that
   would loosen a budget, widen a retry set or raise an auto-merge ceiling is

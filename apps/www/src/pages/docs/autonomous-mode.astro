@@ -202,12 +202,31 @@ autonomy:
 	</p>
 
 	<p>
-		Stage gates can only <em>add</em> gates. Only <code>true</code> values take
-		effect, so a stage can switch on a gate the workflow left off, but it can
-		never switch off one that your <code>APPROVAL_GATES</code> setting enabled.
-		The result is that an autonomous build pauses at <code>post_architect</code>,
-		while an <code>@last-light build</code> on the same repo does not, unless your
-		environment enables that gate for every build.
+		Stage gates apply to autonomous builds only, and they win over the gates
+		you set for every build. A <code>true</code> switches a gate on, a
+		<code>false</code> switches it off, even one your top-level
+		<code>approval:</code> block (or <code>APPROVAL_GATES</code>) enables. So you
+		can keep plan approval on an <code>@last-light build</code> and let the
+		pipeline run without it:
+	</p>
+
+	<pre><code># instance/config.yaml
+approval:
+  post_architect: true      # every build pauses for plan approval…
+autonomy:
+  stages:
+    build:
+      gates:
+        post_architect: false   # …except autonomous ones</code></pre>
+
+	<p>
+		A repo can set its own gates in <code>.lastlight/lastlight.yml</code> on its
+		default branch: <code>approval:</code> for every build against it, and
+		<code>autonomy.gates:</code> for its autonomous builds only. The repo's
+		values are applied after yours, so the full order is: your
+		<code>approval:</code>, the repo's <code>approval:</code>, your stage
+		<code>gates</code>, the repo's <code>autonomy.gates</code>. The last one to
+		name a gate decides it. See <a href="/docs/repo-config">Per-repo config</a>.
 	</p>
 
 	<p>
@@ -248,10 +267,10 @@ autonomy:
       on_merge: auto</code></pre>
 
 	<p>
-		Setting a gate to <code>false</code> only removes the stage's own gate. If
-		<code>APPROVAL_GATES</code> in your environment names <code>post_architect</code>
-		or <code>post_reviewer</code>, those gates still pause every build, autonomous
-		or not.
+		Setting a stage gate to <code>false</code> turns that gate off for
+		autonomous builds even if <code>approval:</code> or
+		<code>APPROVAL_GATES</code> turns it on for every build. A repo's own
+		<code>autonomy.gates</code> can still turn it back on for that repo.
 	</p>
 
 	<div class="docs-callout warn">

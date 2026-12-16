@@ -105,6 +105,7 @@ function runRepoConfig(overrides: Partial<RunRepoConfig> & { repo: string }): Ru
         agentContext: "default",
       },
       approval: {},
+      autonomy: {},
       fix: {},
       dependencies: {},
       review: {},

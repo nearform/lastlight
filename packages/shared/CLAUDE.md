@@ -58,9 +58,14 @@ repo-config-schema.ts The PURE half of the per-repository `.lastlight/` config
                       Its `channel: null` is meaningful ("send me nothing") and
                       is distinguished from an absent key by PROVENANCE, which
                       is why that one leaf is flattened to a dotted
-                      `"slack.channel"` key in `RepoConfigSources`. `approval` is
-                      the original add-only case; `fix` / `dependencies` /
-                      `review` generalise it — a loosening leaf is DROPPED with
+                      `"slack.channel"` key in `RepoConfigSources`. Approval
+                      gates are the other exception: `approval` (every run) and
+                      `autonomy.gates` (the repo's autonomous runs only — the
+                      one repo-settable autonomy key) take `true` OR `false`,
+                      so a repo may clear an operator's gate; the default-branch
+                      trust rule is what keeps a PR from lifting the gates on
+                      the agent reviewing it. `fix` / `dependencies` /
+                      `review` stay one-way — a loosening leaf is DROPPED with
                       a `policy-downgrade` warning, and dropping is the clamp
                       (the base carries the operator's value, so the dropped
                       leaf resolves to exactly it). Leaves that even a one-way
