@@ -33,6 +33,7 @@ import {
   readKeepImageVersions,
   pickTagCommit,
 } from "lastlight-shared";
+import { overlayWorkflowFiles } from "lastlight-shared/overlay-workflow-files";
 
 const exec = promisify(execFile);
 
@@ -898,6 +899,8 @@ export interface UpdateOpts extends ServerOpts {
   local?: boolean;
   /** `--no-prune` → keep every old image version instead of reclaiming disk. */
   prune?: boolean;
+  /** `--skip-workflow-check` → don't typecheck the overlay's workflows (nor extract their graphs). */
+  workflowCheck?: boolean;
 }
 
 /** Resolve the working dir and fail clearly if it isn't a checkout yet. */
@@ -1108,6 +1111,8 @@ async function pullImages(
   home: string,
   tag: string,
   filter?: (img: (typeof PUBLISHED_IMAGES)[number]) => boolean,
+  /** Re-tag each to its local name. `false` leaves that to {@link tagImages} (the agent image is checked first). */
+  retag = true,
 ): Promise<void> {
   for (const img of PUBLISHED_IMAGES) {
     if (filter && !filter(img)) continue;
@@ -1116,7 +1121,7 @@ async function pullImages(
       await runStep(`Pull ${img.repo}:${tag}`, "docker", ["pull", remote], home);
       // Re-tag to the local name the compose file + harness reference. Quiet —
       // `docker tag` is instant and prints nothing worth a header.
-      await exec("docker", ["tag", remote, img.localTag], { cwd: home });
+      if (retag) await exec("docker", ["tag", remote, img.localTag], { cwd: home });
     } catch (err) {
       if (img.optional) {
         p.log.warn(`${img.repo} pull failed — browser QA will skip until pulled/built: ${(err as Error).message}`);
@@ -1128,6 +1133,85 @@ async function pullImages(
       );
     }
   }
+}
+
+/** Re-tag pulled images to their local names (what `pullImages(…, false)` left undone). */
+async function tagImages(
+  home: string,
+  tag: string,
+  filter?: (img: (typeof PUBLISHED_IMAGES)[number]) => boolean,
+): Promise<void> {
+  for (const img of PUBLISHED_IMAGES) {
+    if (filter && !filter(img)) continue;
+    await exec("docker", ["tag", `${IMAGE_REGISTRY}/${img.repo}:${tag}`, img.localTag], { cwd: home });
+  }
+}
+
+// ── overlay workflows: in-image check + graphs (#435 Phase 6, slice 4) ──────
+
+/** The core bin, on PATH in the agent image, that validates an overlay's TypeScript workflows. */
+export const WORKFLOW_CHECK_BIN = "lastlight-workflows";
+
+/**
+ * `docker run` argv for the in-image check: the overlay mounted read-only at
+ * `/overlay`, checked against THAT image's core (its typescript, its
+ * node_modules, its built-in workflows and assets).
+ */
+export function workflowCheckArgv(instance: string, image: string): string[] {
+  return [
+    "run", "--rm", "--entrypoint", WORKFLOW_CHECK_BIN,
+    "-v", `${path.resolve(instance)}:/overlay:ro`,
+    image, "check", "/overlay",
+  ];
+}
+
+/**
+ * Typecheck and validate the overlay's workflows inside `image` (the release
+ * about to be deployed), BEFORE anything restarts: a failure prints the
+ * problems and exits, leaving the running version up. Skipped when the overlay
+ * has no `workflows/*.ts`, and (with a warning) when the image predates the
+ * check.
+ */
+async function checkOverlayWorkflows(home: string, instance: string, image: string): Promise<void> {
+  if (!overlayWorkflowFiles(instance).length) return;
+  const has = await captureSoft("docker", ["run", "--rm", "--entrypoint", "sh", image, "-c", `command -v ${WORKFLOW_CHECK_BIN}`], home);
+  if (has === null) {
+    p.log.warn(`${image} has no ${WORKFLOW_CHECK_BIN} (a release before overlay workflows), so the overlay's workflows were not checked.`);
+    return;
+  }
+  const code = await runStepExit("Check overlay workflows", "docker", workflowCheckArgv(instance, image), home);
+  if (code !== 0) {
+    p.log.error(
+      `The overlay's workflows do not check against ${chalk.bold(image)} (problems above).\n` +
+        `  Nothing was restarted: the running version stays up. Fix the files in ${chalk.bold(path.join(instance, "workflows"))},\n` +
+        `  commit, and run ${chalk.cyan("lastlight server update")} again (or ${chalk.cyan("--skip-workflow-check")} to deploy anyway).`,
+    );
+    process.exit(1);
+  }
+}
+
+/** Extract the overlay workflows' graphs for the dashboard. Never fails the deploy. */
+async function graphOverlayWorkflows(home: string, instance: string): Promise<void> {
+  if (!overlayWorkflowFiles(instance).length) return;
+  p.log.step(chalk.bold("Extract overlay workflow graphs"));
+  try {
+    const { extractOverlayGraphs } = await import("./workflow-graph-cli.js");
+    const { written, warnings } = await extractOverlayGraphs(instance, serverDir(home));
+    for (const w of written) console.log(chalk.dim(`  ${w}`));
+    for (const w of warnings) p.log.warn(w);
+  } catch (err) {
+    p.log.warn(`Could not extract the overlay's workflow graphs (the dashboard shows their step lists): ${(err as Error).message}`);
+  }
+}
+
+/** Both, in order, before the restart (`--skip-workflow-check` skips both). */
+async function overlayWorkflowGate(home: string, instance: string, image: string, opts: UpdateOpts): Promise<void> {
+  if (opts.workflowCheck === false) {
+    if (overlayWorkflowFiles(instance).length) p.log.warn("--skip-workflow-check: the overlay's workflows were not checked.");
+    return;
+  }
+  await checkOverlayWorkflows(home, instance, image);
+  await graphOverlayWorkflows(home, instance);
 }
 
 /**
@@ -1229,9 +1313,16 @@ export async function serverUpdate(opts: UpdateOpts): Promise<void> {
   // and cuts perceived downtime on hosts where the pull otherwise saturates the
   // box for its full duration.
   const isAgent = (img: (typeof PUBLISHED_IMAGES)[number]) => img.localTag === "lastlight-agent";
+  //
+  // The overlay's TypeScript workflows are checked inside the agent image about
+  // to be deployed BEFORE any restart (and, on the pull path, before it takes
+  // the local `lastlight-agent` name), so a failure leaves the running version
+  // up; then their graphs are extracted.
   if (doBuild && !opts.local) {
     const tag = resolveImageTag(instance);
-    await pullImages(home, tag, isAgent); // agent only — the serving container
+    await pullImages(home, tag, isAgent, false); // agent only — the serving container
+    await overlayWorkflowGate(home, instance, `${IMAGE_REGISTRY}/lastlight-agent:${tag}`, opts);
+    await tagImages(home, tag, isAgent);
     await guardSandboxNetwork(home);
     await composeRun(home, "Recreate services", upArgv());
     await recreateAndVerifySidecars(home);
@@ -1240,6 +1331,7 @@ export async function serverUpdate(opts: UpdateOpts): Promise<void> {
     if (doBuild && opts.local) {
       await buildImages(home);
     }
+    await overlayWorkflowGate(home, instance, "lastlight-agent", opts);
     await guardSandboxNetwork(home);
     await composeRun(home, "Recreate services", upArgv());
     await recreateAndVerifySidecars(home);
