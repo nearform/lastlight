@@ -1,7 +1,7 @@
 ---
 name: lastlight-overlay
-description: Create or customize a Last Light deployment OVERLAY (the private instance/ repo) — scaffold it, then fork built-in workflows, prompts, skills, or the agent persona (agent-context) so a deployment can override them. Use when the user wants to "create a Last Light overlay / instance repo", "customize / fork a workflow", "override a prompt or skill", "change the agent's persona/soul/rules", or tune a deployment's config without forking the whole codebase. For first-time server install use lastlight-server.
-version: 1.2.0
+description: Create or customize a Last Light deployment OVERLAY (the private instance/ repo) — scaffold it, then fork built-in prompts, skills, or the agent persona (agent-context), and tune config, so a deployment can override them. Use when the user wants to "create a Last Light overlay / instance repo", "customize a workflow", "override a prompt or skill", "change the agent's persona/soul/rules", or tune a deployment's config without forking the whole codebase. A server's workflow STEPS can't be changed or added from an overlay yet — this skill says what can. For first-time server install use lastlight-server.
+version: 1.3.0
 tags: [lastlight, overlay, instance, fork, workflows, customization]
 ---
 
@@ -9,9 +9,22 @@ tags: [lastlight, overlay, instance, fork, workflows, customization]
 
 Last Light keeps per-deployment customization in a private **overlay** at
 `instance/`, layered over the packaged defaults at startup. The overlay can hold
-`config.yaml`, `secrets/`, and overrides of any asset — `workflows/`,
-`workflows/prompts/`, `skills/`, `agent-context/`. An overlay copy **shadows the
-built-in by logical name**, so you only fork what you want to change.
+`config.yaml`, `secrets/`, and overrides of prompts (`workflows/prompts/`),
+`skills/` and `agent-context/`. An overlay copy **shadows the built-in by
+logical name**, so you only fork what you want to change.
+
+> **Workflows themselves are not overlay assets on a server.** Every workflow
+> runs on the durable engine, as TypeScript compiled into the image. The server
+> runs **no workflow YAML** from an overlay: a forked or new
+> `instance/workflows/<name>.yaml` changes no step, and a workflow that exists
+> only there is classified, routed and then **refused at dispatch** ("workflow
+> YAML no longer runs"). Never write one for a server. To change what a
+> workflow does, change what it reads — its prompts, its skills, the persona,
+> and `config.yaml` (models, variants, approval gates, `gate`, `fix`, `review`,
+> crons, `disabled.*`). Adding or reshaping a workflow from an overlay
+> (TypeScript workflows in `instance/workflows/*.ts`) is planned but not built.
+> The one exception is an **evals workspace**, whose harness still runs workflow
+> YAML — see the lastlight-evals skills.
 
 These are host-local file operations on the working directory (resolved from
 `--home` → `LASTLIGHT_HOME` → saved `serverHome` → `~/lastlight`).
@@ -35,7 +48,8 @@ name).
 ## 2. Tune non-secret config
 
 Edit `instance/config.yaml` to set `managedRepos`, and optionally override
-`models`, `variants`, `routes`, `approvals`, `disabled.*`. Secrets stay in
+`models`, `variants`, `routes`, `approval`, `gate`, `fix`, `review`,
+`crons`, `disabled.*`. These are how a deployment tunes a workflow's behaviour. Secrets stay in
 `instance/secrets/.env` (never in config.yaml).
 
 ### Model setup
@@ -67,8 +81,8 @@ Two halves — the **credential** (env) and the **model choice** (config):
 
 ## 3. Fork built-in assets to customize them
 
-Use `lastlight fork` — it copies a built-in into `instance/` so your edited copy
-shadows the default. Read **`references/forking.md`** for exactly what each fork
+Use `lastlight fork` — it copies a built-in prompt, skill or persona file into
+`instance/` so your edited copy shadows the default. Read **`references/forking.md`** for exactly what each fork
 copies and the editing workflow.
 
 > **No core checkout needed.** The defaults it forks *from* ship inside the
@@ -79,7 +93,7 @@ copies and the editing workflow.
 
 ```bash
 lastlight fork                     # list forkable workflows + agent-context + classifier (marks what's already forked)
-lastlight fork <workflow>          # copy a workflow YAML + every prompt & skill its phases reference
+lastlight fork <workflow>          # copy every prompt & skill a workflow uses (NOT its YAML, except in an evals workspace)
 lastlight fork agent-context       # copy soul.md / rules.md / security.md (the persona)
 lastlight fork agent-context soul.md   # just one persona file
 lastlight fork classifier          # copy the base intent-classifier prompts (classifier.md + classify-adds-info.md)
@@ -87,12 +101,11 @@ lastlight fork classifier          # copy the base intent-classifier prompts (cl
 ```
 
 > **Routing / the intent classifier.** The classifier prompt is composed from a
-> forkable base (`workflows/prompts/classifier.md`) plus a `classification:`
-> block in each workflow YAML. To retune *how* free-text is routed, either
-> `fork classifier` and edit the base, or edit a forked workflow's
-> `classification:` block. A **new** overlay workflow that declares its own
-> `classification.intent` becomes routable with no core change — the classifier
-> learns the category and the router routes it. See `references/forking.md`.
+> forkable base (`workflows/prompts/classifier.md`) plus each built-in
+> workflow's own category text. To retune *how* free-text is routed,
+> `fork classifier` and edit the base. Don't add an overlay workflow YAML to
+> create a new intent: the router would route to it and dispatch would refuse
+> it. See `references/forking.md`.
 
 Then edit the copied files under `instance/…`.
 

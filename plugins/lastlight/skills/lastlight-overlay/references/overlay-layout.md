@@ -16,10 +16,11 @@ instance/
     soul.md
     rules.md
     security.md
-  workflows/                   # optional workflow overrides
-    <name>.yaml
-    prompts/
+  workflows/
+    prompts/                   # optional prompt overrides
       <name>.md
+    # no <name>.yaml on a server: workflows are compiled into the image
+    # (an evals workspace is the exception — its harness still runs YAML)
   skills/                      # optional skill overrides
     <name>/
       SKILL.md
@@ -32,7 +33,7 @@ instance/
   - **arrays** replace wholesale (e.g. `managedRepos`, `disabled.*`),
   - environment variables override both.
   - Secrets are env-only — never put them in config.yaml.
-- **Assets** (`workflows/`, `workflows/prompts/`, `skills/`, `agent-context/`)
+- **Assets** (`workflows/prompts/`, `skills/`, `agent-context/`)
   resolve **layer-aware by logical name**: an overlay file with the same logical
   name as a built-in *wins*; built-ins are the fallback. So you fork only what
   you want to change.

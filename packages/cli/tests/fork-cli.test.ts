@@ -96,10 +96,12 @@ describe("fork-cli", () => {
     }
   });
 
-  it("forks a workflow plus every referenced prompt and skill", async () => {
+  it("forks every prompt and skill a workflow references, and never its YAML", async () => {
     await fork(["build"], { home: core });
     const inst = join(core, "instance");
-    expect(existsSync(join(inst, "workflows", "build.yaml"))).toBe(true);
+    // The durable engine runs no overlay workflow YAML; a copy only fed the
+    // classifier an intent that dispatch then refused.
+    expect(existsSync(join(inst, "workflows", "build.yaml"))).toBe(false);
     for (const p of ["architect", "reviewer", "fix", "re-reviewer"]) {
       expect(existsSync(join(inst, "workflows", "prompts", `${p}.md`))).toBe(true);
     }
@@ -107,6 +109,12 @@ describe("fork-cli", () => {
     // Whole skill directory travels, including scripts/.
     expect(existsSync(join(inst, "skills", "building", "scripts", "run.sh"))).toBe(true);
     expect(existsSync(join(inst, "skills", "code-review", "SKILL.md"))).toBe(true);
+  });
+
+  it("copies the workflow YAML too into an evals workspace, whose harness still runs it", async () => {
+    mkdirSync(join(core, "evals"));
+    await fork(["build"], { home: core });
+    expect(readFileSync(join(core, "instance", "workflows", "build.yaml"), "utf8")).toContain("name: build");
   });
 
   it("errors with a --home pointer when forking with no checkout anywhere", async () => {
@@ -119,21 +127,22 @@ describe("fork-cli", () => {
 
   it("skips existing assets by default and overwrites with --force", async () => {
     const inst = join(core, "instance");
-    mkdirSync(join(inst, "workflows"), { recursive: true });
-    writeFileSync(join(inst, "workflows", "build.yaml"), "SENTINEL");
+    const prompt = join(inst, "workflows", "prompts", "architect.md");
+    mkdirSync(join(inst, "workflows", "prompts"), { recursive: true });
+    writeFileSync(prompt, "SENTINEL");
 
     await fork(["build"], { home: core });
-    expect(readFileSync(join(inst, "workflows", "build.yaml"), "utf8")).toBe("SENTINEL");
+    expect(readFileSync(prompt, "utf8")).toBe("SENTINEL");
 
     await fork(["build"], { home: core, force: true });
-    expect(readFileSync(join(inst, "workflows", "build.yaml"), "utf8")).toContain("name: build");
+    expect(readFileSync(prompt, "utf8")).not.toBe("SENTINEL");
   });
 
   it("forks everything via the `all` target", async () => {
     await fork(["all"], { home: core });
     const inst = join(core, "instance");
-    // The one fixture workflow + its prompts/skills…
-    expect(existsSync(join(inst, "workflows", "build.yaml"))).toBe(true);
+    // The one fixture workflow's prompts/skills (never its YAML)…
+    expect(existsSync(join(inst, "workflows", "build.yaml"))).toBe(false);
     expect(existsSync(join(inst, "skills", "building", "SKILL.md"))).toBe(true);
     // …and every agent-context file.
     expect(existsSync(join(inst, "agent-context", "soul.md"))).toBe(true);

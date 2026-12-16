@@ -1413,10 +1413,14 @@ means "pin bumped, redeploy needed", and an already-pinned instance shows a
 quiet "pinned vX.Y.Z" label instead of an update nudge. This makes bumping
 `deploy.version` in the overlay repo the declarative trigger for a CI/CD deploy.
 
-`lastlight fork <workflow>` (host-local, `packages/cli/src/fork-cli.ts`) copies a built-in
-workflow YAML plus every prompt and skill its phases reference into the
-`instance/` overlay so they can be edited per-deployment (the overlay wins by
-logical name at startup). `lastlight fork agent-context [file]` does the same
+`lastlight fork <workflow>` (host-local, `packages/cli/src/fork-cli.ts`) copies every
+prompt and skill a built-in workflow's phases reference into the `instance/`
+overlay so they can be edited per-deployment (the overlay wins by logical name
+at startup). It does not copy the workflow YAML: a server runs every workflow on
+the durable engine and no overlay workflow YAML, and a workflow that exists only
+as overlay YAML is refused at dispatch. Only into an evals workspace
+(`instance/` beside `evals/`), whose harness still runs YAML, does it copy
+`workflows/<name>.yaml` too. `lastlight fork agent-context [file]` does the same
 for the persona files (`soul.md` / `rules.md` / `security.md`). The forked
 assets are then surfaced as overrides: `lastlight server status` prints an
 **Overrides** section (each asset tagged *shadows default* or *added*) and the

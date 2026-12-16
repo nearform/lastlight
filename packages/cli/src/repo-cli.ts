@@ -328,8 +328,7 @@ const WORKFLOW_YAML_NOTE =
   chalk.yellow("! The workflow YAML was NOT copied.") +
   chalk.dim(
     " A repo may override a workflow's PROMPTS and SKILLS, never its definition" +
-      " (phases, permission profiles, approval gates stay the operator's). To change those," +
-      " fork the workflow into the deployment overlay instead: lastlight fork <workflow>.",
+      " (phases, permission profiles, approval gates stay the operator's).",
   );
 
 // ── repo config validate ───────────────────────────────────────────────────
