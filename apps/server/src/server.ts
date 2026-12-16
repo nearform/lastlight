@@ -930,6 +930,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               // plus `prState` and `explicitRequest`): the run reads the PR as
               // it was when the gate let it through.
               ...prProjection,
+              // The run's effective `dependencies:` block (operator ⊕ repo,
+              // clamped), so `prompts/dependabot-pr-merge.md` states the policy
+              // it runs under (`{{dependencies.autoMergeMaxImpact}}`, …). The
+              // YAML path seeded it; the durable dispatch dropped it at the
+              // cut-over and the prompt rendered the three values empty.
+              // (`review` stays off the vars: build's reviewer loop emits a
+              // `review` var that `prompts/pr.md` reads.)
+              dependencies: repoConfig?.dependencies ?? config.dependencies,
               // pr-review with the evidence pipeline on: the review ledger's
               // template keys (`priorReviewJson` for `units`, `priorLedger`
               // for `select`), derived from the snapshot here, at dispatch
