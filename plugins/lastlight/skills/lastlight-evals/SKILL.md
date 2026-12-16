@@ -137,6 +137,22 @@ lastlight-evals clean --dry-run                 # list killed/crashed runs that 
 lastlight-evals clean                           # finalize them (mark interrupted; --delete to remove)
 ```
 
+### The overlay's own workflows (forks and added workflows)
+
+An overlay's `workflows/<name>.ts` (written by `lastlight fork <workflow>`, or
+authored from scratch) runs in evals exactly as on a server booted with that
+overlay: the harness loads it through the server's own loader, so a file named
+after a built-in **replaces** it and a new name adds a workflow a case or tier
+can name (`workflow` / `tier.json` `defaultWorkflow`). `config.yaml`'s
+`workflows.<name>:` option blocks apply and are validated as boot validates
+them. Each result stamps the workflow it ran (`workflowStamp`: `version`,
+`origin`, source `hash`, `forkedFrom`), and the dashboard's run strip shows it
+(`pr-review@1-fork.2 #<hash8>`, an `overlay` badge, the arms named when they ran
+different code). Bump a fork's `version` on every edit: the server refuses to
+boot an edited fork under an unchanged version (evals has no store to check
+against, so only the hash would tell the two edits apart). Overlay workflow
+YAML does not run anywhere.
+
 ### `--repeats N` — never report one arm as a number
 
 **One run of an arm is not a measurement of that arm.** Three *identical* runs of
