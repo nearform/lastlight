@@ -898,7 +898,17 @@ scanned; a repo's `.lastlight/` never supplies workflow code (a
   same way). A workflow that declares no `assets` is not checked.
 - **Options.** `workflows.<name>:` in the operator's `config.yaml` sets that
   workflow's options over its `configLayer`, frozen at dispatch (see
-  [Configuration](/spec/02-configuration)).
+  [Configuration](/spec/02-configuration)). Boot validates the block as it
+  runs: laid over the workflow's `configLayer` (`bootOptionBlockBase`, the
+  operator's config; so a required option the configLayer supplies need not
+  be in the block). A key the configLayer composes from the run's approval
+  or autonomy facts is refused, pointing at `approval:` / `autonomy:`
+  (found by probing the configLayer with every gate off then on; for
+  `build`: `approvalGates`, `autonomous`, `autonomyMerge`), because the block
+  lies over the run's frozen approval map and would silently override every
+  operator, repo and stage gate. Keys composed from the repo-settable blocks
+  (`models` / `variants`, `fix`, `review`, `gate`) stay settable: the block is
+  the operator's and wins over a repo's `.lastlight/` value for that option.
 
 A workflow YAML file at the top of an overlay's `workflows/` is refused at
 boot, pointing at `workflows/<name>.ts`, `lastlight fork <workflow>` and the
@@ -1014,10 +1024,18 @@ slot.
 admission half, `spec/05-router.md` → "The PR-scoped dispatch gate"). Among
 the queued rows of `policy.prScoped` workflows on one trigger (`owner/repo#N`),
 only the first in queue order is a candidate, and only while no PR-scoped row
-on that trigger is `running` or `paused` (`startedForTrigger`). A paused run
-holds no slot but still holds its PR. Other work is admitted past a held
-row. The TTL below skips a row held this way (marked `queuedBehind` at
-dispatch, or blocked now), so a run waiting for its PR is never dropped.
+on that trigger is `running` or `paused`. The holder is any started row this
+build owns (`startedForTrigger` filters `ownedRunSql`: a foreign engine's row
+never finishes here) that was dispatched PR-scoped (`context.prScoped`), is
+PR-scoped in the current catalog, or names a workflow the catalog no longer
+knows. A paused run holds no slot but still holds its PR. Other work is
+admitted past a held row. The TTL below skips a row held this way (marked
+`queuedBehind` at dispatch, or blocked now), so a run waiting for its PR is
+never dropped, even behind a holder parked at a gate. A `queuedBehind` row is
+re-read when it is next (`staleWaiterReason`): its PR closed or merged, or for
+`pr-review` and the fix family a head moved past the one it queued at,
+cancels it with the reason (and tells a requester who asked by name) instead
+of admitting it.
 
 Two promotion paths:
 

@@ -59,7 +59,10 @@ policy the event alone cannot express — `issueIsQuestion` / `issueIsWork`,
 `notDependencyPr`, the retry pair, `reporterRetriage`, `securityScanSummary`,
 the Slack repo-target guards — and returns run (with extra context), skip with
 a reason, or a reply. Guards share one memoised `EventFacts` per event, so a
-classifier call is made at most once whatever number of guards ask.
+classifier call is made at most once whatever number of guards ask. A guard
+that **throws** skips its own candidate only (logged at warn with the
+workflow and guard; skip reason `guard <name> failed`): one broken overlay
+guard never stops the other workflows reacting to the event.
 
 **Every matching workflow runs.** The router first applies the global gates
 (the hold, the reply gates, Jira's managed-repo gate, the mention and
@@ -73,6 +76,32 @@ Two PR-scoped workflows matched by one event both run, one after the other
 matcher without the `autonomyStage` guard (a fork that reacts to a label of
 its own) is an ordinary event route: the build (stage) gate applies only to a
 dispatch the guard stamped with `_stage`.
+
+Edge cases the overlay forms reach (#435 Phase 6 review fixes):
+
+- **A workflow runs once per event**, across the whole routing of it: a
+  comment's event matchers and its @-mention path share one "already runs"
+  set, so a workflow with both a `comment.created` matcher and an intent or
+  command matcher runs once. A workflow that already runs answers its intent
+  tier (a lower tier does not run a second workflow for the request).
+- **A comment's event routes keep the mention path's reply.** When a
+  `comment.created` matcher routes and the mention path replies (the
+  maintainer gate, "no workflow takes @bot x"), the routing is `handlers`
+  with `reply` beside the routes, and the dispatcher posts both.
+- **The special `_routeKey`s belong to the built-in handlers' workflows.**
+  `github.pr_fix` (→ `handlePrFix`) is set only for the PR-fix family
+  (`policy.prFixShaped`), `github.issue_build` / `slack.build` (→
+  `handleBuild`) only for `build` (forks keep the name, so they keep it). An
+  overlay workflow on `command: "retry"` gets the plain command context, and
+  one on `intent: "build"` the neutral `intent.build`, and both take the
+  default dispatch path.
+- **An unguarded label matcher never sees the bot's own label writes.** The
+  connector lets a bot-sent `issues.labeled` / `pull_request.labeled`
+  through (for the autonomy pipeline and review requests), so the router
+  shows those events only to label matchers with a guard (a guard opts in by
+  reading `senderIsBot` itself); `validateTriggers` warns about every
+  unguarded label matcher. Every built-in label matcher is guarded
+  (`autonomyStage`, `reviewRequestLabel`), so no built-in route changes.
 
 **`routes:` is retired.** The `routes.github` / `routes.slack` / `routes.jira`
 maps that once named each branch's workflow are gone; an overlay
@@ -760,7 +789,11 @@ Two properties are load-bearing:
   - **no run of the same kind already waits** on the PR at this head. One
     waiting at an older head is cancelled in its favour (`expireQueued`,
     the queue's counterpart of the review supersede); one at the same head
-    makes this a duplicate, dropped.
+    makes this a duplicate, dropped. The gate's lookup runs long before the
+    row exists, so `dispatchWorkflow` enqueues every `queuedBehind` run
+    through `enqueueQueuedWaiter`, which repeats the lookup and creates the
+    row under one in-process serializer per PR (one process per database):
+    of two racing same-kind events, the second finds the first's row.
 
   A waiting run is created `queued` like any other, its row carrying
   `context.queuedBehind`, and a human who asked is told it will start when
@@ -768,10 +801,22 @@ Two properties are load-bearing:
   PR-scoped row, marked or not (several workflows matched by one event are
   created together, before either can see the other): it admits only the
   first queued PR-scoped run on a PR, and only while no PR-scoped run on
-  that PR is `running` or `paused` (`startedForTrigger`). The queue TTL
-  never expires a run held this way, so nothing is lost. Its vars are frozen
-  at dispatch, as for any queued run. The cron re-pickups still cover every
-  drop that remains.
+  that PR is `running` or `paused`. The holder is any started run this build
+  owns (`startedForTrigger`; a foreign engine's row left by a rollback never
+  holds) that was dispatched PR-scoped (`context.prScoped`, written at
+  dispatch), is PR-scoped in the current catalog, or belongs to a workflow
+  the catalog no longer knows (disabled or removed), so a waiter never runs
+  beside a holder whose workflow changed under it. The queue TTL never
+  expires a run held this way (a waiter behind a holder PAUSED at a gate
+  waits as long as the gate does), so nothing is lost; a queued `pr-review`
+  keeps its `last-light/review` check open meanwhile. Its vars are frozen at
+  dispatch, as for any queued run, so **a `queuedBehind` waiter is re-read
+  on admission** (one PR read): a PR closed or merged while it waited, or,
+  for head-sensitive work (`pr-review` and the fix family, whose newer heads
+  bring their own runs), a head that moved past the one it queued for,
+  finishes it `cancelled` with the reason, and a human who asked for it by
+  name is told it did not run. A failed read admits it. The cron re-pickups
+  still cover every drop that remains.
 
   A PR-scoped workflow with no disposition of its own (an overlay's)
   crosses the lock too: `resolveDispatchDisposition` applies `runLockDrop`

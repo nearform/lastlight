@@ -154,9 +154,13 @@ export const definition = defineWorkflow(&#123;
     allowed: [MIT, Apache-2.0]</code></pre>
 
 	<p>
-		Boot checks each block against the workflow's <code>options</code> schema. An
-		unknown workflow, a key the schema does not declare, or a value it rejects
-		stops the boot and names the key. The block works for built-ins and forks too.
+		Boot checks each block against the workflow's <code>options</code> schema,
+		laid over the workflow's <code>configLayer</code> as it runs. An unknown
+		workflow, a key the schema does not declare, or a value it rejects stops the
+		boot and names the key. So does an option the workflow takes from the
+		approval settings (build's <code>approvalGates</code>, <code>autonomous</code>,
+		<code>autonomyMerge</code>): set the gate under <code>approval:</code> or
+		<code>autonomy:</code> instead. The block works for built-ins and forks too.
 		Only the operator's config may set it; a repository's <code>.lastlight/</code>
 		may not.
 	</p>
@@ -191,7 +195,7 @@ export const definition = defineWorkflow(&#123;
 			</tr>
 			<tr>
 				<td><code>&#123; event: "issue.labeled", label: "triage-me" &#125;</code></td>
-				<td>Only when that label was the one added. <code>label</code> is allowed only on a <code>*.labeled</code> event.</td>
+				<td>Only when that label was the one added. <code>label</code> is allowed only on a <code>*.labeled</code> event. A matcher with no guard never sees a label the bot itself added, so a workflow that labels cannot trigger itself; a guard that wants those events reads <code>senderIsBot</code> itself.</td>
 			</tr>
 			<tr>
 				<td><code>&#123; command: "license-audit", in: ["pr"] &#125;</code></td>
