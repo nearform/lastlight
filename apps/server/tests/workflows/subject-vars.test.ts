@@ -99,3 +99,17 @@ describe("the build prompts with each subject", () => {
     expect(arch({})).toContain('message: "docs: architect plan"');
   });
 });
+
+describe("explore-read.md with a Jira ticket's context", () => {
+  it("renders the ticket a Jira run read, and nothing new for a GitHub run", () => {
+    const ticket = "Jira ticket KAN-7: Add dark mode\nhttps://acme.atlassian.net/browse/KAN-7";
+    const jira = renderTemplate(prompt("explore-read.md"), { issueNumber: 0, issueTitle: "Add dark mode", ticketContext: ticket });
+    expect(jira).toContain("**Jira ticket**");
+    expect(jira).toContain(ticket);
+    expect(jira).not.toContain("Fetch issue #");
+
+    const github = renderTemplate(prompt("explore-read.md"), { issueNumber: 42, issueTitle: "Add dark mode", issueBody: "" });
+    expect(github).not.toContain("Jira ticket");
+    expect(github).toContain("Fetch issue #42");
+  });
+});

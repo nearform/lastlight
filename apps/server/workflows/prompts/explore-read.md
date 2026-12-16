@@ -35,6 +35,13 @@ title, body, and comments.
 ## Source material
 
 {{#if issueTitle}}**Issue title:** {{issueTitle}}{{/if}}
+{{#if ticketContext}}
+**Jira ticket** (its description and latest comments; you have no Jira tools, so this is all of it):
+
+```
+{{ticketContext}}
+```
+{{/if}}
 {{#if issueBody}}
 **Issue body:**
 

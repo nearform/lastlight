@@ -946,6 +946,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               sender,
               contextSnapshot,
               ...(combinedContext ? { combinedContext } : {}),
+              // A Jira run's ticket, as read and screened above, for a prompt
+              // that renders its source material itself (`explore-read.md`):
+              // set only when the ticket was read, so a failed read falls back
+              // to `issueBody` (the router's copy), and never on GitHub.
+              ...(ticket && combinedContext ? { ticketContext: combinedContext } : {}),
               ...(Array.isArray(context.labels) ? { issueLabels: context.labels } : {}),
               // As the YAML ctx's `commentBody: request.commentBody || ""`.
               commentBody: typeof context.commentBody === "string" ? context.commentBody : "",
