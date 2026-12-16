@@ -1,0 +1,46 @@
+/**
+ * The template names that refer to a run's subject (#501 §6), so a prompt says
+ * the right thing whether the run is about a GitHub issue, a PR, a Jira ticket
+ * or nothing at all (a Slack-thread build):
+ *
+ *  - `subjectRef`: how to refer to it in prose and commit messages, `#42` or
+ *    `KAN-7`; empty with no subject.
+ *  - `subjectLink`: the line in a PR body that ties the PR to it. `Closes #42`
+ *    for an issue (GitHub closes the issue on merge). For a Jira ticket a link
+ *    plus a hidden marker, which Last Light reads to find the ticket when the
+ *    PR opens or merges (plan §8): GitHub can't close a Jira ticket. Empty for
+ *    a PR or with no subject.
+ *  - `forSubject`: ` for #42` / ` for KAN-7`, empty with no subject. For a
+ *    commit message inside a `{{#if}}` block, where a second `{{#if}}` can't
+ *    go (the template engine doesn't nest them):
+ *    `docs: architect plan{{forSubject}}` reads right either way.
+ */
+export interface SubjectVars {
+  subjectRef: string;
+  subjectLink: string;
+  forSubject: string;
+}
+
+export function subjectVars(s: {
+  issueNumber?: number;
+  prNumber?: number;
+  ticket?: { site: string; key: string };
+}): SubjectVars {
+  const ref = (subjectRef: string, subjectLink: string): SubjectVars => ({
+    subjectRef,
+    subjectLink,
+    forSubject: subjectRef ? ` for ${subjectRef}` : "",
+  });
+  if (s.issueNumber) return ref(`#${s.issueNumber}`, `Closes #${s.issueNumber}`);
+  if (s.ticket) {
+    const { site, key } = s.ticket;
+    return ref(key, `Jira: [${key}](https://${site}/browse/${key})\n\n${jiraPrMarker(key)}`);
+  }
+  if (s.prNumber) return ref(`#${s.prNumber}`, "");
+  return ref("", "");
+}
+
+/** The hidden marker in a PR body that names its Jira ticket (plan §8). */
+export function jiraPrMarker(key: string): string {
+  return `<!-- lastlight:jira ${key} -->`;
+}

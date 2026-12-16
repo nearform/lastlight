@@ -87,6 +87,7 @@ import {
   resolveIssueCheckout,
 } from "./engine/issue-dispatch.js";
 import { parseJiraTrigger } from "./notify/run-subject.js";
+import { subjectVars } from "./workflows/subject-vars.js";
 import {
   REVIEW_WORKFLOW,
   installReviewCheckObserver,
@@ -822,8 +823,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         slackTriggerId ??
         (typeof context.triggerId === "string" ? context.triggerId : `${owner}/${repo}${number ? `#${number}` : ""}`);
       const id = randomUUID();
-      // A run started from a Jira ticket (#501): it keys the run's names
-      // where an issue number would.
+      // A run started from a Jira ticket (#501): it keys the run's names and
+      // subject vars where an issue number would.
       const ticket = parseJiraTrigger(triggerId);
       const ticketKey = number === undefined ? ticket?.key : undefined;
       // The workspace key, in the YAML engine's shapes (see `durableTaskId`),
@@ -939,6 +940,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               issueTitle,
               // As the YAML ctx's `issueNumber ?? prNumber ?? 0`.
               issueNumber: number ?? 0,
+              // `{{subjectRef}}` / `{{subjectLink}}`: the issue, PR or Jira
+              // ticket as a prompt names it (`workflows/subject-vars.ts`).
+              ...subjectVars({ issueNumber, prNumber, ...(ticketKey && ticket ? { ticket } : {}) }),
               // The asset store reads the ticket from the frozen vars (`services.ts`).
               ...(ticketKey ? { ticketKey } : {}),
               // Cleared when the thread is enriched, as on the YAML path.

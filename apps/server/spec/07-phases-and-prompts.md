@@ -77,9 +77,10 @@ extras at each phase boundary in `runner.ts:385, 528, 837`.
 |---|---|
 | `owner`, `repo`, `issueNumber`, `prNumber` | The triggering envelope or dispatch context |
 | `issueTitle`, `issueBody`, `issueLabels`, `commentBody`, `sender` | Same |
-| `branch` | Derived — `lastlight/{issueNumber}-{slug}` for builds; pre-populated for PR reviews |
-| `taskId` | `${repo}-${issueNumber}-${workflowName}-${runId.slice(0, 8)}` |
-| `issueDir` | `.lastlight/issue-${issueNumber}` (or `.lastlight/${workflowName}-${id}`) |
+| `subjectRef`, `subjectLink`, `forSubject` | The run's subject as a prompt names it (`src/workflows/subject-vars.ts`). `subjectRef`: `#42`, or a Jira ticket's `KAN-7`. `subjectLink`, the line that ties a PR to it: `Closes #42`, or for a ticket `Jira: [KAN-7](<url>)` plus a hidden `<!-- lastlight:jira KAN-7 -->` marker. `forSubject`: ` for #42` / ` for KAN-7`, for a commit message inside an `{{#if}}` block (the engine doesn't nest blocks): `docs: architect plan{{forSubject}}`. All empty with no subject (a Slack-thread build); `subjectLink` is empty for a PR |
+| `branch` | Derived — `lastlight/{issueNumber}-{slug}` for builds (`lastlight/jira-kan-7` for a Jira ticket); pre-populated for PR reviews |
+| `taskId` | `${repo}-${issueNumber}-${workflowName}-${runId.slice(0, 8)}` (a Jira ticket's run keys on `jira-kan-7` where an issue's keys on its number) |
+| `issueDir` | `.lastlight/issue-${issueNumber}` (`.lastlight/jira-kan-7` for a Jira ticket, or `.lastlight/${workflowName}-${id}`) |
 | `bootstrapLabel` | From config; default `lastlight:bootstrap` |
 | `contextSnapshot` | Wrapped untrusted user content + branch + sender, built at `simple.ts:229–246` |
 | `models`, `variants` | The model/variant maps from config — `{{models.architect}}` resolves to the override or default |
