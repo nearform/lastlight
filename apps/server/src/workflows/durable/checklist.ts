@@ -97,6 +97,11 @@ function storedVars(run: WorkflowRun): Record<string, Json> {
 
 const str = (v: Json | undefined) => (typeof v === "string" && v ? v : undefined);
 
+/** Whether a run is on a pull request (its frozen `prNumber`). */
+function isPrRun(vars: Record<string, unknown>): boolean {
+  return typeof vars.prNumber === "number" && vars.prNumber > 0;
+}
+
 /** A Jira-started run's ticket key, for the checklist's title. */
 function ticketKeyOf(run: WorkflowRun): string | undefined {
   const target = runTarget({ triggerId: run.triggerId });
@@ -145,7 +150,11 @@ export function durableChecklist(deps: DurableChecklistDeps): DurableChecklist {
         issueTitle: str(vars.issueTitle),
         owner: run.owner ?? undefined,
         repo: run.repo ?? undefined,
-        branch: str(vars.branch),
+        // The "Branch" line links the branch on GitHub, so only when it's
+        // there: a workflow that pushes its branch, or a run on a PR (its
+        // branch is the PR's head). An exploration, or a verify on an issue,
+        // works on a branch it never pushes.
+        branch: def.policy.gitAccess === "repo-write" || isPrRun(vars) ? str(vars.branch) : undefined,
         runUrl: runDashboardUrl(deps.publicUrl, run.id, def.name),
       },
     );

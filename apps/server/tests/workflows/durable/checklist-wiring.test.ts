@@ -57,12 +57,12 @@ async function body(ctx: WorkflowContext<unknown>) {
   return { success: true, summary: "ok" };
 }
 
-const define = (name: string, checklist: boolean, run = body): WorkflowDefinition =>
+const define = (name: string, checklist: boolean, run = body, gitAccess: "read" | "repo-write" = "read"): WorkflowDefinition =>
   defineWorkflow({
     name,
     version: "1",
     options: z.object({}),
-    policy: { gitAccess: "read", workspace: "per-run" },
+    policy: { gitAccess, workspace: "per-run" },
     ...(checklist ? { checklist: { steps: [{ key: "plan", label: "Plan" }, { key: "demo", label: "Demo" }] } } : {}),
     run: (ctx) => run(ctx as WorkflowContext<unknown>),
   });
@@ -165,6 +165,17 @@ const issueRun = (id: string, workflow: string) => ({
 });
 
 describe("durable checklist on GitHub", () => {
+  it("links the run's branch only for a workflow that pushes it", async () => {
+    const gh = fakeGitHub();
+    const def = define("checklist-push", true, body, "repo-write");
+    const { boot, admission } = start({ defs: [def], agent: agent(RESULT), github: gh.github });
+    await boot.start();
+    await boot.enqueue(issueRun("wr-b1", def.name));
+    await admission.admitNext();
+    await waitFor(boot, async () => gh.posts.length > 0, "the checklist");
+    expect(gh.posts[0]!.body).toContain("Branch: [`lastlight/12-dark-mode`]");
+  });
+
   it("seeds one comment, edits it in place across a park and a second boot, sets the footer, and checks the host once", async () => {
     const gh = fakeGitHub();
     const def = define("checklist-demo", true);
@@ -179,7 +190,8 @@ describe("durable checklist on GitHub", () => {
     const commentId = gh.posts[0]!.id;
     expect(gh.posts[0]!.body).toContain("checklist-demo for #12");
     expect(gh.posts[0]!.body).toContain("**Dark mode**");
-    expect(gh.posts[0]!.body).toContain("Branch: [`lastlight/12-dark-mode`]");
+    // A read-only workflow on an issue never pushes its branch, so no "Branch" link to it.
+    expect(gh.posts[0]!.body).not.toContain("Branch:");
     expect(gh.posts[0]!.body).toContain("https://ll.example/admin/?run=wr-c1");
     expect((await stored("wr-c1"))?.steps.map((s) => [s.key, s.status, s.detail])).toEqual([
       ["plan", "done", "Planned."],

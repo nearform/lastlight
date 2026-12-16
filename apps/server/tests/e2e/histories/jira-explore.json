@@ -76,7 +76,7 @@
         },
         {
           "from": "bot",
-          "markdown": "### 🤖 explore for KAN-7\n\n**Single sign-on for the admin app**\n\nBranch: [`lastlight/jira-kan-7`](https://github.com/acme/widgets/tree/lastlight/jira-kan-7) Live run: [watch on the dashboard](http://127.0.0.1/admin/?run=0ba013dc-69f9-4264-8561-68b649ec739e&tab=runs&wf=explore)\n\n- ✅ **Read existing context** — Context doc written to `.lastlight/jira-kan-7/explore-context.md` (local to this run — set `buildAssets.location: server` to get a viewable/editable link).\n- ✅ **Socratic questioning**\n- ✅ **Synthesize spec** — Writing up the spec from our conversation...\n- ✅ **Publish spec** — Spec posted on the ticket: [the spec](https://127.0.0.1:64775/browse/KAN-7?focusedCommentId=20007)\n\n✅ **explore complete**.",
+          "markdown": "### 🤖 explore for KAN-7\n\n**Single sign-on for the admin app**\n\nLive run: [watch on the dashboard](http://127.0.0.1/admin/?run=8a83b5ba-d0b2-4063-838d-47d721b69430&tab=runs&wf=explore)\n\n- ✅ **Read existing context** — Context doc written to `.lastlight/jira-kan-7/explore-context.md` (local to this run — set `buildAssets.location: server` to get a viewable/editable link).\n- ✅ **Socratic questioning**\n- ✅ **Synthesize spec** — Writing up the spec from our conversation...\n- ✅ **Publish spec** — Spec posted on the ticket: [the spec](https://127.0.0.1:65246/browse/KAN-7?focusedCommentId=20007)\n\n✅ **explore complete**.",
           "inThread": 0
         },
         {
@@ -94,7 +94,7 @@
         },
         {
           "from": "bot",
-          "markdown": "An exploration is already in progress on this ticket: answer its latest question in [its thread](http://127.0.0.1:64775/browse/KAN-7?focusedCommentId=20000). I can start another once it's done.",
+          "markdown": "An exploration is already in progress on this ticket: answer its latest question in [its thread](http://127.0.0.1:65246/browse/KAN-7?focusedCommentId=20000). I can start another once it's done.",
           "inThread": 4
         },
         {
@@ -108,7 +108,7 @@
         },
         {
           "from": "bot",
-          "markdown": "Thanks — that's everything I needed. I've written it up as a spec and posted it on the ticket: [the spec](https://127.0.0.1:64775/browse/KAN-7?focusedCommentId=20007).",
+          "markdown": "Thanks — that's everything I needed. I've written it up as a spec and posted it on the ticket: [the spec](https://127.0.0.1:65246/browse/KAN-7?focusedCommentId=20007).",
           "inThread": 0
         }
       ]
