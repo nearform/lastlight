@@ -241,10 +241,11 @@ This is the core engineering work. Much of what this section first listed is alr
 
 - **Subject vars** (`src/workflows/subject-vars.ts`), set at dispatch:
   - `{{subjectRef}}`: `#123`, or `PROJ-123`;
-  - `{{subjectLink}}`, the line that ties a PR to its subject: `Closes #123`, or `Jira: [PROJ-123](<url>)` plus a `<!-- lastlight:jira PROJ-123 -->` marker that §8 reads (GitHub can't close a Jira ticket).
+  - `{{subjectLink}}`, the line that ties a PR to its subject: `Closes #123`, or `Jira: [PROJ-123](<url>)` plus a `<!-- lastlight:jira PROJ-123 -->` marker that §8 reads (GitHub can't close a Jira ticket);
+  - `{{forSubject}}`: ` for #123` / ` for PROJ-123`, for a commit message inside an `{{#if}}` block, where the template engine can't nest a second one.
 
-  Both are empty with no subject (a Slack-thread build), which also ends that build's `Closes #0`.
-- **Prompts.** `pr.md` uses `{{subjectRef}}` and `{{subjectLink}}`; the commit messages in architect, executor, fix, reviewer, re-reviewer, guardrails and pr lead with `{{subjectRef}}` (`docs: PROJ-123 architect plan`), and the reviewer verdict heading names the subject or nothing; `guardrails.md`'s "comment on issue #N" is behind `{{#if issueNumber}}`. The other prompts already guard on `{{#if issueNumber}}`.
+  All three are empty with no subject (a Slack-thread build), which also ends that build's `Closes #0`.
+- **Prompts.** `pr.md` uses `{{subjectRef}}` and `{{subjectLink}}`; the commit messages in architect, executor, fix, reviewer, re-reviewer, guardrails and pr, and the reviewer verdict heading, name the subject or nothing (`docs: architect plan for PROJ-123`); `guardrails.md`'s "comment on issue #N" is behind `{{#if issueNumber}}`. The other prompts already guard on `{{#if issueNumber}}`.
 - **Names.** `resolveRunBranch`, `durableTaskId` and `buildAssetIssueKey` key on the ticket where an issue run keys on its number: branch `lastlight/jira-proj-123`, workspace and build-asset key `jira-proj-123`. So a re-run of the ticket reuses its branch and workspace, as an issue's does. The admin artifact routes derive the same key from the row's trigger id. The `jira-` prefix is also §8's fallback for finding the ticket from a branch.
 - **Context enrichment.** A port that declares `policy.enrichIssueThread` (`build`, `explore`) gets the ticket text and its latest comments as `combinedContext`, read as the router reads them and screened once (`enrichJiraTicket`, beside `enrichIssueThread`). `buildContextSnapshot` names the ticket and labels its text as the ticket's. The ticket reader moves out of the YAML-only `resume.ts`, which #435 deletes, into `src/engine/jira/ticket-context.ts`.
 
@@ -467,7 +468,7 @@ Tests check mechanism, not prompt wording.
   - `approve` / `reject` on a ticket reaches the gate by its `jira:` trigger id and resumes through `DurableBridge.decide`;
   - an `approve` never resolves a pending reply gate;
   - a comment without a mention reaches a pending reply gate, and is dropped when there is none.
-- **Prompt variables:** `subjectRef` / `subjectLink` for each kind of subject.
+- **Prompt variables:** `subjectRef` / `subjectLink` / `forSubject` for each kind of subject.
 - **`JiraTransport`:** create then update with `notifyUsers=false`, a normal final edit, a retried normal edit when Jira refuses `notifyUsers=false`, and the handle persisting so resume re-attaches.
 - **Webhook reconcile:** the computed diff for create, update, delete-duplicate and no-op, tested against a fake client.
 - **ADF:**
