@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderTemplate as render, type TemplateContext } from "lastlight-workflow-engine";
-import { subjectVars } from "#src/workflows/subject-vars.js";
+import { deriveSubjectVars, subjectVars } from "#src/workflows/subject-vars.js";
 
 const PROMPTS = join(__dirname, "../../workflows/prompts");
 const prompt = (name: string) => readFileSync(join(PROMPTS, name), "utf8");
@@ -34,6 +34,29 @@ describe("subjectVars", () => {
 
   it("no subject (a Slack-thread build): all empty", () => {
     expect(subjectVars({})).toEqual({ subjectRef: "", subjectLink: "", forSubject: "" });
+  });
+});
+
+describe("deriveSubjectVars (from a run's own vars)", () => {
+  it("an issue run: its number, closed on merge", () => {
+    expect(deriveSubjectVars({ issueNumber: 42 })).toEqual(subjectVars({ issueNumber: 42 }));
+  });
+
+  it("a PR run (issueNumber is the PR's number, as dispatch writes it): referred to, nothing to close", () => {
+    expect(deriveSubjectVars({ issueNumber: 12, prNumber: 12 })).toEqual({ subjectRef: "#12", subjectLink: "", forSubject: " for #12" });
+  });
+
+  it("a run with both an issue and a PR: the issue's", () => {
+    expect(deriveSubjectVars({ issueNumber: 42, prNumber: 12 }).subjectLink).toBe("Closes #42");
+  });
+
+  it("a Jira run, from its trigger id; no number is 0", () => {
+    expect(deriveSubjectVars({ issueNumber: 0, triggerId: "jira:acme.atlassian.net:KAN-7" })).toEqual(subjectVars({ ticket: TICKET }));
+  });
+
+  it("nothing, or a Slack trigger: all empty", () => {
+    expect(deriveSubjectVars({ issueNumber: 0 })).toEqual(subjectVars({}));
+    expect(deriveSubjectVars({ triggerId: "slack:T1:C1:1700000000.000100" })).toEqual(subjectVars({}));
   });
 });
 

@@ -87,7 +87,6 @@ import {
   resolveIssueCheckout,
 } from "./engine/issue-dispatch.js";
 import { githubTarget, runTarget } from "./workflows/run-target.js";
-import { subjectVars } from "./workflows/subject-vars.js";
 import {
   REVIEW_WORKFLOW,
   installReviewCheckObserver,
@@ -939,10 +938,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               issueTitle,
               // As the YAML ctx's `issueNumber ?? prNumber ?? 0`.
               issueNumber: number ?? 0,
-              // `{{subjectRef}}` / `{{subjectLink}}`: the issue, PR or Jira
-              // ticket as a prompt names it (`workflows/subject-vars.ts`).
-              ...subjectVars({ issueNumber, prNumber, ...(ticket ? { ticket } : {}) }),
-              // The run's trigger id, which the asset store reads its target from (`services.ts`).
+              // The run's trigger id: the asset store reads the run's target from
+              // it (`services.ts`), and the runtime a Jira run's subject vars.
               triggerId,
               // Cleared when the thread is enriched, as on the YAML path.
               issueBody: combinedContext ? "" : rawBody,

@@ -206,6 +206,22 @@ describe("runWorkflow — basic phase execution", () => {
     expect(calls[1]).toContain("prompts/executor.md");
   });
 
+  it("works out the subject vars from the run's own ctx (#501), as the durable runtime does", async () => {
+    mockLoadPromptTemplate.mockImplementation(() => "{{subjectLink}}|{{subjectRef}}|plan{{forSubject}}");
+    const prompts: string[] = [];
+    mockExecuteAgent.mockImplementation(async (prompt: string) => {
+      prompts.push(prompt);
+      return makeSuccessResult();
+    });
+    try {
+      // An eval or YAML ctx carries only issueNumber, never the subject vars.
+      await runWorkflow(SIMPLE_WORKFLOW, { ...BASE_CTX }, {} as never, {});
+    } finally {
+      mockLoadPromptTemplate.mockImplementation((path: string) => `TEMPLATE:${path}`);
+    }
+    expect(prompts[0]).toContain("Closes #42|#42|plan for #42");
+  });
+
   it("returns success=true when all phases pass", async () => {
     mockExecuteAgent.mockResolvedValue(makeSuccessResult());
 

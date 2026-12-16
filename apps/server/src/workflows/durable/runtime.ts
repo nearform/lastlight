@@ -28,6 +28,7 @@ import {
 import type { StateDb } from "../../state/db.js";
 import type { OpenWorkflowEngine } from "./engine/index.js";
 import { recordRunTrace } from "./telemetry.js";
+import { deriveSubjectVars } from "../subject-vars.js";
 
 /** What the engine stores as a run's input. */
 export interface DurableRunInput {
@@ -75,7 +76,11 @@ export class DurableRuntime {
     if (this.defs.has(def.name)) throw new Error(`durable workflow "${def.name}" is already registered`);
     this.defs.set(def.name, def);
     this.engine.register(def.name, def.version, async (step, run) => {
-      const { runId, input } = run.input as unknown as DurableRunInput;
+      const { runId, input: stored } = run.input as unknown as DurableRunInput;
+      // The subject vars (`subjectRef`, …) are worked out from the stored vars
+      // on every execution rather than stored, so a run parked across a deploy
+      // or retried from its old input still renders them (#501).
+      const input = { ...stored, vars: { ...stored.vars, ...deriveSubjectVars(stored.vars) } };
       try {
         const ctx = createWorkflowContext({
           step,

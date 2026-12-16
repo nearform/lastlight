@@ -59,6 +59,7 @@ import { collapseDetail } from "../notify/render.js";
 import { markRunLive } from "./live-runs.js";
 import type { StoredNotice } from "../notify/stored-notice.js";
 import { nextNotBefore } from "./usage-wait.js";
+import { deriveSubjectVars } from "./subject-vars.js";
 
 // `isTerminated` used to live here; re-exported for API stability.
 export { isTerminated };
@@ -383,6 +384,10 @@ export async function runWorkflow(
   // "live in this process" (`./live-runs.ts`) — for the whole execution, not
   // just while its row says `running`.
   const release = workflowId ? markRunLive(workflowId) : () => {};
+  // The subject vars (`subjectRef`, …), worked out from the run's own vars, as
+  // the durable runtime does (`workflows/subject-vars.ts`). In place: the
+  // body reads and writes this same ctx.
+  Object.assign(ctx, deriveSubjectVars(ctx as unknown as Record<string, unknown>));
   try {
     return await runWorkflowBody(
       definition, ctx, config, callbacks, db, models, approvalConfig, workflowId, variants, repoConfig,

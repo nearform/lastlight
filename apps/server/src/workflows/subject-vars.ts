@@ -14,7 +14,11 @@
  *    commit message inside a `{{#if}}` block, where a second `{{#if}}` can't
  *    go (the template engine doesn't nest them):
  *    `docs: architect plan{{forSubject}}` reads right either way.
+ *
+ * Every run gets them through {@link deriveSubjectVars}.
  */
+import { runTarget } from "./run-target.js";
+
 export interface SubjectVars {
   subjectRef: string;
   subjectLink: string;
@@ -38,6 +42,34 @@ export function subjectVars(s: {
   }
   if (s.prNumber) return ref(`#${s.prNumber}`, "");
   return ref("", "");
+}
+
+/**
+ * The subject vars for a run, worked out from the vars every run already has:
+ * `issueNumber`, `prNumber` and `triggerId`. Applied whenever a run's template
+ * context is built (`DurableRuntime`, the YAML `runWorkflow`), never stored,
+ * so a run that started before these vars existed, a retried run (which
+ * reuses its stored vars) and an eval context all get them, and a prompt
+ * loaded late (prompts are snapshotted on first use) still finds them.
+ *
+ * `issueNumber` is the run's GitHub number, issue or PR, by convention (the
+ * YAML ctx's `issueNumber ?? prNumber`, kept by the durable ports): prompts
+ * such as `verify.md` say "Target issue/PR: #{{issueNumber}}". So a run whose
+ * `issueNumber` is its `prNumber` is a PR (GitHub numbers issues and PRs in
+ * one sequence): referred to, nothing to close. A ticket comes from a `jira:`
+ * trigger id, and only for a run with no GitHub number.
+ */
+export function deriveSubjectVars(vars: Record<string, unknown>): SubjectVars {
+  const pr = positive(vars.prNumber);
+  const number = positive(vars.issueNumber);
+  const issue = number !== undefined && number !== pr ? number : undefined;
+  if (issue !== undefined || pr !== undefined) return subjectVars({ issueNumber: issue, prNumber: pr });
+  const target = runTarget({ triggerId: vars.triggerId });
+  return subjectVars(target?.kind === "jira" ? { ticket: target } : {});
+}
+
+function positive(v: unknown): number | undefined {
+  return typeof v === "number" && v > 0 ? v : undefined;
 }
 
 /** The hidden marker in a PR body that names its Jira ticket (plan §8). */
