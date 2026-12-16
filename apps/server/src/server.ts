@@ -764,6 +764,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       if ((await issueGateFor(context, repoStr ?? "")).decision === "skip") return { success: true };
       // The lock's span is still `prScopedWorkflows()` (the YAML's `pr_scoped`);
       // a port declares the same on its policy, pinned by its parity test.
+      const prScoped = prScopedWorkflows().has(workflowName) || durableDef.policy.prScoped === true;
       const prDispatch = await prDispatchFor({
         workflowName,
         context,
@@ -771,7 +772,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         owner,
         repo,
         policy: {
-          prScoped: prScopedWorkflows().has(workflowName) || durableDef.policy.prScoped === true,
+          prScoped,
           prFixShaped: durableDef.policy.prFixShaped === true,
           prepopulatePrHeadRef: durableDef.policy.prepopulatePrHeadRef === true,
         },
@@ -990,6 +991,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             // 2f): admission holds it until the PR is free, and the queue TTL
             // never drops it.
             ...(queuedBehind ? { queuedBehind } : {}),
+            // PR-scoped at dispatch: admission treats this run as its PR's
+            // lock holder by this mark, not only by the current catalog, so a
+            // holder whose workflow is later disabled or removed still holds.
+            ...(prScoped ? { prScoped: true } : {}),
             // Started from a chat message: the bridge posts the dispatcher's
             // closing line when the run finishes (see `DurableBridge.finish`).
             ...(context._triggerType === "chat" ? { replyOnFinish: true } : {}),

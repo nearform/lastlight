@@ -692,6 +692,50 @@ describe("createAdmissionController — the PR run lock (#435 Phase 6, slice 2f)
     expect((await db.runs.getRun("run-b"))!.status).toBe("running");
   });
 
+  it("a foreign engine's running row on the PR does not hold the lock (rollback)", async () => {
+    await db.runs.createRun({
+      id: "run-foreign",
+      workflowName: "pr-alpha",
+      triggerId: PR,
+      currentPhase: "work",
+      status: "running",
+      startedAt: new Date(Date.now() - 5_000).toISOString(),
+      engine: "some-future-engine",
+    });
+    await row("run-b", "pr-beta", "queued");
+
+    await controller().admitNext();
+
+    expect((await db.runs.getRun("run-b"))!.status).toBe("running");
+  });
+
+  it("a run in flight whose workflow is no longer in the catalog still holds the PR", async () => {
+    await row("run-gone", "removed-workflow", "running");
+    await row("run-b", "pr-beta", "queued");
+
+    await controller().admitNext();
+
+    expect((await db.runs.getRun("run-b"))!.status).toBe("queued");
+  });
+
+  it("a run dispatched PR-scoped holds the PR even if its workflow is no longer PR-scoped", async () => {
+    await db.runs.createRun({
+      id: "run-was-scoped",
+      workflowName: "plain",
+      triggerId: PR,
+      currentPhase: "work",
+      status: "paused",
+      startedAt: new Date(Date.now() - 5_000).toISOString(),
+      engine: "durable",
+      context: { prScoped: true },
+    });
+    await row("run-b", "pr-beta", "queued");
+
+    await controller().admitNext();
+
+    expect((await db.runs.getRun("run-b"))!.status).toBe("queued");
+  });
+
   it("sweep: never expires a run waiting for its PR, however long it has waited", async () => {
     await row("run-a", "pr-alpha", "paused");
     await row("run-b", "pr-beta", "queued", PR, 3_600_000);

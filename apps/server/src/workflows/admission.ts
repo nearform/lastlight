@@ -37,7 +37,8 @@ import { transportFor, type TransportDeps } from "../notify/transport-for.js";
 import { durableRunSubject } from "./durable/notify.js";
 import { PREDATES_DURABLE_ERROR } from "./durable/retire-yaml-runs.js";
 import { logger } from "../logging/logger.js";
-import { isPrScoped, prScopedWorkflows } from "./pr-scope.js";
+import { isPrScoped } from "./pr-scope.js";
+import { findWorkflow } from "./catalog.js";
 export { nextNotBefore } from "./usage-wait.js";
 
 const log = logger("admission");
@@ -181,12 +182,33 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
   return { admitNext, sweep, start, stop };
 }
 
+/** Was this run dispatched PR-scoped? Recorded on its row at dispatch (`context.prScoped`). */
+const dispatchedPrScoped = (run: WorkflowRun) => (run.context as { prScoped?: unknown } | undefined)?.prScoped === true;
+
 /**
  * The PR a queued run would hold the run lock on, or null when it is not
- * PR-scoped (`policy.prScoped`): one PR-scoped run per PR at a time.
+ * PR-scoped (`policy.prScoped`, or marked so at dispatch): one PR-scoped run
+ * per PR at a time.
  */
 function prLockKey(run: WorkflowRun): string | null {
-  return isPrScoped(run.workflowName) && run.triggerId ? run.triggerId : null;
+  return (dispatchedPrScoped(run) || isPrScoped(run.workflowName)) && run.triggerId ? run.triggerId : null;
+}
+
+/**
+ * Does this started run hold its PR's lock? A PR-scoped run does — judged by
+ * what it was at DISPATCH (`context.prScoped`) as well as by the current
+ * catalog, so a holder whose workflow has since been disabled, removed or
+ * re-declared is still seen; and a run of a workflow the catalog no longer
+ * knows at all is treated as PR-scoped, conservatively (a row from before the
+ * mark, of a workflow nobody can now ask about).
+ */
+function holdsPrLock(run: WorkflowRun): boolean {
+  return dispatchedPrScoped(run) || isPrScoped(run.workflowName) || !findWorkflow(run.workflowName);
+}
+
+/** Is a PR-scoped run on this PR running or paused (this build's runs only)? */
+async function prHeld(db: StateDb, triggerId: string): Promise<boolean> {
+  return (await db.runs.startedForTrigger(triggerId)).some(holdsPrLock);
 }
 
 /**
@@ -214,7 +236,7 @@ async function nextAdmissible(db: StateDb, queued: readonly WorkflowRun[]): Prom
       prTurnTaken.add(pr);
     }
     if (run.notBefore && run.notBefore > nowIso) continue;
-    if (pr && (await db.runs.startedForTrigger([...prScopedWorkflows()], pr))) continue;
+    if (pr && (await prHeld(db, pr))) continue;
     return run;
   }
   return undefined;
@@ -261,7 +283,7 @@ async function expireStaleRuns(
     // found blocked now (several workflows created on one event).
     if ((run.context as { queuedBehind?: unknown } | undefined)?.queuedBehind) continue;
     const pr = prLockKey(run);
-    if (pr && (await db.runs.startedForTrigger([...prScopedWorkflows()], pr))) continue;
+    if (pr && (await prHeld(db, pr))) continue;
     // The enqueue clock, not the run's start — split in #519 so a requeue no
     // longer rewrites `startedAt`. Falls back to `startedAt` for rows predating
     // `enqueuedAt`, which is exactly the pre-split behaviour. A run that may

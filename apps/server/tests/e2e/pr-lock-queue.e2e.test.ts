@@ -130,6 +130,10 @@ describe("e2e: the PR run lock queues a second workflow behind the first", () =>
     expect(both).toBeDefined();
     const statuses = (await fixtureRuns()).map((r) => r.status).sort();
     expect(statuses).toEqual(["paused", "queued"]);
+    // Each row records that it was dispatched PR-scoped: admission's holder
+    // test reads the mark, so a holder whose workflow is later disabled or
+    // removed still holds the PR.
+    for (const r of await fixtureRuns()) expect((r.context as { prScoped?: unknown }).prScoped).toBe(true);
 
     // A redelivery while one is parked and the other waits: a duplicate of both.
     const dispatchesBefore = h.dispatches.length;
