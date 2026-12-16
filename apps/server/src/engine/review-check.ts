@@ -3,7 +3,7 @@
  *
  * Before this module the check was created in `dispatcher.ts` and completed
  * inside a `.then()` chained onto the in-memory workflow promise, and
- * `updateCheckRun` appeared nowhere else. `resume.ts` and `admission.ts` never
+ * `updateCheckRun` appeared nowhere else. The YAML resume path and admission never
  * touched it, and the queued branch said so out loud: *"Documented limitation:
  * the check stays in-progress until admission fires."* So a check stranded
  * `in_progress` on every server restart mid-review (i.e. **every deploy**),
@@ -24,15 +24,15 @@
  *    moment the run exists — {@link recordReviewCheck}.
  * 2. It is completed from the run's TERMINAL TRANSITION — the same place that
  *    writes `succeeded` / `failed` / `cancelled` — via the store's
- *    `TerminalRunObserver`. `simple.ts`, `resume.ts`, `expireQueued` and the
+ *    `TerminalRunObserver`. A durable run's finish, `expireQueued` and the
  *    admin cancel therefore all resolve it for free, and a future terminal path
  *    cannot forget to.
  * 3. A run that never dispatches creates no check at all, rather than creating
  *    one and immediately concluding it.
  *
  * Boot-time reconciliation is deliberately NOT needed: terminal-transition
- * completion plus the existing `MAX_RESTART_RESUMES` resume path covers
- * restart.
+ * completion covers restart (a durable run resumes on the engine and finishes
+ * through the same transition).
  *
  * The one thing that is NOT a run — the `queued` / `neutral` PLACEHOLDER a
  * deferred review leaves behind ({@link postPlaceholderReviewCheck}) — is
@@ -146,9 +146,9 @@ export async function openReviewCheck(
  *
  * The two halves must not be separable, and that is a defect report rather than
  * a preference: the check used to be created at the top of `dispatchWorkflow`
- * and recorded only inside the runner's `onRunStart` callback — which
- * `runSimpleWorkflow` never reaches when the run is over the concurrency cap
- * (it returns `{ queued: true }` first). The check was created, never
+ * and recorded only inside the runner's `onRunStart` callback — which the
+ * retired YAML runner never reached when the run was over the concurrency cap
+ * (it returned `{ queued: true }` first). The check was created, never
  * persisted, never seen by the terminal observer, and never concluded; and the
  * accidental repair that used to hide this is gone, because a `queued` run
  * counts as active for its trigger, so the 30-minute sweep resolves
@@ -182,53 +182,6 @@ export async function openAndBindReviewCheck(
   }
   if (args.detailsUrl) linkReviewCheck(ref, args.detailsUrl, deps).catch(() => {});
   return ref;
-}
-
-/** What {@link bindQueuedReviewCheck} needs to find the row and describe the check. */
-export interface QueuedReviewCheckArgs {
-  /** `owner/repo#N` — exactly the id `simple.ts` derived for the run. */
-  triggerId: string;
-  workflowName: string;
-  owner: string;
-  repo: string;
-  headSha: string;
-  /** Dashboard deep link for whichever run turns out to own the check. */
-  detailsUrl?: (runId: string) => string | undefined;
-}
-
-/**
- * Bind a check to the run a dispatch just QUEUED.
- *
- * A queued run never reaches `onRunStart` — `runSimpleWorkflow` writes the row
- * and returns — and admission promotes it through `resumeSimpleRun`, which
- * takes no callbacks at all. So this is the only moment at which a queued
- * review's check can be attached to its run, and attaching it is what makes the
- * TTL expiry, the admin cancel and the eventual completion resolve it for free.
- *
- * Returns null (creating nothing) when there is no queued row of this workflow
- * to own it, or when the row already carries one — a duplicate trigger on an
- * already-queued run also returns `queued`, and a second check would orphan the
- * first rather than supersede it.
- */
-export async function bindQueuedReviewCheck(
-  db: StateDb,
-  args: QueuedReviewCheckArgs,
-  deps: ReviewCheckDeps,
-): Promise<PersistedReviewCheck | null> {
-  const run = await db.runs.getByTrigger(args.triggerId);
-  if (!run || run.workflowName !== args.workflowName || run.status !== "queued") return null;
-  if (readReviewCheck(run)) return null;
-  return openAndBindReviewCheck(
-    db,
-    run.id,
-    {
-      owner: args.owner,
-      repo: args.repo,
-      headSha: args.headSha,
-      detailsUrl: args.detailsUrl?.(run.id),
-    },
-    deps,
-  );
 }
 
 /**

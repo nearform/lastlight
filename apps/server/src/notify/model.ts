@@ -4,57 +4,9 @@
  * mutate their inputs, so the notifier can re-render from a fresh snapshot.
  *
  * Ported from the Mastra rebuild's `initProgress` / `setStatus` /
- * `upsertBefore` (`~/work/mac/.../workflows/build.ts`), generalized to derive
- * the initial list from any workflow definition's phases rather than a
- * hardcoded build pipeline.
+ * `upsertBefore` (`~/work/mac/.../workflows/build.ts`).
  */
 import type { ProgressModel, ProgressStep, StepStatus } from "./types.js";
-
-/**
- * The slice of a YAML phase the step-list builders read. Structural on purpose,
- * so this live module (the durable checklist uses it) carries no edge to the
- * YAML workflow schema; `stepsFromPhases` / `buildProgressModel` serve only the
- * YAML runner (`simple.ts`, `resume.ts`) and go with it.
- */
-interface ProgressPhase {
-  name: string;
-  label?: string;
-  type?: string;
-}
-
-/** The slice of a YAML workflow definition the step-list builders read. */
-interface ProgressPhaseSource {
-  phases: readonly ProgressPhase[];
-}
-
-/** Human label for a phase — falls back to a title-cased name. */
-function phaseLabel(phase: ProgressPhase): string {
-  if (phase.label) return phase.label;
-  return phase.name
-    .split(/[_\-]/)
-    .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(" ");
-}
-
-/**
- * Build the initial checklist from a workflow definition. `context`-type
- * phases are skipped — they're dashboard checkpoints, not work the user cares
- * to watch. Any phase whose name is in `completed` is seeded as `done` (used
- * when re-attaching to an in-flight run after an approval-gate pause/restart).
- */
-export function stepsFromPhases(
-  definition: ProgressPhaseSource,
-  completed: ReadonlySet<string> = new Set(),
-): ProgressStep[] {
-  return definition.phases
-    .filter((p) => (p.type ?? "agent") !== "context")
-    .map((p) => ({
-      key: p.name,
-      label: phaseLabel(p),
-      status: (completed.has(p.name) ? "done" : "pending") as StepStatus,
-    }));
-}
 
 export interface ProgressModelInput {
   workflowName: string;
@@ -64,8 +16,6 @@ export interface ProgressModelInput {
   owner?: string;
   repo?: string;
   branch?: string;
-  /** Phases already finished (resume re-seeding) — seeded as `done`. */
-  completed?: ReadonlySet<string>;
   /**
    * Deep link to the live run on the admin dashboard. Rendered as a meta line
    * so the GitHub comment (and Slack message) carries a "watch it run" link.
@@ -90,25 +40,13 @@ export function runDashboardUrl(
 }
 
 /**
- * Build the full {@link ProgressModel} for a run. Shared by the fresh-dispatch
- * path (`simple.ts`) and the boot-recovery path (`resume.ts`) so the heading,
- * branch link, and step list stay identical regardless of entry point.
- */
-export function buildProgressModel(
-  definition: ProgressPhaseSource,
-  input: ProgressModelInput,
-): ProgressModel {
-  return progressModelFor(stepsFromPhases(definition, input.completed ?? new Set()), input);
-}
-
-/**
- * The same heading, subtitle and meta lines around a step list the caller
- * built: a durable workflow's comes from its definition's `checklist`
- * rather than YAML phases (`workflows/durable/checklist.ts`).
+ * The heading, subtitle and meta lines around a run's step list (a durable
+ * workflow's comes from its definition's `checklist`,
+ * `workflows/durable/checklist.ts`).
  */
 export function progressModelFor(
   steps: ProgressStep[],
-  input: Omit<ProgressModelInput, "completed">,
+  input: ProgressModelInput,
 ): ProgressModel {
   const titleScope = input.number !== undefined ? `#${input.number}` : input.workflowName;
   const meta: string[] = [];

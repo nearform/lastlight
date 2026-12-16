@@ -401,7 +401,7 @@ export const definition = defineWorkflow({
     prepopulateSynthBranch: true,
     enrichIssueThread: true,
   },
-  // The YAML's phase labels, the context phase dropped (`stepsFromPhases`).
+  // The retired YAML's phase labels, its context phase dropped.
   checklist: {
     steps: [
       { key: "guardrails", label: "Guardrails · setup" },

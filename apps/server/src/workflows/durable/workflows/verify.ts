@@ -124,7 +124,7 @@ export const definition = defineWorkflow({
     "Verify a behaviour claim against a repo or PR and report whether the evidence confirms or refutes it. Installs and runs the code in the sandbox, captures evidence, and posts one CONFIRMED / REFUTED / INCONCLUSIVE verdict. Never modifies code. A final synthesize phase folds the text verdict and the browser evidence into ONE verdict delivered as the status comment's footer. The browser phase needs the docker backend and the browser-QA image; anywhere else it is skipped and the text verdict stands alone.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true, prepopulatePrHeadRef: true },
-  // The YAML's phase labels, context phases dropped (`stepsFromPhases`).
+  // The retired YAML's phase labels, its context phases dropped.
   checklist: {
     steps: [
       { key: "verify", label: "Verify" },

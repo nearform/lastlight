@@ -28,6 +28,14 @@ import type { RunPoster } from "./notify.js";
 
 export const YAML_RETIRED_ERROR = "stopped by the upgrade to the durable workflow engine; start it again";
 
+/**
+ * Why a run with no engine cannot be resumed, retried or approved: the YAML
+ * engine that started it is gone (#435 Phase 3). Said by the retry and approval
+ * routes, the GitHub/Slack approval path, and admission when one is promoted.
+ */
+export const PREDATES_DURABLE_ERROR =
+  "this run predates the durable workflow engine and cannot be resumed; start it again";
+
 export interface RetiredYamlRun {
   runId: string;
   workflow: string;

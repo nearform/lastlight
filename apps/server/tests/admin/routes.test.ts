@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { PREDATES_DURABLE_ERROR } from "#src/workflows/durable/retire-yaml-runs.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1136,7 +1137,7 @@ describe("POST /workflow-runs/:id/retry", () => {
     const app = createAdminRoutes(db, mockSessions, mockSessions, makeConfig({ adminPassword: "", retryWorkflow }));
     const res = await request(app, "/workflow-runs/r1/retry", { method: "POST" });
     expect(res.status).toBe(409);
-    expect(((await res.json()) as { error: string }).error).toMatch(/retired YAML workflow engine/);
+    expect(((await res.json()) as { error: string }).error).toBe(PREDATES_DURABLE_ERROR);
     expect(retryWorkflow).not.toHaveBeenCalled();
   });
 
@@ -1262,7 +1263,7 @@ describe("POST /approvals/:id/respond", () => {
       resolveGateAndFail: [] as any[],
     };
     const approval = "approval" in over ? over.approval : { id: "appr-1", status: "pending", workflowRunId: "run-1" };
-    const run = "run" in over ? over.run : { id: "run-1", workflowName: "build", triggerId: "o/r#3", issueNumber: 3 };
+    const run = "run" in over ? over.run : { id: "run-1", workflowName: "build", triggerId: "o/r#3", issueNumber: 3, engine: "durable" };
     // respond() returns the compare-and-set row count; default 1 (won the CAS).
     const respondChanges = over.respondChanges ?? 1;
     const db = {
@@ -1303,45 +1304,15 @@ describe("POST /approvals/:id/respond", () => {
     expect(res.status).toBe(400);
   });
 
-  it("approves and dispatches a resume when resumeWorkflow is wired", async () => {
-    const { db, calls } = makeApprovalDb();
-    const resumeWorkflow = vi.fn(async () => "resumed" as const);
-    const res = await respond(db, "appr-1", { decision: "approved" }, { resumeWorkflow });
-    expect(res.status).toBe(200);
-    // ...and the response reports how the resume went.
-    expect(await res.json()).toEqual({ status: "approved", resume: "resumed" });
-    // The approval is recorded and the resume helper is handed the run...
-    expect(calls.respond).toEqual([["appr-1", "approved", "admin", undefined]]);
-    expect(resumeWorkflow).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "run-1" }),
-      "admin",
-    );
-    // ...and the route does NOT pre-flip the run to running via the atomic op —
-    // resumeWorkflow owns the status flip so it only happens with a dispatch.
-    expect(calls.resolveGateAndResume).toEqual([]);
-  });
-
-  it("forwards the resume outcome to the operator, and maps a thrown resume to `error` (#519 review)", async () => {
-    // The route must report the REAL reason a resume didn't land, without
-    // conflating causes: a dead run (`inactive`), a missing App (`unavailable`)
-    // and a thrown callback (`error`) are three different things to the operator.
-    for (const outcome of ["resumed", "queued", "inactive", "unavailable"] as const) {
-      const { db } = makeApprovalDb();
-      const res = await respond(db, "appr-1", { decision: "approved" }, {
-        resumeWorkflow: vi.fn(async () => outcome),
-      });
-      expect(res.status).toBe(200);
-      expect(((await res.json()) as { resume?: string }).resume).toBe(outcome);
+  it("refuses (409) a gate on a run that predates the durable engine, recording nothing", async () => {
+    const { db, calls } = makeApprovalDb({ run: { id: "run-1", workflowName: "build", triggerId: "o/r#3", issueNumber: 3 } });
+    for (const decision of ["approved", "rejected"] as const) {
+      const res = await respond(db, "appr-1", { decision });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toBe(PREDATES_DURABLE_ERROR);
     }
-    // A callback that throws is caught and reported as `error`, not swallowed.
-    const { db } = makeApprovalDb();
-    const res = await respond(db, "appr-1", { decision: "approved" }, {
-      resumeWorkflow: vi.fn(async () => {
-        throw new Error("boom");
-      }),
-    });
-    expect(res.status).toBe(200);
-    expect(((await res.json()) as { resume?: string }).resume).toBe("error");
+    expect(calls.respond).toEqual([]);
+    expect(calls.resolveGateAndFail).toEqual([]);
   });
 
   it("a durable run's decision goes to its engine; the outcome reflects where the run is (#555 review)", async () => {
@@ -1386,28 +1357,13 @@ describe("POST /approvals/:id/respond", () => {
     }
   });
 
-  it("hands a Slack-keyed run with no issueNumber to resumeWorkflow (regression for #518)", async () => {
-    // The dashboard approval path must resume a Slack-thread run, not drop it
-    // for lacking an issueNumber. The route hands it to resumeWorkflow, which
-    // resumes from the stored row (resumeSimpleRun) regardless of trigger shape.
-    const { db, calls } = makeApprovalDb({
-      approval: { id: "appr-s", status: "pending", workflowRunId: "run-s" },
-      run: { id: "run-s", workflowName: "build", triggerId: "slack:T1:C1:1680.1", issueNumber: null },
-    });
-    const resumeWorkflow = vi.fn(async () => "resumed" as const);
-    const res = await respond(db, "appr-s", { decision: "approved" }, { resumeWorkflow });
-    expect(res.status).toBe(200);
-    expect(calls.respond).toEqual([["appr-s", "approved", "admin", undefined]]);
-    expect(resumeWorkflow).toHaveBeenCalledWith(expect.objectContaining({ id: "run-s" }), "admin");
-  });
-
   it("records the approval WITHOUT flipping the run to running when no resume can be dispatched", async () => {
     // Regression (PR #105 review): the atomic approve+resume flipped the run to
-    // `running` even when no worker would be dispatched (no resumeWorkflow
-    // wired, App down, or a non-issue trigger), orphaning the row. The approval
-    // must be recorded, but the run must NOT become `running`.
+    // `running` even when no worker would be dispatched, orphaning the row.
+    // With no durable runtime wired the approval is recorded, but the run must
+    // NOT become `running`.
     const { db, calls } = makeApprovalDb();
-    const res = await respond(db, "appr-1", { decision: "approved" }); // no resumeWorkflow
+    const res = await respond(db, "appr-1", { decision: "approved" }); // no durable runtime
     expect(res.status).toBe(200);
     expect(calls.respond).toEqual([["appr-1", "approved", "admin", undefined]]);
     expect(calls.resolveGateAndResume).toEqual([]);
@@ -1415,13 +1371,10 @@ describe("POST /approvals/:id/respond", () => {
 
   it("409s and does NOT resume when the approval CAS loses a race", async () => {
     // The status check above is a TOCTOU read; if a concurrent responder wins,
-    // respond() changes 0 rows. The loser must 409 and never hand the run to
-    // resumeWorkflow for a second dispatch.
+    // respond() changes 0 rows. The loser must 409 and never resume the run.
     const { db, calls } = makeApprovalDb({ respondChanges: 0 });
-    const resumeWorkflow = vi.fn(async () => "resumed" as const);
-    const res = await respond(db, "appr-1", { decision: "approved" }, { resumeWorkflow });
+    const res = await respond(db, "appr-1", { decision: "approved" });
     expect(res.status).toBe(409);
-    expect(resumeWorkflow).not.toHaveBeenCalled();
     expect(calls.resolveGateAndResume).toEqual([]);
   });
 

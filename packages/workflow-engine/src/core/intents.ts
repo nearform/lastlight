@@ -1,6 +1,6 @@
 /**
  * Intent vocabulary shared by the classifier, the chat prompt and the catalog
- * validator. Lived in the YAML schema module; it outlives it.
+ * validator.
  */
 
 /**

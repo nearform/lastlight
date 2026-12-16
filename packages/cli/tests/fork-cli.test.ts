@@ -4,25 +4,6 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { fork, resolveForkTarget } from "../src/fork-cli.js";
 
-const WORKFLOW_YAML = `
-kind: build
-name: build
-description: "test build"
-phases:
-  - name: phase_0
-    type: context
-  - name: architect
-    prompt: prompts/architect.md
-    skill: building
-  - name: reviewer
-    prompt: prompts/reviewer.md
-    skills: [code-review, building]
-    loop:
-      max_cycles: 2
-      on_request_changes:
-        fix_prompt: prompts/fix.md
-        re_review_prompt: prompts/re-reviewer.md
-`;
 
 function makeCore(): string {
   const root = mkdtempSync(join(tmpdir(), "fork-cli-"));
@@ -32,7 +13,6 @@ function makeCore(): string {
   mkdirSync(join(core, "skills", "code-review"), { recursive: true });
   mkdirSync(join(core, "agent-context"), { recursive: true });
 
-  writeFileSync(join(core, "workflows", "build.yaml"), WORKFLOW_YAML);
   for (const p of ["architect", "reviewer", "fix", "re-reviewer"]) {
     writeFileSync(join(core, "workflows", "prompts", `${p}.md`), `# ${p} (core)`);
   }
@@ -96,12 +76,9 @@ describe("fork-cli", () => {
     }
   });
 
-  it("forks every prompt and skill a workflow references, and never its YAML", async () => {
+  it("forks every prompt and skill the manifest lists for a workflow", async () => {
     await fork(["build"], { home: core });
     const inst = join(core, "instance");
-    // The durable engine runs no overlay workflow YAML; a copy only fed the
-    // classifier an intent that dispatch then refused.
-    expect(existsSync(join(inst, "workflows", "build.yaml"))).toBe(false);
     for (const p of ["architect", "reviewer", "fix", "re-reviewer"]) {
       expect(existsSync(join(inst, "workflows", "prompts", `${p}.md`))).toBe(true);
     }
@@ -111,19 +88,12 @@ describe("fork-cli", () => {
     expect(existsSync(join(inst, "skills", "code-review", "SKILL.md"))).toBe(true);
   });
 
-  it("never forks the YAML into an evals workspace either: the harness runs only the durable workflows", async () => {
-    mkdirSync(join(core, "evals"));
-    await fork(["build"], { home: core });
-    expect(existsSync(join(core, "instance", "workflows", "build.yaml"))).toBe(false);
-    expect(existsSync(join(core, "instance", "workflows", "prompts", "architect.md"))).toBe(true);
-  });
 
   it("errors with a --home pointer when forking with no checkout anywhere", async () => {
     // No core checkout anywhere — just an overlay dir. The lean CLI bundles no
     // assets, so fork must error (pointing at --home) rather than fall back.
     const overlayOnly = mkdtempSync(join(tmpdir(), "fork-bundled-"));
     await expect(fork(["build"], { home: overlayOnly })).rejects.toThrow(/--home/);
-    expect(existsSync(join(overlayOnly, "instance", "workflows", "build.yaml"))).toBe(false);
   });
 
   it("skips existing assets by default and overwrites with --force", async () => {
@@ -142,8 +112,7 @@ describe("fork-cli", () => {
   it("forks everything via the `all` target", async () => {
     await fork(["all"], { home: core });
     const inst = join(core, "instance");
-    // The one fixture workflow's prompts/skills (never its YAML)…
-    expect(existsSync(join(inst, "workflows", "build.yaml"))).toBe(false);
+    // A workflow's prompts/skills…
     expect(existsSync(join(inst, "skills", "building", "SKILL.md"))).toBe(true);
     // …and every agent-context file.
     expect(existsSync(join(inst, "agent-context", "soul.md"))).toBe(true);
@@ -159,7 +128,6 @@ describe("fork-cli", () => {
     expect(readFileSync(join(prompts, "classifier.md"), "utf8")).toContain("classifier base");
     expect(existsSync(join(prompts, "classify-adds-info.md"))).toBe(true);
     // The classifier target must NOT drag in unrelated workflow assets.
-    expect(existsSync(join(core, "instance", "workflows", "build.yaml"))).toBe(false);
   });
 
   it("forks all agent-context files via the explicit target", async () => {

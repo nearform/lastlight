@@ -232,7 +232,7 @@ export const definition = defineWorkflow({
     "Socratic idea-shaping loop: read the issue or thread, ask clarifying questions in a reply-gated loop until the shape is clear, then synthesize a spec and publish it — as a comment for GitHub runs, or as a new issue in EXPLORE_DEFAULT_REPO for Slack runs.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run", enrichIssueThread: true },
-  // The YAML's phase labels, context phases dropped (`stepsFromPhases`).
+  // The retired YAML's phase labels, its context phases dropped.
   checklist: {
     steps: [
       { key: "read_context", label: "Read existing context" },

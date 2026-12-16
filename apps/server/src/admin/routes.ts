@@ -10,6 +10,7 @@ import type { SessionSource, SessionMeta } from "./sessions.js";
 import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb, type WorkflowRun } from "../state/db.js";
 import type { DurableResponder } from "../workflows/durable/boot.js";
 import { rejectionNotice } from "../workflows/durable/notices.js";
+import { PREDATES_DURABLE_ERROR } from "../workflows/durable/retire-yaml-runs.js";
 import {
   graphAttempts,
   liveRunStatus,
@@ -338,26 +339,11 @@ export interface AdminConfig {
   /** Active deployment overlay root (`$LASTLIGHT_OVERLAY_DIR`), if any. */
   overlayDir?: string;
   /**
-   * Optional callback to resume a paused workflow after dashboard approval.
-   * Returns how it went, so the route can tell the operator the real reason
-   * rather than always reporting success — and distinct causes stay distinct
-   * (an operator told "no longer active" when the cause is config can't act on
-   * it): `resumed` (running now), `queued` (admitted, waiting on a slot),
-   * `inactive` (the run was no longer paused — nothing resumed), or
-   * `unavailable` (the GitHub App isn't configured, so the run stays paused).
-   * The route adds `error` when the callback itself throws.
+   * Optional callback to retry a FAILED or CANCELLED durable run as a NEW run
+   * from the same frozen input (`DurableBridge.retry`, #435); resolves to the
+   * new run's id. Wired in `src/server.ts`; absent in environments without the
+   * runtime (tests, CLI-only), in which case the retry endpoint reports 503.
    */
-  resumeWorkflow?: (
-    workflowRun: WorkflowRun,
-    sender: string,
-  ) => Promise<"resumed" | "queued" | "inactive" | "unavailable">;
-  /**
-   * Optional callback to retry a FAILED workflow run, resuming from the phase
-   * that failed with the same context (ledger-driven). Wired in `src/server.ts`;
-   * absent in environments without the runner (tests, CLI-only), in which case
-   * the retry endpoint reports 503.
-   */
-  /** Resolves to the new run's id when the retry is a new run (a durable run, #435). */
   retryWorkflow?: (workflowRun: WorkflowRun, sender: string) => Promise<string | undefined | void>;
   /**
    * The durable runtime's decision path (#435): a gate on a run of this engine
@@ -2232,7 +2218,8 @@ export function createAdminRoutes(
           sandboxDir: getRuntimeConfig()?.sandboxDir,
         }).removed;
         // GC the artifact-store namespace too (Plan 8), same "only when the
-        // workspace dir actually went away" rule as reapOnSuccess (simple.ts)
+        // workspace dir actually went away" rule the retired YAML runner's
+        // reap-on-success used
         // — redundant with the rmSync above for the local backend, but the
         // hook a future S3 backend needs. Cancel is a full-run abort (not a
         // per-phase dispose), so this can never race a still-in-flight
@@ -2272,12 +2259,7 @@ export function createAdminRoutes(
     if (!isOwnedRun(run)) return c.json({ error: foreignEngineMessage(run) }, 409);
     // A run the YAML engine started cannot be resumed since the durable
     // cut-over (#435 Phase 3): it has to be started again from its trigger.
-    if (run.engine == null) {
-      return c.json(
-        { error: `this run was started by the retired YAML workflow engine and cannot be retried; start \`${run.workflowName}\` again` },
-        409,
-      );
-    }
+    if (run.engine == null) return c.json({ error: PREDATES_DURABLE_ERROR }, 409);
     if (!config.retryWorkflow) {
       return c.json({ error: "retry not available (runner not wired)" }, 503);
     }
@@ -3136,7 +3118,10 @@ export function createAdminRoutes(
     // Actor logging (issue #205): attribute the approval to the authenticated
     // user, falling back to `admin` for password/anonymous sessions.
     const actor = actorFromContext(c) ?? "admin";
-    let resume: "resumed" | "queued" | "inactive" | "unavailable" | "error" | undefined;
+    // A gate on a run the retired YAML engine started: nothing can resume it
+    // (`retireYamlRuns` rejects these at boot, so this is a late straggler).
+    if (gatedRun && gatedRun.engine == null) return c.json({ error: PREDATES_DURABLE_ERROR }, 409);
+    let resume: "resumed" | "queued" | "inactive" | undefined;
     if (gatedRun && config.durable && gatedRun.engine === config.durable.engine) {
       // A durable run decides what a rejection means: both go to its engine,
       // and the run continues when admission gives it a slot.
@@ -3145,7 +3130,7 @@ export function createAdminRoutes(
         // A rejection from here has no thread to answer in, so say it where the
         // run posts (the issue, PR or Slack thread), as a GitHub or Slack
         // reject does. An approval needs no note: the run's checklist moves on.
-        if (body.decision === "rejected" && gatedRun) {
+        if (body.decision === "rejected") {
           await config.durable
             .announce(gatedRun.id, rejectionNotice(actor, gatedRun.workflowName, body.reason))
             .catch((err: unknown) => log.warn("could not post the rejection", { runId: gatedRun.id, err }));
@@ -3165,35 +3150,15 @@ export function createAdminRoutes(
         throw err;
       }
     } else if (body.decision === "rejected") {
-      // One transaction: respond 'rejected' + fail the run.
+      // No runtime to decide it (tests, chat-only) or no run: one transaction,
+      // respond 'rejected' + fail the run (a no-op if the run is gone).
       await db.runs.resolveGateAndFail(id, actor, body.reason);
     } else {
-      // Record the approval, then let resumeWorkflow flip the run back to
-      // `running` and resume it from its stored row — the full-context resume
-      // (`resumeSimpleRun`), so a Slack-/Jira-keyed run resumes too, not only an
-      // owner/repo#N issue run (issue #518). It still requires the GitHub App (a
-      // build needs it to push); without one the run stays paused. We
-      // deliberately do NOT use the atomic resolveGateAndResume here: unlike the
-      // chat path, the dashboard can't prove a dispatch will follow before responding.
-      //
-      // respond() is a compare-and-set on the still-pending row, so a racing
-      // responder (the status check above is a TOCTOU read) changes 0 rows.
-      // Only the winner resumes — the loser must not dispatch a second time.
+      // Record the approval; nothing can resume the run here. respond() is a
+      // compare-and-set on the still-pending row, so a racing responder (the
+      // status check above is a TOCTOU read) changes 0 rows.
       const changed = await db.approvals.respond(id, "approved", actor, body.reason);
-      if (changed !== 1) {
-        return c.json({ error: "already resolved" }, 409);
-      }
-      const workflowRun = await db.runs.getRun(approval.workflowRunId);
-      if (workflowRun && config.resumeWorkflow) {
-        // Await so the response can report how the resume actually went — a run
-        // cancelled while the approval sat pending reports `inactive`, a missing
-        // GitHub App `unavailable`, a thrown resume `error` — rather than a
-        // misleading plain success, and without conflating the three (#519 review).
-        resume = await config.resumeWorkflow(workflowRun, actor).catch((err) => {
-          log.error("Failed to resume workflow", { workflowRunId: workflowRun.id, err });
-          return "error" as const;
-        });
-      }
+      if (changed !== 1) return c.json({ error: "already resolved" }, 409);
     }
     await recordActivityFor(c, db, {
       action: body.decision === "rejected" ? "approval.reject" : "approval.approve",

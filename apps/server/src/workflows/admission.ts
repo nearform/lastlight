@@ -1,9 +1,9 @@
 /**
  * Admission controller for the global concurrency cap (issue #172).
  *
- * When `runSimpleWorkflow` creates a run with `status: 'queued'` instead of
- * `status: 'running'` (because `countRunning() >= maxWorkflows`), this
- * controller is responsible for promoting queued runs to running as slots free.
+ * Every run is born `queued` (the durable bridge's `enqueue`, #435), and a
+ * parked one is re-queued to resume; this controller promotes queued runs to
+ * running as slots free, under `maxWorkflows`.
  *
  * Two promotion paths:
  *  1. **Event-driven**: `admitNext()` is called in `dispatchWorkflow`'s
@@ -16,15 +16,14 @@
  * serialized, so two overlapping callers cannot both observe a free slot and
  * both fill it. The CAS alone protects rows, not the CAP — see `admitNext`.
  *
- * Admission reuses `resumeSimpleRun` (from resume.ts): a queued run's stored
- * `context` is identical in shape to what resumeSimpleRun reconstructs from,
- * and the ledger's `shouldRunPhase` will run all phases (none have run yet).
- * This avoids duplicating dispatch plumbing and naturally bypasses the cap
- * (resumes enter `runWorkflow` directly, not the fresh-run gate).
+ * An admitted row is handed to the durable engine's branch (`durable.dispatch`:
+ * start its engine run, or deliver the wake it is owed). A row with no engine
+ * predates the durable engine and nothing can run it: `retireYamlRuns` fails
+ * those at boot, and one admitted anyway is failed here.
  *
- * **The enqueue ack is transient (issue #244).** `simple.ts` posts "…is queued,
- * it'll start automatically when a slot frees" and stashes where it landed (a
- * GitHub or Jira comment) in `scratch.queuedAck`. Whichever way the run leaves the queue, this
+ * **The enqueue ack is transient (issue #244).** A queued dispatch may post
+ * "…is queued, it'll start automatically when a slot frees" and stash where it
+ * landed (a GitHub or Jira comment) in `scratch.queuedAck`. Whichever way the run leaves the queue, this
  * controller resolves that comment rather than leaving a stale promise behind:
  * admitted → `retractQueuedAck` deletes it; TTL-expired → `postExpiryAck`
  * rewrites it in place to the drop notice.
@@ -33,8 +32,10 @@
 import { makeOpSerializer } from "../state/client.js";
 import type { StateDb } from "../state/db.js";
 import type { WorkflowRun } from "../state/workflow-run-store.js";
-import { resumeSimpleRun, resumeTransports, type ResumeOptions } from "./resume.js";
 import { noticeActions, readStoredNotice, type StoredNotice } from "../notify/stored-notice.js";
+import { transportFor, type TransportDeps } from "../notify/transport-for.js";
+import { durableRunSubject } from "./durable/notify.js";
+import { PREDATES_DURABLE_ERROR } from "./durable/retire-yaml-runs.js";
 import { logger } from "../logging/logger.js";
 export { nextNotBefore } from "./usage-wait.js";
 
@@ -47,9 +48,15 @@ const log = logger("admission");
  */
 export const K8S_SANITY_FUSE = 1000;
 
+/**
+ * What admission posts with: the expiry notice and the queued ack's edit or
+ * removal. Every message goes out on the resume rules with no feedback anchor.
+ */
+export type AdmissionTransports = Omit<TransportDeps, "db" | "feedbackEnabled">;
+
 export interface AdmissionDeps {
   db: StateDb;
-  resumeOpts: ResumeOptions;
+  transports: AdmissionTransports;
   maxWorkflows: number;
   maxQueueWaitMs: number;
   /** How often the background sweep runs. Defaults to 15 000 ms. */
@@ -62,9 +69,8 @@ export interface AdmissionDeps {
   backpressureMode?: boolean;
   /**
    * The durable engine's branch (#435): an admitted `engine: 'durable'` row is
-   * handed here (start its engine run, or deliver the wake it is owed) instead
-   * of being resumed through the YAML runner. Wired at the cut-over, together
-   * with `registerRunEngine("durable")`.
+   * handed here (start its engine run, or deliver the wake it is owed). Wired
+   * together with `registerRunEngine("durable")`.
    */
   durable?: {
     engine: string;
@@ -86,7 +92,7 @@ export interface AdmissionController {
 }
 
 export function createAdmissionController(deps: AdmissionDeps): AdmissionController {
-  const { db, resumeOpts, maxWorkflows, maxQueueWaitMs } = deps;
+  const { db, transports, maxWorkflows, maxQueueWaitMs } = deps;
   const backpressureMode = deps.backpressureMode ?? false;
   const cap = backpressureMode ? K8S_SANITY_FUSE : maxWorkflows;
   const sweepIntervalMs = deps.sweepIntervalMs ?? 15_000;
@@ -139,10 +145,10 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
         // The enqueue ack ("it'll start automatically when a slot frees") has
         // now been honoured, so retract it before the run posts anything of its
         // own (issue #244). Fire-and-forget: a failed retract is cosmetic.
-        retractQueuedAck(admitted, resumeOpts).catch((err: unknown) => {
+        retractQueuedAck(admitted, transports).catch((err: unknown) => {
           log.warn("Failed to retract queued ack", { runId: admitted.id, err });
         });
-        dispatchAdmitted(admitted, resumeOpts, deps.durable);
+        dispatchAdmitted(db, admitted, deps.durable);
       }
       // Backpressure mode: promote ONE probe per invocation. In app-count mode,
       // keep filling up to `cap` (the old behavior).
@@ -151,7 +157,7 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
   }
 
   async function sweep(): Promise<void> {
-    await expireStaleRuns(db, maxQueueWaitMs, resumeOpts);
+    await expireStaleRuns(db, maxQueueWaitMs, transports);
     if (deps.durable?.sweep) {
       await deps.durable.sweep().catch((err: unknown) => log.error("durable sweep failed", { err }));
     }
@@ -177,30 +183,33 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
   return { admitNext, sweep, start, stop };
 }
 
-/** Fire-and-forget: resume a newly admitted run. */
-function dispatchAdmitted(run: WorkflowRun, resumeOpts: ResumeOptions, durable?: AdmissionDeps["durable"]): void {
-  if (run.engine != null) {
-    if (durable && run.engine === durable.engine) {
-      durable.dispatch(run).catch((err: unknown) => {
-        log.error("durable dispatch failed", { runId: run.id, err });
-      });
-    } else {
-      // Unreachable while ownership and dispatch are registered together; a
-      // YAML resume of a durable row would run it as the wrong engine.
-      log.error("admitted a run whose engine has no dispatch; leaving it", { runId: run.id, engine: run.engine });
-    }
+/** Fire-and-forget: hand a newly admitted run to its engine. */
+function dispatchAdmitted(db: StateDb, run: WorkflowRun, durable?: AdmissionDeps["durable"]): void {
+  if (run.engine == null) {
+    // A run the retired YAML engine started (`retireYamlRuns` fails these at
+    // boot, so this is a row re-queued since). Nothing can run it: fail it
+    // rather than hold a slot forever.
+    log.warn("admitted a run that predates the durable engine; failing it", { runId: run.id, workflow: run.workflowName });
+    db.runs.finishRun(run.id, "failed", { error: PREDATES_DURABLE_ERROR }).catch((err: unknown) => {
+      log.error("could not fail a run that predates the durable engine", { runId: run.id, err });
+    });
     return;
   }
-  resumeSimpleRun(run, resumeOpts).catch((err: unknown) => {
-    log.error("resumeSimpleRun failed", { runId: run.id, err });
-  });
+  if (durable && run.engine === durable.engine) {
+    durable.dispatch(run).catch((err: unknown) => {
+      log.error("durable dispatch failed", { runId: run.id, err });
+    });
+  } else {
+    // Unreachable while ownership and dispatch are registered together.
+    log.error("admitted a run whose engine has no dispatch; leaving it", { runId: run.id, engine: run.engine });
+  }
 }
 
 /** Expire queued runs that have waited longer than maxQueueWaitMs. */
 async function expireStaleRuns(
   db: StateDb,
   maxQueueWaitMs: number,
-  resumeOpts: ResumeOptions,
+  transports: AdmissionTransports,
 ): Promise<void> {
   const queued = await db.runs.listQueued();
   const now = Date.now();
@@ -221,7 +230,7 @@ async function expireStaleRuns(
       const reason = "dropped from queue after waiting too long";
       const changed = await db.runs.expireQueued(run.id, reason);
       if (changed === 1) {
-        postExpiryAck(run, reason, resumeOpts).catch((err: unknown) => {
+        postExpiryAck(db, run, reason, transports).catch((err: unknown) => {
           log.warn("Failed to post expiry ack", { runId: run.id, err });
         });
       }
@@ -230,7 +239,7 @@ async function expireStaleRuns(
 }
 
 /**
- * Where the enqueue ack landed (a GitHub or Jira comment), as `simple.ts`
+ * Where the enqueue ack landed (a GitHub or Jira comment), as dispatch
  * stashes it, so a later transition can retract or rewrite it (issue #244).
  * Absent for Slack-originated runs and for any run whose ack failed to post.
  */
@@ -239,8 +248,8 @@ function queuedNotice(run: WorkflowRun): StoredNotice | undefined {
 }
 
 /** The queued notice's edit/remove, through the client for the surface it's on. */
-function queuedNoticeActions(notice: StoredNotice, run: WorkflowRun, resumeOpts: ResumeOptions) {
-  return noticeActions(notice, run, { github: resumeOpts.github, jiraClient: resumeOpts.jiraClient });
+function queuedNoticeActions(notice: StoredNotice, run: WorkflowRun, transports: AdmissionTransports) {
+  return noticeActions(notice, run, { github: transports.github, jiraClient: transports.jiraClient });
 }
 
 /**
@@ -256,10 +265,10 @@ function queuedNoticeActions(notice: StoredNotice, run: WorkflowRun, resumeOpts:
  *
  * Never throws — a failed retract is cosmetic, and the run is already running.
  */
-async function retractQueuedAck(run: WorkflowRun, resumeOpts: ResumeOptions): Promise<void> {
+async function retractQueuedAck(run: WorkflowRun, transports: AdmissionTransports): Promise<void> {
   const notice = queuedNotice(run);
   if (!notice) return;
-  await queuedNoticeActions(notice, run, resumeOpts)?.remove();
+  await queuedNoticeActions(notice, run, transports)?.remove();
 }
 
 /**
@@ -280,9 +289,10 @@ async function retractQueuedAck(run: WorkflowRun, resumeOpts: ResumeOptions): Pr
  * anti-noise property holds.
  */
 async function postExpiryAck(
+  db: StateDb,
   run: WorkflowRun,
   reason: string,
-  resumeOpts: ResumeOptions,
+  transports: AdmissionTransports,
 ): Promise<void> {
   const msg = `Workflow \`${run.workflowName}\` was ${reason}.`;
 
@@ -292,7 +302,7 @@ async function postExpiryAck(
   const notice = queuedNotice(run);
   if (notice) {
     try {
-      await queuedNoticeActions(notice, run, resumeOpts)?.edit(msg);
+      await queuedNoticeActions(notice, run, transports)?.edit(msg);
     } catch (err: unknown) {
       log.warn("Failed to rewrite the queued notice", { runId: run.id, notice, err });
     }
@@ -302,7 +312,12 @@ async function postExpiryAck(
   // the trigger, so a slack: run whose thread wasn't stored adds nothing, even
   // where its plain messages fell back to a GitHub issue.
   if (run.triggerId.startsWith("slack:")) {
-    const poster = resumeTransports(run, resumeOpts, log).plain;
+    const poster = transportFor(
+      durableRunSubject(run),
+      { ...transports, db, feedbackEnabled: false },
+      { workflowName: run.workflowName, runId: () => run.id, log },
+      "resume",
+    ).plain;
     if (poster?.slack) await poster.post(msg);
   }
 }

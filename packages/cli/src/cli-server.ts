@@ -1297,7 +1297,7 @@ export async function serverStatus(opts: ServerOpts): Promise<{
     console.log(chalk.yellow(`\nUpdate available — run: ${chalk.cyan("lastlight server update")}`));
   }
 
-  // Forked/overridden assets the overlay supplies (workflows, prompts, skills,
+  // Forked/overridden assets the overlay supplies (crons, prompts, skills,
   // agent-context). Shared with the dashboard's Config → Overrides pane.
   // Built-in workflows/skills/agent-context moved to apps/server/ (F5 split).
   const overrides = enumerateOverlayAssets({ coreRoot: serverDir(home), overlayRoot: path.join(home, "instance") });
@@ -1306,7 +1306,7 @@ export async function serverStatus(opts: ServerOpts): Promise<{
   if (overrides.length === 0) {
     console.log(chalk.dim("  none — the overlay forks no built-in assets"));
   } else {
-    const order: OverlayAsset["type"][] = ["workflow", "cron", "prompt", "skill", "agent-context"];
+    const order: OverlayAsset["type"][] = ["cron", "prompt", "skill", "agent-context"];
     for (const type of order) {
       for (const a of overrides.filter((o) => o.type === type)) {
         const tag = a.shadowsDefault ? chalk.yellow("shadows default") : chalk.green("added");

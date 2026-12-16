@@ -5,37 +5,16 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-vi.mock("#src/workflows/resume.js", () => ({
-  resumeSimpleRun: vi.fn(async () => {}),
-  parseTriggerId: vi.fn(() => null),
-  parseSlackTriggerId: vi.fn(() => null),
-}));
-vi.mock("#src/workflows/runner.js", () => ({
-  runWorkflow: vi.fn(async () => ({ success: true, phases: [] })),
-}));
-
 import { createAdmissionController, nextNotBefore } from "#src/workflows/admission.js";
 import type { StateDb } from "#src/state/db.js";
-import type { ResumeOptions } from "#src/workflows/resume.js";
 import { makeTestDb } from "../helpers/state-db.js";
 
 const HOUR = 3_600_000;
 
-function resumeOpts(db: StateDb): ResumeOptions {
+function admissionDeps() {
   return {
-    db,
-    github: null,
-    config: {
-      model: "test",
-      maxTurns: 3,
-      stateDir: "/tmp",
-      sandboxDir: "/tmp",
-      sandboxDirs: undefined,
-      sessionsDir: "/tmp",
-      sandbox: "none" as const,
-      buildAssets: "repo" as const,
-      buildAssetsDir: "/tmp",
-    } as never,
+    transports: { github: null, slackConnector: null },
+    durable: { engine: "durable", dispatch: async () => {} },
   };
 }
 
@@ -47,6 +26,7 @@ async function waitingRun(db: StateDb, id: string, notBefore: string): Promise<v
     currentPhase: "architect",
     status: "running",
     startedAt: new Date().toISOString(),
+    engine: "durable",
   });
   expect(await db.runs.requeueRunning(id, { notBefore })).toBe(1);
 }
@@ -74,7 +54,7 @@ describe("admission with not_before", () => {
   });
 
   const ctrl = (maxQueueWaitMs = 1_800_000) =>
-    createAdmissionController({ db, resumeOpts: resumeOpts(db), maxWorkflows: 4, maxQueueWaitMs });
+    createAdmissionController({ db, ...admissionDeps(), maxWorkflows: 4, maxQueueWaitMs });
 
   it("does not promote a run before not_before, and promotes it after", async () => {
     await waitingRun(db, "run-w1", new Date(Date.now() + HOUR).toISOString());
@@ -96,6 +76,7 @@ describe("admission with not_before", () => {
       currentPhase: "architect",
       status: "queued",
       startedAt: new Date(Date.now() + 1000).toISOString(),
+      engine: "durable",
     });
     await ctrl().admitNext();
     expect((await db.runs.getRun("run-w2"))!.status).toBe("queued");
@@ -111,6 +92,7 @@ describe("admission with not_before", () => {
       currentPhase: "architect",
       status: "running",
       startedAt: new Date().toISOString(),
+      engine: "durable",
     });
     await db.runs.pauseForApproval(
       "run-a7",
@@ -138,7 +120,7 @@ describe("admission with not_before", () => {
     expect((await db.runs.getRun("run-w5"))!.status).toBe("queued");
 
     vi.setSystemTime(Date.now() + HOUR + 31 * 60_000); // past not_before + 30 min, and blocked from admit by cap 0
-    await createAdmissionController({ db, resumeOpts: resumeOpts(db), maxWorkflows: 0, maxQueueWaitMs: 1_800_000 }).sweep();
+    await createAdmissionController({ db, ...admissionDeps(), maxWorkflows: 0, maxQueueWaitMs: 1_800_000 }).sweep();
     expect((await db.runs.getRun("run-w5"))!.status).toBe("cancelled");
   });
 });

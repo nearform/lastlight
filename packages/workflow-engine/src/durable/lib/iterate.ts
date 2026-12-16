@@ -6,7 +6,7 @@
  * `reply`). Every round, retry, check and gate is its own named durable step,
  * so a resumed run re-enters the loop at the round it parked on.
  *
- * Names are the YAML engine's ledger labels (`PhaseRef`), so a durable run's
+ * Names are the ledger labels the retired YAML engine wrote, so a durable run's
  * executions, phase ledger and gate rows read the same as a YAML run's:
  * the round `<name>_iter_<i>`, its soft-failure retry `<name>_iter_<i>_retry`
  * (`_retry_<n>` from the second), the `untilBash` check `<name>_iter_<i>_check`

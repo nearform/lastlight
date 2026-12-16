@@ -1,8 +1,8 @@
 # lastlight-workflow-engine
 
 The published **`lastlight-workflow-engine`** package — the runtime-agnostic core
-of Last Light's workflow execution. It knows how to schedule and run a DAG of
-phases; it knows *nothing* about GitHub, sandboxes, Docker, or the database.
+of Last Light's workflow execution: the durable workflow kernel (`./durable`)
+plus the template engine and a few pure helpers. It knows *nothing* about GitHub, sandboxes, Docker, or the database.
 Those live behind **ports** the server implements.
 
 **Dependency invariant:** this is the base of the workspace graph. It depends only
@@ -16,58 +16,31 @@ depends on it.
 ## Seams (`src/`)
 
 ```
-core/
-  scheduler.ts       The one scheduler — every workflow is a DAG. Drives phase
-                     order, readiness, and loop iteration. Runs ONE ready node
-                     at a time, in declaration order; concurrency across nodes
-                     is parked (see the deterministic-pr-levers plan, §WP5).
-  dag.ts             DAG construction + topological readiness. `getReadyNodes`
-                     and `topoSort` are concurrency-correct and return every
-                     ready node — the scheduler is what takes `ready[0]`.
-  phase-executor.ts  Executes a single phase against the injected ports. Owns
-                     the generic kinds (context / agent / bash / script / the
-                     two loop shapes) and dispatches anything else through
-                     `EnginePorts.handlers` — the seam an app registers
-                     `post-review`, `fanout` and `survey-units` on (the schema
-                     validates their shape only), so the engine core needs no
-                     knowledge of GitHub or sandboxes to support them.
-  phase-ref.ts       THE authority for generated ledger labels — loop iterations
-                     (`_fix_`/`_recheck_`/`_iter_`) and fan-out branches
-                     (`_branch_<name>`, `_retry`, `_check`) — and for parsing
-                     them back. Anything that formats such a label by hand will
-                     drift from `parse()`.
-  loop-eval.ts       Loop condition evaluation (max_cycles, on_request_changes, …).
-  dynamic-branches.ts  A `type: fanout` whose branch list is a run-time manifest
-                     (`branches_from: { file, max }` + a `branch:` template).
+core/                The pieces of the retired YAML engine that outlive it (its
+                     scheduler, DAG, phase executor, schema, phase-ref and
+                     loop-eval went in #435 Phase 3, slice 4c).
+  command-policy.ts  The per-turn bash command policy schema + templated-mode
+                     resolver (issue #403).
+  dynamic-branches.ts  A fan-out whose branch list is a run-time manifest.
                      Pure: `parseBranchManifest` validates the JSON (`{ items }`,
-                     scalar values, strings restricted to `[A-Za-z0-9._/-]`
-                     because they render into `until_bash`), and
-                     `resolveDynamicBranches` renders `branch:` once per item
-                     with `{{item.*}}` in scope, re-checks each name against
-                     `branchNameError`, and truncates to `max`. The app
-                     handler does the file read; evals and tests call it directly.
-  fanout-branch.ts   The fan-out branch vocabulary (`FanoutBranch`, the
-                     `branch:` template, `branches_from:`, `branchNameError`),
-                     shared by schema.ts and dynamic-branches.ts.
+                     scalar values, strings restricted to `[A-Za-z0-9._/-]`),
+                     and `resolveDynamicBranches` renders the branch template
+                     once per item, re-checks each name against
+                     `branchNameError`, and truncates to `max`. pr-review's
+                     `site-review` reads it host-side; evals call it directly.
+  fanout-branch.ts   The fan-out branch vocabulary (`FanoutBranch`,
+                     `branchNameError`), used by dynamic-branches.ts.
   intents.ts         `RESERVED_CONTROL_INTENTS` + `intentToken()` — the intent
                      vocabulary the classifier, chat prompt and catalog check use.
   outcome.ts         `isTerminated` / `isSoftOutcome` — the outcome classifiers the
-                     durable context, `iterate` and phase-executor.ts share.
+                     durable context and `iterate` share.
   templates.ts       The `{{…}}` template engine used for prompts/models/variants.
                      `lookupContextKey` is the one dotted-path walk over a run
                      context; both `{{a.b}}` and the budget resolver below use it.
-  templated-number.ts  A phase budget that may be READ FROM THE RUN CONTEXT:
-                     `timeout_seconds` / `generic_loop.max_iterations` accept
-                     `{ from: <ctx path>, default: N }` as well as a plain
-                     integer. `default` is the workflow's packaged value and is
-                     used (with a warning) whenever `from` resolves to nothing
-                     usable — see the module header for why that beats a bare
-                     `"{{…}}"` string.
-  schema.ts          Zod schema for a workflow YAML definition — the parse contract.
-                     (Still re-exports the intents and fan-out-branch names above,
-                     which moved out so they outlive the YAML dialect.)
+  templated-number.ts  `resolveTemplatedNumber`: a budget that may be read from
+                     the run context (`{ from: <ctx path> }` or a plain integer).
   verdict.ts         Reviewer verdict parsing (APPROVE / REQUEST_CHANGES).
-  types.ts           Shared engine types.
+  types.ts           Shared engine types (`ExecutorConfig`, `TemplateContext`, …).
 ports/
   ports.ts           The port interfaces the engine depends on (agent execution,
                      persistence, clock, …). lastlight-core supplies concrete
@@ -77,8 +50,8 @@ test-support/
                      tests and consumers testing workflow behaviour.
 durable/             The `./durable` export: code-defined workflows over a durable
                      engine (#435; plan in docs/plans/durable-workflows/migration/,
-                     decisions 16–24 in its 00-engine-design.md). DORMANT until the
-                     cut-over — nothing in the YAML engine imports it.
+                     decisions 16–24 in its 00-engine-design.md). The only
+                     workflow engine since the Phase 3 cut-over.
   step.ts            The `DurableStep` port (run / waitForSignal / sleep) — the
                      only way workflow code reaches an engine. Step kinds, retry
                      policy, `renamedFrom`, the `StepEnv` abort signal, signal

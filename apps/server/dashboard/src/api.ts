@@ -223,7 +223,7 @@ export interface RepoEntry {
   hasRepoConfig: boolean;
 }
 
-export type OverlayAssetType = "workflow" | "cron" | "prompt" | "skill" | "agent-context";
+export type OverlayAssetType = "cron" | "prompt" | "skill" | "agent-context";
 
 export interface OverlayAsset {
   type: OverlayAssetType;

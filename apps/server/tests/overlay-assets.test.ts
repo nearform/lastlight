@@ -13,7 +13,6 @@ function makeTree(): { core: string; overlay: string } {
   mkdirSync(join(core, "crons"), { recursive: true });
   mkdirSync(join(core, "skills", "building"), { recursive: true });
   mkdirSync(join(core, "agent-context"), { recursive: true });
-  writeFileSync(join(core, "workflows", "build.yaml"), "kind: build\nname: build\n");
   writeFileSync(join(core, "crons", "cron-health.yaml"), "name: cron-health\nworkflow: repo-health\n");
   writeFileSync(join(core, "workflows", "prompts", "architect.md"), "# architect");
   writeFileSync(join(core, "skills", "building", "SKILL.md"), "# building");
@@ -39,10 +38,8 @@ describe("enumerateOverlayAssets", () => {
     mkdirSync(join(overlay, "skills", "building"), { recursive: true });
     mkdirSync(join(overlay, "skills", "custom"), { recursive: true });
     mkdirSync(join(overlay, "agent-context"), { recursive: true });
-    // Shadows the built-in build workflow.
+    // Workflow YAML is never listed: workflows are TS in core, and the file fails the boot.
     writeFileSync(join(overlay, "workflows", "build.yaml"), "kind: build\nname: build\n");
-    // A brand-new workflow.
-    writeFileSync(join(overlay, "workflows", "ship.yaml"), "kind: build\nname: ship\n");
     // Shadows a built-in cron (under crons/, keyed by name, not filename).
     mkdirSync(join(overlay, "crons"), { recursive: true });
     writeFileSync(join(overlay, "crons", "health.yaml"), "name: cron-health\nworkflow: repo-health\n");
@@ -60,8 +57,7 @@ describe("enumerateOverlayAssets", () => {
     const assets = enumerateOverlayAssets({ coreRoot: core, overlayRoot: overlay });
     const byKey = new Map(assets.map((a) => [`${a.type}:${a.name}`, a.shadowsDefault]));
 
-    expect(byKey.get("workflow:build")).toBe(true);
-    expect(byKey.get("workflow:ship")).toBe(false);
+    expect([...byKey.keys()].some((k) => k.startsWith("workflow:"))).toBe(false);
     expect(byKey.get("cron:cron-health")).toBe(true);
     expect(byKey.has("cron:cron-old")).toBe(false);
     expect(byKey.has("workflow:cron-old")).toBe(false);
@@ -70,14 +66,6 @@ describe("enumerateOverlayAssets", () => {
     expect(byKey.get("skill:custom")).toBe(false);
     expect(byKey.get("agent-context:soul.md")).toBe(true);
     expect(byKey.get("agent-context:extra.md")).toBe(false);
-  });
-
-  it("keys workflows by YAML name, not filename", () => {
-    mkdirSync(join(overlay, "workflows"), { recursive: true });
-    // Filename differs from the logical name.
-    writeFileSync(join(overlay, "workflows", "my-build.yaml"), "kind: build\nname: build\n");
-    const assets = enumerateOverlayAssets({ coreRoot: core, overlayRoot: overlay });
-    expect(assets).toContainEqual({ type: "workflow", name: "build", shadowsDefault: true });
   });
 
   it("treats everything as 'added' when there are no built-ins to compare", () => {

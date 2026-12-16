@@ -1,8 +1,8 @@
 /**
  * Execution-outcome classifiers — whether a failed agent result was a manual
  * termination, and whether it was *soft* (recoverable) or *hard*. Pure, and
- * shared by the durable step context / `iterate` and the (legacy) YAML phase
- * executor, so their recovery logic keys off one definition.
+ * shared by the durable step context and `iterate`, so their recovery logic
+ * keys off one definition.
  */
 import type { ExecutionResult } from "./types.js";
 

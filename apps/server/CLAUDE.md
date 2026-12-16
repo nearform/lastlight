@@ -296,8 +296,8 @@ src/
                         point (so a cron/comment/Slack/CLI review gets one
                         too), persisted on `scratch.reviewCheck`, and
                         COMPLETED FROM THE RUN'S TERMINAL TRANSITION via the
-                        run store's TerminalRunObserver — so simple.ts,
-                        resume.ts, the queued-run TTL expiry and the admin
+                        run store's TerminalRunObserver — so a durable run's
+                        finish, the queued-run TTL expiry and the admin
                         cancel all resolve it for free. It used to be
                         completed inside a `.then()` on an in-memory promise
                         and stranded `in_progress` on every deploy.
@@ -340,13 +340,12 @@ src/
                         bin that `lastlight jira webhook sync|status` runs in
                         the agent container, as `server db` runs
                         `lastlight-state`).
-  workflows/            See src/workflows/CLAUDE.md for the full runner
-                        story. Loads YAML definitions and executes them as
-                        a DAG (a workflow declaring no `depends_on` gets a
-                        synthesized chain), manages resume, approval gates,
-                        loop iterations. The scheduler runs ONE node at a
-                        time; the only concurrency is inside a `type:
-                        fanout` node.
+  workflows/            See src/workflows/CLAUDE.md. Dispatch-time policy
+                        (catalog, target-policy, pr-scope, run-setup,
+                        run-approval, fix-policy), admission + boot requeue,
+                        and the durable runtime below. The YAML runner
+                        (simple/runner/resume/phase-executor/dag) was
+                        deleted in #435 Phase 3, slice 4c.
     durable/engine/     The durable-workflow engine adapter (#435; the only
                         engine since the Phase 3 cut-over): `OpenWorkflowEngine` runs
                         OpenWorkflow over StateDb's client and its `ow_*`
@@ -379,15 +378,11 @@ src/
                         on every boot; startServer's wiring:
                         dispatch's durable branch, admission, the
                         approval responders, worker start/stop).
-    handlers/           App-registered phase types, injected on
-                        `EnginePorts.handlers` so the runtime-agnostic
-                        engine needs no knowledge of GitHub or sandboxes:
-                        `post-review.ts` (in-process review submission),
-                        `fanout.ts` (N concurrent agent sessions in ONE
-                        provisioned workspace) and `survey-units.ts` (the
-                        per-unit review survey — one bounded model call per
-                        unit from the harness, no sandbox; the survey of
-                        the `review.analysis` evidence pipeline).
+    handlers/           What durable pr-review's app effects run:
+                        `post-review.ts` (`reviewPoster`: in-process review
+                        submission), `survey-units.ts` (`surveyUnitsBody`:
+                        one bounded model call per unit, no sandbox) and
+                        `fanout.ts` (site-review lane helpers).
                         NOT to be confused with
                         `src/cron/fanout.ts`, which fans a cron out over
                         repos.
@@ -611,12 +606,12 @@ src/
                         hardcode the same strings and
                         tests/cron/label-vocab.test.ts pins them together.
 
-workflows/              YAML workflow definitions consumed by the loader.
-                        build.yaml, pr-fix.yaml, pr-review.yaml,
-                        issue-triage.yaml, issue-comment.yaml,
-                        repo-health.yaml, crons/*.yaml.
-workflows/prompts/      Prompt templates referenced from phases via
-                        `prompt: prompts/architect.md` etc. Rendered with
+workflows/              Assets only: prompts/ and scripts/. No workflow YAML
+                        (workflows are durable TS in
+                        src/workflows/durable/workflows/; an overlay's
+                        workflows/*.yaml fails the boot). Crons are crons/.
+workflows/prompts/      Prompt templates the durable ports name
+                        (`prompts/architect.md` etc.). Rendered with
                         the template engine in src/workflows/templates.ts.
 workflows/scripts/      Shell scripts the durable ports run by logical name
                         (`ctx.bash(name, { script: "build/guardrails-gate.sh",

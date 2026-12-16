@@ -131,7 +131,7 @@ function start(opts: {
     engine: { leaseDurationMs: 2_000, cancelPollMs: 50 },
   });
   boots.push(boot);
-  const admission = createAdmissionController({ db, resumeOpts: {} as never, maxWorkflows: 2, maxQueueWaitMs: 3_600_000, durable: boot.admission });
+  const admission = createAdmissionController({ db, transports: {} as never, maxWorkflows: 2, maxQueueWaitMs: 3_600_000, durable: boot.admission });
   boot.setAdmitNext(() => admission.admitNext());
   return { boot, admission };
 }

@@ -7,7 +7,7 @@
  * flow: on replay each completed review/fix step returns its recorded result,
  * so the loop walks back to exactly where it parked.
  *
- * Step names are the YAML ledger labels (`PhaseRef`), so the executions rows
+ * Step names are the labels the retired YAML engine wrote, so the executions rows
  * and the phase history match a YAML run's: `<name>`, `<name>_fix_<n>`,
  * `<name>_recheck_<n>`; the gate `approval:<gate>:<n>`; notifications under
  * `notify:<name>:…`.

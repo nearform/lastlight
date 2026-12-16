@@ -43,7 +43,7 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 const { getJobs } = await import("#src/cron/jobs.js");
-const { CronWorkflowSchema } = await import("lastlight-workflow-engine");
+const { CronSchema: CronWorkflowSchema } = await import("lastlight-shared");
 const { makeTestDb } = await import("../helpers/state-db.js");
 // Hoisted 2026-08-22, with the three above, because they were NOT: imported
 // inside the first test body, the module-graph load was billed to that test's
@@ -65,7 +65,7 @@ beforeEach(() => {
   warnSpy.mockReset();
 });
 
-describe("CronWorkflowSchema — exactly one of workflow/handler", () => {
+describe("CronSchema — exactly one of workflow/handler", () => {
   const base = { kind: "cron" as const, name: "x", schedule: "0 9 * * 1" };
 
   it("accepts a workflow cron", () => {

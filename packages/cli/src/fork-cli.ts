@@ -17,20 +17,20 @@
  * Targets are explicit: a bare name is a workflow, agent-context is forked only
  * via the literal `agent-context` target — never guessed from a filename.
  *
- * Importing `./workflows/loader.js` + `./workflows/schema.js` is safe here:
- * both are pure (fs + yaml); their only `../config.js` import is type-only and
- * erased at runtime, so no harness/DB is pulled into the CLI.
+ * Which prompts and skills a workflow uses comes from `lastlight-shared`'s
+ * static manifest (`BUILT_IN_WORKFLOW_ASSETS`): the workflows themselves are
+ * TypeScript in `lastlight-core`, which the CLI may never import. Core's tests
+ * pin the manifest against the registered definitions.
  */
 import fs from "node:fs";
 import path from "node:path";
 import chalk from "chalk";
 import {
+  builtInWorkflowAssets,
+  builtInWorkflowNames,
   configureWorkflowAssets,
-  getWorkflow,
-  listAgentWorkflows,
   resolveSkillPaths,
 } from "lastlight-shared";
-import { phaseSkillNames } from "lastlight-workflow-engine";
 import { resolveServerHome } from "./cli-config.js";
 import { enumerateOverlayAssets } from "lastlight-shared";
 
@@ -169,26 +169,15 @@ export function copyDir(src: string, destAbs: string, rel: string, force: boolea
 // ── fork actions ───────────────────────────────────────────────────────────
 
 /**
- * The assets one workflow travels with: the prompt templates its phases
- * reference and the skills they declare (templated `{{…}}` refs are skipped —
- * they resolve per-run, not per-fork).
+ * The assets one workflow travels with: the prompt templates and skills it
+ * uses (`BUILT_IN_WORKFLOW_ASSETS`). Throws for an unknown name.
  *
  * Shared with `repo-cli.ts`, which forks the same prompts + skills into a
- * repo's `.lastlight/` but deliberately NOT the YAML.
+ * repo's `.lastlight/`.
  */
 export function workflowAssetRefs(name: string): { prompts: string[]; skills: string[] } {
-  const def = getWorkflow(name); // throws if unknown — caller lists + exits
-  const prompts = new Set<string>();
-  const skillNames = new Set<string>();
-  for (const phase of def.phases) {
-    for (const ref of [phase.prompt, phase.loop?.on_request_changes.fix_prompt, phase.loop?.on_request_changes.re_review_prompt]) {
-      if (typeof ref === "string" && ref.length > 0 && !ref.includes("{{")) prompts.add(ref);
-    }
-    for (const s of phaseSkillNames(phase)) {
-      if (!s.includes("{{")) skillNames.add(s);
-    }
-  }
-  return { prompts: [...prompts].sort(), skills: [...skillNames].sort() };
+  const refs = builtInWorkflowAssets(name);
+  return { prompts: [...refs.prompts].sort(), skills: [...refs.skills].sort() };
 }
 
 /**
@@ -236,8 +225,8 @@ function forkAll(t: ForkTarget, force: boolean): CopyResult[] {
     // Prefer the most informative action: a real write beats a later skip.
     if (!prev || (prev.action === "skipped" && r.action !== "skipped")) byRel.set(r.rel, r);
   };
-  for (const def of [...listAgentWorkflows()].sort((a, b) => a.name.localeCompare(b.name))) {
-    for (const r of forkWorkflow(t, def.name, force)) add(r);
+  for (const name of builtInWorkflowNames()) {
+    for (const r of forkWorkflow(t, name, force)) add(r);
   }
   for (const r of forkAgentContext(t, builtinAgentContext(t.coreRoot), force)) add(r);
   for (const r of forkClassifier(t, force)) add(r);
@@ -315,9 +304,7 @@ function listForkable(t: ForkTarget): void {
   const mark = (key: string): string => (forked.has(key) ? chalk.green(" (forked)") : "");
 
   console.log(chalk.bold("Forkable workflows") + chalk.dim(`  (prompts + skills)  →  ${t.instanceDir}\n`));
-  for (const def of [...listAgentWorkflows()].sort((a, b) => a.name.localeCompare(b.name))) {
-    console.log(`  ${def.name}${mark(`workflow:${def.name}`)}`);
-  }
+  for (const name of builtInWorkflowNames()) console.log(`  ${name}`);
   const context = builtinAgentContext(t.coreRoot);
   if (context.length) {
     console.log(chalk.bold("\nForkable agent-context") + chalk.dim("  (lastlight fork agent-context)\n"));
@@ -395,10 +382,8 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
   }
 
   // Otherwise treat it as a workflow name.
-  try {
-    getWorkflow(target);
-  } catch {
-    const names = listAgentWorkflows().map((d) => d.name).sort();
+  const names = builtInWorkflowNames();
+  if (!names.includes(target)) {
     console.error(
       chalk.red(`Unknown fork target: ${target}`) +
         chalk.dim(`\n  Workflows: ${names.join(", ")}`) +

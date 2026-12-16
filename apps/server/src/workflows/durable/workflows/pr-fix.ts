@@ -66,7 +66,7 @@ export const definition = defineWorkflow({
     prFixShaped: true,
     enrichIssueThread: true,
   },
-  // The YAML's phase labels (`stepsFromPhases`).
+  // The retired YAML's phase labels.
   checklist: {
     steps: [
       { key: "diagnose", label: "Diagnose the failure" },

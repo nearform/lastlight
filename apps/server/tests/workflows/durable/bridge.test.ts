@@ -142,7 +142,7 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     bridge = new DurableBridge(db, runtime, { blobs });
     admission = createAdmissionController({
       db,
-      resumeOpts: {} as never,
+      transports: {} as never,
       maxWorkflows: 2,
       maxQueueWaitMs: 3_600_000,
       durable: { engine: DURABLE_ENGINE, dispatch: (run) => bridge.dispatch(run) },
@@ -570,7 +570,7 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     });
     const bootAdmission = createAdmissionController({
       db,
-      resumeOpts: {} as never,
+      transports: {} as never,
       maxWorkflows: 2,
       maxQueueWaitMs: 3_600_000,
       durable: boot.admission,

@@ -3,7 +3,7 @@
  *
  * The YAML (`workflows/demo.yaml`) has two phases:
  * - `phase_0`, `type: context`: a dashboard marker with no agent call. It has
- *   no durable step, and no checklist row (`stepsFromPhases` drops context
+ *   no durable step, and no checklist row (the YAML checklist dropped context
  *   phases), so the checklist is the one `demo` step.
  * - `demo`: `prompts/demo.md` on the `demo`, `browser-qa` and `building`
  *   skills, in the browser-QA image, `requires_sandbox: docker`. Its output
@@ -86,7 +86,7 @@ export const definition = defineWorkflow({
     "Record a short demo VIDEO of a PR or feature and post it. Drives the repo's web UI in a real headless browser, screen-records the session, and composites a titled, size-capped mp4 with ffmpeg. Never modifies code. The demo phase needs the docker backend and the browser-QA image; anywhere else it is SKIPPED and the run completes without a video rather than failing. Delivery is one in-place status comment whose footer becomes the report.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true, prepopulatePrHeadRef: true },
-  // The YAML's phase labels, context phases dropped (`stepsFromPhases`).
+  // The retired YAML's phase labels, its context phases dropped.
   checklist: { steps: [{ key: "demo", label: "Demo" }] },
   // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
   classification: {

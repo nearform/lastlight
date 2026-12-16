@@ -1,30 +1,29 @@
 /**
  * The fan-out branch vocabulary — a branch, a dynamic `branch:` template, the
- * `branches_from:` manifest pointer, and the branch-name rule. Shared by the
- * YAML phase schema and `dynamic-branches.ts` (which the durable pr-review
- * workflow uses), so it lives apart from the schema module.
+ * `branches_from:` manifest pointer, and the branch-name rule, as
+ * `dynamic-branches.ts` (which the durable pr-review workflow uses) reads them.
  */
 import { z } from "zod";
 import { TemplatedNumberSchema } from "./templated-number.js";
 import { CommandPolicySchema } from "./command-policy.js";
 
 /**
- * One branch of a `type: fanout` phase — a single agent session run
- * CONCURRENTLY with its siblings inside the phase's one provisioned workspace.
+ * One branch of a fan-out — a single agent session run CONCURRENTLY with its
+ * siblings inside the phase's one provisioned workspace.
  *
  * `name` is deliberately restricted to `[A-Za-z0-9-]` (no underscores). Every
  * branch gets its own `executions` row keyed `<phase>_branch_<name>`, plus
- * `_retry` / `_check` variants, and {@link PhaseRef.parse} has to split those
+ * `_retry` / `_check` variants, and a reader of those labels has to split them
  * back apart against a BASE phase name that may itself contain underscores
  * (`survey_contract`). Forbidding `_` in the branch half is what makes the split
  * unambiguous rather than heuristic.
  */
 /** Why `name` is not a valid fan-out branch name, or `undefined` if it is.
- * Shared by the schema (static branches) and {@link resolveDynamicBranches}
- * (names rendered from a runtime manifest), so both refuse the same names. */
+ * Checked by {@link resolveDynamicBranches} on every name rendered from a
+ * runtime manifest. */
 export function branchNameError(name: string): string | undefined {
   if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(name)) {
-    return "a fanout branch name must be alphanumeric with hyphens (no underscores — see PhaseRef)";
+    return "a fanout branch name must be alphanumeric with hyphens (no underscores: they split the `<phase>_branch_<name>` ledger label)";
   }
   if (/-(retry|check|regate)$/.test(name)) {
     return "a fanout branch name may not end in `-retry`, `-check` or `-regate` (reserved ledger suffixes)";

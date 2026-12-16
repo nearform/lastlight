@@ -18,7 +18,7 @@ export function pretty(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
-const TYPE_ORDER: OverlayAsset["type"][] = ["workflow", "cron", "prompt", "skill", "agent-context"];
+const TYPE_ORDER: OverlayAsset["type"][] = ["cron", "prompt", "skill", "agent-context"];
 
 function OverridesPane({ data }: { data: OverridesBundle | null }) {
   if (!data) return <div className="text-sm text-muted">Loading overrides…</div>;

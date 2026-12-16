@@ -35,7 +35,10 @@ setup.ts          First-run setup wizard (client | server). Its provider picker
                   into the overlay config.yaml (routing, safe to commit) while
                   the key still goes to secrets/.env, and validates the URL with
                   the same shared function the server applies at boot.
-fork-cli.ts       `lastlight fork` — copy built-in assets into the overlay.
+fork-cli.ts       `lastlight fork` — copy built-in assets into the overlay. Which
+                  prompts and skills a workflow uses comes from the static
+                  `BUILT_IN_WORKFLOW_ASSETS` manifest in lastlight-shared (pinned
+                  against the durable ports by a core test), never from YAML.
 pr-cli.ts         `lastlight pr retry` — the admin-API client for the PR retry surface.
 repo-cli.ts       `lastlight repo` — a managed repo's own `.lastlight/` config layer
                   (fork prompts/skills into it, validate it offline, show the server's
@@ -242,9 +245,9 @@ an overlay/checkout; else the server home.
 
 ```bash
 lastlight fork                         # list forkable workflows + agent-context (marks forked)
-lastlight fork <workflow>              # every prompt + skill its phases reference — never its
-                                        # YAML (no server or eval harness runs overlay workflow
-                                        # YAML: workflows are durable TS in the image)
+lastlight fork <workflow>              # every prompt + skill the workflow uses (the shared
+                                        # manifest) — there is no YAML to fork: workflows are
+                                        # durable TS in the image
 lastlight fork agent-context [file]    # all agent-context/*.md (soul/rules/security), or one file
 lastlight fork classifier              # the base intent-classifier prompts (classifier.md +
                                         # classify-adds-info.md) [--home dir] [--force]

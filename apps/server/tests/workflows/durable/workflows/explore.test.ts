@@ -9,11 +9,8 @@ import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { getWorkflow } from "#src/workflows/loader.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 import {
-  configLayer,
   definition,
   GATE_MESSAGE,
   MAX_ROUNDS,
@@ -272,53 +269,4 @@ describe("explore port: config and parity", () => {
     });
   });
 
-  it("matches workflows/explore.yaml: phases, loop, messages, checklist, policy and routing", () => {
-    const yaml = getWorkflow("explore");
-    expect(yaml.phases.map((p) => [p.name, p.type ?? "agent"])).toEqual([
-      ["phase_0", "context"],
-      ["read_context", "agent"],
-      ["socratic", "agent"],
-      ["synthesize", "agent"],
-      ["publish", "agent"],
-    ]);
-    expect(yaml.phases.some((p) => p.depends_on?.length || p.trigger_rule)).toBe(false);
-    expect(yaml.status_checklist).toBe(true);
-    const [, read, ask, synth, publish] = yaml.phases;
-    expect([read!.prompt, ask!.prompt, synth!.prompt, publish!.prompt]).toEqual(PROMPTS);
-    expect([read, ask, synth, publish].map((p) => [p!.unrestricted_egress ?? false, p!.web_search ?? false])).toEqual([
-      [true, true],
-      [true, true],
-      [true, true],
-      [false, false],
-    ]);
-    expect([read!.output_var, ask!.output_var, synth!.output_var, publish!.output_var]).toEqual(["baseline", undefined, "spec", "publishResult"]);
-    for (const p of yaml.phases) expect(p.skills ?? []).toEqual([]);
-    expect(publish!.on_success).toEqual({ set_phase: "complete" });
-    expect(yaml.final_message).toBeUndefined();
-    const loop = ask!.generic_loop!;
-    expect(loop).toEqual({
-      max_iterations: MAX_ROUNDS,
-      until: "output.contains('READY')",
-      interactive: true,
-      gate_kind: "reply",
-      scratch_key: "socratic",
-      on_soft_failure: { retries: 1, then: "complete" },
-      gate_message: GATE_MESSAGE,
-      // The port passes no `previousOutput`; the prompts never read it.
-      fresh_context: false,
-    });
-    expect(ask!.messages).toBeUndefined();
-    expectYamlParity("explore", {
-      definition,
-      configLayer,
-      models: [
-        { phase: "read_context", model: "model", variant: "variant" },
-        { phase: "socratic", model: "askModel", variant: "askVariant" },
-        { phase: "synthesize", model: "synthModel", variant: "synthVariant" },
-        { phase: "publish", model: "publishModel", variant: "publishVariant" },
-      ],
-      messages: { read_context: READ_MESSAGES, synthesize: SYNTH_MESSAGES, publish: PUBLISH_MESSAGES },
-      loops: { socratic: MAX_ROUNDS },
-    });
-  });
 });
