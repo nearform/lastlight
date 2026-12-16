@@ -48,7 +48,8 @@ keep the best under a blind held-out gate) follows *Self-Harness*
 
 ```bash
 npm install            # installs lastlight (core) + agentic-pi
-npm run build          # build:harness (tsc → dist/, bin: dist/run.js) + build:dashboard (Vite → dashboard/dist)
+npm run build          # build:harness only (tsc → dist/, bin: dist/run.js)
+npm run build:all      # build:harness + build:dashboard (Vite → dashboard/dist)
 npm test               # vitest — the AI-free mechanism.test.ts only
 npm run typecheck      # tsc --noEmit (harness) + dashboard tsc --noEmit
 npm run dev:dashboard  # Vite HMR for the SPA; proxies /api + /data to a running `serve` (port 4319)
@@ -83,10 +84,12 @@ lastlight-evals serve [--port N]       # dashboard over ./eval-results
   which type.
 
 The dashboard is a separate Vite app under `dashboard/` (its own `package.json`).
-`npm run build` builds it and `dashboard/dist` ships in the package, so an
-installed CLI serves the SPA with no Vite at runtime. `npm install` at the repo
-root does NOT install the dashboard's deps — `npm run build` (→ `build:dashboard`)
-runs `npm --prefix dashboard install` for you.
+`npm run build:all` builds it and `dashboard/dist` ships in the package, so an
+installed CLI serves the SPA with no Vite at runtime. Under turbo (CI, publish)
+the dashboard is its own `build` task and `lastlight-evals#build` depends on it
+(`turbo.json`): `build` here is the harness only, because when it also ran the
+dashboard's Vite build, turbo ran that build twice at once and CI failed with
+"Found another Vite build process for this project".
 
 Needs a provider key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `FIREWORKS_API_KEY`
 / `OPENROUTER_API_KEY`) in env or a cwd `.env`. Each run lands in its OWN folder
@@ -117,7 +120,7 @@ shipped CLI; the published surface and its skill docs should ship together.
 
 ```bash
 # 0. On main, clean tree, in sync with origin. Gate locally:
-npm run typecheck && npm test && npm run build
+npm run typecheck && npm test && npm run build:all
 
 # 1. Bump version in package.json + package-lock.json (no git tag/commit yet).
 #    patch = refactor/fix, minor = new user-facing capability, major = break.

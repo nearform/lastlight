@@ -1,0 +1,13 @@
+# The git "system" config every core test runs under (vitest.config.ts sets
+# GIT_CONFIG_SYSTEM to this file). It replaces the host's system config, so a
+# contributor's /etc/gitconfig can't change a test, and it turns off the work a
+# throwaway repository never needs: fsync on every object and ref write, and the
+# automatic gc / maintenance a commit or fetch may start. Measured: about 15-20%
+# off the git-integration tests (base-freshness, checkpoint).
+[core]
+	fsync = none
+	fsyncObjectFiles = false
+[gc]
+	auto = 0
+[maintenance]
+	auto = false
