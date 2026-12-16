@@ -1355,14 +1355,32 @@ describe("POST /approvals/:id/respond", () => {
         { status: "running", requeued: false, resume: "resumed" },
         { status: "failed", requeued: false, resume: "inactive" },
       ] as const;
+      const announce = vi.fn(async () => {});
       for (const c of cases) {
         const { db } = makeApprovalDb({ run: { id: "run-1", workflowName: "gated", triggerId: "o/r#3", issueNumber: 3, engine: "durable", status: c.status } });
         const decide = vi.fn(async () => ({ requeued: c.requeued, ...("resumed" in c ? { resumed: c.resumed } : {}) }));
-        const res = await respond(db, "appr-1", { decision: "approved" }, { durable: { engine: "durable", decide, reply: vi.fn() } });
+        const res = await respond(db, "appr-1", { decision: "approved" }, { durable: { engine: "durable", decide, reply: vi.fn(), announce } });
         expect(res.status).toBe(200);
         expect(await res.json(), c.status).toEqual({ status: "approved", resume: c.resume });
         expect(decide).toHaveBeenCalledWith("appr-1", true, "admin", undefined);
       }
+      // An approval needs no note: the run's checklist moves on.
+      expect(announce).not.toHaveBeenCalled();
+    } finally {
+      resetRunEnginesForTest();
+    }
+  });
+
+  it("says a durable rejection where the run posts, since the dashboard has no thread to answer in", async () => {
+    registerRunEngine("durable");
+    try {
+      const { db } = makeApprovalDb({ run: { id: "run-1", workflowName: "build", triggerId: "o/r#3", issueNumber: 3, engine: "durable", status: "paused" } });
+      const decide = vi.fn(async () => ({ requeued: true, resumed: true }));
+      const announce = vi.fn(async () => {});
+      const res = await respond(db, "appr-1", { decision: "rejected", reason: "too broad" }, { durable: { engine: "durable", decide, reply: vi.fn(), announce } });
+      expect(res.status).toBe(200);
+      expect(decide).toHaveBeenCalledWith("appr-1", false, "admin", "too broad");
+      expect(announce).toHaveBeenCalledWith("run-1", "Rejected by admin. `build` stopped. Reason: too broad");
     } finally {
       resetRunEnginesForTest();
     }

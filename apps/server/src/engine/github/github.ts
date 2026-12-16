@@ -1126,17 +1126,24 @@ export class GitHubClient {
    * List all comments on an issue/PR, oldest first. Used by the dispatch path
    * to inject the full conversation thread into the architect's context — the
    * spec the bot writes during an `explore` run lives here, and the build
-   * cycle needs to see it to implement the agreed design.
+   * cycle needs to see it to implement the agreed design. `maxPages` stops
+   * after that many pages of 100, for a caller that can live with the oldest.
    */
   async listIssueComments(
     owner: string,
     repo: string,
     issueNumber: number,
+    opts: { maxPages?: number } = {},
   ): Promise<Array<{ user: string; body: string; createdAt: string }>> {
     const kit = await this.kit(owner);
+    let pages = 0;
     const data = await kit.paginate(
       kit.rest.issues.listComments,
       { owner, repo, issue_number: issueNumber, per_page: 100 },
+      (response, done) => {
+        if (opts.maxPages !== undefined && ++pages >= opts.maxPages) done();
+        return response.data;
+      },
     );
     return data.map((c) => ({
       user: c.user?.login || "unknown",

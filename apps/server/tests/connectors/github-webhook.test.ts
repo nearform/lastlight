@@ -970,6 +970,16 @@ describe("GitHubWebhookConnector — issue_comment normalization", () => {
     expect(emitted.sender).toBe("someone-else");
     expect(emitted.labels).toContain("needs-info");
   });
+
+  it("posts envelope.reply as a comment on the issue through replyFn (#534)", async () => {
+    const replyFn = vi.fn(async () => {});
+    const conn = new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: BOT_LOGIN, replyFn });
+    const { emitted } = await postIssueComment(conn, { issueAuthor: "reporter", commenter: "someone-else" });
+
+    await emitted.reply("Thanks for the mention!");
+
+    expect(replyFn).toHaveBeenCalledWith("acme", "widgets", 14, "Thanks for the mention!");
+  });
 });
 
 /**

@@ -651,7 +651,7 @@ describe('dispatch — a Slack text approve/reject finds the gate by its thread'
     expect((await db.runs.getRun('run-thread'))!.status).toBe('failed');
   });
 
-  it('rejects a durable run\'s gate through its engine, and answers as the YAML path does', async () => {
+  it('rejects a durable run\'s gate through its engine, and says the run stopped', async () => {
     const db = await makeTestDb();
     await parkedRun(db, 'run-durable', { triggerId: 'acme/widgets#7', issueNumber: 7, context: { channelId: CHANNEL, threadId: THREAD } });
     const decide = vi.fn().mockResolvedValue({ requeued: true, resumed: false });
@@ -671,7 +671,7 @@ describe('dispatch — a Slack text approve/reject finds the gate by its thread'
 
     expect(decide).toHaveBeenCalledWith('run-durable-gate', false, 'alice', 'too risky');
     // Not "`build` will continue when a run slot frees": a rejection ends the run.
-    expect(envelope.reply).toHaveBeenCalledWith('Rejected by alice. Build cycle aborted. Reason: too risky');
+    expect(envelope.reply).toHaveBeenCalledWith('Rejected by alice. `build` stopped. Reason: too risky');
   });
 
   it('a thread with no gated run still answers "No pending approval found."', async () => {
@@ -2360,5 +2360,77 @@ describe("dispatch — Jira tickets (#501, phase 1c)", () => {
     });
     expect(envelope.reply).toHaveBeenCalledWith("The `ticket-comment` workflow is currently disabled.");
     expect(dispatchWorkflow).not.toHaveBeenCalled();
+  });
+});
+
+describe("dispatch — a once-only reply on GitHub (#534)", () => {
+  const route: Route = { action: "reply", message: "Maintainers only.", once: "maintainer-gate:octocat" };
+  const MARKER = "<!-- lastlight:once maintainer-gate:octocat -->";
+  const github = (comments: Array<{ user: string; body: string }>) =>
+    ({ listIssueComments: vi.fn(async () => comments.map((c) => ({ ...c, createdAt: "" }))) }) as any;
+
+  it("posts the reply with its marker the first time", async () => {
+    const envelope = makeEnvelope({ issueNumber: 7 });
+    const gh = github([{ user: "octocat", body: "@last-light build this" }]);
+
+    const outcome = await dispatch(envelope, makeDeps(route, { github: gh }));
+
+    expect(outcome).toEqual({ kind: "replied", message: "Maintainers only." });
+    expect(envelope.reply).toHaveBeenCalledWith(`Maintainers only.\n\n${MARKER}`);
+    expect(gh.listIssueComments).toHaveBeenCalledWith("cliftonc", "lastlight", 7, { maxPages: 3 });
+  });
+
+  it("stays silent once the bot has posted it on the thread", async () => {
+    const envelope = makeEnvelope({ issueNumber: 7 });
+    const gh = github([{ user: "last-light[bot]", body: `Maintainers only.\n\n${MARKER}` }]);
+
+    const outcome = await dispatch(envelope, makeDeps(route, { github: gh }));
+
+    expect(outcome.kind).toBe("ignored");
+    expect(envelope.reply).not.toHaveBeenCalled();
+  });
+
+  it("doesn't count the marker in someone else's comment", async () => {
+    const envelope = makeEnvelope({ issueNumber: 7 });
+    const gh = github([{ user: "mallory", body: MARKER }]);
+
+    await dispatch(envelope, makeDeps(route, { github: gh }));
+
+    expect(envelope.reply).toHaveBeenCalledWith(`Maintainers only.\n\n${MARKER}`);
+  });
+
+  it("replies when the thread can't be read", async () => {
+    const envelope = makeEnvelope({ issueNumber: 7 });
+    const gh = { listIssueComments: vi.fn(async () => { throw new Error("502"); }) } as any;
+
+    await dispatch(envelope, makeDeps(route, { github: gh }));
+
+    expect(envelope.reply).toHaveBeenCalledWith(`Maintainers only.\n\n${MARKER}`);
+  });
+
+  it("recognises its own comment under a configured BOT_LOGIN", async () => {
+    setRuntimeConfig({ botName: "last-light", botLogin: "custom-bot[bot]" } as any);
+    try {
+      const silent = makeEnvelope({ issueNumber: 7 });
+      await dispatch(silent, makeDeps(route, { github: github([{ user: "custom-bot[bot]", body: MARKER }]) }));
+      expect(silent.reply).not.toHaveBeenCalled();
+
+      // The derived `last-light[bot]` is not the bot here.
+      const posted = makeEnvelope({ issueNumber: 7 });
+      await dispatch(posted, makeDeps(route, { github: github([{ user: "last-light[bot]", body: MARKER }]) }));
+      expect(posted.reply).toHaveBeenCalledWith(`Maintainers only.\n\n${MARKER}`);
+    } finally {
+      resetRuntimeConfigForTests();
+    }
+  });
+
+  it("posts a reply without `once` as it is, with no read", async () => {
+    const envelope = makeEnvelope({ issueNumber: 7 });
+    const gh = github([]);
+
+    await dispatch(envelope, makeDeps({ action: "reply", message: "On hold." }, { github: gh }));
+
+    expect(envelope.reply).toHaveBeenCalledWith("On hold.");
+    expect(gh.listIssueComments).not.toHaveBeenCalled();
   });
 });

@@ -284,6 +284,17 @@ describe('routeEvent — the Phase 7 review signals', () => {
     }
   });
 
+  it('routes a review requested from the configured BOT_LOGIN to pr-review', async () => {
+    setRuntimeConfig({
+      managedRepos: ['cliftonc/drizzle-cube', 'cliftonc/drizby', 'cliftonc/lastlight'],
+      botLogin: 'custom-bot[bot]',
+    } as unknown as LastLightConfig);
+    const result = await routeEvent(
+      makeEnvelope({ type: 'pr.review_requested', prNumber: 5, requestedReviewer: 'custom-bot[bot]' }),
+    );
+    expect(result).toMatchObject({ action: 'handler', handler: 'pr-review' });
+  });
+
   it('ignores a review requested from somebody else', async () => {
     // 07 §7.1's caveat: App bot users are not selectable in the reviewer
     // picker, so `on-request` must not DEPEND on this route — but answering
@@ -407,6 +418,16 @@ describe('routeEvent — comment.created', () => {
     if (result.action === 'reply') {
       expect(result.message).toMatch(/maintainer/i);
     }
+  });
+
+  it('keys the maintainer-gate reply to the person, so it posts once each (#534)', async () => {
+    const result = await routeEvent(makeEnvelope({
+      type: 'comment.created',
+      body: '@last-light please fix this',
+      authorAssociation: 'CONTRIBUTOR',
+      sender: 'SomeUser',
+    }));
+    expect(result).toMatchObject({ action: 'reply', once: 'maintainer-gate:someuser' });
   });
 
   it('returns reply for NONE association', async () => {
