@@ -229,8 +229,10 @@ src/
                         And `gateIssueDispatch`: the build/stage gate
                         (`applyBuildDispatchGate`) for both branches, which
                         stamps `_autonomous` / `_autonomyGates`;
-                        `effectiveRunApproval` folds the gates into a durable
-                        run's frozen approval map.
+                        `effectiveRunApproval` (→ `composeRunApproval` in
+                        `workflows/simple.ts`, shared with the YAML runner)
+                        folds the stage's and the repo's autonomy gates into a
+                        durable run's frozen approval map.
     pr-state.ts         The PR state machine: `resolvePrState()` — ONE
                         snapshot per dispatch of everything we know about a
                         PR (live GitHub facts + facts derived from our own
@@ -810,8 +812,9 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   - **Operator bounds** — the `repoConfig:` block in config
     (`enabled`, `allowKeys`, `allowedModels`, `allowAssets`). Default allow-list:
     `models`, `variants`, `crons`, `disabled.workflows`, `disabled.crons`,
-    `approval` (add-only — a repo may raise a gate, never clear one), `fix`,
-    `dependencies`, `review` (one-way clamped — next bullet). Inert out
+    `approval` and `autonomy.gates` (both ways — a repo may raise OR clear a
+    gate; see "Approval gates" below), `fix`, `dependencies`, `review` (one-way
+    clamped — next bullet), `notifications`, `services`, `gate`. Inert out
     of the box: nothing changes until a repo actually commits `.lastlight/`.
   - **`gate` — the one budget a repo may RAISE** (issue #385).
     `gate.timeoutSeconds` (one full build/test gate command) is repo-settable
@@ -822,8 +825,9 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     `config/default.yaml` with no code default — a missing key fails config
     load; `fix.gateTimeoutSeconds` is a deprecated overlay alias.
   - **Policy blocks** (`fix` / `dependencies` / `review`, issues #251/#252) —
-    budgets and blast-radius dials, so they generalise `approval`'s add-only
-    rule: **a repo may only ever be MORE conservative than the operator.** A
+    budgets and blast-radius dials, so: **a repo may only ever be MORE
+    conservative than the operator.** (Approval gates used to share this
+    add-only rule; they no longer do.) A
     loosening leaf is *dropped* with a `policy-downgrade` warning, and dropping
     IS the clamp (the base carries the operator's value, so the leaf resolves
     back to it). Per-key directions live with the sanitizers in
@@ -950,6 +954,16 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   is built by GitHub, not by git"). Local `git commit`s remain fine — they are
   folded in — and there is no `git push` fallback.
 - **Approval gates** — phases can declare `approval_gate: post_architect`.
+  Whether a gate fires is the run's EFFECTIVE approval map, composed once at
+  dispatch by `composeRunApproval` (`src/workflows/simple.ts`, both engines) and
+  frozen: operator `approval:` → repo `.lastlight/` `approval:` (every run), then
+  for an AUTONOMOUS run only → operator `autonomy.stages.<stage>.gates` → repo
+  `autonomy.gates`. Later wins and every leaf may be `true` or `false`, so the
+  autonomous scope beats the every-run scope and, within a scope, the repo beats
+  the operator — e.g. plan approval on a human's `@bot build` but not on the
+  pipeline's. `autonomy.gates` is the one repo-settable autonomy key (gates are
+  oversight, not spend); the default-branch trust rule is what keeps a PR from
+  lifting the gates on the agent reviewing it.
   When hit, the run persists with `status: paused`, a row in
   `workflow_approvals`, and the user can resolve it via GitHub comment
   (`@last-light approve` / `reject`), Slack slash command (`/approve`,

@@ -150,9 +150,9 @@ export async function resolveEvalRepoConfig(
       // takes plain strings, so drop the holes rather than merging `undefined`.
       variants: Object.fromEntries(Object.entries(opts.variants ?? {}).filter(([, v]) => typeof v === "string")),
       disabled: { workflows: [], crons: [], prompts: [], skills: [], agentContext: [] },
-      // Empty, matching the eval's empty `approvalConfig`: the repo layer is
-      // add-only, so a fixture can raise a gate but never clear one — and with
-      // no `db` a raised gate is inert anyway (gates need a db to pause on).
+      // Empty, matching the eval's empty `approvalConfig`: a fixture's gates
+      // (true or false) land on nothing — and with no `db` a raised gate is
+      // inert anyway (gates need a db to pause on).
       approval: {},
     },
     sources: { models: {}, variants: {}, disabled: {}, approval: {} },

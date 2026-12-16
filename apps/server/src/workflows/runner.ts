@@ -458,21 +458,23 @@ async function runWorkflowBody(
   // without pre-merging — notably `resume.ts` when it grows the same wiring.
   const effectiveModels = repoConfig?.models ?? models;
   const effectiveVariants = repoConfig?.variants ?? variants;
-  // ADD-ONLY union: a gate is on if EITHER map turns it on. The caller's map is
-  // the effective one when it comes from `simple.ts` or `resume.ts` (base ⊕
-  // repo ⊕ the autonomy stage's gates), and `repoConfig.approval` is base ⊕
-  // repo only — it never carries the stage's gates. The old
-  // `repoConfig?.approval ?? approvalConfig` therefore dropped them whenever the
-  // repo HAS a `.lastlight/` layer (with none, `repoConfig` is undefined and the
-  // `??` fell through correctly), so an autonomous build never paused at a gate
-  // the stage asked for (`autonomy.stages.build.gates.post_architect: true`).
-  // Spreading the caller's map last would be wrong the other way: a caller that
-  // did NOT pre-merge the repo layer (`runWorkflow` is in the `lastlight/evals`
-  // API) could pass `{ post_reviewer: false }` and clear a gate the repo raised.
-  // `gateEnabled` tests `=== true`, so only `true` leaves of the repo map count.
+  // The repo map's leaves over the caller's — `true` AND `false`, because a
+  // repo may clear a gate as well as raise one. Two kinds of caller:
+  //  - `simple.ts` / `resume.ts` compose the full map themselves (operator ⊕
+  //    repo `approval:`, then the autonomy stage's gates and the repo's
+  //    `autonomy.gates` — `composeRunApproval`) and hand it over BOTH as
+  //    `approvalConfig` and as `repoConfig.approval` (`withRunApproval`), so
+  //    this is the identity on what they composed.
+  //  - a caller that did not pre-merge the repo layer (`runWorkflow` is in the
+  //    `lastlight/evals` API) passes the operator's map, and `repoConfig.approval`
+  //    is operator ⊕ repo — so the repo wins, as it does at dispatch.
+  // The old `repoConfig?.approval ?? approvalConfig` dropped the caller's
+  // autonomy gates whenever the repo had a layer; laying the bare repo map over
+  // a composed one would do the same, which is why composing callers pass the
+  // composed map as the repo's. `gateEnabled` tests `=== true`.
   const effectiveApproval: ApprovalGateConfig = { ...(approvalConfig ?? {}) };
   for (const [gate, on] of Object.entries(repoConfig?.approval ?? {})) {
-    if (on === true) effectiveApproval[gate] = true;
+    if (typeof on === "boolean") effectiveApproval[gate] = on;
   }
 
   // Per-run asset stack. `assets` is undefined for every run without a repo
@@ -634,8 +636,7 @@ async function runWorkflowBody(
   /**
    * Should an approval gate with this name actually pause the workflow?
    * Reads the EFFECTIVE map, so a repo that raised a gate for runs against
-   * itself pauses here. The repo layer is add-only (enforced in
-   * `config/repo-config.ts`), so this can never drop an operator's gate.
+   * itself pauses here, and one that cleared a gate (`false`) does not.
    */
   const gateEnabled = (gateName: string | undefined): boolean =>
     !!gateName && effectiveApproval?.[gateName] === true;

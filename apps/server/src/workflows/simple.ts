@@ -111,8 +111,17 @@ export interface RunRepoConfig {
   models: ModelConfig;
   /** Effective per-task reasoning-effort map. */
   variants: VariantConfig;
-  /** Effective approval gates. Add-only: the repo can raise a gate, never clear one. */
+  /**
+   * Effective approval gates for every run: the operator's map with the repo's
+   * `approval:` leaves over it, `true` or `false` (a repo may clear a gate).
+   */
   approval: Record<string, boolean>;
+  /**
+   * The repo's own `autonomy.gates` — applied to its AUTONOMOUS runs only, last,
+   * over the operator's stage gates (see {@link composeRunApproval}). Optional so
+   * a row persisted before the key existed restores as "no repo autonomy gates".
+   */
+  autonomyGates?: Record<string, boolean>;
   /** Effective disables. `workflows` is enforced at dispatch (see below). */
   disabled: DisabledConfig;
   /** RAW dependency-service declarations, keyed by name (`docs/plans/sandbox-services`). */
@@ -271,6 +280,7 @@ export async function resolveRepoRunConfig(
       models: resolved.merged.models as ModelConfig,
       variants: resolved.merged.variants,
       approval: resolved.merged.approval,
+      autonomyGates: resolved.merged.autonomy.gates,
       disabled: resolved.merged.disabled,
       fix: resolved.merged.fix,
       dependencies: resolved.merged.dependencies,
@@ -309,6 +319,8 @@ export interface RepoConfigRunRecord {
     models?: Record<string, string>;
     variants?: Record<string, string>;
     approval?: Record<string, boolean>;
+    /** The repo's `autonomy.gates` (always the repo's own — there is no operator base). */
+    autonomyGates?: Record<string, boolean>;
     disabled?: Partial<Record<keyof DisabledConfig, string[]>>;
     /**
      * The clamped leaves the repo won in `fix:` / `dependencies:` / `review:`.
@@ -373,6 +385,7 @@ export function repoConfigRunRecord(cfg: RunRepoConfig): RepoConfigRunRecord {
       models: wonBy(cfg.models, cfg.sources.models),
       variants: wonBy(cfg.variants, cfg.sources.variants),
       approval: wonBy(cfg.approval, cfg.sources.approval),
+      autonomyGates: Object.keys(cfg.autonomyGates ?? {}).length > 0 ? cfg.autonomyGates : undefined,
       disabled: Object.keys(disabled).length > 0 ? disabled : undefined,
       fix: wonBy(cfg.fix as unknown as Record<string, unknown>, cfg.sources.fix),
       dependencies: wonBy(cfg.dependencies as unknown as Record<string, unknown>, cfg.sources.dependencies),
@@ -513,10 +526,12 @@ export async function restoreRepoRunConfig(
   // an older row that only has the operator's maps to offer.
   const models = { ...(options.models ?? {}), ...(applied.models ?? {}) } as ModelConfig;
   const variants: VariantConfig = { ...(options.variants ?? {}), ...(applied.variants ?? {}) };
-  // Approval is add-only for a repo layer (enforced at resolve time), so the
-  // repo's raised gates over the operator's CURRENT map reproduces the original
-  // effective map — and a gate the operator has since raised still applies.
+  // The repo's gate leaves (`true` or `false` — a repo may clear a gate) over
+  // the operator's CURRENT map reproduces the original effective map for every
+  // gate the repo set, and a gate the operator has since changed that the repo
+  // did NOT set follows the operator, exactly as at dispatch.
   const approval = { ...(options.approval ?? {}), ...(applied.approval ?? {}) };
+  const autonomyGates = { ...(applied.autonomyGates ?? {}) };
   const disabled: DisabledConfig = {
     ...EMPTY_DISABLED,
     ...(options.disabled ?? {}),
@@ -592,6 +607,7 @@ export async function restoreRepoRunConfig(
       models,
       variants,
       approval,
+      autonomyGates,
       disabled,
       fix,
       dependencies,
@@ -608,6 +624,7 @@ export async function restoreRepoRunConfig(
         variants: sourcesOf(variants, applied.variants),
         disabled: disabledSources,
         approval: sourcesOf(approval, applied.approval),
+        autonomy: Object.fromEntries(Object.keys(autonomyGates).map((gate) => [`gates.${gate}`, "repo" as const])),
         fix: sourcesOf(fix as unknown as Record<string, unknown>, applied.fix),
         dependencies: sourcesOf(dependencies as unknown as Record<string, unknown>, applied.dependencies),
         review: sourcesOf(review as unknown as Record<string, unknown>, applied.review),
@@ -887,22 +904,83 @@ export function artifactIssueDir(
  * a string, a stale shape — reads as "no snapshot", which is the inert case.
  */
 /**
- * The `true` leaves of an autonomy stage's gate map, off the untyped dispatch
- * `extra`. Anything else — absent, a non-object, a non-boolean leaf, or an
- * explicit `false` — yields nothing for that key.
- *
- * `false` is dropped rather than carried because the union this feeds is
- * ADD-ONLY: a `false` spread over an operator's `true` would clear a gate the
- * operator asked for, and dropping it lets the base map answer instead. See the
- * union in `runWorkflow`.
+ * The boolean leaves of a gate map read off the untyped dispatch `extra` (an
+ * autonomy stage's `_autonomyGates`) or a repo's `autonomy.gates`. Anything
+ * else — absent, a non-object, a non-boolean leaf — yields nothing for that key.
+ * BOTH `true` and `false` are kept: a `false` clears the gate (see
+ * {@link composeRunApproval}).
  */
-export function enabledGatesFrom(raw: unknown): Record<string, boolean> {
+export function gateMapFrom(raw: unknown): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
   for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (value === true) out[name] = true;
+    if (typeof value === "boolean") out[name] = value;
   }
   return out;
+}
+
+/**
+ * Did this dispatch come through the autonomous pipeline? Any of the markers the
+ * dispatch paths stamp answers yes (`_autonomous`, `_stage`, a stage gate map);
+ * none of them ⇒ a human asked for this run. Read defensively off the untyped
+ * `extra`, and anything unrecognised is not autonomous.
+ */
+export function isAutonomousDispatch(extra: Record<string, unknown> | undefined): boolean {
+  if (!extra) return false;
+  if (extra._autonomous === true) return true;
+  if (typeof extra._stage === "string" && extra._stage.trim() !== "") return true;
+  const gates = extra._autonomyGates;
+  return !!gates && typeof gates === "object" && !Array.isArray(gates);
+}
+
+/**
+ * THE effective approval map of a run — one definition, used by both engines
+ * (`runSimpleWorkflow` and `resume.ts` for the YAML runner, `dispatchWorkflow`
+ * via `effectiveRunApproval` for the durable one) and frozen at dispatch.
+ *
+ * Layers, later wins, each leaf `true` OR `false`:
+ *
+ *   1. operator `approval:`                       every run
+ *   2. repo `.lastlight/` `approval:`             every run against the repo
+ *   3. operator `autonomy.stages.<stage>.gates`   autonomous runs only
+ *   4. repo `.lastlight/` `autonomy.gates`        the repo's autonomous runs only
+ *
+ * so the autonomous scope beats the every-run scope, and within a scope the repo
+ * beats the operator. `base` is layers 1–2, already merged (`repoConfig.approval`,
+ * or the operator's map when the repo has no layer); this adds 3–4 when the
+ * dispatch is autonomous. A `false` CLEARS the gate: `gateEnabled` (runner.ts)
+ * tests `=== true`. That is what lets an operator run an autonomous pipeline
+ * without the plan approval it still wants on a human's `@bot build`.
+ *
+ * Nothing to add (not autonomous, or no gates in 3–4) ⇒ `base` by identity, so a
+ * run that crossed no stage behaves exactly as it did before.
+ */
+export function composeRunApproval<T extends Record<string, boolean> | undefined>(
+  base: T,
+  extra: Record<string, unknown> | undefined,
+  repoAutonomyGates?: Record<string, boolean>,
+): T | Record<string, boolean> {
+  if (!isAutonomousDispatch(extra)) return base;
+  const stageGates = gateMapFrom(extra?._autonomyGates);
+  const repoGates = gateMapFrom(repoAutonomyGates);
+  if (Object.keys(stageGates).length === 0 && Object.keys(repoGates).length === 0) return base;
+  return { ...(base ?? {}), ...stageGates, ...repoGates };
+}
+
+/**
+ * The repo layer handed to the runner, with its `approval` replaced by the run's
+ * COMPOSED map. The runner lays `repoConfig.approval` over the caller's map (so a
+ * caller that did not pre-compose — the `lastlight/evals` API — still gets repo
+ * over operator); a caller that DID compose must therefore hand it the composed
+ * map, or the bare `approval:` would override the autonomy layers. A shallow
+ * copy: the persisted record is built from the original.
+ */
+export function withRunApproval<T extends { approval: Record<string, boolean> } | undefined>(
+  repoConfig: T,
+  approval: Record<string, boolean> | undefined,
+): T {
+  if (!repoConfig || !approval) return repoConfig;
+  return { ...repoConfig, approval };
 }
 
 /**
@@ -1261,22 +1339,6 @@ async function runSimpleWorkflowBody(
   // caller's own maps by identity, so behaviour is unchanged.
   const repoConfig = request.repoConfig;
   const effectiveVariants = repoConfig?.variants ?? variants;
-  // The autonomy stage's approval gates, stashed on the dispatch context by the
-  // build gate (`engine/build-gate.ts`) and read back through the untyped
-  // `extra` — hence defensively, and hence `true` leaves ONLY.
-  //
-  // Why that filter is the whole safety argument: the union is
-  // **positive-enable only**. `gateEnabled` (runner.ts) tests `=== true`, so a
-  // `true` leaf can RAISE a gate the operator left off — but a `false` leaf
-  // spread over an operator's `true` would CLEAR it, which is precisely the
-  // thing the add-only rule forbids. Dropping the `false` IS the clamp: the base
-  // map underneath carries the operator's value, so the leaf resolves straight
-  // back to it — the same shape the repo layer's policy blocks already use.
-  //
-  // The effect is that an autonomous build pauses at `post_architect` while an
-  // `@bot build` on the same repo does not: same workflow, same repo, different
-  // dispatch, and only the autonomous one carries the stage's gates.
-  const autonomyGates = enabledGatesFrom(request.extra?._autonomyGates);
   // The same stage, its OTHER projection: what becomes of the PR this build
   // opens. Read from the operator's config (the gate hands back gates, not a
   // merge policy) and keyed on the same dispatch markers, so an `@bot build`
@@ -1293,11 +1355,13 @@ async function runSimpleWorkflowBody(
       reason: "no impact signal exists for a feature PR yet",
     });
   }
+  // The approval map: operator ⊕ repo `approval:` (every run), then — for an
+  // autonomous dispatch only — the stage's gates and the repo's
+  // `autonomy.gates`, each leaf `true` or `false`. See `composeRunApproval`. The
+  // effect is that an autonomous build and an `@bot build` of the same repo can
+  // differ: same workflow, same repo, different dispatch.
   const baseApproval = repoConfig?.approval ?? approvalConfig;
-  // No gates ⇒ the caller's own map by identity, exactly as the maps above —
-  // so a run that crossed no stage behaves as it did before the gate existed.
-  const effectiveApproval =
-    Object.keys(autonomyGates).length > 0 ? { ...baseApproval, ...autonomyGates } : baseApproval;
+  const effectiveApproval = composeRunApproval(baseApproval, request.extra, repoConfig?.autonomyGates);
   // The policy blocks have no caller-supplied counterpart (they aren't runner
   // parameters — `runWorkflow.length` is frozen at 9), so the un-overridden case
   // reads the operator's boot config directly. `review` gets no substitution
@@ -1735,8 +1799,11 @@ async function runSimpleWorkflowBody(
       effectiveVariants,
       // 10th arg: the repo layer itself, for the per-run asset resolver. The
       // merged config above is already effective; this carries the on-disk
-      // layer root the runner appends to the asset stack.
-      repoConfig,
+      // layer root the runner appends to the asset stack. Its `approval` is the
+      // COMPOSED map, because the runner lays the repo map over the caller's
+      // (see `runWorkflowBody`) and the bare repo map would undo the autonomy
+      // layers above it.
+      withRunApproval(repoConfig, effectiveApproval),
     );
 
     if (result.success && !result.paused) {

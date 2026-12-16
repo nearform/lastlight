@@ -328,8 +328,7 @@ const WORKFLOW_YAML_NOTE =
   chalk.yellow("! The workflow YAML was NOT copied.") +
   chalk.dim(
     " A repo may override a workflow's PROMPTS and SKILLS, never its definition" +
-      " (phases, permission profiles, approval gates stay the operator's). To change those," +
-      " fork the workflow into the deployment overlay instead: lastlight fork <workflow>.",
+      " (phases, permission profiles, approval gates stay the operator's).",
   );
 
 // ── repo config validate ───────────────────────────────────────────────────
@@ -373,11 +372,10 @@ function readLayerFiles(layerDir: string): RepoLayerFile[] {
 
 /**
  * The base the offline validator merges against: empty. It can't know the
- * deployment's own values, and only one rule depends on them — the `approval`
- * add-only check, which needs to know whether the operator had already set a
- * gate. With an empty base every `approval: false` is reported as a no-op
- * rather than a downgrade, which is the same *decision* (dropped) with a
- * slightly gentler code. Reported in the summary so nobody reads more into it.
+ * deployment's own values, so the one-way clamps on `fix` / `dependencies` /
+ * `review` / `gate` judge a repo's leaf against the shipped defaults rather
+ * than this deployment's overlay. (Approval gates need no base: a repo may set
+ * them either way.)
  */
 const OFFLINE_BASE: RepoConfigBase = {
   value: { models: {}, variants: {}, disabled: {}, approval: {} },
@@ -419,7 +417,6 @@ const WARNING_LABEL: Record<string, string> = {
   "invalid-value": "invalid value",
   "model-not-allowed": "model not allowed",
   "unknown-provider": "unknown provider",
-  "approval-downgrade": "approval downgrade",
   "policy-downgrade": "policy downgrade",
   "path-escape": "path escape",
   symlink: "symlink",
@@ -526,6 +523,7 @@ interface RepoConfigShowResponse {
     variants?: Record<string, string>;
     disabled?: Record<string, string[]>;
     approval?: Record<string, boolean>;
+    autonomy?: { gates?: Record<string, boolean> };
     fix?: Record<string, unknown>;
     dependencies?: Record<string, unknown>;
     review?: Record<string, unknown>;
@@ -589,6 +587,17 @@ async function repoConfigShow(ref: string | undefined, opts: RepoOpts): Promise<
   printSection("Variants", data.merged?.variants, data.sources?.variants);
   printSection("Disabled", data.merged?.disabled, data.sources?.disabled);
   printSection("Approval gates", data.merged?.approval, data.sources?.approval);
+  // Keyed `gates.<name>` in the sources (the block nests), plain `<name>` here.
+  printSection(
+    "Autonomy gates (this repo's autonomous runs)",
+    data.merged?.autonomy?.gates,
+    Object.fromEntries(
+      Object.entries(typeof data.sources?.autonomy === "object" ? data.sources.autonomy : {}).map(([leaf, source]) => [
+        leaf.replace(/^gates\./, ""),
+        source,
+      ]),
+    ),
+  );
   printSection("Fix policy", data.merged?.fix, data.sources?.fix);
   printSection("Dependencies policy", data.merged?.dependencies, data.sources?.dependencies);
   printSection("Review policy", data.merged?.review, data.sources?.review);

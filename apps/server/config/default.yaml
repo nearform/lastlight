@@ -331,6 +331,16 @@ cleanup:
 deploy:
   version: null
 
+# Human-in-the-loop approval gates (gate name -> true/false) for EVERY run. A
+# gate fires only when its leaf is `true`. Layers, later wins, each true OR false:
+#   1. this block                                    every run
+#   2. a repo's .lastlight/ `approval:`              every run against that repo
+#   3. `autonomy.stages.<stage>.gates` (below)       autonomous runs only
+#   4. a repo's .lastlight/ `autonomy.gates:`        that repo's autonomous runs only
+# So `approval: { post_architect: true }` plus `autonomy.stages.build.gates:
+# { post_architect: false }` keeps plan approval on a human's `@bot build` and
+# lifts it for the pipeline. A repo may clear a gate set here (`false`); drop
+# `approval` / `autonomy.gates` from `repoConfig.allowKeys` to pin them.
 approval: {}
 
 # Outgoing webhooks: POST a signed JSON event to each endpoint when a run starts,
@@ -369,7 +379,13 @@ repoConfig:
   # makes the operator's `crons:` block below un-overridable — the kill switch.
   # `fix` / `dependencies` / `review` are clamped one-way (see those blocks): a
   # repo can only ever be MORE conservative than the values set here.
-  # `notifications` is the exception to that rule — it is ROUTING (which Slack
+  # `approval` and `autonomy.gates` are NOT clamped: a repo may turn an approval
+  # gate on OR off (`false` clears one set here) — `approval` for every run
+  # against it, `autonomy.gates` for its autonomous runs only. Gates are how much
+  # a human looks at the repo's own runs, and the default-branch trust rule means
+  # only the repo's merged config can change them, never the PR being reviewed.
+  # `autonomy.gates` is the ONE repo-settable autonomy key — see `autonomy:`.
+  # `notifications` is the other exception — it is ROUTING (which Slack
   # channel this repo's digest goes to), and a channel has no more/less
   # conservative direction, so the repo's value simply wins. What bounds it is
   # the default-branch trust rule above plus Slack itself: the bot can only post
@@ -380,7 +396,7 @@ repoConfig:
   # measured against `allowedImages` below. Drop it from this list to refuse the whole
   # feature outright.
   allowKeys: [models, variants, crons, disabled.workflows, disabled.crons, approval,
-              fix, dependencies, review, notifications, services, gate]
+              autonomy.gates, fix, dependencies, review, notifications, services, gate]
   allowedModels: null            # null = any model whose provider prefix is configured;
                                  # a list restricts repos to exactly those model specs
   allowAssets: true              # allow the repo's prompt/skill/agent-context overrides
@@ -830,10 +846,14 @@ review:
 #
 # OPERATOR-ONLY, deliberately — the same reasoning `review.analysis` carries
 # above. Autonomy is SPEND on the operator's budget, and there is no "more
-# conservative" direction for a repo to clamp it toward, so there is no
-# repo-settable autonomy key and `repoConfig.allowKeys` must NOT gain one: a
-# repo that could add itself here could spend the operator's money by committing
-# a file. A repo opts OUT with the affordances it already owns — an explicit
+# conservative" direction for a repo to clamp it toward, so `repos`, `stages`,
+# `budget` and a stage's `on_merge` are not repo-settable and
+# `repoConfig.allowKeys` must NOT gain them: a repo that could add itself here
+# could spend the operator's money by committing a file. The ONE exception is
+# `autonomy.gates` — a repo's own approval gates for its autonomous runs,
+# applied after the stage's `gates` below. Gates decide how much a human looks
+# at a run, not whether it runs or what it costs, and the layer is read only
+# from the default branch. A repo opts OUT with the affordances it already owns — an explicit
 # `disabled.workflows: [build]` in its `.lastlight/lastlight.yml` turns the
 # pipeline off for the whole repo, and the hold label turns it off for one
 # issue.
@@ -861,10 +881,13 @@ autonomy:
       on_success: ready-for-human  # terminal — a human reviews, and merges, the PR
       on_failure: agent-blocked    # terminal — the run stopped; a human reads why
       workflow: build
-      # Human-in-the-loop approval gates, ON by default and merged ADD-ONLY onto
-      # the run's effective approval map: this block can turn a gate ON that the
-      # workflow left off, never off one the operator's `approval:` block asked
-      # for. The names are the gates `workflows/build.yaml` already declares.
+      # Human-in-the-loop approval gates for this stage's (autonomous) runs, ON
+      # by default, laid over the run's effective approval map: `true` turns a
+      # gate on, `false` turns it OFF — even one the top-level `approval:` block
+      # sets for every run. So an operator can keep plan approval on a human's
+      # `@bot build` and run the pipeline without it. A repo's own
+      # `autonomy.gates` (its .lastlight/lastlight.yml) is applied after these.
+      # The names are the gates the `build` workflow declares.
       gates:
         post_architect: true
         post_reviewer: true

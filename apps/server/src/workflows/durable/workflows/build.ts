@@ -27,8 +27,9 @@
  *
  * The approval gates and the autonomy facts are FROZEN OPTIONS (decision 20),
  * resolved at dispatch: `approvalGates` is the run's effective approval map
- * (the operator's or the repo layer's add-only map, unioned with the
- * autonomy stage's `_autonomyGates` from the build gate), `autonomyMerge` is
+ * (operator ⊕ repo `approval:`, then — autonomous runs only — the stage's
+ * `_autonomyGates` and the repo's `autonomy.gates`, each leaf true or false;
+ * `composeRunApproval`), `autonomyMerge` is
  * `resolveAutonomyMerge` over the dispatch (`none` for a human's build). A
  * config change after the run parked does not move them.
  *

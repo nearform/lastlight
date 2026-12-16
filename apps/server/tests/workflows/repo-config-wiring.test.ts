@@ -151,6 +151,7 @@ function runRepoConfig(overrides: Partial<RunRepoConfig> & { repo: string }): Ru
         agentContext: "default",
       },
       approval: {},
+      autonomy: {},
       fix: {},
       dependencies: {},
       review: {},
@@ -307,6 +308,7 @@ describe("per-repo config — effective config reaches a run (issue #180)", () =
           agentContext: "default",
         },
         approval: { post_review: "repo" },
+        autonomy: {},
         fix: {},
         dependencies: {},
         review: {},
@@ -488,11 +490,96 @@ describe("per-repo config — effective config reaches a run (issue #180)", () =
     expect(run?.status).toBe("paused");
   });
 
-  it("a caller's false never clears a gate the repo raised (add-only merge in the runner)", async () => {
+  it("operator approval true + stage false: an autonomous run does not pause, a human's run does", async () => {
+    // The mirevue-www case: the operator wants plan approval on `@bot build`
+    // and none for the pipeline.
+    writeWorkflow(builtIn, "pr-review", GATED_YAML);
+    clearWorkflowCache();
+
+    const autonomous = await runSimpleWorkflow(
+      "pr-review",
+      baseRequest({ extra: { _stage: "build", _autonomous: true, _autonomyGates: { post_review: false } } }),
+      makeConfig(),
+      {},
+      db,
+      { default: "anthropic/operator-default" },
+      { post_review: true },
+      "lastlight:bootstrap",
+      {},
+    );
+    expect(autonomous.paused).toBeFalsy();
+
+    const human = await runSimpleWorkflow(
+      "pr-review",
+      baseRequest({ prNumber: 8 }),
+      makeConfig(),
+      {},
+      db,
+      { default: "anthropic/operator-default" },
+      { post_review: true },
+      "lastlight:bootstrap",
+      {},
+    );
+    expect(human.paused).toBe(true);
+  });
+
+  it("a repo's approval false clears the operator's gate", async () => {
+    writeWorkflow(builtIn, "pr-review", GATED_YAML);
+    clearWorkflowCache();
+
+    const result = await runSimpleWorkflow(
+      "pr-review",
+      baseRequest({ repoConfig: runRepoConfig({ repo: "acme/widgets", approval: { post_review: false } }) }),
+      makeConfig(),
+      {},
+      db,
+      { default: "anthropic/operator-default" },
+      { post_review: true },
+      "lastlight:bootstrap",
+      {},
+    );
+    expect(result.paused).toBeFalsy();
+  });
+
+  it("a repo's autonomy.gates re-enable a gate the stage cleared, and don't touch a human's run", async () => {
+    writeWorkflow(builtIn, "pr-review", GATED_YAML);
+    clearWorkflowCache();
+    const repoConfig = runRepoConfig({ repo: "acme/widgets", autonomyGates: { post_review: true } });
+
+    const autonomous = await runSimpleWorkflow(
+      "pr-review",
+      baseRequest({
+        repoConfig,
+        extra: { _stage: "build", _autonomous: true, _autonomyGates: { post_review: false } },
+      }),
+      makeConfig(),
+      {},
+      db,
+      { default: "anthropic/operator-default" },
+      {},
+      "lastlight:bootstrap",
+      {},
+    );
+    expect(autonomous.paused).toBe(true);
+
+    const human = await runSimpleWorkflow(
+      "pr-review",
+      baseRequest({ prNumber: 8, repoConfig }),
+      makeConfig(),
+      {},
+      db,
+      { default: "anthropic/operator-default" },
+      {},
+      "lastlight:bootstrap",
+      {},
+    );
+    expect(human.paused).toBeFalsy();
+  });
+
+  it("the repo layer's leaves beat a caller's un-merged operator map (runner, raise)", async () => {
     // A caller that did NOT pre-merge the repo layer (`runWorkflow` is in the
     // `lastlight/evals` API) passes the operator's `{ post_review: false }`
-    // while the repo raised the gate. Spreading the caller's map last would
-    // clear the repo's gate; a gate is on if EITHER map turns it on.
+    // while the repo raised the gate: the repo wins, as it does at dispatch.
     writeWorkflow(builtIn, "pr-review", GATED_YAML);
     clearWorkflowCache();
     const definition = getWorkflow("pr-review");

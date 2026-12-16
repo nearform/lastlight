@@ -772,7 +772,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       if (prDispatch.decision === "skip") return { success: true };
       const { projection: prProjection, checkout } = prDispatch;
       // The run's effective config, frozen into its options (decision 20): the
-      // approval map with the stage's gates unioned in (add-only), the gate
+      // approval map (operator ⊕ repo, then for an autonomous dispatch the
+      // stage's gates and the repo's `autonomy.gates`, true or false), the gate
       // budget, and the autonomy facts the build gate stamped on the context.
       const runGate = repoConfig?.gate ?? effectiveGate();
       const autonomyMerge = resolveAutonomyMerge(context, getAutonomyConfig().stages);
@@ -793,7 +794,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         fix: runFix,
         flakyPromoted: isFlakyPromoted(flakyDeferrals, runFix),
         variants: repoConfig?.variants ?? config.variants,
-        approval: effectiveRunApproval(repoConfig?.approval ?? config.approval, context),
+        approval: effectiveRunApproval(repoConfig?.approval ?? config.approval, context, repoConfig?.autonomyGates),
         gate: runGate,
         autonomous: context._autonomous === true,
         autonomyMerge,

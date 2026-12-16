@@ -586,7 +586,7 @@ workflow into my overlay"*, or *"scaffold a Last Light evals workspace"*.
 | `lastlight-guide` | Orientation & router — you're not sure which of the others you need. |
 | `lastlight-server` | Install & configure a Last Light server (agent + docker stack). |
 | `lastlight-client` | Point the `lastlight` CLI at a server and log in. |
-| `lastlight-overlay` | Create a deployment overlay and fork workflows/prompts/skills/persona. |
+| `lastlight-overlay` | Create a deployment overlay and fork prompts/skills/persona; tune config. |
 | `lastlight-debug` | Debug a failed or stuck run on a deployed instance over the admin API (no SSH). |
 | `lastlight-evals` | Scaffold & run a Last Light Evals workspace (datasets, models, comparisons). |
 | `lastlight-evals-loop` | Drive an eval toward a score target with an anti-gaming improvement loop. |

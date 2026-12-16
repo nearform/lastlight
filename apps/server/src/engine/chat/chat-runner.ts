@@ -520,7 +520,13 @@ export function resolveModel(spec: string): Model<Api> {
   // the request shape (a gateway with a different dialect declares its own
   // prefix, and takes the synthesized branch below).
   if (model) {
-    if (!endpoint) return model;
+    // An endpoint entry does not mean the endpoint moved: a gated built-in
+    // (`sandboxGateway`) or a renamed key gets one with the REGISTRY's base URL,
+    // which is not pi's (anthropic is `…/v1` there, bare in pi's catalogue;
+    // opencode's catalogue gives each model family its own route). Swapping it
+    // in sent every host-side call to the wrong path: on labs, a 404 on every
+    // survey unit and every chat turn from v0.44.0 on.
+    if (!endpoint?.baseUrlOverridden) return model;
     // Headers only ever come from a deployment-declared prefix (built-ins refuse
     // them), but such a prefix can still be one pi-ai's catalog knows.
     const headers = endpoint.headers ? { headers: { ...model.headers, ...endpoint.headers } } : {};

@@ -226,11 +226,11 @@ describe("resumeSimpleRun — the run's own config, not today's", () => {
   });
 
   describe("an autonomous run's stage gates (#451)", () => {
-    // `simple.ts` adds the autonomy stage's gates (`_autonomyGates`, stored on
-    // the run context) to the base ⊕ repo map at first dispatch. Every resume
-    // (approval resume through admission, retry, boot recovery) re-derives the
-    // map from the operator's config or the restored repo layer, and neither
-    // carries the stage's gates, so they must be re-applied from the context.
+    // `simple.ts` lays the autonomy stage's gates (`_autonomyGates`, stored on
+    // the run context) and the repo's `autonomy.gates` over the base ⊕ repo map
+    // at first dispatch. Every resume (approval resume through admission, retry,
+    // boot recovery) re-derives the map from the operator's config or the
+    // restored repo layer, so both must be re-composed, true and false alike.
     beforeEach(() => {
       writeFileSync(
         join(builtIn, "workflows", "pr-review.yaml"),
@@ -261,7 +261,7 @@ describe("resumeSimpleRun — the run's own config, not today's", () => {
       expect((await db.runs.getRun("run-1"))?.status).toBe("paused");
     });
 
-    it("never clears an operator gate with a false stage leaf", async () => {
+    it("a false stage leaf clears an operator gate, as it did at dispatch", async () => {
       await orphan({ _autonomous: true, _autonomyGates: { post_review: false } });
 
       await resumeSimpleRun((await db.runs.getRun("run-1"))!, {
@@ -269,7 +269,38 @@ describe("resumeSimpleRun — the run's own config, not today's", () => {
         approvalConfig: { post_review: true },
       });
 
+      expect((await db.runs.getRun("run-1"))?.status).toBe("succeeded");
+    });
+
+    it("the restored repo layer's autonomy.gates re-enable a gate the stage cleared", async () => {
+      await orphan({
+        _autonomous: true,
+        _autonomyGates: { post_review: false },
+        repoConfig: record({ applied: { autonomyGates: { post_review: true } } }),
+      });
+
+      await resumeSimpleRun((await db.runs.getRun("run-1"))!, resumeOpts());
+
       expect((await db.runs.getRun("run-1"))?.status).toBe("paused");
+    });
+
+    it("a restored repo approval false clears the operator's gate on a human's run", async () => {
+      await orphan({ repoConfig: record({ applied: { approval: { post_review: false } } }) });
+
+      await resumeSimpleRun((await db.runs.getRun("run-1"))!, {
+        ...resumeOpts(),
+        approvalConfig: { post_review: true },
+      });
+
+      expect((await db.runs.getRun("run-1"))?.status).toBe("succeeded");
+    });
+
+    it("the repo's autonomy.gates do not apply to a human's run", async () => {
+      await orphan({ repoConfig: record({ applied: { autonomyGates: { post_review: true } } }) });
+
+      await resumeSimpleRun((await db.runs.getRun("run-1"))!, resumeOpts());
+
+      expect((await db.runs.getRun("run-1"))?.status).toBe("succeeded");
     });
 
     it("a non-autonomous run resumes without the gate, as before", async () => {

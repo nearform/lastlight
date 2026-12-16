@@ -9,7 +9,7 @@
  * `src/workflows/loader.ts`), so a forked copy under `instance/` transparently
  * shadows the built-in once the agent restarts.
  *
- *   lastlight fork build              # build.yaml + its prompts + skills → instance/
+ *   lastlight fork build              # build's prompts + skills → instance/ (+ build.yaml in an evals workspace)
  *   lastlight fork agent-context      # soul.md / rules.md / security.md → instance/
  *   lastlight fork agent-context soul.md   # just one context file (explicit)
  *   lastlight fork                    # list forkable targets (and what's already forked)
@@ -192,13 +192,29 @@ export function workflowAssetRefs(name: string): { prompts: string[]; skills: st
   return { prompts: [...prompts].sort(), skills: [...skillNames].sort() };
 }
 
-/** Copy a workflow YAML + every prompt and skill its phases reference. */
+/**
+ * An evals workspace (`instance/` beside `evals/`) — the one place a workflow
+ * YAML still runs: the eval harness drives the YAML runner until that dialect
+ * is deleted (#435 slice 4).
+ */
+function isEvalsWorkspace(t: ForkTarget): boolean {
+  return isDir(path.join(path.dirname(t.instanceDir), "evals"));
+}
+
+/**
+ * Copy every prompt and skill a workflow's phases reference, and its YAML only
+ * into an evals workspace. A server runs workflows on the durable engine, as
+ * TypeScript compiled into the image, and never an overlay's workflow YAML. A
+ * copy there was worse than useless: its phases were ignored while its
+ * `classification:` block still fed the intent classifier, so an edited or
+ * added workflow was routed to and then refused at dispatch. Overlay
+ * TypeScript workflows are #435 Phase 6.
+ */
 function forkWorkflow(t: ForkTarget, name: string, force: boolean): CopyResult[] {
   const { prompts, skills } = workflowAssetRefs(name);
-  const origin = getWorkflowOrigin(name);
   const results: CopyResult[] = [];
 
-  // The workflow YAML itself (origin handles .yaml vs .yml).
+  const origin = isEvalsWorkspace(t) ? getWorkflowOrigin(name) : undefined;
   if (origin) {
     const file = path.basename(origin.filePath);
     results.push(copyFile(origin.filePath, path.join(t.instanceDir, "workflows", file), `workflows/${file}`, force));
@@ -314,7 +330,8 @@ function listForkable(t: ForkTarget): void {
   );
   const mark = (key: string): string => (forked.has(key) ? chalk.green(" (forked)") : "");
 
-  console.log(chalk.bold("Forkable workflows") + chalk.dim(`  →  ${t.instanceDir}\n`));
+  const what = isEvalsWorkspace(t) ? "YAML + prompts + skills" : "prompts + skills";
+  console.log(chalk.bold("Forkable workflows") + chalk.dim(`  (${what})  →  ${t.instanceDir}\n`));
   for (const def of [...listAgentWorkflows()].sort((a, b) => a.name.localeCompare(b.name))) {
     console.log(`  ${def.name}${mark(`workflow:${def.name}`)}`);
   }
@@ -339,7 +356,7 @@ function listForkable(t: ForkTarget): void {
  *   - "all"                        → every workflow (+ prompts & skills) + context + classifier
  *   - "agent-context" [file]       → all context files, or one named file
  *   - "classifier"                 → the base intent-classifier prompt files
- *   - "<workflow>"                 → workflow + its prompts + skills
+ *   - "<workflow>"                 → the workflow's prompts + skills (+ its YAML in an evals workspace)
  * Agent-context is never inferred from a bare filename — it's only reached via
  * the literal `agent-context` target.
  */
@@ -367,6 +384,7 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
   // `fork all` — every workflow (+ its prompts & skills) plus all agent-context.
   if (target === "all") {
     printSummary(t, forkAll(t, opts.force ?? false));
+    if (!isEvalsWorkspace(t)) console.log(WORKFLOW_YAML_NOTE);
     return;
   }
 
@@ -408,4 +426,14 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
     process.exit(1);
   }
   printSummary(t, forkWorkflow(t, target, opts.force ?? false));
+  if (!isEvalsWorkspace(t)) console.log(WORKFLOW_YAML_NOTE);
 }
+
+const WORKFLOW_YAML_NOTE =
+  chalk.yellow("\n! The workflow YAML was NOT copied.") +
+  chalk.dim(
+    " Workflows run on the durable engine, compiled into the image, so an overlay can't change a" +
+      " workflow's steps or add a workflow yet (overlay TypeScript workflows are planned). Its" +
+      " prompts and skills, copied above, do take effect; so do config.yaml's models, variants," +
+      " approval, gate, fix and review settings.",
+  );
