@@ -20,7 +20,7 @@ instance/
     prompts/                   # optional prompt overrides
       <name>.md
     # no <name>.yaml on a server: workflows are compiled into the image
-    # (an evals workspace is the exception — its harness still runs YAML)
+    # (an evals workspace may hold one: `lastlight-evals run --engine yaml` runs it)
   skills/                      # optional skill overrides
     <name>/
       SKILL.md

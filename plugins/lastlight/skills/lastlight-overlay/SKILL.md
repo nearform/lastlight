@@ -23,8 +23,9 @@ logical name**, so you only fork what you want to change.
 > and `config.yaml` (models, variants, approval gates, `gate`, `fix`, `review`,
 > crons, `disabled.*`). Adding or reshaping a workflow from an overlay
 > (TypeScript workflows in `instance/workflows/*.ts`) is planned but not built.
-> The one exception is an **evals workspace**, whose harness still runs workflow
-> YAML — see the lastlight-evals skills.
+> The one exception is an **evals workspace**: its harness also defaults to the
+> durable engine, but `lastlight-evals run --engine yaml` still runs workflow
+> YAML, overlay copies included.
 
 These are host-local file operations on the working directory (resolved from
 `--home` → `LASTLIGHT_HOME` → saved `serverHome` → `~/lastlight`).

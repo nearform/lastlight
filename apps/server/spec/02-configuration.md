@@ -1419,8 +1419,8 @@ overlay so they can be edited per-deployment (the overlay wins by logical name
 at startup). It does not copy the workflow YAML: a server runs every workflow on
 the durable engine and no overlay workflow YAML, and a workflow that exists only
 as overlay YAML is refused at dispatch. Only into an evals workspace
-(`instance/` beside `evals/`), whose harness still runs YAML, does it copy
-`workflows/<name>.yaml` too. `lastlight fork agent-context [file]` does the same
+(`instance/` beside `evals/`) does it copy `workflows/<name>.yaml` too, for an
+eval run with `--engine yaml` (the harness defaults to the durable engine). `lastlight fork agent-context [file]` does the same
 for the persona files (`soul.md` / `rules.md` / `security.md`). The forked
 assets are then surfaced as overrides: `lastlight server status` prints an
 **Overrides** section (each asset tagged *shadows default* or *added*) and the

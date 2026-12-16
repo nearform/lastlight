@@ -194,8 +194,9 @@ export function workflowAssetRefs(name: string): { prompts: string[]; skills: st
 
 /**
  * An evals workspace (`instance/` beside `evals/`) — the one place a workflow
- * YAML still runs: the eval harness drives the YAML runner until that dialect
- * is deleted (#435 slice 4).
+ * YAML can still run: the eval harness defaults to the durable engine, but
+ * `--engine yaml` drives the YAML runner until that dialect is deleted (#435
+ * slice 4).
  */
 function isEvalsWorkspace(t: ForkTarget): boolean {
   return isDir(path.join(path.dirname(t.instanceDir), "evals"));

@@ -209,8 +209,8 @@ lastlight server db migrate           # copy the SQLite state into Postgres — 
 		customise into the overlay so you can edit them per-deployment, instead of
 		hand-copying files. Workflows themselves run as TypeScript compiled into
 		the image, so a server ignores overlay workflow YAML and
-		<code>fork</code> doesn't copy it (except into an evals workspace, whose
-		harness still runs it).
+		<code>fork</code> doesn't copy it (except into an evals workspace, where
+		<code>lastlight-evals run --engine yaml</code> can still run it).
 	</p>
 	<pre><code>lastlight fork                        # list forkable workflows + agent-context (marks what's forked)
 lastlight fork &lt;workflow&gt;              # copy every prompt &amp; skill a workflow uses (its YAML only in an evals workspace)

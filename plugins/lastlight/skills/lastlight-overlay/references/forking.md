@@ -49,8 +49,9 @@ are skipped); `--home <dir>` targets a specific working directory.
   engine, as TypeScript compiled into the image, and ignores overlay workflow
   YAML (a workflow that exists only as overlay YAML is refused at dispatch).
   The prompts and skills do take effect. **In an evals workspace**
-  (`instance/` beside `evals/`) it also copies `workflows/<name>.yaml`, because
-  the eval harness still runs workflow YAML. Existing destinations are skipped
+  (`instance/` beside `evals/`) it also copies `workflows/<name>.yaml`, which
+  takes effect only on an eval run with `--engine yaml` (the harness defaults to
+  the durable engine too). Existing destinations are skipped
   unless `--force`.
 - **`lastlight fork agent-context [file]`** copies the agent "personality" files
   (`agent-context/*.md` — typically `soul.md`, `rules.md`, `security.md`) into
