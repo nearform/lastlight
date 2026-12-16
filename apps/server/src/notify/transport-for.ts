@@ -169,10 +169,13 @@ export function transportFor(
   const githubChecklist = resume ? !!(github && issue?.number && !plain?.slack) : !!(github && issue);
   // A resumed run re-attaches no Slack checklist.
   const slackChecklist = !resume && !!(slackConnector && thread);
+  // A Jira ticket's checklist: one comment in the run's thread, its id saved
+  // on the run, so it re-attaches on either path (#501 §7).
+  const jiraChecklist = !!(subject.jira && deps.jiraClient);
 
   return {
     plain,
-    checklistAvailable: githubChecklist || slackChecklist,
+    checklistAvailable: githubChecklist || slackChecklist || jiraChecklist,
     checklist: (runId, saved, persist) => {
       // The transports' `save` hooks stay SYNCHRONOUS on purpose — they fire
       // from inside `publish()`, mid-post — so this runs fire-and-forget.
@@ -218,6 +221,18 @@ export function transportFor(
                   });
                 }
               : undefined,
+          }),
+        );
+      }
+      if (jiraChecklist && subject.jira && deps.jiraClient) {
+        const { key, threadRootId } = subject.jira;
+        transports.push(
+          new JiraTransport({
+            client: deps.jiraClient,
+            key,
+            threadRootId,
+            commentId: saved.jiraKey === key ? saved.jiraCommentId : undefined,
+            save: (patch) => save(patch),
           }),
         );
       }

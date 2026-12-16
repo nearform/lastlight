@@ -324,9 +324,9 @@ describe("fresh dispatch — buildRunDelivery", () => {
       await expect(jiraDeliver().postComment!("hello")).resolves.toBeUndefined();
     });
 
-    it("a checklist workflow gets no checklist on Jira yet (phase 3): its messages are plain comments", () => {
+    it("a checklist workflow gets its checklist on the ticket (#501, 2b), beside the plain comments", () => {
       const d = jiraDeliver({ workflowName: "build" });
-      expect(d.reporter).toBeUndefined();
+      expect(d.reporter).toBeDefined();
       expect(d.postComment).toBeDefined();
     });
 

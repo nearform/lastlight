@@ -91,6 +91,19 @@ describe("ProgressNotifier", () => {
     expect(gh.notes).toEqual([]);
   });
 
+  it("finalize re-publishes the given model with the completion line, only to transports that make a final edit", async () => {
+    const gh = fakeTransport();
+    const finals: string[] = [];
+    const jira = { ...fakeTransport().t, publishFinal: vi.fn(async (md: string) => { finals.push(md); }) };
+    const n = new ProgressNotifier([gh.t, jira]);
+    // A notifier rebuilt in a fresh process has no model of its own: finalize brings it.
+    await n.finalize(model, "✅ **explore complete**.");
+    expect(finals).toHaveLength(1);
+    expect(finals[0]).toContain("build for #1");
+    expect(finals[0].endsWith("\n\n✅ **explore complete**.")).toBe(true);
+    expect(gh.published).toEqual([]);
+  });
+
   it("footer sets the trailing section and re-publishes in place", async () => {
     const { t, published } = fakeTransport();
     const n = new ProgressNotifier([t]);

@@ -238,12 +238,25 @@ export class JiraClient {
     return (await this.json<{ id: string }>("POST", path, { body })).id;
   }
 
-  async updateComment(key: string, commentId: string, body: AdfDoc): Promise<void> {
-    await this.json<void>(
-      "PUT",
-      `/rest/api/3/issue/${encodeURIComponent(key)}/comment/${encodeURIComponent(commentId)}`,
-      { body },
-    );
+  /**
+   * Edit a comment. Jira emails watchers about an edit, unlike GitHub, so a
+   * caller that edits often (a run's checklist) passes `notifyUsers: false`,
+   * which keeps the edit out of watchers' emails (verified on the test board,
+   * December 2026). If Jira refuses that for this account (a 400 or 403), the
+   * edit is made normally instead: noisier, but nothing is lost.
+   */
+  async updateComment(key: string, commentId: string, body: AdfDoc, opts: { notifyUsers?: boolean } = {}): Promise<void> {
+    const path = `/rest/api/3/issue/${encodeURIComponent(key)}/comment/${encodeURIComponent(commentId)}`;
+    if (opts.notifyUsers === false) {
+      try {
+        await this.json<void>("PUT", `${path}?notifyUsers=false`, { body });
+        return;
+      } catch (err) {
+        if (!(err instanceof JiraApiError && (err.status === 400 || err.status === 403))) throw err;
+        log.warn("Jira refused a silent comment edit; editing it normally", { key, commentId, err });
+      }
+    }
+    await this.json<void>("PUT", path, { body });
   }
 
   async deleteComment(key: string, commentId: string): Promise<void> {

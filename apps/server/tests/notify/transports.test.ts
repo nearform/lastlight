@@ -160,6 +160,41 @@ describe("JiraTransport", () => {
     await new JiraTransport({ client, key: "KAN-1", threadRootId: "10001" }).note("hi");
     expect(client.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("hi"), { parentId: "10001" });
   });
+
+  const checklistClient = () =>
+    ({ addComment: vi.fn(async () => "10020"), updateComment: vi.fn(async () => {}) }) as unknown as JiraClient & {
+      addComment: ReturnType<typeof vi.fn>;
+      updateComment: ReturnType<typeof vi.fn>;
+    };
+
+  it("publish posts the checklist in the thread once, saves its id, then edits it without emailing watchers", async () => {
+    const client = checklistClient();
+    const save = vi.fn();
+    const t = new JiraTransport({ client, key: "KAN-1", threadRootId: "10001", save });
+    await t.publish("v1", MODEL);
+    await t.publish("v2", MODEL);
+    expect(client.addComment).toHaveBeenCalledTimes(1);
+    expect(client.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("v1"), { parentId: "10001" });
+    expect(save).toHaveBeenCalledWith({ jiraKey: "KAN-1", jiraCommentId: "10020" });
+    expect(client.updateComment).toHaveBeenCalledWith("KAN-1", "10020", markdownToAdf("v2"), { notifyUsers: false });
+  });
+
+  it("publishFinal is a normal edit, so watchers get one email with the finished checklist", async () => {
+    const client = checklistClient();
+    const t = new JiraTransport({ client, key: "KAN-1", commentId: "10020" });
+    await t.publishFinal("done\n\n✅ **explore complete**.", MODEL);
+    expect(client.addComment).not.toHaveBeenCalled();
+    expect(client.updateComment).toHaveBeenCalledWith("KAN-1", "10020", markdownToAdf("done\n\n✅ **explore complete**."), { notifyUsers: true });
+  });
+
+  it("re-attaches to a resumed run's checklist comment, and wants no completion ping", async () => {
+    const client = checklistClient();
+    const t = new JiraTransport({ client, key: "KAN-1", commentId: "10020" });
+    await t.publish("v3", MODEL);
+    expect(client.addComment).not.toHaveBeenCalled();
+    expect(client.updateComment).toHaveBeenCalledWith("KAN-1", "10020", markdownToAdf("v3"), { notifyUsers: false });
+    expect(t.terminalPing).toBe(false);
+  });
 });
 
 describe("notifierHandleSaver (both engines' checklist handle saves)", () => {

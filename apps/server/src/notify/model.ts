@@ -44,6 +44,8 @@ export interface ProgressModelInput {
   workflowName: string;
   /** Issue/PR number, when the run is issue-scoped. */
   number?: number;
+  /** What the title names when there's no number: a Jira ticket's key. */
+  ref?: string;
   issueTitle?: string;
   owner?: string;
   repo?: string;
@@ -94,7 +96,7 @@ export function progressModelFor(
   steps: ProgressStep[],
   input: Omit<ProgressModelInput, "completed">,
 ): ProgressModel {
-  const titleScope = input.number !== undefined ? `#${input.number}` : input.workflowName;
+  const titleScope = input.number !== undefined ? `#${input.number}` : input.ref ?? input.workflowName;
   const meta: string[] = [];
   if (input.owner && input.repo && input.branch) {
     meta.push(

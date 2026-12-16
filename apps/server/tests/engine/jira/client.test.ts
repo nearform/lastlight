@@ -140,6 +140,42 @@ describe("JiraClient issue reads/writes", () => {
     expect(f.calls).toHaveLength(1);
   });
 
+  it("updateComment with notifyUsers: false asks Jira not to email watchers about the edit", async () => {
+    const f = stubFetch([{ status: 200, json: {} }]);
+    const body = { type: "doc" as const, version: 1, content: [] };
+    await new JiraClient(CREDS, { fetch: f.impl }).updateComment("PROJ-1", "100", body, { notifyUsers: false });
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0].method).toBe("PUT");
+    expect(f.calls[0].url).toBe("https://acme.atlassian.net/rest/api/3/issue/PROJ-1/comment/100?notifyUsers=false");
+    expect(f.calls[0].body).toEqual({ body });
+  });
+
+  it("updateComment without notifyUsers is a normal edit", async () => {
+    const f = stubFetch([{ status: 200, json: {} }]);
+    const body = { type: "doc" as const, version: 1, content: [] };
+    await new JiraClient(CREDS, { fetch: f.impl }).updateComment("PROJ-1", "100", body);
+    expect(f.calls[0].url).toBe("https://acme.atlassian.net/rest/api/3/issue/PROJ-1/comment/100");
+  });
+
+  it.each([400, 403])("updateComment edits normally when Jira refuses notifyUsers=false with a %i, rather than losing the edit", async (status) => {
+    const f = stubFetch([{ status, json: { errorMessages: ["no"] } }, { status: 200, json: {} }]);
+    const body = { type: "doc" as const, version: 1, content: [] };
+    await new JiraClient(CREDS, { fetch: f.impl }).updateComment("PROJ-1", "100", body, { notifyUsers: false });
+    expect(f.calls.map((c) => c.url)).toEqual([
+      "https://acme.atlassian.net/rest/api/3/issue/PROJ-1/comment/100?notifyUsers=false",
+      "https://acme.atlassian.net/rest/api/3/issue/PROJ-1/comment/100",
+    ]);
+  });
+
+  it("updateComment with notifyUsers: false still throws on anything else", async () => {
+    const f = stubFetch([{ status: 404, json: { errorMessages: ["Comment does not exist"] } }]);
+    const body = { type: "doc" as const, version: 1, content: [] };
+    await expect(
+      new JiraClient(CREDS, { fetch: f.impl }).updateComment("PROJ-1", "100", body, { notifyUsers: false }),
+    ).rejects.toThrow();
+    expect(f.calls).toHaveLength(1);
+  });
+
   it("transition posts the transition id", async () => {
     const f = stubFetch([{ status: 204 }]);
     await new JiraClient(CREDS, { fetch: f.impl }).transition("PROJ-1", "21");

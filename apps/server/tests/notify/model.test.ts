@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { setStep, upsertBefore, stepsFromPhases, buildProgressModel, runDashboardUrl } from "#src/notify/model.js";
+import { setStep, upsertBefore, stepsFromPhases, buildProgressModel, runDashboardUrl, progressModelFor } from "#src/notify/model.js";
 import type { ProgressStep } from "#src/notify/types.js";
 import type { AgentWorkflowDefinition } from "#src/workflows/schema.js";
 
@@ -125,5 +125,13 @@ describe("buildProgressModel", () => {
       branch: "lastlight/936",
     });
     expect(model.meta?.some((m) => m.startsWith("Live run:"))).toBe(false);
+  });
+});
+
+describe("progressModelFor's title", () => {
+  it("names the issue number, else a Jira ticket's key, else the workflow (#501)", () => {
+    expect(progressModelFor(steps(), { workflowName: "explore", number: 42 }).title).toBe("explore for #42");
+    expect(progressModelFor(steps(), { workflowName: "explore", ref: "KAN-7" }).title).toBe("explore for KAN-7");
+    expect(progressModelFor(steps(), { workflowName: "explore" }).title).toBe("explore for explore");
   });
 });

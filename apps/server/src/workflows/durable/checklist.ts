@@ -50,6 +50,7 @@ import type { StateDb } from "../../state/db.js";
 import type { WorkflowRun } from "../../state/workflow-run-store.js";
 import { logger } from "../../logging/logger.js";
 import { durableRunPoster, durableRunSubject } from "./notify.js";
+import { runTarget } from "../run-target.js";
 
 export interface DurableChecklistDeps {
   db: StateDb;
@@ -96,6 +97,12 @@ function storedVars(run: WorkflowRun): Record<string, Json> {
 
 const str = (v: Json | undefined) => (typeof v === "string" && v ? v : undefined);
 
+/** A Jira-started run's ticket key, for the checklist's title. */
+function ticketKeyOf(run: WorkflowRun): string | undefined {
+  const target = runTarget({ triggerId: run.triggerId });
+  return target?.kind === "jira" ? target.key : undefined;
+}
+
 export function durableChecklist(deps: DurableChecklistDeps): DurableChecklist {
   const { db } = deps;
   const log = deps.log ?? logger("durable");
@@ -133,6 +140,8 @@ export function durableChecklist(deps: DurableChecklistDeps): DurableChecklist {
       {
         workflowName: def.name,
         number: run.issueNumber ?? undefined,
+        // A Jira ticket names the checklist where an issue number would (#501).
+        ref: ticketKeyOf(run),
         issueTitle: str(vars.issueTitle),
         owner: run.owner ?? undefined,
         repo: run.repo ?? undefined,
@@ -244,6 +253,18 @@ export function durableChecklist(deps: DurableChecklistDeps): DurableChecklist {
         outcome.status === "succeeded"
           ? `✅ **${def.name} complete**${prSuffix}.`
           : `❌ **${def.name} failed** — see the checklist above for the failing step.`;
+      // The final edit, for a surface that makes one (Jira: the one edit that
+      // emails watchers, carrying the finished checklist and the line). From
+      // the stored model: in a fresh process the notifier has none of its own.
+      const final = async () => {
+        const row = await db.runs.getRun(run.id);
+        const stored = (row?.scratch as Record<string, unknown> | undefined)?.[SCRATCH_KEY] as ProgressModel | undefined;
+        await surface.notifier.finalize(stored ?? initialModel(run, def), line);
+        await Promise.all(surface.saves.splice(0));
+      };
+      const f = surface.chain.then(final, final);
+      surface.chain = f.catch((err: unknown) => log.warn("checklist final edit failed", { runId: run.id, err }));
+      await surface.chain;
       const p = surface.chain.then(() => surface.notifier.noteTerminal(line));
       surface.chain = p.catch((err: unknown) => log.warn("checklist completion ping failed", { runId: run.id, err }));
       await surface.chain;
