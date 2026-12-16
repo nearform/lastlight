@@ -57,7 +57,7 @@ What exists today, and what this design leans on. Since #565 (v0.45.0) every wor
   - The dispatcher's build path (`handleBuild`) needs an issue number; a Slack build without one falls through to a plain dispatch. Phase 3.
   - The build prompts render `#{{issueNumber}}`, which comes out as `#0` (`Closes #0` in a PR body). Phase 2a.
   - A run with no issue number gets a run-scoped branch and docs directory (`lastlight/<workflow>-<runid8>`): collision-free, but a ticket's re-run can't reuse its branch. Phase 2a.
-  - Context enrichment needs an issue number. Phase 2a.
+  - Context enrichment needs an issue number. A Jira run doesn't need it: its event already carries the ticket (see §6, phase 2a).
   - The Jira router has no gate handling, and the connector drops every comment that doesn't mention the bot. Phase 2b (reply gates, with `explore`) and phase 3 (approvals, with `build`).
 
 ## Design
@@ -247,7 +247,7 @@ This is the core engineering work. Much of what this section first listed is alr
   All three are empty with no subject (a Slack-thread build), which also ends that build's `Closes #0`.
 - **Prompts.** `pr.md` uses `{{subjectRef}}` and `{{subjectLink}}`; the commit messages in architect, executor, fix, reviewer, re-reviewer, guardrails and pr, and the reviewer verdict heading, name the subject or nothing (`docs: architect plan for PROJ-123`); `guardrails.md`'s "comment on issue #N" is behind `{{#if issueNumber}}`. The other prompts already guard on `{{#if issueNumber}}`.
 - **Names.** `resolveRunBranch`, `durableTaskId` and `buildAssetIssueKey` key on the ticket where an issue run keys on its number: branch `lastlight/jira-proj-123`, workspace and build-asset key `jira-proj-123`. So a re-run of the ticket reuses its branch and workspace, as an issue's does. The admin artifact routes derive the same key from the row's trigger id. The `jira-` prefix is also §8's fallback for finding the ticket from a branch.
-- **Context enrichment.** A port that declares `policy.enrichIssueThread` (`build`, `explore`) gets the ticket text and its latest comments as `combinedContext`, read as the router reads them and screened once (`enrichJiraTicket`, beside `enrichIssueThread`). `buildContextSnapshot` names the ticket and labels its text as the ticket's. The ticket reader moves out of the YAML-only `resume.ts`, which #435 deletes, into `src/engine/jira/ticket-context.ts`.
+- **Context: the router's read, not a second one.** GitHub's enrichment exists because a GitHub event carries only its triggering comment, so dispatch fetches the issue and its thread. A Jira event already carries the ticket: the connector reads it and its latest comments for every event, and the router passes that read (screened with the comment) as the run's `body`. So a Jira run's `issueBody` is the ticket and dispatch doesn't re-read it; `buildContextSnapshot` names the ticket and labels its text as the ticket's. (A dispatch-time re-read was tried in 2a and dropped: it fetched and screened the same text twice and moved the ticket out of `issueBody`, which `explore-read.md` renders.) The ticket reader moves out of the YAML-only `resume.ts`, which #435 deletes, into `src/engine/jira/ticket-context.ts`; resume still uses it.
 
 **Gates from Jira** (the reply gate lands in 2b with `explore`, which is the only workflow with one; approvals in phase 3 with `build`).
 
@@ -410,7 +410,7 @@ Two credential failures would otherwise look like Jira simply going quiet. Each 
   - **Also in 1c:** a queued Jira run's "queued" notice is deleted on admission and rewritten on expiry, as on GitHub (#244), since the stored notice now records its surface; a resumed Jira run re-reads its ticket; and a queued run keeps its triggering comment, which fixes queued GitHub `issue-comment` / `pr-comment` mentions too, which ran without it.
   - **Why this shape:** Jira is modelled on GitHub rather than Slack, without copying it. A ticket, like an issue, is a subject whose comments notify watchers, while Slack messages are cheap. It isn't GitHub either (the sandbox gets no Jira credentials). Earlier drafts leaned on Slack only because Slack was the first surface with no issue number.
 - **2. Runs without an issue number (§6), on the durable engine.** Two PRs:
-  - **2a. The ticket as a subject.** Subject vars, prompts, ticket-keyed names, ticket enrichment (§6). Turns on no new Jira flow. ⬜
+  - **2a. The ticket as a subject.** Subject vars, prompts, ticket-keyed names, the ticket as the run's context (§6). Turns on no new Jira flow. ⬜
   - **2b. `explore` from Jira**, with the Jira checklist (§7) and its reply gate: a comment without a mention reaching a pending gate, and where the exploration talks (§6). Its publish step posts the spec to the ticket instead of creating a GitHub issue. Whether a Jira `explore` gets narrower GitHub access is decided here. ⬜
 
   The checklist and the gates were first PRs of their own, ahead of the flows. They moved into the flows that use them: nothing on Jira can reach a gate or show a checklist until `explore` or `build` can run, and the questions they raise (threading, which comments answer) are questions about those flows. `explore` comes first because it opens no PR, so it needs nothing from phase 3.
