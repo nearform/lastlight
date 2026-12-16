@@ -4,15 +4,14 @@ import { join } from "node:path";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { bundleRoot } from "../src/skills-install.js";
-import { resolveForkTarget } from "../src/fork-cli.js";
+import { bundledCoreRoot, resolveForkTarget } from "../src/fork-cli.js";
 
 /**
  * Locked decision 12 regression pin. In `packages/cli` the compiled bin is
  * `dist/cli.js` (one level below the package root), and `bundleRoot()` /
  * `bundledAssetRoot` / `cliVersion()` resolve the package root via `..` from
- * the compiled file's dir. This test pins that resolution + the removal of
- * `fork-cli`'s bundled-asset fallback (the CLI no longer ships
- * workflows/skills/agent-context).
+ * the compiled file's dir. This test pins that resolution, and that fork's
+ * bundled built-ins (`core-assets/`, #435 Phase 6) resolve the same way.
  */
 describe("CLI package-root resolution (decision 12)", () => {
   it("bundleRoot() resolves the `lastlight` package root with plugins/lastlight/", () => {
@@ -25,9 +24,13 @@ describe("CLI package-root resolution (decision 12)", () => {
     expect(existsSync(join(root, ".claude-plugin", "marketplace.json"))).toBe(true);
   });
 
-  it("fork-cli's no-candidate path throws a --home pointer instead of falling back", () => {
-    // An overlay-only dir (no workflows/ + skills/) and no colocated checkout:
-    // the removed bundled fallback means this now errors, pointing at --home.
+  it("bundledCoreRoot() resolves the package's core-assets/ (fork's built-ins)", () => {
+    expect(bundledCoreRoot()).toBe(join(bundleRoot(), "core-assets"));
+    expect(existsSync(join(bundledCoreRoot(), "workflow-assets.json"))).toBe(true);
+    expect(existsSync(join(bundledCoreRoot(), "workflow-sources", "current.json"))).toBe(true);
+  });
+
+  it("an explicit --home that is not a checkout throws a --home pointer (no silent bundled fallback)", () => {
     const overlayOnly = mkdtempSync(join(tmpdir(), "cli-pkgroot-"));
     mkdirSync(join(overlayOnly, "secrets"), { recursive: true });
     expect(() => resolveForkTarget({ home: overlayOnly })).toThrow(/--home/);

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { fork, readForkedFrom, resolveForkTarget, rewriteForFork } from "../src/fork-cli.js";
+import { bundledCoreRoot, fork, readForkedFrom, resolveForkTarget, rewriteForFork } from "../src/fork-cli.js";
 
 /** A slice of core's `workflow-assets.json`: the prompts and skills each built-in declares. */
 const WORKFLOW_ASSETS = {
@@ -92,24 +92,22 @@ describe("fork-cli", () => {
     expect(t.instanceDir).toBe(join(core, "instance"));
   });
 
-  it("throws a --home pointer when --home has no checkout (no bundled fallback)", () => {
-    // The lean CLI no longer bundles asset dirs (decision 12), so an
-    // overlay-only dir (no workflows/ + skills/) can't self-resolve a coreRoot
-    // — resolveForkTarget errors pointing at --home instead of silently
-    // forking from nothing.
+  it("throws a --home pointer when --home is not a core checkout", () => {
+    // --home is an explicit override: a directory without the built-ins is an
+    // error, never a silent fall back to the bundled copy.
     const overlayOnly = mkdtempSync(join(tmpdir(), "fork-overlay-"));
     expect(() => resolveForkTarget({ home: overlayOnly })).toThrow(/--home/);
   });
 
-  it("throws from an evals-workspace layout with no checkout (no bundled fallback)", () => {
-    // Mimic an evals workspace: <root>/instance (overlay) + <root>/evals, with
-    // no colocated core checkout. Without a --home the coreRoot can't resolve.
+  it("reads the bundled built-ins when there is no --home (an evals workspace, no checkout)", () => {
     const ws = mkdtempSync(join(tmpdir(), "fork-evals-"));
     mkdirSync(join(ws, "instance", "secrets"), { recursive: true });
     mkdirSync(join(ws, "evals"), { recursive: true });
     const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(ws);
     try {
-      expect(() => resolveForkTarget({})).toThrow(/--home/);
+      const t = resolveForkTarget({});
+      expect(t.coreRoot).toBe(bundledCoreRoot());
+      expect(t.instanceDir).toBe(join(ws, "instance"));
     } finally {
       cwdSpy.mockRestore();
     }
@@ -196,9 +194,7 @@ describe("fork-cli", () => {
     expect(errors()).toContain("has no forkedFrom");
   });
 
-  it("errors with a --home pointer when forking with no checkout anywhere", async () => {
-    // No core checkout anywhere — just an overlay dir. The lean CLI bundles no
-    // assets, so fork must error (pointing at --home) rather than fall back.
+  it("errors with a --home pointer when --home is not a core checkout", async () => {
     const overlayOnly = mkdtempSync(join(tmpdir(), "fork-bundled-"));
     await expect(fork(["build"], { home: overlayOnly })).rejects.toThrow(/--home/);
   });

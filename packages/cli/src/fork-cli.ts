@@ -19,8 +19,12 @@
  * Targets are explicit: a bare name is a workflow, agent-context is forked only
  * via the literal `agent-context` target — never guessed from a filename.
  *
- * Everything comes from the core checkout as DATA, because the CLI may never
- * import `lastlight-core`:
+ * Everything comes from core as DATA, because the CLI may never import
+ * `lastlight-core`. By default that is the copy this CLI ships
+ * (`core-assets/`, staged from `apps/server/` at build time by
+ * `scripts/copy-core-assets.mjs`), so fork works offline in an overlay repo with
+ * no checkout and always matches the CLI's version; `--home <core checkout>`
+ * reads a checkout instead (dev):
  * - the workflow's source is core's snapshot `workflow-sources/<name>@<version>.ts`
  *   at the version `workflow-sources/current.json` names (a byte copy of the
  *   port, pinned by core's `workflow-sources.test.ts`). The fork rewrites only
@@ -32,6 +36,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import chalk from "chalk";
 import { createTwoFilesPatch } from "diff";
 import {
@@ -42,7 +47,7 @@ import { resolveServerHome } from "./cli-config.js";
 import { enumerateOverlayAssets } from "lastlight-shared";
 
 export interface ForkOpts {
-  /** `--home <dir>` override for the working directory (the core checkout). */
+  /** `--home <dir>` — read the built-ins from this core checkout (not the bundled copy), and fork into its `instance/`. */
   home?: string;
   /** `--force` — overwrite files that already exist in the overlay. */
   force?: boolean;
@@ -68,11 +73,9 @@ export function hasBuiltins(dir: string): boolean {
 }
 
 /**
- * Pick the first candidate that actually ships the built-in assets we fork
- * *from* (`workflows/` + `skills/`). The lean CLI package no longer bundles
- * those asset dirs (locked decision 12 — they live in `lastlight-core`, read
- * from a server checkout), so there is no self-bundled fallback: when no
- * candidate qualifies we error with a pointer at `--home <server checkout>`.
+ * Pick the first candidate that is a core checkout shipping the built-ins
+ * (`workflows/` + `skills/`): the `--home` override, and the graph extractor's
+ * search for core's sources. Throws a `--home` pointer when none qualifies.
  */
 export function resolveCoreRoot(...candidates: string[]): string {
   for (const c of candidates) {
@@ -84,24 +87,76 @@ export function resolveCoreRoot(...candidates: string[]): string {
     if (hasBuiltins(c)) return c;
   }
   throw new Error(
-    "Could not locate the built-in workflows/ + skills/ to fork from. " +
-      "The lastlight CLI no longer bundles them — point it at a core checkout " +
-      "with --home <server checkout> (a directory holding apps/server/ or the " +
-      "built-in asset dirs).",
+    `Could not locate the built-in workflows/ + skills/ under ${candidates.filter(Boolean).join(", ")}. ` +
+      "--home must point at a core checkout (a directory holding apps/server/ or the built-in asset dirs).",
+  );
+}
+
+/**
+ * The built-ins this CLI ships as data: `core-assets/` at the package root,
+ * staged from `apps/server/` by `scripts/copy-core-assets.mjs` on build and
+ * pack (`src/` and `dist/` are both one level below the package root).
+ */
+export function bundledCoreRoot(): string {
+  return fileURLToPath(new URL("../core-assets", import.meta.url));
+}
+
+/**
+ * Where `fork` / `repo fork` read the built-ins from: the `--home` checkout
+ * when given, else the bundled copy. Never a server home or a checkout found
+ * by searching: the bundled copy is the one that matches this CLI.
+ */
+export function builtInCoreRoot(home?: string): string {
+  if (home) return resolveCoreRoot(path.resolve(home));
+  const bundled = bundledCoreRoot();
+  if (hasBuiltins(bundled)) return bundled;
+  throw new Error(
+    `This lastlight install has no bundled built-ins (${bundled}). ` +
+      "Reinstall it (or, in the monorepo, run pnpm --filter lastlight build), or pass --home <core checkout>.",
+  );
+}
+
+/**
+ * A core checkout to read core's SOURCES from (`lastlight workflow graph`
+ * resolves `lastlight-core/workflows` and its helpers there): `--home`, else
+ * cwd, its parent (standing in an overlay beside a checkout), or the server
+ * home. Undefined when none is a checkout with `src/` — the bundled built-ins
+ * carry no core source, so helpers' steps are then opaque in the graph.
+ */
+export function findCoreCheckout(home?: string): string | undefined {
+  const cwd = process.cwd();
+  const candidates = home ? [path.resolve(home)] : [cwd, path.dirname(cwd), resolveServerHome()];
+  try {
+    const root = resolveCoreRoot(...candidates);
+    return isDir(path.join(root, "src")) ? root : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A core checkout (its `apps/server/`, or the git root above it): the built-ins
+ * AND core's `workflow-assets.json`. `workflows/` + `skills/` alone are not
+ * enough — an overlay that forked a workflow with its assets has both.
+ */
+function isCoreCheckout(dir: string): boolean {
+  return (
+    (hasBuiltins(dir) && fs.existsSync(path.join(dir, WORKFLOW_ASSETS_FILE))) ||
+    hasBuiltins(path.join(dir, "apps", "server"))
   );
 }
 
 /** A directory that looks like a deployment overlay (config + secrets), not a
- *  core checkout (which keeps config under config/default.yaml, no secrets/). */
+ *  core checkout (which keeps config under config/default.yaml, no config.yaml). */
 function looksLikeOverlay(dir: string): boolean {
   return (
-    !hasBuiltins(dir) &&
+    !isCoreCheckout(dir) &&
     (fs.existsSync(path.join(dir, "config.yaml")) || isDir(path.join(dir, "secrets")))
   );
 }
 
 export interface ForkTarget {
-  /** Source of the built-in assets (the lastlight checkout root). */
+  /** Source of the built-ins: the bundled `core-assets/`, or the `--home` checkout's `apps/server`. */
   coreRoot: string;
   /** Overlay destination root (the instance/ folder). */
   instanceDir: string;
@@ -110,10 +165,8 @@ export interface ForkTarget {
 /**
  * Resolve where to read built-ins from and where to write the fork.
  *
- * Built-ins (`coreRoot`) are read from the first available of: a colocated core
- * checkout or the saved server home (if it's a checkout). The lean CLI no
- * longer bundles asset dirs, so when neither is a checkout `resolveCoreRoot`
- * errors with a `--home` pointer (rather than silently forking from nothing).
+ * Built-ins (`coreRoot`) are the bundled copy, or the `--home` checkout
+ * (`builtInCoreRoot`).
  *
  * The overlay destination (`instanceDir`) is:
  * - An explicit `--home` → `<home>/instance`.
@@ -124,30 +177,20 @@ export interface ForkTarget {
  * - Otherwise → `LASTLIGHT_HOME` / the saved / default server home + `/instance`.
  */
 export function resolveForkTarget(opts: ForkOpts): ForkTarget {
+  const coreRoot = builtInCoreRoot(opts.home);
   // An explicit flag is unambiguous intent — it overrides cwd auto-detection.
-  if (opts.home) {
-    const home = path.resolve(opts.home);
-    return { coreRoot: resolveCoreRoot(home), instanceDir: path.join(home, "instance") };
-  }
+  if (opts.home) return { coreRoot, instanceDir: path.join(path.resolve(opts.home), "instance") };
 
   const cwd = process.cwd();
-
   // Inside an overlay (instance/ itself) → fork here.
-  if (looksLikeOverlay(cwd)) {
-    return { coreRoot: resolveCoreRoot(path.dirname(cwd), resolveServerHome(opts.home)), instanceDir: cwd };
-  }
+  if (looksLikeOverlay(cwd)) return { coreRoot, instanceDir: cwd };
   // In a core checkout → fork into its instance/.
-  if (hasBuiltins(cwd)) {
-    return { coreRoot: cwd, instanceDir: path.join(cwd, "instance") };
-  }
+  if (isCoreCheckout(cwd)) return { coreRoot, instanceDir: path.join(cwd, "instance") };
   // A workspace that contains an overlay (e.g. an evals workspace) → its instance/.
   const localInstance = path.join(cwd, "instance");
-  if (looksLikeOverlay(localInstance)) {
-    return { coreRoot: resolveCoreRoot(cwd), instanceDir: localInstance };
-  }
+  if (looksLikeOverlay(localInstance)) return { coreRoot, instanceDir: localInstance };
   // Fall back to the saved/default server home.
-  const home = resolveServerHome(opts.home);
-  return { coreRoot: resolveCoreRoot(home), instanceDir: path.join(home, "instance") };
+  return { coreRoot, instanceDir: path.join(resolveServerHome(), "instance") };
 }
 
 // ── copy helpers ───────────────────────────────────────────────────────────
@@ -203,7 +246,7 @@ export function readWorkflowAssets(coreRoot: string): Record<string, WorkflowAss
   } catch (err: unknown) {
     throw new Error(
       `Could not read the built-in workflow manifest ${file}: ${(err as Error).message}. ` +
-        "Point --home at a core checkout at the version this CLI matches.",
+        "Reinstall lastlight, or point --home at a core checkout that ships it.",
     );
   }
   const workflows = (parsed as { workflows?: unknown } | null)?.workflows;
@@ -267,7 +310,7 @@ export function currentBuiltInVersions(coreRoot: string): Record<string, string>
   } catch (err: unknown) {
     throw new Error(
       `Could not read ${file}: ${(err as Error).message}. ` +
-        "Point --home at a core checkout at the version this CLI matches (one that ships workflow-sources/).",
+        "Reinstall lastlight, or point --home at a core checkout that ships workflow-sources/.",
     );
   }
 }
@@ -538,9 +581,8 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
   const [target, sub] = args;
   const t = resolveForkTarget(opts);
   if (!hasBuiltins(t.coreRoot)) {
-    // Defensive: `resolveCoreRoot` now throws a `--home` pointer when no
-    // candidate ships built-ins (the lean CLI bundles none), so this only
-    // guards the direct-return branches of `resolveForkTarget`.
+    // Defensive: `builtInCoreRoot` already throws when neither the bundled
+    // copy nor the --home checkout ships the built-ins.
     console.error(
       chalk.red(`No built-in assets found at ${t.coreRoot} (expected workflows/ + skills/).`) +
         chalk.dim(`\n  The lastlight install looks incomplete — try reinstalling, or pass --home <checkout>.`),

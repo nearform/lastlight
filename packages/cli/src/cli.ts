@@ -418,13 +418,14 @@ ${chalk.bold("Fork")} (host-local — copy built-ins into the deployment overlay
   lastlight fork agent-context <f>   Copy a single agent-context file (e.g. soul.md)
   lastlight fork classifier          Copy the base intent-classifier prompts
                                      [--home <core checkout>] [--force to overwrite existing]
-                                     Reads the built-ins from a core checkout (the server home's).`,
+                                     Reads the built-ins this CLI ships (its own version, no checkout
+                                     needed); --home reads them from a core checkout instead.`,
 
   repo: `
 ${chalk.bold("Repo")} (a managed repo's own .lastlight/ config layer — run inside your code repo)
   lastlight repo fork                List what a repo may override into ./.lastlight/
   lastlight repo fork all            Every workflow's prompts + skills + agent-context + classifier
-  lastlight repo fork <workflow>     A workflow's PROMPTS + SKILLS ${chalk.dim("(never its YAML — that stays the operator's)")}
+  lastlight repo fork <workflow>     A workflow's PROMPTS + SKILLS ${chalk.dim("(never its code — that stays the operator's)")}
   lastlight repo fork agent-context [file]
                                      Copy agent-context/*.md ${chalk.dim("(ADDITIVE only — rename before committing)")}
   lastlight repo fork classifier     The base intent-classifier prompts
@@ -1522,23 +1523,25 @@ async function cmdSetup(): Promise<void> {
  * `lastlight workflow graph [overlayDir]` — extract the overlay workflows'
  * graphs into `<overlay>/workflow-graphs/` (src/workflow-graph-cli.ts). The
  * overlay is the argument, else cwd when it is one, else the server home's
- * `instance/`; core's sources come from the core checkout (`--home`, else the
- * one beside the overlay, else the server home).
+ * `instance/`. Core's SOURCES (the helpers `lastlight-core/workflows` exports)
+ * come from a core checkout (`--home`, else cwd / its parent / the server
+ * home): the CLI bundles core's built-in assets, not its source, so with no
+ * checkout the helpers' own steps are opaque in the graph.
  */
 async function cmdWorkflowGraph(): Promise<void> {
   const home = typeof flags.home === "string" ? flags.home : undefined;
-  const { resolveForkTarget } = await import("./fork-cli.js");
+  const { findCoreCheckout, resolveForkTarget } = await import("./fork-cli.js");
   const { extractOverlayGraphs } = await import("./workflow-graph-cli.js");
-  let coreRoot: string | undefined;
   let overlay: string | undefined = positionals[2] ? path.resolve(positionals[2]) : undefined;
-  try {
-    const t = resolveForkTarget({ home });
-    coreRoot = t.coreRoot;
-    overlay ??= t.instanceDir;
-  } catch (err) {
-    if (!overlay) die((err as Error).message);
-    console.error(chalk.yellow(`No core checkout found (${(err as Error).message.split(".")[0]}); helpers' steps will be opaque.`));
+  if (!overlay) {
+    try {
+      overlay = resolveForkTarget({ home }).instanceDir;
+    } catch (err) {
+      die((err as Error).message);
+    }
   }
+  const coreRoot = findCoreCheckout(home);
+  if (!coreRoot) console.error(chalk.yellow("No core checkout found (pass --home <core checkout>); helpers' steps will be opaque."));
   const { written, warnings } = await extractOverlayGraphs(overlay!, coreRoot);
   if (!written.length && !warnings.length) {
     console.log(chalk.dim(`No overlay workflows in ${overlay}/workflows.`));

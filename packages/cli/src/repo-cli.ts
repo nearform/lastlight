@@ -59,19 +59,18 @@ import {
   copyDir,
   copyFile,
   hasBuiltins,
+  builtInCoreRoot,
   isDir,
-  resolveCoreRoot,
   workflowAssetRefs,
   type Action,
   type CopyResult,
 } from "./fork-cli.js";
-import { resolveServerHome } from "./cli-config.js";
 
 /** The layer directory a repo commits, relative to its root. */
 const LAYER_DIR = ".lastlight";
 
 export interface RepoOpts {
-  /** `--home <dir>` — where to read the BUILT-IN assets from (a core checkout). */
+  /** `--home <dir>` — read the BUILT-IN assets from this core checkout instead of the CLI's bundled copy. */
   home?: string;
   /** `--force` — overwrite files that already exist in `.lastlight/`. */
   force?: boolean;
@@ -126,12 +125,9 @@ function resolveRepoRoot(opts: RepoOpts): string {
   return root;
 }
 
-/** Where the built-in assets are read FROM (never where we write). */
+/** Where the built-in assets are read FROM (never where we write): the CLI's bundled copy, or `--home`'s checkout. */
 function resolveBuiltInRoot(opts: RepoOpts): string {
-  // An explicit --home is unambiguous intent; otherwise try the directory we're
-  // standing in (a core checkout) before the saved/default server home.
-  if (opts.home) return resolveCoreRoot(path.resolve(opts.home));
-  return resolveCoreRoot(process.cwd(), resolveServerHome());
+  return builtInCoreRoot(opts.home);
 }
 
 // ── repo fork ──────────────────────────────────────────────────────────────
@@ -275,8 +271,8 @@ function repoFork(args: string[], opts: RepoOpts): void {
   const layerDir = path.join(repoRoot, LAYER_DIR);
   const coreRoot = resolveBuiltInRoot(opts);
   if (!hasBuiltins(coreRoot)) {
-    // Defensive — resolveCoreRoot already throws a --home pointer when nothing
-    // ships built-ins.
+    // Defensive — builtInCoreRoot already throws when neither the bundled copy
+    // nor the --home checkout ships built-ins.
     throw new Error(`No built-in assets found at ${coreRoot} (expected workflows/ + skills/). Pass --home <checkout>.`);
   }
   configureWorkflowAssets({ builtInRoot: coreRoot });
