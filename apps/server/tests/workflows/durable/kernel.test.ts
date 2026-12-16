@@ -6,10 +6,12 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   DuplicateStepNameError,
+  MAX_QUOTA_RESUMES,
   StepTimeoutError,
   defineWorkflow,
   readStatusLine,
   runMiddleware,
+  quotaNotBefore,
   usageLimitNotBefore,
   type SandboxSessionPort,
   type WorkflowContext,
@@ -185,6 +187,142 @@ describe("ctx.agent", () => {
       "architect:resume:1",
     ]);
   });
+});
+
+describe("a ResourceQuota rejection (error_quota) is deferred capacity, not a failure", () => {
+  it("parks a quota-rejected agent turn through admission with a backoff, then resumes it under <name>:resume:1", async () => {
+    const before = Date.now();
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("architect", { prompt: "p" });
+        return { success: r.success, summary: r.output };
+      },
+      {
+        agents: {
+          architect: { success: false, stopReason: "error_quota", error: "exceeded quota: pods" },
+          "architect:resume:1": "STATUS: OK",
+        },
+      },
+    );
+    const parked = await t.run();
+    expect(parked.status).toBe("parked");
+    expect(t.parks).toEqual([{ key: "architect:quota:1", notBefore: expect.any(String) }]);
+    // Held back at least the first backoff step, so a rejected pod is not retried hot.
+    expect(Date.parse(t.parks[0].notBefore!)).toBeGreaterThanOrEqual(before + 30_000);
+    const done = await t.admit("architect:quota:1");
+    expect(done.outcome).toEqual({ success: true, summary: "STATUS: OK" });
+    expect(t.executed()).toEqual([
+      "architect",
+      "admit:architect:quota:1:park",
+      "admit:architect:quota:1:check",
+      "architect:resume:1",
+    ]);
+  });
+
+  it("parks a quota-rejected command the same way", async () => {
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.bash("gate", "make test");
+        return { success: r.success, summary: r.output };
+      },
+      {
+        bash: {
+          gate: { success: false, stopReason: "error_quota", error: "exceeded quota: pods" },
+          "gate:resume:1": { success: true, output: "green" },
+        },
+      },
+    );
+    expect((await t.run()).status).toBe("parked");
+    expect(t.parks.map((p) => p.key)).toEqual(["gate:quota:1"]);
+    expect((await t.admit("gate:quota:1")).outcome).toEqual({ success: true, summary: "green" });
+  });
+
+  it("a sandbox session whose provisioning is quota-rejected parks the turn, then provisions again on resume", async () => {
+    let opens = 0;
+    const t = harness(
+      async (ctx) =>
+        ctx.sandboxSession("lanes", {}, async (s) => {
+          const r = await s.agent("lane", { prompt: "p" });
+          return { success: r.success, summary: r.output };
+        }),
+      {
+        agents: { "lane:resume:1": "STATUS: OK" },
+        services: {
+          sessions: {
+            async open() {
+              opens++;
+              if (opens === 1) throw Object.assign(new Error("exceeded quota: pods"), { stopReason: "error_quota" });
+              return {
+                runAgent: async () => ({ success: true, output: "STATUS: OK", turns: 1, durationMs: 1 }),
+                runCommand: async () => ({ success: true, output: "", turns: 0, durationMs: 1 }),
+                close: async () => {},
+              };
+            },
+          },
+        },
+      },
+    );
+    expect((await t.run()).status).toBe("parked");
+    expect(t.parks.map((p) => p.key)).toEqual(["lane:quota:1"]);
+    expect((await t.admit("lane:quota:1")).outcome).toEqual({ success: true, summary: "STATUS: OK" });
+    expect(opens).toBe(2);
+  });
+
+  it("a quota park and a usage-limit park on one step share the resume counter, so every name is unique", async () => {
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("architect", { prompt: "p" });
+        return { summary: r.output };
+      },
+      {
+        agents: {
+          architect: { success: false, stopReason: "error_quota" },
+          "architect:resume:1": { success: false, stopReason: "usage_limit" },
+          "architect:resume:2": "STATUS: OK",
+        },
+      },
+    );
+    await t.run();
+    await t.admit("architect:quota:1");
+    const done = await t.admit("architect:usage-limit:2");
+    expect(done.outcome?.summary).toBe("STATUS: OK");
+    expect(t.parks.map((p) => p.key)).toEqual(["architect:quota:1", "architect:usage-limit:2"]);
+  });
+
+  it("gives up after MAX_QUOTA_RESUMES parks and returns the rejection as the turn's result", async () => {
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("architect", { prompt: "p" });
+        return { success: r.success, summary: r.stopReason ?? "" };
+      },
+      {
+        agents: Object.fromEntries(
+          ["architect", ...Array.from({ length: MAX_QUOTA_RESUMES }, (_, i) => `architect:resume:${i + 1}`)].map((n) => [
+            n,
+            { success: false, stopReason: "error_quota" },
+          ]),
+        ),
+      },
+    );
+    let snap = await t.run();
+    for (let n = 1; n <= MAX_QUOTA_RESUMES; n++) {
+      expect(snap.status).toBe("parked");
+      snap = await t.admit(`architect:quota:${n}`);
+    }
+    expect(snap.outcome).toEqual({ success: false, summary: "error_quota" });
+    expect(t.parks).toHaveLength(MAX_QUOTA_RESUMES);
+  });
+});
+
+describe("quotaNotBefore", () => {
+  const now = Date.UTC(2026, 0, 1);
+  const at = (ms: number) => new Date(now + ms).toISOString();
+  it("backs off from 30 s, doubling", () => {
+    expect(quotaNotBefore(1, now)).toBe(at(30_000));
+    expect(quotaNotBefore(2, now)).toBe(at(60_000));
+    expect(quotaNotBefore(3, now)).toBe(at(120_000));
+  });
+  it("waits at most 5 minutes", () => expect(quotaNotBefore(20, now)).toBe(at(300_000)));
 });
 
 describe("usageLimitNotBefore", () => {

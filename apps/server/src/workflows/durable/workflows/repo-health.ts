@@ -1,9 +1,8 @@
 /**
  * `repo-health` on the durable engine (#435 Phase 2).
  *
- * The YAML (`workflows/repo-health.yaml`) is one agent phase, `report`, on the
- * `repo-health` skill with a `read` token, and no marker, messages or
- * output: the turn's success is the run's. Here it is one `ctx.agent` step.
+ * One agent step, `report`, on the `repo-health` skill with a `read` token,
+ * and no marker, messages or output: the turn's success is the run's.
  *
  * No park point, so a step rename never needs a version bump (decision 21).
  */
@@ -23,8 +22,8 @@ export const options = z.object({
 export type RepoHealthOptions = z.output<typeof options>;
 
 /**
- * `model: "{{models.health}}"`, falling back as the YAML engine does to the
- * phase's own key (`models.report || models.default`); no `variant:`, so
+ * `models.health`, falling back (`modelFor`) to the step's own key
+ * (`models.report || models.default`); the variant is
  * `variants.report || variants.default`.
  */
 export function configLayer(cfg: DurableConfigView): Partial<RepoHealthOptions> {
@@ -53,7 +52,7 @@ export const definition = defineWorkflow({
     "Generate a health report for a repository: open issues, stale issues, PR velocity, label distribution. Repo-scoped, with no specific issue or PR.",
   options,
   policy: { gitAccess: "read", workspace: "per-run" },
-  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   chat: {
     summary: "A weekly repo health report",
     deflect: ["weekly health report", "repo health", "health check on <repo>"],

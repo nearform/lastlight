@@ -64,7 +64,7 @@ async function runSlackAnswer(agent: AgentPort, runId: string): Promise<string |
     agent,
     engine: { leaseDurationMs: 2_000, cancelPollMs: 50 },
   });
-  const admission = createAdmissionController({ db, resumeOpts: {} as never, maxWorkflows: 2, maxQueueWaitMs: 3_600_000, durable: boot.admission });
+  const admission = createAdmissionController({ db, transports: {} as never, maxWorkflows: 2, maxQueueWaitMs: 3_600_000, durable: boot.admission });
   boot.setAdmitNext(() => admission.admitNext());
   await boot.start();
   // What dispatch's durable branch writes for a Slack question with no issue.

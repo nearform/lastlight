@@ -5,7 +5,8 @@
  * messages and diagnose guard; the step names here are literals, so the graph
  * extractor names every node.
  *
- * What the YAML engine does, and where it lives here:
+ * How it works (the step and ledger names are kept from the deleted YAML
+ * workflows, so a run's history reads as it always did):
  *
  * - **The markers are typed parses.** `diagnose` parses its
  *   `DIAGNOSIS_COMPLETE` line (`parseDiagnosisMarker`), each fix round its
@@ -18,15 +19,13 @@
  *   step once the turn ends (the YAML `onPhaseEnd`). It writes the markers to
  *   `scratch.fixMarkers`, DRAINS the PR journal (`.git/lastlight-notes`) and
  *   READS the push gate (`.git/lastlight-verify.sh`) onto the same slot, from
- *   the run row's checkout, exactly as the YAML harvest does, so the next
- *   dispatch's snapshot (`priorAttempts`, `notes`, the attempt counter) and the
- *   admin panel read a durable row as they read a YAML one. Inside the step,
- *   so a replay never drains twice.
+ *   the run row's checkout, where the next dispatch's snapshot
+ *   (`priorAttempts`, `notes`, the attempt counter) and the admin panel read
+ *   them. Inside the step, so a replay never drains twice.
  * - **`skip_if` is control flow.** The fix is skipped (a non-failing skip,
  *   `on_skipped_done`) when the diagnosis class is in `skipClasses`. The
  *   `flaky` row is dropped when the dispatch promoted it (`skipFlaky: false`,
- *   `isFlakyPromoted` over `fix.maxFlakyDeferrals`), as `promoteFlakyDiagnosis`
- *   edits the YAML run's list.
+ *   `isFlakyPromoted` over `fix.maxFlakyDeferrals`).
  * - **The loop is `iterate`.** At most `maxIterations` (`fix.localIterations`)
  *   rounds; `until` (`outcome=pushed tried=`) is asked first and a match skips
  *   the push gate; otherwise `until_bash` (the script file
@@ -86,7 +85,7 @@ export const fixOptions = z.object({
 export type FixOptions = z.output<typeof fixOptions>;
 
 /**
- * Both phases' models as the YAML engine resolves them: `{{models.diagnose}}`
+ * Both phases' models through `modelFor` (`config-view.ts`): `{{models.diagnose}}`
  * (phase `diagnose`) and `{{models.pr-fix}}` (phase `fix`), each falling back
  * to the phase name's key, then the default; neither declares `variant:`, so
  * `variants.<phase> || variants.default`. The budgets and the flaky promotion

@@ -10,15 +10,12 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { getWorkflow } from "#src/workflows/loader.js";
 import {
-  configLayer,
   definition,
   FAILURE_NOTE,
   parseAssessment,
 } from "#src/workflows/durable/workflows/dependabot-pr-merge.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 
 /** What dispatch puts in the run input: the context plus the snapshot's projection. */
 const vars = {
@@ -134,23 +131,5 @@ describe("dependabot-pr-merge port: parse", () => {
   it("ignores values outside the vocabulary, and throws without the marker", () => {
     expect(parseAssessment("ASSESSMENT_COMPLETE: pr=x verdict=MAYBE impact=huge")).toEqual({});
     expect(() => parseAssessment("all done")).toThrow(/missing completion marker "ASSESSMENT_COMPLETE"/);
-  });
-});
-
-describe("dependabot-pr-merge port: config and parity", () => {
-  it("matches workflows/dependabot-pr-merge.yaml", () => {
-    const yaml = getWorkflow("dependabot-pr-merge");
-    expect(yaml.phases.map((p) => [p.name, p.type ?? "agent"])).toEqual([["assess", "agent"]]);
-    const [phase] = yaml.phases;
-    expect(phase.prompt).toBe("prompts/dependabot-pr-merge.md");
-    expect(phase.skills ?? [phase.skill]).toEqual(["code-review", "dependency-impact"]);
-    expect(phase.on_output).toEqual({ requires_marker: "ASSESSMENT_COMPLETE" });
-    expect(phase.messages).toEqual({ on_failure: FAILURE_NOTE });
-    expectYamlParity("dependabot-pr-merge", {
-      definition,
-      configLayer,
-      models: [{ phase: "assess", model: "model", variant: "variant" }],
-      messages: { assess: { onFailure: FAILURE_NOTE } },
-    });
   });
 });

@@ -297,7 +297,7 @@ function why(result: ExecResult): string {
 
 /**
  * Prepare the tree. **Never throws**, and that is the §D12 contract rather than
- * defensive style: `cron-review.yaml` re-dispatches every thirty minutes and
+ * defensive style: `crons/check-prs-awaiting-review.yaml` re-dispatches every thirty minutes and
  * `assessedHeadShaByWorkflow` is populated from SUCCEEDED runs only, so a phase
  * that fails hard is retried forever at the operator's expense. Every failure
  * here is a recorded fact plus a `degraded[]` entry, and the run continues with

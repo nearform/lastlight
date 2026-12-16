@@ -1,13 +1,12 @@
 /**
  * A Jira ticket as a run reads it (#501, phase 1c): its summary, description
  * and latest comments, as text. The run gets no Jira tools, so this is all it
- * knows of the ticket. Built when the connector reads the ticket for an event
- * and again when a queued or interrupted run resumes, so both read the same
- * shape.
+ * knows of the ticket. Built when the connector reads the ticket for an event;
+ * the router passes it as the run's `body`, frozen at dispatch, so a queued,
+ * parked or retried run reads the same text.
  */
-import type { LoggerPort } from "lastlight-workflow-engine";
 import { adfToMarkdown } from "./adf.js";
-import type { JiraClient, JiraComment } from "./client.js";
+import type { JiraComment } from "./client.js";
 
 /** How many of the ticket's latest comments a run sees. */
 export const JIRA_CONTEXT_COMMENTS = 10;
@@ -85,59 +84,4 @@ function indent(text: string): string {
     .split("\n")
     .map((line) => (line ? `    ${line}` : line))
     .join("\n");
-}
-
-/** A ticket read for a run: what {@link formatTicketContext} renders, plus its labels. */
-export interface TicketRead {
-  title: string;
-  body: string;
-  labels: string[];
-  /** False when the ticket couldn't be read and `body` is only its header and link. */
-  read: boolean;
-}
-
-/**
- * Read a ticket for a run, as the router first read it: the summary as the
- * title, and the ticket text plus its latest comments as the body. The
- * triggering comment (`excludeCommentId`) stays out: it is the run's
- * `commentBody`. When the ticket can't be read, the body is just the ticket's
- * header and link.
- */
-export async function readJiraTicket(
-  client: Pick<JiraClient, "getIssue" | "getRecentComments" | "myself"> | null | undefined,
-  ticket: { site: string; key: string },
-  repo: string,
-  opts: { excludeCommentId?: string; log?: LoggerPort } = {},
-): Promise<TicketRead> {
-  const url = `https://${ticket.site}/browse/${ticket.key}`;
-  const fallback: TicketRead = {
-    title: `Jira ticket ${ticket.key}`,
-    body: formatTicketContext({ key: ticket.key, url, repo, title: "", description: "", comments: [] }),
-    labels: [],
-    read: false,
-  };
-  if (!client) return fallback;
-  try {
-    const [issue, recent, me] = await Promise.all([
-      client.getIssue(ticket.key),
-      client.getRecentComments(ticket.key, JIRA_CONTEXT_COMMENTS + 1),
-      client.myself(),
-    ]);
-    return {
-      title: issue.summary,
-      body: formatTicketContext({
-        key: ticket.key,
-        url,
-        repo,
-        title: issue.summary,
-        description: adfToMarkdown(issue.description),
-        comments: toTicketComments(recent, { botAccountId: me.accountId, excludeId: opts.excludeCommentId }),
-      }),
-      labels: issue.labels,
-      read: true,
-    };
-  } catch (err) {
-    opts.log?.warn("Could not read the Jira ticket", { key: ticket.key, err });
-    return fallback;
-  }
 }

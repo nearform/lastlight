@@ -42,7 +42,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	<pre><code>.lastlight/
 ├── lastlight.yml              # the config override
 ├── workflows/
-│   └── prompts/*.md           # prompt overrides — never workflow YAML
+│   └── prompts/*.md           # prompt overrides — never a workflow
 ├── skills/
 │   └── &lt;name&gt;/SKILL.md        # skill overrides
 └── agent-context/*.md         # ADDITIVE persona/rules files</code></pre>
@@ -53,13 +53,12 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 
 	<ul>
 		<li>
-			<strong>No workflow YAML.</strong> A repo may retune what an agent is
-			<em>told</em>, never which phases run, with which skills, under which
-			GitHub permission profile, behind which approval gates. A
-			<code>workflows/*.yaml</code> file in the layer is rejected with a
-			<code>workflow-not-allowed</code> warning. Changing a workflow definition
-			is an operator action — <code>lastlight fork &lt;workflow&gt;</code> into
-			the instance overlay.
+			<strong>No workflows.</strong> A repo may retune what an agent is
+			<em>told</em>, never which steps run or under which GitHub permission
+			profile. Workflows are TypeScript compiled into Last Light, so a repo has
+			no way to define one; a <code>workflows/*.yaml</code> file in the layer
+			is ignored with a <code>workflow-not-allowed</code> warning. Shell scripts
+			(<code>workflows/scripts/</code>) are operator-only too.
 		</li>
 		<li>
 			<strong><code>agent-context/</code> is additive only.</strong> A repo file
@@ -155,7 +154,7 @@ Effective config overrides
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
 			<code>lastlight repo fork</code> scaffolds the layer for you — it copies a
-			workflow's prompts and skills (never its YAML) into
+			workflow's prompts and skills into
 			<code>&lt;git repo root&gt;/.lastlight/</code>, so you start from the real
 			built-ins rather than a blank file. <code>lastlight repo fork</code> with
 			no argument lists what's forkable.
@@ -556,7 +555,7 @@ Values marked (repo) came from this repo's .lastlight/.</code></pre>
 
 	<pre><code>lastlight repo fork                      # list what a repo may override
 lastlight repo fork all                  # every workflow's prompts + skills + agent-context
-lastlight repo fork &lt;workflow&gt;           # one workflow's prompts + skills (never its YAML)
+lastlight repo fork &lt;workflow&gt;           # one workflow's prompts + skills
 lastlight repo fork agent-context [file] # persona files — ADDITIVE, rename before committing
 lastlight repo fork classifier           # the base intent-classifier prompts
 lastlight repo config validate           # check ./.lastlight/ offline; non-zero exit if rejected

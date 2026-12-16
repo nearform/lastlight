@@ -78,6 +78,12 @@ for (const twin of twins("dependabot-pr-merge", definition)) {
           expect: (ctx) => {
             if (!ctx.prompt.includes(`PR #${PR}:`)) throw new Error("merge prompt lacks the PR");
             if (!ctx.prompt.includes("Gate open: **true** — checks-not-required")) throw new Error("merge prompt lacks the dispatch-time gate");
+            // The run's effective `dependencies:` policy reaches the prompt
+            // (the durable dispatch dropped it at the cut-over: all three
+            // rendered empty).
+            if (!ctx.prompt.includes("autoMergeMaxImpact` = **medium**")) throw new Error("merge prompt lacks the dependencies ceiling");
+            if (!/`requireSettledChecks` = (true|false),/.test(ctx.prompt)) throw new Error("merge prompt lacks requireSettledChecks");
+            if (!/`minSettledChecks` = \d+/.test(ctx.prompt)) throw new Error("merge prompt lacks minSettledChecks");
           },
         },
         { text: `Lockfile-only patch bump; auto-merge enabled.\n${SIGN_OFF}`, usage: { input: 3100, output: 40 } },

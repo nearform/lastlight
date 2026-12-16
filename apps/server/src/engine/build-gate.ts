@@ -274,7 +274,8 @@ export async function applyBuildDispatchGate(
  * Dispatch reservations — the gate's own not-yet-visible dispatches.
  *
  * A `dispatch` verdict is only a promise: the run row that the concurrency and
- * day-quota counts read is written later, inside `runSimpleWorkflow`. Between
+ * day-quota counts read is written later, by `dispatchWorkflow`'s enqueue
+ * (`DurableBridge.enqueue`). Between
  * the two, a reservation stands in for it. One is dropped as soon as a run for
  * its trigger has started at or after it (from then on the row is the count),
  * or after {@link RESERVATION_TTL_MS} — a dispatch refused downstream or crashed

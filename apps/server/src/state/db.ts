@@ -115,8 +115,8 @@ export interface CronOverride {
 
 /**
  * Per-workflow kill switch persisted to SQLite. When `enabled` is false,
- * `runSimpleWorkflow` short-circuits and does not create a `workflow_runs`
- * row — applies to every trigger source (cron, webhooks, mentions, Slack).
+ * `dispatchWorkflow` (`src/server.ts`) short-circuits and does not create a
+ * `workflow_runs` row — applies to every trigger source (cron, webhooks, mentions, Slack).
  * No row at all means "enabled" (default).
  */
 export interface WorkflowOverride {

@@ -23,7 +23,7 @@ type CronDef = {
 const cronDefs = vi.fn<() => CronDef[]>(() => []);
 vi.mock("#src/workflows/loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/workflows/loader.js")>();
-  return { ...actual, getCronWorkflows: () => cronDefs() };
+  return { ...actual, getCrons: () => cronDefs() };
 });
 vi.mock("#src/managed-repos.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/managed-repos.js")>();

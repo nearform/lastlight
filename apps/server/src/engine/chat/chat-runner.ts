@@ -135,13 +135,13 @@ export interface ChatRunnerConfig {
   /** Pi thinking level (off..xhigh). Forwarded as `reasoning` option. */
   thinking?: string;
   /**
-   * Agent persona / system prompt — composed by index.ts from agent-context +
+   * Agent persona / system prompt — composed by `startServer` (src/server.ts) from agent-context +
    * `chatSystemSuffix()` + the skill catalogue.
    *
    * A THUNK is resolved per turn. The workflow triggers the suffix advertises are
    * composed from the enabled workflow set, and an admin can disable a workflow
    * from the dashboard mid-process (the `workflow_overrides` table, enforced at
-   * dispatch in `simple.ts`) — a boot-time string would keep naming a trigger
+   * dispatch in `dispatchWorkflow`) — a boot-time string would keep naming a trigger
    * that had since become a no-op. The thunk may be async — resolving the
    * enabled set is a database read. A plain string stays supported for callers
    * with nothing dynamic to say.

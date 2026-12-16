@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/repo-health.ts",
       "span": {
         "file": "src/workflows/durable/workflows/repo-health.ts",
-        "line": 49,
+        "line": 48,
         "column": 27,
-        "endLine": 63,
+        "endLine": 62,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "repo-health",
             "span": {
               "file": "src/workflows/durable/workflows/repo-health.ts",
-              "line": 62,
+              "line": 61,
               "column": 8,
-              "endLine": 62,
+              "endLine": 61,
               "endColumn": 25
             }
           },
@@ -41,9 +41,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/repo-health.ts",
-              "line": 38,
+              "line": 37,
               "column": 24,
-              "endLine": 44,
+              "endLine": 43,
               "endColumn": 5
             },
             "subgraph": "s1"
@@ -54,9 +54,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/repo-health.ts",
-              "line": 45,
+              "line": 44,
               "column": 7,
-              "endLine": 45,
+              "endLine": 44,
               "endColumn": 22
             },
             "subgraph": "s1"
@@ -67,9 +67,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/repo-health.ts",
-              "line": 62,
+              "line": 61,
               "column": 17,
-              "endLine": 62,
+              "endLine": 61,
               "endColumn": 25
             }
           }
@@ -105,16 +105,16 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/repo-health.ts",
-              "line": 62,
+              "line": 61,
               "column": 17,
-              "endLine": 62,
+              "endLine": 61,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/repo-health.ts",
-              "line": 37,
+              "line": 36,
               "column": 1,
-              "endLine": 47,
+              "endLine": 46,
               "endColumn": 2
             }
           }

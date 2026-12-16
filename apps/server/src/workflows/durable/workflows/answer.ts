@@ -1,14 +1,11 @@
 /**
  * `answer` on the durable engine (#435 Phase 2).
  *
- * The YAML (`workflows/answer.yaml`) has two phases:
- * - `phase_0`, `type: context`: a marker with no agent call (the YAML engine
- *   only records it as done for the dashboard). It has no durable step.
- * - `answer`: `prompts/answer.md` on the `issue-answer` skill, with web search
- *   and unrestricted egress (the research reaches third-party docs). Its final
- *   message IS the answer (`output_var: answerResult`), and the harness posts
- *   it (`messages.on_success`), to the issue for a GitHub run and into the
- *   thread for a Slack one. `on_start` and `on_failure` are short notes.
+ * One agent step, `answer`: `prompts/answer.md` on the `issue-answer` skill,
+ * with web search and unrestricted egress (the research reaches third-party
+ * docs). Its final message IS the answer, and the harness posts it, to the
+ * issue for a GitHub run and into the thread for a Slack one. The start and
+ * failure messages are short notes.
  *
  * Every message goes through `ctx.notify`, which core delivers through
  * `transportFor` (#501 §10): a Slack run's answer lands in its thread with its
@@ -33,8 +30,8 @@ export const options = z.object({
 export type AnswerOptions = z.output<typeof options>;
 
 /**
- * `model: "{{models.answer}}"` (`models.answer || models.default`, the phase's
- * own key being the same); no `variant:`, so `variants.answer || variants.default`.
+ * `models.answer || models.default` (the step's own key being the same); the
+ * variant is `variants.answer || variants.default`.
  */
 export function configLayer(cfg: DurableConfigView): Partial<AnswerOptions> {
   return {
@@ -43,7 +40,7 @@ export function configLayer(cfg: DurableConfigView): Partial<AnswerOptions> {
   };
 }
 
-/** The YAML's `messages`. */
+/** The start, success and failure messages. */
 export const START_NOTE = "Researching and drafting an answer...";
 export const FAILURE_NOTE = "I couldn't put together an answer — see the logs for details.";
 
@@ -74,7 +71,7 @@ export const definition = defineWorkflow({
     "Answer a question issue directly: research the repo and the web, then post a single sourced answer comment and label the issue `question`. No PR. The harness posts the agent's final message (`answerResult`) — to the issue for GitHub runs, into the thread for Slack runs. The skill never posts it.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run" },
-  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "question",
     description: "QUESTION — A substantive informational question whose answer needs research the CHAT path cannot do. The deliverable is an ANSWER, not code and not a spec. Exactly two things qualify it:\n  (a) THE WEB — comparisons against other tools or products, upstream/third-party documentation, current external facts, anything outside the repo.\n  (b) REAL EXPLORATION OF A CHECKOUT — tracing a behaviour across many files, following call paths, reading build/test/config output, \"why does X actually happen?\" where finding out means grepping around the tree rather than opening a file or two.\nChat already reads GitHub directly: repo metadata, issues and their comments, pull requests AND their diffs, file contents, commit history, and both code and issue search. A question answerable from those reads is CHAT — even when it names a repo, and even when it is a serious technical question. Naming a repo is not evidence a question is heavy; needing the web or a checkout is.\nThis downgrade applies to CHAT/SLACK MESSAGES ONLY, where a chat path exists to catch it. A newly-opened GitHub ISSUE that asks a question is always QUESTION: an issue has no chat surface, and the alternative is silently triaging a question as a work item.\nEXPLORE shapes a NEW idea into a spec; QUESTION answers an EXISTING question that needs research beyond a few file reads.\n",

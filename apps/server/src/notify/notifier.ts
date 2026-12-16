@@ -1,5 +1,6 @@
 /**
- * `ProgressNotifier` — the concrete {@link ProgressReporter} the runner drives.
+ * `ProgressNotifier` — the concrete {@link ProgressReporter} a durable run's
+ * checklist (`src/workflows/durable/checklist.ts`) drives.
  *
  * It owns the current {@link ProgressModel}, re-renders once per mutation, and
  * fans the rendered markdown out to every wired transport's `publish()`. It

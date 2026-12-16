@@ -73,7 +73,7 @@ const cronDefs = vi.fn(() => [
 ]);
 vi.mock("#src/workflows/loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/workflows/loader.js")>();
-  return { ...actual, getCronWorkflows: () => cronDefs() };
+  return { ...actual, getCrons: () => cronDefs() };
 });
 
 const managedRepos = vi.fn(() => ["acme/in", "acme/out"]);

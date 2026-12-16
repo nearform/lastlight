@@ -6,7 +6,7 @@
     "url": "git+https://github.com/nearform/lastlight.git",
     "directory": "packages/workflow-engine"
   },
-  "description": "Port-driven workflow engine extracted from Last Light — DAG scheduler, phase executor, DSL/schema, template + loop constructs.",
+  "description": "Port-driven workflow engine extracted from Last Light — durable TypeScript workflows (step port, kernel context, library loops) plus the shared template, verdict and port vocabulary.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

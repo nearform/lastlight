@@ -1,0 +1,231 @@
+---
+import DocsLayout from '../../../layouts/DocsLayout.astro';
+---
+<DocsLayout
+	slug="workflows/durable-engine"
+	description="How Last Light runs its workflows: durable TypeScript workflows on OpenWorkflow, inside the server and against its own database, so restarts and deploys don't lose runs."
+>
+	<p>
+		Every Last Light workflow — build, triage, PR review, the fix family, the
+		reports — is a <strong>durable workflow</strong>: a TypeScript function
+		whose steps are recorded as they finish. If the server stops halfway
+		through a run, the run is not lost. When the server comes back, the
+		function is replayed from the top, every step that already finished returns
+		its recorded result without running again, and the run carries on from the
+		first step that did not.
+	</p>
+
+	<p>
+		This page is the operator's view. The contract a re-implementation must
+		keep — the kernel, the determinism rules, step naming, replay, versioning —
+		is in the spec: <a href="/spec/06-workflow-engine">Workflow engine</a>.
+	</p>
+
+	<h2>What a workflow looks like</h2>
+
+	<p>
+		A workflow is a <code>defineWorkflow(&#123; … &#125;)</code> call. It names
+		itself and a version, declares every setting it honours as an
+		<code>options</code> schema (each with a default), states its
+		<code>policy</code> — the GitHub permission profile its token is minted with,
+		how its sandbox workspace is keyed, whether it acts on a pull request — and
+		optionally how the classifier and the chat agent advertise it. Then comes
+		<code>run(ctx)</code>, ordinary code that does the work through a small set of
+		recorded operations on <code>ctx</code>:
+	</p>
+
+	<table class="docs-table">
+		<thead>
+			<tr><th>Operation</th><th>What it does</th></tr>
+		</thead>
+		<tbody>
+			<tr><td><code>ctx.agent</code></td><td>One agent turn in the sandbox, with a prompt and/or skills, a model and a permission profile.</td></tr>
+			<tr><td><code>ctx.bash</code></td><td>One deterministic command in the sandbox — usually a script file from <code>workflows/scripts/</code>.</td></tr>
+			<tr><td><code>ctx.step</code> / <code>ctx.effect</code></td><td>Deterministic TypeScript, such as a GitHub call or posting a review.</td></tr>
+			<tr><td><code>ctx.approval</code></td><td>Wait for a human: an approval gate, or a reply in <code>explore</code>'s question rounds.</td></tr>
+			<tr><td><code>ctx.notify</code></td><td>Post a message, or update the run's status checklist in place.</td></tr>
+			<tr><td><code>ctx.sleep</code> / <code>ctx.admit</code></td><td>Wait for a time, or give the concurrency slot back and wait to be let in again (how an agent turn waits out a provider's usage limit).</td></tr>
+			<tr><td><code>ctx.parallel</code> / <code>ctx.sandboxSession</code></td><td>Run several turns at once, and share one sandbox between them (PR review's site investigators).</td></tr>
+		</tbody>
+	</table>
+
+	<p>
+		Loops such as build's review-and-fix cycle and the fix family's
+		fix-until-green rounds are ordinary functions over these
+		(<code>reviewLoop</code>, <code>iterate</code>). The built-in workflows live
+		in <a href="https://github.com/nearform/lastlight/tree/main/apps/server/src/workflows/durable/workflows" target="_blank" rel="noopener"><code>apps/server/src/workflows/durable/workflows/</code></a>.
+	</p>
+
+	<h2>OpenWorkflow</h2>
+
+	<p>
+		The engine that records steps and replays runs is
+		<a href="https://github.com/openworkflowdev/openworkflow" target="_blank" rel="noopener">OpenWorkflow</a>,
+		an open-source durable workflow engine for TypeScript
+		(<a href="https://openworkflow.dev" target="_blank" rel="noopener">openworkflow.dev</a>).
+		Last Light embeds it: a worker inside the server process claims runs and
+		executes them. There is no separate engine service to deploy.
+	</p>
+
+	<p>
+		OpenWorkflow keeps its state in Last Light's own database, through the
+		<a href="https://github.com/cliftonc/openworkflow-drizzle" target="_blank" rel="noopener">openworkflow-drizzle</a>
+		backend. Its four tables (<code>ow_workflow_runs</code>,
+		<code>ow_step_attempts</code>, <code>ow_workflow_signals</code>,
+		<code>ow_workflow_schedules</code>) sit beside Last Light's and are migrated
+		with them, on SQLite (the default) or Postgres, whichever
+		<code>DATABASE_URL</code> points at. Workflow code never imports OpenWorkflow
+		directly; it talks to a narrow step interface, so the engine underneath can be
+		swapped without rewriting the workflows.
+	</p>
+
+	<h2>What it means for operators</h2>
+
+	<ul>
+		<li>
+			<strong>Restarts and deploys don't lose runs.</strong> A run caught
+			mid-flight is picked up again and resumes at its first unfinished step.
+			Durability is between steps: a step interrupted part-way — a 20-minute
+			agent turn, say — runs again from its start.
+		</li>
+		<li>
+			<strong>Waiting costs nothing.</strong> A run at an approval gate, or one
+			waiting for a model provider's usage limit to reset, <em>parks</em>: it holds no process and gives its concurrency slot back.
+			An approval days later, after any number of deploys, resumes it.
+		</li>
+		<li>
+			<strong>A run keeps the settings it started with.</strong> Its options,
+			approval gates, prompts and scripts are fixed when it is dispatched (prompts
+			and scripts are snapshotted with the run), so a config change or a release
+			that edits a prompt affects new runs, never a parked one.
+		</li>
+		<li>
+			<strong>Workspaces can be rebuilt.</strong> The sandbox checkout is treated
+			as a cache. At each park point, and at the end of each shared sandbox
+			session, the run checkpoints its working tree (uncommitted edits included).
+			If the workspace is gone when the run resumes — reaped, or on a fresh
+			host — it is re-cloned and the checkpoint restored. Not on the
+			<code>kubernetes</code> backend, whose checkout the server cannot read.
+		</li>
+		<li>
+			<strong>Retry starts a fresh run.</strong> The dashboard's Retry (and
+			<code>lastlight workflow retry</code>) on a failed or cancelled run starts a
+			new run from the same frozen input.
+		</li>
+		<li>
+			<strong>Retired versions fail loudly.</strong> A workflow's
+			<code>version</code> changes only when a release makes it incompatible with
+			runs parked under the old one. On boot, any run of a version the server no
+			longer has is failed, its pending approvals rejected, and its issue, PR or
+			Slack thread told to start it again.
+		</li>
+	</ul>
+
+	<h3>Run state and its settings</h3>
+
+	<p>
+		Step outputs, checkpoints and prompt snapshots live in a
+		<strong>BlobStore</strong>, keyed <code>runs/&lt;runId&gt;/…</code>; the
+		database keeps only a hash-checked reference. Configure it under
+		<code>durable:</code> in <code>config.yaml</code>:
+	</p>
+
+	<pre><code>durable:
+  blobStore:
+    adapter: local         # files under $STATE_DIR/blobs (the default)
+    # adapter: s3          # AWS S3, Cloudflare R2, MinIO, GCS interop
+    s3:
+      bucket: null
+      region: null
+      endpoint: null       # set for R2 / MinIO / GCS interop
+      prefix: null
+      forcePathStyle: false
+  retentionDays: 90        # then a finished run's engine history + runs/ blobs go
+  gateTimeoutHours: null   # reject an approval still pending after this long</code></pre>
+
+	<p>
+		S3 credentials are env-only (<code>LASTLIGHT_BLOB_S3_ACCESS_KEY_ID</code> /
+		<code>…_SECRET_ACCESS_KEY</code>, or the AWS SDK's default chain). Retention
+		never removes the <code>workflow_runs</code> and <code>executions</code> rows
+		the dashboard, cost stats and evals read. See
+		<a href="/docs/configuration">Configuration</a>.
+	</p>
+
+	<h2>The dashboard</h2>
+
+	<p>
+		The Workflows page draws each workflow's graph, extracted from its
+		TypeScript definition and shipped with the release. A run's view draws the
+		graph of the version it ran under, with the steps it actually took laid over
+		it — including the review and fix cycles a loop added.
+	</p>
+
+	<h2 id="customising">Customising</h2>
+
+	<p>
+		The workflows are compiled into Last Light. What they <em>say</em> to an agent
+		is not, and an <a href="/docs/configuration">instance overlay</a> overrides it
+		file by file, by logical name:
+	</p>
+
+	<ul>
+		<li><code>workflows/prompts/</code> — the prompt templates each agent turn renders.</li>
+		<li><code>workflows/scripts/</code> — the shell scripts the deterministic steps run.</li>
+		<li><code>skills/</code> — the skills a turn can read.</li>
+		<li><code>agent-context/</code> — the agent's persona and rules.</li>
+		<li><code>config.yaml</code> — models, reasoning effort, approval gates, budgets, review and fix policy.</li>
+	</ul>
+
+	<p>
+		<code>lastlight fork &lt;workflow&gt;</code> copies a workflow's prompts and
+		skills into the overlay to edit (see <a href="/docs/cli">CLI</a>). A managed
+		repository can override prompts, skills and a bounded part of the config for
+		its own runs; see <a href="/docs/repo-config">Per-repo config</a>.
+	</p>
+
+	<div class="docs-callout">
+		<div class="docs-callout-body">
+			<strong>Workflow YAML is no longer read.</strong> An overlay cannot add a
+			workflow or change a workflow's steps yet. A YAML file left at the top of an
+			overlay's <code>workflows/</code> directory stops the server at boot with a
+			message naming the file, rather than being silently ignored. Overlay
+			workflows written in TypeScript are planned.
+		</div>
+	</div>
+
+	<h2>Scheduled jobs</h2>
+
+	<p>
+		Crons are still small YAML files, one per job, in a <code>crons/</code>
+		directory: the built-ins ship in
+		<a href="https://github.com/nearform/lastlight/tree/main/apps/server/crons" target="_blank" rel="noopener"><code>apps/server/crons/</code></a>,
+		and an overlay adds or replaces them in <code>instance/crons/</code>. An
+		overlay cron with the same <code>name</code> as a built-in replaces it. A cron
+		names a schedule and either a workflow to dispatch or a built-in handler:
+	</p>
+
+	<pre><code># crons/triage-new-issues.yaml
+name: triage-new-issues
+schedule: "*/15 * * * *"
+workflow: issue-triage
+context:
+  mode: scan
+condition:
+  unless: webhooksEnabled</code></pre>
+
+	<p>
+		Crons used to live in <code>workflows/</code>. One left there now stops the
+		boot with a message giving the path in <code>crons/</code> to move it to.
+	</p>
+
+	<div class="docs-next">
+		<a href="/docs/workflows/overview" class="prev">
+			<span class="label">&larr; Prev</span>
+			<span class="title">Workflows overview</span>
+		</a>
+		<a href="/docs/workflows/build" class="next">
+			<span class="label">Next &rarr;</span>
+			<span class="title">Build workflow</span>
+		</a>
+	</div>
+</DocsLayout>

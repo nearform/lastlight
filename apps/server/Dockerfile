@@ -9,7 +9,7 @@
 # Monorepo layout (Phase 2): the BUILD CONTEXT is the repo root; the server
 # package lives at apps/server/. A multi-stage pnpm workspace build compiles
 # harness + dashboard in /repo, then `pnpm deploy --prod` shapes /app exactly
-# like the pre-monorepo image (dist/, config/, workflows/, skills/,
+# like the pre-monorepo image (dist/, config/, workflows/, crons/, skills/,
 # agent-context/, deploy/, node_modules/, package.json — pnpm deploy selects
 # files per the package `files` field). dashboard/dist and CLAUDE.md are NOT
 # in `files` (the npm tarball list is a fence) so they're restored with
@@ -199,7 +199,7 @@ RUN chmod +x /app/deploy/entrypoint.sh
 # and the stale chown of it made this stage unbuildable.
 # Only chown /app itself, not node_modules — read-only and fine as root.
 RUN chown lastlight:lastlight /app \
-    && chown -R lastlight:lastlight /app/config /app/skills /app/agent-context /app/workflows
+    && chown -R lastlight:lastlight /app/config /app/skills /app/agent-context /app/workflows /app/crons
 
 # State directory — mount as Docker volume
 # Entrypoint handles chown on /app/data at runtime

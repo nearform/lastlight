@@ -315,9 +315,9 @@ export interface ExecutionOutcomeCounts {
  *  - **`skipped`** — {@link ExecutionStore.recordSkippedPhase}. Stored
  *    `success = false` so {@link ExecutionStore.shouldRunPhase} re-evaluates the
  *    node on resume. The phase never ran.
- *  - **`error_quota`** — the k8s `ResourceQuota` rejected the pod. The runner
- *    treats it as an ordinary phase failure precisely so the run REQUEUES
- *    (`src/workflows/runner.ts`), and it costs $0 and 0 turns.
+ *  - **`error_quota`** — the k8s `ResourceQuota` rejected the pod
+ *    (stamped by `src/engine/executors/orchestrator.ts`). Backpressure, not
+ *    a fault, and it costs $0 and 0 turns.
  *
  * So the column correctly answers *"may this phase be skipped on resume?"*,
  * where skipped / quota-rejected / crashed are one answer. It was never asked
@@ -1095,8 +1095,8 @@ export class ExecutionStore {
    *
    *  - `workflow_runs.context.error` is OVERWRITTEN on the path that matters.
    *    A guardrails block writes the useful sentence via
-   *    `failWorkflow(rule.message)`, and `simple.ts` then calls `finishRun`
-   *    again with the failing phase's own `error` — the bare literal
+   *    `failWorkflow(rule.message)`, and the run's terminal `finishRun` can
+   *    then carry the failing phase's own `error` instead — the bare literal
    *    `"BLOCKED"`. (`latestForTriggers` also deliberately does not select
    *    `context`.)
    *  - `phase_history` only records a failure on a THROW: `persistPhase`
@@ -1170,9 +1170,9 @@ export class ExecutionStore {
    * 200 ids.
    *
    * The board needs this because `workflow_runs.current_phase` answers a
-   * subtly different question. `persistPhase` — the only writer — is called on
-   * phase COMPLETION (`phase-executor.ts`, after the agent returns and after
-   * the approval gate), and it writes the phase that just finished. `createRun`
+   * subtly different question. `appendPhase` — the only writer — is called on
+   * step COMPLETION (`src/workflows/durable/projection.ts`, after the turn
+   * returns), and it writes the phase that just finished. `createRun`
    * seeds the column with `phases[0]`, so the column happens to be right during
    * the first phase and then lags by exactly one for every phase after it: a
    * run working on `executor` still reads `architect`.

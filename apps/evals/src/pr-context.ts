@@ -9,7 +9,7 @@
  * `{{priorNotes}}`, `{{verifyScript}}`, `{{flakyPromoted}}`, `{{mayMerge}}` and
  * its reason, `{{checksState}}`, `{{settledCheckCount}}`.
  *
- * A harness that builds its own `TemplateContext` by hand therefore does not run
+ * A harness that builds its own run context by hand therefore does not run
  * a smaller version of production — it runs a DIFFERENT one, in which every
  * `{{#if}}` guard takes the empty branch and the agent is asked to diagnose a
  * red PR it has been told nothing about. Measuring that would be measuring the
@@ -401,9 +401,9 @@ export function prPolicy(
 
 /**
  * The context additions a PR-scoped run carries in production: core's own
- * projection of the snapshot, plus the two policy blocks `simple.ts` seeds
- * top-level so a prompt can render `{{fix.maxAttempts}}` /
- * `{{dependencies.autoMergeMaxImpact}}`.
+ * projection of the snapshot, plus the two policy blocks a prompt renders
+ * top-level (`{{fix.maxAttempts}}` / `{{dependencies.autoMergeMaxImpact}}`;
+ * the retired YAML runner seeded them on its context).
  *
  * Returned as a patch rather than applied in place so the caller can see
  * exactly what the seam contributes — and so a workflow that is not PR-scoped

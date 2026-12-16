@@ -11,9 +11,7 @@ import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
 import { workflowTest, type StubCall, type WorkflowTestOptions } from "../support/step-names.js";
-import { getWorkflow } from "#src/workflows/loader.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 import {
   ARCHITECT_GATE_MESSAGE,
   ARCHITECT_MESSAGES,
@@ -88,7 +86,7 @@ const THROUGH_EXECUTOR = [
 ];
 
 describe("build port: guardrails", () => {
-  it("BLOCKED stops the run: the step blocked with the rule's message (its row failed), every later step skipped, no other turn", async () => {
+  it("BLOCKED stops the run: the step blocked with the rule's message (its row failed), the on_blocked note, every later step skipped, no other turn", async () => {
     const t = make({ guardrails: "Missing a test runner.\nBLOCKED" });
     const r = await t.run();
     expect(r.outcome).toEqual({ success: false, summary: GUARDRAILS_BLOCKED.message });
@@ -96,6 +94,8 @@ describe("build port: guardrails", () => {
     expect(t.notifyCalls).toEqual([
       note("guardrails", "running"),
       note("guardrails", "blocked", GUARDRAILS_BLOCKED.message, "failed"),
+      // A plain note beside the checklist, rendered over the run's vars.
+      { message: render(GUARDRAILS_MESSAGES.onBlocked) },
       ...skipped("guardrails_gate", "architect", "executor", "reviewer", "pr"),
     ]);
     // Deferred: the projection writes no phase entry for a BLOCKED step.
@@ -153,6 +153,7 @@ describe("build port: guardrails_gate", () => {
     expect(t.calls.map((c) => c.step)).toEqual(["guardrails", "guardrails_gate"]);
     expect(t.notifyCalls.slice(3)).toEqual([
       note("guardrails_gate", "blocked", GATE_BLOCKED.message, "failed"),
+      { message: render(GATE_MESSAGES.onBlocked) },
       ...skipped("architect", "executor", "reviewer", "pr"),
     ]);
   });
@@ -220,6 +221,31 @@ describe("build port: architect, executor, reviewer, pr", () => {
       note("pr", "done", "", "phase"),
       note("pr", "done", "[PR #7](https://github.com/acme/widget/pull/7)"),
     ]);
+  });
+
+  it("each turn's prompt context (services.promptContext) comes from its own model, else the base config's, over the run vars", async () => {
+    // What core's claude-code context returns in repo mode (`claudeCodePromptContext`).
+    const extra = { skipAgentPublish: true, hostPublishesArtifacts: true };
+    const asked = new Set<string | undefined>();
+    const t = make(
+      {},
+      {
+        options: { ...OPTS, architectModel: "claude-code/claude-opus-5-5" },
+        services: {
+          baseConfig: () => ({ model: "m/default" }),
+          promptContext: (model) => {
+            asked.add(model);
+            return model?.startsWith("claude-code/") ? extra : {};
+          },
+        },
+      },
+    );
+    await t.run();
+    expect([...asked].sort()).toEqual(["claude-code/claude-opus-5-5", "m/default"]);
+    const call = (s: string) => t.calls.find((c) => c.step === s)!;
+    expect(call("architect").text).toBe(render(prompts["prompts/architect.md"]!, extra));
+    expect(call("architect").text).not.toBe(render(prompts["prompts/architect.md"]!));
+    expect(call("guardrails").text).toBe(render(prompts["prompts/guardrails.md"]!));
   });
 
   it("autonomyMerge renders into the PR prompt only when auto (a human's build parks the PR)", async () => {
@@ -419,81 +445,4 @@ describe("build port: config and parity", () => {
     });
   });
 
-  it("matches workflows/build.yaml: phases, prompts, models, timeouts, rules, gates, loop, messages, checklist, policy and routing", () => {
-    const yaml = getWorkflow("build");
-    expect(yaml.phases.map((p) => [p.name, p.type ?? "agent"])).toEqual([
-      ["phase_0", "context"],
-      ["guardrails", "agent"],
-      ["guardrails_gate", "bash"],
-      ["architect", "agent"],
-      ["executor", "agent"],
-      ["reviewer", "agent"],
-      ["pr", "agent"],
-    ]);
-    expect(yaml.phases.some((p) => p.depends_on?.length || p.trigger_rule)).toBe(false);
-    expect(yaml.status_checklist).toBe(true);
-    const [, guardrails, gate, architect, executor, reviewer, pr] = yaml.phases;
-    expect([guardrails, architect, executor, reviewer, pr].map((p) => p!.prompt)).toEqual(
-      ["guardrails", "architect", "executor", "reviewer", "pr"].map((p) => `prompts/${p}.md`),
-    );
-    expect(executor!.skill).toBe("building");
-    expect(reviewer!.skills).toEqual(["code-review", "building"]);
-    for (const p of [guardrails, gate, executor, reviewer]) expect(p!.timeout_seconds).toEqual({ from: "gate.phaseTimeoutSeconds" });
-    expect(architect!.timeout_seconds).toBeUndefined();
-    expect(pr!.timeout_seconds).toBeUndefined();
-    // The YAML keeps its inline command until the cut-over; the port runs the
-    // script file (`tests/workflows/durable/scripts.test.ts` pins its behaviour).
-    expect(gate!.command).toContain("gate=.git/lastlight-gate.sh");
-    // The BLOCKED rules.
-    const rule = (p: typeof guardrails) => p!.on_output!.contains_BLOCKED!;
-    for (const [p, r] of [[guardrails, GUARDRAILS_BLOCKED], [gate, GATE_BLOCKED]] as const) {
-      expect(rule(p)).toEqual({
-        action: "fail",
-        message: r.message,
-        unless_label: "lastlight:bootstrap",
-        unless_title_matches: "^(guardrails:|\\[guardrails\\])",
-        bypass_message: r.bypassMessage,
-      });
-    }
-    expect(gate!.on_output!.contains_READY).toEqual({ action: "continue" });
-    // Messages beyond the shared four (the helper below checks those).
-    expect(guardrails!.messages?.on_blocked).toBe(GUARDRAILS_MESSAGES.onBlocked);
-    expect(gate!.messages?.on_blocked).toBe(GATE_MESSAGES.onBlocked);
-    // Gates.
-    expect([architect!.approval_gate, architect!.approval_artifact, architect!.approval_gate_message]).toEqual(["post_architect", "architect-plan.md", ARCHITECT_GATE_MESSAGE]);
-    // The loop.
-    expect(reviewer!.output_var).toBe("review");
-    expect(reviewer!.loop).toEqual({
-      max_cycles: options.parse({}).maxCycles,
-      on_request_changes: {
-        fix_prompt: "prompts/fix.md",
-        fix_model: "{{models.fix}}",
-        fix_variant: "{{variants.fix}}",
-        re_review_prompt: "prompts/re-reviewer.md",
-      },
-      approval_gate: "post_reviewer",
-      approval_artifact: "reviewer-verdict.md",
-      messages: {
-        on_cycle_start: REVIEW_MESSAGES.cycleStart,
-        on_approved: REVIEW_MESSAGES.approved,
-        on_request_changes: REVIEW_MESSAGES.requestChanges,
-        on_fix_start: REVIEW_MESSAGES.fixStart,
-        on_fix_failed: REVIEW_MESSAGES.fixFailed,
-        on_max_cycles: REVIEW_MESSAGES.maxCycles,
-        on_pause_for_approval: REVIEW_GATE_MESSAGE,
-      },
-    });
-    expect(pr!.on_success).toEqual({ set_phase: "complete" });
-    expect(yaml.final_message).toBeUndefined();
-    expectYamlParity("build", {
-      definition,
-      configLayer,
-      models: [
-        ...["guardrails", "architect", "executor", "reviewer", "pr"].map((phase) => ({ phase, model: `${phase}Model`, variant: `${phase}Variant` })),
-        { phase: "reviewer", model: "fixModel", variant: "fixVariant", loopFix: true },
-      ],
-      messages: { guardrails: GUARDRAILS_MESSAGES, guardrails_gate: GATE_MESSAGES, architect: ARCHITECT_MESSAGES, executor: EXECUTOR_MESSAGES, pr: PR_MESSAGES },
-      loops: { reviewer: options.parse({}).maxCycles },
-    });
-  });
 });

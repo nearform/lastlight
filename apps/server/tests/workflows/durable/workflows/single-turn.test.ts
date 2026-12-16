@@ -9,12 +9,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { getWorkflow } from "#src/workflows/loader.js";
 import * as repoHealth from "#src/workflows/durable/workflows/repo-health.js";
 import * as securityReview from "#src/workflows/durable/workflows/security-review.js";
 import * as securityFeedback from "#src/workflows/durable/workflows/security-feedback.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 
 const vars = { owner: "acme", repo: "widget", taskId: "widget-run-x" };
 
@@ -25,7 +23,7 @@ const PORTS = [
 ] as const;
 
 describe.each(PORTS)("$name port", ({ name, port, phase, access }) => {
-  const { definition, configLayer } = port;
+  const { definition } = port;
 
   it("runs one turn on its skill with its token and succeeds with it", async () => {
     let seen: unknown;
@@ -90,12 +88,4 @@ describe.each(PORTS)("$name port", ({ name, port, phase, access }) => {
     }
   });
 
-  it(`matches workflows/${name}.yaml: one phase on its skill, no marker; routing, policy, no messages, the model chain`, () => {
-    const yaml = getWorkflow(name);
-    expect(yaml.phases.map((p) => p.name)).toEqual([phase]);
-    expect(yaml.phases[0].skills ?? [yaml.phases[0].skill]).toEqual([name]);
-    expect(yaml.phases[0].messages).toBeUndefined();
-    expect(yaml.phases[0].on_output).toBeUndefined();
-    expectYamlParity(name, { definition, configLayer, models: [{ phase, model: "model", variant: "variant" }] });
-  });
 });

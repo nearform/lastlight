@@ -91,8 +91,9 @@ export interface NotifierTransport {
 }
 
 /**
- * The runner-facing API. `runner.ts` only ever sees this interface — it never
- * touches a transport or the markdown directly.
+ * The workflow-facing API. A durable run's checklist
+ * (`src/workflows/durable/checklist.ts`) drives it through `ProgressNotifier`
+ * and never touches a transport or the markdown directly.
  */
 export interface ProgressReporter {
   /** Seed the task list. Idempotent: a resumed run re-seeds the same surface. */

@@ -7,10 +7,10 @@ description: "Architecture, glossary, and rebuild checklist for Last Light. A re
 Last Light is a GitHub repository maintenance agent. External systems
 (GitHub App webhooks, Slack, CLI, cron, the admin dashboard) emit events;
 a normalization layer turns each into a canonical `EventEnvelope`; a
-deterministic router decides which YAML workflow to run; the workflow
-engine executes phases, each one calling out to an agent runtime
-(`agentic-pi` for sandboxed phases, `pi-ai` in-process for chat). Every
-phase writes to a relational state database — SQLite by default, Postgres
+deterministic router decides which workflow to run; the durable workflow
+engine executes its steps, each agent step calling out to an agent runtime
+(`agentic-pi` for sandboxed steps, `pi-ai` in-process for chat). Every
+step writes to a relational state database — SQLite by default, Postgres
 (including Neon) on opt-in — plus a per-session JSONL event log that the admin
 dashboard reads.
 
@@ -37,35 +37,39 @@ The terms used across this spec, in dependency order.
   `sender`, `repo`, optional `issueNumber`/`prNumber`, `body`, `title`,
   `labels`, `authorAssociation`, the raw payload, and a `reply()` callback
   the engine uses to post back. Full schema in [Event Model](/spec/04-event-model).
-- **Workflow** — a YAML file under `workflows/*.yaml`. Declares a
-  sequence (or DAG) of phases the runner executes. The runner is
-  workflow-agnostic: every behaviour (build, triage, review, explore,
-  health, answer — a question answered directly without a PR — verify,
-  qa-test, demo) is just another YAML file. Full grammar in
+- **Workflow** — a durable TypeScript function, `defineWorkflow({ … })`,
+  under `src/workflows/durable/workflows/`. Every behaviour (build,
+  triage, review, explore, health, answer — a question answered directly
+  without a PR — verify, qa-test, demo) is one. It runs on
+  [OpenWorkflow](https://github.com/openworkflowdev/openworkflow), embedded
+  over Last Light's own database: each step's result is recorded, so a run
+  resumes after a crash or a deploy. Full contract in
   [Workflow Engine](/spec/06-workflow-engine).
 - **Workflow Run** — one execution of a Workflow against a triggering
   event. Persisted in the `workflow_runs` table with `status` of
   `queued` (held behind the global concurrency cap), `running`, `paused`,
-  `complete`, or `failed`. Resumable across process restarts.
-- **Phase** — a single step in a Workflow. Either a `context` checkpoint
-  (no agent invocation), an `agent` phase (one agent session), a `bash` /
-  `script` phase (a deterministic command run in the sandbox, no LLM), or a
-  `loop` phase (an agent phase that iterates on reviewer feedback, e.g.
-  `reviewer_fix_1`, `reviewer_recheck_1`).
-- **Execution** — one agent session: a single phase running, or a single
+  `succeeded`, `failed`, or `cancelled`. Resumable across process restarts
+  and deploys by replaying its recorded steps.
+- **Step / phase** — a step is one recorded unit of a workflow: an agent
+  turn (`ctx.agent`), a deterministic sandbox command (`ctx.bash`), host-side
+  TS (`ctx.step`), a message (`ctx.notify`) or a park point
+  (`ctx.approval`, `ctx.admit`). A phase is one stage with its own
+  checklist row and messages — a step or a loop of steps such as
+  `reviewer_fix_1`, `reviewer_recheck_1`.
+- **Execution** — one agent session or command: a single step running, or a single
   chat turn. One row in the `executions` table with tokens, cost, stop
   reason, and a pointer to the JSONL event log for that session.
 - **Skill** — a directory under `skills/<name>/` containing a `SKILL.md`
   (with mandatory `name` + `description` frontmatter) plus optional
-  `scripts/` / `references/` / `assets/`. A phase declares
-  `skills: [a, b, …]` (or sugar `skill: <name>`); the runner stages
-  each into a per-phase bundle at
-  `<workspaceRoot>/.lastlight-skills/<phase>/<name>/` (a sibling of any
+  `scripts/` / `references/` / `assets/`. An agent step names
+  `skills: [a, b, …]`; the executor stages
+  each into a per-step bundle at
+  `<workspaceRoot>/.lastlight-skills/<step>/<name>/` (a sibling of any
   checked-out repo, never in its git tree) and maps it to the agent via
   pi's `--skill`/`skillPaths`, which surfaces them as an XML catalogue in
   the system prompt. The agent reads each SKILL.md on demand via its
-  `read` tool — pi's progressive-disclosure model. `prompt:` and
-  `skills:` can coexist on the same phase.
+  `read` tool — pi's progressive-disclosure model. `prompt` and
+  `skills` can coexist on the same step.
 - **Profile** (`GitAccessProfile`) — one of `read`, `issues-write`,
   `review-write`, `repo-write`. Determines which scopes the GitHub App
   installation token receives for a given workflow's sandbox. A triage
@@ -96,10 +100,11 @@ The terms used across this spec, in dependency order.
   shape as the overlay, always read from the repo's **default branch** (never a
   PR head), bounded by the operator's `repoConfig` block, and applied last:
   `default → overlay → env → repo`. See [Configuration](/spec/02-configuration).
-- **Approval gate** — a pause point declared on a phase. When hit, the
-  run persists with `status: paused` and a row in `workflow_approvals`.
-  The user resolves it via GitHub comment, Slack slash command, or the
-  dashboard; the runner resumes from the next phase.
+- **Approval gate** — a pause point (`ctx.approval`) a workflow reaches
+  when the gate is enabled for the run. The run parks with `status: paused`
+  and a row in `workflow_approvals`, holding no process. The user resolves
+  it via GitHub comment, Slack slash command, or the dashboard; the run
+  re-queues and replays to the gate with the decision.
 - **Reply gate** — a softer pause used by the explore workflow's Socratic
   loop. The agent posts a question, the run pauses, the next maintainer
   comment is fed back as the next loop iteration's input.
@@ -121,15 +126,17 @@ item links to the page where its full contract lives.
       canonical shape — [Event Model](/spec/04-event-model)
 - [ ] A deterministic router with a single LLM call for build-intent
       classification on `@`-mention comments — [Router](/spec/05-router)
-- [ ] A YAML workflow loader with a typed schema validator —
-      [Workflow Engine §6.1](/spec/06-workflow-engine)
-- [ ] A workflow runner with linear **and** DAG execution, loop
-      iterations (max-count + until-condition), approval + reply gates,
-      and resume across process restarts — [Workflow Engine §6.2–§6.5](/spec/06-workflow-engine)
-- [ ] A template engine for phase prompts with phase-output and scratch
-      variable resolution — [Phases & Prompts](/spec/07-phases-and-prompts)
+- [ ] A durable workflow engine: recorded steps with explicit names,
+      replay on re-entry, parking on approvals and capacity, cancel, and
+      versioning — behind a small step port so the engine can be swapped —
+      [Workflow Engine](/spec/06-workflow-engine)
+- [ ] Workflow definitions as code over a closed kernel, with loops
+      (max-count + until-condition), approval + reply gates, and fan-out
+      as library functions — [Workflow Engine](/spec/06-workflow-engine)
+- [ ] A template engine for step prompts with run-variable and scratch
+      resolution — [Phases & Prompts](/spec/07-phases-and-prompts)
 - [ ] A skill staging mechanism — declared skills materialised into a
-      per-phase bundle at `<workspaceRoot>/.lastlight-skills/<phase>/<name>/`
+      per-step bundle at `<workspaceRoot>/.lastlight-skills/<step>/<name>/`
       (a sibling of any checked-out repo) and mapped to the agent via
       `--skill`/`skillPaths` so the runtime surfaces them via progressive
       disclosure — and an agent-context layer (`AGENTS.md` injection) —
@@ -150,5 +157,5 @@ item links to the page where its full contract lives.
       low-latency replies with read-only GitHub tools — [Chat](/spec/11-chat)
 - [ ] An admin dashboard that reads the persisted state and exposes
       resume controls
-- [ ] Crash recovery: any `paused` or `running` workflow rows must be
-      picked up on harness boot — [Harness](/spec/01-harness)
+- [ ] Crash recovery: a `running` run is re-claimed when its lease lapses,
+      a `paused` one waits for its decision, and queued ones keep their place — [Harness](/spec/01-harness)

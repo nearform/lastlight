@@ -1,17 +1,15 @@
 /**
  * `dependabot-pr-merge` on the durable engine (#435 Phase 2).
  *
- * The YAML (`workflows/dependabot-pr-merge.yaml`) is one agent phase, `assess`:
- * `prompts/dependabot-pr-merge.md` on the `code-review` and `dependency-impact`
- * skills, `model: "{{models.review}}"`, a `repo-write` token (for
- * `github_enable_auto_merge`) and no checkout. `requires_marker:
- * "ASSESSMENT_COMPLETE"` becomes the step's `parse`, and `messages.on_failure`
- * is posted through `ctx.notify` when the turn fails or never signs off, as the
- * YAML engine posts it in both cases.
+ * One agent step, `assess`: `prompts/dependabot-pr-merge.md` on the
+ * `code-review` and `dependency-impact` skills, model `models.review`, a
+ * `repo-write` token (for `github_enable_auto_merge`) and no checkout. The
+ * `ASSESSMENT_COMPLETE` marker is the step's `parse`, and the failure note is
+ * posted through `ctx.notify` when the turn fails or never signs off.
  *
- * It is the first PR-scoped port (`pr_scoped: true` → `policy.prScoped`). The
- * PR gate (run lock, per-head-SHA dedup, escalation) is crossed at dispatch,
- * before the run exists, by the same `preparePrDispatch` the YAML path uses;
+ * It is PR-scoped (`policy.prScoped`). The PR gate (run lock, per-head-SHA
+ * dedup, escalation) is crossed at dispatch, before the run exists, by
+ * `preparePrDispatch` (`engine/pr-dispatch.ts`);
  * the run only reads the snapshot's projection from its vars (`checksState`,
  * `mayMerge`, `prLabels`, `dependencies.*`, …), which the prompt renders. The
  * merge gate itself (`mayMerge`) is decided in code at dispatch, never here.
@@ -35,8 +33,8 @@ export const options = z.object({
 export type DependabotPrMergeOptions = z.output<typeof options>;
 
 /**
- * `model: "{{models.review}}"`, falling back as the YAML engine does to the
- * phase's own key (`models.assess`), then the default; no `variant:`, so
+ * `models.review`, falling back (`modelFor`) to the step's own key
+ * (`models.assess`), then the default; the variant is
  * `variants.assess || variants.default`.
  */
 export function configLayer(cfg: DurableConfigView): Partial<DependabotPrMergeOptions> {
@@ -46,7 +44,7 @@ export function configLayer(cfg: DurableConfigView): Partial<DependabotPrMergeOp
   };
 }
 
-/** The YAML's `messages.on_failure`. */
+/** The note posted when the run fails. */
 export const FAILURE_NOTE = "Couldn't assess the dependency PR — leaving for a human.";
 
 const MARKER = "ASSESSMENT_COMPLETE";
@@ -112,7 +110,7 @@ export const definition = defineWorkflow({
     "Assess an already-GREEN dependency-update PR and, when the change is trivial, enable GitHub auto-merge (squash). Always runs against a single PR. When a bump is merely behind its base or has a lockfile conflict it asks the bot that opened the PR to rebase or recreate its own branch; it never pushes or rebases itself. The companion to dependabot-ci-fix, which repairs a RED bump instead.",
   options,
   policy: { gitAccess: "repo-write", workspace: "per-target-reuse", prScoped: true },
-  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "dependabot-pr-merge",
     description:

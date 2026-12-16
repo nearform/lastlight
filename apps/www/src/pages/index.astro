@@ -40,7 +40,7 @@ const description = "A self-hosted, MIT-licensed AI software factory for your Gi
 	<!-- What it does -->
 	<section class="features" id="features">
 		<h2>Everything the line runs</h2>
-		<p class="section-desc">Issue triage, PR review, security scans, on-request builds, a weekly Slack digest, Slack chat. Every job on the line is a YAML workflow you can fork and edit.</p>
+		<p class="section-desc">Issue triage, PR review, security scans, on-request builds, a weekly Slack digest, Slack chat. Every job on the line is a durable workflow whose prompts, skills and config you can override.</p>
 		<div class="feature-grid">
 			<div class="feature-card">
 				<div class="feature-icon">
@@ -88,8 +88,8 @@ const description = "A self-hosted, MIT-licensed AI software factory for your Gi
 				<div class="feature-icon">
 					<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
 				</div>
-				<h3>YAML Workflows</h3>
-				<p>Every behavior (triage, review, build, health) is a YAML workflow you can fork. Phases run linear or as a DAG. The runner knows nothing about "build" vs "triage"; it just executes what you declare.</p>
+				<h3>Durable Workflows</h3>
+				<p>Every behavior (triage, review, build, health) is a TypeScript workflow on <a href="https://github.com/openworkflowdev/openworkflow" target="_blank" rel="noopener">OpenWorkflow</a>, running inside Last Light against its own database. Each step is recorded, so a restart or deploy resumes a run instead of losing it.</p>
 			</div>
 			<div class="feature-card">
 				<div class="feature-icon">
@@ -170,7 +170,7 @@ const description = "A self-hosted, MIT-licensed AI software factory for your Gi
 				</button>
 				<figcaption>
 					<strong>Workflow Runs</strong>
-					<span>The pipeline DAG for every run: Context → Guardrails → Architect → approval gate → Executor → Reviewer → PR, with fix-feedback loops stacked under the reviewer. Click any phase for its full message stream.</span>
+					<span>The graph of every run, drawn from the workflow's own definition: Context → Guardrails → Architect → approval gate → Executor → Reviewer → PR, with fix-feedback loops stacked under the reviewer. Click any phase for its full message stream.</span>
 				</figcaption>
 			</figure>
 
@@ -271,7 +271,7 @@ const description = "A self-hosted, MIT-licensed AI software factory for your Gi
 	<!-- Evals -->
 	<section class="evals-pitch">
 		<h2>Prove it on your own code</h2>
-		<p class="section-desc">A factory you can't measure is a factory you can't trust. Last Light ships an eval harness that runs the <strong>real</strong> production workflows (the same triage, review, and build YAML that runs in prod) against a mocked GitHub, and scores them. The difference from every leaderboard you've seen: the benchmark is <strong>yours</strong>.</p>
+		<p class="section-desc">A factory you can't measure is a factory you can't trust. Last Light ships an eval harness that runs the <strong>real</strong> production workflows (the same triage, review, and build workflows that run in prod) against a mocked GitHub, and scores them. The difference from every leaderboard you've seen: the benchmark is <strong>yours</strong>.</p>
 		<div class="evals-grid">
 			<div class="feature-card">
 				<h3>Built from your repos</h3>
