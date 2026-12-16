@@ -84,6 +84,12 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      and `resolveWorkflowOptions`
                      (layers deep-merged, validated, deep-frozen, JSON-safe),
                      resolved ONCE at dispatch and never on resume.
+  triggers.ts        `on:` matcher types (#435 Phase 6, slice 2): event /
+                     typed command / classified intent matchers, each with an
+                     optional `TriggerGuard` (core's `defineGuard` builds them;
+                     here `evaluate` takes `never`), `TRIGGER_EVENT_TYPES`
+                     (core type-tests it is a subset of its `EventType`), and
+                     `validateTriggerMatchers`, which `defineWorkflow` runs.
   context.ts         `WorkflowContext` and its CLOSED kernel: step, effect (an
                      app effect `services.effects[name]` run as one recorded
                      step: pr-review's publish, #435 slice 13a), agent (with

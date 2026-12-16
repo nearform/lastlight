@@ -15,6 +15,7 @@ import type { z } from "zod";
 import type { GitAccessProfile } from "../core/types.js";
 import type { WorkflowContext } from "./context.js";
 import type { Json } from "./step.js";
+import { validateTriggerMatchers, type TriggerMatcher } from "./triggers.js";
 
 export interface WorkflowPolicy {
   gitAccess: GitAccessProfile;
@@ -93,6 +94,13 @@ export interface WorkflowSpec<S extends OptionsSchema> {
    * diff knows its base.
    */
   forkedFrom?: { workflow: string; version: string };
+  /**
+   * What the workflow reacts to (#435 Phase 6, slice 2): events, typed
+   * `@bot <verb>` commands and classified requests, each optionally narrowed
+   * by a guard. Absent: the workflow is only ever dispatched directly (crons,
+   * `/api/run`, another workflow).
+   */
+  on?: readonly TriggerMatcher[];
   run(ctx: WorkflowContext<z.output<S>>): Promise<WorkflowOutcome>;
 }
 
@@ -130,6 +138,7 @@ export function defineWorkflow<S extends OptionsSchema>(spec: WorkflowSpec<S>): 
     const twice = list.find((a, i) => list.indexOf(a) !== i);
     if (twice !== undefined) throw new Error(`workflow "${spec.name}": ${kind} asset "${twice}" is declared twice`);
   }
+  if (spec.on !== undefined) validateTriggerMatchers(spec.name, spec.on);
   return Object.freeze({ ...spec });
 }
 
