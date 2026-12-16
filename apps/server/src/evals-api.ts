@@ -28,8 +28,18 @@ export type { ExecutorConfig } from "./engine/github/profiles.js";
 // The same built-in workflows production registers, run to completion in
 // process over an in-memory StateDb. The caller hands over the vars (its run
 // context) and the run's effective config; approval gates are always off.
-export { runDurableWorkflow, getDurableWorkflow } from "./workflows/durable/evals.js";
-export type { DurableEvalRequest, DurableEvalResult, DurableEvalHooks } from "./workflows/durable/evals.js";
+// An evals workspace is an overlay directory: with `overlayDir` a run picks
+// its workflow from the workspace's `workflows/*.ts` through the server's own
+// loader (#435 Phase 6, slice 5), and every result stamps the workflow's
+// version + source hash.
+export { runDurableWorkflow, getDurableWorkflow, resolveEvalWorkflow } from "./workflows/durable/evals.js";
+export type {
+  DurableEvalRequest,
+  DurableEvalResult,
+  DurableEvalHooks,
+  EvalWorkflow,
+  EvalWorkflowStamp,
+} from "./workflows/durable/evals.js";
 export type { DurableConfigView } from "./workflows/durable/workflows/config-view.js";
 
 // ── per-repo config layer (issue #180) ──────────────────────────────────────

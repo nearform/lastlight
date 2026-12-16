@@ -63,12 +63,12 @@ export interface OverlayPort {
 let overlay: readonly OverlayPort[] = [];
 
 /**
- * Install the overlay's workflows (`overlay/load.ts`), once at boot before
- * anything reads the registry. A name a built-in has replaces it (decision 1).
- * A replacement must not reuse the built-in's version: runs parked under the
- * built-in would otherwise resume by replaying the overlay's code.
+ * Refuse an overlay set the registry cannot layer: a name defined twice, or a
+ * replacement that reuses the built-in's version (runs parked under the
+ * built-in would otherwise resume by replaying the overlay's code). Boot
+ * ({@link installOverlayWorkflows}) and the evals entry both apply it.
  */
-export function installOverlayWorkflows(ports: readonly OverlayPort[]): void {
+export function checkOverlayPorts(ports: readonly OverlayPort[]): void {
   const names = new Set<string>();
   for (const p of ports) {
     if (names.has(p.definition.name)) throw new Error(`overlay workflow "${p.definition.name}" is defined twice`);
@@ -81,6 +81,14 @@ export function installOverlayWorkflows(ports: readonly OverlayPort[]): void {
       );
     }
   }
+}
+
+/**
+ * Install the overlay's workflows (`overlay/load.ts`), once at boot before
+ * anything reads the registry. A name a built-in has replaces it (decision 1).
+ */
+export function installOverlayWorkflows(ports: readonly OverlayPort[]): void {
+  checkOverlayPorts(ports);
   overlay = [...ports];
 }
 
@@ -94,10 +102,14 @@ export function overlayWorkflows(): readonly OverlayPort[] {
   return overlay;
 }
 
-/** Every registered definition: the built-ins, each replaced by an overlay workflow of its name, then the overlay's new ones. */
-export function registeredWorkflows(): WorkflowDefinition[] {
-  const names = new Set(overlay.map((p) => p.definition.name));
-  return [...builtInDurableWorkflows.filter((d) => !names.has(d.name)), ...overlay.map((p) => p.definition)];
+/**
+ * Every registered definition: the built-ins, each replaced by an overlay
+ * workflow of its name, then the overlay's new ones. `ports` defaults to the
+ * installed overlay; the evals entry passes its workspace's own set.
+ */
+export function registeredWorkflows(ports: readonly OverlayPort[] = overlay): WorkflowDefinition[] {
+  const names = new Set(ports.map((p) => p.definition.name));
+  return [...builtInDurableWorkflows.filter((d) => !names.has(d.name)), ...ports.map((p) => p.definition)];
 }
 
 /**
@@ -106,9 +118,14 @@ export function registeredWorkflows(): WorkflowDefinition[] {
  * built-in's), then the operator's `workflows.<name>:` block from config.yaml
  * over it (decision 11). `undefined` when neither exists (a test fixture): the
  * run then gets its schema defaults plus whatever other layers the caller passes.
+ * `ports` defaults to the installed overlay, as {@link registeredWorkflows}.
  */
-export function configOptionLayer(workflow: string, cfg: DurableConfigView): Record<string, unknown> | undefined {
-  const fromOverlay = overlay.find((p) => p.definition.name === workflow);
+export function configOptionLayer(
+  workflow: string,
+  cfg: DurableConfigView,
+  ports: readonly OverlayPort[] = overlay,
+): Record<string, unknown> | undefined {
+  const fromOverlay = ports.find((p) => p.definition.name === workflow);
   const port = fromOverlay ?? PORTS.find((p) => p.definition.name === workflow);
   const base = port ? port.configLayer?.(cfg) : undefined;
   const block = cfg.workflows?.[workflow];

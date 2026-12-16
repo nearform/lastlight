@@ -1246,6 +1246,16 @@ the engine adapter and `DurableRuntime` over a `:memory:` `StateDb`, ticks the
 engine until the run is terminal, and returns a report. An eval arm is an
 options override. There is no other engine to select.
 
+With `overlayDir` (the evals workspace, an overlay directory) the run's
+workflow comes from the same registry the server builds:
+`<overlay>/workflows/*.ts` loaded by the boot loader, a same-name file
+replacing the built-in, a new name adding one, and the workspace config's
+`workflows.<name>:` blocks validated and applied. The boot refusal of an
+edited overlay workflow under an unchanged version does not apply (it needs
+the hash recorded in a persistent store; an eval run has none). Every result
+carries the workflow's stamp instead: `version`, origin, `forkedFrom` and the
+loader's source hash, which the scorecard records per case.
+
 ## Invariants
 
 - **Workflow code reaches the engine only through the kernel.** No port
