@@ -39,6 +39,7 @@ import { PREDATES_DURABLE_ERROR } from "./durable/retire-yaml-runs.js";
 import { logger } from "../logging/logger.js";
 import { isPrScoped } from "./pr-scope.js";
 import { findWorkflow } from "./catalog.js";
+import { isPrFixShaped } from "./target-policy.js";
 export { nextNotBefore } from "./usage-wait.js";
 
 const log = logger("admission");
@@ -132,6 +133,9 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
       const queued = await db.runs.listQueued();
       const next = await nextAdmissible(db, queued);
       if (!next) break;
+      // A waiter that queued behind its PR's run in flight is re-checked on
+      // the way in: its snapshot is from when it queued.
+      if (await skipStaleWaiter(db, next, transports)) continue;
       const changes = await db.runs.admitRun(next.id);
       if (changes !== 1) {
         // CAS lost — another admitter won this row; re-check from scratch.
@@ -240,6 +244,71 @@ async function nextAdmissible(db: StateDb, queued: readonly WorkflowRun[]): Prom
     return run;
   }
   return undefined;
+}
+
+/** The review workflow: a newer head gets its own review (`pr.synchronize`). */
+const REVIEW_WORKFLOW = "pr-review";
+
+/**
+ * Head-sensitive work: what it does is about the head it was queued for, and
+ * a newer head brings its own run (a push fires `pr.synchronize` → a review,
+ * its check suite → a fix). Everything else (an overlay audit on `pr.opened`)
+ * still matters after a push, and only the PR closing makes it stale.
+ */
+const headSensitive = (workflowName: string) => workflowName === REVIEW_WORKFLOW || isPrFixShaped(workflowName);
+
+/**
+ * Why a run that queued behind its PR's run in flight (`queuedBehind`, #435
+ * Phase 6) must not start now, or null to admit it. It carries its
+ * dispatch-time snapshot, and the holder may have taken a long time: the PR
+ * may have been closed or merged, or (for head-sensitive work) a human may
+ * have pushed. One live PR read; a failed read admits it (fails open, as the
+ * dispatch gate's reads do).
+ */
+export async function staleWaiterReason(
+  run: WorkflowRun,
+  github: Pick<NonNullable<AdmissionTransports["github"]>, "getPullRequest"> | null | undefined,
+): Promise<string | null> {
+  const ctx = (run.context ?? {}) as { queuedBehind?: unknown; headSha?: unknown };
+  if (!ctx.queuedBehind || !github || !run.owner || !run.repo || !run.issueNumber) return null;
+  let pr: { state?: string; merged?: boolean | null; head?: { sha?: string } };
+  try {
+    pr = await github.getPullRequest(run.owner, run.repo, run.issueNumber);
+  } catch (err: unknown) {
+    log.warn("Could not re-read a queued waiter's PR; admitting it", { runId: run.id, err });
+    return null;
+  }
+  if (pr.state && pr.state !== "open") return `the PR was ${pr.merged ? "merged" : "closed"} while it waited`;
+  const queuedAt = typeof ctx.headSha === "string" ? ctx.headSha : "";
+  const now = pr.head?.sha ?? "";
+  if (headSensitive(run.workflowName) && queuedAt && now && now !== queuedAt) {
+    return `the PR's head moved from ${queuedAt.slice(0, 7)} to ${now.slice(0, 7)} while it waited`;
+  }
+  return null;
+}
+
+/**
+ * Finish a stale waiter as skipped (cancelled, with the reason — a queued
+ * pr-review's check resolves through the terminal observer) and, when a human
+ * asked for it by name (the dispatcher told them it was queued), say it did
+ * not run. True when it was skipped.
+ */
+async function skipStaleWaiter(db: StateDb, run: WorkflowRun, transports: AdmissionTransports): Promise<boolean> {
+  const why = await staleWaiterReason(run, transports.github);
+  if (!why) return false;
+  const reason = `skipped: ${why}`;
+  if ((await db.runs.expireQueued(run.id, reason)) !== 1) return true;
+  log.info("Skipped a stale queued waiter", { runId: run.id, workflow: run.workflowName, reason });
+  const holder = (run.context as { queuedBehind?: { workflow?: unknown } } | undefined)?.queuedBehind?.workflow;
+  if ((run.context as { explicitRequest?: unknown } | undefined)?.explicitRequest === true && transports.github) {
+    const body =
+      `\`${run.workflowName}\` was queued behind \`${typeof holder === "string" ? holder : "another run"}\`, ` +
+      `but ${why}, so it did not run.`;
+    transports.github.postComment(run.owner!, run.repo!, run.issueNumber!, body).catch((err: unknown) => {
+      log.warn("Failed to tell the requester a queued run was skipped", { runId: run.id, err });
+    });
+  }
+  return true;
 }
 
 /** Fire-and-forget: hand a newly admitted run to its engine. */

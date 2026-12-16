@@ -20,6 +20,8 @@
  */
 
 import type { StateDb } from "../state/db.js";
+import type { WorkflowRun } from "../state/workflow-run-store.js";
+import { makeOpSerializer, type OpSerializer } from "../state/client.js";
 import type { GitHubClient } from "./github/github.js";
 import {
   getRuntimeConfig,
@@ -381,20 +383,13 @@ async function queueBehindLock(
   if (free.decision !== "run" || free.supersedes) return null;
 
   const triggerId = prTriggerId(state.repo, state.prNumber);
-  // Any queued run of the same kind on this PR, marked or not: one created
-  // beside the holder for the same event never crossed this branch.
-  const waiting = (await deps.db.runs.listQueued()).filter(
-    (r) => r.triggerId === triggerId && workKind(r.workflowName) === workKind(workflowName),
-  );
-  for (const w of waiting) {
-    const head = (w.context as { headSha?: unknown } | undefined)?.headSha;
-    if (typeof head === "string" && head && state.headSha && head !== state.headSha) {
-      await deps.db.runs.expireQueued(w.id, `superseded by a ${workflowName} dispatch at ${state.headSha.slice(0, 7)}`);
-      continue;
-    }
+  // The early answer, so a duplicate gets the dispatcher's "already working on
+  // it" reply. `enqueueQueuedWaiter` asks again, atomically, at enqueue.
+  const dup = await queuedDuplicate(deps.db, workflowName, triggerId, state.headSha);
+  if (dup) {
     return {
       ...locked,
-      reason: `queued-duplicate: ${w.workflowName} ${w.id} already waits for this PR (${locked.reason})`,
+      reason: `queued-duplicate: ${dup.workflowName} ${dup.id} already waits for this PR (${locked.reason})`,
     };
   }
   return {
@@ -402,6 +397,78 @@ async function queueBehindLock(
     reason: `queued-behind: ${holder.workflow} ${holder.runId} is working this PR, so this run waits for it — ${free.reason}`,
     queuedBehind: { workflow: holder.workflow, runId: holder.runId },
   };
+}
+
+/**
+ * A queued run of the same kind ({@link workKind}) already waiting on this PR
+ * at this head, or null. Any queued run of that kind counts, marked or not:
+ * one created beside the holder for the same event never crossed the lock
+ * branch. One at a DIFFERENT head is stale the moment a newer dispatch exists
+ * and is cancelled in its favour (the queue's counterpart of the review
+ * supersede).
+ */
+async function queuedDuplicate(
+  db: StateDb,
+  workflowName: string,
+  triggerId: string,
+  headSha: string | undefined,
+): Promise<WorkflowRun | null> {
+  const waiting = (await db.runs.listQueued()).filter(
+    (r) => r.triggerId === triggerId && workKind(r.workflowName) === workKind(workflowName),
+  );
+  for (const w of waiting) {
+    const head = (w.context as { headSha?: unknown } | undefined)?.headSha;
+    if (typeof head === "string" && head && headSha && head !== headSha) {
+      await db.runs.expireQueued(w.id, `superseded by a ${workflowName} dispatch at ${headSha.slice(0, 7)}`);
+      continue;
+    }
+    return w;
+  }
+  return null;
+}
+
+/**
+ * One in-process serializer per PR, for the queue's check-then-create. Last
+ * Light is one process per database (the named atomic ops use an in-process
+ * mutex too; Postgres is a storage choice, not multi-instance), so this is the
+ * whole lock. Entries are dropped when their last op settles.
+ */
+const prQueues = new Map<string, { serialize: OpSerializer; pending: number }>();
+
+/** Ops queued or running on this PR's serializer. Observability and tests. */
+export function pendingOnPr(triggerId: string): number {
+  return prQueues.get(triggerId)?.pending ?? 0;
+}
+
+function serializeOnPr<T>(triggerId: string, fn: () => Promise<T>): Promise<T> {
+  let entry = prQueues.get(triggerId);
+  if (!entry) prQueues.set(triggerId, (entry = { serialize: makeOpSerializer(), pending: 0 }));
+  const e = entry;
+  e.pending++;
+  return e.serialize(fn).finally(() => {
+    if (--e.pending === 0 && prQueues.get(triggerId) === e) prQueues.delete(triggerId);
+  });
+}
+
+/**
+ * Enqueue a run that waits behind its PR's run in flight (`queuedBehind`), with
+ * the same-kind dedupe and the row's creation as ONE step per PR. The gate's
+ * own lookup ({@link queueBehindLock}) runs long before the row exists (the
+ * snapshot projection and the checkout resolve in between), so two concurrent
+ * same-kind events — two check suites, a redelivery racing the original —
+ * both passed it and both queued, and the work ran twice. Here the lookup and
+ * `enqueue` run under the PR's serializer: the second finds the first's row.
+ */
+export function enqueueQueuedWaiter(
+  req: { db: StateDb; workflowName: string; triggerId: string; headSha: string | undefined },
+  enqueue: () => Promise<void>,
+): Promise<{ enqueued: true } | { enqueued: false; duplicateOf: WorkflowRun }> {
+  return serializeOnPr(req.triggerId, async () => {
+    const dup = await queuedDuplicate(req.db, req.workflowName, req.triggerId, req.headSha);
+    if (dup) return { enqueued: false as const, duplicateOf: dup };
+    await enqueue();
+    return { enqueued: true as const };
+  });
 }
 
 // ---------------------------------------------------------------------------

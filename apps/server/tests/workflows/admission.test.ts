@@ -600,6 +600,98 @@ describe("createAdmissionController", () => {
   });
 });
 
+describe("createAdmissionController — a stale PR waiter (#435 Phase 6 review fixes)", () => {
+  let db: StateDb;
+  const PR = "acme/widgets#7";
+
+  beforeEach(async () => {
+    db = await makeDb();
+    mockDispatch.mockClear();
+    installCatalog([
+      fixtureWorkflow({ name: "pr-review", policy: { prScoped: true } }),
+      fixtureWorkflow({ name: "pr-fix", policy: { prScoped: true, prFixShaped: true } }),
+      fixtureWorkflow({ name: "license-audit", policy: { prScoped: true } }),
+    ]);
+  });
+
+  afterEach(() => {
+    resetWorkflowCatalogForTest();
+    vi.clearAllMocks();
+  });
+
+  /** A GitHub stub answering the PR read, recording comments. */
+  function github(pr: { state: "open" | "closed"; merged?: boolean; head: string }) {
+    return {
+      getPullRequest: vi.fn(async () => ({ state: pr.state, merged: pr.merged ?? false, head: { sha: pr.head } })),
+      postComment: vi.fn(async () => 1),
+    };
+  }
+
+  /** A run queued behind pr-review at head `sha`, its holder already finished. */
+  async function waiter(id: string, workflowName: string, sha: string, extra: Record<string, unknown> = {}) {
+    await db.runs.createRun({
+      id,
+      workflowName,
+      triggerId: PR,
+      owner: "acme",
+      repo: "widgets",
+      issueNumber: 7,
+      currentPhase: "queued",
+      status: "queued",
+      startedAt: new Date().toISOString(),
+      engine: "durable",
+      context: { headSha: sha, prScoped: true, queuedBehind: { workflow: "pr-review", runId: "run-holder" }, ...extra },
+    });
+  }
+
+  const controller = (gh: unknown) =>
+    createAdmissionController({ db, ...admissionDeps(gh), maxWorkflows: 4, maxQueueWaitMs: 1_800_000 });
+
+  it("admits a waiter whose PR is open at the head it was queued for", async () => {
+    await waiter("run-w", "pr-fix", "abc1234");
+    await controller(github({ state: "open", head: "abc1234" })).admitNext();
+    expect((await db.runs.getRun("run-w"))!.status).toBe("running");
+  });
+
+  it("skips a waiter whose PR was merged while it waited, and tells the human who asked", async () => {
+    await waiter("run-w", "license-audit", "abc1234", { explicitRequest: true });
+    const gh = github({ state: "closed", merged: true, head: "abc1234" });
+    await controller(gh).admitNext();
+    await settle();
+
+    const run = (await db.runs.getRun("run-w"))!;
+    expect(run.status).toBe("cancelled");
+    expect(run.context?.error).toMatch(/PR was merged/);
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(gh.postComment).toHaveBeenCalledWith("acme", "widgets", 7, expect.stringMatching(/`license-audit`.*did not run/s));
+  });
+
+  it("skips a fix waiter once the PR's head moved past what it was queued for, silently when nobody asked", async () => {
+    await waiter("run-w", "pr-fix", "abc1234");
+    const gh = github({ state: "open", head: "def5678" });
+    await controller(gh).admitNext();
+    await settle();
+
+    const run = (await db.runs.getRun("run-w"))!;
+    expect(run.status).toBe("cancelled");
+    expect(run.context?.error).toMatch(/head moved from abc1234 to def5678/);
+    expect(gh.postComment).not.toHaveBeenCalled();
+  });
+
+  it("still admits a waiter that is not head-sensitive after a push", async () => {
+    await waiter("run-w", "license-audit", "abc1234");
+    await controller(github({ state: "open", head: "def5678" })).admitNext();
+    expect((await db.runs.getRun("run-w"))!.status).toBe("running");
+  });
+
+  it("admits the waiter when the PR read fails (fails open)", async () => {
+    await waiter("run-w", "pr-fix", "abc1234");
+    const gh = { getPullRequest: vi.fn(async () => { throw new Error("502"); }), postComment: vi.fn() };
+    await controller(gh).admitNext();
+    expect((await db.runs.getRun("run-w"))!.status).toBe("running");
+  });
+});
+
 describe("createAdmissionController — a run that predates the durable engine", () => {
   it("fails an admitted engine-less row with a clear error instead of dispatching it", async () => {
     const db = await makeDb();

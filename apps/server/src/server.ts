@@ -18,7 +18,7 @@ import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./stor
 import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
 import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager } from "./connectors/index.js";
 import { dispatch, type DispatchDeps } from "./engine/dispatcher.js";
-import { preparePrDispatch, type PrDispatch, type PrDispatchRequest } from "./engine/pr-dispatch.js";
+import { enqueueQueuedWaiter, preparePrDispatch, type PrDispatch, type PrDispatchRequest } from "./engine/pr-dispatch.js";
 import { MessageBatcher } from "./engine/chat/message-batcher.js";
 import { chatSystemSuffix, handleChatMessage, loadAgentContext } from "./engine/chat/chat.js";
 import { ChatRunner } from "./engine/chat/chat-runner.js";
@@ -906,8 +906,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         branch: issue.branch,
         combinedContext,
       });
-      try {
-        await durable.enqueue({
+      const engine = durable;
+      const enqueue = () =>
+        engine.enqueue({
           id,
           workflow: workflowName,
           triggerId,
@@ -1024,6 +1025,31 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               }
             : {}),
         });
+      try {
+        if (queuedBehind) {
+          // A waiter behind the PR's run in flight: the same-kind dedupe and
+          // the row's creation are one step per PR (`enqueueQueuedWaiter`), so
+          // two racing same-kind events cannot both queue.
+          const queued = await enqueueQueuedWaiter(
+            {
+              db,
+              workflowName,
+              triggerId,
+              headSha: typeof prProjection.headSha === "string" ? prProjection.headSha : undefined,
+            },
+            enqueue,
+          );
+          if (!queued.enqueued) {
+            log.info("Dropped a duplicate queued waiter", {
+              workflowName,
+              triggerId,
+              duplicateOf: queued.duplicateOf.id,
+            });
+            return { success: true };
+          }
+        } else {
+          await enqueue();
+        }
       } catch (err) {
         log.warn("durable enqueue refused", { workflowName, err });
         return { success: false, error: err instanceof Error ? err.message : String(err) };
