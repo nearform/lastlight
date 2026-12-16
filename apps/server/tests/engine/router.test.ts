@@ -1995,7 +1995,7 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     );
   });
 
-  it.each(['build', 'triage', 'explore', 'review', 'approve', 'reset'])(
+  it.each(['build', 'triage', 'review', 'approve', 'reset'])(
     'refuses %s with one comment saying it is not available from Jira yet',
     async (intent) => {
       mockClassifyComment.mockResolvedValue({ intent });
@@ -2107,5 +2107,40 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
   it('ignores a comment without a mention when nothing waits', async () => {
     const result = await routeEvent(jiraEnvelope({ body: 'looks good to me' }), makeDeps());
     expect(result).toEqual({ action: 'ignore', reason: "comment doesn't mention the bot" });
+  });
+  it('starts explore from a mention, with the ticket as its body and the mention as what was asked (#501, 2b)', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'explore' });
+    const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(null) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };
+    const result = await routeEvent(jiraEnvelope({}), deps);
+    expect(result).toEqual({
+      action: 'handler',
+      handler: 'explore',
+      context: { ...replyContext, _routeKey: 'jira.explore' },
+    });
+    expect(deps.db!.runs.activeForTrigger).toHaveBeenCalledWith(['explore'], 'jira:acme.atlassian.net:KAN-1');
+  });
+
+  it('points at the exploration already in progress on the ticket rather than starting a second', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'explore' });
+    const active = { id: 'run-e', context: { jira: { threadRootId: '300' } } };
+    const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(active) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };
+    const result = await routeEvent(jiraEnvelope({}), deps);
+    expect(result.action).toBe('reply');
+    if (result.action === 'reply') {
+      expect(result.message).toContain('already in progress');
+      expect(result.message).toContain('https://acme.atlassian.net/browse/KAN-1?focusedCommentId=300');
+    }
+  });
+
+  it('applies the same limit when an operator routes the trigger label to explore', async () => {
+    setRuntimeConfig({
+      managedRepos: ['cliftonc/drizzle-cube'],
+      routes: { jira: { ticket_labeled: 'explore' } },
+    } as unknown as LastLightConfig);
+    const active = { id: 'run-e', context: {}, scratch: { notifier: { jiraThreadRootId: '301' } } };
+    const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(active) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };
+    const result = await routeEvent(jiraEnvelope({ type: 'ticket.labeled' }), deps);
+    expect(result).toMatchObject({ action: 'reply' });
+    if (result.action === 'reply') expect(result.message).toContain('focusedCommentId=301');
   });
 });

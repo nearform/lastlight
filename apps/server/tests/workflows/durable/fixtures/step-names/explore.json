@@ -1,4 +1,41 @@
 {
+  "explore port: a run started from a Jira ticket (#501, 2b) > fails at publish, saying so in the thread, when the spec can't be posted": [
+    [
+      "notify:notify:read_context:start",
+      "agent:read_context",
+      "notify:notify:read_context:success",
+      "notify:notify:socratic:start",
+      "agent:socratic_iter_1",
+      "notify:notify:socratic:success",
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:publish:start",
+      "agent:publish",
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:not-posted"
+    ]
+  ],
+  "explore port: a run started from a Jira ticket (#501, 2b) > posts the spec top-level on the ticket, then a closing note in the thread linking to it; never a fake PR link": [
+    [
+      "notify:notify:read_context:start",
+      "agent:read_context",
+      "notify:notify:read_context:success",
+      "notify:notify:socratic:start",
+      "agent:socratic_iter_1",
+      "notify:notify:socratic:success",
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:publish:start",
+      "agent:publish",
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted",
+      "notify:notify:publish:closing-note"
+    ]
+  ],
   "explore port: config and parity > explore.defaultRepo is frozen into the options and rendered into the publish prompt as {{defaultRepo}}": [
     [
       "notify:notify:read_context:start",

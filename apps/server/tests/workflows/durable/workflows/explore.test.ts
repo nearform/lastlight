@@ -5,15 +5,18 @@
  * message an edit of the one status checklist.
  */
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { JIRA_POST_EFFECT } from "#src/workflows/durable/lib/jira.js";
 import {
   configLayer,
   definition,
   GATE_MESSAGE,
+  JIRA_SPEC_NOT_POSTED,
+  JIRA_SPEC_POSTED,
   MAX_ROUNDS,
   options,
   PUBLISH_MESSAGES,
@@ -293,4 +296,42 @@ describe("explore port: config and parity", () => {
     expect(promptOf(unset, "publish")).toContain(`otherwise \`${String(slack.owner)}/${String(slack.repo)}\``);
   });
 
+});
+
+describe("explore port: a run started from a Jira ticket (#501, 2b)", () => {
+  const jiraVars = { ...vars, issueNumber: 0, triggerId: "jira:acme.atlassian.net:KAN-7", issueDir: ".lastlight/jira-kan-7" };
+  const FULL_SPEC = "# Webhooks spec\n\nDeliveries retry 3 times; see #123 for the old design.";
+  const URL = "https://acme.atlassian.net/browse/KAN-7?focusedCommentId=10200";
+  const jiraRun = (post: unknown) => {
+    const effect = vi.fn(async () => post);
+    const t = make(
+      { socratic_iter_1: READY, publish: FULL_SPEC },
+      { vars: jiraVars, services: { effects: { [JIRA_POST_EFFECT]: effect as never } } },
+    );
+    return { t, effect };
+  };
+
+  it("posts the spec top-level on the ticket, then a closing note in the thread linking to it; never a fake PR link", async () => {
+    const { t, effect } = jiraRun({ ok: true, commentId: "10200", url: URL });
+    const r = await t.run();
+    expect(r.outcome).toEqual({ success: true, summary: "Spec published", terminalPhase: "complete" });
+    // The publish turn returns the spec rather than publishing it on GitHub.
+    const publish = promptOf(t, "publish");
+    expect(publish).toContain("Jira-originated");
+    expect(publish).not.toContain("github_add_issue_comment");
+    expect(publish).not.toContain("Create a **new GitHub issue**");
+    expect(effect).toHaveBeenCalledTimes(1);
+    expect((effect.mock.calls[0] as unknown as [{ args: unknown }])[0].args).toEqual({ markdown: FULL_SPEC });
+    expect(t.notifyCalls.slice(-2)).toEqual([
+      note("publish", "done", `Spec posted on the ticket: [the spec](${URL})`),
+      { message: render(JIRA_SPEC_POSTED, { url: URL }), meta: undefined },
+    ]);
+  });
+
+  it("fails at publish, saying so in the thread, when the spec can't be posted", async () => {
+    const { t } = jiraRun({ ok: false, error: "Jira 500" });
+    const r = await t.run();
+    expect(r.outcome).toMatchObject({ success: false });
+    expect(t.notifyCalls.at(-1)).toEqual(note("publish", "failed", JIRA_SPEC_NOT_POSTED));
+  });
 });

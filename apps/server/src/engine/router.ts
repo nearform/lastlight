@@ -1534,14 +1534,33 @@ async function routeJiraTicket(
     },
   };
 
+  // One exploration per ticket at a time (#501, 2b): the reply gate's lookup
+  // takes the ticket's newest waiting gate, so a second would take the first's
+  // answers. Asked for while one is in progress, point at it instead.
+  const exploreHandler = jiraRoutes.explore || "explore";
+  const explorationInProgress = async (handler: string): Promise<Route | null> => {
+    if (handler !== exploreHandler || !deps.db) return null;
+    const active = await deps.db.runs.activeForTrigger([handler], triggerId);
+    if (!active) return null;
+    const root = jiraThreadRootOf(active);
+    const where = root ? `in [its thread](${jira.url}?focusedCommentId=${root})` : "on this ticket";
+    return {
+      action: "reply",
+      message: `An exploration is already in progress on this ticket: answer its latest question ${where}. I can start another once it's done.`,
+    };
+  };
+
   if (intent === undefined) {
     // The same view of the ticket a mention gets (its text and latest
     // comments, as `body`), with no `commentBody`: nothing was said but the
     // ticket itself, as for a newly opened GitHub issue. The screen's flag
     // goes on the ticket, there being no comment to carry it.
+    const handler = jiraRoutes.ticket_labeled || "answer";
+    const busy = await explorationInProgress(handler);
+    if (busy) return busy;
     return {
       action: "handler",
-      handler: jiraRoutes.ticket_labeled || "answer",
+      handler,
       context: { ...base, title: envelope.title, body: `${flag}${ticket}` },
     };
   }
@@ -1554,6 +1573,23 @@ async function routeJiraTicket(
       context: {
         ...base,
         _routeKey: "jira.ticket_comment",
+        title: envelope.title,
+        body: ticket,
+        commentBody: `${flag}${comment}`,
+      },
+    };
+  }
+  if (intent === "explore") {
+    // As a mention starts `explore` on a GitHub issue: the ticket in place of
+    // the issue (`body`), the mention as what was asked (`commentBody`).
+    const busy = await explorationInProgress(exploreHandler);
+    if (busy) return busy;
+    return {
+      action: "handler",
+      handler: exploreHandler,
+      context: {
+        ...base,
+        _routeKey: "jira.explore",
         title: envelope.title,
         body: ticket,
         commentBody: `${flag}${comment}`,
