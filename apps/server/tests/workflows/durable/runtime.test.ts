@@ -14,6 +14,7 @@ import { createWorkflowServices } from "#src/workflows/durable/services.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { promptSnapshotKey } from "#src/workflows/durable/prompts.js";
 import { makeTestDb } from "../../helpers/state-db.js";
+import { __resetLiveRunsForTest, isRunLive, waitForRunToStop } from "#src/workflows/live-runs.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -48,12 +49,22 @@ let stop: (() => Promise<void>) | undefined;
 afterEach(async () => {
   await stop?.();
   stop = undefined;
+  __resetLiveRunsForTest();
 });
 
-async function harness(opts: { blobs?: MemoryBlobStore; prompt?: () => string } = {}) {
+async function harness(
+  opts: {
+    blobs?: MemoryBlobStore;
+    prompt?: () => string;
+    agent?: AgentPort;
+    onExecutionEnd?: (e: { runId: string; engineRunId: string }) => void;
+  } = {},
+) {
   const db = await makeTestDb();
   const engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
-  const { agent, calls } = recordingAgent();
+  const recording = recordingAgent();
+  const calls = recording.calls;
+  const agent = opts.agent ?? recording.agent;
   const runtime = new DurableRuntime(engine, (def, run) =>
     createWorkflowServices(
       {
@@ -68,6 +79,7 @@ async function harness(opts: { blobs?: MemoryBlobStore; prompt?: () => string } 
       },
       run,
     ),
+    { ...(opts.onExecutionEnd ? { onExecutionEnd: opts.onExecutionEnd } : {}) },
   );
   runtime.register(triage);
   stop = async () => {
@@ -150,5 +162,72 @@ describe("DurableRuntime", () => {
     expect(await blobs.list("runs/wr-6/prompts/")).toEqual([`runs/wr-6/${promptSnapshotKey("prompts/triage.md")}`]);
     // The step output went to the store too; the engine memoized only a ref (decision 18).
     expect((await blobs.list("runs/wr-6/steps/")).length).toBeGreaterThan(0);
+  });
+});
+
+/** A promise and the function that settles it. */
+function latch(): { promise: Promise<void>; open: () => void } {
+  let open!: () => void;
+  const promise = new Promise<void>((r) => (open = r));
+  return { promise, open };
+}
+
+describe("a durable run is live in this process while it executes (live-runs.ts)", () => {
+  it("is live while a step runs, and not once the run has finished", async () => {
+    let liveDuringTurn: boolean | undefined;
+    const agent: AgentPort = {
+      async runAgent() {
+        liveDuringTurn = isRunLive("wr-live-1");
+        return { success: true, output: "ok", turns: 1, durationMs: 1 };
+      },
+      async runCommand() {
+        return { success: true, output: "", turns: 0, durationMs: 1 };
+      },
+    };
+    const { runtime, settle } = await harness({ agent });
+    const { engineRunId } = await runtime.start("triage-test", { runId: "wr-live-1", vars });
+    expect(isRunLive("wr-live-1")).toBe(false);
+    expect((await settle(engineRunId)).status).toBe("completed");
+    expect(liveDuringTurn).toBe(true);
+    expect(isRunLive("wr-live-1")).toBe(false);
+  });
+
+  it("a cancelled run stays live until its step's body has actually stopped, not when the engine gives up on it", async () => {
+    const entered = latch();
+    const sandboxGone = latch();
+    const executionEnded = latch();
+    const agent: AgentPort = {
+      async runAgent(_prompt, _config, opts) {
+        entered.open();
+        await new Promise<void>((r) => opts.signal?.addEventListener("abort", () => r(), { once: true }));
+        // The abort reached the sandbox; killing the turn and disposing it is still going on.
+        await sandboxGone.promise;
+        return { success: false, output: "", turns: 0, durationMs: 1, stopReason: "aborted" };
+      },
+      async runCommand() {
+        return { success: true, output: "", turns: 0, durationMs: 1 };
+      },
+    };
+    const { runtime, engine } = await harness({ agent, onExecutionEnd: () => executionEnded.open() });
+    const { engineRunId } = await runtime.start("triage-test", { runId: "wr-live-2", vars });
+    try {
+      await engine.tick();
+      await entered.promise;
+      expect(isRunLive("wr-live-2")).toBe(true);
+
+      await engine.cancel(engineRunId);
+      // The engine raced the step against the abort: the execution is over...
+      await executionEnded.promise;
+      // ...but the turn it abandoned is still tearing its sandbox down, so a
+      // superseding run must not have the workspace yet.
+      expect(isRunLive("wr-live-2")).toBe(true);
+
+      sandboxGone.open();
+      await expect(waitForRunToStop("wr-live-2")).resolves.toBe(true);
+      expect(isRunLive("wr-live-2")).toBe(false);
+    } finally {
+      // Never leave the fake turn hanging past a failed assertion.
+      sandboxGone.open();
+    }
   });
 });

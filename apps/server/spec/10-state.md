@@ -408,7 +408,10 @@ reconciler re-sends from. A decision that lands while the run is still
 run's own check-before-park step reads it. `requeueForAdmit` is the durable
 successor to `requeueRunning`: `running → queued` with priority, an optional
 `not_before` and the admit wake (set in the same statement, so a crash cannot
-leave the row queued with nothing owed to it), for a `ctx.admit` capacity park. `setDurableRunId` records the
+leave the row queued with nothing owed to it), for a `ctx.admit` capacity park. When it finds the row not `running` (a parallel lane of
+the same execution already parked it), the bridge records the second lane's
+wake in `scratch.owedWakes` instead, and delivers it on re-admission beside
+`wake_signal` (no column: a run owes extra wakes only for that one wait). `setDurableRunId` records the
 backing OpenWorkflow run once, and `restartRun` clears `not_before`, the
 priority and any owed wake. Retention (`durable.retentionDays`) reads
 `listPurgeable` — terminal durable rows that finished before the cutoff and

@@ -48,7 +48,7 @@ export function logPhaseEnd(
     return;
   }
   // A k8s ResourceQuota rejection (`error_quota`) is backpressure working as
-  // designed, not a failure: the runner requeues the run and it costs $0/0
+  // designed, not a failure: the kernel parks the run for capacity and it costs $0/0
   // turns (see execution-store.ts, and #325 which files it as `deferred`, not
   // `failed`). Logging it at `error` puts a deferral in the same bucket as a
   // genuine fault. Log it at `warn`; keep `error` for real failures. `error`

@@ -95,4 +95,10 @@ describe("progressModelFor", () => {
     });
     expect(model.meta?.some((m) => m.startsWith("Live run:"))).toBe(false);
   });
+
+  it("titles a run by its number, else its repo, else the bare workflow name (never `explore for explore`)", () => {
+    expect(progressModelFor(steps, { workflowName: "build", number: 936, owner: "o", repo: "r" }).title).toBe("build for #936");
+    expect(progressModelFor(steps, { workflowName: "explore", owner: "o", repo: "r" }).title).toBe("explore for o/r");
+    expect(progressModelFor(steps, { workflowName: "explore" }).title).toBe("explore");
+  });
 });

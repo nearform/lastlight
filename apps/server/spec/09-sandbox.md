@@ -578,20 +578,32 @@ or tunes its value:
 - The orchestrator (`src/engine/executors/orchestrator.ts`) catches
   `QuotaExceededError` and stamps the phase result
   `stopReason: "error_quota"` instead of failing the run.
-- On the durable engine an `error_quota` turn is an ordinary failed turn: the
-  port sees `success: false` and the run fails like any other failed turn.
-  The YAML runner re-queued a quota-rejected run (`requeueRunning`); that went
-  with it, and the durable path has no equivalent yet, so such a run is
-  retried by a human or by the next trigger (see [Workflow Engine →
-  Concurrency cap and
+- The durable kernel treats an `error_quota` agent or bash step as deferred
+  capacity, not a failure (`withBackpressure` in the engine's
+  `durable/context.ts`, beside the usage-limit park): the run parks through
+  admission (`admit:<step>:quota:<n>`, `requeueForAdmit`, the row back to
+  `queued` and its slot handed back) with a `not_before` backoff of 30 s,
+  doubling, at most 5 minutes (`quotaNotBefore`), and once re-admitted the
+  step runs again as `<step>:resume:<n>`. The park and the rejected attempt
+  are recorded steps, so a replay never re-provisions. A `sandboxSession`
+  whose lazy provision is rejected (the orchestrator does not catch that
+  throw) parks the same way: `QuotaExceededError` carries
+  `stopReason: "error_quota"` and the kernel turns it into the step's result.
+  After `MAX_QUOTA_RESUMES` (30, about 2.3 hours of waiting) the rejection is
+  returned as the step's result and the workflow decides, as for any failed
+  turn. The rejected attempt's `executions` row keeps
+  `stop_reason = 'error_quota'`, which the dashboard counts as `deferred`.
+  Not covered: a `session.step` (a host-side TS step in a session) that is the
+  first to open the sandbox throws the rejection through the step retry policy
+  and fails (see [Workflow Engine → Concurrency cap and
   admission](/spec/06-workflow-engine#concurrency-cap-and-admission)).
 - The `AdmissionController` (`src/workflows/admission.ts`) runs in a
   **backpressure mode** for this backend
   (`backpressureMode: config.sandbox === "kubernetes"`): it gates
   promotion on `K8S_SANITY_FUSE` instead of `maxWorkflows`, and promotes
   at most **one** queued run per `admitNext()` call — each promotion is
-  itself a quota probe (the promoted run re-queues immediately if the
-  quota is still full), so probing one at a time avoids a burst of
+  itself a quota probe (the promoted run parks again, with a longer backoff,
+  if the quota is still full), so probing one at a time avoids a burst of
   simultaneously rejected creates. Backlog drains at the periodic sweep
   cadence (15 s) plus real completions, whichever frees a slot first.
 
@@ -722,6 +734,12 @@ operator's model reference selects it; no default and no workflow does.
   not read fails the phase with `error_publish`, and nothing is published.
   The run's next agentic-pi phase fast-forwards its own checkout onto that
   commit, inside its own sandbox, with hooks and fsmonitor turned off.
+- **Prompt facts:** a `claude-code` step's prompt is rendered with
+  `skipAgentPublish: true` and `hostPublishesArtifacts` (true in `repo` mode),
+  so build's architect / reviewer / re-reviewer prompts tell it not to publish
+  its notes itself. The durable kernel asks `WorkflowServices.promptContext`
+  for each agent step's own model (else the base config's); core's is
+  `claudeCodePromptContext` on the run's frozen `externalizeArtifacts`.
 - **State dir:** every docker sandbox masks `/data/claude-code` with an empty
   tmpfs. The harness creates `$STATE_DIR/claude-code` (`0700`) before a docker
   sandbox starts, so docker never creates the mountpoint itself.
@@ -1450,10 +1468,13 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    `$STATE_DIR/sandboxes/<taskId>/` is reaped separately from the container, by
    `reapSandboxWorkspace()` (`src/sandbox/reap.ts` — path-escape guard +
    live-container skip). A run's dir is removed on admin cancel
-   (`admin/routes.ts`); everything else is left for the backstop. The YAML
-   runner also reaped an *ephemeral* run's dir on terminal success
-   (`cleanup.sandbox.reapOnCompletion`); that went with it, and the durable
-   engine does not reap on completion, so the key is currently inert. An hourly in-harness direct-cron sweep
+   (`admin/routes.ts`), and an *ephemeral* (`policy.workspace: per-run`)
+   run's dir is removed when the run succeeds
+   (`cleanup.sandbox.reapOnCompletion`, default on): the bridge's finish hook,
+   which runs once per run, calls `reapSucceededRunWorkspace`
+   (`src/workflows/durable/reap.ts`) and then collects the workspace's
+   artifact namespace. A failed run's dir is kept for post-mortem, and the
+   per-target workspaces are a warm cache the sweep owns. An hourly in-harness direct-cron sweep
    (`src/cron/sandbox-sweep.ts`, config `cleanup.sandbox.*`) removes non-live
    dirs older than `retentionHours` and LRU-evicts beyond `maxDirs`, bounding
    the reusable per-PR cache. Replaces the retired host cron

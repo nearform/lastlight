@@ -331,7 +331,8 @@ describe("durable checklist on Slack", () => {
     await waitFor(boot, async () => (await status("wr-s1")) === "failed" && sent.length >= 3, "the run to fail");
 
     expect(sent).toHaveLength(3);
-    expect(sent[0]).toContain("slack-demo for slack-demo");
+    // No number and no repo: the checklist is titled by the workflow alone.
+    expect(sent[0]).toMatch(/^### 🤖 slack-demo\n/);
     expect(sent[1]).toBe("❌ **slack-demo failed** — see the checklist above for the failing step.");
     expect(sent[2]).toBe("*slack-demo* failed: the plan turn failed.");
     expect((await stored("wr-s1"))?.steps.map((s) => [s.key, s.status])).toEqual([

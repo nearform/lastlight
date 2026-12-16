@@ -27,9 +27,11 @@
  *
  * `{{baseline}}` is kept for every round and for `synthesize`.
  *
- * A Slack run publishes to `EXPLORE_DEFAULT_REPO`: the prompt tells the agent
- * to read that from its own environment and nothing injects it, so nothing
- * here reads config for it.
+ * A Slack run publishes to `explore.defaultRepo` (env `EXPLORE_DEFAULT_REPO`),
+ * frozen into the options at dispatch (`configLayer`) and rendered into the
+ * publish prompt as `{{defaultRepo}}`, so it reaches the agent on every
+ * sandbox backend (it used to be read from the agent's own environment, which
+ * only `--sandbox none` inherited).
  *
  * Models (`modelFor`): each phase's `models.<key>`, else `models.<phase
  * name>`, else the default; variants are `variants.<phase name>`, else the
@@ -57,6 +59,8 @@ export const options = z.object({
   /** `publish`'s model. */
   publishModel: z.string().default(""),
   publishVariant: z.string().default(""),
+  /** `explore.defaultRepo`: where a Slack run files its spec (`owner/name`); empty = unset. */
+  defaultRepo: z.string().default(""),
 });
 
 export type ExploreOptions = z.output<typeof options>;
@@ -73,6 +77,7 @@ export function configLayer(cfg: DurableConfigView): Partial<ExploreOptions> {
     synthVariant: variantFor(cfg, undefined, "synthesize"),
     publishModel: modelFor(cfg, "executor", "publish"),
     publishVariant: variantFor(cfg, undefined, "publish"),
+    defaultRepo: cfg.exploreDefaultRepo ?? "",
   };
 }
 
@@ -210,7 +215,7 @@ export async function run(ctx: WorkflowContext<ExploreOptions>, opts: ExploreOpt
         model: opts.publishModel || undefined,
         variant: opts.publishVariant || undefined,
         access: "issues-write",
-        vars: { baseline, spec: synth.output },
+        vars: { baseline, spec: synth.output, defaultRepo: opts.defaultRepo },
       }),
     // `on_success: "{{publishResult}}"`: the output as a var, never the template.
     { vars: (r) => ({ publishResult: r.output }) },
@@ -224,7 +229,7 @@ export const definition = defineWorkflow({
   name: "explore",
   version: "1",
   description:
-    "Socratic idea-shaping loop: read the issue or thread, ask clarifying questions in a reply-gated loop until the shape is clear, then synthesize a spec and publish it — as a comment for GitHub runs, or as a new issue in EXPLORE_DEFAULT_REPO for Slack runs.",
+    "Socratic idea-shaping loop: read the issue or thread, ask clarifying questions in a reply-gated loop until the shape is clear, then synthesize a spec and publish it — as a comment for GitHub runs, or as a new issue in the configured explore.defaultRepo for Slack runs.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run", enrichIssueThread: true },
   // The retired YAML's phase labels, its context phases dropped.

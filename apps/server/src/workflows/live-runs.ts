@@ -4,8 +4,7 @@
  * The run row's `status` says what a run is supposed to be doing; this says
  * whether its runner is actually still going. They disagree in exactly the
  * window that matters for a shared workspace: a run flipped to `cancelled`
- * keeps executing its current phase until the scheduler's next between-phase
- * check, and a run whose row the run lock failed to see (the stale-read bug
+ * keeps executing its current step until the sandbox turn has been killed, and a run whose row the run lock failed to see (the stale-read bug
  * behind nearform/skillspro#2008) is `running` in memory whatever a read says.
  *
  * Two readers:
@@ -15,10 +14,12 @@
  * - a superseding review waits for the run it cancelled to stop before it
  *   provisions the same workspace.
  *
- * Process-local on purpose: the harness is one process. The retired YAML
- * runner registered every run for the life of its scheduler; the durable
- * runtime does not register its runs here yet, so both readers see a durable
- * run as not live (a known gap left by the #435 Phase 3 delete slice).
+ * Process-local on purpose: the harness is one process, and the durable
+ * engine's worker runs inside it. `DurableRuntime` (`durable/runtime.ts`)
+ * registers a run for each execution and for each step body until that body
+ * settles: on a cancel the engine abandons a step at once (it races the body
+ * against the abort) while the sandbox turn is still being killed, and the
+ * run must read as live until it has really stopped. A parked run is not live.
  */
 
 interface LiveEntry {

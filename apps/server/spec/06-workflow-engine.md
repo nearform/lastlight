@@ -177,8 +177,11 @@ surface per run — one GitHub comment or Slack message, seeded with the
 steps when the run first starts and edited in place by `ctx.notify(…, meta)`
 (below). The model is persisted on `scratch.checklist` and the surface
 handles on `scratch.notifier`, so any execution, in any process, edits the
-same message (`src/workflows/durable/checklist.ts`). Without a checklist
-every message is a plain post.
+same message (`src/workflows/durable/checklist.ts`). Its title is
+`<workflow> for #<n>` on an issue or PR, `<workflow> for <owner>/<repo>` on a
+run with no number (a Slack-started `explore`), else the bare workflow name
+(`progressModelFor`, `src/notify/model.ts`). Without a checklist every message
+is a plain post.
 
 ## The kernel — `WorkflowContext`
 
@@ -415,6 +418,10 @@ An **execution** is one call of `def.run(ctx)` by the engine worker.
 `DurableRuntime` (`src/workflows/durable/runtime.ts`) builds a fresh
 `WorkflowContext` for each one over the engine's step port and the services
 core supplies for that run (`createWorkflowServices`, `services.ts`).
+An agent step's prompt is rendered over the run vars, then
+`services.promptContext(model)` for the step's own model (else the base
+config's; core's adds the claude-code publish facts, see
+[Sandbox](/spec/09-sandbox)), then the step's own `vars`.
 
 - A completed step returns its recorded result: no sandbox is provisioned,
   no comment is posted, no `executions` row is written.
@@ -490,6 +497,16 @@ park first checks its own source of truth as a recorded step —
 whether admission already re-admitted the run for that key — which covers a
 crash between request and wait, and a decision that lands before the run
 parks. The bridge's sweep re-sends a wake still owed to a parked run.
+
+A run can owe **several** capacity wakes at once: two `ctx.parallel` lanes
+whose turns hit a usage limit or a quota together both park in one execution.
+The row holds one `wake_signal`, and `requeueForAdmit` only flips a `running`
+row, so the second park finds the run already queued and joins that wait: its
+signal is appended to `scratch.owedWakes` (one update at a time per run).
+Re-admission delivers the row's wake and then every owed one, a lane's
+`admit:<key>:check` takes an owed wake as granted, and the sweep re-sends both
+kinds to a parked run. Without this the second lane waited for the engine's
+365-day backstop.
 
 Before a park the workspace is checkpointed when a step used it since the
 last checkpoint (see [Run state](#run-state-blobstore-checkpoints-retention)),
@@ -869,7 +886,12 @@ authority. Admission runs in a **backpressure mode** there
 (`backpressureMode: config.sandbox === "kubernetes"`): it gates on the
 sanity fuse `K8S_SANITY_FUSE = 1000` instead of `maxWorkflows` and promotes
 one queued run per `admitNext()` call. A turn whose Pod create the quota
-rejects ends `stopReason: "error_quota"` (see
+rejects ends `stopReason: "error_quota"`, and the kernel parks the run for
+capacity rather than failing it: `admit:<step>:quota:<n>` with a `not_before`
+backoff (30 s doubling, at most 5 minutes; up to `MAX_QUOTA_RESUMES` = 30
+parks per step), then `<step>:resume:<n>` once re-admitted. It is the same
+mechanism and numbering as a usage-limit park, so the run's slot goes back to
+the queue while it waits (see
 [Sandbox → Concurrency](/spec/09-sandbox#concurrency)).
 
 ## Terminal transitions — the run store's observers

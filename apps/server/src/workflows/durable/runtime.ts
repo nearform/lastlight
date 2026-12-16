@@ -9,6 +9,12 @@
  *   engine input, never OpenWorkflow's own run id. A run is started with the
  *   `workflow_runs` id as its idempotency key, so one row maps to exactly one
  *   engine run however many times dispatch is retried.
+ * - **Live in this process while it executes** (`live-runs.ts`): from the
+ *   start of each execution until it and every step body it started have
+ *   settled, so a superseding review waits for it to stop and a reused
+ *   workspace is not reset under it. A parked run is not live (nothing of it
+ *   runs). The worker runs in the server process, the only one (Postgres
+ *   included), so this process-local registry sees every execution.
  * - **Options are resolved once, here** (decision 20): defaults, then each
  *   layer in order, validated and frozen into the run input. An execution
  *   reads them back from the input and never re-resolves, so a run parked for
@@ -24,10 +30,14 @@ import {
   type WorkflowDefinition,
   type WorkflowInput,
   type WorkflowServices,
+  type DurableStep,
+  type StepFn,
+  type StepRunOptions,
 } from "lastlight-workflow-engine/durable";
 import type { StateDb } from "../../state/db.js";
 import type { OpenWorkflowEngine } from "./engine/index.js";
 import { recordRunTrace } from "./telemetry.js";
+import { markRunLive } from "../live-runs.js";
 
 /** What the engine stores as a run's input. */
 export interface DurableRunInput {
@@ -49,6 +59,36 @@ export interface StartRequest {
   vars: Record<string, Json>;
   /** Option layers, lowest precedence first (operator, repo, eval arm). */
   optionLayers?: readonly unknown[];
+}
+
+/**
+ * The step port, with each step BODY holding the run live (`live-runs.ts`)
+ * until it settles. The execution's own registration is not enough: on a
+ * cancel the engine races a step against its abort signal and the execution
+ * ends at once, while the body (a sandbox turn being killed and disposed) is
+ * still running. The supersede wait and `prePopulateWorkspace`'s guard must
+ * see the run live until that body has actually stopped. Registrations are
+ * counted, so the two nest.
+ */
+function liveStep(step: DurableStep, runId: string): DurableStep {
+  return {
+    run<T>(name: string, fn: StepFn<T>, opts: StepRunOptions): Promise<T> {
+      return step.run<T>(
+        name,
+        async (env) => {
+          const release = markRunLive(runId);
+          try {
+            return await fn(env);
+          } finally {
+            release();
+          }
+        },
+        opts,
+      );
+    },
+    waitForSignal: (name, signal, timeout) => step.waitForSignal(name, signal, timeout),
+    sleep: (name, duration) => step.sleep(name, duration),
+  };
 }
 
 export class DurableRuntime {
@@ -76,15 +116,18 @@ export class DurableRuntime {
     this.defs.set(def.name, def);
     this.engine.register(def.name, def.version, async (step, run) => {
       const { runId, input } = run.input as unknown as DurableRunInput;
+      // Live for the whole execution (see `liveStep` for why a step also holds it).
+      const release = markRunLive(runId);
       try {
         const ctx = createWorkflowContext({
-          step,
+          step: liveStep(step, runId),
           services: await this.services(def, { runId, vars: input.vars }),
           runId,
           input,
         });
         return (await def.run(ctx)) as unknown as Json;
       } finally {
+        release();
         const onEnd = this.opts.onExecutionEnd;
         if (onEnd) setTimeout(() => onEnd({ runId, engineRunId: run.id }), 0);
       }

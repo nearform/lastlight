@@ -18,7 +18,7 @@ harness) lives in `packages/workflow-engine/src/durable/`; see
 | `loader.ts` | Re-export of `lastlight-shared/workflow-loader`: layered prompts, scripts, skills, agent-context and crons. Reads no workflow YAML; an overlay `workflows/*.yaml` fails the boot (#435 Phase 3, slice 4c). |
 | `admission.ts` | The workflow cap: admits `queued` rows (durable branch: `durable.dispatch`), expires a row queued past `maxQueueWaitMs` (its notice through `transportFor`), and fails an engine-less (pre-durable) queued row with `PREDATES_DURABLE_ERROR`. |
 | `boot-recovery.ts` | Boot requeue of `queued` rows left by the last process (after `retireYamlRuns`). |
-| `live-runs.ts` | In-process registry of live runs (`isRunLive`, `waitForRunToStop`). Only the retired YAML runner registered runs, so durable runs read as not live: a known gap (supersede wait, prePopulate guard). |
+| `live-runs.ts` | In-process registry of live runs (`isRunLive`, `waitForRunToStop`), read by the supersede wait and the prePopulate guard. `DurableRuntime` registers a run for each execution and for each step body until it settles (a cancelled step's body can outlive the execution the engine ended). |
 | `handlers/` | What the durable pr-review effects run: `post-review.ts` (`reviewPoster`, `publishReviewPost`), `survey-units.ts` (`surveyUnitsBody`), `fanout.ts` (the site-review lane helpers: `BACKEND_MAX_CONCURRENT`, `branchContextAppendix`, `gateRetrySection`, `isProviderError`). No phase-type handlers remain. |
 | `templates.ts` | Mustache-ish template engine. Handles `{{branch}}`, `{{issueDir}}`, `{{contextSnapshot}}`, `{{models.architect}}`, `{{phaseOutputs.guardrails.output}}`, list iteration, and `unless_*` clauses. |
 | `repo-run-config.ts` | The per-repo `.lastlight/` layer of one run (issue #180): `resolveRepoRunConfig` (dispatch), `repoConfigRunRecord` (the record on `context.repoConfig`), `restoreRepoRunConfig` (every durable execution, via `durable/repo-assets.ts`), `RunRepoConfig`. Exported through `src/evals-api.ts`. |
@@ -106,10 +106,23 @@ A durable run gives its concurrency slot back whenever it waits:
   `explore-reply` → `DurableResponder.reply`. A rejection ends the run
   (`notices.ts` `rejectionNotice`). `durable.gateTimeoutHours` (default off)
   rejects a gate left pending too long.
-- **Capacity / usage limits.** `ctx.admit(key)` parks through admission
-  (`requeueForAdmit` with a wake); an agent turn that hits a provider usage
-  limit parks the same way with a `not_before` (`usageLimitNotBefore`, at most
-  `MAX_USAGE_LIMIT_RESUMES` times per step) instead of failing.
+- **Capacity / usage limits / quota.** `ctx.admit(key)` parks through
+  admission (`requeueForAdmit` with a wake); an agent turn that hits a
+  provider usage limit parks the same way with a `not_before`
+  (`usageLimitNotBefore`, at most `MAX_USAGE_LIMIT_RESUMES` times per step)
+  instead of failing. An agent or bash step whose sandbox the k8s
+  `ResourceQuota` refused (`stopReason: "error_quota"`, returned by the
+  orchestrator or thrown by a session's provision) parks too:
+  `admit:<step>:quota:<n>` with `quotaNotBefore`'s backoff (30 s doubling,
+  at most 5 minutes; at most `MAX_QUOTA_RESUMES` = 30 times), then
+  `<step>:resume:<n>`. One counter numbers a step's resumes, whichever wait
+  preceded them.
+- **Parallel lanes parking together.** The row holds one wake and
+  `requeueForAdmit` only flips a `running` row, so when two `ctx.parallel`
+  lanes park in one execution the second joins the first's wait: the bridge
+  appends its signal to `scratch.owedWakes`, re-admission delivers the row's
+  wake and every owed one, a lane's check step takes an owed wake as granted,
+  and the sweep re-sends them (`bridge.ts` rule 5).
 
 Signals are not buffered, so every park is preceded by a recorded check step
 that reads the row; a wake that finds no waiter stays owed and the bridge's
@@ -128,9 +141,15 @@ its still-pending gates rejected by `lastlight`, so a late approve is "already
 resolved". The admin route also kills the run's containers and reaps its
 workspace.
 
-`live-runs.ts` is a known gap: only the retired YAML runner registered runs
-there, so `isRunLive` / `waitForRunToStop` (supersede's wait, the pre-populate
-guard in `sandbox/index.ts`) treat every durable run as not live.
+A run is **live** in this process (`live-runs.ts`) while an execution of it
+runs and until every step body it started has settled: `DurableRuntime`
+registers the execution and wraps each step body. The engine races a step
+against its abort signal, so after a cancel the execution ends at once while
+the sandbox turn is still being killed; the body's registration keeps the run
+live until it has really stopped. Supersede's wait (`waitForRunToStop`) and the
+pre-populate guard in `sandbox/index.ts` (`isRunLive`) read it. A parked run
+is not live. The engine worker runs in the server process, the only one
+(Postgres included), so the process-local registry sees every execution.
 
 ## Retry
 
@@ -201,8 +220,10 @@ at the end of each `sandboxSession` and before any park, the working tree is
 snapshotted under `runs/<runId>/checkpoints/<id>/`; before a step uses the
 workspace, the orchestrator's `afterProvision` hook rebuilds it from the latest
 checkpoint if it was lost, reaped or reused. Host-readable backends only (a
-no-op on kubernetes). Successful runs' workspaces are reaped by the hourly
-sandbox sweep (`src/cron/sandbox-sweep.ts`), not on completion.
+no-op on kubernetes). A succeeded run's `per-run` workspace is reaped when its
+row finishes (`reap.ts`, `cleanup.sandbox.reapOnCompletion`, from the bridge's
+finish hook); per-target workspaces and failed runs' are left to the hourly
+sandbox sweep (`src/cron/sandbox-sweep.ts`).
 
 PR concurrency is the **PR-scoped run lock**: `runInFlight` on the snapshot the
 dispatch gate resolves (`src/engine/pr-state.ts`; one live run across the
@@ -245,7 +266,13 @@ PR projection (`checksState`, `prState`, …), `gate`, `timeouts`,
 resolved by each port's `configLayer` (`modelFor` / `variantFor`), not template
 lookups at run time. `review` is never seeded: build's reviewer loop output is
 `{{review.*}}`. Agent output posted by a port goes in as a VAR, never as the
-template, so `{{…}}` in it is posted verbatim.
+template, so `{{…}}` in it is posted verbatim. Config a prompt needs is an
+option passed as a step var, never read from the agent's environment (e.g.
+explore's `explore.defaultRepo` → `{{defaultRepo}}` in the publish prompt, so
+it reaches a docker sandbox). Between the run vars and a step's own `vars`
+sits `services.promptContext(model)` (`services.ts`): for a `claude-code`
+step, `skipAgentPublish` + `hostPublishesArtifacts`, the retired YAML
+runner's `promptContextFor`.
 
 A run renders each prompt from the text it first read (`prompts.ts`:
 `runs/<runId>/prompts/<sha256(path)>`), and each shell script likewise

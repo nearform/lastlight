@@ -929,7 +929,11 @@ Two consequences worth stating outright:
   lands, so the decision carries `supersedes`, and `applyPrDispatchGate`
   cancels the old run, kills its sandbox containers and waits for its runner
   to actually stop (`src/engine/supersede.ts`, `src/workflows/live-runs.ts`)
-  before returning `run` — both runs share the per-target workspace. The
+  before returning `run` — both runs share the per-target workspace. A
+  durable run is live there from the start of each execution until it and
+  every step body it started have settled (`DurableRuntime`), so the wait
+  covers a sandbox turn that is still being killed after the engine gave up
+  on it; a parked run is not live. The
   cancel is final: `finishRun` never moves a `cancelled` row, so the killed
   phase's failure cannot flip it to `failed` and hide it from the scheduler's
   cancel check; a fan-out checks for it before each branch, gate and gate

@@ -11,7 +11,8 @@
  *    with its checklist in the thread, edited in place; the first round's
  *    question parks it on the reply gate; restartServer(); a plain thread
  *    reply (no mention) is the answer; READY; synthesize; publish files the
- *    spec as a new issue in `EXPLORE_DEFAULT_REPO`.
+ *    spec as a new issue in `explore.defaultRepo` (set here through its env
+ *    var, `EXPLORE_DEFAULT_REPO`), rendered into the publish prompt.
  *  - `slack-build`: `build owner/repo#N` @mentioned in a channel (the real
  *    Slack route) runs `build` on the issue with the thread as its requester
  *    (#501 §10): keyed on the issue, the checklist on both surfaces, the
@@ -163,17 +164,12 @@ for (const twin of twins("slack-explore", explore)) {
         ]),
         registerScript("explore-architect", [{ text: SPEC, usage, expect: (ctx) => need(ctx.prompt, "## Full Q&A transcript", REPLY) }]),
         registerScript("explore-executor", [
-          // The prompt sends a Slack run's spec to `EXPLORE_DEFAULT_REPO`, read
-          // from the agent's own environment.
-          { toolCalls: [{ name: "bash", args: { command: "echo DEST=$EXPLORE_DEFAULT_REPO" } }], usage, expect: (ctx) => need(ctx.prompt, "EXPLORE_DEFAULT_REPO") },
+          // The destination repo reaches the agent as the prompt var
+          // `{{defaultRepo}}` (asserted on the run's frozen options below),
+          // not through its environment.
           {
             toolCalls: [{ name: "github_create_issue", args: { owner: h.owner, repo: h.repo, title: SPEC_TITLE, body: SPEC_BODY } }],
             usage,
-            expect: (ctx) => {
-              if (!JSON.stringify(ctx.toolResults).includes("DEST=acme/widgets")) {
-                throw new Error(`EXPLORE_DEFAULT_REPO is not in the agent's env: ${JSON.stringify(ctx.toolResults).slice(0, 500)}`);
-              }
-            },
           },
           { text: "**Spec published:** https://github.com/acme/widgets/issues/1", usage },
         ]),
@@ -212,9 +208,11 @@ for (const twin of twins("slack-explore", explore)) {
         { label: "explore to finish" },
       );
       expect(done.status, JSON.stringify(done.context)).toBe("succeeded");
+      // `EXPLORE_DEFAULT_REPO` → `explore.defaultRepo` → the option frozen at dispatch.
+      expect((done.context as { durable?: { options?: { defaultRepo?: string } } }).durable?.options?.defaultRepo).toBe("acme/widgets");
       for (const sc of scripts) sc.assertConsumed();
 
-      // The spec, as a new issue in EXPLORE_DEFAULT_REPO.
+      // The spec, as a new issue in the default repo.
       const created = h.github.calls.filter((c) => c.method === "POST" && c.path === `/repos/${h.fullName}/issues`);
       expect(created).toHaveLength(1);
       expect(created[0]!.body).toMatchObject({ title: SPEC_TITLE, body: SPEC_BODY });

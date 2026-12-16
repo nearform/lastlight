@@ -797,6 +797,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         autonomous: context._autonomous === true,
         autonomyMerge,
         review: repoConfig?.review ?? config.review,
+        ...(config.exploreDefaultRepo ? { exploreDefaultRepo: config.exploreDefaultRepo } : {}),
       });
 
       // The YAML branch's `wantsReviewCheck`, on the run's effective review block.

@@ -41,6 +41,7 @@ import { stepSpans } from "./telemetry.js";
 import { sandboxSessionPort } from "./sessions.js";
 import { buildAssetIssueKey } from "../../state/build-assets.js";
 import { isNotesDir } from "../../engine/claude-code/publish-notes.js";
+import { claudeCodePromptContext } from "../../engine/claude-code/model-ref.js";
 import { harvestFixMarkers } from "../../engine/fix-harvest.js";
 import { PR_HARVEST_HOOK } from "./lib/fix-loop.js";
 import { reviewPoster, type PostReviewRunScope, type ReviewPostPlan } from "../handlers/post-review.js";
@@ -364,6 +365,11 @@ export function createWorkflowServices(
       ...(deps.blobs ? [blobCodec(deps.blobs, run.runId)] : []),
     ],
     log,
+    // A claude-code step has no GitHub tools: its prompt must not ask it to
+    // publish its notes (repo mode: the orchestrator publishes them after the
+    // turn). The retired YAML runner's `promptContextFor`, on the run's frozen
+    // `externalizeArtifacts`.
+    promptContext: (model) => claudeCodePromptContext(model, run.vars.externalizeArtifacts === true ? "server" : "repo"),
     baseConfig: () => ({
       ...deps.config,
       ...runAssetsConfig(deps.config, def.name, run.runId, run.vars),

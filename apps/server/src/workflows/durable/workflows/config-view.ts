@@ -37,6 +37,11 @@ export interface DurableConfigView {
    * dispatch-time parts (`trigger` gate, `postsCheck`) are read at dispatch.
    */
   review?: ReviewConfig;
+  /**
+   * `explore.defaultRepo` (env `EXPLORE_DEFAULT_REPO`): where a Slack-started
+   * `explore` files its spec. Operator-only (not a repo-layer key).
+   */
+  exploreDefaultRepo?: string;
 }
 
 /**

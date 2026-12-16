@@ -427,6 +427,10 @@ bootstrap:
 hold:
   label: lastlight-ignore
 
+# Where a Slack-started `explore` files its spec (`owner/name`). Frozen into the
+# run's options at dispatch and rendered into the publish prompt as
+# `{{defaultRepo}}`, so it works on every sandbox backend. null = the repo the
+# baseline names, else the run's own repo. Env: EXPLORE_DEFAULT_REPO.
 explore:
   defaultRepo: null
 

@@ -370,6 +370,8 @@ src/
                         reconciler, gate timeout, retention),
                         retired-versions.ts (fail runs of unregistered
                         workflow versions, before the worker starts),
+                        reap.ts (reap-on-completion: a succeeded run's
+                        per-run workspace, from the bridge's finish hook),
                         notify.ts (a run's messages, from its row,
                         through transportFor),
                         boot.ts (`bootDurable`: all of the above built
@@ -1452,10 +1454,12 @@ Sandbox workspace reaping (issue #106):
   (prod hit 100%). Three cooperating mechanisms, all via
   `reapSandboxWorkspace` (`src/sandbox/reap.ts`, the single safe-remove
   authority: path-escape guard + live-container skip):
-  - **No reap-on-completion today** — the YAML runner removed an
-    ephemeral run's workspace the moment it succeeded; the durable runtime
-    does not, so a successful `per-run` workspace is removed by the sweep
-    below (`cleanup.sandbox.reapOnCompletion` is currently read by nothing).
+  - **Reap-on-completion** — a durable run's ephemeral (`policy.workspace:
+    per-run`) workspace is removed the moment the run succeeds
+    (`cleanup.sandbox.reapOnCompletion`, default on): the bridge's finish
+    hook, which runs once per run, calls `reapSucceededRunWorkspace`
+    (`src/workflows/durable/reap.ts`), then collects the artifact namespace.
+    Failed runs keep theirs for post-mortem (the sweep below removes them).
     The reusable/recreate per-target classes (`policy.workspace:
     per-target-reuse` / `per-target-recreate`) are a warm cache (issue
     #107) bounded by the sweep either way.

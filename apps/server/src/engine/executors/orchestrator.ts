@@ -593,7 +593,7 @@ export async function runAgentIn(
       const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       const durationMs = Date.now() - startTime;
       // A k8s ResourceQuota rejection is backpressure, not a sandbox failure:
-      // a distinct stop reason lets the runner requeue the run (spec/09-sandbox.md (Concurrency)).
+      // a distinct stop reason lets the durable kernel park the run for capacity (spec/09-sandbox.md (Concurrency)).
       // An abort is the caller stopping the turn, not the sandbox failing.
       const aborted = ctx.signal?.aborted === true;
       const stopReason = aborted ? "aborted" : err instanceof QuotaExceededError ? "error_quota" : "error_sandbox";
@@ -606,7 +606,7 @@ export async function runAgentIn(
         "phase.name": config.telemetry?.phaseName,
       };
       // A quota rejection is backpressure, not an error — don't pollute the
-      // error telemetry with it (the run requeues; see the outer .catch).
+      // error telemetry with it (the run parks for capacity; see the outer .catch).
       if (!aborted && !(err instanceof QuotaExceededError)) recordError("agent", redactedError(err, msg), tags);
       recordExecutionMetrics("agent", { ...tags, durationMs });
       tree.end();
@@ -1096,8 +1096,8 @@ async function withWorkspaceArtifacts<T>(
 /**
  * A k8s ResourceQuota rejection during PROVISIONING (pod-create) throws OUTSIDE
  * the in-callback runAgent catch — `withSandbox` provisions before it runs `fn`.
- * Surface it as an `error_quota` RESULT (not a throw) so the runner flags
- * backpressure and requeues, instead of the run terminal-failing red. Every
+ * Surface it as an `error_quota` RESULT (not a throw) so the durable kernel
+ * parks the run for capacity, instead of the run terminal-failing red. Every
  * other provision failure propagates unchanged (withSandbox already disposed).
  */
 function quotaAsResult(startTime: number) {
@@ -1297,7 +1297,7 @@ export async function runSandboxedCommand(
     );
   } catch (err: unknown) {
     // A k8s ResourceQuota rejection on a bash/script phase is backpressure too:
-    // surface it as an error_quota RESULT so the runner requeues (spec/09-sandbox.md (Concurrency)).
+    // surface it as an error_quota RESULT so the kernel parks the run (spec/09-sandbox.md (Concurrency)).
     // Every other throw propagates exactly as before (the engine records it as a
     // failed phase) — we do NOT swallow real command failures.
     return quotaAsResult(startTime)(err);

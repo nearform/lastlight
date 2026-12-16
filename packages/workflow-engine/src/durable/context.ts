@@ -272,6 +272,14 @@ export interface WorkflowServices {
   scripts?: { load(runId: string, path: string): Promise<string> };
   /** Base executor config (sandbox, cwd, taskId plumbing) for every agent/bash step. */
   baseConfig: (input: WorkflowInput) => ExecutorConfig;
+  /**
+   * Extra prompt vars for an agent step on `model` (the step's own model,
+   * else the base config's): the retired YAML engine's `promptContextFor`
+   * port. Core's tells a runtime with no GitHub tools (claude-code) not to
+   * publish its notes itself (`skipAgentPublish`, `hostPublishesArtifacts`).
+   * Layered over the run vars, under the step's own `vars`.
+   */
+  promptContext?: (model: string | undefined) => Record<string, Json>;
   approvals?: {
     /** Persist an approval row and post the "review & decide" message; returns its id. */
     request(req: ApprovalRequest): Promise<{ approvalId: string }>;
@@ -595,6 +603,49 @@ export function usageLimitNotBefore(resetAt: string | undefined, now: number): s
   return new Date(now + wait).toISOString();
 }
 
+/**
+ * How many capacity parks one agent or bash step may take after its sandbox
+ * was refused for quota (`stopReason: "error_quota"`: a k8s ResourceQuota
+ * rejected the pod) before the rejection is returned as the step's result.
+ * With {@link quotaNotBefore}'s backoff that is about 2.3 hours of waiting.
+ */
+export const MAX_QUOTA_RESUMES = 30;
+const QUOTA_MIN_MS = 30_000;
+const QUOTA_MAX_MS = 5 * 60_000;
+
+/**
+ * When a quota-rejected run may be re-admitted after its `attempt`-th
+ * rejection (1-based): 30 s, doubling, at most 5 minutes from `now`. A delay
+ * at all because admission would otherwise re-admit the run the moment a Last
+ * Light slot is free, which says nothing about the cluster's quota.
+ */
+export function quotaNotBefore(attempt: number, now: number): string {
+  const wait = Math.min(QUOTA_MAX_MS, QUOTA_MIN_MS * 2 ** Math.max(0, Math.min(attempt - 1, 20)));
+  return new Date(now + wait).toISOString();
+}
+
+/**
+ * A thrown error that means the sandbox was refused for quota, not that it
+ * failed. Duck-typed on `stopReason` (core's `QuotaExceededError` carries it),
+ * since the kernel knows no backend. A sandbox session's lazy provision throws
+ * it; a direct turn's executor already returns it as a result.
+ */
+function quotaRejection(err: unknown): AgentRecord | null {
+  if ((err as { stopReason?: unknown } | null)?.stopReason !== "error_quota") return null;
+  return { success: false, output: "", error: err instanceof Error ? err.message : String(err), stopReason: "error_quota" };
+}
+
+/** The target of a step, or a quota rejection of its sandbox as the step's result. */
+async function resolveTarget(target: Promise<ExecTarget>): Promise<ExecTarget | AgentRecord> {
+  try {
+    return await target;
+  } catch (err) {
+    const rejected = quotaRejection(err);
+    if (rejected) return rejected;
+    throw err;
+  }
+}
+
 /** The engine-side park backstop. Last Light's own sweeps act long before it. */
 const PARK_BACKSTOP = "365d";
 /** Grace on top of a turn's own `timeoutSeconds`, so the executor's richer timeout result normally wins. */
@@ -720,18 +771,21 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     step.run<AgentRecord>(
       name,
       async (env) => {
-        const { exec, hostAgentCwd } = await target(env);
+        const resolved = await resolveTarget(target(env));
+        if (!("exec" in resolved)) return resolved;
+        const { exec, hostAgentCwd } = resolved;
+        const config = stepConfig(name);
+        if (opts.model) config.model = opts.model;
+        const promptVars = { ...services.promptContext?.(config.model), ...opts.vars };
         const base = opts.prompt
           ? render(
               services.prompts ? await services.prompts.load(runId, opts.prompt) : services.assets.loadPromptTemplate(opts.prompt),
-              opts.vars,
+              promptVars,
             )
-          : skillPrompt(opts.skills ?? [], { ...input.vars, ...opts.vars }, opts.context);
+          : skillPrompt(opts.skills ?? [], { ...input.vars, ...promptVars }, opts.context);
         const appendix = opts.appendPrompt ? await opts.appendPrompt({ ...env, hostAgentCwd }) : "";
         const prompt = appendix ? `${base.trimEnd()}\n\n${appendix}` : base;
-        const config = stepConfig(name);
         if (opts.deferPhaseRecord) config.telemetry = { ...config.telemetry, deferPhaseRecord: true };
-        if (opts.model) config.model = opts.model;
         if (opts.variant) config.variant = opts.variant;
         if (opts.skills?.length) config.skillPaths = services.assets.resolveSkillPaths(opts.skills);
         if (opts.unrestrictedEgress !== undefined) config.unrestrictedEgress = opts.unrestrictedEgress;
@@ -774,19 +828,47 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     await step.waitForSignal(`admit:${key}`, admitSignal(runId, key), opts.timeout ?? PARK_BACKSTOP);
   };
 
+  /**
+   * Backpressure is not failure: a usage limit (decision 22) or a quota-refused
+   * sandbox (`error_quota`) parks the run through admission, giving its slot
+   * back, and the step runs again under a new name once re-admitted. One
+   * counter numbers every resume of the step, whichever wait preceded it, so
+   * the names stay unique: `admit:<name>:usage-limit:<n>` or
+   * `admit:<name>:quota:<n>`, then `<name>:resume:<n>`. Without admission
+   * (evals) the result is returned as is.
+   */
+  const withBackpressure = async (
+    name: string,
+    first: AgentRecord,
+    again: (resumeName: string) => Promise<AgentRecord>,
+  ): Promise<AgentRecord> => {
+    let record = first;
+    let usageParks = 0;
+    let quotaParks = 0;
+    for (let n = 1; services.admission; n++) {
+      if (record.stopReason === "usage_limit" && usageParks < MAX_USAGE_LIMIT_RESUMES) {
+        usageParks++;
+        const resetAt = record.usageLimitResetAt;
+        await park(`${name}:usage-limit:${n}`, { notBeforeFrom: () => usageLimitNotBefore(resetAt, Date.now()) });
+      } else if (record.stopReason === "error_quota" && quotaParks < MAX_QUOTA_RESUMES) {
+        const attempt = ++quotaParks;
+        log.warn("sandbox refused for quota: parking the run until capacity frees", { runId, step: name, attempt });
+        await park(`${name}:quota:${n}`, { notBeforeFrom: () => quotaNotBefore(attempt, Date.now()) });
+      } else {
+        break;
+      }
+      record = await again(`${name}:resume:${n}`);
+    }
+    return record;
+  };
+
   const agentStep = async <P>(
     name: string,
     opts: AgentStepOptions<P>,
     target: (env: StepEnv) => Promise<ExecTarget>,
   ): Promise<AgentResult<P>> => {
-    let record = await runTurn(name, opts as AgentStepOptions<unknown>, target);
-    // A usage limit is backpressure, not failure (decision 22): park through
-    // admission until it resets, then resume under a new step name.
-    for (let n = 1; record.stopReason === "usage_limit" && services.admission && n <= MAX_USAGE_LIMIT_RESUMES; n++) {
-      const resetAt = record.usageLimitResetAt;
-      await park(`${name}:usage-limit:${n}`, { notBeforeFrom: () => usageLimitNotBefore(resetAt, Date.now()) });
-      record = await runTurn(`${name}:resume:${n}`, opts as AgentStepOptions<unknown>, target, name);
-    }
+    const o = opts as AgentStepOptions<unknown>;
+    const record = await withBackpressure(name, await runTurn(name, o, target), (resume) => runTurn(resume, o, target, name));
     return parseWith(record, opts.parse);
   };
 
@@ -805,12 +887,25 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     return { kind: "file", name: scriptDirName(name), path: ref.script, source, env, inputs };
   };
 
-  const bashStep = (name: string, command: BashCommand, opts: BashStepOptions, target: (env: StepEnv) => Promise<ExecTarget>) =>
+  const bashStep = async (
+    name: string,
+    command: BashCommand,
+    opts: BashStepOptions,
+    target: (env: StepEnv) => Promise<ExecTarget>,
+  ): Promise<AgentResult> => ({
+    ...(await withBackpressure(name, await commandStep(name, command, opts, target), (resume) =>
+      commandStep(resume, command, opts, target),
+    )),
+  });
+
+  const commandStep = (name: string, command: BashCommand, opts: BashStepOptions, target: (env: StepEnv) => Promise<ExecTarget>) =>
     step
       .run<AgentRecord>(
         name,
         async (env) => {
-          const { exec } = await target(env);
+          const resolved = await resolveTarget(target(env));
+          if (!("exec" in resolved)) return resolved;
+          const { exec } = resolved;
           const config = stepConfig(name);
           if (opts.deferPhaseRecord) config.telemetry = { ...config.telemetry, deferPhaseRecord: true };
           if (opts.condition) config.telemetry = { ...config.telemetry, conditionCheck: true };
@@ -832,8 +927,7 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
           timeoutMs: opts.timeoutSeconds ? opts.timeoutSeconds * 1000 + TURN_TIMEOUT_GRACE_MS : undefined,
           renamedFrom: opts.renamedFrom,
         },
-      )
-      .then((r): AgentResult => ({ ...r }));
+      );
 
   const sessionNames = new Set<string>();
 

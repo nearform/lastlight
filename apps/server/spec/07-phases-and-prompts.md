@@ -157,7 +157,7 @@ Every file in `workflows/prompts/`.
 
 | File | Purpose | Output marker | Writes |
 |---|---|---|---|
-| `guardrails.md` | Pre-flight (agent) — install, typecheck, lint, and write `.git/lastlight-gate.sh` holding the repo's **full** test command. Skips if `{{issueDir}}/status.md` already says READY. Does not judge the suite. | First line `READY` or `BLOCKED` (read by the port: `BLOCKED` stops the build unless the issue is a bootstrap task) | `{{issueDir}}/guardrails-report.md`, `{{issueDir}}/status.md`, `.git/lastlight-gate.sh` |
+| `guardrails.md` | Pre-flight (agent) — install, typecheck, lint, and write `.git/lastlight-gate.sh` holding the repo's **full** test command. Skips if `{{issueDir}}/status.md` already says READY. Does not judge the suite. | First line `READY` or `BLOCKED` (read by the port: `BLOCKED` stops the build unless the issue is a bootstrap task; the step shows the rule's one-line message and a note beside the checklist points at `guardrails-report.md`) | `{{issueDir}}/guardrails-report.md`, `{{issueDir}}/status.md`, `.git/lastlight-gate.sh` |
 | *(no prompt)* `guardrails_gate` | Harness-run bash step (`workflows/scripts/build/guardrails-gate.sh`), no LLM: runs `.git/lastlight-gate.sh` once under `timeout {{gate.timeoutSeconds}}`. Exit 0 → READY; non-zero → BLOCKED with the log tail; timeout → BLOCKED "full test suite did not finish within gate.timeoutSeconds — raise it". READY requires the FULL suite to pass; a subset run is never evidence. Phase budget `gate.phaseTimeoutSeconds`. | `READY` / `BLOCKED` | — |
 | `architect.md` | Read codebase + guardrails report → produce implementation plan with `file:line` evidence. Approval gate: `post_architect`. | None — deterministic structure | `{{issueDir}}/architect-plan.md`, `{{issueDir}}/status.md` |
 | `executor.md` | Implement per plan, TDD; targeted tests + typecheck/lint/build, then the full suite **once** at `gate.timeoutSeconds`, judged by exit code (a timeout is reported, not retried). Phase budget `gate.phaseTimeoutSeconds`. Commit. | None | `{{issueDir}}/executor-summary.md`, `{{issueDir}}/status.md` |
@@ -294,7 +294,7 @@ absent — so the block disappears — on a PR with no journal.
 | `explore-read.md` | Clone if needed, read issue + codebase, produce baseline. | None | `{{issueDir}}/explore-context.md` (linked via `{{artifactUrl explore-context.md}}`, mode-gated on `externalizeArtifacts`: dashboard Assets view in server mode, local-path note in repo mode) |
 | `explore-ask.md` | Socratic loop iteration `{{iteration}}/{{maxIterations}}`. Reads baseline + `{{scratch.socratic.qa}}`, asks clarifying questions or signals `READY`. | `READY` on its own line ends the loop. | None (Q&A merged into scratch on gate pause) |
 | `explore-synthesize.md` | Write the spec from baseline + full Q&A. | None | `{{issueDir}}/explore-spec.md` |
-| `explore-publish.md` | Comment on issue (GitHub-scoped) or open a new issue (Slack-scoped). | None | GitHub comment or issue |
+| `explore-publish.md` | Comment on issue (GitHub-scoped) or open a new issue (Slack-scoped) in the repo the baseline names, else `{{defaultRepo}}` (`explore.defaultRepo`), else `{{owner}}/{{repo}}`. | None | GitHub comment or issue |
 
 ### PR review (evidence pipeline)
 

@@ -28,6 +28,15 @@
  * finds no waiter yet stays owed and the run's check-before-park step (or the
  * reconciler in {@link DurableBridge.sweep}) covers it.
  *
+ * 5. **A run may owe more than one wake.** Parallel lanes (`ctx.parallel`) can
+ *    park for capacity in the same execution (two turns hitting a usage limit
+ *    or a quota together). The first park flips the row `queued` with its
+ *    wake; the row holds one wake and the flip is a compare-and-set on
+ *    `running`, so a second park finds the row already queued and JOINS that
+ *    wait: its signal goes on `scratch.owedWakes`. Re-admission delivers the
+ *    row's wake and every owed one, a lane's check step takes an owed wake as
+ *    granted, and the reconciler re-sends both kinds.
+ *
  * `bootDurable` (`boot.ts`) constructs it on every boot and calls
  * `registerRunEngine(DURABLE_ENGINE)` (without it every op here is refused as
  * a foreign engine's).
@@ -93,6 +102,13 @@ export interface EnqueueRequest {
    */
   afterCreate?: (runId: string) => Promise<void>;
 }
+
+/** Where a run's extra owed wakes live (rule 5): `scratch.owedWakes`, a list of signal names. */
+const OWED_WAKES = "owedWakes";
+const owedWakes = (run: WorkflowRun | null | undefined): string[] => {
+  const v = (run?.scratch as Record<string, unknown> | undefined)?.[OWED_WAKES];
+  return Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [];
+};
 
 /** Re-checks after an execution ends, waiting for the engine to record its outcome. */
 const SETTLE_DELAYS_MS = [0, 25, 100, 400, 1_500];
@@ -171,6 +187,39 @@ export class DurableBridge {
     for (const a of await this.db.approvals.listForWorkflow(runId)) {
       // Compare-and-set on `pending`: one answered in the meantime is left alone.
       if (a.status === "pending") await this.db.approvals.respond(a.id, "rejected", "lastlight", reason);
+    }
+  }
+
+  /** Per-run chain for `scratch.owedWakes` (a read-modify-write of one key). */
+  private readonly owedChains = new Map<string, Promise<unknown>>();
+
+  /** Change a run's owed wakes, one update at a time per run. */
+  private updateOwed<T>(runId: string, fn: (owed: string[]) => { next: string[]; result: T }): Promise<T> {
+    const prev = this.owedChains.get(runId) ?? Promise.resolve();
+    const p = prev.then(async () => {
+      const { next, result } = fn(owedWakes(await this.db.runs.getRun(runId)));
+      await this.db.runs.mergeScratch(runId, { [OWED_WAKES]: next });
+      return result;
+    });
+    const tail = p.catch(() => {});
+    this.owedChains.set(runId, tail);
+    void tail.then(() => {
+      if (this.owedChains.get(runId) === tail) this.owedChains.delete(runId);
+    });
+    return p;
+  }
+
+  /** Take `signal` off the run's owed wakes; whether it was owed. */
+  private takeOwed(runId: string, signal: string): Promise<boolean> {
+    return this.updateOwed(runId, (owed) => ({ next: owed.filter((s) => s !== signal), result: owed.includes(signal) }));
+  }
+
+  /** Deliver every extra wake the run owes (rule 5); each one that found its waiter is no longer owed. */
+  private async deliverOwed(runId: string): Promise<void> {
+    for (const signal of owedWakes(await this.db.runs.getRun(runId))) {
+      const woke = await this.runtime.engine.signal(signal, null, `wr:${runId}:${signal}`);
+      if (woke.length > 0) await this.takeOwed(runId, signal);
+      else this.log.info("owed wake found no waiter yet; the lane's check step or the reconciler covers it", { runId, signal });
     }
   }
 
@@ -282,6 +331,7 @@ export class DurableBridge {
       return;
     }
     if (run.wakeSignal) await this.deliver(run.id, run.wakeSignal, run.wakeData);
+    await this.deliverOwed(run.id);
   }
 
   /** Send an owed wake; clear it once a waiter took it. */
@@ -404,9 +454,12 @@ export class DurableBridge {
         if (!snap) continue;
         if (snap.status === "completed" || snap.status === "failed" || snap.status === "cancelled") {
           await this.finish(run.id, snap.status, snap.output, snap.error);
-        } else if (run.wakeSignal && snap.status === "parked") {
-          this.log.info("reconcile: re-sending an owed wake", { runId: run.id, signal: run.wakeSignal });
-          await this.deliver(run.id, run.wakeSignal, run.wakeData);
+        } else if (snap.status === "parked" && (run.wakeSignal || owedWakes(run).length > 0)) {
+          if (run.wakeSignal) {
+            this.log.info("reconcile: re-sending an owed wake", { runId: run.id, signal: run.wakeSignal });
+            await this.deliver(run.id, run.wakeSignal, run.wakeData);
+          }
+          await this.deliverOwed(run.id);
         }
       } catch (err) {
         this.log.warn("reconcile failed for a durable run", { runId: run.id, err });
@@ -514,15 +567,25 @@ export class DurableBridge {
       },
       admission: {
         park: async (runId, key, { notBefore }) => {
-          await this.db.runs.requeueForAdmit(runId, { notBefore: notBefore ?? null, wake: { signal: admitSignal(runId, key) } });
+          const signal = admitSignal(runId, key);
+          const flipped = await this.db.runs.requeueForAdmit(runId, { notBefore: notBefore ?? null, wake: { signal } });
+          // Not running: another lane of this execution already parked the run
+          // (rule 5). Join that wait rather than lose this lane's wake.
+          if (!flipped) {
+            await this.updateOwed(runId, (owed) => ({ next: owed.includes(signal) ? owed : [...owed, signal], result: undefined }));
+            this.log.info("a second lane parked a run already waiting for admission; its wake joins that wait", { runId, signal });
+          }
           this.track(this.kick());
         },
         granted: async (runId, key) => {
           const signal = admitSignal(runId, key);
           const run = await this.db.runs.getRun(runId);
-          if (run?.status !== "running" || run.wakeSignal !== signal) return false;
-          await this.db.runs.clearWake(runId, signal);
-          return true;
+          if (run?.status !== "running") return false;
+          if (run.wakeSignal === signal) {
+            await this.db.runs.clearWake(runId, signal);
+            return true;
+          }
+          return owedWakes(run).includes(signal) && (await this.takeOwed(runId, signal));
         },
       },
     };

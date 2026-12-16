@@ -48,7 +48,11 @@ export function progressModelFor(
   steps: ProgressStep[],
   input: ProgressModelInput,
 ): ProgressModel {
-  const titleScope = input.number !== undefined ? `#${input.number}` : input.workflowName;
+  // A run with no issue/PR number (a Slack-started explore) is scoped by its
+  // repo; with neither, the title is the bare workflow name (never
+  // `explore for explore`).
+  const titleScope =
+    input.number !== undefined ? `#${input.number}` : input.owner && input.repo ? `${input.owner}/${input.repo}` : undefined;
   const meta: string[] = [];
   if (input.owner && input.repo && input.branch) {
     meta.push(
@@ -59,7 +63,7 @@ export function progressModelFor(
     meta.push(`Live run: [watch on the dashboard](${input.runUrl})`);
   }
   return {
-    title: `${input.workflowName} for ${titleScope}`,
+    title: titleScope ? `${input.workflowName} for ${titleScope}` : input.workflowName,
     subtitle: input.issueTitle || undefined,
     meta: meta.length > 0 ? meta : undefined,
     steps,

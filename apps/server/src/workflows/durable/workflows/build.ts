@@ -233,14 +233,17 @@ async function skipFrom(ctx: WorkflowContext<unknown>, from: Later): Promise<voi
 /**
  * A guardrails phase: {@link phase}'s notes with the `BLOCKED` rule between
  * the turn and the success note. A BLOCKED output stops the run (the step
- * `blocked`, its row failed with the rule's message, else `on_blocked`)
- * unless this is a bootstrap task, which posts the bypass note and goes on.
+ * `blocked` and its row failed with the rule's one-line message, then the
+ * phase's `onBlocked` text as a note beside the checklist, which names the
+ * guardrails report) unless this is a bootstrap task, which posts the bypass
+ * note and goes on. (The YAML engine let the rule's message shadow
+ * `on_blocked`, so that text was never shown.)
  * Returns the run's outcome when it stops here. Pass `key` as a literal.
  */
 async function guardedPhase(
   ctx: WorkflowContext<unknown>,
   key: "guardrails" | "guardrails_gate",
-  messages: PhaseMessages,
+  messages: PhaseMessages & { onBlocked: string },
   rule: BlockedRule,
   bootstrap: boolean,
   turn: () => Promise<PhaseTurn>,
@@ -254,6 +257,9 @@ async function guardedPhase(
   if (saysBlocked(result.output)) {
     if (!bootstrap) {
       await ctx.notify(`${key}:blocked`, rule.message, undefined, { step: key, status: "blocked", ledger: "failed" });
+      // The step row shows only the rule's one line; the note beside the
+      // checklist says what blocked and where the guardrails report is.
+      await ctx.notify(`${key}:blocked-note`, messages.onBlocked);
       return { success: false, summary: rule.message };
     }
     await ctx.notify(`${key}:bypass`, rule.bypassMessage);

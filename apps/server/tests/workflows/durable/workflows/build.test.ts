@@ -86,7 +86,7 @@ const THROUGH_EXECUTOR = [
 ];
 
 describe("build port: guardrails", () => {
-  it("BLOCKED stops the run: the step blocked with the rule's message (its row failed), every later step skipped, no other turn", async () => {
+  it("BLOCKED stops the run: the step blocked with the rule's message (its row failed), the on_blocked note, every later step skipped, no other turn", async () => {
     const t = make({ guardrails: "Missing a test runner.\nBLOCKED" });
     const r = await t.run();
     expect(r.outcome).toEqual({ success: false, summary: GUARDRAILS_BLOCKED.message });
@@ -94,6 +94,8 @@ describe("build port: guardrails", () => {
     expect(t.notifyCalls).toEqual([
       note("guardrails", "running"),
       note("guardrails", "blocked", GUARDRAILS_BLOCKED.message, "failed"),
+      // A plain note beside the checklist, rendered over the run's vars.
+      { message: render(GUARDRAILS_MESSAGES.onBlocked) },
       ...skipped("guardrails_gate", "architect", "executor", "reviewer", "pr"),
     ]);
     // Deferred: the projection writes no phase entry for a BLOCKED step.
@@ -151,6 +153,7 @@ describe("build port: guardrails_gate", () => {
     expect(t.calls.map((c) => c.step)).toEqual(["guardrails", "guardrails_gate"]);
     expect(t.notifyCalls.slice(3)).toEqual([
       note("guardrails_gate", "blocked", GATE_BLOCKED.message, "failed"),
+      { message: render(GATE_MESSAGES.onBlocked) },
       ...skipped("architect", "executor", "reviewer", "pr"),
     ]);
   });
@@ -218,6 +221,31 @@ describe("build port: architect, executor, reviewer, pr", () => {
       note("pr", "done", "", "phase"),
       note("pr", "done", "[PR #7](https://github.com/acme/widget/pull/7)"),
     ]);
+  });
+
+  it("each turn's prompt context (services.promptContext) comes from its own model, else the base config's, over the run vars", async () => {
+    // What core's claude-code context returns in repo mode (`claudeCodePromptContext`).
+    const extra = { skipAgentPublish: true, hostPublishesArtifacts: true };
+    const asked = new Set<string | undefined>();
+    const t = make(
+      {},
+      {
+        options: { ...OPTS, architectModel: "claude-code/claude-opus-5-5" },
+        services: {
+          baseConfig: () => ({ model: "m/default" }),
+          promptContext: (model) => {
+            asked.add(model);
+            return model?.startsWith("claude-code/") ? extra : {};
+          },
+        },
+      },
+    );
+    await t.run();
+    expect([...asked].sort()).toEqual(["claude-code/claude-opus-5-5", "m/default"]);
+    const call = (s: string) => t.calls.find((c) => c.step === s)!;
+    expect(call("architect").text).toBe(render(prompts["prompts/architect.md"]!, extra));
+    expect(call("architect").text).not.toBe(render(prompts["prompts/architect.md"]!));
+    expect(call("guardrails").text).toBe(render(prompts["prompts/guardrails.md"]!));
   });
 
   it("autonomyMerge renders into the PR prompt only when auto (a human's build parks the PR)", async () => {

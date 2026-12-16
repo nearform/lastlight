@@ -17,10 +17,10 @@ const log = logger("reap");
  * `setupTaskWorktree` do (so the two never disagree), refuses any taskId that
  * escapes the sandboxes root, and skips a dir whose container is still live.
  *
- * Two callers: the admin cancel route (`src/admin/routes.ts`) and the TTL
- * sweep (`src/cron/sandbox-sweep.ts`). Nothing reaps on completion since the
- * YAML runner went (#435): a finished run's workspace waits for the sweep,
- * which also bounds the reusable per-target workspaces
+ * Three callers: the admin cancel route (`src/admin/routes.ts`), a durable
+ * run's success (`src/workflows/durable/reap.ts`, `per-run` workspaces only,
+ * `cleanup.sandbox.reapOnCompletion`), and the TTL sweep
+ * (`src/cron/sandbox-sweep.ts`), which also bounds the reusable per-target workspaces
  * (`policy.workspace: per-target-reuse` / `per-target-recreate`, a warm cache,
  * issue #107) by its age + LRU budget.
  */

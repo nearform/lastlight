@@ -11,6 +11,7 @@ import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine"
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 import {
+  configLayer,
   definition,
   GATE_MESSAGE,
   MAX_ROUNDS,
@@ -266,7 +267,26 @@ describe("explore port: config and parity", () => {
       synthVariant: "",
       publishModel: "",
       publishVariant: "",
+      defaultRepo: "",
     });
+  });
+
+  it("explore.defaultRepo is frozen into the options and rendered into the publish prompt as {{defaultRepo}}", async () => {
+    const cfg = { models: { default: "" }, variants: {} };
+    expect(configLayer({ ...cfg, exploreDefaultRepo: "acme/ideas" }).defaultRepo).toBe("acme/ideas");
+    expect(configLayer(cfg).defaultRepo).toBe("");
+    // A Slack run (no issue): the publish turn is told the configured repo.
+    const slack = { ...vars, issueNumber: 0, issueTitle: "" };
+    const t = make({ socratic_iter_1: READY }, { vars: slack, options: { defaultRepo: "acme/ideas" } });
+    await t.run();
+    const template = prompts["prompts/explore-publish.md"]!;
+    const publish = promptOf(t, "publish");
+    expect(publish).toBe(renderTemplate(template, { ...slack, baseline: BASELINE, spec: SPEC, defaultRepo: "acme/ideas" } as unknown as TemplateContext));
+    expect(publish).toContain("acme/ideas");
+    // Unset, nothing names it.
+    const unset = make({ socratic_iter_1: READY }, { vars: slack });
+    await unset.run();
+    expect(promptOf(unset, "publish")).not.toContain("acme/ideas");
   });
 
 });

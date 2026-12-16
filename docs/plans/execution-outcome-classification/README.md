@@ -50,6 +50,11 @@ This is the crux, and it is why the fix belongs in the reader.
 
 > *"the engine treats `error_quota` as an ordinary phase failure and requeue"*
 
+(That runner is gone since #435 Phase 3. On the durable engine the kernel parks
+a quota-rejected step for capacity, `admit:<step>:quota:<n>`, and runs it again
+as `<step>:resume:<n>`; the rejected attempt's row keeps `success = 0`,
+`stop_reason = 'error_quota'`, so the classification below is unchanged.)
+
 Flip either to `success = 1` and you break resume or backpressure respectively.
 
 So `executions.success` already answers its question correctly. Its question is
