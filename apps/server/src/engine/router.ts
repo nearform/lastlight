@@ -1500,11 +1500,14 @@ async function routeJiraTicket(
   };
 
   if (intent === undefined) {
-    const question = `${envelope.title ?? ""}\n\n${envelope.body}`.trim();
+    // The same view of the ticket a mention gets (its text and latest
+    // comments, as `body`), with no `commentBody`: nothing was said but the
+    // ticket itself, as for a newly opened GitHub issue. The screen's flag
+    // goes on the ticket, there being no comment to carry it.
     return {
       action: "handler",
       handler: jiraRoutes.ticket_labeled || "answer",
-      context: { ...base, commentBody: `${flag}${question}` },
+      context: { ...base, title: envelope.title, body: `${flag}${ticket}` },
     };
   }
   if (JIRA_REPLY_INTENTS.has(intent)) {
