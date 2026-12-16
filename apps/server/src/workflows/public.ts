@@ -31,6 +31,35 @@ export { z } from "zod";
 // `site-review` lanes use (the engine's root barrel).
 export { isSoftOutcome, parseBranchManifest, resolveDynamicBranches } from "lastlight-workflow-engine";
 
+// ── `on:` triggers ─────────────────────────────────────────────────────────
+// Guards a workflow's `on:` matchers carry (the router's per-branch policies),
+// and `defineGuard` for a workflow's own (#435 Phase 6, slice 2).
+export {
+  autonomyStage,
+  defineGuard,
+  dependencyPr,
+  issueIsQuestion,
+  issueIsWork,
+  notDependencyPr,
+  reporterRetriage,
+  requestedFromBot,
+  retryDependency,
+  retryNonDependency,
+  reviewRequestLabel,
+  securityScanSummary,
+  slackRepoOptional,
+  slackRepoTarget,
+} from "./triggers/index.js";
+export type {
+  EventFacts,
+  Guard,
+  GuardCatalog,
+  GuardDeps,
+  GuardInput,
+  GuardVerdict,
+  SlackRepoTargetOptions,
+} from "./triggers/index.js";
+
 // ── config → options ────────────────────────────────────────────────────────
 // The effective-config view a workflow's `configLayer` reads, and the one
 // model/variant lookup rule every built-in applies.
