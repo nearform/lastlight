@@ -81,7 +81,7 @@ describe("validateWorkflowOptionBlocks — over the workflow's configLayer", () 
     },
   });
   const auditLayer = () => ({ allowed: ["MIT"] });
-  const view: DurableConfigView = { models: {}, variants: {}, approval: {} };
+  const view = { models: {}, variants: {}, approval: {} } as unknown as DurableConfigView;
   const base = {
     view,
     configLayer: (name: string, cfg: DurableConfigView) =>
