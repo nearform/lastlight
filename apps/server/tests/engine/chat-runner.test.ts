@@ -153,6 +153,20 @@ describe("chat model resolution with a provider endpoint override", () => {
     expect(resolved.id).toBe("claude-haiku-4-5-20251001");
   });
 
+  // A gated built-in gets an endpoint entry with nothing moved, carrying the
+  // REGISTRY's base URL — which is not always pi's (anthropic is `…/v1` there,
+  // bare in pi's catalogue). Swapping it in sent every host-side call (the
+  // unit survey, chat) to `/v1/v1/messages`: a 404 on every unit, on labs.
+  it.each(["anthropic/claude-haiku-5-5", "openai/gpt-5.5", "opencode/kimi-k3"])(
+    "leaves %s on the catalogue's endpoint when the provider is only gated",
+    (spec) => {
+      const catalogue = resolveModel(spec);
+      const prefix = spec.slice(0, spec.indexOf("/"));
+      installProviderOverrides({ [prefix]: { sandboxGateway: true } });
+      expect(resolveModel(spec).baseUrl).toBe(catalogue.baseUrl);
+    },
+  );
+
   it("synthesizes a model for a provider pi-ai has never heard of", () => {
     installProviderOverrides({
       acme: { baseUrl: "https://llm.corp.example/v1", contextWindow: 32_000, maxTokens: 4_096 },
