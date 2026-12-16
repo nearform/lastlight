@@ -169,7 +169,9 @@ const LABEL_EVENTS: ReadonlySet<TriggerEventType> = new Set<TriggerEventType>(["
  * - warning: a pull-request event matcher on a workflow that is not PR-scoped
  *   (no PR run lock, per-head-SHA dedup or escalation for it);
  * - warning: one `@bot <verb>` on one surface declared by several workflows
- *   when any of them has no guard (all of them would run).
+ *   when any of them has no guard (all of them would run);
+ * - warning: an `issue.labeled` / `pr.labeled` matcher with no guard (the
+ *   router never shows it a label the bot itself added).
  */
 export function validateTriggers(defs: readonly WorkflowDefinition[], log: LoggerPort = noopLogger): void {
   const classifiable = new Set<string>([...RESERVED_CONTROL_INTENTS, "*"]);
@@ -183,6 +185,14 @@ export function validateTriggers(defs: readonly WorkflowDefinition[], log: Logge
         const events = matcherEvents(m);
         if (m.label !== undefined && !events.some((e) => LABEL_EVENTS.has(e))) {
           throw new Error(`${where}: label "${m.label}" needs an issue.labeled or pr.labeled event to match`);
+        }
+        const labelEvents = events.filter((e) => LABEL_EVENTS.has(e));
+        if (labelEvents.length > 0 && m.guard === undefined) {
+          log.warn(
+            "A label trigger has no guard — it runs on every matching label a person adds, and never on a label " +
+              "the bot itself adds (a guard that handles senderIsBot opts in)",
+            { workflow: def.name, events: labelEvents, ...(m.label !== undefined ? { label: m.label } : {}) },
+          );
         }
         const prEvents = events.filter((e) => PR_EVENTS.has(e));
         if (prEvents.length > 0 && def.policy.prScoped !== true) {

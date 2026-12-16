@@ -53,7 +53,16 @@ export interface HandlerRoute {
  * in catalog name order. The router itself performs no side effects.
  */
 export type Routing =
-  | { action: "handlers"; routes: HandlerRoute[] }
+  | {
+      action: "handlers";
+      routes: HandlerRoute[];
+      /**
+       * A reply posted beside the routes: a comment's event matchers routed,
+       * and its @-mention path answered (the maintainer gate, "no workflow
+       * takes @bot x"). `once` as on the `reply` action.
+       */
+      reply?: { message: string; once?: string };
+    }
   /**
    * `once` makes the reply once-only on a GitHub thread: the dispatcher skips
    * it when the bot already posted the reply with that key there (#534).
@@ -232,6 +241,12 @@ interface Scope {
   deps: RouterDeps;
   facts: EventFacts;
   catalog: GuardCatalog;
+  /**
+   * The workflows that already run for this event. Shared by every evaluation
+   * of one routing (the comment's event matchers AND its mention path), so a
+   * workflow runs at most once per event however many of its matchers fit.
+   */
+  ran: Set<string>;
 }
 
 /** What evaluating a set of candidates produced. */
@@ -239,14 +254,21 @@ interface Evaluation {
   routes: HandlerRoute[];
   replies: Array<{ message: string; once?: string }>;
   skips: string[];
+  /** A candidate's workflow already runs for this event (an earlier evaluation took it). */
+  taken?: boolean;
 }
 
 const EMPTY: Evaluation = { routes: [], replies: [], skips: [] };
 
 /**
  * Run each candidate's guard, in order, and build the route of every one that
- * runs. A workflow runs at most once per event: once one of its matchers ran,
- * its later matchers are not evaluated.
+ * runs. A workflow runs at most once per event: once one of its matchers ran
+ * (in this evaluation or an earlier one of the same event, `scope.ran`), its
+ * later matchers are not evaluated.
+ *
+ * A guard that throws skips its own candidate only (`guard <name> failed`,
+ * logged at warn): one broken overlay guard must not stop every other workflow
+ * reacting to the event.
  */
 async function evaluate(
   scope: Scope,
@@ -255,20 +277,36 @@ async function evaluate(
   contextOf: (c: Candidate) => Record<string, unknown>,
 ): Promise<Evaluation> {
   const out: Evaluation = { routes: [], replies: [], skips: [] };
-  const ran = new Set<string>();
+  const { ran } = scope;
   for (const c of cands) {
-    if (ran.has(c.workflow.name)) continue;
+    if (ran.has(c.workflow.name)) {
+      out.taken = true;
+      continue;
+    }
     const guard = c.matcher.guard as Guard | undefined;
-    const verdict = guard
-      ? await guard.evaluate({
-          event: scope.event,
-          workflow: c.workflow,
-          ...request,
-          deps: scope.deps,
-          facts: scope.facts,
-          catalog: scope.catalog,
-        })
-      : { run: true as const, context: undefined };
+    let verdict: Awaited<ReturnType<Guard["evaluate"]>>;
+    try {
+      verdict = guard
+        ? await guard.evaluate({
+            event: scope.event,
+            workflow: c.workflow,
+            ...request,
+            deps: scope.deps,
+            facts: scope.facts,
+            catalog: scope.catalog,
+          })
+        : { run: true as const, context: undefined };
+    } catch (err) {
+      log.warn("A trigger guard threw; skipping its workflow for this event", {
+        workflow: c.workflow.name,
+        guard: guard?.guardName,
+        type: scope.event.type,
+        repo: scope.event.repo,
+        err,
+      });
+      out.skips.push(`guard ${guard?.guardName ?? "(unnamed)"} failed`);
+      continue;
+    }
     if ("reply" in verdict) {
       out.replies.push({ message: verdict.reply, ...(verdict.once ? { once: verdict.once } : {}) });
       continue;
@@ -283,7 +321,12 @@ async function evaluate(
   return out;
 }
 
-const handled = (e: Evaluation) => e.routes.length > 0 || e.replies.length > 0;
+/**
+ * Did a tier answer? A route or a reply — or a matching workflow that already
+ * runs for this event, which has the request in hand (a lower tier must not
+ * run a second workflow for it).
+ */
+const handled = (e: Evaluation) => e.routes.length > 0 || e.replies.length > 0 || e.taken === true;
 
 function merge(a: Evaluation, b: Evaluation): Evaluation {
   return { routes: [...a.routes, ...b.routes], replies: [...a.replies, ...b.replies], skips: [...a.skips, ...b.skips] };
@@ -370,6 +413,7 @@ export async function routeEvent(envelope: EventEnvelope, deps: RouterDeps = {})
     event: envelope,
     defs,
     deps,
+    ran: new Set(),
     catalog: guardCatalog(defs),
     facts: createEventFacts(envelope, {
       issueIntent: classifyIssueIntent,
@@ -393,13 +437,36 @@ export async function routeEvent(envelope: EventEnvelope, deps: RouterDeps = {})
     return { action: "ignore", reason: `unhandled event type: ${envelope.type}` };
   }
   const type = envelope.type as TriggerEventType;
-  const e = await evaluate(
-    scope,
+  const { cands, skips } = withoutBotLabelWrites(
+    envelope,
     candidates(defs, { kind: "event", type, addedLabel: envelope.addedLabel }),
-    {},
-    () => eventContext(envelope),
   );
-  return logRouting(envelope, decide(e, noneReacts(type)));
+  const e = await evaluate(scope, cands, {}, () => eventContext(envelope));
+  return logRouting(envelope, decide({ ...e, skips: [...skips, ...e.skips] }, noneReacts(type)));
+}
+
+const LABEL_EVENT_TYPES: ReadonlySet<string> = new Set(["issue.labeled", "pr.labeled"]);
+
+/**
+ * A label the BOT added (the connector lets a bot's `issues.labeled` through
+ * for the autonomy pipeline, and its `pull_request.labeled` for review
+ * requests) reaches only GUARDED label matchers. An unguarded overlay
+ * `{ event: "issue.labeled", label: "x" }` would otherwise fire on the bot's
+ * own label writes, and a workflow that labels re-triggers itself. A guard
+ * opts in by handling `senderIsBot` itself (every built-in label matcher is
+ * guarded: `autonomyStage`, `reviewRequestLabel`).
+ */
+function withoutBotLabelWrites(
+  envelope: EventEnvelope,
+  cands: Candidate[],
+): { cands: Candidate[]; skips: string[] } {
+  if (!envelope.senderIsBot || !LABEL_EVENT_TYPES.has(envelope.type)) return { cands, skips: [] };
+  const kept = cands.filter((c) => c.matcher.guard !== undefined);
+  const dropped = cands.length - kept.length;
+  return {
+    cands: kept,
+    skips: dropped > 0 ? [`a bot added label ${envelope.addedLabel ?? "(none)"}; unguarded label triggers ignore bot label writes`] : [],
+  };
 }
 
 /**
@@ -435,12 +502,16 @@ async function routeComment(scope: Scope, bot: ReturnType<typeof botMatchers>): 
     {},
     () => eventContext(envelope),
   );
-  // What the comment's event matchers decided stands when the @-mention path
-  // has nothing to add.
+  // What the comment's event matchers decided stands beside the @-mention
+  // path's answer: its routes are added, and its reply (the maintainer gate,
+  // "no workflow takes @bot x") is still posted.
   const withEvent = (r: Routing): Routing => {
     if (onEvent.routes.length === 0) return r;
-    if (r.action !== "handlers") return { action: "handlers", routes: onEvent.routes };
-    return { action: "handlers", routes: [...onEvent.routes, ...r.routes] };
+    if (r.action === "ignore") return { action: "handlers", routes: onEvent.routes };
+    if (r.action === "reply") {
+      return { action: "handlers", routes: onEvent.routes, reply: { message: r.message, ...(r.once ? { once: r.once } : {}) } };
+    }
+    return { ...r, routes: [...onEvent.routes, ...r.routes] };
   };
 
   // Only act on mentions of the configured bot handle
@@ -504,7 +575,7 @@ async function routeComment(scope: Scope, bot: ReturnType<typeof botMatchers>): 
       scope,
       candidates(defs, { kind: "command", verb, surface }),
       { surface, command: { verb, rest } },
-      () => commandContext(envelope, verb, rest),
+      (c) => commandContext(envelope, verb, rest, c.workflow),
     );
     log.info("Command matched", { verb, repo: envelope.repo, by: envelope.sender });
     return withEvent(decide(e, `no workflow takes @${getBotName()} ${verb} here`));
@@ -540,8 +611,8 @@ async function routeComment(scope: Scope, bot: ReturnType<typeof botMatchers>): 
   // legitimate comments.
   const commentBody = screen.flagged ? `${flagPrefix(screen.reason)}${envelope.body}` : envelope.body;
 
-  const e = await evaluateIntent(scope, intent, surface, { classified: classification }, (_c, via) =>
-    githubIntentContext(envelope, surface, intent, via, commentBody),
+  const e = await evaluateIntent(scope, intent, surface, { classified: classification }, (c, via) =>
+    githubIntentContext(envelope, surface, intent, via, commentBody, c.workflow),
   );
   return withEvent(decide(e, noneReacts("comment.created")));
 }
@@ -631,8 +702,8 @@ async function routeMessage(scope: Scope): Promise<Routing> {
   }
 
   const thread: SlackThread = { triggerId: slackTriggerId, channelId, threadId };
-  const e = await evaluateIntent(scope, intent, "slack", { classified: classification }, () =>
-    slackIntentContext(envelope, intent, { repo: classifiedRepo, issueNumber: classifiedIssue }, slackText, thread),
+  const e = await evaluateIntent(scope, intent, "slack", { classified: classification }, (c) =>
+    slackIntentContext(envelope, intent, { repo: classifiedRepo, issueNumber: classifiedIssue }, slackText, thread, c.workflow),
   );
   // A guard that skipped (no repo named, so the classifier likely over-fired on
   // an imperative) lets chat answer; a guard that replied has answered.

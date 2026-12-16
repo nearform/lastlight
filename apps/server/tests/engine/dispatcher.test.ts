@@ -1887,6 +1887,25 @@ describe('dispatch — several workflows match one event (#435 Phase 6, slice 2e
   });
 });
 
+describe('dispatch — a reply beside the routes (#435 Phase 6 review fixes)', () => {
+  it("posts the mention path's reply and still dispatches the comment's event routes", async () => {
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
+    const deps = makeDeps({ action: 'ignore', reason: 'unused' }, { dispatchWorkflow });
+    deps.route = vi.fn().mockResolvedValue({
+      action: 'handlers',
+      routes: [{ handler: 'comment-log', context: { repo: 'cliftonc/lastlight', issueNumber: 7, sender: 'octocat' } }],
+      reply: { message: 'Only maintainers, sorry.' },
+    });
+    const envelope = makeEnvelope({ type: 'comment.created', issueNumber: 7 });
+
+    const outcome = await dispatch(envelope, deps);
+
+    expect(envelope.reply).toHaveBeenCalledWith('Only maintainers, sorry.');
+    expect(dispatchWorkflow.mock.calls.map((c) => c[0])).toEqual(['comment-log']);
+    expect(outcome).toEqual({ kind: 'dispatched', workflow: 'comment-log' });
+  });
+});
+
 describe('dispatch — the pr-review trigger gate (Phase 7)', () => {
   // `review.trigger` used to be enforceable in four places, only one of which
   // was config-aware. It is now ONE pure function over the PR snapshot, called

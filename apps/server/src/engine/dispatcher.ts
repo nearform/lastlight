@@ -207,19 +207,10 @@ export async function dispatch(
     ? inbound
     : withThreadTranscript(inbound, deps.sessionManager);
 
-  if (routing.action === "reply") {
-    let message = routing.message;
-    if (routing.once && envelope.source === "github" && deps.github && envelope.repo && envelope.issueNumber) {
-      const [owner, repo] = envelope.repo.split("/");
-      const target = { owner, repo, issueNumber: envelope.issueNumber, botLogin: getBotLogin() };
-      if (await alreadyReplied(deps.github, target, routing.once)) {
-        return { kind: "ignored", reason: `already replied on this thread (${routing.once})` };
-      }
-      message = `${message}\n\n${onceMarker(routing.once)}`;
-    }
-    await envelope.reply(message);
-    return { kind: "replied", message: routing.message };
-  }
+  if (routing.action === "reply") return postRoutingReply(envelope, routing, deps);
+  // A comment's event matchers routed AND its @-mention path answered (the
+  // maintainer gate, "no workflow takes @bot x"): the answer is posted too.
+  if (routing.reply) await postRoutingReply(envelope, routing.reply, deps);
 
 
   // Every workflow that matched runs (#435 Phase 6, slice 2e). The transcript
@@ -240,6 +231,28 @@ export async function dispatch(
     outcomes.push(await dispatchRoute(envelope, route, deps, ack));
   }
   return { kind: "multiple", outcomes };
+}
+
+/**
+ * Post a routing reply. `once` keys it once-only on a GitHub thread: skipped
+ * when the bot already posted the reply with that key there (#534).
+ */
+async function postRoutingReply(
+  envelope: EventEnvelope,
+  reply: { message: string; once?: string },
+  deps: DispatchDeps,
+): Promise<DispatchOutcome> {
+  let message = reply.message;
+  if (reply.once && envelope.source === "github" && deps.github && envelope.repo && envelope.issueNumber) {
+    const [owner, repo] = envelope.repo.split("/");
+    const target = { owner, repo, issueNumber: envelope.issueNumber, botLogin: getBotLogin() };
+    if (await alreadyReplied(deps.github, target, reply.once)) {
+      return { kind: "ignored", reason: `already replied on this thread (${reply.once})` };
+    }
+    message = `${message}\n\n${onceMarker(reply.once)}`;
+  }
+  await envelope.reply(message);
+  return { kind: "replied", message: reply.message };
 }
 
 /**

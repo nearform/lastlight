@@ -17,9 +17,21 @@
  * Must never import `workflows/catalog.ts` or the classifier (see `./guard.ts`).
  */
 
+import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { EventEnvelope } from "../../connectors/types.js";
 
 type Ctx = Record<string, unknown>;
+
+/**
+ * The `_routeKey`s the dispatcher hands to a built-in handler — `github.pr_fix`
+ * (`handlePrFix`), `github.issue_build` / `slack.build` (`handleBuild`) — are
+ * set only for the workflows those handlers run: the PR-fix family
+ * (`policy.prFixShaped`) and `build` (or a fork of either, which keeps the
+ * name). An overlay workflow on `command: "retry"` or `intent: "build"` gets a
+ * neutral key and the default dispatch path instead.
+ */
+const takesPrFix = (w: WorkflowDefinition | undefined) => w === undefined || w.policy.prFixShaped === true;
+const takesBuild = (w: WorkflowDefinition | undefined) => w === undefined || w.name === "build";
 
 /** `_routeKey` for an intent a PR comment names explicitly. */
 const PR_INTENT_KEYS: Readonly<Record<string, string>> = {
@@ -135,8 +147,8 @@ function prSubject(e: EventEnvelope, routeKey: string): Ctx {
 }
 
 /** The context for a typed `@bot <verb>` command. `rest` is the text after the verb. */
-export function commandContext(e: EventEnvelope, verb: string, rest: string): Ctx {
-  if (verb === "retry") {
+export function commandContext(e: EventEnvelope, verb: string, rest: string, workflow?: WorkflowDefinition): Ctx {
+  if (verb === "retry" && takesPrFix(workflow)) {
     return {
       _routeKey: "github.pr_fix",
       repo: e.repo,
@@ -171,13 +183,17 @@ export function githubIntentContext(
   intent: string,
   via: IntentVia,
   commentBody: string,
+  workflow?: WorkflowDefinition,
 ): Ctx {
+  const named = (surface === "pr" ? PR_INTENT_KEYS : ISSUE_INTENT_KEYS)[intent];
+  const special =
+    (named === "github.pr_fix" && !takesPrFix(workflow)) || (named === "github.issue_build" && !takesBuild(workflow));
   const routeKey =
     via === "claim"
       ? undefined
       : via === "fallback"
         ? surface === "pr" ? "github.pr_comment" : "github.issue_comment"
-        : (surface === "pr" ? PR_INTENT_KEYS : ISSUE_INTENT_KEYS)[intent] ?? `intent.${intent}`;
+        : (special ? undefined : named) ?? `intent.${intent}`;
   return {
     ...(routeKey ? { _routeKey: routeKey } : {}),
     repo: e.repo,
@@ -200,9 +216,10 @@ export function slackIntentContext(
   classified: { repo?: string; issueNumber?: number },
   text: string,
   thread: SlackThread,
+  workflow?: WorkflowDefinition,
 ): Ctx {
   const { repo, issueNumber } = classified;
-  switch (intent) {
+  switch (intent === "build" && !takesBuild(workflow) ? "" : intent) {
     case "build":
       // The thread is the requester (#501 §10): the run is keyed on the issue
       // (no `slack:` trigger id), and the thread gets the checklist and the

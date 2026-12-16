@@ -21,7 +21,7 @@ import { resetWorkflowCatalogForTest, setWorkflowCatalog } from '#src/workflows/
 import { builtInDurableWorkflows } from '#src/workflows/durable/workflows/index.js';
 import { defineWorkflow, type WorkflowDefinition } from 'lastlight-workflow-engine/durable';
 import { z } from 'zod';
-import { autonomyStage, slackRepoOptional } from '#src/workflows/triggers/index.js';
+import { autonomyStage, defineGuard, slackRepoOptional } from '#src/workflows/triggers/index.js';
 import { screenForInjection } from '#src/engine/screen/screen.js';
 import { setRuntimeConfig, resetRuntimeConfigForTests, type LastLightConfig } from '#src/config/config.js';
 import type { TicketComment } from '#src/engine/jira/ticket-context.js';
@@ -2126,5 +2126,107 @@ describe('routeEvent — every matching workflow runs (#435 Phase 6, slice 2e)',
       makeEnvelope({ type: 'comment.created', body: '@last-light hi', authorAssociation: 'OWNER', issueNumber: 2 }),
     );
     expect(claimed.action === 'handler' && claimed.handler).toBe('claimer');
+  });
+});
+
+describe('routeEvent — overlay edge cases (#435 Phase 6 review fixes)', () => {
+  const extra = (name: string, on: WorkflowDefinition['on'], policy: Record<string, unknown> = {}) =>
+    defineWorkflow({
+      name,
+      version: '1',
+      options: z.object({}),
+      policy: { gitAccess: 'read', workspace: 'per-run', ...policy } as never,
+      on,
+      run: async () => ({ success: true, summary: '' }),
+    });
+  const boom = defineGuard('boom', () => {
+    throw new Error('guard exploded');
+  });
+
+  it('a throwing guard skips only its own workflow; the others still route', async () => {
+    useCatalog({ extra: [extra('audit', [{ event: 'pr.opened', guard: boom }])] });
+    const routing = await routeEventRaw(makeEnvelope({ type: 'pr.opened', prNumber: 4, issueNumber: 4 }));
+    expect(routing.action).toBe('handlers');
+    if (routing.action === 'handlers') expect(routing.routes.map((r) => r.handler)).toEqual(['pr-review']);
+  });
+
+  it('a throwing guard alone is an ignore naming the guard', async () => {
+    useCatalog({ extra: [extra('audit', [{ event: 'issue.labeled', label: 'x', guard: boom }])] });
+    const routing = await routeEventRaw(makeEnvelope({ type: 'issue.labeled', issueNumber: 4, addedLabel: 'x' }));
+    expect(routing.action).toBe('ignore');
+    if (routing.action === 'ignore') expect(routing.reason.split('; ')).toContain('guard boom failed');
+  });
+
+  it("a mention-path reply survives a comment event matcher's route", async () => {
+    useCatalog({ extra: [extra('comment-log', [{ event: 'comment.created' }])] });
+    const routing = await routeEventRaw(
+      makeEnvelope({ type: 'comment.created', body: '@last-light build this', authorAssociation: 'NONE', sender: 'drive-by', issueNumber: 6 }),
+    );
+    expect(routing.action).toBe('handlers');
+    if (routing.action === 'handlers') {
+      expect(routing.routes.map((r) => r.handler)).toEqual(['comment-log']);
+      expect(routing.reply?.message).toMatch(/only act on requests from this repository's maintainers/);
+      expect(routing.reply?.once).toBe('maintainer-gate:drive-by');
+    }
+  });
+
+  it('a workflow with an event matcher and an intent matcher runs once per mention', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'noted' });
+    useCatalog({
+      extra: [
+        defineWorkflow({
+          name: 'noter',
+          version: '1',
+          options: z.object({}),
+          policy: { gitAccess: 'read', workspace: 'per-run' },
+          classification: { intent: 'noted', description: 'note it' },
+          on: [{ event: 'comment.created' }, { intent: 'noted', in: ['issue'] }],
+          run: async () => ({ success: true, summary: '' }),
+        }),
+      ],
+    });
+    const routing = await routeEventRaw(
+      makeEnvelope({ type: 'comment.created', body: '@last-light note this', authorAssociation: 'OWNER', issueNumber: 6 }),
+    );
+    expect(routing.action).toBe('handlers');
+    if (routing.action === 'handlers') expect(routing.routes.map((r) => r.handler)).toEqual(['noter']);
+  });
+
+  it("an overlay workflow on `retry` / intent `build` gets a neutral route key, not the built-in handlers'", async () => {
+    useCatalog({ extra: [extra('redo', [{ command: 'retry', in: ['issue'] }])] });
+    const retried = await routeEvent(
+      makeEnvelope({ type: 'comment.created', body: '@last-light retry', authorAssociation: 'OWNER', issueNumber: 6 }),
+    );
+    expect(retried.action === 'handler' && retried.handler).toBe('redo');
+    if (retried.action === 'handler') expect(retried.context._routeKey).toBeUndefined();
+
+    mockClassifyComment.mockResolvedValue({ intent: 'build' });
+    useCatalog({ without: ['build', 'pr-fix'], extra: [extra('builder', [{ intent: 'build', in: ['issue', 'pr'] }])] });
+    const onIssue = await routeEvent(
+      makeEnvelope({ type: 'comment.created', body: '@last-light build it', authorAssociation: 'OWNER', issueNumber: 6 }),
+    );
+    expect(onIssue.action === 'handler' && onIssue.context._routeKey).toBe('intent.build');
+    const onPr = await routeEvent(
+      makeEnvelope({ type: 'comment.created', body: '@last-light build it', authorAssociation: 'OWNER', issueNumber: 7, prNumber: 7 }),
+    );
+    expect(onPr.action === 'handler' && onPr.context._routeKey).toBe('intent.build');
+  });
+
+  it("an unguarded label matcher ignores the bot's own label writes; a guarded one still sees them", async () => {
+    useCatalog({ extra: [extra('labeller', [{ event: 'issue.labeled', label: 'triage-me' }])] });
+    const byBot = await routeEventRaw(
+      makeEnvelope({ type: 'issue.labeled', issueNumber: 3, addedLabel: 'triage-me', sender: 'last-light[bot]', senderIsBot: true }),
+    );
+    expect(byBot.action).toBe('ignore');
+    if (byBot.action === 'ignore') expect(byBot.reason).toMatch(/bot/);
+    const byHuman = await routeEvent(makeEnvelope({ type: 'issue.labeled', issueNumber: 3, addedLabel: 'triage-me' }));
+    expect(byHuman.action === 'handler' && byHuman.handler).toBe('labeller');
+
+    const optIn = defineGuard('anyone', () => ({ run: true }));
+    useCatalog({ extra: [extra('labeller', [{ event: 'issue.labeled', label: 'triage-me', guard: optIn }])] });
+    const guarded = await routeEvent(
+      makeEnvelope({ type: 'issue.labeled', issueNumber: 3, addedLabel: 'triage-me', sender: 'last-light[bot]', senderIsBot: true }),
+    );
+    expect(guarded.action === 'handler' && guarded.handler).toBe('labeller');
   });
 });

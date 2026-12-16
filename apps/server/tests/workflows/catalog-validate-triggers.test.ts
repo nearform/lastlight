@@ -60,6 +60,20 @@ describe("validateTriggers", () => {
     expect(warnings).toEqual([]);
   });
 
+  it("warns about an unguarded label matcher (it never sees the bot's own label writes)", () => {
+    const { log, warnings } = capture();
+    validateTriggers(
+      [
+        wf("sec", [{ event: "issue.labeled", label: "needs-security" }]),
+        wf("guarded", [{ event: "issue.labeled", label: "x", guard }]),
+      ],
+      log,
+    );
+    expect(warnings).toEqual([
+      [expect.stringMatching(/label trigger has no guard/), { workflow: "sec", events: ["issue.labeled"], label: "needs-security" }],
+    ]);
+  });
+
   it("warns about an intent nothing classifies", () => {
     const { log, warnings } = capture();
     validateTriggers(
