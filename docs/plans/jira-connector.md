@@ -258,11 +258,11 @@ This is the core engineering work. Much of what this section first listed is alr
 
 **Phase 2b** is the Jira checklist (§7). **Phases 2c and 2d: `explore` and `build` from Jira**, each with its gates. `explore-publish.md` gets a Jira arm (no GitHub issue; the spec goes to the ticket). `handleBuild` accepts a ticket (its ack, actor type, and the trigger id passed through). Each turns on its route.
 
-**To settle in 2c: where an exploration talks, and which comments answer it.** Proposed:
+**Where an exploration talks, and which comments answer it** (2c).
 
-- Every exploration lives in one thread: a comment-started one under the request (as every reply since 1c), a label-started one under its first question. Only comments in that thread answer it, so an unrelated comment elsewhere on the ticket is never taken as an answer (on GitHub, any comment on the issue is). Jira's Reply mentions the bot when answering its question, so most answers carry a mention anyway.
-- One active exploration per ticket; asking for another while one is in progress gets a reply pointing at it. (On GitHub a second request while one waits for an answer is taken as that answer, and between questions two can start; there is no working "already running" check.)
-- Whether the finished spec is posted in the thread or top-level.
+- **Decided: one exploration per thread.** A comment-started exploration lives in the thread under its request (as every reply since 1c), a label-started one in a thread under its first question. Only comments in that thread answer it, so an unrelated comment elsewhere on the ticket is never taken as an answer (on GitHub, any comment on the issue is). A later exploration on the same ticket, after one has finished, starts its own new thread. Jira's Reply mentions the bot when answering its question, so most answers carry a mention anyway.
+- **Proposed: one active exploration per ticket.** Asking for another while one is in progress gets a reply pointing at it. (On GitHub a second request while one waits for an answer is taken as that answer, and between questions two can start; there is no working "already running" check.)
+- **To settle:** whether the finished spec is posted in the thread or top-level.
 
 ### 7. Outbound: `src/notify/transports/jira.ts`
 
