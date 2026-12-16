@@ -123,6 +123,12 @@ for (const twin of twins("github-build-reject", build)) {
       await until("the rejection reply on the issue", () =>
         h.github.commentsOn(ISSUE.number).includes("Rejected by maintainer. `build` stopped. Reason: the plan is too broad"),
       );
+      // The failed run's label move (`agent-building` → `agent-blocked`) is the
+      // stage observer's, fired without waiting once the row is `failed`: wait
+      // for its last call, or the history can be recorded without it.
+      await until("the label move off agent-building", () =>
+        h.github.calls.some((c) => c.method === "DELETE" && c.path.endsWith("/labels/agent-building")),
+      );
       const history = await h.recordHistory();
       expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "rejected" }]);
     }, 600_000);
