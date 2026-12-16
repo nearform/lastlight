@@ -43,9 +43,16 @@ core/
                      scalar values, strings restricted to `[A-Za-z0-9._/-]`
                      because they render into `until_bash`), and
                      `resolveDynamicBranches` renders `branch:` once per item
-                     with `{{item.*}}` in scope, re-checks each name against the
-                     schema's `branchNameError`, and truncates to `max`. The app
+                     with `{{item.*}}` in scope, re-checks each name against
+                     `branchNameError`, and truncates to `max`. The app
                      handler does the file read; evals and tests call it directly.
+  fanout-branch.ts   The fan-out branch vocabulary (`FanoutBranch`, the
+                     `branch:` template, `branches_from:`, `branchNameError`),
+                     shared by schema.ts and dynamic-branches.ts.
+  intents.ts         `RESERVED_CONTROL_INTENTS` + `intentToken()` — the intent
+                     vocabulary the classifier, chat prompt and catalog check use.
+  outcome.ts         `isTerminated` / `isSoftOutcome` — the outcome classifiers the
+                     durable context, `iterate` and phase-executor.ts share.
   templates.ts       The `{{…}}` template engine used for prompts/models/variants.
                      `lookupContextKey` is the one dotted-path walk over a run
                      context; both `{{a.b}}` and the budget resolver below use it.
@@ -57,6 +64,8 @@ core/
                      usable — see the module header for why that beats a bare
                      `"{{…}}"` string.
   schema.ts          Zod schema for a workflow YAML definition — the parse contract.
+                     (Still re-exports the intents and fan-out-branch names above,
+                     which moved out so they outlive the YAML dialect.)
   verdict.ts         Reviewer verdict parsing (APPROVE / REQUEST_CHANGES).
   types.ts           Shared engine types.
 ports/

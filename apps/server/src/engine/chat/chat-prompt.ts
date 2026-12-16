@@ -33,7 +33,7 @@
 
 import { loadPromptTemplate } from "../../workflows/loader.js";
 import { catalogVersion, listWorkflows } from "../../workflows/catalog.js";
-import { RESERVED_CONTROL_INTENTS } from "../../workflows/schema.js";
+import { RESERVED_CONTROL_INTENTS } from "lastlight-workflow-engine";
 import { intentOrderIndex } from "../screen/classifier.js";
 
 const BASE_PROMPT_PATH = "prompts/chat-system.md";

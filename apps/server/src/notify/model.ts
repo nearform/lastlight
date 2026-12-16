@@ -8,11 +8,27 @@
  * the initial list from any workflow definition's phases rather than a
  * hardcoded build pipeline.
  */
-import type { AgentWorkflowDefinition, PhaseDefinition } from "../workflows/schema.js";
 import type { ProgressModel, ProgressStep, StepStatus } from "./types.js";
 
+/**
+ * The slice of a YAML phase the step-list builders read. Structural on purpose,
+ * so this live module (the durable checklist uses it) carries no edge to the
+ * YAML workflow schema; `stepsFromPhases` / `buildProgressModel` serve only the
+ * YAML runner (`simple.ts`, `resume.ts`) and go with it.
+ */
+interface ProgressPhase {
+  name: string;
+  label?: string;
+  type?: string;
+}
+
+/** The slice of a YAML workflow definition the step-list builders read. */
+interface ProgressPhaseSource {
+  phases: readonly ProgressPhase[];
+}
+
 /** Human label for a phase — falls back to a title-cased name. */
-function phaseLabel(phase: PhaseDefinition): string {
+function phaseLabel(phase: ProgressPhase): string {
   if (phase.label) return phase.label;
   return phase.name
     .split(/[_\-]/)
@@ -28,7 +44,7 @@ function phaseLabel(phase: PhaseDefinition): string {
  * when re-attaching to an in-flight run after an approval-gate pause/restart).
  */
 export function stepsFromPhases(
-  definition: AgentWorkflowDefinition,
+  definition: ProgressPhaseSource,
   completed: ReadonlySet<string> = new Set(),
 ): ProgressStep[] {
   return definition.phases
@@ -79,7 +95,7 @@ export function runDashboardUrl(
  * branch link, and step list stay identical regardless of entry point.
  */
 export function buildProgressModel(
-  definition: AgentWorkflowDefinition,
+  definition: ProgressPhaseSource,
   input: ProgressModelInput,
 ): ProgressModel {
   return progressModelFor(stepsFromPhases(definition, input.completed ?? new Set()), input);

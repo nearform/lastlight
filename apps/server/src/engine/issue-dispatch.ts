@@ -32,8 +32,8 @@
 import type { ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
 import { buildAssetIssueKey } from "../state/build-assets.js";
-import { artifactIssueDir, composeRunApproval, resolveRunBranch } from "../workflows/simple.js";
-import type { ApprovalGateConfig } from "../workflows/runner.js";
+import { artifactIssueDir, resolveRunBranch } from "../workflows/run-setup.js";
+import { composeRunApproval, type ApprovalGateConfig } from "../workflows/run-approval.js";
 import type { StateDb } from "../state/db.js";
 import { applyBuildDispatchGate, type BuildGateResult } from "./build-gate.js";
 import type { GitHubClient } from "./github/github.js";
@@ -273,4 +273,4 @@ export function effectiveRunApproval(
 ): ApprovalGateConfig | undefined {
   return composeRunApproval(base, context, repoAutonomyGates) as ApprovalGateConfig | undefined;
 }
-export { buildContextSnapshot } from "../workflows/simple.js";
+export { buildContextSnapshot } from "../workflows/run-setup.js";

@@ -23,7 +23,7 @@ import { promptSnapshotKey } from "#src/workflows/durable/prompts.js";
 import { AGENT_CONTEXT_SNAPSHOT, runAssetsFor } from "#src/workflows/durable/repo-assets.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
 import { clearWorkflowCache, configureWorkflowAssets, loadPromptTemplate, resolveSkillPaths } from "#src/workflows/loader.js";
-import type { RepoConfigRunRecord } from "#src/workflows/simple.js";
+import type { RepoConfigRunRecord } from "#src/workflows/repo-run-config.js";
 import { LEGS } from "./support/legs.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

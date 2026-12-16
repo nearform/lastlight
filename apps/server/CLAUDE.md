@@ -221,7 +221,7 @@ src/
                         read; both branches call it) and the durable branch's
                         `resolveIssueCheckout` (`{{branch}}`, the synthesized
                         pre-clone, `{{issueDir}}` + build-asset key, via
-                        simple.ts's `resolveRunBranch` / `artifactIssueDir`),
+                        `workflows/run-setup.ts`'s `resolveRunBranch` / `artifactIssueDir`),
                         and `enrichIssueThread` (the issue body + comment
                         thread, screened once, as `combinedContext`: the YAML
                         branch for `ISSUE_THREAD_WORKFLOWS`, the durable one
@@ -230,7 +230,7 @@ src/
                         (`applyBuildDispatchGate`) for both branches, which
                         stamps `_autonomous` / `_autonomyGates`;
                         `effectiveRunApproval` (→ `composeRunApproval` in
-                        `workflows/simple.ts`, shared with the YAML runner)
+                        `workflows/run-approval.ts`, shared with the YAML runner)
                         folds the stage's and the repo's autonomy gates into a
                         durable run's frozen approval map.
     pr-state.ts         The PR state machine: `resolvePrState()` — ONE
@@ -956,7 +956,7 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   folded in — and there is no `git push` fallback.
 - **Approval gates** — phases can declare `approval_gate: post_architect`.
   Whether a gate fires is the run's EFFECTIVE approval map, composed once at
-  dispatch by `composeRunApproval` (`src/workflows/simple.ts`, both engines) and
+  dispatch by `composeRunApproval` (`src/workflows/run-approval.ts`, both engines) and
   frozen: operator `approval:` → repo `.lastlight/` `approval:` (every run), then
   for an AUTONOMOUS run only → operator `autonomy.stages.<stage>.gates` → repo
   `autonomy.gates`. Later wins and every leaf may be `true` or `false`, so the

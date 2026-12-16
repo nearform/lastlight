@@ -19,7 +19,8 @@ vi.mock("#src/logging/logger.js", () => {
   return { logger: () => noopLogger };
 });
 
-import { workflowScopedTaskId, resolveRunBranch, artifactIssueDir, reapOnSuccess, prepopulatesSynthBranch, prepopulatesPrHeadRef } from "#src/workflows/simple.js";
+import { workflowScopedTaskId, reapOnSuccess, prepopulatesSynthBranch, prepopulatesPrHeadRef } from "#src/workflows/simple.js";
+import { resolveRunBranch, artifactIssueDir } from "#src/workflows/run-setup.js";
 import { buildAssetIssueKey, noIssueStem, shortRunId } from "#src/state/build-assets.js";
 
 // Policy is now derived from each workflow's own YAML keys (issue #368), so

@@ -34,13 +34,13 @@ import type { StateDb } from "#src/state/db.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import { configureWorkflowAssets, clearWorkflowCache, getWorkflow } from "#src/workflows/loader.js";
 import { runWorkflow } from "#src/workflows/runner.js";
+import { runSimpleWorkflow } from "#src/workflows/simple.js";
 import {
   repoConfigRunRecord,
   resolveRepoRunConfig,
-  runSimpleWorkflow,
   soleRepoInContext,
   type RunRepoConfig,
-} from "#src/workflows/simple.js";
+} from "#src/workflows/repo-run-config.js";
 import { resetRepoConfigForTests, type RepoConfigBase } from "#src/config/repo-config.js";
 import {
   defaultDependenciesConfig,

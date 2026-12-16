@@ -71,13 +71,9 @@ import {
   overriddenYamlApprovalKeys,
   setInstallationDiscoveryError,
 } from "./managed-repos.js";
-import {
-  resolveRepoRunConfig,
-  repoConfigRunRecord,
-  resolveAutonomyMerge,
-  escalateFixModel,
-  isFlakyPromoted,
-} from "./workflows/simple.js";
+import { resolveRepoRunConfig, repoConfigRunRecord } from "./workflows/repo-run-config.js";
+import { resolveAutonomyMerge } from "./workflows/run-approval.js";
+import { escalateFixModel, isFlakyPromoted } from "./workflows/fix-policy.js";
 import { isBotOwnedBranch } from "agentic-pi/dist/bot-branches.js";
 import { prScopedWorkflows } from "./engine/pr-state.js";
 import {

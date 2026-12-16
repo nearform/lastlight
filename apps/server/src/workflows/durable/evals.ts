@@ -32,7 +32,7 @@ import { logger } from "../../logging/logger.js";
 import { qaImageAvailable } from "../../sandbox/images.js";
 import { StateDb } from "../../state/db.js";
 import { loadPromptTemplate, loadScript, resolveSkillPaths } from "../loader.js";
-import type { RunRepoConfig } from "../simple.js";
+import type { RunRepoConfig } from "../repo-run-config.js";
 import { OpenWorkflowEngine } from "./engine/index.js";
 import { repoLayerResolver } from "./repo-assets.js";
 import { DurableRuntime } from "./runtime.js";

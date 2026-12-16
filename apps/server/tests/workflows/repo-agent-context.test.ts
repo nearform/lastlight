@@ -25,7 +25,8 @@ import { executeAgent } from "#src/engine/agent-executor.js";
 import type { StateDb } from "#src/state/db.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import { configureWorkflowAssets, clearWorkflowCache } from "#src/workflows/loader.js";
-import { runSimpleWorkflow, type RunRepoConfig } from "#src/workflows/simple.js";
+import { runSimpleWorkflow } from "#src/workflows/simple.js";
+import type { RunRepoConfig } from "#src/workflows/repo-run-config.js";
 import {
   defaultDependenciesConfig,
   defaultFixConfig,

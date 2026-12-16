@@ -9,12 +9,16 @@ should require **only a YAML file** in `workflows/`, no runner changes.
 
 | File | Role |
 |---|---|
-| `schema.ts` | Zod schema for `AgentWorkflowDefinition`, `PhaseDefinition`, `PhaseLoop`, `GenericLoop`, `CronWorkflowDefinition`. Source of truth for what a YAML file is allowed to contain. Also home to the optional top-level `classification:` block (`intent`/`description`/`examples`) — how a workflow contributes its category to the composed intent classifier and claims a routable intent (issue #164) — its chat-facing counterpart `chat:` (`trigger`/`summary`/`deflect`/`reply`), which is how a workflow advertises itself in the composed chat system prompt (`src/engine/chat/chat-prompt.ts`; an explicit opt-in, NOT derived from `classification` — see the schema doc for the three workflows where the two diverge), plus `RESERVED_CONTROL_INTENTS` + `intentToken()`, the top-level `pr_scoped:` flag (see `pr-scope.ts`), and the five runtime-policy keys `git_access` / `workspace` / `prepopulate_synth_branch` / `prepopulate_pr_head_ref` / `pr_fix_shaped` (see `target-policy.ts`). |
+| `schema.ts` | Zod schema for `AgentWorkflowDefinition`, `PhaseDefinition`, `PhaseLoop`, `GenericLoop`, `CronWorkflowDefinition`. Source of truth for what a YAML file is allowed to contain. Also home to the optional top-level `classification:` block (`intent`/`description`/`examples`) — how a workflow contributes its category to the composed intent classifier and claims a routable intent (issue #164) — its chat-facing counterpart `chat:` (`trigger`/`summary`/`deflect`/`reply`), which is how a workflow advertises itself in the composed chat system prompt (`src/engine/chat/chat-prompt.ts`; an explicit opt-in, NOT derived from `classification` — see the schema doc for the three workflows where the two diverge), (`RESERVED_CONTROL_INTENTS` + `intentToken()` now live in the engine's `core/intents.ts`), the top-level `pr_scoped:` flag (see `pr-scope.ts`), and the five runtime-policy keys `git_access` / `workspace` / `prepopulate_synth_branch` / `prepopulate_pr_head_ref` / `pr_fix_shaped` (see `target-policy.ts`). |
 | `loader.ts` | Reads `workflows/*.yaml`, validates against the schema, caches parsed definitions. `getWorkflow(name)` is the only lookup the rest of the code uses. |
 | `templates.ts` | Mustache-ish template engine. Handles `{{branch}}`, `{{issueDir}}`, `{{contextSnapshot}}`, `{{models.architect}}`, `{{phaseOutputs.guardrails.output}}`, list iteration, and `unless_*` clauses. |
+| `repo-run-config.ts` | The per-repo `.lastlight/` layer of one run (issue #180): `resolveRepoRunConfig` (dispatch), `repoConfigRunRecord` (the record on `context.repoConfig`), `restoreRepoRunConfig` (resume / every durable execution), `RunRepoConfig`. Moved out of `simple.ts` (#435); exported through `src/evals-api.ts`. |
+| `run-setup.ts` | Run-scope facts resolved at dispatch: `resolveRunBranch` (`{{branch}}` + pre-clone), `artifactIssueDir` (`{{issueDir}}`), `buildContextSnapshot` (`{{contextSnapshot}}`). |
+| `run-approval.ts` | What an autonomous dispatch changes: `composeRunApproval` (the run's frozen approval map, `ApprovalGateConfig`) and `resolveAutonomyMerge` (`{{autonomyMerge.*}}`). |
+| `fix-policy.ts` | Per-attempt fix policy resolved at dispatch: `escalateFixModel`, `isFlakyPromoted`. |
 | `simple.ts` | Top-of-stack entry: `runSimpleWorkflow(workflowName, request, …)`. Picks the trigger id, builds the template context, creates or reuses a `workflow_runs` row, then calls `runWorkflow`. |
 | `runner.ts` | The **scheduler**. One sequential walk over a chain-synthesized DAG — no separate linear/DAG paths. Owns the `phases[]`/`outputs{}` accumulation, node status, cancel/skip handling, and the terminal `set_phase`/PR wrap-up. Delegates each node's body to `PhaseExecutor`. Also: `gitAccessProfileForWorkflow` (a lookup over each workflow's own `git_access` key — see `target-policy.ts`), `gitSandboxAccessForWorkflow`. Re-exports `isTerminated`. |
-| `phase-executor.ts` | `PhaseExecutor` — owns every per-phase body (context / standard agent / reviewer-loop / generic-loop, plus approval & reply gates) behind `execute(node, outputs) → PhaseOutcome`. Constructed once per run from three collaborators: run-scoped data, a `PhaseReporter`, a `PhaseResolver`. Also home to `runPhase`, `buildPhasePrompt`, `phaseConfigFor`, `isTerminated`. Unit-tested with fakes (`phase-executor.test.ts`). |
+| `phase-executor.ts` | `PhaseExecutor` — owns every per-phase body (context / standard agent / reviewer-loop / generic-loop, plus approval & reply gates) behind `execute(node, outputs) → PhaseOutcome`. Constructed once per run from three collaborators: run-scoped data, a `PhaseReporter`, a `PhaseResolver`. Also home to `runPhase`, `buildPhasePrompt`, `phaseConfigFor`; re-exports `isTerminated` (now in the engine's `core/outcome.ts`). Unit-tested with fakes (`phase-executor.test.ts`). |
 | `dag.ts` | Pure graph logic: `buildDag(phases, { chainIfNoDeps })`, `evaluateTriggerRule`, `getReadyNodes`, `getNodesToSkip`, `isComplete`, `topoSort`. No IO. `chainIfNoDeps` synthesizes a previous-phase chain when no phase declares `depends_on`. |
 | `target-policy.ts` | The other five per-workflow runtime facts, read off each registered definition's `policy` block through the catalog and memoised on `catalogVersion()`: `gitAccess` (the token profile a run is minted), `workspace` (`per-run` / `per-target-reuse` / `per-target-recreate`), `prepopulateSynthBranch`, `prepopulatePrHeadRef`, `prFixShaped`. Each was a hardcoded name table until issue #368. A name with no definition (an in-process handler) gets `DEFAULT_POLICY`. |
 | `pr-scope.ts` | Which workflows are PR-SCOPED, derived from each definition's `policy.prScoped` through the catalog. The span of the PR run lock, the per-head-SHA dedup, escalation and the `PrState` snapshot. Metadata rather than a hardcoded name set because the handlers are operator-configurable through `routes.github.*` — remapping a route used to drop the whole gate silently (issue #256); `validateWorkflowCatalog` warns when a PR route targets a workflow that is not PR-scoped. |
@@ -349,8 +353,8 @@ resilient: a soft iteration re-runs up to `N` times (under a distinct
 treats the loop as finished (as if `until` matched) and advances downstream
 with the work gathered so far, while `then: fail` (the default) keeps the
 old hard-fail. The soft/hard split is the generic `isSoftOutcome(result)`
-classifier (phase-executor.ts, shared with the reviewer loop's fallback
-recovery) — soft = `stopReason` `unknown` / `error_truncated`; hard =
+classifier (the engine's `core/outcome.ts`, shared with the reviewer loop's fallback
+recovery and the durable context) — soft = `stopReason` `unknown` / `error_truncated`; hard =
 terminated / `error_fatal` / `error_tool` / `error_exit_*`. Field absent ⇒
 today's behavior exactly (only `explore.yaml`'s socratic phase opts in).
 
@@ -754,7 +758,7 @@ subset of config for runs against itself (full contract:
 `apps/server/CLAUDE.md` → "Per-repo config layer", `spec/02-configuration.md`).
 What the runner has to know:
 
-- **Where it enters.** `resolveRepoRunConfig` (`simple.ts`) runs once at the
+- **Where it enters.** `resolveRepoRunConfig` (`repo-run-config.ts`) runs once at the
   `dispatchWorkflow` choke point in `src/server.ts` and the result rides
   `SimpleWorkflowRequest.repoConfig`. `runWorkflow` takes it as a trailing,
   **defaulted** 10th parameter — defaulted so `runWorkflow.length` stays 9, the

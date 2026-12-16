@@ -32,12 +32,12 @@ import type { StateDb } from "#src/state/db.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import { getWorkflow } from "#src/workflows/loader.js";
 import {
-  escalateFixModel,
   promoteFlakyDiagnosis,
   runSimpleWorkflow,
   FLAKY_SKIP_IF_EXPRESSION,
-  type RunRepoConfig,
 } from "#src/workflows/simple.js";
+import { escalateFixModel } from "#src/workflows/fix-policy.js";
+import type { RunRepoConfig } from "#src/workflows/repo-run-config.js";
 import {
   defaultDependenciesConfig,
   defaultFixConfig,

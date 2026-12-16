@@ -4,15 +4,10 @@ import type { GitHubClient } from "../engine/github/github.js";
 import type { ModelConfig, VariantConfig } from "../config/config.js";
 import { runWorkflow, type ApprovalGateConfig, type RunnerCallbacks } from "./runner.js";
 import { getWorkflow } from "./loader.js";
-import {
-  composeRunApproval,
-  withRunApproval,
-  resolveRunBranch,
-  restoreRepoRunConfig,
-  workflowScopedTaskId,
-  type RepoConfigRunRecord,
-  type RunRepoConfig,
-} from "./simple.js";
+import { withRunApproval, workflowScopedTaskId } from "./simple.js";
+import { composeRunApproval } from "./run-approval.js";
+import { resolveRunBranch } from "./run-setup.js";
+import { restoreRepoRunConfig, type RepoConfigRunRecord, type RunRepoConfig } from "./repo-run-config.js";
 import { buildAssetIssueKey } from "../state/build-assets.js";
 import { type TemplateContext } from "./templates.js";
 import { harvestFixMarkers } from "../engine/fix-harvest.js";

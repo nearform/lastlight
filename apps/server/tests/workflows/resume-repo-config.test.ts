@@ -29,7 +29,7 @@ import { configureWorkflowAssets, clearWorkflowCache } from "#src/workflows/load
 import { resumeSimpleRun, type ResumeOptions } from "#src/workflows/resume.js";
 import { fetchRepoLayer, resetRepoConfigForTests } from "#src/config/repo-config.js";
 import type { GitHubClient, RepoConfigTreeResult } from "#src/engine/github/github.js";
-import type { RepoConfigRunRecord } from "#src/workflows/simple.js";
+import type { RepoConfigRunRecord } from "#src/workflows/repo-run-config.js";
 import type { ExecutorConfig } from "#src/engine/github/profiles.js";
 
 const mockExecuteAgent = vi.mocked(executeAgent);

@@ -18,7 +18,8 @@ import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine"
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import type { Json, TurnHook, WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { getWorkflow } from "#src/workflows/loader.js";
-import { escalateFixModel, FLAKY_SKIP_IF_EXPRESSION, isFlakyPromoted, promoteFlakyDiagnosis } from "#src/workflows/simple.js";
+import { FLAKY_SKIP_IF_EXPRESSION, promoteFlakyDiagnosis } from "#src/workflows/simple.js";
+import { escalateFixModel, isFlakyPromoted } from "#src/workflows/fix-policy.js";
 import { defaultFixConfig, resetRuntimeConfigForTests } from "#src/config/config.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 import { expectYamlParity } from "../support/yaml-parity.js";

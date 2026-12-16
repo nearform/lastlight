@@ -19,7 +19,7 @@
 import { HELPER_MAX_TOKENS, chat as realChat, defaultFastModel as realDefaultFastModel, type ChatFunction } from "../llm.js";
 import { loadPromptTemplate } from "../../workflows/loader.js";
 import { catalogVersion, listWorkflows } from "../../workflows/catalog.js";
-import { intentToken, RESERVED_CONTROL_INTENTS } from "../../workflows/schema.js";
+import { intentToken, RESERVED_CONTROL_INTENTS } from "lastlight-workflow-engine";
 import { logger } from "../../logging/logger.js";
 
 const log = logger("classifier");

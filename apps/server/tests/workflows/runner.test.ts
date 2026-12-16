@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { AgentWorkflowDefinition } from "#src/workflows/schema.js";
 import type { TemplateContext } from "#src/workflows/templates.js";
-import type { RunnerCallbacks, ApprovalGateConfig } from "#src/workflows/runner.js";
+import type { RunnerCallbacks } from "#src/workflows/runner.js";
+import type { ApprovalGateConfig } from "#src/workflows/run-approval.js";
 import type { StateDb } from "#src/state/db.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import type { ProgressReporter, ProgressModel, ProgressStep, StepStatus } from "#src/notify/types.js";

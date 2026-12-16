@@ -21,7 +21,7 @@ import type { AgentPort, AgentRunOpts, AssetLoader, LoggerPort, StepStatus, Verd
 import { noopLogger } from "../ports/ports.js";
 import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile, ShellFileSpec } from "../core/types.js";
 import { renderTemplate, type TemplateContext } from "../core/templates.js";
-import { isSoftOutcome } from "../core/phase-executor.js";
+import { isSoftOutcome } from "../core/outcome.js";
 import { parseReviewerVerdict } from "../core/verdict.js";
 import type { WorkflowInput } from "./define.js";
 import { composeMiddleware, retryDefaults, timeouts, type StepMiddleware } from "./middleware.js";

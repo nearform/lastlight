@@ -14,6 +14,7 @@ import { resolveCommandPolicy } from "./command-policy.js";
 import { evalUntilExpression } from "./loop-eval.js";
 import { parseReviewerVerdict } from "./verdict.js";
 import { PhaseRef } from "./phase-ref.js";
+import { isSoftOutcome, isTerminated } from "./outcome.js";
 import type { DagNode } from "./dag.js";
 import type {
   AgentPort,
@@ -29,6 +30,11 @@ import type {
   WorkflowStateStore,
 } from "../ports/ports.js";
 import { noopLogger } from "../ports/ports.js";
+
+// The outcome classifiers moved to `./outcome.js` (they outlive the YAML
+// executor — the durable context and `iterate` use them); re-exported here so
+// importers of the old path keep resolving.
+export { isSoftOutcome, isTerminated } from "./outcome.js";
 
 // Re-export the collaborator/result port types so existing importers of the
 // old `./phase-executor.js` path (runner, tests) keep resolving them here.
@@ -196,36 +202,6 @@ export function phaseConfigFor(
     next.skillPaths = skillPaths;
   }
   return next;
-}
-
-/** Check if an error was caused by manual termination (OOM/cancel/kill). */
-export function isTerminated(error?: string): boolean {
-  if (!error) return false;
-  const lower = error.toLowerCase();
-  return (
-    lower.includes("terminated") ||
-    lower.includes("killed") ||
-    lower.includes("exit undefined") ||
-    (lower.includes("container") && lower.includes("not running"))
-  );
-}
-
-/**
- * Classify an execution outcome as *soft* — a clean exit that produced no
- * usable output — versus *hard* (a real crash). Generic and phase-agnostic:
- * it reads only the result fields, with no notion of reviewer/socratic. Both
- * the reviewer loop and the generic loop consume it so their recovery logic
- * stays in lockstep. A soft outcome is recoverable (retry / trust an on-disk
- * artifact / advance); a hard one — terminated, fatal, tool error, non-zero
- * exit — is not. See `mapStopReason` in the executors for the stop-reason
- * vocabulary this keys off (`unknown` / `error_truncated` are the soft ones).
- */
-export function isSoftOutcome(
-  r: Pick<ExecutionResult, "success" | "error" | "stopReason">,
-): boolean {
-  if (r.success) return true;
-  if (isTerminated(r.error)) return false;
-  return r.stopReason === "unknown" || r.stopReason === "error_truncated";
 }
 
 function pickResult(r: ExecutionResult): Pick<ExecutionResult, "success" | "output" | "error" | "stopReason"> {

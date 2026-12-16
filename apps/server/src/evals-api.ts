@@ -38,8 +38,8 @@ export type { DurableConfigView } from "./workflows/durable/workflows/config-vie
 // `runWorkflow`'s repo-config parameter. `invalidateRepoLayer` is exported
 // because the fetch is cached per repo with a ~60s TTL — an A/B across two
 // arms in one process would otherwise reuse the first arm's layer.
-export { resolveRepoRunConfig } from "./workflows/simple.js";
-export type { RunRepoConfig, RepoRunConfigOptions } from "./workflows/simple.js";
+export { resolveRepoRunConfig } from "./workflows/repo-run-config.js";
+export type { RunRepoConfig, RepoRunConfigOptions } from "./workflows/repo-run-config.js";
 export { invalidateRepoLayer } from "./config/repo-config.js";
 
 // ── the PR state machine (issues #251, #252) ────────────────────────────────

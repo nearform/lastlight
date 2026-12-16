@@ -38,7 +38,8 @@ import {
 import type { StateDb } from "#src/state/db.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import { configureWorkflowAssets, clearWorkflowCache } from "#src/workflows/loader.js";
-import { resolveAutonomyMerge, runSimpleWorkflow } from "#src/workflows/simple.js";
+import { runSimpleWorkflow } from "#src/workflows/simple.js";
+import { resolveAutonomyMerge } from "#src/workflows/run-approval.js";
 import type { ExecutorConfig } from "#src/engine/github/profiles.js";
 
 const mockExecuteAgent = vi.mocked(executeAgent);

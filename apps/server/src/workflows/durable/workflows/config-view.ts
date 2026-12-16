@@ -6,7 +6,7 @@
  */
 
 import type { FixConfig, GateConfig, ModelConfig, ReviewConfig, VariantConfig } from "../../../config/config.js";
-import type { AutonomyMergeContext } from "../../simple.js";
+import type { AutonomyMergeContext } from "../../run-approval.js";
 
 export interface DurableConfigView {
   models: ModelConfig;

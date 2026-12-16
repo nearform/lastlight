@@ -38,7 +38,7 @@ import type { StateDb } from "../../state/db.js";
 import type { BlobStore } from "../../storage/blob-store.js";
 import { RunBlobs } from "../../storage/namespaces.js";
 import { createAssetResolver, getAssetLayers, getDisabledAssets, makeLayer } from "../loader.js";
-import { restoreRepoRunConfig, type RepoConfigRunRecord } from "../simple.js";
+import { restoreRepoRunConfig, type RepoConfigRunRecord } from "../repo-run-config.js";
 
 export const AGENT_CONTEXT_SNAPSHOT = "agent-context.md";
 

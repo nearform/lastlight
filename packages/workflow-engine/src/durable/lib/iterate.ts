@@ -22,7 +22,7 @@
  * gets none, as the YAML `generic_loop` writes none.
  */
 
-import { isTerminated } from "../../core/phase-executor.js";
+import { isTerminated } from "../../core/outcome.js";
 import type { GitAccessProfile } from "../../core/types.js";
 import type { AgentResult, AgentStepOptions, ApprovalDecision, BashCommand, WorkflowContext } from "../context.js";
 import type { Json } from "../step.js";

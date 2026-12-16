@@ -22,7 +22,8 @@ import {
 } from "./loader.js";
 import { renderTemplate, type TemplateContext } from "./templates.js";
 import { claudeCodePromptContext } from "../engine/claude-code/model-ref.js";
-import type { RunRepoConfig } from "./simple.js";
+import type { RunRepoConfig } from "./repo-run-config.js";
+import type { ApprovalGateConfig } from "./run-approval.js";
 import { gitAccessFor, isPerTargetRecreate } from "./target-policy.js";
 import { qaImageAvailable, SANDBOX_IMAGE_QA } from "../sandbox/images.js";
 import { executeAgent, executeCommand } from "../engine/agent-executor.js";
@@ -66,12 +67,8 @@ export type { PhaseResult, WorkflowResult };
 
 const repoConfigLog = logger("repo-config");
 
-/**
- * Map of approval gate name → enabled. Gate names are arbitrary strings
- * declared in YAML (`phase.approval_gate`, `phase.loop.approval_gate`); a
- * gate pauses only if the corresponding key is `true` here.
- */
-export type ApprovalGateConfig = Record<string, boolean>;
+// `ApprovalGateConfig` lives in `./run-approval.js`; re-exported here.
+export type { ApprovalGateConfig };
 
 export interface RunnerCallbacks {
   onPhaseStart?: (phase: string) => Promise<void>;

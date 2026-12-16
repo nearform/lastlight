@@ -10,6 +10,10 @@
 
 // Core leaves + vocabulary (no cross-overlap → safe star exports).
 export * from "./core/types.js";
+export * from "./core/intents.js";
+export * from "./core/outcome.js";
+export { branchNameError } from "./core/fanout-branch.js";
+export type { BranchesFrom, FanoutBranch, FanoutBranchTemplate } from "./core/fanout-branch.js";
 export * from "./core/schema.js";
 export * from "./core/templates.js";
 export * from "./core/dynamic-branches.js";
@@ -27,8 +31,6 @@ export * from "./ports/ports.js";
 // types don't collide with the `./ports/ports.js` star export above.
 export {
   PhaseExecutor,
-  isTerminated,
-  isSoftOutcome,
   buildPhasePrompt,
   phaseConfigFor,
   runPhase,
