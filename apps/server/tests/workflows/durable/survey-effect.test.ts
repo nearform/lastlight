@@ -71,7 +71,7 @@ function fakeCall() {
 const vars = { owner: "acme", repo: "widgets", taskId: "task-1" } as Record<string, Json>;
 const args: ReviewSurveyArgs = { phase: "survey-units", model: MODEL, variant: "", prompt: "prompts/survey-unit.md", deadlineSeconds: 600, concurrency: 4 };
 
-async function durableSurvey(call: UnitModelCall) {
+async function durableSurvey(call: UnitModelCall, def: { name: string; assets?: { prompts: string[]; skills: string[] } } = { name: "pr-review" }) {
   const db = await makeTestDb();
   await db.runs.createRun({
     id: RUN_ID, workflowName: "pr-review", triggerId: "acme/widgets#7", owner: "acme", repo: "widgets", issueNumber: 7,
@@ -79,7 +79,7 @@ async function durableSurvey(call: UnitModelCall) {
   });
   const projection = executionsProjection({ store: db, runId: RUN_ID, workflowName: "pr-review", log: { debug() {}, info() {}, warn() {}, error() {} } as never });
   const fx = reviewEffects(
-    { config, store: db, def: { name: "pr-review" }, assets: { loadPromptTemplate: () => SYSTEM, resolveSkillPaths: () => [] }, surveyCall: call },
+    { config, store: db, def, assets: { loadPromptTemplate: () => SYSTEM, resolveSkillPaths: () => [] }, surveyCall: call },
     { runId: RUN_ID, vars },
     (port) => projection.port(port),
   );
@@ -125,6 +125,15 @@ describe("durable survey-units effect", () => {
     expect(rows[0]!.costUsd ?? 0).toBe(0);
     // Nothing new was written: the second survey looked up exactly the first one's keys.
     expect(cacheFiles()).toEqual(keys);
+  });
+
+  it("refuses a prompt the workflow does not declare in its assets (decision 9), instead of degrading", async () => {
+    writeUnits(["u-001"]);
+    const call = fakeCall();
+    await expect(
+      durableSurvey(call.fn, { name: "pr-review", assets: { prompts: ["prompts/review.md"], skills: [] } }),
+    ).rejects.toThrow('workflow "pr-review" step "survey-units" uses prompt "prompts/survey-unit.md", which is not declared');
+    expect(call.calls).toEqual([]);
   });
 
   it("degrades, never fails: no units.json is a succeeded phase with a loud summary and no call", async () => {

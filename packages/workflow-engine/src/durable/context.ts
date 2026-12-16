@@ -23,7 +23,7 @@ import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile, Sh
 import { renderTemplate, type TemplateContext } from "../core/templates.js";
 import { isSoftOutcome } from "../core/outcome.js";
 import { parseReviewerVerdict } from "../core/verdict.js";
-import type { WorkflowInput } from "./define.js";
+import type { WorkflowAssets, WorkflowInput } from "./define.js";
 import { composeMiddleware, retryDefaults, timeouts, type StepMiddleware } from "./middleware.js";
 import {
   admitSignal,
@@ -702,6 +702,45 @@ export interface CreateContextArgs {
   services: WorkflowServices;
   runId: string;
   input: WorkflowInput;
+  /**
+   * The workflow's declared `assets` (#435 Phase 6, decision 9). When set, an
+   * agent step naming a prompt or skill not in it fails before it runs, naming
+   * the missing declaration, so a declaration cannot silently go stale.
+   * Absent (a definition that declares none): nothing is checked.
+   */
+  declared?: { workflow: string; assets: WorkflowAssets };
+}
+
+/** Thrown by an agent step naming a prompt or skill its workflow does not declare in `assets`. */
+export class UndeclaredAssetError extends Error {
+  constructor(
+    readonly workflow: string,
+    readonly step: string,
+    readonly kind: "prompt" | "skill",
+    readonly asset: string,
+  ) {
+    super(
+      `workflow "${workflow}" step "${step}" uses ${kind} "${asset}", which is not declared in its assets: ` +
+        `add it to defineWorkflow({ assets: { ${kind}s: [...] } })`,
+    );
+    this.name = "UndeclaredAssetError";
+  }
+}
+
+/**
+ * Refuse a prompt or skill missing from `declared` (see
+ * {@link CreateContextArgs.declared}). Exported for app effects that load a
+ * prompt themselves (core's survey effect).
+ */
+export function assertDeclaredAsset(
+  declared: CreateContextArgs["declared"],
+  step: string,
+  kind: "prompt" | "skill",
+  asset: string,
+): void {
+  if (!declared) return;
+  const list = kind === "prompt" ? declared.assets.prompts : declared.assets.skills;
+  if (!list.includes(asset)) throw new UndeclaredAssetError(declared.workflow, step, kind, asset);
 }
 
 /**
@@ -868,6 +907,10 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     target: (env: StepEnv) => Promise<ExecTarget>,
   ): Promise<AgentResult<P>> => {
     const o = opts as AgentStepOptions<unknown>;
+    // Outside any step: an undeclared asset is a bug in the workflow, so the
+    // run fails at once (no retries, nothing recorded) and the same on replay.
+    if (o.prompt) assertDeclaredAsset(args.declared, name, "prompt", o.prompt);
+    for (const skill of o.skills ?? []) assertDeclaredAsset(args.declared, name, "skill", skill);
     const record = await withBackpressure(name, await runTurn(name, o, target), (resume) => runTurn(resume, o, target, name));
     return parseWith(record, opts.parse);
   };

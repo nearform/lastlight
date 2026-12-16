@@ -80,7 +80,11 @@ durable/             The `./durable` export: code-defined workflows over a durab
   define.ts          `defineWorkflow({ name, version, options: zod, policy, run })`
                      — every option needs a default; optional `assets`
                      (`{ prompts, skills }` it uses, decision 9 of #435
-                     Phase 6) and `forkedFrom` (an overlay fork's base) —
+                     Phase 6; `createWorkflowContext({ declared })` makes an
+                     agent step naming an undeclared prompt or skill throw
+                     `UndeclaredAssetError` before it runs, and the
+                     `workflowTest` harness passes the definition's) and
+                     `forkedFrom` (an overlay fork's base) —
                      and `resolveWorkflowOptions`
                      (layers deep-merged, validated, deep-frozen, JSON-safe),
                      resolved ONCE at dispatch and never on resume.

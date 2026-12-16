@@ -124,6 +124,8 @@ export class DurableRuntime {
           services: await this.services(def, { runId, vars: input.vars }),
           runId,
           input,
+          // A step naming a prompt or skill the definition does not declare fails (decision 9).
+          ...(def.assets ? { declared: { workflow: def.name, assets: def.assets } } : {}),
         });
         return (await def.run(ctx)) as unknown as Json;
       } finally {

@@ -189,6 +189,55 @@ describe("ctx.agent", () => {
   });
 });
 
+describe("declared assets (#435 Phase 6, decision 9)", () => {
+  const declaring = (body: (ctx: Ctx) => Promise<unknown>) =>
+    defineWorkflow({
+      name: "declares-assets",
+      version: "1",
+      options,
+      policy: { gitAccess: "read", workspace: "per-run" },
+      assets: { prompts: ["prompts/known.md"], skills: ["known-skill"] },
+      run: async (ctx) => {
+        await body(ctx);
+        return { success: true, summary: "done" };
+      },
+    });
+
+  it("runs an agent step whose prompt and skills are declared", async () => {
+    const t = workflowTest(
+      declaring((ctx) => ctx.agent("plan", { prompt: "prompts/known.md", skills: ["known-skill"] })),
+      { prompts: { "prompts/known.md": "hi" }, agents: { plan: "ok" } },
+    );
+    expect((await t.run()).status).toBe("completed");
+  });
+
+  it("fails the run at an undeclared prompt, naming the workflow, step and prompt, before the turn runs", async () => {
+    const t = workflowTest(declaring((ctx) => ctx.agent("plan", { prompt: "prompts/other.md" })), { agents: { plan: "ok" } });
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(r.error).toContain(
+      'workflow "declares-assets" step "plan" uses prompt "prompts/other.md", which is not declared in its assets',
+    );
+    expect(t.calls).toEqual([]);
+  });
+
+  it("fails the run at an undeclared skill", async () => {
+    const t = workflowTest(
+      declaring((ctx) => ctx.agent("triage", { skills: ["known-skill", "stray-skill"], context: ["repo"] })),
+      { agents: { triage: "ok" } },
+    );
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(r.error).toContain('uses skill "stray-skill"');
+    expect(t.calls).toEqual([]);
+  });
+
+  it("checks nothing for a workflow that declares no assets", async () => {
+    const t = harness((ctx) => ctx.agent("plan", { prompt: "prompts/anything.md" }).then(() => undefined), { agents: { plan: "ok" } });
+    expect((await t.run()).status).toBe("completed");
+  });
+});
+
 describe("a ResourceQuota rejection (error_quota) is deferred capacity, not a failure", () => {
   it("parks a quota-rejected agent turn through admission with a backoff, then resumes it under <name>:resume:1", async () => {
     const before = Date.now();
