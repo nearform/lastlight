@@ -53,6 +53,8 @@
     "POST /graphql",
     "POST /repos/acme/widgets/issues/12/comments",
     "POST /repos/acme/widgets/issues/comments/:id/reactions",
-    "POST /repos/acme/widgets/issues/12/comments"
+    "POST /repos/acme/widgets/issues/12/comments",
+    "POST /repos/acme/widgets/issues/12/labels",
+    "DELETE /repos/acme/widgets/issues/12/labels/agent-building"
   ]
 }
