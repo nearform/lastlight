@@ -260,11 +260,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       overlayRoot: config.overlayDir,
       disabled: config.disabled,
     });
-    validateAssets(config.routes, logger("workflows"));
+    validateAssets();
     // The registered definitions are what routes, classifies and scopes a run
     // (#435 Phase 3, slice 4): install them before anything reads the catalog.
     setWorkflowCatalog(withTestWorkflows(builtInDurableWorkflows, opts.durableWorkflows));
-    validateWorkflowCatalog(config.routes, logger("workflows"));
+    validateWorkflowCatalog(logger("workflows"));
   } catch (err: unknown) {
     startupLog.fatal((err as Error).message, { err });
     startupLog.fatal("Fix your config/overlay and restart.");

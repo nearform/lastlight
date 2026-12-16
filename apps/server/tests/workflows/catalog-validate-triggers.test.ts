@@ -138,7 +138,7 @@ describe("validateWorkflowCatalog runs validateTriggers", () => {
   it("and the built-ins pass", () => {
     installCatalog([], { builtIns: true });
     const { log, warnings } = capture();
-    expect(() => validateWorkflowCatalog(undefined, log)).not.toThrow();
+    expect(() => validateWorkflowCatalog(log)).not.toThrow();
     expect(warnings).toEqual([]);
   });
 });

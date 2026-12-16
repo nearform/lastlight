@@ -31,8 +31,8 @@ const dispatchLog = logger("dispatch");
 /**
  * Route handlers that are NOT workflows.
  *
- * Everything else the router can name — `pr-review`, `issue-triage`, a fork
- * named in `routes.github.*` — is a workflow definition, and is therefore
+ * Everything else the router can name — `pr-review`, `issue-triage`, an
+ * overlay's workflow — is a workflow definition, and is therefore
  * subject to the admin kill switch below. These five are in-process branches of
  * `dispatch` itself: they have no YAML, no `workflow_runs` row, and no
  * definition for `getWorkflow` to resolve, so the admin toggle route already

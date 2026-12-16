@@ -1,8 +1,7 @@
 import { readFileSync, existsSync, readdirSync, statSync } from "fs";
 import { join, resolve, basename } from "path";
 import { parse as parseYaml } from "yaml";
-import { type LoggerPort, noopLogger } from "lastlight-workflow-engine";
-import type { DisabledConfig, RouteConfig } from "./config-types.js";
+import type { DisabledConfig } from "./config-types.js";
 import { CronSchema, type CronDefinition } from "./cron-schema.js";
 
 /**
@@ -579,13 +578,12 @@ export function loadAgentContext(): string {
  * files (parsed, so a bad one fails here) and the refusal of workflow YAML in
  * an overlay's `workflows/` (`refuseWorkflowYaml`).
  *
- * Classification, workflow policy, route targets and each cron's target
- * workflow, and each built-in's prompts and skills (resolvable, not disabled)
+ * Classification, workflow policy, `on:` triggers, each cron's target
+ * workflow, and each workflow's prompts and skills (resolvable, not disabled)
  * are checked by core's `validateWorkflowCatalog` against the registered
- * durable definitions (#435 Phase 3); the parameters are kept for
- * the caller's signature.
+ * durable definitions (#435 Phase 3).
  */
-export function validateAssets(_routes?: RouteConfig, _log: LoggerPort = noopLogger): void {
+export function validateAssets(): void {
   populateCache();
   for (const route of ["workflows", "crons"] as const) {
     for (const name of disabled[route]) {

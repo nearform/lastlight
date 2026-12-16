@@ -1,8 +1,8 @@
 /**
- * Boot-time checks over the workflow catalog (`./catalog.ts`) and the routes
- * that point into it. Runs once in `startServer`, after the catalog is
- * installed, so a bad overlay `routes:` block or a conflicting workflow fails
- * the boot instead of the first event it meets.
+ * Boot-time checks over the workflow catalog (`./catalog.ts`). Runs once in
+ * `startServer`, after the catalog is installed, so a conflicting workflow or
+ * a bad `on:` trigger fails the boot instead of the first event it meets.
+ * (The `routes:` config these once also checked is retired, #435 Phase 6.)
  *
  * These lived in `lastlight-shared`'s `validateAssets` and checked the
  * workflow YAML; they now check the registered definitions, the thing that
@@ -10,7 +10,7 @@
  */
 
 import { intentToken, RESERVED_CONTROL_INTENTS, type LoggerPort, noopLogger } from "lastlight-workflow-engine";
-import { getAutonomyConfig, stageWorkflow, type RouteConfig } from "../config/config.js";
+import { getAutonomyConfig, stageWorkflow } from "../config/config.js";
 import {
   isCommandMatcher,
   isEventMatcher,
@@ -22,60 +22,6 @@ import {
 } from "lastlight-workflow-engine/durable";
 import { getCrons, getDisabledAssets, resolvePromptPath, resolveSkillPaths } from "./loader.js";
 import { listWorkflows } from "./catalog.js";
-
-/**
- * Route targets that are IN-PROCESS handlers, not workflows — allowed even
- * though the catalog cannot vouch for them. `build` is deliberately absent:
- * it is a real workflow, validated the normal way.
- */
-export const INTERNAL_ROUTE_TARGETS: Readonly<Record<string, ReadonlySet<string>>> = {
-  "github.approval_response": new Set(["approval-response"]),
-  "github.explore_reply": new Set(["explore-reply"]),
-  "slack.approve": new Set(["approval-response"]),
-  "slack.reject": new Set(["approval-response"]),
-  "slack.reset": new Set(["chat-reset"]),
-  "slack.status": new Set(["status-report"]),
-  "slack.chat": new Set(["chat"]),
-  "slack.explore_reply": new Set(["explore-reply"]),
-  "jira.approve": new Set(["approval-response"]),
-  "jira.reject": new Set(["approval-response"]),
-  "jira.chat": new Set(["chat"]),
-  "jira.explore_reply": new Set(["explore-reply"]),
-};
-
-/**
- * Route keys whose target MUST be a PR-scoped workflow (`policy.prScoped`).
- *
- * A list of ROUTE KEYS, not of workflow names — that distinction is the whole
- * point. The router's branches are code and cannot be reconfigured; the
- * workflow each one dispatches can be. Remapping one of these to a workflow
- * that is not PR-scoped drops the PR run lock, the per-head-SHA dedup and
- * escalation for it, and every one of those is a REFUSAL, so nothing looks
- * wrong until two agents push the same branch (issue #256).
- *
- * `pr_comment` is deliberately absent: it routes to a conversational workflow
- * that is not, and should not be, PR-scoped.
- */
-export const PR_SCOPED_ROUTE_KEYS: ReadonlySet<string> = new Set([
-  "github.pr_opened",
-  "github.pr_synchronize",
-  "github.pr_reopened",
-  "github.pr_checks_settled",
-  "github.pr_labeled",
-  "github.pr_review_requested",
-  "github.pr_fix",
-  "github.pr_review",
-  "slack.review",
-  "jira.review",
-]);
-
-function routeEntries(routes: RouteConfig): Array<[routeKey: string, target: string]> {
-  const out: Array<[string, string]> = [];
-  for (const [surface, values] of Object.entries(routes) as Array<[string, Record<string, string> | undefined]>) {
-    for (const [routeName, target] of Object.entries(values ?? {})) out.push([`${surface}.${routeName}`, target]);
-  }
-  return out;
-}
 
 /**
  * Classifier intents: each unique across workflows (two owners would make
@@ -145,36 +91,6 @@ function validatePolicy(defs: readonly WorkflowDefinition[]): void {
           "for a workflow whose workspace is pre-cloned",
       );
     }
-  }
-}
-
-/** Every route target is an in-process handler or an enabled workflow. */
-function validateRouteTargets(routes: RouteConfig, names: ReadonlySet<string>): void {
-  const disabled = new Set(getDisabledAssets().workflows);
-  for (const [routeKey, target] of routeEntries(routes)) {
-    if (target.includes("/") || target.includes("..")) throw new Error(`Unsafe route target for ${routeKey}: ${target}`);
-    if (INTERNAL_ROUTE_TARGETS[routeKey]?.has(target)) continue;
-    if (names.has(target)) continue;
-    if (disabled.has(target)) throw new Error(`Route ${routeKey} targets disabled workflow: ${target}`);
-    throw new Error(`Route ${routeKey} targets missing workflow or internal handler: ${target}`);
-  }
-}
-
-/**
- * Warn — never throw — when a route that dispatches against a pull request
- * targets a workflow that is not PR-scoped. The operator may have a reason;
- * what matters is that the choice is visible.
- */
-function warnUnscopedPrRoutes(routes: RouteConfig, defs: readonly WorkflowDefinition[], log: LoggerPort): void {
-  for (const [routeKey, target] of routeEntries(routes)) {
-    if (!PR_SCOPED_ROUTE_KEYS.has(routeKey)) continue;
-    const def = defs.find((d) => d.name === target);
-    if (!def || def.policy.prScoped === true) continue;
-    log.warn(
-      "PR-scoped route targets a workflow that is not PR-scoped — the PR run lock, " +
-        "per-head-SHA dedup and escalation will not apply to it",
-      { routeKey, target },
-    );
   }
 }
 
@@ -317,7 +233,7 @@ export function validateTriggers(defs: readonly WorkflowDefinition[], log: Logge
   }
 }
 
-export function validateWorkflowCatalog(routes?: RouteConfig, log: LoggerPort = noopLogger): void {
+export function validateWorkflowCatalog(log: LoggerPort = noopLogger): void {
   const defs = listWorkflows();
   const names = new Set(defs.map((d) => d.name));
   validateClassification(defs);
@@ -325,7 +241,4 @@ export function validateWorkflowCatalog(routes?: RouteConfig, log: LoggerPort = 
   validateWorkflowAssets(defs);
   validateCronTargets(names);
   validateTriggers(defs, log);
-  if (!routes) return;
-  validateRouteTargets(routes, names);
-  warnUnscopedPrRoutes(routes, defs, log);
 }

@@ -1,6 +1,13 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { configureWorkflowAssets } from "#src/workflows/loader.js";
-import { getWorkflowTriggers, getWorkflowTriggerKinds } from "#src/workflows/triggers.js";
+import {
+  getWorkflowTriggers,
+  getWorkflowTriggerKinds,
+  issueTriggerWorkflows,
+  prBuildWorkflow,
+  resolveIntentHandler,
+} from "#src/workflows/triggers.js";
+import { fixtureWorkflow, installCatalog, resetWorkflowCatalogForTest } from "./support/catalog.js";
 
 /**
  * The Slack rows of the trigger table are DERIVED from each workflow's own
@@ -70,5 +77,65 @@ describe("getWorkflowTriggers — Slack rows", () => {
       const mentions = getWorkflowTriggers(workflow).filter((t) => t.kind === "mention");
       expect(mentions.some((m) => (m as { description: string }).description.includes(needle))).toBe(true);
     }
+  });
+});
+
+/**
+ * Everything the trigger table, the board's allow-list, the PR retry fallback
+ * and the playground graph know about routing is read off each workflow's
+ * `on:` (#435 Phase 6: `routes:` is retired).
+ */
+describe("triggers read off on:", () => {
+  afterEach(() => {
+    configureWorkflowAssets();
+    resetWorkflowCatalogForTest();
+  });
+
+  it("lists a workflow's event rows, naming the guard that narrows one", () => {
+    configureWorkflowAssets();
+    installCatalog([], { builtIns: true });
+    const github = getWorkflowTriggers("pr-review").filter((t) => t.kind === "github").map((t) => (t as { event: string }).event);
+    expect(github).toEqual(["pr.opened", "pr.synchronize", "pr.reopened", "pr.checks_settled", "pr.labeled", "pr.review_requested"]);
+    expect(getWorkflowTriggers("answer")).toContainEqual({
+      kind: "github",
+      event: "issue.opened",
+      description: "An issue is opened (if issueIsQuestion)",
+    });
+  });
+
+  it("gives an added workflow its rows with no table to edit", () => {
+    configureWorkflowAssets();
+    installCatalog([fixtureWorkflow({ name: "lint", policy: { prScoped: true }, on: [{ event: "pr.opened" }, { command: "lint", in: ["pr"] }] })], {
+      builtIns: true,
+    });
+    expect(getWorkflowTriggers("lint")).toEqual([
+      { kind: "github", event: "pr.opened", description: "A PR is opened" },
+      { kind: "mention", description: "`@last-light lint` on a PR comment (maintainers only)" },
+    ]);
+  });
+
+  it("knows which workflows an issue trigger reaches (the board's allow-list)", () => {
+    configureWorkflowAssets();
+    installCatalog([], { builtIns: true });
+    expect([...issueTriggerWorkflows()].sort()).toEqual(["answer", "build", "issue-triage"]);
+    installCatalog([fixtureWorkflow({ name: "design", on: [{ event: "issue.labeled", label: "design" }] })], { builtIns: true });
+    expect(issueTriggerWorkflows().has("design")).toBe(true);
+  });
+
+  it("falls back to the workflow a PR's build request reaches", () => {
+    configureWorkflowAssets();
+    installCatalog([], { builtIns: true });
+    expect(prBuildWorkflow()).toBe("pr-fix");
+    installCatalog([fixtureWorkflow({ name: "my-fix", policy: { prScoped: true }, on: [{ intent: "build", in: ["pr"] }] })]);
+    expect(prBuildWorkflow()).toBe("my-fix");
+  });
+
+  it("resolves an intent to the workflow whose on: names it, then the control handlers", () => {
+    configureWorkflowAssets();
+    installCatalog([], { builtIns: true });
+    expect(resolveIntentHandler("question")).toBe("answer");
+    expect(resolveIntentHandler("review")).toBe("pr-review");
+    expect(resolveIntentHandler("reset")).toBe("chat-reset");
+    expect(resolveIntentHandler("approve")).toBe("approval-response");
   });
 });

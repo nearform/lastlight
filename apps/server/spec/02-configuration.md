@@ -59,9 +59,6 @@ interface LastLightConfig {
   deploy: { version: string | null };      // core-version pin (git tag/ref) or null = track main
   managedRepos: string[];                 // empty = source the list from the App installation
   requireRepoApproval: boolean;           // true = only approved repos get work, even with an empty list
-  routes: RouteConfig;                    // { github, slack, jira }: each Record<string,string>
-                                          // mirrored by defaultRouteConfig() for the
-                                          // no-config-loaded case; pinned equal in tests
   disabled: DisabledConfig;               // { workflows, crons, prompts, skills, agentContext }: string[]
   crons: CronsConfig;                     // { enable: string[]; disable: string[] } — cron participation
   otel: OtelConfig;                       // OpenTelemetry export (off by default)
@@ -328,7 +325,7 @@ provenance tree (each leaf tagged `default` / `overlay` / `env`), which the
 dashboard's Config view is derived from. Merge semantics are one definition,
 `mergeLayer` in `lastlight-shared/repo-config-schema`, re-exported by
 `config-resolve.ts`: **plain objects deep-merge key by key; arrays and scalars
-replace wholesale.** So `models` / `variants` / `routes` / `approval` merge,
+replace wholesale.** So `models` / `variants` / `approval` merge,
 while `managedRepos` and every `disabled.*` list replace.
 
 Two documented exceptions to plain key-by-key precedence, handled in
@@ -721,19 +718,16 @@ container by name; it is not read from `secrets/.env`:
 |---|---|---|
 | `JIRA_ADMIN_EMAIL` / `JIRA_ADMIN_TOKEN` | classic API token of a Jira site admin, used against the site URL. Set both or neither; neither falls back to the runtime credential, which only works if that account is itself an admin | none |
 
-The `routes.jira.*` map mirrors the classifier intents a ticket comment resolves
-to, as `routes.slack` does. `ticket_comment` is the reply to a mention that asks
-or discusses (chat / question / status): **`ticket-comment`**, the `issue-comment`
-skill with read-only GitHub access, as `issue_comment` is on GitHub. Jira has no
-chat mode, so there is no `chat` entry (an inert one shipped before the connector
-did). Two entries — `ticket_labeled` and `triage` —
-default to **`answer`** (assess + reply) rather than `issue-triage`, because
-`issue-triage` assumes a GitHub-issue subject and a Jira ticket has none until the
-Jira-triage phase lands. Every `routes.jira.*` **target is validated at boot**, so
-an overlay that disables a referenced workflow (e.g. `demo`, `qa-test`) must also
-remap `routes.jira` for that key, or boot fails. A route pointed at a PR-scoped
-workflow that is not PR-scoped (`policy.prScoped`) warns rather than fails (`jira.review` is
-in the PR-scoped route set, in parity with `slack.review`).
+Which workflow a Jira ticket reaches is each workflow's own `on:` (#435
+Phase 6): an intent matcher with `in: ["jira"]`, or a `ticket.labeled` event.
+A mention that asks or discusses (chat / question / status) reaches
+**`ticket-comment`**, the `issue-comment` skill with read-only GitHub access.
+Jira has no chat mode. The trigger label reaches **`answer`** (assess + reply)
+rather than `issue-triage`, because `issue-triage` assumes a GitHub-issue
+subject and a Jira ticket has none until the Jira-triage phase lands. A Jira
+request no workflow declares is answered "`<intent>` isn't available from
+Jira yet". Disabling a workflow simply removes its triggers; nothing else has
+to be remapped.
 
 ### Models and reasoning
 
@@ -1441,7 +1435,7 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `requireRepoApproval` | `boolean`, `false` | When `true`, a repo gets work only once approved: the effective list is the approved list even when it is empty, so a repo newly granted to the App waits until an operator approves it. The approved list and this flag can also be changed live from the dashboard (Config → Managed repos); the first dashboard change stores both in the state database, and from then on the stored values win over these two keys. | no |
 | `botName` | `string`, `last-light` | The GitHub App slug, no `[bot]` suffix. Single source of truth for the bot's identity — derives the `@mention` handle the router triggers on, `botLogin` (`<botName>[bot]`, the self-comment/self-review filter), and the git commit author. Env: `GITHUB_APP_BOT_NAME`. | no |
 | `webhooks` | list, `[]` | Outgoing webhook endpoints: `{ url, secretEnv, events?, repos? }`. `url` is http(s) without credentials; `secretEnv` names the env var holding the HMAC key (unset or shorter than 16 characters = boot error); `events` defaults to all of `run.started`, `run.approval_requested`, `run.finished`, `autonomy.held`; `repos` (exactly `owner/repo`) defaults to every repo. A malformed entry stops the boot, naming it. The dashboard's config view shows each URL's origin only. See `03-integrations.md` § Outgoing webhooks. | no (top-level on purpose: a repo may set `notifications`) |
-| `routes` | `{ github, slack }` maps | Deterministic event/intent → workflow name routing. Deep-merges over the defaults, so an overlay adds or repoints one key without restating the table. See `05-router.md`. | no |
+| `routes` | **retired** (#435 Phase 6) | Which workflow reacts to which event or request is each workflow's own `on:` triggers (`05-router.md`). An overlay `config.yaml` that still sets `routes:` (even `{}`) **fails the boot** (exit 78) with: "`routes:` is no longer supported … fork the workflow that should handle it (`lastlight fork <workflow>`) and edit its `on:`. Remove `routes:` from <path>." | no |
 | `disabled.workflows` | `string[]`, `[]` | Workflow names dropped at asset-load time. | **yes** (a repo opting *itself* out; refused at dispatch) |
 | `disabled.crons` | `string[]`, `[]` | Legacy spelling of `crons.disable`, unioned into it — and additionally drops the cron's definition at load time, so it is the harder kill. | **yes** |
 | `disabled.prompts` / `disabled.skills` / `disabled.agentContext` | `string[]`, `[]` | Drop a prompt (by path or basename), a skill, or an agent-context file (exact filename or stem). | no |
@@ -1479,7 +1473,7 @@ input** (`crons`, `repoConfig.allowKeys`, `repoConfig.allowedModels`, and the
 `fix` / `dependencies` / `review` policy blocks) degrade a malformed value to the
 documented default rather than throwing, because the same shapes are also read
 out of an untrusted repo layer and the two paths must not disagree.
-`managedRepos` and `routes`, by contrast, throw on a malformed value — they're
+`managedRepos`, by contrast, throws on a malformed value — it is
 operator-only.
 
 Two spots inside the policy blocks where "lenient" has a specific reading:

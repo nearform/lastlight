@@ -624,8 +624,8 @@ export async function projectPrDispatch(
   // workflow. The reviewer is the only consumer, and the fix family's
   // prompts are template files that would render none of these variables
   // while still paying for the reads. The cost of naming the workflow is
-  // that a deployment which remaps `routes.github.pr_opened` to a FORK of
-  // `pr-review` gets the plumbing but no obligations; that is a degradation
+  // that a deployment whose FORK of `pr-review` (under another name) reacts
+  // to `pr.opened` gets the plumbing but no obligations; that is a degradation
   // the block announces, not a silent one.
   if (reviewConfig.analysis.enabled && workflowName === REVIEW_WORKFLOW) {
     await resolveSpecContext(prState, { github: deps.github });

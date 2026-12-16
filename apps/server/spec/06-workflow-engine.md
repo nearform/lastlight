@@ -176,17 +176,25 @@ declares in `assets` that resolves on no asset layer or is named in
 `disabled.prompts` / `disabled.skills` (a workflow in `disabled.workflows`
 does not count, and a definition that declares no `assets` is skipped); a
 cron whose
-`workflow:` is missing or disabled; and a route target that is neither an
-in-process handler nor an enabled workflow. It warns when a
-`routes.github.pr_*` target is not PR-scoped.
+`workflow:` is missing or disabled; and a bad `on:` trigger
+(`validateTriggers`: a `label` on a non-`*.labeled` event, a stage workflow
+that does not react to its label). It warns when a pull-request trigger names
+a workflow that is not PR-scoped, an intent nothing classifies, or one command
+declared by several workflows without guards. (`routes:` is retired, #435
+Phase 6: an overlay that sets it fails `loadConfig`.)
 
 ### Routing and chat metadata
 
-`classification` makes a workflow self-describing to the router: its
-`description` and `examples` are composed into the classifier prompt, and
-its `intent` becomes routable through the router's `workflowByIntent`
-fallback, so registering a workflow can add an intent with no router edit.
-See [Router → Build-intent classifier](/spec/05-router#build-intent-classifier).
+`classification` makes a workflow self-describing to the classifier: its
+`description` and `examples` are composed into the classifier prompt, so
+registering a workflow can add an intent with no router edit.
+
+`on:` (#435 Phase 6) declares what the workflow reacts to: event matchers
+(`{ event, label?, guard? }`), typed commands (`{ command, in?, guard? }`) and
+classified intents (`{ intent, in?, tier?, guard? }`), each optionally
+narrowed by a guard from `lastlight-core/workflows`. Every workflow whose
+matcher fits and whose guard lets it runs; this replaced the operator's
+`routes:` map. See [Router → Triggers](/spec/05-router#triggers-each-workflows-on-435-phase-6).
 
 `chat` is its counterpart for the chat agent: what the bot tells a human to
 type, composed into the chat system prompt from the enabled workflow set.

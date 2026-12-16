@@ -81,38 +81,6 @@ describe("validateWorkflowCatalog — classification (issue #164)", () => {
   });
 });
 
-describe("validateWorkflowCatalog — route targets", () => {
-  it("fails fast when a route targets a missing workflow", () => {
-    expect(() => validateWorkflowCatalog({ github: { issue_opened: "missing-workflow" }, slack: {}, jira: {} } as never)).toThrow(
-      /missing workflow/i,
-    );
-  });
-
-  it("fails fast when a route targets a disabled workflow", () => {
-    configureWorkflowAssets({ disabled: { workflows: ["issue-triage"] } });
-    expect(() => validateWorkflowCatalog({ github: { issue_opened: "issue-triage" }, slack: {}, jira: {} } as never)).toThrow(
-      /disabled workflow/i,
-    );
-  });
-
-  it("rejects an unsafe target", () => {
-    expect(() => validateWorkflowCatalog({ github: { issue_opened: "../x" }, slack: {}, jira: {} } as never)).toThrow(
-      /Unsafe route target/,
-    );
-  });
-
-  it("allows configured internal route handlers", () => {
-    expect(() =>
-      validateWorkflowCatalog({ github: { approval_response: "approval-response" }, slack: { chat: "chat" }, jira: {} } as never),
-    ).not.toThrow();
-  });
-
-  it("accepts a route to a workflow registered beside the built-ins", () => {
-    installCatalog([fixtureWorkflow({ name: "extra" })], { builtIns: true });
-    expect(() => validateWorkflowCatalog({ github: { issue_opened: "extra" }, slack: {}, jira: {} } as never)).not.toThrow();
-  });
-});
-
 describe("validateWorkflowCatalog — cron targets", () => {
   function overlayWithCron(body: string): void {
     const overlay = mkdtempSync(join(tmpdir(), "catalog-cron-"));

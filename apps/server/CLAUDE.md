@@ -152,7 +152,7 @@ src/
     config.ts           Layered config load: config/default.yaml +
                         optional $LASTLIGHT_OVERLAY_DIR/config.yaml + env
                         overrides. Secrets stay env-only. Exposes
-                        getRuntimeConfig / getRoutes / getPublicConfig /
+                        getRuntimeConfig / getPublicConfig /
                         getBotName / resolveGithubAuth /
                         resolveKubernetesConfig, plus the single redaction
                         rule (SENSITIVE_KEY_RE + redactPublic) every
@@ -336,8 +336,8 @@ src/
                         forkable base (workflows/prompts/classifier.md) + one
                         `classification` block per registered workflow
                         definition (src/workflows/catalog.ts). Registering a
-                        workflow adds a routable intent with no router edit —
-                        the router's workflowByIntent fallback routes it.
+                        workflow adds a classifiable intent; the workflow's own
+                        `on:` intent matcher routes it, no router edit.
                         `lastlight fork classifier` forks the base prompt.
                         (issue #164)
     jira/               Jira Cloud connector (#501). client.ts (REST client,
@@ -747,7 +747,7 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   instead of a `.then()` on an in-memory promise. Contract:
   `spec/05-router.md` → "The PR-scoped dispatch gate".
 - **Configuration & deployment overlay** (`src/config/config.ts`, `config/default.yaml`,
-  issue #61) — non-secret config (managed repos, routes, models, variants,
+  issue #61) — non-secret config (managed repos, models, variants,
   approvals, disables, cron participation) is loaded at startup from the packaged
   `config/default.yaml`, then an optional `$LASTLIGHT_OVERLAY_DIR/config.yaml`
   is layered on, then legacy env vars override. **A fourth layer, the target
@@ -759,7 +759,11 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   layer-aware by `src/workflows/loader.ts` (overlay wins by logical name;
   built-ins are the fallback). An overlay `workflows/*.yaml` fails the boot:
   workflows are TypeScript compiled into core (overlay TS workflows are #435
-  Phase 6). Boot also fails (`validateWorkflowCatalog`) when a prompt or
+  Phase 6). An overlay `config.yaml` with a top-level `routes:` fails the boot
+  too (exit 78; #435 Phase 6): which workflow reacts to which event or request
+  is each workflow's own `on:`, and redirecting one means forking it
+  (`lastlight fork <workflow>`) and editing its `on:`. Boot also fails
+  (`validateWorkflowCatalog`) when a prompt or
   skill an enabled workflow declares (its definition's `assets`) resolves
   on no layer or is named in `disabled.prompts` / `disabled.skills`, naming
   the workflow and the asset. The public `config/default.yaml` ships an **empty** `managedRepos`

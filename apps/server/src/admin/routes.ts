@@ -46,7 +46,8 @@ import {
   loadPromptTemplate,
   loadSkillRaw,
 } from "../workflows/loader.js";
-import { findWorkflow, listWorkflows, workflowByIntent } from "../workflows/catalog.js";
+import { findWorkflow, listWorkflows } from "../workflows/catalog.js";
+import { isEventMatcher, matcherEvents } from "lastlight-workflow-engine/durable";
 import { routeEvent, type Route } from "../engine/router.js";
 import { applyPrDispatchGate, prPolicyConfig } from "../engine/pr-dispatch.js";
 import { resolvePrState, prTriggerId } from "../engine/pr-state.js";
@@ -59,7 +60,10 @@ import type { EventEnvelope, EventType } from "../connectors/types.js";
 import {
   getWorkflowTriggers,
   getWorkflowTriggerKinds,
+  issueTriggerWorkflows,
+  prBuildWorkflow,
   resolveIntentHandler,
+  CONTROL_INTENT_HANDLERS,
 } from "../workflows/triggers.js";
 import {
   getManagedRepos,
@@ -111,7 +115,7 @@ const MAX_REPO_SCOPE = 200;
 const MAX_BOARD_REPOS = 20;
 
 /**
- * The ONLY route keys a board dispatch may resolve a workflow through.
+ * The ONLY workflows a board dispatch may resolve to.
  *
  * The board posts an issue number, not a workflow name. That is the whole
  * point: a free-form workflow name accepted from a browser would turn one card
@@ -120,15 +124,16 @@ const MAX_BOARD_REPOS = 20;
  * deliberately, as `POST /api/run` for operators who want it.
  *
  * So the workflow is resolved from operator config — the stage's own
- * `workflow` (`stageWorkflow`) — and then CHECKED to be one the operator
- * already points an issue trigger at: one of these three keys' values, or a
- * configured stage's workflow. `autonomy.stages` is operator-only config, so a
- * stage's workflow is as much the operator's decision as a route is; leaving it
- * out refused every stage that names its own workflow (issue #452). An operator
- * who never configured the workflow at all still gets a refusal rather than a
- * dispatch.
+ * `workflow` (`stageWorkflow`) — and then CHECKED to be one an issue trigger
+ * already reaches: a workflow whose `on:` reacts to {@link ISSUE_TRIGGERS}
+ * (`issueTriggerWorkflows`, #435 Phase 6; the `routes.github` keys it once read
+ * are retired), or a configured stage's workflow. `autonomy.stages` is
+ * operator-only config, so a stage's workflow is as much the operator's
+ * decision as a workflow's own triggers are; leaving it out refused every
+ * stage that names its own workflow (issue #452). A workflow nothing points an
+ * issue at still gets a refusal rather than a dispatch.
  */
-const ISSUE_DISPATCH_ROUTE_KEYS = ["issue_opened", "issue_labeled", "issue_build"] as const;
+const ISSUE_TRIGGERS = "issue.opened, issue.labeled, or a build request on an issue";
 
 /** The four label slots a stage declares, in pipeline order. */
 type StageSlot = "enter" | "running" | "on_success" | "on_failure";
@@ -171,8 +176,8 @@ function stageSlotForLabel(
 }
 
 /**
- * Is `workflow` one the operator's own route map already points an issue
- * trigger at? See {@link ISSUE_DISPATCH_ROUTE_KEYS} for why that check exists.
+ * Is `workflow` one an issue trigger already reaches? See
+ * {@link ISSUE_TRIGGERS} for why that check exists.
  *
  * Shared by BOTH board surfaces — the dispatch button and the drag — because
  * two copies of this check are two things free to drift, and the one that
@@ -180,14 +185,13 @@ function stageSlotForLabel(
  */
 function isIssueRoutableWorkflow(workflow: string): boolean {
   const routable = new Set([
-    ...ISSUE_DISPATCH_ROUTE_KEYS.map((key) => getRoutes().github?.[key]).filter(Boolean),
+    ...issueTriggerWorkflows(),
     ...Object.values(getAutonomyConfig().stages).map(stageWorkflow),
   ]);
   return routable.has(workflow);
 }
 import {
   getRuntimeConfig,
-  getRoutes,
   getBotName,
   resolveKubernetesConfig,
   // The redaction rule for every surface that echoes YAML back to the
@@ -1143,10 +1147,9 @@ export function createAdminRoutes(
 
   // ── Event Router Playground ────────────────────────────────────────────────
   // Static graph description: inputs → event types → router → handlers. Built
-  // from the same sources the router uses (getRoutes + the workflow catalog) so the
-  // taxonomy isn't duplicated in the frontend.
+  // from the same source the router uses (each workflow's `on:` triggers, #435
+  // Phase 6) so the taxonomy isn't duplicated in the frontend.
   app.get("/route-graph", (c) => {
-    const routes = getRoutes();
     const defs = listWorkflows();
 
     const inputs = [
@@ -1173,7 +1176,7 @@ export function createAdminRoutes(
     }
 
     // Classifier intent → handler fan-out edges: each workflow's claimed intent,
-    // then any remaining slack-route intents (reserved controls, question, …).
+    // then the reserved control intents the router hands to in-process handlers.
     const intentEdges: { intent: string; to: string }[] = [];
     const seenIntent = new Set<string>();
     for (const def of defs) {
@@ -1182,23 +1185,28 @@ export function createAdminRoutes(
       seenIntent.add(intent);
       intentEdges.push({ intent, to: resolveIntentHandler(intent) });
     }
-    for (const [key, to] of Object.entries(routes.slack)) {
-      const intent = key.replace(/_/g, "-");
+    for (const [intent, to] of Object.entries(CONTROL_INTENT_HANDLERS)) {
       if (seenIntent.has(intent)) continue;
       seenIntent.add(intent);
       intentEdges.push({ intent, to });
     }
 
-    // Deterministic event-type → handler edges, straight from the github routes.
-    const gh = routes.github;
-    const deterministicEdges = [
-      { from: "issue.opened", to: gh.issue_opened, via: "issue_opened" },
-      { from: "issue.reopened", to: gh.issue_reopened, via: "issue_reopened" },
-      { from: "pr.opened", to: gh.pr_opened, via: "pr_opened" },
-      { from: "pr.synchronize", to: gh.pr_synchronize, via: "pr_synchronize" },
-      { from: "pr.reopened", to: gh.pr_reopened, via: "pr_reopened" },
-      { from: "pr.checks_passed", to: workflowByIntent("dependabot-pr-merge")?.name, via: "checks_passed" },
-    ].filter((e): e is { from: string; to: string; via: string } => Boolean(e.to));
+    // Event-type → handler edges, from each workflow's event matchers (every
+    // matching workflow runs; a guard may still skip one). `via` names the event.
+    const playgroundTypes = new Set(PLAYGROUND_EVENT_TYPES.map((e) => e.type as string));
+    const deterministicEdges: { from: string; to: string; via: string }[] = [];
+    const seenEdge = new Set<string>();
+    for (const def of defs) {
+      for (const m of def.on ?? []) {
+        if (!isEventMatcher(m)) continue;
+        for (const from of matcherEvents(m)) {
+          const key = `${from}→${def.name}`;
+          if (!playgroundTypes.has(from) || seenEdge.has(key)) continue;
+          seenEdge.add(key);
+          deterministicEdges.push({ from, to: def.name, via: from.replace(/\./g, "_") });
+        }
+      }
+    }
 
     // Ensure every edge target has a handler node (a route may point at a
     // workflow not in the def list, e.g. a bare fallback name).
@@ -3649,9 +3657,10 @@ export function createAdminRoutes(
     // its history off, so the retry lands on the workflow that actually got
     // stuck (`dependabot-ci-fix` for a dependency PR, `pr-fix` otherwise)
     // without a second GitHub read to re-derive what the router already decided
-    // once. A PR we have never fixed falls back to the configured `pr_fix` route.
+    // once. A PR we have never fixed falls back to the workflow a PR's `build`
+    // request reaches (`prBuildWorkflow`, read off `on:`).
     const prior = await db.runs.latestForTrigger([...prFixShapedWorkflows()], prTriggerId(repo, prNumber));
-    const workflowName = prior?.workflowName ?? getRoutes().github?.pr_fix ?? "pr-fix";
+    const workflowName = prior?.workflowName ?? prBuildWorkflow();
 
     const state = await resolvePrState(owner, name, prNumber, {
       github,
@@ -3837,14 +3846,14 @@ export function createAdminRoutes(
     }
     const workflow = stageWorkflow(stage);
 
-    // THE ALLOW-LIST. See `ISSUE_DISPATCH_ROUTE_KEYS` — the workflow has to be
-    // one the operator's own route map already points an issue trigger at.
+    // THE ALLOW-LIST. See `ISSUE_TRIGGERS` — the workflow has to be one an
+    // issue trigger already reaches.
     if (!isIssueRoutableWorkflow(workflow)) {
       return c.json(
         {
           error:
-            `workflow \`${workflow}\` is not reachable from an issue route ` +
-            `(${ISSUE_DISPATCH_ROUTE_KEYS.join(", ")}), so the board may not dispatch it`,
+            `workflow \`${workflow}\` is not reachable from an issue trigger ` +
+            `(${ISSUE_TRIGGERS}), so the board may not dispatch it`,
         },
         400,
       );
@@ -4258,7 +4267,7 @@ export function createAdminRoutes(
       if (!isIssueRoutableWorkflow(stageWorkflow(matchedStage))) {
         return (
           `unroutable-workflow: \`${stageWorkflow(matchedStage)}\` is not reachable from an ` +
-          `issue route (${ISSUE_DISPATCH_ROUTE_KEYS.join(", ")})`
+          `issue trigger (${ISSUE_TRIGGERS})`
         );
       }
       return undefined;

@@ -27,25 +27,43 @@ describe("loadConfig overlay", () => {
     resetRuntimeConfigForTests();
   });
 
-  it("loads managed repos, routes, and public defaults from config/default.yaml", () => {
+  it("loads managed repos and public defaults from config/default.yaml", () => {
     const cfg = loadConfig();
     // Public default ships with no managed repos — the real list comes from the overlay.
     expect(cfg.managedRepos).toEqual([]);
-    expect(cfg.routes.github.issue_opened).toBe("issue-triage");
+    expect(cfg).not.toHaveProperty("routes");
     expect(getPublicConfig().merged).not.toHaveProperty("githubApp");
   });
 
   it("merges overlay config and lets env override model", () => {
     const overlay = tmp();
-    writeFileSync(join(overlay, "config.yaml"), `managedRepos:\n  - acme/repo\nroutes:\n  github:\n    issue_opened: custom-triage\nmodels:\n  architect: openai/custom\n`);
+    writeFileSync(join(overlay, "config.yaml"), `managedRepos:\n  - acme/repo\nmodels:\n  architect: openai/custom\n`);
     vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlay);
     vi.stubEnv("LASTLIGHT_MODEL", "openai/env-default");
     const cfg = loadConfig();
     expect(cfg.overlayDir).toBe(overlay);
     expect(cfg.managedRepos).toEqual(["acme/repo"]);
-    expect(cfg.routes.github.issue_opened).toBe("custom-triage");
     expect(cfg.models.default).toBe("openai/env-default");
     expect(cfg.models.architect).toBe("openai/custom");
+  });
+
+  it("refuses an overlay that still sets routes: (#435 Phase 6), naming the file and the way forward", () => {
+    const overlay = tmp();
+    writeFileSync(join(overlay, "config.yaml"), `routes:\n  github:\n    issue_opened: custom-triage\n`);
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlay);
+    expect(() => loadConfig()).toThrow(
+      "config.yaml: `routes:` is no longer supported (#435 Phase 6). Each workflow declares the events and requests " +
+        "it reacts to in its own `on:` triggers. To send an event to a different workflow, fork the workflow that " +
+        "should handle it (`lastlight fork <workflow>`) and edit its `on:`. " +
+        `Remove \`routes:\` from ${join(overlay, "config.yaml")}.`,
+    );
+  });
+
+  it("refuses even an empty routes: block", () => {
+    const overlay = tmp();
+    writeFileSync(join(overlay, "config.yaml"), `routes: {}\n`);
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlay);
+    expect(() => loadConfig()).toThrow(/`routes:` is no longer supported/);
   });
 
   it("throws when LASTLIGHT_OVERLAY_DIR is missing", () => {

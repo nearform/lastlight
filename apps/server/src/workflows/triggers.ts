@@ -1,20 +1,76 @@
 import { getCrons } from "./loader.js";
 import { listWorkflows, workflowByIntent } from "./catalog.js";
-import { getRoutes, getBotName } from "../config/config.js";
+import { getBotName } from "../config/config.js";
+import {
+  isCommandMatcher,
+  isEventMatcher,
+  isIntentMatcher,
+  matcherEvents,
+  matcherIntents,
+  type RequestSurface,
+  type TriggerEventType,
+  type WorkflowDefinition,
+} from "lastlight-workflow-engine/durable";
+import { candidates, DEFAULT_COMMAND_SURFACES, DEFAULT_INTENT_SURFACES, namesIntent } from "./triggers/match.js";
 
 /**
- * Resolve a classifier intent to the handler the router would pick, using the
- * same `routes` map the router consults (slack keys use `_`, intents use `-`),
- * falling back to the workflow that claims the intent, then the intent itself.
- *
- * Lives here rather than in `admin/routes.ts` (its original home) because the
- * trigger table below needs the same mapping — a second copy of this three-way
- * fallback is exactly the kind of drift this module is being cleaned of.
+ * The in-process handlers the router dispatches a reserved control intent to
+ * (`src/engine/router.ts`). They are not workflows, so nothing declares them.
+ */
+export const CONTROL_INTENT_HANDLERS: Readonly<Record<string, string>> = {
+  reset: "chat-reset",
+  status: "status-report",
+  approve: "approval-response",
+  reject: "approval-response",
+  chat: "chat",
+};
+
+/**
+ * The handler a classified intent reaches from Slack: the first workflow whose
+ * `on:` names the intent there, else the workflow that claims it, else the
+ * control handler, else the intent itself (#435 Phase 6: from `on:`, no longer
+ * from a `routes.slack` map).
  */
 export function resolveIntentHandler(intent: string): string {
-  const routes = getRoutes();
-  const key = intent.replace(/-/g, "_");
-  return routes.slack[intent] ?? routes.slack[key] ?? workflowByIntent(intent)?.name ?? intent;
+  const defs = listWorkflows();
+  const named = candidates(defs, { kind: "intent", intent, surface: "slack" }).find(
+    (c) => isIntentMatcher(c.matcher) && namesIntent(c.matcher, intent),
+  );
+  return named?.workflow.name ?? workflowByIntent(intent)?.name ?? CONTROL_INTENT_HANDLERS[intent] ?? intent;
+}
+
+/**
+ * The workflows an issue trigger reaches: an `issue.opened` or `issue.labeled`
+ * event matcher, or the `build` request on an issue. The board may dispatch
+ * only these (or a configured stage's own workflow) — see `admin/routes.ts`.
+ */
+export function issueTriggerWorkflows(defs: readonly WorkflowDefinition[] = listWorkflows()): Set<string> {
+  const names = new Set<string>();
+  for (const type of ["issue.opened", "issue.labeled"] as const) {
+    for (const c of candidates(defs, { kind: "event", type })) names.add(c.workflow.name);
+    // A label-specific matcher reacts to its own label only.
+    for (const d of defs) {
+      for (const m of d.on ?? []) {
+        if (isEventMatcher(m) && m.label !== undefined && matcherEvents(m).includes(type)) names.add(d.name);
+      }
+    }
+  }
+  for (const c of candidates(defs, { kind: "intent", intent: "build", surface: "issue" })) {
+    if (isIntentMatcher(c.matcher) && namesIntent(c.matcher, "build")) names.add(c.workflow.name);
+  }
+  return names;
+}
+
+/**
+ * The workflow a PR's `build` request reaches (`@bot build` on a PR, today
+ * `pr-fix`): what "fix this PR" means when nothing has fixed it yet. Read off
+ * `on:`, as the router reads it; `pr-fix` when nothing declares it.
+ */
+export function prBuildWorkflow(defs: readonly WorkflowDefinition[] = listWorkflows()): string {
+  const named = candidates(defs, { kind: "intent", intent: "build", surface: "pr" }).find(
+    (c) => isIntentMatcher(c.matcher) && namesIntent(c.matcher, "build"),
+  );
+  return named?.workflow.name ?? "pr-fix";
 }
 
 export type TriggerInfo =
@@ -24,63 +80,94 @@ export type TriggerInfo =
   | { kind: "mention"; description: string }
   | { kind: "internal"; description: string };
 
-function add(map: Map<string, TriggerInfo[]>, name: string | undefined, info: TriggerInfo): void {
-  if (!name) return;
-  map.set(name, [...(map.get(name) || []), info]);
+const EVENT_DESCRIPTIONS: Record<TriggerEventType, string> = {
+  "issue.opened": "An issue is opened",
+  "issue.reopened": "An issue is reopened",
+  "issue.labeled": "An issue is labeled",
+  "pr.opened": "A PR is opened",
+  "pr.synchronize": "A PR is updated",
+  "pr.reopened": "A PR is reopened",
+  "pr.labeled": "A PR is labeled",
+  "pr.review_requested": "A review is requested from the bot",
+  "pr.checks_failed": "A PR's checks failed",
+  "pr.checks_passed": "A PR's checks passed",
+  "pr.checks_settled": "A PR's checks settled",
+  "comment.created": "A comment is posted",
+  "ticket.labeled": "A Jira ticket is labeled",
+};
+
+/** What follows a command verb, for the trigger table. */
+const COMMAND_ARGS: Readonly<Record<string, string>> = {
+  verify: " <claim>",
+  "qa-test": " <target>",
+  demo: " <notes>",
+  retry: " [reason]",
+};
+
+function surfaceText(surfaces: readonly RequestSurface[]): string {
+  const gh = surfaces.filter((s) => s === "issue" || s === "pr").map((s) => (s === "pr" ? "PR" : "issue"));
+  if (!gh.length) return "";
+  return `${gh[0] === "issue" ? "an" : "a"} ${gh.join(" / ")} comment`;
 }
 
-function routeTriggers(): Map<string, TriggerInfo[]> {
-  const routes = getRoutes();
-  const bot = `@${getBotName()}`;
-  const map = new Map<string, TriggerInfo[]>();
-  add(map, routes.github.issue_opened, { kind: "github", event: "issue.opened", description: "An issue is opened" });
-  add(map, routes.github.issue_reopened, { kind: "github", event: "issue.reopened", description: "An issue is reopened" });
-  add(map, routes.github.pr_opened, { kind: "github", event: "pr.opened", description: "A PR is opened" });
-  add(map, routes.github.pr_synchronize, { kind: "github", event: "pr.synchronize", description: "A PR is updated" });
-  add(map, routes.github.pr_reopened, { kind: "github", event: "pr.reopened", description: "A PR is reopened" });
-  add(map, routes.github.pr_fix, { kind: "mention", description: `\`${bot} build …\` on a PR comment (maintainers only)` });
-  add(map, routes.github.pr_comment, { kind: "mention", description: `\`${bot} <message>\` on a PR comment / review` });
-  add(map, routes.github.issue_build, { kind: "mention", description: `\`${bot} build …\` on an issue comment (maintainers only)` });
-  add(map, routes.github.issue_explore, { kind: "mention", description: `\`${bot} explore …\` on an issue comment` });
-  add(map, routes.github.issue_comment, { kind: "mention", description: `\`${bot} <message>\` on an issue comment` });
-  add(map, routes.github.security_feedback, { kind: "internal", description: "Chained from `security-review` when issues are found" });
-  // The three structured `@bot <verb>` commands the router matches before it
-  // ever reaches the classifier (maintainer-gated, like security-review).
-  add(map, routes.github.security_review, { kind: "mention", description: `\`${bot} security-review\` on an issue / PR comment (maintainers only)` });
-  add(map, routes.github.verify, { kind: "mention", description: `\`${bot} verify <claim>\` on an issue / PR comment (maintainers only)` });
-  add(map, routes.github.qa_test, { kind: "mention", description: `\`${bot} qa-test <target>\` on an issue / PR comment (maintainers only)` });
-  add(map, routes.github.demo, { kind: "mention", description: `\`${bot} demo <notes>\` on an issue / PR comment (maintainers only)` });
+/** `, if <guard>` when the matcher is guarded: the row does not always run. */
+function guardText(m: { guard?: { guardName: string } }): string {
+  return m.guard ? ` (if ${m.guard.guardName})` : "";
+}
 
-  // Slack triggers are DERIVED from each workflow's own `chat:` block — the same
-  // source the chat agent advertises from (see engine/chat/chat-prompt.ts) —
-  // rather than a hand-kept list. The list here used to name five workflows
-  // while the router routed nine, so the dashboard showed no Slack trigger for
-  // verify / qa-test / demo / answer.
-  //
-  // Gate on the CLASSIFICATION intent, not the chat trigger: the intent is what
-  // the Slack switch dispatches on, so a `chat:` entry without one (repo-health,
-  // which is cron-only) correctly contributes nothing here. The trigger phrase is
-  // only the description, and falls back to the summary for a workflow with no
-  // fixed phrase to type — `answer` is reached by asking a research question, not
-  // by typing a command.
-  for (const def of listWorkflows()) {
-    const intent = def.classification?.intent;
-    if (!intent || !def.chat) continue;
-    const { trigger, summary } = def.chat;
-    add(map, resolveIntentHandler(intent), {
-      kind: "slack",
-      command: intent,
-      description: trigger ? `Slack: \`${trigger}\`` : `Slack: ${summary}`,
-    });
+/** One workflow's rows, read off its `on:` (and its `chat:` block for Slack). */
+function onTriggers(def: WorkflowDefinition, bot: string): TriggerInfo[] {
+  const out: TriggerInfo[] = [];
+  for (const m of def.on ?? []) {
+    if (isEventMatcher(m)) {
+      for (const event of matcherEvents(m)) {
+        const base = EVENT_DESCRIPTIONS[event];
+        out.push({ kind: "github", event, description: `${m.label ? `${base} \`${m.label}\`` : base}${guardText(m)}` });
+      }
+    } else if (isCommandMatcher(m)) {
+      const where = surfaceText(m.in ?? DEFAULT_COMMAND_SURFACES);
+      out.push({
+        kind: "mention",
+        description: `\`${bot} ${m.command}${COMMAND_ARGS[m.command] ?? ""}\` on ${where} (maintainers only)${guardText(m)}`,
+      });
+    } else if (isIntentMatcher(m)) {
+      const surfaces = m.in ?? DEFAULT_INTENT_SURFACES;
+      const where = surfaceText(surfaces);
+      for (const intent of matcherIntents(m)) {
+        if (where) {
+          const ask = intent === "*" ? "<message>" : `${intent} …`;
+          out.push({ kind: "mention", description: `\`${bot} ${ask}\` on ${where}${guardText(m)}` });
+        }
+        if (surfaces.includes("jira")) {
+          out.push({ kind: "mention", description: `A Jira mention (${intent === "*" ? "any request" : intent})${guardText(m)}` });
+        }
+        // Slack rows from the workflow's own `chat:` block — the same source the
+        // chat agent advertises from (`engine/chat/chat-prompt.ts`) — falling
+        // back to its summary when it has no phrase to type.
+        if (surfaces.includes("slack") && intent !== "*") {
+          const trigger = def.chat?.trigger;
+          const summary = def.chat?.summary ?? def.classification?.description ?? intent;
+          out.push({ kind: "slack", command: intent, description: trigger ? `Slack: \`${trigger}\`` : `Slack: ${summary}` });
+        }
+      }
+    }
   }
-  return map;
+  // One row per distinct line (a workflow may name an event in two matchers).
+  const seen = new Set<string>();
+  return out.filter((t) => {
+    const key = JSON.stringify(t);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export function getWorkflowTriggers(workflowName: string): TriggerInfo[] {
   const cronTriggers: TriggerInfo[] = getCrons()
     .filter((c) => c.workflow === workflowName)
     .map((c) => ({ kind: "cron" as const, name: c.name, schedule: c.schedule }));
-  return [...cronTriggers, ...(routeTriggers().get(workflowName) ?? [])];
+  const def = listWorkflows().find((d) => d.name === workflowName);
+  return [...cronTriggers, ...(def ? onTriggers(def, `@${getBotName()}`) : [])];
 }
 
 export function getWorkflowTriggerKinds(workflowName: string): TriggerInfo["kind"][] {

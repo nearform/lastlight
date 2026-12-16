@@ -1833,8 +1833,8 @@ describe('routeEvent — issue.labeled (the autonomy pipeline)', () => {
   });
 
   it("dispatches each stage's own workflow over the issue_labeled route (#452)", async () => {
-    // The packaged `routes.github.issue_labeled: build` used to win over every
-    // stage, so a second stage's entry label still dispatched `build`. Now the
+    // The packaged `routes.github.issue_labeled: build` (retired) used to win
+    // over every stage, so a second stage's entry label still dispatched `build`. Now the
     // stage's workflow is the only one whose `autonomyStage` guard runs.
     setRuntimeConfig({
       managedRepos: ['cliftonc/drizzle-cube'],

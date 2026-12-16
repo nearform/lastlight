@@ -22,7 +22,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	<h2>Config files &amp; overlay</h2>
 
 	<p>
-		Non-secret config — managed repos, routes, models, variants, approvals, and
+		Non-secret config — managed repos, models, variants, approvals, and
 		<code>disabled.*</code> — lives in YAML. The public <code>config/default.yaml</code>
 		ships safe defaults (and an <strong>empty</strong> <code>managedRepos</code> list).
 		Your deployment overrides go in an overlay selected by
@@ -51,9 +51,13 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	</table>
 
 	<p>
-		Merge rules: maps (<code>models</code>, <code>variants</code>, <code>routes</code>,
+		Merge rules: maps (<code>models</code>, <code>variants</code>,
 		<code>approval</code>) deep-merge over the defaults; arrays (<code>managedRepos</code>,
-		<code>disabled.*</code>) replace; environment variables override both. Secrets
+		<code>disabled.*</code>) replace; environment variables override both. Which
+		workflow reacts to which event is not config: each workflow declares it in its own
+		<code>on:</code> triggers, and an overlay that still sets <code>routes:</code> fails
+		the boot (fork the workflow with <code>lastlight fork &lt;workflow&gt;</code> and
+		edit its <code>on:</code> instead). Secrets
 		(GitHub App key, provider API keys, Slack tokens, admin secret) stay env-only and
 		never appear in the dashboard <strong>Config</strong> tab, which shows the
 		Default / Overlay / Merged non-secret config.
