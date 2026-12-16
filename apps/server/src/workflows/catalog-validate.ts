@@ -12,8 +12,10 @@
 import { intentToken, RESERVED_CONTROL_INTENTS, type LoggerPort, noopLogger } from "lastlight-workflow-engine";
 import type { RouteConfig } from "../config/config.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
-import { getCrons, getDisabledAssets, resolvePromptPath } from "./loader.js";
+import { BUILT_IN_WORKFLOW_ASSETS } from "lastlight-shared";
+import { getCrons, getDisabledAssets, resolvePromptPath, resolveSkillPaths } from "./loader.js";
 import { listWorkflows } from "./catalog.js";
+import { builtInDurableWorkflows } from "./durable/workflows/index.js";
 
 /**
  * Route targets that are IN-PROCESS handlers, not workflows — allowed even
@@ -188,11 +190,49 @@ function validateCronTargets(names: ReadonlySet<string>): void {
   }
 }
 
+/**
+ * Every prompt and skill an enabled built-in workflow uses resolves through
+ * the asset layers and is not disabled — otherwise a `disabled.prompts` /
+ * `disabled.skills` entry or a broken overlay boots fine and the run fails
+ * mid-way, when the step's asset resolver throws. The YAML dialect got this
+ * from walking each phase; a TS port's assets are not data, so the list is
+ * `BUILT_IN_WORKFLOW_ASSETS`, the manifest core's
+ * `workflow-assets-manifest.test.ts` pins against the port sources.
+ *
+ * A registered definition that is not the built-in object itself (a test
+ * fixture registered through `startServer({ durableWorkflows })`, including
+ * one that replaces a built-in of the same name) has no manifest entry that
+ * describes it, so it is skipped rather than failed.
+ */
+function validateWorkflowAssets(defs: readonly WorkflowDefinition[]): void {
+  const builtIns = new Set<WorkflowDefinition>(builtInDurableWorkflows);
+  for (const def of defs) {
+    if (!builtIns.has(def)) continue;
+    const refs = Object.hasOwn(BUILT_IN_WORKFLOW_ASSETS, def.name) ? BUILT_IN_WORKFLOW_ASSETS[def.name] : undefined;
+    if (!refs) continue;
+    for (const prompt of refs.prompts) {
+      try {
+        resolvePromptPath(prompt);
+      } catch (err: unknown) {
+        throw new Error(`Workflow "${def.name}" prompt "${prompt}": ${(err as Error).message}`);
+      }
+    }
+    for (const skill of refs.skills) {
+      try {
+        resolveSkillPaths([skill]);
+      } catch (err: unknown) {
+        throw new Error(`Workflow "${def.name}" skill "${skill}": ${(err as Error).message}`);
+      }
+    }
+  }
+}
+
 export function validateWorkflowCatalog(routes?: RouteConfig, log: LoggerPort = noopLogger): void {
   const defs = listWorkflows();
   const names = new Set(defs.map((d) => d.name));
   validateClassification(defs);
   validatePolicy(defs);
+  validateWorkflowAssets(defs);
   validateCronTargets(names);
   if (!routes) return;
   validateRouteTargets(routes, names);

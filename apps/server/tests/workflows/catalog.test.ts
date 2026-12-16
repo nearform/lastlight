@@ -152,3 +152,43 @@ describe("validateWorkflowCatalog — cron targets", () => {
     expect(() => validateWorkflowCatalog()).not.toThrow();
   });
 });
+
+describe("validateWorkflowCatalog — each workflow's prompts and skills", () => {
+  it("passes for the built-ins on the packaged assets", () => {
+    configureWorkflowAssets({ builtInRoot: process.cwd() });
+    expect(() => validateWorkflowCatalog()).not.toThrow();
+  });
+
+  it("fails boot when disabled.prompts names a prompt a registered workflow uses", () => {
+    configureWorkflowAssets({ builtInRoot: process.cwd(), disabled: { prompts: ["prompts/architect.md"] } });
+    expect(() => validateWorkflowCatalog()).toThrow(/Workflow "build" prompt "prompts\/architect\.md": .*disabled/);
+  });
+
+  it("fails boot when disabled.skills names a skill a registered workflow uses", () => {
+    configureWorkflowAssets({ builtInRoot: process.cwd(), disabled: { skills: ["issue-triage"] } });
+    expect(() => validateWorkflowCatalog()).toThrow(/Workflow "issue-triage" skill "issue-triage": .*disabled/);
+  });
+
+  it("fails boot when a prompt a registered workflow uses resolves on no layer", () => {
+    const empty = mkdtempSync(join(tmpdir(), "catalog-no-prompts-"));
+    mkdirSync(join(empty, "workflows", "prompts"), { recursive: true });
+    writeFileSync(join(empty, "workflows", "prompts", "classifier.md"), "classify\n");
+    configureWorkflowAssets({ builtInRoot: empty });
+    installCatalog(builtInDurableWorkflows.filter((d) => d.name === "answer"));
+    expect(() => validateWorkflowCatalog()).toThrow(/Workflow "answer" prompt "prompts\/answer\.md"/);
+  });
+
+  it("does not count the assets of a disabled workflow", () => {
+    configureWorkflowAssets({
+      builtInRoot: process.cwd(),
+      disabled: { workflows: ["issue-triage"], skills: ["issue-triage"] },
+    });
+    expect(() => validateWorkflowCatalog()).not.toThrow();
+  });
+
+  it("skips a registered workflow with no manifest entry (a test fixture)", () => {
+    configureWorkflowAssets({ builtInRoot: process.cwd() });
+    installCatalog([fixtureWorkflow({ name: "fixture-only" })], { builtIns: true });
+    expect(() => validateWorkflowCatalog()).not.toThrow();
+  });
+});

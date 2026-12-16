@@ -747,7 +747,10 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   layer-aware by `src/workflows/loader.ts` (overlay wins by logical name;
   built-ins are the fallback). An overlay `workflows/*.yaml` fails the boot:
   workflows are TypeScript compiled into core (overlay TS workflows are #435
-  Phase 6). The public `config/default.yaml` ships an **empty** `managedRepos`
+  Phase 6). Boot also fails (`validateWorkflowCatalog`) when a prompt or
+  skill an enabled built-in workflow uses (its `BUILT_IN_WORKFLOW_ASSETS`
+  entry) resolves on no layer or is named in `disabled.prompts` /
+  `disabled.skills`, naming the workflow and the asset. The public `config/default.yaml` ships an **empty** `managedRepos`
   list and no private values; `src/managed-repos.ts` reads the effective list
   via `getManagedRepos()` (runtime config, not a baked constant). **Effective
   managed-repo list:** the approved list wins and restricts to exactly those

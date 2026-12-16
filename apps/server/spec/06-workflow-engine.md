@@ -146,7 +146,13 @@ no head-ref pinning (issues #256, #368).
 boot and refuses: `prFixShaped` without `prScoped` (the fix handler reads
 the head branch and CI evidence off a snapshot only the PR gate resolves);
 `per-target-recreate` with no pre-populate source; duplicate, reserved or
-token-colliding classifier intents; and a route target that is neither an
+token-colliding classifier intents; a prompt or skill an enabled built-in
+workflow uses (its `BUILT_IN_WORKFLOW_ASSETS` entry in `lastlight-shared`,
+pinned against the port sources by `workflow-assets-manifest.test.ts`) that
+resolves on no asset layer or is named in `disabled.prompts` /
+`disabled.skills` (a workflow in `disabled.workflows` does not count, and a
+registered definition that is not a built-in is skipped); a cron whose
+`workflow:` is missing or disabled; and a route target that is neither an
 in-process handler nor an enabled workflow. It warns when a
 `routes.github.pr_*` target is not PR-scoped.
 

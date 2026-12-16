@@ -580,8 +580,9 @@ export function loadAgentContext(): string {
  * an overlay's `workflows/` (`refuseWorkflowYaml`).
  *
  * Classification, workflow policy, route targets and each cron's target
- * workflow are checked by core's `validateWorkflowCatalog` against the
- * registered durable definitions (#435 Phase 3); the parameters are kept for
+ * workflow, and each built-in's prompts and skills (resolvable, not disabled)
+ * are checked by core's `validateWorkflowCatalog` against the registered
+ * durable definitions (#435 Phase 3); the parameters are kept for
  * the caller's signature.
  */
 export function validateAssets(_routes?: RouteConfig, _log: LoggerPort = noopLogger): void {
