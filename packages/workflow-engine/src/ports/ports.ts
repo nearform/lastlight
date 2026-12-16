@@ -216,11 +216,12 @@ export interface RunStore {
   getRun(id: string): Promise<WorkflowRunView | null>;
   appendPhase(id: string, phase: string, entry: PhaseHistoryEntry): Promise<void>;
   /**
-   * Flip the run terminal. A no-op on a `cancelled` run (a cancel is final —
-   * the scheduler's cancel check depends on it surviving the killed phase's
-   * failure) and for `succeeded` on a `paused` one.
+   * Flip the run terminal; returns whether it flipped. A no-op on a run that
+   * already finished (`succeeded` / `failed` / `cancelled`: a finish happens
+   * once, so two callers seeing one run end post its closing messages once)
+   * and for `succeeded` on a `paused` one.
    */
-  finishRun(id: string, status: "succeeded" | "failed" | "cancelled", opts?: FinishOpts): Promise<void>;
+  finishRun(id: string, status: "succeeded" | "failed" | "cancelled", opts?: FinishOpts): Promise<boolean>;
   mergeScratch(id: string, patch: Record<string, unknown>): Promise<void>;
   pauseForApproval(runId: string, approval: NewApproval, marker: PhaseMarker, scratchPatch?: Record<string, unknown>): Promise<void>;
 }

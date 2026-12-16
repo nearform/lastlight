@@ -703,6 +703,27 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect(last.success).toBe(true);
       });
 
+      it("finishes a run once: a second finish writes no second marker and fires no observer", async () => {
+        // Two callers can see one engine run end (the bridge's settle and its
+        // reconciler sweep). The second used to flip the row again, append a
+        // second `complete` and post the run's closing messages twice.
+        const runId = await makeRun();
+        const observed: string[] = [];
+        db.runs.addTerminalObserver((run, status) => void (run.id === runId && observed.push(status)));
+        const marker = { terminalMarker: { phase: "complete", summary: "PR #1" } };
+
+        expect(await db.runs.finishRun(runId, "succeeded", marker)).toBe(true);
+        expect(await db.runs.finishRun(runId, "succeeded", marker)).toBe(false);
+        expect(await db.runs.finishRun(runId, "failed", { error: "late" })).toBe(false);
+        expect(await db.runs.finishRun(runId, "cancelled")).toBe(false);
+
+        const run = await db.runs.getRun(runId);
+        expect(run!.status).toBe("succeeded");
+        expect(run!.context?.error).toBeUndefined();
+        expect(run!.phaseHistory.map((p) => p.phase)).toEqual(["complete"]);
+        expect(observed).toEqual(["succeeded"]);
+      });
+
       it("plain finish (no marker) flips status without touching phase history", async () => {
         const runId = await makeRun();
         await db.runs.finishRun(runId, "failed", { error: "boom" });

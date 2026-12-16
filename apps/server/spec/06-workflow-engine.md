@@ -585,8 +585,12 @@ terminal observer then cancels the engine run. A step this process is
 executing aborts at once with `StepCancelledError`; one executing on another
 worker aborts when that worker's cancel watcher sees it (`cancelPollMs`,
 5 s by default). A cancelled step is never retried and the run ends
-`cancelled`, not `failed`. `finishRun` refuses to move a `cancelled` row, so
-a killed step's failure cannot overwrite it.
+`cancelled`, not `failed`. `finishRun` refuses to move a row that already
+finished (`cancelled` included), so a killed step's failure cannot overwrite
+it, and a run finishes once: the bridge's post-execution settle and its
+reconciler sweep can both see one engine run end, and only the caller whose
+compare-and-set flip lands writes the terminal marker and posts the closing
+messages.
 
 ## Versioning, the graph gate and retired versions
 

@@ -468,6 +468,29 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
       expect(await status("wr-8")).toBe("succeeded");
     });
 
+    it("finishes a run once when the reconciler and the execution's settle both see its engine run end", async () => {
+      // The settle after an execution re-reads the engine snapshot for up to
+      // ~2 s; the reconciler sweep reads it too. Whichever finishes the row
+      // second must not finish it again: once meant a second terminal
+      // marker, a second completion ping and a second chat closing line.
+      const finishes: string[] = [];
+      const terminal: string[] = [];
+      bridge.onFinish = async (run, s) => void finishes.push(`${run.id}:${s}`);
+      db.runs.addTerminalObserver((run, s) => void (run.id === "wr-21" && terminal.push(s)));
+      await enqueue("wr-21");
+      await drive(async () => !!(await pendingApproval("wr-21")) && (await status("wr-21")) === "paused", "the gate");
+      dropSettle = true;
+      await bridge.decide((await pendingApproval("wr-21"))!.id, true, "bob");
+      const engineRunId = (await db.runs.getRun("wr-21"))!.durableRunId!;
+      await drive(async () => (await engine.snapshot(engineRunId))?.status === "completed", "the engine run to complete");
+      await bridge.sweep();
+      bridge.onExecutionEnd({ runId: "wr-21", engineRunId });
+      await bridge.settled();
+      expect(await status("wr-21")).toBe("succeeded");
+      expect(finishes).toEqual(["wr-21:succeeded"]);
+      expect(terminal).toEqual(["succeeded"]);
+    });
+
     it("rejects a gate left pending past gateTimeoutHours, through the decision path", async () => {
       await enqueue("wr-9");
       await drive(async () => !!(await pendingApproval("wr-9")) && (await status("wr-9")) === "paused", "the gate");

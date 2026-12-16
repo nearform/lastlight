@@ -207,11 +207,12 @@ export class InMemoryStateStore implements WorkflowStateStore {
     finishRun: async (id, status, opts) => {
       const row = this.ensureRun(id);
       // Mirrors the real store: a paused run is never flipped to `succeeded`,
-      // and a cancelled run is never flipped at all.
-      if (status === "succeeded" && row.status === "paused") return;
-      if (row.status === "cancelled" && status !== "cancelled") return;
+      // and a finished run is never flipped again.
+      if (status === "succeeded" && row.status === "paused") return false;
+      if (row.status === "succeeded" || row.status === "failed" || row.status === "cancelled") return false;
       if (opts?.terminalMarker) row.history.push({ ...opts.terminalMarker, timestamp: new Date().toISOString(), success: true } as PhaseHistoryEntry);
       row.status = status;
+      return true;
     },
     mergeScratch: async (id, patch) => {
       const row = this.ensureRun(id);

@@ -331,9 +331,23 @@ export class DurableBridge {
       rowStatus === "succeeded" && outcome?.terminalPhase
         ? { phase: outcome.terminalPhase, ...(outcome.prNumber ? { summary: `PR #${outcome.prNumber}` } : {}) }
         : undefined;
-    await this.db.runs.finishRun(runId, rowStatus, message ? { error: message } : terminalMarker ? { terminalMarker } : {});
+    // The settle after an execution and the reconciler sweep can both see one
+    // engine run end: only the caller whose flip lands owns the finish (the
+    // store's flip is a compare-and-set on a not-yet-finished row), or the
+    // terminal marker, the completion ping and the chat closing line go out
+    // twice. The one exception is a row a cancel already finished (the engine
+    // run ends `cancelled` after it): no flip, but its hook still runs, which
+    // only drops the run's cached checklist surface and posts nothing.
+    const current = await this.db.runs.getRun(runId);
+    const cancelEcho = current?.status === "cancelled" && rowStatus === "cancelled";
+    const alreadyFinished = current?.status === "succeeded" || current?.status === "failed" || current?.status === "cancelled";
+    if (alreadyFinished && !cancelEcho) return;
+    const flipped =
+      !cancelEcho &&
+      (await this.db.runs.finishRun(runId, rowStatus, message ? { error: message } : terminalMarker ? { terminalMarker } : {}));
+    if (!flipped && !cancelEcho) return;
     const run = await this.db.runs.getRun(runId);
-    recordWorkflowRunEnd({ "workflow.name": run?.workflowName, "workflow.engine": DURABLE_ENGINE, status: rowStatus });
+    if (flipped) recordWorkflowRunEnd({ "workflow.name": run?.workflowName, "workflow.engine": DURABLE_ENGINE, status: rowStatus });
     // A run started from a chat message gets the dispatcher's closing line, as
     // a YAML one does from `handleMessageDispatch` (a durable dispatch returns
     // `queued`, so the dispatcher never posts it). After the finish hook, as

@@ -1307,14 +1307,16 @@ export class WorkflowRunStore {
    * Failing or cancelling a paused run stays legal — that is how a rejection
    * and a dashboard cancel end one.
    *
-   * A `cancelled` run is never flipped to anything else (see
-   * {@link flipFinished}); a retry re-opens one through `resumeRun`, not here.
+   * A finished run (`succeeded` / `failed` / `cancelled`) is never finished
+   * again (see {@link flipFinished}); a retry re-opens one through
+   * `resumeRun`, not here. Returns whether the row flipped: only the caller
+   * that flipped it owns the finish's side effects (completion posts).
    */
   async finishRun(
     id: string,
     status: "succeeded" | "failed" | "cancelled",
     opts: { error?: string; terminalMarker?: PhaseMarker } = {},
-  ): Promise<void> {
+  ): Promise<boolean> {
     const apply = async (dbc: StateDbc): Promise<boolean> => {
       // Flip FIRST so a refused flip leaves no terminal marker behind; the
       // order is invisible outside the transaction.
@@ -1339,20 +1341,25 @@ export class WorkflowRunStore {
         ? await this.serialize(() => this.client.transaction(async (tx) => apply(tx)))
         : await apply(this.client);
     if (!flipped) {
-      log.warn("Refused to finish a run: it is paused for a human, already cancelled, or owned by another engine", {
+      log.warn("Refused to finish a run: it is paused for a human, already finished, or owned by another engine", {
         runId: id,
         status,
       });
-      return;
+      return false;
     }
     // AFTER the transaction commits — the observer reads the row back.
     await this.notifyTerminal(id, status);
+    return true;
   }
 
   /**
    * Returns `false` — writing nothing — when `status` is `succeeded` and the row
-   * is `paused` (see {@link finishRun}), or when the row is already `cancelled`
-   * and `status` is anything else. A cancel is final: the phase a cancel kills
+   * is `paused` (see {@link finishRun}), or when the row is already finished
+   * (`succeeded` / `failed` / `cancelled`). A finish is final, so it happens
+   * once: the bridge's settle and its reconciler sweep can both see one
+   * engine run end, and the second flip used to append a second terminal
+   * marker and post the run's closing messages twice. A cancel is final in
+   * the same way: the phase a cancel kills
    * (a superseding review kills the run's sandbox) comes back failed, and the
    * runner's `failWorkflow` used to flip the row to `failed`. The scheduler's
    * cancel check at the next phase then saw `failed`, not `cancelled`, and the
@@ -1370,8 +1377,12 @@ export class WorkflowRunStore {
     dbc: StateDbc = this.client,
   ): Promise<boolean> {
     const { workflowRuns } = this.t;
-    const refusedFrom: WorkflowRun["status"][] =
-      status === "cancelled" ? [] : status === "succeeded" ? ["cancelled", "paused"] : ["cancelled"];
+    // A finished row is never finished again: two callers can see the same
+    // engine run end (the bridge's post-execution settle and its reconciler
+    // sweep), and a second flip appended a second terminal marker and fired
+    // the terminal observers (and the caller's completion posts) twice.
+    const finished: WorkflowRun["status"][] = ["succeeded", "failed", "cancelled"];
+    const refusedFrom: WorkflowRun["status"][] = status === "succeeded" ? [...finished, "paused"] : finished;
     const now = new Date().toISOString();
     const patch: Partial<StateTables["workflowRuns"]["$inferInsert"]> = {
       status,
@@ -1386,9 +1397,7 @@ export class WorkflowRunStore {
       .update(workflowRuns)
       .set(patch)
       .where(
-        refusedFrom.length
-          ? and(eq(workflowRuns.id, id), notInArray(workflowRuns.status, refusedFrom), ownedRunSql(this.t))
-          : and(eq(workflowRuns.id, id), ownedRunSql(this.t)),
+        and(eq(workflowRuns.id, id), notInArray(workflowRuns.status, refusedFrom), ownedRunSql(this.t)),
       )
       .returning({ id: workflowRuns.id });
     return flipped.length > 0;
