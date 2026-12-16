@@ -187,6 +187,30 @@ describe("JiraTransport", () => {
     expect(client.updateComment).toHaveBeenCalledWith("KAN-1", "10020", markdownToAdf("done\n\n✅ **explore complete**."), { notifyUsers: true });
   });
 
+  it("a label-started run's first post (its checklist) becomes the thread its later posts reply in", async () => {
+    const client = checklistClient();
+    const save = vi.fn();
+    const t = new JiraTransport({ client, key: "KAN-1", save, adoptThreadRoot: true });
+    await t.publish("checklist", MODEL);
+    expect(client.addComment).toHaveBeenNthCalledWith(1, "KAN-1", markdownToAdf("checklist"), { parentId: undefined });
+    expect(save).toHaveBeenCalledWith({ jiraThreadRootId: "10020" });
+    expect(save).toHaveBeenCalledWith({ jiraKey: "KAN-1", jiraCommentId: "10020" });
+    await t.note("What database?");
+    expect(client.addComment).toHaveBeenNthCalledWith(2, "KAN-1", markdownToAdf("What database?"), { parentId: "10020" });
+  });
+
+  it("adopts no root when the run already has a thread, or when not asked to", async () => {
+    const threaded = checklistClient();
+    await new JiraTransport({ client: threaded, key: "KAN-1", threadRootId: "10001", adoptThreadRoot: true }).note("a");
+    await new JiraTransport({ client: threaded, key: "KAN-1", threadRootId: "10001", adoptThreadRoot: true }).note("b");
+    expect(threaded.addComment).toHaveBeenLastCalledWith("KAN-1", markdownToAdf("b"), { parentId: "10001" });
+    const plain = checklistClient();
+    const t = new JiraTransport({ client: plain, key: "KAN-1" });
+    await t.note("a");
+    await t.note("b");
+    expect(plain.addComment).toHaveBeenLastCalledWith("KAN-1", markdownToAdf("b"), { parentId: undefined });
+  });
+
   it("re-attaches to a resumed run's checklist comment, and wants no completion ping", async () => {
     const client = checklistClient();
     const t = new JiraTransport({ client, key: "KAN-1", commentId: "10020" });

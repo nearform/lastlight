@@ -230,9 +230,11 @@ export function transportFor(
           new JiraTransport({
             client: deps.jiraClient,
             key,
-            threadRootId,
+            threadRootId: threadRootId ?? saved.jiraThreadRootId,
             commentId: saved.jiraKey === key ? saved.jiraCommentId : undefined,
             save: (patch) => save(patch),
+            // A label-started run's checklist roots the thread it talks in (#501, 2b).
+            adoptThreadRoot: true,
           }),
         );
       }

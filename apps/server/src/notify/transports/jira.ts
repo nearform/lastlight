@@ -14,6 +14,10 @@
  *
  * The checklist comment's id is saved on the run (`scratch.notifier`), so a
  * restarted run edits the same comment rather than posting a second.
+ *
+ * A run with no thread (started by the trigger label) gets one: with
+ * `adoptThreadRoot`, its first post (the checklist comment, normally) becomes
+ * the thread root, saved on the run, and every later post replies under it.
  */
 import type { JiraClient } from "../../engine/jira/client.js";
 import { markdownToAdf } from "../../engine/jira/adf.js";
@@ -28,16 +32,20 @@ export interface JiraTransportDeps {
   /** The checklist comment of a resumed run, if it already posted one. */
   commentId?: string;
   /** Persist the checklist comment's id the first time it's posted (so a resume re-attaches). */
-  save?: (patch: Pick<NotifierState, "jiraKey" | "jiraCommentId">) => void;
+  save?: (patch: Pick<NotifierState, "jiraKey" | "jiraCommentId" | "jiraThreadRootId">) => void;
+  /** With no `threadRootId`, make the first post the thread root (a label-started run's checklist). */
+  adoptThreadRoot?: boolean;
 }
 
 export class JiraTransport implements NotifierTransport {
   /** No completion ping: the checklist's final edit notifies instead. */
   readonly terminalPing = false;
   private commentId?: string;
+  private threadRootId?: string;
 
   constructor(private readonly deps: JiraTransportDeps) {
     this.commentId = deps.commentId;
+    this.threadRootId = deps.threadRootId;
   }
 
   async publish(markdown: string, _model?: ProgressModel): Promise<void> {
@@ -50,8 +58,13 @@ export class JiraTransport implements NotifierTransport {
 
   /** Post one comment; returns its id. */
   async note(markdown: string): Promise<string> {
-    const { client, key, threadRootId } = this.deps;
-    return client.addComment(key, markdownToAdf(markdown), { parentId: threadRootId });
+    const { client, key } = this.deps;
+    const id = await client.addComment(key, markdownToAdf(markdown), { parentId: this.threadRootId });
+    if (this.deps.adoptThreadRoot && this.threadRootId === undefined) {
+      this.threadRootId = id;
+      this.deps.save?.({ jiraThreadRootId: id });
+    }
+    return id;
   }
 
   /** The checklist comment: posted the first time, then edited (notifying watchers only when asked). */

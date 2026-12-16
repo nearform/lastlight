@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { runSubject, type SubjectFields } from "#src/notify/run-subject.js";
+import { jiraThreadRootOf, runSubject, type SubjectFields } from "#src/notify/run-subject.js";
+import { durableRunSubject } from "#src/workflows/durable/notify.js";
+import type { WorkflowRun } from "#src/state/workflow-run-store.js";
 
 const NONE: SubjectFields = {
   owner: "acme",
@@ -100,5 +102,23 @@ describe("runSubject — what the context identifies", () => {
       repo: "",
       number: 7,
     });
+  });
+});
+
+describe("a Jira run's thread (#501, 2b)", () => {
+  it("is its triggering comment's thread, else the first post a label-started run made", () => {
+    expect(jiraThreadRootOf({ context: { jira: { threadRootId: "100" } }, scratch: { notifier: { jiraThreadRootId: "900" } } })).toBe("100");
+    expect(jiraThreadRootOf({ context: { jira: {} }, scratch: { notifier: { jiraThreadRootId: "900" } } })).toBe("900");
+    expect(jiraThreadRootOf({ context: {}, scratch: {} })).toBeUndefined();
+  });
+
+  it("is where a durable run's later posts go, once a label-started run has adopted one", () => {
+    const run = {
+      id: "r1",
+      triggerId: "jira:acme.atlassian.net:KAN-7",
+      context: { jira: { key: "KAN-7", url: "https://acme.atlassian.net/browse/KAN-7" } },
+      scratch: { notifier: { jiraKey: "KAN-7", jiraCommentId: "900", jiraThreadRootId: "900" } },
+    } as unknown as WorkflowRun;
+    expect(durableRunSubject(run).jira).toEqual({ site: "acme.atlassian.net", key: "KAN-7", threadRootId: "900" });
   });
 });

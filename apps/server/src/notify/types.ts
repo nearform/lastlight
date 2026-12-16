@@ -135,4 +135,10 @@ export interface NotifierState {
   /** The Jira ticket the checklist comment is on, and the comment's id. */
   jiraKey?: string;
   jiraCommentId?: string;
+  /**
+   * The thread a label-started Jira run talks in: its first post (the
+   * checklist comment, normally), adopted as the root since no comment
+   * started the run. A comment-started run's thread is on its context.
+   */
+  jiraThreadRootId?: string;
 }
