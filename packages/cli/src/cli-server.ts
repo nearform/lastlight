@@ -19,6 +19,7 @@
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import * as p from "@clack/prompts";
 import chalk from "chalk";
@@ -176,6 +177,29 @@ export function restartArgv(service?: string): string[] {
 export function buildArgv(gitSha: string): string[] {
   const args = ["build", "agent", "sandbox-base"];
   if (gitSha) args.push("--build-arg", `GIT_SHA=${gitSha}`);
+  return args;
+}
+
+/** `server update --local`'s sandbox wave 1: the shared base alone (the agent
+ *  image is built first, under {@link CANDIDATE_AGENT_IMAGE}, and checked). */
+export function buildSandboxBaseArgv(): string[] {
+  return ["build", "sandbox-base"];
+}
+
+/** The tag `server update --local` builds the agent image under until the
+ *  overlay check passes; only then does it become `lastlight-agent`. */
+export const CANDIDATE_AGENT_IMAGE = "lastlight-agent:candidate";
+
+/**
+ * `docker build` argv (run in `home`) for the candidate agent image: the same
+ * context and Dockerfile as compose's `agent` service, tagged
+ * {@link CANDIDATE_AGENT_IMAGE} so the serving `lastlight-agent` tag is
+ * untouched until the check passes.
+ */
+export function buildCandidateAgentArgv(gitSha: string): string[] {
+  const args = ["build", "-f", "apps/server/Dockerfile", "-t", CANDIDATE_AGENT_IMAGE];
+  if (gitSha) args.push("--build-arg", `GIT_SHA=${gitSha}`);
+  args.push(".");
   return args;
 }
 
@@ -1147,56 +1171,150 @@ async function tagImages(
   }
 }
 
-// ── overlay workflows: in-image check + graphs (#435 Phase 6, slice 4) ──────
+// ── overlay: candidate staging, in-image check, graphs (#435 Phase 6) ──────
 
-/** The core bin, on PATH in the agent image, that validates an overlay's TypeScript workflows. */
+/** The core bin, on PATH in the agent image, that validates an overlay against its core. */
 export const WORKFLOW_CHECK_BIN = "lastlight-workflows";
+
+/** Where the check container sees the running server's records. */
+const PREVIOUS_HASHES_MOUNT = "/previous-hashes.json";
 
 /**
  * `docker run` argv for the in-image check: the overlay mounted read-only at
  * `/overlay`, checked against THAT image's core (its typescript, its
- * node_modules, its built-in workflows and assets).
+ * node_modules, its built-in workflows and assets, its boot refusals).
+ * `secretsDir` (the live `instance/secrets/`, when the checked tree is a
+ * staged candidate without one) is mounted at `/overlay/secrets` so config
+ * that depends on the deployment's env is checked as it will boot;
+ * `previousHashesFile` (the running server's records) turns on the version rule.
  */
-export function workflowCheckArgv(instance: string, image: string): string[] {
-  return [
-    "run", "--rm", "--entrypoint", WORKFLOW_CHECK_BIN,
-    "-v", `${path.resolve(instance)}:/overlay:ro`,
-    image, "check", "/overlay",
-  ];
+export function workflowCheckArgv(
+  overlayDir: string,
+  image: string,
+  opts: { secretsDir?: string; previousHashesFile?: string } = {},
+): string[] {
+  const args = ["run", "--rm", "--entrypoint", WORKFLOW_CHECK_BIN, "-v", `${path.resolve(overlayDir)}:/overlay:ro`];
+  if (opts.secretsDir) args.push("-v", `${path.resolve(opts.secretsDir)}:/overlay/secrets:ro`);
+  if (opts.previousHashesFile) args.push("-v", `${path.resolve(opts.previousHashesFile)}:${PREVIOUS_HASHES_MOUNT}:ro`);
+  args.push(image, "check", "/overlay");
+  if (opts.previousHashesFile) args.push("--previous-hashes", PREVIOUS_HASHES_MOUNT);
+  return args;
+}
+
+/** compose argv (after the binary's own `pre`) that asks the RUNNING agent for its overlay-workflow records. */
+export function runningHashesArgv(): string[] {
+  // As the harness's own user: the bin opens the state db, and a root-owned
+  // SQLite -wal/-shm would lock the harness out of its own database.
+  return ["exec", "-T", "--user", "lastlight", "agent", WORKFLOW_CHECK_BIN, "hashes"];
 }
 
 /**
- * Typecheck and validate the overlay's workflows inside `image` (the release
- * about to be deployed), BEFORE anything restarts: a failure prints the
- * problems and exits, leaving the running version up. Skipped when the overlay
- * has no `workflows/*.ts`, and (with a warning) when the image predates the
- * check.
+ * The running server's `overlay-workflow-sources` records (what its last boot
+ * stored), read inside the live agent container. Null when there is none to
+ * ask (a first deploy, the stack down) or it predates the subcommand: the
+ * version rule is then left to boot.
  */
-async function checkOverlayWorkflows(home: string, instance: string, image: string): Promise<void> {
-  if (!overlayWorkflowFiles(instance).length) return;
-  const has = await captureSoft("docker", ["run", "--rm", "--entrypoint", "sh", image, "-c", `command -v ${WORKFLOW_CHECK_BIN}`], home);
-  if (has === null) {
-    p.log.warn(`${image} has no ${WORKFLOW_CHECK_BIN} (a release before overlay workflows), so the overlay's workflows were not checked.`);
-    return;
-  }
-  const code = await runStepExit("Check overlay workflows", "docker", workflowCheckArgv(instance, image), home);
-  if (code !== 0) {
-    p.log.error(
-      `The overlay's workflows do not check against ${chalk.bold(image)} (problems above).\n` +
-        `  Nothing was restarted: the running version stays up. Fix the files in ${chalk.bold(path.join(instance, "workflows"))},\n` +
-        `  commit, and run ${chalk.cyan("lastlight server update")} again (or ${chalk.cyan("--skip-workflow-check")} to deploy anyway).`,
-    );
-    process.exit(1);
+async function runningOverlayHashes(home: string): Promise<string | null> {
+  const c = compose();
+  const out = await captureSoft(c.cmd, composeArgv(home, runningHashesArgv(), c.pre), home);
+  if (!out) return null;
+  try {
+    const parsed = JSON.parse(out) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? JSON.stringify(parsed) : null;
+  } catch {
+    return null;
   }
 }
 
-/** Extract the overlay workflows' graphs for the dashboard. Never fails the deploy. */
-async function graphOverlayWorkflows(home: string, instance: string): Promise<void> {
-  if (!overlayWorkflowFiles(instance).length) return;
+/**
+ * The overlay's new commit, checked out in a temporary directory and NOT yet
+ * live: the live `instance/` is bind-mounted into the running agent, so it is
+ * only fast-forwarded once the check has passed ({@link promoteOverlay}).
+ */
+export interface StagedOverlay {
+  sha: string;
+  /** The candidate tree (`git archive` of `sha`; no `.git`, no gitignored `secrets/`). */
+  dir: string;
+  cleanup(): void;
+}
+
+/** `git fetch` the overlay and extract its upstream commit into a temp directory. */
+async function stageOverlay(instance: string): Promise<StagedOverlay> {
+  await runStep("Fetch overlay", "git", ["-C", instance, "fetch"]);
+  const sha = await capture("git", ["-C", instance, "rev-parse", "@{u}"]);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lastlight-overlay-"));
+  const cleanup = (): void => fs.rmSync(tmp, { recursive: true, force: true });
+  try {
+    const dir = path.join(tmp, "overlay");
+    fs.mkdirSync(dir);
+    const tar = path.join(tmp, "overlay.tar");
+    await exec("git", ["-C", instance, "archive", "--format=tar", "-o", tar, sha]);
+    await exec("tar", ["-xf", tar, "-C", dir]);
+    console.log(chalk.dim(`  candidate overlay ${sha.slice(0, 7)} staged in ${dir}`));
+    return { sha, dir, cleanup };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+}
+
+/**
+ * Make the checked commit live: fast-forward `instance/` to it, then copy the
+ * graphs extracted from the candidate into the live (gitignored)
+ * `instance/workflow-graphs/`.
+ */
+async function promoteOverlay(instance: string, staged: StagedOverlay): Promise<void> {
+  await runStep(`Update overlay → ${staged.sha.slice(0, 7)}`, "git", ["-C", instance, "merge", "--ff-only", staged.sha]);
+  const graphs = path.join(staged.dir, "workflow-graphs");
+  if (fs.existsSync(graphs)) fs.cpSync(graphs, path.join(instance, "workflow-graphs"), { recursive: true });
+}
+
+/**
+ * Check the overlay tree `overlayDir` (the staged candidate, or the live
+ * `instance/` when nothing was pulled) inside `image` (the release about to
+ * be deployed), BEFORE anything restarts. Runs for every overlay, with or
+ * without `workflows/*.ts`: the check also runs the boot's config and catalog
+ * refusals against the new release. True when it passed (or `image` predates
+ * the check: a warning).
+ */
+async function checkOverlay(home: string, instance: string, overlayDir: string, image: string): Promise<boolean> {
+  const has = await captureSoft("docker", ["run", "--rm", "--entrypoint", "sh", image, "-c", `command -v ${WORKFLOW_CHECK_BIN}`], home);
+  if (has === null) {
+    p.log.warn(`${image} has no ${WORKFLOW_CHECK_BIN} (a release before overlay workflows), so the overlay was not checked.`);
+    return true;
+  }
+  const liveSecrets = path.join(instance, "secrets");
+  const staged = path.resolve(overlayDir) !== path.resolve(instance);
+  let secretsDir: string | undefined;
+  if (staged && fs.existsSync(liveSecrets)) {
+    fs.mkdirSync(path.join(overlayDir, "secrets"), { recursive: true }); // the mount point
+    secretsDir = liveSecrets;
+  }
+  const hashes = await runningOverlayHashes(home);
+  let previousHashesFile: string | undefined;
+  let tmp: string | undefined;
+  if (hashes) {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lastlight-hashes-"));
+    previousHashesFile = path.join(tmp, "previous-hashes.json");
+    fs.writeFileSync(previousHashesFile, hashes);
+  } else if (overlayWorkflowFiles(overlayDir).length) {
+    console.log(chalk.dim("  no running server to read workflow versions from: boot enforces the version-bump rule"));
+  }
+  try {
+    const code = await runStepExit("Check overlay", "docker", workflowCheckArgv(overlayDir, image, { secretsDir, previousHashesFile }), home);
+    return code === 0;
+  } finally {
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Extract the overlay workflows' graphs (into `<overlayDir>/workflow-graphs/`). Never fails the deploy. */
+async function graphOverlayWorkflows(home: string, overlayDir: string): Promise<void> {
+  if (!overlayWorkflowFiles(overlayDir).length) return;
   p.log.step(chalk.bold("Extract overlay workflow graphs"));
   try {
     const { extractOverlayGraphs } = await import("./workflow-graph-cli.js");
-    const { written, warnings } = await extractOverlayGraphs(instance, serverDir(home));
+    const { written, warnings } = await extractOverlayGraphs(overlayDir, serverDir(home));
     for (const w of written) console.log(chalk.dim(`  ${w}`));
     for (const w of warnings) p.log.warn(w);
   } catch (err) {
@@ -1204,14 +1322,26 @@ async function graphOverlayWorkflows(home: string, instance: string): Promise<vo
   }
 }
 
-/** Both, in order, before the restart (`--skip-workflow-check` skips both). */
-async function overlayWorkflowGate(home: string, instance: string, image: string, opts: UpdateOpts): Promise<void> {
+/**
+ * The check, then the graphs, both against `overlayDir` and before anything
+ * live changes (`--skip-workflow-check` skips both). False when the check
+ * failed: the caller stops the deploy with the live overlay and image untouched.
+ */
+async function overlayGate(home: string, instance: string, overlayDir: string, image: string, opts: UpdateOpts): Promise<boolean> {
   if (opts.workflowCheck === false) {
-    if (overlayWorkflowFiles(instance).length) p.log.warn("--skip-workflow-check: the overlay's workflows were not checked.");
-    return;
+    p.log.warn("--skip-workflow-check: the overlay was not checked against the new release.");
+    return true;
   }
-  await checkOverlayWorkflows(home, instance, image);
-  await graphOverlayWorkflows(home, instance);
+  if (!(await checkOverlay(home, instance, overlayDir, image))) {
+    p.log.error(
+      `The overlay does not check against ${chalk.bold(image)} (problems above).\n` +
+        `  Nothing was changed: the running version, its overlay and its image stay as they were. Fix the overlay,\n` +
+        `  push, and run ${chalk.cyan("lastlight server update")} again (or ${chalk.cyan("--skip-workflow-check")} to deploy anyway).`,
+    );
+    return false;
+  }
+  await graphOverlayWorkflows(home, overlayDir);
+  return true;
 }
 
 /**
@@ -1275,16 +1405,39 @@ export async function serverUpdate(opts: UpdateOpts): Promise<void> {
   const instance = path.join(home, "instance");
 
   // Overlay first: it's the declarative source of truth, so a freshly-bumped
-  // deploy.version must be visible before we converge the core checkout.
+  // deploy.version must be visible before we converge the core checkout. But
+  // `instance/` is bind-mounted into the RUNNING agent, so the new commit is
+  // staged in a temp tree and checked there; the live checkout only moves
+  // once the check has passed (promoteOverlay).
+  let staged: StagedOverlay | null = null;
   if (pullOverlay) {
     if (isGitRepo(instance)) {
-      await runStep("Pull overlay", "git", ["-C", instance, "pull", "--ff-only"]);
+      staged = await stageOverlay(instance);
     } else {
       p.log.warn("No overlay checkout at instance/ — skipping overlay pull.");
     }
   }
-  if (pullCore) {
-    const pin = readCorePin(instance);
+  try {
+    await updateWithOverlay(home, instance, staged, { ...opts, core: pullCore, build: doBuild });
+  } finally {
+    staged?.cleanup();
+  }
+}
+
+async function updateWithOverlay(home: string, instance: string, staged: StagedOverlay | null, opts: UpdateOpts): Promise<void> {
+  const doBuild = opts.build !== false;
+  // The tree every pre-restart decision reads: the candidate when one was pulled.
+  const overlayDir = staged?.dir ?? instance;
+  const stop = (): never => {
+    staged?.cleanup();
+    process.exit(1);
+  };
+  const promote = async (): Promise<void> => {
+    if (staged) await promoteOverlay(instance, staged);
+  };
+
+  if (opts.core !== false) {
+    const pin = readCorePin(overlayDir);
     if (pin) {
       await pinCore(home, pin);
     } else {
@@ -1312,26 +1465,47 @@ export async function serverUpdate(opts: UpdateOpts): Promise<void> {
   // workflow time — `up -d` never starts them — so deferring their pull is safe
   // and cuts perceived downtime on hosts where the pull otherwise saturates the
   // box for its full duration.
-  const isAgent = (img: (typeof PUBLISHED_IMAGES)[number]) => img.localTag === "lastlight-agent";
   //
-  // The overlay's TypeScript workflows are checked inside the agent image about
-  // to be deployed BEFORE any restart (and, on the pull path, before it takes
-  // the local `lastlight-agent` name), so a failure leaves the running version
-  // up; then their graphs are extracted.
+  // The overlay (the staged candidate) is checked inside the agent image about
+  // to be deployed BEFORE anything live changes: the image is still under its
+  // registry name (pull) or the candidate tag (`--local`), and `instance/` is
+  // still at the old commit. A failure stops there, so the running version
+  // keeps its overlay and image and any later restart boots them unchanged.
+  const isAgent = (img: (typeof PUBLISHED_IMAGES)[number]) => img.localTag === "lastlight-agent";
   if (doBuild && !opts.local) {
-    const tag = resolveImageTag(instance);
+    const tag = resolveImageTag(overlayDir);
     await pullImages(home, tag, isAgent, false); // agent only — the serving container
-    await overlayWorkflowGate(home, instance, `${IMAGE_REGISTRY}/lastlight-agent:${tag}`, opts);
+    if (!(await overlayGate(home, instance, overlayDir, `${IMAGE_REGISTRY}/lastlight-agent:${tag}`, opts))) stop();
+    await promote();
     await tagImages(home, tag, isAgent);
     await guardSandboxNetwork(home);
     await composeRun(home, "Recreate services", upArgv());
     await recreateAndVerifySidecars(home);
     await pullImages(home, tag, (img) => !isAgent(img)); // sandbox images, agent already up
-  } else {
-    if (doBuild && opts.local) {
-      await buildImages(home);
+  } else if (doBuild) {
+    const sha = (await captureSoft("git", ["rev-parse", "HEAD"], home)) ?? "";
+    await runStep("Build agent image (candidate)", "docker", buildCandidateAgentArgv(sha), home);
+    if (!(await overlayGate(home, instance, overlayDir, CANDIDATE_AGENT_IMAGE, opts))) {
+      await captureSoft("docker", ["rmi", CANDIDATE_AGENT_IMAGE], home);
+      stop();
     }
-    await overlayWorkflowGate(home, instance, "lastlight-agent", opts);
+    await promote();
+    await exec("docker", ["tag", CANDIDATE_AGENT_IMAGE, "lastlight-agent"], { cwd: home });
+    await captureSoft("docker", ["rmi", CANDIDATE_AGENT_IMAGE], home); // untags only
+    // The sandbox images the live agent runs workflows in: built only now.
+    await composeRun(home, "Build sandbox base", buildSandboxBaseArgv());
+    await composeRun(home, "Build sandbox", buildSandboxArgv());
+    try {
+      await composeRun(home, "Build browser-QA sandbox", buildQaArgv());
+    } catch (err) {
+      p.log.warn(`sandbox-qa build failed — browser QA will skip until rebuilt: ${(err as Error).message}`);
+    }
+    await guardSandboxNetwork(home);
+    await composeRun(home, "Recreate services", upArgv());
+    await recreateAndVerifySidecars(home);
+  } else {
+    if (!(await overlayGate(home, instance, overlayDir, "lastlight-agent", opts))) stop();
+    await promote();
     await guardSandboxNetwork(home);
     await composeRun(home, "Recreate services", upArgv());
     await recreateAndVerifySidecars(home);
