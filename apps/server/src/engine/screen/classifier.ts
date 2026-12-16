@@ -7,16 +7,18 @@
  *
  * The main classifier prompt is **composed at runtime**, not hardcoded: a
  * forkable base template (`workflows/prompts/classifier.md`) supplies the
- * framing + disambiguation rules + control categories, and each workflow YAML
- * contributes its own category via a `classification:` block. This lets a
- * deployment fork the base prompt AND add a new routable intent just by adding
- * a workflow (see issue #164). The token→intent vocabulary is derived from the
+ * framing + disambiguation rules + control categories, and each registered
+ * workflow definition contributes its own category via its `classification`
+ * block (`src/workflows/catalog.ts`). This lets a deployment fork the base
+ * prompt AND add a new routable intent just by adding a workflow (see issue
+ * #164; overlay TypeScript workflows are #435 Phase 6). The token→intent vocabulary is derived from the
  * same blocks, so the prompt, the parser, and the router's
- * `getWorkflowByIntent` fallback all read one source of truth.
+ * `workflowByIntent` fallback all read one source of truth.
  */
 
 import { HELPER_MAX_TOKENS, chat as realChat, defaultFastModel as realDefaultFastModel, type ChatFunction } from "../llm.js";
-import { getAssetVersion, listAgentWorkflows, loadPromptTemplate } from "../../workflows/loader.js";
+import { loadPromptTemplate } from "../../workflows/loader.js";
+import { catalogVersion, listWorkflows } from "../../workflows/catalog.js";
 import { intentToken, RESERVED_CONTROL_INTENTS } from "../../workflows/schema.js";
 import { logger } from "../../logging/logger.js";
 
@@ -27,7 +29,7 @@ const log = logger("classifier");
  * for are listed in {@link KNOWN_WORKFLOW_INTENT_ORDER} + {@link RESERVED_CONTROL_INTENTS},
  * but the runtime type is open: a workflow can introduce a new intent (e.g.
  * `incident`) via its `classification` block, and the router routes it via the
- * `getWorkflowByIntent` fallback.
+ * `workflowByIntent` fallback.
  */
 export type CommentIntent = string;
 
@@ -112,7 +114,7 @@ export function intentOrderIndex(intent: string | undefined): number {
 /**
  * The intents the router has bespoke, context-dependent handling for (a workflow
  * intent handled by an explicit router branch, or a harness control intent).
- * The router's `getWorkflowByIntent` fallback fires ONLY for intents *outside*
+ * The router's `workflowByIntent` fallback fires ONLY for intents *outside*
  * this set — i.e. a genuinely new intent an overlay workflow introduced — so the
  * established routing of the well-known intents (e.g. `explore` is a no-op on a
  * PR → `pr-comment`) is never disturbed.
@@ -146,8 +148,8 @@ export const GITHUB_ONLY_INTENTS: ReadonlySet<string> = new Set<string>([
 ]);
 
 interface ClassifierState {
-  /** Loader asset version this was assembled at, for cheap staleness checks. */
-  version: number;
+  /** Catalog version (assets + registered workflows) this was assembled at, for cheap staleness checks. */
+  version: string;
   /** The fully-composed classifier system prompt. */
   prompt: string;
   /** UPPER prompt token → intent string (control intents + workflow intents). */
@@ -164,7 +166,7 @@ export function resetClassifierPromptCache(): void {
 function assembleClassifier(): ClassifierState {
   const base = loadPromptTemplate("prompts/classifier.md");
 
-  const blocks = listAgentWorkflows()
+  const blocks = listWorkflows()
     .map((w) => w.classification)
     .filter((c): c is NonNullable<typeof c> => !!c)
     .sort(
@@ -189,11 +191,11 @@ function assembleClassifier(): ClassifierState {
   for (const i of RESERVED_CONTROL_INTENTS) tokenToIntent.set(intentToken(i), i);
   for (const b of blocks) tokenToIntent.set(intentToken(b.intent), b.intent);
 
-  return { version: getAssetVersion(), prompt, tokenToIntent };
+  return { version: catalogVersion(), prompt, tokenToIntent };
 }
 
 function classifierState(): ClassifierState {
-  if (!cachedState || cachedState.version !== getAssetVersion()) {
+  if (!cachedState || cachedState.version !== catalogVersion()) {
     cachedState = assembleClassifier();
   }
   return cachedState;

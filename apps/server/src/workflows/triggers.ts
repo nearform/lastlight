@@ -1,4 +1,5 @@
-import { getCronWorkflows, getWorkflowByIntent, listAgentWorkflows } from "./loader.js";
+import { getCronWorkflows } from "./loader.js";
+import { listWorkflows, workflowByIntent } from "./catalog.js";
 import { getRoutes, getBotName } from "../config/config.js";
 
 /**
@@ -13,7 +14,7 @@ import { getRoutes, getBotName } from "../config/config.js";
 export function resolveIntentHandler(intent: string): string {
   const routes = getRoutes();
   const key = intent.replace(/-/g, "_");
-  return routes.slack[intent] ?? routes.slack[key] ?? getWorkflowByIntent(intent)?.name ?? intent;
+  return routes.slack[intent] ?? routes.slack[key] ?? workflowByIntent(intent)?.name ?? intent;
 }
 
 export type TriggerInfo =
@@ -62,7 +63,7 @@ function routeTriggers(): Map<string, TriggerInfo[]> {
   // only the description, and falls back to the summary for a workflow with no
   // fixed phrase to type — `answer` is reached by asking a research question, not
   // by typing a command.
-  for (const def of listAgentWorkflows()) {
+  for (const def of listWorkflows()) {
     const intent = def.classification?.intent;
     if (!intent || !def.chat) continue;
     const { trigger, summary } = def.chat;

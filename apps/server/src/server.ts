@@ -22,6 +22,8 @@ import { preparePrDispatch, type PrDispatch, type PrDispatchRequest } from "./en
 import { MessageBatcher } from "./engine/chat/message-batcher.js";
 import { chatSystemSuffix, handleChatMessage, loadAgentContext } from "./engine/chat/chat.js";
 import { configureWorkflowAssets, validateAssets } from "./workflows/loader.js";
+import { setWorkflowCatalog } from "./workflows/catalog.js";
+import { validateWorkflowCatalog } from "./workflows/catalog-validate.js";
 import { ChatRunner } from "./engine/chat/chat-runner.js";
 import { buildReadSkillTool, loadChatSkillCatalogue } from "./engine/chat/chat-skills.js";
 import { configureGitAuth } from "./engine/github/git-auth.js";
@@ -262,6 +264,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       disabled: config.disabled,
     });
     validateAssets(config.routes, logger("workflows"));
+    // The registered definitions are what routes, classifies and scopes a run
+    // (#435 Phase 3, slice 4): install them before anything reads the catalog.
+    setWorkflowCatalog(withTestWorkflows(builtInDurableWorkflows, opts.durableWorkflows));
+    validateWorkflowCatalog(config.routes, logger("workflows"));
   } catch (err: unknown) {
     startupLog.fatal((err as Error).message, { err });
     startupLog.fatal("Fix your config/overlay and restart.");

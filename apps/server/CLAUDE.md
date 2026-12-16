@@ -238,8 +238,8 @@ src/
                         PR (live GitHub facts + facts derived from our own
                         run history, keyed on the PR). The span of the run
                         lock is `prScopedWorkflows()` in
-                        workflows/pr-scope.ts, derived from each workflow's
-                        own `pr_scoped: true` YAML key.
+                        workflows/pr-scope.ts, derived from each workflow
+                        definition's own `policy.prScoped`.
                         Resolved at the dispatchWorkflow choke point and
                         persisted on `context.prState`. Never throws: every
                         read is best-effort and degrades to a value that
@@ -326,11 +326,12 @@ src/
                         an intent (build / review / … / chat). Uses llm.ts.
                         The prompt is COMPOSED at runtime, not hardcoded: a
                         forkable base (workflows/prompts/classifier.md) + one
-                        `classification:` block per workflow YAML. Adding a
-                        workflow (even in an overlay) adds a routable intent
-                        with no core edit — the router's getWorkflowByIntent
-                        fallback routes it. `lastlight fork classifier` forks
-                        the base prompt. (issue #164)
+                        `classification` block per registered workflow
+                        definition (src/workflows/catalog.ts). Registering a
+                        workflow adds a routable intent with no router edit —
+                        the router's workflowByIntent fallback routes it.
+                        `lastlight fork classifier` forks the base prompt.
+                        (issue #164)
     jira/               Jira Cloud connector (#501). client.ts (REST client,
                         incl. admin-webhook CRUD), webhook-reconcile.ts (PURE:
                         config → desired webhook, diffed against Jira's list —

@@ -17,11 +17,11 @@ vi.mock('#src/engine/screen/classifier.js', () => ({
   // separately, because no Slack branch sets the `prNumber` they need.
   GITHUB_ONLY_INTENTS: new Set(['dependabot-ci-fix', 'dependabot-pr-merge']),
 }));
-// Mock only the loader's getWorkflowByIntent (the router's data-driven fallback
-// lookup); keep everything else real.
-vi.mock('#src/workflows/loader.js', async () => {
-  const actual = await vi.importActual<typeof import('#src/workflows/loader.js')>('#src/workflows/loader.js');
-  return { ...actual, getWorkflowByIntent: vi.fn().mockReturnValue(undefined) };
+// Mock only the catalog's workflowByIntent (the router's data-driven fallback
+// for intents it has no bespoke branch for), keeping the rest of the module real.
+vi.mock('#src/workflows/catalog.js', async () => {
+  const actual = await vi.importActual<typeof import('#src/workflows/catalog.js')>('#src/workflows/catalog.js');
+  return { ...actual, workflowByIntent: vi.fn().mockReturnValue(undefined) };
 });
 vi.mock('#src/engine/screen/screen.js', async () => {
   const actual = await vi.importActual<typeof import('#src/engine/screen/screen.js')>('#src/engine/screen/screen.js');
@@ -33,7 +33,7 @@ vi.mock('#src/engine/screen/screen.js', async () => {
 
 import { routeEvent, type RouterDeps } from '#src/engine/router.js';
 import { classifyComment, classifyCommentAddsInfo, classifyIssueIntent } from '#src/engine/screen/classifier.js';
-import { getWorkflowByIntent } from '#src/workflows/loader.js';
+import { workflowByIntent } from '#src/workflows/catalog.js';
 import { screenForInjection } from '#src/engine/screen/screen.js';
 import { setRuntimeConfig, resetRuntimeConfigForTests, type LastLightConfig } from '#src/config/config.js';
 import type { TicketComment } from '#src/engine/jira/ticket-context.js';
@@ -41,7 +41,7 @@ import type { TicketComment } from '#src/engine/jira/ticket-context.js';
 const mockClassifyComment = vi.mocked(classifyComment);
 const mockClassifyAddsInfo = vi.mocked(classifyCommentAddsInfo);
 const mockClassifyIssue = vi.mocked(classifyIssueIntent);
-const mockGetWorkflowByIntent = vi.mocked(getWorkflowByIntent);
+const mockGetWorkflowByIntent = vi.mocked(workflowByIntent);
 const mockScreen = vi.mocked(screenForInjection);
 
 /** Build RouterDeps with a stubbed workflow-run store. `buildStarted` controls

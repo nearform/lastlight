@@ -43,12 +43,12 @@ import { enumerateOverlayAssets } from "lastlight-shared/overlay-assets";
 import {
   getCronWorkflows,
   getWorkflow,
-  getWorkflowByIntent,
   listAgentWorkflows,
   loadWorkflowYamlRaw,
   loadPromptTemplate,
   loadSkillRaw,
 } from "../workflows/loader.js";
+import { findWorkflow, listWorkflows, workflowByIntent } from "../workflows/catalog.js";
 import { routeEvent, type Route } from "../engine/router.js";
 import { applyPrDispatchGate, prPolicyConfig } from "../engine/pr-dispatch.js";
 import { resolvePrState, prTriggerId } from "../engine/pr-state.js";
@@ -1160,11 +1160,11 @@ export function createAdminRoutes(
 
   // ── Event Router Playground ────────────────────────────────────────────────
   // Static graph description: inputs → event types → router → handlers. Built
-  // from the same sources the router uses (getRoutes + listAgentWorkflows) so the
+  // from the same sources the router uses (getRoutes + the workflow catalog) so the
   // taxonomy isn't duplicated in the frontend.
   app.get("/route-graph", (c) => {
     const routes = getRoutes();
-    const defs = listAgentWorkflows();
+    const defs = listWorkflows();
 
     const inputs = [
       { id: "github" as const, label: "GitHub" },
@@ -1184,7 +1184,7 @@ export function createAdminRoutes(
         claimedIntent: def.classification?.intent,
         kind: "workflow" as const,
       }));
-    // In-process handlers the router can dispatch to (not YAML workflows).
+    // In-process handlers the router can dispatch to (not workflows).
     for (const name of ["chat", "chat-reset", "status-report", "approval-response", "explore-reply"]) {
       handlers.push({ name, kind: "in-process" });
     }
@@ -1214,7 +1214,7 @@ export function createAdminRoutes(
       { from: "pr.opened", to: gh.pr_opened, via: "pr_opened" },
       { from: "pr.synchronize", to: gh.pr_synchronize, via: "pr_synchronize" },
       { from: "pr.reopened", to: gh.pr_reopened, via: "pr_reopened" },
-      { from: "pr.checks_passed", to: getWorkflowByIntent("dependabot-pr-merge")?.name, via: "checks_passed" },
+      { from: "pr.checks_passed", to: workflowByIntent("dependabot-pr-merge")?.name, via: "checks_passed" },
     ].filter((e): e is { from: string; to: string; via: string } => Boolean(e.to));
 
     // Ensure every edge target has a handler node (a route may point at a
@@ -2453,10 +2453,8 @@ export function createAdminRoutes(
   // webhook dispatches without needing a restart.
   app.post("/workflows/:name/toggle", async (c) => {
     const name = c.req.param("name");
-    try {
-      // Validate the name actually exists before persisting an override.
-      if (!durableDef(name)) getWorkflow(name);
-    } catch {
+    // Validate the name actually exists before persisting an override.
+    if (!durableDef(name) && !findWorkflow(name)) {
       return c.json({ error: `unknown workflow: ${name}` }, 404);
     }
     const current = await db.isWorkflowEnabled(name);

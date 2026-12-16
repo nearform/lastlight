@@ -610,180 +610,16 @@ export function loadAgentContext(): string {
   return defaultResolver.loadAgentContext();
 }
 
-// Route targets that are IN-PROCESS handlers, not workflow YAML files — so
-// they're allowed even though `agentCache` (which only holds workflows) can't
-// vouch for them. `build` is deliberately absent: it's a real workflow
-// (`build.yaml`), validated the normal way via the cache.
-const INTERNAL_ROUTE_TARGETS: Record<string, ReadonlySet<string>> = {
-  "github.approval_response": new Set(["approval-response"]),
-  "github.explore_reply": new Set(["explore-reply"]),
-  "slack.approve": new Set(["approval-response"]),
-  "slack.reject": new Set(["approval-response"]),
-  "slack.reset": new Set(["chat-reset"]),
-  "slack.status": new Set(["status-report"]),
-  "slack.chat": new Set(["chat"]),
-  "slack.explore_reply": new Set(["explore-reply"]),
-  "jira.approve": new Set(["approval-response"]),
-  "jira.reject": new Set(["approval-response"]),
-  "jira.chat": new Set(["chat"]),
-  "jira.explore_reply": new Set(["explore-reply"]),
-};
-
 /**
- * Route keys whose target MUST be a PR-scoped workflow (`pr_scoped: true`).
+ * Boot-time checks over the ASSET stack: the `disabled.*` entries, every cron's
+ * target, and every YAML phase's prompt and skill references.
  *
- * A list of ROUTE KEYS, not of workflow names — that distinction is the whole
- * point. The router's branches are code and cannot be reconfigured; the
- * workflow each one dispatches can be. Remapping one of these to a workflow
- * that does not declare `pr_scoped` drops the PR run lock, the per-head-SHA
- * dedup and escalation for it, and every one of those is a REFUSAL, so nothing
- * looks wrong until two agents push the same branch (issue #256).
- *
- * `pr_comment` is deliberately absent: it routes to a conversational workflow
- * that is not, and should not be, PR-scoped.
+ * Classification, workflow policy and route targets are checked by core's
+ * `validateWorkflowCatalog` against the registered durable definitions
+ * (#435 Phase 3); the parameters are kept for the caller's signature until the
+ * YAML dialect is deleted.
  */
-const PR_SCOPED_ROUTE_KEYS: ReadonlySet<string> = new Set([
-  "github.pr_opened",
-  "github.pr_synchronize",
-  "github.pr_reopened",
-  "github.pr_checks_settled",
-  "github.pr_labeled",
-  "github.pr_review_requested",
-  "github.pr_fix",
-  "github.pr_review",
-  "slack.review",
-  "jira.review",
-]);
-
-/**
- * Warn — never throw — when a configured route that dispatches against a pull
- * request targets a workflow that does not declare `pr_scoped: true`.
- *
- * A warning because the operator may have a reason: a route pointed at a
- * genuinely non-PR workflow is a choice, and failing boot over it would be
- * worse than the silence it replaces. What matters is that the choice is
- * VISIBLE, which it was not.
- */
-function warnUnscopedPrRoutes(routes: RouteConfig | undefined, log: LoggerPort): void {
-  if (!routes) return;
-  for (const [surface, values] of Object.entries(routes) as Array<[keyof RouteConfig, Record<string, string>]>) {
-    for (const [routeName, target] of Object.entries(values)) {
-      const routeKey = `${surface}.${routeName}`;
-      if (!PR_SCOPED_ROUTE_KEYS.has(routeKey)) continue;
-      const def = agentCache.get(target);
-      if (!def || def.pr_scoped === true) continue;
-      log.warn(
-        "PR-scoped route targets a workflow that does not declare pr_scoped: true — " +
-        "the PR run lock, per-head-SHA dedup and escalation will not apply; " +
-        "add `pr_scoped: true` to its workflow YAML if that is not intended",
-        { routeKey, target },
-      );
-    }
-  }
-}
-
-/**
- * The five runtime-policy keys of issue #368. A workflow declaring NONE of them
- * gets the whole default policy — read token, cold per-run workspace, no
- * head-ref pinning — which is right for most workflows and wrong, silently, for
- * a fork of one of the built-ins that had those behaviours before the keys
- * existed. `warnUndeclaredRoutedPolicy` is the safety net for exactly that.
- */
-const POLICY_KEYS = [
-  "git_access",
-  "workspace",
-  "prepopulate_synth_branch",
-  "prepopulate_pr_head_ref",
-  "pr_fix_shaped",
-] as const;
-
-function declaresAnyPolicy(def: AgentWorkflowDefinition): boolean {
-  return POLICY_KEYS.some((k) => def[k] !== undefined);
-}
-
-/**
- * Warn — never throw — when a workflow reachable from a configured
- * `routes.github.*` declares none of the runtime-policy keys.
- *
- * This is the chosen alternative to a compatibility floor. The five keys
- * replaced hardcoded name tables in a HARD cutover (issue #368), so a
- * deployment that forked, say, `pr-review` before they existed keeps the name
- * and silently resolves to `git_access: read` — it stops being able to submit
- * a review, and reviews the base branch. A legacy-name union would have fixed
- * that at the cost of a permanent dual surface; a loud warning at load fixes it
- * once. The built-ins are covered instead by the equivalence test, which fails
- * CI on a missed key.
- *
- * Scoped to ROUTED workflows because that is where the exposure is: a workflow
- * nothing dispatches cannot be silently mis-provisioned, and warning on every
- * `read`-profile workflow (the correct answer for most of them) would train the
- * operator to ignore the line.
- */
-function warnUndeclaredRoutedPolicy(routes: RouteConfig | undefined, log: LoggerPort): void {
-  if (!routes) return;
-  const seen = new Set<string>();
-  for (const values of Object.values(routes) as Array<Record<string, string>>) {
-    for (const target of Object.values(values)) {
-      if (seen.has(target)) continue;
-      seen.add(target);
-      const def = agentCache.get(target);
-      if (!def || declaresAnyPolicy(def)) continue;
-      log.warn(
-        "Routed workflow declares none of the runtime-policy keys — it will get the " +
-        "defaults (git_access: read, workspace: per-run, no pre-populate). If this is a " +
-        "fork of a built-in made before those keys existed, it has SILENTLY lost its " +
-        "token profile, its warm per-PR workspace and its PR head-ref pinning; copy the " +
-        "keys across from the built-in it forked",
-        { workflow: target, keys: [...POLICY_KEYS] },
-      );
-    }
-  }
-}
-
-/**
- * `pr_fix_shaped` implies `pr_scoped`. Throws — unlike the warnings above, this
- * is not a choice an operator can coherently make: `pr_fix_shaped` routes the
- * workflow through `handlePrFix`, which reads the head branch, the fork verdict
- * and the CI evidence off the `PrState` snapshot that only the PR-scoped
- * dispatch gate resolves. Outside the gate there is no snapshot, so the
- * workflow has nothing to fix.
- */
-function validatePolicyInvariants(): void {
-  for (const [wfName, def] of agentCache) {
-    if (def.pr_fix_shaped === true && def.pr_scoped !== true) {
-      throw new Error(
-        `Workflow "${wfName}" declares pr_fix_shaped: true but not pr_scoped: true — ` +
-        "a pr-fix-shaped workflow is dispatched through handlePrFix, which reads the " +
-        "PrState snapshot only the PR-scoped dispatch gate resolves",
-      );
-    }
-    if (def.workspace === "per-target-recreate" && def.prepopulate_synth_branch !== true && def.prepopulate_pr_head_ref !== true) {
-      throw new Error(
-        `Workflow "${wfName}" declares workspace: per-target-recreate but no pre-populate ` +
-        "source (prepopulate_synth_branch or prepopulate_pr_head_ref) — recreate-from-base " +
-        "only means anything for a workflow whose workspace is pre-cloned",
-      );
-    }
-  }
-}
-
-function validateRouteTargets(routes?: RouteConfig): void {
-  if (!routes) return;
-  for (const [surface, values] of Object.entries(routes) as Array<[keyof RouteConfig, Record<string, string>]>) {
-    for (const [routeName, target] of Object.entries(values)) {
-      const routeKey = `${surface}.${routeName}`;
-      if (target.includes("/") || target.includes("..")) throw new Error(`Unsafe route target for ${routeKey}: ${target}`);
-      if (INTERNAL_ROUTE_TARGETS[routeKey]?.has(target)) continue;
-      if (agentCache.has(target)) continue;
-      if (disabled.workflows.includes(target)) {
-        throw new Error(`Route ${routeKey} targets disabled workflow: ${target}`);
-      }
-      throw new Error(`Route ${routeKey} targets missing workflow or internal handler: ${target}`);
-    }
-  }
-}
-
-export function validateAssets(routes?: RouteConfig, log: LoggerPort = noopLogger): void {
+export function validateAssets(_routes?: RouteConfig, _log: LoggerPort = noopLogger): void {
   populateCache();
   for (const route of ["workflows", "crons"] as const) {
     for (const name of disabled[route]) {
@@ -804,50 +640,6 @@ export function validateAssets(routes?: RouteConfig, log: LoggerPort = noopLogge
     if (!def.workflow) continue;
     if (!agentCache.has(def.workflow)) {
       throw new Error(`Cron "${cronName}" targets missing or disabled workflow: ${def.workflow}`);
-    }
-  }
-
-  // Classifier `classification` blocks: each declared intent must be unique
-  // across workflows (two owners would make routing/parsing ambiguous), must
-  // not shadow a reserved control intent (approve/reject/status/reset/chat —
-  // the harness owns those), and its derived prompt token must be collision-free
-  // (e.g. `qa-test` and `qa_test` both → QATEST). A base classifier template
-  // must also exist to compose into. This runs at boot so a bad overlay fails
-  // fast instead of on the first classified event.
-  const controlIntents = new Set<string>(RESERVED_CONTROL_INTENTS);
-  const intentOwner = new Map<string, string>();
-  const tokenOwner = new Map<string, string>();
-  let anyClassification = false;
-  for (const [wfName, def] of agentCache) {
-    const c = def.classification;
-    if (!c) continue;
-    anyClassification = true;
-    if (controlIntents.has(c.intent)) {
-      throw new Error(
-        `Workflow "${wfName}" classification.intent "${c.intent}" is a reserved control intent (${[...controlIntents].join(", ")})`,
-      );
-    }
-    const prevIntent = intentOwner.get(c.intent);
-    if (prevIntent) {
-      throw new Error(
-        `Workflows "${prevIntent}" and "${wfName}" both claim classifier intent "${c.intent}" — an intent must have exactly one owning workflow`,
-      );
-    }
-    intentOwner.set(c.intent, wfName);
-    const token = intentToken(c.intent);
-    const prevToken = tokenOwner.get(token);
-    if (prevToken) {
-      throw new Error(
-        `Workflows "${prevToken}" and "${wfName}" derive the same classifier token "${token}" from different intents — rename one classification.intent`,
-      );
-    }
-    tokenOwner.set(token, wfName);
-  }
-  if (anyClassification) {
-    try {
-      resolvePromptPath("prompts/classifier.md");
-    } catch (err: unknown) {
-      throw new Error(`Classifier base template prompts/classifier.md: ${(err as Error).message}`);
     }
   }
 
@@ -880,9 +672,4 @@ export function validateAssets(routes?: RouteConfig, log: LoggerPort = noopLogge
     }
   }
 
-  validatePolicyInvariants();
-
-  validateRouteTargets(routes);
-  warnUnscopedPrRoutes(routes, log);
-  warnUndeclaredRoutedPolicy(routes, log);
 }
