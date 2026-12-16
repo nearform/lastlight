@@ -360,7 +360,7 @@ without the CLI.
 | **Auth** | None — cron jobs run with implicit process trust. |
 | **Normalize** | None — cron jobs dispatch workflows directly. `_triggerType: "cron"` is added to the workflow context (`src/cron/fanout.ts:42`). |
 | **Event types** | n/a |
-| **Job source** | `workflows/cron-*.yaml` files. `getJobs({ webhooksEnabled, db, crons, handlers })` (`src/cron/jobs.ts`) loads them, applies DB overrides from `cron_overrides` **and** the operator's `crons.disable` list, and filters those marked `condition: { unless: webhooksEnabled }` when webhooks are active. A cron turned off by either lever stays **registered**, carrying `_cronGloballyEnabled: false` — see "Per-repo cron participation" below. |
+| **Job source** | `crons/*.yaml` files. `getJobs({ webhooksEnabled, db, crons, handlers })` (`src/cron/jobs.ts`) loads them, applies DB overrides from `cron_overrides` **and** the operator's `crons.disable` list, and filters those marked `condition: { unless: webhooksEnabled }` when webhooks are active. A cron turned off by either lever stays **registered**, carrying `_cronGloballyEnabled: false` — see "Per-repo cron participation" below. |
 | **Two kinds of cron** | A definition declares **exactly one** of `workflow:` (dispatch an agent workflow — the normal case) or `handler:` (run host-side code from the registry in `src/cron/handlers.ts`). `handler:` exists for periodic work that is structurally un-agentable: the repo digest's facts live in the harness's own state database, which a sandboxed phase cannot reach, and it posts to Slack, which no agent has a tool for. Such a cron *could* use `registerDirect` (next row) — but a direct job is invisible to `getCronWorkflows()`, so it gets no dashboard toggle, no `cron_overrides` schedule, no per-repo participation and no "Run now". An unresolvable handler name **drops** the cron with a boot warning naming it (unlike an unknown `condition.unless`, which registers anyway); it cannot fail boot, because the registry is built from collaborators that may legitimately be absent. |
 | **Every cron fire is ledgered** | A cron fire — scheduled or manual, `workflow:` or `handler:` — writes one `cron_runs` row keyed on the **cron's** name. Without it a fire that dispatches nothing is invisible: a handler cron has no `workflow_runs` row at all, and a discovery cron that finds nothing dispatches none, which is the normal steady state for a backstop behind a webhook. `withLedger` (`src/cron/handlers.ts`) wraps the handler registry and `makeCronRunner` (`src/cron/runner.ts`) wraps the workflow path; both write the same table, so `GET /crons` and the scheduler's consecutive-failure alert read one ledger and never branch on the kind of cron. Keying on the cron rather than the workflow is what makes the failure count sound — the same workflow is reachable from `/api/run`, a comment and Slack, and those runs must not move a cron's health (issues #341/#327). The wrap lives in the registry rather than the scheduler because the admin "Run now" route invokes handlers directly, and a manual fire that skipped the ledger would leave exactly that gap. For a *weekly* cron the difference is noticing a revoked Slack token on Monday instead of next month. |
 | **Fan-out** | `dispatchCronWorkflow()` (`src/cron/fanout.ts`) fans out across a `repos` array in the context — **all at once, with no dispatch-side throttle**. Bounding concurrency is entirely the global admission cap's job (`concurrency.maxWorkflows`): each dispatch just creates a `workflow_runs` row, and an over-cap row is persisted `queued` and promoted as slots free. Each per-repo dispatch is its own workflow run with its own taskId. A cron whose context sets `discover: <key>` instead fans out **per subject**: the runner (`src/server.ts`) resolves the key against `CRON_DISCOVERERS`, finds the eligible subjects in code, and dispatches one bounded single-subject run each via `fanOutContexts`. Three discoverers find PRs (`src/cron/dependabot-discovery.ts`, `src/cron/review-discovery.ts`) and one finds **issues** (`src/cron/issue-discovery.ts`) — which is why the registry is `CRON_DISCOVERERS` rather than the `PR_DISCOVERERS` it once was, and why `CronCandidate` carries an optional `prNumber` *or* an `issueNumber` and the runner branches the context mapping on which is set. The PR discoverers' behaviour is unchanged by that widening. |
@@ -379,7 +379,7 @@ comment where its `condition:` would otherwise go.
 
 ### The repo digest
 
-`cron-digest.yaml` (weekly, Monday 09:00) is the one cron that **posts to
+`crons/repo-digest.yaml` (weekly, Monday 09:00) is the one cron that **posts to
 Slack**. It is a `handler:` cron — `runRepoDigest` in `src/cron/repo-digest.ts`
 — and its shape is deliberate:
 
@@ -551,7 +551,7 @@ Two of the scheduled crons are **dependency-PR discovery backstops** for the
 A third additive sweep belongs to the software-factory pipeline rather than to
 dependency PRs, and it discovers **issues**:
 
-- `pick-up-ready-issues` (`workflows/cron-autonomy.yaml`, `discover:
+- `pick-up-ready-issues` (`crons/pick-up-ready-issues.yaml`, `discover:
   issues-ready-for-agent`, every 20 minutes) — finds the open issues sitting at
   an `autonomy.stages.*.enter` label and fans out one bounded single-issue run
   of that stage's workflow each, carrying `issueNumber`, the issue's current

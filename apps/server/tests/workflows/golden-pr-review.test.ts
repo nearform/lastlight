@@ -666,7 +666,7 @@ describe("golden — the real scheduler", () => {
     // `assessedHeadShaByWorkflow` is populated from SUCCEEDED runs only, so a
     // red run leaves no trace — and if a failing step could stop `post-review`,
     // nothing would be posted either, so `botReviewAtHead` would stay null too.
-    // With BOTH per-head dedups blank, `cron-review.yaml`'s thirty-minute sweep
+    // With BOTH per-head dedups blank, `crons/check-prs-awaiting-review.yaml`'s thirty-minute sweep
     // re-dispatches the same SHA and pays for the whole pipeline every half
     // hour, forever. `site-finalize` falls back to one item per finding, and
     // the floor runs over it.

@@ -1030,7 +1030,7 @@ export class FanoutHandler implements PhaseTypeHandler {
    * discard the other five. The six survey phases already had this — a chained
    * phase with `on_soft_failure: { retries: 1, then: complete }` — and it was
    * worth having: without it a single degenerate turn hard-failed the run, which
-   * records no `assessedHeadShaByWorkflow` and hands `cron-review.yaml` something
+   * records no `assessedHeadShaByWorkflow` and hands `crons/check-prs-awaiting-review.yaml` something
    * to re-dispatch every thirty minutes forever.
    *
    * A HARD branch failure is reported failed, but when a sibling succeeded the

@@ -12,7 +12,7 @@
 import { intentToken, RESERVED_CONTROL_INTENTS, type LoggerPort, noopLogger } from "lastlight-workflow-engine";
 import type { RouteConfig } from "../config/config.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
-import { getDisabledAssets, resolvePromptPath } from "./loader.js";
+import { getCrons, getDisabledAssets, resolvePromptPath } from "./loader.js";
 import { listWorkflows } from "./catalog.js";
 
 /**
@@ -170,11 +170,31 @@ function warnUnscopedPrRoutes(routes: RouteConfig, defs: readonly WorkflowDefini
   }
 }
 
+/**
+ * Every enabled `workflow:` cron targets an enabled workflow — otherwise the
+ * cron boots fine and only fails on its first tick.
+ *
+ * A `handler:` cron is deliberately NOT checked here, and cannot be: the
+ * host-side handler registry is built at runtime from collaborators that may
+ * legitimately be absent (the digest needs a Slack connector), so failing boot
+ * on a missing handler would stop a Slack-less deployment from starting at
+ * all. `cron/jobs.ts` warns and drops such a cron at registration instead.
+ */
+function validateCronTargets(names: ReadonlySet<string>): void {
+  for (const cron of getCrons()) {
+    if (cron.workflow && !names.has(cron.workflow)) {
+      throw new Error(`Cron "${cron.name}" targets missing or disabled workflow: ${cron.workflow}`);
+    }
+  }
+}
+
 export function validateWorkflowCatalog(routes?: RouteConfig, log: LoggerPort = noopLogger): void {
   const defs = listWorkflows();
+  const names = new Set(defs.map((d) => d.name));
   validateClassification(defs);
   validatePolicy(defs);
+  validateCronTargets(names);
   if (!routes) return;
-  validateRouteTargets(routes, new Set(defs.map((d) => d.name)));
+  validateRouteTargets(routes, names);
   warnUnscopedPrRoutes(routes, defs, log);
 }

@@ -21,10 +21,18 @@ instance/
       <name>.md
     # no <name>.yaml on a server: workflows are compiled into the image
     # (an evals workspace may hold one: `lastlight-evals run --engine yaml` runs it)
+  crons/                       # optional: add a cron, or shadow a built-in by `name`
+    <name>.yaml                # name, schedule, workflow | handler, context, condition
   skills/                      # optional skill overrides
     <name>/
       SKILL.md
 ```
+
+A cron used to live in `workflows/` as `cron-*.yaml` with `kind: cron`. The
+server now refuses to start with one there, and the error names the
+`crons/<name>.yaml` to move it to; the file's content can stay as it is.
+Turning a built-in cron off needs no file at all: `crons.disable: [<name>]` in
+`config.yaml`.
 
 ## Layering / merge rules
 

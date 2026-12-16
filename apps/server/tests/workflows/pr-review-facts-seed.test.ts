@@ -97,7 +97,7 @@ describe("AC4 — what was NOT analysed reaches the model", () => {
 
   it("exits 0 on every degraded path, so cron-review cannot re-dispatch forever", () => {
     // §D12: fail loud means loud in the ARTIFACT, never fatal to the run. A
-    // hard-failing phase is re-dispatched by cron-review.yaml every thirty
+    // hard-failing phase is re-dispatched by crons/check-prs-awaiting-review.yaml every thirty
     // minutes for as long as the PR is open.
     expect(FACTS_COMMAND).toContain("--never-fail");
     // The shell-level catch, not the flag: `--never-fail` is an in-process
@@ -172,7 +172,7 @@ describe("AC4 — what was NOT analysed reaches the model", () => {
     // A missing document is a LOGGED fact, not a silence…
     expect(seed).toContain("obligations.json MISSING");
     // …and it still cannot fail the run: a hard-failing phase is re-dispatched
-    // by cron-review.yaml every thirty minutes, forever (§D12).
+    // by crons/check-prs-awaiting-review.yaml every thirty minutes, forever (§D12).
     expect(seed).toContain("exit 0");
   });
 });

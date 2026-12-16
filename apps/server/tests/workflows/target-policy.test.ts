@@ -181,7 +181,7 @@ describe("validateWorkflowCatalog — runtime-policy invariants", () => {
   });
 
   it("accepts prFixShaped alongside prScoped", () => {
-    installCatalog([fixtureWorkflow({ name: "my-fix", policy: { prScoped: true, prFixShaped: true } })]);
+    installCatalog([fixtureWorkflow({ name: "my-fix", policy: { prScoped: true, prFixShaped: true } })], { builtIns: true });
     expect(() => validateWorkflowCatalog()).not.toThrow();
   });
 
@@ -193,7 +193,7 @@ describe("validateWorkflowCatalog — runtime-policy invariants", () => {
   it("accepts per-target-recreate with a synth-branch pre-populate", () => {
     installCatalog([
       fixtureWorkflow({ name: "my-build", policy: { workspace: "per-target-recreate", prepopulateSynthBranch: true } }),
-    ]);
+    ], { builtIns: true });
     expect(() => validateWorkflowCatalog()).not.toThrow();
   });
 

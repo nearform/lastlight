@@ -134,7 +134,7 @@ const description = "Frequently asked questions about Last Light — the self-ho
 			<details class="faq-item">
 				<summary>How do I change what the bot does?</summary>
 				<div class="faq-answer">
-					<p>Edit the YAML in <code>workflows/</code>. Every behavior is a workflow — <code>build.yaml</code>, <code>issue-triage.yaml</code>, <code>pr-review.yaml</code>, <code>cron-health.yaml</code>, etc. A workflow is a list of phases; each phase runs an agent with either an inline prompt (<code>prompt: prompts/architect.md</code>) or a named skill (<code>skill: assure-guardrails</code>).</p>
+					<p>Edit the YAML in <code>workflows/</code>. Every behavior is a workflow — <code>build.yaml</code>, <code>issue-triage.yaml</code>, <code>pr-review.yaml</code>, <code>crons/weekly-health-report.yaml</code>, etc. A workflow is a list of phases; each phase runs an agent with either an inline prompt (<code>prompt: prompts/architect.md</code>) or a named skill (<code>skill: assure-guardrails</code>).</p>
 					<p>To change an existing behavior, edit its workflow file or its referenced prompt under <code>workflows/prompts/</code> or its <code>SKILL.md</code> under <code>skills/</code>. To add a new behavior, drop a new YAML file into <code>workflows/</code> — the harness picks it up automatically. No TypeScript needed.</p>
 				</div>
 			</details>

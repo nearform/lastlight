@@ -754,7 +754,7 @@ function openViews(
 /**
  * The §D12 phase wrapper.
  *
- * `cron-review.yaml` re-dispatches every thirty minutes and
+ * `crons/check-prs-awaiting-review.yaml` re-dispatches every thirty minutes and
  * `assessedHeadShaByWorkflow` is populated from SUCCEEDED runs ONLY, so a phase
  * that exits non-zero fails the
  * run, records nothing, and is re-dispatched forever. This catches the failure,

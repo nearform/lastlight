@@ -539,7 +539,7 @@ src/
   cron/                 croner scheduler. Each tick dispatches a
                         cron-kind workflow via the same runner.
     scheduler.ts        register/update/unregister/has + the tick → runner.
-    jobs.ts             Build the job list from workflows/cron-*.yaml +
+    jobs.ts             Build the job list from crons/*.yaml +
                         cron_overrides rows + the operator `crons:` block.
                         A globally-OFF cron stays REGISTERED, marked
                         `_cronGloballyEnabled: false`, so a repo opt-in can
@@ -614,7 +614,7 @@ src/
 workflows/              YAML workflow definitions consumed by the loader.
                         build.yaml, pr-fix.yaml, pr-review.yaml,
                         issue-triage.yaml, issue-comment.yaml,
-                        repo-health.yaml, cron-*.yaml.
+                        repo-health.yaml, crons/*.yaml.
 workflows/prompts/      Prompt templates referenced from phases via
                         `prompt: prompts/architect.md` etc. Rendered with
                         the template engine in src/workflows/templates.ts.

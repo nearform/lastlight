@@ -54,7 +54,7 @@ export interface SandboxConfig {
    * The failure mode is why the headroom is generous rather than tight: the
    * process dies at exit 134 having written NO envelope, so `--never-fail`
    * cannot catch it, the phase fails, `assessedHeadShaByWorkflow` is written
-   * from succeeded runs only, and `cron-review.yaml` re-dispatches every
+   * from succeeded runs only, and `crons/check-prs-awaiting-review.yaml` re-dispatches every
    * thirty minutes forever. An OOM here costs money on a loop, not one run.
    *
    * The trade is host RAM against concurrent sandboxes — n × this value.

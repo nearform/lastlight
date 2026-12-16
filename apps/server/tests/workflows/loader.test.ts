@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { setWorkflowDir, clearWorkflowCache, getWorkflow, getCronWorkflows, loadPromptTemplate, resolveSkillPaths, getWorkflowByIntent, validateAssets } from "#src/workflows/loader.js";
+import { setWorkflowDir, clearWorkflowCache, getWorkflow, getCrons, getCronOrigin, configureWorkflowAssets, loadPromptTemplate, resolveSkillPaths, getWorkflowByIntent, validateAssets } from "#src/workflows/loader.js";
 
 function makeTempDir(): string {
   return mkdtempSync(join(tmpdir(), "loader-test-"));
@@ -174,88 +174,83 @@ phases:
   });
 });
 
-describe("loader — cron workflows", () => {
-  let dir: string;
+describe("loader — crons (crons/<name>.yaml, #435 decision 13)", () => {
+  let root: string;
+  let overlay: string;
+
+  const cron = (name: string, extra = "workflow: repo-health") => `name: ${name}\nschedule: "0 9 * * 1"\n${extra}\n`;
+  function write(base: string, dir: string, file: string, body: string): void {
+    mkdirSync(join(base, dir), { recursive: true });
+    writeFileSync(join(base, dir, file), body);
+  }
 
   beforeEach(() => {
-    dir = makeTempDir();
-    setWorkflowDir(dir);
-    clearWorkflowCache();
+    root = makeTempDir();
+    overlay = makeTempDir();
+    configureWorkflowAssets({ builtInRoot: root, overlayRoot: overlay });
   });
 
-  it("loads cron workflow from cron-*.yaml files", () => {
-    writeFileSync(
-      join(dir, "cron-health.yaml"),
-      `
-kind: cron
-name: weekly-health-report
-schedule: "0 9 * * 1"
-workflow: repo-health
-context:
-  mode: report
-`.trim(),
-    );
-
-    const jobs = getCronWorkflows();
-    expect(jobs).toHaveLength(1);
-    expect(jobs[0].name).toBe("weekly-health-report");
-    expect(jobs[0].schedule).toBe("0 9 * * 1");
-    expect(jobs[0].workflow).toBe("repo-health");
+  afterEach(() => {
+    configureWorkflowAssets();
   });
 
-  it("loads multiple cron workflows", () => {
-    writeFileSync(
-      join(dir, "cron-triage.yaml"),
-      `
-kind: cron
-name: triage-new-issues
-schedule: "*/15 * * * *"
-workflow: issue-triage
-context:
-  mode: scan
-condition:
-  unless: webhooksEnabled
-`.trim(),
-    );
-    writeFileSync(
-      join(dir, "cron-health.yaml"),
-      `
-kind: cron
-name: weekly-health-report
-schedule: "0 9 * * 1"
-workflow: repo-health
-context:
-  mode: report
-`.trim(),
-    );
+  it("loads every cron under crons/", () => {
+    write(root, "crons", "weekly-health-report.yaml", cron("weekly-health-report", "workflow: repo-health\ncontext:\n  mode: report"));
+    write(root, "crons", "repo-digest.yaml", cron("repo-digest", "handler: repo-digest"));
 
-    const jobs = getCronWorkflows();
-    expect(jobs).toHaveLength(2);
+    const byName = Object.fromEntries(getCrons().map((c) => [c.name, c]));
+    expect(Object.keys(byName).sort()).toEqual(["repo-digest", "weekly-health-report"]);
+    expect(byName["weekly-health-report"]).toMatchObject({ schedule: "0 9 * * 1", workflow: "repo-health", context: { mode: "report" } });
+    expect(byName["repo-digest"]!.handler).toBe("repo-digest");
   });
 
-  it("returns empty array when no cron files exist", () => {
-    writeFileSync(
-      join(dir, "build.yaml"),
-      `
-name: build
-phases:
-  - name: phase_0
-    type: context
-`.trim(),
-    );
-    const jobs = getCronWorkflows();
-    expect(jobs).toHaveLength(0);
+  it("accepts a file moved unchanged, `kind: cron` and all", () => {
+    write(root, "crons", "a.yaml", `kind: cron\n${cron("a")}`);
+    expect(getCrons().map((c) => c.name)).toEqual(["a"]);
   });
 
-  it("throws on invalid cron YAML during fail-fast validation", () => {
-    writeFileSync(
-      join(dir, "cron-bad.yaml"),
-      `
-kind: cron
-name: bad
-`.trim(),
-    ); // missing required fields
-    expect(() => getCronWorkflows()).toThrow(/Invalid cron workflow/);
+  it("lets an overlay shadow a built-in cron by name, and add its own", () => {
+    write(root, "crons", "a.yaml", cron("a"));
+    write(overlay, "crons", "renamed-file.yaml", `name: a\nschedule: "*/5 * * * *"\nworkflow: repo-health\n`);
+    write(overlay, "crons", "b.yaml", cron("b"));
+
+    const byName = Object.fromEntries(getCrons().map((c) => [c.name, c]));
+    expect(Object.keys(byName).sort()).toEqual(["a", "b"]);
+    expect(byName.a!.schedule).toBe("*/5 * * * *");
+    expect(getCronOrigin("a")?.layer).toBe("overlay");
+  });
+
+  it("drops a cron in disabled.crons, and one whose workflow is disabled", () => {
+    write(root, "crons", "a.yaml", cron("a"));
+    write(root, "crons", "b.yaml", cron("b", "workflow: build"));
+    write(root, "crons", "c.yaml", cron("c", "workflow: issue-triage"));
+    configureWorkflowAssets({ builtInRoot: root, disabled: { crons: ["a"], workflows: ["build"] } });
+
+    expect(getCrons().map((c) => c.name)).toEqual(["c"]);
+  });
+
+  it("refuses a cron left in workflows/, naming where it goes", () => {
+    write(overlay, "workflows", "cron-nightly.yaml", `kind: cron\n${cron("nightly")}`);
+    expect(() => getCrons()).toThrow(/crons no longer live in workflows\/ — move it to .*crons\/nightly\.yaml/);
+  });
+
+  it("rejects a cron missing its schedule", () => {
+    write(root, "crons", "bad.yaml", "name: bad\nworkflow: build\n");
+    expect(() => getCrons()).toThrow(/Invalid cron/);
+  });
+
+  it("rejects a cron with an unknown key, rather than ignoring a typo", () => {
+    write(root, "crons", "typo.yaml", `${cron("typo")}conditon:\n  unless: webhooksEnabled\n`);
+    expect(() => getCrons()).toThrow(/Invalid cron/);
+  });
+
+  it("rejects a cron declaring both workflow and handler", () => {
+    write(root, "crons", "both.yaml", cron("both", "workflow: build\nhandler: repo-digest"));
+    expect(() => getCrons()).toThrow(/exactly one of/);
+  });
+
+  it("returns no crons when the directory is missing", () => {
+    expect(getCrons()).toEqual([]);
   });
 });
 
@@ -278,18 +273,6 @@ describe("loader — prompt templates", () => {
 
   it("throws when prompt template file is missing", () => {
     expect(() => loadPromptTemplate("prompts/nonexistent.md")).toThrow(/not found/i);
-  });
-});
-
-describe("loader — missing workflow directory", () => {
-  beforeEach(() => {
-    setWorkflowDir("/tmp/does-not-exist-xyz-abc");
-    clearWorkflowCache();
-  });
-
-  it("returns empty cron list when directory is missing", () => {
-    const jobs = getCronWorkflows();
-    expect(jobs).toHaveLength(0);
   });
 });
 
@@ -340,25 +323,6 @@ phases:
     expect(wf.kind).toBe("health");
     expect(wf.phases).toHaveLength(1);
     expect(wf.phases[0].name).toBe("feedback");
-  });
-
-  it("parses cron-security.yaml without errors", () => {
-    writeFileSync(
-      join(dir, "cron-security.yaml"),
-      `kind: cron
-name: weekly-security-scan
-schedule: "0 10 * * 1"
-workflow: security-review
-context:
-  mode: scan
-  deliverSlackSummary: true
-`.trim(),
-    );
-    const jobs = getCronWorkflows();
-    expect(jobs).toHaveLength(1);
-    expect(jobs[0].name).toBe("weekly-security-scan");
-    expect(jobs[0].schedule).toBe("0 10 * * 1");
-    expect(jobs[0].workflow).toBe("security-review");
   });
 });
 

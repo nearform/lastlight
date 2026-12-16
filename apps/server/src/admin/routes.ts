@@ -41,7 +41,7 @@ import {
 } from "../cron/repo-crons.js";
 import { enumerateOverlayAssets } from "lastlight-shared/overlay-assets";
 import {
-  getCronWorkflows,
+  getCrons,
   getWorkflow,
   listAgentWorkflows,
   loadWorkflowYamlRaw,
@@ -3346,14 +3346,14 @@ export function createAdminRoutes(
       (repo) => cronVote(cron, repoCronPrefs(getCachedRepoLayer(repo)?.config, policy)) === "enable",
     );
 
-  // List every cron defined in workflows/cron-*.yaml, merged with the
+  // List every cron defined in crons/*.yaml, merged with the
   // override row (if any) and the live scheduler state.
   app.get("/crons", async (c) => {
     const overrides = await db.getAllCronOverrides();
     const liveByName = new Map(
       (config.cronScheduler?.list() ?? []).map((j) => [j.name, j]),
     );
-    const defs = getCronWorkflows();
+    const defs = getCrons();
     const managedRepos = getManagedRepos();
     // The operator's kill switch (repo-config off, or `crons` dropped from
     // `allowKeys`) means no repo can opt into anything — short-circuit to zero
@@ -3425,7 +3425,7 @@ export function createAdminRoutes(
       return c.json({ error: "cron scheduler not configured" }, 503);
     }
     const name = c.req.param("name");
-    const def = getCronWorkflows().find((d) => d.name === name);
+    const def = getCrons().find((d) => d.name === name);
     if (!def) return c.json({ error: `cron not found: ${name}` }, 404);
     const override = await db.getCronOverride(name);
     const currentlyEnabled = override ? override.enabled : true;
@@ -3552,7 +3552,7 @@ export function createAdminRoutes(
       return c.json({ error: "cron scheduler not configured" }, 503);
     }
     const name = c.req.param("name");
-    const def = getCronWorkflows().find((d) => d.name === name);
+    const def = getCrons().find((d) => d.name === name);
     if (!def) return c.json({ error: `cron not found: ${name}` }, 404);
     const body = await c.req.json<{ schedule: string }>();
     const schedule = (body.schedule ?? "").trim();
@@ -3590,7 +3590,7 @@ export function createAdminRoutes(
       return c.json({ error: "cron scheduler not configured" }, 503);
     }
     const name = c.req.param("name");
-    const def = getCronWorkflows().find((d) => d.name === name);
+    const def = getCrons().find((d) => d.name === name);
     if (!def) return c.json({ error: `cron not found: ${name}` }, 404);
     await db.clearCronOverride(name);
     await recordActivityFor(c, db, {
@@ -3624,7 +3624,7 @@ export function createAdminRoutes(
   // Bypasses the scheduler's per-job overlap guard (acceptable for a manual fire).
   app.post("/crons/:name/trigger", async (c) => {
     const name = c.req.param("name");
-    const def = getCronWorkflows().find((d) => d.name === name);
+    const def = getCrons().find((d) => d.name === name);
     if (!def) return c.json({ error: `cron not found: ${name}` }, 404);
     // A `handler:` cron runs host-side code rather than dispatching a workflow,
     // so it needs the other collaborator. Both are absent in the CLI-only /

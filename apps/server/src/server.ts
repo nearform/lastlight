@@ -1216,13 +1216,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     );
   }
 
-  // Host-side cron handlers — what a `cron-*.yaml` may name in `handler:`.
+  // Host-side cron handlers — what a `crons/<name>.yaml` may name in `handler:`.
   // Built here rather than imported as a constant because every handler needs
   // collaborators that only exist once the server has booted.
   //
   // The digest is registered only when there is BOTH a GitHub client to read
   // repos through and a Slack connector to post with. Missing either, the
-  // handler is absent and `getJobs` drops `cron-digest.yaml` with a warning
+  // handler is absent and `getJobs` drops `crons/repo-digest.yaml` with a warning
   // naming it — which is the whole point: a cron that silently ticks into
   // nothing is exactly the failure mode this feature replaced.
   const cronHandlers = buildCronHandlers({
@@ -1271,7 +1271,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // PR discoverers keyed by a cron context's `discover` value. Each returns the
   // eligible PRs (in code, no LLM) and the runner fans out one bounded single-PR
   // run each (with prNumber + head ref) — the shape the pr.* webhooks produce.
-  // Add a discoverer + a `cron-*.yaml` with the matching `discover:` key to
+  // Add a discoverer + a `crons/<name>.yaml` with the matching `discover:` key to
   // introduce a new sweep. The harness `github` client (App auth) is passed to
   // every discoverer, so a discoverer only needs the subset of it it uses.
   // Named CRON_DISCOVERERS, not PR_DISCOVERERS: the autonomy backstop sweep
@@ -1301,7 +1301,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // which the webhook route crosses too.
     "prs-awaiting-review": (repos, gh, opts) =>
       discoverPrsAwaitingReview(repos, gh, { ...opts, botLogin: config.botLogin }),
-    // The autonomy backstop sweep (`workflows/cron-autonomy.yaml`): find the
+    // The autonomy backstop sweep (`crons/pick-up-ready-issues.yaml`): find the
     // open issues sitting at a stage's `enter` label and fan out one bounded
     // single-issue run of the stage's workflow each. It closes the one gap the
     // label pipeline has — a dropped or undelivered `issues.labeled` webhook

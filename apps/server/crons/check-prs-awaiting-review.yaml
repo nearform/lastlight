@@ -1,4 +1,3 @@
-kind: cron
 name: check-prs-awaiting-review
 schedule: "*/30 * * * *"
 workflow: pr-review

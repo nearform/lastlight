@@ -569,7 +569,7 @@ Overlay files are read at startup only; `docker compose restart agent` after cha
 | Operational rules, review guidelines, triage rules | `agent-context/rules.md` or overlay `instance/agent-context/` |
 | Skill definitions | `skills/*/SKILL.md` or overlay `instance/skills/` |
 | Workflow phases (Architect/Executor/Reviewer/PR) | `workflows/*.yaml` + `workflows/prompts/` or overlay equivalents |
-| Cron job schedules | `workflows/cron-*.yaml` or overlay workflows |
+| Cron job schedules | `crons/*.yaml`, or an overlay's `crons/<name>.yaml` |
 
 ---
 
@@ -672,14 +672,14 @@ them because webhooks are on.
 
 | Job | Workflow | Schedule | Condition |
 |-----|----------|----------|-----------|
-| Triage new issues | `cron-triage.yaml` | Every 15 min | Only without webhooks |
-| Check PRs awaiting review | `cron-review.yaml` | Every 30 min | Always — the stranded-review backstop |
-| Pick up ready issues (autonomy) | `cron-autonomy.yaml` | Every 20 min | Always |
-| Merge green dependency PRs | `cron-dependabot-merge.yaml` | Daily 14:00 | Always |
-| Fix red dependency PRs | `cron-dependabot-ci-fix.yaml` | Daily 15:00 | Always |
-| Weekly health report | `cron-health.yaml` | Mondays 9am | Always |
-| Weekly repo digest → Slack | `cron-digest.yaml` | Mondays 9am | Always, but inert until a channel resolves for the repo |
-| Weekly security scan | `cron-security.yaml` | Mondays 10am | Always |
+| Triage new issues | `crons/triage-new-issues.yaml` | Every 15 min | Only without webhooks |
+| Check PRs awaiting review | `crons/check-prs-awaiting-review.yaml` | Every 30 min | Always — the stranded-review backstop |
+| Pick up ready issues (autonomy) | `crons/pick-up-ready-issues.yaml` | Every 20 min | Always |
+| Merge green dependency PRs | `crons/merge-green-dependency-prs.yaml` | Daily 14:00 | Always |
+| Fix red dependency PRs | `crons/fix-red-dependency-prs.yaml` | Daily 15:00 | Always |
+| Weekly health report | `crons/weekly-health-report.yaml` | Mondays 9am | Always |
+| Weekly repo digest → Slack | `crons/repo-digest.yaml` | Mondays 9am | Always, but inert until a channel resolves for the repo |
+| Weekly security scan | `crons/weekly-security-scan.yaml` | Mondays 10am | Always |
 
 ---
 

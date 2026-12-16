@@ -1,4 +1,4 @@
-import { getCronWorkflows } from "./loader.js";
+import { getCrons } from "./loader.js";
 import { listWorkflows, workflowByIntent } from "./catalog.js";
 import { getRoutes, getBotName } from "../config/config.js";
 
@@ -77,7 +77,7 @@ function routeTriggers(): Map<string, TriggerInfo[]> {
 }
 
 export function getWorkflowTriggers(workflowName: string): TriggerInfo[] {
-  const cronTriggers: TriggerInfo[] = getCronWorkflows()
+  const cronTriggers: TriggerInfo[] = getCrons()
     .filter((c) => c.workflow === workflowName)
     .map((c) => ({ kind: "cron" as const, name: c.name, schedule: c.schedule }));
   return [...cronTriggers, ...(routeTriggers().get(workflowName) ?? [])];

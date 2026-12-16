@@ -13,7 +13,7 @@
  *   - THE ENVELOPE (`schema.ts`) — `coverage` + `degraded[]` + the toolchain
  *     stamp. Right when a workflow phase runs it.
  *
- * Design review §D12 is why they had to be separated. `cron-review.yaml` runs
+ * Design review §D12 is why they had to be separated. `crons/check-prs-awaiting-review.yaml` runs
  * every thirty minutes, and `assessedHeadShaByWorkflow` — the only thing that stops it
  * re-dispatching a PR forever — is populated from SUCCEEDED runs only
  * (`pr-decisions.ts:918`, whose comment records the 1260-execution /

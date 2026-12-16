@@ -11,7 +11,7 @@ import { AgentWorkflowSchema, resolveDynamicBranches, type BranchManifest, type 
  * PHASE level, where it belongs to `generic_loop` and zod therefore STRIPS it.
  * The policy silently reverted to `{ retries: 0, then: fail }`, so one degenerate
  * turn hard-failed the whole review — which records no
- * `assessedHeadShaByWorkflow` and hands `cron-review.yaml` something to
+ * `assessedHeadShaByWorkflow` and hands `crons/check-prs-awaiting-review.yaml` something to
  * re-dispatch every thirty minutes, forever. It shipped that way until
  * 2026-08-22.
  *

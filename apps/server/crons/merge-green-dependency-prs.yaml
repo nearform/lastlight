@@ -1,4 +1,3 @@
-kind: cron
 name: merge-green-dependency-prs
 schedule: "0 14 * * *"
 workflow: dependabot-pr-merge

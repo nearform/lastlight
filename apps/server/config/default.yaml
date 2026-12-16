@@ -1081,7 +1081,7 @@ cron:
   webhooksEnabledCondition: true
 
 # Where a repo's outbound notifications go. TODAY this is read only by the
-# weekly Slack digest (`workflows/cron-digest.yaml`).
+# weekly Slack digest (`crons/repo-digest.yaml`).
 #
 # This block is the BASE the per-repository layer merges onto — a managed repo
 # sets `notifications: {slack: {channel: C01ABCDEFGH}}` in its

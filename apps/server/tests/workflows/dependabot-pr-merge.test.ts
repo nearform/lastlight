@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   getWorkflow,
-  getCronWorkflows,
+  getCrons,
   getWorkflowByIntent,
   loadPromptTemplate,
 } from "#src/workflows/loader.js";
@@ -51,7 +51,7 @@ describe("dependabot-pr-merge — built-in workflow + cron", () => {
   });
 
   it("registers a per-PR discovery cron that always runs (no webhooksEnabled gate)", () => {
-    const cron = getCronWorkflows().find((c) => c.workflow === "dependabot-pr-merge");
+    const cron = getCrons().find((c) => c.workflow === "dependabot-pr-merge");
     expect(cron).toBeDefined();
     // The cron runner (src/server.ts) keys the per-PR fan-out off this flag —
     // find green dependency PRs in code, dispatch one bounded run each. The old

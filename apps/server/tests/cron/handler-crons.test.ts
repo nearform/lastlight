@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  * The mechanism exists so such a cron is a first-class citizen: dashboard
  * toggle, `cron_overrides` schedule, operator `crons.disable`, per-repo
  * participation and "Run now". A `registerDirect` job — the sandbox sweep's
- * shape — gets none of those, because it is invisible to `getCronWorkflows()`.
+ * shape — gets none of those, because it is invisible to `getCrons()`.
  */
 
 type CronDef = {
@@ -22,7 +22,7 @@ type CronDef = {
 const cronDefs = vi.fn<() => CronDef[]>(() => []);
 vi.mock("#src/workflows/loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/workflows/loader.js")>();
-  return { ...actual, getCronWorkflows: () => cronDefs() };
+  return { ...actual, getCrons: () => cronDefs() };
 });
 vi.mock("#src/managed-repos.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/managed-repos.js")>();

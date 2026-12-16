@@ -429,7 +429,7 @@ export interface LastLightConfig {
    */
   feedback: FeedbackConfig;
   /**
-   * The weekly Slack repo digest (`workflows/cron-digest.yaml`). Operator-only:
+   * The weekly Slack repo digest (`crons/repo-digest.yaml`). Operator-only:
    * a repo chooses WHERE its digest goes (`notifications.slack.channel`), never
    * how far back it looks or whether it spends a model call.
    */

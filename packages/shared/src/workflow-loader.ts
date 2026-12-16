@@ -3,16 +3,15 @@ import { join, resolve, basename } from "path";
 import { parse as parseYaml } from "yaml";
 import {
   AgentWorkflowSchema,
-  CronWorkflowSchema,
   phaseSkillNames,
   intentToken,
   RESERVED_CONTROL_INTENTS,
   type AgentWorkflowDefinition,
-  type CronWorkflowDefinition,
   type LoggerPort,
   noopLogger,
 } from "lastlight-workflow-engine";
 import type { DisabledConfig, RouteConfig } from "./config-types.js";
+import { CronSchema, type CronDefinition } from "./cron-schema.js";
 
 /**
  * One root that can contribute assets. The ordered stack is resolved
@@ -30,6 +29,8 @@ export interface AssetLayer {
   name: "built-in" | "overlay" | "legacy" | "repo";
   root: string;
   workflowRoot: string;
+  /** `<root>/crons/` — one `<name>.yaml` per cron (#435 decision 13). */
+  cronRoot: string;
   skillRoot: string;
   claudeSkillRoot?: string;
   agentContextRoot: string;
@@ -58,7 +59,7 @@ let disabled: DisabledConfig = emptyDisabled();
 let defaultResolver: AssetResolver = createAssetResolver(layers, disabled);
 
 const agentCache = new Map<string, AgentWorkflowDefinition>();
-const cronCache = new Map<string, CronWorkflowDefinition>();
+const cronCache = new Map<string, CronDefinition>();
 const agentOrigins = new Map<string, WorkflowOrigin>();
 const cronOrigins = new Map<string, WorkflowOrigin>();
 let cachePopulated = false;
@@ -109,6 +110,7 @@ export function makeLayer(name: AssetLayer["name"], rootOrWorkflowDir: string): 
     name,
     root,
     workflowRoot,
+    cronRoot: join(root, "crons"),
     skillRoot: join(root, "skills"),
     claudeSkillRoot: name === "built-in" || name === "legacy" ? join(root, ".claude/skills") : undefined,
     agentContextRoot: join(root, "agent-context"),
@@ -159,6 +161,7 @@ export function setWorkflowDir(dir: string): void {
     name: "legacy",
     root: resolve("."),
     workflowRoot,
+    cronRoot: join(workflowRoot, "crons"),
     skillRoot: resolve("skills"),
     claudeSkillRoot: resolve(".claude/skills"),
     agentContextRoot: resolve("agent-context"),
@@ -212,47 +215,57 @@ function populateCache(): void {
     // makes the invariant structural instead of merely conventional.
     if (layer.name === "repo") continue;
     const namesInLayer = new Set<string>();
-    const cronNamesInLayer = new Set<string>();
     for (const file of workflowFiles(layer.workflowRoot)) {
       const filePath = join(layer.workflowRoot, file);
       const raw = loadYamlFile(filePath);
-      const kind = (raw as Record<string, unknown>)?.kind;
-
-      if (kind === "cron") {
-        const result = CronWorkflowSchema.safeParse(raw);
-        if (!result.success) {
-          throw new Error(`Invalid cron workflow in ${filePath}: ${JSON.stringify(result.error.format())}`);
-        }
-        if (cronNamesInLayer.has(result.data.name)) {
-          throw new Error(`Duplicate cron workflow name "${result.data.name}" in ${layer.name} layer`);
-        }
-        cronNamesInLayer.add(result.data.name);
-        // A `handler:` cron has no target workflow, so `disabled.workflows`
-        // cannot reach it — `disabled.crons` / `crons.disable` is its only
-        // off switch. Guarded rather than coerced: `includes(undefined)` is
-        // false today, but only by accident of the array's contents.
-        const targetDisabled =
-          result.data.workflow !== undefined && disabled.workflows.includes(result.data.workflow);
-        if (!disabled.crons.includes(result.data.name) && !targetDisabled) {
-          cronCache.set(result.data.name, result.data);
-          cronOrigins.set(result.data.name, { layer: layer.name, filePath });
-        }
+      if ((raw as Record<string, unknown>)?.kind === "cron") {
+        // Crons moved out of `workflows/` (#435 Phase 3). Refused rather than
+        // read: a cron left behind would otherwise just stop ticking, silently.
+        const name = (raw as Record<string, unknown>).name;
+        throw new Error(
+          `${filePath} is a cron, and crons no longer live in workflows/ — move it to ` +
+            `${join(layer.cronRoot, `${typeof name === "string" && name ? name : basename(file, ".yaml")}.yaml`)} ` +
+            "(its `kind: cron` line may stay or go)",
+        );
+      }
+      const result = AgentWorkflowSchema.safeParse(raw);
+      if (!result.success) {
+        throw new Error(`Invalid workflow in ${filePath}: ${JSON.stringify(result.error.format())}`);
+      }
+      if (namesInLayer.has(result.data.name)) {
+        throw new Error(`Duplicate workflow name "${result.data.name}" in ${layer.name} layer`);
+      }
+      namesInLayer.add(result.data.name);
+      if (!disabled.workflows.includes(result.data.name)) {
+        agentCache.set(result.data.name, result.data);
+        agentOrigins.set(result.data.name, { layer: layer.name, filePath });
       } else {
-        const result = AgentWorkflowSchema.safeParse(raw);
-        if (!result.success) {
-          throw new Error(`Invalid workflow in ${filePath}: ${JSON.stringify(result.error.format())}`);
-        }
-        if (namesInLayer.has(result.data.name)) {
-          throw new Error(`Duplicate workflow name "${result.data.name}" in ${layer.name} layer`);
-        }
-        namesInLayer.add(result.data.name);
-        if (!disabled.workflows.includes(result.data.name)) {
-          agentCache.set(result.data.name, result.data);
-          agentOrigins.set(result.data.name, { layer: layer.name, filePath });
-        } else {
-          agentCache.delete(result.data.name);
-          agentOrigins.delete(result.data.name);
-        }
+        agentCache.delete(result.data.name);
+        agentOrigins.delete(result.data.name);
+      }
+    }
+
+    const cronNamesInLayer = new Set<string>();
+    for (const file of workflowFiles(layer.cronRoot)) {
+      const filePath = join(layer.cronRoot, file);
+      const result = CronSchema.safeParse(loadYamlFile(filePath));
+      if (!result.success) {
+        throw new Error(`Invalid cron in ${filePath}: ${JSON.stringify(result.error.format())}`);
+      }
+      if (cronNamesInLayer.has(result.data.name)) {
+        throw new Error(`Duplicate cron name "${result.data.name}" in ${layer.name} layer`);
+      }
+      cronNamesInLayer.add(result.data.name);
+      // A `handler:` cron has no target workflow, so `disabled.workflows`
+      // cannot reach it — `disabled.crons` / `crons.disable` is its only off
+      // switch.
+      const targetDisabled = result.data.workflow !== undefined && disabled.workflows.includes(result.data.workflow);
+      if (!disabled.crons.includes(result.data.name) && !targetDisabled) {
+        cronCache.set(result.data.name, result.data);
+        cronOrigins.set(result.data.name, { layer: layer.name, filePath });
+      } else {
+        cronCache.delete(result.data.name);
+        cronOrigins.delete(result.data.name);
       }
     }
   }
@@ -266,7 +279,8 @@ export function getWorkflow(name: string): AgentWorkflowDefinition {
   throw new Error(`Workflow not found: "${name}" (looked in ${layers.map((l) => l.workflowRoot).join(", ")})`);
 }
 
-export function getCronWorkflows(): CronWorkflowDefinition[] {
+/** Every enabled cron, across the layers (an overlay cron shadows a built-in by `name`). */
+export function getCrons(): CronDefinition[] {
   populateCache();
   return Array.from(cronCache.values());
 }
@@ -295,7 +309,7 @@ export function getWorkflowOrigin(name: string): WorkflowOrigin | undefined {
   return agentOrigins.get(name);
 }
 
-export function getCronWorkflowOrigin(name: string): WorkflowOrigin | undefined {
+export function getCronOrigin(name: string): WorkflowOrigin | undefined {
   populateCache();
   return cronOrigins.get(name);
 }
@@ -611,11 +625,13 @@ export function loadAgentContext(): string {
 }
 
 /**
- * Boot-time checks over the ASSET stack: the `disabled.*` entries, every cron's
- * target, and every YAML phase's prompt and skill references.
+ * Boot-time checks over the ASSET stack: the `disabled.*` entries, the cron
+ * files (parsed, so a bad one fails here), and every YAML phase's prompt and
+ * skill references.
  *
- * Classification, workflow policy and route targets are checked by core's
- * `validateWorkflowCatalog` against the registered durable definitions
+ * Classification, workflow policy, route targets and each cron's target
+ * workflow are checked by core's `validateWorkflowCatalog` against the
+ * registered durable definitions
  * (#435 Phase 3); the parameters are kept for the caller's signature until the
  * YAML dialect is deleted.
  */
@@ -624,22 +640,6 @@ export function validateAssets(_routes?: RouteConfig, _log: LoggerPort = noopLog
   for (const route of ["workflows", "crons"] as const) {
     for (const name of disabled[route]) {
       if (name.includes("/") || name.includes("..")) throw new Error(`Unsafe disabled ${route} entry: ${name}`);
-    }
-  }
-
-  // Every enabled cron must target a workflow that still exists (and isn't
-  // disabled) — otherwise the cron boots fine and only fails on first tick.
-  //
-  // A `handler:` cron is deliberately NOT checked here, and cannot be: the
-  // host-side handler registry is built at runtime from collaborators that may
-  // legitimately be absent (the digest needs a Slack connector), so failing boot
-  // on a missing handler would stop a Slack-less deployment from starting at
-  // all. `jobs.ts` warns and drops such a cron at registration instead — the
-  // one layer that can tell "typo" from "not available here".
-  for (const [cronName, def] of cronCache) {
-    if (!def.workflow) continue;
-    if (!agentCache.has(def.workflow)) {
-      throw new Error(`Cron "${cronName}" targets missing or disabled workflow: ${def.workflow}`);
     }
   }
 

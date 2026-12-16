@@ -65,13 +65,13 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 // Pin the cron definitions the /crons routes resolve against, so the trigger
-// tests don't depend on the bundled workflows/cron-*.yaml fixture set. Other
+// tests don't depend on the bundled crons/*.yaml fixture set. Other
 // loader exports (getWorkflow, listAgentWorkflows, …) pass through unchanged.
 vi.mock("#src/workflows/loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/workflows/loader.js")>();
   return {
     ...actual,
-    getCronWorkflows: vi.fn(() => [
+    getCrons: vi.fn(() => [
       { name: "test-cron", workflow: "repo-health", schedule: "0 9 * * 1", context: { foo: "bar" } },
     ]),
   };
@@ -1977,8 +1977,8 @@ describe("POST /crons/:name/trigger", () => {
   });
 
   it("injects the cron markers AFTER the YAML spread so they cannot be spoofed", async () => {
-    const { getCronWorkflows } = await import("#src/workflows/loader.js");
-    const spoofing = vi.mocked(getCronWorkflows).mockReturnValue([
+    const { getCrons } = await import("#src/workflows/loader.js");
+    const spoofing = vi.mocked(getCrons).mockReturnValue([
       // A cron YAML trying to claim another cron's identity and pass itself
       // off as a scheduled fire.
       {
@@ -1987,7 +1987,7 @@ describe("POST /crons/:name/trigger", () => {
         schedule: "0 9 * * 1",
         context: { _cronName: "some-other-cron", _cronSource: "schedule" },
       },
-    ] as unknown as ReturnType<typeof getCronWorkflows>);
+    ] as unknown as ReturnType<typeof getCrons>);
 
     try {
       const triggerCron = vi.fn(async (_workflow: string, _context: Record<string, unknown>) => {});

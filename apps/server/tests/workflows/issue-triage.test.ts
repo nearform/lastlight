@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getWorkflow, getWorkflowByIntent, getCronWorkflows } from "#src/workflows/loader.js";
+import { getWorkflow, getWorkflowByIntent, getCrons } from "#src/workflows/loader.js";
 
 /**
  * Contract test for the built-in issue-triage workflow. Loads the REAL
@@ -78,7 +78,7 @@ describe("issue-triage — built-in workflow", () => {
     // this `workflow:` wiring drifts — a rename, an accidental edit — the marker
     // enforcement silently stops applying to cron-triggered runs, and nothing
     // else catches it. (Mirrors dependabot-pr-merge.test.ts's cron coverage.)
-    const cron = getCronWorkflows().find((c) => c.workflow === "issue-triage");
+    const cron = getCrons().find((c) => c.workflow === "issue-triage");
     expect(cron).toBeDefined();
     expect(cron!.name).toBe("triage-new-issues");
     expect(cron!.context?.mode).toBe("scan");

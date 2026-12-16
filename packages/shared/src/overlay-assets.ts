@@ -79,8 +79,12 @@ function indexBuiltins(coreRoot: string) {
   const workflowDir = join(coreRoot, "workflows");
   for (const file of listFiles(workflowDir, isYaml)) {
     const meta = readWorkflowMeta(join(workflowDir, file));
-    if (!meta) continue;
-    (meta.kind === "cron" ? crons : workflows).add(meta.name);
+    if (meta && meta.kind !== "cron") workflows.add(meta.name);
+  }
+  const cronDir = join(coreRoot, "crons");
+  for (const file of listFiles(cronDir, isYaml)) {
+    const meta = readWorkflowMeta(join(cronDir, file));
+    if (meta) crons.add(meta.name);
   }
   return {
     workflows,
@@ -104,17 +108,21 @@ export function enumerateOverlayAssets(opts: EnumerateOpts): OverlayAsset[] {
 
   const assets: OverlayAsset[] = [];
 
-  // Workflows + crons — keyed by YAML `name`, split by `kind`.
+  // Workflows — keyed by YAML `name`. (A cron left in workflows/ fails the
+  // boot with a pointer to crons/, so it is not listed here as either.)
   const overlayWorkflowDir = join(overlayRoot, "workflows");
   for (const file of listFiles(overlayWorkflowDir, isYaml)) {
     const meta = readWorkflowMeta(join(overlayWorkflowDir, file));
+    if (!meta || meta.kind === "cron") continue;
+    assets.push({ type: "workflow", name: meta.name, shadowsDefault: builtins.workflows.has(meta.name) });
+  }
+
+  // Crons — keyed by YAML `name`, under crons/ (#435 decision 13).
+  const overlayCronDir = join(overlayRoot, "crons");
+  for (const file of listFiles(overlayCronDir, isYaml)) {
+    const meta = readWorkflowMeta(join(overlayCronDir, file));
     if (!meta) continue;
-    const isCron = meta.kind === "cron";
-    assets.push({
-      type: isCron ? "cron" : "workflow",
-      name: meta.name,
-      shadowsDefault: (isCron ? builtins.crons : builtins.workflows).has(meta.name),
-    });
+    assets.push({ type: "cron", name: meta.name, shadowsDefault: builtins.crons.has(meta.name) });
   }
 
   // Prompts — keyed by filename under workflows/prompts/.

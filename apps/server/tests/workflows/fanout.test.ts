@@ -476,7 +476,7 @@ describe("fanout — failure is per branch, not per phase", () => {
     // This is what `all_done` + `on_soft_failure: complete` bought the six
     // chained phases, and the fan-out has to reproduce it: one degenerate
     // family must not discard the other five. A run that hard-failed here would
-    // record no `assessedHeadShaByWorkflow` and hand cron-review.yaml something
+    // record no `assessedHeadShaByWorkflow` and hand crons/check-prs-awaiting-review.yaml something
     // to re-dispatch every thirty minutes, forever.
     expect(outcome.status).toBe("succeeded");
     const byPhase = new Map(outcome.results.map((r) => [r.phase, r]));

@@ -26,7 +26,7 @@ import { defaultReviewConfig } from "#src/config/config.js";
  *    operator sets actually reach the flags the CLI is invoked with;
  *  - **AC2b**, that no phase re-derives what CI already said;
  *  - **§D12**, that no terminal path of this phase can fail the run — because
- *    `cron-review.yaml` re-dispatches anything that did not succeed, every
+ *    `crons/check-prs-awaiting-review.yaml` re-dispatches anything that did not succeed, every
  *    thirty minutes, forever.
  */
 
@@ -582,7 +582,7 @@ describe("falsify — the loop, its gate, and the rule with money on it", () => 
     // zod strips the key and the policy silently reverts to
     // `{ retries: 0, then: "fail" }` — one degenerate turn then hard-fails the
     // whole review, which records no `assessedHeadShaByWorkflow` and hands
-    // `cron-review.yaml` something to re-dispatch every thirty minutes forever.
+    // `crons/check-prs-awaiting-review.yaml` something to re-dispatch every thirty minutes forever.
     // The (since removed) survey phases had it in the wrong place until this
     // test was written; assert the LOCATION, not just the value.
     expect((falsify as Record<string, unknown>).on_soft_failure).toBeUndefined();

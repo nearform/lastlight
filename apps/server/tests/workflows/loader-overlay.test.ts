@@ -78,15 +78,6 @@ describe("workflow asset overlay", () => {
     expect(() => listAgentWorkflows()).toThrow(/duplicate workflow/i);
   });
 
-  it("fails fast when a cron targets a missing workflow", () => {
-    mkdirSync(join(builtIn, "workflows"), { recursive: true });
-    writeFileSync(
-      join(builtIn, "workflows", "nightly.yaml"),
-      `kind: cron\nname: nightly\nschedule: "0 0 * * *"\nworkflow: does-not-exist\n`,
-    );
-    expect(() => validateAssets()).toThrow(/Cron "nightly" targets missing or disabled workflow/i);
-  });
-
   it("fails fast when a workflow phase references a missing prompt", () => {
     mkdirSync(join(builtIn, "workflows"), { recursive: true });
     writeFileSync(

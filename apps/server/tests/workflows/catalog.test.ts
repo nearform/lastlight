@@ -1,8 +1,8 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync } from "fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { configureWorkflowAssets } from "#src/workflows/loader.js";
+import { configureWorkflowAssets, getCrons } from "#src/workflows/loader.js";
 import { catalogVersion, findWorkflow, listWorkflows, workflowByIntent } from "#src/workflows/catalog.js";
 import { validateWorkflowCatalog } from "#src/workflows/catalog-validate.js";
 import { builtInDurableWorkflows } from "#src/workflows/durable/workflows/index.js";
@@ -110,5 +110,45 @@ describe("validateWorkflowCatalog — route targets", () => {
   it("accepts a route to a workflow registered beside the built-ins", () => {
     installCatalog([fixtureWorkflow({ name: "extra" })], { builtIns: true });
     expect(() => validateWorkflowCatalog({ github: { issue_opened: "extra" }, slack: {}, jira: {} } as never)).not.toThrow();
+  });
+});
+
+describe("validateWorkflowCatalog — cron targets", () => {
+  function overlayWithCron(body: string): void {
+    const overlay = mkdtempSync(join(tmpdir(), "catalog-cron-"));
+    mkdirSync(join(overlay, "crons"), { recursive: true });
+    writeFileSync(join(overlay, "crons", "nightly.yaml"), body);
+    configureWorkflowAssets({ builtInRoot: process.cwd(), overlayRoot: overlay });
+  }
+
+  it("passes for the built-in crons, all eight of them", () => {
+    configureWorkflowAssets({ builtInRoot: process.cwd() });
+    expect(getCrons().map((c) => c.name).sort()).toEqual([
+      "check-prs-awaiting-review",
+      "fix-red-dependency-prs",
+      "merge-green-dependency-prs",
+      "pick-up-ready-issues",
+      "repo-digest",
+      "triage-new-issues",
+      "weekly-health-report",
+      "weekly-security-scan",
+    ]);
+    expect(() => validateWorkflowCatalog()).not.toThrow();
+  });
+
+  it("fails fast when a cron targets a missing workflow", () => {
+    overlayWithCron(`name: nightly\nschedule: "0 0 * * *"\nworkflow: does-not-exist\n`);
+    expect(() => validateWorkflowCatalog()).toThrow(/Cron "nightly" targets missing or disabled workflow/i);
+  });
+
+  it("accepts a cron targeting a workflow registered beside the built-ins", () => {
+    installCatalog([fixtureWorkflow({ name: "nightly-thing" })], { builtIns: true });
+    overlayWithCron(`name: nightly\nschedule: "0 0 * * *"\nworkflow: nightly-thing\n`);
+    expect(() => validateWorkflowCatalog()).not.toThrow();
+  });
+
+  it("does not check a handler cron (the registry is built later, and may lack it)", () => {
+    overlayWithCron(`name: nightly\nschedule: "0 0 * * *"\nhandler: not-registered\n`);
+    expect(() => validateWorkflowCatalog()).not.toThrow();
   });
 });

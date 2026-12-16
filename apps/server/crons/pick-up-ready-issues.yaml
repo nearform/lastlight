@@ -1,4 +1,3 @@
-kind: cron
 name: pick-up-ready-issues
 schedule: "*/20 * * * *"
 workflow: build
