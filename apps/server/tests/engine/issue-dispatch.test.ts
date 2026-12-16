@@ -11,8 +11,10 @@ import { join } from "node:path";
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import {
+  buildContextSnapshot,
   effectiveRunApproval,
   enrichIssueThread,
+  enrichJiraTicket,
   gateIssueDispatch,
   resolveDefaultBaseBranch,
   resolveIssueCheckout,
@@ -191,6 +193,67 @@ describe("enrichIssueThread", () => {
     const broken = { getIssueBody: vi.fn(async () => { throw new Error("502"); }), listIssueComments: vi.fn(async () => []) };
     expect(await enrichIssueThread(broken as never, { owner: "acme", repo: "widget", issueNumber: 12 }, { screen: clean })).toBeUndefined();
     expect(clean).not.toHaveBeenCalled();
+  });
+});
+
+describe("enrichJiraTicket (#501 §6)", () => {
+  const ticket = { site: "acme.atlassian.net", key: "KAN-7" };
+  const jira = (over: Partial<Record<"getIssue" | "getRecentComments" | "myself", () => Promise<unknown>>> = {}) => ({
+    getIssue: vi.fn(over.getIssue ?? (async () => ({ summary: "Add dark mode", description: null, labels: ["lastlight"] }))),
+    getRecentComments: vi.fn(
+      over.getRecentComments ??
+        (async () => [
+          { id: "1", authorAccountId: "acct-alice", authorName: "Alice", body: { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: "Use the system setting." }] }] } },
+          { id: "2", authorAccountId: "acct-alice", authorName: "Alice", body: { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: "@bot build this" }] }] } },
+        ]),
+    ),
+    myself: vi.fn(over.myself ?? (async () => ({ accountId: "acct-bot" }))),
+  }) as any;
+  const clean = vi.fn(async () => ({ flagged: false }));
+
+  it("reads the ticket and its comments, leaves the triggering comment out, and screens it in one call", async () => {
+    const screen = vi.fn(async () => ({ flagged: false }));
+    const out = await enrichJiraTicket(jira(), { ticket, repo: "acme/widget", excludeCommentId: "2" }, { screen });
+    expect(out).toContain("Jira ticket KAN-7: Add dark mode");
+    expect(out).toContain("https://acme.atlassian.net/browse/KAN-7");
+    expect(out).toContain("Use the system setting.");
+    expect(out).not.toContain("@bot build this");
+    expect(screen).toHaveBeenCalledTimes(1);
+    expect(screen).toHaveBeenCalledWith(out);
+  });
+
+  it("prefixes a flagged ticket with the screener's warning", async () => {
+    const out = await enrichJiraTicket(jira(), { ticket, repo: "acme/widget" }, { screen: async () => ({ flagged: true, reason: "ignore previous" }) });
+    expect(out).toMatch(/ignore previous/);
+    expect(out).toContain("Jira ticket KAN-7");
+  });
+
+  it("an unreadable ticket, no client, or a failed screen: undefined (the run keeps the dispatch's body)", async () => {
+    const unreadable = jira({ getIssue: async () => { throw new Error("404"); } });
+    expect(await enrichJiraTicket(unreadable, { ticket, repo: "acme/widget" }, { screen: clean })).toBeUndefined();
+    expect(await enrichJiraTicket(null, { ticket, repo: "acme/widget" }, { screen: clean })).toBeUndefined();
+    const broken = vi.fn(async () => { throw new Error("model down"); });
+    expect(await enrichJiraTicket(jira(), { ticket, repo: "acme/widget" }, { screen: broken })).toBeUndefined();
+  });
+});
+
+describe("buildContextSnapshot for a Jira ticket", () => {
+  const base = { owner: "acme", repo: "widget", sender: "Alice", branch: "lastlight/jira-kan-7", issueTitle: "Add dark mode" };
+
+  it("names the ticket, not an issue, and labels its text as the ticket's", () => {
+    const out = buildContextSnapshot({ ...base, ticketKey: "KAN-7", combinedContext: "Jira ticket KAN-7: Add dark mode", commentBody: "@bot build" });
+    expect(out).toContain("Repo: acme/widget\nJira ticket: KAN-7");
+    expect(out).toContain("Ticket title: Add dark mode");
+    expect(out).toContain('source="jira-ticket"');
+    expect(out).toContain('source="jira-comment"');
+    expect(out).not.toMatch(/Issue (title|body)|github-/);
+  });
+
+  it("a GitHub issue's snapshot is unchanged", () => {
+    const out = buildContextSnapshot({ ...base, issueNumber: 42, combinedContext: "thread" });
+    expect(out).toContain("Repo: acme/widget#42");
+    expect(out).toContain("Issue title: Add dark mode");
+    expect(out).toContain('source="github-issue-thread"');
   });
 });
 

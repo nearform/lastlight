@@ -1010,22 +1010,27 @@ export function buildContextSnapshot(req: {
   sender: string;
   branch: string;
   combinedContext?: string;
+  /** The run's Jira ticket (`KAN-7`), for a run started from one (#501): the snapshot names it, not an issue. */
+  ticketKey?: string;
 }): string {
   const combinedContext = req.combinedContext || "";
-  const issueRef = `${req.owner}/${req.repo}${req.issueNumber ? `#${req.issueNumber}` : ""}`;
   if (!(combinedContext || req.issueBody || req.commentBody)) return "";
+  const repo = `${req.owner}/${req.repo}`;
+  const jira = req.ticketKey !== undefined;
   return [
-    `Repo: ${issueRef}`,
-    `Issue title: ${req.issueTitle || "(none)"}`,
+    jira ? `Repo: ${repo}\nJira ticket: ${req.ticketKey}` : `Repo: ${repo}${req.issueNumber ? `#${req.issueNumber}` : ""}`,
+    `${jira ? "Ticket" : "Issue"} title: ${req.issueTitle || "(none)"}`,
     req.commentBody
-      ? `Triggering comment:\n${wrapUntrusted(req.commentBody, { source: "github-comment", author: req.sender })}`
+      ? `Triggering comment:\n${wrapUntrusted(req.commentBody, { source: jira ? "jira-comment" : "github-comment", author: req.sender })}`
       : "",
     `Requested by: ${req.sender}`,
     `Branch: ${req.branch}`,
     combinedContext
-      ? `Issue body and full thread:\n${wrapUntrusted(combinedContext, { source: "github-issue-thread" })}`
+      ? jira
+        ? `Ticket and its latest comments:\n${wrapUntrusted(combinedContext, { source: "jira-ticket" })}`
+        : `Issue body and full thread:\n${wrapUntrusted(combinedContext, { source: "github-issue-thread" })}`
       : req.issueBody
-      ? `Issue body:\n${wrapUntrusted(req.issueBody, { source: "github-issue-body" })}`
+      ? `${jira ? "Ticket" : "Issue body"}:\n${wrapUntrusted(req.issueBody, { source: jira ? "jira-ticket" : "github-issue-body" })}`
       : "",
   ]
     .filter(Boolean)
