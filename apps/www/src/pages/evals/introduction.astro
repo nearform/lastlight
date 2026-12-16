@@ -31,9 +31,9 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 	<h2>Why run it against the real workflows?</h2>
 
 	<p>
-		The point is to measure what actually ships. These evals load the actual
-		workflow YAML, prompts, skills, and agent loop from the <code>lastlight</code>
-		package — unmodified. There are only <strong>two</strong> deviations from
+		The point is to measure what actually ships. These evals run the actual
+		workflows on the same durable engine, with the same prompts, skills, and
+		agent loop, from the <code>lastlight</code> package — unmodified. There are only <strong>two</strong> deviations from
 		production, and they're the two you can't do unattended:
 	</p>
 
@@ -78,7 +78,7 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 		</li>
 		<li>
 			<strong>Your own workflows and data.</strong> Point the harness at a
-			deployment <em>overlay</em> to eval forked workflows, a per-step model
+			deployment <em>overlay</em> to eval forked prompts and skills, a per-step model
 			config, and your own dataset cases.
 		</li>
 	</ul>

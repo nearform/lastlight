@@ -15,10 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
-import { renderTemplate } from "lastlight-workflow-engine";
 import type { AppEffect, Json } from "lastlight-workflow-engine/durable";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { getWorkflow } from "#src/workflows/loader.js";
 import {
   configLayer,
   definition,
@@ -32,13 +30,11 @@ import {
   REVIEW_PUBLISH_EFFECT,
   REVIEW_SURVEY_EFFECT,
 } from "#src/workflows/durable/lib/review-effects.js";
-import * as commands from "#src/workflows/durable/lib/pr-review-analysis.js";
 import { BRANCH_CONTEXT_HEADING } from "#src/workflows/handlers/fanout.js";
 import { publishReviewPost, type ReviewPostPlan } from "#src/workflows/handlers/post-review.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
 import { defaultReviewConfig } from "#src/config/config.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 
 const vars = {
   owner: "acme",
@@ -330,31 +326,6 @@ describe("pr-review port: run (analysis off)", () => {
 });
 
 describe("pr-review port: config and parity", () => {
-  it("matches workflows/pr-review.yaml", () => {
-    const yaml = getWorkflow("pr-review");
-    expect(yaml.phases.map((p) => p.name)).toEqual(["triage", ...ANALYSIS, "review", "reconcile", "post-review"]);
-    const phase = (n: string) => yaml.phases.find((p) => p.name === n)!;
-    expect(phase("triage").prompt).toBe("prompts/review-triage.md");
-    expect(phase("triage").timeout_seconds).toEqual({ from: "triageTimeoutSeconds" });
-    expect(phase("review").prompt).toBe("prompts/review.md");
-    expect(phase("review").skills).toEqual(["pr-review", "code-review"]);
-    const policy = phase("review").command_policy as Record<string, unknown>;
-    expect(policy).toEqual({
-      install: { from: "reviewInstallPolicy", default: "allow" },
-      test: "block",
-      host: "block",
-      reason: REVIEW_COMMAND_POLICY.reason,
-    });
-    expect(phase("post-review").type).toBe("post-review");
-    expectYamlParity("pr-review", {
-      definition,
-      configLayer,
-      models: [
-        { phase: "triage", model: "triageModel", variant: "triageVariant" },
-        { phase: "review", model: "reviewModel", variant: "reviewVariant" },
-      ],
-    });
-  });
 
   it("freezes the run's effective review block and the summary model", () => {
     const review = defaultReviewConfig();
@@ -790,47 +761,6 @@ describe("pr-review port: run (analysis on)", () => {
 });
 
 describe("pr-review port: the pipeline's YAML parity", () => {
-  it("every command, gate and policy is the YAML's, verbatim", () => {
-    const yaml = getWorkflow("pr-review");
-    const phase = (n: string) => yaml.phases.find((p) => p.name === n)!;
-    // The YAML keeps its inline commands until the cut-over; the port runs the
-    // script files (`tests/workflows/durable/scripts.test.ts` pins their
-    // behaviour against the commands they replaced).
-    const site = phase("site-review");
-    const { until_bash: gate, ...branch } = site.branch!;
-    expect(commands.SITE_FANOUT).toEqual({ name: "site-review", branches_from: site.branches_from, branch });
-    // A regated branch is shown the check as the YAML branch renders it.
-    expect(commands.siteGateCheckText("site-001")).toBe(renderTemplate(gate!, { item: { id: "site-001" } } as never));
-    expect(site.on_branch_gate_failure).toEqual({ retries: 1 });
-    expect(site.on_branch_soft_failure).toEqual({ retries: 1, then: "complete" });
-    expect(site.skip_satisfied_branches).toBeUndefined();
-    expect(site.max_concurrent).toEqual({ from: "siteConcurrency", default: 6 });
-    expect(site.command_policy).toEqual({
-      install: "block",
-      "install-scratch": { from: "probeScratchInstallPolicy", default: "block" },
-      test: "block",
-      host: "block",
-      reason: commands.SITE_POLICY_REASON,
-    });
-    expect(phase("select").command_policy).toEqual({ ...SELECT_COMMAND_POLICY });
-    expect(phase("select").generic_loop).toMatchObject({ max_iterations: 2, fresh_context: true, on_soft_failure: { retries: 1, then: "complete" } });
-    expect(phase("survey-units")).toMatchObject({ prompt: "prompts/survey-unit.md", timeout_seconds: { from: "surveyUnitsTimeoutSeconds" } });
-    expect(phase("site-review").prompt).toBe("prompts/review-site.md");
-    expect(phase("select").prompt).toBe("prompts/review-select.md");
-    // Each bash phase's budget key, and the one the port reads.
-    expect(
-      Object.fromEntries(["facts", "seed", "units", "units-ingest", "site-plan", "merge", "site-finalize", "reconcile"].map((n) => [n, phase(n).timeout_seconds])),
-    ).toEqual({
-      facts: { from: "factsTimeoutSeconds" },
-      seed: { from: "seedTimeoutSeconds" },
-      units: { from: "factsTimeoutSeconds" },
-      "units-ingest": { from: "seedTimeoutSeconds" },
-      "site-plan": { from: "seedTimeoutSeconds" },
-      merge: { from: "reconcileTimeoutSeconds" },
-      "site-finalize": { from: "reconcileTimeoutSeconds" },
-      reconcile: { from: "reconcileTimeoutSeconds" },
-    });
-  });
 
   it("resolves the pipeline's models as the YAML templates do", () => {
     const review = defaultReviewConfig();

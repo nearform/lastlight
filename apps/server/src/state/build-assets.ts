@@ -119,8 +119,8 @@ export function noIssueStem(workflowName: string, workflowId: string): string {
  * `.lastlight/` prefix) as the in-repo `issueDir`. Runs on one target share a
  * key: `issue-N` for a GitHub issue or PR, `jira-kan-7` for a Jira ticket
  * (#501). Other runs (explore, health, …) get a run-scoped key so concurrent
- * sessions never overlap. Mirrors the derivation that lived inline in
- * `src/workflows/simple.ts`.
+ * sessions never overlap. `artifactIssueDir` (`src/workflows/run-setup.ts`)
+ * builds the run's `{{issueDir}}` from it.
  */
 export function buildAssetIssueKey(
   workflowName: string,

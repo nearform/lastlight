@@ -16,8 +16,8 @@
  * Pure: no IO. The handler reads the file; evals and tests can call this
  * directly with a parsed manifest.
  */
-import type { FanoutBranch, FanoutBranchTemplate, PhaseDefinition } from "./schema.js";
-import { branchNameError } from "./schema.js";
+import type { BranchesFrom, FanoutBranch, FanoutBranchTemplate } from "./fanout-branch.js";
+import { branchNameError } from "./fanout-branch.js";
 import { renderTemplate, type TemplateContext } from "./templates.js";
 
 /** One manifest entry: an `id` plus any free scalar vars, exposed as `{{item.*}}`. */
@@ -25,6 +25,17 @@ export type BranchManifestItem = Record<string, string | number | boolean>;
 
 export interface BranchManifest {
   items: BranchManifestItem[];
+}
+
+/**
+ * The slice of a dynamic fan-out phase {@link resolveDynamicBranches} reads —
+ * a YAML phase's `name` / `branches_from:` / `branch:`, or a durable port's
+ * equivalent constant (pr-review's `SITE_FANOUT`).
+ */
+export interface DynamicFanoutPhase {
+  name: string;
+  branches_from?: BranchesFrom;
+  branch?: FanoutBranchTemplate;
 }
 
 export interface ResolvedDynamicBranches {
@@ -94,7 +105,7 @@ function field(t: string | undefined, ctx: TemplateContext): string | undefined 
  * ledger rows the resume path cannot parse back.
  */
 export function resolveDynamicBranches(
-  phase: Pick<PhaseDefinition, "name" | "branches_from" | "branch">,
+  phase: DynamicFanoutPhase,
   manifest: BranchManifest,
   ctx: TemplateContext,
 ): ResolvedDynamicBranches {

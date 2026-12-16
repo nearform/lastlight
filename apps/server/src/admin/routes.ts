@@ -10,6 +10,7 @@ import type { SessionSource, SessionMeta } from "./sessions.js";
 import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb, type WorkflowRun } from "../state/db.js";
 import type { DurableResponder } from "../workflows/durable/boot.js";
 import { rejectionNotice } from "../workflows/durable/notices.js";
+import { PREDATES_DURABLE_ERROR } from "../workflows/durable/retire-yaml-runs.js";
 import {
   graphAttempts,
   liveRunStatus,
@@ -41,14 +42,11 @@ import {
 } from "../cron/repo-crons.js";
 import { enumerateOverlayAssets } from "lastlight-shared/overlay-assets";
 import {
-  getCronWorkflows,
-  getWorkflow,
-  getWorkflowByIntent,
-  listAgentWorkflows,
-  loadWorkflowYamlRaw,
+  getCrons,
   loadPromptTemplate,
   loadSkillRaw,
 } from "../workflows/loader.js";
+import { findWorkflow, listWorkflows, workflowByIntent } from "../workflows/catalog.js";
 import { routeEvent, type Route } from "../engine/router.js";
 import { applyPrDispatchGate, prPolicyConfig } from "../engine/pr-dispatch.js";
 import { resolvePrState, prTriggerId } from "../engine/pr-state.js";
@@ -342,26 +340,11 @@ export interface AdminConfig {
   /** Active deployment overlay root (`$LASTLIGHT_OVERLAY_DIR`), if any. */
   overlayDir?: string;
   /**
-   * Optional callback to resume a paused workflow after dashboard approval.
-   * Returns how it went, so the route can tell the operator the real reason
-   * rather than always reporting success — and distinct causes stay distinct
-   * (an operator told "no longer active" when the cause is config can't act on
-   * it): `resumed` (running now), `queued` (admitted, waiting on a slot),
-   * `inactive` (the run was no longer paused — nothing resumed), or
-   * `unavailable` (the GitHub App isn't configured, so the run stays paused).
-   * The route adds `error` when the callback itself throws.
+   * Optional callback to retry a FAILED or CANCELLED durable run as a NEW run
+   * from the same frozen input (`DurableBridge.retry`, #435); resolves to the
+   * new run's id. Wired in `src/server.ts`; absent in environments without the
+   * runtime (tests, CLI-only), in which case the retry endpoint reports 503.
    */
-  resumeWorkflow?: (
-    workflowRun: WorkflowRun,
-    sender: string,
-  ) => Promise<"resumed" | "queued" | "inactive" | "unavailable">;
-  /**
-   * Optional callback to retry a FAILED workflow run, resuming from the phase
-   * that failed with the same context (ledger-driven). Wired in `src/server.ts`;
-   * absent in environments without the runner (tests, CLI-only), in which case
-   * the retry endpoint reports 503.
-   */
-  /** Resolves to the new run's id when the retry is a new run (a durable run, #435). */
   retryWorkflow?: (workflowRun: WorkflowRun, sender: string) => Promise<string | undefined | void>;
   /**
    * The durable runtime's decision path (#435): a gate on a run of this engine
@@ -1161,11 +1144,11 @@ export function createAdminRoutes(
 
   // ── Event Router Playground ────────────────────────────────────────────────
   // Static graph description: inputs → event types → router → handlers. Built
-  // from the same sources the router uses (getRoutes + listAgentWorkflows) so the
+  // from the same sources the router uses (getRoutes + the workflow catalog) so the
   // taxonomy isn't duplicated in the frontend.
   app.get("/route-graph", (c) => {
     const routes = getRoutes();
-    const defs = listAgentWorkflows();
+    const defs = listWorkflows();
 
     const inputs = [
       { id: "github" as const, label: "GitHub" },
@@ -1185,7 +1168,7 @@ export function createAdminRoutes(
         claimedIntent: def.classification?.intent,
         kind: "workflow" as const,
       }));
-    // In-process handlers the router can dispatch to (not YAML workflows).
+    // In-process handlers the router can dispatch to (not workflows).
     for (const name of ["chat", "chat-reset", "status-report", "approval-response", "explore-reply"]) {
       handlers.push({ name, kind: "in-process" });
     }
@@ -1215,7 +1198,7 @@ export function createAdminRoutes(
       { from: "pr.opened", to: gh.pr_opened, via: "pr_opened" },
       { from: "pr.synchronize", to: gh.pr_synchronize, via: "pr_synchronize" },
       { from: "pr.reopened", to: gh.pr_reopened, via: "pr_reopened" },
-      { from: "pr.checks_passed", to: getWorkflowByIntent("dependabot-pr-merge")?.name, via: "checks_passed" },
+      { from: "pr.checks_passed", to: workflowByIntent("dependabot-pr-merge")?.name, via: "checks_passed" },
     ].filter((e): e is { from: string; to: string; via: string } => Boolean(e.to));
 
     // Ensure every edge target has a handler node (a route may point at a
@@ -2236,7 +2219,7 @@ export function createAdminRoutes(
           sandboxDir: getRuntimeConfig()?.sandboxDir,
         }).removed;
         // GC the artifact-store namespace too (Plan 8), same "only when the
-        // workspace dir actually went away" rule as reapOnSuccess (simple.ts)
+        // workspace dir actually went away" rule
         // — redundant with the rmSync above for the local backend, but the
         // hook a future S3 backend needs. Cancel is a full-run abort (not a
         // per-phase dispose), so this can never race a still-in-flight
@@ -2276,12 +2259,7 @@ export function createAdminRoutes(
     if (!isOwnedRun(run)) return c.json({ error: foreignEngineMessage(run) }, 409);
     // A run the YAML engine started cannot be resumed since the durable
     // cut-over (#435 Phase 3): it has to be started again from its trigger.
-    if (run.engine == null) {
-      return c.json(
-        { error: `this run was started by the retired YAML workflow engine and cannot be retried; start \`${run.workflowName}\` again` },
-        409,
-      );
-    }
+    if (run.engine == null) return c.json({ error: PREDATES_DURABLE_ERROR }, 409);
     if (!config.retryWorkflow) {
       return c.json({ error: "retry not available (runner not wired)" }, 503);
     }
@@ -2306,14 +2284,13 @@ export function createAdminRoutes(
 
   // ── Workflow definitions ─────────────────────────────────────────
   //
-  // The dashboard's pipeline visualisation fetches definitions from here so
-  // it can render exactly the phases the YAML file declares — including
-  // user-defined custom workflows. No hardcoded phase list, no fallback.
+  // The dashboard's Workflows browser and run graphs read the durable
+  // registry from here. Workflow YAML is no longer served (#435).
 
-  // List all agent workflows for the dashboard's Workflows browser. With the
-  // durable runtime wired, the list IS its registry (every dispatch runs a
-  // registered port since the cut-over), each entry carrying its version,
-  // park points and whether a graph is committed for it.
+  // List all agent workflows. The list IS the durable registry (every
+  // dispatch runs a registered definition), each entry carrying its version,
+  // park points and whether a graph is committed for it. Without the durable
+  // runtime wired there is nothing registered to list.
   const graphs = config.durableGraphs;
   const graphsDir = graphs?.graphsDir ?? WORKFLOW_GRAPHS_DIR;
   const durableDef = (name: string) => graphs?.definitions().find((d) => d.name === name);
@@ -2333,8 +2310,6 @@ export function createAdminRoutes(
           ...summary,
           engine: "durable" as const,
           kind: "agent",
-          phaseCount: summary.steps ?? 0,
-          hasDag: false,
           triggerKinds,
           enabled: overrides.get(def.name)?.enabled ?? true,
         };
@@ -2342,20 +2317,7 @@ export function createAdminRoutes(
       workflows.sort((a, b) => a.name.localeCompare(b.name));
       return c.json({ workflows });
     }
-    const defs = listAgentWorkflows();
-    const overrides = await db.getAllWorkflowOverrides();
-    const workflows = defs.map((def) => ({
-      name: def.name,
-      kind: def.kind,
-      description: def.description,
-      trigger: def.trigger,
-      phaseCount: def.phases.length,
-      hasDag: def.phases.some((p) => Array.isArray(p.depends_on) && p.depends_on.length > 0),
-      triggerKinds: getWorkflowTriggerKinds(def.name),
-      enabled: overrides.get(def.name)?.enabled ?? true,
-    }));
-    workflows.sort((a, b) => a.name.localeCompare(b.name));
-    return c.json({ workflows });
+    return c.json({ workflows: [] });
   });
 
   // The registered version's flow graph (an `openworkflow-graph` document),
@@ -2404,60 +2366,14 @@ export function createAdminRoutes(
     });
   });
 
-  app.get("/workflows/:name", (c) => {
-    const name = c.req.param("name");
-    try {
-      const def = getWorkflow(name);
-      // Return only the dashboard-relevant subset (no prompt template paths,
-      // no model overrides) — keeps the surface small and stable for the
-      // run-detail pipeline. Use /workflows/:name/full for the editor.
-      return c.json({
-        workflow: {
-          name: def.name,
-          kind: def.kind,
-          description: def.description,
-          phases: def.phases.map((p) => ({
-            name: p.name,
-            label: p.label ?? p.name,
-            type: p.type,
-            hasLoop: !!p.loop || !!p.generic_loop,
-            approvalGate: p.approval_gate,
-          })),
-        },
-      });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return c.json({ error: `workflow definition not found: ${name}`, detail: msg }, 404);
-    }
-  });
-
-  // Full structured definition: every phase field, used by the definition
-  // browser to render phase details and the diagram.
-  app.get("/workflows/:name/full", async (c) => {
-    const name = c.req.param("name");
-    try {
-      const def = getWorkflow(name);
-      return c.json({
-        workflow: def,
-        triggers: getWorkflowTriggers(name),
-        enabled: await db.isWorkflowEnabled(name),
-      });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return c.json({ error: `workflow definition not found: ${name}`, detail: msg }, 404);
-    }
-  });
-
   // Toggle the kill switch. Mirrors POST /crons/:name/toggle. Persisted to
-  // `workflow_overrides`; reads happen on every dispatch in
-  // `runSimpleWorkflow`, so the change applies to in-flight cron ticks and
+  // `workflow_overrides`; reads happen on every dispatch
+  // (`dispatchWorkflow`), so the change applies to in-flight cron ticks and
   // webhook dispatches without needing a restart.
   app.post("/workflows/:name/toggle", async (c) => {
     const name = c.req.param("name");
-    try {
-      // Validate the name actually exists before persisting an override.
-      if (!durableDef(name)) getWorkflow(name);
-    } catch {
+    // Validate the name actually exists before persisting an override.
+    if (!durableDef(name) && !findWorkflow(name)) {
       return c.json({ error: `unknown workflow: ${name}` }, 404);
     }
     const current = await db.isWorkflowEnabled(name);
@@ -2473,22 +2389,6 @@ export function createAdminRoutes(
       detail: { enabled: next },
     });
     return c.json({ name, enabled: next });
-  });
-
-  // Raw YAML file content — preserves comments and formatting for the
-  // dashboard's syntax-highlighted YAML view.
-  app.get("/workflows/:name/yaml", (c) => {
-    const name = c.req.param("name");
-    if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
-      return c.json({ error: "invalid workflow name" }, 400);
-    }
-    try {
-      const yaml = loadWorkflowYamlRaw(name);
-      return c.text(yaml, 200, { "Content-Type": "text/plain; charset=utf-8" });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return c.json({ error: `workflow yaml not found: ${name}`, detail: msg }, 404);
-    }
   });
 
   // Read a prompt template referenced by a phase (e.g. ?path=prompts/architect.md).
@@ -3218,7 +3118,10 @@ export function createAdminRoutes(
     // Actor logging (issue #205): attribute the approval to the authenticated
     // user, falling back to `admin` for password/anonymous sessions.
     const actor = actorFromContext(c) ?? "admin";
-    let resume: "resumed" | "queued" | "inactive" | "unavailable" | "error" | undefined;
+    // A gate on a run the retired YAML engine started: nothing can resume it
+    // (`retireYamlRuns` rejects these at boot, so this is a late straggler).
+    if (gatedRun && gatedRun.engine == null) return c.json({ error: PREDATES_DURABLE_ERROR }, 409);
+    let resume: "resumed" | "queued" | "inactive" | undefined;
     if (gatedRun && config.durable && gatedRun.engine === config.durable.engine) {
       // A durable run decides what a rejection means: both go to its engine,
       // and the run continues when admission gives it a slot.
@@ -3227,7 +3130,7 @@ export function createAdminRoutes(
         // A rejection from here has no thread to answer in, so say it where the
         // run posts (the issue, PR or Slack thread), as a GitHub or Slack
         // reject does. An approval needs no note: the run's checklist moves on.
-        if (body.decision === "rejected" && gatedRun) {
+        if (body.decision === "rejected") {
           await config.durable
             .announce(gatedRun.id, rejectionNotice(actor, gatedRun.workflowName, body.reason))
             .catch((err: unknown) => log.warn("could not post the rejection", { runId: gatedRun.id, err }));
@@ -3247,35 +3150,15 @@ export function createAdminRoutes(
         throw err;
       }
     } else if (body.decision === "rejected") {
-      // One transaction: respond 'rejected' + fail the run.
+      // No runtime to decide it (tests, chat-only) or no run: one transaction,
+      // respond 'rejected' + fail the run (a no-op if the run is gone).
       await db.runs.resolveGateAndFail(id, actor, body.reason);
     } else {
-      // Record the approval, then let resumeWorkflow flip the run back to
-      // `running` and resume it from its stored row — the full-context resume
-      // (`resumeSimpleRun`), so a Slack-/Jira-keyed run resumes too, not only an
-      // owner/repo#N issue run (issue #518). It still requires the GitHub App (a
-      // build needs it to push); without one the run stays paused. We
-      // deliberately do NOT use the atomic resolveGateAndResume here: unlike the
-      // chat path, the dashboard can't prove a dispatch will follow before responding.
-      //
-      // respond() is a compare-and-set on the still-pending row, so a racing
-      // responder (the status check above is a TOCTOU read) changes 0 rows.
-      // Only the winner resumes — the loser must not dispatch a second time.
+      // Record the approval; nothing can resume the run here. respond() is a
+      // compare-and-set on the still-pending row, so a racing responder (the
+      // status check above is a TOCTOU read) changes 0 rows.
       const changed = await db.approvals.respond(id, "approved", actor, body.reason);
-      if (changed !== 1) {
-        return c.json({ error: "already resolved" }, 409);
-      }
-      const workflowRun = await db.runs.getRun(approval.workflowRunId);
-      if (workflowRun && config.resumeWorkflow) {
-        // Await so the response can report how the resume actually went — a run
-        // cancelled while the approval sat pending reports `inactive`, a missing
-        // GitHub App `unavailable`, a thrown resume `error` — rather than a
-        // misleading plain success, and without conflating the three (#519 review).
-        resume = await config.resumeWorkflow(workflowRun, actor).catch((err) => {
-          log.error("Failed to resume workflow", { workflowRunId: workflowRun.id, err });
-          return "error" as const;
-        });
-      }
+      if (changed !== 1) return c.json({ error: "already resolved" }, 409);
     }
     await recordActivityFor(c, db, {
       action: body.decision === "rejected" ? "approval.reject" : "approval.approve",
@@ -3349,14 +3232,14 @@ export function createAdminRoutes(
       (repo) => cronVote(cron, repoCronPrefs(getCachedRepoLayer(repo)?.config, policy)) === "enable",
     );
 
-  // List every cron defined in workflows/cron-*.yaml, merged with the
+  // List every cron defined in crons/*.yaml, merged with the
   // override row (if any) and the live scheduler state.
   app.get("/crons", async (c) => {
     const overrides = await db.getAllCronOverrides();
     const liveByName = new Map(
       (config.cronScheduler?.list() ?? []).map((j) => [j.name, j]),
     );
-    const defs = getCronWorkflows();
+    const defs = getCrons();
     const managedRepos = getManagedRepos();
     // The operator's kill switch (repo-config off, or `crons` dropped from
     // `allowKeys`) means no repo can opt into anything — short-circuit to zero
@@ -3428,7 +3311,7 @@ export function createAdminRoutes(
       return c.json({ error: "cron scheduler not configured" }, 503);
     }
     const name = c.req.param("name");
-    const def = getCronWorkflows().find((d) => d.name === name);
+    const def = getCrons().find((d) => d.name === name);
     if (!def) return c.json({ error: `cron not found: ${name}` }, 404);
     const override = await db.getCronOverride(name);
     const currentlyEnabled = override ? override.enabled : true;
@@ -3555,7 +3438,7 @@ export function createAdminRoutes(
       return c.json({ error: "cron scheduler not configured" }, 503);
     }
     const name = c.req.param("name");
-    const def = getCronWorkflows().find((d) => d.name === name);
+    const def = getCrons().find((d) => d.name === name);
     if (!def) return c.json({ error: `cron not found: ${name}` }, 404);
     const body = await c.req.json<{ schedule: string }>();
     const schedule = (body.schedule ?? "").trim();
@@ -3593,7 +3476,7 @@ export function createAdminRoutes(
       return c.json({ error: "cron scheduler not configured" }, 503);
     }
     const name = c.req.param("name");
-    const def = getCronWorkflows().find((d) => d.name === name);
+    const def = getCrons().find((d) => d.name === name);
     if (!def) return c.json({ error: `cron not found: ${name}` }, 404);
     await db.clearCronOverride(name);
     await recordActivityFor(c, db, {
@@ -3627,7 +3510,7 @@ export function createAdminRoutes(
   // Bypasses the scheduler's per-job overlap guard (acceptable for a manual fire).
   app.post("/crons/:name/trigger", async (c) => {
     const name = c.req.param("name");
-    const def = getCronWorkflows().find((d) => d.name === name);
+    const def = getCrons().find((d) => d.name === name);
     if (!def) return c.json({ error: `cron not found: ${name}` }, 404);
     // A `handler:` cron runs host-side code rather than dispatching a workflow,
     // so it needs the other collaborator. Both are absent in the CLI-only /
@@ -4057,8 +3940,9 @@ export function createAdminRoutes(
       labels,
       _triggerType: "api" as const,
       // `_stage` names the stage for `stage-observer.ts`; `_autonomous` is what
-      // `build-gate.ts` counts for `maxConcurrentBuilds` and what `simple.ts`
-      // reads for the stage's `on_merge` policy. Both are stamped here because
+      // `build-gate.ts` counts for `maxConcurrentBuilds` and what
+      // `resolveAutonomyMerge` (`workflows/run-approval.ts`, at dispatch) reads
+      // for the stage's `on_merge` policy. Both are stamped here because
       // both are properties of THIS dispatch.
       _stage: stageName,
       _autonomous: true,
@@ -4156,8 +4040,8 @@ export function createAdminRoutes(
   // THEN dispatching opens a real window: between our `addLabels` and
   // `createRun` the echo arrives, reads `alreadyBuilt: false` and
   // `runInFlight: false` — so the bot skip never even applies — and dispatches
-  // a second time. `simple.ts` then reuses the run row (it dedups only a
-  // QUEUED one), which is two agents in one workspace on one branch.
+  // a second time: a second run, keyed on the same build workspace
+  // (`durableTaskId`), which is two agents in one workspace on one branch.
   //
   // So on the `enter` column we cross the gate FIRST. On a dispatch verdict the
   // gate's own guard 2 has already advanced the issue to `running`, so no
@@ -4411,7 +4295,8 @@ export function createAdminRoutes(
         // `_stage` names the stage for `stage-observer.ts` — drop it and every
         // board-started build strands on the running label forever.
         // `_autonomous` is what `build-gate.ts` counts for
-        // `maxConcurrentBuilds` and what `simple.ts` reads for `on_merge`.
+        // `maxConcurrentBuilds` and what `resolveAutonomyMerge` reads for
+        // `on_merge`.
         _stage: stageName,
         _autonomous: true,
         ...(gates ? { _autonomyGates: gates } : {}),

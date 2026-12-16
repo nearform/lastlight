@@ -42,7 +42,7 @@ const NOT_PORTS = new Set(["index.ts", "config-view.ts"]);
 
 /**
  * Where a durable run parks, so survives a deploy: `ctx.approval`,
- * `ctx.sleep`, `ctx.admit`. A usage-limit park inside `ctx.agent` is not
+ * `ctx.sleep`, `ctx.admit`. A usage-limit or quota park inside `ctx.agent` / `ctx.bash` is not
  * counted (decision 21 treats a workflow with no gate as having no park point);
  * a run caught there by a deploy is the mid-flight case, which design rule 4
  * (idempotent side-effect steps) covers.

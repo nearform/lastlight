@@ -4,18 +4,6 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { repoCommand } from "../src/repo-cli.js";
 
-const WORKFLOW_YAML = `
-kind: build
-name: build
-description: "test build"
-phases:
-  - name: architect
-    prompt: prompts/architect.md
-    skill: building
-  - name: reviewer
-    prompt: prompts/reviewer.md
-    skills: [code-review]
-`;
 
 /** A minimal core checkout to fork the built-ins FROM. */
 function makeCore(): string {
@@ -25,7 +13,6 @@ function makeCore(): string {
   mkdirSync(join(core, "skills", "code-review"), { recursive: true });
   mkdirSync(join(core, "agent-context"), { recursive: true });
 
-  writeFileSync(join(core, "workflows", "build.yaml"), WORKFLOW_YAML);
   for (const p of ["architect", "reviewer"]) {
     writeFileSync(join(core, "workflows", "prompts", `${p}.md`), `# ${p} (core)`);
   }
@@ -87,8 +74,6 @@ describe("repo-cli", () => {
     expect(existsSync(join(layer, "skills", "building", "scripts", "run.sh"))).toBe(true);
     expect(existsSync(join(layer, "skills", "code-review", "SKILL.md"))).toBe(true);
 
-    // The definition itself is the operator's — it must not be forkable here.
-    expect(existsSync(join(layer, "workflows", "build.yaml"))).toBe(false);
     expect(output()).toContain("workflow YAML was NOT copied");
   });
 
@@ -99,7 +84,6 @@ describe("repo-cli", () => {
     expect(existsSync(join(layer, "workflows", "prompts", "architect.md"))).toBe(true);
     expect(existsSync(join(layer, "workflows", "prompts", "classifier.md"))).toBe(true);
     expect(existsSync(join(layer, "agent-context", "soul.md"))).toBe(true);
-    expect(existsSync(join(layer, "workflows", "build.yaml"))).toBe(false);
   });
 
   it("warns that a forked agent-context file shares a built-in name and will be ignored", async () => {

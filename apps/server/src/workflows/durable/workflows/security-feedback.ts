@@ -1,9 +1,9 @@
 /**
  * `security-feedback` on the durable engine (#435 Phase 2).
  *
- * The YAML (`workflows/security-feedback.yaml`) is one agent phase, `feedback`, on the
- * `security-feedback` skill with a `repo-write` token, and no marker, messages or
- * output: the turn's success is the run's. Here it is one `ctx.agent` step.
+ * One agent step, `feedback`, on the `security-feedback` skill with a
+ * `repo-write` token, and no marker, messages or output: the turn's success
+ * is the run's.
  * `repo-write`: the skill may open a PR updating SECURITY.md.
  *
  * No park point, so a step rename never needs a version bump (decision 21).
@@ -24,8 +24,8 @@ export const options = z.object({
 export type SecurityFeedbackOptions = z.output<typeof options>;
 
 /**
- * `model: "{{models.security}}"`, falling back as the YAML engine does to the
- * phase's own key (`models.feedback || models.default`); no `variant:`, so
+ * `models.security`, falling back (`modelFor`) to the step's own key
+ * (`models.feedback || models.default`); the variant is
  * `variants.feedback || variants.default`.
  */
 export function configLayer(cfg: DurableConfigView): Partial<SecurityFeedbackOptions> {

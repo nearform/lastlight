@@ -3,30 +3,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { dirname, join, resolve } from "node:path";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import type { Context, ThinkingLevel } from "@earendil-works/pi-ai";
-import {
-  OPENINFERENCE_CHAIN,
-  OPENINFERENCE_SPAN_KIND,
-  renderTemplate,
-  resolveTemplatedNumber,
-  runLedgeredPhase,
-} from "lastlight-workflow-engine";
-import type {
-  AssetLoader,
-  DagNode,
-  ExecutionResult,
-  ExecutorConfig,
-  GitSandboxAccess,
-  LedgerDeps,
-  PhaseDefinition,
-  PhaseOutcome,
-  PhaseReporter,
-  PhaseResolver,
-  PhaseResult,
-  PhaseTypeHandler,
-  TemplateContext,
-  WorkflowStateStore,
-} from "lastlight-workflow-engine";
-import { defaultReviewPolicy } from "lastlight-shared/config-types";
+import type { ExecutionResult, ExecutorConfig } from "lastlight-workflow-engine";
 import type { SandboxBackend } from "../../config/config.js";
 import { completeWithRetry, endpointApiKey, resolveModel } from "../../engine/chat/chat-runner.js";
 import { AgenticShim } from "../../engine/event-shim.js";
@@ -758,28 +735,7 @@ function manifest(units: SurveyUnit[], doc: UnitsDocument, prefixInSystem: boole
   return [...head, ...rows, ...shared].join("\n");
 }
 
-// ── The handler ──────────────────────────────────────────────────────────────
-
-/** Run-scoped data the `survey-units` handler needs. */
-export interface SurveyUnitsRunScope {
-  workflowName: string;
-  ctx: TemplateContext;
-  config: ExecutorConfig;
-  /** Single workspace shared by every phase of the run. */
-  taskId: string;
-  triggerId: string;
-  githubAccess: GitSandboxAccess;
-  backend: SandboxBackend;
-  assets: AssetLoader;
-  resolver: PhaseResolver;
-  store?: WorkflowStateStore;
-  workflowId?: string;
-  ledger: Omit<LedgerDeps, "store">;
-  /** Test seam — the model call. Defaults to {@link completeUnitCall}. */
-  callUnit?: UnitModelCall;
-  /** Test seam — how often the run row is polled for a cancel. Default 5 s. */
-  cancelPollMs?: number;
-}
+// ── The survey ──────────────────────────────────────────────────────────────
 
 /** What one unit came to — its response record, and the calls it spent. */
 export interface UnitOutcome {
@@ -1164,10 +1120,9 @@ export interface SurveyUnitsBodyPhase {
 }
 
 /**
- * The survey-units phase BODY, shared by both engines: the YAML handler runs
- * it inside `runLedgeredPhase`, a durable pr-review run inside one recorded
- * app effect (`workflows/durable/services.ts`) whose `executions` row comes
- * from the durable projection. Same transcript, same reply cache and keys,
+ * The survey-units step BODY: a durable pr-review run runs it inside one
+ * recorded app effect (`workflows/durable/services.ts`) whose `executions` row
+ * comes from the durable projection. Same transcript, same reply cache and keys,
  * same response files. Returns an {@link ExecutionResult} whose cost and
  * tokens are the sum of every call.
  *
@@ -1406,211 +1361,11 @@ function surveyExecutionResult(
 }
 
 
-export class SurveyUnitsHandler implements PhaseTypeHandler {
-  constructor(
-    private readonly run: SurveyUnitsRunScope,
-    private readonly reporter: PhaseReporter,
-  ) {}
-
-  async execute(
-    phase: PhaseDefinition,
-    _node: DagNode,
-    _outputs: Readonly<Record<string, unknown>>,
-  ): Promise<PhaseOutcome> {
-    const phaseName = phase.name;
-    await this.reporter.onStart(phaseName);
-    await this.reporter.step(phaseName, "running", phase.messages?.on_start);
-
-    const { workflowName, taskId, triggerId, githubAccess, workflowId, backend } = this.run;
-    const model = this.resolveModel(phase);
-    const attrs = {
-      "workflow.name": workflowName,
-      "phase.name": phaseName,
-      "workflow.run_id": workflowId,
-      "trigger.id": triggerId,
-      "task.id": taskId,
-      repo: githubAccess.owner ? `${githubAccess.owner}/${githubAccess.repo}` : githubAccess.repo,
-      "sandbox.backend": backend,
-      model,
-      [OPENINFERENCE_SPAN_KIND]: OPENINFERENCE_CHAIN,
-    };
-
-    let pr;
-    try {
-      pr = await runLedgeredPhase(
-        attrs,
-        {
-          dedupKey: `${workflowName}:${phaseName}`,
-          phaseName,
-          taskId,
-          triggerId,
-          repo: githubAccess.repo,
-          owner: githubAccess.owner,
-          workflowRunId: workflowId,
-        },
-        { ...this.run.ledger, store: this.run.store },
-        (onSessionId) => this.survey(phase, model, onSessionId),
-      );
-    } catch (err) {
-      // Only the LEDGER itself can land here — `survey` degrades every failure
-      // of its own. A store that cannot record the phase is not a survey
-      // outcome, so it stays red.
-      return this.fail(phase, err instanceof Error ? err.message : String(err));
-    }
-
-    if (pr.skipped) {
-      // The same two readings `runStandard` gives a dedup hit: another instance
-      // owns the row (stop, not a failure), or resume found it done.
-      if (pr.reason === "running") {
-        await this.reporter.message(phase.messages?.on_skipped_done);
-        return { results: [], status: "failed", aborted: true };
-      }
-      const result: PhaseResult = { phase: phaseName, success: true, output: "Already completed" };
-      await this.reporter.persistPhase(phaseName, "Already completed (deduplicated)");
-      await this.reporter.onEnd(phaseName, result);
-      await this.reporter.step(phaseName, "done", phase.messages?.on_skipped_done);
-      return { results: [result], status: "succeeded" };
-    }
-
-    if (!pr.result.success) return this.fail(phase, pr.result.error ?? "survey-units failed");
-
-    const output = pr.result.output ?? "";
-    const result: PhaseResult = { phase: phaseName, success: true, output };
-    await this.reporter.persistPhase(phaseName, output.split("\n")[0]);
-    await this.reporter.onEnd(phaseName, result);
-    await this.reporter.step(phaseName, "done", phase.messages?.on_success);
-    const outputVars: Record<string, unknown> = { [phaseName]: output };
-    if (phase.output_var) outputVars[phase.output_var] = output;
-    return { results: [result], status: "succeeded", outputVars };
-  }
-
-  /**
-   * The ledgered body — everything that spends, and the transcript that shows
-   * it. Returns an {@link ExecutionResult} whose cost and tokens are the sum of
-   * every call, which `runLedgeredPhase` copies onto the `executions` row.
-   *
-   * SUCCEEDS on every path (see the module header): a degraded survey is a
-   * loud summary on a green phase, never a red one.
-   */
-  private async survey(
-    phase: PhaseDefinition,
-    model: string | undefined,
-    onSessionId: (sessionId: string, transcriptPath?: string) => void,
-  ): Promise<ExecutionResult> {
-    // A run cancel, noticed by polling the run row (the handler scope carries
-    // no signal of its own; the scheduler checks the same row between phases).
-    const cancel = new AbortController();
-    const stopCancelPoll = this.pollForCancel(cancel);
-    try {
-      return await surveyUnitsBody(
-        {
-          config: this.run.config,
-          taskId: this.run.taskId,
-          backend: this.run.backend,
-          owner: String(this.run.ctx.owner ?? this.run.githubAccess.owner ?? ""),
-          repo: String(this.run.ctx.repo ?? this.run.githubAccess.repo),
-          ...(this.run.callUnit ? { callUnit: this.run.callUnit } : {}),
-        },
-        {
-          name: phase.name,
-          model,
-          variant: this.resolveVariant(phase),
-          prompt: phase.prompt,
-          renderPrompt: (path) => renderTemplate(this.run.assets.loadPromptTemplate(path), this.run.ctx),
-          deadlineSeconds: () => this.deadlineSeconds(phase),
-          concurrency: this.concurrency(),
-          cancel: cancel.signal,
-        },
-        onSessionId,
-      );
-    } finally {
-      stopCancelPoll();
-    }
-  }
-
-  // ── Helpers ────────────────────────────────────────────────────────────────
-
-  /**
-   * Abort `controller` when the run row turns `cancelled`. The admin cancel
-   * only flips the row (and kills sandbox containers — this phase has none),
-   * so polling it is the only way an in-process phase hears of it. Returns
-   * the stopper. Best-effort: a store error stops nothing.
-   */
-  private pollForCancel(controller: AbortController): () => void {
-    const { store, workflowId } = this.run;
-    if (!store || !workflowId) return () => {};
-    const timer = setInterval(() => {
-      void store.runs
-        .getRun(workflowId)
-        .then((run) => {
-          if (run?.status === "cancelled" && !controller.signal.aborted) controller.abort(RUN_CANCELLED);
-        })
-        .catch((err: unknown) => log.debug("unit survey: cancel poll failed", { err }));
-    }, this.run.cancelPollMs ?? 5000);
-    timer.unref?.();
-    return () => clearInterval(timer);
-  }
-
-  /** YAML template first, then the resolver — `fanout.ts`'s precedence. */
-  private resolveModel(phase: PhaseDefinition): string | undefined {
-    const rendered = phase.model ? renderTemplate(phase.model, this.run.ctx) : "";
-    return rendered || this.run.resolver.modelFor(phase.name) || undefined;
-  }
-
-  /** The thinking level, resolved exactly as an agent phase's `variant:` is. */
-  private resolveVariant(phase: PhaseDefinition): string | undefined {
-    const rendered = phase.variant ? renderTemplate(phase.variant, this.run.ctx).trim() : "";
-    return rendered || this.run.resolver.variantFor(phase.name) || undefined;
-  }
-
-  /**
-   * The WHOLE-PHASE deadline, in seconds: the phase's `timeout_seconds`
-   * (`{ from: surveyUnitsTimeoutSeconds }` in the packaged YAML), else the
-   * run's agent limit (`timeouts.agentSeconds`) — a config key, never a
-   * literal (issue #385).
-   */
-  private deadlineSeconds(phase: PhaseDefinition): number {
-    const seconds = resolveTemplatedNumber(
-      phase.timeout_seconds ?? { from: "timeouts.agentSeconds" },
-      this.run.ctx,
-      `${phase.name}.timeout_seconds (the whole-phase deadline)`,
-      this.run.ledger.logger,
-    );
-    if (seconds === undefined) throw new Error(`${phase.name}: the phase deadline did not resolve`);
-    return seconds;
-  }
-
-  /** `surveyUnitConcurrency` off the run context, else the shipped default. */
-  private concurrency(): number {
-    const raw = Number(this.run.ctx.surveyUnitConcurrency);
-    const n = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : defaultReviewPolicy().analysis.surveyUnitConcurrency;
-    return Math.max(1, n);
-  }
-
-  private async fail(phase: PhaseDefinition, error: string): Promise<PhaseOutcome> {
-    const result: PhaseResult = { phase: phase.name, success: false, output: "", error };
-    await this.reporter.onEnd(phase.name, result);
-    await this.reporter.step(phase.name, "failed", phase.messages?.on_failure);
-    // A failed entry so the dashboard pipeline renders this node red —
-    // `persistPhase` only writes success entries (post-review's reasoning).
-    if (this.run.store && this.run.workflowId) {
-      await this.run.store.runs.appendPhase(this.run.workflowId, phase.name, {
-        phase: phase.name,
-        timestamp: new Date().toISOString(),
-        success: false,
-        summary: error,
-      });
-    }
-    return { results: [result], status: "failed" };
-  }
-}
-
 /**
  * Bounded, order-preserving concurrent map — results land at their input
  * index however the pool interleaves. `fn` must not throw (the caller settles
  * each unit itself), so every worker runs to the end of the list and the pool
- * resolves only once every item has. (`fanout.ts` has the same helper; each
- * handler keeps its own so neither imports the other's module.)
+ * resolves only once every item has. 
  */
 async function mapPool<T, R>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
@@ -1624,9 +1379,4 @@ async function mapPool<T, R>(items: readonly T[], limit: number, fn: (item: T, i
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
   return out;
-}
-
-/** Build the app-registered `survey-units` phase-type handler for a run. */
-export function makeSurveyUnitsHandler(run: SurveyUnitsRunScope, reporter: PhaseReporter): PhaseTypeHandler {
-  return new SurveyUnitsHandler(run, reporter);
 }

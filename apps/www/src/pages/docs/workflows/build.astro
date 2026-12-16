@@ -102,7 +102,10 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		or approves via the dashboard. The pause message links to a
 		<strong>focused approval view</strong> for the architect plan — in
 		server storage mode the maintainer can edit and save the plan before
-		approving; in repo mode it links out to the doc on GitHub.
+		approving; in repo mode it links out to the doc on GitHub. A paused build
+		holds no process and no concurrency slot, and a restart or deploy while it
+		waits does not lose it: the approval resumes it at the executor (see
+		<a href="/docs/workflows/durable-engine">the durable engine</a>).
 	</p>
 
 	<h3>3. Executor</h3>
@@ -123,7 +126,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		<code>APPROVED</code> or <code>REQUEST_CHANGES</code>.
 	</p>
 	<p>
-		On <code>REQUEST_CHANGES</code>, the runner enters a fix loop: the executor
+		On <code>REQUEST_CHANGES</code>, the workflow enters a fix loop: the executor
 		addresses the feedback, then the reviewer re-reviews. This repeats up to
 		2 cycles. The <code>post_reviewer</code> approval gate can pause before
 		each fix cycle.
@@ -152,7 +155,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		<li><strong>Guardrails → Architect.</strong> The report tells the architect which verification commands really exist, so the plan can rely on them. The gate script itself lives in <code>.git/lastlight-gate.sh</code> and is never committed.</li>
 		<li><strong>Architect → Executor.</strong> The executor treats the plan as its ground truth instead of re-deriving intent from the issue body.</li>
 		<li><strong>Executor → Reviewer.</strong> The reviewer reads the diff against the base branch, the plan and the executor's summary: the code and the claims about it, never the executor's reasoning.</li>
-		<li><strong>Reviewer → fix loop.</strong> The reviewer's final message starts with <code>VERDICT: APPROVED</code> or <code>VERDICT: REQUEST_CHANGES</code>, which the runner parses (falling back to <code>reviewer-verdict.md</code>). Requested changes go to a fix session that addresses only the reported issues.</li>
+		<li><strong>Reviewer → fix loop.</strong> The reviewer's final message starts with <code>VERDICT: APPROVED</code> or <code>VERDICT: REQUEST_CHANGES</code>, which the workflow parses (falling back to <code>reviewer-verdict.md</code>). Requested changes go to a fix session that addresses only the reported issues.</li>
 	</ul>
 	<p>
 		By default these documents are committed on the build branch. Set
@@ -195,9 +198,9 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	</p>
 
 	<div class="docs-next">
-		<a href="/docs/workflows/overview" class="prev">
+		<a href="/docs/workflows/durable-engine" class="prev">
 			<span class="label">&larr; Prev</span>
-			<span class="title">Workflows overview</span>
+			<span class="title">The durable engine</span>
 		</a>
 		<a href="/docs/workflows/explore" class="next">
 			<span class="label">Next &rarr;</span>

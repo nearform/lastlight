@@ -38,6 +38,7 @@ export const docsNav: DocsNavSection[] = [
 		title: 'Workflows',
 		items: [
 			{ slug: 'workflows/overview', label: 'Overview' },
+			{ slug: 'workflows/durable-engine', label: 'The durable engine' },
 			{ slug: 'workflows/build', label: 'Build' },
 			{ slug: 'workflows/explore', label: 'Explore' },
 			{ slug: 'workflows/issue-triage', label: 'Issue triage' },

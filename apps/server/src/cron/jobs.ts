@@ -1,7 +1,7 @@
 import type { CronJob } from "./scheduler.js";
 import type { CronHandlerRegistry } from "./handlers.js";
 import { getAccessibleManagedRepos } from "../managed-repos.js";
-import { getCronWorkflows } from "../workflows/loader.js";
+import { getCrons } from "../workflows/loader.js";
 import { CRON_GLOBALLY_ENABLED_KEY, CRON_NAME_KEY, operatorCrons } from "./repo-crons.js";
 import type { CronsConfig } from "../config/config.js";
 import type { StateDb } from "../state/db.js";
@@ -56,9 +56,9 @@ function conditionAllows(unless: string | undefined, ctx: CronConditionContext):
 /**
  * Get cron jobs based on configuration.
  *
- * Cron job definitions are loaded from workflows/cron-*.yaml files. Each
- * cron YAML references an agent workflow by name (workflows/<name>.yaml)
- * which is invoked on each tick. When webhooks are enabled
+ * Cron job definitions are loaded from `crons/<name>.yaml` (built-in, plus an
+ * overlay's `instance/crons/`). Each names either a registered workflow,
+ * dispatched on each tick, or a host-side `handler:`. When webhooks are enabled
  * (WEBHOOK_SECRET is set), jobs with `condition.unless: webhooksEnabled`
  * are filtered out — those are handled in real-time via webhook events.
  *
@@ -86,7 +86,7 @@ export async function getJobs(opts?: {
 }): Promise<CronJob[]> {
   const jobs: CronJob[] = [];
 
-  let cronDefs = getCronWorkflows();
+  let cronDefs = getCrons();
 
   // Apply conditions through the predicate map, not a literal string compare.
   const conditionCtx: CronConditionContext = { webhooksEnabled: !!opts?.webhooksEnabled };

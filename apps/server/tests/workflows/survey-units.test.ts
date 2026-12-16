@@ -3,27 +3,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { AgentWorkflowSchema } from "lastlight-workflow-engine";
-import type {
-  AssetLoader,
-  DagNode,
-  ExecutorConfig,
-  GitSandboxAccess,
-  PhaseDefinition,
-  PhaseResolver,
-  TemplateContext,
-} from "lastlight-workflow-engine";
-import {
-  InMemoryStateStore,
-  RecordingReporter,
-  noopLiveness,
-  noopObservability,
-} from "lastlight-workflow-engine/test-support";
+import { renderTemplate, resolveTemplatedNumber, type TemplateContext } from "lastlight-workflow-engine";
+import type { ExecutorConfig } from "lastlight-workflow-engine";
+import { InMemoryStateStore } from "lastlight-workflow-engine/test-support";
+import { defaultReviewPolicy } from "lastlight-shared/config-types";
 import {
   SURVEY_UNIT_TOOL,
   findUnitObject,
   isUsableUnitReply,
-  makeSurveyUnitsHandler,
+  surveyUnitsBody,
   runUnitSurvey,
   systemOnlyCacheBreakpoint,
   unitCacheScope,
@@ -37,12 +25,14 @@ import type { SandboxBackend } from "#src/config/config.js";
 import { installProviderOverrides } from "#src/config/provider-registry.js";
 
 /**
- * The `survey-units` phase (docs/plans/pr-review-units-sites.md): one model call per
+ * The `survey-units` step (docs/plans/pr-review-units-sites.md): one model call per
  * unit, from the harness, against the host checkout. Everything here runs with
- * a FAKE model call — the handler takes it by injection — so the properties
- * pinned are the mechanism's: the bound on calls in flight, the single retry,
- * the file contract, the cache, the loud failures, and the transcript + ledger
- * row that make the phase visible to the dashboard, stats and evals.
+ * a FAKE model call — `surveyUnitsBody` takes it by injection — so the
+ * properties pinned are the mechanism's: the bound on calls in flight, the
+ * single retry, the file contract, the cache, the loud failures, and the
+ * transcript + summed result that make the step visible to the dashboard,
+ * stats and evals. (`runSurvey` below is the glue the durable pr-review's
+ * `pr-review:survey-units` effect supplies in `durable/services.ts`.)
  */
 
 const RUN_ID = "run-units";
@@ -133,75 +123,103 @@ class FakeCall {
   };
 }
 
-function surveyPhase(over: Record<string, unknown> = {}): PhaseDefinition {
-  return AgentWorkflowSchema.parse({
-    name: "pr-review",
-    phases: [{ name: "survey-units", type: "survey-units", prompt: "prompts/survey-unit.md", model: MODEL, ...over }],
-  }).phases[0];
+/** The step's declaration: what the YAML phase carried, and what a port's options carry. */
+interface SurveyPhase {
+  name: string;
+  prompt?: string;
+  model?: string;
+  variant?: string;
+  timeout_seconds?: number | { from: string };
 }
 
-const assets: AssetLoader = {
-  loadPromptTemplate: () => SYSTEM,
-  resolveSkillPaths: (names) => names.map((n) => `/skills/${n}`),
-};
+function surveyPhase(over: Partial<SurveyPhase> = {}): SurveyPhase {
+  return { name: "survey-units", prompt: "prompts/survey-unit.md", model: MODEL, ...over };
+}
 
-const resolver: PhaseResolver = {
+/** The model/variant fallback the run's config supplies when the template renders empty. */
+interface Resolver {
+  modelFor(phase: string): string | undefined;
+  variantFor(phase: string): string | undefined;
+}
+
+const resolver: Resolver = {
   modelFor: () => undefined,
   variantFor: () => undefined,
-  renderPrompt: (p) => p,
-  gateEnabled: () => false,
 };
 
+/**
+ * Run the survey once: `surveyUnitsBody` with the glue around it (model and
+ * variant resolved template-first, the whole-step deadline, the concurrency,
+ * and a run cancel noticed by polling the run row). `row` is what the
+ * executions projection records off the result and the session it reported.
+ */
 async function runSurvey(
   call: FakeCall,
   opts: {
     backend?: SandboxBackend;
     concurrency?: string;
     store?: InMemoryStateStore;
-    phase?: PhaseDefinition;
+    phase?: SurveyPhase;
     ctx?: Record<string, unknown>;
-    resolver?: PhaseResolver;
+    resolver?: Resolver;
     cancelPollMs?: number;
   } = {},
 ) {
   const store = opts.store ?? new InMemoryStateStore(RUN_ID);
-  const reporter = new RecordingReporter();
+  const res = opts.resolver ?? resolver;
+  const ctx = {
+    owner: "acme",
+    repo: "widgets",
+    surveyUnitConcurrency: opts.concurrency ?? "16",
+    timeouts: { agentSeconds: 600, commandSeconds: 300, untilBashSeconds: 30 },
+    ...opts.ctx,
+  } as unknown as TemplateContext;
   const config = {
     sandbox: opts.backend ?? "none",
     stateDir: join(root, "state"),
     sandboxDir: join(root, "sandboxes"),
     sessionsDir: join(root, "sessions"),
   } as unknown as ExecutorConfig;
-  const handler = makeSurveyUnitsHandler(
-    {
-      workflowName: "pr-review",
-      ctx: {
-        owner: "acme",
-        repo: "widgets",
-        surveyUnitConcurrency: opts.concurrency ?? "16",
-        timeouts: { agentSeconds: 600, commandSeconds: 300, untilBashSeconds: 30 },
-        ...opts.ctx,
-      } as unknown as TemplateContext,
-      config,
-      taskId: "task-1",
-      triggerId: "acme/widgets#7",
-      githubAccess: { owner: "acme", repo: "widgets", profile: "review-write" } as GitSandboxAccess,
-      backend: opts.backend ?? "none",
-      assets,
-      resolver: opts.resolver ?? resolver,
-      store,
-      workflowId: RUN_ID,
-      ledger: { liveness: noopLiveness, observability: noopObservability },
-      callUnit: call.fn,
-      ...(opts.cancelPollMs ? { cancelPollMs: opts.cancelPollMs } : {}),
-    },
-    reporter,
-  );
   const phase = opts.phase ?? surveyPhase();
-  const node = { name: phase.name, depends_on: [], status: "running" } as unknown as DagNode;
-  const outcome = await handler.execute(phase, node, {});
-  const row = store.executionRows("survey-units").at(-1);
-  return { outcome, reporter, store, row };
+  const rendered = (t: string | undefined) => (t ? renderTemplate(t, ctx).trim() : "");
+
+  const cancel = new AbortController();
+  const poll = setInterval(() => {
+    void store.runs.getRun(RUN_ID).then((run) => {
+      if (run?.status === "cancelled" && !cancel.signal.aborted) cancel.abort("run cancelled");
+    });
+  }, opts.cancelPollMs ?? 5000);
+  let session: { sessionId?: string; transcriptPath?: string } = {};
+  try {
+    const result = await surveyUnitsBody(
+      { config, taskId: "task-1", backend: opts.backend ?? "none", owner: "acme", repo: "widgets", callUnit: call.fn },
+      {
+        name: phase.name,
+        model: rendered(phase.model) || res.modelFor(phase.name) || undefined,
+        variant: rendered(phase.variant) || res.variantFor(phase.name) || undefined,
+        prompt: phase.prompt,
+        renderPrompt: () => renderTemplate(SYSTEM, ctx),
+        deadlineSeconds: () =>
+          resolveTemplatedNumber(phase.timeout_seconds ?? { from: "timeouts.agentSeconds" }, ctx, `${phase.name}.timeout_seconds`)!,
+        concurrency: (() => {
+          const raw = Number(ctx.surveyUnitConcurrency);
+          return Math.max(1, Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : defaultReviewPolicy().analysis.surveyUnitConcurrency);
+        })(),
+        cancel: cancel.signal,
+      },
+      (sessionId, transcriptPath) => {
+        session = { sessionId, transcriptPath };
+      },
+    );
+    const outcome = {
+      status: result.success ? ("succeeded" as const) : ("failed" as const),
+      results: [{ phase: phase.name, success: result.success, output: result.output ?? "" }],
+    };
+    const row = { ...result, ...session, finished: true, success: result.success };
+    return { outcome, store, row };
+  } finally {
+    clearInterval(poll);
+  }
 }
 
 function response(id: string): UnitResponseRecord {
@@ -433,7 +451,7 @@ describe("survey-units — the response cache", () => {
 describe("survey-units — degrade, don't fail", () => {
   it("a missing units.json SUCCEEDS loudly, naming the phase that should have written it", async () => {
     const call = new FakeCall();
-    const { outcome, row, reporter } = await runSurvey(call);
+    const { outcome, row } = await runSurvey(call);
     expect(outcome.status).toBe("succeeded");
     expect(outcome.results[0]?.output).toMatch(/^SURVEY DEGRADED/);
     expect(outcome.results[0]?.output).toMatch(/units\.json/);
@@ -445,8 +463,6 @@ describe("survey-units — degrade, don't fail", () => {
     expect(row?.sessionId).toBeTruthy();
     const { msgs } = await transcript(row!);
     expect(msgs.some((m) => m.role === "assistant" && String(m.content).includes("SURVEY DEGRADED"))).toBe(true);
-    expect(reporter.persisted.map((p) => p.phase)).toEqual(["survey-units"]);
-    expect(reporter.steps.map((st) => st.status)).toEqual(["running", "done"]);
   });
 
   it("a malformed units.json (no `units` array) degrades, and still clears stale responses", async () => {
@@ -503,11 +519,6 @@ describe("survey-units — degrade, don't fail", () => {
     expect(msgs.some((m) => m.role === "assistant" && String(m.content).includes("No units to survey"))).toBe(true);
   });
 
-  it("the schema refuses a survey-units phase with no prompt", () => {
-    expect(() =>
-      AgentWorkflowSchema.parse({ name: "wf", phases: [{ name: "survey-units", type: "survey-units" }] }),
-    ).toThrow(/requires `prompt:`/);
-  });
 });
 
 describe("survey-units — transcript and ledger", () => {
@@ -567,7 +578,7 @@ describe("survey-units — transcript and ledger", () => {
   it("closes with a summed `result` line, stamped with the phase, and the ledger row agrees", async () => {
     writeUnits([unit("u-001"), unit("u-002"), unit("u-003")]);
     const { row } = await runSurvey(new FakeCall());
-    expect(row).toMatchObject({ finished: true, success: true, dedupKey: "pr-review:survey-units" });
+    expect(row).toMatchObject({ finished: true, success: true });
     expect(row?.sessionId).toBeTruthy();
     // The dashboard finds a phase's transcript ONLY via executions.session_id,
     // and stats cost only off this row.
@@ -595,26 +606,6 @@ describe("survey-units — transcript and ledger", () => {
     const { msgs } = await transcript(row!);
     const last = msgs.filter((m) => m.role === "assistant").at(-1);
     expect(String(last?.content)).toMatch(/3 ok, 0 failed, 0 from cache/);
-  });
-
-  it("opens and closes the phase window and reports the phase done", async () => {
-    writeUnits([unit("u-001")]);
-    const { reporter, outcome } = await runSurvey(new FakeCall());
-    expect(outcome.results[0]).toMatchObject({ phase: "survey-units", success: true });
-    expect(reporter.ends.map((e) => e.phase)).toEqual(["survey-units"]);
-    expect(reporter.persisted.map((p) => p.phase)).toEqual(["survey-units"]);
-    expect(reporter.steps.map((s) => s.status)).toEqual(["running", "done"]);
-  });
-
-  it("a resumed run whose ledger row is done makes no call at all", async () => {
-    writeUnits([unit("u-001")]);
-    const store = new InMemoryStateStore(RUN_ID);
-    await runSurvey(new FakeCall(), { store });
-    const again = new FakeCall();
-    const { outcome } = await runSurvey(again, { store });
-    expect(outcome.status).toBe("succeeded");
-    expect(outcome.results[0]?.output).toBe("Already completed");
-    expect(again.requests).toHaveLength(0);
   });
 
   it("moves a document's sharedPrefix into the SYSTEM prompt, and shows it once", async () => {

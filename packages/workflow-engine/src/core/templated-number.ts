@@ -1,14 +1,19 @@
 /**
  * A numeric phase budget that may be READ FROM THE RUN'S CONTEXT rather than
- * frozen in the YAML.
+ * frozen in a workflow definition.
+ *
+ * **No production caller since the YAML dialect went (#435 slice 4c):** a
+ * durable port takes its budgets as frozen options resolved from config at
+ * dispatch (`configLayer`). Only core's tests still call this; the notes below
+ * are the YAML-era rationale, kept for whoever revives a context-read budget.
  *
  * ## Why this exists
  *
  * `fix.localIterations` and `fix.gateTimeoutSeconds` were parsed, typed,
  * clamped per repository, displayed by the CLI and documented on both doc
  * surfaces — and read by nothing (issue #256). The two numbers that actually
- * governed the fix loop were the literals in `workflows/pr-fix.yaml` and
- * `workflows/dependabot-ci-fix.yaml`, whose comments asked the reader to "keep
+ * governed the fix loop were literals in the pr-fix and dependabot-ci-fix
+ * workflow YAML, whose comments asked the reader to "keep
  * the two in step by hand". A config key whose only effect is to disagree with
  * the running value is worse than no key: the admin panel, `lastlight repo
  * config show` and a repo's `.lastlight/lastlight.yml` all reported a budget
@@ -37,8 +42,7 @@
  *
  * The `from:` path is looked up in the run's template context — the same
  * two-level dot walk `{{a.b}}` uses, so `fix.localIterations` resolves against
- * the EFFECTIVE, already repo-clamped `fix` block seeded on the context by the
- * runner. A repo that lowered its own budget is honoured for free; a repo that
+ * the EFFECTIVE, already repo-clamped `fix` block seeded on the context. A repo that lowered its own budget is honoured for free; a repo that
  * tried to raise it was clamped before it ever reached here.
  *
  * Anything else — key absent, non-numeric, zero, negative, `NaN` — is handled

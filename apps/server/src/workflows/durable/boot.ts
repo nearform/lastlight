@@ -43,6 +43,8 @@ import { retireYamlRuns, type RetiredYamlRun } from "./retire-yaml-runs.js";
 import { DurableRuntime } from "./runtime.js";
 import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
+import { reapSucceededRunWorkspace } from "./reap.js";
+import { artifactStore } from "../../sandbox/artifact-store.js";
 
 /** What the GitHub / Slack / dashboard approval responders call for a durable run. */
 export interface DurableResponder {
@@ -94,6 +96,8 @@ export interface DurableBootDeps {
   resolveRepoLayer?: (repo: string) => Promise<RepoLayer | undefined>;
   /** Test seam: the host facts `ctx.host` reports (default: the executor config's backend + `qaImageAvailable`). */
   host?: HostInfo;
+  /** Test seam: the live-container probe reap-on-completion consults (default: `docker ps`). */
+  isWorkspaceLive?: (taskId: string) => boolean;
   /** Engine timings (tests shorten them). */
   engine?: { leaseDurationMs?: number; cancelPollMs?: number };
   log?: LoggerPort;
@@ -221,7 +225,23 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     const def = runtime.definition(run.workflowName);
     if (!def) return;
     if (status === "cancelled") return checklist.forget(run.id);
-    await checklist.finish(run, def, { status, ...(outcome?.prNumber ? { prNumber: outcome.prNumber } : {}) });
+    try {
+      await checklist.finish(run, def, { status, ...(outcome?.prNumber ? { prNumber: outcome.prNumber } : {}) });
+    } finally {
+      // `cleanup.sandbox.reapOnCompletion`: a succeeded run's per-run
+      // workspace goes now, not at the next sweep (reap.ts).
+      if (status === "succeeded") {
+        const rt = getRuntimeConfig();
+        await reapSucceededRunWorkspace(run, def, {
+          enabled: rt?.cleanup?.sandbox?.reapOnCompletion !== false,
+          stateDir: deps.executorConfig.stateDir ?? rt?.stateDir ?? "data",
+          sandboxDir: deps.executorConfig.sandboxDir ?? rt?.sandboxDir,
+          gc: (taskId) => artifactStore.gc(taskId),
+          ...(deps.isWorkspaceLive ? { isLive: deps.isWorkspaceLive } : {}),
+          log,
+        });
+      }
+    }
   };
   log.info("durable runtime booted", { workflows: deps.definitions.map((d) => `${d.name}@${d.version}`) });
 

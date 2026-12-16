@@ -33,7 +33,7 @@ export interface WorkflowPolicy {
 
 export interface WorkflowOutcome {
   success: boolean;
-  /** Terminal summary (the YAML engine's `on_success.set_phase` / failure message). */
+  /** Terminal summary (the run's closing phase marker / failure message). */
   summary: string;
   prNumber?: number;
   /**

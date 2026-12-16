@@ -1,10 +1,8 @@
 /**
  * The `GitSandboxAccess` a durable step's agent turn is minted with (#435).
  *
- * The same fields the YAML runner's `gitSandboxAccessForWorkflow` builds, but
- * derived from the workflow DEFINITION's `policy` rather than a lookup of the
- * workflow's YAML by name: after the cut-over there is no YAML to look up, and
- * an overlay TS workflow (Phase 6) has only its definition. The per-run facts
+ * Derived from the workflow DEFINITION's `policy`, never a lookup by name: an
+ * overlay TS workflow (Phase 6) has only its definition. The per-run facts
  * (branch to pre-populate, PR base, fork head ref) come from the run's frozen
  * input vars, so a resumed run clones exactly what it started with.
  */
@@ -30,8 +28,8 @@ export function durableGitAccess(req: {
     owner: String(vars.owner ?? ""),
     repo: String(vars.repo ?? ""),
     profile,
-    // Never the App PEM: the harness mints a profile-scoped token instead (see
-    // gitSandboxAccessForWorkflow).
+    // Never the App PEM: the harness mints a profile-scoped token instead
+    // (`engine/agent-executor.ts`).
     allowMcpAppAuth: false,
     prePopulateBranch: str(vars.prePopulateBranch),
     baseBranch: str(vars.baseBranch),
@@ -46,8 +44,8 @@ export function durableGitAccess(req: {
 
 /**
  * A durable run's workspace key (`taskId`), from the definition's `policy`
- * rather than a lookup of the YAML by name, in the YAML engine's shapes
- * (`workflowScopedTaskId`): the fix family shares `<repo>-<n>-fix`, a
+ * (the same shapes the YAML engine used, so existing workspaces are reused):
+ * the fix family shares `<repo>-<n>-fix`, a
  * per-target workspace is `<repo>-<n>-<workflow>` so a re-run lands on the same
  * directory, and anything else gets its own directory per run. A Jira
  * ticket's run keys on the ticket where an issue's keys on its number:

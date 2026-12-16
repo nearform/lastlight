@@ -165,7 +165,7 @@ export interface StepAttemptLike {
  * A step attempt as the dashboard's overlay reads it (`openworkflow-graph/live`'s
  * `AttemptRecord`): `stepName` is the name its graph node carries
  * ({@link graphStepName}: an approval's `:request`/`:check`, an admit's
- * `:park`/`:check`, a usage-limit park and an agent's `:resume:N` fold onto
+ * `:park`/`:check`, a usage-limit or quota park and a step's `:resume:N` fold onto
  * their node), `recordedName` what the kernel recorded.
  */
 export interface RunGraphAttempt {

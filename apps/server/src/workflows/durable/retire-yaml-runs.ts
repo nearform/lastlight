@@ -2,7 +2,7 @@
  * The cut-over's one-time stop for YAML runs (#435 Phase 3).
  *
  * From this release the durable engine is the only engine: nothing can resume
- * a run the YAML runner started. So at boot, BEFORE boot recovery and
+ * a run the (deleted) YAML runner started. So at boot, BEFORE boot recovery and
  * admission could pick one up, every non-terminal row with no engine (a YAML
  * row: `queued`, `running` or `paused`) is failed:
  *
@@ -27,6 +27,14 @@ import type { WorkflowRun } from "../../state/workflow-run-store.js";
 import type { RunPoster } from "./notify.js";
 
 export const YAML_RETIRED_ERROR = "stopped by the upgrade to the durable workflow engine; start it again";
+
+/**
+ * Why a run with no engine cannot be resumed, retried or approved: the YAML
+ * engine that started it is gone (#435 Phase 3). Said by the retry and approval
+ * routes, the GitHub/Slack approval path, and admission when one is promoted.
+ */
+export const PREDATES_DURABLE_ERROR =
+  "this run predates the durable workflow engine and cannot be resumed; start it again";
 
 export interface RetiredYamlRun {
   runId: string;

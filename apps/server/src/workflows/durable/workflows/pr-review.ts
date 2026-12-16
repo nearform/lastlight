@@ -1,7 +1,6 @@
 /**
- * `pr-review` on the durable engine (#435 Phase 2), from
- * `workflows/pr-review.yaml`: review one pull request and post one formal
- * review. Never modifies code.
+ * `pr-review` on the durable engine (#435 Phase 2): review one pull request
+ * and post one formal review. Never modifies code.
  *
  * Both review shapes are ported (slice 13a: `review.analysis` off; 13b: on).
  *
@@ -57,10 +56,10 @@
  * (decide, anchor, rank; no GitHub writes), **publish** (idempotent: before
  * each POST it reads the head's reviews and posts nothing when this run's
  * review is already there), **ledger** (the PR's review ledger onto the
- * row). All three are the YAML engine's own `post-review` code, reached as
- * app effects (`lib/review-effects.ts`).
+ * row). All three are `handlers/post-review.ts`'s code, reached as app
+ * effects (`lib/review-effects.ts`).
  *
- * Dispatch (shared with the YAML branch, `engine/pr-dispatch.ts`): the PR
+ * Dispatch (`engine/pr-dispatch.ts`): the PR
  * gate (`resolveReviewTrigger`: mode, draft, dedup, supersede) decides BEFORE
  * the run exists, so no skip path runs inside the port; the checkout pins
  * the PR head (`policy.prepopulatePrHeadRef`, a fork through `headFetchRef`);
@@ -168,11 +167,10 @@ export const options = z.object({
 export type PrReviewOptions = z.output<typeof options>;
 
 /**
- * Models and variants as the YAML engine resolves them; the review policy
- * from the run's EFFECTIVE (repo-clamped) `review:` block, frozen. (The YAML
- * post-review reads the stale guard's `trigger` / `generatedPaths` off the
- * OPERATOR's block at post time; the frozen effective block is the one the
- * dispatch gate decided with, so the guard and the gate agree.)
+ * Models and variants through `modelFor` / `variantFor`; the review policy
+ * from the run's EFFECTIVE (repo-clamped) `review:` block, frozen: the block
+ * the dispatch gate decided with, so the post's stale guard (`trigger` /
+ * `generatedPaths`) and the gate agree.
  */
 export function configLayer(cfg: DurableConfigView): Partial<PrReviewOptions> {
   return {
@@ -371,7 +369,7 @@ async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrR
   const failures: string[] = [];
   const a = opts.analysis;
   // `prepare` / `probe-plan` / `falsify` need `falsifyAttached`, which no
-  // dispatch projects: they stay detached, as on the YAML engine.
+  // dispatch projects: they stay detached.
   await phaseNote(ctx, "prepare", "skipped");
 
   const facts = await ctx.bash("facts", analysisScript("facts", ctx.vars), { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "review-write" });
@@ -638,8 +636,8 @@ export const definition = defineWorkflow({
   description: "Review a single pull request: read the diff, check for issues, and post one\nformal review. Never modifies code.\n",
   options,
   policy: { gitAccess: "review-write", workspace: "per-target-reuse", prScoped: true, prepopulatePrHeadRef: true },
-  // Verbatim from the YAML (the `7db4fdb1` block: "approve this PR" is a
-  // REVIEW); the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`); the
+  // `7db4fdb1` block: "approve this PR" is a REVIEW.
   classification: {
     intent: "review",
     description:

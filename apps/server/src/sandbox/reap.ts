@@ -17,12 +17,12 @@ const log = logger("reap");
  * `setupTaskWorktree` do (so the two never disagree), refuses any taskId that
  * escapes the sandboxes root, and skips a dir whose container is still live.
  *
- * Two callers: reap-on-completion (`src/workflows/simple.ts`, on terminal
- * success of an ephemeral run) and the backstop TTL sweep
- * (`src/cron/sandbox-sweep.ts`). The reusable per-target workspaces
- * (`workspace: per-target-reuse` / `per-target-recreate`) are NOT
- * reaped on completion — they are a warm cache (issue #107) bounded only by the
- * sweep's age + LRU budget.
+ * Three callers: the admin cancel route (`src/admin/routes.ts`), a durable
+ * run's success (`src/workflows/durable/reap.ts`, `per-run` workspaces only,
+ * `cleanup.sandbox.reapOnCompletion`), and the TTL sweep
+ * (`src/cron/sandbox-sweep.ts`), which also bounds the reusable per-target workspaces
+ * (`policy.workspace: per-target-reuse` / `per-target-recreate`, a warm cache,
+ * issue #107) by its age + LRU budget.
  */
 
 /** Resolve the sandboxes root the same way the provisioning helpers do. */

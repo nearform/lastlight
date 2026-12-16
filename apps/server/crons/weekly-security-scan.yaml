@@ -1,0 +1,3 @@
+name: weekly-security-scan
+schedule: "0 10 * * 1"
+workflow: security-review

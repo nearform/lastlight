@@ -1,5 +1,5 @@
 /**
- * `pr-fix` on the durable engine (#435 Phase 2), from `workflows/pr-fix.yaml`:
+ * `pr-fix` on the durable engine (#435 Phase 2):
  * the lightweight PR fix, no architect and no reviewer.
  *
  * - `diagnose` (`prompts/diagnose-ci.md`, skill `fixing`): classifies the
@@ -66,7 +66,7 @@ export const definition = defineWorkflow({
     prFixShaped: true,
     enrichIssueThread: true,
   },
-  // The YAML's phase labels (`stepsFromPhases`).
+  // The retired YAML's phase labels.
   checklist: {
     steps: [
       { key: "diagnose", label: "Diagnose the failure" },

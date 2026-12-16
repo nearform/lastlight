@@ -1,49 +1,33 @@
 /**
  * Admission controller tests (#172).
- * Uses an in-memory DB and a stubbed resumeSimpleRun.
+ * Uses an in-memory DB and a stubbed durable dispatch.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-
-vi.mock("#src/workflows/resume.js", () => ({
-  resumeSimpleRun: vi.fn(async () => {}),
-  parseTriggerId: vi.fn(() => null),
-  parseSlackTriggerId: vi.fn(() => null),
-}));
-
-vi.mock("#src/workflows/runner.js", () => ({
-  runWorkflow: vi.fn(async () => ({ success: true, phases: [] })),
-}));
 
 import { sql } from "drizzle-orm";
 import { createAdmissionController, K8S_SANITY_FUSE } from "#src/workflows/admission.js";
 import type { StateDb } from "#src/state/db.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import { run as runSql } from "#src/state/dialect.js";
-import { resumeSimpleRun } from "#src/workflows/resume.js";
-import type { ResumeOptions } from "#src/workflows/resume.js";
+import { PREDATES_DURABLE_ERROR } from "#src/workflows/durable/retire-yaml-runs.js";
 
-const mockResumeSimpleRun = vi.mocked(resumeSimpleRun);
+/** The durable engine's admission branch: every admitted durable row lands here. */
+const mockDispatch = vi.fn(async (_run: { id: string }) => {});
 
 function makeDb(): Promise<StateDb> {
   return makeTestDb();
 }
 
-function makeResumeOpts(db: StateDb): ResumeOptions {
+/** The controller's posting deps and durable branch; `github` for the ack tests. */
+function admissionDeps(github: unknown = null) {
   return {
-    db,
-    github: null,
-    config: {
-      model: "test",
-      maxTurns: 3,
-      stateDir: "/tmp",
-      sandboxDir: "/tmp",
-      sessionsDir: "/tmp",
-      sandbox: "none" as const,
-      buildAssets: "repo" as const,
-      buildAssetsDir: "/tmp",
-    },
+    transports: { github: github as never, slackConnector: null },
+    durable: { engine: "durable", dispatch: mockDispatch },
   };
 }
+
+/** Let fire-and-forget work (the ack retract) settle: the stubs resolve without timers. */
+const settle = () => new Promise((r) => setImmediate(r));
 
 async function makeQueuedRun(db: StateDb, id: string, startedAt: string): Promise<void> {
   await db.runs.createRun({
@@ -53,12 +37,13 @@ async function makeQueuedRun(db: StateDb, id: string, startedAt: string): Promis
     currentPhase: "socratic",
     status: "queued",
     startedAt,
+    engine: "durable",
   });
 }
 
 /**
  * A queued GitHub-triggered run that left an enqueue ack behind — the shape
- * `simple.ts` persists when it posts the "…is queued" comment (#244).
+ * a queued dispatch persists when it posts the "…is queued" comment (#244).
  */
 async function makeQueuedRunWithAck(
   db: StateDb,
@@ -76,6 +61,7 @@ async function makeQueuedRunWithAck(
     currentPhase: "triage",
     status: "queued",
     startedAt,
+    engine: "durable",
   });
   await db.runs.mergeScratch(id, { queuedAck: { commentId } });
 }
@@ -97,8 +83,8 @@ async function makeLegacyQueuedRunWithAck(
 ): Promise<void> {
   await runSql(
     db.client,
-    sql`INSERT INTO workflow_runs (id, workflow_name, trigger_id, owner, repo, issue_number, current_phase, status, started_at, updated_at)
-        VALUES (${id}, 'issue-triage', ${`acme/widgets#${id.slice(-2)}`}, NULL, 'acme/widgets', 215, 'triage', 'queued', ${startedAt}, ${startedAt})`,
+    sql`INSERT INTO workflow_runs (id, workflow_name, trigger_id, owner, repo, issue_number, current_phase, status, started_at, updated_at, engine)
+        VALUES (${id}, 'issue-triage', ${`acme/widgets#${id.slice(-2)}`}, NULL, 'acme/widgets', 215, 'triage', 'queued', ${startedAt}, ${startedAt}, 'durable')`,
   );
   await db.runs.mergeScratch(id, { queuedAck: { commentId } });
 }
@@ -119,6 +105,7 @@ async function makeRunningRun(db: StateDb, id: string): Promise<void> {
     currentPhase: "architect",
     status: "running",
     startedAt: new Date().toISOString(),
+    engine: "durable",
   });
 }
 
@@ -127,7 +114,7 @@ describe("createAdmissionController", () => {
 
   beforeEach(async () => {
     db = await makeDb();
-    mockResumeSimpleRun.mockResolvedValue(undefined);
+    mockDispatch.mockClear();
   });
 
   afterEach(() => {
@@ -137,12 +124,12 @@ describe("createAdmissionController", () => {
   it("admitNext: does nothing when no queued runs exist", async () => {
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
     });
     await ctrl.admitNext();
-    expect(mockResumeSimpleRun).not.toHaveBeenCalled();
+    expect(mockDispatch).not.toHaveBeenCalled();
   });
 
   it("admitNext: promotes a queued run to running when under cap", async () => {
@@ -150,7 +137,7 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
     });
@@ -158,9 +145,8 @@ describe("createAdmissionController", () => {
 
     // CAS should have changed the row to running
     expect((await db.runs.getRun("run-01"))!.status).toBe("running");
-    // resumeSimpleRun called in background - may be async, wait a tick
-    await new Promise((r) => setTimeout(r, 10));
-    expect(mockResumeSimpleRun).toHaveBeenCalledOnce();
+    await settle();
+    expect(mockDispatch).toHaveBeenCalledOnce();
   });
 
   it("admitNext: admits multiple runs up to the cap", async () => {
@@ -170,18 +156,18 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 2,
       maxQueueWaitMs: 1_800_000,
     });
     await ctrl.admitNext();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
 
     // Only 2 should have been admitted (cap = 2)
     expect((await db.runs.getRun("run-01"))!.status).toBe("running");
     expect((await db.runs.getRun("run-02"))!.status).toBe("running");
     expect((await db.runs.getRun("run-03"))!.status).toBe("queued"); // still waiting
-    expect(mockResumeSimpleRun).toHaveBeenCalledTimes(2);
+    expect(mockDispatch).toHaveBeenCalledTimes(2);
   });
 
   it("admitNext: FIFO order — oldest run is admitted first", async () => {
@@ -190,16 +176,16 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 1,
       maxQueueWaitMs: 1_800_000,
     });
     await ctrl.admitNext();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
 
     expect((await db.runs.getRun("run-early"))!.status).toBe("running");
     expect((await db.runs.getRun("run-late"))!.status).toBe("queued");
-    const call = mockResumeSimpleRun.mock.calls[0];
+    const call = mockDispatch.mock.calls[0];
     expect((call[0] as { id: string }).id).toBe("run-early");
   });
 
@@ -217,14 +203,14 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 1,
       maxQueueWaitMs: 1_800_000,
     });
     await ctrl.admitNext();
 
     expect((await db.runs.getRun("run-01"))!.status).toBe("queued"); // still waiting
-    expect(mockResumeSimpleRun).not.toHaveBeenCalled();
+    expect(mockDispatch).not.toHaveBeenCalled();
   });
 
   it("sweep: expires queued runs older than maxQueueWaitMs", async () => {
@@ -234,7 +220,7 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000, // 30 min — stale-run is 60 min old
     });
@@ -260,7 +246,7 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 1, // cap = 1, blocker holds the slot
       maxQueueWaitMs: 1_800_000,
     });
@@ -291,7 +277,7 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 1, // blocker holds the one slot
       maxQueueWaitMs: 1_800_000, // 30 min — the 60-min START would expire, the 1-min ENQUEUE must not
     });
@@ -311,7 +297,7 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
     });
@@ -329,11 +315,10 @@ describe("createAdmissionController", () => {
     const oldTime = new Date(Date.now() - 3_600_000).toISOString();
     await makeQueuedRun(db, "gh-stale", oldTime); // triggerId acme/widgets#le
     const postComment = vi.fn(async () => {});
-    const resumeOpts = { ...makeResumeOpts(db), github: { postComment } as any };
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts,
+      ...admissionDeps({ postComment }),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
     });
@@ -355,12 +340,12 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: { ...makeResumeOpts(db), github: github as never },
+      ...admissionDeps(github),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
     });
     await ctrl.admitNext();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
 
     expect((await db.runs.getRun("run-ack"))!.status).toBe("running");
     expect(github.deleteComment).toHaveBeenCalledWith("acme", "widgets", 5060108290);
@@ -378,12 +363,12 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: { ...makeResumeOpts(db), github: github as never },
+      ...admissionDeps(github),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
     });
     await ctrl.admitNext();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
 
     expect(github.deleteComment).toHaveBeenCalledWith("acme", "widgets", 5060108290);
   });
@@ -397,12 +382,12 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: { ...makeResumeOpts(db), github: github as never },
+      ...admissionDeps(github),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
     });
     await ctrl.sweep();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
 
     const [owner, repo] = github.updateComment.mock.calls[0] as unknown as [string, string];
     expect([owner, repo]).toEqual(["acme", "widgets"]);
@@ -414,12 +399,12 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: { ...makeResumeOpts(db), github: github as never },
+      ...admissionDeps(github),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
     });
     await ctrl.admitNext();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
 
     expect((await db.runs.getRun("run-noack"))!.status).toBe("running");
     expect(github.deleteComment).not.toHaveBeenCalled();
@@ -432,15 +417,15 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: { ...makeResumeOpts(db), github: github as never },
+      ...admissionDeps(github),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
     });
     await ctrl.admitNext();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
 
     expect((await db.runs.getRun("run-boom"))!.status).toBe("running");
-    expect(mockResumeSimpleRun).toHaveBeenCalledOnce();
+    expect(mockDispatch).toHaveBeenCalledOnce();
   });
 
   it("sweep: rewrites the stale ack IN PLACE on TTL expiry rather than posting anew", async () => {
@@ -450,12 +435,12 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: { ...makeResumeOpts(db), github: github as never },
+      ...admissionDeps(github),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
     });
     await ctrl.sweep();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
 
     expect((await db.runs.getRun("gh-ack-stale"))!.status).toBe("cancelled");
     expect(github.updateComment).toHaveBeenCalledOnce();
@@ -474,7 +459,7 @@ describe("createAdmissionController", () => {
   it("start/stop: can start the interval and stop it without throwing", () => {
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 4,
       maxQueueWaitMs: 1_800_000,
       sweepIntervalMs: 60_000,
@@ -490,7 +475,7 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 1,
       maxQueueWaitMs: 60_000,
       backpressureMode: true,
@@ -507,7 +492,7 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 2,
       maxQueueWaitMs: 60_000,
       // backpressureMode omitted
@@ -525,7 +510,7 @@ describe("createAdmissionController", () => {
 
     const ctrl = createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows: 1,
       maxQueueWaitMs: 60_000,
       backpressureMode: true,
@@ -553,7 +538,7 @@ describe("createAdmissionController", () => {
   function controller(maxWorkflows = 1) {
     return createAdmissionController({
       db,
-      resumeOpts: makeResumeOpts(db),
+      ...admissionDeps(),
       maxWorkflows,
       maxQueueWaitMs: 1_800_000,
     });
@@ -565,7 +550,7 @@ describe("createAdmissionController", () => {
     await makeQueuedRun(db, "run-ready", new Date().toISOString());
 
     await controller().admitNext();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
 
     expect((await db.runs.getRun("run-waiting"))!.status).toBe("queued");
     expect((await db.runs.getRun("run-ready"))!.status).toBe("running");
@@ -582,7 +567,7 @@ describe("createAdmissionController", () => {
     await makeParkedRun("run-resume");
 
     await controller().admitNext();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
 
     expect((await db.runs.getRun("run-resume"))!.status).toBe("running");
     expect((await db.runs.getRun("run-old"))!.status).toBe("queued");
@@ -611,5 +596,28 @@ describe("createAdmissionController", () => {
     await controller().sweep();
 
     expect((await db.runs.getRun("run-limited"))!.status).toBe("queued");
+  });
+});
+
+describe("createAdmissionController — a run that predates the durable engine", () => {
+  it("fails an admitted engine-less row with a clear error instead of dispatching it", async () => {
+    const db = await makeDb();
+    mockDispatch.mockClear();
+    await db.runs.createRun({
+      id: "yaml-01",
+      workflowName: "explore",
+      triggerId: "acme/widgets#5",
+      currentPhase: "socratic",
+      status: "queued",
+      startedAt: "2024-01-01T00:00:00.000Z",
+    });
+
+    await createAdmissionController({ db, ...admissionDeps(), maxWorkflows: 4, maxQueueWaitMs: 1_800_000 }).admitNext();
+    await settle();
+
+    const run = (await db.runs.getRun("yaml-01"))!;
+    expect(run.status).toBe("failed");
+    expect(run.context?.error).toBe(PREDATES_DURABLE_ERROR);
+    expect(mockDispatch).not.toHaveBeenCalled();
   });
 });

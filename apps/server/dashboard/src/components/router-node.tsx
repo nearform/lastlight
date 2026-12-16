@@ -1,11 +1,13 @@
 import { Position, Handle, type Node, type NodeProps } from "@xyflow/react";
 import { Ban, Code2, Filter, LayoutGrid, MessagesSquare, Sparkles, Zap } from "lucide-react";
 import clsx from "clsx";
-import { handleClass } from "./pipeline-node";
+
+/** React Flow handles exist for edge routing only; never drawn. */
+const handleClass =
+  "opacity-0! bg-transparent! border-none! w-1! h-1! min-w-0! min-h-0! pointer-events-none!";
 
 /**
- * Playground-specific node presentation. Unlike the shared `pipeline-node`
- * (which renders every phase as one uniform "brand" card), the router
+ * Playground-specific node presentation. Unlike a uniform phase card, the router
  * playground wants a distinct visual identity PER COLUMN — inputs, event
  * types, the router hub, and handlers each get their own icon + colour — plus
  * one unmistakable "hot path" treatment so a triggered route reads at a glance.

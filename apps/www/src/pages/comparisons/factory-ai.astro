@@ -28,7 +28,7 @@ const rowsDuo = [
 		<h2>The short version</h2>
 		<div class="callout-card">
 			<p>Factory is the more <strong>complete product</strong>, and it isn't close. It reaches more surfaces, ships managed sandboxes, integrates with the ticketing systems enterprises actually use, publishes benchmark results, and comes with SOC 2, support and an SLA.</p>
-			<p>Last Light is the more <strong>ownable system</strong>. It is self-hosted at every tier rather than only at Enterprise, every behaviour is YAML you can read and fork, and the security boundary (egress firewall, per-run token scopes) is yours to set rather than the vendor's to assert.</p>
+			<p>Last Light is the more <strong>ownable system</strong>. It is self-hosted at every tier rather than only at Enterprise, every behaviour is open-source code you can read, with prompts, skills and config you can override, and the security boundary (egress firewall, per-run token scopes) is yours to set rather than the vendor's to assert.</p>
 			<p>If you're evaluating both, the question that decides it is rarely a feature: it's whether "on-prem" is a line item you're willing to buy an Enterprise contract for, or a property you need from day one.</p>
 		</div>
 	</section>
@@ -72,7 +72,7 @@ const rowsDuo = [
 				<h3>What Last Light does that Factory doesn't</h3>
 				<ul class="card-list">
 					<li><strong>Truly self-hosted at every tier.</strong> Code, prompts, and model traffic stay on your infra with your keys. Factory on-prem is Enterprise-only.</li>
-					<li><strong>Workflows as open config</strong>, not a closed product. Read, fork, and override every behaviour via the <code>instance/</code> overlay.</li>
+					<li><strong>Workflows as open config</strong>, not a closed product. Read every behaviour, and override its prompts, skills and config via the <code>instance/</code> overlay.</li>
 					<li><strong>An egress policy you own:</strong> a default-deny firewall plus four downscoped, per-run GitHub App token profiles.</li>
 					<li><strong>First-class approval gates.</strong> Pause after the architect plan; resume via GitHub comment, Slack, or dashboard.</li>
 					<li><strong>Standing event + cron service:</strong> real-time webhooks <em>and</em> scheduled weekly health/security sweeps, plus a weekly per-repo Slack digest of what shipped and what the agent did about it.</li>
@@ -94,7 +94,7 @@ const rowsDuo = [
 			</div>
 			<div class="choose-card lastlight">
 				<div class="choose-tag">Choose Last Light when</div>
-				<p>you need the agent on your own infrastructure with your own keys and a network boundary you control, you want repo-maintenance behaviours as forkable YAML, and you'd rather operate an OSS harness than pay and trust a SaaS, accepting that you own the ops.</p>
+				<p>you need the agent on your own infrastructure with your own keys and a network boundary you control, you want repo-maintenance behaviours you can read and tune, and you'd rather operate an OSS harness than pay and trust a SaaS, accepting that you own the ops.</p>
 			</div>
 		</div>
 		<p class="section-note">Point-in-time as of June 2026. Factory's pricing, model menu and benchmark scores move quickly, so check <a href="https://docs.factory.ai/pricing" target="_blank" rel="noopener">their pricing page</a> before relying on a figure here.</p>

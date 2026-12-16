@@ -1,8 +1,7 @@
 /**
- * The $0 both-engine smoke (#435 Phase 3, slice 1): one shipped triage case,
- * run end to end through `runInstance` on the durable engine AND the YAML one,
- * with agentic-pi's scripted model in place of a provider. Same fake GitHub,
- * same grading, same expected result: the engine is the only variable.
+ * The $0 engine smoke (#435 Phase 3): one shipped triage case, run end to end
+ * through `runInstance` on the durable engine with agentic-pi's scripted model
+ * in place of a provider, against the fake GitHub, graded green.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -28,19 +27,17 @@ function scriptTriage() {
 
 afterEach(() => clearScripts());
 
-describe("one triage case on both engines ($0, scripted model)", () => {
-  for (const engine of ["durable", "yaml"] as const) {
-    it(`${engine}: runs the real workflow against the fake GitHub and grades it green`, async () => {
-      bootstrapAssets();
-      const script = scriptTriage();
-      const r = await runInstance(inst, { arm: modelsArm("scripted/triage", "none"), sandbox: "none", engine });
-      script.assertConsumed();
-      expect(r.error).toBeUndefined();
-      expect(r.workflowSucceeded).toBe(true);
-      expect(r.behavioral?.ok).toBe(true);
-      expect(r.phases?.map((p) => [p.phase, p.success, p.model])).toEqual([["triage", true, "scripted/triage"]]);
-      // The phase window the hooks bracket: the per-phase latency instrument.
-      expect(r.phases?.[0]?.durationMs).toBeGreaterThan(0);
-    }, 120_000);
-  }
+describe("one triage case on the durable engine ($0, scripted model)", () => {
+  it("runs the real workflow against the fake GitHub and grades it green", async () => {
+    bootstrapAssets();
+    const script = scriptTriage();
+    const r = await runInstance(inst, { arm: modelsArm("scripted/triage", "none"), sandbox: "none" });
+    script.assertConsumed();
+    expect(r.error).toBeUndefined();
+    expect(r.workflowSucceeded).toBe(true);
+    expect(r.behavioral?.ok).toBe(true);
+    expect(r.phases?.map((p) => [p.phase, p.success, p.model])).toEqual([["triage", true, "scripted/triage"]]);
+    // The phase window the hooks bracket: the per-phase latency instrument.
+    expect(r.phases?.[0]?.durationMs).toBeGreaterThan(0);
+  }, 120_000);
 });

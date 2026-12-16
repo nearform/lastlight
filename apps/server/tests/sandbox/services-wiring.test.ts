@@ -7,7 +7,7 @@ import {
   withSandbox,
 } from "#src/engine/executors/orchestrator.js";
 import { ImageAllowlist, PortMapping, ServiceSet } from "lastlight-shared/sandbox-services";
-import { repoConfigRunRecord } from "#src/workflows/simple.js";
+import { repoConfigRunRecord } from "#src/workflows/repo-run-config.js";
 
 const postgres = {
   name: "postgres",

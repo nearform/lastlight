@@ -9,7 +9,7 @@
  * goes straight to the PR.
  */
 import { registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { resolveRunBranch } from "#src/workflows/simple.js";
+import { resolveRunBranch } from "#src/workflows/run-setup.js";
 import { buildAssetIssueKey } from "#src/state/build-assets.js";
 
 

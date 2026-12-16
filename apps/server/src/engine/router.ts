@@ -2,7 +2,7 @@ import type { EventEnvelope } from "../connectors/types.js";
 import { classifyComment, classifyCommentAddsInfo, classifyIssueIntent, GITHUB_ONLY_INTENTS, WELL_KNOWN_INTENTS } from "./screen/classifier.js";
 import { screenForInjection, flagPrefix } from "./screen/screen.js";
 import { getManagedRepos, isManagedRepo } from "../managed-repos.js";
-import { getWorkflowByIntent } from "../workflows/loader.js";
+import { workflowByIntent } from "../workflows/catalog.js";
 import {
   getRoutes,
   getBotName,
@@ -33,7 +33,7 @@ const log = logger("router");
  */
 function fallbackWorkflowForIntent(intent: string): string | undefined {
   if (WELL_KNOWN_INTENTS.has(intent)) return undefined;
-  return getWorkflowByIntent(intent)?.name;
+  return workflowByIntent(intent)?.name;
 }
 
 /**
@@ -583,7 +583,7 @@ export async function routeEvent(
       // symmetric (`pr.checks_passed` below is deterministic for the same
       // reason). See 09-state-machine.md → D5.
       const handler = envelope.isDependencyPr
-        ? getWorkflowByIntent("dependabot-ci-fix")?.name
+        ? workflowByIntent("dependabot-ci-fix")?.name
         : gh.pr_fix || "pr-fix";
       if (!handler) {
         return {
@@ -620,7 +620,7 @@ export async function routeEvent(
       // classifier LLM call: the connector's dependency-PR pre-filter is the
       // gate). Ignore when no workflow claims it (e.g. the workflow is disabled
       // or removed in an overlay), so a green suite never triggers stray work.
-      const handler = getWorkflowByIntent("dependabot-pr-merge")?.name;
+      const handler = workflowByIntent("dependabot-pr-merge")?.name;
       if (!handler) {
         return {
           action: "ignore",
@@ -800,7 +800,7 @@ export async function routeEvent(
           draft: false,
         });
         const handler = dependencyPr
-          ? getWorkflowByIntent("dependabot-ci-fix")?.name ?? gh.pr_fix ?? "pr-fix"
+          ? workflowByIntent("dependabot-ci-fix")?.name ?? gh.pr_fix ?? "pr-fix"
           : gh.pr_fix || "pr-fix";
         const note = retryMatch[1].trim();
         log.info("Retry requested", {

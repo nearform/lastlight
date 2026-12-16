@@ -3,8 +3,6 @@ import clsx from "clsx";
 import {
   api,
   type WorkflowApproval,
-  type WorkflowDefinition,
-  type WorkflowPhaseDefinition,
   type WorkflowRun,
   type WorkflowRunExecution,
 } from "../api";
@@ -42,7 +40,6 @@ function openFocusedApproval(id: string) {
 interface Props {
   phaseName: string;
   run: WorkflowRun;
-  definition: WorkflowDefinition | null;
   /** Most recent execution for this phase, if one exists. */
   execution: WorkflowRunExecution | null;
   /**
@@ -122,7 +119,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 export function PhaseDetailPanel({
   phaseName,
   run,
-  definition,
   execution,
   totalExecutions,
   approvals,
@@ -132,11 +128,6 @@ export function PhaseDetailPanel({
   const selectedApproval = phaseName.startsWith("approval:")
     ? approvals?.find((a) => `approval:${a.id}` === phaseName) ?? null
     : null;
-  // Look up the phase in the workflow definition (may be missing for dynamic
-  // phases like reviewer_recheck_1 / reviewer_fix_1 — we still show what we know).
-  const phaseDef: WorkflowPhaseDefinition | undefined = definition?.phases.find(
-    (p) => p.name === phaseName,
-  );
 
   // Find this phase's history entry — used for status colour when no execution
   // row exists. LAST match, not first: a generic-loop iteration writes one entry
@@ -233,13 +224,10 @@ export function PhaseDetailPanel({
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <span className="font-semibold text-base-content text-sm">
-            {phaseDef?.label ?? phaseName}
+            {phaseName}
           </span>
           <span className={statusClass}>{statusLabel}</span>
         </div>
-        {phaseDef?.label && phaseDef.label !== phaseName && (
-          <div className="text-2xs text-faint font-mono mt-0.5">{phaseName}</div>
-        )}
       </div>
 
       {/* Tabs — Details (execution/usage/session) vs Loaded (extensions/skills) */}
@@ -287,22 +275,6 @@ export function PhaseDetailPanel({
                 )}
                 {summary}
               </div>
-            </div>
-          )}
-
-          {phaseDef && (
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Type">{phaseDef.type}</Field>
-              {phaseDef.hasLoop && <Field label="Loop">yes</Field>}
-              {phaseDef.approvalGate && (
-                <Field label="Approval Gate">{phaseDef.approvalGate}</Field>
-              )}
-            </div>
-          )}
-
-          {!phaseDef && (
-            <div className="text-2xs text-muted italic">
-              Dynamic phase (not declared in the workflow YAML — likely a loop iteration).
             </div>
           )}
 
