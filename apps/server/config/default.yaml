@@ -358,6 +358,17 @@ approval: {}
 # See spec/03-integrations.md.
 webhooks: []
 
+# Per-workflow options (#435 Phase 6): `workflows.<name>:` sets options of that
+# workflow's `options` schema, laid over what the rest of this config maps to
+# them, and frozen into each run at dispatch. Checked at boot: an unknown
+# workflow, a key the workflow does not declare, or a bad value fails the boot
+# naming it. Works for an overlay workflow's own options. Operator-only (a
+# repo's .lastlight/ cannot set it). Example:
+#   workflows:
+#     my-release-notes:
+#       maxEntries: 20
+workflows: {}
+
 # Per-repository configuration (issue #180). A managed repo may commit a
 # `.lastlight/` directory — mirroring the instance overlay's on-disk shape
 # (`lastlight.yml`, `workflows/prompts/*.md`, `skills/<name>/SKILL.md`,

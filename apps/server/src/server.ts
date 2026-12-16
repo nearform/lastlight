@@ -102,7 +102,15 @@ import { refreshQueuedRuns } from "./workflows/boot-recovery.js";
 import type { ExecutorConfig } from "lastlight-workflow-engine";
 import { createAdmissionController, type AdmissionController } from "./workflows/admission.js";
 import { bootDurable, type DurableBoot } from "./workflows/durable/boot.js";
-import { builtInDurableWorkflows, configOptionLayer } from "./workflows/durable/workflows/index.js";
+import {
+  builtInDurableWorkflows,
+  configOptionLayer,
+  installOverlayWorkflows,
+  registeredWorkflows,
+} from "./workflows/durable/workflows/index.js";
+import { loadOverlayWorkflows, type OverlayWorkflow } from "./workflows/overlay/load.js";
+import { checkOverlayVersions } from "./workflows/overlay/versions.js";
+import { validateWorkflowOptionBlocks } from "./workflows/workflow-options.js";
 import { missingGraphs, type DurableGraphSource } from "./workflows/durable/graph-catalog.js";
 import { reviewLedgerContext } from "./engine/pr-decisions.js";
 import { durableTaskId } from "./workflows/durable/git-access.js";
@@ -253,6 +261,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // phase whose prompt/skill can't resolve — all unfixable by a restart, so we
   // exit 78 (EX_CONFIG) to stop Docker's restart policy from looping.
   let config: ReturnType<typeof loadConfig>;
+  let overlayLoaded: OverlayWorkflow[] = [];
   try {
     config = loadConfig();
     configureWorkflowAssets({
@@ -261,10 +270,16 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       disabled: config.disabled,
     });
     validateAssets();
+    // The overlay's TypeScript workflows (#435 Phase 6, slice 3): imported
+    // from `<overlay>/workflows/*.ts`, each replacing the built-in of its
+    // name or adding a workflow. Only the operator overlay is scanned.
+    overlayLoaded = config.overlayDir ? await loadOverlayWorkflows(config.overlayDir) : [];
+    installOverlayWorkflows(overlayLoaded);
     // The registered definitions are what routes, classifies and scopes a run
     // (#435 Phase 3, slice 4): install them before anything reads the catalog.
-    setWorkflowCatalog(withTestWorkflows(builtInDurableWorkflows, opts.durableWorkflows));
+    setWorkflowCatalog(withTestWorkflows(registeredWorkflows(), opts.durableWorkflows));
     validateWorkflowCatalog(logger("workflows"));
+    validateWorkflowOptionBlocks(config.workflows, withTestWorkflows(registeredWorkflows(), opts.durableWorkflows));
   } catch (err: unknown) {
     startupLog.fatal((err as Error).message, { err });
     startupLog.fatal("Fix your config/overlay and restart.");
@@ -369,6 +384,27 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // NEVER log dbTarget raw: on the Postgres runtime it carries the userinfo,
   // and operational logs go to a sink that outlives the process.
   configLog.info("Database", { path: redactDbUrl(dbTarget), dialect: db.dialect });
+
+  // An overlay workflow edited without a version bump would replay changed
+  // code under its parked runs (#435 Phase 6, decision 3): refuse the boot.
+  try {
+    await checkOverlayVersions(db, overlayLoaded);
+  } catch (err: unknown) {
+    startupLog.fatal((err as Error).message, { err });
+    startupLog.fatal("Fix your config/overlay and restart.");
+    await db.close();
+    process.exit(78); // EX_CONFIG — sysexits.h convention
+  }
+  if (overlayLoaded.length) {
+    logger("workflows").info("overlay workflows loaded", {
+      workflows: overlayLoaded.map((w) => ({
+        name: w.definition.name,
+        version: w.definition.version,
+        replaces: builtInDurableWorkflows.some((d) => d.name === w.definition.name),
+        file: w.file,
+      })),
+    });
+  }
 
   // The dashboard's repo approval state (Config → Managed repos) lives in the
   // state db and wins over the overlay's managedRepos / requireRepoApproval once
@@ -798,6 +834,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         autonomyMerge,
         review: repoConfig?.review ?? config.review,
         ...(config.exploreDefaultRepo ? { exploreDefaultRepo: config.exploreDefaultRepo } : {}),
+        // Operator-only: a repo's `.lastlight/` cannot set `workflows.*`.
+        workflows: config.workflows,
       });
 
       // The YAML branch's `wantsReviewCheck`, on the run's effective review block.
@@ -1356,7 +1394,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         config: config.durable,
         executorConfig,
         blobs: blobStore,
-        definitions: withTestWorkflows(builtInDurableWorkflows, opts.durableWorkflows),
+        definitions: withTestWorkflows(registeredWorkflows(), opts.durableWorkflows),
         // `feedbackEnabled` as the YAML dispatch's: `ctx.notify` posts on the
         // dispatch rules, so a Slack answer registers its feedback anchor
         // (#255). The bridge's own notices use the resume rules: none.
@@ -1911,6 +1949,7 @@ function durableGraphSource(durable: DurableBoot): DurableGraphSource {
         gate: effectiveGate(),
         fix: config.fix,
         review: config.review,
+        workflows: config.workflows,
       });
       return def.options.parse(layer ?? {});
     },

@@ -47,6 +47,22 @@ describe("loadConfig overlay", () => {
     expect(cfg.models.architect).toBe("openai/custom");
   });
 
+  it("reads the operator's workflows.<name>: option blocks (#435 Phase 6), empty by default", () => {
+    expect(loadConfig().workflows).toEqual({});
+    resetRuntimeConfigForTests();
+    const overlay = tmp();
+    writeFileSync(join(overlay, "config.yaml"), `workflows:\n  release-notes:\n    maxEntries: 20\n`);
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlay);
+    expect(loadConfig().workflows).toEqual({ "release-notes": { maxEntries: 20 } });
+  });
+
+  it("refuses a workflows.<name> that is not a mapping", () => {
+    const overlay = tmp();
+    writeFileSync(join(overlay, "config.yaml"), `workflows:\n  release-notes: 20\n`);
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlay);
+    expect(() => loadConfig()).toThrow("`workflows.release-notes` must be a mapping of that workflow's options");
+  });
+
   it("refuses an overlay that still sets routes: (#435 Phase 6), naming the file and the way forward", () => {
     const overlay = tmp();
     writeFileSync(join(overlay, "config.yaml"), `routes:\n  github:\n    issue_opened: custom-triage\n`);

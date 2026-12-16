@@ -1,10 +1,11 @@
 /**
- * The built-in durable ports (#435). `startServer` registers them on every
- * boot (`bootDurable`); tests and the e2e harness layer fixtures on top
- * through `startServer({ durableWorkflows })`.
+ * The built-in durable ports (#435), and the registry that layers an
+ * overlay's workflows over them (#435 Phase 6, slice 3). `startServer`
+ * registers `registeredWorkflows()` on every boot (`bootDurable`); tests and
+ * the e2e harness layer fixtures on top through `startServer({ durableWorkflows })`.
  */
 
-import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
+import { mergeOptionLayers, type WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { DurableConfigView } from "./config-view.js";
 import * as answer from "./answer.js";
 import * as build from "./build.js";
@@ -53,13 +54,66 @@ const PORTS: readonly Port[] = [
 /** Every built-in port's definition. */
 export const builtInDurableWorkflows: readonly WorkflowDefinition[] = PORTS.map((p) => p.definition);
 
+/** An overlay workflow module: its definition and, optionally, its option layer. */
+export interface OverlayPort {
+  definition: WorkflowDefinition;
+  configLayer?: (cfg: DurableConfigView) => Record<string, unknown>;
+}
+
+let overlay: readonly OverlayPort[] = [];
+
 /**
- * The config option layer for `workflow`, or `undefined` for a workflow with
- * no built-in port (a test fixture, a future overlay workflow): it then runs
- * on its schema defaults plus whatever other layers the caller passes.
+ * Install the overlay's workflows (`overlay/load.ts`), once at boot before
+ * anything reads the registry. A name a built-in has replaces it (decision 1).
+ * A replacement must not reuse the built-in's version: runs parked under the
+ * built-in would otherwise resume by replaying the overlay's code.
+ */
+export function installOverlayWorkflows(ports: readonly OverlayPort[]): void {
+  const names = new Set<string>();
+  for (const p of ports) {
+    if (names.has(p.definition.name)) throw new Error(`overlay workflow "${p.definition.name}" is defined twice`);
+    names.add(p.definition.name);
+    const builtIn = PORTS.find((b) => b.definition.name === p.definition.name);
+    if (builtIn && builtIn.definition.version === p.definition.version) {
+      throw new Error(
+        `overlay workflow "${p.definition.name}" replaces the built-in but keeps its version "${p.definition.version}": ` +
+          `give the replacement its own version (e.g. "${p.definition.version}-fork.1")`,
+      );
+    }
+  }
+  overlay = [...ports];
+}
+
+/** Back to built-ins only. Tests only. */
+export function resetOverlayWorkflowsForTest(): void {
+  overlay = [];
+}
+
+/** The overlay's workflows, as installed. */
+export function overlayWorkflows(): readonly OverlayPort[] {
+  return overlay;
+}
+
+/** Every registered definition: the built-ins, each replaced by an overlay workflow of its name, then the overlay's new ones. */
+export function registeredWorkflows(): WorkflowDefinition[] {
+  const names = new Set(overlay.map((p) => p.definition.name));
+  return [...builtInDurableWorkflows.filter((d) => !names.has(d.name)), ...overlay.map((p) => p.definition)];
+}
+
+/**
+ * The config option layer for `workflow`: its port's `configLayer` (the
+ * overlay's module when it replaced or added the workflow, else the
+ * built-in's), then the operator's `workflows.<name>:` block from config.yaml
+ * over it (decision 11). `undefined` when neither exists (a test fixture): the
+ * run then gets its schema defaults plus whatever other layers the caller passes.
  */
 export function configOptionLayer(workflow: string, cfg: DurableConfigView): Record<string, unknown> | undefined {
-  return PORTS.find((p) => p.definition.name === workflow)?.configLayer(cfg);
+  const fromOverlay = overlay.find((p) => p.definition.name === workflow);
+  const port = fromOverlay ?? PORTS.find((p) => p.definition.name === workflow);
+  const base = port ? port.configLayer?.(cfg) : undefined;
+  const block = cfg.workflows?.[workflow];
+  if (!block) return base;
+  return mergeOptionLayers([base ?? {}, block]);
 }
 
 export type { DurableConfigView };

@@ -452,6 +452,14 @@ export interface LastLightConfig {
    * `notifications`. Empty by default. See spec/03-integrations.md.
    */
   webhooks: WebhookEndpointConfig[];
+  /**
+   * Per-workflow options (`workflows.<name>:`, #435 Phase 6 decision 11),
+   * operator-only. Each block is validated at boot against that workflow's
+   * `options` schema (`validateWorkflowOptionBlocks`) and laid over its
+   * `configLayer` at dispatch (`configOptionLayer`), so it is frozen into the
+   * run's options like every other config. Empty by default.
+   */
+  workflows: Record<string, Record<string, unknown>>;
 }
 
 /**
@@ -1531,6 +1539,7 @@ export function loadConfig(): LastLightConfig {
     teamVisibility: fileCfg.teamVisibility,
     repoConfig: fileCfg.repoConfig,
     webhooks: fileCfg.webhooks,
+    workflows: fileCfg.workflows,
   };
   assertWebhookSecrets(config.webhooks, process.env);
   setRuntimeConfig(config);
@@ -1593,6 +1602,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   teamVisibility: TeamVisibilityConfig;
   repoConfig: RepoConfigPolicy;
   webhooks: WebhookEndpointConfig[];
+  workflows: Record<string, Record<string, unknown>>;
 } {
   const managedRepos = stringArray(raw.managedRepos, "managedRepos");
   const requireRepoApproval = optionalBoolean(raw.requireRepoApproval, "requireRepoApproval") ?? false;
@@ -2125,7 +2135,26 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     teamVisibility,
     repoConfig,
     webhooks: normalizeWebhooks(raw.webhooks),
+    workflows: normalizeWorkflowBlocks(raw.workflows),
   };
+}
+
+/**
+ * `workflows:` — one mapping of options per workflow name. Only the shape is
+ * checked here; the keys and values are checked against each workflow's own
+ * `options` schema once the workflows are registered
+ * (`validateWorkflowOptionBlocks`, at boot).
+ */
+function normalizeWorkflowBlocks(raw: unknown): Record<string, Record<string, unknown>> {
+  if (raw === undefined || raw === null) return {};
+  if (!isPlainObject(raw)) throw new Error("config: `workflows` must be a mapping of workflow name → options");
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [name, block] of Object.entries(raw)) {
+    if (block === null || block === undefined) continue;
+    if (!isPlainObject(block)) throw new Error(`config: \`workflows.${name}\` must be a mapping of that workflow's options`);
+    out[name] = block;
+  }
+  return out;
 }
 
 /**
