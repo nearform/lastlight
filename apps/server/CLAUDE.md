@@ -778,7 +778,24 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   at boot against its `options` schema, a typo naming the key; operator-only),
   laid over its `configLayer` and frozen at dispatch. Only the operator overlay
   is scanned, never a repo's `.lastlight/`. An overlay `workflows/*.yaml` fails
-  the boot, pointing at `workflows/<name>.ts` and `lastlight fork`. An overlay `config.yaml` with a top-level `routes:` fails the boot
+  the boot, pointing at `workflows/<name>.ts` and `lastlight fork`.
+  **Tooling (slice 4):** `lastlight fork <workflow>` copies core's source
+  snapshot `workflow-sources/<name>@<version>.ts` (committed byte copies of the
+  ports, `pnpm --filter lastlight-core sources`, pinned by
+  `workflow-sources.test.ts`, older versions kept forever) into the overlay with
+  only the version rewritten (`<v>-fork.1`) and `forkedFrom` added;
+  `--upstream-diff` diffs the snapshot at `forkedFrom.version` against the
+  current one. `lastlight-workflows check <overlayDir>` (this package's bin,
+  `src/workflows/overlay/check.ts`, on PATH in the image) typechecks the
+  overlay's `workflows/**/*.ts` with core's own `typescript` against core's
+  `node_modules` (so `typescript` and `@types/node` are runtime dependencies,
+  ~33 MB of image) and runs the loader's DB-free checks, printing
+  `file:line:col`. `lastlight server update` runs it in the new image before
+  restarting, then `lastlight workflow graph` writes
+  `<overlay>/workflow-graphs/<name>@<version>.json` stamped with the source
+  hash; the dashboard serves an overlay graph only while that hash matches
+  (`graph-catalog.ts` `lookupGraph`), else shows the step list. The overlay
+  scaffold's `.github/workflows/validate.yml` runs the same check on PRs. An overlay `config.yaml` with a top-level `routes:` fails the boot
   too (exit 78; #435 Phase 6): which workflow reacts to which event or request
   is each workflow's own `on:`, and redirecting one means forking it
   (`lastlight fork <workflow>`) and editing its `on:`. Boot also fails
@@ -1702,8 +1719,15 @@ sudo -u lastlight -i lastlight server update
    lockfile-pinned — no npm round-trip), COPY'd in above the base's toolchain;
    the COPY layer is content-addressed on the bundle, so an unchanged agentic-pi
    doesn't rebuild the tail and sandbox-qa's ~300 MB Chromium stays cached.
-4. `docker compose up -d --remove-orphans` (recreates only what changed).
-5. Force-**recreates** the egress sidecars (`coredns-strict`, `coredns-open`,
+4. **Checks the overlay's TypeScript workflows** (only when
+   `instance/workflows/*.ts` exist): `docker run --rm --entrypoint
+   lastlight-workflows -v instance:/overlay:ro <the agent image being deployed>
+   check /overlay` (on the pull path, before that image is re-tagged
+   `lastlight-agent`). A failure prints `file:line` errors and stops here, so
+   the running version stays up (`--skip-workflow-check` to deploy anyway).
+   Then extracts their graphs into the gitignored `instance/workflow-graphs/`.
+5. `docker compose up -d --remove-orphans` (recreates only what changed).
+6. Force-**recreates** the egress sidecars (`coredns-strict`, `coredns-open`,
    `nginx-egress-strict`, `nginx-egress-open`, `otel-collector`) so they
    re-read any regenerated nginx/coredns/collector configs, then checks each is
    on its static `sandbox-egress` IP and fails the command if one isn't.
@@ -1712,8 +1736,8 @@ sudo -u lastlight -i lastlight server update
    their `ipv4_address`. A restart keeps the dynamic address, sandboxes' `--dns
    172.30.0.10` then hangs, and every sandboxed model call times out while
    `/health` stays green (both prod hosts, two days).
-6. Health-checks `http://127.0.0.1:8644/health`, with live progress throughout.
-7. **Prunes superseded images.** Each pulled version leaves the previous
+7. Health-checks `http://127.0.0.1:8644/health`, with live progress throughout.
+8. **Prunes superseded images.** Each pulled version leaves the previous
    `ghcr.io/nearform/lastlight-*:vX.Y.Z` tags on disk (four repos × ~3 GB), so
    without cleanup a host fills up (an early nearform outage: sandboxes failed
    to start at 95% disk). After a successful `up`, `server update` removes the

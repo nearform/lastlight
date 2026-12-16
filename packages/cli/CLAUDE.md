@@ -35,12 +35,22 @@ setup.ts          First-run setup wizard (client | server). Its provider picker
                   into the overlay config.yaml (routing, safe to commit) while
                   the key still goes to secrets/.env, and validates the URL with
                   the same shared function the server applies at boot.
-fork-cli.ts       `lastlight fork` — copy built-in assets into the overlay. Which
-                  prompts and skills a workflow uses comes from
-                  `workflow-assets.json` in the core checkout it forks from
-                  (each built-in's declared `assets`, written and pinned by
-                  core's workflow-assets-manifest test) — a data file, like the
-                  prompts it copies, so no code edge to core.
+fork-cli.ts       `lastlight fork` — copy a built-in workflow's TypeScript (and
+                  assets) into the overlay. Everything is read as DATA from the
+                  core checkout it forks from, so no code edge to core: the
+                  source is core's snapshot `workflow-sources/<name>@<version>.ts`
+                  at the version `workflow-sources/current.json` names (pinned
+                  to the ports by core's workflow-sources test), and which
+                  prompts and skills a workflow uses is `workflow-assets.json`
+                  (each built-in's declared `assets`, pinned by core's
+                  workflow-assets-manifest test). Also `--upstream-diff`.
+workflow-graph-cli.ts  `lastlight workflow graph` — extract the overlay workflows'
+                  graphs (`openworkflow-graph`, dynamically imported) into
+                  `<overlay>/workflow-graphs/`, stamped with the boot loader's
+                  source hash (`lastlight-shared/overlay-workflow-files`).
+                  openworkflow-graph brings ts-morph (~14 MB, its own bundled
+                  TypeScript); the import is dynamic so it stays off every
+                  other command's startup path, like `lastlight facts`.
 pr-cli.ts         `lastlight pr retry` — the admin-API client for the PR retry surface.
 repo-cli.ts       `lastlight repo` — a managed repo's own `.lastlight/` config layer
                   (fork prompts/skills into it, validate it offline, show the server's
@@ -83,6 +93,8 @@ lastlight pr retry owner/repo#N [reason]  # un-stick a PR the bot escalated (re-
 lastlight workflow list [--status s] [--workflow name] [--limit n]
 lastlight workflow log <id> [--follow]
 lastlight workflow retry <id>          # re-run a failed OR cancelled run from where it stopped
+lastlight workflow graph [overlayDir]  # host-local: extract the overlay's workflows/*.ts graphs
+                                       # into <overlay>/workflow-graphs/ (server update runs it)
 lastlight session list|log <id> [--follow]
 lastlight logs search "<text>" [--scope errors|messages|all]
 lastlight server list                  # the lastlight-* docker containers
@@ -162,8 +174,10 @@ lastlight server update                # the canonical deploy: pull core+overlay
                                         # local names, up -d --remove-orphans, recreate sidecars,
                                         # health-check, then prune superseded image versions
                                         # (keeps the newest two per repo, or deploy.keepImageVersions). --local builds from
-                                        # source instead. [--no-core --no-overlay --no-build
-                                        # --no-prune --local --yes]
+                                        # source instead. An overlay's workflows/*.ts are typechecked
+                                        # in the new agent image (and their graphs extracted) BEFORE
+                                        # anything restarts. [--no-core --no-overlay --no-build
+                                        # --no-prune --local --yes --skip-workflow-check]
 lastlight server status                # compose ps + core/overlay version drift +
                                         # forked-asset overrides (shadows default / added)
 lastlight server db check              # can the agent reach its state database? [--url <url>]
@@ -204,12 +218,26 @@ to ask.
 pull the `instance/` overlay first (so a freshly-bumped `deploy.version` core pin
 is visible), converge the core checkout to that pin (`readCorePin`, else `main`),
 **pull** the prebuilt GHCR images (`--local` builds from source in dependency
-waves: `sandbox-base` before `sandbox`/`sandbox-qa`), `up -d --remove-orphans`,
+waves: `sandbox-base` before `sandbox`/`sandbox-qa`), check the overlay's
+TypeScript workflows (below), `up -d --remove-orphans`,
 force-recreate the egress sidecars and check each is on its static
 `sandbox-egress` IP (a drifted one fails the command), health-check `:8644/health`, then prune
 superseded image versions (keeps the newest `KEEP_IMAGE_VERSIONS` = 2 per repo,
 or the overlay's `deploy.keepImageVersions`; a pinned deploy also drops a stale
 `:latest`).
+**Overlay workflows (#435 Phase 6).** When `instance/workflows/*.ts` exist,
+`server update` checks them before anything restarts: `docker run --rm
+--entrypoint lastlight-workflows -v <instance>:/overlay:ro <image> check
+/overlay` against the agent image it is deploying (on the pull path the pulled
+`ghcr.io/nearform/lastlight-agent:<tag>`, before it is re-tagged
+`lastlight-agent`; with `--local` / `--no-build` the local `lastlight-agent`).
+The check is core's bin (it needs core's dependencies, which the CLI may never
+import); an image without it (a release before overlay workflows) is a warning,
+not a failure. A failed check prints the `file:line` errors and exits 1, so the
+running version stays up. Then `extractOverlayGraphs` writes the graphs (never
+fails the deploy). `--skip-workflow-check` skips both.
+`tests/server-update-workflows.test.ts` pins the order with docker mocked.
+
 The CLI is the **control plane** — npm-versioned and separate from the agent image
 it builds, so it survives the agent container recreating itself. For the full
 release→deploy flow see [`docs/RELEASING.md`](../../docs/RELEASING.md) and
@@ -239,17 +267,24 @@ terminal and no `--yes` the bin refuses (exit 2). A decline exits 0. `sync` alwa
 sets the secret (Jira can't show it to compare), and `status` never counts that
 as drift.
 
-## Fork built-in assets (`fork-cli.ts`)
+## Fork built-ins (`fork-cli.ts`)
 
-Copies the chosen built-ins into `instance/` so they shadow the defaults by logical
-name (overlay wins at startup). Resolution: explicit `--home` wins; else cwd if it's
-an overlay/checkout; else the server home.
+Copies the chosen built-ins into `instance/`: a workflow's TypeScript replaces
+the built-in by name; prompts, skills and agent-context shadow the defaults by
+logical name. Resolution: explicit `--home` wins; else cwd if it's an
+overlay/checkout; else the server home. The built-ins are read from a core
+checkout (`apps/server/` of the server home or `--home`).
 
 ```bash
 lastlight fork                         # list forkable workflows + agent-context (marks forked)
-lastlight fork <workflow>              # every prompt + skill the workflow uses (core's
-                                        # workflow-assets.json) — there is no YAML to fork: workflows are
-                                        # durable TS in the image
+lastlight fork <workflow>              # its TypeScript → instance/workflows/<workflow>.ts: core's
+                                        # workflow-sources/<wf>@<v>.ts with only version → "<v>-fork.1"
+                                        # and forkedFrom: { workflow, version } added. Refuses if the
+                                        # file exists (--force overwrites).
+lastlight fork <workflow> --with-assets   # … plus every prompt + skill it declares (workflow-assets.json)
+lastlight fork <workflow> --upstream-diff # in the overlay: unified diff of workflow-sources/<wf>@<forkedFrom.version>.ts
+                                        # → the current version's snapshot, or "up to date"
+lastlight fork all                     # every prompt + skill + agent-context + classifier (no workflow code)
 lastlight fork agent-context [file]    # all agent-context/*.md (soul/rules/security), or one file
 lastlight fork classifier              # the base intent-classifier prompts (classifier.md +
                                         # classify-adds-info.md) [--home dir] [--force]
@@ -266,7 +301,7 @@ overlay (`lastlight.yml`, `workflows/prompts/*.md`, `skills/<name>/SKILL.md`,
 ```bash
 lastlight repo fork                    # list what a repo may override
 lastlight repo fork all                # every workflow's prompts + skills + agent-context + classifier
-lastlight repo fork <workflow>         # a workflow's PROMPTS + SKILLS — never its YAML
+lastlight repo fork <workflow>         # a workflow's PROMPTS + SKILLS — never its code
 lastlight repo fork agent-context [f]  # agent-context/*.md (ADDITIVE only — rename before committing)
 lastlight repo fork classifier         # the base intent-classifier prompts [--home dir] [--force]
 lastlight repo config validate         # check ./.lastlight/ offline; non-zero exit if anything is rejected [--json]
@@ -276,11 +311,10 @@ lastlight repo config show <owner/repo>  # the server's effective post-bounds co
 
 Three rules the commands enforce and explain in their output:
 
-- **No workflow YAML.** A repo may retune a workflow's prompts and skills, never
-  its definition (phases, permission profiles, approval gates) — `repo fork
-  <workflow>` copies the prompts + skills only. A deployment overlay can't
-  change a definition either, since the durable cut-over (overlay TypeScript
-  workflows are #435 Phase 6).
+- **No workflow code.** A repo may retune a workflow's prompts and skills, never
+  its definition (steps, permission profiles, approval gates) — `repo fork
+  <workflow>` copies the prompts + skills only. Only the deployment overlay may
+  replace a workflow (`lastlight fork <workflow>`).
 - **agent-context is additive.** A repo file whose basename matches a built-in
   (`soul.md`, `rules.md`, …) is ignored at runtime, so `repo fork agent-context`
   warns to rename what it just copied.

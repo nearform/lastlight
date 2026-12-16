@@ -1374,7 +1374,12 @@ setup\|start\|stop\|restart\|update\|status` shell out to `git` + `docker
 compose` in `LASTLIGHT_HOME` (resolved `--home` → env → `serverHome` in
 `~/.lastlight/config.json` → `~/lastlight`). `server update` reproduces the
 production `deploy.sh` flow (pull overlay → converge core → **pull prebuilt
-images** → `up -d --remove-orphans` → force-recreate egress sidecars + check their static IPs → health-check).
+images** → check the overlay's TypeScript workflows in the new agent image and
+extract their graphs → `up -d --remove-orphans` → force-recreate egress sidecars + check their static IPs → health-check).
+The workflow check (`lastlight-workflows check`, see
+[Workflow Engine → Customisation and overlays](/spec/06-workflow-engine#customisation-and-overlays))
+runs only when the overlay has `workflows/*.ts`; a failure stops the deploy
+before anything restarts (`--skip-workflow-check` skips it).
 By default it *pulls* the four images from GHCR
 (`ghcr.io/nearform/lastlight-{agent,sandbox-base,sandbox,sandbox-qa}`, published
 on GitHub Release by the `images` job of `.github/workflows/publish.yml`; the
@@ -1407,11 +1412,13 @@ means "pin bumped, redeploy needed", and an already-pinned instance shows a
 quiet "pinned vX.Y.Z" label instead of an update nudge. This makes bumping
 `deploy.version` in the overlay repo the declarative trigger for a CI/CD deploy.
 
-`lastlight fork <workflow>` (host-local, `packages/cli/src/fork-cli.ts`) copies every
-prompt and skill a built-in workflow's phases reference into the `instance/`
-overlay so they can be edited per-deployment (the overlay wins by logical name
-at startup). An overlay may also add or replace a workflow with a TypeScript
-file, `workflows/<name>.ts`; a workflow YAML file in an overlay's
+`lastlight fork <workflow>` (host-local, `packages/cli/src/fork-cli.ts`) copies a
+built-in workflow's TypeScript into the `instance/` overlay as
+`workflows/<workflow>.ts` (version `<v>-fork.1`, `forkedFrom` recorded), which
+replaces the built-in at startup; `--with-assets` also copies every prompt and
+skill it declares, which then shadow the built-ins by logical name, and
+`--upstream-diff` shows what changed in the built-in since the fork. An overlay
+may also add a workflow with a new name; a workflow YAML file in an overlay's
 `workflows/` fails the boot (see
 [Workflow Engine → Customisation and overlays](/spec/06-workflow-engine#customisation-and-overlays)).
 `lastlight fork agent-context [file]` does the same

@@ -904,6 +904,57 @@ A workflow YAML file at the top of an overlay's `workflows/` is refused at
 boot, pointing at `workflows/<name>.ts`, `lastlight fork <workflow>` and the
 docs page; it is never silently ignored.
 
+**Tooling** (slice 4):
+
+- **`lastlight fork <workflow>`** (CLI, `packages/cli/src/fork-cli.ts`) writes
+  `<overlay>/workflows/<workflow>.ts` from core's source snapshot
+  `workflow-sources/<workflow>@<version>.ts` at the version
+  `workflow-sources/current.json` names, changing only `version: "<v>"` to
+  `"<v>-fork.1"` and adding `forkedFrom: { workflow, version }`. It refuses
+  when the file exists (`--force` overwrites); `--with-assets` also copies
+  the prompts and skills the workflow declares. The snapshots are byte copies
+  of the ports (`scripts/workflow-sources.ts`, `pnpm --filter lastlight-core
+  sources`), shipped in core's `files` and pinned by
+  `tests/workflows/durable/workflow-sources.test.ts`; a snapshot of an older
+  version is never deleted. `lastlight fork <workflow> --upstream-diff`
+  prints the unified diff between the snapshot at the fork's
+  `forkedFrom.version` and the current one, or "up to date". There is no boot
+  warning or dashboard badge for a fork behind upstream.
+- **`lastlight-workflows check <overlayDir>`** (core bin,
+  `src/workflows/overlay/check.ts`; on PATH in the agent image) typechecks
+  every `.ts` under the overlay's `workflows/` with core's own `typescript`
+  (a runtime dependency of core for this), resolving bare imports against
+  core's `node_modules` and `lastlight-core/workflows` against the public
+  module, then, when that is clean, runs the loader's static checks: each
+  file exports a `definition` named after it, a replacement does not reuse
+  the built-in's version, every declared prompt and skill resolves on the
+  overlay + built-in layers (minus `disabled.*`), every prompt or skill the
+  source names is declared, and `config.yaml`'s `workflows.<name>:` blocks
+  fit. Problems print as `file:line:col: message` relative to the overlay;
+  exit 1. What needs the database (an edit without a version bump) and the
+  catalog-wide checks stay at boot.
+- **Graphs.** `lastlight workflow graph [overlayDir]` (CLI,
+  `src/workflow-graph-cli.ts`, `openworkflow-graph`) extracts each overlay
+  workflow's graph into `<overlay>/workflow-graphs/<name>@<version>.json`
+  (gitignored), stamped with `sourceHash` = the loader's source hash
+  (`overlaySourceHash`, `lastlight-shared`). The graph catalog
+  (`durable/graph-catalog.ts`, `lookupGraph`) serves an overlay workflow's
+  registered version only from there and only while the hash matches the
+  loaded file; a missing or stale graph is no graph, and the dashboard shows
+  the step list. An older version of an overlay workflow reads its overlay
+  graph if present, else the committed one (a fork's runs of the built-in it
+  replaced).
+- **Deploy.** `lastlight server update` runs the check inside the agent
+  image it is about to deploy (`docker run --rm --entrypoint
+  lastlight-workflows -v <overlay>:/overlay:ro <image> check /overlay`; on
+  the pull path before the image takes the local `lastlight-agent` name),
+  then the graph extraction, before anything restarts. A failed check stops
+  the deploy with the errors; the running version stays up. Both are skipped
+  when the overlay has no `workflows/*.ts`; `--skip-workflow-check` skips
+  them. The overlay scaffold writes `.github/workflows/validate.yml`, which
+  runs the same check on every pull request at the overlay's pinned
+  `deploy.version`.
+
 ## Concurrency cap and admission
 
 A global cap bounds how many runs execute at once, so a burst of triggers
@@ -1255,6 +1306,9 @@ options override. There is no other engine to select.
 | Checklist, notifications | `apps/server/src/workflows/durable/{checklist,notify}.ts` |
 | Boot wiring | `apps/server/src/workflows/durable/boot.ts` |
 | Committed graphs; dashboard graph catalog | `apps/server/workflow-graphs/`, `apps/server/src/workflows/durable/graph-catalog.ts` |
+| Built-in source snapshots (fork, `--upstream-diff`) | `apps/server/workflow-sources/`, `apps/server/scripts/workflow-sources.ts` (`sources`) |
+| Overlay workflow check (in the image) | `apps/server/src/workflows/overlay/check.ts`, `check-cli.ts` (`lastlight-workflows`) |
+| Overlay workflow graphs | `packages/cli/src/workflow-graph-cli.ts` → `<overlay>/workflow-graphs/` |
 | Graph generation and the compatibility gate | `apps/server/scripts/workflow-graphs.ts` (`graphs`, `graphs:check`) |
 | Durable lint | `apps/server/scripts/lint-durable-workflows.mjs` |
 | Workflow catalog + boot validation | `apps/server/src/workflows/catalog.ts`, `catalog-validate.ts` |
