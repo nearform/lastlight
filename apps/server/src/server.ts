@@ -86,7 +86,7 @@ import {
   gateIssueDispatch,
   resolveIssueCheckout,
 } from "./engine/issue-dispatch.js";
-import { parseJiraTrigger } from "./notify/run-subject.js";
+import { githubTarget, runTarget } from "./workflows/run-target.js";
 import { subjectVars } from "./workflows/subject-vars.js";
 import {
   REVIEW_WORKFLOW,
@@ -823,16 +823,16 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         slackTriggerId ??
         (typeof context.triggerId === "string" ? context.triggerId : `${owner}/${repo}${number ? `#${number}` : ""}`);
       const id = randomUUID();
-      // A run started from a Jira ticket (#501): it keys the run's names and
-      // subject vars where an issue number would.
-      const ticket = parseJiraTrigger(triggerId);
-      const ticketKey = number === undefined ? ticket?.key : undefined;
+      // What the run is keyed on (`workflows/run-target.ts`): its issue or PR
+      // number, or the Jira ticket it was started from (#501).
+      const target = runTarget({ issueNumber, prNumber, triggerId });
+      const ticket = target?.kind === "jira" ? target : undefined;
       // The workspace key, in the YAML engine's shapes (see `durableTaskId`),
       // named in the vars the steps read and on the row the cancel route reads.
       const taskId =
         typeof context.taskId === "string"
           ? context.taskId
-          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, number, ticketKey, runId: id });
+          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, target, runId: id });
       const issueTitle =
         typeof context.title === "string" ? context.title : typeof context.issueTitle === "string" ? context.issueTitle : "";
       // The issue side of the checkout (`engine/issue-dispatch.ts`): the run's
@@ -845,8 +845,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           runId: id,
           owner,
           repo,
-          number,
-          ticketKey,
+          target,
           issueTitle,
           prePopulateBranch: checkout.prePopulateBranch,
           baseBranch: checkout.baseBranch,
@@ -890,7 +889,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       const jiraCommentId = (context.jira as { commentId?: unknown } | undefined)?.commentId;
       const combinedContext = !durableDef.policy.enrichIssueThread
         ? undefined
-        : ticket && ticketKey
+        : ticket
           ? await enrichJiraTicket(
               jiraClient,
               {
@@ -907,14 +906,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       const contextSnapshot = buildContextSnapshot({
         owner,
         repo,
-        issueNumber,
+        // As before for GitHub: the issue's number only, never a PR's.
+        target: ticket ?? githubTarget(issueNumber),
         issueTitle,
         issueBody: rawBody,
         commentBody: typeof context.commentBody === "string" ? context.commentBody : undefined,
         sender,
         branch: issue.branch,
         combinedContext,
-        ticketKey,
       });
       try {
         await durable.enqueue({
@@ -942,9 +941,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               issueNumber: number ?? 0,
               // `{{subjectRef}}` / `{{subjectLink}}`: the issue, PR or Jira
               // ticket as a prompt names it (`workflows/subject-vars.ts`).
-              ...subjectVars({ issueNumber, prNumber, ...(ticketKey && ticket ? { ticket } : {}) }),
-              // The asset store reads the ticket from the frozen vars (`services.ts`).
-              ...(ticketKey ? { ticketKey } : {}),
+              ...subjectVars({ issueNumber, prNumber, ...(ticket ? { ticket } : {}) }),
+              // The run's trigger id, which the asset store reads its target from (`services.ts`).
+              triggerId,
               // Cleared when the thread is enriched, as on the YAML path.
               issueBody: combinedContext ? "" : rawBody,
               sender,

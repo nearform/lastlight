@@ -31,6 +31,7 @@ import type { JiraClient } from "../engine/jira/client.js";
 import { logger } from "../logging/logger.js";
 import { logPhaseEnd, logPhaseStart } from "../logging/phase-log.js";
 import { readJiraTicket } from "../engine/jira/ticket-context.js";
+import { githubTarget } from "./run-target.js";
 import { isNotesDir } from "../engine/claude-code/publish-notes.js";
 
 const log = logger("resume");
@@ -410,13 +411,13 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     workflowScopedTaskId(repo, issueNumber, run.workflowName, run.id);
   const { branch } = resolveRunBranch({
     stored,
-    issueNumber,
+    target: githubTarget(issueNumber),
     issueTitle: issue.title,
     workflowName: run.workflowName,
     workflowId: run.id,
   });
   const issueDir = (stored.issueDir as string | undefined)
-    ?? `.lastlight/${buildAssetIssueKey(run.workflowName, issueNumber, run.id)}`;
+    ?? `.lastlight/${buildAssetIssueKey(run.workflowName, githubTarget(issueNumber), run.id)}`;
 
   const ctx: TemplateContext = {
     // FIRST, so every field below — the ones resume owns — wins over it. See

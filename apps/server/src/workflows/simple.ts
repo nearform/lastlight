@@ -57,7 +57,8 @@ import type { TemplateContext } from "./templates.js";
 import { slugify } from "./templates.js";
 import { wrapUntrusted } from "../engine/screen/screen.js";
 import { buildProgressModel, runDashboardUrl } from "../notify/model.js";
-import { buildAssetIssueKey, jiraSubjectKey, noIssueStem, shortRunId } from "../state/build-assets.js";
+import { buildAssetIssueKey, noIssueStem, shortRunId } from "../state/build-assets.js";
+import { githubTarget, targetKey, type RunTarget } from "./run-target.js";
 import {
   isPerTargetWorkspace,
   prepopulatesSynthBranch,
@@ -807,13 +808,14 @@ export function reapOnSuccess(workflowName: string, taskId: string, config: Exec
 export function resolveRunBranch(args: {
   stored?: Record<string, unknown>;
   requestPrePopulateBranch?: string;
-  issueNumber?: number;
+  /** What the run is keyed on (`run-target.ts`): an issue's branch is `lastlight/N-<slug>`, a Jira ticket's `lastlight/jira-kan-7`. */
+  target?: RunTarget;
   issueTitle?: string;
   workflowName: string;
   /**
    * The run id, **always required** (every caller mints or carries one:
    * `freshWorkflowId`, `existingRun.id`, `run.id`). It disambiguates the
-   * NO-issue-number fallback branch (a Slack-thread build): the fallback
+   * fallback branch of a run with no target (a Slack-thread build): the fallback
    * suffixes it so two no-issue runs on a repo
    * never collapse to one `lastlight/<workflow>` and land on each other's
    * branch/PR. It is required rather than optional precisely so that collision
@@ -821,19 +823,14 @@ export function resolveRunBranch(args: {
    * unsuffixed fallback to escape to. Mirrors `workflowScopedTaskId` /
    * `buildAssetIssueKey`, which already take the run id as a required arg so
    * WORKSPACES and build-asset keys stay unique. It is a per-RUN suffix, for
-   * a run with no stable subject; a Jira ticket's run keys on the ticket
-   * instead (`ticketKey`), so re-triggers of the same ticket reuse one branch,
-   * as issue-numbered runs already do. Ignored when an issue number or a
-   * ticket is present (those paths are already unique) and on resume
+   * a run with no target; a Jira ticket's run keys on the ticket instead, so
+   * re-triggers of the same ticket reuse one branch, as issue-numbered runs
+   * already do. Ignored when the run has a target (those paths are already
+   * unique) and on resume
    * (the stored branch wins, so the name the executor already pushed is
    * preserved).
    */
   workflowId: string;
-  /**
-   * The run's Jira ticket (`KAN-7`), when it has no issue number: the branch is
-   * `lastlight/jira-kan-7`, so re-runs of the ticket reuse it (#501).
-   */
-  ticketKey?: string;
   /**
    * The workflow's `prepopulate_synth_branch` policy. Omitted ⇒ the YAML
    * definition's key, by name; a durable port passes its definition's
@@ -841,7 +838,7 @@ export function resolveRunBranch(args: {
    */
   prepopulateSynthBranch?: boolean;
 }): { branch: string; prePopulateBranch: string | undefined } {
-  const { stored, requestPrePopulateBranch, issueNumber, issueTitle, workflowName, workflowId, ticketKey } = args;
+  const { stored, requestPrePopulateBranch, target, issueTitle, workflowName, workflowId } = args;
 
   const storedBranch = typeof stored?.branch === "string" && stored.branch ? stored.branch : undefined;
   const storedPrePopulate =
@@ -852,10 +849,10 @@ export function resolveRunBranch(args: {
   const noIssueBranch = `lastlight/${noIssueStem(workflowName, workflowId)}`;
   const branch = storedBranch
     ?? requestPrePopulateBranch
-    ?? (issueNumber !== undefined
-      ? `lastlight/${issueNumber}-${slugify(issueTitle || `issue-${issueNumber}`)}`
-      : ticketKey
-      ? `lastlight/${jiraSubjectKey(ticketKey)}`
+    ?? (target?.kind === "github"
+      ? `lastlight/${target.number}-${slugify(issueTitle || `issue-${target.number}`)}`
+      : target
+      ? `lastlight/${targetKey(target)}`
       : noIssueBranch);
 
   // Pre-populate (clone into the sandbox, cwd = repo root) for a workflow that
@@ -1003,22 +1000,22 @@ export function withRunApproval<T extends { approval: Record<string, boolean> } 
 export function buildContextSnapshot(req: {
   owner: string;
   repo: string;
-  issueNumber?: number;
+  /** What the run is keyed on: an issue's snapshot names `owner/repo#N`, a Jira ticket's the ticket (#501). */
+  target?: RunTarget;
   issueTitle?: string;
   issueBody?: string;
   commentBody?: string;
   sender: string;
   branch: string;
   combinedContext?: string;
-  /** The run's Jira ticket (`KAN-7`), for a run started from one (#501): the snapshot names it, not an issue. */
-  ticketKey?: string;
 }): string {
   const combinedContext = req.combinedContext || "";
   if (!(combinedContext || req.issueBody || req.commentBody)) return "";
   const repo = `${req.owner}/${req.repo}`;
-  const jira = req.ticketKey !== undefined;
+  const t = req.target;
+  const jira = t?.kind === "jira";
   return [
-    jira ? `Repo: ${repo}\nJira ticket: ${req.ticketKey}` : `Repo: ${repo}${req.issueNumber ? `#${req.issueNumber}` : ""}`,
+    t?.kind === "jira" ? `Repo: ${repo}\nJira ticket: ${t.key}` : `Repo: ${repo}${t ? `#${t.number}` : ""}`,
     `${jira ? "Ticket" : "Issue"} title: ${req.issueTitle || "(none)"}`,
     req.commentBody
       ? `Triggering comment:\n${wrapUntrusted(req.commentBody, { source: jira ? "jira-comment" : "github-comment", author: req.sender })}`
@@ -1433,7 +1430,7 @@ async function runSimpleWorkflowBody(
   // already-pushed name on resume — see `resolveRunBranch`.
   let { branch, prePopulateBranch: effectivePrePopulateBranch } = resolveRunBranch({
     requestPrePopulateBranch: request.prePopulateBranch,
-    issueNumber: number,
+    target: githubTarget(number),
     issueTitle: request.issueTitle,
     workflowName,
     workflowId: freshWorkflowId,
@@ -1486,7 +1483,7 @@ async function runSimpleWorkflowBody(
     // Recover issueDir from stored context so resumed runs use the same
     // workspace path as the original.
     issueDir = (stored.issueDir as string | undefined)
-      || `.lastlight/${buildAssetIssueKey(workflowName, number, workflowId)}`;
+      || `.lastlight/${buildAssetIssueKey(workflowName, githubTarget(number), workflowId)}`;
     // Re-resolve the branch with the run's stored context. A resume event (e.g.
     // an approval response) carries an empty issue title, so the fresh
     // computation above drifts to the `lastlight/N-issue-N` fallback — but the
@@ -1496,7 +1493,7 @@ async function runSimpleWorkflowBody(
     ({ branch, prePopulateBranch: effectivePrePopulateBranch } = resolveRunBranch({
       stored,
       requestPrePopulateBranch: request.prePopulateBranch,
-      issueNumber: number,
+      target: githubTarget(number),
       issueTitle: request.issueTitle,
       workflowName,
       // Stored branch wins on resume; this only matters for a legacy row that
@@ -1521,7 +1518,7 @@ async function runSimpleWorkflowBody(
     // them in; see artifactIssueDir.
     issueDir = artifactIssueDir(
       config,
-      buildAssetIssueKey(workflowName, number, workflowId),
+      buildAssetIssueKey(workflowName, githubTarget(number), workflowId),
       !!effectivePrePopulateBranch,
     );
     // Concurrency authority differs by backend: docker/gondolin use the tuned
@@ -1599,7 +1596,7 @@ async function runSimpleWorkflowBody(
   // `.lastlight/` off issueDir would then break. `buildAssetsRelocated` reads
   // the decision back off the resolved issueDir so reused/resumed rows stay
   // consistent with however the original dispatch formed it.
-  const issueKey = buildAssetIssueKey(workflowName, number, workflowId);
+  const issueKey = buildAssetIssueKey(workflowName, githubTarget(number), workflowId);
   const buildAssetsRelocated = issueDir.startsWith("../");
 
   // Surface the run id to the dispatch layer as soon as it's known (either
@@ -1663,7 +1660,7 @@ async function runSimpleWorkflowBody(
   const contextSnapshot = buildContextSnapshot({
     owner,
     repo,
-    issueNumber,
+    target: githubTarget(issueNumber),
     issueTitle: request.issueTitle,
     issueBody: request.issueBody,
     commentBody: request.commentBody,

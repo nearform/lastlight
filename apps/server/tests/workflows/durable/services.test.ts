@@ -82,23 +82,28 @@ describe("durableGitAccess", () => {
 
 describe("durableTaskId — a Jira ticket (#501)", () => {
   const RUN = "0123abcd-0000-4000-8000-000000000000";
+  const KAN7 = { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" } as const;
 
   it("a per-target workspace keys on the ticket, so a re-run lands on the same directory", () => {
     expect(
-      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", repo: "widgets", ticketKey: "KAN-7", runId: RUN }),
+      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", repo: "widgets", target: KAN7, runId: RUN }),
     ).toBe("widgets-jira-kan-7-build");
   });
 
   it("a per-run workspace still gets its own directory, named after the ticket", () => {
-    expect(durableTaskId({ policy: { gitAccess: "issues-write", workspace: "per-run" }, workflow: "explore", repo: "widgets", ticketKey: "KAN-7", runId: RUN })).toBe(
+    expect(durableTaskId({ policy: { gitAccess: "issues-write", workspace: "per-run" }, workflow: "explore", repo: "widgets", target: KAN7, runId: RUN })).toBe(
       "widgets-jira-kan-7-explore-0123abcd",
     );
   });
 
-  it("an issue number wins over a ticket", () => {
+  it("a GitHub number keeps its names: per target, and the fix family's shared workspace", () => {
+    const issue = { kind: "github", number: 42 } as const;
+    expect(durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", repo: "widgets", target: issue, runId: RUN })).toBe(
+      "widgets-42-build",
+    );
     expect(
-      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", repo: "widgets", number: 42, ticketKey: "KAN-7", runId: RUN }),
-    ).toBe("widgets-42-build");
+      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-reuse", prFixShaped: true }, workflow: "pr-fix", repo: "widgets", target: issue, runId: RUN }),
+    ).toBe("widgets-42-fix");
   });
 });
 

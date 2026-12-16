@@ -125,7 +125,7 @@ describe("resolveRunBranch", () => {
 
   it("derives lastlight/N-<title-slug> from the issue title on a fresh dispatch", () => {
     const { branch, prePopulateBranch } = resolveRunBranch({
-      issueNumber: 3,
+      target: { kind: "github", number: 3 },
       issueTitle: "I want to make the todos header red",
       workflowName: "build",
       workflowId: IGNORED_ID,
@@ -146,7 +146,7 @@ describe("resolveRunBranch", () => {
     };
     const { branch, prePopulateBranch } = resolveRunBranch({
       stored,
-      issueNumber: 3,
+      target: { kind: "github", number: 3 },
       issueTitle: "", // resume events carry no issue title
       workflowName: "build",
       workflowId: IGNORED_ID,
@@ -159,7 +159,7 @@ describe("resolveRunBranch", () => {
 
   it("falls back to lastlight/N-issue-N only when there is no stored branch and no title", () => {
     const { branch } = resolveRunBranch({
-      issueNumber: 3,
+      target: { kind: "github", number: 3 },
       issueTitle: "",
       workflowName: "build",
       workflowId: IGNORED_ID,
@@ -168,14 +168,14 @@ describe("resolveRunBranch", () => {
   });
 
   it("names a Jira ticket's branch after the ticket, with no run-id suffix (#501)", () => {
-    const { branch } = resolveRunBranch({ ticketKey: "KAN-7", issueTitle: "Add dark mode", workflowName: "build", workflowId: IGNORED_ID });
+    const { branch } = resolveRunBranch({ target: { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" }, issueTitle: "Add dark mode", workflowName: "build", workflowId: IGNORED_ID });
     expect(branch).toBe("lastlight/jira-kan-7");
   });
 
   it("prefers an explicit request prePopulateBranch (pr-review / pr-fix head ref)", () => {
     const { branch, prePopulateBranch } = resolveRunBranch({
       requestPrePopulateBranch: "feature/some-pr-head",
-      issueNumber: 918,
+      target: { kind: "github", number: 918 },
       issueTitle: "unused when prePopulateBranch is set",
       workflowName: "pr-review",
       workflowId: IGNORED_ID,
@@ -187,7 +187,7 @@ describe("resolveRunBranch", () => {
   it("ignores an empty stored branch and recomputes from the title", () => {
     const { branch } = resolveRunBranch({
       stored: { branch: "" },
-      issueNumber: 3,
+      target: { kind: "github", number: 3 },
       issueTitle: "Make it red",
       workflowName: "build",
       workflowId: IGNORED_ID,
@@ -197,7 +197,7 @@ describe("resolveRunBranch", () => {
 
   it("does not set prePopulateBranch for non-prepopulating workflows", () => {
     const { prePopulateBranch } = resolveRunBranch({
-      issueNumber: 5,
+      target: { kind: "github", number: 5 },
       issueTitle: "scan request",
       workflowName: "triage",
       workflowId: IGNORED_ID,
@@ -224,7 +224,7 @@ describe("resolveRunBranch", () => {
 
   it("ignores workflowId when an issue number is present (that branch is already unique)", () => {
     const { branch } = resolveRunBranch({
-      issueNumber: 7,
+      target: { kind: "github", number: 7 },
       issueTitle: "Make it red",
       workflowName: "build",
       workflowId: "99999999-aaaa-bbbb-cccc-dddddddddddd",

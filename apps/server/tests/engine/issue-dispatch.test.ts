@@ -37,7 +37,7 @@ const request = (over: Partial<IssueCheckoutRequest> = {}): IssueCheckoutRequest
   runId: RUN_ID,
   owner: "acme",
   repo: "widget",
-  number: 12,
+  target: { kind: "github", number: 12 },
   issueTitle: "Add dark mode",
   prepopulateSynthBranch: true,
   config: { buildAssets: "repo", sandbox: "docker" },
@@ -100,14 +100,14 @@ describe("resolveIssueCheckout", () => {
   });
 
   it("keys a run with no issue number on the run id", async () => {
-    const out = await resolveIssueCheckout(request({ number: undefined }), { github: null });
+    const out = await resolveIssueCheckout(request({ target: undefined }), { github: null });
     expect(out.branch).toBe("lastlight/demo-0123abcd");
     expect(out.issueKey).toBe("demo-0123abcd");
     expect(out.issueDir).toBe(".lastlight/demo-0123abcd");
   });
 
   it("keys a Jira ticket's run on the ticket, so its re-runs share a branch and docs (#501)", async () => {
-    const out = await resolveIssueCheckout(request({ number: undefined, ticketKey: "KAN-7" }), { github: null });
+    const out = await resolveIssueCheckout(request({ target: { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" } }), { github: null });
     expect(out.branch).toBe("lastlight/jira-kan-7");
     expect(out.issueKey).toBe("jira-kan-7");
     expect(out.issueDir).toBe(".lastlight/jira-kan-7");
@@ -151,7 +151,7 @@ describe("runAssetsConfig (a durable run's docs placement, from its frozen vars)
         owner: "acme",
         repo: "widget",
         issueNumber: 0,
-        ticketKey: "KAN-7",
+        triggerId: "jira:acme.atlassian.net:KAN-7",
         issueDir: "../.lastlight/jira-kan-7",
       }),
     ).toEqual({ buildAssetsKey: { owner: "acme", repo: "widget", issueKey: "jira-kan-7" }, buildAssetsRelocated: true });
@@ -241,7 +241,7 @@ describe("buildContextSnapshot for a Jira ticket", () => {
   const base = { owner: "acme", repo: "widget", sender: "Alice", branch: "lastlight/jira-kan-7", issueTitle: "Add dark mode" };
 
   it("names the ticket, not an issue, and labels its text as the ticket's", () => {
-    const out = buildContextSnapshot({ ...base, ticketKey: "KAN-7", combinedContext: "Jira ticket KAN-7: Add dark mode", commentBody: "@bot build" });
+    const out = buildContextSnapshot({ ...base, target: { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" }, combinedContext: "Jira ticket KAN-7: Add dark mode", commentBody: "@bot build" });
     expect(out).toContain("Repo: acme/widget\nJira ticket: KAN-7");
     expect(out).toContain("Ticket title: Add dark mode");
     expect(out).toContain('source="jira-ticket"');
@@ -250,7 +250,7 @@ describe("buildContextSnapshot for a Jira ticket", () => {
   });
 
   it("a GitHub issue's snapshot is unchanged", () => {
-    const out = buildContextSnapshot({ ...base, issueNumber: 42, combinedContext: "thread" });
+    const out = buildContextSnapshot({ ...base, target: { kind: "github", number: 42 }, combinedContext: "thread" });
     expect(out).toContain("Repo: acme/widget#42");
     expect(out).toContain("Issue title: Add dark mode");
     expect(out).toContain('source="github-issue-thread"');

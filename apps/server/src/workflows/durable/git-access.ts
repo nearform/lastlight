@@ -12,7 +12,7 @@
 import type { GitAccessProfile, GitSandboxAccess } from "lastlight-workflow-engine";
 import type { WorkflowPolicy } from "lastlight-workflow-engine/durable";
 import type { Json } from "lastlight-workflow-engine/durable";
-import { jiraSubjectKey } from "../../state/build-assets.js";
+import { targetKey, type RunTarget } from "../run-target.js";
 
 const str = (v: Json | undefined): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 
@@ -57,15 +57,13 @@ export function durableTaskId(req: {
   policy: WorkflowPolicy;
   workflow: string;
   repo: string;
-  /** The issue or PR number, if the run has one. */
-  number?: number;
-  /** The run's Jira ticket (`KAN-7`), if it has one and no number. */
-  ticketKey?: string;
+  /** What the run is keyed on (`run-target.ts`), if anything. */
+  target?: RunTarget;
   runId: string;
 }): string {
-  const { policy, workflow, repo, number } = req;
-  if (number !== undefined && policy.prFixShaped) return `${repo}-${number}-fix`;
-  const target = number ?? (req.ticketKey ? jiraSubjectKey(req.ticketKey) : undefined);
-  if (target !== undefined && policy.workspace !== "per-run") return `${repo}-${target}-${workflow}`;
-  return `${repo || "slack"}-${target ?? "run"}-${workflow}-${req.runId.slice(0, 8)}`;
+  const { policy, workflow, repo, target } = req;
+  if (target?.kind === "github" && policy.prFixShaped) return `${repo}-${target.number}-fix`;
+  const key = target && targetKey(target);
+  if (key !== undefined && policy.workspace !== "per-run") return `${repo}-${key}-${workflow}`;
+  return `${repo || "slack"}-${key ?? "run"}-${workflow}-${req.runId.slice(0, 8)}`;
 }
