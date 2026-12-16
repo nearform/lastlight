@@ -128,3 +128,59 @@ for (const twin of twins("github-build-reject", build)) {
     }, 600_000);
   });
 }
+
+// The dashboard and the CLI reject through the admin API, which has no thread
+// to answer in: the run posts the rejection where it posts everything else,
+// and its checklist marks the gated step failed rather than leaving it ⏸️.
+for (const twin of twins("github-build-reject-dashboard", build)) {
+  describe(`e2e: a build rejected from the dashboard (${twin.engine})`, () => {
+    let h: Harness;
+    let scripts: ScriptHandle[] = [];
+
+    beforeAll(async () => {
+      h = await startHarness({
+        ...twin.options,
+        files: FILES,
+        github: { issues: [ISSUE], existingLabels: LABELS },
+        config: { ...twin.options.config, autonomy: AUTONOMY },
+        helperLlm: defaultHelperReply,
+      });
+      scripts = registerBuildScripts(h, { fixCycle: false });
+    });
+
+    afterAll(async () => {
+      clearScripts();
+      await h?.stop();
+    });
+
+    it("posts the rejection on the issue and fails the gated step on the checklist", async () => {
+      const ref = { owner: h.owner, repo: h.repo };
+      await h.deliverWebhook("issues", issueLabeled(ref, ISSUE, "ready-for-agent"));
+      const parked = await h.waitForRun(
+        (runs) => runs.find((r) => r.workflowName === "build" && r.status === "paused"),
+        { label: "build to park at post_architect", timeoutMs: 180_000 },
+      );
+      const [gate] = (await h.admin.approvals()).filter((a) => a.workflowRunId === parked.id && a.status === "pending");
+      expect(gate?.gate).toBe("post_architect");
+
+      await h.admin.respond(gate!.id, "rejected", "the plan is too broad");
+      const done = await h.waitForRun(
+        (runs) => runs.find((r) => r.id === parked.id && ["failed", "succeeded"].includes(r.status)),
+        { label: "build to end after the rejection", timeoutMs: 120_000 },
+      );
+      expect(done.status).toBe("failed");
+      scripts[0]!.assertConsumed();
+      scripts[1]!.assertConsumed();
+      expect(h.github.pulls()).toHaveLength(0);
+
+      await until("the rejection on the issue", () =>
+        h.github.commentsOn(ISSUE.number).some((c) => /^Rejected by \S+\. `build` stopped\. Reason: the plan is too broad$/.test(c)),
+      );
+      await until("the architect step failed on the checklist", () =>
+        h.github.commentsOn(ISSUE.number).some((c) => c.includes("**Architect**") && !c.includes("⏸️ **Architect**") && c.includes("❌ **Architect**")),
+      );
+      const history = await h.recordHistory();
+      expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "rejected" }]);
+    }, 600_000);
+  });
+}

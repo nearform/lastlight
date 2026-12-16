@@ -8,6 +8,7 @@ import type { SessionManager } from "../connectors/index.js";
 import { withThreadTranscript } from "../connectors/messaging/thread-transcript.js";
 import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb } from "../state/db.js";
 import type { DurableResponder } from "../workflows/durable/boot.js";
+import { rejectionNotice } from "../workflows/durable/notices.js";
 import { qualifyRepo } from "../state/repo-ref.js";
 import type { GitHubClient } from "./github/github.js";
 import type { ChatResult } from "./chat/chat.js";
@@ -960,9 +961,9 @@ async function handleApprovalResponse(
       await envelope.reply(
         // A rejected gate ends the run (every port's gate fails it, as the YAML
         // `resolveGateAndFail` does), so it never "continues when a run slot
-        // frees". It names the workflow: not every gated run is a build.
+        // frees".
         decision === "rejected"
-          ? `Rejected by ${sender}. \`${gatedRun.workflowName}\` stopped.${reason ? ` Reason: ${reason}` : ""}`
+          ? rejectionNotice(sender, gatedRun.workflowName, reason)
           : // An approved run admitted at once is resuming, as the YAML path says.
             requeued && resumed
             ? `Approved by ${sender}. Resuming \`${gatedRun.workflowName}\`...`

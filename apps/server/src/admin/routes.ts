@@ -9,6 +9,7 @@ import { Slack, GitHub } from "arctic";
 import type { SessionSource, SessionMeta } from "./sessions.js";
 import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb, type WorkflowRun } from "../state/db.js";
 import type { DurableResponder } from "../workflows/durable/boot.js";
+import { rejectionNotice } from "../workflows/durable/notices.js";
 import {
   graphAttempts,
   liveRunStatus,
@@ -3222,6 +3223,14 @@ export function createAdminRoutes(
       // and the run continues when admission gives it a slot.
       try {
         const { requeued, resumed } = await config.durable.decide(id, body.decision === "approved", actor, body.reason);
+        // A rejection from here has no thread to answer in, so say it where the
+        // run posts (the issue, PR or Slack thread), as a GitHub or Slack
+        // reject does. An approval needs no note: the run's checklist moves on.
+        if (body.decision === "rejected" && gatedRun) {
+          await config.durable
+            .announce(gatedRun.id, rejectionNotice(actor, gatedRun.workflowName, body.reason))
+            .catch((err: unknown) => log.warn("could not post the rejection", { runId: gatedRun.id, err }));
+        }
         // Re-queued: `resumed` when admission gave it a slot at once. Not
         // re-queued: either the run has not parked yet (still `running`, and
         // it picks the decision up before it parks), or it is over.
