@@ -5,7 +5,8 @@ import type { ModelConfig, VariantConfig } from "../config/config.js";
 import { runWorkflow, type ApprovalGateConfig, type RunnerCallbacks } from "./runner.js";
 import { getWorkflow } from "./loader.js";
 import {
-  enabledGatesFrom,
+  composeRunApproval,
+  withRunApproval,
   resolveRunBranch,
   restoreRepoRunConfig,
   workflowScopedTaskId,
@@ -251,14 +252,20 @@ interface ResumedRunConfig {
  */
 async function resumedRunConfig(run: WorkflowRun, opts: ResumeOptions): Promise<ResumedRunConfig> {
   const resumed = await resumedRunConfigWithoutStageGates(run, opts);
-  // An autonomous dispatch adds its stage's gates (`_autonomyGates`, stored on
-  // the run context) on top of the base ⊕ repo map (`simple.ts`). Neither the
-  // operator's map nor the restored repo layer carries them, so re-apply them
-  // here, add-only, or a resumed autonomous build (approval resume, admission,
-  // retry, boot recovery) runs straight through its remaining stage gates.
-  const stageGates = enabledGatesFrom((run.context as Record<string, unknown> | undefined)?._autonomyGates);
-  if (Object.keys(stageGates).length === 0) return resumed;
-  return { ...resumed, approval: { ...(resumed.approval ?? {}), ...stageGates } };
+  // An autonomous dispatch layers its stage's gates (`_autonomyGates`, stored
+  // on the run context) and the repo's `autonomy.gates` (restored with the repo
+  // layer) over the base ⊕ repo map, exactly as `simple.ts` composed it at
+  // dispatch — `true` and `false` alike. Neither the operator's map nor the
+  // restored `approval` carries them, so re-compose here, or a resumed
+  // autonomous build (approval resume, admission, retry, boot recovery) would
+  // stop at gates its dispatch lifted, or run through ones it raised.
+  const approval = composeRunApproval(
+    resumed.approval,
+    run.context as Record<string, unknown> | undefined,
+    resumed.repoConfig?.autonomyGates,
+  );
+  if (approval === resumed.approval) return resumed;
+  return { ...resumed, approval };
 }
 
 async function resumedRunConfigWithoutStageGates(run: WorkflowRun, opts: ResumeOptions): Promise<ResumedRunConfig> {
@@ -577,8 +584,9 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
       effective.variants,
       // 10th arg: the repo layer, restored from the run row rather than
       // re-resolved, so a resumed run keeps the prompts/skills/agent-context
-      // (and the models above) it started with.
-      effective.repoConfig,
+      // (and the models above) it started with. Carrying the COMPOSED approval
+      // map, as `simple.ts` hands it over (see `withRunApproval`).
+      withRunApproval(effective.repoConfig, effective.approval),
     );
 
     // `paused` FIRST: a run that stopped at an approval gate reports

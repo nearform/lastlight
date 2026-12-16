@@ -32,7 +32,7 @@
 import type { ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
 import { buildAssetIssueKey } from "../state/build-assets.js";
-import { artifactIssueDir, enabledGatesFrom, resolveRunBranch } from "../workflows/simple.js";
+import { artifactIssueDir, composeRunApproval, resolveRunBranch } from "../workflows/simple.js";
 import type { ApprovalGateConfig } from "../workflows/runner.js";
 import type { StateDb } from "../state/db.js";
 import { applyBuildDispatchGate, type BuildGateResult } from "./build-gate.js";
@@ -225,7 +225,7 @@ export type IssueGateDecision =
  *   run's stored context (unstamped, the ceiling never fires), and
  *   `resolveAutonomyMerge` decides whether the stage's `on_merge` applies, so a
  *   human's `@bot build` can never auto-merge.
- * - `_autonomyGates`, the stage's approval gates, for the run to union onto its
+ * - `_autonomyGates`, the stage's approval gates, for the run to lay over its
  *   effective approval map ({@link effectiveRunApproval}). They ride the context
  *   because they are properties of THIS dispatch, not of the issue.
  *
@@ -259,18 +259,18 @@ export async function gateIssueDispatch(
 }
 
 /**
- * The run's effective approval map: the operator's (or the repo layer's,
- * already add-only merged) map, plus the autonomy stage's gates from the
- * dispatch context, `true` leaves only. The union is positive-enable only: a
- * `true` can raise a gate the operator left off, never clear one (see
- * `enabledGatesFrom`). No stage gates: the base map by identity, as
- * `runSimpleWorkflow` composes it.
+ * The run's effective approval map, as the durable engine freezes it into a
+ * run's options: `base` is the operator's map with the repo's `approval:` leaves
+ * over it (`repoConfig.approval`), and an AUTONOMOUS dispatch then layers the
+ * stage's gates from the context and the repo's `autonomy.gates` over that —
+ * each leaf `true` or `false`, later wins. One definition for both engines:
+ * {@link composeRunApproval}. Nothing to add ⇒ `base` by identity.
  */
 export function effectiveRunApproval(
   base: ApprovalGateConfig | undefined,
   context: Record<string, unknown> | undefined,
+  repoAutonomyGates?: Record<string, boolean>,
 ): ApprovalGateConfig | undefined {
-  const autonomyGates = enabledGatesFrom(context?._autonomyGates);
-  return Object.keys(autonomyGates).length > 0 ? ({ ...base, ...autonomyGates } as ApprovalGateConfig) : base;
+  return composeRunApproval(base, context, repoAutonomyGates) as ApprovalGateConfig | undefined;
 }
 export { buildContextSnapshot } from "../workflows/simple.js";

@@ -12,8 +12,8 @@ export interface DurableConfigView {
   models: ModelConfig;
   variants: VariantConfig;
   /**
-   * The run's effective approval map: the operator's (or the repo layer's
-   * add-only merge) plus the autonomy stage's gates from the build gate
+   * The run's effective approval map: operator ⊕ repo `approval:`, then for an
+   * autonomous run the stage's gates and the repo's `autonomy.gates`
    * (`effectiveRunApproval`). A gate is on only when its leaf is `true`.
    */
   approval?: Record<string, boolean>;

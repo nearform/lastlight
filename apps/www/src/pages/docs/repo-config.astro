@@ -104,8 +104,13 @@ variants:
   review: high
 
 approval:
-  # Add-only: this repo demands a human before the executor pushes.
+  # Every build against this repo: a human approves the plan first.
   post_architect: true
+
+autonomy:
+  gates:
+    # …except autonomous builds, which go straight from plan to code.
+    post_architect: false
 
 crons:
   disable: [repo-health]     # sit out the nightly health report
@@ -133,6 +138,7 @@ lastlight repo config validate</code></pre>
 
 Effective config overrides
   approval.post_architect = true
+  autonomy.gates.post_architect = false
   disabled.workflows = ["demo"]
   models.review = "anthropic/claude-opus-4-8"
   models.triage = "anthropic/claude-haiku-5-5"
@@ -178,7 +184,11 @@ Effective config overrides
 			</tr>
 			<tr>
 				<td><code>approval</code></td>
-				<td><strong>Add-only.</strong> A repo may <em>raise</em> a gate for runs against itself; every <code>false</code> is dropped with a warning. A repo can never remove oversight the operator asked for.</td>
+				<td>Approval gates for every run against this repo, <code>true</code> or <code>false</code>. A repo may switch a gate on, or off even when the operator switched it on.</td>
+			</tr>
+			<tr>
+				<td><code>autonomy.gates</code></td>
+				<td>Approval gates for this repo's <a href="/docs/autonomous-mode">autonomous builds</a> only, <code>true</code> or <code>false</code>, applied after the operator's stage gates. The only autonomy setting a repo may change: which repos run autonomously, the stages, the budget and auto-merge stay the operator's.</td>
 			</tr>
 			<tr>
 				<td><code>disabled.workflows</code></td>
@@ -261,9 +271,10 @@ notifications:
 		<code>fix</code>, <code>dependencies</code> and <code>review</code> aren't
 		preferences — they're budgets and blast radius. Admitting them the way
 		<code>models</code> is admitted would let any repo vote itself a bigger
-		share of your money and your machines. So they follow the rule
-		<code>approval</code> already established, generalised: <strong>a repo may
-		only ever be more conservative than the operator.</strong>
+		share of your money and your machines. So they follow one rule: <strong>a
+		repo may only ever be more conservative than the operator.</strong>
+		(Approval gates don't follow it: they are how much a human looks at the
+		repo's own runs, so a repo may set them either way.)
 	</p>
 
 	<p>
@@ -430,7 +441,7 @@ review:
 repoConfig:
   enabled: true                  # false ignores every repo's .lastlight/ entirely
   allowKeys: [models, variants, crons, disabled.workflows, disabled.crons, approval,
-              fix, dependencies, review]
+              autonomy.gates, fix, dependencies, review, notifications, services, gate]
   allowedModels: null            # null = any model whose provider you've configured;
                                  # a list restricts repos to exactly those model specs
   allowAssets: true              # false keeps lastlight.yml only — no repo prompts,
@@ -488,6 +499,9 @@ Models
 
 Approval gates
   post_architect = true  (repo)
+
+Autonomy gates (this repo's autonomous runs)
+  post_architect = false  (repo)
 
 Fix policy
   maxAttempts = 1  (repo)

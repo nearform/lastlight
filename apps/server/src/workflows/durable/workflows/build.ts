@@ -27,8 +27,9 @@
  *
  * The approval gates and the autonomy facts are FROZEN OPTIONS (decision 20),
  * resolved at dispatch: `approvalGates` is the run's effective approval map
- * (the operator's or the repo layer's add-only map, unioned with the
- * autonomy stage's `_autonomyGates` from the build gate), `autonomyMerge` is
+ * (operator ⊕ repo `approval:`, then — autonomous runs only — the stage's
+ * `_autonomyGates` and the repo's `autonomy.gates`, each leaf true or false;
+ * `composeRunApproval`), `autonomyMerge` is
  * `resolveAutonomyMerge` over the dispatch (`none` for a human's build). A
  * config change after the run parked does not move them.
  *
@@ -164,7 +165,7 @@ export const ARCHITECT_MESSAGES: PhaseMessages = {
 export const ARCHITECT_GATE_MESSAGE =
   "**Architect analysis complete** — approval required before implementation.\n\n" +
   "- Branch: `{{branch}}`\n" +
-  "- Plan: `{{issueDir}}/architect-plan.md`\n\n" +
+  "- Plan: {{#if externalizeArtifacts}}[architect-plan.md]({{artifactUrl architect-plan.md}}){{/if}}{{#if !externalizeArtifacts}}`{{issueDir}}/architect-plan.md`{{/if}}\n\n" +
   "**Review & decide:** {{approvalUrl}}\n" +
   "**Or comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`\n";
 
@@ -189,7 +190,7 @@ export const REVIEW_MESSAGES = {
 /** The reviewer loop's YAML `on_pause_for_approval` (the `post_reviewer` gate's message). */
 export const REVIEW_GATE_MESSAGE =
   "**Review: REQUEST_CHANGES** — approval required before fix loop.\n\n" +
-  "- Verdict: `{{issueDir}}/reviewer-verdict.md`\n\n" +
+  "- Verdict: {{#if externalizeArtifacts}}[reviewer-verdict.md]({{artifactUrl reviewer-verdict.md}}){{/if}}{{#if !externalizeArtifacts}}`{{issueDir}}/reviewer-verdict.md`{{/if}}\n\n" +
   "**Review & decide:** {{approvalUrl}}\n" +
   "**Or comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`\n";
 

@@ -170,7 +170,7 @@ phases:
       **Architect analysis complete** — approval required before implementation.
 
       - Branch: `{{branch}}`
-      - Plan: `{{issueDir}}/architect-plan.md`
+      - Plan: {{#if externalizeArtifacts}}[architect-plan.md]({{artifactUrl architect-plan.md}}){{/if}}{{#if !externalizeArtifacts}}`{{issueDir}}/architect-plan.md`{{/if}}
 
       **Review & decide:** {{approvalUrl}}
       **Or comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`
@@ -217,7 +217,7 @@ phases:
         on_pause_for_approval: |
           **Review: REQUEST_CHANGES** — approval required before fix loop.
 
-          - Verdict: `{{issueDir}}/reviewer-verdict.md`
+          - Verdict: {{#if externalizeArtifacts}}[reviewer-verdict.md]({{artifactUrl reviewer-verdict.md}}){{/if}}{{#if !externalizeArtifacts}}`{{issueDir}}/reviewer-verdict.md`{{/if}}
 
           **Review & decide:** {{approvalUrl}}
           **Or comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`

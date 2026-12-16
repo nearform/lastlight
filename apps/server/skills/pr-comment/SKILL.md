@@ -29,7 +29,7 @@ For general issue questions use `issue-comment`; for a full review use
   block **is** your target — go straight there. Do **not** call
   `github_list_pull_requests` to "find" or "confirm" it; you were handed it, and
   listing dumps every open PR for nothing.
-- The triggering question is in `context.commentBody`. Answer *that* question —
+- The triggering question is the triggering comment in `contextSnapshot`. Answer *that* question —
   don't generalise to a review or answer a different one.
 
 ### 2. Investigate with the diff in hand

@@ -175,6 +175,8 @@ export interface Harness {
   prDispatches: Array<{ workflowName: string; decision: "run" | "skip" }>;
   /** Every build (stage) gate decision, in order (`testing.onIssueGate`). */
   issueGates: Array<{ decision: "dispatch" | "skip"; reason?: string }>;
+  /** Every connector event's dispatch outcome, in order (`testing.onDispatched`). */
+  dispatches: Array<{ source: string; type: string; kind: string; reason?: string }>;
   /** The live server (replaced by {@link Harness.restartServer}). */
   readonly server: ServerHandle;
   readonly db: StateDb;
@@ -396,6 +398,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
   const helperLlmCalls: HelperLlmCall[] = [];
   const prDispatches: Harness["prDispatches"] = [];
   const issueGates: Harness["issueGates"] = [];
+  const dispatches: Harness["dispatches"] = [];
   const helper = await startHelperLlm(opts.helperLlm ?? defaultHelperReply, helperLlmCalls);
 
   // ── config: a throwaway App key, an overlay, the env the loader reads ────
@@ -492,6 +495,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
         skipOrphanedSandboxCleanup: true,
         onPrDispatch: (e) => prDispatches.push(e),
         onIssueGate: (e) => issueGates.push(e),
+        onDispatched: (e) => dispatches.push(e),
         ...(slack ? { slackApiUrl: slack.apiUrl } : {}),
       },
       ...(opts.durableWorkflows ? { durableWorkflows: opts.durableWorkflows } : {}),
@@ -745,6 +749,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     helperLlmCalls,
     prDispatches,
     issueGates,
+    dispatches,
     get server() {
       return server;
     },

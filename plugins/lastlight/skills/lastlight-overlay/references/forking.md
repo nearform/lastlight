@@ -27,7 +27,7 @@ either way it reads the defaults bundled with the CLI.
 
 ```bash
 lastlight fork                       # list forkable workflows + agent-context + classifier; marks what's already forked
-lastlight fork all                   # fork EVERY workflow (+ prompts & skills) + all agent-context + the classifier
+lastlight fork all                   # every workflow's prompts & skills (+ YAML in an evals workspace) + all agent-context + the classifier
 lastlight fork <workflow>            # e.g. `lastlight fork build`
 lastlight fork agent-context         # all of soul.md / rules.md / security.md
 lastlight fork agent-context <file>  # a single persona file, e.g. soul.md
@@ -43,10 +43,14 @@ are skipped); `--home <dir>` targets a specific working directory.
 
 ## What each fork copies
 
-- **`lastlight fork <workflow>`** copies the workflow YAML
-  (`workflows/<name>.yaml`) **plus every prompt and skill its phases reference**
-  (`workflows/prompts/*.md`, `skills/<name>/`). So the forked workflow is
-  self-contained and editable in the overlay. Existing destinations are skipped
+- **`lastlight fork <workflow>`** copies **every prompt and skill the
+  workflow's phases reference** (`workflows/prompts/*.md`, `skills/<name>/`),
+  and **not** the workflow YAML. A server runs every workflow on the durable
+  engine, as TypeScript compiled into the image, and ignores overlay workflow
+  YAML (a workflow that exists only as overlay YAML is refused at dispatch).
+  The prompts and skills do take effect. **In an evals workspace**
+  (`instance/` beside `evals/`) it also copies `workflows/<name>.yaml`, because
+  the eval harness still runs workflow YAML. Existing destinations are skipped
   unless `--force`.
 - **`lastlight fork agent-context [file]`** copies the agent "personality" files
   (`agent-context/*.md` — typically `soul.md`, `rules.md`, `security.md`) into
@@ -55,28 +59,24 @@ are skipped); `--home <dir>` targets a specific working directory.
 - **`lastlight fork classifier`** copies the base intent-classifier prompts
   (`workflows/prompts/classifier.md` — the framing + disambiguation + control
   categories the router's classification is composed from — and
-  `workflows/prompts/classify-adds-info.md`). Each **workflow's own** category
-  text lives in that workflow's `classification:` block, so it already travels
-  with `lastlight fork <workflow>` — fork the classifier only to retune the
-  shared base or add/adjust the control categories.
+  `workflows/prompts/classify-adds-info.md`). Each built-in workflow's own
+  category text comes with the workflow; fork the classifier to retune the
+  shared base or the control categories.
 
 `agent-context` and `classifier` are forked only via their literal targets — a
 bare name is always treated as a workflow.
 
-### The intent classifier is workflow-driven
+### The intent classifier
 
-The classifier that routes free-text comments/messages to a workflow composes
-its prompt from the forkable base **plus one `classification:` block per
-workflow YAML** (`intent` + `description` + `examples`). Two ways to customise
-routing in an overlay:
+The classifier that routes free-text comments and messages composes its prompt
+from the forkable base plus one category per built-in workflow. To retune
+routing, `fork classifier` and edit the base.
 
-- **Retune existing routing** — `fork classifier` and edit the base, or fork a
-  workflow and edit its `classification:` block.
-- **Add a new routable intent** — add a new workflow YAML in the overlay with
-  its own `classification.intent` (e.g. `intent: incident`). The classifier
-  learns the category, the parser learns the token, and the router routes it to
-  that workflow — **no core change**. The intent must be unique and must not be
-  a reserved control intent (`approve`/`reject`/`status`/`reset`/`chat`).
+You **cannot add a routable intent from a server overlay** any more. A new
+overlay workflow YAML with its own `classification.intent` still teaches the
+classifier the category, but the workflow behind it never runs: dispatch
+refuses a workflow with no durable definition. Overlay workflows in TypeScript
+are planned; until then a new workflow is a core change.
 
 ## Editing workflow
 
@@ -90,8 +90,8 @@ routing in an overlay:
 
 ## Common targets
 
-- Workflows: `build`, `pr-fix`, `pr-review`, `issue-triage`, `issue-comment`,
-  `repo-health`, and the `cron-*` workflows. Run `lastlight fork` to see the live
-  list.
+- A workflow's prompts and skills: `build`, `pr-fix`, `pr-review`,
+  `issue-triage`, `issue-comment`, `repo-health`, … Run `lastlight fork` to see
+  the live list.
 - Persona: `soul.md` (voice/identity), `rules.md` (hard rules), `security.md`
   (security posture).

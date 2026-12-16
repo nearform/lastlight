@@ -153,6 +153,10 @@ export const DEFAULT_REPO_CONFIG_ALLOW_KEYS: readonly string[] = [
   "disabled.workflows",
   "disabled.crons",
   "approval",
+  // The ONE repo-settable autonomy key. A repo's own gates for its autonomous
+  // runs: oversight, not spend (repos / stages / budget / on_merge stay
+  // operator-only). See `sanitizeAutonomy`.
+  "autonomy.gates",
   "fix",
   "dependencies",
   "review",
@@ -203,8 +207,6 @@ export type RepoConfigWarningCode =
   | "unknown-provider"
   /** A service image outside `repoConfig.allowedImages`. */
   | "service-not-allowed"
-  /** An `approval` entry that would clear a gate — the layer is add-only. */
-  | "approval-downgrade"
   /**
    * A `fix` / `dependencies` / `review` entry that would make the repo LESS
    * conservative than the operator (issues #251/#252). Clamped to the operator's
@@ -303,7 +305,19 @@ export interface RepoMergedConfig {
    * default; the rest always come from the operator's layers.
    */
   disabled: DisabledConfig;
+  /**
+   * Approval gates for EVERY run against this repo: the operator's map with the
+   * repo's leaves over it. A repo may turn a gate on OR off (`false` clears an
+   * operator's `true`); `gateEnabled` tests `=== true`, so a `false` leaf is off.
+   */
   approval: Record<string, boolean>;
+  /**
+   * The repo's own gates for its AUTONOMOUS runs only (`autonomy.gates` in
+   * `lastlight.yml`), applied after the operator's autonomy stage gates — see
+   * `composeRunApproval` in core. Repo-only: the operator's stage gates are per
+   * stage and applied at dispatch, so there is no operator value merged in here.
+   */
+  autonomy: { gates: Record<string, boolean> };
   /**
    * Retry policy for the PR_FIX_SHAPED workflows (issue #251) and major-bump
    * auto-merge policy (issue #252), each already clamped so the repo is never
@@ -355,6 +369,8 @@ export interface RepoConfigSources {
   variants: Record<string, ConfigSource>;
   disabled: Record<keyof DisabledConfig, ConfigSource>;
   approval: Record<string, ConfigSource>;
+  /** Keyed by DOTTED leaf, e.g. `"gates.post_architect"` (always `repo`). */
+  autonomy: Record<string, ConfigSource>;
   fix: Record<string, ConfigSource>;
   dependencies: Record<string, ConfigSource>;
   review: Record<string, ConfigSource>;
@@ -614,8 +630,8 @@ function isAllowedPrefix(path: string, allowKeys: readonly string[]): boolean {
  * Reduce a repo's raw `lastlight.yml` to the sub-tree it is actually allowed to
  * contribute. Pure. Everything dropped produces a warning.
  *
- * `base` supplies the operator's current values, which the `approval` add-only
- * rule needs: a repo may raise a gate, never lower one.
+ * `base` supplies the operator's current values, which the one-way clamps on the
+ * policy blocks (`fix` / `dependencies` / `review` / `gate`) need.
  */
 export function sanitizeRepoConfigLayer(
   raw: Record<string, unknown> | undefined,
@@ -660,7 +676,10 @@ export function sanitizeRepoConfigLayer(
         assignIfAny(layer, "disabled", sanitizeDisabled(value, policy, warn));
         break;
       case "approval":
-        assignIfAny(layer, "approval", sanitizeApproval(value, policy, base, warn));
+        assignIfAny(layer, "approval", sanitizeGateMap(value, "approval", policy, warn));
+        break;
+      case "autonomy":
+        assignIfAny(layer, "autonomy", sanitizeAutonomy(value, policy, warn));
         break;
       case "fix":
         assignIfAny(layer, "fix", sanitizeFix(value, policy, base, warn));
@@ -793,42 +812,66 @@ function sanitizeDisabled(raw: unknown, policy: RepoConfigPolicy, warn: Warn): R
   return out;
 }
 
-function sanitizeApproval(
+/**
+ * An approval-gate map (`approval:`, or `autonomy.gates:`): gate name → boolean.
+ *
+ * BOTH directions are kept. A repo may raise a gate for runs against itself AND
+ * clear one the operator set: `false` is a real answer, not a no-op. This used
+ * to be add-only; it no longer is, by decision — gates are oversight the repo's
+ * own maintainers own, and the trust rule (the layer is read ONLY from the
+ * default branch, never a PR head) is what stops a pull request from lifting the
+ * gates on the agent reviewing it. Each leaf is still allow-listed separately,
+ * so an operator can pin a gate by narrowing `repoConfig.allowKeys` (e.g. to
+ * `approval.post_reviewer`) or close the whole key by dropping it.
+ */
+function sanitizeGateMap(
   raw: unknown,
+  path: string,
   policy: RepoConfigPolicy,
-  base: RepoConfigBase,
   warn: Warn,
 ): Record<string, unknown> | undefined {
   if (!isPlainObject(raw)) {
-    warn("invalid-value", "approval", `Ignored "approval" in .lastlight/${REPO_CONFIG_FILE}: it must be a mapping.`);
+    warn("invalid-value", path, `Ignored "${path}" in .lastlight/${REPO_CONFIG_FILE}: it must be a mapping.`);
     return undefined;
   }
-  const baseApproval = isPlainObject(base.value.approval) ? base.value.approval : {};
   const out: Record<string, unknown> = {};
   for (const [gate, value] of Object.entries(raw)) {
-    const path = `approval.${gate}`;
-    if (!isAllowedKey(path, policy.allowKeys)) {
-      warn("key-not-allowed", path, `Ignored "${path}": a repo may not set this key.`);
+    const leaf = `${path}.${gate}`;
+    if (!isAllowedKey(leaf, policy.allowKeys)) {
+      warn("key-not-allowed", leaf, `Ignored "${leaf}": a repo may not set this key.`);
       continue;
     }
     if (typeof value !== "boolean") {
-      warn("invalid-value", path, `Ignored "${path}": an approval gate must be true or false.`);
+      warn("invalid-value", leaf, `Ignored "${leaf}": an approval gate must be true or false.`);
       continue;
     }
-    // ADD-ONLY. A repo may demand more human oversight of runs against itself;
-    // it may never remove oversight the operator asked for. Clearing a gate the
-    // operator never set is a no-op, so every `false` is simply dropped — with a
-    // warning, so the repo learns why nothing happened.
-    if (value === false) {
-      const code = baseApproval[gate] === true ? "approval-downgrade" : "invalid-value";
-      warn(
-        code,
-        path,
-        `Ignored "${path}: false": the repo approval layer is add-only — a repo can raise an approval gate, never clear one.`,
-      );
+    out[gate] = value;
+  }
+  return out;
+}
+
+/**
+ * `autonomy:` — only its `gates` map is repo-settable (`autonomy.gates`), and
+ * only for the repo's AUTONOMOUS runs. Every other autonomy key (`repos`,
+ * `stages`, `budget`, a stage's `on_merge`) is SPEND on the operator's budget
+ * and stays operator-only: a repo that could add itself to `autonomy.repos`
+ * could spend the operator's money by committing a file. Gates are the
+ * exception because they change how much a human looks at a run, not whether
+ * one runs or what it costs.
+ */
+function sanitizeAutonomy(raw: unknown, policy: RepoConfigPolicy, warn: Warn): Record<string, unknown> | undefined {
+  if (!isPlainObject(raw)) {
+    warn("invalid-value", "autonomy", `Ignored "autonomy" in .lastlight/${REPO_CONFIG_FILE}: it must be a mapping.`);
+    return undefined;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const path = `autonomy.${key}`;
+    if (key !== "gates" || !(isAllowedKey(path, policy.allowKeys) || isAllowedPrefix(path, policy.allowKeys))) {
+      warn("key-not-allowed", path, `Ignored "${path}": a repo may not set this key.`);
       continue;
     }
-    out[gate] = true;
+    assignIfAny(out, "gates", sanitizeGateMap(value, path, policy, warn));
   }
   return out;
 }
@@ -838,7 +881,8 @@ function sanitizeApproval(
 // ---------------------------------------------------------------------------
 //
 // One rule governs all three: **a repo may only ever be MORE conservative than
-// the operator.** Structurally this is `sanitizeApproval` again — validate the
+// the operator.** (Approval gates were the original add-only case; they are not
+// any more — see `sanitizeGateMap`.) Validate the
 // leaf, compare it with the operator's effective value, and DROP anything that
 // loosens (with a `policy-downgrade` warning so the repo learns why nothing
 // happened). Dropping IS the clamp: the base already carries the operator's
@@ -1052,7 +1096,7 @@ function sanitizeDependencies(
         out.autoMergeMaxImpact = value;
         break;
       }
-      // Add-only `true`, exactly like an approval gate: a repo may demand that
+      // Add-only `true`: a repo may demand that
       // checks have settled before anything merges; it may not waive the
       // operator's requirement.
       case "requireSettledChecks": {
@@ -1619,6 +1663,7 @@ function shapeMerged(value: Record<string, unknown>): RepoMergedConfig {
       agentContext: stringList(disabled.agentContext),
     },
     approval: boolMap(value.approval),
+    autonomy: { gates: boolMap(isPlainObject(value.autonomy) ? value.autonomy.gates : undefined) },
     fix: shapeFix(value.fix),
     dependencies: shapeDependencies(value.dependencies),
     review: shapeReview(value.review),
@@ -1784,6 +1829,7 @@ function shapeSources(sources: Record<string, unknown>): RepoConfigSources {
       agentContext: pick("agentContext"),
     },
     approval: sourceMap(sources.approval),
+    autonomy: nestedSourceMap(sources.autonomy),
     fix: sourceMap(sources.fix),
     dependencies: sourceMap(sources.dependencies),
     // `review:` nests too, since `analysis:` — so its provenance is flattened to

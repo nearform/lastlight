@@ -1,0 +1,8 @@
+{
+  "scenario": "github-maintainer-gate",
+  "runs": [],
+  "github": [
+    "POST /repos/acme/widgets/issues/12/comments",
+    "POST /repos/acme/widgets/issues/12/comments"
+  ]
+}

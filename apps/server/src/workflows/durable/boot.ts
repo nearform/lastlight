@@ -50,6 +50,12 @@ export interface DurableResponder {
   /** `resumed`: a re-queued run was admitted at once (see `DurableBridge.decide`). */
   decide(approvalId: string, approved: boolean, responder: string, reason?: string): Promise<{ requeued: boolean; resumed?: boolean }>;
   reply(approvalId: string, text: string, responder: string): Promise<{ requeued: boolean }>;
+  /**
+   * Post `text` where the run posts its own messages (the issue, PR or Slack
+   * thread). For a decision that arrived with no reply channel of its own:
+   * the dashboard and the CLI.
+   */
+  announce(runId: string, text: string): Promise<void>;
 }
 
 export interface DurableBoot {
@@ -232,6 +238,10 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
       engine: DURABLE_ENGINE,
       decide: (id, approved, responder, reason) => bridge.decide(id, approved, responder, reason),
       reply: (id, text, responder) => bridge.reply(id, text, responder),
+      announce: async (runId, text) => {
+        const run = await db.runs.getRun(runId);
+        if (run) await bridge.post(run, text);
+      },
     },
     handles: (name) => !!runtime.definition(name),
     definition: (name) => runtime.definition(name),

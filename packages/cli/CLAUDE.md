@@ -242,7 +242,9 @@ an overlay/checkout; else the server home.
 
 ```bash
 lastlight fork                         # list forkable workflows + agent-context (marks forked)
-lastlight fork <workflow>              # workflow YAML + every prompt + skill its phases reference
+lastlight fork <workflow>              # every prompt + skill its phases reference; its YAML
+                                        # only into an evals workspace (a server runs no overlay
+                                        # workflow YAML: workflows are durable TS in the image)
 lastlight fork agent-context [file]    # all agent-context/*.md (soul/rules/security), or one file
 lastlight fork classifier              # the base intent-classifier prompts (classifier.md +
                                         # classify-adds-info.md) [--home dir] [--force]
@@ -271,8 +273,9 @@ Three rules the commands enforce and explain in their output:
 
 - **No workflow YAML.** A repo may retune a workflow's prompts and skills, never
   its definition (phases, permission profiles, approval gates) — `repo fork
-  <workflow>` copies the prompts + skills only. Use `lastlight fork <workflow>`
-  to change the definition in the *deployment overlay*.
+  <workflow>` copies the prompts + skills only. A deployment overlay can't
+  change a definition either, since the durable cut-over (overlay TypeScript
+  workflows are #435 Phase 6).
 - **agent-context is additive.** A repo file whose basename matches a built-in
   (`soul.md`, `rules.md`, …) is ignored at runtime, so `repo fork agent-context`
   warns to rename what it just copied.
@@ -285,8 +288,9 @@ Three rules the commands enforce and explain in their output:
 were factored out of `lastlight-core`'s `src/config/repo-config.ts` precisely so
 the CLI can validate offline without an edge to core). It checks against the
 *shipped default* bounds — `DEFAULT_REPO_CONFIG_ALLOW_KEYS` = `models`,
-`variants`, `crons`, `disabled.workflows`, `disabled.crons`, `approval`, `fix`,
-`dependencies`, `review` — since it can't know a deployment's narrowing; `repo
+`variants`, `crons`, `disabled.workflows`, `disabled.crons`, `approval`,
+`autonomy.gates`, `fix`, `dependencies`, `review`, `notifications`, `services`,
+`gate` — since it can't know a deployment's narrowing; `repo
 config show` is the authoritative
 per-server answer. It errors if there's no `.lastlight/` directory at all, and
 prints three blocks: the accepted files grouped by role (config / prompt / skill

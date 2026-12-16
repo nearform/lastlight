@@ -1,6 +1,6 @@
 {
   "name": "lastlight-core",
-  "version": "0.46.1",
+  "version": "0.48.0",
   "description": "GitHub repository maintenance agent — Agent SDK harness",
   "type": "module",
   "main": "dist/index.js",
@@ -119,7 +119,7 @@
     "@types/pg": "^8.23.1",
     "concurrently": "^10.1.0",
     "drizzle-kit": "^0.31.11",
-    "openworkflow-graph": "0.3.0",
+    "openworkflow-graph": "0.4.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

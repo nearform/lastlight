@@ -197,7 +197,7 @@ describe("POST /issues/:owner/:repo/:number/dispatch", () => {
       _autonomous: true,
       _triggerType: "api",
     });
-    // The stage's HITL gates travel with the dispatch, add-only.
+    // The stage's HITL gates travel with the dispatch (laid over the run's map, true or false).
     expect(context._autonomyGates).toMatchObject({ post_architect: true });
 
     const rows = await activityRows();

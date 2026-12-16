@@ -6,6 +6,7 @@ import { getWorkflowByIntent } from "../workflows/loader.js";
 import {
   getRoutes,
   getBotName,
+  getBotLogin,
   getHoldLabel,
   getReviewConfig,
   getAutonomyConfig,
@@ -43,7 +44,11 @@ function fallbackWorkflowForIntent(intent: string): string | undefined {
  */
 export type Route =
   | { action: "handler"; handler: string; context: Record<string, unknown> }
-  | { action: "reply"; message: string }
+  /**
+   * `once` makes the reply once-only on a GitHub thread: the dispatcher skips
+   * it when the bot already posted the reply with that key there (#534).
+   */
+  | { action: "reply"; message: string; once?: string }
   | { action: "ignore"; reason: string };
 
 /** Optional dependencies the router needs to short-circuit paused runs. */
@@ -92,9 +97,9 @@ export interface RouterDeps {
  *
  * A SET rather than one value, because both are legitimate: an operator's label
  * is the deployment-wide affordance and a repo's is that repo's own, and
- * honouring only one of them makes the other silently inert. The repo layer is
- * add-only everywhere else in this codebase, and this is the same shape — a
- * repo can name an ADDITIONAL label, never take the operator's away.
+ * honouring only one of them makes the other silently inert. Like the repo
+ * layer's one-way policy clamps, this is add-only — a repo can name an
+ * ADDITIONAL label, never take the operator's away.
  *
  * Never throws and never blocks the route: the repo layer is best-effort
  * everywhere it is read (`resolveRepoRunConfig` degrades to the operator config
@@ -536,7 +541,7 @@ export async function routeEvent(
       // Re-run button on our own `last-light/review` check arrives here too, and
       // that one is the documented affordance. Either way, a request naming
       // somebody else is not ours to answer.
-      const botLogin = `${getBotName()}[bot]`;
+      const botLogin = getBotLogin();
       if (envelope.requestedReviewer !== botLogin && envelope.requestedReviewer !== getBotName()) {
         return {
           action: "ignore",
@@ -723,14 +728,16 @@ export async function routeEvent(
       // @-mention path: approve/reject, retry, security-review, verify, qa-test,
       // demo and every classified route below all sit behind it, so a non-maintainer
       // mentioning the bot gets the canned reply and nothing dispatches. The
-      // reply goes out via the connector — no agent invocation needed.
+      // reply goes out via the connector — no agent invocation needed. Once per
+      // person per thread (#534): a repeat mention from them is silent.
       if (!MAINTAINER_ROLES.has(envelope.authorAssociation || "")) {
         return {
           action: "reply",
           message:
-            `Thanks for the report, @${envelope.sender}! ` +
-            `I only act on requests from repository maintainers — a maintainer ` +
-            `(owner / member / collaborator) needs to mention me to trigger a build.`,
+            `Thanks for the mention, @${envelope.sender}! I only act on requests from this ` +
+            `repository's maintainers (owners, members and collaborators), so one of them ` +
+            `needs to mention me for me to pick this up.`,
+          once: `maintainer-gate:${envelope.sender.toLowerCase()}`,
         };
       }
 

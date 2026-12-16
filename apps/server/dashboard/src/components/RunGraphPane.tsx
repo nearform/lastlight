@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import clsx from "clsx";
+import type { RunInstance } from "openworkflow-graph/live";
 import type { GraphNode, WorkflowGraph } from "openworkflow-graph/schema";
 import type {
   WorkflowApproval,
@@ -92,9 +93,14 @@ function DurableRunGraph({
     [execsByNode, gatesByNode, onPhaseClick],
   );
 
-  // Repeated steps (a fix loop's `reviewer_fix_N`, `site:<id>:N`) group on one
-  // node; the selected node's runs are offered here, newest last.
-  const runsOfSelected = selectedId ? (execsByNode.get(selectedId) ?? []) : [];
+  // A step that ran several times (fan-out lanes, loop iterations) draws a
+  // box per run; a box selects that run's own step name, so its transcript
+  // opens, rather than the node's latest.
+  const onRunClick = useCallback(
+    (_node: GraphNode, _id: string, instance: RunInstance) =>
+      onPhaseClick(instance.name),
+    [onPhaseClick],
+  );
 
   return (
     <div className="flex flex-col h-full min-h-0 border border-hairline rounded bg-base-100 overflow-hidden">
@@ -102,7 +108,9 @@ function DurableRunGraph({
         graph={graph}
         overlay={overlay}
         {...(selectedId ? { selectedId } : {})}
+        {...(selectedPhase ? { selectedRun: selectedPhase } : {})}
         onNodeClick={onNodeClick}
+        onRunClick={onRunClick}
         list={
           <PhaseRows
             run={run}
@@ -120,23 +128,6 @@ function DurableRunGraph({
           </span>
         }
       />
-      {runsOfSelected.length > 1 && (
-        <div className="shrink-0 flex flex-wrap items-center gap-1 px-2 py-1 border-t border-hairline text-2xs">
-          <span className="text-muted mr-1">{runsOfSelected.length} runs:</span>
-          {runsOfSelected.map((e) => (
-            <button
-              key={e.id}
-              className={clsx(
-                "badge badge-sm font-mono cursor-pointer",
-                e.phase === selectedPhase ? "badge-primary" : "badge-ghost",
-              )}
-              onClick={() => onPhaseClick(e.phase)}
-            >
-              {e.phase}
-            </button>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
