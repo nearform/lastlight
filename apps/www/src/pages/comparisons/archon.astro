@@ -4,10 +4,10 @@
 import ComparisonLayout from '../../layouts/ComparisonLayout.astro';
 
 const title = "Last Light vs. Archon: Harness Builder or Maintenance Service?";
-const description = "Archon and Last Light are both self-hosted, open-source YAML workflow engines with gates and multi-channel dispatch. Archon orchestrates your existing agent CLIs; Last Light ships its own runtime inside a hardened sandbox.";
+const description = "Archon and Last Light are both self-hosted, open-source workflow engines with gates and multi-channel dispatch. Archon orchestrates your existing agent CLIs; Last Light ships its own runtime inside a hardened sandbox.";
 
 const heading = 'Last Light vs. <span class="accent">Archon</span>';
-const subtitle = "Architecturally these two are twins. Both are self-hosted, open-source, YAML workflow engines with loops, gates and conditions, multi-channel dispatch, and per-workflow model choice. The differences are subtle, and worth spelling out properly.";
+const subtitle = "Architecturally these two are twins. Both are self-hosted, open-source workflow engines with loops, gates and conditions, multi-channel dispatch, and per-workflow model choice. The differences are subtle, and worth spelling out properly.";
 
 const rowsDuo = [
 	["What runs the agent", "Its own integrated runtime (agentic-pi / pi-ai)", "Your existing agent CLIs (Claude Code, Codex, and so on)"],
@@ -16,6 +16,7 @@ const rowsDuo = [
 	["Channels", "GitHub webhooks, Slack, cron, CLI, dashboard", "Terminal, Slack, Telegram, GitHub comments, web"],
 	["Parallelism", "Sequential per repo, gated", "Fan-out across worktrees"],
 	["Workflows shipped", "Triage, review, build, security, health, chat", "You build them"],
+	["Workflow format", "Durable TypeScript workflows that survive restarts; you override their prompts, skills and config", "YAML you write"],
 	["Agent-agnostic", "No: the runtime is part of the system", "Yes, that is the point"],
 	["Licence", "MIT, free", "Open source, free"],
 ];

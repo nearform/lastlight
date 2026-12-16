@@ -1,13 +1,11 @@
 /**
  * pr-review's `survey-units` on the durable engine (#435 slice 13b): the app
- * effect `pr-review:survey-units` (`services.ts` `reviewEffects`) runs the
- * YAML handler's own body (`surveyUnitsBody`) behind the executions
- * projection. Pinned here, with a fake model call and a real state db:
+ * effect `pr-review:survey-units` (`services.ts` `reviewEffects`) runs
+ * `surveyUnitsBody` behind the executions projection. Pinned here, with a fake
+ * model call and a real state db:
  *
- * - the reply cache is SHARED with the YAML engine: a survey the YAML handler
- *   answered is a cache hit for the durable effect (no model call), and the
- *   other way round, because both use the same keys under the same
- *   `cache/unit-survey/<owner>/<repo>/`;
+ * - the reply cache: a second survey of the same units is a cache hit (no
+ *   model call, no new key) under `cache/unit-survey/<owner>/<repo>/`;
  * - the phase writes one `executions` row (`pr-review:survey-units`, its
  *   model, session id and summed cost) and one phase entry;
  * - it succeeds on every path: no units.json degrades, it never fails.
@@ -17,10 +15,8 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { AgentWorkflowSchema } from "lastlight-workflow-engine";
-import type { DagNode, ExecutorConfig, GitSandboxAccess, TemplateContext } from "lastlight-workflow-engine";
-import { InMemoryStateStore, RecordingReporter, noopLiveness, noopObservability } from "lastlight-workflow-engine/test-support";
-import { makeSurveyUnitsHandler, unitCacheScope, type UnitModelCall } from "#src/workflows/handlers/survey-units.js";
+import type { ExecutorConfig } from "lastlight-workflow-engine";
+import { unitCacheScope, type UnitModelCall } from "#src/workflows/handlers/survey-units.js";
 import { reviewEffects } from "#src/workflows/durable/services.js";
 import { executionsProjection } from "#src/workflows/durable/projection.js";
 import { REVIEW_SURVEY_EFFECT, type ReviewSurveyArgs } from "#src/workflows/durable/lib/review-effects.js";
@@ -95,32 +91,6 @@ async function durableSurvey(call: UnitModelCall) {
   return { out, rows, run };
 }
 
-async function yamlSurvey(call: UnitModelCall) {
-  const phase = AgentWorkflowSchema.parse({
-    name: "pr-review",
-    phases: [{ name: "survey-units", type: "survey-units", prompt: "prompts/survey-unit.md", model: MODEL }],
-  }).phases[0]!;
-  const handler = makeSurveyUnitsHandler(
-    {
-      workflowName: "pr-review",
-      ctx: { owner: "acme", repo: "widgets", surveyUnitConcurrency: "4", timeouts: { agentSeconds: 600, commandSeconds: 300, untilBashSeconds: 30 } } as unknown as TemplateContext,
-      config,
-      taskId: "task-1",
-      triggerId: "acme/widgets#7",
-      githubAccess: { owner: "acme", repo: "widgets", profile: "review-write" } as GitSandboxAccess,
-      backend: "none",
-      assets: { loadPromptTemplate: () => SYSTEM, resolveSkillPaths: () => [] },
-      resolver: { modelFor: () => undefined, variantFor: () => undefined, renderPrompt: (p) => p, gateEnabled: () => false },
-      store: new InMemoryStateStore("run-yaml"),
-      workflowId: "run-yaml",
-      ledger: { liveness: noopLiveness, observability: noopObservability },
-      callUnit: call,
-    },
-    new RecordingReporter(),
-  );
-  return handler.execute(phase, { name: "survey-units", depends_on: [], status: "running" } as unknown as DagNode, {});
-}
-
 const cacheFiles = () => {
   const dir = join(root, "state", "blobs", "cache", "unit-survey", ...unitCacheScope("acme", "widgets").split("/"));
   return readdirSync(dir).sort();
@@ -142,29 +112,19 @@ describe("durable survey-units effect", () => {
     expect(run?.phaseHistory.map((p) => [p.phase, p.success])).toEqual([["survey-units", true]]);
   });
 
-  it("the YAML engine's survey warms the cache for the durable one (same keys): no model call on a hit", async () => {
+  it("a second survey of the same units is answered from the cache (same keys): no model call", async () => {
     writeUnits(["u-001", "u-002"]);
-    const yaml = fakeCall();
-    expect((await yamlSurvey(yaml.fn)).status).toBe("succeeded");
-    expect(yaml.calls).toHaveLength(2);
+    const first = fakeCall();
+    expect((await durableSurvey(first.fn)).out.success).toBe(true);
+    expect(first.calls).toHaveLength(2);
     const keys = cacheFiles();
-    const durable = fakeCall();
-    const { out, rows } = await durableSurvey(durable.fn);
-    expect(durable.calls).toEqual([]);
+    const again = fakeCall();
+    const { out, rows } = await durableSurvey(again.fn);
+    expect(again.calls).toEqual([]);
     expect(out.success).toBe(true);
     expect(rows[0]!.costUsd ?? 0).toBe(0);
-    // Nothing new was written: the durable survey looked up exactly the YAML's keys.
+    // Nothing new was written: the second survey looked up exactly the first one's keys.
     expect(cacheFiles()).toEqual(keys);
-  });
-
-  it("and the other way round", async () => {
-    writeUnits(["u-001"]);
-    const durable = fakeCall();
-    await durableSurvey(durable.fn);
-    expect(durable.calls).toEqual(["u-001"]);
-    const yaml = fakeCall();
-    expect((await yamlSurvey(yaml.fn)).status).toBe("succeeded");
-    expect(yaml.calls).toEqual([]);
   });
 
   it("degrades, never fails: no units.json is a succeeded phase with a loud summary and no call", async () => {

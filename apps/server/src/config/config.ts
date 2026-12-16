@@ -395,7 +395,7 @@ export interface LastLightConfig {
   /**
    * The build/test gate budget (issue #385) — see {@link GateConfig}. The
    * OPERATOR's block; a run's effective, repo-clamped value is composed by
-   * `effectiveGate` in `workflows/simple.ts`.
+   * `effectiveGate` (below), at dispatch.
    */
   gate: GateConfig;
   /** The sandbox's default wall-clock budgets (issue #385), from `sandbox:`. */
@@ -429,7 +429,7 @@ export interface LastLightConfig {
    */
   feedback: FeedbackConfig;
   /**
-   * The weekly Slack repo digest (`workflows/cron-digest.yaml`). Operator-only:
+   * The weekly Slack repo digest (`crons/repo-digest.yaml`). Operator-only:
    * a repo chooses WHERE its digest goes (`notifications.slack.channel`), never
    * how far back it looks or whether it spends a model call.
    */

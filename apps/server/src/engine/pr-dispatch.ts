@@ -9,13 +9,13 @@
  *   decision. The webhook dispatcher and the admin retry route call it
  *   directly, because each owns a reply to the human who asked.
  * - {@link preparePrDispatch}: everything `dispatchWorkflow` needs before it
- *   creates a run, for both the YAML and the durable engine (#435): the gate
+ *   creates a run: the gate
  *   (or the inherited snapshot the webhook route already gated), the
  *   snapshot's projection onto the run ({@link projectPrDispatch}), and the
  *   checkout the sandbox pre-clones ({@link resolvePrCheckout}).
  *
- * It replaces copies that lived in three places (the dispatcher, two
- * `startServer` closures and the YAML branch of `dispatchWorkflow`), and is
+ * It replaces copies that lived in three places (the dispatcher and two
+ * `startServer` closures), and is
  * the PR-side twin of `./build-gate.ts`.
  */
 
@@ -81,8 +81,8 @@ export interface PrDispatchDeps {
  * `PrState.readErrors`), so a GitHub outage can slow us down but can never drop
  * a genuine event.
  *
- * `prScoped` defaults to the YAML's `pr_scoped` set; a durable port passes its
- * own `policy.prScoped` as well. `intervention` is a retry ask, handed to the
+ * `prScoped` defaults to `prScopedWorkflows()` (each definition's
+ * `policy.prScoped`, through the catalog); a caller may pass it explicitly. `intervention` is a retry ask, handed to the
  * RESOLVER because `sameProblem` reads it (03-retry-intervention.md).
  */
 export async function resolveDispatchPrState(
@@ -329,8 +329,8 @@ export interface PrDispatchRequest {
   owner: string;
   repo: string;
   /**
-   * The workflow's PR facts: the YAML's `pr_scoped` / `pr_fix_shaped` /
-   * `prepopulate_pr_head_ref`, or a durable port's `policy`.
+   * The workflow's PR facts, from its definition's `policy`
+   * (`prScoped` / `prFixShaped` / `prepopulatePrHeadRef`).
    */
   policy: { prScoped: boolean; prFixShaped: boolean; prepopulatePrHeadRef: boolean };
 }
@@ -363,9 +363,8 @@ export type PrDispatch =
     };
 
 /**
- * Gate, project and place one dispatch. Both engines' branches of
- * `dispatchWorkflow` call this, so a durable run crosses exactly the gate a
- * YAML run does.
+ * Gate, project and place one dispatch. `dispatchWorkflow` calls this, so
+ * every run crosses the same gate the webhook dispatcher applies.
  */
 export async function preparePrDispatch(req: PrDispatchRequest, deps: PrDispatchDeps): Promise<PrDispatch> {
   const gated = await gatePrDispatch(req, deps);

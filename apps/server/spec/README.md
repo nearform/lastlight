@@ -29,8 +29,8 @@ reference once you know the shape.
 | 03 | `03-integrations.md` | Event sources: GitHub App, Slack, CLI, cron, dashboard |
 | 04 | `04-event-model.md` | `EventEnvelope` schema + normalization contract |
 | 05 | `05-router.md` | Deterministic routing + LLM build-intent classifier |
-| 06 | `06-workflow-engine.md` | YAML schema, runner, DAG, loops, approval gates, resume |
-| 07 | `07-phases-and-prompts.md` | Phase types, template engine, prompt catalogue |
+| 06 | `06-workflow-engine.md` | Durable TS workflows: `defineWorkflow`, the kernel, step naming + lint, replay, parking, approvals, versioning, run state, OpenWorkflow adapter, catalog, admission |
+| 07 | `07-phases-and-prompts.md` | Step kinds, template engine, run vars, prompt catalogue |
 | 08 | `08-skills.md` | `SKILL.md` format and the `agent-context/` persona layer |
 | 09 | `09-sandbox.md` | Where work happens: agentic-pi runtime, gondolin/docker backends, egress firewall, GitHub MCP tools, web search, LLM provider routing, GitHub App token downscoping |
 | 10 | `10-state.md` | State tables (SQLite by default, Postgres/Neon on opt-in) + JSONL event log + the split rule |

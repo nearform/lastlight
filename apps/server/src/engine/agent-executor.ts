@@ -295,9 +295,9 @@ async function prepareRun(
   if (endpointOverrides) ghEnv[PROVIDER_OVERRIDES_ENV] = JSON.stringify(endpointOverrides);
   const credentialsFor = (model: string) => resolveModelCredentials(model, backend, stateDir);
 
-  // Web-search provider keys. Forwarded only when the workflow opted into
-  // web search (scoped to explore today; see webSearchEnabledForWorkflow
-  // in workflows/runner.ts). agentic-pi auto-detects the provider from
+  // Web-search provider keys. Forwarded only when the step opted into
+  // web search (`webSearch: true` on a durable agent step or session —
+  // `explore` and `answer` today). agentic-pi auto-detects the provider from
   // whichever key is present (Tavily > Exa > Brave by default).
   if (config.webSearch) {
     registerSecretsFromEnv(process.env, WEB_SEARCH_KEYS);
@@ -505,7 +505,7 @@ export async function executeAgent(
     timeoutSeconds?: number;
     /** Test seam — substitute a FakeSandbox. Defaults to the real factory. */
     sandboxFactory?: SandboxFactory;
-    /** Stops the turn early (#435; `SandboxRunContext.signal`). Never set by the YAML engine. */
+    /** Stops the turn early (#435; `SandboxRunContext.signal`). */
     signal?: AbortSignal;
     /** Rebuild hook (#435): runs once the workspace is provisioned, before the turn. */
     afterProvision?: AfterProvision;
@@ -651,7 +651,7 @@ export async function executeCommand(
     writeSession?: boolean;
     /** Test seam — substitute a FakeSandbox. Defaults to the real factory. */
     sandboxFactory?: SandboxFactory;
-    /** Kills the command early (#435; `SandboxRunContext.signal`). Never set by the YAML engine. */
+    /** Kills the command early (#435; `SandboxRunContext.signal`). */
     signal?: AbortSignal;
     /** Rebuild hook (#435): runs once the workspace is provisioned, before the turn. */
     afterProvision?: AfterProvision;

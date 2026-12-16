@@ -50,7 +50,7 @@ import type {
   ClosedIssueDetail,
 } from "../engine/github/github.js";
 import type { DigestConfig } from "../config/config.js";
-import { resolveRepoRunConfig } from "../workflows/simple.js";
+import { resolveRepoRunConfig } from "../workflows/repo-run-config.js";
 import { resolveRepoChannel, type ChannelRoutingConfig } from "../notify/repo-channel.js";
 import {
   renderDigest,

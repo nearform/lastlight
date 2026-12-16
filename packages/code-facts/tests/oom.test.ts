@@ -16,7 +16,7 @@
  * if the envelope were always written, and the workflow phase would drop the
  * shell-level catch that is the ACTUAL guarantee
  * (`lastlight-facts all … || <write a fallback envelope>`). Without that catch a
- * dead process fails the run, the run records nothing, and `cron-review.yaml`
+ * dead process fails the run, the run records nothing, and `crons/check-prs-awaiting-review.yaml`
  * re-dispatches it every thirty minutes forever — the 1260-execution /
  * $1.30-an-hour shape.
  *

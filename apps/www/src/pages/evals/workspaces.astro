@@ -7,7 +7,7 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 >
 	<p>
 		Running the shipped samples is a good smoke test. To eval <em>your</em>
-		deployment — your forked workflows, your prompts, your dataset cases — scaffold
+		deployment — your forked prompts and skills, your dataset cases — scaffold
 		a workspace with <code>init</code>, then layer an
 		<a href="/docs/configuration"><strong>overlay</strong></a> over the built-ins.
 		(New to overlays? The <a href="/docs/configuration">Configuration docs</a>
@@ -82,17 +82,21 @@ cd my-evals &amp;&amp; lastlight-evals run --overlay .</code></pre>
 	<h2>Fork the default workflows</h2>
 
 	<p>
-		An overlay's <code>workflows/</code>, <code>skills/</code>, and
-		<code>agent-context/</code> <strong>shadow the core built-ins by logical
-		name</strong> — the same deployment-overlay mechanism production uses. To
-		customize a workflow, <em>fork</em> it into your overlay with the
+		An overlay's <code>workflows/prompts/</code>, <code>workflows/scripts/</code>,
+		<code>skills/</code>, and <code>agent-context/</code> <strong>shadow the
+		core built-ins by logical name</strong> — the same deployment-overlay
+		mechanism production uses. The workflows themselves are TypeScript in the
+		<code>lastlight</code> package and every case runs them on the durable
+		engine, so an overlay changes what a workflow's agents are told, not its
+		steps. To customize a workflow, <em>fork</em> its prompts and skills into
+		your overlay with the
 		<code>lastlight</code> CLI. This works from an evals workspace with no core
 		checkout, because the defaults it forks from ship inside the
 		<code>lastlight</code> package:
 	</p>
 
 	<pre><code>lastlight fork                       # list forkable workflows + agent-context (marks what's already forked)
-lastlight fork &lt;workflow&gt;            # copy a workflow YAML + every prompt &amp; skill its phases reference
+lastlight fork &lt;workflow&gt;            # copy every prompt &amp; skill a workflow uses (never the workflow)
 lastlight fork agent-context         # copy soul.md / rules.md / security.md (the persona)
 lastlight fork agent-context soul.md # just one persona file
 #   --force to overwrite an existing copy; --home &lt;dir&gt; to target a specific working dir</code></pre>

@@ -25,7 +25,7 @@
  *
  * Without a checklist (the definition declares none, or the subject has no
  * surface that can show one) every message is a plain post and an empty one
- * is dropped: the YAML engine's legacy per-phase comments.
+ * is dropped: one comment per message.
  *
  * The lifecycle, from the bridge (`boot.ts` wires it):
  * - `start`: the run's first admission seeds the surface (a re-dispatch after a

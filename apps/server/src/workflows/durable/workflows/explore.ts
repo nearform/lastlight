@@ -1,11 +1,10 @@
 /**
  * `explore` on the durable engine (#435 Phase 2).
  *
- * The YAML (`workflows/explore.yaml`) has five phases:
- * - `phase_0`, `type: context`: a dashboard marker, no step, no checklist row.
+ * Four phases:
  * - `read_context`: clones the repo and writes `explore-context.md`
  *   (`prompts/explore-read.md`); its output is `{{baseline}}`.
- * - `socratic`: a reply-gated `generic_loop` (`prompts/explore-ask.md`), up to
+ * - `socratic`: a reply-gated `iterate` loop (`prompts/explore-ask.md`), up to
  *   8 rounds until a round's output contains `READY`. Between rounds the
  *   round's question and the gate message go out as a note beside the
  *   checklist, the step shows `awaiting`, and the run parks until a human
@@ -14,31 +13,29 @@
  *   A soft failure is retried once, then ends the loop as if complete.
  * - `synthesize`: the spec (`prompts/explore-synthesize.md`), `{{spec}}`.
  * - `publish`: posts it (`prompts/explore-publish.md`); its output is the
- *   step's done note, and `set_phase: complete` the ledger's terminal marker.
+ *   step's done note, and the ledger's terminal marker is `complete`.
  *
- * The Q&A. The YAML engine keeps it in `scratch.socratic.qa`, appended by the
- * dispatcher on each reply as `{ question, answer, sender, at }` (the question
- * is the round's whole output), and both prompts read `{{scratch.socratic.qa}}`
- * (rendered as JSON). Here it is the loop's typed `exchanges`, passed to each
- * round and to `synthesize` as the var `scratch: { socratic: { qa } }`, so the
- * prompts render it byte for byte the same; absent until the first reply, as
- * on the YAML path. `sender` and `at` come from the reply's decision.
+ * The Q&A is the loop's typed `exchanges` (`{ question, answer, sender, at }`,
+ * the question being the round's whole output), passed to each round and to
+ * `synthesize` as the var `scratch: { socratic: { qa } }`, which both prompts
+ * render as `{{scratch.socratic.qa}}` (JSON); absent until the first reply.
+ * `sender` and `at` come from the reply's decision.
  *
- * Mirrored quirks of the YAML loop: it gates after round 8 too (its gate has
- * no last-round check), so that answer reaches `synthesize`; running out of
+ * Loop quirks kept from the deleted YAML: it gates after round 8 too (no
+ * last-round check), so that answer reaches `synthesize`; running out of
  * rounds marks `socratic` failed but the run continues to `synthesize`.
  *
- * Deviation: `{{baseline}}` is kept for every round and for `synthesize`. A
- * YAML run loses it at the first reply (a resumed run's dedup-skipped
- * `read_context` re-exposes no output: the documented `phaseOutputs` caveat).
+ * `{{baseline}}` is kept for every round and for `synthesize`.
  *
- * The YAML says a Slack run publishes to `EXPLORE_DEFAULT_REPO`: the prompt
- * tells the agent to read that from its own environment, and neither engine
- * injects it, so nothing here reads config for it.
+ * A Slack run publishes to `explore.defaultRepo` (env `EXPLORE_DEFAULT_REPO`),
+ * frozen into the options at dispatch (`configLayer`) and rendered into the
+ * publish prompt as `{{defaultRepo}}`, so it reaches the agent on every
+ * sandbox backend (it used to be read from the agent's own environment, which
+ * only `--sandbox none` inherited).
  *
- * Models follow `resolveModelVariant`: each phase's `{{models.<key>}}`
- * template, else `models.<phase name>`, else the default; the YAML declares no
- * `variant:`, so variants are `variants.<phase name>`, else the default.
+ * Models (`modelFor`): each phase's `models.<key>`, else `models.<phase
+ * name>`, else the default; variants are `variants.<phase name>`, else the
+ * default.
  */
 
 import { z } from "zod";
@@ -62,13 +59,15 @@ export const options = z.object({
   /** `publish`'s model. */
   publishModel: z.string().default(""),
   publishVariant: z.string().default(""),
+  /** `explore.defaultRepo`: where a Slack run files its spec (`owner/name`); empty = unset. */
+  defaultRepo: z.string().default(""),
 });
 
 export type ExploreOptions = z.output<typeof options>;
 
 export function configLayer(cfg: DurableConfigView): Partial<ExploreOptions> {
-  // Each call names the YAML phase's template key and phase name: the YAML
-  // engine's fallback chain (`modelFor` / `variantFor`, config-view.ts).
+  // Each call names the step's model key and step name: the fallback chain
+  // in `modelFor` / `variantFor` (config-view.ts).
   return {
     model: modelFor(cfg, "explore", "read_context"),
     variant: variantFor(cfg, undefined, "read_context"),
@@ -78,13 +77,14 @@ export function configLayer(cfg: DurableConfigView): Partial<ExploreOptions> {
     synthVariant: variantFor(cfg, undefined, "synthesize"),
     publishModel: modelFor(cfg, "executor", "publish"),
     publishVariant: variantFor(cfg, undefined, "publish"),
+    defaultRepo: cfg.exploreDefaultRepo ?? "",
   };
 }
 
 /** The `socratic` loop's YAML `max_iterations`. */
 export const MAX_ROUNDS = 8;
 
-/** The `read_context` phase's YAML `messages`. */
+/** The `read_context` phase's messages. */
 export const READ_MESSAGES: PhaseMessages = {
   onStart: "Cloning `{{owner}}/{{repo}}` and reading the codebase...",
   onSuccess:
@@ -97,10 +97,10 @@ export const GATE_MESSAGE =
   "{{/if}}_Just reply to this thread with your answers — no need to @mention me. I'll keep going until we have enough to write this up._\n" +
   "_Say `we're done` at any point to jump straight to the spec draft._\n";
 
-/** The `synthesize` phase's YAML `messages`. */
+/** The `synthesize` phase's messages. */
 export const SYNTH_MESSAGES: PhaseMessages = { onStart: "Writing up the spec from our conversation..." };
 
-/** The `publish` phase's YAML `messages` (`on_success` is `{{publishResult}}`, posted as a var). */
+/** The `publish` phase's messages (`on_success` is `{{publishResult}}`, posted as a var). */
 export const PUBLISH_MESSAGES: PhaseMessages = {
   onStart: "Publishing the spec...",
   onSuccess: "{{publishResult}}",
@@ -215,7 +215,7 @@ export async function run(ctx: WorkflowContext<ExploreOptions>, opts: ExploreOpt
         model: opts.publishModel || undefined,
         variant: opts.publishVariant || undefined,
         access: "issues-write",
-        vars: { baseline, spec: synth.output },
+        vars: { baseline, spec: synth.output, defaultRepo: opts.defaultRepo },
       }),
     // `on_success: "{{publishResult}}"`: the output as a var, never the template.
     { vars: (r) => ({ publishResult: r.output }) },
@@ -229,10 +229,10 @@ export const definition = defineWorkflow({
   name: "explore",
   version: "1",
   description:
-    "Socratic idea-shaping loop: read the issue or thread, ask clarifying questions in a reply-gated loop until the shape is clear, then synthesize a spec and publish it — as a comment for GitHub runs, or as a new issue in EXPLORE_DEFAULT_REPO for Slack runs.",
+    "Socratic idea-shaping loop: read the issue or thread, ask clarifying questions in a reply-gated loop until the shape is clear, then synthesize a spec and publish it — as a comment for GitHub runs, or as a new issue in the configured explore.defaultRepo for Slack runs.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run", enrichIssueThread: true },
-  // The YAML's phase labels, context phases dropped (`stepsFromPhases`).
+  // The retired YAML's phase labels, its context phases dropped.
   checklist: {
     steps: [
       { key: "read_context", label: "Read existing context" },
@@ -241,7 +241,7 @@ export const definition = defineWorkflow({
       { key: "publish", label: "Publish spec" },
     ],
   },
-  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "explore",
     description:

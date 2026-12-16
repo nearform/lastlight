@@ -1,8 +1,7 @@
 /**
  * `build` on the durable engine (#435 Phase 2): Architect → Executor →
- * Reviewer, from `workflows/build.yaml`.
+ * Reviewer.
  *
- * - `phase_0`, `type: context`: a dashboard marker, no step, no checklist row.
  * - `guardrails` (`prompts/guardrails.md`): install, typecheck, lint, and the
  *   repo's full test command written to `.git/lastlight-gate.sh`. A `BLOCKED`
  *   in its output ends the run (the step `blocked`, its execution row marked
@@ -10,8 +9,7 @@
  *   issue is a bootstrap task (label `lastlight:bootstrap`, or a title
  *   starting `guardrails:` / `[guardrails]`): then the bypass message is posted
  *   beside the checklist and the run continues.
- * - `guardrails_gate`: the YAML's `type: bash` command as the script file
- *   `build/guardrails-gate.sh` ({@link gateScript}: `ISSUE_DIR`,
+ * - `guardrails_gate`: the script file `build/guardrails-gate.sh` ({@link gateScript}: `ISSUE_DIR`,
  *   `GATE_TIMEOUT_SECONDS`), run once under `gate.timeoutSeconds`; the same
  *   BLOCKED rule over its stdout (READY continues).
  * - `architect` (`prompts/architect.md`), then the `post_architect` approval
@@ -20,7 +18,7 @@
  * - `reviewer`: `reviewLoop` (`prompts/reviewer.md`, re-review
  *   `prompts/re-reviewer.md`, fix `prompts/fix.md`, up to 2 fix cycles, the
  *   `post_reviewer` gate before each fix when on). Its result is the prompt
- *   var `{{review.approved}}` / `{{review.cycles}}` (the YAML `output_var`).
+ *   var `{{review.approved}}` / `{{review.cycles}}`.
  * - `pr` (`prompts/pr.md`): `{{autonomyMerge.auto}}` decides whether it asks
  *   for auto-merge; `set_phase: complete` is the outcome's `terminalPhase`,
  *   and a `#N` in its output the run's PR (the checklist's PR link).
@@ -87,8 +85,8 @@ export const options = z.object({
 export type BuildOptions = z.output<typeof options>;
 
 export function configLayer(cfg: DurableConfigView): Partial<BuildOptions> {
-  // Each call names the YAML phase's template key and phase name: the YAML
-  // engine's fallback chain (`modelFor` / `variantFor`, config-view.ts).
+  // Each call names the step's model key and step name: the fallback chain
+  // in `modelFor` / `variantFor` (config-view.ts).
   return {
     guardrailsModel: modelFor(cfg, "guardrails", "guardrails"),
     guardrailsVariant: variantFor(cfg, "guardrails", "guardrails"),
@@ -233,17 +231,19 @@ async function skipFrom(ctx: WorkflowContext<unknown>, from: Later): Promise<voi
 }
 
 /**
- * A guardrails phase: {@link phase}'s notes with the YAML `contains_BLOCKED`
- * rule between the turn and the success note. A BLOCKED output stops the run
- * (the step `blocked`, its row failed with the rule's message, which wins
- * over `messages.on_blocked` in the YAML engine: `rule.message || on_blocked`)
- * unless this is a bootstrap task, which posts the bypass note and goes on.
+ * A guardrails phase: {@link phase}'s notes with the `BLOCKED` rule between
+ * the turn and the success note. A BLOCKED output stops the run (the step
+ * `blocked` and its row failed with the rule's one-line message, then the
+ * phase's `onBlocked` text as a note beside the checklist, which names the
+ * guardrails report) unless this is a bootstrap task, which posts the bypass
+ * note and goes on. (The YAML engine let the rule's message shadow
+ * `on_blocked`, so that text was never shown.)
  * Returns the run's outcome when it stops here. Pass `key` as a literal.
  */
 async function guardedPhase(
   ctx: WorkflowContext<unknown>,
   key: "guardrails" | "guardrails_gate",
-  messages: PhaseMessages,
+  messages: PhaseMessages & { onBlocked: string },
   rule: BlockedRule,
   bootstrap: boolean,
   turn: () => Promise<PhaseTurn>,
@@ -257,6 +257,9 @@ async function guardedPhase(
   if (saysBlocked(result.output)) {
     if (!bootstrap) {
       await ctx.notify(`${key}:blocked`, rule.message, undefined, { step: key, status: "blocked", ledger: "failed" });
+      // The step row shows only the rule's one line; the note beside the
+      // checklist says what blocked and where the guardrails report is.
+      await ctx.notify(`${key}:blocked-note`, messages.onBlocked);
       return { success: false, summary: rule.message };
     }
     await ctx.notify(`${key}:bypass`, rule.bypassMessage);
@@ -316,10 +319,10 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
       vars: { gateKey: "post_architect" },
       step: "architect",
     });
-    // A rejection fails the run where it stands (the YAML `resolveGateAndFail`).
+    // A rejection fails the run where it stands.
     if (!decision.approved) return { success: false, summary: `Rejected: ${decision.reason || "no reason given"}` };
-    // Resumed past the gate, the YAML engine marks the step done with its
-    // `on_skipped_done` (none), never `on_success`.
+    // Resumed past the gate, the step is marked done with no message, never
+    // `on_success`'s.
     await phaseNote(ctx, "architect", "success", {}, undefined, "phase");
   } else {
     await phaseNote(ctx, "architect", "success", ARCHITECT_MESSAGES, undefined, "phase");
@@ -401,7 +404,7 @@ export const definition = defineWorkflow({
     prepopulateSynthBranch: true,
     enrichIssueThread: true,
   },
-  // The YAML's phase labels, the context phase dropped (`stepsFromPhases`).
+  // The retired YAML's phase labels, its context phase dropped.
   checklist: {
     steps: [
       { key: "guardrails", label: "Guardrails · setup" },
@@ -412,7 +415,7 @@ export const definition = defineWorkflow({
       { key: "pr", label: "PR" },
     ],
   },
-  // Verbatim from the YAML: the router still reads the YAML copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "build",
     description:

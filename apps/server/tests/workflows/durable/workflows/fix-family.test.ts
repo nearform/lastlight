@@ -17,11 +17,8 @@ import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import type { Json, TurnHook, WorkflowDefinition } from "lastlight-workflow-engine/durable";
-import { getWorkflow } from "#src/workflows/loader.js";
-import { escalateFixModel, FLAKY_SKIP_IF_EXPRESSION, isFlakyPromoted, promoteFlakyDiagnosis } from "#src/workflows/simple.js";
 import { defaultFixConfig, resetRuntimeConfigForTests } from "#src/config/config.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
 import { PR_NOTES_FILE_NAME } from "#src/engine/pr-notes.js";
 import { VERIFY_SCRIPT_NAME } from "#src/engine/fix-scratch.js";
@@ -32,7 +29,6 @@ import {
   FIX_SKIP_CLASSES,
   PR_HARVEST_HOOK,
   PUSH_GATE_SCRIPT,
-  UNTIL_PUSHED,
   fixOptions,
 } from "#src/workflows/durable/lib/fix-loop.js";
 import * as prFix from "#src/workflows/durable/workflows/pr-fix.js";
@@ -321,68 +317,6 @@ describe("fix family: config, dispatch-time policy and parity", () => {
     }
   });
 
-  it("the model escalation and the flaky promotion are the YAML run's own policy, resolved at dispatch", () => {
-    const fix = { ...defaultFixConfig(), escalateModelAfterAttempt: 1, maxFlakyDeferrals: 2 };
-    const models = { default: "m/d", "pr-fix": "m/base", "pr-fix-retry": "m/strong" };
-    // Attempt 1 (empty journal): the base model. Attempt 2: escalated.
-    expect(prFix.configLayer({ models: escalateFixModel("pr-fix", models, 0, fix, true)!, variants: {} }).fixModel).toBe("m/base");
-    expect(prFix.configLayer({ models: escalateFixModel("pr-fix", models, 1, fix, true)!, variants: {} }).fixModel).toBe("m/strong");
-    // Not fix-shaped: untouched.
-    expect(escalateFixModel("pr-review", models, 5, fix, false)).toBe(models);
-    // The promotion: the same predicate the YAML run's `skip_if` edit uses.
-    for (const deferrals of [0, 1, 2, 3]) {
-      const promoted = isFlakyPromoted(deferrals, fix);
-      expect(promoted).toBe(deferrals >= 2);
-      const yamlRows = promoteFlakyDiagnosis(getWorkflow("pr-fix"), deferrals, fix).phases.find((p) => p.name === "fix")!.skip_if;
-      expect(([] as string[]).concat(yamlRows ?? []).includes(FLAKY_SKIP_IF_EXPRESSION)).toBe(!promoted);
-      expect(prFix.configLayer({ models: { default: "" }, variants: {}, flakyPromoted: promoted }).skipFlaky).toBe(!promoted);
-    }
-  });
-
-  for (const [name, port] of PORTS) {
-    it(`matches workflows/${name}.yaml: phases, prompts, models, markers, skip_if, loop, messages, checklist, policy, routing`, () => {
-      const yaml = getWorkflow(name);
-      expect(yaml.phases.map((p) => p.name)).toEqual(["diagnose", "fix"]);
-      expect(yaml.phases.some((p) => p.depends_on?.length || (p.type && p.type !== "agent"))).toBe(false);
-      // dependabot-ci-fix's fix runs after a SKIPPED diagnose (a merge-blocked PR), never after a failed one.
-      expect(yaml.phases.map((p) => p.trigger_rule)).toEqual([undefined, name === "dependabot-ci-fix" ? "none_failed" : undefined]);
-      expect(yaml.status_checklist).toBe(true);
-      const [diagnose, fix] = yaml.phases;
-      // diagnose
-      expect([diagnose!.prompt, diagnose!.skill, diagnose!.output_var]).toEqual(["prompts/diagnose-ci.md", "fixing", "diagnosis"]);
-      expect(diagnose!.on_output).toEqual({ requires_marker: DIAGNOSE_MARKER });
-      expect(diagnose!.timeout_seconds).toBeUndefined();
-      expect(Object.keys(diagnose!.messages ?? {}).sort()).toEqual(["on_failure", "on_start"]);
-      expect(diagnose!.skip_if).toEqual(name === "dependabot-ci-fix" ? ciFix.MERGE_BLOCKED_REASONS.map((r) => `reason == '${r}'`) : undefined);
-      // fix
-      expect([fix!.prompt, fix!.skills]).toEqual([`prompts/${name}.md`, ["fixing", "building"]]);
-      expect(fix!.skip_if).toEqual(FIX_SKIP_CLASSES.map((c) => `scratch.fixMarkers.diagnosis.class == '${c}'`));
-      expect(fix!.skip_if).toContain(FLAKY_SKIP_IF_EXPRESSION);
-      expect(fix!.timeout_seconds).toEqual({ from: "gate.timeoutSeconds" });
-      expect(fix!.on_output).toEqual({ requires_marker: FIX_MARKER });
-      expect(fix!.generic_loop).toEqual({
-        max_iterations: { from: "fix.localIterations", default: expect.any(Number) },
-        until: `output.contains('${UNTIL_PUSHED}')`,
-        // The YAML keeps its inline gate; the port runs `fix/push-gate.sh` (scripts.test.ts).
-        until_bash: expect.stringContaining("bash .git/lastlight-verify.sh"),
-        fresh_context: false,
-        interactive: false,
-      });
-      expect(Object.keys(fix!.messages ?? {}).sort()).toEqual(["on_failure", "on_skipped_done", "on_start", "on_success"]);
-      expect(yaml.final_message).toBeUndefined();
-      expectYamlParity(name, {
-        definition: port.definition,
-        configLayer: port.configLayer,
-        models: [
-          { phase: "diagnose", model: "diagnoseModel", variant: "diagnoseVariant" },
-          { phase: "fix", model: "fixModel", variant: "fixVariant" },
-        ],
-        messages: { diagnose: port.DIAGNOSE_MESSAGES, fix: port.FIX_MESSAGES },
-        loops: { fix: fixOptions.parse({}).maxIterations },
-      });
-      expect(port.definition.description).toBe(yaml.description);
-    });
-  }
 });
 
 describe("the `pr-harvest` turn hook: core's harvest, as the YAML `onPhaseEnd` writes it", () => {

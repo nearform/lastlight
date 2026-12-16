@@ -25,9 +25,8 @@
  *   resolved `site-review` plan (the dashboard's pending chips), written
  *   before any branch runs.
  *
- * Core wires them (`services.ts`) onto the YAML engine's own
- * `post-review` code (`handlers/post-review.ts`, `reviewPoster`), so both
- * engines post the same review.
+ * Core wires them (`services.ts`) onto the `post-review` code in
+ * `handlers/post-review.ts` (`reviewPoster`).
  */
 import type { PostReviewPolicy, ReviewPlan, ReviewPostPlan, ReviewPublishResult } from "../../handlers/post-review.js";
 

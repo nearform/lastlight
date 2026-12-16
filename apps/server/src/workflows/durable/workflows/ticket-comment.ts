@@ -1,11 +1,9 @@
 /**
  * `ticket-comment` on the durable engine (#435 Phase 2, #501 plan §10a).
  *
- * The YAML (`workflows/ticket-comment.yaml`) is `issue-comment` with a Jira
- * ticket as its subject: one agent phase, `respond`, on the `issue-comment`
- * skill, whose final message IS the reply (`output_var: commentReply`), posted
- * by the harness (`messages.on_success: "{{commentReply}}"`), or one short note
- * when the run fails. The message goes through `ctx.notify`, which core
+ * `issue-comment` with a Jira ticket as its subject: one agent step,
+ * `respond`, on the `issue-comment` skill, whose final message IS the reply,
+ * posted by the harness, or one short note when the run fails. The message goes through `ctx.notify`, which core
  * delivers through `transportFor`: the row's `jira` handle and `jira:` trigger
  * id put it on the ticket, in the mention's thread.
  *
@@ -33,7 +31,7 @@ export const options = z.object({
 export type TicketCommentOptions = z.output<typeof options>;
 
 /**
- * `model: "{{models.comment}}"`, falling back to the phase's own key
+ * `models.comment`, falling back (`modelFor`) to the step's own key
  * (`models.respond || models.default`); no `variant:`, so
  * `variants.respond || variants.default`.
  */
@@ -44,7 +42,7 @@ export function configLayer(cfg: DurableConfigView): Partial<TicketCommentOption
   };
 }
 
-/** The YAML's `messages.on_failure`. */
+/** The note posted when the run fails. */
 export const FAILURE_NOTE = "I couldn't put together a reply — see the logs for details.";
 
 export async function run(ctx: WorkflowContext<TicketCommentOptions>, opts: TicketCommentOptions = ctx.options): Promise<WorkflowOutcome> {

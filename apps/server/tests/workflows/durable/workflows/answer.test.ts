@@ -8,10 +8,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { getWorkflow } from "#src/workflows/loader.js";
-import { configLayer, definition, FAILURE_NOTE, START_NOTE } from "#src/workflows/durable/workflows/answer.js";
+import { definition, FAILURE_NOTE, START_NOTE } from "#src/workflows/durable/workflows/answer.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 
 const ANSWER = "Last Light routes by code, Eve by an LLM. Sources: [docs](https://example.com).";
 const issueVars = {
@@ -99,30 +97,5 @@ describe("answer port: run", () => {
       if (t.state().status === "parked") await t.admit("answer:usage-limit:1");
       expect(matchSteps(graph.workflows[0]!, t.executed().map(graphStepName)).unmatched).toEqual([]);
     }
-  });
-});
-
-describe("answer port: config and parity", () => {
-  it("matches workflows/answer.yaml: routing, policy, messages and the model chain", () => {
-    expectYamlParity("answer", {
-      definition,
-      configLayer,
-      models: [{ phase: "answer", model: "model", variant: "variant" }],
-      messages: { answer: { onStart: START_NOTE, onSuccess: "{{answerResult}}", onFailure: FAILURE_NOTE } },
-    });
-  });
-
-  it("matches workflows/answer.yaml: a context marker, then the answer phase", () => {
-    const yaml = getWorkflow("answer");
-    expect(yaml.phases.map((p) => [p.name, p.type ?? "agent"])).toEqual([
-      ["phase_0", "context"],
-      ["answer", "agent"],
-    ]);
-    const phase = yaml.phases[1];
-    expect(phase.prompt).toBe("prompts/answer.md");
-    expect(phase.skills ?? [phase.skill]).toEqual(["issue-answer"]);
-    expect(phase.web_search).toBe(true);
-    expect(phase.unrestricted_egress).toBe(true);
-    expect(phase.output_var).toBe("answerResult");
   });
 });

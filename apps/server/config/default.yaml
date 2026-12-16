@@ -427,6 +427,10 @@ bootstrap:
 hold:
   label: lastlight-ignore
 
+# Where a Slack-started `explore` files its spec (`owner/name`). Frozen into the
+# run's options at dispatch and rendered into the publish prompt as
+# `{{defaultRepo}}`, so it works on every sandbox backend. null = the repo the
+# baseline names, else the run's own repo. Env: EXPLORE_DEFAULT_REPO.
 explore:
   defaultRepo: null
 
@@ -1081,7 +1085,7 @@ cron:
   webhooksEnabledCondition: true
 
 # Where a repo's outbound notifications go. TODAY this is read only by the
-# weekly Slack digest (`workflows/cron-digest.yaml`).
+# weekly Slack digest (`crons/repo-digest.yaml`).
 #
 # This block is the BASE the per-repository layer merges onto — a managed repo
 # sets `notifications: {slack: {channel: C01ABCDEFGH}}` in its

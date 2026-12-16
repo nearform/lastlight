@@ -85,7 +85,7 @@ const description = "Frequently asked questions about Last Light — the self-ho
 			<details class="faq-item">
 				<summary>What's the difference between Sandbox Sessions and Chat Sessions?</summary>
 				<div class="faq-answer">
-					<p><strong>Sandbox sessions</strong> are agent runs that executed inside a sandbox — triage, PR review, build, health report, anything driven by a YAML workflow. Each phase runs <code>agentic-pi run</code> in a gondolin micro-VM (or Docker container when <code>LASTLIGHT_SANDBOX=docker</code>); events are streamed into a Claude-SDK-style JSONL envelope on disk and listed on the dashboard's <em>Sandbox Sessions</em> tab.</p>
+					<p><strong>Sandbox sessions</strong> are agent runs that executed inside a sandbox — triage, PR review, build, health report, anything driven by a workflow. Each agent step runs <code>agentic-pi run</code> in a gondolin micro-VM (or Docker container when <code>LASTLIGHT_SANDBOX=docker</code>); events are streamed into a Claude-SDK-style JSONL envelope on disk and listed on the dashboard's <em>Sandbox Sessions</em> tab.</p>
 					<p><strong>Chat sessions</strong> are conversations from Slack threads. They run an in-process <code>@earendil-works/pi-ai</code> chat loop inside the harness — one pi-ai conversation per Slack thread, history rehydrated from the <code>messaging_messages</code> table on every turn, so context holds for hours or days. Every turn is persisted (<code>executions</code> table) and one thread becomes one growing, coherent JSONL. They live on the dashboard's <em>Chat Sessions</em> tab.</p>
 					<p>In short: sandbox sessions are one-shot workflow runs; chat sessions are multi-turn conversations glued to a Slack thread.</p>
 				</div>
@@ -104,9 +104,9 @@ const description = "Frequently asked questions about Last Light — the self-ho
 			<details class="faq-item">
 				<summary>How do approval gates work?</summary>
 				<div class="faq-answer">
-					<p>A workflow phase can declare <code>approval_gate: post_architect</code> (or any other gate name). If that gate is enabled via the <code>APPROVAL_GATES</code> env var, the runner pauses after that phase, persists the run state, writes a row to the <code>workflow_approvals</code> table, and waits for a human decision.</p>
-					<p>You resolve gates three ways: commenting <code>@last-light approve</code> or <code>@last-light reject</code> on the triggering GitHub issue; running <code>/approve</code> / <code>/reject</code> from Slack; or clicking the button on the dashboard. The run resumes exactly where it stopped — no phases re-execute.</p>
-					<p>Because gates are opt-in per environment, you can ship workflows with gates pre-declared and enable them only in production.</p>
+					<p>A workflow names its gates in code — <code>build</code> has <code>post_architect</code> (after the plan) and <code>post_reviewer</code> (before each fix cycle). A gate only fires when it is enabled for the run, through the <code>approval:</code> block of <code>config.yaml</code> or the <code>APPROVAL_GATES</code> env var. When it fires, the run writes a row to the <code>workflow_approvals</code> table and parks: it gives up its concurrency slot and holds no process while it waits for a human decision, so a restart or a deploy in the meantime loses nothing.</p>
+					<p>You resolve gates three ways: commenting <code>@last-light approve</code> or <code>@last-light reject</code> on the triggering GitHub issue; running <code>/approve</code> / <code>/reject</code> from Slack; or clicking the button on the dashboard. The run resumes exactly where it stopped — every step that already finished returns its recorded result instead of running again.</p>
+					<p>Because gates are opt-in per environment, you can turn them on in production and leave them off in development.</p>
 					<p>Builds started by the <a href="/docs/autonomous-mode">autonomous pipeline</a> are the exception: they pause at <code>post_architect</code> and <code>post_reviewer</code> by default, whatever <code>APPROVAL_GATES</code> says, because each autonomy stage adds its own gates. You can switch those off per stage.</p>
 				</div>
 			</details>
@@ -134,8 +134,8 @@ const description = "Frequently asked questions about Last Light — the self-ho
 			<details class="faq-item">
 				<summary>How do I change what the bot does?</summary>
 				<div class="faq-answer">
-					<p>Edit the YAML in <code>workflows/</code>. Every behavior is a workflow — <code>build.yaml</code>, <code>issue-triage.yaml</code>, <code>pr-review.yaml</code>, <code>cron-health.yaml</code>, etc. A workflow is a list of phases; each phase runs an agent with either an inline prompt (<code>prompt: prompts/architect.md</code>) or a named skill (<code>skill: assure-guardrails</code>).</p>
-					<p>To change an existing behavior, edit its workflow file or its referenced prompt under <code>workflows/prompts/</code> or its <code>SKILL.md</code> under <code>skills/</code>. To add a new behavior, drop a new YAML file into <code>workflows/</code> — the harness picks it up automatically. No TypeScript needed.</p>
+					<p>Every behavior is a workflow — <code>build</code>, <code>issue-triage</code>, <code>pr-review</code>, <code>repo-health</code> and the rest — written in TypeScript and compiled into Last Light. What an agent is asked to do lives in files you can override from your <a href="/docs/configuration">instance overlay</a> without touching that code: the prompts under <code>workflows/prompts/</code>, the shell scripts under <code>workflows/scripts/</code>, the <code>SKILL.md</code> files under <code>skills/</code>, the agent persona under <code>agent-context/</code>, and the models, gates and budgets in <code>config.yaml</code>. <code>lastlight fork &lt;workflow&gt;</code> copies a workflow's prompts and skills into the overlay for you to edit.</p>
+					<p>Scheduled jobs are small YAML files in <code>crons/</code>; an overlay cron with the same <code>name</code> replaces the built-in one. Adding or restructuring a workflow itself is not possible from an overlay yet: overlay workflows written in TypeScript are planned, and a leftover workflow YAML file in an overlay stops the server at boot rather than being ignored. See <a href="/docs/workflows/durable-engine">the durable engine</a>.</p>
 				</div>
 			</details>
 
@@ -157,7 +157,7 @@ const description = "Frequently asked questions about Last Light — the self-ho
 				<summary>Can a single repo have its own settings?</summary>
 				<div class="faq-answer">
 					<p>Yes — a managed repo can commit a <code>.lastlight/</code> directory that overrides a bounded subset of config for runs against itself: models and reasoning effort, extra approval gates, which scheduled jobs it takes part in, and its own prompts, skills and agent-context files. Same on-disk shape as the deployment overlay, so <code>lastlight repo fork</code> scaffolds it from the real built-ins and <code>lastlight repo config validate</code> checks it offline before you push.</p>
-					<p>It is always read from the repo's <strong>default branch</strong>, never a pull-request head — so a PR can't reconfigure the agent reviewing it. A repo can never contribute workflow YAML (phases, permission profiles and gates stay yours), can only <em>add</em> approval gates rather than remove them, and can only add agent-context files rather than shadow your <code>rules.md</code>/<code>security.md</code>. What's on offer at all is bounded by a <code>repoConfig:</code> block you control, and the whole feature can be switched off with <code>repoConfig.enabled: false</code>. See <a href="/docs/repo-config">Per-repo config</a>.</p>
+					<p>It is always read from the repo's <strong>default branch</strong>, never a pull-request head — so a PR can't reconfigure the agent reviewing it. A repo can never define a workflow or a cron (permission profiles stay yours), and can only add agent-context files rather than shadow your <code>rules.md</code>/<code>security.md</code>. What's on offer at all is bounded by a <code>repoConfig:</code> block you control, and the whole feature can be switched off with <code>repoConfig.enabled: false</code>. See <a href="/docs/repo-config">Per-repo config</a>.</p>
 				</div>
 			</details>
 		</div>

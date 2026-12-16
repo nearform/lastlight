@@ -145,8 +145,8 @@ function renderModelTemplate(template: string, models: ModelConfig): string {
  *   rendered `{{models.X}}` template  →  models[phaseName]
  *     →  models[fallbackPhase]  →  models.default
  *
- * `fallbackPhase` mirrors core's `fallbackTask` parameter (both resolvers:
- * `phase-executor.ts resolveModelVariant` and `fanout.ts`'s copy) — for a
+ * `fallbackPhase` mirrors the `fallback` parameter of core's `modelFor` /
+ * `variantFor` (`apps/server/src/workflows/durable/workflows/config-view.ts`) — for a
  * fan-out branch row the task name is the branch LABEL
  * (`survey_branch_contract`) and the fallback task is the parent phase name,
  * so a branch resolves `models[<label>]` → `models[<parent>]` → default.

@@ -133,18 +133,29 @@ core-pin.ts           readCorePin() — resolve the overlay's `deploy.version` c
 overlay-assets.ts     Enumerate overlay vs core asset overrides/additions.
 overlay-bootstrap.ts  Overlay-repo scaffolding (detectGh, scaffoldOverlayFiles,
                       bootstrapOverlayRepo) used by `lastlight server setup`.
-workflow-loader.ts    Layer-aware workflow/asset loading (overlay wins by logical
-                      name; built-ins are the fallback). The layer-dependent half
-                      is `createAssetResolver(layers, disabled, opts)`; the
+workflow-loader.ts    Layer-aware asset loading (overlay wins by logical name;
+                      built-ins are the fallback): prompts, scripts, skills,
+                      agent-context and crons (`crons/*.yaml`). Workflow YAML
+                      is no longer read (#435 Phase 3): an overlay's top-level
+                      `workflows/*.yaml` fails the boot naming the file and
+                      `OVERLAY_WORKFLOWS_PLAN`; a `kind: cron` one gets a
+                      pointer to `crons/`. The layer-dependent half is
+                      `createAssetResolver(layers, disabled, opts)`; the
                       module-level exports (loadPromptTemplate, resolveSkillPaths,
-                      loadAgentContext, …) are a thin facade over one built from
-                      the last `configureWorkflowAssets` call. A caller composes a
-                      PER-RUN stack with `getAssetLayers()` + `makeLayer("repo",
-                      …)` + `getDisabledAssets()` rather than mutating the
-                      globals — concurrent runs share the process. `repo` layers
-                      are asset-only (`populateCache` refuses their workflow/cron
-                      YAML) and, under `agentContextAdditiveOnly`, may only ADD
-                      agent-context files; drops surface as `AssetWarning`s.
+                      loadAgentContext, getCrons, …) are a thin facade over one
+                      built from the last `configureWorkflowAssets` call. A
+                      caller composes a PER-RUN stack with `getAssetLayers()` +
+                      `makeLayer("repo", …)` + `getDisabledAssets()` rather than
+                      mutating the globals — concurrent runs share the process.
+                      `repo` layers are asset-only (their `workflows/*.yaml` are
+                      skipped) and, under `agentContextAdditiveOnly`, may only
+                      ADD agent-context files; drops surface as `AssetWarning`s.
+cron-schema.ts        `CronSchema` — the shape of one `crons/<name>.yaml`.
+workflow-assets.ts    `BUILT_IN_WORKFLOW_ASSETS`: the prompts and skills each
+                      built-in workflow uses, as data — what `lastlight fork` /
+                      `repo fork` copy, since the workflows are TS in core and
+                      the CLI may never import core. Pinned against the ports by
+                      core's `tests/workflows/workflow-assets-manifest.test.ts`.
 index.ts              Public barrel.
 ```
 

@@ -33,8 +33,8 @@ instance (SWE-bench shape)
    │
    ├─ start fake GitHub (seeded with the issue, records every mutation)
    ├─ (code-fix) seed workspace: fixture repo @ base_commit + local bare origin
-   ├─ load the REAL workflow YAML (issue-triage / build / …) from lastlight core
-   ├─ runWorkflow(sandbox:"none", githubApiBaseUrl→fake, approvalConfig:{})
+   ├─ run the REAL built-in durable workflow (issue-triage / build / …) from lastlight core:
+   │    runDurableWorkflow(sandbox:"none", githubApiBaseUrl→fake, gates off)
    └─ grade:
         • execution  — apply held-out tests, run them → FAIL_TO_PASS / PASS_TO_PASS
         • behavioral — recorded GitHub calls vs the instance's expectations
