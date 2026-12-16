@@ -112,6 +112,9 @@ import {
   type ReviewPublishResult,
   type ReviewSurveyArgs,
   type ReviewTriageScratch,
+  requestedFromBot,
+  reviewRequestLabel,
+  slackRepoTarget,
 } from "lastlight-core/workflows";
 import { defineWorkflow, iterate, type DurableSandboxSession } from "lastlight-workflow-engine/durable";
 import type { AgentResult, AgentStepOptions } from "lastlight-workflow-engine/durable";
@@ -660,6 +663,16 @@ export const definition = defineWorkflow({
     summary: "Review the open PRs on a repo",
     deflect: ["review PRs on <repo>", "check open PRs"],
   },
+  on: [
+    // Every PR-attention event deserves a review of the current head; the
+    // review.trigger mode is enforced at the dispatch gate, not here.
+    { event: ["pr.opened", "pr.synchronize", "pr.reopened"] },
+    { event: "pr.checks_settled" },
+    { event: "pr.labeled", guard: reviewRequestLabel },
+    { event: "pr.review_requested", guard: requestedFromBot },
+    { intent: "review", in: ["pr"] },
+    { intent: "review", in: ["slack"], guard: slackRepoTarget({ missing: "Which repo should I review PRs for? e.g. `review cliftonc/repo`" }) },
+  ],
   assets: {
     prompts: [
       "prompts/review-select.md",

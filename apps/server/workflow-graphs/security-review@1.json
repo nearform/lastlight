@@ -9,7 +9,7 @@
         "file": "src/workflows/durable/workflows/security-review.ts",
         "line": 49,
         "column": 27,
-        "endLine": 73,
+        "endLine": 77,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "security-review",
             "span": {
               "file": "src/workflows/durable/workflows/security-review.ts",
-              "line": 72,
+              "line": 76,
               "column": 8,
-              "endLine": 72,
+              "endLine": 76,
               "endColumn": 25
             }
           },
@@ -67,9 +67,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/security-review.ts",
-              "line": 72,
+              "line": 76,
               "column": 17,
-              "endLine": 72,
+              "endLine": 76,
               "endColumn": 25
             }
           }
@@ -105,9 +105,9 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/security-review.ts",
-              "line": 72,
+              "line": 76,
               "column": 17,
-              "endLine": 72,
+              "endLine": 76,
               "endColumn": 25
             },
             "definition": {

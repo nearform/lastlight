@@ -30,6 +30,8 @@ import {
   type DurableConfigView,
   type FixOptions,
   type PhaseMessages,
+  notDependencyPr,
+  retryNonDependency,
 } from "lastlight-core/workflows";
 
 export const options = fixOptions;
@@ -79,6 +81,11 @@ export const definition = defineWorkflow({
     ],
   },
   // The YAML declares neither `classification:` nor `chat:`.
+  on: [
+    { event: "pr.checks_failed", guard: notDependencyPr },
+    { command: "retry", in: ["pr"], guard: retryNonDependency },
+    { intent: "build", in: ["pr"] },
+  ],
   assets: { prompts: ["prompts/diagnose-ci.md", "prompts/pr-fix.md"], skills: ["building", "fixing"] },
   run: (ctx) => run(ctx),
 });

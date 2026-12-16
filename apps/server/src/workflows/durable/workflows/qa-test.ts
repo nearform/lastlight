@@ -25,6 +25,7 @@ import {
   variantFor,
   type DurableConfigView,
   type PhaseMessages,
+  slackRepoTarget,
 } from "lastlight-core/workflows";
 
 export const options = z.object({
@@ -141,6 +142,15 @@ export const definition = defineWorkflow({
     summary: "Drive an app or CLI through a flow and report step-level pass/fail",
     deflect: ["qa test the <flow> flow", "run through <flow> and tell me what breaks", "smoke-test the CLI commands"],
   },
+  on: [
+    { command: "qa-test", in: ["issue", "pr"] },
+    { intent: "qa-test", in: ["issue", "pr"] },
+    {
+      intent: "qa-test",
+      in: ["slack"],
+      guard: slackRepoTarget({ missing: "Which repo should I QA-test? e.g. `qa-test cliftonc/repo#42 -- login, create a project`" }),
+    },
+  ],
   assets: {
     prompts: ["prompts/qa-browser.md", "prompts/qa-synth.md", "prompts/qa-test.md"],
     skills: ["browser-qa", "building", "qa-test"],

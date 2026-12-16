@@ -10,8 +10,16 @@
  */
 
 import { intentToken, RESERVED_CONTROL_INTENTS, type LoggerPort, noopLogger } from "lastlight-workflow-engine";
-import type { RouteConfig } from "../config/config.js";
-import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
+import { getAutonomyConfig, stageWorkflow, type RouteConfig } from "../config/config.js";
+import {
+  isCommandMatcher,
+  isEventMatcher,
+  isIntentMatcher,
+  matcherEvents,
+  matcherIntents,
+  type TriggerEventType,
+  type WorkflowDefinition,
+} from "lastlight-workflow-engine/durable";
 import { getCrons, getDisabledAssets, resolvePromptPath, resolveSkillPaths } from "./loader.js";
 import { listWorkflows } from "./catalog.js";
 
@@ -218,6 +226,97 @@ function validateWorkflowAssets(defs: readonly WorkflowDefinition[]): void {
   }
 }
 
+/** Event types that dispatch against a pull request (a matcher on one should target a PR-scoped workflow). */
+const PR_EVENTS: ReadonlySet<TriggerEventType> = new Set<TriggerEventType>([
+  "pr.opened",
+  "pr.synchronize",
+  "pr.reopened",
+  "pr.labeled",
+  "pr.review_requested",
+  "pr.checks_failed",
+  "pr.checks_passed",
+  "pr.checks_settled",
+]);
+const LABEL_EVENTS: ReadonlySet<TriggerEventType> = new Set<TriggerEventType>(["issue.labeled", "pr.labeled"]);
+
+/**
+ * The enabled workflows' `on:` triggers (#435 Phase 6, slice 2), beyond the
+ * shape checks `defineWorkflow` already ran on each:
+ *
+ * - error: a `label` on an event matcher that names no `*.labeled` event (it
+ *   could never match);
+ * - error: an autonomy stage whose workflow is enabled but does not react to
+ *   the stage's label (`{ event: "issue.labeled", guard: autonomyStage }`), so
+ *   entering the stage would run nothing;
+ * - warning: an intent matcher naming an intent the classifier never emits (no
+ *   enabled workflow's `classification.intent`, not a control intent, not `*`);
+ * - warning: a pull-request event matcher on a workflow that is not PR-scoped
+ *   (no PR run lock, per-head-SHA dedup or escalation for it);
+ * - warning: one `@bot <verb>` on one surface declared by several workflows
+ *   when any of them has no guard (all of them would run).
+ */
+export function validateTriggers(defs: readonly WorkflowDefinition[], log: LoggerPort = noopLogger): void {
+  const classifiable = new Set<string>([...RESERVED_CONTROL_INTENTS, "*"]);
+  for (const def of defs) if (def.classification) classifiable.add(def.classification.intent);
+  const commands = new Map<string, Array<{ workflow: string; guarded: boolean }>>();
+
+  for (const def of defs) {
+    for (const [i, m] of (def.on ?? []).entries()) {
+      const where = `Workflow "${def.name}" on[${i}]`;
+      if (isEventMatcher(m)) {
+        const events = matcherEvents(m);
+        if (m.label !== undefined && !events.some((e) => LABEL_EVENTS.has(e))) {
+          throw new Error(`${where}: label "${m.label}" needs an issue.labeled or pr.labeled event to match`);
+        }
+        const prEvents = events.filter((e) => PR_EVENTS.has(e));
+        if (prEvents.length > 0 && def.policy.prScoped !== true) {
+          log.warn(
+            "A pull-request trigger targets a workflow that is not PR-scoped — the PR run lock, " +
+              "per-head-SHA dedup and escalation will not apply to it",
+            { workflow: def.name, events: prEvents },
+          );
+        }
+      } else if (isCommandMatcher(m)) {
+        for (const surface of m.in ?? ["issue", "pr"]) {
+          const key = `${m.command} on ${surface}`;
+          commands.set(key, [...(commands.get(key) ?? []), { workflow: def.name, guarded: m.guard !== undefined }]);
+        }
+      } else if (isIntentMatcher(m)) {
+        for (const intent of matcherIntents(m)) {
+          if (classifiable.has(intent)) continue;
+          log.warn("An intent trigger names an intent the classifier never emits — no enabled workflow classifies it", {
+            workflow: def.name,
+            intent,
+          });
+        }
+      }
+    }
+  }
+
+  for (const [key, owners] of commands) {
+    if (owners.length < 2 || owners.every((o) => o.guarded)) continue;
+    log.warn("Several workflows react to one @bot command and not all are guarded — every match runs", {
+      command: key,
+      workflows: owners.map((o) => o.workflow),
+    });
+  }
+
+  const byName = new Map(defs.map((d) => [d.name, d]));
+  for (const [stage, cfg] of Object.entries(getAutonomyConfig().stages)) {
+    const target = byName.get(stageWorkflow(cfg));
+    if (!target) continue;
+    const reacts = (target.on ?? []).some(
+      (m) => isEventMatcher(m) && matcherEvents(m).includes("issue.labeled") && m.guard?.guardName === "autonomyStage",
+    );
+    if (!reacts) {
+      throw new Error(
+        `Autonomy stage "${stage}" dispatches workflow "${target.name}", which does not react to its label — ` +
+          `add { event: "issue.labeled", guard: autonomyStage } to its on: (autonomyStage from lastlight-core/workflows)`,
+      );
+    }
+  }
+}
+
 export function validateWorkflowCatalog(routes?: RouteConfig, log: LoggerPort = noopLogger): void {
   const defs = listWorkflows();
   const names = new Set(defs.map((d) => d.name));
@@ -225,6 +324,7 @@ export function validateWorkflowCatalog(routes?: RouteConfig, log: LoggerPort = 
   validatePolicy(defs);
   validateWorkflowAssets(defs);
   validateCronTargets(names);
+  validateTriggers(defs, log);
   if (!routes) return;
   validateRouteTargets(routes, names);
   warnUnscopedPrRoutes(routes, defs, log);

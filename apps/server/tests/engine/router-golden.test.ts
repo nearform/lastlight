@@ -74,6 +74,7 @@ import { resetWorkflowCatalogForTest, setWorkflowCatalog } from "#src/workflows/
 import { builtInDurableWorkflows } from "#src/workflows/durable/workflows/index.js";
 import { defineWorkflow, type WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { z } from "zod";
+import { autonomyStage, slackRepoOptional } from "#src/workflows/triggers/index.js";
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -81,13 +82,30 @@ const REPO = "acme/app";
 const OTHER_MANAGED = "acme/other";
 const UNMANAGED = "evil/elsewhere";
 
-/** An overlay-style workflow claiming a novel intent (#164). */
+/**
+ * An overlay-style workflow claiming a novel intent (#164), declaring the
+ * explicit `{ intent }` matchers the implicit fallback becomes.
+ */
 const deployWorkflow: WorkflowDefinition = defineWorkflow({
   name: "deploy",
   version: "1",
   options: z.object({}),
   policy: { gitAccess: "read", workspace: "per-run" },
   classification: { intent: "deploy", description: "Deploy the app" },
+  on: [
+    { intent: "deploy", in: ["issue", "pr"] },
+    { intent: "deploy", in: ["slack"], guard: slackRepoOptional },
+  ],
+  run: async () => ({ success: true, summary: "" }),
+});
+
+/** A second autonomy stage's own workflow (always registered; it claims no intent). */
+const designWorkflow: WorkflowDefinition = defineWorkflow({
+  name: "design",
+  version: "1",
+  options: z.object({}),
+  policy: { gitAccess: "read", workspace: "per-run" },
+  on: [{ event: "issue.labeled", guard: autonomyStage }],
   run: async () => ({ success: true, summary: "" }),
 });
 
@@ -99,7 +117,7 @@ const BASE_CONFIG = {
     repos: [REPO],
     stages: {
       build: { enter: "ready-for-agent", running: "agent-building", on_success: "ready-for-human", on_failure: "agent-blocked", workflow: "", gates: {} },
-      design: { enter: "needs-design", running: "designing", on_success: "designed", on_failure: "design-blocked", workflow: "explore", gates: {} },
+      design: { enter: "needs-design", running: "designing", on_success: "designed", on_failure: "design-blocked", workflow: "design", gates: {} },
     },
     budget: {},
   },
@@ -462,10 +480,8 @@ describe("router golden: today's routing, pinned", () => {
     answers.addsInfo = c.addsInfo ?? false;
     answers.screen = c.screen ?? { flagged: false };
     setRuntimeConfig({ ...BASE_CONFIG, ...c.config } as unknown as LastLightConfig);
-    if (c.without || c.withDeploy) {
-      const defs = builtInDurableWorkflows.filter((d) => !c.without?.includes(d.name));
-      setWorkflowCatalog(c.withDeploy ? [...defs, deployWorkflow] : defs);
-    }
+    const defs = [...builtInDurableWorkflows.filter((d) => !c.without?.includes(d.name)), designWorkflow];
+    setWorkflowCatalog(c.withDeploy ? [...defs, deployWorkflow] : defs);
     const route = await routeEvent(c.envelope, makeDeps(c.deps));
     expect({ route, calls }).toMatchSnapshot();
   });

@@ -9,7 +9,7 @@
         "file": "src/workflows/durable/workflows/pr-comment.ts",
         "line": 66,
         "column": 27,
-        "endLine": 75,
+        "endLine": 77,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "pr-comment",
             "span": {
               "file": "src/workflows/durable/workflows/pr-comment.ts",
-              "line": 74,
+              "line": 76,
               "column": 8,
-              "endLine": 74,
+              "endLine": 76,
               "endColumn": 25
             }
           },
@@ -111,9 +111,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/pr-comment.ts",
-              "line": 74,
+              "line": 76,
               "column": 17,
-              "endLine": 74,
+              "endLine": 76,
               "endColumn": 25
             }
           }
@@ -159,9 +159,9 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/pr-comment.ts",
-              "line": 74,
+              "line": 76,
               "column": 17,
-              "endLine": 74,
+              "endLine": 76,
               "endColumn": 25
             },
             "definition": {

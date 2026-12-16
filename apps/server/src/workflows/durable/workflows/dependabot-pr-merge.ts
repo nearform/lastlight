@@ -120,6 +120,11 @@ export const definition = defineWorkflow({
       'PR AUTHOR: renovate[bot], PR CHECKS: passing, COMMENT: "@bot can you look at this?" → INTENT: DEPENDABOTPRMERGE, REPO: NONE, ISSUE: NONE, REASON: NONE',
     ],
   },
+  on: [
+    { event: "pr.checks_passed" },
+    // The issue surface is today's (latent) behaviour, kept for a deliberate fix later.
+    { intent: "dependabot-pr-merge", in: ["pr", "issue"] },
+  ],
   assets: { prompts: ["prompts/dependabot-pr-merge.md"], skills: ["code-review", "dependency-impact"] },
   run: (ctx) => run(ctx),
 });

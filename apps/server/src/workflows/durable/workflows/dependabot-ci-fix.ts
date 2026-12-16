@@ -31,6 +31,8 @@ import {
   type DurableConfigView,
   type FixOptions,
   type PhaseMessages,
+  dependencyPr,
+  retryDependency,
 } from "lastlight-core/workflows";
 
 export const options = fixOptions;
@@ -96,6 +98,12 @@ export const definition = defineWorkflow({
       'PR AUTHOR: dependabot[bot], PR CHECKS: failing, COMMENT: "@bot can you take a look at this?" → INTENT: DEPENDABOTCIFIX, REPO: NONE, ISSUE: NONE, REASON: NONE',
     ],
   },
+  on: [
+    { event: "pr.checks_failed", guard: dependencyPr },
+    { command: "retry", in: ["pr"], guard: retryDependency },
+    // The issue surface is today's (latent) behaviour, kept for a deliberate fix later.
+    { intent: "dependabot-ci-fix", in: ["pr", "issue"] },
+  ],
   assets: { prompts: ["prompts/dependabot-ci-fix.md", "prompts/diagnose-ci.md"], skills: ["building", "fixing"] },
   run: (ctx) => run(ctx),
 });

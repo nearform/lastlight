@@ -9,7 +9,7 @@
         "file": "src/workflows/durable/workflows/answer.ts",
         "line": 67,
         "column": 27,
-        "endLine": 94,
+        "endLine": 102,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "answer",
             "span": {
               "file": "src/workflows/durable/workflows/answer.ts",
-              "line": 93,
+              "line": 101,
               "column": 8,
-              "endLine": 93,
+              "endLine": 101,
               "endColumn": 25
             }
           },
@@ -133,9 +133,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/answer.ts",
-              "line": 93,
+              "line": 101,
               "column": 17,
-              "endLine": 93,
+              "endLine": 101,
               "endColumn": 25
             }
           }
@@ -186,9 +186,9 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/answer.ts",
-              "line": 93,
+              "line": 101,
               "column": 17,
-              "endLine": 93,
+              "endLine": 101,
               "endColumn": 25
             },
             "definition": {

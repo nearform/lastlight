@@ -69,6 +69,8 @@ export const definition = defineWorkflow({
     "Reply to a mention on a Jira ticket that asks or discusses: the `issue-comment` skill, with the ticket as its subject. The harness posts the agent's final message as one comment on the ticket, with read-only GitHub access; a failed run posts a short note.",
   options,
   policy: { gitAccess: "read", workspace: "per-run" },
+  // A Jira comment that asks or discusses; any other ask gets the "not from Jira yet" reply.
+  on: [{ intent: ["chat", "question", "status"], in: ["jira"] }],
   assets: { prompts: [], skills: ["issue-comment"] },
   run: (ctx) => run(ctx),
 });

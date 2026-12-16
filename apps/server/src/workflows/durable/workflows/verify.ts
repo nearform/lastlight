@@ -32,6 +32,7 @@ import {
   variantFor,
   type DurableConfigView,
   type PhaseMessages,
+  slackRepoTarget,
 } from "lastlight-core/workflows";
 
 export const options = z.object({
@@ -149,6 +150,15 @@ export const definition = defineWorkflow({
     summary: "Test whether a specific claim or behaviour actually holds, with evidence",
     deflect: ["verify that <X> works", "does this PR really fix <Y>?", "confirm <Z> actually happens"],
   },
+  on: [
+    { command: "verify", in: ["issue", "pr"] },
+    { intent: "verify", in: ["issue", "pr"] },
+    {
+      intent: "verify",
+      in: ["slack"],
+      guard: slackRepoTarget({ missing: "Which repo should I verify? e.g. `verify cliftonc/repo#42 — the fork flag creates a new session`" }),
+    },
+  ],
   assets: {
     prompts: ["prompts/verify-browser.md", "prompts/verify-synth.md", "prompts/verify.md"],
     skills: ["browser-qa", "building", "verify"],

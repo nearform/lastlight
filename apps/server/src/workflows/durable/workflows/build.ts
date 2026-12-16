@@ -57,6 +57,8 @@ import {
   type DurableConfigView,
   type PhaseMessages,
   type PhaseTurn,
+  autonomyStage,
+  slackRepoTarget,
 } from "lastlight-core/workflows";
 
 const MERGE = z.enum(["none", "auto", "auto-low-impact"]);
@@ -447,6 +449,13 @@ export const definition = defineWorkflow({
     deflect: ["build this","implement this","fix this bug"],
     reply: "reply: \"tell me `build owner/repo#N` (open the GitHub issue first if needed)\"",
   },
+  on: [
+    // The autonomy pipeline: a stage's `enter` label, when this is the stage's workflow.
+    { event: "issue.labeled", guard: autonomyStage },
+    { intent: "build", in: ["issue"] },
+    // No repo named: the classifier over-fired on an imperative verb; chat answers.
+    { intent: "build", in: ["slack"], guard: slackRepoTarget({ noRepo: "skip" }) },
+  ],
   assets: {
     prompts: [
       "prompts/architect.md",

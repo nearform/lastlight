@@ -9,7 +9,7 @@
         "file": "src/workflows/durable/workflows/dependabot-pr-merge.ts",
         "line": 105,
         "column": 27,
-        "endLine": 125,
+        "endLine": 130,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "dependabot-pr-merge",
             "span": {
               "file": "src/workflows/durable/workflows/dependabot-pr-merge.ts",
-              "line": 124,
+              "line": 129,
               "column": 8,
-              "endLine": 124,
+              "endLine": 129,
               "endColumn": 25
             }
           },
@@ -89,9 +89,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/dependabot-pr-merge.ts",
-              "line": 124,
+              "line": 129,
               "column": 17,
-              "endLine": 124,
+              "endLine": 129,
               "endColumn": 25
             }
           }
@@ -132,9 +132,9 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/dependabot-pr-merge.ts",
-              "line": 124,
+              "line": 129,
               "column": 17,
-              "endLine": 124,
+              "endLine": 129,
               "endColumn": 25
             },
             "definition": {

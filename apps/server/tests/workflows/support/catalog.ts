@@ -5,7 +5,13 @@
  */
 
 import { z } from "zod";
-import { defineWorkflow, type WorkflowAssets, type WorkflowDefinition, type WorkflowPolicy } from "lastlight-workflow-engine/durable";
+import {
+  defineWorkflow,
+  type TriggerMatcher,
+  type WorkflowAssets,
+  type WorkflowDefinition,
+  type WorkflowPolicy,
+} from "lastlight-workflow-engine/durable";
 import { builtInDurableWorkflows } from "../../../src/workflows/durable/workflows/index.js";
 import { resetWorkflowCatalogForTest, setWorkflowCatalog } from "../../../src/workflows/catalog.js";
 
@@ -15,6 +21,7 @@ export interface FixtureSpec {
   chat?: { trigger?: string; summary: string; deflect?: string[]; reply?: string };
   policy?: Partial<WorkflowPolicy>;
   assets?: WorkflowAssets;
+  on?: readonly TriggerMatcher[];
 }
 
 export function fixtureWorkflow(spec: FixtureSpec): WorkflowDefinition {
@@ -26,6 +33,7 @@ export function fixtureWorkflow(spec: FixtureSpec): WorkflowDefinition {
     ...(spec.classification ? { classification: spec.classification } : {}),
     ...(spec.chat ? { chat: spec.chat } : {}),
     ...(spec.assets ? { assets: spec.assets } : {}),
+    ...(spec.on ? { on: spec.on } : {}),
     async run() {
       return { success: true, summary: "" };
     },

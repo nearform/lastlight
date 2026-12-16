@@ -11,7 +11,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
+import { issueIsWork, reporterRetriage, slackRepoTarget, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `triage` turn's model; empty = the executor's default (`models.default`). */
@@ -110,6 +110,22 @@ export const definition = defineWorkflow({
     summary: "Triage one issue — classify and label it",
     deflect: ["triage this issue", "triage <repo>#<n>", "label this issue"],
   },
+  on: [
+    { event: "issue.opened", guard: issueIsWork },
+    { event: "issue.reopened" },
+    // A reporter's (or maintainer's) answer before a build re-opens triage.
+    { event: "comment.created", guard: reporterRetriage },
+    {
+      intent: "triage",
+      in: ["slack"],
+      guard: slackRepoTarget({
+        missing: "Which issue should I triage? e.g. `triage cliftonc/repo#42`",
+        // One issue only: a dispatch with no issue hands a single-issue workflow an empty target.
+        requireIssue: (repo) =>
+          `Which issue in ${repo}? Triage works on one issue — e.g. \`triage ${repo}#42\`. To ask *about* a repo's issues, just ask me directly and I'll look them up.`,
+      }),
+    },
+  ],
   assets: { prompts: [], skills: ["issue-triage"] },
   run: (ctx) => run(ctx),
 });

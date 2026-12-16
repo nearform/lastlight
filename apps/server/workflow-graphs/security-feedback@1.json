@@ -9,7 +9,7 @@
         "file": "src/workflows/durable/workflows/security-feedback.ts",
         "line": 50,
         "column": 27,
-        "endLine": 59,
+        "endLine": 62,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "security-feedback",
             "span": {
               "file": "src/workflows/durable/workflows/security-feedback.ts",
-              "line": 58,
+              "line": 61,
               "column": 8,
-              "endLine": 58,
+              "endLine": 61,
               "endColumn": 25
             }
           },
@@ -67,9 +67,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/security-feedback.ts",
-              "line": 58,
+              "line": 61,
               "column": 17,
-              "endLine": 58,
+              "endLine": 61,
               "endColumn": 25
             }
           }
@@ -105,9 +105,9 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/security-feedback.ts",
-              "line": 58,
+              "line": 61,
               "column": 17,
-              "endLine": 58,
+              "endLine": 61,
               "endColumn": 25
             },
             "definition": {

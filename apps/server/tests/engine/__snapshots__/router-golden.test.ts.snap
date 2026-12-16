@@ -2062,7 +2062,7 @@ exports[`router golden: today's routing, pinned > issue.labeled: a stage naming 
       "sender": "maint",
       "title": undefined,
     },
-    "handler": "explore",
+    "handler": "design",
   },
 }
 `;

@@ -50,6 +50,7 @@ import {
   variantFor,
   type DurableConfigView,
   type PhaseMessages,
+  slackRepoTarget,
 } from "lastlight-core/workflows";
 
 export const options = z.object({
@@ -264,6 +265,19 @@ export const definition = defineWorkflow({
     summary: "Shape an idea into a spec before any code is written",
     deflect: ["help me think through <idea>", "brainstorm <idea>", "spec this out"],
   },
+  on: [
+    { intent: "explore", in: ["issue"] },
+    {
+      intent: "explore",
+      in: ["slack"],
+      guard: slackRepoTarget({
+        missing:
+          "I'd love to help explore that idea, but I need to know which repo to work against. " +
+          "Could you restate your request and include the repo? For example: " +
+          '"let\'s explore adding webhooks to cliftonc/lastlight"',
+      }),
+    },
+  ],
   assets: {
     prompts: [
       "prompts/explore-ask.md",

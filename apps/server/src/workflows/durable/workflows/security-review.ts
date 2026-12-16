@@ -12,7 +12,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
+import { slackRepoTarget, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `scan` turn's model; empty = the executor's default. */
@@ -68,6 +68,10 @@ export const definition = defineWorkflow({
     summary: "Security-scan a repo",
     deflect: ["security review", "scan for vulnerabilities", "check security of <repo>"],
   },
+  on: [
+    { command: "security-review", in: ["issue", "pr"] },
+    { intent: "security", in: ["slack"], guard: slackRepoTarget({ missing: "Which repo should I scan? e.g. `security review cliftonc/repo`" }) },
+  ],
   assets: { prompts: [], skills: ["security-review"] },
   run: (ctx) => run(ctx),
 });

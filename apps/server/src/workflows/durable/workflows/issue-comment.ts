@@ -68,6 +68,8 @@ export const definition = defineWorkflow({
     "Respond conversationally to a comment on an issue, without invoking the full Architect → Executor cycle. The harness posts the agent's final message as one comment; a failed run posts a short note.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run" },
+  // Any other mention on an issue, when nothing else took it.
+  on: [{ intent: "*", in: ["issue"], tier: "fallback" }],
   assets: { prompts: [], skills: ["issue-comment"] },
   run: (ctx) => run(ctx),
 });
