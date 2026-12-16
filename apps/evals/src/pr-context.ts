@@ -9,7 +9,7 @@
  * `{{priorNotes}}`, `{{verifyScript}}`, `{{flakyPromoted}}`, `{{mayMerge}}` and
  * its reason, `{{checksState}}`, `{{settledCheckCount}}`.
  *
- * A harness that builds its own `TemplateContext` by hand therefore does not run
+ * A harness that builds its own run context by hand therefore does not run
  * a smaller version of production — it runs a DIFFERENT one, in which every
  * `{{#if}}` guard takes the empty branch and the agent is asked to diagnose a
  * red PR it has been told nothing about. Measuring that would be measuring the

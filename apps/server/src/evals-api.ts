@@ -3,8 +3,9 @@
  * Last Light's real workflows out of process).
  *
  * This is the ENTIRE supported surface for running a workflow against mocked
- * GitHub: the four workflow symbols the eval harness needs, plus the overlay
- * bootstrap helpers it reuses to scaffold a fresh evals/overlay repo.
+ * GitHub: the durable entry the eval harness drives, the asset-root setup it
+ * needs first, plus the overlay bootstrap helpers it reuses to scaffold a
+ * fresh evals/overlay repo.
  *
  * Consumers import from `"lastlight/evals"` (see the `exports` map in
  * package.json) — never deep `lastlight/dist/...` paths — so core's internal
@@ -12,22 +13,21 @@
  *
  * The mock seam is `ExecutorConfig.githubApiBaseUrl`: point it at an in-process
  * fake GitHub and every `github_*` tool call is redirected there. Approval
- * gates are inert when `runWorkflow` is called without a `db`/`approvalConfig`.
+ * gates are always off in `runDurableWorkflow`. The YAML runner
+ * (`runWorkflow`) is no longer exported: every workflow is durable (#435).
  */
 
-// ── workflow driving ────────────────────────────────────────────────────────
-export { getWorkflow, configureWorkflowAssets } from "lastlight-shared/workflow-loader";
+// ── asset roots ─────────────────────────────────────────────────────────────
+// Where prompts, skills and agent-context resolve from (built-ins + overlay);
+// a harness calls this before any run.
+export { configureWorkflowAssets } from "lastlight-shared/workflow-loader";
 export type { WorkflowAssetConfig } from "lastlight-shared/workflow-loader";
-export { runWorkflow } from "./workflows/runner.js";
-export type { RunnerCallbacks, WorkflowResult } from "./workflows/runner.js";
 export type { ExecutorConfig } from "./engine/github/profiles.js";
-export type { TemplateContext } from "./workflows/templates.js";
 
 // ── the durable engine (#435 Phase 3) ───────────────────────────────────────
-// The same built-in ports production registers, run to completion in process
-// over an in-memory StateDb. The caller hands over the vars (its template
+// The same built-in workflows production registers, run to completion in
+// process over an in-memory StateDb. The caller hands over the vars (its run
 // context) and the run's effective config; approval gates are always off.
-// `runWorkflow` above (the YAML engine) goes away with the YAML dialect.
 export { runDurableWorkflow, getDurableWorkflow } from "./workflows/durable/evals.js";
 export type { DurableEvalRequest, DurableEvalResult, DurableEvalHooks } from "./workflows/durable/evals.js";
 export type { DurableConfigView } from "./workflows/durable/workflows/config-view.js";
@@ -35,7 +35,7 @@ export type { DurableConfigView } from "./workflows/durable/workflows/config-vie
 // ── per-repo config layer (issue #180) ──────────────────────────────────────
 // A harness that wants to exercise a managed repo's own `.lastlight/` layer
 // drives the same entry point `dispatchWorkflow` uses, then hands the result to
-// `runWorkflow`'s repo-config parameter. `invalidateRepoLayer` is exported
+// `runDurableWorkflow`'s `repoConfig`. `invalidateRepoLayer` is exported
 // because the fetch is cached per repo with a ~60s TTL — an A/B across two
 // arms in one process would otherwise reuse the first arm's layer.
 export { resolveRepoRunConfig } from "./workflows/repo-run-config.js";

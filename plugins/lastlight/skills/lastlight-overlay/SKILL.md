@@ -23,9 +23,8 @@ logical name**, so you only fork what you want to change.
 > and `config.yaml` (models, variants, approval gates, `gate`, `fix`, `review`,
 > crons, `disabled.*`). Adding or reshaping a workflow from an overlay
 > (TypeScript workflows in `instance/workflows/*.ts`) is planned but not built.
-> The one exception is an **evals workspace**: its harness also defaults to the
-> durable engine, but `lastlight-evals run --engine yaml` still runs workflow
-> YAML, overlay copies included.
+> That holds for an evals workspace too: the eval harness runs only the durable
+> workflows.
 
 These are host-local file operations on the working directory (resolved from
 `--home` → `LASTLIGHT_HOME` → saved `serverHome` → `~/lastlight`).
@@ -94,7 +93,7 @@ copies and the editing workflow.
 
 ```bash
 lastlight fork                     # list forkable workflows + agent-context + classifier (marks what's already forked)
-lastlight fork <workflow>          # copy every prompt & skill a workflow uses (NOT its YAML, except in an evals workspace)
+lastlight fork <workflow>          # copy every prompt & skill a workflow uses (never its YAML)
 lastlight fork agent-context       # copy soul.md / rules.md / security.md (the persona)
 lastlight fork agent-context soul.md   # just one persona file
 lastlight fork classifier          # copy the base intent-classifier prompts (classifier.md + classify-adds-info.md)

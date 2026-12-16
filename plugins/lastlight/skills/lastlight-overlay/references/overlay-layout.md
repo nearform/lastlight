@@ -19,8 +19,7 @@ instance/
   workflows/
     prompts/                   # optional prompt overrides
       <name>.md
-    # no <name>.yaml on a server: workflows are compiled into the image
-    # (an evals workspace may hold one: `lastlight-evals run --engine yaml` runs it)
+    # no <name>.yaml: workflows are compiled into the image
   crons/                       # optional: add a cron, or shadow a built-in by `name`
     <name>.yaml                # name, schedule, workflow | handler, context, condition
   skills/                      # optional skill overrides

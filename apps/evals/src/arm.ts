@@ -17,7 +17,7 @@
  *
  *   - `prepare(ctx)`   — the single per-run model operation: patch `ctx.models`/
  *     `ctx.variants` (config only) AND hand back the `ExecutorConfig.model` +
- *     the `runWorkflow` `models`/`variants` args. Always invoked together, so
+ *     the run's `models`/`variants` maps. Always invoked together, so
  *     it's one call.
  *   - `recordPhaseModel(template, phase)` — the model a phase resolved to, for
  *     the scorecard (runs per-phase, AFTER the workflow — kept separate).
@@ -28,7 +28,7 @@
  * `run.ts` owns *which* arms exist (flag + registry resolution); the adapters own
  * *how* to build one. This module imports `config.ts` + `bootstrap.ts` (local)
  * and NEVER the `lastlight/evals` barrel — that coupling stays in
- * `run-instance.ts`, the only file that calls `runWorkflow`.
+ * `run-instance.ts`, the only file that runs a workflow.
  */
 import { basename } from "node:path";
 
@@ -43,10 +43,9 @@ import { bootstrapAssets } from "./bootstrap.js";
 
 /**
  * The mutable run context an Arm patches in {@link Arm.prepare}. A structural
- * subset of core's `TemplateContext` — kept local so `arm.ts` never imports the
- * `lastlight/evals` barrel (the patch only ever sets `models`/`variants`, which
- * `TemplateContext` doesn't even declare; prod adds them as extra top-level keys
- * the same way).
+ * subset of the run's vars — kept local so `arm.ts` never imports the
+ * `lastlight/evals` barrel (the patch only ever sets `models`/`variants`; prod
+ * adds them as extra top-level keys the same way).
  */
 export type MutableContext = Record<string, unknown>;
 
@@ -57,10 +56,10 @@ export interface PreparedModels {
    * `default` (`config`; the fallback core uses for phases that resolve to
    * nothing). */
   model: string;
-  /** `runWorkflow`'s `models` arg (config arms only; undefined for `models`
+  /** The run's `models` map (config arms only; undefined for `models`
    * arms so every phase falls back to {@link model}). */
   models?: ModelConfig;
-  /** `runWorkflow`'s `variants` arg (config arms only). */
+  /** The run's `variants` map (config arms only). */
   variants?: VariantConfig;
 }
 
@@ -92,7 +91,7 @@ export interface Arm {
    * activated while one is still in use. No-op for `models` arms. */
   activate(): void;
   /** Patch `ctx` (config arms set `ctx.models`/`ctx.variants`) and return the
-   * executor model + `runWorkflow` model/variant args — one operation, always
+   * executor model + the run's model/variant maps — one operation, always
    * invoked together. */
   prepare(ctx: MutableContext): PreparedModels;
   /** The model a phase resolved to, for `PhaseMetric.model` (the forced id for

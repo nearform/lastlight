@@ -27,7 +27,7 @@ either way it reads the defaults bundled with the CLI.
 
 ```bash
 lastlight fork                       # list forkable workflows + agent-context + classifier; marks what's already forked
-lastlight fork all                   # every workflow's prompts & skills (+ YAML in an evals workspace) + all agent-context + the classifier
+lastlight fork all                   # every workflow's prompts & skills + all agent-context + the classifier
 lastlight fork <workflow>            # e.g. `lastlight fork build`
 lastlight fork agent-context         # all of soul.md / rules.md / security.md
 lastlight fork agent-context <file>  # a single persona file, e.g. soul.md
@@ -48,10 +48,8 @@ are skipped); `--home <dir>` targets a specific working directory.
   and **not** the workflow YAML. A server runs every workflow on the durable
   engine, as TypeScript compiled into the image, and ignores overlay workflow
   YAML (a workflow that exists only as overlay YAML is refused at dispatch).
-  The prompts and skills do take effect. **In an evals workspace**
-  (`instance/` beside `evals/`) it also copies `workflows/<name>.yaml`, which
-  takes effect only on an eval run with `--engine yaml` (the harness defaults to
-  the durable engine too). Existing destinations are skipped
+  The prompts and skills do take effect, on a server and in an evals
+  workspace alike. Existing destinations are skipped
   unless `--force`.
 - **`lastlight fork agent-context [file]`** copies the agent "personality" files
   (`agent-context/*.md` — typically `soul.md`, `rules.md`, `security.md`) into

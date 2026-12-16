@@ -9,7 +9,7 @@
  * `src/workflows/loader.ts`), so a forked copy under `instance/` transparently
  * shadows the built-in once the agent restarts.
  *
- *   lastlight fork build              # build's prompts + skills → instance/ (+ build.yaml in an evals workspace)
+ *   lastlight fork build              # build's prompts + skills → instance/ (never its YAML)
  *   lastlight fork agent-context      # soul.md / rules.md / security.md → instance/
  *   lastlight fork agent-context soul.md   # just one context file (explicit)
  *   lastlight fork                    # list forkable targets (and what's already forked)
@@ -27,7 +27,6 @@ import chalk from "chalk";
 import {
   configureWorkflowAssets,
   getWorkflow,
-  getWorkflowOrigin,
   listAgentWorkflows,
   resolveSkillPaths,
 } from "lastlight-shared";
@@ -193,20 +192,10 @@ export function workflowAssetRefs(name: string): { prompts: string[]; skills: st
 }
 
 /**
- * An evals workspace (`instance/` beside `evals/`) — the one place a workflow
- * YAML can still run: the eval harness defaults to the durable engine, but
- * `--engine yaml` drives the YAML runner until that dialect is deleted (#435
- * slice 4).
- */
-function isEvalsWorkspace(t: ForkTarget): boolean {
-  return isDir(path.join(path.dirname(t.instanceDir), "evals"));
-}
-
-/**
- * Copy every prompt and skill a workflow's phases reference, and its YAML only
- * into an evals workspace. A server runs workflows on the durable engine, as
- * TypeScript compiled into the image, and never an overlay's workflow YAML. A
- * copy there was worse than useless: its phases were ignored while its
+ * Copy every prompt and skill a workflow's phases reference — never its YAML.
+ * Workflows run on the durable engine, as TypeScript compiled into the image;
+ * no server or eval harness runs an overlay's workflow YAML. A copy was worse
+ * than useless: its phases were ignored while its
  * `classification:` block still fed the intent classifier, so an edited or
  * added workflow was routed to and then refused at dispatch. Overlay
  * TypeScript workflows are #435 Phase 6.
@@ -214,12 +203,6 @@ function isEvalsWorkspace(t: ForkTarget): boolean {
 function forkWorkflow(t: ForkTarget, name: string, force: boolean): CopyResult[] {
   const { prompts, skills } = workflowAssetRefs(name);
   const results: CopyResult[] = [];
-
-  const origin = isEvalsWorkspace(t) ? getWorkflowOrigin(name) : undefined;
-  if (origin) {
-    const file = path.basename(origin.filePath);
-    results.push(copyFile(origin.filePath, path.join(t.instanceDir, "workflows", file), `workflows/${file}`, force));
-  }
 
   for (const rel of prompts) {
     const src = path.join(t.coreRoot, "workflows", rel);
@@ -331,8 +314,7 @@ function listForkable(t: ForkTarget): void {
   );
   const mark = (key: string): string => (forked.has(key) ? chalk.green(" (forked)") : "");
 
-  const what = isEvalsWorkspace(t) ? "YAML + prompts + skills" : "prompts + skills";
-  console.log(chalk.bold("Forkable workflows") + chalk.dim(`  (${what})  →  ${t.instanceDir}\n`));
+  console.log(chalk.bold("Forkable workflows") + chalk.dim(`  (prompts + skills)  →  ${t.instanceDir}\n`));
   for (const def of [...listAgentWorkflows()].sort((a, b) => a.name.localeCompare(b.name))) {
     console.log(`  ${def.name}${mark(`workflow:${def.name}`)}`);
   }
@@ -357,7 +339,7 @@ function listForkable(t: ForkTarget): void {
  *   - "all"                        → every workflow (+ prompts & skills) + context + classifier
  *   - "agent-context" [file]       → all context files, or one named file
  *   - "classifier"                 → the base intent-classifier prompt files
- *   - "<workflow>"                 → the workflow's prompts + skills (+ its YAML in an evals workspace)
+ *   - "<workflow>"                 → the workflow's prompts + skills (never its YAML)
  * Agent-context is never inferred from a bare filename — it's only reached via
  * the literal `agent-context` target.
  */
@@ -385,7 +367,7 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
   // `fork all` — every workflow (+ its prompts & skills) plus all agent-context.
   if (target === "all") {
     printSummary(t, forkAll(t, opts.force ?? false));
-    if (!isEvalsWorkspace(t)) console.log(WORKFLOW_YAML_NOTE);
+    console.log(WORKFLOW_YAML_NOTE);
     return;
   }
 
@@ -427,7 +409,7 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
     process.exit(1);
   }
   printSummary(t, forkWorkflow(t, target, opts.force ?? false));
-  if (!isEvalsWorkspace(t)) console.log(WORKFLOW_YAML_NOTE);
+  console.log(WORKFLOW_YAML_NOTE);
 }
 
 const WORKFLOW_YAML_NOTE =

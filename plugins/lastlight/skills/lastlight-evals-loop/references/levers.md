@@ -27,10 +27,9 @@ skill). Common targets:
 - `instance/skills/pr-review/SKILL.md` — the review procedure (confidence gate,
   findings-file contract).
 - `instance/workflows/prompts/reviewer.md` — the reviewer prompt text.
-- `instance/workflows/pr-review.yaml` — phase wiring (which skills a phase
-  loads). Only on an `--engine yaml` run: the default durable engine runs the
-  workflow compiled into core, so this file changes nothing there, and a result
-  measured on the YAML engine is not what ships.
+- Not a lever: `instance/workflows/pr-review.yaml`. Phase wiring is the
+  durable workflow compiled into core; the harness runs no overlay workflow
+  YAML (the YAML engine is gone).
 - `instance/agent-context/rules.md` / `soul.md` — global persona/rules the agent
   reads via the workspace `AGENTS.md`.
 - `instance/repo-context/AGENTS.md` — **generic** synthetic repo context the

@@ -42,9 +42,6 @@ import {
 import { enumerateOverlayAssets } from "lastlight-shared/overlay-assets";
 import {
   getCrons,
-  getWorkflow,
-  listAgentWorkflows,
-  loadWorkflowYamlRaw,
   loadPromptTemplate,
   loadSkillRaw,
 } from "../workflows/loader.js";
@@ -2305,14 +2302,13 @@ export function createAdminRoutes(
 
   // ── Workflow definitions ─────────────────────────────────────────
   //
-  // The dashboard's pipeline visualisation fetches definitions from here so
-  // it can render exactly the phases the YAML file declares — including
-  // user-defined custom workflows. No hardcoded phase list, no fallback.
+  // The dashboard's Workflows browser and run graphs read the durable
+  // registry from here. Workflow YAML is no longer served (#435).
 
-  // List all agent workflows for the dashboard's Workflows browser. With the
-  // durable runtime wired, the list IS its registry (every dispatch runs a
-  // registered port since the cut-over), each entry carrying its version,
-  // park points and whether a graph is committed for it.
+  // List all agent workflows. The list IS the durable registry (every
+  // dispatch runs a registered definition), each entry carrying its version,
+  // park points and whether a graph is committed for it. Without the durable
+  // runtime wired there is nothing registered to list.
   const graphs = config.durableGraphs;
   const graphsDir = graphs?.graphsDir ?? WORKFLOW_GRAPHS_DIR;
   const durableDef = (name: string) => graphs?.definitions().find((d) => d.name === name);
@@ -2332,8 +2328,6 @@ export function createAdminRoutes(
           ...summary,
           engine: "durable" as const,
           kind: "agent",
-          phaseCount: summary.steps ?? 0,
-          hasDag: false,
           triggerKinds,
           enabled: overrides.get(def.name)?.enabled ?? true,
         };
@@ -2341,20 +2335,7 @@ export function createAdminRoutes(
       workflows.sort((a, b) => a.name.localeCompare(b.name));
       return c.json({ workflows });
     }
-    const defs = listAgentWorkflows();
-    const overrides = await db.getAllWorkflowOverrides();
-    const workflows = defs.map((def) => ({
-      name: def.name,
-      kind: def.kind,
-      description: def.description,
-      trigger: def.trigger,
-      phaseCount: def.phases.length,
-      hasDag: def.phases.some((p) => Array.isArray(p.depends_on) && p.depends_on.length > 0),
-      triggerKinds: getWorkflowTriggerKinds(def.name),
-      enabled: overrides.get(def.name)?.enabled ?? true,
-    }));
-    workflows.sort((a, b) => a.name.localeCompare(b.name));
-    return c.json({ workflows });
+    return c.json({ workflows: [] });
   });
 
   // The registered version's flow graph (an `openworkflow-graph` document),
@@ -2403,53 +2384,9 @@ export function createAdminRoutes(
     });
   });
 
-  app.get("/workflows/:name", (c) => {
-    const name = c.req.param("name");
-    try {
-      const def = getWorkflow(name);
-      // Return only the dashboard-relevant subset (no prompt template paths,
-      // no model overrides) — keeps the surface small and stable for the
-      // run-detail pipeline. Use /workflows/:name/full for the editor.
-      return c.json({
-        workflow: {
-          name: def.name,
-          kind: def.kind,
-          description: def.description,
-          phases: def.phases.map((p) => ({
-            name: p.name,
-            label: p.label ?? p.name,
-            type: p.type,
-            hasLoop: !!p.loop || !!p.generic_loop,
-            approvalGate: p.approval_gate,
-          })),
-        },
-      });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return c.json({ error: `workflow definition not found: ${name}`, detail: msg }, 404);
-    }
-  });
-
-  // Full structured definition: every phase field, used by the definition
-  // browser to render phase details and the diagram.
-  app.get("/workflows/:name/full", async (c) => {
-    const name = c.req.param("name");
-    try {
-      const def = getWorkflow(name);
-      return c.json({
-        workflow: def,
-        triggers: getWorkflowTriggers(name),
-        enabled: await db.isWorkflowEnabled(name),
-      });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return c.json({ error: `workflow definition not found: ${name}`, detail: msg }, 404);
-    }
-  });
-
   // Toggle the kill switch. Mirrors POST /crons/:name/toggle. Persisted to
-  // `workflow_overrides`; reads happen on every dispatch in
-  // `runSimpleWorkflow`, so the change applies to in-flight cron ticks and
+  // `workflow_overrides`; reads happen on every dispatch
+  // (`dispatchWorkflow`), so the change applies to in-flight cron ticks and
   // webhook dispatches without needing a restart.
   app.post("/workflows/:name/toggle", async (c) => {
     const name = c.req.param("name");
@@ -2470,22 +2407,6 @@ export function createAdminRoutes(
       detail: { enabled: next },
     });
     return c.json({ name, enabled: next });
-  });
-
-  // Raw YAML file content — preserves comments and formatting for the
-  // dashboard's syntax-highlighted YAML view.
-  app.get("/workflows/:name/yaml", (c) => {
-    const name = c.req.param("name");
-    if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
-      return c.json({ error: "invalid workflow name" }, 400);
-    }
-    try {
-      const yaml = loadWorkflowYamlRaw(name);
-      return c.text(yaml, 200, { "Content-Type": "text/plain; charset=utf-8" });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return c.json({ error: `workflow yaml not found: ${name}`, detail: msg }, 404);
-    }
   });
 
   // Read a prompt template referenced by a phase (e.g. ?path=prompts/architect.md).

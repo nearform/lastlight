@@ -111,10 +111,11 @@ describe("fork-cli", () => {
     expect(existsSync(join(inst, "skills", "code-review", "SKILL.md"))).toBe(true);
   });
 
-  it("copies the workflow YAML too into an evals workspace, whose harness still runs it", async () => {
+  it("never forks the YAML into an evals workspace either: the harness runs only the durable workflows", async () => {
     mkdirSync(join(core, "evals"));
     await fork(["build"], { home: core });
-    expect(readFileSync(join(core, "instance", "workflows", "build.yaml"), "utf8")).toContain("name: build");
+    expect(existsSync(join(core, "instance", "workflows", "build.yaml"))).toBe(false);
+    expect(existsSync(join(core, "instance", "workflows", "prompts", "architect.md"))).toBe(true);
   });
 
   it("errors with a --home pointer when forking with no checkout anywhere", async () => {

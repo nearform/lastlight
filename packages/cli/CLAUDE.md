@@ -242,9 +242,9 @@ an overlay/checkout; else the server home.
 
 ```bash
 lastlight fork                         # list forkable workflows + agent-context (marks forked)
-lastlight fork <workflow>              # every prompt + skill its phases reference; its YAML
-                                        # only into an evals workspace (a server runs no overlay
-                                        # workflow YAML: workflows are durable TS in the image)
+lastlight fork <workflow>              # every prompt + skill its phases reference — never its
+                                        # YAML (no server or eval harness runs overlay workflow
+                                        # YAML: workflows are durable TS in the image)
 lastlight fork agent-context [file]    # all agent-context/*.md (soul/rules/security), or one file
 lastlight fork classifier              # the base intent-classifier prompts (classifier.md +
                                         # classify-adds-info.md) [--home dir] [--force]
