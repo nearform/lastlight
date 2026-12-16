@@ -103,7 +103,8 @@ A durable run gives its concurrency slot back whenever it waits:
   carrying the decision, in one transaction. A decision never wakes the engine
   directly: admission delivers the wake when a slot is free. Reply gates
   (`explore`) arrive through the router's reply-gate short-circuit →
-  `explore-reply` → `DurableResponder.reply`. A rejection ends the run
+  `explore-reply` (which screens the answer for prompt injection, as a
+  mention is) → `DurableResponder.reply`. A rejection ends the run
   (`notices.ts` `rejectionNotice`). `durable.gateTimeoutHours` (default off)
   rejects a gate left pending too long.
 - **Capacity / usage limits / quota.** `ctx.admit(key)` parks through

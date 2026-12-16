@@ -94,12 +94,19 @@ Before any mention parsing, the router asks the DB:
 deps.db.getPendingReplyGateByTrigger(triggerId)
 ```
 
-`triggerId` is `"${repo}#${issueNumber}"` for GitHub events and
-`"slack:${teamId}:${channelId}:${threadId}"` for Slack messages. If a
-paused workflow is waiting on this conversation, the comment becomes the
-next loop iteration's input — no `@last-light` mention required, no
-maintainer check, no classifier call. This is the mechanism that lets
-the explore workflow have a natural back-and-forth with a human.
+`triggerId` is `"${repo}#${issueNumber}"` for GitHub events,
+`"slack:${teamId}:${channelId}:${threadId}"` for Slack messages and
+`"jira:${site}:${key}"` for a Jira ticket comment. If a paused workflow is
+waiting on this conversation, the comment becomes the next loop
+iteration's input — no `@last-light` mention required, no maintainer
+check, no classifier call. On Jira only a comment in the waiting run's
+thread counts (a ticket can hold other threads); one elsewhere is routed as
+any comment is. This is the mechanism that lets the explore workflow have a
+natural back-and-forth with a human.
+
+The answer is screened for prompt injection before it reaches the run, as a
+mention is (`handleExploreReply` in the dispatcher, on every surface): a
+flagged answer still goes through, with the screener's warning in front.
 
 (`router.ts:97–112` for GitHub, `272–288` for Slack.)
 
