@@ -432,6 +432,10 @@ for (const twin of twins("slack-build-reject-text", build)) {
         ["rejected", "alice", "the plan is too broad"],
       ]);
       await until(h, "the rejection reply", () => bot().some((t) => t.startsWith("Rejected by alice.")));
+      // The failed run's finish hook posts after the reply: the checklist's
+      // completion ping, then the chat closing line. Wait for that last one,
+      // or the history can be recorded without them.
+      await until(h, "the closing line", () => bot().some((t) => t.startsWith("*build* failed")));
       const history = await h.recordHistory();
       expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "rejected" }]);
     }, 600_000);
