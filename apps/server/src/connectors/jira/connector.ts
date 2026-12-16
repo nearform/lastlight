@@ -32,6 +32,13 @@ export interface JiraConnectorConfig {
   health?: JiraHealth;
   /** Test seam: the waits between ticket-read attempts (default {@link TICKET_READ_RETRY_DELAYS_MS}). */
   retryDelaysMs?: readonly number[];
+  /**
+   * Whether a run on this trigger id (`jira:{site}:{KEY}`) is waiting at a
+   * reply gate. A comment that doesn't mention the bot is read only when one
+   * is (it may be the answer); otherwise it is dropped before the ticket is
+   * read, as every unmentioned comment was before. Unset: always dropped.
+   */
+  hasPendingReplyGate?: (triggerId: string) => Promise<boolean>;
 }
 
 /**
@@ -105,6 +112,21 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
       return;
     }
     const { candidate } = screened;
+    if (candidate.mentioned === false) {
+      // Only an answer to a waiting question gets further (the router checks
+      // the thread); anything else said on the ticket costs nothing.
+      const triggerId = `jira:${new URL(jira.siteUrl).host}:${candidate.key}`;
+      const waiting = this.cfg.hasPendingReplyGate
+        ? await this.cfg.hasPendingReplyGate(triggerId).catch((err: unknown) => {
+            log.warn("Couldn't look up a pending reply gate", { deliveryId, key: candidate.key, err });
+            return false;
+          })
+        : false;
+      if (!waiting) {
+        log.info("Dropped Jira event", { deliveryId, reason: "comment doesn't mention the bot" });
+        return;
+      }
+    }
     const delays = this.cfg.retryDelaysMs ?? TICKET_READ_RETRY_DELAYS_MS;
     let issue;
     let recentComments;
@@ -126,6 +148,17 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
         }
         log.info("Couldn't read the Jira ticket; retrying", { deliveryId, key: candidate.key, attempt, waitMs: wait, err });
         await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+    // The triggering comment's thread comes from its `parentId`, which the
+    // webhook doesn't carry. It's normally among the latest comments just
+    // read; on a busy ticket it may not be, so read it on its own rather than
+    // take a reply for a top-level comment (and miss the thread it answers).
+    if (candidate.commentId && !recentComments.some((c) => c.id === candidate.commentId)) {
+      try {
+        recentComments = [...recentComments, await client.getComment(candidate.key, candidate.commentId)];
+      } catch (err) {
+        log.warn("Couldn't read the triggering comment; taking it as top-level", { deliveryId, key: candidate.key, err });
       }
     }
     const fields = buildJiraEnvelopeFields(candidate, issue, recentComments, {

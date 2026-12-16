@@ -140,6 +140,14 @@ describe("JiraClient issue reads/writes", () => {
     expect(f.calls).toHaveLength(1);
   });
 
+  it("getComment reads one comment, with its thread when it's a reply", async () => {
+    const doc = { type: "doc", version: 1, content: [] };
+    const f = stubFetch([{ json: { id: "105", parentId: 100, author: { accountId: "acc-2", displayName: "Grace" }, body: doc, created: "t" } }]);
+    const c = await new JiraClient(CREDS, { fetch: f.impl }).getComment("PROJ-1", "105");
+    expect(f.calls[0].url).toBe("https://acme.atlassian.net/rest/api/3/issue/PROJ-1/comment/105");
+    expect(c).toEqual({ id: "105", parentId: "100", authorAccountId: "acc-2", authorName: "Grace", body: doc, created: "t" });
+  });
+
   it("updateComment with notifyUsers: false asks Jira not to email watchers about the edit", async () => {
     const f = stubFetch([{ status: 200, json: {} }]);
     const body = { type: "doc" as const, version: 1, content: [] };

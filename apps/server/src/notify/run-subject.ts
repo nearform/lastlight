@@ -42,6 +42,16 @@ export interface SubjectFields {
   jira: unknown;
 }
 
+/**
+ * The thread a Jira-started run talks in: the root of its triggering
+ * comment's thread (`context.jira.threadRootId`). Undefined for a run with no
+ * thread (one started by the trigger label).
+ */
+export function jiraThreadRootOf(run: { context?: Record<string, unknown> | null }): string | undefined {
+  const root = (run.context?.jira as { threadRootId?: unknown } | undefined)?.threadRootId;
+  return typeof root === "string" && root ? root : undefined;
+}
+
 export function runSubject(f: SubjectFields): RunSubject {
   const subject: RunSubject = {};
   const number =

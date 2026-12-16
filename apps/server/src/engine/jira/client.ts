@@ -218,6 +218,22 @@ export class JiraClient {
       .reverse();
   }
 
+  /** One comment, with its thread (`parentId`) when it is a reply. */
+  async getComment(key: string, commentId: string): Promise<JiraComment> {
+    const c = await this.json<RawComment>(
+      "GET",
+      `/rest/api/3/issue/${encodeURIComponent(key)}/comment/${encodeURIComponent(commentId)}`,
+    );
+    return {
+      id: c.id,
+      ...(c.parentId !== undefined ? { parentId: String(c.parentId) } : {}),
+      authorAccountId: c.author?.accountId,
+      authorName: c.author?.displayName,
+      body: c.body,
+      created: c.created,
+    };
+  }
+
   /**
    * Create a comment; returns its id. With `parentId` (a thread's root comment)
    * it is a reply in that thread. Jira's API doesn't document `parentId` on

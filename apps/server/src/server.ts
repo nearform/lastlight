@@ -1218,7 +1218,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     const health = jiraHealth;
     jiraClient = new JiraClient(config.jira, { onAuthError: () => health.tokenRejected() });
     registry.register(
-      new JiraWebhookConnector({ jira: config.jira, client: jiraClient, botName: config.botName, honoApp: app, health }),
+      new JiraWebhookConnector({
+        jira: config.jira,
+        client: jiraClient,
+        botName: config.botName,
+        honoApp: app,
+        health,
+        // A comment that doesn't mention the bot still answers a waiting question.
+        hasPendingReplyGate: async (triggerId) => !!(await db.approvals.getPendingReplyGateByTrigger(triggerId)),
+      }),
     );
   }
 

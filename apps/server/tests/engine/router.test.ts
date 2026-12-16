@@ -2059,4 +2059,53 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     const result = await routeEvent(jiraEnvelope({ type: 'ticket.labeled', labels: ['lastlight-ignore'] }), makeDeps());
     expect(result).toEqual({ action: 'ignore', reason: 'on-hold: `lastlight-ignore` is applied to KAN-1' });
   });
+  // A run waiting at a reply gate on the ticket (#501, 2b): `threadRootId` is the thread it talks in.
+  const waitingDeps = (threadRootId: string | undefined) => ({
+    db: {
+      runs: {
+        hasRunForTrigger: vi.fn().mockReturnValue(false),
+        getRun: vi.fn().mockResolvedValue({ id: 'run-x', context: threadRootId ? { jira: { threadRootId } } : {} }),
+      },
+      approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue({ id: 'gate-1', workflowRunId: 'run-x' }) },
+    } as unknown as RouterDeps['db'],
+  });
+  const answerContext = (reply: string) => ({
+    repo: 'cliftonc/drizzle-cube',
+    sender: 'Ada',
+    reply,
+    workflowRunId: 'run-x',
+    source: 'jira',
+    triggerId: 'jira:acme.atlassian.net:KAN-1',
+  });
+
+  it('takes a comment in the waiting run\'s thread as its answer, mention or not, without classifying it', async () => {
+    mockClassifyComment.mockClear();
+    const deps = waitingDeps('100');
+    const inThread = { ...ticket, commentId: '105', threadRootId: '100' };
+    const plain = await routeEvent(jiraEnvelope({ body: 'Postgres, please', jira: inThread }), deps);
+    expect(plain).toEqual({ action: 'handler', handler: 'explore-reply', context: answerContext('Postgres, please') });
+    const mentioned = await routeEvent(jiraEnvelope({ body: '@last-light Postgres, please', jira: inThread }), deps);
+    expect(mentioned).toMatchObject({ handler: 'explore-reply', context: { reply: '@last-light Postgres, please' } });
+    expect(mockClassifyComment).not.toHaveBeenCalled();
+    expect(deps.db!.approvals.getPendingReplyGateByTrigger).toHaveBeenCalledWith('jira:acme.atlassian.net:KAN-1');
+  });
+
+  it('a comment outside the waiting run\'s thread is no answer: ignored without a mention, routed as usual with one', async () => {
+    const elsewhere = { ...ticket, commentId: '200', threadRootId: '200' };
+    const ignored = await routeEvent(jiraEnvelope({ body: 'unrelated', jira: elsewhere }), waitingDeps('100'));
+    expect(ignored).toEqual({ action: 'ignore', reason: "comment doesn't mention the bot" });
+    mockClassifyComment.mockResolvedValue({ intent: 'question' });
+    const routed = await routeEvent(jiraEnvelope({ jira: elsewhere }), waitingDeps('100'));
+    expect(routed).toMatchObject({ action: 'handler', handler: 'ticket-comment' });
+  });
+
+  it('a waiting run with no thread yet (label-started) takes any comment', async () => {
+    const result = await routeEvent(jiraEnvelope({ body: 'Postgres, please' }), waitingDeps(undefined));
+    expect(result).toMatchObject({ action: 'handler', handler: 'explore-reply' });
+  });
+
+  it('ignores a comment without a mention when nothing waits', async () => {
+    const result = await routeEvent(jiraEnvelope({ body: 'looks good to me' }), makeDeps());
+    expect(result).toEqual({ action: 'ignore', reason: "comment doesn't mention the bot" });
+  });
 });

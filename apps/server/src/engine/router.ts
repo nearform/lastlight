@@ -21,6 +21,7 @@ import { isDependencyPr } from "../cron/dependabot-discovery.js";
 import { holdReply } from "./pr-decisions.js";
 import { logger } from "../logging/logger.js";
 import { formatTicketContext } from "./jira/ticket-context.js";
+import { jiraThreadRootOf } from "../notify/run-subject.js";
 
 const log = logger("router");
 
@@ -1424,7 +1425,7 @@ export async function routeEvent(
 
     case "ticket.labeled":
     case "ticket.comment":
-      return routeJiraTicket(envelope, routes.jira);
+      return routeJiraTicket(envelope, routes.jira, deps);
 
     default:
       return { action: "ignore", reason: `unhandled event type: ${envelope.type}` };
@@ -1447,6 +1448,7 @@ const JIRA_REPLY_INTENTS = new Set(["chat", "question", "status"]);
 async function routeJiraTicket(
   envelope: EventEnvelope,
   jiraRoutes: Record<string, string>,
+  deps: RouterDeps,
 ): Promise<Route> {
   const jira = envelope.jira;
   if (!jira) return { action: "ignore", reason: `${envelope.type} without a Jira ticket` };
@@ -1455,6 +1457,39 @@ async function routeJiraTicket(
 
   const isComment = envelope.type === "ticket.comment";
   const comment = envelope.body.trim();
+  const triggerId = `jira:${jira.site}:${jira.key}`;
+
+  // A run waiting for an answer on this ticket (an exploration's question):
+  // a comment in that run's thread is the answer, mention or not, ahead of
+  // classification, as on GitHub. One elsewhere on the ticket isn't, and is
+  // routed as any comment is. A run with no thread (started by the label,
+  // its checklist not yet posted) takes any comment, as GitHub does.
+  if (isComment && deps.db) {
+    const pending = await deps.db.approvals.getPendingReplyGateByTrigger(triggerId);
+    const waiting = pending ? await deps.db.runs.getRun(pending.workflowRunId) : null;
+    if (pending && waiting) {
+      const root = jiraThreadRootOf(waiting);
+      if (!root || root === jira.threadRootId) {
+        return {
+          action: "handler",
+          handler: jiraRoutes.explore_reply || "explore-reply",
+          context: {
+            repo: gate.repo,
+            sender: envelope.sender,
+            reply: comment,
+            workflowRunId: pending.workflowRunId,
+            source: envelope.source,
+            triggerId,
+          },
+        };
+      }
+    }
+  }
+  // Only an answer may skip the mention (the connector lets such a comment
+  // through only while a run waits); anything else needs one.
+  if (isComment && !botMatchers(getBotName()).mention.test(comment)) {
+    return { action: "ignore", reason: "comment doesn't mention the bot" };
+  }
   // The ticket as the reader sees it. The run gets no Jira tools, so this is all
   // it knows of the ticket; all of it is screened along with the comment.
   const ticket = formatTicketContext({
@@ -1484,7 +1519,7 @@ async function routeJiraTicket(
     repo: gate.repo,
     sender: envelope.sender,
     source: envelope.source,
-    triggerId: `jira:${jira.site}:${jira.key}`,
+    triggerId,
     // What the run needs of the ticket beyond its text (which travels in
     // `body`/`commentBody`): which ticket it is, for the skill, and the
     // triggering comment's id, so a resumed run's re-read leaves it out, and
