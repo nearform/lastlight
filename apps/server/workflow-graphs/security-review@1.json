@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/security-review.ts",
       "span": {
         "file": "src/workflows/durable/workflows/security-review.ts",
-        "line": 48,
+        "line": 49,
         "column": 27,
-        "endLine": 71,
+        "endLine": 72,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "security-review",
             "span": {
               "file": "src/workflows/durable/workflows/security-review.ts",
-              "line": 70,
+              "line": 71,
               "column": 8,
-              "endLine": 70,
+              "endLine": 71,
               "endColumn": 25
             }
           },
@@ -43,7 +43,7 @@
               "file": "src/workflows/durable/workflows/security-review.ts",
               "line": 38,
               "column": 22,
-              "endLine": 43,
+              "endLine": 44,
               "endColumn": 5
             },
             "subgraph": "s1"
@@ -54,9 +54,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/security-review.ts",
-              "line": 44,
+              "line": 45,
               "column": 7,
-              "endLine": 44,
+              "endLine": 45,
               "endColumn": 20
             },
             "subgraph": "s1"
@@ -67,9 +67,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/security-review.ts",
-              "line": 70,
+              "line": 71,
               "column": 17,
-              "endLine": 70,
+              "endLine": 71,
               "endColumn": 25
             }
           }
@@ -105,16 +105,16 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/security-review.ts",
-              "line": 70,
+              "line": 71,
               "column": 17,
-              "endLine": 70,
+              "endLine": 71,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/security-review.ts",
               "line": 37,
               "column": 1,
-              "endLine": 46,
+              "endLine": 47,
               "endColumn": 2
             }
           }

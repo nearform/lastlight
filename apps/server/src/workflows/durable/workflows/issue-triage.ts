@@ -69,6 +69,7 @@ export function parseTriageReport(output: string): TriageReport {
 export async function run(ctx: WorkflowContext<IssueTriageOptions>, opts: IssueTriageOptions = ctx.options): Promise<WorkflowOutcome> {
   const triage = await ctx.agent("triage", {
     skills: ["issue-triage"],
+    context: ["owner", "repo", "issueNumber", "issueLabels", "contextSnapshot"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
     access: "issues-write",
