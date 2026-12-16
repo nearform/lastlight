@@ -185,11 +185,11 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
 	<div class="docs-callout">
 		<div class="docs-callout-body">
-			<strong>Workflow YAML is no longer read.</strong> An overlay cannot add a
-			workflow or change a workflow's steps yet. A YAML file left at the top of an
-			overlay's <code>workflows/</code> directory stops the server at boot with a
-			message naming the file, rather than being silently ignored. Overlay
-			workflows written in TypeScript are planned.
+			<strong>Workflow YAML is no longer read.</strong> An overlay adds or replaces
+			a workflow with a TypeScript file, <code>workflows/&lt;name&gt;.ts</code>, loaded
+			at boot; a file named after a built-in replaces it. A YAML file left at the top
+			of an overlay's <code>workflows/</code> directory stops the server at boot with
+			a message naming the file, rather than being silently ignored.
 		</div>
 	</div>
 

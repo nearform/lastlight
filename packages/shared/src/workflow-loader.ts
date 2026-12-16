@@ -41,11 +41,10 @@ export interface WorkflowOrigin {
 }
 
 /**
- * Where overlay workflows come back, as TypeScript (#435 Phase 6). Named by
- * the boot error an overlay's workflow YAML gets.
+ * The docs page for overlay TypeScript workflows (#435 Phase 6). Named by the
+ * boot error an overlay's workflow YAML gets.
  */
-export const OVERLAY_WORKFLOWS_PLAN =
-  "https://github.com/nearform/lastlight/blob/main/docs/plans/durable-workflows/migration/phase-6-overlay-workflows.md";
+export const OVERLAY_WORKFLOWS_DOCS = "https://lastlight.dev/docs/workflows/authoring";
 
 const DEFAULT_ROOT = resolve(".");
 let layers: AssetLayer[] = [makeLayer("built-in", DEFAULT_ROOT)];
@@ -184,9 +183,9 @@ function yamlFiles(dir: string): string[] {
 
 /**
  * A YAML file at the top of a layer's `workflows/` is refused, never read
- * (#435 Phase 3). Workflows are TypeScript compiled into Last Light; a
- * leftover file would otherwise be ignored silently, and its owner would never
- * learn their workflow stopped existing. A cron left there gets a pointer to
+ * (#435 Phase 3). Workflows are TypeScript (an overlay's `workflows/*.ts`
+ * since Phase 6, loaded by core); a leftover file would otherwise be ignored
+ * silently, and its owner would never learn their workflow stopped existing. A cron left there gets a pointer to
  * where it moves (slice 4b). Only the top level: `workflows/prompts/` and
  * `workflows/scripts/` are assets and stay. The built-in layer ships no
  * workflow YAML, so only its crons are checked; a repo layer is never passed
@@ -213,10 +212,9 @@ function refuseWorkflowYaml(layer: AssetLayer): void {
     }
     if (layer.name === "built-in") continue;
     throw new Error(
-      `${filePath}: workflow YAML is no longer read. Workflows are TypeScript compiled into Last Light ` +
-        "(the durable engine, #435), so an overlay cannot add or change a workflow until overlay TypeScript " +
-        `workflows ship (${OVERLAY_WORKFLOWS_PLAN}). Remove the file; prompts (workflows/prompts/), ` +
-        "skills, agent-context and config.yaml still override the built-ins.",
+      `${filePath}: workflow YAML is no longer read. Workflows are TypeScript now: an overlay adds or replaces ` +
+        `one with workflows/<name>.ts (start from a built-in with \`lastlight fork <workflow>\`; see ` +
+        `${OVERLAY_WORKFLOWS_DOCS}). Remove the file.`,
     );
   }
 }

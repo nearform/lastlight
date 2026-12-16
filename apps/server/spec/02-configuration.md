@@ -348,7 +348,7 @@ subset of config *for runs against that repo only*. It is the fourth layer above
 ```
 .lastlight/
 ├── lastlight.yml              # the config override
-├── workflows/prompts/*.md     # prompt overrides — a repo may NOT contribute workflow YAML or workflows/scripts/
+├── workflows/prompts/*.md     # prompt overrides — a repo may NOT contribute a workflow (YAML or workflows/*.ts) or workflows/scripts/
 ├── skills/<name>/SKILL.md     # skill overrides
 └── agent-context/*.md         # ADDITIVE ONLY — may not shadow a built-in/overlay file by basename
 ```
@@ -1121,7 +1121,7 @@ file/default location.
 | `DATABASE_POOL_MAX` | Postgres pool ceiling (`database.poolMax`) | `10` |
 | `LASTLIGHT_SESSIONS_DIR` | JSONL session envelopes (dashboard reads here) | `$STATE_DIR/agent-sessions` |
 | `BUILD_ASSETS_DIR` | server-mode build-asset store root | `$STATE_DIR/build-assets` |
-| `LASTLIGHT_OVERLAY_DIR` | deployment overlay root — `config.yaml` + asset overrides (`workflows/prompts/`, `workflows/scripts/` (the workflows' shell scripts), `skills/`, `agent-context/`, `crons/`) + `secrets/`. A workflow YAML file in its `workflows/` fails the boot. Boot fails loudly if it's set but missing or unpopulated. | unset (no overlay) |
+| `LASTLIGHT_OVERLAY_DIR` | deployment overlay root — `config.yaml` + asset overrides (`workflows/prompts/`, `workflows/scripts/` (the workflows' shell scripts), `skills/`, `agent-context/`, `crons/`) + `secrets/`, and TypeScript workflows (`workflows/<name>.ts`, adding or replacing one; see [Workflow Engine → Customisation and overlays](/spec/06-workflow-engine#customisation-and-overlays)). A workflow YAML file in its `workflows/` fails the boot. Boot fails loudly if it's set but missing or unpopulated. | unset (no overlay) |
 | `WEBHOOK_PORT` / `PORT` | webhook listener port | `8644` |
 
 **Which one wins.** The state DB target resolves first-hit-wins:
@@ -1410,8 +1410,8 @@ quiet "pinned vX.Y.Z" label instead of an update nudge. This makes bumping
 `lastlight fork <workflow>` (host-local, `packages/cli/src/fork-cli.ts`) copies every
 prompt and skill a built-in workflow's phases reference into the `instance/`
 overlay so they can be edited per-deployment (the overlay wins by logical name
-at startup). It never copies a workflow definition: workflows are TypeScript
-compiled into Last Light, and a workflow YAML file in an overlay's
+at startup). An overlay may also add or replace a workflow with a TypeScript
+file, `workflows/<name>.ts`; a workflow YAML file in an overlay's
 `workflows/` fails the boot (see
 [Workflow Engine → Customisation and overlays](/spec/06-workflow-engine#customisation-and-overlays)).
 `lastlight fork agent-context [file]` does the same
@@ -1435,6 +1435,7 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `requireRepoApproval` | `boolean`, `false` | When `true`, a repo gets work only once approved: the effective list is the approved list even when it is empty, so a repo newly granted to the App waits until an operator approves it. The approved list and this flag can also be changed live from the dashboard (Config → Managed repos); the first dashboard change stores both in the state database, and from then on the stored values win over these two keys. | no |
 | `botName` | `string`, `last-light` | The GitHub App slug, no `[bot]` suffix. Single source of truth for the bot's identity — derives the `@mention` handle the router triggers on, `botLogin` (`<botName>[bot]`, the self-comment/self-review filter), and the git commit author. Env: `GITHUB_APP_BOT_NAME`. | no |
 | `webhooks` | list, `[]` | Outgoing webhook endpoints: `{ url, secretEnv, events?, repos? }`. `url` is http(s) without credentials; `secretEnv` names the env var holding the HMAC key (unset or shorter than 16 characters = boot error); `events` defaults to all of `run.started`, `run.approval_requested`, `run.finished`, `autonomy.held`; `repos` (exactly `owner/repo`) defaults to every repo. A malformed entry stops the boot, naming it. The dashboard's config view shows each URL's origin only. See `03-integrations.md` § Outgoing webhooks. | no (top-level on purpose: a repo may set `notifications`) |
+| `workflows` | map of workflow name → options, `{}` | Per-workflow options (#435 Phase 6): `workflows.<name>:` sets options of that workflow's `options` schema, built-in or overlay. Laid over what the rest of the config maps to its options (its `configLayer`) by `configOptionLayer`, so it is frozen into each run at dispatch like every other option. Checked at boot against the registered definitions (`validateWorkflowOptionBlocks`, `src/workflows/workflow-options.ts`): an unregistered workflow, a key the schema does not declare (nested keys too, reported dotted) or a value it rejects fails the boot (exit 78), naming the key. A non-mapping block fails `loadConfig`. | **no** — operator-only; a repo layer's `workflows` is dropped with `key-not-allowed` even when an operator allow-lists it |
 | `routes` | **retired** (#435 Phase 6) | Which workflow reacts to which event or request is each workflow's own `on:` triggers (`05-router.md`). An overlay `config.yaml` that still sets `routes:` (even `{}`) **fails the boot** (exit 78) with: "`routes:` is no longer supported … fork the workflow that should handle it (`lastlight fork <workflow>`) and edit its `on:`. Remove `routes:` from <path>." | no |
 | `disabled.workflows` | `string[]`, `[]` | Workflow names dropped at asset-load time. | **yes** (a repo opting *itself* out; refused at dispatch) |
 | `disabled.crons` | `string[]`, `[]` | Legacy spelling of `crons.disable`, unioned into it — and additionally drops the cron's definition at load time, so it is the harder kill. | **yes** |

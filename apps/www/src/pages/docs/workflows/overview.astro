@@ -339,14 +339,14 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	</p>
 
 	<p>
-		Workflows are not YAML any more, and an
-		<a href="/docs/configuration">instance overlay</a> cannot add or replace
-		one yet: a workflow YAML file in an overlay's <code>workflows/</code>
-		directory stops the server at boot with a message saying so. An overlay
-		still changes what a workflow <em>does</em> through its prompts, scripts,
-		skills, agent context and config. Overlay workflows written in TypeScript
-		are planned. See <a href="/docs/workflows/durable-engine#customising">the
-		durable engine</a> for what can be overridden today.
+		Workflows are not YAML any more. An
+		<a href="/docs/configuration">instance overlay</a> adds or replaces one
+		with a TypeScript file, <code>workflows/&lt;name&gt;.ts</code> (a file named
+		after a built-in replaces it); a workflow YAML file in an overlay's
+		<code>workflows/</code> directory stops the server at boot with a message
+		saying so. An overlay also changes what a workflow <em>does</em> through
+		its prompts, scripts, skills, agent context and config. See
+		<a href="/docs/workflows/durable-engine#customising">the durable engine</a>.
 	</p>
 
 	<div class="docs-next">

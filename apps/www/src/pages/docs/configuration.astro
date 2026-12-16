@@ -45,7 +45,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 				<td><code>LASTLIGHT_OVERLAY_DIR</code></td>
 				<td>No</td>
 				<td>—</td>
-				<td>Trusted overlay root. Layers <code>config.yaml</code> over the defaults and overlays assets under <code>workflows/prompts/</code>, <code>workflows/scripts/</code>, <code>skills/</code>, <code>agent-context/</code> and <code>crons/</code> (overlay wins by logical name). A workflow YAML file at the top of its <code>workflows/</code> stops the boot: workflows are TypeScript compiled into Last Light (see <a href="/docs/workflows/durable-engine">the durable engine</a>). Secrets are read from its <code>secrets/</code> subdir. Read at startup — <code>docker compose restart agent</code> to apply.</td>
+				<td>Trusted overlay root. Layers <code>config.yaml</code> over the defaults and overlays assets under <code>workflows/prompts/</code>, <code>workflows/scripts/</code>, <code>skills/</code>, <code>agent-context/</code> and <code>crons/</code> (overlay wins by logical name). Its <code>workflows/&lt;name&gt;.ts</code> files add or replace workflows; a workflow YAML file at the top of its <code>workflows/</code> stops the boot (see <a href="/docs/workflows/durable-engine">the durable engine</a>). Secrets are read from its <code>secrets/</code> subdir. Read at startup — <code>docker compose restart agent</code> to apply.</td>
 			</tr>
 		</tbody>
 	</table>

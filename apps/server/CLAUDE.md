@@ -618,7 +618,8 @@ src/
 
 workflows/              Assets only: prompts/ and scripts/. No workflow YAML
                         (workflows are durable TS in
-                        src/workflows/durable/workflows/; an overlay's
+                        src/workflows/durable/workflows/; an overlay adds or
+                        replaces one with workflows/<name>.ts, and its
                         workflows/*.yaml fails the boot). Crons are crons/.
 workflows/prompts/      Prompt templates the durable ports name
                         (`prompts/architect.md` etc.). Rendered with
@@ -757,9 +758,27 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   `LASTLIGHT_OVERLAY_DIR` root also overlays assets — `workflows/prompts/`,
   `workflows/scripts/`, `skills/`, `agent-context/`, `crons/` — resolved
   layer-aware by `src/workflows/loader.ts` (overlay wins by logical name;
-  built-ins are the fallback). An overlay `workflows/*.yaml` fails the boot:
-  workflows are TypeScript compiled into core (overlay TS workflows are #435
-  Phase 6). An overlay `config.yaml` with a top-level `routes:` fails the boot
+  built-ins are the fallback). **Overlay workflows are TypeScript** (#435
+  Phase 6, `src/workflows/overlay/`): each `workflows/<name>.ts` at the top of
+  the overlay's `workflows/` is imported at boot and must export `definition`
+  (from `defineWorkflow`, named `<name>`), optionally `configLayer`; a built-in's
+  name replaces that built-in whole, a new name adds a workflow, and either
+  joins the catalog like a built-in (routing via `on:`, classification, policy,
+  crons, admin). Node strips the types natively; a `module.registerHooks` hook
+  (`overlay/hooks.ts`) resolves an overlay file's bare imports from core's own
+  location (anything Last Light has installed, no `node_modules` in the
+  overlay), maps `./x.js` to `./x.ts` and loads every overlay `.ts` as ESM —
+  the same in the image (`node dist`), dev (`tsx`) and vitest (vite does it
+  itself). A replacement needs its own `version` (`<builtin>-fork.1`); boot
+  records each overlay workflow's source hash + version in `harness_settings`
+  (`overlay-workflow-sources`) and refuses (exit 78) one edited without a
+  version bump, naming the file. An agent step naming a prompt or skill its
+  workflow's `assets` do not declare fails the run (`UndeclaredAssetError`).
+  `workflows.<name>:` in `config.yaml` sets that workflow's options (validated
+  at boot against its `options` schema, a typo naming the key; operator-only),
+  laid over its `configLayer` and frozen at dispatch. Only the operator overlay
+  is scanned, never a repo's `.lastlight/`. An overlay `workflows/*.yaml` fails
+  the boot, pointing at `workflows/<name>.ts` and `lastlight fork`. An overlay `config.yaml` with a top-level `routes:` fails the boot
   too (exit 78; #435 Phase 6): which workflow reacts to which event or request
   is each workflow's own `on:`, and redirecting one means forking it
   (`lastlight fork <workflow>`) and editing its `on:`. Boot also fails

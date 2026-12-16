@@ -859,13 +859,50 @@ prompts (`workflows/prompts/`), shell scripts (`workflows/scripts/`), skills,
 `.lastlight/` may override prompts, skills and additive agent context within
 the operator's bounds — never scripts, crons or workflows.
 
-**Workflows themselves are compiled into Last Light.** A workflow YAML file
-at the top of an overlay's `workflows/` is refused at boot with a message
-saying so; it is never silently ignored. Overlay-defined workflows return as
-TypeScript in Phase 6 (`docs/plans/durable-workflows/migration/phase-6-overlay-workflows.md`):
-a port exports both its `definition` and a composable `run` so an overlay
-can shadow a built-in by composing it. `lastlight fork` copies prompts,
-skills and agent context, never workflow YAML.
+**Overlay workflows are TypeScript** (#435 Phase 6). An overlay's
+`workflows/<name>.ts` (top level only; helpers live in a subdirectory such as
+`workflows/lib/` and are reached by relative import) is imported at boot
+(`src/workflows/overlay/load.ts`). Each file must export `definition`, built
+with `defineWorkflow` and named after the file, and may export
+`configLayer(cfg)` as a built-in does. A name a built-in has **replaces** it
+whole (its steps, prompts, policy and `on:` triggers); a new name **adds** a
+workflow. Either way the definition joins the catalog like a built-in: it
+routes through its `on:`, is classifiable, gets its declared git access,
+crons may target it and the dashboard lists it. Only the operator overlay is
+scanned; a repo's `.lastlight/` never supplies workflow code (a
+`workflows/*.ts` there is dropped with `workflow-not-allowed`).
+
+- **Loading.** Node strips the types natively (unflagged since Node 22.18;
+  the image runs `node dist/index.js`, dev runs `tsx`). A synchronous module
+  hook (`src/workflows/overlay/hooks.ts`, `module.registerHooks`) resolves
+  every bare import from an overlay file **as if core imported it** (so
+  `lastlight-core/workflows`, `lastlight-workflow-engine/durable`, `zod`, or
+  anything else Last Light has installed, from an overlay with no
+  `node_modules`, sharing core's module instances), maps a relative `./x.js`
+  to `./x.ts`, and loads every overlay `.ts` as an ES module. A file that
+  fails to import, exports no `definition`, exports something not built by
+  `defineWorkflow`, or is named differently from its workflow fails the boot
+  (exit 78) naming the file.
+- **Versions.** A replacement must use its own `version` (`lastlight fork`
+  writes `<builtin>-fork.1`), so runs parked under the built-in's version get
+  the retired-version treatment above rather than replaying the overlay's
+  code. Each overlay workflow's source hash (its file plus every file it
+  reaches by relative import) and version are recorded in `harness_settings`
+  (`overlay-workflow-sources`); a boot that finds a workflow changed while its
+  version did not fails, naming the file and asking for a version bump.
+- **Assets.** Boot checks every registered workflow's declared `assets`
+  (`validateWorkflowCatalog`), overlay ones included. At run time an agent
+  step naming a prompt or skill its workflow does not declare fails the run
+  before the turn runs (`UndeclaredAssetError`, the engine's
+  `createWorkflowContext`; pr-review's survey effect checks its prompt the
+  same way). A workflow that declares no `assets` is not checked.
+- **Options.** `workflows.<name>:` in the operator's `config.yaml` sets that
+  workflow's options over its `configLayer`, frozen at dispatch (see
+  [Configuration](/spec/02-configuration)).
+
+A workflow YAML file at the top of an overlay's `workflows/` is refused at
+boot, pointing at `workflows/<name>.ts`, `lastlight fork <workflow>` and the
+docs page; it is never silently ignored.
 
 ## Concurrency cap and admission
 

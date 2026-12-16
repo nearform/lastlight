@@ -55,9 +55,11 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		<li>
 			<strong>No workflows.</strong> A repo may retune what an agent is
 			<em>told</em>, never which steps run or under which GitHub permission
-			profile. Workflows are TypeScript compiled into Last Light, so a repo has
-			no way to define one; a <code>workflows/*.yaml</code> file in the layer
-			is ignored with a <code>workflow-not-allowed</code> warning. Shell scripts
+			profile. Workflows come from Last Light or the operator's overlay, so a
+			repo has no way to define one; a <code>workflows/*.yaml</code> or
+			<code>workflows/*.ts</code> file in the layer is ignored with a
+			<code>workflow-not-allowed</code> warning, and a <code>workflows:</code>
+			options block in <code>lastlight.yml</code> is ignored too. Shell scripts
 			(<code>workflows/scripts/</code>) are operator-only too.
 		</li>
 		<li>
