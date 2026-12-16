@@ -48,9 +48,10 @@ export const OVERLAY_GITIGNORE = [
 
 /**
  * `.github/workflows/validate.yml` for a fresh overlay (#435 Phase 6): on every
- * pull request, typecheck and validate the overlay's `workflows/*.ts` inside
- * the agent image of the core version the overlay pins (`deploy.version`), the
- * same check `lastlight server update` runs before it restarts anything.
+ * pull request, validate the overlay (its `workflows/*.ts`, `config.yaml` and
+ * the workflow catalog) inside the agent image of the core version the overlay
+ * pins (`deploy.version`): the check `lastlight server update` runs before it
+ * changes anything, with `--no-secrets` because CI has no `secrets/`.
  */
 export const OVERLAY_VALIDATE_WORKFLOW = [
   "# Validate this overlay's TypeScript workflows against the Last Light release it",
@@ -71,18 +72,17 @@ export const OVERLAY_VALIDATE_WORKFLOW = [
   "    runs-on: ubuntu-latest",
   "    steps:",
   "      - uses: actions/checkout@v4",
-  "      - name: Check overlay workflows",
+  "      - name: Check the overlay against its release",
   "        run: |",
-  "          if ! ls workflows/*.ts >/dev/null 2>&1; then",
-  '            echo "No workflows/*.ts in this overlay: nothing to check."',
-  "            exit 0",
-  "          fi",
+  "          # Every overlay: workflows/*.ts plus config.yaml and the workflow catalog,",
+  "          # as the server checks them at boot. --no-secrets: CI has no secrets/,",
+  "          # so a secret the config requires (JIRA_* with jira.enabled) is not demanded.",
   "          # deploy.version pins the release; unset, main or latest means :latest.",
   `          version=$(yq '.deploy.version // "latest"' config.yaml)`,
   '          case "$version" in ""|null|main|latest) version=latest ;; esac',
   '          docker run --rm --entrypoint lastlight-workflows \\',
   '            -v "$PWD:/overlay:ro" \\',
-  '            "ghcr.io/nearform/lastlight-agent:${version}" check /overlay',
+  '            "ghcr.io/nearform/lastlight-agent:${version}" check /overlay --no-secrets',
   "",
 ].join("\n");
 
@@ -171,7 +171,7 @@ export const OVERLAY_README = [
   "workflows/prompts/*.md # (optional) prompt overrides",
   "skills/<name>/SKILL.md # (optional) skill overrides",
   "workflow-graphs/       # generated on deploy, gitignored: graphs of workflows/*.ts",
-  ".github/workflows/validate.yml  # typechecks workflows/*.ts in the pinned release's image on PRs",
+  ".github/workflows/validate.yml  # checks workflows/*.ts + config.yaml in the pinned release's image on PRs",
   "secrets/               # host-only, gitignored: .env + GitHub App *.pem",
   "  .env.example         # template (the only tracked file under secrets/)",
   "```",

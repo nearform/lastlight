@@ -53,7 +53,7 @@ import { createAssetResolver, makeLayer } from "lastlight-shared";
 import { overlaySourceClosure, overlayWorkflowFiles } from "lastlight-shared/overlay-workflow-files";
 import { builtInDurableWorkflows } from "../durable/workflows/index.js";
 import { bootOptionBlockBase, validateWorkflowOptionBlocks } from "../workflow-options.js";
-import { runBootChecks } from "./boot-checks.js";
+import { ConfigLoadError, runBootChecks } from "./boot-checks.js";
 import { registerOverlayRoot } from "./hooks.js";
 import { loadOverlayWorkflowFile, OverlayWorkflowError, type OverlayWorkflow } from "./load.js";
 import { overlayVersionProblems, type OverlaySourceRecords } from "./versions.js";
@@ -361,16 +361,20 @@ function bootProblem(overlayDir: string, err: unknown): CheckProblem {
   if (err instanceof OverlayWorkflowError) {
     return { file: relative(overlayDir, err.file), line: 1, col: 1, message: message.slice(err.file.length + 2) };
   }
-  const file = /config\.yaml|`routes:`/.test(message) ? "config.yaml" : "workflows";
+  const file = err instanceof ConfigLoadError || /config\.yaml/.test(message) ? "config.yaml" : "workflows";
   return { file, line: 1, col: 1, message };
 }
 
-async function bootChecks(overlayDir: string, previousHashes: OverlaySourceRecords | undefined): Promise<CheckProblem[]> {
+async function bootChecks(
+  overlayDir: string,
+  previousHashes: OverlaySourceRecords | undefined,
+  requireSecrets: boolean,
+): Promise<CheckProblem[]> {
   const prev = process.env.LASTLIGHT_OVERLAY_DIR;
   process.env.LASTLIGHT_OVERLAY_DIR = overlayDir;
   let overlay: OverlayWorkflow[];
   try {
-    ({ overlay } = await runBootChecks());
+    ({ overlay } = await runBootChecks({ requireSecrets }));
   } catch (err) {
     return [bootProblem(overlayDir, err)];
   } finally {
@@ -392,6 +396,12 @@ export interface CheckOptions {
    * omitted (first deploy, PR CI), it is left to boot.
    */
   previousHashes?: OverlaySourceRecords;
+  /**
+   * `false` (`--no-secrets`, the overlay's PR CI): a secret the config
+   * requires is not demanded from the environment. Every structural check
+   * still runs. Default `true`, as boot.
+   */
+  requireSecrets?: boolean;
 }
 
 /**
@@ -408,5 +418,5 @@ export async function checkOverlay(overlayDir: string, opts: CheckOptions = {}):
     const loader = await loaderChecks(root);
     if (loader.length) return { workflows, problems: loader };
   }
-  return { workflows, problems: await bootChecks(root, opts.previousHashes) };
+  return { workflows, problems: await bootChecks(root, opts.previousHashes, opts.requireSecrets !== false) };
 }

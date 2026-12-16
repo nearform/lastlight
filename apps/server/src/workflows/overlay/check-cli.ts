@@ -16,7 +16,10 @@
  * without `workflows/*.ts`. `<overlay>/secrets/.env` is read first when
  * present, as the container's entrypoint reads it, so config that depends on
  * the deployment's env is checked as it will boot. `--previous-hashes <file>`
- * (the JSON `hashes` prints) applies the version rule too. Exit 0: valid.
+ * (the JSON `hashes` prints) applies the version rule too. `--no-secrets`
+ * (the overlay's PR CI, which has no `secrets/`) skips ONLY the presence of
+ * secrets the config requires (e.g. `JIRA_*` with `jira.enabled`); every
+ * structural check still runs. Exit 0: valid.
  * Exit 1: problems, one per line as `file:line:col: message`, paths relative
  * to the overlay. Exit 2: usage.
  *
@@ -33,7 +36,7 @@ import { loadDotEnv } from "../../config/config.js";
 import { checkOverlay, formatProblem } from "./check.js";
 import type { OverlaySourceRecords } from "./versions.js";
 
-const USAGE = "usage: lastlight-workflows check <overlayDir> [--previous-hashes <file>]\n       lastlight-workflows hashes\n";
+const USAGE = "usage: lastlight-workflows check <overlayDir> [--previous-hashes <file>] [--no-secrets]\n       lastlight-workflows hashes\n";
 
 function readPreviousHashes(file: string): OverlaySourceRecords {
   const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
@@ -46,8 +49,10 @@ function readPreviousHashes(file: string): OverlaySourceRecords {
 async function check(args: string[]): Promise<number> {
   const [dir, ...rest] = args;
   let previousFile: string | undefined;
+  let requireSecrets = true;
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === "--previous-hashes" && rest[i + 1]) previousFile = rest[++i];
+    else if (rest[i] === "--no-secrets") requireSecrets = false;
     else {
       process.stderr.write(USAGE);
       return 2;
@@ -58,9 +63,9 @@ async function check(args: string[]): Promise<number> {
     return 2;
   }
   const root = resolve(dir);
-  loadDotEnv(join(root, "secrets", ".env"));
+  if (requireSecrets) loadDotEnv(join(root, "secrets", ".env"));
   const previousHashes = previousFile ? readPreviousHashes(previousFile) : undefined;
-  const result = await checkOverlay(root, previousHashes ? { previousHashes } : {});
+  const result = await checkOverlay(root, { ...(previousHashes ? { previousHashes } : {}), requireSecrets });
   if (!result.problems.length) {
     process.stdout.write(
       result.workflows.length

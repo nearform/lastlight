@@ -54,6 +54,14 @@ export function withTestWorkflows(
   return [...registered.filter((d) => !names.has(d.name)), ...extra];
 }
 
+/** A refusal from `loadConfig` (config.yaml + env), so the check can point at config.yaml. Same message. */
+export class ConfigLoadError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "ConfigLoadError";
+  }
+}
+
 export interface BootChecks {
   config: ReturnType<typeof loadConfig>;
   /** The overlay's TypeScript workflows, loaded and installed. */
@@ -66,9 +74,19 @@ export interface BootChecks {
  * workflows otherwise.
  */
 export async function runBootChecks(
-  opts: { durableWorkflows?: readonly WorkflowDefinition[]; log?: LoggerPort } = {},
+  opts: {
+    durableWorkflows?: readonly WorkflowDefinition[];
+    log?: LoggerPort;
+    /** `false`: the overlay's PR CI, without the deployment's secrets (`loadConfig`'s `requireSecrets`). */
+    requireSecrets?: boolean;
+  } = {},
 ): Promise<BootChecks> {
-  const config = loadConfig();
+  let config: ReturnType<typeof loadConfig>;
+  try {
+    config = loadConfig({ requireSecrets: opts.requireSecrets });
+  } catch (err) {
+    throw new ConfigLoadError(err);
+  }
   configureWorkflowAssets({
     builtInRoot: config.builtInRoot,
     overlayRoot: config.overlayDir,

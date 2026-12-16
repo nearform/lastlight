@@ -1261,12 +1261,28 @@ export function redactPublic<T>(value: T): T {
   return value;
 }
 
+export interface LoadConfigOptions {
+  /**
+   * `false` = validate the config without the deployment's secrets (the
+   * overlay's PR CI: `lastlight-workflows check --no-secrets`). A secret the
+   * config itself requires (e.g. `JIRA_*` once `jira.enabled`) is then
+   * stood in by a placeholder instead of failing the load; every structural
+   * check still runs. Only `secretEnv` inside `loadConfig` reads it,
+   * so it can never loosen anything else. Default `true` (boot, deploy).
+   */
+  requireSecrets?: boolean;
+}
+
 /**
  * Load configuration from config/default.yaml, optional LASTLIGHT_OVERLAY_DIR/config.yaml,
  * then legacy environment variables. Secrets remain env-only.
  */
-export function loadConfig(): LastLightConfig {
+export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
   loadDotEnv(resolve(".env"));
+  // THE seam for a secret the config requires: the env value, or (only when
+  // secrets are not required) a placeholder that satisfies presence checks.
+  const secretEnv = (name: string): string | undefined =>
+    process.env[name] ?? (opts.requireSecrets === false ? `<${name}: not checked without secrets>` : undefined);
 
   const builtInConfigPath = defaultConfigPath();
   const builtInRoot = resolve(dirname(builtInConfigPath), "..");
@@ -1431,10 +1447,10 @@ export function loadConfig(): LastLightConfig {
   // fail-hard rule) rather than starting a connector that cannot authenticate.
   const jira = fileCfg.jira.enabled
     ? ((): JiraConfig => {
-        const siteUrl = process.env.JIRA_SITE_URL?.trim();
-        const email = process.env.JIRA_EMAIL?.trim();
-        const apiToken = process.env.JIRA_API_TOKEN;
-        const webhookSecret = process.env.JIRA_WEBHOOK_SECRET;
+        const siteUrl = secretEnv("JIRA_SITE_URL")?.trim();
+        const email = secretEnv("JIRA_EMAIL")?.trim();
+        const apiToken = secretEnv("JIRA_API_TOKEN");
+        const webhookSecret = secretEnv("JIRA_WEBHOOK_SECRET");
         if (!siteUrl) throw new Error("jira.enabled requires JIRA_SITE_URL");
         if (!email || !apiToken) {
           throw new Error("jira.enabled requires JIRA_EMAIL and JIRA_API_TOKEN");

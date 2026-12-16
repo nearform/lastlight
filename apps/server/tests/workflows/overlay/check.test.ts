@@ -6,7 +6,7 @@
  * Each test writes its own temp overlay (modules are cached by URL). The
  * typecheck runs core's real `tsc`, so these take a few seconds each.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -307,4 +307,49 @@ describe("lastlight-workflows check: the boot's own refusals", () => {
     expect(after.status).toBe(0);
     expect(JSON.parse(after.stdout)).toEqual(records);
   }, TIMEOUT);
+
+  describe("--no-secrets (the overlay's PR CI, no secrets/)", () => {
+    const JIRA = ["JIRA_SITE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_WEBHOOK_SECRET"];
+    const saved: Record<string, string | undefined> = {};
+    beforeEach(() => {
+      for (const k of JIRA) {
+        saved[k] = process.env[k];
+        delete process.env[k];
+      }
+    });
+    afterEach(() => {
+      for (const k of JIRA) if (saved[k] !== undefined) process.env[k] = saved[k];
+    });
+
+    it("passes a config that requires secrets the CI does not have, which the full check refuses", async () => {
+      const root = overlay({ "config.yaml": "jira:\n  enabled: true\n" });
+      expect(lines((await checkOverlay(root)).problems)).toEqual([
+        expect.stringMatching(/^config\.yaml:1:1: .*jira\.enabled requires JIRA_SITE_URL/),
+      ]);
+      expect((await checkOverlay(root, { requireSecrets: false })).problems).toEqual([]);
+    }, TIMEOUT);
+
+    it("still refuses every structural problem: a routes: block, a catalog clash", async () => {
+      const routes = overlay({ "config.yaml": "jira:\n  enabled: true\nroutes:\n  github: {}\n" });
+      expect((await checkOverlay(routes, { requireSecrets: false })).problems[0]!.message).toMatch(/`routes:` is no longer supported/);
+      const clash = overlay(BROKEN["an added workflow claiming a built-in's classifier intent"]!.files);
+      expect((await checkOverlay(clash, { requireSecrets: false })).problems[0]!.message).toMatch(/both claim classifier intent "question"/);
+    }, TIMEOUT);
+
+    it("the bin takes --no-secrets", () => {
+      const root = overlay({ "config.yaml": "jira:\n  enabled: true\n" });
+      const env = { ...process.env };
+      for (const k of JIRA) delete env[k];
+      const run = (...args: string[]) =>
+        spawnSync(process.execPath, ["--import", "tsx", join(SERVER, "src/workflows/overlay/check-cli.ts"), "check", root, ...args], {
+          cwd: SERVER,
+          encoding: "utf8",
+          env,
+        });
+      expect(run().status).toBe(1);
+      const ci = run("--no-secrets");
+      expect(ci.stderr).toBe("");
+      expect(ci.status).toBe(0);
+    }, TIMEOUT);
+  });
 });

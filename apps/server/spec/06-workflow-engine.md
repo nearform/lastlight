@@ -1001,7 +1001,11 @@ label (an opened issue runs nothing; the label runs it).
   later restart boots them unchanged. `--skip-workflow-check` skips the check
   and the graphs. The overlay scaffold writes `.github/workflows/validate.yml`,
   which runs the same check on every pull request at the overlay's pinned
-  `deploy.version` (no records: the version rule is boot's there).
+  `deploy.version` with `--no-secrets` (CI has no `secrets/`): `loadConfig`'s
+  `requireSecrets: false`, whose one seam (`secretEnv`) stands in a
+  placeholder for a secret the config requires (`JIRA_*` once
+  `jira.enabled`); every structural refusal still runs. No records there, so
+  the version rule is boot's.
 
 ## Concurrency cap and admission
 

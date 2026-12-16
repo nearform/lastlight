@@ -8,7 +8,7 @@ packaged defaults at startup.
 instance/
   config.yaml                  # merged over config/default.yaml
   .gitignore                   # ignores secrets/ + *.pem + workflow-graphs/
-  .github/workflows/validate.yml  # PR check: workflows/*.ts typechecked in the pinned release's image
+  .github/workflows/validate.yml  # PR check: workflows/*.ts + config.yaml checked in the pinned release's image (--no-secrets)
   docker-compose.override.yml  # optional (e.g. Caddy disabled); symlinked into the project root
   secrets/                     # host-only, gitignored
     .env                       # all env vars (mode 0600)

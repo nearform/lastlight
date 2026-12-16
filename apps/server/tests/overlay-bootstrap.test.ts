@@ -65,7 +65,9 @@ describe("overlay templates", () => {
     const run = wf.jobs.workflows.steps.map((s) => s.run ?? "").join("\n");
     expect(run).toContain("yq '.deploy.version");
     expect(run).toContain("docker run --rm --entrypoint lastlight-workflows \\\n");
-    expect(run).toContain('"ghcr.io/nearform/lastlight-agent:${version}" check /overlay');
+    expect(run).toContain('"ghcr.io/nearform/lastlight-agent:${version}" check /overlay --no-secrets');
+    // Every overlay is checked (config + catalog), not only one with workflows/*.ts.
+    expect(run).not.toContain("exit 0");
   });
 
   it(".env.example carries the required keys and no real secrets", () => {

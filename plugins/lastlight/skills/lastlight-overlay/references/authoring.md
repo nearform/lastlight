@@ -131,10 +131,12 @@ built-ins and forks too; a repo's `.lastlight/` cannot set it.
 
 1. **Check locally** (in the overlay):
    `docker run --rm --entrypoint lastlight-workflows -v "$PWD:/overlay:ro" ghcr.io/nearform/lastlight-agent:<deploy.version> check /overlay`.
-   It typechecks against the release and runs the loader's checks, printing
-   `file:line:col`.
+   It typechecks against the release, runs the loader's checks and every
+   config/catalog check boot runs, printing `file:line:col`. Add
+   `--no-secrets` when the overlay has no `secrets/` (a config-required secret
+   such as `JIRA_*` is then not demanded).
 2. **Commit and open a PR** on the overlay repo. Its
-   `.github/workflows/validate.yml` runs the same check. (An overlay
+   `.github/workflows/validate.yml` runs the same check with `--no-secrets`. (An overlay
    scaffolded before overlay workflows existed needs that file added by hand;
    `lastlight server setup` writes it for a new one.)
 3. **Deploy** with `lastlight server update` (or the overlay's auto-deploy

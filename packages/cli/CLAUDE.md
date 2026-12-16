@@ -260,7 +260,7 @@ into the candidate. Only after a pass: `git merge --ff-only <sha>` in
 `instance/workflow-graphs/`, the image re-tagged `lastlight-agent`, then
 restart. A failed check exits 1 having changed nothing (live overlay, image
 tags, sandbox images); an image without the bin is a warning.
-`--skip-workflow-check` skips the check and graphs. `--no-overlay` checks the
+The overlay's PR CI (`validate.yml`) runs the same check with `--no-secrets` (no `secrets/` there: a config-required secret such as `JIRA_*` is not demanded, every structural check still runs); `server update` always runs the full check with the live secrets. `--skip-workflow-check` skips the check and graphs. `--no-overlay` checks the
 live `instance/` in place. `tests/server-update-workflows.test.ts` pins the
 order with git/docker/tar mocked.
 
