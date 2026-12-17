@@ -13,10 +13,7 @@
  * (`src/workflows/durable/workflows/pr-review.ts`) parses it with
  * {@link parseTriageMarker} and skips the evidence pipeline on `light`; the
  * depth reaches `prompts/review.md` as `{{scratch.reviewTriage.*}}` in the
- * review step's vars, in the {@link ReviewTriageScratch} shape below. (The
- * retired YAML engine wrote it to the run row's `scratch` instead, through
- * {@link harvestReviewTriage}; that helper, {@link reviewTriageSeed} and
- * {@link readReviewTriage} are now exercised only by their tests.)
+ * review step's vars, in the {@link ReviewTriageScratch} shape below.
  *
  * Modelled on the pure/impure split of `./fix-markers.ts` + `./fix-harvest.ts`,
  * and it inherits both traps that module's header documents:
@@ -45,14 +42,6 @@
  * dispatch-time seed standing.
  */
 
-import type { StateDb } from "../state/db.js";
-import { logger } from "../logging/logger.js";
-
-const log = logger("review-triage");
-
-/** The `scratch` key the review prompt reads the depth under. */
-export const REVIEW_TRIAGE_SCRATCH_KEY = "reviewTriage";
-
 /** How much review the rest of the run owes. */
 export type ReviewDepth = "full" | "light";
 
@@ -80,19 +69,6 @@ export interface ReviewTriageScratch {
 }
 
 /**
- * The dispatch-time seed — `{ depth: "full", baseline: true }`, and
- * `skipReview` when the pipeline is on. Pure over the render context's string
- * projection `analysisEnabled` (from `specContext`), read the way the phases'
- * own guards read it.
- */
-export function reviewTriageSeed(ctx: Record<string, unknown>): ReviewTriageScratch {
-  const on = (v: unknown) => v === "true" || v === true;
-  const seed: ReviewTriageScratch = { depth: "full", baseline: true };
-  if (on(ctx.analysisEnabled)) seed.skipReview = true;
-  return seed;
-}
-
-/**
  * The one marker line, or `null` when the output carries none.
  *
  * Never throws — this is agent output, which is to say untrusted text produced
@@ -113,55 +89,4 @@ export function parseTriageMarker(output: string): ReviewDepth | null {
     if (value === "full" || value === "light") found = value;
   }
   return found;
-}
-
-/**
- * Read a run row's triage namespace, or `null` when it has none.
- *
- * `null` — "nothing seeded here" — is distinguishable from a seeded `full`, and
- * both mean the same thing to every consumer: run everything. Tolerates every
- * shape the scratch column can hold, including rows written before this key
- * existed.
- */
-export function readReviewTriage(
-  run: { scratch?: Record<string, unknown> | null } | null | undefined,
-): ReviewTriageScratch | null {
-  const slot = run?.scratch?.[REVIEW_TRIAGE_SCRATCH_KEY];
-  if (!slot || typeof slot !== "object" || Array.isArray(slot)) return null;
-  const raw = slot as Record<string, unknown>;
-  return {
-    depth: raw.depth === "light" ? "light" : "full",
-    light: raw.light === true,
-    baseline: raw.baseline === true,
-    skipReview: raw.skipReview === true,
-  };
-}
-
-/**
- * Harvest a `REVIEW_DEPTH` marker off one phase's output.
- *
- * The YAML engine's hook (its `onPhaseEnd`); nothing in the durable runtime
- * calls it — the `pr-review` port parses the marker itself.
- *
- * Never throws: a failed harvest must not fail the phase that produced the
- * output it was reading.
- */
-export async function harvestReviewTriage(
-  db: StateDb,
-  runId: string,
-  phase: string,
-  output: string,
-): Promise<void> {
-  try {
-    const depth = parseTriageMarker(output ?? "");
-    // `full` and "no marker" are the same instruction: leave the seed alone.
-    // Only a downgrade is ever written, so a later phase's output cannot
-    // silently re-arm the pipeline a triage already skipped.
-    if (depth !== "light") return;
-    const next: ReviewTriageScratch = { depth: "light", light: true };
-    await db.runs.mergeScratch(runId, { [REVIEW_TRIAGE_SCRATCH_KEY]: next });
-    log.info("Triage downgraded this review to a single pass", { runId, phase });
-  } catch (err: unknown) {
-    log.warn("Triage harvest failed", { runId, phase, err });
-  }
 }

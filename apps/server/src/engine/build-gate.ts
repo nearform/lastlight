@@ -130,10 +130,9 @@ export async function applyBuildDispatchGate(
       // GUARD 3 — the real lock. A fact in our own database, in ANY status, that
       // no GitHub outage can move.
       deps.db.runs.hasRunForTrigger(triggerId, workflow),
-      // `activeForTrigger`, not `getByTrigger`: both mean "queued | running |
-      // paused for this trigger", but `getByTrigger` answers for ANY workflow, so
-      // a live issue-triage run on the same issue would read as a build in
-      // flight. The constraint being protected is two agents in one build
+      // `activeForTrigger` scoped to this workflow, not any workflow on the
+      // trigger: otherwise a live issue-triage run on the same issue would read
+      // as a build in flight. The constraint being protected is two agents in one build
       // workspace, which is scoped to the stage's own workflow — and it is what
       // the decision's `run-in-flight:` reason claims in prose.
       deps.db.runs.activeForTrigger([workflow], triggerId),

@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 import { createAdmissionController, nextNotBefore } from "#src/workflows/admission.js";
 import type { StateDb } from "#src/state/db.js";
+import { ADMIT_PRIORITY } from "#src/state/workflow-run-store.js";
 import { makeTestDb } from "../helpers/state-db.js";
 
 const HOUR = 3_600_000;
@@ -28,7 +29,7 @@ async function waitingRun(db: StateDb, id: string, notBefore: string): Promise<v
     startedAt: new Date().toISOString(),
     engine: "durable",
   });
-  expect(await db.runs.requeueRunning(id, { notBefore })).toBe(1);
+  expect(await db.runs.requeueForAdmit(id, { notBefore, priority: ADMIT_PRIORITY.normal })).toBe(1);
 }
 
 describe("nextNotBefore", () => {
@@ -99,7 +100,8 @@ describe("admission with not_before", () => {
       { id: "appr-a7", workflowRunId: "run-a7", gate: "g", summary: "s", kind: "approve", createdAt: new Date().toISOString() },
       { phase: "waiting_approval", summary: "w" },
     );
-    await db.runs.resolveGateAndResume("appr-a7", "me"); // #519: back through the queue
+    // #519: back through the queue
+    await db.runs.resolveGateAndRequeue("appr-a7", "approved", "me", { wake: { signal: "approval:g" }, priority: ADMIT_PRIORITY.normal });
     await ctrl().admitNext();
     expect((await db.runs.getRun("run-a7"))!.status).toBe("running");
     expect((await db.runs.getRun("run-w6"))!.status).toBe("queued");
