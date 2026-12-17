@@ -27,9 +27,6 @@ export function durableGitAccess(req: {
     owner: String(vars.owner ?? ""),
     repo: String(vars.repo ?? ""),
     profile,
-    // Never the App PEM: the harness mints a profile-scoped token instead
-    // (`engine/agent-executor.ts`).
-    allowMcpAppAuth: false,
     prePopulateBranch: str(vars.prePopulateBranch),
     baseBranch: str(vars.baseBranch),
     headFetchRef: str(vars.headFetchRef),

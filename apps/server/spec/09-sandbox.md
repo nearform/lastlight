@@ -144,7 +144,11 @@ isolation comes from the container plus the egress firewall, not from
 agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
 
 - Worktree bind-mounted at `/home/agent/workspace`.
-- `/data` mounted from the shared data volume.
+- **No other part of the data volume.** The workspace is the volume's
+  `sandboxes/<taskId>/` subpath, and that is all of it the sandbox sees: the
+  agent runs as the harness's own UID (10001), so file modes could not keep
+  the state DB, `auth.json`, `proxy/` or other runs' transcripts out.
+- `/cache` — the shared package-manager download cache.
 - Network: `lastlight_sandbox-egress` (internal — no host route).
 - DNS: `--dns 172.30.0.10` (strict) or `--dns 172.30.0.11` (open).
 - Memory: `--memory 2g --memory-swap 2g` by default.
@@ -740,9 +744,9 @@ operator's model reference selects it; no default and no workflow does.
   its notes itself. The durable kernel asks `WorkflowServices.promptContext`
   for each agent step's own model (else the base config's); core's is
   `claudeCodePromptContext` on the run's frozen `externalizeArtifacts`.
-- **State dir:** every docker sandbox masks `/data/claude-code` with an empty
-  tmpfs. The harness creates `$STATE_DIR/claude-code` (`0700`) before a docker
-  sandbox starts, so docker never creates the mountpoint itself.
+- **State dir:** the raw transcript a resume needs is kept harness-side under
+  `$STATE_DIR/claude-code/`, outside any sandbox mount; the resume replays it
+  into the new sandbox's `CLAUDE_CONFIG_DIR` over `docker exec`.
 - **Invariant: the token does not leave the phase.** After the session (on
   every exit path), every agent-user process is killed. The final answer and
   the whole workspace are then scanned for the token, its prefix and its
@@ -958,9 +962,9 @@ Its config (`src/sandbox/model-gateway.ts`) holds the key: mode 0600 in
 `$STATE_DIR/proxy/`, written at harness boot and by `egress-init` on the docker
 backend only, removed when no provider uses the gateway. The compose service
 mounts only `agent-data`'s `proxy/` directory, read-only, and like the firewalls
-it is not on `internal`. Sandboxes mount the shared data volume at `/data`, so
-`DockerSandbox` covers `/data/proxy` with an empty root-only tmpfs: the agent
-can neither read the key nor rewrite a config a sidecar loads.
+it is not on `internal`. Sandboxes never mount the data volume beyond their own
+workspace, so the agent can neither read the key nor rewrite a config a sidecar
+loads.
 
 nginx reads the config, and so the key, only when it starts. After rotating a
 gateway provider's key, recreate the agent with `lastlight server start agent`
@@ -1089,10 +1093,9 @@ Per phase:
    carry any character GitHub returns (`.`/`/`/`+`/`=`); it rides base64
    inside the header, so no charset guard is needed. See
    `sandbox/git-http-auth.ts`.
-3. The PEM only reaches the sandbox if the profile sets
-   `allowMcpAppAuth: true` — currently no profile does (see
-   `gitSandboxAccessForWorkflow`). The container entrypoint would then copy
-   `/data/secrets/app.pem` into the agent's home directory.
+3. The App's own credentials (`GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`,
+   the PEM) never reach a run, on any backend: an agent holding them could
+   mint a token wider than its profile.
 
 The triage profile literally cannot push code, even if a prompt-
 injected attacker convinced the agent to try.
@@ -1344,10 +1347,7 @@ so a missing login is warned about rather than silently degrading.
 `deploy/sandbox-entrypoint.sh`, executed as root before privilege drop:
 
 1. **Fix workspace ownership** — `chown -R agent:agent "$WORKSPACE"`.
-2. **Materialize app.pem if high-trust** — copy
-   `/data/secrets/app.pem` to `$AGENT_HOME/.config/app.pem` only when
-   `ALLOW_APP_PEM=1`. Otherwise `GITHUB_APP_PRIVATE_KEY_PATH=""`.
-3. **Write AGENTS.md, if absent** — `cat /app/agent-context/*.md >
+2. **Write AGENTS.md, if absent** — `cat /app/agent-context/*.md >
    "$WORKSPACE/AGENTS.md"`, guarded by `[ ! -f "$WORKSPACE/AGENTS.md" ]`. This is
    the **image-baked fallback**, not the normal path. The orchestrator writes the
    run's own composed context into the same host-shared path
@@ -1355,9 +1355,9 @@ so a missing login is warned about rather than silently degrading.
    version that can include the target repo's additive `agent-context/*.md`, see
    "Agent context" above. An empty composition writes no file, which is exactly
    when this fallback matters.
-4. **Signal readiness** — `touch "$WORKSPACE/.ready"`. The harness
+3. **Signal readiness** — `touch "$WORKSPACE/.ready"`. The harness
    waits up to 15 s for this file before sending the first command.
-5. **Drop privileges** — `exec gosu agent "$@"`.
+4. **Drop privileges** — `exec gosu agent "$@"`.
 
 The entrypoint no longer configures git identity or credentials: the bot
 identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
@@ -1493,9 +1493,9 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
   dashboard, not the proxy-egress network directly.
 - **Allowlist is a single source of truth.** Both backends read the
   same constant. A change to allowed hosts is one file edit.
-- **The PEM stays out unless explicitly allowed.** `allowMcpAppAuth`
-  must be true *and* `ALLOW_APP_PEM=1` must be set on the container
-  for the PEM to materialise. Default is no.
+- **No secret reaches the sandbox by file.** It mounts its own workspace
+  and the package cache, never the rest of the data volume; the App PEM is
+  never forwarded at all.
 - **A turn gets its own model's credential; web-search keys are gated.**
   The agent always needs to reason, but only with the model it is
   running; it only sometimes needs the public web.

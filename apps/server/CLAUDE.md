@@ -1168,12 +1168,16 @@ data/
                             src/sandbox/egress-firewall-config.ts.
                             Bind-mounted read-only into the coredns + nginx
                             + otel-collector containers.
-  secrets/app.pem           Mode-600 copy of the GitHub App PEM. Copied
-                            here by deploy/entrypoint.sh so sandbox
-                            containers can read it via the shared volume
-                            (sandbox-entrypoint materializes an
-                            agent-readable copy only when ALLOW_APP_PEM=1).
 ```
+
+**A docker sandbox never mounts this directory** — only its own
+`sandboxes/<taskId>/` workspace (as a volume subpath) and the shared package
+cache. The sandbox `agent` user shares the harness's UID 10001, so file modes
+could not keep `lastlight.db`, `auth.json`, `proxy/` or other runs' transcripts
+and workspaces out; leaving them unmounted is the only boundary. Nothing secret
+lives here by design: the App PEM is copied to `/app/app.pem` in the container
+layer, and the entrypoint deletes the `secrets/app.pem` copy older images made
+for the long-gone `ALLOW_APP_PEM` sandbox path.
 
 ## Commands
 

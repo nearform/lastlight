@@ -20,7 +20,7 @@ only thing that exists, every other layer is just a function it calls.
 | Direction | Boundary | What flows |
 |---|---|---|
 | In | Environment | All [Configuration](/spec/02-configuration) — env vars, secrets paths, model/variant overrides |
-| In | Disk | `STATE_DIR/lastlight.db` (or, on the Postgres runtime, the server named by `DATABASE_URL`), `STATE_DIR/secrets/app.pem`, prior workflow_runs rows |
+| In | Disk | `STATE_DIR/lastlight.db` (or, on the Postgres runtime, the server named by `DATABASE_URL`), the GitHub App PEM at `GITHUB_APP_PRIVATE_KEY_PATH`, prior workflow_runs rows |
 | In | Network | GitHub webhooks (HTTPS), Slack events (HTTP webhook by default; Socket Mode WebSocket as a dev fallback), admin dashboard HTTP, CLI POSTs |
 | In | OS | `SIGINT`, `SIGTERM` |
 | Out | Disk | Updated state rows, JSONL event logs, regenerated egress firewall configs |

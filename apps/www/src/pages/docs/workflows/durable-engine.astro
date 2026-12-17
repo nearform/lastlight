@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../../components/CodeBlock.astro';
 import DocsLayout from '../../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -130,7 +131,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		<code>durable:</code> in <code>config.yaml</code>:
 	</p>
 
-	<pre><code>durable:
+	<CodeBlock lang="yaml" code={`durable:
   blobStore:
     adapter: local         # files under $STATE_DIR/blobs (the default)
     # adapter: s3          # AWS S3, Cloudflare R2, MinIO, GCS interop
@@ -141,7 +142,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
       prefix: null
       forcePathStyle: false
   retentionDays: 90        # then a finished run's engine history + runs/ blobs go
-  gateTimeoutHours: null   # reject an approval still pending after this long</code></pre>
+  gateTimeoutHours: null   # reject an approval still pending after this long`} />
 
 	<p>
 		S3 credentials are env-only (<code>LASTLIGHT_BLOB_S3_ACCESS_KEY_ID</code> /
@@ -201,14 +202,14 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		names a schedule and either a workflow to dispatch or a built-in handler:
 	</p>
 
-	<pre><code># crons/triage-new-issues.yaml
+	<CodeBlock lang="yaml" code={`# crons/triage-new-issues.yaml
 name: triage-new-issues
 schedule: "*/15 * * * *"
 workflow: issue-triage
 context:
   mode: scan
 condition:
-  unless: webhooksEnabled</code></pre>
+  unless: webhooksEnabled`} />
 
 	<p>
 		Crons used to live in <code>workflows/</code>. One left there now stops the

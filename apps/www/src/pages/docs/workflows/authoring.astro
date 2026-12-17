@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../../components/CodeBlock.astro';
 import DocsLayout from '../../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -22,14 +23,14 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
 	<h2>Where the files go</h2>
 
-	<pre><code>instance/
+	<CodeBlock lang="text" code={`instance/
 ├── config.yaml
 └── workflows/
     ├── pr-review.ts          # a fork: replaces the built-in pr-review
     ├── license-audit.ts      # an added workflow
     ├── lib/
     │   └── licenses.ts       # a helper, imported as ./lib/licenses.js
-    └── prompts/              # forked or added prompts (unchanged)</code></pre>
+    └── prompts/              # forked or added prompts (unchanged)`} />
 
 	<ul>
 		<li>Each <code>.ts</code> file at the top of <code>workflows/</code> is one workflow. It is named after the workflow it defines.</li>
@@ -54,9 +55,9 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		Last Light. Keep the CLI at the release you deploy.
 	</p>
 
-	<pre><code>lastlight fork pr-review                  # workflows/pr-review.ts
+	<CodeBlock lang="bash" code={`lastlight fork pr-review                  # workflows/pr-review.ts
 lastlight fork pr-review --with-assets    # … plus the prompts and skills it declares
-lastlight fork pr-review --upstream-diff  # what changed in the built-in since you forked it</code></pre>
+lastlight fork pr-review --upstream-diff  # what changed in the built-in since you forked it`} />
 
 	<p>
 		The copy is byte for byte, with two changes. Its <code>version</code> becomes
@@ -106,32 +107,32 @@ lastlight fork pr-review --upstream-diff  # what changed in the built-in since y
 		allowed list:
 	</p>
 
-	<pre><code>// workflows/license-audit.ts
-import &#123; defineWorkflow &#125; from "lastlight-workflow-engine/durable";
-import &#123; z &#125; from "zod";
-import &#123; auditManifest &#125; from "./lib/licenses.js";
+	<CodeBlock lang="ts" code={`// workflows/license-audit.ts
+import { defineWorkflow } from "lastlight-workflow-engine/durable";
+import { z } from "zod";
+import { auditManifest } from "./lib/licenses.js";
 
-export const definition = defineWorkflow(&#123;
+export const definition = defineWorkflow({
   name: "license-audit",
   version: "1",
   description: "Check that a pull request's package.json declares an allowed license.",
-  options: z.object(&#123; allowed: z.array(z.string()).default(["MIT"]) &#125;),
-  policy: &#123; gitAccess: "read", workspace: "per-run", prScoped: true, prepopulatePrHeadRef: true &#125;,
-  classification: &#123;
+  options: z.object({ allowed: z.array(z.string()).default(["MIT"]) }),
+  policy: { gitAccess: "read", workspace: "per-run", prScoped: true, prepopulatePrHeadRef: true },
+  classification: {
     intent: "license-audit",
     description: "LICENSE-AUDIT: the user asks whether this pull request's license is allowed.",
     examples: ['"is this license ok?" on a PR → INTENT: LICENSE-AUDIT, REPO: NONE, ISSUE: NONE, REASON: NONE'],
-  &#125;,
-  on: [&#123; event: "pr.opened" &#125;, &#123; intent: "license-audit", in: ["pr"] &#125;],
-  assets: &#123; prompts: [], skills: [] &#125;,
-  async run(ctx) &#123;
-    const manifest = await ctx.bash("read-manifest", "cat package.json", &#123; access: "read" &#125;);
-    if (!manifest.success) return &#123; success: false, summary: "could not read package.json" &#125;;
+  },
+  on: [{ event: "pr.opened" }, { intent: "license-audit", in: ["pr"] }],
+  assets: { prompts: [], skills: [] },
+  async run(ctx) {
+    const manifest = await ctx.bash("read-manifest", "cat package.json", { access: "read" });
+    if (!manifest.success) return { success: false, summary: "could not read package.json" };
     const verdict = await ctx.step("audit", async () => auditManifest(manifest.output, ctx.options.allowed));
-    await ctx.notify("verdict", "&#123;&#123;message&#125;&#125;", &#123; message: verdict.message &#125;);
-    return &#123; success: true, summary: verdict.message &#125;;
-  &#125;,
-&#125;);</code></pre>
+    await ctx.notify("verdict", "{{message}}", { message: verdict.message });
+    return { success: true, summary: verdict.message };
+  },
+});`} />
 
 	<p>What each field does:</p>
 
@@ -157,9 +158,9 @@ export const definition = defineWorkflow(&#123;
 		<code>config.yaml</code> sets that workflow's options:
 	</p>
 
-	<pre><code>workflows:
+	<CodeBlock lang="yaml" code={`workflows:
   license-audit:
-    allowed: [MIT, Apache-2.0]</code></pre>
+    allowed: [MIT, Apache-2.0]`} />
 
 	<p>
 		Boot checks each block against the workflow's <code>options</code> schema,
@@ -202,41 +203,41 @@ export const definition = defineWorkflow(&#123;
 		for them in the sandbox, and the agent step gets the result.
 	</p>
 
-	<pre><code>// workflows/issue-hotspots.ts
-import &#123; defineWorkflow &#125; from "lastlight-workflow-engine/durable";
-import &#123; z &#125; from "zod";
+	<CodeBlock lang="ts" code={`// workflows/issue-hotspots.ts
+import { defineWorkflow } from "lastlight-workflow-engine/durable";
+import { z } from "zod";
 
-export const definition = defineWorkflow(&#123;
+export const definition = defineWorkflow({
   name: "issue-hotspots",
   version: "1",
   description: "Triage a new issue with the files it most likely concerns.",
-  options: z.object(&#123;&#125;),
+  options: z.object({}),
   // prepopulateSynthBranch: the sandbox starts with a checkout of the default branch.
-  policy: &#123; gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true &#125;,
-  on: [&#123; event: "issue.opened" &#125;],
-  assets: &#123; prompts: [], skills: ["issue-triage"] &#125;,
-  async run(ctx) &#123;
+  policy: { gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true },
+  on: [{ event: "issue.opened" }],
+  assets: { prompts: [], skills: ["issue-triage"] },
+  async run(ctx) {
     // Code: the issue text is already in the run's vars.
-    const terms = await ctx.step("signals", async () => &#123;
-      const text = `$&#123;String(ctx.input.vars.issueTitle ?? "")&#125;\n$&#123;String(ctx.input.vars.issueBody ?? "")&#125;`;
-      const quoted = text.match(/`[^`\n]+`/g) ?? [];
-      return [...new Set(quoted.map((t) =&gt; t.slice(1, -1)))].slice(0, 10);
-    &#125;);
+    const terms = await ctx.step("signals", async () => {
+      const text = \`\${String(ctx.input.vars.issueTitle ?? "")}\\n\${String(ctx.input.vars.issueBody ?? "")}\`;
+      const quoted = text.match(/\`[^\`\\n]+\`/g) ?? [];
+      return [...new Set(quoted.map((t) => t.slice(1, -1)))].slice(0, 10);
+    });
     // Sandbox: searching the checkout. Multi-line data goes in files:, never env.
-    const hotspots = await ctx.bash("hotspots", &#123;
+    const hotspots = await ctx.bash("hotspots", {
       script: "issue-hotspots/hotspots.sh",
-      env: &#123; MAX_FILES: 20 &#125;,
-      files: &#123; TERMS: terms.join("\n") &#125;,
-    &#125;);
-    const triage = await ctx.agent("triage", &#123;
+      env: { MAX_FILES: 20 },
+      files: { TERMS: terms.join("\\n") },
+    });
+    const triage = await ctx.agent("triage", {
       skills: ["issue-triage"],
       context: ["owner", "repo", "issueNumber", "issueLabels", "contextSnapshot", "hotspots"],
-      vars: &#123; hotspots: hotspots.output &#125;,
+      vars: { hotspots: hotspots.output },
       access: "issues-write",
-    &#125;);
-    return &#123; success: triage.success, summary: triage.success ? "triaged" : triage.error ?? "triage failed" &#125;;
-  &#125;,
-&#125;);</code></pre>
+    });
+    return { success: triage.success, summary: triage.success ? "triaged" : triage.error ?? "triage failed" };
+  },
+});`} />
 
 	<p>
 		There is no GitHub client inside <code>ctx.step</code>, and sandbox scripts
@@ -261,15 +262,15 @@ export const definition = defineWorkflow(&#123;
 		has one. Exit 0 is success and stdout is the step's <code>output</code>.
 	</p>
 
-	<pre><code>#!/bin/sh
+	<CodeBlock lang="bash" code={`#!/bin/sh
 # workflows/scripts/issue-hotspots/hotspots.sh
 # Inputs: $TERMS, a file of search terms, one per line (unset when there are none);
 #         $MAX_FILES, how many files to print.
 # Output: the files that mention the most terms, most first.
-[ -n "$&#123;TERMS:-&#125;" ] || exit 0
+[ -n "\${TERMS:-}" ] || exit 0
 while IFS= read -r term || [ -n "$term" ]; do
-  [ -n "$term" ] &amp;&amp; git grep -l -F -e "$term" -- . 2&gt;/dev/null
-done &lt; "$TERMS" | sort | uniq -c | sort -rn | head -n "$&#123;MAX_FILES:-20&#125;"</code></pre>
+  [ -n "$term" ] && git grep -l -F -e "$term" -- . 2>/dev/null
+done < "$TERMS" | sort | uniq -c | sort -rn | head -n "\${MAX_FILES:-20}"`} />
 
 	<ul>
 		<li><strong><code>env</code> is for single-line parameters.</strong> Names are UPPER_SNAKE. A value containing a newline, carriage return or NUL fails the step before it runs, on every backend and in <code>workflowTest</code>, with an error naming the key. The docker sandbox passes env on the <code>docker exec</code> command line and cannot carry one.</li>
@@ -367,7 +368,7 @@ done &lt; "$TERMS" | sort | uniq -c | sort -rn | head -n "$&#123;MAX_FILES:-20&#
 		the <code>triage-me</code> label:
 	</p>
 
-	<pre><code>on: [&#123; event: "issue.labeled", label: "triage-me" &#125;],</code></pre>
+	<CodeBlock lang="ts" code={`on: [{ event: "issue.labeled", label: "triage-me" }],`} />
 
 	<p>
 		The <code>routes:</code> block that used to do this in <code>config.yaml</code>
@@ -404,14 +405,14 @@ done &lt; "$TERMS" | sort | uniq -c | sort -rn | head -n "$&#123;MAX_FILES:-20&#
 
 	<p>Write your own with <code>defineGuard</code>. A guard returns one of three answers:</p>
 
-	<pre><code>import &#123; defineGuard &#125; from "lastlight-core/workflows";
+	<CodeBlock lang="ts" code={`import { defineGuard } from "lastlight-core/workflows";
 
-export const notDraftTitle = defineGuard("notDraftTitle", (&#123; event &#125;) =>
-  "title" in event &amp;&amp; /^\[?wip\b/i.test(event.title ?? "")
-    ? &#123; run: false, reason: "work-in-progress title" &#125;   // skip, with a reason in the log
-    : &#123; run: true &#125;,                                      // run (may add context)
+export const notDraftTitle = defineGuard("notDraftTitle", ({ event }) =>
+  "title" in event && /^\\[?wip\\b/i.test(event.title ?? "")
+    ? { run: false, reason: "work-in-progress title" }   // skip, with a reason in the log
+    : { run: true },                                      // run (may add context)
 );
-// or &#123; reply: "…" &#125; to answer the person instead of running</code></pre>
+// or { reply: "…" } to answer the person instead of running`} />
 
 	<h2 id="imports">Imports</h2>
 
@@ -453,8 +454,8 @@ export const notDraftTitle = defineGuard("notDraftTitle", (&#123; event &#125;) 
 		Errors print as <code>file:line:col</code>.
 	</p>
 
-	<pre><code>docker run --rm --entrypoint lastlight-workflows \
-  -v "$PWD:/overlay:ro" ghcr.io/nearform/lastlight-agent:&lt;version&gt; check /overlay</code></pre>
+	<CodeBlock lang="bash" code={`docker run --rm --entrypoint lastlight-workflows \\
+  -v "$PWD:/overlay:ro" ghcr.io/nearform/lastlight-agent:<version> check /overlay`} />
 
 	<p>It runs in three places:</p>
 

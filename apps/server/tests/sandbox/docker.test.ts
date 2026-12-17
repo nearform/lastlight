@@ -297,44 +297,46 @@ describe("DockerSandbox.create — shared package cache (issue #107)", () => {
   });
 });
 
-describe("DockerSandbox.create — /data/proxy is masked (model gateway key)", () => {
+describe("DockerSandbox.create — the data volume stays out of the sandbox", () => {
+  // The harness's data volume holds the state DB, the OAuth credential store,
+  // the model gateway's key file and every other run's transcripts and
+  // workspaces, and the sandbox agent shares the harness's UID, so file modes
+  // cannot keep any of it out. The only part of it a sandbox may see is its
+  // own workspace.
   beforeEach(() => {
     vi.clearAllMocks();
     mockExecFileSync.mockReturnValue("container-xyz\n");
   });
 
-  it("covers /data/proxy with an empty root-only tmpfs after the /data mount", async () => {
-    // /data is the shared agent-data volume by default; its proxy/ dir holds
-    // the generated firewall configs and the model gateway's key file (owned
-    // by the same UID as the sandbox agent). The sandbox must see neither.
+  function runArgv(): string[] {
+    const call = mockExecFileSync.mock.calls.find((c) => Array.isArray(c[1]) && (c[1] as string[])[0] === "run");
+    return (call?.[1] as string[]) ?? [];
+  }
+
+  /** Every `-v`/`--mount` value on the `docker run`. */
+  function mounts(argv: string[]): string[] {
+    return argv.flatMap((a, i) => (a === "-v" || a === "--mount") && i + 1 < argv.length ? [argv[i + 1]] : []);
+  }
+
+  it("volume mode: mounts the workspace subpath and no other part of the data volume", async () => {
     const manager = new DockerSandbox({ imageName: "img", env: {} });
     await manager.create({
       taskId: "t",
-      worktreePath: "/tmp/work",
-      workspaceMount: { type: "bind", hostPath: "/tmp/work" },
+      worktreePath: "/app/data/sandboxes/t",
+      workspaceMount: { type: "volume-subpath", volume: "lastlight_agent-data", subpath: "sandboxes/t" },
     });
-    const call = mockExecFileSync.mock.calls.find((c) => Array.isArray(c[1]) && (c[1] as string[])[0] === "run");
-    const argv = (call?.[1] as string[]) ?? [];
-    const mask = "type=tmpfs,destination=/data/proxy,tmpfs-size=4096,tmpfs-mode=0500";
-    expect(argv).toContain(mask);
-    expect(argv.indexOf(mask)).toBeGreaterThan(argv.findIndex((a) => a.endsWith(":/data")));
-  });
-});
-
-describe("DockerSandbox.create — kept Claude transcripts are masked", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockExecFileSync.mockReturnValue("container-xyz\n");
+    const dataMounts = mounts(runArgv()).filter((m) => m.includes("lastlight_agent-data"));
+    expect(dataMounts).toEqual([
+      "type=volume,source=lastlight_agent-data,target=/home/agent/workspace,volume-subpath=sandboxes/t",
+    ]);
   });
 
-  it("covers /data/claude-code with an empty root-only tmpfs after the /data mount", async () => {
+  it("bind mode: mounts the workspace path only, and nothing at /data", async () => {
     const manager = new DockerSandbox({ imageName: "img", env: {} });
     await manager.create({ taskId: "t", worktreePath: "/tmp/work", workspaceMount: { type: "bind", hostPath: "/tmp/work" } });
-    const call = mockExecFileSync.mock.calls.find((c) => Array.isArray(c[1]) && (c[1] as string[])[0] === "run");
-    const argv = (call?.[1] as string[]) ?? [];
-    const mask = "type=tmpfs,destination=/data/claude-code,tmpfs-size=4096,tmpfs-mode=0500";
-    expect(argv).toContain(mask);
-    expect(argv.indexOf(mask)).toBeGreaterThan(argv.findIndex((a) => a.endsWith(":/data")));
+    const all = mounts(runArgv());
+    expect(all).toContain("/tmp/work:/home/agent/workspace");
+    expect(all.filter((m) => /(^|[:=])\/data(\/|,|$)/.test(m))).toEqual([]);
   });
 });
 

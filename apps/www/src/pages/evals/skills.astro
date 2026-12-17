@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import EvalsLayout from '../../layouts/EvalsLayout.astro';
 ---
 <EvalsLayout
@@ -30,8 +31,8 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 		version-matched skills:
 	</p>
 
-	<pre><code>npm i -g lastlight          # or run it via npx
-lastlight skills install    # → ~/.claude/skills (user scope)</code></pre>
+	<CodeBlock lang="bash" code={`npm i -g lastlight          # or run it via npx
+lastlight skills install    # → ~/.claude/skills (user scope)`} />
 
 	<p>
 		<code>lastlight skills install</code> uses the <code>claude</code> plugin

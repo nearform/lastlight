@@ -654,7 +654,7 @@ missing `GITHUB_APP_ID` is fine for a chat-only deployment.
 |---|---|---|
 | `GITHUB_APP_ID` | GitHub integration | — (its presence is what gates the whole `githubApp` block) |
 | `GITHUB_APP_INSTALLATION_ID` | nothing — **optional legacy seed**. Installations are discovered from the App JWT and resolved per repo owner (see "Multi-installation GitHub Apps" below); this is only the last-resort answer when that lookup itself fails. | — |
-| `GITHUB_APP_PRIVATE_KEY_PATH` | GitHub integration | — (**required** once `GITHUB_APP_ID` is set; the deploy stack points it at `secrets/app.pem`) |
+| `GITHUB_APP_PRIVATE_KEY_PATH` | GitHub integration | — (**required** once `GITHUB_APP_ID` is set; the deploy stack points it at `./app.pem`, which the entrypoint copies from `instance/secrets/`) |
 | `GITHUB_TOKEN` | PAT **fallback** — read-only GitHub in chat + CLI-driven read-only workflows without the App. Ignored whenever a GitHub App is configured (App always wins). | — |
 | `WEBHOOK_SECRET` | webhook signature verification | empty (verification **disabled**) |
 | `GITHUB_APP_BOT_NAME` | bot slug — `@mention` handle + `botLogin` + git author (also overlay `botName`) | `last-light` |
@@ -1528,28 +1528,27 @@ provenance bundle `loadConfig` builds for `GET /admin/api/config`.
 
 ## Secrets layout
 
-The GitHub App PEM is the only secret with a non-env home. Layout
-inside the harness process:
+The GitHub App PEM is the only secret with a non-env home:
 
 ```
-secrets/app.pem                     ← original (mode 600)
-$STATE_DIR/secrets/app.pem          ← copy populated by deploy/entrypoint.sh
-                                      so sandboxes on the shared volume can
-                                      reach it, but only when allowed
+instance/secrets/app.pem   ← original, on the read-only overlay mount
+/app/app.pem               ← copy in the container layer (mode 600, owner lastlight),
+                              made by deploy/entrypoint.sh because the original is
+                              owned by whatever host UID created it
 ```
 
 The PEM is read by the harness itself to mint installation tokens
-(`src/engine/github/git-auth.ts`). Sandboxes receive the **minted token**
-(`GIT_TOKEN` env), not the PEM. The PEM only reaches a sandbox when the
-access profile sets `allowMcpAppAuth: true` (currently only the
-`repo-write` profile for the build cycle), and even then via the shared
-secrets volume — never inlined in env or sandbox args.
+(`src/engine/github/git-auth.ts`). Sandboxes receive only the **minted,
+profile-scoped token** (`GITHUB_TOKEN` / `GIT_TOKEN`), never the PEM, the App
+id or the installation id, on any backend — an agent holding those could mint
+itself a token wider than its profile. Nothing secret is kept under
+`$STATE_DIR`; older images copied the PEM to `$STATE_DIR/secrets/app.pem`, and
+the entrypoint now deletes that copy on boot (or, if
+`GITHUB_APP_PRIVATE_KEY_PATH` still points at it, keeps it and warns). A docker
+sandbox mounts only its own workspace out of the data volume (see
+`09-sandbox.md`).
 
-Low-trust sandboxes are simply never *given* the App env at all: the executor
-builds a per-run credential map and only writes `GITHUB_APP_ID` /
-`GITHUB_APP_INSTALLATION_ID` (the one **resolved for the run's owner**) /
-`GITHUB_APP_PRIVATE_KEY_PATH` into it when the profile sets `allowMcpAppAuth`. An absent key means "no credential", so nothing
-has to be blanked out — and the map is never spliced into the harness's shared
+The per-run credential map is never spliced into the harness's shared
 `process.env` (issue #215; see `09-sandbox.md`).
 
 ## STATE_DIR tree

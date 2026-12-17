@@ -4,6 +4,7 @@ import { docsNav } from '../data/docs-nav';
 const SITE_PAGES: Array<{ path: string; label: string; description?: string }> = [
   { path: '/', label: 'Home', description: 'Overview of what Last Light is and what it does' },
   { path: '/run-it', label: 'Run it', description: 'Quick path to get Last Light running against your own repos' },
+  { path: '/security', label: 'Security', description: 'Sandboxing, network egress, credential gateway, token scopes, and a secure deployment checklist' },
   { path: '/faq', label: 'FAQ', description: 'Common questions about cost, safety, and supported runtimes' },
   { path: '/releases', label: 'Releases', description: 'Every release, newest first, from the GitHub Release notes' },
 ];
