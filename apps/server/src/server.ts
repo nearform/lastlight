@@ -920,7 +920,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         ...(config.publicUrl ? { publicUrl: config.publicUrl } : {}),
         artifactBaseUrl: publicBase ? `${publicBase}/admin/api/public/artifacts/${owner}/${repo}/${issue.issueKey}` : "",
         botMention: `@${getBotName()}`,
-        ...(sandboxProfile ? { sandboxProfile: { name: sandboxProfile.name, image: sandboxProfile.image } } : {}),
+        // Always written, last over the caller's context: a resolved profile,
+        // or `undefined` — which the vars' JSON round-trip drops — so no
+        // caller-supplied `sandboxProfile` can survive even if the
+        // HARNESS_OWNED_VARS filter above were bypassed.
+        sandboxProfile: sandboxProfile ? { name: sandboxProfile.name, image: sandboxProfile.image } : undefined,
         // A dependency-update bot owns the branch: `dependabot-ci-fix` drives
         // the bot instead of pushing, and its messages say so (#442).
         botOwnedBranch: isBotOwnedBranch(issue.branch),
