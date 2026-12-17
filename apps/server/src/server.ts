@@ -127,6 +127,21 @@ import { triggerActorTypeFor } from "./engine/trigger-actor.js";
 import { JiraHealth } from "./engine/jira/health.js";
 
 /**
+ * Dispatch-context keys a caller may never supply to a run's vars. The
+ * webhook's raw `_prState` (its projection is set below) and the gate's
+ * `_queuedBehind` (the row's) are internal; `sandboxProfile` is the image the
+ * run's sandbox starts from (issue #179) — resolved here from operator config
+ * alone, so an `/api/run` context carrying one would otherwise run any image
+ * whenever no profile resolved (a resolved one overwrote it; none did not).
+ */
+export const HARNESS_OWNED_VARS: ReadonlySet<string> = new Set([
+  "_prState",
+  "_queuedBehind",
+  "sandboxProfile",
+  "sandboxProfileWarning",
+]);
+
+/**
 /**
  * Pre-flight validation — checks that config is sane before starting any
  * services. Exits with code 78 (EX_CONFIG) on configuration errors so
@@ -961,9 +976,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           // so a port's prompt renders what its YAML prompt rendered.
           vars: JSON.parse(
             JSON.stringify({
-              // Less the webhook's raw `_prState` (its projection is below) and
-              // the gate's `_queuedBehind` (the row's, below).
-              ...Object.fromEntries(Object.entries(context).filter(([k]) => k !== "_prState" && k !== "_queuedBehind")),
+              // Less the keys the harness alone sets (`HARNESS_OWNED_VARS`): a
+              // caller's context (`/api/run` takes one) must never supply them.
+              ...Object.fromEntries(Object.entries(context).filter(([k]) => !HARNESS_OWNED_VARS.has(k))),
               owner,
               repo,
               taskId,
