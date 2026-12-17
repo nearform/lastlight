@@ -35,6 +35,17 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		</div>
 	</div>
 
+	<div class="docs-callout tip">
+		<div class="docs-callout-body">
+			<strong>On AWS?</strong> The
+			<a href="https://github.com/nearform/lastlight/blob/main/apps/server/deploy/aws/README.md" target="_blank" rel="noopener">AWS Terraform module</a>
+			creates this host for you: an EC2 instance in a private subnet behind an ALB,
+			a data volume that outlives the instance, backups and alarms, and push-to-deploy
+			from your overlay repository through GitHub OIDC and SSM. The setup below
+			then runs on that instance, with the ALB in place of Caddy.
+		</div>
+	</div>
+
 	<h2>Quick setup (recommended)</h2>
 
 	<p>

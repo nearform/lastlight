@@ -34,6 +34,7 @@
     "skills",
     "agent-context",
     "deploy",
+    "!deploy/aws",
     "sandbox.Dockerfile",
     "docker-compose.yml"
   ],

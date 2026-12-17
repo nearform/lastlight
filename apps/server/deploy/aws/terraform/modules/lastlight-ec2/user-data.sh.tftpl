@@ -1,0 +1,110 @@
+#!/bin/bash
+# First-boot host setup (main.tf, aws_instance.this). Idempotent: safe to re-run by hand with
+#   sudo cloud-init single --name scripts_user --frequency always
+# Prepares the host only: the data volume, swap, Docker, Node and the service user. Last Light itself
+# is installed with `lastlight server setup` (README).
+set -euo pipefail
+exec > >(tee -a /var/log/lastlight-user-data.log) 2>&1
+echo "lastlight user data: start $(date -Is)"
+
+export DEBIAN_FRONTEND=noninteractive
+
+# --- Data volume -------------------------------------------------------------------------------
+# The EBS volume is attached after the instance starts (aws_volume_attachment), so wait for it. On
+# Nitro it appears as an NVMe device whose serial is the volume id without the dash.
+DEV=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${data_volume_serial}
+for i in $(seq 1 120); do
+  [ -e "$DEV" ] && break
+  echo "waiting for data volume ($i)"; sleep 5
+done
+[ -e "$DEV" ] || { echo "data volume never appeared"; exit 1; }
+
+# Format only a blank volume: a volume that outlived a previous instance keeps its data.
+if ! blkid "$DEV" >/dev/null 2>&1; then
+  mkfs.ext4 -L lastlight-data "$DEV"
+fi
+UUID=$(blkid -s UUID -o value "$DEV")
+mkdir -p /srv/data
+grep -q "$UUID" /etc/fstab || echo "UUID=$UUID /srv/data ext4 defaults,nofail,x-systemd.device-timeout=5min 0 2" >> /etc/fstab
+mountpoint -q /srv/data || mount /srv/data
+
+# Docker keeps images, containers and volumes in /var/lib/docker; with the containerd image store
+# (the default for new installs since Docker 29) image content is in /var/lib/containerd. Both go on
+# the data volume, bound into place before Docker is installed. So does /home: the service user's
+# checkout, overlay and secrets live in its home directory, and survive a replaced instance with it.
+bind() {
+  src=/srv/data/$1; dst=$2
+  if [ ! -d "$src" ]; then
+    mkdir -p "$src"
+    # First boot: keep whatever the AMI put there (ubuntu's home directory).
+    [ -d "$dst" ] && cp -a "$dst"/. "$src"/
+  fi
+  mkdir -p "$dst"
+  grep -q " $dst " /etc/fstab || echo "$src $dst none bind,nofail,x-systemd.requires-mounts-for=/srv/data 0 0" >> /etc/fstab
+  mountpoint -q "$dst" || mount "$dst"
+}
+bind docker /var/lib/docker
+bind containerd /var/lib/containerd
+bind home /home
+
+# --- Swap ----------------------------------------------------------------------------------------
+%{ if swap_gb > 0 ~}
+if [ ! -f /swapfile ]; then
+  fallocate -l ${swap_gb}G /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile
+fi
+grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+grep -q /swapfile < <(swapon --show) || swapon /swapfile
+echo 'vm.swappiness=10' > /etc/sysctl.d/90-lastlight-swap.conf
+sysctl -p /etc/sysctl.d/90-lastlight-swap.conf
+%{ endif ~}
+
+# --- Packages: Docker CE (25+ for volume-subpath mounts), Node 22, tools ---------------------------
+apt-get update
+apt-get install -y ca-certificates curl gnupg git rsync jq unzip ec2-instance-connect
+
+install -m 0755 -d /etc/apt/keyrings
+if [ ! -f /etc/apt/keyrings/docker.asc ]; then
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  chmod a+r /etc/apt/keyrings/docker.asc
+fi
+# shellcheck source=/dev/null
+. /etc/os-release
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" \
+  > /etc/apt/sources.list.d/docker.list
+
+if [ ! -f /etc/apt/keyrings/nodesource.gpg ]; then
+  curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+fi
+echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
+  > /etc/apt/sources.list.d/nodesource.list
+
+# Container logs rotate, so a chatty container cannot fill the disk.
+mkdir -p /etc/docker
+[ -f /etc/docker/daemon.json ] || cat > /etc/docker/daemon.json <<'JSON'
+{
+  "log-driver": "json-file",
+  "log-opts": { "max-size": "50m", "max-file": "5" }
+}
+JSON
+
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin nodejs
+systemctl enable --now docker
+
+# --- Service user --------------------------------------------------------------------------------
+# On a replaced instance the home directory already exists (on the data volume) and is kept.
+id -u ${service_user} >/dev/null 2>&1 || useradd --create-home --shell /bin/bash ${service_user}
+# A replaced instance may give the user another uid than the one that owns its files.
+if [ "$(stat -c %u /home/${service_user})" != "$(id -u ${service_user})" ]; then
+  chown -R ${service_user}: /home/${service_user}
+fi
+usermod -aG docker ${service_user}
+# Global npm packages (the lastlight CLI) install per user, without root.
+sudo -u ${service_user} -H bash -c 'mkdir -p ~/.npm-global && npm config set prefix ~/.npm-global'
+# shellcheck disable=SC2016 # written literally, expanded at login
+grep -q npm-global /home/${service_user}/.profile || \
+  echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> /home/${service_user}/.profile
+
+echo "lastlight user data: done $(date -Is)"
