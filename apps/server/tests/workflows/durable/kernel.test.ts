@@ -417,6 +417,47 @@ describe("ctx.bash and ctx.step", () => {
     expect(specs).toEqual(["script build/gate.sh\nISSUE_DIR=.lastlight/issue-1\nLIMIT=600\nPRIOR_FILE=<file, 7 chars>"]);
   });
 
+  it("fails the run at a multi-line script env value on every backend, before it runs, pointing at files:", async () => {
+    for (const bad of ["auth\nlogin", "a\rb", "a\0b"]) {
+      const t = harness(
+        async (ctx) => void (await ctx.bash("hotspots", { script: "issue-triage/hotspots.sh", env: { TERMS: bad } })),
+        { bash: { hotspots: "ok" } },
+      );
+      const r = await t.run();
+      expect(r.status).toBe("failed");
+      expect(r.error).toContain('env value for "TERMS" contains a newline');
+      expect(r.error).toContain("files: { TERMS: … }");
+      // Thrown outside the step: never retried, nothing ran or recorded.
+      expect(t.calls).toEqual([]);
+      expect(t.engine.attempts.filter((a) => a.name === "hotspots")).toEqual([]);
+    }
+  });
+
+  it("fails the run at a script env or input-file name that is not UPPER_SNAKE", async () => {
+    for (const ref of [
+      { script: "x.sh", env: { terms: "a" } },
+      { script: "x.sh", files: { "my-file": "a\nb" } },
+    ]) {
+      const t = harness(async (ctx) => void (await ctx.bash("check", ref)), { bash: { check: "ok" } });
+      const r = await t.run();
+      expect(r.status).toBe("failed");
+      expect(r.error).toContain("must be UPPER_SNAKE");
+      expect(t.calls).toEqual([]);
+    }
+  });
+
+  it("multi-line data passes as an input file, and a template-string command is not checked", async () => {
+    const t = harness(
+      async (ctx) => {
+        await ctx.bash("hotspots", { script: "issue-triage/hotspots.sh", env: { LIMIT: 5 }, files: { TERMS: "auth\nlogin" } });
+        await ctx.bash("inline", "printf 'a\\nb'");
+      },
+      { bash: { hotspots: "ok", inline: "ok" } },
+    );
+    expect((await t.run()).status).toBe("completed");
+    expect(t.calls.map((c) => c.step)).toEqual(["hotspots", "inline"]);
+  });
+
   it("a script's bytes come from services.scripts (the run's snapshot) before the asset loader", async () => {
     let spec: { kind: string; source?: string; name?: string } | undefined;
     const t = harness(async (ctx) => void (await ctx.bash("site-review_branch_a:check", { script: "x.sh" })), {

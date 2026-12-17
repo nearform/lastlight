@@ -106,7 +106,11 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      through `services.scripts` (core's per-run snapshot) or
                      `assets.loadScript`, never rendered, its parameters env
                      vars and input files; the executor gets a `ShellFileSpec`
-                     (`CommandSpec` kind `file`); `iterate`'s `untilBash`
+                     (`CommandSpec` kind `file`); an env name that is not
+                     UPPER_SNAKE or a value with `\n`/`\r`/NUL throws
+                     `ScriptEnvError` before the step runs, on every backend
+                     and in `workflowTest`, since docker alone refuses them
+                     (multi-line data goes in `files`); `iterate`'s `untilBash`
                      takes either), approval,
                      notify, sleep, admit, parallel (settles every lane),
                      sandboxSession (its handle: agent, bash, and `step`:
