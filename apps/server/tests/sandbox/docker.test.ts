@@ -38,7 +38,8 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { spawn, execFile, execFileSync } from "child_process";
-import { DockerSandbox } from "#src/sandbox/docker.js";
+import { DockerSandbox, repoCacheVolume } from "#src/sandbox/docker.js";
+import { repoCacheFor } from "#src/sandbox/index.js";
 
 const mockSpawn = vi.mocked(spawn);
 const mockExecFileSync = vi.mocked(execFileSync);
@@ -294,6 +295,73 @@ describe("DockerSandbox.create — shared package cache (issue #107)", () => {
       if (prev === undefined) delete process.env.LASTLIGHT_PKG_CACHE_VOLUME;
       else process.env.LASTLIGHT_PKG_CACHE_VOLUME = prev;
     }
+  });
+});
+
+describe("DockerSandbox.create — per-repo toolchain cache (#179 §3, #506)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockExecFileSync.mockReturnValue("container-xyz\n");
+  });
+
+  function dockerRunArgv(): string[] {
+    const call = mockExecFileSync.mock.calls.find(
+      (c) => Array.isArray(c[1]) && (c[1] as string[])[0] === "run",
+    );
+    return (call?.[1] as string[]) ?? [];
+  }
+
+  async function create(repoCache?: { owner: string; repo: string }): Promise<string[]> {
+    const manager = new DockerSandbox({ imageName: "img", env: {} });
+    await manager.create({
+      taskId: "t",
+      worktreePath: "/tmp/work",
+      workspaceMount: { type: "bind", hostPath: "/tmp/work" },
+      repoCache,
+    });
+    return dockerRunArgv();
+  }
+
+  it("mounts the repo's own volume and points every toolchain cache into it", async () => {
+    const argv = await create({ owner: "acme", repo: "api" });
+    expect(argv).toContain(`${repoCacheVolume("acme", "api")}:/repo-cache`);
+    expect(argv).toContain("CARGO_HOME=/repo-cache/cargo");
+    expect(argv).toContain("GOMODCACHE=/repo-cache/go-mod");
+    expect(argv).toContain("GRADLE_USER_HOME=/repo-cache/gradle");
+    expect(argv).toContain("MAVEN_OPTS=-Dmaven.repo.local=/repo-cache/m2/repository");
+  });
+
+  it("mounts nothing and sets no toolchain env without a repo", async () => {
+    const argv = await create(undefined);
+    expect(argv.some((a) => a.includes("/repo-cache"))).toBe(false);
+    expect(argv.some((a) => /^(CARGO_HOME|GOMODCACHE|GRADLE_USER_HOME|MAVEN_OPTS)=/.test(a))).toBe(false);
+  });
+
+  it("gives two repos two volumes, and one repo the same volume however it is cased", () => {
+    expect(repoCacheVolume("acme", "api")).not.toBe(repoCacheVolume("acme", "web"));
+    // Same slug, different repos: the hash keeps them apart.
+    expect(repoCacheVolume("a-b", "c")).not.toBe(repoCacheVolume("a", "b-c"));
+    expect(repoCacheVolume("Acme", "API")).toBe(repoCacheVolume("acme", "api"));
+  });
+
+  it("produces a name docker accepts for a volume", () => {
+    for (const [o, r] of [["acme", "api"], ["Some.Org", "repo_with.dots-and_UNDERSCORES"], ["x".repeat(39), "y".repeat(100)]]) {
+      expect(repoCacheVolume(o, r)).toMatch(/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/);
+    }
+  });
+});
+
+describe("repoCacheFor — which phases may use a repo's toolchain cache", () => {
+  it("is the pre-cloned repo for a same-repo phase", () => {
+    expect(repoCacheFor({ owner: "acme", repo: "api" })).toEqual({ owner: "acme", repo: "api" });
+  });
+
+  it("is nothing for a fork PR, whose head would otherwise seed the base repo's cache", () => {
+    expect(repoCacheFor({ owner: "acme", repo: "api", headFetchRef: "refs/pull/7/head" })).toBeUndefined();
+  });
+
+  it("is nothing for a phase with no repo", () => {
+    expect(repoCacheFor(undefined)).toBeUndefined();
   });
 });
 

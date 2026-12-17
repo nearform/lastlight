@@ -39,6 +39,20 @@ if [ -d /cache ]; then
   done
 fi
 
+# ── Per-repo toolchain cache ──
+# /repo-cache is a named volume of the target repo's own (Cargo, Go modules,
+# Gradle, Maven — caches that can hold executable config, so never shared across
+# repos; see repoCacheVolume in src/sandbox/docker.ts). Mounted only for a phase
+# with one trusted repo. Same self-heal as /cache: a new volume is root-owned.
+if [ -d /repo-cache ]; then
+  for sub in cargo go-mod gradle m2; do
+    mkdir -p "/repo-cache/$sub"
+    if [ -n "$(find "/repo-cache/$sub" -maxdepth 1 ! -user agent -print -quit 2>/dev/null)" ]; then
+      chown -R agent:agent "/repo-cache/$sub" 2>/dev/null || true
+    fi
+  done
+fi
+
 # No secrets reach this container by file: the harness's data volume is not
 # mounted (only this task's workspace and the shared package cache are), and
 # the only GitHub credential is the minted, profile-scoped token in the env.

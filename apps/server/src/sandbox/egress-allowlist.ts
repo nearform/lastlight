@@ -99,8 +99,19 @@ export const PACKAGE_REGISTRY_HOSTS: readonly string[] = [
   "pythonhosted.org",
   // Rust — static.crates.io, index.crates.io, crates.io itself.
   "crates.io",
+  // rustup's toolchain downloads (a repo's rust-toolchain.toml pin). Only the
+  // dist host, not the rust-lang.org apex.
+  "static.rust-lang.org",
   // Go modules — covers proxy.golang.org, sum.golang.org, plus golang.org.
   "golang.org",
+  // Maven Central — repo1.maven.org and repo.maven.apache.org (the URL Maven
+  // itself defaults to).
+  "maven.org",
+  "repo.maven.apache.org",
+  // Gradle — the wrapper's distributions (services.gradle.org, which redirects
+  // to downloads.gradle.org) and the plugin portal (plugins.gradle.org +
+  // plugins-artifacts.gradle.org).
+  "gradle.org",
   // Ruby
   "rubygems.org",
   // Alpine apk + Debian apt — apex covers the regional mirror subdomains.

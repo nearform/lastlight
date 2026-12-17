@@ -1445,6 +1445,15 @@ Sandbox egress (docker backend only):
   (a shared store can't hardlink across separate container mounts). Disk is
   bounded instead by per-PR workspace reuse (`workspace: per-target-reuse`,
   derived in `src/workflows/target-policy.ts`) plus #106's reaping.
+- `LASTLIGHT_REPO_CACHE_VOLUME_PREFIX` — prefix of the PER-REPO toolchain
+  cache volumes mounted at `/repo-cache` (default `lastlight_repo-cache`; one
+  `<prefix>-<slug>-<hash>` volume per target repo, auto-created). `CARGO_HOME`,
+  `GOMODCACHE`, `GRADLE_USER_HOME` and Maven's local repository live there.
+  **Never move these onto the shared `/cache`**: unlike the lockfile-verified
+  npm/pnpm/yarn/uv tarballs, they hold content that executes (Gradle `init.d`,
+  Cargo `config.toml`), so sharing would let one repo's agent run code in
+  another repo's sandbox. Fork PRs and repo-less phases get no `/repo-cache`
+  (`repoCacheFor` in `src/sandbox/index.ts`). Not reaped yet.
 
 Sandbox (smolvm `smol` backend — experimental, opt-in):
 
