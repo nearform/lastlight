@@ -6,7 +6,7 @@
     "url": "git+https://github.com/nearform/lastlight.git",
     "directory": "packages/shared"
   },
-  "description": "Light modules shared by the Last Light CLI and lastlight-core — providers, oauth, overlay bootstrap/assets, core-pin, the workflow loader, and the config types it needs. No heavy runtime deps.",
+  "description": "Light modules shared by the Last Light CLI and lastlight-core \u2014 providers, oauth, overlay bootstrap/assets, core-pin, the workflow loader, and the config types it needs. No heavy runtime deps.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -50,6 +50,10 @@
     "./sandbox-services": {
       "types": "./dist/sandbox-services.d.ts",
       "import": "./dist/sandbox-services.js"
+    },
+    "./sandbox-profiles": {
+      "types": "./dist/sandbox-profiles.d.ts",
+      "import": "./dist/sandbox-profiles.js"
     },
     "./overlay-workflow-files": {
       "types": "./dist/overlay-workflow-files.d.ts",

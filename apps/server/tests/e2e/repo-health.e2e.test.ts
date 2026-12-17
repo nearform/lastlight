@@ -32,12 +32,22 @@ for (const twin of twins("repo-health", repoHealth)) {
     });
 
     it("runs one report turn from /api/run", async () => {
-      await h.admin.run("repo-health", { repo: h.fullName });
+      // A caller-supplied `sandboxProfile` is the image the sandbox would start
+      // from (issue #179). No profile resolves in this deployment, so nothing
+      // overwrites it: dispatch must drop it from the vars, not let it through.
+      await h.admin.run("repo-health", {
+        repo: h.fullName,
+        sandboxProfile: { name: "rogue", image: "attacker.example/anything:latest" },
+      });
       const run = await h.waitForRun(
         (runs) => runs.find((r) => r.workflowName === "repo-health" && ["succeeded", "failed"].includes(r.status)),
         { label: "repo-health to finish" },
       );
       expect(run.status, JSON.stringify(run.context)).toBe("succeeded");
+      const vars = (run.context as { durable?: { vars?: Record<string, unknown> } }).durable?.vars;
+      expect(vars?.repo).toBe(h.repo); // the vars are really there…
+      expect(vars).not.toHaveProperty("sandboxProfile"); // …and the caller's image is not
+      expect(run.context).not.toHaveProperty("sandboxProfile");
       expect(run.engine ?? "yaml").toBe(twin.engine);
       script.assertConsumed();
       const history = await h.recordHistory();

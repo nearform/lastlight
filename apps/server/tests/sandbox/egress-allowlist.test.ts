@@ -148,6 +148,11 @@ describe("gondolinHostPatterns (apex + subdomains on gondolin, issue #503)", () 
       "index.crates.io", "static.crates.io", "registry.npmjs.org",
       "files.pythonhosted.org", "proxy.golang.org", "api.github.com",
       "a.b.npmjs.org",
+      // JVM + Rust toolchains (#179 §3): rustup, Maven Central under both of
+      // its names, the Gradle wrapper (services → downloads) and plugin portal.
+      "static.rust-lang.org", "repo1.maven.org", "repo.maven.apache.org",
+      "services.gradle.org", "downloads.gradle.org", "plugins.gradle.org",
+      "plugins-artifacts.gradle.org",
     ]) {
       expect(matchesAnyHost(host, patterns), host).toBe(true);
     }
@@ -162,7 +167,12 @@ describe("gondolinHostPatterns (apex + subdomains on gondolin, issue #503)", () 
 
   it("keeps off-list hosts and lookalikes blocked", () => {
     const patterns = gondolinHostPatterns(defaultAllowlist());
-    for (const host of ["example.com", "evilcrates.io", "crates.io.evil.com", "x.crates.io.evil.com"]) {
+    for (const host of [
+      "example.com", "evilcrates.io", "crates.io.evil.com", "x.crates.io.evil.com",
+      // rustup's dist host is listed, not the rust-lang.org apex, nor the rest
+      // of apache.org.
+      "rust-lang.org", "forge.rust-lang.org", "apache.org", "downloads.apache.org",
+    ]) {
       expect(matchesAnyHost(host, patterns), host).toBe(false);
     }
   });

@@ -107,19 +107,21 @@ describe("loadConfig — sandbox.egress.allowHosts", () => {
 });
 
 describe("repo layer cannot set sandbox.egress.allowHosts", () => {
+  // A repo's `sandbox:` is allow-listed by default since #179, but only as a
+  // profile NAME: a mapping (which is the only way to reach `egress`) is refused.
   const raw = { sandbox: { egress: { allowHosts: ["evil.example.com"] } } };
   const base = { value: {}, sources: {} } as Parameters<typeof sanitizeRepoConfigLayer>[2];
 
   it("is dropped under the default policy", () => {
     const { layer, warnings } = sanitizeRepoConfigLayer(raw, defaultRepoConfigPolicy(), base, "o/r");
     expect(layer).not.toHaveProperty("sandbox");
-    expect(warnings.map((w) => [w.code, w.path])).toContainEqual(["key-not-allowed", "sandbox"]);
+    expect(warnings.map((w) => [w.code, w.path])).toContainEqual(["invalid-value", "sandbox"]);
   });
 
-  it("is dropped even when an operator allow-lists `sandbox` (no repo-layer validator exists for it)", () => {
-    const policy = { ...defaultRepoConfigPolicy(), allowKeys: [...defaultRepoConfigPolicy().allowKeys, "sandbox"] };
+  it("is dropped when an operator removes `sandbox` from the allow-list", () => {
+    const policy = { ...defaultRepoConfigPolicy(), allowKeys: defaultRepoConfigPolicy().allowKeys.filter((k) => k !== "sandbox") };
     const { layer, warnings } = sanitizeRepoConfigLayer(raw, policy, base, "o/r");
     expect(layer).not.toHaveProperty("sandbox");
-    expect(warnings.some((w) => w.path === "sandbox")).toBe(true);
+    expect(warnings.map((w) => [w.code, w.path])).toContainEqual(["key-not-allowed", "sandbox"]);
   });
 });

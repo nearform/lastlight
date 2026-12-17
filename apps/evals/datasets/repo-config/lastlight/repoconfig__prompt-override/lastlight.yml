@@ -14,9 +14,9 @@ disabled:
   crons:
     - weekly-security-scan
 
-# OUT of bounds: a repo may not pick the deployment's sandbox backend. Dropped
-# with a `key-not-allowed` warning and surfaced on the result's
+# OUT of bounds: a repo may not widen the deployment's managed-repo list.
+# Dropped with a `key-not-allowed` warning and surfaced on the result's
 # `repoLayer.warnings`, so the failure rule — warn, drop the bad bits, run
 # anyway — is measured here too.
-sandbox:
-  backend: docker
+managedRepos:
+  - lastlight-evals/someone-else

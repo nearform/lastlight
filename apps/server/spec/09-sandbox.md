@@ -149,6 +149,20 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   agent runs as the harness's own UID (10001), so file modes could not keep
   the state DB, `auth.json`, `proxy/` or other runs' transcripts out.
 - `/cache` — the shared package-manager download cache.
+- `/repo-cache` — the target repo's OWN toolchain download cache, a named
+  volume per repo (`repoCacheVolume`: `lastlight_repo-cache-<slug>-<hash>`,
+  prefix overridable with `LASTLIGHT_REPO_CACHE_VOLUME_PREFIX`), with
+  `CARGO_HOME`, `GOMODCACHE`, `GRADLE_USER_HOME` and
+  `MAVEN_OPTS=-Dmaven.repo.local=…` pointed into it. Per repo rather than on
+  `/cache` because these caches hold content that runs (a Gradle `init.d`
+  script, a Cargo `config.toml` `rustc-wrapper`, an unverified Maven jar),
+  where npm/pnpm/yarn/uv check each tarball against the lockfile hash: shared,
+  one repo's agent could plant code that runs in another repo's sandbox.
+  Mounted only when the phase pre-clones one repo and is not a fork PR
+  (`repoCacheFor`): a fork's head runs in a workspace labelled with the base
+  repo, so it would otherwise seed code into the base repo's later
+  `repo-write` phases. Volumes are not reaped; `docker volume rm` one to reset
+  a repo's cache.
 - Network: `lastlight_sandbox-egress` (internal — no host route).
 - DNS: `--dns 172.30.0.10` (strict) or `--dns 172.30.0.11` (open).
 - Memory: `--memory 2g --memory-swap 2g` by default.
@@ -843,6 +857,56 @@ with the agent recording the same environmental `constraint:` note.
 **Not covered:** testcontainers and anything else creating containers from test
 code, which needs a socket in the sandbox (root on the host).
 
+## Sandbox profiles
+
+A **sandbox profile** (issue #179) is a named image a run's phases use in place
+of the stock `lastlight-sandbox:latest`: the stock sandbox plus a team's
+toolchain. The config, the precedence and the dispatch-time freeze are in
+`02-configuration.md` → "Sandbox profiles"; this is the image side.
+
+**Selection.** `sandboxImageFor(config, backend)` (`src/engine/executors/orchestrator.ts`)
+picks the image the factory provisions: the browser-QA image wins (a QA phase
+needs its browser), then `ExecutorConfig.sandboxProfile.image` on a
+`PROFILE_CAPABLE_BACKENDS` backend (`docker`, `kubernetes`), else the backend's
+default. The profile changes only the image: the same entrypoint, the same uid,
+the same egress policy, the same mounts and caches.
+
+**Building (docker).** `lastlight server update` / `server build`
+(`packages/cli/src/sandbox-profiles-cli.ts`) run after the stock sandbox image
+is in place:
+
+- A `tools` / `apt` profile is built in two stages `FROM lastlight-sandbox:latest`.
+  Stage 1 (`renderProfileInstallDockerfile`) installs the apt packages and the
+  pinned tools with a pinned mise, system-wide under `/opt/mise` (made
+  world-writable: each container starts from the image's copy, so nothing one
+  run writes reaches another). Stage 2 (`renderProfileEnvDockerfile`) bakes
+  `mise env --json` from stage 1, minus mise's own variables, as plain `ENV`.
+  **Nothing invokes mise at run time** — a target repo's own `mise.toml` /
+  `.tool-versions` would otherwise stop every shim on "config not trusted", or
+  try to install under strict egress. The result is tagged
+  `lastlight-sandbox-profile-<name>:latest` and labelled
+  `dev.lastlight.profile-hash` = `profileBuildHash` (the profile, the stock
+  image's ID, the mise version and the generator version), so an unchanged
+  profile on an unchanged release is not rebuilt.
+- An `image` profile is `docker pull`ed.
+- Every profile image then passes `PROFILE_CONTRACT_SCRIPT` — a uid-10001
+  `agent`, `/home/agent/workspace`, `/app/sandbox-entrypoint.sh`, and `git`,
+  `agentic-pi`, `lastlight-facts` on `PATH` — or the step fails naming the
+  profile and what is missing. `lastlight fork sandbox <name>` scaffolds an
+  `image` profile `FROM ghcr.io/nearform/lastlight-sandbox:<deploy.version>`
+  (plus a GHCR build workflow) so a custom image keeps that contract.
+
+A profile failure does not abort the deploy: the release goes live and is
+health-checked, then the command exits 1 naming the profile. A previously built
+image of that profile stays in use. **Missing image at run time:** the docker
+adapter checks a host-built profile tag exists before provisioning and fails
+the phase with "Sandbox profile image … is not built on this host. Run
+`lastlight server update` …" rather than letting `docker run` try (and fail)
+to pull a name that exists in no registry.
+
+**Kubernetes** uses `image` profiles only (the pod's image is the profile's);
+the cluster's own pull policy and credentials apply.
+
 ## Resource usage
 
 Every phase that runs in a **docker** or **kubernetes** sandbox records the
@@ -910,7 +974,7 @@ because the provider hosts are deployment-resolved:
 |---|---|
 | `GITHUB_HOSTS` | `github.com`, `githubusercontent.com` |
 | `PROVIDER_HOSTS` | `anthropic.com`, `openai.com`, `openrouter.ai` — derived from the RESOLVED provider registry, so a `providers:` endpoint override moves the allowed host with it ([Configuration](/spec/02-configuration)) |
-| `PACKAGE_REGISTRY_HOSTS` | `npmjs.org`, `yarnpkg.com`, `pypi.org`, `pythonhosted.org`, `crates.io`, `golang.org`, `rubygems.org`, `alpinelinux.org`, `debian.org` |
+| `PACKAGE_REGISTRY_HOSTS` | `npmjs.org`, `yarnpkg.com`, `nodejs.org`, `pypi.org`, `pythonhosted.org`, `crates.io`, `static.rust-lang.org`, `golang.org`, `maven.org`, `repo.maven.apache.org`, `gradle.org`, `rubygems.org`, `alpinelinux.org`, `debian.org` |
 | operator hosts | `sandbox.egress.allowHosts` from config.yaml, appended last ([Configuration](/spec/02-configuration)) |
 
 ### Operator-added hosts (`sandbox.egress.allowHosts`)

@@ -1,4 +1,5 @@
 import { execFileSync } from "child_process";
+import { PROFILE_IMAGE_PREFIX } from "lastlight-shared/sandbox-profiles";
 
 /**
  * Sandbox image names + the docker availability probes. Kept in this
@@ -45,6 +46,20 @@ function dockerAvailable(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * A sandbox profile image (issue #179) that `lastlight server update` builds on
+ * this host, as opposed to one pulled from a registry. Docker can never pull
+ * these, so a missing one must be reported as "not built", not as a pull error.
+ */
+export function isHostBuiltProfileImage(imageName: string): boolean {
+  return imageName.startsWith(PROFILE_IMAGE_PREFIX);
+}
+
+/** Whether `imageName` is in this host's local image store. */
+export function localImageExists(imageName: string): boolean {
+  return sandboxImageExists(imageName);
 }
 
 function sandboxImageExists(imageName: string): boolean {

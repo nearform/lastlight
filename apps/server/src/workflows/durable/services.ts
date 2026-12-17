@@ -91,6 +91,20 @@ export function runAssetsConfig(
   return isNotesDir(issueDir) ? { notesDir: issueDir } : {};
 }
 
+/**
+ * The sandbox profile dispatch froze into the run's vars (issue #179,
+ * `sandboxProfile: { name, image }`), as the executor reads it. Absent or
+ * malformed ⇒ the stock image.
+ */
+export function runSandboxProfileConfig(vars: Record<string, Json>): Pick<ExecutorConfig, "sandboxProfile"> {
+  const p = vars.sandboxProfile;
+  if (!p || typeof p !== "object" || Array.isArray(p)) return {};
+  const { name, image } = p as Record<string, Json>;
+  return typeof name === "string" && typeof image === "string" && name && image
+    ? { sandboxProfile: { name, image } }
+    : {};
+}
+
 export interface WorkflowServicesDeps {
   def: WorkflowDefinition;
   /** The deployment's executor config: backend, state dir, sessions dir, OTel, … */
@@ -103,6 +117,11 @@ export interface WorkflowServicesDeps {
    * the executor composes the operator's.
    */
   agentContext?: string;
+  /**
+   * The run's repo-layer sandbox inputs (`repo-assets.ts`): dependency services
+   * and their frozen bounds. Laid over every step's config.
+   */
+  repoExecutorConfig?: Pick<ExecutorConfig, "services" | "serviceBounds">;
   /** Run state store for prompt snapshots. Absent ⇒ prompts are read live. */
   blobs?: BlobStore;
   /**
@@ -380,6 +399,8 @@ export function createWorkflowServices(
       ...deps.config,
       ...runAssetsConfig(deps.config, def.name, run.runId, run.vars),
       ...(deps.agentContext !== undefined ? { agentContext: deps.agentContext } : {}),
+      ...deps.repoExecutorConfig,
+      ...runSandboxProfileConfig(run.vars),
       telemetry: { ...deps.config.telemetry, workflowName: def.name },
     }),
   };

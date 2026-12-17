@@ -54,6 +54,8 @@ const SECTIONS = [
   "notifications",
   "gate",
   "services",
+  // A scalar (a profile name), rendered as one row.
+  "sandbox",
 ] as const;
 type Section = (typeof SECTIONS)[number];
 
@@ -62,7 +64,7 @@ type Section = (typeof SECTIONS)[number];
  * it. `services` has none because only a repo declares services (the operator
  * only bounds them), so every leaf there is the repo's.
  */
-const IMPLICIT_SOURCE: Partial<Record<Section, ConfigSource>> = { services: "repo" };
+const IMPLICIT_SOURCE: Partial<Record<Section, ConfigSource>> = { services: "repo", sandbox: "repo" };
 
 /** One row of the effective-config table. */
 interface Leaf {
@@ -111,7 +113,13 @@ function toLeaves(data: RepoConfigBundle): Leaf[] {
     typeof v === "object" && v !== null && !Array.isArray(v);
 
   for (const section of SECTIONS) {
-    const values = data.merged[section] as Record<string, unknown> | undefined;
+    const raw: unknown = data.merged[section];
+    // A scalar section (`sandbox`) is one row, or none when unset.
+    if (raw !== undefined && !isNested(raw)) {
+      rows.push({ path: section, value: raw, source: IMPLICIT_SOURCE[section] ?? "default" });
+      continue;
+    }
+    const values = raw as Record<string, unknown> | undefined;
     // `services` has no provenance block, so read the map as a partial over every section.
     const sources = (data.sources as Partial<Record<Section, Record<string, ConfigSource>>>)[section];
 

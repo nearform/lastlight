@@ -107,6 +107,31 @@ async function createRow(id: string, rec?: RepoConfigRunRecord): Promise<void> {
 }
 
 describe("runAssetsFor + createWorkflowServices", () => {
+  it("a repo's services reach every step's config, even with no asset overrides", async () => {
+    // The durable runtime used to drop them: the record carried `services` but
+    // nothing laid them over the executor config, so no service ever started.
+    const services = { db: { image: "docker.io/library/postgres:16" } };
+    const bounds = { allowedImages: ["docker.io/library/postgres:*"], maxServices: 2 };
+    await createRow("wr-svc", { ...record("t1", []), applied: { services, serviceBounds: bounds } });
+    const runAssets = await runAssetsFor({ runId: "wr-svc", globalAssets, store: db });
+    const svc = createWorkflowServices({ def, config: { sandbox: "docker" }, ...runAssets, store: db }, { runId: "wr-svc", vars: {} });
+
+    const cfg = svc.baseConfig({ vars: {}, options: {} });
+    expect(cfg.services).toEqual(services);
+    expect(cfg.serviceBounds).toEqual(bounds);
+  });
+
+  it("the sandbox profile frozen into the vars at dispatch reaches every step's config", async () => {
+    await createRow("wr-prof");
+    const runAssets = await runAssetsFor({ runId: "wr-prof", globalAssets, store: db });
+    const vars = { sandboxProfile: { name: "rust", image: "lastlight-sandbox-profile-rust:latest" } };
+    const svc = createWorkflowServices({ def, config: { sandbox: "docker" }, ...runAssets, store: db }, { runId: "wr-prof", vars });
+    expect(svc.baseConfig({ vars: {}, options: {} }).sandboxProfile).toEqual(vars.sandboxProfile);
+
+    const stock = createWorkflowServices({ def, config: { sandbox: "docker" }, ...runAssets, store: db }, { runId: "wr-prof", vars: {} });
+    expect(stock.baseConfig({ vars: {}, options: {} }).sandboxProfile).toBeUndefined();
+  });
+
   it("a repo layer: the repo's prompt is snapshotted, its skill resolves, its agent context is additive only", async () => {
     await createRow("wr-1", record("t1"));
     const blobs = new MemoryBlobStore();

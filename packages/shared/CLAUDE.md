@@ -96,6 +96,17 @@ repo-config-schema.ts The PURE half of the per-repository `.lastlight/` config
                       acquire precedence the operator's layers don't have.
                       Exported both from the barrel and as the
                       `lastlight-shared/repo-config-schema` subpath.
+sandbox-profiles.ts   Sandbox profiles (issue #179): parseSandboxProfiles (the
+                      `sandbox.profiles` / `defaultProfile` / `repoProfiles`
+                      validator the boot AND `server update` run),
+                      resolveSandboxProfile (repo → repoProfiles →
+                      defaultProfile → stock), isProfileName (the repo layer's
+                      `sandbox:` sanitizer), and the host build's pure half:
+                      the two generated Dockerfiles, profileToolEnv,
+                      profileBuildHash and the image-contract script. Here so
+                      core and the CLI refuse and build identically.
+                      `readOverlaySandboxProfiles` (core-pin.ts) reads it off
+                      an overlay's config.yaml for the CLI.
 sandbox-services.ts   The dependency-service domain model (a repo-declared test
                       postgres/redis a phase runs against): PortMapping,
                       ServiceSpec, ServiceSet, ImageAllowlist, parseServiceSpec.

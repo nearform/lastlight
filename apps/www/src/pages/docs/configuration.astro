@@ -1111,6 +1111,31 @@ dependencies:
 		that needs the open web, use that step's unrestricted egress instead.
 	</p>
 
+	<h2 id="sandbox-profiles">Sandbox profiles — <code>sandbox.profiles</code></h2>
+
+	<p>
+		Named sandbox images with your team's toolchain (Rust, a JDK and Maven, a
+		pinned Python, …). Each is either pinned <code>tools</code> and
+		<code>apt</code> packages that <code>lastlight server update</code> builds on
+		the host, or a prebuilt <code>image</code>. A repo picks one with
+		<code>sandbox: &lt;name&gt;</code> in its <code>.lastlight/lastlight.yml</code>.
+		The operator can also assign profiles centrally with
+		<code>defaultProfile</code> and <code>repoProfiles</code>.
+	</p>
+
+	<CodeBlock lang="yaml" code={`sandbox:
+  profiles:
+    rust:
+      tools: [rust@1.83]
+      apt: [protobuf-compiler]
+  repoProfiles:
+    acme/engine: rust`} />
+
+	<p>
+		See <a href="/docs/sandbox-profiles">Sandbox profiles</a> for the full
+		reference, the backends that support them, and how to bring your own image.
+	</p>
+
 	<h2>Build assets</h2>
 
 	<p>
