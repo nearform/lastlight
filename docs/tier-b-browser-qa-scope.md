@@ -126,8 +126,7 @@ hundreds of MB). Build it explicitly on a QA-enabled docker host, after the
 shared `lastlight-sandbox-base:latest` (`FROM` dependency):
 
 ```bash
-docker compose --profile build-only build sandbox-base   # shared base first
-docker compose --profile build-only build sandbox-qa
+pnpm sandbox:build-qa   # sandbox-base, then sandbox-qa (from the repo checkout)
 ```
 
 Then run the harness on the docker backend with `LASTLIGHT_BUILD_ASSETS=server`.

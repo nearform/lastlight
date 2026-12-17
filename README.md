@@ -152,9 +152,7 @@ The dev script is explicitly safe with your personal config:
 If you want the Docker sandbox mode locally, build the image once first:
 
 ```bash
-cd apps/server   # the compose file lives in the server package
-docker compose --profile build-only build sandbox-base   # shared base first
-docker compose --profile build-only build sandbox
+pnpm sandbox:build   # sandbox-base, then sandbox
 ```
 
 Then run the harness (server + dashboard, with hot reload). These scripts live
@@ -295,12 +293,12 @@ lastlight server update --no-build  # just up + restart, don't touch images
 are never started — only built:
 
 ```bash
-cd apps/server
-docker compose build agent
-docker compose --profile build-only build sandbox-base   # shared base first
-docker compose --profile build-only build sandbox
-docker compose up -d agent
+pnpm compose build agent
+pnpm sandbox:build   # sandbox-base, then sandbox
+pnpm compose up -d agent
 ```
+
+`pnpm compose` is `docker compose -f apps/server/docker-compose.yml --project-directory .`: the compose file lives in `apps/server/` but its paths are relative to the repository root, so a bare `docker compose` from `apps/server/` fails.
 
 Set `LASTLIGHT_SANDBOX=docker` in your `instance/secrets/.env`. (Inside the harness container, gondolin's QEMU path isn't available unless you do the nested-virt setup yourself — the docker-sandbox path is the practical default for Docker deployments.)
 
@@ -752,9 +750,7 @@ pnpm --filter lastlight-core dev:server
 ### `pnpm --filter lastlight-core dev` says the sandbox image is missing (docker-sandbox mode)
 
 ```bash
-cd apps/server   # the compose file lives in the server package
-docker compose --profile build-only build sandbox-base   # shared base first
-docker compose --profile build-only build sandbox
+pnpm sandbox:build   # sandbox-base, then sandbox
 ```
 
 ### Workflow run fails with `exit 127: sh: 1: agentic-pi: not found`
@@ -762,9 +758,7 @@ docker compose --profile build-only build sandbox
 The sandbox image needs `agentic-pi` baked in. Rebuild it:
 
 ```bash
-cd apps/server   # the compose file lives in the server package
-docker compose --profile build-only build sandbox-base   # shared base first
-docker compose --profile build-only build sandbox
+pnpm sandbox:build   # sandbox-base, then sandbox
 ```
 
 If you're on an old `lastlight-sandbox:latest`, this picks up the install step that the current `sandbox.Dockerfile` performs.

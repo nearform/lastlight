@@ -181,9 +181,11 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   `sandboxAvailable(ctx, name, { requires: "docker", image: "qa" })` reads to
   skip a browser-QA phase (a non-failing skip) when that image isn't built,
   so browser QA degrades gracefully on a lean host. Built only when QA is
-  enabled — build the shared base first, then the leaves:
-  `docker compose --profile build-only build sandbox-base` then
-  `docker compose --profile build-only build sandbox sandbox-qa`.
+  enabled — build the shared base first, then the leaves: from the repository
+  root, `pnpm sandbox:build` (base, then `sandbox`) and `pnpm sandbox:build-qa`
+  (base, then `sandbox-qa`). Both run compose as `docker compose -f
+  apps/server/docker-compose.yml --project-directory .`, because the compose
+  file's paths are relative to the repository root.
 
 ### `smol` — micro-VM (smolvm), experimental
 
