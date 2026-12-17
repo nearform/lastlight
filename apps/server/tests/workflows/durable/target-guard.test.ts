@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { isCancellation } from "lastlight-workflow-engine/durable";
 import { closedTargetGuard, guardTarget, type TargetGuardDeps } from "../../../src/workflows/durable/target-guard.js";
+import { REVIEW_LEDGER_EFFECT } from "../../../src/workflows/durable/lib/review-effects.js";
 
 const RUN = { runId: "run-1", vars: { owner: "acme", repo: "widget", prNumber: 7 } };
 
@@ -135,5 +136,16 @@ describe("guardTarget", () => {
     const g = guardTarget(s as never, guard, RUN) as unknown as ReturnType<typeof services>;
     await expect(g.effects["post-review:publish"]()).rejects.toThrow("cancelled");
     expect(s.effects["post-review:publish"]).not.toHaveBeenCalled();
+  });
+
+  it("runs the review ledger even when the PR closed after the review posted", async () => {
+    const ledger = vi.fn(async () => ({ ok: "ledger" }));
+    const s = { ...services(), effects: { [REVIEW_LEDGER_EFFECT]: ledger } };
+    const guard = vi.fn(async () => {
+      throw new Error("cancelled");
+    });
+    const g = guardTarget(s as never, guard, RUN) as unknown as typeof s;
+    await expect(g.effects[REVIEW_LEDGER_EFFECT]()).resolves.toEqual({ ok: "ledger" });
+    expect(guard).not.toHaveBeenCalled();
   });
 });
