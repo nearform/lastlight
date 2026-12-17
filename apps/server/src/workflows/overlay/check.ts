@@ -51,7 +51,7 @@ import { parseDocument, isMap, isPair, isScalar, LineCounter } from "yaml";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { createAssetResolver, makeLayer } from "lastlight-shared";
 import { overlaySourceClosure, overlayWorkflowFiles } from "lastlight-shared/overlay-workflow-files";
-import { builtInDurableWorkflows } from "../durable/workflows/index.js";
+import { builtInDurableWorkflows } from "../durable/registry.js";
 import { bootOptionBlockBase, validateWorkflowOptionBlocks } from "../workflow-options.js";
 import { ConfigLoadError, runBootChecks } from "./boot-checks.js";
 import { registerOverlayRoot } from "./hooks.js";

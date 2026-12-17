@@ -5,7 +5,7 @@ import { tmpdir } from "os";
 import { configureWorkflowAssets, getCrons } from "#src/workflows/loader.js";
 import { catalogVersion, findWorkflow, listWorkflows, workflowByIntent } from "#src/workflows/catalog.js";
 import { validateWorkflowCatalog } from "#src/workflows/catalog-validate.js";
-import { builtInDurableWorkflows } from "#src/workflows/durable/workflows/index.js";
+import { builtInDurableWorkflows } from "#src/workflows/durable/registry.js";
 import { fixtureWorkflow, installCatalog, resetWorkflowCatalogForTest } from "./support/catalog.js";
 
 /**

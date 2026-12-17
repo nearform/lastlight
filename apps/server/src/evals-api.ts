@@ -40,7 +40,7 @@ export type {
   EvalWorkflow,
   EvalWorkflowStamp,
 } from "./workflows/durable/evals.js";
-export type { DurableConfigView } from "./workflows/durable/workflows/config-view.js";
+export type { DurableConfigView } from "./workflows/durable/config-view.js";
 
 // ── per-repo config layer (issue #180) ──────────────────────────────────────
 // A harness that wants to exercise a managed repo's own `.lastlight/` layer

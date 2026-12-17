@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { definition, FAILURE_NOTE, START_NOTE } from "#src/workflows/durable/workflows/answer.js";
+import { definition, FAILURE_NOTE, START_NOTE } from "#workflows/answer.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 
 const ANSWER = "Last Light routes by code, Eve by an LLM. Sources: [docs](https://example.com).";

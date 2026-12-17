@@ -17,7 +17,7 @@
  */
 
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
-import { builtInDurableWorkflows } from "./durable/workflows/index.js";
+import { builtInDurableWorkflows } from "./durable/registry.js";
 import { getAssetVersion, getDisabledAssets } from "./loader.js";
 
 let installed: readonly WorkflowDefinition[] | null = null;

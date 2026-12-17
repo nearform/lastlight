@@ -11,5 +11,5 @@
       "lastlight-workflow-engine": ["../../packages/workflow-engine/src/index.ts"]
     }
   },
-  "include": ["src/workflows/durable/workflows/**/*"]
+  "include": ["workflows/*.ts"]
 }

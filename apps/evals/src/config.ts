@@ -169,7 +169,7 @@ function renderModelTemplate(template: string, models: ModelConfig): string {
  *     →  models[fallbackPhase]  →  models.default
  *
  * `fallbackPhase` mirrors the `fallback` parameter of core's `modelFor` /
- * `variantFor` (`apps/server/src/workflows/durable/workflows/config-view.ts`) — for a
+ * `variantFor` (`apps/server/src/workflows/durable/config-view.ts`) — for a
  * fan-out branch row the task name is the branch LABEL
  * (`survey_branch_contract`) and the fallback task is the parent phase name,
  * so a branch resolves `models[<label>]` → `models[<parent>]` → default.

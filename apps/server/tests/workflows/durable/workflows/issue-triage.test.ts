@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { definition, parseTriageReport } from "#src/workflows/durable/workflows/issue-triage.js";
+import { definition, parseTriageReport } from "#workflows/issue-triage.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 
 const vars = { owner: "acme", repo: "widgets", issueNumber: 7, taskId: "widgets-7-issue-triage-abc" };

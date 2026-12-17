@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { escalateFixModel, isFlakyPromoted } from "#src/workflows/fix-policy.js";
 import { defaultFixConfig } from "#src/config/config.js";
-import * as prFix from "#src/workflows/durable/workflows/pr-fix.js";
+import * as prFix from "#workflows/pr-fix.js";
 
 describe("fix policy resolved at dispatch, frozen into the fix family's options", () => {
   const fix = { ...defaultFixConfig(), escalateModelAfterAttempt: 1, maxFlakyDeferrals: 2 };

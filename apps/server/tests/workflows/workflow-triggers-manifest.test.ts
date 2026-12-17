@@ -13,7 +13,7 @@ import {
   matcherIntents,
   type TriggerMatcher,
 } from "lastlight-workflow-engine/durable";
-import { builtInDurableWorkflows } from "#src/workflows/durable/workflows/index.js";
+import { builtInDurableWorkflows } from "#src/workflows/durable/registry.js";
 import { validateTriggers } from "#src/workflows/catalog-validate.js";
 
 function describeMatcher(m: TriggerMatcher): string {

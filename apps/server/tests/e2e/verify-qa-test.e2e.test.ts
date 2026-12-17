@@ -15,8 +15,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
-import * as verify from "#src/workflows/durable/workflows/verify.js";
-import * as qaTest from "#src/workflows/durable/workflows/qa-test.js";
+import * as verify from "#workflows/verify.js";
+import * as qaTest from "#workflows/qa-test.js";
 import { startHarness, type Harness } from "./harness.js";
 import { twins } from "./twins.js";
 

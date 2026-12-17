@@ -35,7 +35,7 @@ interface Doc {
 
 describe("extractOverlayGraphs", () => {
   it("writes a fork's graph, stamped with its source hash, drawing the same steps as core's committed graph", async () => {
-    const source = readFileSync(join(CORE, "src/workflows/durable/workflows/issue-triage.ts"), "utf8");
+    const source = readFileSync(join(CORE, "workflows/issue-triage.ts"), "utf8");
     const root = overlay({ "workflows/issue-triage.ts": source.replace('version: "1",', 'version: "1-fork.1",') });
     const result = await extractOverlayGraphs(root, CORE);
     expect(result).toEqual({ written: ["workflow-graphs/issue-triage@1-fork.1.json"], warnings: [] });

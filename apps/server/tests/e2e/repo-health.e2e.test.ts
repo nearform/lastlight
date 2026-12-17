@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { definition as repoHealth } from "#src/workflows/durable/workflows/repo-health.js";
+import { definition as repoHealth } from "#workflows/repo-health.js";
 import { startHarness, type Harness } from "./harness.js";
 import { twins } from "./twins.js";
 

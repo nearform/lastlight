@@ -2,7 +2,7 @@
  * `lastlight-core/workflows`: the public API a durable workflow compiles
  * against (#435 Phase 6, decision 2).
  *
- * The built-in workflows (`durable/workflows/*.ts`) import ONLY from:
+ * The built-in workflows (`apps/server/workflows/*.ts`) import ONLY from:
  *
  *   - `lastlight-workflow-engine/durable` (the kernel: `defineWorkflow`,
  *     `iterate`, `reviewLoop`, `WorkflowContext`, …),
@@ -63,8 +63,8 @@ export type {
 // ── config → options ────────────────────────────────────────────────────────
 // The effective-config view a workflow's `configLayer` reads, and the one
 // model/variant lookup rule every built-in applies.
-export { modelFor, variantFor } from "./durable/workflows/config-view.js";
-export type { DurableConfigView } from "./durable/workflows/config-view.js";
+export { modelFor, variantFor } from "./durable/config-view.js";
+export type { DurableConfigView } from "./durable/config-view.js";
 
 // ── phases and messages ─────────────────────────────────────────────────────
 export { phaseNote, postFinal, postPrLink } from "./durable/lib/phase-notes.js";

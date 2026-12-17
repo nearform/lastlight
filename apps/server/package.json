@@ -27,6 +27,7 @@
     "drizzle",
     "config",
     "workflows",
+    "!workflows/*.ts",
     "crons",
     "workflow-graphs",
     "workflow-sources",
@@ -59,7 +60,7 @@
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
-    "build": "tsc",
+    "build": "tsc && tsc -p tsconfig.workflows.build.json",
     "build:dashboard": "pnpm --filter @lastlight/dashboard build",
     "build:all": "pnpm run build && pnpm --filter @lastlight/dashboard build",
     "start": "node dist/index.js",
@@ -75,12 +76,12 @@
     "lint:boundaries": "node ../../scripts/lint-import-boundaries.mjs server",
     "db:generate:sqlite": "drizzle-kit generate --config drizzle-sqlite.config.ts",
     "db:generate:pg": "drizzle-kit generate --config drizzle-pg.config.ts",
-    "lint:promises": "node scripts/lint-floating-promises.mjs . ../../packages/workflow-engine ../../packages/shared",
-    "lint:durable": "node scripts/lint-durable-workflows.mjs . ../../packages/workflow-engine",
+    "lint:promises": "node scripts/lint-floating-promises.mjs . tsconfig.workflows.json ../../packages/workflow-engine ../../packages/shared",
+    "lint:durable": "node scripts/lint-durable-workflows.mjs . tsconfig.workflows.json ../../packages/workflow-engine",
     "graphs": "tsx scripts/workflow-graphs.ts generate",
     "graphs:check": "tsx scripts/workflow-graphs.ts check",
     "sources": "tsx scripts/workflow-sources.ts",
-    "typecheck": "tsc --noEmit && pnpm run typecheck:test && pnpm run lint:boundaries && pnpm run lint:promises && pnpm run lint:durable"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.workflows.json && pnpm run typecheck:test && pnpm run lint:boundaries && pnpm run lint:promises && pnpm run lint:durable"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",
