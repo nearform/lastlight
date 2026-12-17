@@ -339,14 +339,13 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	</p>
 
 	<p>
-		Workflows are not YAML any more. An
-		<a href="/docs/configuration">instance overlay</a> adds or replaces one
-		with a TypeScript file, <code>workflows/&lt;name&gt;.ts</code> (a file named
-		after a built-in replaces it); a workflow YAML file in an overlay's
-		<code>workflows/</code> directory stops the server at boot with a message
-		saying so. Each workflow declares the events and requests it reacts to in
-		its own <code>on:</code>, so a fork can change its triggers too. See
-		<a href="/docs/workflows/authoring">Fork or add a workflow</a>. Short of
+		An <a href="/docs/configuration">instance overlay</a> adds or replaces a
+		workflow with a TypeScript file, <code>workflows/&lt;name&gt;.ts</code> (a
+		file named after a built-in replaces it). Each workflow declares the events
+		and requests it reacts to in its own <code>on:</code>, so a fork can change
+		its triggers too. See <a href="/docs/workflows/authoring">Fork or add a workflow</a>,
+		or <a href="/docs/workflows/fork-a-workflow">Fork a workflow, step by step</a>
+		for a worked example. Short of
 		that, an overlay changes what a workflow does through its prompts, scripts,
 		skills, agent context and config
 		(<a href="/docs/workflows/durable-engine#customising">the durable engine</a>).

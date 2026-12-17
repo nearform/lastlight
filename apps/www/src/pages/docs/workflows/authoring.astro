@@ -13,9 +13,11 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	</p>
 
 	<p>
-		This page is the how-to. For what a workflow is and how it runs, read
-		<a href="/docs/workflows/durable-engine">the durable engine</a> first. The
-		contract is in the spec: <a href="/spec/06-workflow-engine">Workflow engine</a>.
+		This page is the reference. For what a workflow is and how it runs, read
+		<a href="/docs/workflows/durable-engine">the durable engine</a> first. For a
+		worked example that goes from an empty overlay to a deployed fork, follow
+		<a href="/docs/workflows/fork-a-workflow">Fork a workflow, step by step</a>.
+		The contract is in the spec: <a href="/spec/06-workflow-engine">Workflow engine</a>.
 	</p>
 
 	<h2>Where the files go</h2>
@@ -36,6 +38,12 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		<li>Helpers go in a subdirectory and are imported with a relative path. Write <code>./lib/licenses.js</code>; the loader finds the <code>.ts</code> file.</li>
 		<li>Only the operator's overlay supplies workflow code. A managed repository's <code>.lastlight/</code> directory never does.</li>
 	</ul>
+
+	<p>
+		Before v0.49, workflows were YAML. That dialect and its runner are gone: a
+		<code>workflows/*.yaml</code> file left in an overlay stops the server at boot
+		with a message naming it. To change a workflow, fork its TypeScript instead.
+	</p>
 
 	<h2 id="forking">Forking a built-in</h2>
 
@@ -119,7 +127,7 @@ export const definition = defineWorkflow(&#123;
   async run(ctx) &#123;
     const manifest = await ctx.bash("read-manifest", "cat package.json", &#123; access: "read" &#125;);
     if (!manifest.success) return &#123; success: false, summary: "could not read package.json" &#125;;
-    const verdict = await ctx.step("audit", () => auditManifest(manifest.output, ctx.options.allowed));
+    const verdict = await ctx.step("audit", async () => auditManifest(manifest.output, ctx.options.allowed));
     await ctx.notify("verdict", "&#123;&#123;message&#125;&#125;", &#123; message: verdict.message &#125;);
     return &#123; success: true, summary: verdict.message &#125;;
   &#125;,
@@ -511,9 +519,9 @@ export const notDraftTitle = defineGuard("notDraftTitle", (&#123; event &#125;) 
 			<span class="label">&larr; Prev</span>
 			<span class="title">The durable engine</span>
 		</a>
-		<a href="/docs/workflows/build" class="next">
+		<a href="/docs/workflows/fork-a-workflow" class="next">
 			<span class="label">Next &rarr;</span>
-			<span class="title">Build workflow</span>
+			<span class="title">Fork a workflow, step by step</span>
 		</a>
 	</div>
 </DocsLayout>
