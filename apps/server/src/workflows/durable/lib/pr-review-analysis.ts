@@ -10,7 +10,7 @@
  * frozen vars. The YAML phases keep their own inline commands until the
  * cut-over; each script's header says what it does and its contract.
  */
-import type { PhaseDefinition } from "lastlight-workflow-engine";
+import type { DynamicFanoutPhase } from "lastlight-workflow-engine";
 import type { Json, ScriptRef } from "lastlight-workflow-engine/durable";
 import { varText } from "./script-vars.js";
 
@@ -108,7 +108,7 @@ export const SITE_MERGE_EMPTY = "SITE_MERGE_EMPTY";
  * context files on both engines. Every branch is gated by
  * {@link siteGateScript} (the YAML template's `until_bash`).
  */
-export const SITE_FANOUT: Pick<PhaseDefinition, "name" | "branches_from" | "branch"> = {
+export const SITE_FANOUT: DynamicFanoutPhase = {
   name: "site-review",
   branches_from: { file: ".lastlight/pr-review/sites/branches.json", max: 16 },
   branch: {

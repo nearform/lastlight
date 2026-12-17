@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -20,19 +21,19 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 
 	<h2>1. Clone and install</h2>
 
-	<pre><code>git clone https://github.com/nearform/lastlight.git
+	<CodeBlock lang="bash" code={`git clone https://github.com/nearform/lastlight.git
 cd lastlight
-npm install</code></pre>
+npm install`} />
 
 	<h2>2. Create <code>.env</code></h2>
 
-	<pre><code>cp .env.example .env</code></pre>
+	<CodeBlock lang="bash" code={`cp .env.example .env`} />
 
 	<p>Edit <code>.env</code> and fill in the four values you collected in the previous step:</p>
 
-	<pre><code>GITHUB_APP_ID=123456
+	<CodeBlock lang="bash" code={`GITHUB_APP_ID=123456
 GITHUB_APP_PRIVATE_KEY_PATH=./your-app.private-key.pem
-WEBHOOK_SECRET=your-webhook-secret</code></pre>
+WEBHOOK_SECRET=your-webhook-secret`} />
 
 	<p>
 		Drop the <code>.pem</code> file into the project root (or wherever
@@ -42,7 +43,7 @@ WEBHOOK_SECRET=your-webhook-secret</code></pre>
 
 	<h2>3. (Docker mode only) Build the sandbox image</h2>
 
-	<pre><code>docker compose --profile build-only build sandbox</code></pre>
+	<CodeBlock lang="bash" code={`docker compose --profile build-only build sandbox`} />
 
 	<p>
 		Only needed if you set <code>LASTLIGHT_SANDBOX=docker</code>. The default gondolin
@@ -58,7 +59,7 @@ WEBHOOK_SECRET=your-webhook-secret</code></pre>
 		(Claude, GPT, Gemini, Llama, and more). Drop the matching key into <code>.env</code>:
 	</p>
 
-	<pre><code># Default model is anthropic/claude-sonnet-5-5
+	<CodeBlock lang="bash" code={`# Default model is anthropic/claude-sonnet-5-5
 ANTHROPIC_API_KEY=sk-ant-...
 
 # Or, if you'd rather route to OpenAI
@@ -70,7 +71,7 @@ OPENROUTER_API_KEY=sk-or-v1-...
 LASTLIGHT_MODEL=openrouter/anthropic/claude-sonnet-4.5
 
 # Sandbox backend — gondolin (default), docker, or none
-# LASTLIGHT_SANDBOX=gondolin</code></pre>
+# LASTLIGHT_SANDBOX=gondolin`} />
 
 	<p>
 		No interactive login step. pi-ai reads the API key from the harness env and
@@ -79,18 +80,17 @@ LASTLIGHT_MODEL=openrouter/anthropic/claude-sonnet-4.5
 
 	<h2>5. Start the harness</h2>
 
-	<pre><code># Server + dashboard, with hot reload
+	<CodeBlock lang="bash" code={`# Server + dashboard, with hot reload
 npm run dev
 
 # Or individually
 npm run dev:server
-npm run dev:dashboard</code></pre>
+npm run dev:dashboard`} />
 
 	<p>Under the hood, <code>npm run dev:server</code> calls <code>scripts/dev-local.sh</code>, which:</p>
 
 	<ul>
 		<li>When <code>LASTLIGHT_SANDBOX=docker</code>, verifies Docker is running and the sandbox image exists.</li>
-		<li>Copies your <code>GITHUB_APP_PRIVATE_KEY_PATH</code> into <code>./data/sandbox-data/secrets/app.pem</code> (mode 600) so sandboxes can authenticate to GitHub.</li>
 		<li>
 			Sets safe defaults: <code>LASTLIGHT_LOCAL_DEV=1</code>,
 			<code>STATE_DIR=./data</code>, <code>LASTLIGHT_SESSIONS_DIR=./data/agent-sessions</code>.
@@ -117,14 +117,14 @@ npm run dev:dashboard</code></pre>
 		credentials are dev credentials):
 	</p>
 
-	<pre><code>npm run dev:db:up          # start it
+	<CodeBlock lang="bash" code={`npm run dev:db:up          # start it
 npm run dev:db:migrate     # copy ./data/lastlight.db into it (one way, verified)
 LASTLIGHT_DEV_DB=postgres npm run dev
 
 # or persist the choice in apps/server/.env:
 #   LASTLIGHT_DEV_DB=postgres
 npm run dev:db:psql        # a psql shell in the container
-npm run dev:db:down        # stop it (the volume survives)</code></pre>
+npm run dev:db:down        # stop it (the volume survives)`} />
 
 	<p>
 		<code>dev-local.sh</code> fills in the URL for you and refuses to start if
@@ -152,13 +152,13 @@ npm run dev:db:down        # stop it (the volume survives)</code></pre>
 		<code>lastlight</code>. Open a second terminal:
 	</p>
 
-	<pre><code># Authenticate once — saves the instance URL + token to ~/.lastlight
+	<CodeBlock lang="bash" code={`# Authenticate once — saves the instance URL + token to ~/.lastlight
 lastlight login http://localhost:8644          # browser handoff (password / Slack / GitHub)
 lastlight login http://localhost:8644 --password   # headless fallback
 lastlight status                               # instance, server health, token validity
 
 # Cheap defaults — single agent invocation
-lastlight &lt;github-url&gt;                          # default: triage the issue
+lastlight <github-url>                          # default: triage the issue
 lastlight owner/repo#N                          # shorthand: triage the issue
 lastlight https://github.com/owner/repo/pull/99 # review one PR
 lastlight triage owner/repo                     # scan repo for new issues
@@ -170,15 +170,15 @@ lastlight build owner/repo#42
 
 # Debug a running instance instead of SSH (all accept --json)
 lastlight workflow list --status failed         # recent failed runs
-lastlight workflow log &lt;run-id&gt; --follow         # phases + live tail
+lastlight workflow log <run-id> --follow         # phases + live tail
 lastlight session list                          # recent sandbox sessions
-lastlight session log &lt;session-id&gt; --follow     # live transcript (SSE)
+lastlight session log <session-id> --follow     # live transcript (SSE)
 lastlight logs search "ECONNREFUSED"            # search errors / transcripts
 lastlight approvals list                        # pending approval gates
 lastlight cron list                             # scheduled jobs + next/last run
-lastlight cron trigger &lt;name&gt;                    # fire a cron now (testing)
+lastlight cron trigger <name>                    # fire a cron now (testing)
 lastlight pr retry owner/repo#42 "flaky runner"  # un-stick a PR the bot gave up on
-lastlight stats --daily 14                      # cost / token rollups</code></pre>
+lastlight stats --daily 14                      # cost / token rollups`} />
 
 	<p>
 		The default action for a single-issue or single-PR shorthand is the cheap one

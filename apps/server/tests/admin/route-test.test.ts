@@ -7,11 +7,6 @@ vi.mock("#src/engine/screen/classifier.js", () => ({
   classifyComment: vi.fn().mockResolvedValue({ intent: "chat" }),
   classifyIssueIntent: vi.fn().mockResolvedValue(false),
   classifyCommentAddsInfo: vi.fn().mockResolvedValue(false),
-  WELL_KNOWN_INTENTS: new Set([
-    "build", "explore", "question", "triage", "review", "security",
-    "verify", "qa-test", "demo", "approve", "reject", "status", "reset", "chat",
-  ]),
-  GITHUB_ONLY_INTENTS: new Set(["dependabot-ci-fix", "dependabot-pr-merge"]),
 }));
 vi.mock("#src/engine/screen/screen.js", async () => {
   const actual = await vi.importActual<typeof import("#src/engine/screen/screen.js")>("#src/engine/screen/screen.js");
@@ -31,7 +26,6 @@ const mockDb = {} as unknown as StateDb;
 
 // Spies for the (absent-by-default) execution callbacks — asserting they are
 // NEVER called proves the endpoint can't start a run.
-const resumeWorkflow = vi.fn();
 const retryWorkflow = vi.fn();
 const triggerCron = vi.fn();
 
@@ -41,7 +35,6 @@ function makeConfig(overrides: Partial<AdminConfig> = {}): AdminConfig {
     sessionsDir: "/tmp/sessions",
     adminPassword: "", // no password + no OAuth → auth disabled (open)
     adminSecret: "test-secret",
-    resumeWorkflow,
     retryWorkflow,
     triggerCron,
     ...overrides,
@@ -61,7 +54,6 @@ async function post(app: ReturnType<typeof createAdminRoutes>, path: string, bod
 beforeEach(() => {
   mockClassify.mockReset();
   mockClassify.mockResolvedValue({ intent: "chat" });
-  resumeWorkflow.mockReset();
   retryWorkflow.mockReset();
   triggerCron.mockReset();
   setRuntimeConfig({
@@ -105,7 +97,6 @@ describe("POST /route-test", () => {
       issueNumber: 42,
       body: "@last-light build a login page",
     });
-    expect(resumeWorkflow).not.toHaveBeenCalled();
     expect(retryWorkflow).not.toHaveBeenCalled();
     expect(triggerCron).not.toHaveBeenCalled();
   });

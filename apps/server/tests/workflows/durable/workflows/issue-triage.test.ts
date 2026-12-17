@@ -6,11 +6,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { getWorkflow } from "#src/workflows/loader.js";
-import { configLayer, definition, parseTriageReport } from "#src/workflows/durable/workflows/issue-triage.js";
-import { configOptionLayer } from "#src/workflows/durable/workflows/index.js";
+import { definition, parseTriageReport } from "#src/workflows/durable/workflows/issue-triage.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 
 const vars = { owner: "acme", repo: "widgets", issueNumber: 7, taskId: "widgets-7-issue-triage-abc" };
 const DONE = "Labelled #7 as bug.\n\nTRIAGE_COMPLETE: repo=acme/widgets triaged=1 labelled=1 commented=1";
@@ -127,19 +124,5 @@ describe("issue-triage port: parseTriageReport", () => {
 
   it("throws when there is no marker", () => {
     expect(() => parseTriageReport("nothing to see")).toThrow(/missing completion marker/);
-  });
-});
-
-describe("issue-triage port: parity with workflows/issue-triage.yaml", () => {
-  it("has the YAML's one phase, skill and completion marker", () => {
-    const yaml = getWorkflow("issue-triage");
-    expect(yaml.phases.map((p) => p.name)).toEqual(["triage"]);
-    expect(yaml.phases[0].skills ?? [yaml.phases[0].skill]).toEqual(["issue-triage"]);
-    expect(yaml.phases[0].on_output?.requires_marker).toBe("TRIAGE_COMPLETE");
-  });
-
-  it("matches the YAML's routing, policy, messages and model chain; an unported workflow has no layer", () => {
-    expectYamlParity("issue-triage", { definition, configLayer, models: [{ phase: "triage", model: "model", variant: "variant" }] });
-    expect(configOptionLayer("durable-demo", { models: { default: "m/default" }, variants: {} })).toBeUndefined();
   });
 });

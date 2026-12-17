@@ -49,7 +49,7 @@ TS >= 7 and *exited 0*, so the import-boundary gate went green while seeing
 nothing (root `CLAUDE.md`). A silently-empty obligation list is that bug with a
 green pipeline.
 
-But "fail loud" cannot mean "fail the run". `cron-review.yaml` re-dispatches
+But "fail loud" cannot mean "fail the run". `crons/check-prs-awaiting-review.yaml` re-dispatches
 every thirty minutes, and `assessedHeadShaByWorkflow` is populated from
 **SUCCEEDED runs only** (`pr-decisions.ts` ~line 918, whose comment records a
 1260-execution / $1.30-an-hour incident). A phase that exits non-zero fails the

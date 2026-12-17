@@ -2,9 +2,10 @@
  * Pure PR-review composition: turn a set of structured findings + the PR diff
  * into the payload for one formal GitHub review (`POST /pulls/{n}/reviews`).
  *
- * This is the tested core of the first-class `post-review` action
- * (`PhaseExecutor.runPostReview`). It replaces the ~150-line JS blob that used
- * to live inline in `workflows/pr-review.yaml` — that script depended on the AI
+ * This is the tested core of pr-review's `post-review` step (the
+ * `post-review:*` app effects, onto `reviewPoster` in
+ * `src/workflows/handlers/post-review.ts`). It replaces a ~150-line JS blob
+ * that once lived inline in the pr-review workflow definition — that script depended on the AI
  * agent hand-writing `pr_number`/`base_ref`/`head_sha` into the findings file
  * and silently `exit 0`'d on any mismatch. Here the harness owns all of that:
  * the agent supplies only *content* (`summary`, `event`, `findings`), and this

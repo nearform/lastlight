@@ -3,7 +3,7 @@
  * outcome classification and the stats rollups.
  *
  * Bodies moved from the pre-Phase-3 `tests/state/db.test.ts`
- * (`recordSkippedPhase`, `consecutiveFailures`, `dailyStats`),
+ * (`recordSkippedPhase`, `dailyStats`),
  * `tests/state/execution-outcome.test.ts` and
  * `tests/state/execution-store-reads.test.ts`.
  *
@@ -37,8 +37,8 @@ export function runExecutionsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       // THROW. This ledger is the only source that keeps the sentence.
       //
       // Runs on BOTH dialects on purpose: `success` is a boolean-mode column,
-      // and the bound-false compare is the same class of trap this file's
-      // `consecutiveFailures` block was written for.
+      // and a bound-false compare is the trap that disarmed the cron failure
+      // alert once (a `=== 0` that was never true).
       async function phase(
         id: string,
         workflowRunId: string,
@@ -124,8 +124,8 @@ export function runExecutionsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
 
       it("ignores rows a harness restart marked stale", async () => {
-        // `markAllStaleForTrigger` stamps every in-flight row on restart. That
-        // is a fact about the HARNESS, not a verdict on this issue.
+        // A `stale:` error is a fact about the HARNESS (a restart or a lost
+        // container), not a verdict on this issue.
         await db.executions.recordStart({
           id: "e-stale",
           triggerType: "webhook",
@@ -134,7 +134,7 @@ export function runExecutionsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
           startedAt: "2026-09-01T10:00:00.000Z",
           workflowRunId: "run-stale",
         });
-        await db.executions.markAllStaleForTrigger("owner/repo#1", "stale: harness restarted");
+        await db.executions.recordFinish("e-stale", { success: false, error: "stale: harness restarted" });
 
         expect(await db.executions.failureReasonsForRuns(["run-stale"])).toEqual(new Map());
       });
@@ -300,34 +300,6 @@ export function runExecutionsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         await db.executions.setTranscriptPath("s1", "p/s1.jsonl");
         again();
         expect(n).toBe(4);
-      });
-    });
-
-    describe("consecutiveFailures — the cron failure alert's only input", () => {
-      // The single most dangerous line in the sqlite→drizzle port: `success` is a
-      // boolean-mode column now, so the old `=== 0` compare is never true and this
-      // would report a permanent zero, disarming the alert with nothing red
-      // anywhere. Cheap to pin, silent to lose.
-      async function finished(id: string, skill: string, success: boolean, startedAt: string) {
-        await db.executions.recordStart({
-          id,
-          triggerType: "cron",
-          triggerId: "owner/repo::health",
-          skill,
-          startedAt,
-        });
-        await db.executions.recordFinish(id, { success });
-      }
-
-      it("counts the failure streak and resets on a success at the head", async () => {
-        await finished("cf-1", "cron-health", true, "2026-08-18T10:00:00.000Z");
-        await finished("cf-2", "cron-health", false, "2026-08-18T10:01:00.000Z");
-        await finished("cf-3", "cron-health", false, "2026-08-18T10:02:00.000Z");
-
-        expect(await db.executions.consecutiveFailures("cron-health")).toBe(2);
-
-        await finished("cf-4", "cron-health", true, "2026-08-18T10:03:00.000Z");
-        expect(await db.executions.consecutiveFailures("cron-health")).toBe(0);
       });
     });
 

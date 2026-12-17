@@ -1,3 +1,4 @@
+import { fixtureWorkflow, installCatalog, resetWorkflowCatalogForTest } from "../workflows/support/catalog.js";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -49,8 +50,8 @@ describe("chatSystemSuffix — composed from the packaged workflows", () => {
   it("does not advertise workflows that chat cannot actually dispatch", () => {
     const p = prompt();
     // Both dependency workflows are pr_scoped and reach `handlePrFix` through
-    // `context.prNumber`, which no Slack branch ever sets. They are now in
-    // WELL_KNOWN_INTENTS so the fallback won't half-dispatch them either.
+    // `context.prNumber`, which no Slack request ever sets, so their intent
+    // matchers name only the GitHub surfaces.
     expect(p).not.toContain("dependabot-ci-fix");
     expect(p).not.toContain("dependabot-pr-merge");
   });
@@ -96,58 +97,28 @@ describe("chatSystemSuffix — composed from the packaged workflows", () => {
 });
 
 describe("chatSystemSuffix — reacts to the workflow set", () => {
-  let builtIn: string;
-  let overlay: string;
-
-  function wf(name: string, extra: string[] = []): string {
-    return [`name: ${name}`, ...extra, "phases:", "  - name: p", "    type: context", ""].join("\n");
-  }
-
-  const chatBlock = (trigger: string) => [
-    "chat:",
-    `  trigger: ${trigger}`,
-    "  summary: Do the thing",
-  ];
+  const wf = (name: string, trigger?: string) =>
+    fixtureWorkflow({ name, ...(trigger ? { chat: { trigger, summary: "Do the thing" } } : {}) });
 
   beforeEach(() => {
-    builtIn = mkdtempSync(join(tmpdir(), "chat-builtin-"));
-    overlay = mkdtempSync(join(tmpdir(), "chat-overlay-"));
-    for (const root of [builtIn, overlay]) {
-      mkdirSync(join(root, "workflows", "prompts"), { recursive: true });
-    }
-    // The base templates the composition renders into.
-    const realPrompts = resolve("workflows/prompts");
-    for (const f of ["chat-system.md", "chat-system-no-github.md"]) {
-      writeFileSync(
-        join(builtIn, "workflows", "prompts", f),
-        readFileSync(join(realPrompts, f), "utf-8"),
-      );
-    }
     resetChatPromptCache();
   });
 
   afterEach(() => {
     configureWorkflowAssets();
+    resetWorkflowCatalogForTest();
     resetChatPromptCache();
   });
 
-  it("advertises an OVERLAY workflow with no core edit", () => {
-    writeFileSync(join(builtIn, "workflows", "a.yaml"), wf("a", chatBlock("do a thing")));
-    writeFileSync(
-      join(overlay, "workflows", "incident.yaml"),
-      wf("incident", chatBlock("incident owner/repo")),
-    );
-    configureWorkflowAssets({ builtInRoot: builtIn, overlayRoot: overlay });
-    resetChatPromptCache();
+  it("advertises a registered workflow with no core edit", () => {
+    installCatalog([wf("a", "do a thing"), wf("incident", "incident owner/repo")]);
 
     expect(chatSystemSuffix(true)).toContain("incident owner/repo");
   });
 
   it("drops a workflow disabled in static config", () => {
-    writeFileSync(join(builtIn, "workflows", "a.yaml"), wf("a", chatBlock("do a thing")));
-    writeFileSync(join(builtIn, "workflows", "b.yaml"), wf("b", chatBlock("do b thing")));
-    configureWorkflowAssets({ builtInRoot: builtIn, disabled: { workflows: ["b"] } });
-    resetChatPromptCache();
+    installCatalog([wf("a", "do a thing"), wf("b", "do b thing")]);
+    configureWorkflowAssets({ disabled: { workflows: ["b"] } });
 
     const p = chatSystemSuffix(true);
     expect(p).toContain("do a thing");
@@ -155,15 +126,11 @@ describe("chatSystemSuffix — reacts to the workflow set", () => {
   });
 
   it("drops a workflow disabled at RUNTIME by the dashboard kill switch", () => {
-    // `listAgentWorkflows()` filters static `disabled.workflows` but knows
-    // nothing about the `workflow_overrides` table an admin toggles without a
-    // restart. Advertising one of those would name a trigger that no-ops at
-    // dispatch (`simple.ts`), which is indistinguishable from the bot ignoring
-    // the user.
-    writeFileSync(join(builtIn, "workflows", "a.yaml"), wf("a", chatBlock("do a thing")));
-    writeFileSync(join(builtIn, "workflows", "b.yaml"), wf("b", chatBlock("do b thing")));
-    configureWorkflowAssets({ builtInRoot: builtIn });
-    resetChatPromptCache();
+    // `listWorkflows()` filters static `disabled.workflows` but knows nothing
+    // about the `workflow_overrides` table an admin toggles without a restart.
+    // Advertising one of those would name a trigger that no-ops at dispatch,
+    // which is indistinguishable from the bot ignoring the user.
+    installCatalog([wf("a", "do a thing"), wf("b", "do b thing")]);
 
     const p = chatSystemSuffix(true, { isWorkflowEnabled: (n) => n !== "b" });
     expect(p).toContain("do a thing");
@@ -172,10 +139,7 @@ describe("chatSystemSuffix — reacts to the workflow set", () => {
   });
 
   it("stays silent about a workflow with no chat block", () => {
-    writeFileSync(join(builtIn, "workflows", "a.yaml"), wf("a", chatBlock("do a thing")));
-    writeFileSync(join(builtIn, "workflows", "quiet.yaml"), wf("quiet"));
-    configureWorkflowAssets({ builtInRoot: builtIn });
-    resetChatPromptCache();
+    installCatalog([wf("a", "do a thing"), wf("quiet")]);
 
     expect(chatSystemSuffix(true)).not.toContain("quiet");
   });

@@ -9,7 +9,7 @@
  *
  *   .lastlight/
  *     lastlight.yml                # the config override
- *     workflows/prompts/*.md       # prompt overrides — NEVER workflow YAML
+ *     workflows/prompts/*.md       # prompt overrides — NEVER workflow code
  *     skills/<name>/SKILL.md       # skill overrides
  *     agent-context/*.md           # additive persona/rules files
  *
@@ -24,10 +24,10 @@
  *     write a repo's config into a deployment overlay (or vice versa). So the
  *     destination is always `<git repo root>/.lastlight`, and we refuse to run
  *     outside a git repo rather than pick something.
- *  2. **The workflow YAML never travels.** A workflow defines phases, skills
+ *  2. **A workflow's code never travels.** A workflow defines steps, skills
  *     and permission profiles — the operator's call, not the repo's. Forking a
- *     workflow here copies only the prompts and skills its phases reference,
- *     and says so.
+ *     workflow here copies only the prompts and skills it declares, and says
+ *     so (only the deployment overlay may supply workflow TypeScript).
  *
  * `validate` is offline on purpose: it runs the SAME pure validators the server
  * runs (`lastlight-shared/repo-config-schema`), so a repo can see what will be
@@ -39,7 +39,6 @@ import path from "node:path";
 import chalk from "chalk";
 import {
   configureWorkflowAssets,
-  listAgentWorkflows,
   resolveSkillPaths,
   DEFAULT_REPO_CONFIG_ALLOW_KEYS,
   REPO_CONFIG_FILE,
@@ -55,23 +54,23 @@ import {
 } from "lastlight-shared";
 import {
   CLASSIFIER_PROMPTS,
+  builtInWorkflowNames,
   builtinAgentContext,
   copyDir,
   copyFile,
   hasBuiltins,
+  builtInCoreRoot,
   isDir,
-  resolveCoreRoot,
   workflowAssetRefs,
   type Action,
   type CopyResult,
 } from "./fork-cli.js";
-import { resolveServerHome } from "./cli-config.js";
 
 /** The layer directory a repo commits, relative to its root. */
 const LAYER_DIR = ".lastlight";
 
 export interface RepoOpts {
-  /** `--home <dir>` — where to read the BUILT-IN assets from (a core checkout). */
+  /** `--home <dir>` — read the BUILT-IN assets from this core checkout instead of the CLI's bundled copy. */
   home?: string;
   /** `--force` — overwrite files that already exist in `.lastlight/`. */
   force?: boolean;
@@ -126,12 +125,9 @@ function resolveRepoRoot(opts: RepoOpts): string {
   return root;
 }
 
-/** Where the built-in assets are read FROM (never where we write). */
+/** Where the built-in assets are read FROM (never where we write): the CLI's bundled copy, or `--home`'s checkout. */
 function resolveBuiltInRoot(opts: RepoOpts): string {
-  // An explicit --home is unambiguous intent; otherwise try the directory we're
-  // standing in (a core checkout) before the saved/default server home.
-  if (opts.home) return resolveCoreRoot(path.resolve(opts.home));
-  return resolveCoreRoot(process.cwd(), resolveServerHome());
+  return builtInCoreRoot(opts.home);
 }
 
 // ── repo fork ──────────────────────────────────────────────────────────────
@@ -139,11 +135,11 @@ function resolveBuiltInRoot(opts: RepoOpts): string {
 /**
  * Copy the prompts + skills one workflow references into `.lastlight/`.
  *
- * NOT the workflow YAML: a repo may retune what an agent is told, never which
- * phases run, with which skills, under which permission profile.
+ * NOT the workflow's code: a repo may retune what an agent is told, never which
+ * steps run, with which skills, under which permission profile.
  */
 function forkWorkflowAssets(coreRoot: string, layerDir: string, name: string, force: boolean): CopyResult[] {
-  const { prompts, skills } = workflowAssetRefs(name);
+  const { prompts, skills } = workflowAssetRefs(coreRoot, name);
   const results: CopyResult[] = [];
 
   for (const rel of prompts) {
@@ -194,8 +190,8 @@ function forkAllRepoAssets(coreRoot: string, layerDir: string, force: boolean): 
     // Prefer the most informative action: a real write beats a later skip.
     if (!prev || (prev.action === "skipped" && r.action !== "skipped")) byRel.set(r.rel, r);
   };
-  for (const def of [...listAgentWorkflows()].sort((a, b) => a.name.localeCompare(b.name))) {
-    for (const r of forkWorkflowAssets(coreRoot, layerDir, def.name, force)) add(r);
+  for (const name of builtInWorkflowNames(coreRoot)) {
+    for (const r of forkWorkflowAssets(coreRoot, layerDir, name, force)) add(r);
   }
   for (const r of forkAgentContext(coreRoot, layerDir, builtinAgentContext(coreRoot), force)) add(r);
   for (const r of forkClassifierPrompts(coreRoot, layerDir, force)) add(r);
@@ -256,10 +252,8 @@ function listRepoForkable(coreRoot: string, layerDir: string): void {
   const forked = (rel: string): string => (fs.existsSync(path.join(layerDir, rel)) ? chalk.green(" (present)") : "");
 
   console.log(chalk.bold("Forkable into .lastlight/") + chalk.dim(`  →  ${layerDir}\n`));
-  console.log(chalk.bold("Workflows") + chalk.dim("  (prompts + skills only — a repo may not override workflow YAML)\n"));
-  for (const def of [...listAgentWorkflows()].sort((a, b) => a.name.localeCompare(b.name))) {
-    console.log(`  ${def.name}`);
-  }
+  console.log(chalk.bold("Workflows") + chalk.dim("  (prompts + skills only — a repo may not override a workflow's code)\n"));
+  for (const name of builtInWorkflowNames(coreRoot)) console.log(`  ${name}`);
   const context = builtinAgentContext(coreRoot);
   if (context.length) {
     console.log(chalk.bold("\nAgent-context") + chalk.dim("  (additive only — rename before committing)\n"));
@@ -277,8 +271,8 @@ function repoFork(args: string[], opts: RepoOpts): void {
   const layerDir = path.join(repoRoot, LAYER_DIR);
   const coreRoot = resolveBuiltInRoot(opts);
   if (!hasBuiltins(coreRoot)) {
-    // Defensive — resolveCoreRoot already throws a --home pointer when nothing
-    // ships built-ins.
+    // Defensive — builtInCoreRoot already throws when neither the bundled copy
+    // nor the --home checkout ships built-ins.
     throw new Error(`No built-in assets found at ${coreRoot} (expected workflows/ + skills/). Pass --home <checkout>.`);
   }
   configureWorkflowAssets({ builtInRoot: coreRoot });
@@ -290,7 +284,7 @@ function repoFork(args: string[], opts: RepoOpts): void {
 
   if (target === "all") {
     const results = forkAllRepoAssets(coreRoot, layerDir, force);
-    return printForkSummary(layerDir, results, [WORKFLOW_YAML_NOTE, ...agentContextNote(coreRoot, results)]);
+    return printForkSummary(layerDir, results, [WORKFLOW_CODE_NOTE, ...agentContextNote(coreRoot, results)]);
   }
 
   if (target === "agent-context") {
@@ -312,8 +306,8 @@ function repoFork(args: string[], opts: RepoOpts): void {
     return printForkSummary(layerDir, forkClassifierPrompts(coreRoot, layerDir, force), []);
   }
 
-  // Otherwise a workflow name — prompts + skills, never the YAML.
-  const names = listAgentWorkflows().map((d) => d.name).sort();
+  // Otherwise a workflow name — prompts + skills, never its code.
+  const names = builtInWorkflowNames(coreRoot);
   if (!names.includes(target)) {
     throw new Error(
       `Unknown repo fork target: ${target}\n  Workflows: ${names.join(", ")}\n` +
@@ -321,14 +315,15 @@ function repoFork(args: string[], opts: RepoOpts): void {
         `  Classifier: "classifier".  Everything: "all".`,
     );
   }
-  printForkSummary(layerDir, forkWorkflowAssets(coreRoot, layerDir, target, force), [WORKFLOW_YAML_NOTE]);
+  printForkSummary(layerDir, forkWorkflowAssets(coreRoot, layerDir, target, force), [WORKFLOW_CODE_NOTE]);
 }
 
-const WORKFLOW_YAML_NOTE =
-  chalk.yellow("! The workflow YAML was NOT copied.") +
+const WORKFLOW_CODE_NOTE =
+  chalk.yellow("! The workflow's code was NOT copied.") +
   chalk.dim(
     " A repo may override a workflow's PROMPTS and SKILLS, never its definition" +
-      " (phases, permission profiles, approval gates stay the operator's).",
+      " (steps, permission profiles, approval gates stay the operator's; only the deployment" +
+      " overlay may fork a workflow, with `lastlight fork <workflow>`).",
   );
 
 // ── repo config validate ───────────────────────────────────────────────────

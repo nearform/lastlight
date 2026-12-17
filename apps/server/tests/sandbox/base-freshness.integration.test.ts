@@ -21,7 +21,7 @@ import { __prePopulateWorkspaceForTest as prePopulateWorkspace } from "#src/sand
  * monorepo is a minutes-long provisioning regression nobody would attribute to
  * a base-ref fix.
  *
- * Opt-in + self-gating, like `command-exec.integration.test.ts`: needs
+ * Opt-in + self-gating: needs
  * `RUN_SANDBOX_IT=1` and a `git` binary, so the default `npx vitest run` skips
  * it instantly. It talks to a local bare repo bound to the hardcoded
  * github.com URL through an `insteadOf` rewrite — no docker, no network.

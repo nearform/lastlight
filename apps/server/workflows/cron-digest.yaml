@@ -1,4 +1,0 @@
-kind: cron
-name: repo-digest
-schedule: "0 9 * * 1"
-handler: repo-digest

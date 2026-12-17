@@ -14,6 +14,10 @@ import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { durableGitAccess } from "#src/workflows/durable/git-access.js";
 import { promptSnapshotKey, promptSnapshots, scriptSnapshotKey, scriptSnapshots } from "#src/workflows/durable/prompts.js";
 import { sandboxSessionPort } from "#src/workflows/durable/sessions.js";
+import { createWorkflowServices } from "#src/workflows/durable/services.js";
+import { definition as buildDefinition } from "#src/workflows/durable/workflows/build.js";
+import { claudeCodePromptContext } from "#src/engine/claude-code/model-ref.js";
+import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 
 describe("prompt snapshots (decision 20)", () => {
   it("a run keeps the text it first used; a new run gets the current text", async () => {
@@ -57,7 +61,6 @@ describe("durableGitAccess", () => {
       owner: "acme",
       repo: "widgets",
       profile: "repo-write",
-      allowMcpAppAuth: false,
       prePopulateBranch: "lastlight/7-x",
       baseBranch: "main",
       headFetchRef: undefined,
@@ -136,5 +139,30 @@ describe("skillBundleKey", () => {
   it("gives `:`-separated step names that sanitise alike their own directories", () => {
     expect(key("a:b_c")).not.toBe(key("a_b:c"));
     expect(key("a:b_c")).toMatch(/^a_b_c-[0-9a-f]{8}$/);
+  });
+});
+
+const DONE = { success: true, output: "", turns: 0, durationMs: 0 };
+
+describe("promptContext (the retired YAML runner's promptContextFor)", () => {
+  const services = (externalizeArtifacts: boolean) =>
+    createWorkflowServices(
+      {
+        def: buildDefinition as unknown as WorkflowDefinition,
+        config: { sandbox: "none" },
+        assets: { loadPromptTemplate: () => "", resolveSkillPaths: () => [] },
+        agent: { runAgent: async () => DONE, runCommand: async () => DONE },
+      },
+      { runId: "wr-1", vars: { externalizeArtifacts } },
+    );
+
+  it("a claude-code model gets the publish facts for the run's frozen build-assets mode; any other model nothing", () => {
+    const claude = "claude-code/claude-opus-5-5";
+    expect(services(false).promptContext?.(claude)).toEqual(claudeCodePromptContext(claude, "repo"));
+    expect(services(false).promptContext?.(claude)).toMatchObject({ hostPublishesArtifacts: true });
+    expect(services(true).promptContext?.(claude)).toEqual(claudeCodePromptContext(claude, "server"));
+    expect(services(true).promptContext?.(claude)).toMatchObject({ hostPublishesArtifacts: false });
+    expect(services(false).promptContext?.("anthropic/claude-sonnet-5-5")).toEqual({});
+    expect(services(false).promptContext?.(undefined)).toEqual({});
   });
 });

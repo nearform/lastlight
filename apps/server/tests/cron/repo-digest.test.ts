@@ -16,7 +16,7 @@ vi.mock("#src/logging/logger.js", () => {
 // Stubbed here so these tests are about the DIGEST, not about repo-config
 // fetching (which has its own suite) — each case declares the layer it wants.
 const resolveRepoRunConfig = vi.fn(async () => ({}) as { repoConfig?: unknown });
-vi.mock("#src/workflows/simple.js", () => ({
+vi.mock("#src/workflows/repo-run-config.js", () => ({
   resolveRepoRunConfig: (...args: unknown[]) => resolveRepoRunConfig(...(args as [])),
 }));
 

@@ -1,8 +1,8 @@
 # lastlight-workflow-engine
 
 The published **`lastlight-workflow-engine`** package — the runtime-agnostic core
-of Last Light's workflow execution. It knows how to schedule and run a DAG of
-phases; it knows *nothing* about GitHub, sandboxes, Docker, or the database.
+of Last Light's workflow execution: the durable workflow kernel (`./durable`)
+plus the template engine and a few pure helpers. It knows *nothing* about GitHub, sandboxes, Docker, or the database.
 Those live behind **ports** the server implements.
 
 **Dependency invariant:** this is the base of the workspace graph. It depends only
@@ -16,60 +16,58 @@ depends on it.
 ## Seams (`src/`)
 
 ```
-core/
-  scheduler.ts       The one scheduler — every workflow is a DAG. Drives phase
-                     order, readiness, and loop iteration. Runs ONE ready node
-                     at a time, in declaration order; concurrency across nodes
-                     is parked (see the deterministic-pr-levers plan, §WP5).
-  dag.ts             DAG construction + topological readiness. `getReadyNodes`
-                     and `topoSort` are concurrency-correct and return every
-                     ready node — the scheduler is what takes `ready[0]`.
-  phase-executor.ts  Executes a single phase against the injected ports. Owns
-                     the generic kinds (context / agent / bash / script / the
-                     two loop shapes) and dispatches anything else through
-                     `EnginePorts.handlers` — the seam an app registers
-                     `post-review`, `fanout` and `survey-units` on (the schema
-                     validates their shape only), so the engine core needs no
-                     knowledge of GitHub or sandboxes to support them.
-  phase-ref.ts       THE authority for generated ledger labels — loop iterations
-                     (`_fix_`/`_recheck_`/`_iter_`) and fan-out branches
-                     (`_branch_<name>`, `_retry`, `_check`) — and for parsing
-                     them back. Anything that formats such a label by hand will
-                     drift from `parse()`.
-  loop-eval.ts       Loop condition evaluation (max_cycles, on_request_changes, …).
-  dynamic-branches.ts  A `type: fanout` whose branch list is a run-time manifest
-                     (`branches_from: { file, max }` + a `branch:` template).
+core/                The pieces of the retired YAML engine that outlive it (its
+                     scheduler, DAG, phase executor, schema, phase-ref and
+                     loop-eval went in #435 Phase 3, slice 4c).
+  command-policy.ts  The per-turn bash command policy schema + templated-mode
+                     resolver (issue #403).
+  dynamic-branches.ts  A fan-out whose branch list is a run-time manifest.
                      Pure: `parseBranchManifest` validates the JSON (`{ items }`,
-                     scalar values, strings restricted to `[A-Za-z0-9._/-]`
-                     because they render into `until_bash`), and
-                     `resolveDynamicBranches` renders `branch:` once per item
-                     with `{{item.*}}` in scope, re-checks each name against the
-                     schema's `branchNameError`, and truncates to `max`. The app
-                     handler does the file read; evals and tests call it directly.
+                     scalar values, strings restricted to `[A-Za-z0-9._/-]`),
+                     and `resolveDynamicBranches` renders the branch template
+                     once per item, re-checks each name against
+                     `branchNameError`, and truncates to `max`. pr-review's
+                     `site-review` reads it host-side; evals call it directly.
+  fanout-branch.ts   The fan-out branch vocabulary (`FanoutBranch`,
+                     `branchNameError`), used by dynamic-branches.ts.
+  intents.ts         `RESERVED_CONTROL_INTENTS` + `intentToken()` — the intent
+                     vocabulary the classifier, chat prompt and catalog check use.
+  outcome.ts         `isTerminated` / `isSoftOutcome` — the outcome classifiers the
+                     durable context and `iterate` share.
   templates.ts       The `{{…}}` template engine used for prompts/models/variants.
                      `lookupContextKey` is the one dotted-path walk over a run
                      context; both `{{a.b}}` and the budget resolver below use it.
-  templated-number.ts  A phase budget that may be READ FROM THE RUN CONTEXT:
-                     `timeout_seconds` / `generic_loop.max_iterations` accept
-                     `{ from: <ctx path>, default: N }` as well as a plain
-                     integer. `default` is the workflow's packaged value and is
-                     used (with a warning) whenever `from` resolves to nothing
-                     usable — see the module header for why that beats a bare
-                     `"{{…}}"` string.
-  schema.ts          Zod schema for a workflow YAML definition — the parse contract.
+  templated-number.ts  `resolveTemplatedNumber`: a budget that may be read from
+                     the run context (`{ from: <ctx path> }` or a plain integer).
   verdict.ts         Reviewer verdict parsing (APPROVE / REQUEST_CHANGES).
-  types.ts           Shared engine types.
+  types.ts           Shared engine types (`ExecutorConfig`, `TemplateContext`, …).
 ports/
-  ports.ts           The port interfaces the engine depends on (agent execution,
-                     persistence, clock, …). lastlight-core supplies concrete
-                     implementations; test-support supplies fakes.
+  ports.ts           The app-side seams the durable kernel and core's services
+                     share: `AgentPort` / `AgentRunOpts` (agent + command
+                     execution; `durable/context.ts` and the testing harness
+                     call it), `AssetLoader` (prompts, skills, scripts),
+                     `LoggerPort` + `noopLogger` (the pino-free logger every
+                     package here and in shared takes), `VerdictArtifactReader`,
+                     the checklist vocabulary (`StepStatus`, `ProgressStep`),
+                     and `PhaseResult` (the evals report row). Its
+                     `WorkflowStateStore` (`RunStore` + `ExecutionLedger`) is
+                     the retired YAML scheduler's persistence port: core's
+                     durable `sessions.ts` and `handlers/post-review.ts` still
+                     take a slice of it (`executions`), but most of its
+                     members (`shouldRunPhase`, `pauseForApproval`,
+                     `appendPhase`, …) no longer have an engine-side caller.
 test-support/
-  fakes.ts           In-memory fakes for the ports — used by both this package's
-                     tests and consumers testing workflow behaviour.
+  fakes.ts           The `./test-support` export: in-memory fakes of those
+                     ports (`FakeAgentPort`, `InMemoryStateStore`,
+                     `StubAssetLoader`). Vestigial since the YAML engine went:
+                     only core's `survey-units.test.ts` imports
+                     `InMemoryStateStore`. Durable workflow tests use
+                     `./durable/testing` instead.
 durable/             The `./durable` export: code-defined workflows over a durable
                      engine (#435; plan in docs/plans/durable-workflows/migration/,
-                     decisions 16–24 in its 00-engine-design.md). DORMANT until the
-                     cut-over — nothing in the YAML engine imports it.
+                     decisions 16–24 in its 00-engine-design.md). The only
+                     workflow engine (the YAML dialect was deleted in #435
+                     Phase 3, slice 4c).
   step.ts            The `DurableStep` port (run / waitForSignal / sleep) — the
                      only way workflow code reaches an engine. Step kinds, retry
                      policy, `renamedFrom`, the `StepEnv` abort signal, signal
@@ -80,13 +78,27 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      every replay). Ships `retryDefaults` (agent 2 attempts,
                      everything else 3) and `timeouts`; core registers the rest.
   define.ts          `defineWorkflow({ name, version, options: zod, policy, run })`
-                     — every option needs a default — and `resolveWorkflowOptions`
+                     — every option needs a default; optional `assets`
+                     (`{ prompts, skills }` it uses, decision 9 of #435
+                     Phase 6; `createWorkflowContext({ declared })` makes an
+                     agent step naming an undeclared prompt or skill throw
+                     `UndeclaredAssetError` before it runs, and the
+                     `workflowTest` harness passes the definition's) and
+                     `forkedFrom` (an overlay fork's base) —
+                     and `resolveWorkflowOptions`
                      (layers deep-merged, validated, deep-frozen, JSON-safe),
                      resolved ONCE at dispatch and never on resume.
+  triggers.ts        `on:` matcher types (#435 Phase 6, slice 2): event /
+                     typed command / classified intent matchers, each with an
+                     optional `TriggerGuard` (core's `defineGuard` builds them;
+                     here `evaluate` takes `never`), `TRIGGER_EVENT_TYPES`
+                     (core type-tests it is a subset of its `EventType`), and
+                     `validateTriggerMatchers`, which `defineWorkflow` runs.
   context.ts         `WorkflowContext` and its CLOSED kernel: step, effect (an
                      app effect `services.effects[name]` run as one recorded
                      step: pr-review's publish, #435 slice 13a), agent (with
-                     `parse`, usage-limit park/resume, and — for a
+                     `parse`, usage-limit and quota (`error_quota`)
+                     park/resume — bash parks on quota too — and, for a
                      skill-only step, required — `context: [...]`, the
                      only run vars its prompt lists), bash (a `{{…}}`
                      template string, or a `ScriptRef` — `{ script, env?,
@@ -94,7 +106,11 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      through `services.scripts` (core's per-run snapshot) or
                      `assets.loadScript`, never rendered, its parameters env
                      vars and input files; the executor gets a `ShellFileSpec`
-                     (`CommandSpec` kind `file`); `iterate`'s `untilBash`
+                     (`CommandSpec` kind `file`); an env name that is not
+                     UPPER_SNAKE or a value with `\n`/`\r`/NUL throws
+                     `ScriptEnvError` before the step runs, on every backend
+                     and in `workflowTest`, since docker alone refuses them
+                     (multi-line data goes in `files`); `iterate`'s `untilBash`
                      takes either), approval,
                      notify, sleep, admit, parallel (settles every lane),
                      sandboxSession (its handle: agent, bash, and `step`:
@@ -116,16 +132,18 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      needs its tag, or ports using it extract as opaque.
   markers.ts         `readStatusLine` — typed status-line reading for `parse`.
   lib/               Library functions composing the kernel: `reviewLoop`
-                     (the YAML reviewer loop: `<name>_fix_<n>` /
-                     `<name>_recheck_<n>`; with `step`, the YAML loop's
-                     checklist rows via `NotifyMeta.insert`; reviews set
-                     `verdictFallback`, recovered through
-                     `services.verdictReader`), `iterate` (the YAML
-                     `generic_loop`: steps named with the YAML ledger labels,
-                     `<name>_iter_<i>`; typed reply `exchanges`). Not kernel
-                     — no durability of their own. `deferPhaseRecord` on an
-                     agent/bash step + `NotifyMeta.ledger` let a port write
-                     its phase-history entry where the YAML engine does.
+                     (review → fix → re-review, steps `<name>_fix_<n>` /
+                     `<name>_recheck_<n>`, the labels the YAML reviewer loop
+                     used; with `step`, checklist rows via
+                     `NotifyMeta.insert`; reviews set `verdictFallback`,
+                     recovered through `services.verdictReader`), `iterate`
+                     (bounded rounds with an optional reply gate and
+                     `untilBash` exit check, steps `<name>_iter_<i>` as the
+                     YAML `generic_loop` named them; typed reply
+                     `exchanges`). Not kernel — no durability of their own.
+                     `deferPhaseRecord` on an agent/bash step +
+                     `NotifyMeta.ledger` let a port choose where its
+                     phase-history entry is written.
   testing/           The `./durable/testing` export (never in a prod graph):
                      `MemoryDurableEngine` (fake clock, unbuffered signals,
                      retries, cancel, crash + replay, determinism check), the
@@ -144,10 +162,11 @@ durable tests live in `apps/server/tests/workflows/durable/`.
 
 ## How it's used
 
-`lastlight-core`'s server-side runner (`apps/server/src/workflows/`) wires the real
-ports (sandbox execution, SQLite persistence, GitHub tokens) into this engine and
-drives it phase-by-phase. For the runner-side story — phase types, linear vs DAG,
-loop iteration naming, approval gates, resume, taskId scoping — see
+`lastlight-core` (`apps/server/src/workflows/durable/`) runs these definitions
+on OpenWorkflow through its engine adapter, and supplies `WorkflowServices` per
+run (sandbox execution, the `executions` projection, prompt snapshots, the
+checklist, approvals and admission). For the runtime story — dispatch, parking,
+cancel, retry, versioning, workspaces and taskId scoping — see
 [`apps/server/src/workflows/CLAUDE.md`](../../apps/server/src/workflows/CLAUDE.md).
 
 ## Commands

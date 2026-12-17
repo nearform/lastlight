@@ -6,6 +6,7 @@
     "rootDir": "../..",
     "paths": {
       "#src/*": ["./src/*"],
+      "lastlight-core/workflows": ["./src/workflows/public.ts"],
       "lastlight-workflow-engine/durable": ["../../packages/workflow-engine/src/durable/index.ts"],
       "lastlight-workflow-engine": ["../../packages/workflow-engine/src/index.ts"]
     }

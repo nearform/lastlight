@@ -9,10 +9,8 @@ import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import type { HostInfo } from "lastlight-workflow-engine/durable";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { getWorkflow } from "#src/workflows/loader.js";
-import { configLayer, definition, MESSAGES, options } from "#src/workflows/durable/workflows/demo.js";
+import { definition, MESSAGES, options } from "#src/workflows/durable/workflows/demo.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 
 const vars = {
   owner: "acme",
@@ -129,25 +127,4 @@ describe("demo port: config and parity", () => {
     expect(options.parse({})).toEqual({ model: "", variant: "", requiresSandbox: "docker" });
   });
 
-  it("matches workflows/demo.yaml: the checklist, the demo phase, its messages, policy and routing", () => {
-    const yaml = getWorkflow("demo");
-    expect(yaml.phases.map((p) => [p.name, p.type ?? "agent"])).toEqual([
-      ["phase_0", "context"],
-      ["demo", "agent"],
-    ]);
-    expect(yaml.status_checklist).toBe(true);
-    const phase = yaml.phases[1]!;
-    expect(phase.prompt).toBe("prompts/demo.md");
-    expect(phase.skills).toEqual(["demo", "browser-qa", "building"]);
-    expect(phase.requires_sandbox).toBe(options.parse({}).requiresSandbox);
-    expect(phase.sandbox_image).toBe("qa");
-    expect(phase.output_var).toBe("demoResult");
-    expect(yaml.final_message).toBe("{{demoResult}}");
-    expectYamlParity("demo", {
-      definition,
-      configLayer,
-      models: [{ phase: "demo", model: "model", variant: "variant" }],
-      messages: { demo: MESSAGES },
-    });
-  });
 });

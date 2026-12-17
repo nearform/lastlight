@@ -1,9 +1,9 @@
 /**
  * `security-feedback` on the durable engine (#435 Phase 2).
  *
- * The YAML (`workflows/security-feedback.yaml`) is one agent phase, `feedback`, on the
- * `security-feedback` skill with a `repo-write` token, and no marker, messages or
- * output: the turn's success is the run's. Here it is one `ctx.agent` step.
+ * One agent step, `feedback`, on the `security-feedback` skill with a
+ * `repo-write` token, and no marker, messages or output: the turn's success
+ * is the run's.
  * `repo-write`: the skill may open a PR updating SECURITY.md.
  *
  * No park point, so a step rename never needs a version bump (decision 21).
@@ -12,7 +12,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
+import { securityScanSummary, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `feedback` turn's model; empty = the executor's default. */
@@ -24,8 +24,8 @@ export const options = z.object({
 export type SecurityFeedbackOptions = z.output<typeof options>;
 
 /**
- * `model: "{{models.security}}"`, falling back as the YAML engine does to the
- * phase's own key (`models.feedback || models.default`); no `variant:`, so
+ * `models.security`, falling back (`modelFor`) to the step's own key
+ * (`models.feedback || models.default`); the variant is
  * `variants.feedback || variants.default`.
  */
 export function configLayer(cfg: DurableConfigView): Partial<SecurityFeedbackOptions> {
@@ -54,5 +54,9 @@ export const definition = defineWorkflow({
     "Process maintainer feedback on a security-labelled issue, usually a scan summary. Classifies the comment and acts: break selected findings out into their own issues (the primary flow), update SECURITY.md via PR to suppress a finding as accepted-risk or a false positive, ask for a re-run, or simply reply. The scan-summary grammar it parses is defined in `skills/security-review/SKILL.md § Issue format` and version-checked on entry.",
   options,
   policy: { gitAccess: "repo-write", workspace: "per-run" },
+  // Every intent on a security-scan SUMMARY issue is feedback on the scan
+  // ("create issues for the highs" reads as build), so it claims the comment.
+  on: [{ intent: "*", in: ["issue"], tier: "claim", guard: securityScanSummary }],
+  assets: { prompts: [], skills: ["security-feedback"] },
   run: (ctx) => run(ctx),
 });

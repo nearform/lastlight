@@ -17,7 +17,7 @@
  *
  *   - `prepare(ctx)`   — the single per-run model operation: patch `ctx.models`/
  *     `ctx.variants` (config only) AND hand back the `ExecutorConfig.model` +
- *     the `runWorkflow` `models`/`variants` args. Always invoked together, so
+ *     the run's `models`/`variants` maps. Always invoked together, so
  *     it's one call.
  *   - `recordPhaseModel(template, phase)` — the model a phase resolved to, for
  *     the scorecard (runs per-phase, AFTER the workflow — kept separate).
@@ -28,13 +28,14 @@
  * `run.ts` owns *which* arms exist (flag + registry resolution); the adapters own
  * *how* to build one. This module imports `config.ts` + `bootstrap.ts` (local)
  * and NEVER the `lastlight/evals` barrel — that coupling stays in
- * `run-instance.ts`, the only file that calls `runWorkflow`.
+ * `run-instance.ts`, the only file that runs a workflow.
  */
 import { basename } from "node:path";
 
 import {
   loadMergedConfig,
   loadOverlayReview,
+  loadOverlayWorkflowOptions,
   resolvePhaseModel,
   type ModelConfig,
   type VariantConfig,
@@ -43,10 +44,9 @@ import { bootstrapAssets } from "./bootstrap.js";
 
 /**
  * The mutable run context an Arm patches in {@link Arm.prepare}. A structural
- * subset of core's `TemplateContext` — kept local so `arm.ts` never imports the
- * `lastlight/evals` barrel (the patch only ever sets `models`/`variants`, which
- * `TemplateContext` doesn't even declare; prod adds them as extra top-level keys
- * the same way).
+ * subset of the run's vars — kept local so `arm.ts` never imports the
+ * `lastlight/evals` barrel (the patch only ever sets `models`/`variants`; prod
+ * adds them as extra top-level keys the same way).
  */
 export type MutableContext = Record<string, unknown>;
 
@@ -57,10 +57,10 @@ export interface PreparedModels {
    * `default` (`config`; the fallback core uses for phases that resolve to
    * nothing). */
   model: string;
-  /** `runWorkflow`'s `models` arg (config arms only; undefined for `models`
+  /** The run's `models` map (config arms only; undefined for `models`
    * arms so every phase falls back to {@link model}). */
   models?: ModelConfig;
-  /** `runWorkflow`'s `variants` arg (config arms only). */
+  /** The run's `variants` map (config arms only). */
   variants?: VariantConfig;
 }
 
@@ -87,12 +87,22 @@ export interface Arm {
    * one place that already owns that coupling.
    */
   readonly review?: Record<string, unknown>;
+  /**
+   * The overlay (evals workspace) this arm runs: where `run-instance.ts` loads
+   * `workflows/*.ts` from (#435 Phase 6, slice 5), through core's own overlay
+   * loader, so a fork replaces the built-in and an added workflow runs exactly
+   * as on a server booted with that overlay. Undefined ⇒ built-ins only.
+   */
+  readonly overlayDir?: string;
+  /** The overlay `config.yaml`'s `workflows.<name>:` option blocks (see
+   * {@link loadOverlayWorkflowOptions}); core validates and applies them. */
+  readonly workflowOptions?: Record<string, Record<string, unknown>>;
   /** Repoint the process-global asset root to this arm's overlay before its
    * cases run. Guarded (ADR 0001): throws if a second, different overlay is
    * activated while one is still in use. No-op for `models` arms. */
   activate(): void;
   /** Patch `ctx` (config arms set `ctx.models`/`ctx.variants`) and return the
-   * executor model + `runWorkflow` model/variant args — one operation, always
+   * executor model + the run's model/variant maps — one operation, always
    * invoked together. */
   prepare(ctx: MutableContext): PreparedModels;
   /** The model a phase resolved to, for `PhaseMetric.model` (the forced id for
@@ -122,6 +132,8 @@ export function modelsArm(id: string, family: string, overlayDir?: string): Arm 
     label: id,
     family,
     review: loadOverlayReview(overlayDir),
+    ...(overlayDir ? { overlayDir } : {}),
+    workflowOptions: loadOverlayWorkflowOptions(overlayDir),
     activate() {
       /* no overlay to switch — built-in assets only */
     },
@@ -157,6 +169,8 @@ export function configArm(builtInRoot: string, overlayDir: string | undefined, d
   return {
     label,
     review: loadOverlayReview(overlayDir),
+    ...(overlayDir ? { overlayDir } : {}),
+    workflowOptions: loadOverlayWorkflowOptions(overlayDir),
     // config arms keep their own serial family (one overlay at a time — the
     // asset root is a process global; see ADR 0001).
     family: label,

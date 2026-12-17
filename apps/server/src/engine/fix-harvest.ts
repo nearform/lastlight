@@ -355,12 +355,7 @@ export function drainPrNotes(repoDir: string, provenance: NoteProvenance): PrNot
  * Harvest whatever markers `output` carries — and whatever notes the checkout's
  * journal carries — onto the run's scratch.
  *
- * Wired into `RunnerCallbacks.onPhaseEnd` at all THREE of its call sites —
- * `index.ts` (fresh dispatch) plus both of `resume.ts`'s (GitHub and Slack
- * resume). Harvesting only in the first would silently lose every marker on a
- * run that paused for an approval gate or was resumed after a restart, which
- * is precisely the population whose attempt counter matters most. A durable
- * run calls it from the `pr-harvest` turn hook (`workflows/durable/services.ts`),
+ * A durable run calls it from the `pr-harvest` turn hook (`workflows/durable/services.ts`),
  * INSIDE the agent step that produced `output`, so a replay never drains the
  * journal twice.
  *

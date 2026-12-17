@@ -32,7 +32,7 @@ const nav = await getSpecNav();
 			component pages.
 		</p>
 		<div class="spec-architecture-diagram">
-			<svg viewBox="0 0 800 700" xmlns="http://www.w3.org/2000/svg" class="spec-arch-svg" role="img" aria-label="Last Light system architecture: integrations flow into the event model, then the router, which dispatches to either the workflow engine (whose phases run inside the sandbox) or the chat path. Both write to state.">
+			<svg viewBox="0 0 800 700" xmlns="http://www.w3.org/2000/svg" class="spec-arch-svg" role="img" aria-label="Last Light system architecture: integrations flow into the event model, then the router, which dispatches to either the workflow engine (whose agent steps run inside the sandbox) or the chat path. Both write to state.">
 				<defs>
 					<marker id="spec-arrow" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
 						<path d="M0,0 L8,3 L0,6" fill="var(--border-bright)"/>
@@ -99,13 +99,13 @@ const nav = await getSpecNav();
 				<a href="/spec/06-workflow-engine" class="spec-arch-node">
 					<rect x="20" y="325" width="430" height="80" rx="8" fill="var(--bg-card)" stroke="var(--gold)" stroke-width="1.5"/>
 					<text x="35" y="343" fill="var(--gold)" font-size="10" font-family="JetBrains Mono, monospace" letter-spacing="1">WORKFLOW ENGINE · §06</text>
-					<text x="235" y="367" text-anchor="middle" fill="var(--text-bright)" font-size="13" font-weight="600" font-family="Inter, sans-serif">YAML phases · DAG · loops · gates · resume</text>
-					<text x="235" y="386" text-anchor="middle" fill="var(--text-muted)" font-size="11" font-style="italic" font-family="Inter, sans-serif">Phases · Prompts (§07) and Skills (§08)</text>
+					<text x="235" y="367" text-anchor="middle" fill="var(--text-bright)" font-size="13" font-weight="600" font-family="Inter, sans-serif">durable steps · replay · parks · gates · resume</text>
+					<text x="235" y="386" text-anchor="middle" fill="var(--text-muted)" font-size="11" font-style="italic" font-family="Inter, sans-serif">Steps · Prompts (§07) and Skills (§08)</text>
 				</a>
 
 				{/* Arrow from Workflow Engine to Sandbox */}
 				<line x1="235" y1="405" x2="235" y2="438" stroke="var(--border-bright)" stroke-width="1.5" marker-end="url(#spec-arrow)"/>
-				<text x="245" y="425" fill="var(--text-muted)" font-size="10" font-style="italic" font-family="Inter, sans-serif">each phase runs in</text>
+				<text x="245" y="425" fill="var(--text-muted)" font-size="10" font-style="italic" font-family="Inter, sans-serif">each agent step runs in</text>
 
 				{/* Sandbox box (left, beneath Workflow Engine) */}
 				<a href="/spec/09-sandbox" class="spec-arch-node">

@@ -117,8 +117,8 @@ export function noIssueStem(workflowName: string, workflowId: string): string {
  * Derive the stable per-run key used both as the store sub-path and (with a
  * `.lastlight/` prefix) as the in-repo `issueDir`. Issue-scoped runs share a
  * key by issue number; non-issue runs (explore, health, …) get a run-scoped
- * key so concurrent sessions never overlap. Mirrors the derivation that lived
- * inline in `src/workflows/simple.ts`.
+ * key so concurrent sessions never overlap. `artifactIssueDir`
+ * (`src/workflows/run-setup.ts`) builds the run's `{{issueDir}}` from it.
  */
 export function buildAssetIssueKey(
   workflowName: string,

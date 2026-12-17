@@ -2,12 +2,12 @@
  * Core-asset bootstrap — the one thing an out-of-process eval harness MUST do
  * that the in-repo version never had to.
  *
- * Last Light's `getWorkflow` resolves built-in workflows/skills/agent-context
+ * Last Light's asset loader resolves built-in prompts/skills/agent-context
  * from `DEFAULT_ROOT = resolve(".")` (the process cwd). In-repo that happened to
  * be the core checkout, so it "just worked". As a separate package our cwd is
  * wherever the user invoked the CLI, so we MUST tell core where its assets live
  * by calling `configureWorkflowAssets({ builtInRoot })` BEFORE any
- * `getWorkflow`/`runWorkflow`. Forget this and workflows silently fail to
+ * workflow runs. Forget this and prompts and skills silently fail to
  * resolve. {@link bootstrapAssets} is therefore the first call in `run`.
  */
 import { createRequire } from "node:module";

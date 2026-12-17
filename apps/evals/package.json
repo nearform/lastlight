@@ -1,6 +1,6 @@
 {
   "name": "lastlight-evals",
-  "version": "0.21.5",
+  "version": "0.23.3",
   "description": "Eval harness for Last Light workflows — drives the real production workflows against a mocked GitHub and grades deterministically (SWE-bench compatible).",
   "type": "module",
   "bin": {
@@ -60,6 +60,7 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.171.0"
+    "wrangler": "^4.171.0",
+    "zod": "^4.6.7"
   }
 }

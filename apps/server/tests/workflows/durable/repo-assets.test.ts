@@ -23,7 +23,7 @@ import { promptSnapshotKey } from "#src/workflows/durable/prompts.js";
 import { AGENT_CONTEXT_SNAPSHOT, runAssetsFor } from "#src/workflows/durable/repo-assets.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
 import { clearWorkflowCache, configureWorkflowAssets, loadPromptTemplate, resolveSkillPaths } from "#src/workflows/loader.js";
-import type { RepoConfigRunRecord } from "#src/workflows/simple.js";
+import type { RepoConfigRunRecord } from "#src/workflows/repo-run-config.js";
 import { LEGS } from "./support/legs.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -241,7 +241,7 @@ describe("bootDurable: repo assets across a park", () => {
       resolveRepoLayer: async () => current,
       engine: { leaseDurationMs: 2_000, cancelPollMs: 50 },
     });
-    const admission = createAdmissionController({ db, resumeOpts: {} as never, maxWorkflows: 2, maxQueueWaitMs: 3_600_000, durable: boot.admission });
+    const admission = createAdmissionController({ db, transports: {} as never, maxWorkflows: 2, maxQueueWaitMs: 3_600_000, durable: boot.admission });
     boot.setAdmitNext(() => admission.admitNext());
     const status = async () => (await db.runs.getRun("wr-9"))?.status;
     const waitFor = async (done: () => Promise<boolean>, what: string) => {

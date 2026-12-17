@@ -54,14 +54,12 @@ interface LastLightConfig {
   maxTurns: number;
   sandbox: SandboxBackend;                // "gondolin" | "docker" | "smol" | "none" | "kubernetes"
   kubernetes?: Partial<KubernetesConfig>; // the `sandbox.kubernetes` block, normalized
+  sandboxEgress: { allowHosts: string[] }; // `sandbox.egress.allowHosts`, validated + normalised; [] = none
   buildAssets: "repo" | "server";         // where build handoff docs live
   buildAssetsDir: string;                  // server-mode store root ($STATE_DIR/build-assets)
   deploy: { version: string | null };      // core-version pin (git tag/ref) or null = track main
   managedRepos: string[];                 // empty = source the list from the App installation
   requireRepoApproval: boolean;           // true = only approved repos get work, even with an empty list
-  routes: RouteConfig;                    // { github, slack, jira }: each Record<string,string>
-                                          // mirrored by defaultRouteConfig() for the
-                                          // no-config-loaded case; pinned equal in tests
   disabled: DisabledConfig;               // { workflows, crons, prompts, skills, agentContext }: string[]
   crons: CronsConfig;                     // { enable: string[]; disable: string[] } — cron participation
   otel: OtelConfig;                       // OpenTelemetry export (off by default)
@@ -269,9 +267,9 @@ interface GateConfig {                    // issue #385 — ONE full build/test 
 }
 
 interface SandboxTimeouts {               // the `sandbox:` block's timeout leaves (issue #385)
-  agentTimeoutSeconds: number;            // one agent phase run with no `timeout_seconds` (1800)
-  commandTimeoutSeconds: number;          // `type: bash` / `type: script` phase default (300)
-  untilBashTimeoutSeconds: number;        // a `generic_loop.until_bash` check default (30)
+  agentTimeoutSeconds: number;            // one agent step with no `timeoutSeconds` of its own (1800)
+  commandTimeoutSeconds: number;          // a bash step's default (300)
+  untilBashTimeoutSeconds: number;        // an `iterate` loop's `untilBash` check default (30)
 }
 
 interface DependenciesConfig {            // how far a MAJOR dependency bump may auto-merge
@@ -328,7 +326,7 @@ provenance tree (each leaf tagged `default` / `overlay` / `env`), which the
 dashboard's Config view is derived from. Merge semantics are one definition,
 `mergeLayer` in `lastlight-shared/repo-config-schema`, re-exported by
 `config-resolve.ts`: **plain objects deep-merge key by key; arrays and scalars
-replace wholesale.** So `models` / `variants` / `routes` / `approval` merge,
+replace wholesale.** So `models` / `variants` / `approval` merge,
 while `managedRepos` and every `disabled.*` list replace.
 
 Two documented exceptions to plain key-by-key precedence, handled in
@@ -351,7 +349,7 @@ subset of config *for runs against that repo only*. It is the fourth layer above
 ```
 .lastlight/
 ├── lastlight.yml              # the config override
-├── workflows/prompts/*.md     # prompt overrides — a repo may NOT contribute workflow YAML or workflows/scripts/
+├── workflows/prompts/*.md     # prompt overrides — a repo may NOT contribute a workflow (YAML or workflows/*.ts) or workflows/scripts/
 ├── skills/<name>/SKILL.md     # skill overrides
 └── agent-context/*.md         # ADDITIVE ONLY — may not shadow a built-in/overlay file by basename
 ```
@@ -421,8 +419,8 @@ layer past what has been reviewed.
 ### Approval gates: the layers
 
 A run's effective approval map is composed once, at dispatch, by
-`composeRunApproval` (`src/workflows/simple.ts`; the durable engine reaches it
-through `effectiveRunApproval`) and frozen with the run. Later wins; every leaf
+`composeRunApproval` (`src/workflows/run-approval.ts`, reached through
+`effectiveRunApproval` in `src/engine/issue-dispatch.ts`) and frozen with the run. Later wins; every leaf
 may be `true` or `false`, and a gate fires only when its leaf is `true`:
 
 | # | Layer | Applies to |
@@ -610,10 +608,10 @@ short-circuits with zero fetches and the operator's `crons.disable` is final.
   sight.
 - **Resolution** — once per dispatch, at the `dispatchWorkflow` choke point in
   `src/server.ts` (beside the unmanaged-repo guard), so webhook, router, cron,
-  `/api/run`, `/api/build` and approval resume all get the same answer.
+  `/api/run` and `/api/build` all get the same answer.
   Only a context naming exactly **one** repo resolves a layer
   (`soleRepoInContext`).
-- **Per-run carriage** — the result (`RunRepoConfig`, `src/workflows/simple.ts`)
+- **Per-run carriage** — the result (`RunRepoConfig`, `src/workflows/repo-run-config.ts`)
   is carried explicitly through the run, never installed into a module global:
   up to `concurrency.maxWorkflows` runs plus a cron fan-out are in flight at
   once. Assets resolve through a **per-run `AssetResolver`**
@@ -657,7 +655,7 @@ missing `GITHUB_APP_ID` is fine for a chat-only deployment.
 |---|---|---|
 | `GITHUB_APP_ID` | GitHub integration | — (its presence is what gates the whole `githubApp` block) |
 | `GITHUB_APP_INSTALLATION_ID` | nothing — **optional legacy seed**. Installations are discovered from the App JWT and resolved per repo owner (see "Multi-installation GitHub Apps" below); this is only the last-resort answer when that lookup itself fails. | — |
-| `GITHUB_APP_PRIVATE_KEY_PATH` | GitHub integration | — (**required** once `GITHUB_APP_ID` is set; the deploy stack points it at `secrets/app.pem`) |
+| `GITHUB_APP_PRIVATE_KEY_PATH` | GitHub integration | — (**required** once `GITHUB_APP_ID` is set; the deploy stack points it at `./app.pem`, which the entrypoint copies from `instance/secrets/`) |
 | `GITHUB_TOKEN` | PAT **fallback** — read-only GitHub in chat + CLI-driven read-only workflows without the App. Ignored whenever a GitHub App is configured (App always wins). | — |
 | `WEBHOOK_SECRET` | webhook signature verification | empty (verification **disabled**) |
 | `GITHUB_APP_BOT_NAME` | bot slug — `@mention` handle + `botLogin` + git author (also overlay `botName`) | `last-light` |
@@ -721,19 +719,16 @@ container by name; it is not read from `secrets/.env`:
 |---|---|---|
 | `JIRA_ADMIN_EMAIL` / `JIRA_ADMIN_TOKEN` | classic API token of a Jira site admin, used against the site URL. Set both or neither; neither falls back to the runtime credential, which only works if that account is itself an admin | none |
 
-The `routes.jira.*` map mirrors the classifier intents a ticket comment resolves
-to, as `routes.slack` does. `ticket_comment` is the reply to a mention that asks
-or discusses (chat / question / status): **`ticket-comment`**, the `issue-comment`
-skill with read-only GitHub access, as `issue_comment` is on GitHub. Jira has no
-chat mode, so there is no `chat` entry (an inert one shipped before the connector
-did). Two entries — `ticket_labeled` and `triage` —
-default to **`answer`** (assess + reply) rather than `issue-triage`, because
-`issue-triage` assumes a GitHub-issue subject and a Jira ticket has none until the
-Jira-triage phase lands. Every `routes.jira.*` **target is validated at boot**, so
-an overlay that disables a referenced workflow (e.g. `demo`, `qa-test`) must also
-remap `routes.jira` for that key, or boot fails. A route pointed at a PR-scoped
-workflow that drops the `pr_scoped` gate warns rather than fails (`jira.review` is
-in the PR-scoped route set, in parity with `slack.review`).
+Which workflow a Jira ticket reaches is each workflow's own `on:` (#435
+Phase 6): an intent matcher with `in: ["jira"]`, or a `ticket.labeled` event.
+A mention that asks or discusses (chat / question / status) reaches
+**`ticket-comment`**, the `issue-comment` skill with read-only GitHub access.
+Jira has no chat mode. The trigger label reaches **`answer`** (assess + reply)
+rather than `issue-triage`, because `issue-triage` assumes a GitHub-issue
+subject and a Jira ticket has none until the Jira-triage phase lands. A Jira
+request no workflow declares is answered "`<intent>` isn't available from
+Jira yet". Disabling a workflow simply removes its triggers; nothing else has
+to be remapped.
 
 ### Models and reasoning
 
@@ -878,7 +873,7 @@ Either way the sandbox has only the placeholder ([Sandbox](/spec/09-sandbox)).
   `env_file` values at container creation, so a plain restart keeps the old key),
   and then a restart of the `model-gateway` service, which reads its config only
   at start.
-- **A phase with `unrestricted_egress`** can still resolve and reach the
+- **A step with `unrestrictedEgress`** can still resolve and reach the
   provider's host through the open egress pair, but it only has the placeholder.
 - **The gateway down means model calls fail** for that provider. In compose it is
   opt-in: set `COMPOSE_PROFILES=model-gateway`.
@@ -968,13 +963,13 @@ LASTLIGHT_THINKINGS={
 }
 ```
 
-Keys are phase names from YAML workflows (e.g. `architect`, `reviewer`)
+Keys are phase names from the workflows (e.g. `architect`, `reviewer`)
 or skill types (e.g. `chat`, `triage`). `default` is the catch-all.
 `config/default.yaml`'s commented examples also name `diagnose` (the CI-failure
 classifier that opens both fix workflows) and `pr-fix-retry` — which, when set,
-`escalateFixModel` (`src/workflows/simple.ts`) substitutes for `models["pr-fix"]`
-above `fix.escalateModelAfterAttempt`, before the map is persisted
-on the run context, so the admin panel shows the model that attempt actually used.
+`escalateFixModel` (`src/workflows/fix-policy.ts`) substitutes for `models["pr-fix"]`
+above `fix.escalateModelAfterAttempt`, at dispatch, into the run's frozen
+options, so the run records the model that attempt actually used.
 The leaf is expressed in *attempts* and stays that way, but what it is compared
 against is `priorAttempts.length + 1` — the **journal**, not the `attempt`
 counter. `attempt` is a budget position that re-arms on a push or a recorded
@@ -989,7 +984,7 @@ those examples are Anthropic models, and pinning one packaged would send that
 phase at a provider a deployment overriding only `models.default` has no key for.
 Unset it falls through to `default` — a cheap model there is the whole point of
 splitting the phase out, so it is worth pinning per deployment.
-`pr-review.yaml` adds six more: `review-survey` (`survey-units`' one call per
+`pr-review` adds six more: `review-survey` (`survey-units`' one call per
 unit), `review-site`, `review-site-pair` and `review-select` (the `sites`
 engine, below),
 `review-falsify` — the oracle's own key — and `review-triage`, the depth pass
@@ -1127,7 +1122,7 @@ file/default location.
 | `DATABASE_POOL_MAX` | Postgres pool ceiling (`database.poolMax`) | `10` |
 | `LASTLIGHT_SESSIONS_DIR` | JSONL session envelopes (dashboard reads here) | `$STATE_DIR/agent-sessions` |
 | `BUILD_ASSETS_DIR` | server-mode build-asset store root | `$STATE_DIR/build-assets` |
-| `LASTLIGHT_OVERLAY_DIR` | deployment overlay root — `config.yaml` + asset overrides (`workflows/`, `workflows/prompts/`, `workflows/scripts/` (durable ports' shell scripts), `skills/`, `agent-context/`) + `secrets/`. Boot fails loudly if it's set but missing or unpopulated. | unset (no overlay) |
+| `LASTLIGHT_OVERLAY_DIR` | deployment overlay root — `config.yaml` + asset overrides (`workflows/prompts/`, `workflows/scripts/` (the workflows' shell scripts), `skills/`, `agent-context/`, `crons/`) + `secrets/`, and TypeScript workflows (`workflows/<name>.ts`, adding or replacing one; see [Workflow Engine → Customisation and overlays](/spec/06-workflow-engine#customisation-and-overlays)). A workflow YAML file in its `workflows/` fails the boot. Boot fails loudly if it's set but missing or unpopulated. | unset (no overlay) |
 | `WEBHOOK_PORT` / `PORT` | webhook listener port | `8644` |
 
 **Which one wins.** The state DB target resolves first-hit-wins:
@@ -1192,9 +1187,9 @@ from a single directory. `builtInRoot` is derived from the location of
 
 Parsed into `Record<string, boolean>` (`parseApprovalGates`, `src/config/config.ts`) —
 and, unlike every other key, it *replaces* the file `approval` map wholesale
-rather than merging over it. A phase
-declaring `approval_gate: post_architect` only pauses if `post_architect`
-appears in the map. Missing names are *implicitly disabled* — there is no
+rather than merging over it. A workflow asks
+`ctx.approval("post_architect")` only when `post_architect` is `true` in the
+run's map. Missing names are *implicitly disabled* — there is no
 "enable all" mode.
 
 ### Dashboard
@@ -1286,8 +1281,8 @@ access control: the server keeps returning global data on `/workflow-runs`,
 | `EXA_API_KEY` | Exa |
 | `BRAVE_SEARCH_API_KEY` | Brave |
 
-These are forwarded into the sandbox env *only when* the dispatching
-phase declared `web_search: true` in its YAML
+These are forwarded into the sandbox env *only when* the agent step
+sets `webSearch: true` (`explore`'s research steps and `answer`)
 (`executeAgent` in `src/engine/agent-executor.ts`, gated on `config.webSearch`).
 Auto-detection precedence:
 Tavily > Exa > Brave. Provider API keys (Anthropic / OpenAI /
@@ -1351,7 +1346,7 @@ report silence).
 |---|---|---|
 | `BOOTSTRAP_LABEL` | label for issues that set up missing guardrails | `lastlight:bootstrap` |
 | `LASTLIGHT_HOLD_LABEL` | the HOLD label a maintainer applies to stop Last Light acting on an issue or PR (overlay `hold.label`) | `lastlight-ignore` |
-| `EXPLORE_DEFAULT_REPO` | `owner/name` — destination for Slack-initiated explore publish | unset (must be set or run fails at publish phase) |
+| `EXPLORE_DEFAULT_REPO` | `owner/name` — where a Slack-started `explore` files its spec (overlay `explore.defaultRepo`). Frozen into the run's options at dispatch and rendered into the publish prompt, so it works on every sandbox backend; unset, the spec goes to the repo the baseline names, else the run's own repo | unset |
 | `REVIEW_POSTS_CHECK` | post a Check Run on PR head SHA after pr-review | `false` |
 | `MAX_CONCURRENT_WORKFLOWS` | global cap on sandboxed workflow runs executing at once; excess triggers are persisted as `queued` and admitted FIFO as slots free (overlay `concurrency.maxWorkflows`) | `4` |
 | `MAX_QUEUE_WAIT_MS` | how long a `queued` run may wait before it's dropped (cancelled with a "waited too long" notice) by the admission sweeper (overlay `concurrency.maxQueueWaitMs`) | `3600000` (1 hr) |
@@ -1380,7 +1375,12 @@ setup\|start\|stop\|restart\|update\|status` shell out to `git` + `docker
 compose` in `LASTLIGHT_HOME` (resolved `--home` → env → `serverHome` in
 `~/.lastlight/config.json` → `~/lastlight`). `server update` reproduces the
 production `deploy.sh` flow (pull overlay → converge core → **pull prebuilt
-images** → `up -d --remove-orphans` → force-recreate egress sidecars + check their static IPs → health-check).
+images** → check the overlay's TypeScript workflows in the new agent image and
+extract their graphs → `up -d --remove-orphans` → force-recreate egress sidecars + check their static IPs → health-check).
+The workflow check (`lastlight-workflows check`, see
+[Workflow Engine → Customisation and overlays](/spec/06-workflow-engine#customisation-and-overlays))
+runs only when the overlay has `workflows/*.ts`; a failure stops the deploy
+before anything restarts (`--skip-workflow-check` skips it).
 By default it *pulls* the four images from GHCR
 (`ghcr.io/nearform/lastlight-{agent,sandbox-base,sandbox,sandbox-qa}`, published
 on GitHub Release by the `images` job of `.github/workflows/publish.yml`; the
@@ -1413,14 +1413,16 @@ means "pin bumped, redeploy needed", and an already-pinned instance shows a
 quiet "pinned vX.Y.Z" label instead of an update nudge. This makes bumping
 `deploy.version` in the overlay repo the declarative trigger for a CI/CD deploy.
 
-`lastlight fork <workflow>` (host-local, `packages/cli/src/fork-cli.ts`) copies every
-prompt and skill a built-in workflow's phases reference into the `instance/`
-overlay so they can be edited per-deployment (the overlay wins by logical name
-at startup). It does not copy the workflow YAML: a server runs every workflow on
-the durable engine and no overlay workflow YAML, and a workflow that exists only
-as overlay YAML is refused at dispatch. Only into an evals workspace
-(`instance/` beside `evals/`), whose harness still runs YAML, does it copy
-`workflows/<name>.yaml` too. `lastlight fork agent-context [file]` does the same
+`lastlight fork <workflow>` (host-local, `packages/cli/src/fork-cli.ts`) copies a
+built-in workflow's TypeScript into the `instance/` overlay as
+`workflows/<workflow>.ts` (version `<v>-fork.1`, `forkedFrom` recorded), which
+replaces the built-in at startup; `--with-assets` also copies every prompt and
+skill it declares, which then shadow the built-ins by logical name, and
+`--upstream-diff` shows what changed in the built-in since the fork. An overlay
+may also add a workflow with a new name; a workflow YAML file in an overlay's
+`workflows/` fails the boot (see
+[Workflow Engine → Customisation and overlays](/spec/06-workflow-engine#customisation-and-overlays)).
+`lastlight fork agent-context [file]` does the same
 for the persona files (`soul.md` / `rules.md` / `security.md`). The forked
 assets are then surfaced as overrides: `lastlight server status` prints an
 **Overrides** section (each asset tagged *shadows default* or *added*) and the
@@ -1441,7 +1443,8 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `requireRepoApproval` | `boolean`, `false` | When `true`, a repo gets work only once approved: the effective list is the approved list even when it is empty, so a repo newly granted to the App waits until an operator approves it. The approved list and this flag can also be changed live from the dashboard (Config → Managed repos); the first dashboard change stores both in the state database, and from then on the stored values win over these two keys. | no |
 | `botName` | `string`, `last-light` | The GitHub App slug, no `[bot]` suffix. Single source of truth for the bot's identity — derives the `@mention` handle the router triggers on, `botLogin` (`<botName>[bot]`, the self-comment/self-review filter), and the git commit author. Env: `GITHUB_APP_BOT_NAME`. | no |
 | `webhooks` | list, `[]` | Outgoing webhook endpoints: `{ url, secretEnv, events?, repos? }`. `url` is http(s) without credentials; `secretEnv` names the env var holding the HMAC key (unset or shorter than 16 characters = boot error); `events` defaults to all of `run.started`, `run.approval_requested`, `run.finished`, `autonomy.held`; `repos` (exactly `owner/repo`) defaults to every repo. A malformed entry stops the boot, naming it. The dashboard's config view shows each URL's origin only. See `03-integrations.md` § Outgoing webhooks. | no (top-level on purpose: a repo may set `notifications`) |
-| `routes` | `{ github, slack }` maps | Deterministic event/intent → workflow name routing. Deep-merges over the defaults, so an overlay adds or repoints one key without restating the table. See `05-router.md`. | no |
+| `workflows` | map of workflow name → options, `{}` | Per-workflow options (#435 Phase 6): `workflows.<name>:` sets options of that workflow's `options` schema, built-in or overlay. Laid over what the rest of the config maps to its options (its `configLayer`) by `configOptionLayer`, so it is frozen into each run at dispatch like every other option. Checked at boot against the registered definitions (`validateWorkflowOptionBlocks`, `src/workflows/workflow-options.ts`): an unregistered workflow, a key the schema does not declare (nested keys too, reported dotted) or a value it rejects fails the boot (exit 78), naming the key. A non-mapping block fails `loadConfig`. | **no** — operator-only; a repo layer's `workflows` is dropped with `key-not-allowed` even when an operator allow-lists it |
+| `routes` | **retired** (#435 Phase 6) | Which workflow reacts to which event or request is each workflow's own `on:` triggers (`05-router.md`). An overlay `config.yaml` that still sets `routes:` (even `{}`) **fails the boot** (exit 78) with: "`routes:` is no longer supported … fork the workflow that should handle it (`lastlight fork <workflow>`) and edit its `on:`. Remove `routes:` from <path>." | no |
 | `disabled.workflows` | `string[]`, `[]` | Workflow names dropped at asset-load time. | **yes** (a repo opting *itself* out; refused at dispatch) |
 | `disabled.crons` | `string[]`, `[]` | Legacy spelling of `crons.disable`, unioned into it — and additionally drops the cron's definition at load time, so it is the harder kill. | **yes** |
 | `disabled.prompts` / `disabled.skills` / `disabled.agentContext` | `string[]`, `[]` | Drop a prompt (by path or basename), a skill, or an agent-context file (exact filename or stem). | no |
@@ -1449,7 +1452,8 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `approval` | `Record<string, boolean>`, `{}` | Gate name → enabled, for every run. `APPROVAL_GATES` replaces this wholesale. | **yes**, both ways |
 | `models` / `variants` | maps | Per-task model / reasoning-effort. | **yes** |
 | `sandbox.backend` / `sandbox.maxTurns` / `sandbox.kubernetes` | see Sandbox above | Backend selection + the k8s block. | no |
-| `sandbox.{agentTimeoutSeconds,commandTimeoutSeconds,untilBashTimeoutSeconds}` | `1800` / `300` / `30` | Default budgets when a phase sets no `timeout_seconds`: one agent phase run (every backend — docker, smol, kubernetes `activeDeadlineSeconds`, gondolin), a `type: bash` / `type: script` phase, and a `generic_loop.until_bash` check. | no |
+| `sandbox.egress.allowHosts` | `string[]`, `[]` | Extra hosts the **strict** sandbox egress allowlist admits on top of the built-in list (GitHub, the resolved provider hosts, the public package registries) — a registry mirror, an internal artifact host. Each entry matches the host and every subdomain; a leading dot (`.artifacts.example.com`) is accepted and means the same. Appended last to `defaultAllowlist()` (`src/sandbox/egress-allowlist.ts`), de-duplicated, so every backend picks it up: gondolin / smol / none via the run's `EgressPolicy`, kubernetes via its `CiliumNetworkPolicy`, docker via the generated nginx + coredns configs (an operator host is never removed by the model-gateway filtering). **Validated at load**, failing the boot (exit 78) with an `Invalid config: sandbox.egress.allowHosts[i]` error naming the entry: not a list, a non-string or empty entry, any `*` (including the allow-all sentinel — allow-all stays the per-step `unrestrictedEgress`), an IP literal, a URL / port / path, a single-label name, `localhost` / `*.localhost`, or a cloud-metadata name (`169.254.169.254`, `metadata.google.internal`). Boot logs the added hosts once. Each host is somewhere the agent can send data, so add them deliberately. | no — `sandbox` has no repo-layer validator, so it is dropped even if an operator allow-lists it |
+| `sandbox.{agentTimeoutSeconds,commandTimeoutSeconds,untilBashTimeoutSeconds}` | `1800` / `300` / `30` | Default budgets when a step sets no `timeoutSeconds`: one agent turn (every backend — docker, smol, kubernetes `activeDeadlineSeconds`, gondolin), a bash step, and an `iterate` loop's `untilBash` check. | no |
 | `claudeCode.{tokenEnv,readyTimeoutSeconds,stallMinutes,pollSeconds}` | `CLAUDE_CODE_OAUTH_TOKEN` / `60` / `15` / `2` | The `claude-code` runtime ([Sandbox](09-sandbox.md#claude-code-runtime), `docs/claude-code-runtime.md`): the harness env var holding the operator's `claude setup-token` token, how long the CLI may take to show its input box, how long a quiet transcript may last before the phase is `error_stalled`, and the end-of-turn poll interval. Inert unless a `models.<role>` names `claude-code/<model>`. A malformed value stops the boot. | no |
 | `gate.{timeoutSeconds,maxTimeoutSeconds,phaseTimeoutSeconds}` | `900` / `1500` / `2400` | One full build/test gate command; the operator ceiling on a repo's `timeoutSeconds`; the budget for a phase that runs a gate (build `guardrails_gate`, executor). Validated at load: `timeoutSeconds <= maxTimeoutSeconds < phaseTimeoutSeconds`. Seeded on the run context as `{{gate.timeoutSeconds}}` etc. | `timeoutSeconds` only, clamped |
 | `buildAssets.location` | `repo` \| `server` | Where build handoff docs live. | no |
@@ -1459,17 +1463,17 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `teamVisibility.{enabled,ttlMinutes,maxTeamsPerUser,maxPagesPerTeam,maxRequestsPerResolve}` | `false` / `60` / `50` / `20` / `60` | GitHub team-based per-repo visibility in the admin dashboard (issue #169): a GitHub-authenticated admin sees only the managed repos their org teams can reach. **UI declutter, not access control** — every list endpoint still returns global data and the filtering happens in the browser, which is what licenses the budgets: every one of them, when blown, shows *more* than necessary rather than a partial list. **Ships off**, because it needs the App's organization `Members: read` permission and therefore a re-consent on each installation. Nothing is crawled up front: a person's teams are resolved on their first dashboard request via one `Organization.teams(userLogins:)` GraphQL query per org plus a page or two per team, then cached for `ttlMinutes` — so the cost tracks the *user's* team count, not the org's repo count. `team` / `membership` / `organization` webhooks invalidate the cache; `POST /admin/api/me/repos/resync` is the manual fallback. No env vars. | no — it governs API spend and who sees what |
 | `repoConfig.{enabled,allowKeys,allowedModels,allowAssets}` | see the per-repository layer above | The operator's bounds on the repo layer. | **never** — a repo can't widen its own bounds |
 | `deploy.version` | `string \| null`, `null` | Core-version pin (git tag/ref). Deployment config, not runtime behaviour. Env: `LASTLIGHT_CORE_VERSION`. | no |
-| `bootstrap.label` / `explore.defaultRepo` | see Misc | Env: `BOOTSTRAP_LABEL` / `EXPLORE_DEFAULT_REPO`. | no |
+| `bootstrap.label` / `explore.defaultRepo` | see Misc | `explore.defaultRepo` reaches the `explore` port's options through `configLayer` (`DurableConfigView.exploreDefaultRepo`) and its publish prompt as `{{defaultRepo}}`. Env: `BOOTSTRAP_LABEL` / `EXPLORE_DEFAULT_REPO`. | no |
 | `hold.label` | `string`, `lastlight-ignore` | The **HOLD** label. A maintainer applies it to any issue or pull request and Last Light stops acting on that subject entirely — no triage, no review, no fix, no merge, and no comment. It is checked at the dispatch gate above every other guard except a failed PR read, and in the router as a subject-level hard ignore so non-PR-scoped workflows honour it too; it beats an explicit `@bot …` request, which earns exactly one reply naming the label. Removing it resumes the bot with no record to clear — that liveness is why it is a label rather than a stored verdict. Distinct from `requires-human`, which the bot *writes* as a notification and nothing reads. See [Router](/spec/05-router#the-hold--the-first-gate). Renaming it changes what the code gates on; the packaged prompts create the **default** name in their `github_ensure_labels` pass, so a rename also wants a forked prompt (or the label created by hand). Env: `LASTLIGHT_HOLD_LABEL`. | no — a repo that could rename it could rename it to something nobody applies |
-| `review.{postsCheck,placeholderCheck,sweepPendingGraceMinutes,trigger,requestLabel,skipDraft,generatedPaths,skipUnchangedDiff,triage}` | `false` / `true` / `60` / `after-checks` / `null` / `true` | When a `pr-review` run is triggered, and whether it posts the `last-light/review` check. `after-checks` means "once the head SHA's checks **settle**, either colour" — so the review can read and cite the CI result, and a push-storm collapses to one review per settled SHA. There is no settled-*and-passing* sub-mode: a PR whose CI never goes green would then never be reviewed at all. Enforced by `resolveReviewTrigger` (`src/engine/pr-decisions.ts`) at the [dispatch gate](/spec/05-router#reviewtrigger--one-resolver-every-route) — **one** implementation, on every route, with `src/cron/review-discovery.ts` reduced to a candidate finder. `on-request` is served by `requestLabel`, an `@bot review` comment, and the Re-run button on the check; `review_requested` is opportunistic only, since GitHub App bot users are not selectable in the reviewer picker. `generatedPaths` lists paths whose contents are DERIVED rather than authored — lock files, minified bundles, generator output. When **every** path changed since the review we posted matches one, the re-review is skipped: per-head dedup was the only suppression gate, so a lock-file re-derivation was a new head SHA and therefore a second formal review (issue #271). It never suppresses a first review, an explicit request, or a push that also touched a hand-written file; `[]` turns it off. Patterns: `*` stops at a `/`, `**` crosses one, and a pattern with no `/` matches a basename anywhere in the tree. `skipUnchangedDiff` (default **on**, issue #378) is the gate `generatedPaths` structurally cannot be: it skips a re-review whose **three-dot diff `base...head` is byte-identical** to the one we reviewed. A `Merge branch 'main' into feature` push changes no line the author wrote but produces a new head SHA whose delta since the last review is every file the base brought in, so no path-based rule could ever suppress it; comparing a hash of the PR's own patch at the two head SHAs asks the question directly. It also covers a rebase that preserves the tree and an empty force-push, and correctly does **not** fire when the base touched a file the PR also touches. Every degraded read — a compare truncated at GitHub's 300-file cap, a binary file with no `patch`, a failed request — is `null` and dispatches. `placeholderCheck` (default **on**) governs only the `queued`/`neutral` placeholder a *deferred* review leaves on PR attention: `false` means the check appears only once a review actually dispatches, so under `after-checks` nothing of ours sits on a PR while its CI runs — it still shows in-progress and then the verdict (or "didn't complete"); the cost is that a required `last-light/review` has nothing to wait on until the review starts. `sweepPendingGraceMinutes` (default **60**) bounds the sweep's exemption from the `pending` deferral: it reviews a still-pending head only once the oldest pending check started that long ago (`PrState.checksPendingSince`), so the next :00/:30 tick after a push no longer reviews mid-CI; an undatable pending state still dispatches. `triage` is the depth pass at the head of `pr-review.yaml` — see [the workflow engine](/spec/06-workflow-engine) and the router page. Env: `REVIEW_POSTS_CHECK` (`postsCheck` only). | **yes** — `postsCheck`/`skipDraft` add-only, `trigger` clamped to the lower automation tier, `generatedPaths` superset-only, `skipUnchangedDiff` downward-only, `requestLabel` free; `placeholderCheck`, `sweepPendingGraceMinutes` and `triage` operator-only |
+| `review.{postsCheck,placeholderCheck,sweepPendingGraceMinutes,trigger,requestLabel,skipDraft,generatedPaths,skipUnchangedDiff,triage}` | `false` / `true` / `60` / `after-checks` / `null` / `true` | When a `pr-review` run is triggered, and whether it posts the `last-light/review` check. `after-checks` means "once the head SHA's checks **settle**, either colour" — so the review can read and cite the CI result, and a push-storm collapses to one review per settled SHA. There is no settled-*and-passing* sub-mode: a PR whose CI never goes green would then never be reviewed at all. Enforced by `resolveReviewTrigger` (`src/engine/pr-decisions.ts`) at the [dispatch gate](/spec/05-router#reviewtrigger--one-resolver-every-route) — **one** implementation, on every route, with `src/cron/review-discovery.ts` reduced to a candidate finder. `on-request` is served by `requestLabel`, an `@bot review` comment, and the Re-run button on the check; `review_requested` is opportunistic only, since GitHub App bot users are not selectable in the reviewer picker. `generatedPaths` lists paths whose contents are DERIVED rather than authored — lock files, minified bundles, generator output. When **every** path changed since the review we posted matches one, the re-review is skipped: per-head dedup was the only suppression gate, so a lock-file re-derivation was a new head SHA and therefore a second formal review (issue #271). It never suppresses a first review, an explicit request, or a push that also touched a hand-written file; `[]` turns it off. Patterns: `*` stops at a `/`, `**` crosses one, and a pattern with no `/` matches a basename anywhere in the tree. `skipUnchangedDiff` (default **on**, issue #378) is the gate `generatedPaths` structurally cannot be: it skips a re-review whose **three-dot diff `base...head` is byte-identical** to the one we reviewed. A `Merge branch 'main' into feature` push changes no line the author wrote but produces a new head SHA whose delta since the last review is every file the base brought in, so no path-based rule could ever suppress it; comparing a hash of the PR's own patch at the two head SHAs asks the question directly. It also covers a rebase that preserves the tree and an empty force-push, and correctly does **not** fire when the base touched a file the PR also touches. Every degraded read — a compare truncated at GitHub's 300-file cap, a binary file with no `patch`, a failed request — is `null` and dispatches. `placeholderCheck` (default **on**) governs only the `queued`/`neutral` placeholder a *deferred* review leaves on PR attention: `false` means the check appears only once a review actually dispatches, so under `after-checks` nothing of ours sits on a PR while its CI runs — it still shows in-progress and then the verdict (or "didn't complete"); the cost is that a required `last-light/review` has nothing to wait on until the review starts. `sweepPendingGraceMinutes` (default **60**) bounds the sweep's exemption from the `pending` deferral: it reviews a still-pending head only once the oldest pending check started that long ago (`PrState.checksPendingSince`), so the next :00/:30 tick after a push no longer reviews mid-CI; an undatable pending state still dispatches. `triage` is the depth pass at the head of `pr-review` — see [the workflow engine](/spec/06-workflow-engine) and the router page. Env: `REVIEW_POSTS_CHECK` (`postsCheck` only). | **yes** — `postsCheck`/`skipDraft` add-only, `trigger` clamped to the lower automation tier, `generatedPaths` superset-only, `skipUnchangedDiff` downward-only, `requestLabel` free; `placeholderCheck`, `sweepPendingGraceMinutes` and `triage` operator-only |
 | `review.analysis.{enabled,maxSpecObligations,maxObligations,obligationContract,mint,siteConcurrency,siteTop,surveyUnitConcurrency,surveyUnitsTimeoutSeconds,probes,probeLifecycleScripts,probeTypecheck,probeCoverage,prepareTimeoutSeconds,coverageTimeoutSeconds,probeRounds,maxProbes,falsifyTimeoutSeconds,maxInlineComments,maxBodyComments}` | `false` / `40` / `48` / `minimal` / `all-in-diff,registrations` / `6` / `5` / `16` / `600` / `off` / `false` ×3 / `300` / `900` / `2` / `8` (`null` = no cap) / `600` / `5` / `5` (`null` = unlimited) | The **review evidence pipeline** (`docs/plans/pr-review-units-sites.md`). `enabled: false` reproduces the two-phase review: every analysis phase skips, and the `review` phase's prompt (`prompts/review.md`) renders its `baseline` arm — the classic skill nudge plus a curated Context section. Every variable the block governs stays *absent* from the template context rather than present-and-empty, a locked decision: `skip_if` coercion reads absence as off. Anything that is not literally `true` is off. With `enabled: true` there is **one analysis path**, and it writes the `findings.json` that `post-review` posts: `facts` → `seed` → `units` → `survey-units` → `units-ingest` → `site-plan` → `site-review` → `merge` → `select` → `site-finalize` → `reconcile` (described in the paragraph below the table); `review` then runs only on a `light` re-review. `facts` runs `lastlight-facts all` and **stages the diff once** (`--stage-diff`: `.lastlight/pr-review/diff/index.md` plus one patch per changed file, which the site investigators read), and `seed` turns its envelope into `obligations.json` — obligations naming **both ends** of a mechanism, because a one-ended seed measures *worse* than no seed (IRIS ablation: −3). The **`spec` axis** (issue #271's fix 6) adds one obligation per acceptance criterion in the linked issue or PR body — the criterion verbatim, and the PR's changed files as candidates with `found: false` — built harness-side (`buildSpecObligations`, `src/engine/review-spec.ts`) and projected as one line of JSON, `specObligationsJson`, which the `units` phase writes to `spec-obligations.json` and cuts into units with the rest. It costs two extra best-effort GitHub reads per dispatch (`resolveSpecContext`, `src/engine/pr-state.ts`). **Obligations are bounded PER FAMILY, and `maxObligations` is only the total backstop**: `contract` 12 · `enforcement` 12 · `state` 8 · `security` 8 · `tests` 8 (`FAMILY_CAPS`, `packages/code-facts/src/seed.ts`), because cross-family ranking prices incommensurable mechanism classes against each other (measured across the eight gate cases: `contract` minted 89 while `security` minted 3); `maxObligations` defaults to `48`, the ceilings' sum, so it cannot bind unless one is raised, and it is threaded to the CLI as `--max-obligations`. Every truncation is counted in `dropped[]`. `maxSpecObligations` bounds the `spec` family alone — a **safety bound**, not a clamp (it shipped at `6` and discarded 5 of 11 human-written criteria once the axis worked). **`obligationContract`** (`minimal` ships; `full`) is stamped into `obligations.json` by `lastlight-facts seed --contract`; today it only changes how strictly the `discharge` post-check in `units-ingest` grades — `minimal` degrades it to its `test -s` floor. (It was the control of 2026-08-23's regression on the since-removed agent survey: `full` moved discharge compliance 0/33 → 33/33 and matched gold 4-of-5 → 0-of-5.) **`mint` widens the seeder, and both rules are ON by default** — `all-in-diff` (a `contract` obligation for a changed symbol whose every reference is also in the diff) and `registrations` (a `security` obligation ordering route/hook registrations); `""` restores the pre-D2 set (8-case confirm: internal paired +10/−1, p=0.006). It reaches the CLI as `--mint <spec>` only when non-empty, an unknown token exits 2, and what was asked is stamped into `obligations.json`. **`siteConcurrency`** is the `site-review` fan-out's declared width, **clamped by the active sandbox backend** — as written on `none`/`docker`, one on `gondolin` (the production default), `smol` and `kubernetes`; its old name `surveyConcurrency` is mapped onto it per config layer before the merge. **`maxProbes`** caps how many hypotheses `probe-plan` puts in front of `falsify` (`null` = no cap) — inert while the probe phases are not attached (below). The keys `surveyEngine`, `reviewEngine`, `independentReview`, `adjudicate`, `jevModel`, `admit`, `jevTimeoutSeconds` and `surveyPasses` were **removed** with the engines they selected (as were `internalFloor` / `thresholds` before them): an overlay that still pins one boots, and `loadConfig` names each ignored key in one warning. | no |
 
-**The one analysis path.** The unit survey (`docs/plans/pr-review-units-sites.md`) is three phases ending in `hypotheses/<family>.jsonl`: `units` (bash: `lastlight-facts units` cuts the PR into deterministic units — a changed symbol, a file's module-scope regions, one `pr` unit for obligations no unit holds — renders each unit's complete model request into `units.json`, and writes the harness-built spec obligations to `spec-obligations.json` for it to place), `survey-units` (in-process, below) and `units-ingest` (bash: `lastlight-facts units-ingest` validates each reply and writes the hypothesis rows; an obligation whose unit never answered still gets a row saying so, then each family's `discharge` post-check is **reported, never failed on**). `survey-units` is a phase type that runs on the harness, with no sandbox and no agent: **one bounded, non-agentic model call per unit** on `models.review-survey` (thinking level from `variants.review-survey`), up to `surveyUnitConcurrency` in flight (no backend clamp — they are HTTP requests, not sandboxes, so lower it only for provider rate limits; it floors at 1), all under one whole-phase deadline, `surveyUnitsTimeoutSeconds`. A unit not finished by the deadline is recorded `ok: false` (`phase deadline`) and the phase still succeeds — it succeeds on every path inside the phase, because a red phase here would post nothing and `units-ingest` already records every gap. Its calls write one virtual transcript and one `executions` row, and replies are cached in the BlobStore's `cache/unit-survey/<owner>/<repo>/` namespace (`$STATE_DIR/blobs/…` on the default local store), keyed on the resolved endpoint, thinking level, system text and request, so a re-review re-asks only the units whose request changed. Because the phase reads and writes the workspace from the harness, **config load refuses `review.analysis.enabled: true` on the `kubernetes` backend** (no host checkout), naming both keys. The `sites` engine (`docs/plans/pr-review-units-sites.md`) then turns the rows into the review. The hypothesis rows are only a VOLUME signal — where many independent units pointed is where an investigator looks — and five phases run: `site-plan` (bash: `lastlight-facts sites --plan` clusters the rows into sites — distinct-unit votes, window 20, span ≤ 60, test-file sites ranked after every other site so they fill only free slots — and writes `sites/plan.json`, one brief per site for the top `siteTop` — 5 by default, 1–8; with `models.review-site-pair` set, a second `site-00N-b` slot per site re-briefs it for the second model — and `sites/branches.json`, the manifest listing only those real slots), `site-review` (a dynamic `branches_from:` fan-out over that manifest, capped at 16, so a PR with two sites runs two investigators; one investigator per slot on `models.review-site`, or `models.review-site-pair` for the `-b` slots, each reading the PR's title, body and closed issues as `{{prIntent}}` — a claim to check, never a reason to close — each gated by `sites --check <site-id>`: 1–3 grounded findings each carrying an `importance` of `must-fix` / `worth-mentioning` / `nit`, or a probe-backed `none`; `on_branch_gate_failure` re-runs a failing branch once), `merge` (bash: `sites --merge` pools the findings as `F1…Fn` and proposes cross-site duplicate groups by line proximity), `select` (one agent call on `models.review-select`, a two-iteration `generic_loop` gated by `sites --check-select` — every pooled finding in exactly one item; it reads the PR's prior reviews, inline threads and comments as `{{priorDiscussion}}` — one GraphQL read, `src/engine/pr-discussion.ts` — and marks an item that repeats an already-raised point `alreadyRaised`, which `site-finalize` files `internal`) and `site-finalize` (bash: `sites --finalize` writes `findings.json`, severity from importance, a `nit` filed `internal`, every hypothesis row in `internal[]`; a missing or invalid selection falls back to one item per pooled finding). `reconcile` (`lastlight-facts findings --repair`) is the floor under `site-finalize`: every hypothesis `findings.json` does not account for is filed `internal`, and hypothesis-derived severities are stamped. Every step is `all_done`, so each runs on whatever the last one left, and `post-review` depends on `review` alone with **`none_failed`**: a failed `review` never posts, but a `review` skipped by its own guard (the pipeline is on) posts what `site-finalize` + `reconcile` wrote — so a failed `select`, `site-finalize` or `reconcile` still posts. `review` skips on one scratch flag, not a context key: `runner.ts` seeds `scratch.reviewTriage.skipReview` (`reviewTriageSeed`, `src/engine/review-triage.ts`) whenever the pipeline is on, and the light harvest replaces the whole namespace, which drops the flag — so a `light` re-review runs `review` (and every analysis phase skips on the tier guard). A context-key guard would survive the harvest and a light review would post nothing; an absent flag runs `review`, the direction every failure here points. The agent survey fan-out, the adjudicator and its `dossier` / `jev-classify` phases were removed (docs/plans/pr-review-units-sites.md): on the Martian held-out 18, `sites` with cheap investigators beat the Haiku-investigated arm on recall and posted precision at ¼–½ of the cost.
+**The one analysis path.** The unit survey (`docs/plans/pr-review-units-sites.md`) is three phases ending in `hypotheses/<family>.jsonl`: `units` (bash: `lastlight-facts units` cuts the PR into deterministic units — a changed symbol, a file's module-scope regions, one `pr` unit for obligations no unit holds — renders each unit's complete model request into `units.json`, and writes the harness-built spec obligations to `spec-obligations.json` for it to place), `survey-units` (in-process, below) and `units-ingest` (bash: `lastlight-facts units-ingest` validates each reply and writes the hypothesis rows; an obligation whose unit never answered still gets a row saying so, then each family's `discharge` post-check is **reported, never failed on**). `survey-units` is an app effect (`pr-review:survey-units`) that runs on the harness, with no sandbox and no agent: **one bounded, non-agentic model call per unit** on `models.review-survey` (thinking level from `variants.review-survey`), up to `surveyUnitConcurrency` in flight (no backend clamp — they are HTTP requests, not sandboxes, so lower it only for provider rate limits; it floors at 1), all under one whole-phase deadline, `surveyUnitsTimeoutSeconds`. A unit not finished by the deadline is recorded `ok: false` (`phase deadline`) and the phase still succeeds — it succeeds on every path inside the phase, because a red phase here would post nothing and `units-ingest` already records every gap. Its calls write one virtual transcript and one `executions` row, and replies are cached in the BlobStore's `cache/unit-survey/<owner>/<repo>/` namespace (`$STATE_DIR/blobs/…` on the default local store), keyed on the resolved endpoint, thinking level, system text and request, so a re-review re-asks only the units whose request changed. Because the phase reads and writes the workspace from the harness, **config load refuses `review.analysis.enabled: true` on the `kubernetes` backend** (no host checkout), naming both keys. The `sites` engine (`docs/plans/pr-review-units-sites.md`) then turns the rows into the review. The hypothesis rows are only a VOLUME signal — where many independent units pointed is where an investigator looks — and five phases run: `site-plan` (bash: `lastlight-facts sites --plan` clusters the rows into sites — distinct-unit votes, window 20, span ≤ 60, test-file sites ranked after every other site so they fill only free slots — and writes `sites/plan.json`, one brief per site for the top `siteTop` — 5 by default, 1–8; with `models.review-site-pair` set, a second `site-00N-b` slot per site re-briefs it for the second model — and `sites/branches.json`, the manifest listing only those real slots), `site-review` (a dynamic `branches_from:` fan-out over that manifest, capped at 16, so a PR with two sites runs two investigators; one investigator per slot on `models.review-site`, or `models.review-site-pair` for the `-b` slots, each reading the PR's title, body and closed issues as `{{prIntent}}` — a claim to check, never a reason to close — each gated by `sites --check <site-id>`: 1–3 grounded findings each carrying an `importance` of `must-fix` / `worth-mentioning` / `nit`, or a probe-backed `none`; `on_branch_gate_failure` re-runs a failing branch once), `merge` (bash: `sites --merge` pools the findings as `F1…Fn` and proposes cross-site duplicate groups by line proximity), `select` (one agent call on `models.review-select`, a two-iteration `generic_loop` gated by `sites --check-select` — every pooled finding in exactly one item; it reads the PR's prior reviews, inline threads and comments as `{{priorDiscussion}}` — one GraphQL read, `src/engine/pr-discussion.ts` — and marks an item that repeats an already-raised point `alreadyRaised`, which `site-finalize` files `internal`) and `site-finalize` (bash: `sites --finalize` writes `findings.json`, severity from importance, a `nit` filed `internal`, every hypothesis row in `internal[]`; a missing or invalid selection falls back to one item per pooled finding). `reconcile` (`lastlight-facts findings --repair`) is the floor under `site-finalize`: every hypothesis `findings.json` does not account for is filed `internal`, and hypothesis-derived severities are stamped. Every step is `all_done`, so each runs on whatever the last one left, and `post-review` depends on `review` alone with **`none_failed`**: a failed `review` never posts, but a `review` skipped by its own guard (the pipeline is on) posts what `site-finalize` + `reconcile` wrote — so a failed `select`, `site-finalize` or `reconcile` still posts. `review` skips on one scratch flag, not a context key: `runner.ts` seeds `scratch.reviewTriage.skipReview` (`reviewTriageSeed`, `src/engine/review-triage.ts`) whenever the pipeline is on, and the light harvest replaces the whole namespace, which drops the flag — so a `light` re-review runs `review` (and every analysis phase skips on the tier guard). A context-key guard would survive the harvest and a light review would post nothing; an absent flag runs `review`, the direction every failure here points. The agent survey fan-out, the adjudicator and its `dossier` / `jev-classify` phases were removed (docs/plans/pr-review-units-sites.md): on the Martian held-out 18, `sites` with cheap investigators beat the Haiku-investigated arm on recall and posted precision at ¼–½ of the cost.
 
 **The probe phases are kept but NOT ATTACHED.** `prepare`, `probe-plan` and `falsify` each also skip on `falsifyAttached != true`, a key no code projects — nothing in the sites engine reads their output yet, so `probes` buys nothing until they are wired back in (docs/plans/pr-review-units-sites.md, stage 5). What follows describes them as they will run once attached.
 
 **`probes` is a second switch under the same block, and it is TRI-STATE** (`off` | `static` | `full`) — because it was conflating two decisions. One boolean gated `prepare` and `falsify` identically, so the only way to reach the executable oracle was to buy an install of the pull request author's dependencies into the workspace, and those are not the same purchase. `review-falsify.md` was already written for the zero-install world: it reads `.lastlight/pr-review/probes/env.json` as a fact, branches on `installed: false`, and records anything it cannot run as `unprobed` with a stated reason. Under **`static`** `prepare` still runs, with `--no-install`, so `env.json` exists and says `install: "skipped"` with `installed` still read off the filesystem; the phase costs a package-manager detection and one file write, which is why its budget is 60 s + 30 rather than the operator's install budget. The oracle's productive work there is a cost-ordered ladder in the prompt, every tier of which is zero-install: a differential `git` probe against `origin/<base>` and `HEAD`; an isolated pure function copied into `probes/<id>.mjs` and run under plain `node`; a binary that is already on disk; and a `lastlight-facts` re-query scoped to the claim — the tier that grounds a verdict in an artefact no earlier pass produced, which is where an oracle's value comes from. That ordering follows the measured literature rather than intuition: the large false-positive-elimination results come from pipelines that never compile the project at all (Tencent's industrial study, 94–98% eliminated by a scanner that "does not require code compilation", arXiv:2601.18844; LLM4PFA 72–96% at 3 of 45 true positives lost, arXiv:2506.10322, contrasting itself with IRIS precisely because IRIS needs a buildable repo). **A bare `true` coerces to `static`**, which is the one compatibility property of the change: no deployment or eval overlay gains an install by upgrading, and anything else — including the truthy strings — is `off`, the direction every switch in this block fails. **`full`** is what buys a review workspace with a `node_modules` in it. That one fact is what makes a `tsconfig` that `extends` a bare package specifier resolve — without it tsgo excludes the project, the case drops to tier 2 and the `contract` family emits nothing (measured over 50 real PRs: tier-1 cases 21 → 5) — and it is the only route to a coverage artifact, without which the `tests` family is *not measured* rather than clean — the absence that is why that family has no survey branch today. It also hands a later phase an installed tree to analyse. Two costs nothing meters: there is **no disk guard** anywhere — not in `prepare`, not in `prepareTree`, not in the workflow — and the warm-workspace refresh is deliberately `git clean -fdx -e node_modules`, so a `node_modules` PERSISTS across reviews by design. `full` is therefore a permanent per-target disk cost with nothing watching the volume. `falsifyTimeoutSeconds` (600) is the oracle's own whole-phase ceiling across every round, which it did not have while `probeRounds` was doing duty as a budget it cannot be: a round count bounds how many times a loop may go round, not what it may spend. `probeLifecycleScripts` is **off as a security default**: the install runs at a pull request head, so a `postinstall` there is code the PR author wrote executing on the operator's infrastructure, and nothing `probes` exists for needs it. `probeTypecheck` runs the repo's own `tsc --noEmit` for per-line diagnostics — *not* a CI re-run, since `checksState`/`ciSection` are already in the context. `probeCoverage` is the one step in the pipeline that runs a test suite, which is why it is its own switch and why it never guesses a command, only one the repo itself named. The last two keys are the **attention boundary** (WP6b), and they are the only ones that change what a human sees. `maxInlineComments` (10) is a budget, not a filter: everything past it is ranked by severity and rendered into the review body under *"Additional findings"* — still posted, still visible, never dropped. Ten comes from *"Does AI Code Review Lead to Code Changes?"* (22k+ real review comments), which found concise hunk-level actionable findings substantially likelier to cause a change; the wall that paper warns about is *twenty*, which is a muted bot rather than twice the signal of ten. It is a ceiling rather than a budget that bites — measured inline volume is 1–5 per PR, so it has never bound, and the overflow lands in the body either way, which is why moving it from 8 costs no recall. **The boundary no longer reads `confidence` at all.** Two keys once did — `thresholds`, a per-family bar of 0.30–0.60, and `internalFloor` (0.15) — and both were **removed in 2026-09**. `finding.confidence` measured AUROC **0.228 [0.171, 0.299]** over 516 findings from 20 preserved case-runs, labelled by the same MATCH judge a live run uses: a strong signal pointing the *wrong* way, because the model prices certainty about an observation and it is surest where nothing is wrong (withheld findings carried a higher median confidence, 0.99, than posted ones). The deletion cost no recall: across the preserved archive, of every gold finding not posted inline, 12 were demoted because the adjudicator itself wrote `body`, 6 were off-diff and 1 was withheld `adjudicated` — **zero** to `below-floor` or `below-threshold`. An overlay still pinning either key is accepted and ignored, with a warning naming them. The disposition of every finding is still written to `.lastlight/pr-review/disposition.json` — *"what did we know and not say?"* has to be answerable, or a withheld tier is a dark drop rather than an attention boundary. The boundary's one judgement rule left is **not a confidence rule at all**: a finding whose supporting hypotheses are **all clean discharges** is tiered `internal` — recorded, never posted. A clean discharge is a row the survey closed with `QUOTE` **and** a `failureScenario` present and explicitly `null`, i.e. *"I looked, I quote the line, and it is fine"*, so a finding built entirely out of them is an **anti-finding**: it cannot match a gold defect by construction, and wherever it is posted it is pure attention cost. No confidence bar could ever have reached it, because it is not an unconfident finding but a confident report of nothing — finding confidence is uniformly ≥ 0.7 (median 0.95–1.00), so the retired floor and family bars all passed it. Measured on one repeat: **30 posted findings became 13**, demoting 17 anti-findings that were all sitting in the review body at `confidence: 1.00`. Two sibling repeats were unchanged, because the adjudicator had already tiered those `internal` itself — which is precisely the run-to-run variance this rule removes *by construction* rather than by luck. **The strictness is load-bearing.** Requiring the key to be present *and* null, rather than merely absent, is what makes the rule a no-op under `obligationContract: minimal`, whose prescribed row shape has no such field; read loosely it would have demoted 28 findings across 4 of 16 minimal-era instances on the strength of a field nobody had asked for. `maxBodyComments` (`5`) is the body-side sibling of `maxInlineComments`, and it is the one budget that **does** filter: it caps the FINAL body list — applied after the inline overflow has landed there, so inline excess competes for body slots like everything else — ranked by the same severity rank, and the excess is tiered `internal` with the machine reason `body-budget` rather than rendered. `5` ships as a recall-preserving compromise, and the number it replaced is the reason it is not a measured optimum. `0` *was* measured rather than assumed: under the production Sonnet-adjudicator shape, no-overflow keeps 29/36 matched gold and lifts precision 0.263 → 0.492 / F1 0.362 → 0.479 on the Martian external set. But the same sweep showed that win is **adjudicator-shape-conditional** — under Haiku-everywhere the body tier carries most of the matched gold and cap 0 costs posted recall 0.42 → 0.12, while mid caps keep nearly all of it (skillspro cap 4: 0.300, cap 8: 0.380 against 0.420 unlimited; Martian cap 4: 0.548, cap 8: 0.581 against 0.581 unlimited, at slightly better precision). So the shipped value holds recall until the boundary is genuinely tuned. An explicit `null` restores the legacy unlimited funnel — a first-class value, not a fallback, and still what an eval overlay measuring a particular adjudicator shape should pin explicitly rather than inherit — and it is `null`, never a typo, that opens the funnel: garbage degrades to the shipped default. Because withholding must stay auditable, each entry in `disposition.json` carries a machine-readable reason — `adjudicated` (the document tiered it itself), `clean-discharge`, `prose-disposition` (no `tier` AND a disposition label in the finding's own prose — the adjudicator decided and wrote the decision where the boundary cannot read it; a conjunction because an absent tier alone means "no opinion" and a prose rule alone is what buried two confirmed defects in v2), or `body-budget` (past the body cap — nothing is deleted, the demotion is recorded). Both boundary budgets reach `post-review` on the **run context** (`specContext` projects `maxInlineComments` and `maxBodyComments` — `"null"` is the unlimited literal — whenever the pipeline is on; presence is tested on `maxInlineComments` for both), with `getRuntimeConfig()` only the fallback: the eval harness threads the arm's `review:` policy through the context and never populates the process-global config, so a boundary read only off the global silently applied the packaged defaults to every eval arm whatever the overlay pinned. Production is unchanged by construction — the context projects from the same runtime config the fallback reads. No env var. | **no** — operator-only; it is spend, with no more-conservative direction to clamp towards |
-| `fix.{maxAttempts,localIterations,escalateModelAfterAttempt,maxCostUsd,maxFlakyDeferrals,retryableClasses}` | `3` / `2` / `1` / `5.0` / `2` / `[reproducible, env-mismatch]` | Retry budgets shared by every PR_FIX_SHAPED workflow (`pr-fix`, `dependabot-ci-fix`). `maxAttempts` counts *across runs* for one PR; the cost ceiling is cumulative per PR and ships **on**. A diagnosis class outside `retryableClasses` escalates immediately rather than burning budget on a retry that can't help. `localIterations` and the gate budget reach the fix phase through a **templated phase budget**: `generic_loop.max_iterations: { from: fix.localIterations }` and `timeout_seconds: { from: gate.timeoutSeconds }` in both fix workflow YAMLs. The `from:` path resolves against the run's EFFECTIVE (already repo-clamped) blocks, and there is no literal fallback — an unresolved key fails the phase (issue #385). The until_bash budget moved to `gate.timeoutSeconds`; `fix.gateTimeoutSeconds` survives only as a deprecated overlay alias. See `06-workflow-engine.md` → "Templated phase budgets". | **yes**, clamped one-way (`escalateModelAfterAttempt` operator-only) |
+| `fix.{maxAttempts,localIterations,escalateModelAfterAttempt,maxCostUsd,maxFlakyDeferrals,retryableClasses}` | `3` / `2` / `1` / `5.0` / `2` / `[reproducible, env-mismatch]` | Retry budgets shared by every PR_FIX_SHAPED workflow (`pr-fix`, `dependabot-ci-fix`). `maxAttempts` counts *across runs* for one PR; the cost ceiling is cumulative per PR and ships **on**. A diagnosis class outside `retryableClasses` escalates immediately rather than burning budget on a retry that can't help. `localIterations` and the gate budget reach the fix loop through the run's options: each fix port's `configLayer` reads them off the run's EFFECTIVE (already repo-clamped) blocks at dispatch, as the loop's `maxIterations` and the push gate's `timeoutSeconds` (issue #385: config load fails on a missing key, so the value is always the configured one). The until_bash budget moved to `gate.timeoutSeconds`; `fix.gateTimeoutSeconds` survives only as a deprecated overlay alias. See `06-workflow-engine.md` → "Retries and timeouts". | **yes**, clamped one-way (`escalateModelAfterAttempt` operator-only) |
 | `dependencies.{autoMergeMaxImpact,requireSettledChecks,minSettledChecks,auditComment}` | `medium` / `true` / `1` / `true` | How far up the impact scale a **major** dependency bump may auto-merge. Impact, not semver magnitude, is the gate: a `@types/*` major is not a framework rewrite. Enforced in two different ways — `requireSettledChecks` / `minSettledChecks` are code (`mayMerge`, decided before the run and handed to the prompt as a verdict), `autoMergeMaxImpact` is prompt-level (the tier is the agent's self-report; nothing parses it or compares it to the ceiling). See "Where `dependencies` is enforced" above. | **yes**, clamped one-way (`minSettledChecks` operator-only) |
 | `otel.*` | see Telemetry | Env-overridable per key; `collectorHosts` is *unioned* with env, not replaced. | no |
 | `cron.webhooksEnabledCondition` | `true` | Present in `default.yaml` but **inert** — `normalizeFileConfig` never reads a `cron:` block. The real condition is declared per cron YAML (`condition.unless: webhooksEnabled`) and applied by `getJobs`, with `webhooksEnabled` derived in `src/server.ts` as `webhookSecret && githubApp`. | no |
@@ -1479,7 +1483,7 @@ input** (`crons`, `repoConfig.allowKeys`, `repoConfig.allowedModels`, and the
 `fix` / `dependencies` / `review` policy blocks) degrade a malformed value to the
 documented default rather than throwing, because the same shapes are also read
 out of an untrusted repo layer and the two paths must not disagree.
-`managedRepos` and `routes`, by contrast, throw on a malformed value — they're
+`managedRepos`, by contrast, throws on a malformed value — it is
 operator-only.
 
 Two spots inside the policy blocks where "lenient" has a specific reading:
@@ -1508,9 +1512,8 @@ the agent's own gate commands now share the one `gate.timeoutSeconds` budget.
 
 Every workload timeout lives in `config/default.yaml` — `sandbox.*TimeoutSeconds`,
 `gate.*`, `review.triage.timeoutSeconds`, the review-analysis budgets — and
-nothing in code or workflow YAML supplies a numeric fallback. A missing or
-invalid key **fails config load** (or workflow load, for a `{ from: … }` whose
-path resolves to nothing) with an error naming it, so every effective value is
+nothing in code or in a workflow definition supplies a numeric fallback. A
+missing or invalid key **fails config load** with an error naming it, so every effective value is
 visible in the resolved config. Load also validates
 `gate.timeoutSeconds <= gate.maxTimeoutSeconds < gate.phaseTimeoutSeconds`: a
 phase that runs a gate must outlive one full gate run plus install, typecheck and
@@ -1527,28 +1530,32 @@ provenance bundle `loadConfig` builds for `GET /admin/api/config`.
 
 ## Secrets layout
 
-The GitHub App PEM is the only secret with a non-env home. Layout
-inside the harness process:
+The GitHub App PEM is the only secret with a non-env home:
 
 ```
-secrets/app.pem                     ← original (mode 600)
-$STATE_DIR/secrets/app.pem          ← copy populated by deploy/entrypoint.sh
-                                      so sandboxes on the shared volume can
-                                      reach it, but only when allowed
+instance/secrets/app.pem   ← original, on the read-only overlay mount
+/app/app.pem               ← copy in the container layer (mode 600, owner lastlight),
+                              made by deploy/entrypoint.sh because the original is
+                              owned by whatever host UID created it
 ```
 
 The PEM is read by the harness itself to mint installation tokens
-(`src/engine/github/git-auth.ts`). Sandboxes receive the **minted token**
-(`GIT_TOKEN` env), not the PEM. The PEM only reaches a sandbox when the
-access profile sets `allowMcpAppAuth: true` (currently only the
-`repo-write` profile for the build cycle), and even then via the shared
-secrets volume — never inlined in env or sandbox args.
+(`src/engine/github/git-auth.ts`). Sandboxes receive only the **minted,
+profile-scoped token** (`GITHUB_TOKEN` / `GIT_TOKEN`), never the PEM, the App
+id or the installation id, on any backend — an agent holding those could mint
+itself a token wider than its profile. Nothing secret is kept under
+`$STATE_DIR`; older images copied the PEM to `$STATE_DIR/secrets/app.pem`, and
+the entrypoint now deletes that copy on boot. If `GITHUB_APP_PRIVATE_KEY_PATH`
+still points at it, the entrypoint first repoints the path (for the harness it
+`exec`s; the host's `.env` is untouched) at the key in `/app` that is
+byte-identical to the copy, and records that key's file name in
+`$STATE_DIR/.app-key-name` so later boots find the same key once the copy is
+gone (failing that, it uses the only key in `/app`). Only when no key matches is
+the copy left in place, with a warning. A docker
+sandbox mounts only its own workspace out of the data volume (see
+`09-sandbox.md`).
 
-Low-trust sandboxes are simply never *given* the App env at all: the executor
-builds a per-run credential map and only writes `GITHUB_APP_ID` /
-`GITHUB_APP_INSTALLATION_ID` (the one **resolved for the run's owner**) /
-`GITHUB_APP_PRIVATE_KEY_PATH` into it when the profile sets `allowMcpAppAuth`. An absent key means "no credential", so nothing
-has to be blanked out — and the map is never spliced into the harness's shared
+The per-run credential map is never spliced into the harness's shared
 `process.env` (issue #215; see `09-sandbox.md`).
 
 ## STATE_DIR tree
@@ -1561,8 +1568,6 @@ $STATE_DIR/
 ├── lastlight.db           SQLite state DB (absent on the Postgres runtime) — see §10
 ├── logs/                  structured harness logs
 ├── sandboxes/             cloned repos, one dir per taskId
-├── secrets/
-│   └── app.pem            mode-600 copy of the GitHub App PEM
 ├── agent-sessions/        JSONL envelopes, one file per agent session.
 │                          Dashboard reads from here.
 ├── build-assets/          server-mode build handoff docs (when
@@ -1680,7 +1685,7 @@ The per-repository layer is split across three files, by purity:
 |---|---|
 | `packages/shared/src/repo-config-schema.ts` | The **pure** half — bounds (`RepoConfigPolicy`, `DEFAULT_REPO_CONFIG_ALLOW_KEYS`, the size/file caps), path classification (`repoLayerPathKind`, `isRepoWorkflowPath`), the file-level guard (`sanitizeRepoFiles`), the config-level guard (`parseRepoConfigYaml`, `sanitizeRepoConfigLayer`), the merge (`mergeLayer`, `resolveRepoConfig`), and the warning vocabulary. In the leaf package because the CLI validates `.lastlight/` offline and may never gain an edge to core. |
 | `apps/server/src/config/repo-config.ts` | The **impure** half — `fetchRepoLayer` / `refreshRepoLayer` / `invalidateRepoLayer` / `getCachedRepoLayer`, the TTL + sidecar cache, the atomic unpack, `repoConfigPolicy()`, `repoConfigBaseFromRuntime()`. Re-exports the pure half wholesale, so it is the single import surface for core. |
-| `apps/server/src/workflows/simple.ts` | The **per-run** projection — `resolveRepoRunConfig` (called from the dispatch choke point), `RunRepoConfig`, `repoConfigRunRecord` (persist) / `restoreRepoRunConfig` (resume), `soleRepoInContext`. |
+| `apps/server/src/workflows/repo-run-config.ts` | The **per-run** projection — `resolveRepoRunConfig` (called from the dispatch choke point), `RunRepoConfig`, `repoConfigRunRecord` (persist) / `restoreRepoRunConfig` (resume), `soleRepoInContext`. |
 
 Cron participation lives beside the scheduler instead
 (`apps/server/src/cron/repo-crons.ts`: `resolveCronRepos`, `repoCronPrefs`,

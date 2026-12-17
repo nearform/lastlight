@@ -123,7 +123,7 @@ export abstract class MessagingConnector extends EventEmitter implements Connect
 
     // NOTE: conversation persistence (user + assistant rows in
     // messaging_messages, plus touchSession) is owned solely by the chat
-    // engine (src/engine/chat-runner.ts), which is the only path common to
+    // engine (src/engine/chat/chat-runner.ts), which is the only path common to
     // every chat surface — Slack here and the CLI /api/chat route, which
     // never touches this connector. Recording here as well double-wrote
     // every turn (a clean copy AND chat-runner's untrusted-wrapped copy)

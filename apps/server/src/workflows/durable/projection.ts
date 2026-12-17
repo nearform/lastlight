@@ -1,10 +1,10 @@
 /**
  * The `executions` projection for durable runs (#435).
  *
- * Under the YAML engine the `executions` table is both the dedup ledger and
- * the data the dashboard, the CLI, the stats rollups and evals read. Under the
- * durable engine the step history is the dedup authority, so `executions` is a
- * PROJECTION of it: one row per agent turn or command a step really ran.
+ * The `executions` table is the data the dashboard, the CLI, the stats
+ * rollups and evals read. The engine's step history is the dedup authority,
+ * so `executions` is a PROJECTION of it: one row per agent turn or command a
+ * step really ran.
  *
  * It wraps the agent port (and each sandbox session's handle) rather than the
  * step port: the port is called only inside a step body, so a replayed step
@@ -68,7 +68,7 @@ const commandText = (spec: CommandSpec): string => {
   return `sh ${spec.path}${names.length ? ` (env: ${names.join(", ")})` : ""}`;
 };
 
-/** The YAML check row's recorded output cap (`phase-executor.ts` `MAX_UNTIL_OUTPUT_BYTES`). */
+/** A check row's recorded output cap (the deleted YAML runner's `MAX_UNTIL_OUTPUT_BYTES`, kept). */
 const MAX_CHECK_OUTPUT = 8 * 1024;
 
 type Call = (onSessionId: (id: string, transcriptPath?: string) => void) => Promise<ExecutionResult>;
@@ -163,8 +163,8 @@ export function executionsProjection(o: ProjectionOptions) {
     deferPhase = false,
     check?: { command: string; threw?: boolean },
   ): Promise<void> => {
-    // Cost accounting (decision 22): the per-step metric the YAML engine emits
-    // per phase. The run's total is the SUM over its executions rows.
+    // Cost accounting (decision 22): the per-step `phase` metric. The run's
+    // total is the SUM over its executions rows.
     recordExecutionMetrics("phase", {
       "workflow.name": o.workflowName,
       "phase.name": step,

@@ -4,9 +4,8 @@
  * `../state`, `../notify`, `../admin`, `../config`, GitHub, or a database
  * driver).
  *
- * The app's existing concrete types already satisfy these structurally, so
- * introducing each port is a type-only change: the default adapters (built in
- * `src/workflows/runner.ts`) are thin delegations to the real functions.
+ * The app's existing concrete types already satisfy these structurally (core's
+ * durable services are thin delegations to the real functions).
  */
 
 import type {
@@ -17,9 +16,6 @@ import type {
   SkillsStatus,
   CommandSpec,
 } from "../core/types.js";
-import type { PhaseDefinition } from "../core/schema.js";
-import type { DagNode } from "../core/dag.js";
-import type { TemplateContext } from "../core/templates.js";
 import type { ParsedVerdict } from "../core/verdict.js";
 
 // ── Progress / notification vocabulary (was in src/notify/types.ts) ──────────
@@ -79,30 +75,6 @@ export interface PhaseResult {
    * fan-out's branches exist only in its run-time manifest.
    */
   modelTemplate?: string;
-}
-
-export interface WorkflowResult {
-  success: boolean;
-  phases: PhaseResult[];
-  prNumber?: number;
-  paused?: boolean;
-  queued?: boolean;
-}
-
-/** The delta a single `execute(node, outputs)` returns to the scheduler. */
-export interface PhaseOutcome {
-  results: PhaseResult[];
-  status: "succeeded" | "failed" | "skipped";
-  /** Approval / reply gate hit — scheduler returns `{ success: true, paused: true }`. */
-  paused?: boolean;
-  /**
-   * Dedup running-skip — another instance is mid-flight on this exact phase.
-   * Scheduler stops the whole run immediately with `success: false` and does
-   * NOT cascade skips (it isn't a phase failure).
-   */
-  aborted?: boolean;
-  /** Output map additions to merge into the scheduler's accumulated outputs. */
-  outputVars?: Record<string, unknown>;
 }
 
 // ── AgentPort — the agent/sandbox seam ───────────────────────────────────────
@@ -244,11 +216,12 @@ export interface RunStore {
   getRun(id: string): Promise<WorkflowRunView | null>;
   appendPhase(id: string, phase: string, entry: PhaseHistoryEntry): Promise<void>;
   /**
-   * Flip the run terminal. A no-op on a `cancelled` run (a cancel is final —
-   * the scheduler's cancel check depends on it surviving the killed phase's
-   * failure) and for `succeeded` on a `paused` one.
+   * Flip the run terminal; returns whether it flipped. A no-op on a run that
+   * already finished (`succeeded` / `failed` / `cancelled`: a finish happens
+   * once, so two callers seeing one run end post its closing messages once)
+   * and for `succeeded` on a `paused` one.
    */
-  finishRun(id: string, status: "succeeded" | "failed" | "cancelled", opts?: FinishOpts): Promise<void>;
+  finishRun(id: string, status: "succeeded" | "failed" | "cancelled", opts?: FinishOpts): Promise<boolean>;
   mergeScratch(id: string, patch: Record<string, unknown>): Promise<void>;
   pauseForApproval(runId: string, approval: NewApproval, marker: PhaseMarker, scratchPatch?: Record<string, unknown>): Promise<void>;
 }
@@ -297,30 +270,6 @@ export interface AssetLoader {
   loadScript?(logicalName: string): string;
 }
 
-// ── LivenessPort — container liveness (tiny) ─────────────────────────────────
-
-export interface LivenessPort {
-  isPhaseContainerAlive(taskId: string): Promise<boolean>;
-}
-
-// ── ObservabilityPort — telemetry (spans + metrics) ──────────────────────────
-//
-// The engine's dedup ledger is instrumented; the app owns the OTEL SDK, so the
-// engine takes an injected observability seam instead of importing
-// `../telemetry`. The default adapter wraps the real helpers; the test/no-op
-// impl runs `fn` directly and drops metrics.
-
-export interface EngineSpan {
-  addEvent(name: string, attrs?: Record<string, unknown>): void;
-  setAttributes(attrs: Record<string, unknown>): void;
-}
-
-export interface ObservabilityPort {
-  withSpan<T>(name: string, attrs: Record<string, unknown>, fn: (span?: EngineSpan) => Promise<T> | T): Promise<T>;
-  recordExecutionMetrics(surface: string, attrs: Record<string, unknown>): void;
-  recordError(surface: string, error: unknown, attrs: Record<string, unknown>): void;
-}
-
 // ── LoggerPort — structured JSON logging ──────────────────────────────────────
 //
 // The engine's structured logging seam. The app owns the pino logger, so the
@@ -347,58 +296,6 @@ export const noopLogger: LoggerPort = {
   },
 };
 
-// ── PhaseReporter — progress / notification surface ──────────────────────────
-
-export interface ReportStepOpts {
-  label?: string;
-  insertBefore?: string;
-  insert?: boolean;
-  alsoNote?: boolean;
-}
-
-/** Progress / notification surface — the reporting collaborator. */
-export interface PhaseReporter {
-  onStart(phase: string): Promise<void>;
-  onEnd(phase: string, result: PhaseResult): Promise<void>;
-  /** Transition a checklist step (and optionally render a YAML message detail). */
-  step(
-    key: string,
-    status: StepStatus,
-    template?: string,
-    extraCtx?: Partial<TemplateContext>,
-    opts?: ReportStepOpts,
-  ): Promise<void>;
-  /** Render a YAML message template and post it as a standalone note. */
-  message(template: string | undefined, extraCtx?: Partial<TemplateContext>): Promise<void>;
-  /**
-   * Render a YAML message template and post it as an *interactive approval
-   * prompt* (Approve/Reject buttons on rich surfaces, plain text elsewhere).
-   */
-  approvalNote(
-    template: string | undefined,
-    extraCtx: Partial<TemplateContext>,
-    meta: { workflowRunId: string },
-  ): Promise<void>;
-  /** Post a pre-rendered standalone message. */
-  postNote(text: string): Promise<void>;
-  /** Persist a phase-history entry on the workflow run. */
-  persistPhase(phase: string, summary?: string): Promise<void>;
-  /** Mark the workflow run failed. */
-  failWorkflow(errorMsg?: string): Promise<void>;
-  /** Set (or clear) the trailing footer of the single status surface. */
-  footer(markdown: string): Promise<void>;
-  /** Post the run's completion message (terminal-ping surfaces only). */
-  noteTerminal(markdown: string): Promise<void>;
-}
-
-/** Model / variant / prompt / gate resolution — the resolution collaborator. */
-export interface PhaseResolver {
-  modelFor(taskType: string): string | undefined;
-  variantFor(taskType: string): string | undefined;
-  renderPrompt(promptPath: string, extraCtx?: Partial<TemplateContext>): string;
-  gateEnabled(gateName: string | undefined): boolean;
-}
-
 /**
  * Reads the reviewer's authoritative verdict from its on-disk artifact
  * (`reviewer-verdict.md`, in the server-mode build-asset store or the committed
@@ -409,39 +306,4 @@ export interface PhaseResolver {
  */
 export interface VerdictArtifactReader {
   read(input: { config: ExecutorConfig; repo: string; issueDir: string; taskId: string }): ParsedVerdict | undefined;
-}
-
-// ── PhaseTypeHandler — the domain escape hatch ───────────────────────────────
-//
-// `post-review` is the one body genuinely coupled to GitHub. Core owns the
-// phase-type switch for the generic kinds and delegates unknown types to
-// app-registered handlers.
-
-export interface PhaseTypeHandler {
-  execute(
-    phase: PhaseDefinition,
-    node: DagNode,
-    outputs: Readonly<Record<string, unknown>>,
-  ): Promise<PhaseOutcome>;
-}
-
-// ── EngineDeps — the injected bundle a phase run needs ───────────────────────
-
-export interface EnginePorts {
-  agent: AgentPort;
-  assets: AssetLoader;
-  liveness: LivenessPort;
-  observability: ObservabilityPort;
-  logger?: LoggerPort;
-  /** Reviewer verdict-artifact fallback reader (see {@link VerdictArtifactReader}). */
-  verdictReader?: VerdictArtifactReader;
-  /** App-registered handlers for non-generic phase types (e.g. post-review). */
-  handlers?: Map<string, PhaseTypeHandler>;
-  /**
-   * Extra template context for one phase's prompt, given the model that phase
-   * will run on (its resolved model, else the run's default). Lets the app
-   * tell a prompt facts that depend on the runtime the model selects — e.g.
-   * who publishes the phase's handoff notes. Absent → no extra context.
-   */
-  promptContextFor?: (model: string | undefined) => Partial<TemplateContext>;
 }

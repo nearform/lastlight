@@ -108,6 +108,10 @@ for (const twin of twins("github-build-reject", build)) {
         (runs) => runs.find((r) => r.workflowName === "build" && r.status === "paused"),
         { label: "build to park at post_architect", timeoutMs: 180_000 },
       );
+      // The gate's note (beside the checklist) is posted AFTER the row parks, so
+      // reject only once it is on the issue: otherwise the 👀 reaction to the
+      // reject comment can land before it and reorder the recorded history.
+      await until("the gate note beside the checklist", () => h.github.commentsOn(ISSUE.number).length >= 2, 120_000);
 
       await h.deliverWebhook("issue_comment", issueComment(ref, ISSUE, { body: `${MENTION} reject the plan is too broad` }));
       const done = await h.waitForRun(
@@ -123,6 +127,9 @@ for (const twin of twins("github-build-reject", build)) {
       await until("the rejection reply on the issue", () =>
         h.github.commentsOn(ISSUE.number).includes("Rejected by maintainer. `build` stopped. Reason: the plan is too broad"),
       );
+      // The stage move off `agent-building` is the run's terminal observer, which
+      // can land after the reply: record the history once it has (add, then remove).
+      await until("the stage label to leave agent-building", () => !h.github.labelsOn(ISSUE.number).includes("agent-building"));
       const history = await h.recordHistory();
       expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "rejected" }]);
     }, 600_000);
@@ -179,6 +186,9 @@ for (const twin of twins("github-build-reject-dashboard", build)) {
       await until("the architect step failed on the checklist", () =>
         h.github.commentsOn(ISSUE.number).some((c) => c.includes("**Architect**") && !c.includes("⏸️ **Architect**") && c.includes("❌ **Architect**")),
       );
+      // The stage move off `agent-building` is the run's terminal observer, which
+      // can land after the reply: record the history once it has (add, then remove).
+      await until("the stage label to leave agent-building", () => !h.github.labelsOn(ISSUE.number).includes("agent-building"));
       const history = await h.recordHistory();
       expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "rejected" }]);
     }, 600_000);

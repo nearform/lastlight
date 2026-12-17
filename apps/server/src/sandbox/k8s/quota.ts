@@ -4,12 +4,18 @@ import { ApiException } from "@kubernetes/client-node";
  * Thrown by the pod-create path when the namespace `ResourceQuota` rejects the
  * Pod (`403 ... exceeded quota ...`). Distinct from every other create failure
  * so the orchestrator can stamp a `stopReason: "error_quota"` and the workflow
- * layer can treat it as BACKPRESSURE (requeue + retry) instead of a hard fail.
+ * layer can treat it as BACKPRESSURE (park for capacity + retry) instead of a hard fail.
  * The cluster's quota is the concurrency authority (see the Concurrency section
  * of `spec/09-sandbox.md`).
  */
 export class QuotaExceededError extends Error {
   override readonly name = "QuotaExceededError";
+  /**
+   * The durable kernel recognises a quota rejection THROWN out of a step's
+   * sandbox (a `sandboxSession`'s lazy provision) by this field, since it
+   * knows no backend: the step parks for capacity instead of failing.
+   */
+  readonly stopReason = "error_quota";
   constructor(message: string) {
     super(message);
   }

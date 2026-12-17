@@ -10,8 +10,8 @@
  *
  * So this composes the prompt the same way `assembleClassifier()` composes the
  * classifier prompt: a forkable base template (`workflows/prompts/chat-system.md`)
- * plus one entry per workflow that declares a `chat:` block, cached on the
- * loader's asset version.
+ * plus one entry per registered workflow that declares a `chat` block, cached
+ * on the workflow catalog's version.
  *
  * Two things it must respect that the classifier doesn't:
  *
@@ -20,19 +20,20 @@
  *      classifier can tag a message with this intent", which is not the same as
  *      "a human should be told to type this". See the `chat:` schema doc for the
  *      three workflows where those diverge.
- *   2. **The runtime kill switch.** `listAgentWorkflows()` filters the static
+ *   2. **The runtime kill switch.** `listWorkflows()` filters the static
  *      `disabled.workflows` config but knows nothing about the `workflow_overrides`
- *      table an admin toggles from the dashboard (enforced in `simple.ts` at
- *      dispatch). A workflow disabled there would still be advertised, and typing
+ *      table an admin toggles from the dashboard (enforced by `dispatchWorkflow`
+ *      in `src/server.ts`). A workflow disabled there would still be advertised, and typing
  *      its trigger would silently no-op. That check is a per-call predicate, not
- *      part of the cached state, because it changes without an asset-version bump.
+ *      part of the cached state, because it changes without a catalog-version bump.
  *
  * Which is also why the composed suffix is re-derived per chat turn rather than
  * concatenated once at boot — see `ChatRunnerConfig.systemPrompt`.
  */
 
-import { getAssetVersion, listAgentWorkflows, loadPromptTemplate } from "../../workflows/loader.js";
-import { RESERVED_CONTROL_INTENTS } from "../../workflows/schema.js";
+import { loadPromptTemplate } from "../../workflows/loader.js";
+import { catalogVersion, listWorkflows } from "../../workflows/catalog.js";
+import { RESERVED_CONTROL_INTENTS } from "lastlight-workflow-engine";
 import { intentOrderIndex } from "../screen/classifier.js";
 
 const BASE_PROMPT_PATH = "prompts/chat-system.md";
@@ -57,8 +58,8 @@ interface ChatEntry {
 }
 
 interface ChatPromptState {
-  /** Loader asset version this was assembled at, for cheap staleness checks. */
-  version: number;
+  /** Catalog version (assets + registered workflows) this was assembled at, for cheap staleness checks. */
+  version: string;
   base: string;
   noGithub: string;
   entries: ChatEntry[];
@@ -72,7 +73,7 @@ export function resetChatPromptCache(): void {
 }
 
 function assemble(): ChatPromptState {
-  const entries = listAgentWorkflows()
+  const entries = listWorkflows()
     .filter((w) => w.chat)
     .sort(
       (a, b) =>
@@ -82,7 +83,7 @@ function assemble(): ChatPromptState {
     .map((w) => ({ workflow: w.name, ...w.chat! }));
 
   return {
-    version: getAssetVersion(),
+    version: catalogVersion(),
     base: loadPromptTemplate(BASE_PROMPT_PATH),
     noGithub: loadPromptTemplate(NO_GITHUB_PROMPT_PATH),
     entries,
@@ -90,7 +91,7 @@ function assemble(): ChatPromptState {
 }
 
 function state(): ChatPromptState {
-  if (!cachedState || cachedState.version !== getAssetVersion()) {
+  if (!cachedState || cachedState.version !== catalogVersion()) {
     cachedState = assemble();
   }
   return cachedState;

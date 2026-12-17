@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -41,7 +42,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		handles environment files, secrets, Docker Compose, and optional Caddy TLS:
 	</p>
 
-	<pre><code>npx lastlight setup</code></pre>
+	<CodeBlock lang="bash" code={`npx lastlight setup`} />
 
 	<p>
 		It walks you through entering your GitHub App credentials, domain, the
@@ -65,9 +66,9 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 
 	<h3>1. Fork and clone</h3>
 
-	<pre><code>git clone https://github.com/YOUR-USER/lastlight.git
+	<CodeBlock lang="bash" code={`git clone https://github.com/YOUR-USER/lastlight.git
 cd lastlight
-git remote add upstream https://github.com/nearform/lastlight.git</code></pre>
+git remote add upstream https://github.com/nearform/lastlight.git`} />
 
 	<p>
 		Forking is recommended so you can tweak workflows, prompts, and agent context to
@@ -85,13 +86,13 @@ git remote add upstream https://github.com/nearform/lastlight.git</code></pre>
 		config repo.
 	</p>
 
-	<pre><code>mkdir -p instance/secrets
+	<CodeBlock lang="bash" code={`mkdir -p instance/secrets
 cp deploy/.env.production.example instance/secrets/.env
 cp /path/to/your-app.private-key.pem instance/secrets/app.pem
 chmod 600 instance/secrets/.env instance/secrets/app.pem
 
 # instance/config.yaml — at minimum the repos the bot manages:
-printf 'managedRepos:\n  - your-org/repo-one\n' &gt; instance/config.yaml</code></pre>
+printf 'managedRepos:\\n  - your-org/repo-one\\n' > instance/config.yaml`} />
 
 	<p>Edit <code>instance/secrets/.env</code> and fill in at minimum:</p>
 
@@ -134,7 +135,7 @@ printf 'managedRepos:\n  - your-org/repo-one\n' &gt; instance/config.yaml</code>
 
 	<h3>3. Build and start</h3>
 
-	<pre><code># Point Caddy at your domain (in instance/secrets/.env)
+	<CodeBlock lang="bash" code={`# Point Caddy at your domain (in instance/secrets/.env)
 echo "DOMAIN=lastlight.example.com" >> instance/secrets/.env
 
 # Build and start both containers
@@ -142,7 +143,7 @@ docker compose build agent
 docker compose up -d
 
 # Tail the logs
-docker compose logs -f agent</code></pre>
+docker compose logs -f agent`} />
 
 	<p>
 		Caddy reads <code>DOMAIN</code> from the environment and provisions a Let's
@@ -151,11 +152,11 @@ docker compose logs -f agent</code></pre>
 
 	<h3>4. Verify it's running</h3>
 
-	<pre><code>curl https://lastlight.example.com/health
-# &#123; "status": "ok" &#125;
+	<CodeBlock lang="bash" code={`curl https://lastlight.example.com/health
+# { "status": "ok" }
 
 # Invalid webhook signature — returns 401, confirms the listener works
-curl -X POST https://lastlight.example.com/webhooks/github -d '&#123;&#125;'</code></pre>
+curl -X POST https://lastlight.example.com/webhooks/github -d '{}'`} />
 
 	<p>
 		Open <code>https://lastlight.example.com/admin</code> in a browser and check the
@@ -189,14 +190,12 @@ curl -X POST https://lastlight.example.com/webhooks/github -d '&#123;&#125;'</co
 		<li><code>lastlight.db</code> — the SQLite state database: executions, workflow runs, approvals, cron history, users, messaging sessions, feedback signals. <em>Absent when you run on Postgres</em> — the same tables live on your server instead (next section).</li>
 		<li><code>agent-sessions/projects/</code> — JSONL session files (Claude-SDK-style envelope written by <code>event-shim.ts</code> — the full audit trail for every run, read by the dashboard). Override the location with <code>LASTLIGHT_SESSIONS_DIR</code>.</li>
 		<li><code>sandboxes/</code> — cloned repos, one per task (gondolin or docker).</li>
-		<li><code>sandbox-data/</code> — shared volume mounted into docker-mode sandboxes.</li>
 		<li><code>logs/</code> — structured harness logs.</li>
-		<li><code>secrets/app.pem</code> — mode-600 copy of the GitHub App key, used by sandbox containers via the shared volume.</li>
 	</ul>
 
-	<p>Back this volume up if you care about the audit trail.</p>
+	<p>A docker sandbox mounts only its own directory under <code>sandboxes/</code>, never the rest of this volume. Back the volume up if you care about the audit trail.</p>
 
-	<h3>Using Postgres instead of SQLite</h3>
+	<h3 id="using-postgres-instead-of-sqlite">Using Postgres instead of SQLite</h3>
 
 	<p>
 		<strong>Both are supported production stores</strong>, and the choice is one
@@ -246,11 +245,11 @@ curl -X POST https://lastlight.example.com/webhooks/github -d '&#123;&#125;'</co
 		host's process list:
 	</p>
 
-	<pre><code># 1. DATABASE_URL=postgres://… is now in instance/secrets/.env
+	<CodeBlock lang="bash" code={`# 1. DATABASE_URL=postgres://… is now in instance/secrets/.env
 lastlight server db check              # can the agent reach it? (full probe, from inside the image)
 lastlight server db migrate --dry-run  # per-table row counts, writes nothing
 lastlight server db migrate            # copy, then verify the counts
-lastlight server start agent           # recreate, so the new env_file value is picked up</code></pre>
+lastlight server start agent           # recreate, so the new env_file value is picked up`} />
 
 	<p>
 		The migration stops the agent first (it asks), copies every table in
@@ -281,10 +280,10 @@ lastlight server start agent           # recreate, so the new env_file value is 
 
 	<p>Updating <strong>lastlight itself</strong> (source, built-in assets) is a rebuild:</p>
 
-	<pre><code>git fetch upstream
+	<CodeBlock lang="bash" code={`git fetch upstream
 git merge upstream/main
 docker compose build agent
-docker compose up -d agent</code></pre>
+docker compose up -d agent`} />
 
 	<p>
 		Or let the CLI do it. With <code>lastlight</code> installed on the host,
@@ -304,8 +303,8 @@ docker compose up -d agent</code></pre>
 		unset — or <code>main</code>/<code>latest</code> — tracks <code>main</code>:
 	</p>
 
-	<pre><code>deploy:
-  version: v0.10.6</code></pre>
+	<CodeBlock lang="yaml" code={`deploy:
+  version: v0.10.6`} />
 
 	<p>
 		<code>lastlight server update</code> (and <code>server setup</code>) then
@@ -324,8 +323,8 @@ docker compose up -d agent</code></pre>
 		repos, config, agent-context) is just a restart, no rebuild:
 	</p>
 
-	<pre><code># edit instance/config.yaml (or git pull in instance/), then:
-docker compose restart agent</code></pre>
+	<CodeBlock lang="bash" code={`# edit instance/config.yaml (or git pull in instance/), then:
+docker compose restart agent`} />
 
 	<p>
 		Sessions and the database survive rebuilds because they live in the volume, not

@@ -1,5 +1,6 @@
 import type { InstanceResult, RunMeta } from "../types";
 import { modelLabel } from "../lib/format";
+import { workflowStampRows } from "../lib/workflowStamps";
 
 /**
  * What produced this run — model, overlay, core, sandbox, git SHA, toolchain.
@@ -13,6 +14,11 @@ import { modelLabel } from "../lib/format";
  * The toolchain falls back to the per-case evidence packet
  * (`review.pipeline.toolchain`) when the run-level stamp is absent — a run that
  * recorded its analyser versions per case has still recorded them.
+ *
+ * `workflow` is the code each case ran (`InstanceResult.workflowStamp`):
+ * `name@version #hash8`, an overlay workflow (a fork or an added one) marked,
+ * and the arms named when they ran different code — two arms over different
+ * edits of one fork read as two entries here even under one version.
  */
 export function MetaStrip({
   meta,
@@ -52,7 +58,8 @@ export function MetaStrip({
     ],
   ];
   const shown = items.filter(([, v]) => !!v);
-  if (!shown.length && !toolchain) return null;
+  const workflows = workflowStampRows(results, (m) => modelLabel(labels, m));
+  if (!shown.length && !toolchain && !workflows.length) return null;
 
   return (
     <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-xl border border-base-300 bg-base-200 px-4 py-2.5 font-mono text-2xs">
@@ -62,6 +69,19 @@ export function MetaStrip({
           <span className="text-base-content/80">{v}</span>
         </span>
       ))}
+      {workflows.length > 0 && (
+        <span className="whitespace-nowrap">
+          <span className="text-base-content/40">workflow</span>{" "}
+          {workflows.map((w, i) => (
+            <span key={w.text + w.arms.join()} title={w.title} className="text-base-content/80">
+              {i > 0 && ", "}
+              {w.text}
+              {w.origin === "overlay" && <span className="ml-1 badge badge-xs badge-outline">overlay</span>}
+              {w.arms.length > 0 && <span className="text-base-content/50"> ({w.arms.join(", ")})</span>}
+            </span>
+          ))}
+        </span>
+      )}
       {toolchain && Object.keys(toolchain).length > 0 && (
         <span
           className="whitespace-nowrap"

@@ -14,6 +14,8 @@ describe("graphStepName", () => {
     ["admit:triage:usage-limit:1:park", "triage"],
     ["admit:triage:usage-limit:2:check", "triage"],
     ["admit:triage:usage-limit:2", "triage"],
+    ["admit:triage:quota:3:park", "triage"],
+    ["admit:triage:quota:3", "triage"],
     ["triage:resume:1", "triage"],
     ["notify:done", "notify:done"],
   ])("%s → %s", (recorded, node) => {
