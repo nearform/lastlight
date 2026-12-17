@@ -53,6 +53,17 @@ describe(`the ${JIRA_POST_EFFECT} effect`, () => {
     expect(addComment).toHaveBeenCalledTimes(1);
   });
 
+  it("answers ok when the comment was posted but recording it on the run failed: the spec is on the ticket", async () => {
+    const addComment = vi.fn(async () => "10200");
+    const { db, call } = await setup({ addComment });
+    vi.spyOn(db.runs, "mergeScratch").mockRejectedValueOnce(new Error("database is locked"));
+    expect(await call("publish:post-spec", "# Spec")).toEqual({
+      ok: true,
+      commentId: "10200",
+      url: "https://acme.atlassian.net/browse/KAN-7?focusedCommentId=10200",
+    });
+  });
+
   it("answers a failure rather than throwing: Jira refusing, no client, or nothing to post", async () => {
     const refused = await setup({ addComment: vi.fn(async () => { throw new Error("Jira 500"); }) });
     expect(await refused.call("publish:post-spec", "# Spec")).toEqual({ ok: false, error: "Jira 500" });

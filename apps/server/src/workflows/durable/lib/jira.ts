@@ -8,6 +8,9 @@ import type { JiraClient } from "../../../engine/jira/client.js";
 import { markdownToAdf } from "../../../engine/jira/adf.js";
 import { parseJiraTrigger } from "../../../notify/run-subject.js";
 import type { StateDb } from "../../../state/db.js";
+import { logger } from "../../../logging/logger.js";
+
+const log = logger("jira");
 
 /** Whether the run was started from a Jira ticket (its frozen `triggerId`). */
 export function isJiraRun(vars: Record<string, Json>): boolean {
@@ -61,11 +64,20 @@ async function postTopLevel(
   const earlier = (run?.scratch as { jiraPosts?: Record<string, string> } | undefined)?.jiraPosts ?? {};
   if (earlier[step]) return { ok: true, commentId: earlier[step]!, url: url(earlier[step]!) };
   if (!markdown.trim()) return { ok: false, error: "nothing to post" };
+  let id: string;
   try {
-    const id = await deps.client.addComment(ticket.key, markdownToAdf(markdown));
-    await deps.db.runs.mergeScratch(runId, { jiraPosts: { ...earlier, [step]: id } });
-    return { ok: true, commentId: id, url: url(id) };
+    id = await deps.client.addComment(ticket.key, markdownToAdf(markdown));
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+  // The comment is on the ticket now, so this answers ok whatever the record
+  // does. The record only guards a retry after a crash between the post and
+  // the engine recording this step; failing to write it is worth a warning,
+  // not a failed publish.
+  try {
+    await deps.db.runs.mergeScratch(runId, { jiraPosts: { ...earlier, [step]: id } });
+  } catch (err) {
+    log.warn("Posted on the Jira ticket but couldn't record it on the run", { runId, step, commentId: id, err });
+  }
+  return { ok: true, commentId: id, url: url(id) };
 }
