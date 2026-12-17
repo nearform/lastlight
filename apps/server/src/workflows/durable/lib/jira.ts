@@ -5,12 +5,15 @@
 import type { GitAccessProfile } from "lastlight-workflow-engine";
 import type { AppEffect, Json, WorkflowContext } from "lastlight-workflow-engine/durable";
 import type { JiraClient } from "../../../engine/jira/client.js";
-import { markdownToAdf } from "../../../engine/jira/adf.js";
+import { adfToMarkdown, markdownToAdf, type AdfDoc } from "../../../engine/jira/adf.js";
 import { parseJiraTrigger } from "../../../notify/run-subject.js";
 import type { StateDb } from "../../../state/db.js";
 import { logger } from "../../../logging/logger.js";
 
 const log = logger("jira");
+
+/** How far back the post looks for its own earlier copy: a duplicate is only possible straight after one. */
+const RECENT_COMMENTS = 20;
 
 /** Whether the run was started from a Jira ticket (its frozen `triggerId`). */
 export function isJiraRun(vars: Record<string, Json>): boolean {
@@ -40,44 +43,70 @@ export type JiraPostResult = { ok: true; commentId: string; url: string } | { ok
  * link to it (`?focusedCommentId=`). Best effort, as every Jira post: a
  * failure is an answer, not a throw, so the port can say so.
  *
- * Idempotent across a retried attempt (an app effect's rule): the posted
- * comment's id is kept on the run (`scratch.jiraPosts[step]`), and a second
- * call for the same step answers with it rather than posting again.
+ * Idempotent (an app effect's rule), as pr-review's `publishReviewPost` is:
+ * before posting it reads the ticket's latest comments and adopts the bot's
+ * own top-level comment with the same text, so a retry after a crash that
+ * landed the post doesn't post it twice; and a post that errors is checked
+ * the same way before it counts as failed (an error is not proof nothing
+ * landed). One read per post; the bot's account is looked up only when a
+ * matching comment turns up.
  */
 export function jiraEffects(deps: { client: JiraClient | null | undefined; db: StateDb }): Record<string, AppEffect> {
   return {
-    [JIRA_POST_EFFECT]: async ({ runId, step, args }) => (await postTopLevel(deps, runId, step, args)) as unknown as Json,
+    [JIRA_POST_EFFECT]: async ({ runId, args }) => (await postTopLevel(deps, runId, args)) as unknown as Json,
   };
 }
 
 async function postTopLevel(
   deps: { client: JiraClient | null | undefined; db: StateDb },
   runId: string,
-  step: string,
   args: Json,
 ): Promise<JiraPostResult> {
   const markdown = typeof (args as { markdown?: unknown })?.markdown === "string" ? (args as { markdown: string }).markdown : "";
   const run = await deps.db.runs.getRun(runId);
   const ticket = run ? parseJiraTrigger(run.triggerId) : undefined;
-  if (!ticket || !deps.client) return { ok: false, error: "no Jira ticket or client for this run" };
-  const url = (id: string) => `https://${ticket.site}/browse/${ticket.key}?focusedCommentId=${id}`;
-  const earlier = (run?.scratch as { jiraPosts?: Record<string, string> } | undefined)?.jiraPosts ?? {};
-  if (earlier[step]) return { ok: true, commentId: earlier[step]!, url: url(earlier[step]!) };
+  const client = deps.client;
+  if (!ticket || !client) return { ok: false, error: "no Jira ticket or client for this run" };
   if (!markdown.trim()) return { ok: false, error: "nothing to post" };
-  let id: string;
+  const posted = (id: string): JiraPostResult => ({
+    ok: true,
+    commentId: id,
+    url: `https://${ticket.site}/browse/${ticket.key}?focusedCommentId=${id}`,
+  });
+  const body = markdownToAdf(markdown);
+
+  const landed = await alreadyPosted(client, ticket.key, body).catch((err: unknown) => {
+    // Can't tell, so post: a rare duplicate beats a spec that never lands.
+    log.warn("Couldn't check the ticket for an earlier post; posting", { runId, key: ticket.key, err });
+    return undefined;
+  });
+  if (landed) {
+    log.info("Not posting on the Jira ticket — this text is already there", { runId, key: ticket.key, commentId: landed });
+    return posted(landed);
+  }
   try {
-    id = await deps.client.addComment(ticket.key, markdownToAdf(markdown));
+    return posted(await client.addComment(ticket.key, body));
   } catch (err) {
+    const after = await alreadyPosted(client, ticket.key, body).catch(() => undefined);
+    if (after) {
+      log.warn("Jira post errored but the comment landed", { runId, key: ticket.key, commentId: after, err });
+      return posted(after);
+    }
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
-  // The comment is on the ticket now, so this answers ok whatever the record
-  // does. The record only guards a retry after a crash between the post and
-  // the engine recording this step; failing to write it is worth a warning,
-  // not a failed publish.
-  try {
-    await deps.db.runs.mergeScratch(runId, { jiraPosts: { ...earlier, [step]: id } });
-  } catch (err) {
-    log.warn("Posted on the Jira ticket but couldn't record it on the run", { runId, step, commentId: id, err });
-  }
-  return { ok: true, commentId: id, url: url(id) };
+}
+
+/**
+ * The id of the bot's own top-level comment with this text among the ticket's
+ * latest, if there is one. Compared as markdown, since Jira may hand back the
+ * document reshaped; the bot's account is fetched only for a match.
+ */
+async function alreadyPosted(client: JiraClient, key: string, body: AdfDoc): Promise<string | undefined> {
+  const text = adfToMarkdown(body);
+  const same = (await client.getRecentComments(key, RECENT_COMMENTS)).filter(
+    (c) => c.parentId === undefined && adfToMarkdown(c.body) === text,
+  );
+  if (same.length === 0) return undefined;
+  const bot = (await client.myself()).accountId;
+  return same.reverse().find((c) => c.authorAccountId === bot)?.id;
 }

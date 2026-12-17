@@ -16,6 +16,22 @@ describe("githubAccess", () => {
 });
 
 describe(`the ${JIRA_POST_EFFECT} effect`, () => {
+  /** A ticket's comments as a client sees them: what's already there, and what the effect posts. */
+  function ticket(seed: Array<{ id: string; author: string; markdown: string; parentId?: string }> = []) {
+    const comments = seed.map((c) => ({ id: c.id, authorAccountId: c.author, body: markdownToAdf(c.markdown), ...(c.parentId ? { parentId: c.parentId } : {}) }));
+    let next = 10200;
+    const client = {
+      getRecentComments: vi.fn(async () => [...comments]),
+      myself: vi.fn(async () => ({ accountId: "acct-bot" })),
+      addComment: vi.fn(async (_key: string, body: unknown) => {
+        const id = String(next++);
+        comments.push({ id, authorAccountId: "acct-bot", body: body as never });
+        return id;
+      }),
+    };
+    return { client, comments };
+  }
+
   async function setup(client: Partial<JiraClient> | null) {
     const db = await makeTestDb();
     await db.runs.createRun({
@@ -28,48 +44,67 @@ describe(`the ${JIRA_POST_EFFECT} effect`, () => {
       context: {},
       startedAt: new Date().toISOString(),
     } as never);
-    const effect = jiraEffects({ client: client as JiraClient | null, db, })[JIRA_POST_EFFECT]!;
-    const call = (step: string, markdown: string) =>
-      effect({ runId: "run-1", step, args: { markdown }, input: { vars: {}, options: {} } as never, signal: new AbortController().signal }) as unknown as Promise<JiraPostResult>;
+    const effect = jiraEffects({ client: client as JiraClient | null, db })[JIRA_POST_EFFECT]!;
+    const call = (markdown: string) =>
+      effect({ runId: "run-1", step: "publish:post-spec", args: { markdown }, input: { vars: {}, options: {} } as never, signal: new AbortController().signal }) as unknown as Promise<JiraPostResult>;
     return { db, call };
   }
 
-  it("posts top-level on the run's ticket and links to the comment", async () => {
-    const addComment = vi.fn(async () => "10200");
-    const { call } = await setup({ addComment });
-    expect(await call("publish:post-spec", "# Spec")).toEqual({
+  it("posts top-level on the run's ticket and links to the comment, after one read and no account lookup", async () => {
+    const { client } = ticket([{ id: "9", author: "acct-alice", markdown: "Something else" }]);
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toEqual({
       ok: true,
       commentId: "10200",
       url: "https://acme.atlassian.net/browse/KAN-7?focusedCommentId=10200",
     });
-    expect(addComment).toHaveBeenCalledWith("KAN-7", markdownToAdf("# Spec"));
+    expect(client.addComment).toHaveBeenCalledWith("KAN-7", markdownToAdf("# Spec"));
+    expect(client.getRecentComments).toHaveBeenCalledTimes(1);
+    expect(client.myself).not.toHaveBeenCalled();
   });
 
-  it("posts once per step: a retried attempt gets the comment it already posted", async () => {
-    const addComment = vi.fn(async () => "10200");
-    const { call } = await setup({ addComment });
-    await call("publish:post-spec", "# Spec");
-    expect(await call("publish:post-spec", "# Spec")).toMatchObject({ ok: true, commentId: "10200" });
-    expect(addComment).toHaveBeenCalledTimes(1);
+  it("adopts the bot's own top-level comment with the same text: a retry after a crash that landed the post", async () => {
+    const { client } = ticket([{ id: "10150", author: "acct-bot", markdown: "# Spec" }]);
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toMatchObject({ ok: true, commentId: "10150" });
+    expect(client.addComment).not.toHaveBeenCalled();
   });
 
-  it("answers ok when the comment was posted but recording it on the run failed: the spec is on the ticket", async () => {
-    const addComment = vi.fn(async () => "10200");
-    const { db, call } = await setup({ addComment });
-    vi.spyOn(db.runs, "mergeScratch").mockRejectedValueOnce(new Error("database is locked"));
-    expect(await call("publish:post-spec", "# Spec")).toEqual({
-      ok: true,
-      commentId: "10200",
-      url: "https://acme.atlassian.net/browse/KAN-7?focusedCommentId=10200",
+  it("doesn't adopt the same text from someone else, or a reply in a thread", async () => {
+    const { client } = ticket([
+      { id: "10150", author: "acct-alice", markdown: "# Spec" },
+      { id: "10151", author: "acct-bot", markdown: "# Spec", parentId: "10100" },
+    ]);
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toMatchObject({ ok: true, commentId: "10200" });
+    expect(client.addComment).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a post that errored but landed as posted", async () => {
+    const { client, comments } = ticket();
+    client.addComment.mockImplementationOnce(async (_key: string, body: unknown) => {
+      comments.push({ id: "10300", authorAccountId: "acct-bot", body: body as never });
+      throw new Error("socket hang up");
     });
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toMatchObject({ ok: true, commentId: "10300" });
+  });
+
+  it("still posts when it can't read the ticket first", async () => {
+    const { client } = ticket();
+    client.getRecentComments.mockRejectedValueOnce(new Error("Jira 503"));
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toMatchObject({ ok: true, commentId: "10200" });
   });
 
   it("answers a failure rather than throwing: Jira refusing, no client, or nothing to post", async () => {
-    const refused = await setup({ addComment: vi.fn(async () => { throw new Error("Jira 500"); }) });
-    expect(await refused.call("publish:post-spec", "# Spec")).toEqual({ ok: false, error: "Jira 500" });
+    const refusing = ticket();
+    refusing.client.addComment.mockRejectedValue(new Error("Jira 500"));
+    const refused = await setup(refusing.client);
+    expect(await refused.call("# Spec")).toEqual({ ok: false, error: "Jira 500" });
     const noClient = await setup(null);
-    expect(await noClient.call("publish:post-spec", "# Spec")).toMatchObject({ ok: false });
-    const empty = await setup({ addComment: vi.fn(async () => "1") });
-    expect(await empty.call("publish:post-spec", "  ")).toEqual({ ok: false, error: "nothing to post" });
+    expect(await noClient.call("# Spec")).toMatchObject({ ok: false });
+    const empty = await setup(ticket().client);
+    expect(await empty.call("  ")).toEqual({ ok: false, error: "nothing to post" });
   });
 });
