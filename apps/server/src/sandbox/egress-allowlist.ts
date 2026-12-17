@@ -167,7 +167,7 @@ export function parseOperatorAllowHosts(raw: unknown, path = "sandbox.egress.all
     const bad = (why: string) => new Error(`Invalid config: ${where} "${entry}" ${why}.`);
     const trimmed = entry.trim().toLowerCase();
     if (trimmed.includes(ALLOW_ALL_SENTINEL)) {
-      throw bad("contains a wildcard; every entry already matches the host and all its subdomains (write `example.com` or `.example.com`), and allow-all is per-phase `unrestricted_egress`, not config");
+      throw bad("contains a wildcard; every entry already matches the host and all its subdomains (write `example.com` or `.example.com`), and allow-all is `unrestrictedEgress: true` on a single agent step, not config");
     }
     const bare = trimmed.replace(/^\./, "");
     if (isIP(bare.replace(/^\[|\]$/g, "")) || bare.startsWith("[")) throw bad("is an IP address; list hostnames only");

@@ -304,7 +304,7 @@ const checklist = [
 			</div>
 			<div class="callout warn">
 				<h4>What it doesn't do</h4>
-				<p>The firewall reads the SNI but does not terminate TLS. In open mode, a public hostname that resolves to a private address would be tunnelled to it. Strict mode never resolves such a name. This is one more reason to keep the host off your internal network.</p>
+				<p>The firewall reads the SNI but does not terminate TLS. In open mode, a public hostname that resolves to a private address would be tunnelled to it. Strict mode resolves only the names on the allowlist, so there it reaches a private address only through a host you added to <code>sandbox.egress.allowHosts</code>, such as an internal mirror. This is one more reason to keep the host off your internal network.</p>
 			</div>
 		</div>
 	</section>

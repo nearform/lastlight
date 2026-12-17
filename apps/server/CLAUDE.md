@@ -1115,7 +1115,10 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   - **SSRF floor**: `coredns-open` hard-NXDOMAINs the cloud-metadata
     literals (`169.254.169.254`, `metadata.google.internal`) even in
     unrestricted mode. Strict mode blocks all private destinations
-    inherently — anything not in the allowlist resolves to NXDOMAIN.
+    inherently — anything not in the allowlist resolves to NXDOMAIN —
+    except a host the operator listed in `sandbox.egress.allowHosts`,
+    which is tunnelled to whatever it resolves to (that is the point of
+    listing an internal mirror).
   - **Caveat (no TLS termination)**: we peek SNI without decrypting,
     so a hostname like `evil.example.com` whose A record points at
     `10.0.0.5` would not be caught by the strict filter — but it would
