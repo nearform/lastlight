@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -19,10 +20,10 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		exporter env vars at your collector:
 	</p>
 
-	<pre><code>LASTLIGHT_OTEL_ENABLED=true
+	<CodeBlock lang="bash" code={`LASTLIGHT_OTEL_ENABLED=true
 OTEL_EXPORTER_OTLP_ENDPOINT=https://otel-collector.example.com
-OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer &lt;token&gt;
-OTEL_RESOURCE_ATTRIBUTES=deployment.environment=prod</code></pre>
+OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer <token>
+OTEL_RESOURCE_ATTRIBUTES=deployment.environment=prod`} />
 
 	<p>
 		The export uses the standard OTLP/HTTP protocol, so any OTEL-compatible
@@ -126,8 +127,8 @@ OTEL_RESOURCE_ATTRIBUTES=deployment.environment=prod</code></pre>
 		separate, trusted outbound network:
 	</p>
 
-	<pre><code>sandbox ──OTLP──▶ in-network collector ──OTLP──▶ your backend
-              (fixed internal IP)        (trusted outbound leg)</code></pre>
+	<CodeBlock lang="text" code={`sandbox ──OTLP──▶ in-network collector ──OTLP──▶ your backend
+              (fixed internal IP)        (trusted outbound leg)`} />
 
 	<p>This design has three properties worth calling out:</p>
 

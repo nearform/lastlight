@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -43,8 +44,8 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		becomes a column on the Board:
 	</p>
 
-	<pre><code>ready-for-agent ──▶ agent-building ──▶ ready-for-human   (succeeded)
-                                   └─▶ agent-blocked     (failed, cancelled, out of budget)</code></pre>
+	<CodeBlock lang="text" code={`ready-for-agent ──▶ agent-building ──▶ ready-for-human   (succeeded)
+                                   └─▶ agent-blocked     (failed, cancelled, out of budget)`} />
 
 	<ol>
 		<li>
@@ -81,11 +82,11 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		defaults, so opting a repository in takes one line:
 	</p>
 
-	<pre><code># instance/config.yaml
+	<CodeBlock lang="yaml" code={`# instance/config.yaml
 autonomy:
   repos:
     - acme/web
-    - acme/api</code></pre>
+    - acme/api`} />
 
 	<p>
 		Names must match exactly, with no globs. Matching is plain string equality,
@@ -142,7 +143,7 @@ autonomy:
 
 	<p>These are the full defaults you are layering over:</p>
 
-	<pre><code>autonomy:
+	<CodeBlock lang="yaml" code={`autonomy:
   repos: []                      # ships inert: no repo, no pipeline
   stages:
     build:
@@ -161,11 +162,11 @@ autonomy:
     dailyUsd: 25                   # deployment-wide model spend per day; null = no dollar cap
     repoDailyUsd: 10               # one repo's share of it; null = no dollar cap
     usage:                         # subscription usage windows (off until source is set)
-      source: null                 # &#123; file: /path/usage.json &#125; or &#123; command: [argv...] &#125;
+      source: null                 # { file: /path/usage.json } or { command: [argv...] }
       maxPercent: 80               # hold while a window is at or above this
       windows: [five_hour, weekly]
       staleAfterSeconds: 600
-      onUnavailable: allow         # allow | hold, when the data is missing or stale</code></pre>
+      onUnavailable: allow         # allow | hold, when the data is missing or stale`} />
 
 	<p>
 		Overlay config merges into these defaults key by key. You only set the keys
@@ -210,14 +211,14 @@ autonomy:
 		pipeline run without it:
 	</p>
 
-	<pre><code># instance/config.yaml
+	<CodeBlock lang="yaml" code={`# instance/config.yaml
 approval:
   post_architect: true      # every build pauses for plan approval…
 autonomy:
   stages:
     build:
       gates:
-        post_architect: false   # …except autonomous ones</code></pre>
+        post_architect: false   # …except autonomous ones`} />
 
 	<p>
 		A repo can set its own gates in <code>.lastlight/lastlight.yml</code> on its
@@ -255,7 +256,7 @@ autonomy:
 
 	<p>For a fully hands-off pipeline, from triage label to merged pull request:</p>
 
-	<pre><code># instance/config.yaml
+	<CodeBlock lang="yaml" code={`# instance/config.yaml
 autonomy:
   repos:          # or the Builds toggle in Config → Managed repos
     - acme/web
@@ -264,7 +265,7 @@ autonomy:
       gates:
         post_architect: false
         post_reviewer: false
-      on_merge: auto</code></pre>
+      on_merge: auto`} />
 
 	<p>
 		Setting a stage gate to <code>false</code> turns that gate off for

@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../components/CodeBlock.astro';
 // Last Light — Security
 import BaseLayout from '../layouts/BaseLayout.astro';
 
@@ -288,9 +289,9 @@ const checklist = [
 			<div class="mode-card">
 				<h4>Open, per phase</h4>
 				<p>A phase that declares <code>unrestricted_egress: true</code> can reach any public host. That is for research that has to read third-party docs. In the built-in workflows, only the research phases of <code>explore</code> and the <code>answer</code> workflow use it. The <code>explore</code> phase that publishes to the repo stays strict.</p>
-				<pre><code>phases:
+				<CodeBlock lang="yaml" code={`phases:
   - name: research
-    unrestricted_egress: true</code></pre>
+    unrestricted_egress: true`} />
 			</div>
 		</div>
 
@@ -333,7 +334,7 @@ const checklist = [
 			</div>
 		</div>
 		<p class="step-detail">Turn it on per provider in your overlay's <code>config.yaml</code>, keep the key in <code>instance/secrets/.env</code> as usual, and start the sidecar with the <code>model-gateway</code> compose profile:</p>
-		<pre><code># instance/config.yaml
+		<CodeBlock lang="yaml" code={`# instance/config.yaml
 providers:
   anthropic:
     sandboxGateway: true
@@ -347,7 +348,7 @@ providers:
     sandboxGateway: true
 
 # the host environment for docker compose
-COMPOSE_PROFILES=model-gateway</code></pre>
+COMPOSE_PROFILES=model-gateway`} />
 		<p class="section-note">The gateway speaks the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses dialects. If every model of a gated provider needs some other dialect, the boot fails rather than leaking the key. nginx reads the key once at start, so after rotating it run <code>lastlight server start agent</code>, then <code>docker compose restart model-gateway</code>. See <a href="/spec/09-sandbox#model-gateway--keys-stay-out-of-the-sandbox">the sandbox spec</a> for the full contract.</p>
 	</section>
 

@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../components/CodeBlock.astro';
 // Last Light — Run it for real
 import BaseLayout from '../layouts/BaseLayout.astro';
 
@@ -28,26 +29,26 @@ const description = "Stand up your own software factory — fork Last Light, con
 		<div class="step-block">
 			<h3><span class="step-label">Step 1</span> Fork the repo</h3>
 		<p class="section-desc">Fork Last Light so you can customize skills, tweak prompts, and track your own changes. Pull upstream updates whenever you want.</p>
-		<pre><code># Fork on GitHub first, then clone your fork
+		<CodeBlock lang="bash" code={`# Fork on GitHub first, then clone your fork
 git clone https://github.com/YOUR-USERNAME/lastlight.git
 cd lastlight
 
 # Add upstream so you can pull updates later
-git remote add upstream https://github.com/nearform/lastlight.git</code></pre>
+git remote add upstream https://github.com/nearform/lastlight.git`} />
 		<p class="section-note">Your skills, deployment config, and Dockerfile are yours to modify. The <code>skills/</code> directory is where all the behavior lives — edit freely.</p>
 		</div>
 
 		<div class="step-block">
 			<h3><span class="step-label">Step 2</span> Configure your overlay</h3>
 		<p class="section-desc">Everything deployment-specific — managed repos, config overrides, and secrets — lives in a single <code>instance/</code> folder, gitignored and mounted read-only at <code>/app/instance</code>. It's never baked into the image, so it's the natural home for a private config repo. (<code>npx lastlight setup</code> scaffolds all of this for you.)</p>
-		<pre><code># Secrets (gitignored, host-only)
+		<CodeBlock lang="bash" code={`# Secrets (gitignored, host-only)
 mkdir -p instance/secrets
 cp deploy/.env.production.example instance/secrets/.env
 cp ~/path-to/your-app.private-key.pem instance/secrets/app.pem
 chmod 600 instance/secrets/.env instance/secrets/app.pem
 
 # Overlay config — at minimum the repos the bot manages
-printf 'managedRepos:\n  - your-org/repo-one\n' &gt; instance/config.yaml</code></pre>
+printf 'managedRepos:\\n  - your-org/repo-one\\n' > instance/config.yaml`} />
 		<p class="step-detail">Edit <code>instance/secrets/.env</code> with your:</p>
 		<ul class="config-list">
 			<li><strong>Managed repositories</strong> — set <code>managedRepos</code> in <code>instance/config.yaml</code> (the public default ships empty)</li>
@@ -76,7 +77,7 @@ printf 'managedRepos:\n  - your-org/repo-one\n' &gt; instance/config.yaml</code>
 				<div class="db-option">
 					<h5>Postgres</h5>
 					<p>A server you supply — self-hosted, RDS, Cloud SQL, Supabase, or serverless <a href="https://neon.tech" target="_blank" rel="noopener">Neon</a>. One line in <code>instance/secrets/.env</code>:</p>
-					<pre><code>DATABASE_URL=postgres://user:pass@host:5432/lastlight</code></pre>
+					<CodeBlock lang="bash" code={`DATABASE_URL=postgres://user:pass@host:5432/lastlight`} />
 					<p>The driver is detected from the host — <code>*.neon.tech</code> uses Neon's serverless WebSocket pool, everything else node-postgres. Force it with <code>DATABASE_DRIVER=pg|neon</code>.</p>
 				</div>
 			</div>
@@ -95,14 +96,14 @@ printf 'managedRepos:\n  - your-org/repo-one\n' &gt; instance/config.yaml</code>
 			<h3 style="color: var(--teal);">Docker-free alternative (native + gondolin)</h3>
 			<p>On a Linux host with <code>/dev/kvm</code> exposed, the <a href="https://github.com/nearform/lastlight/blob/main/apps/server/deploy/native/README.md" target="_blank" rel="noopener">native systemd deploy</a> runs the harness directly under systemd and uses gondolin for sandboxing — no Docker required. Re-deploys are a <code>git pull</code> plus <code>sudo bash deploy/native/install.sh</code>. Most managed container hosts (Cloud Run, Fly Machines, shared-CPU VMs) don't expose nested virt — stay on the Docker deploy below in those cases.</p>
 		</div>
-		<pre><code># DOMAIN lives in instance/secrets/.env (read by Caddy via env_file) —
+		<CodeBlock lang="bash" code={`# DOMAIN lives in instance/secrets/.env (read by Caddy via env_file) —
 # no repo-root .env needed.
 
 # Build and start
 docker compose up -d
 
 # Watch the logs
-docker compose logs -f agent</code></pre>
+docker compose logs -f agent`} />
 		<p class="step-detail">No interactive login step — pi-ai reads the <code>OPENAI_API_KEY</code> / <code>ANTHROPIC_API_KEY</code> / <code>OPENROUTER_API_KEY</code> you put in <code>instance/secrets/.env</code> and forwards them into each sandbox.</p>
 
 		<p class="step-detail">What happens:</p>
@@ -112,30 +113,30 @@ docker compose logs -f agent</code></pre>
 			<li>For local dev, set <code>DOMAIN=localhost</code> — Caddy serves HTTP only, no TLS</li>
 		</ul>
 		<p class="step-detail">Verify it's running:</p>
-		<pre><code># Health check
+		<CodeBlock lang="bash" code={`# Health check
 curl https://lastlight.example.com/health
 
 # Or locally
-curl http://localhost/health</code></pre>
+curl http://localhost/health`} />
 
 		<div class="existing-proxy-note">
 			<h4>Already have a reverse proxy?</h4>
 			<p>If you already run Caddy, Nginx, or another reverse proxy on the host, the bundled Caddy container will fail with "address already in use" on ports 80/443. Instead, disable it and point your existing proxy at the agent:</p>
 			<p class="step-detail"><strong>1.</strong> Create a <code>docker-compose.override.yml</code> to disable the Caddy service and expose the agent port locally:</p>
-			<pre><code># docker-compose.override.yml
+			<CodeBlock lang="yaml" code={`# docker-compose.override.yml
 services:
   agent:
     ports:
       - "127.0.0.1:8644:8644"
   caddy:
     profiles:
-      - disabled</code></pre>
+      - disabled`} />
 			<p class="step-detail"><strong>2.</strong> Add a reverse proxy entry in your existing config. For Caddy:</p>
-			<pre set:html={`<code>lastlight.example.com {
+			<CodeBlock lang="text" code={`lastlight.example.com {
     reverse_proxy localhost:8644
-}</code>`}></pre>
+}`} />
 			<p class="step-detail">For Nginx:</p>
-			<pre set:html={`<code>server {
+			<CodeBlock lang="nginx" code={`server {
     listen 443 ssl;
     server_name lastlight.example.com;
     location / {
@@ -143,7 +144,7 @@ services:
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
     }
-}</code>`}></pre>
+}`} />
 			<p class="step-detail"><strong>3.</strong> Start only the agent: <code>docker compose up -d agent</code></p>
 		</div>
 		</div>
@@ -175,13 +176,13 @@ services:
 			<div class="tip-card">
 				<h3>Updating Last Light</h3>
 				<p>Pull upstream changes, rebuild the image, restart:</p>
-				<pre><code>git fetch upstream
+				<CodeBlock lang="bash" code={`git fetch upstream
 git merge upstream/main
 docker compose build
-docker compose up -d</code></pre>
+docker compose up -d`} />
 				<p>This also pulls the latest agentic-pi (an npm dependency baked into the image at build time). To pick up the latest agentic-pi without any other Last Light changes, just rebuild:</p>
-				<pre><code>docker compose build --no-cache agent
-docker compose up -d agent</code></pre>
+				<CodeBlock lang="bash" code={`docker compose build --no-cache agent
+docker compose up -d agent`} />
 			</div>
 			<div class="tip-card">
 				<h3>Token refresh</h3>

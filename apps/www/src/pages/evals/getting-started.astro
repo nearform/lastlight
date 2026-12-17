@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import EvalsLayout from '../../layouts/EvalsLayout.astro';
 ---
 <EvalsLayout
@@ -22,9 +23,9 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 
 	<h2>Install</h2>
 
-	<pre><code>node --version                  # need &gt;= 24
+	<CodeBlock lang="bash" code={`node --version                  # need >= 24
 npm install -g lastlight-evals  # pulls in lastlight (core) + agentic-pi
-lastlight-evals --version       # prints the evals + bundled lastlight core versions</code></pre>
+lastlight-evals --version       # prints the evals + bundled lastlight core versions`} />
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
@@ -42,11 +43,11 @@ lastlight-evals --version       # prints the evals + bundled lastlight core vers
 		enough to start.
 	</p>
 
-	<pre><code># .env
+	<CodeBlock lang="bash" code={`# .env
 OPENAI_API_KEY=sk-...
 ANTHROPIC_API_KEY=sk-ant-...
 FIREWORKS_API_KEY=fw-...      # GLM / DeepSeek / GPT-OSS (open models)
-OPENROUTER_API_KEY=sk-or-...</code></pre>
+OPENROUTER_API_KEY=sk-or-...`} />
 
 	<div class="docs-callout warn">
 		<div class="docs-callout-body">
@@ -65,7 +66,7 @@ OPENROUTER_API_KEY=sk-or-...</code></pre>
 		whole pipeline — work list → run → grade → scorecard → dashboard:
 	</p>
 
-	<pre><code>lastlight-evals run triage</code></pre>
+	<CodeBlock lang="bash" code={`lastlight-evals run triage`} />
 
 	<p>
 		When it finishes (in fact, while it's still running) the CLI starts a tiny
@@ -82,10 +83,10 @@ OPENROUTER_API_KEY=sk-or-...</code></pre>
 		overwriting:
 	</p>
 
-	<pre><code>./eval-results/&lt;tierKey&gt;/&lt;runId&gt;/
+	<CodeBlock lang="text" code={`./eval-results/<tierKey>/<runId>/
   scorecard.json      # structured roll-up (per model + per instance), live-updated
   predictions.jsonl   # SWE-bench predictions shape
-  sessions/…          # per-phase agent session logs</code></pre>
+  sessions/…          # per-phase agent session logs`} />
 
 	<p>
 		<code>tierKey</code> is <code>&lt;tier&gt;</code>,

@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import EvalsLayout from '../../layouts/EvalsLayout.astro';
 ---
 <EvalsLayout
@@ -13,14 +14,14 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 
 	<h2><code>models.json</code></h2>
 
-	<pre><code>{`{
+	<CodeBlock lang="json" code={`{
   "default": "openai/gpt-5.4-mini",
   "compare": [
     { "id": "openai/gpt-5.5",              "label": "GPT-5.5",         "provider": "OpenAI",           "envKey": "OPENAI_API_KEY" },
     { "id": "anthropic/claude-opus-4-8",   "label": "Claude Opus 4.8", "provider": "Anthropic",        "envKey": "ANTHROPIC_API_KEY" },
     { "id": "fireworks/accounts/fireworks/models/glm-5p2", "label": "GLM-5.2", "provider": "Fireworks (open)", "envKey": "FIREWORKS_API_KEY" }
   ]
-}`}</code></pre>
+}`} />
 
 	<ul>
 		<li><strong><code>default</code></strong> — the single model a bare <code>run</code> uses.</li>
@@ -43,11 +44,11 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 
 	<h2>Selecting models on the CLI</h2>
 
-	<pre><code>lastlight-evals run triage --model haiku            # fuzzy substring match against id/label
+	<CodeBlock lang="bash" code={`lastlight-evals run triage --model haiku            # fuzzy substring match against id/label
 lastlight-evals run triage --model openai/gpt-5.5   # exact provider/model id
 lastlight-evals run triage --model glm,deepseek     # comma-list
 lastlight-evals run --compare                       # whole compare set (key-gated)
-EVAL_MODELS="openai/gpt-5.5,anthropic/claude-sonnet-5-5" lastlight-evals run   # env override</code></pre>
+EVAL_MODELS="openai/gpt-5.5,anthropic/claude-sonnet-5-5" lastlight-evals run   # env override`} />
 
 	<h2>Two run types: <code>--mode</code></h2>
 
@@ -74,9 +75,9 @@ EVAL_MODELS="openai/gpt-5.5,anthropic/claude-sonnet-5-5" lastlight-evals run   #
 		</tbody>
 	</table>
 
-	<pre><code>lastlight-evals run code-fix --mode config --overlay examples/overlay
+	<CodeBlock lang="bash" code={`lastlight-evals run code-fix --mode config --overlay examples/overlay
 lastlight-evals run code-fix --mode config --overlay A --overlay B   # 2 configs side-by-side
-lastlight-evals run code-fix --mode config --overlay A --model haiku # override a config's default</code></pre>
+lastlight-evals run code-fix --mode config --overlay A --model haiku # override a config's default`} />
 
 	<p>
 		<code>examples/overlay/</code> ships as a ready-to-run sample. Both run types

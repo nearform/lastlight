@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import EvalsLayout from '../../layouts/EvalsLayout.astro';
 ---
 <EvalsLayout
@@ -31,8 +32,8 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 		as its own checkout and let the runner auto-detect everything:
 	</p>
 
-	<pre><code>lastlight-evals init my-evals --clone your-org/lastlight-instance
-cd my-evals &amp;&amp; lastlight-evals run     # bare run — overlay + datasets auto-detected</code></pre>
+	<CodeBlock lang="bash" code={`lastlight-evals init my-evals --clone your-org/lastlight-instance
+cd my-evals && lastlight-evals run     # bare run — overlay + datasets auto-detected`} />
 
 	<p>This produces:</p>
 
@@ -59,8 +60,8 @@ cd my-evals &amp;&amp; lastlight-evals run     # bare run — overlay + datasets
 		placeholders and its own <code>config.yaml</code> alongside <code>evals/</code>:
 	</p>
 
-	<pre><code>lastlight-evals init my-evals          # or: lastlight-evals init  (→ ./lastlight-evals-workspace)
-cd my-evals &amp;&amp; lastlight-evals run --overlay .</code></pre>
+	<CodeBlock lang="bash" code={`lastlight-evals init my-evals          # or: lastlight-evals init  (→ ./lastlight-evals-workspace)
+cd my-evals && lastlight-evals run --overlay .`} />
 
 	<p>
 		In a TTY it offers <code>git init</code> plus a private <code>gh repo create</code>.
@@ -95,13 +96,13 @@ cd my-evals &amp;&amp; lastlight-evals run --overlay .</code></pre>
 		<code>lastlight</code> package:
 	</p>
 
-	<pre><code>lastlight fork                       # list forkable workflows + agent-context (marks what's already forked)
-lastlight fork &lt;workflow&gt;            # the workflow's TypeScript (bump its version per candidate)
-lastlight fork &lt;workflow&gt; --with-assets   # … plus every prompt &amp; skill it declares
+	<CodeBlock lang="bash" code={`lastlight fork                       # list forkable workflows + agent-context (marks what's already forked)
+lastlight fork <workflow>            # the workflow's TypeScript (bump its version per candidate)
+lastlight fork <workflow> --with-assets   # … plus every prompt & skill it declares
 lastlight fork all                   # every prompt, skill and persona file (no workflow code)
 lastlight fork agent-context         # copy soul.md / rules.md / security.md (the persona)
 lastlight fork agent-context soul.md # just one persona file
-#   --force to overwrite an existing copy; --home &lt;dir&gt; to target a specific working dir</code></pre>
+#   --force to overwrite an existing copy; --home <dir> to target a specific working dir`} />
 
 	<p>
 		Run it from the workspace root to target <code>./instance</code>, or from
