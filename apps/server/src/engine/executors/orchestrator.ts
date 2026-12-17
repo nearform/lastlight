@@ -936,9 +936,21 @@ async function publishClaudeNotesFor(
   const access = ctx.access;
   const branch = access?.prePopulateBranch;
   const notesDir = ctx.config.notesDir;
-  if (!access || !branch || !ctx.hostGitToken) {
-    // Same verdicts as the publish path: a refused note is a lost handoff and
-    // fails the phase, even when it is the only one.
+  // Only the run's own branch (the one stored on its row at creation), and only
+  // a branch Last Light made itself (`lastlight/…`). A PR run's stored branch is
+  // the PR's head, which can be anyone's branch: notes never go there. A fork
+  // PR (its head fetched by `headFetchRef`) is refused outright, whatever its
+  // branch is called: a fork can name its branch `lastlight/…` too. A same-repo
+  // branch of that name needs push access to the repo already.
+  const noTarget = !access || !branch || !ctx.hostGitToken
+    ? "this run has no branch or GitHub token to publish them with"
+    : access.headFetchRef || !access.runBranch || access.runBranch !== branch || !branch.startsWith("lastlight/")
+      ? `${branch} is not a branch this run made`
+      : null;
+  if (noTarget) {
+    // Nothing to publish is not an error: a phase on a PR (a fork's included)
+    // that wrote no notes carries on. A refused note is a lost handoff and
+    // fails the phase, and so do notes with nowhere to go.
     const { files, refused } = await readNotesDir(prov.hostAgentCwd, { dir: notesDir });
     if (refused.length > 0) {
       const err = new NotesRefusedError(refused.map((r) => `${r.path} (${r.reason})`));
@@ -946,23 +958,9 @@ async function publishClaudeNotesFor(
     }
     return files.length === 0
       ? null
-      : {
-          stopReason: "error_publish",
-          error: "The Claude Code phase wrote notes but this run has no branch or GitHub token to publish them with",
-        };
+      : { stopReason: "error_publish", error: `The Claude Code phase wrote notes but ${noTarget}` };
   }
-  // Only the run's own branch (the one stored on its row at creation), and only
-  // a branch Last Light made itself (`lastlight/…`). A PR run's stored branch is
-  // the PR's head, which can be anyone's branch: notes never go there. A fork
-  // PR (its head fetched by `headFetchRef`) is refused outright, whatever its
-  // branch is called: a fork can name its branch `lastlight/…` too. A same-repo
-  // branch of that name needs push access to the repo already.
-  if (access.headFetchRef || !access.runBranch || access.runBranch !== branch || !branch.startsWith("lastlight/")) {
-    return {
-      stopReason: "error_publish",
-      error: `Publishing the Claude Code phase's notes failed: ${branch} is not a branch this run made`,
-    };
-  }
+  if (!access || !branch || !ctx.hostGitToken) return null; // narrowed by noTarget above
   const token = ctx.hostGitToken;
   const client = new GitHubClient({ getToken: async () => token, expiresAt: null, canRefresh: false });
   try {

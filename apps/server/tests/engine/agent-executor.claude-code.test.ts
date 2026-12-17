@@ -123,6 +123,17 @@ function emitsBasicSession() {
   });
 }
 
+/** A session that writes one note into the run's notes dir, as a phase handing work to the next does. */
+function emitsSessionWithNote() {
+  sessionSpy.mockImplementation(async (_port, o) => {
+    mkdirSync(join(o.cwd, ".lastlight", "issue-7"), { recursive: true });
+    writeFileSync(join(o.cwd, ".lastlight", "issue-7", "plan.md"), "# Plan\n");
+    o.onEvent({ type: "session", id: SESSION, timestamp: "2026-11-04T10:00:00Z" });
+    o.onEvent({ type: "message_end", sessionId: SESSION, message: { role: "assistant", content: [{ type: "text", text: "Done." }] } });
+    return { kind: "done", sessionId: SESSION };
+  });
+}
+
 const saved = { ...process.env };
 beforeEach(() => {
   sessionSpy.mockReset();
@@ -486,25 +497,26 @@ describe("executeAgent on a claude-code model", () => {
     expect(publishSpy.mock.calls[0]![0]).toMatchObject({ owner: "acme", repo: "widget", branch: "lastlight/7-x" });
   });
 
-  it("refuses to publish to a branch that is not the run's own", async () => {
-    emitsBasicSession();
-    const { result } = await run({ access: true, buildAssets: "repo", runBranch: "lastlight/8-other" });
+  // A branch the run may not publish to: another run's, a fork PR's head (even
+  // one the fork named lastlight/), and a PR head the run did not make.
+  const refusedTargets = [
+    ["a branch that is not the run's own", { runBranch: "lastlight/8-other" }],
+    ["a fork PR's head the fork named lastlight/", { headFetchRef: "refs/pull/9/head" }],
+    ["a PR head the run did not make, though it is the stored branch", { prePopulateBranch: "feature/contributor", runBranch: "feature/contributor" }],
+  ] as const;
+
+  it.each(refusedTargets)("fails the phase when it wrote notes for %s, publishing nothing", async (_name, target) => {
+    emitsSessionWithNote();
+    const { result } = await run({ access: true, buildAssets: "repo", ...target });
     expect(result).toMatchObject({ success: false, stopReason: "error_publish" });
     expect(result.error).toContain("not a branch this run made");
     expect(publishSpy).not.toHaveBeenCalled();
   });
 
-  it("refuses a fork PR's head even when the fork named it lastlight/", async () => {
+  it.each(refusedTargets)("carries on when it wrote no notes for %s", async (_name, target) => {
     emitsBasicSession();
-    const { result } = await run({ access: true, buildAssets: "repo", headFetchRef: "refs/pull/9/head" });
-    expect(result).toMatchObject({ success: false, stopReason: "error_publish" });
-    expect(publishSpy).not.toHaveBeenCalled();
-  });
-
-  it("refuses to publish to a PR head the run did not make, even when it is the run's stored branch", async () => {
-    emitsBasicSession();
-    const { result } = await run({ access: true, buildAssets: "repo", prePopulateBranch: "feature/contributor", runBranch: "feature/contributor" });
-    expect(result).toMatchObject({ success: false, stopReason: "error_publish" });
+    const { result } = await run({ access: true, buildAssets: "repo", ...target });
+    expect(result.success).toBe(true);
     expect(publishSpy).not.toHaveBeenCalled();
   });
 
