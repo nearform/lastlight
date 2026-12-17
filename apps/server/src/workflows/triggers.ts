@@ -7,6 +7,7 @@ import {
   isIntentMatcher,
   matcherEvents,
   matcherIntents,
+  type IntentMatcher,
   type RequestSurface,
   type TriggerEventType,
   type WorkflowDefinition,
@@ -115,6 +116,33 @@ function guardText(m: { guard?: { guardName: string } }): string {
   return m.guard ? ` (if ${m.guard.guardName})` : "";
 }
 
+/**
+ * One Slack row of an intent matcher. The workflow's `chat:` phrase (or its
+ * summary) describes ITS intent only: the workflow's own
+ * `classification.intent`, or the matcher's one intent when the workflow
+ * classifies none. Any other intent the matcher names gets a neutral label
+ * naming that intent, and `"*"` is labelled by its tier.
+ */
+function slackRow(def: WorkflowDefinition, m: IntentMatcher, intent: string): TriggerInfo {
+  if (intent === "*") {
+    const what =
+      m.tier === "claim"
+        ? "any request, before every other workflow"
+        : m.tier === "fallback"
+          ? "any request no other workflow takes"
+          : "any request";
+    return { kind: "slack", command: "*", description: `Slack: ${what}` };
+  }
+  const own = def.classification ? def.classification.intent === intent : matcherIntents(m).length === 1;
+  if (!own) return { kind: "slack", command: intent, description: `Slack: a "${intent}" request` };
+  // The workflow's own `chat:` block, the same source the chat agent
+  // advertises from (`engine/chat/chat-prompt.ts`), falling back to its
+  // summary when it has no phrase to type.
+  const trigger = def.chat?.trigger;
+  const summary = def.chat?.summary ?? def.classification?.description ?? intent;
+  return { kind: "slack", command: intent, description: trigger ? `Slack: \`${trigger}\`` : `Slack: ${summary}` };
+}
+
 /** One workflow's rows, read off its `on:` (and its `chat:` block for Slack). */
 function onTriggers(def: WorkflowDefinition, bot: string): TriggerInfo[] {
   const out: TriggerInfo[] = [];
@@ -141,14 +169,7 @@ function onTriggers(def: WorkflowDefinition, bot: string): TriggerInfo[] {
         if (surfaces.includes("jira")) {
           out.push({ kind: "mention", description: `A Jira mention (${intent === "*" ? "any request" : intent})${guardText(m)}` });
         }
-        // Slack rows from the workflow's own `chat:` block — the same source the
-        // chat agent advertises from (`engine/chat/chat-prompt.ts`) — falling
-        // back to its summary when it has no phrase to type.
-        if (surfaces.includes("slack") && intent !== "*") {
-          const trigger = def.chat?.trigger;
-          const summary = def.chat?.summary ?? def.classification?.description ?? intent;
-          out.push({ kind: "slack", command: intent, description: trigger ? `Slack: \`${trigger}\`` : `Slack: ${summary}` });
-        }
+        if (surfaces.includes("slack")) out.push(slackRow(def, m, intent));
       }
     }
   }

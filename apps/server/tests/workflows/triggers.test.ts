@@ -114,6 +114,44 @@ describe("triggers read off on:", () => {
     ]);
   });
 
+  it("a multi-intent Slack matcher labels only its own intent with the chat phrase", () => {
+    configureWorkflowAssets();
+    installCatalog(
+      [
+        fixtureWorkflow({
+          name: "checker",
+          classification: { intent: "check", description: "CHECK: verify a claim" },
+          chat: { trigger: "check owner/repo#N", summary: "Check a claim" },
+          on: [{ intent: ["check", "qa-test"], in: ["slack"] }],
+        }),
+      ],
+      { builtIns: true },
+    );
+    expect(getWorkflowTriggers("checker")).toEqual([
+      { kind: "slack", command: "check", description: "Slack: `check owner/repo#N`" },
+      { kind: "slack", command: "qa-test", description: 'Slack: a "qa-test" request' },
+    ]);
+  });
+
+  it("gives a Slack wildcard matcher a row, labelled by its tier", () => {
+    configureWorkflowAssets();
+    installCatalog(
+      [
+        fixtureWorkflow({ name: "catch-all", on: [{ intent: "*", in: ["slack"] }] }),
+        fixtureWorkflow({ name: "last-resort", on: [{ intent: "*", in: ["slack"], tier: "fallback" }] }),
+        fixtureWorkflow({ name: "first-dibs", on: [{ intent: "*", in: ["slack"], tier: "claim" }] }),
+      ],
+      { builtIns: true },
+    );
+    expect(getWorkflowTriggers("catch-all")).toEqual([{ kind: "slack", command: "*", description: "Slack: any request" }]);
+    expect(getWorkflowTriggers("last-resort")).toEqual([
+      { kind: "slack", command: "*", description: "Slack: any request no other workflow takes" },
+    ]);
+    expect(getWorkflowTriggers("first-dibs")).toEqual([
+      { kind: "slack", command: "*", description: "Slack: any request, before every other workflow" },
+    ]);
+  });
+
   it("knows which workflows an issue trigger reaches (the board's allow-list)", () => {
     configureWorkflowAssets();
     installCatalog([], { builtIns: true });

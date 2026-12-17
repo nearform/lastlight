@@ -262,7 +262,8 @@ function TriggerLine({ trigger }: { trigger: TriggerInfo }) {
     case "slack":
       return (
         <span>
-          <span className="font-mono text-secondary">/{trigger.command}</span>{" "}
+          {/* A wildcard intent matcher (`"*"`) is any request, not a typed command. */}
+          <span className="font-mono text-secondary">{trigger.command === "*" ? "*" : `/${trigger.command}`}</span>{" "}
           <span className="text-muted">— {trigger.description}</span>
         </span>
       );
