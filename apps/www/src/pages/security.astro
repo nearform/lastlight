@@ -34,7 +34,7 @@ const layers = [
 	{
 		title: 'Network egress is default-deny',
 		body: 'A sandbox can reach GitHub, your model provider and the package registries, and nothing else. Off-list names do not resolve. Cloud metadata endpoints are blocked even for steps that opt into open egress.',
-		config: 'providers: · unrestrictedEgress',
+		config: 'providers: · sandbox.egress.allowHosts · unrestrictedEgress',
 	},
 	{
 		title: 'Tokens are scoped to the job',
@@ -79,6 +79,7 @@ const checklist = [
 			'Docker Compose with sandbox.backend: docker, so the SNI firewall, internal network and model gateway are all in play.',
 			'Run lastlight server update for every upgrade. It recreates the egress sidecars and checks each is on its pinned address.',
 			'Leave unrestrictedEgress to the steps that ship with it, and audit any overlay workflow that adds it.',
+			'Keep sandbox.egress.allowHosts short. Every host on it is somewhere the agent can send data, so list only the mirrors and artifact hosts your repos need, and review changes to it like code.',
 		],
 	},
 	{
@@ -432,7 +433,7 @@ COMPOSE_PROFILES=model-gateway`} />
 		<details class="faq-item">
 			<summary>Can I add a host to the allowlist?</summary>
 			<div class="faq-answer">
-				<p>A deployment changes the allowlist by moving a provider's endpoint, which takes its host with it. Beyond that, the list is code, so widening it is a change everyone can review rather than a quiet config edit. If your repos need a registry or mirror that isn't listed, <a href={questionUrl} target="_blank" rel="noopener">open an issue</a>. For a one-off research step, <code>unrestrictedEgress: true</code> is the per-step escape hatch.</p>
+				<p>Yes. List extra hosts under <code>sandbox.egress.allowHosts</code> in your overlay's <code>config.yaml</code>, for example a registry mirror or an internal artifact host. Each entry covers the host and its subdomains, and every sandbox backend picks the list up. Only the operator can set it: a repo's <code>.lastlight/</code> config cannot. Entries are checked at startup, and the server refuses to start on a wildcard, an IP address, <code>localhost</code> or a cloud-metadata name. Moving a provider's endpoint with <code>providers:</code> also moves its host on the list. Every host you add is somewhere the agent can send data, so add hosts deliberately and keep the list short. See <a href="/docs/configuration#sandbox-egress">Configuration</a>. For a one-off research step, <code>unrestrictedEgress: true</code> on that agent step is the per-step escape hatch.</p>
 			</div>
 		</details>
 

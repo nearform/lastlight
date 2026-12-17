@@ -1074,6 +1074,43 @@ dependencies:
 		clamps and the three keys a repo can't touch at all.
 	</p>
 
+	<h2 id="sandbox-egress">Sandbox egress allowlist — <code>sandbox.egress.allowHosts</code></h2>
+
+	<p>
+		A sandbox reaches only the hosts on its egress allowlist: GitHub, the
+		model providers you have configured, and the public package registries.
+		If your repositories install from a registry mirror or an internal
+		artifact host, add it in your overlay's <code>config.yaml</code>:
+	</p>
+
+	<CodeBlock lang="yaml" code={`sandbox:
+  egress:
+    allowHosts:
+      - npm.internal.example.com
+      - .artifacts.example.com   # leading dot accepted; same meaning`} />
+
+	<p>
+		Each entry matches the host and every subdomain, the same as the built-in
+		entries. The hosts are added for every sandbox backend. Each entry is
+		checked at startup, and a bad one stops the server with an error that
+		names it. Rejected: wildcards (<code>*</code>), IP addresses, URLs, ports
+		or paths, names without a dot, <code>localhost</code>, and the
+		cloud-metadata names (<code>169.254.169.254</code>,
+		<code>metadata.google.internal</code>). The startup log lists the hosts
+		that were added.
+	</p>
+
+	<p>
+		Only the operator can set this. A repository's <code>.lastlight/</code>
+		cannot, even if <code>sandbox</code> is added to
+		<code>repoConfig.allowKeys</code>. Every host you add is somewhere the
+		agent can send data, so add hosts deliberately. On the
+		<code>docker</code> backend, apply a change with
+		<code>lastlight server update</code>: it recreates the egress firewall
+		containers, which read the list only when they start. For a single step
+		that needs the open web, use that step's unrestricted egress instead.
+	</p>
+
 	<h2>Build assets</h2>
 
 	<p>

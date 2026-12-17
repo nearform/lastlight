@@ -416,7 +416,8 @@ src/
                         DockerSandbox adapter wraps.
     smol.ts             smolvm micro-VM driver the SmolSandbox adapter wraps.
     egress-allowlist.ts Single source of truth for HTTP egress hosts.
-                        GITHUB_HOSTS + providerHosts() + PACKAGE_REGISTRY_HOSTS,
+                        GITHUB_HOSTS + providerHosts() + PACKAGE_REGISTRY_HOSTS
+                        + the operator's sandbox.egress.allowHosts,
                         composed by defaultAllowlist(). The provider half is a
                         FUNCTION, not a constant, because it reads the
                         deployment-resolved registry — so a `providers:`
@@ -1078,6 +1079,16 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   gateway override is allowlisted automatically).
   Entries with a leading dot (e.g. `.github.com`) match the apex AND
   every subdomain.
+  - **Operator hosts** — `sandbox.egress.allowHosts` in the overlay
+    `config.yaml` adds hosts (a registry mirror, an internal artifact host).
+    `loadConfig()` validates them (`parseOperatorAllowHosts`: no `*`, IP
+    literals, URLs/ports, single-label names, `localhost` or metadata names —
+    a bad entry fails the boot, exit 78) and installs them once
+    (`setOperatorAllowHosts`); `defaultAllowlist()` appends them last,
+    de-duplicated, so every backend gets them, and `dockerSandboxAllowlist()`
+    never filters one out. Operator-only: the repo `.lastlight/` layer has no
+    `sandbox` key. On docker, apply an edit with `lastlight server update` (it
+    recreates the egress sidecars, which read their config only at start).
   - **gondolin**: `agent-executor.ts` passes `allowedHttpHosts` to
     agentic-pi's `run()`. The VM's HTTP interceptor 502s anything off-list.
   - **docker** (SNI-peeking firewall, inspired by Vercel Sandbox):

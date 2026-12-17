@@ -17,7 +17,10 @@ import { providerRegistry } from "../config/provider-registry.js";
  *
  * The lists are intentionally split so callers can compose tighter policies
  * (e.g. a read-only profile that doesn't need package registries). The
- * everyday default is `DEFAULT_ALLOWLIST`.
+ * everyday default is {@link defaultAllowlist}: the built-in groups plus the
+ * operator's `sandbox.egress.allowHosts` ({@link operatorAllowHosts}). Every
+ * backend reads that one function (docker via {@link dockerSandboxAllowlist}),
+ * so an operator host reaches gondolin, smol, none, kubernetes and docker alike.
  *
  * ## Convention: every entry matches the apex AND all subdomains
  *
@@ -106,12 +109,86 @@ export const PACKAGE_REGISTRY_HOSTS: readonly string[] = [
 ];
 
 /**
- * Combined allowlist used by both backends when a phase has not opted into
- * unrestricted egress. Order is stable (github → providers → registries) so
- * generated firewall configs don't churn.
+ * Hosts the operator added with `sandbox.egress.allowHosts` in config.yaml — a
+ * registry mirror, an internal artifact host. Validated by
+ * {@link parseOperatorAllowHosts} and installed ONCE by `loadConfig()`, the same
+ * way the provider registry is: a module-level holder rather than a read off
+ * `getRuntimeConfig()`, because `config.ts` imports this module and the other
+ * direction would close an import cycle. Empty until `loadConfig()` runs.
+ *
+ * Operator-only: the per-repo `.lastlight/` layer has no `sandbox` key (see
+ * `sanitizeRepoConfigLayer` in lastlight-shared), so a repo can never widen it.
+ */
+let operatorHosts: readonly string[] = [];
+
+/** The operator's extra egress hosts, normalised, in config order. */
+export function operatorAllowHosts(): readonly string[] {
+  return operatorHosts;
+}
+
+/** Install the operator's extra hosts. Called by `loadConfig()`; exported for tests. */
+export function setOperatorAllowHosts(hosts: readonly string[]): void {
+  operatorHosts = [...hosts];
+}
+
+/** Clear the operator's extra hosts (test teardown). */
+export function resetOperatorAllowHosts(): void {
+  operatorHosts = [];
+}
+
+/** Names that never belong on an allowlist, whatever {@link normalizeAllowlistHost} says. */
+const OPERATOR_DENIED_HOSTS = new Set(["localhost", "metadata.google.internal", "169.254.169.254"]);
+
+/**
+ * Validate `sandbox.egress.allowHosts`. Throws an `Invalid config:` error naming
+ * the bad entry, so a typo fails the boot rather than quietly widening — or
+ * quietly not widening — the firewall.
+ *
+ * Each entry is a bare hostname (`npm.internal.example.com`); a leading dot is
+ * accepted and means the same thing, since every allowlist entry matches the
+ * apex and every subdomain. Refused: non-strings and empty strings, any `*`
+ * (including the allow-all sentinel), IP literals, URLs/ports/paths,
+ * single-label names, `localhost` and the cloud-metadata names, and anything
+ * {@link normalizeAllowlistHost} drops. Those refusals keep the SSRF floor the
+ * built-in list has. The result is normalised (lowercase, no leading dot) and
+ * de-duplicated, in config order.
+ */
+export function parseOperatorAllowHosts(raw: unknown, path = "sandbox.egress.allowHosts"): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new Error(`Invalid config: ${path} must be a list of hostnames (got ${JSON.stringify(raw)}).`);
+  }
+  const out: string[] = [];
+  raw.forEach((entry, i) => {
+    const where = `${path}[${i}]`;
+    if (typeof entry !== "string" || !entry.trim()) {
+      throw new Error(`Invalid config: ${where} must be a non-empty hostname string (got ${JSON.stringify(entry)}).`);
+    }
+    const bad = (why: string) => new Error(`Invalid config: ${where} "${entry}" ${why}.`);
+    const trimmed = entry.trim().toLowerCase();
+    if (trimmed.includes(ALLOW_ALL_SENTINEL)) {
+      throw bad("contains a wildcard; every entry already matches the host and all its subdomains (write `example.com` or `.example.com`), and allow-all is per-phase `unrestricted_egress`, not config");
+    }
+    const bare = trimmed.replace(/^\./, "");
+    if (isIP(bare.replace(/^\[|\]$/g, "")) || bare.startsWith("[")) throw bad("is an IP address; list hostnames only");
+    if (!/^[a-z0-9.-]+$/.test(bare)) throw bad("must be a bare hostname (no scheme, port, path or spaces)");
+    if (OPERATOR_DENIED_HOSTS.has(bare) || bare.endsWith(".localhost")) throw bad("is an internal or cloud-metadata name");
+    if (!bare.includes(".")) throw bad("must be a fully qualified hostname (at least one dot)");
+    const host = normalizeAllowlistHost(bare);
+    if (!host || host !== bare) throw bad("is not a valid allowlist host");
+    if (!out.includes(host)) out.push(host);
+  });
+  return out;
+}
+
+/**
+ * Combined allowlist used by every backend when a phase has not opted into
+ * unrestricted egress. Order is stable (github → providers → registries →
+ * operator hosts) so generated firewall configs don't churn; de-duplicated, so
+ * an operator host that repeats a built-in keeps its built-in position.
  */
 export function defaultAllowlist(): readonly string[] {
-  return [...GITHUB_HOSTS, ...providerHosts(), ...PACKAGE_REGISTRY_HOSTS];
+  return [...new Set([...GITHUB_HOSTS, ...providerHosts(), ...PACKAGE_REGISTRY_HOSTS, ...operatorHosts])];
 }
 
 /**
@@ -125,7 +202,10 @@ export function defaultAllowlist(): readonly string[] {
 export function dockerSandboxAllowlist(): readonly string[] {
   const gatewayOnly = gatewayOnlyHosts();
   if (gatewayOnly.size === 0) return defaultAllowlist();
-  return defaultAllowlist().filter((h) => !gatewayOnly.has(h));
+  // An operator host is never stripped: listing it in `sandbox.egress.allowHosts`
+  // is an explicit decision that the sandbox may reach it directly.
+  const operator = new Set(operatorHosts);
+  return defaultAllowlist().filter((h) => !gatewayOnly.has(h) || operator.has(h));
 }
 
 /** Hosts that only `sandboxGateway` providers use. */

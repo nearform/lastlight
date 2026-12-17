@@ -53,7 +53,7 @@ import { agentContextRegistry } from "./sandbox/k8s/agent-context-registry.js";
 import { mountArtifactUpload } from "./sandbox/k8s/artifact-upload-route.js";
 import { artifactStore } from "./sandbox/artifact-store.js";
 import { writeEgressFirewallConfigs, writeOtelCollectorConfig } from "./sandbox/egress-firewall-config.js";
-import { gatewayHostsStillAllowed } from "./sandbox/egress-allowlist.js";
+import { gatewayHostsStillAllowed, operatorAllowHosts } from "./sandbox/egress-allowlist.js";
 import { writeModelGatewayConfig } from "./sandbox/model-gateway.js";
 import { initTelemetry, shutdownTelemetry } from "./telemetry/index.js";
 import { authMiddleware, authIsEnabled, actorFromContext } from "./admin/auth.js";
@@ -314,6 +314,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // the collector's trusted outbound leg, not through the firewall.
   const proxyDir = writeEgressFirewallConfigs(config.stateDir);
   configLog.info("Egress firewall configs", { dir: proxyDir });
+  const operatorHosts = operatorAllowHosts();
+  if (operatorHosts.length > 0) {
+    configLog.info("Operator egress hosts added to the sandbox allowlist", {
+      hosts: operatorHosts,
+      source: "sandbox.egress.allowHosts",
+    });
+  }
   for (const { host, coveredBy } of gatewayHostsStillAllowed()) {
     configLog.warn("Gateway-only provider host stays reachable from docker sandboxes", {
       host,
