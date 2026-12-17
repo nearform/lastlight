@@ -1543,8 +1543,13 @@ profile-scoped token** (`GITHUB_TOKEN` / `GIT_TOKEN`), never the PEM, the App
 id or the installation id, on any backend — an agent holding those could mint
 itself a token wider than its profile. Nothing secret is kept under
 `$STATE_DIR`; older images copied the PEM to `$STATE_DIR/secrets/app.pem`, and
-the entrypoint now deletes that copy on boot (or, if
-`GITHUB_APP_PRIVATE_KEY_PATH` still points at it, keeps it and warns). A docker
+the entrypoint now deletes that copy on boot. If `GITHUB_APP_PRIVATE_KEY_PATH`
+still points at it, the entrypoint first repoints the path (for the harness it
+`exec`s; the host's `.env` is untouched) at the key in `/app` that is
+byte-identical to the copy, and records that key's file name in
+`$STATE_DIR/.app-key-name` so later boots find the same key once the copy is
+gone (failing that, it uses the only key in `/app`). Only when no key matches is
+the copy left in place, with a warning. A docker
 sandbox mounts only its own workspace out of the data volume (see
 `09-sandbox.md`).
 
@@ -1561,8 +1566,6 @@ $STATE_DIR/
 ├── lastlight.db           SQLite state DB (absent on the Postgres runtime) — see §10
 ├── logs/                  structured harness logs
 ├── sandboxes/             cloned repos, one dir per taskId
-├── secrets/
-│   └── app.pem            mode-600 copy of the GitHub App PEM
 ├── agent-sessions/        JSONL envelopes, one file per agent session.
 │                          Dashboard reads from here.
 ├── build-assets/          server-mode build handoff docs (when

@@ -1177,7 +1177,10 @@ could not keep `lastlight.db`, `auth.json`, `proxy/` or other runs' transcripts
 and workspaces out; leaving them unmounted is the only boundary. Nothing secret
 lives here by design: the App PEM is copied to `/app/app.pem` in the container
 layer, and the entrypoint deletes the `secrets/app.pem` copy older images made
-for the long-gone `ALLOW_APP_PEM` sandbox path.
+for the long-gone `ALLOW_APP_PEM` sandbox path. A `.env` that still points
+`GITHUB_APP_PRIVATE_KEY_PATH` at that copy is repointed at the matching key in
+`/app` on boot (the choice recorded in `.app-key-name`), so no host has to edit
+its `.env` first.
 
 ## Commands
 
