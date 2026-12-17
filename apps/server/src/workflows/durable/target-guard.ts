@@ -69,16 +69,31 @@ export function closedTargetGuard(deps: TargetGuardDeps, prScoped: boolean): Tar
 /**
  * The run's services with the guard ahead of every agent turn: a one-shot
  * turn (`runAgent`, `runCommand`) and a session's open. Turns inside an open
- * session run on, as one step.
+ * session run on, as one step. App effects are guarded too: pr-review posts
+ * its review through one (`post-review:publish`), and that must not land on
+ * a PR that closed while the run waited.
  */
-export function guardTarget<S extends Pick<WorkflowServices, "agent" | "sessions">>(
+export function guardTarget<S extends Pick<WorkflowServices, "agent" | "sessions" | "effects">>(
   services: S,
   guard: TargetGuard,
   run: { runId: string; vars: Record<string, Json> },
 ): S {
-  const { agent, sessions } = services;
+  const { agent, sessions, effects } = services;
   return {
     ...services,
+    ...(effects
+      ? {
+          effects: Object.fromEntries(
+            Object.entries(effects).map(([name, effect]) => [
+              name,
+              async (req: Parameters<typeof effect>[0]) => {
+                await guard(run);
+                return effect(req);
+              },
+            ]),
+          ),
+        }
+      : {}),
     agent: {
       ...agent,
       runAgent: async (...args: Parameters<typeof agent.runAgent>) => {

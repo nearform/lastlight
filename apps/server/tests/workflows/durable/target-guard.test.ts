@@ -101,6 +101,7 @@ describe("guardTarget", () => {
       runCommand: vi.fn(async () => ({ ok: "command" })),
     },
     sessions: { open: vi.fn(async () => ({ ok: "session" })) },
+    effects: { "post-review:publish": vi.fn(async () => ({ ok: "published" })) },
   });
 
   it("checks before every one-shot turn and session open", async () => {
@@ -110,7 +111,8 @@ describe("guardTarget", () => {
     await g.agent.runAgent();
     await g.agent.runCommand();
     await g.sessions.open();
-    expect(guard).toHaveBeenCalledTimes(3);
+    await g.effects["post-review:publish"]();
+    expect(guard).toHaveBeenCalledTimes(4);
     expect(s.agent.runAgent).toHaveBeenCalled();
     expect(s.sessions.open).toHaveBeenCalled();
   });
@@ -123,5 +125,15 @@ describe("guardTarget", () => {
     const g = guardTarget(s as never, guard, RUN) as unknown as ReturnType<typeof services>;
     await expect(g.agent.runAgent()).rejects.toThrow("cancelled");
     expect(s.agent.runAgent).not.toHaveBeenCalled();
+  });
+
+  it("does not run an app effect (a review publish) when the guard cancels", async () => {
+    const s = services();
+    const guard = vi.fn(async () => {
+      throw new Error("cancelled");
+    });
+    const g = guardTarget(s as never, guard, RUN) as unknown as ReturnType<typeof services>;
+    await expect(g.effects["post-review:publish"]()).rejects.toThrow("cancelled");
+    expect(s.effects["post-review:publish"]).not.toHaveBeenCalled();
   });
 });
