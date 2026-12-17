@@ -45,8 +45,10 @@ export type JiraPostResult = { ok: true; commentId: string; url: string } | { ok
  *
  * Idempotent (an app effect's rule), as pr-review's `publishReviewPost` is:
  * before posting it reads the ticket's latest comments and adopts the bot's
- * own top-level comment with the same text, so a retry after a crash that
- * landed the post doesn't post it twice; and a post that errors is checked
+ * own top-level comment with the same text posted since this run started (as
+ * the review publish is keyed to its run's head), so a retry after a crash
+ * that landed the post doesn't post it twice, while an earlier exploration's
+ * identical spec is never taken for this run's; and a post that errors is checked
  * the same way before it counts as failed (an error is not proof nothing
  * landed). One read per post; the bot's account is looked up only when a
  * matching comment turns up.
@@ -75,7 +77,9 @@ async function postTopLevel(
   });
   const body = markdownToAdf(markdown);
 
-  const landed = await alreadyPosted(client, ticket.key, body).catch((err: unknown) => {
+  // This run's own earlier attempt can only have posted since the run started.
+  const since = Date.parse(run!.startedAt);
+  const landed = await alreadyPosted(client, ticket.key, body, since).catch((err: unknown) => {
     // Can't tell, so post: a rare duplicate beats a spec that never lands.
     log.warn("Couldn't check the ticket for an earlier post; posting", { runId, key: ticket.key, err });
     return undefined;
@@ -87,7 +91,7 @@ async function postTopLevel(
   try {
     return posted(await client.addComment(ticket.key, body));
   } catch (err) {
-    const after = await alreadyPosted(client, ticket.key, body).catch(() => undefined);
+    const after = await alreadyPosted(client, ticket.key, body, since).catch(() => undefined);
     if (after) {
       log.warn("Jira post errored but the comment landed", { runId, key: ticket.key, commentId: after, err });
       return posted(after);
@@ -97,14 +101,19 @@ async function postTopLevel(
 }
 
 /**
- * The id of the bot's own top-level comment with this text among the ticket's
- * latest, if there is one. Compared as markdown, since Jira may hand back the
- * document reshaped; the bot's account is fetched only for a match.
+ * The id of the bot's own top-level comment with this text, posted at or after
+ * `since` (the run's start), among the ticket's latest, if there is one.
+ * Compared as markdown, since Jira may hand back the document reshaped; the
+ * bot's account is fetched only for a match.
  */
-async function alreadyPosted(client: JiraClient, key: string, body: AdfDoc): Promise<string | undefined> {
+async function alreadyPosted(client: JiraClient, key: string, body: AdfDoc, since: number): Promise<string | undefined> {
   const text = adfToMarkdown(body);
   const same = (await client.getRecentComments(key, RECENT_COMMENTS)).filter(
-    (c) => c.parentId === undefined && adfToMarkdown(c.body) === text,
+    (c) =>
+      c.parentId === undefined &&
+      c.created !== undefined &&
+      Date.parse(c.created) >= since &&
+      adfToMarkdown(c.body) === text,
   );
   if (same.length === 0) return undefined;
   const bot = (await client.myself()).accountId;

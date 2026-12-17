@@ -17,15 +17,24 @@ describe("githubAccess", () => {
 
 describe(`the ${JIRA_POST_EFFECT} effect`, () => {
   /** A ticket's comments as a client sees them: what's already there, and what the effect posts. */
-  function ticket(seed: Array<{ id: string; author: string; markdown: string; parentId?: string }> = []) {
-    const comments = seed.map((c) => ({ id: c.id, authorAccountId: c.author, body: markdownToAdf(c.markdown), ...(c.parentId ? { parentId: c.parentId } : {}) }));
+  const RUN_STARTED = "2026-12-17T10:00:00.000Z";
+  const DURING_RUN = "2026-12-17T10:05:00.000Z";
+
+  function ticket(seed: Array<{ id: string; author: string; markdown: string; parentId?: string; created?: string }> = []) {
+    const comments = seed.map((c) => ({
+      id: c.id,
+      authorAccountId: c.author,
+      body: markdownToAdf(c.markdown),
+      created: c.created ?? DURING_RUN,
+      ...(c.parentId ? { parentId: c.parentId } : {}),
+    }));
     let next = 10200;
     const client = {
       getRecentComments: vi.fn(async () => [...comments]),
       myself: vi.fn(async () => ({ accountId: "acct-bot" })),
       addComment: vi.fn(async (_key: string, body: unknown) => {
         const id = String(next++);
-        comments.push({ id, authorAccountId: "acct-bot", body: body as never });
+        comments.push({ id, authorAccountId: "acct-bot", body: body as never, created: DURING_RUN });
         return id;
       }),
     };
@@ -42,7 +51,7 @@ describe(`the ${JIRA_POST_EFFECT} effect`, () => {
       phaseHistory: [],
       status: "running",
       context: {},
-      startedAt: new Date().toISOString(),
+      startedAt: RUN_STARTED,
     } as never);
     const effect = jiraEffects({ client: client as JiraClient | null, db })[JIRA_POST_EFFECT]!;
     const call = (markdown: string) =>
@@ -70,6 +79,13 @@ describe(`the ${JIRA_POST_EFFECT} effect`, () => {
     expect(client.addComment).not.toHaveBeenCalled();
   });
 
+  it("doesn't adopt an earlier exploration's identical spec: only what this run posted since it started", async () => {
+    const { client } = ticket([{ id: "10050", author: "acct-bot", markdown: "# Spec", created: "2026-12-16T15:00:00.000Z" }]);
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toMatchObject({ ok: true, commentId: "10200" });
+    expect(client.addComment).toHaveBeenCalledTimes(1);
+  });
+
   it("doesn't adopt the same text from someone else, or a reply in a thread", async () => {
     const { client } = ticket([
       { id: "10150", author: "acct-alice", markdown: "# Spec" },
@@ -83,7 +99,7 @@ describe(`the ${JIRA_POST_EFFECT} effect`, () => {
   it("counts a post that errored but landed as posted", async () => {
     const { client, comments } = ticket();
     client.addComment.mockImplementationOnce(async (_key: string, body: unknown) => {
-      comments.push({ id: "10300", authorAccountId: "acct-bot", body: body as never });
+      comments.push({ id: "10300", authorAccountId: "acct-bot", body: body as never, created: DURING_RUN });
       throw new Error("socket hang up");
     });
     const { call } = await setup(client);
