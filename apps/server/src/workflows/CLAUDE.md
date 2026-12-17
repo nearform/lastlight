@@ -50,6 +50,7 @@ EventEnvelope
   → dispatchWorkflow()              [src/server.ts] the one choke point
       managed-repo check → resolveRepoRunConfig (repo layer; a repo's disabled.workflows refuses)
       → gateIssueDispatch (build/stage gate) → preparePrDispatch (PR snapshot, gate, checkout)
+      → hydrateIssueFacts (an issue dispatch with only a number reads its title/body/labels)
       → configOptionLayer (effective models/variants/approval/gate/fix/review → frozen options)
       → durableTaskId + resolveIssueCheckout + run-scope vars (branch, issueDir, …)
       → durable.enqueue()           [durable/bridge.ts] row born `queued`, engine 'durable'

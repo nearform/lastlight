@@ -88,7 +88,7 @@ dispatch helpers it calls (`src/engine/issue-dispatch.ts`,
 | Variable | Source |
 |---|---|
 | `owner`, `repo`, `issueNumber`, `prNumber` | The triggering envelope or dispatch context |
-| `issueTitle`, `issueBody`, `issueLabels`, `commentBody`, `sender` | Same |
+| `issueTitle`, `issueBody`, `issueLabels`, `commentBody`, `sender` | Same. An issue dispatch that carries only the number (`/api/run`, a cron, Slack) has the title, body and labels read from GitHub at dispatch (`hydrateIssueFacts`, best-effort: a failed read leaves them empty), so every trigger gives a run the same issue vars |
 | `branch` | Derived — `lastlight/{issueNumber}-{slug}` for builds; the PR head for PR workflows (`resolveRunBranch`) |
 | `taskId` | `durableTaskId` (`src/workflows/durable/git-access.ts`) — see [Workflow Engine → taskId scoping](/spec/06-workflow-engine#taskid-scoping) |
 | `issueDir` | `.lastlight/issue-${issueNumber}` (or `../.lastlight/<key>` when server-mode build assets are relocated; `artifactIssueDir`) |

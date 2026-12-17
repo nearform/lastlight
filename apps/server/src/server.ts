@@ -78,6 +78,7 @@ import {
   effectiveRunApproval,
   enrichIssueThread,
   gateIssueDispatch,
+  hydrateIssueFacts,
   resolveIssueCheckout,
 } from "./engine/issue-dispatch.js";
 import {
@@ -779,6 +780,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       });
       if (prDispatch.decision === "skip") return { success: true };
       const { projection: prProjection, checkout, queuedBehind } = prDispatch;
+      // An issue dispatch that carries only the number (`/api/run`, a cron,
+      // Slack) reads the issue's title, body and labels here, so every trigger
+      // gives the run the same `issueTitle` / `issueBody` / `issueLabels`. After
+      // the gates, so a skipped dispatch costs no read; best-effort.
+      await hydrateIssueFacts(github, { owner, repo, context, workflowName }, { log });
       // The run's effective config, frozen into its options (decision 20): the
       // approval map (operator ⊕ repo, then for an autonomous dispatch the
       // stage's gates and the repo's `autonomy.gates`, true or false), the gate
