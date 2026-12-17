@@ -56,7 +56,7 @@ export class CronScheduler {
   private storage?: StorageCheck;
 
   /**
-   * `storage`, when given, is asked before every workflow/handler tick: while the
+   * `storage`, when given, is asked before every tick, direct jobs included: while the
    * state directory cannot be written the tick is skipped (a later tick runs
    * once it can), instead of starting work whose every write will fail.
    */
@@ -66,24 +66,29 @@ export class CronScheduler {
     this.storage = storage;
   }
 
+  /** False (and logged) while the state directory cannot be written: skip the tick. */
+  private async storageWritable(name: string): Promise<boolean> {
+    if (!this.storage) return true;
+    const storage = await this.storage.check();
+    if (storage.writable) return true;
+    log.warn("Skipping — state storage is not writable", { job: name, reason: storage.reason });
+    return false;
+  }
+
   register(job: CronJob): void {
     if (this.jobs.has(job.name)) {
       throw new Error(`Cron job "${job.name}" already registered`);
     }
 
     const cronJob = new Cron(job.schedule, async () => {
+      // Storage first: the overlap check and the latch below must not have an
+      // await between them, or two ticks could both pass the check.
+      if (!(await this.storageWritable(job.name))) return;
+
       // Overlap protection — skip if still running
       if (this.running.has(job.name)) {
         log.info("Skipping — still running from previous tick", { job: job.name });
         return;
-      }
-
-      if (this.storage) {
-        const storage = await this.storage.check();
-        if (!storage.writable) {
-          log.warn("Skipping — state storage is not writable", { job: job.name, reason: storage.reason });
-          return;
-        }
       }
 
       this.running.add(job.name);
@@ -134,6 +139,11 @@ export class CronScheduler {
     }
 
     const cronJob = new Cron(job.schedule, async () => {
+      // Direct jobs too: the sandbox sweep deletes workspaces by what the
+      // state says, and the feedback poll writes it. Before the overlap check,
+      // so no await sits between that check and the latch.
+      if (!(await this.storageWritable(job.name))) return;
+
       // Logged, not a silent return: a direct job wedged in `running` would
       // otherwise be skipped on every subsequent tick forever with no signal,
       // where the same wedge in `register()` is visible within one interval.

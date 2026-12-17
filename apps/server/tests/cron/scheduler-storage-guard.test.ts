@@ -32,4 +32,45 @@ describe("CronScheduler — state storage not writable", () => {
       expect.objectContaining({ job: "pick-up" }),
     );
   });
+
+  it("skips a direct job's tick too (the sandbox sweep, the feedback poll)", async () => {
+    const db = await makeTestDb();
+    const handler = vi.fn(async () => undefined);
+    const storage = { check: vi.fn(async () => ({ writable: false, reason: "EROFS" })) };
+    const scheduler = new CronScheduler(db, vi.fn(async () => undefined), storage);
+    try {
+      scheduler.registerDirect({ name: "sandbox-sweep", schedule: EVERY_SECOND, handler });
+      const deadline = Date.now() + 2500;
+      while (storage.check.mock.calls.length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    } finally {
+      scheduler.stopAll();
+    }
+
+    expect(storage.check).toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+    expect(logSpy.warn).toHaveBeenCalledWith(
+      expect.stringContaining("state storage"),
+      expect.objectContaining({ job: "sandbox-sweep" }),
+    );
+  });
+
+  it("runs a direct job while storage is writable", async () => {
+    const db = await makeTestDb();
+    const handler = vi.fn(async () => undefined);
+    const storage = { check: vi.fn(async () => ({ writable: true })) };
+    const scheduler = new CronScheduler(db, vi.fn(async () => undefined), storage);
+    try {
+      scheduler.registerDirect({ name: "feedback-poll", schedule: EVERY_SECOND, handler });
+      const deadline = Date.now() + 2500;
+      while (handler.mock.calls.length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    } finally {
+      scheduler.stopAll();
+    }
+    expect(handler).toHaveBeenCalled();
+  });
 });
