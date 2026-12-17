@@ -1,0 +1,133 @@
+/**
+ * `lastlight-core/workflows`: the public API a durable workflow compiles
+ * against (#435 Phase 6, decision 2).
+ *
+ * The built-in workflows (`durable/workflows/*.ts`) import ONLY from:
+ *
+ *   - `lastlight-workflow-engine/durable` (the kernel: `defineWorkflow`,
+ *     `iterate`, `reviewLoop`, `WorkflowContext`, …),
+ *   - this module, by its package specifier `lastlight-core/workflows`,
+ *   - `zod` and `node:*`.
+ *
+ * `tests/workflows/durable/port-imports.test.ts` fails CI on anything else.
+ * So a built-in copied byte-for-byte into an overlay's `instance/workflows/`
+ * (`lastlight fork`) compiles on day one, and a change to a helper here breaks
+ * the built-ins in core's CI before it breaks anyone's fork.
+ *
+ * Everything here is a re-export of the helpers the built-ins already use;
+ * nothing is defined in this file. Adding an export makes it part of the
+ * surface forks may depend on; changing one is called out in the release notes
+ * (a courtesy, not a contract: decision 8). Keep it to what workflows need,
+ * never core internals a workflow has no business reaching.
+ */
+
+// ── schemas ─────────────────────────────────────────────────────────────────
+// A workflow's `options` are a zod object; re-exported so a fork can take its
+// zod from the same place as everything else.
+export { z } from "zod";
+
+// ── engine helpers outside the durable entry ───────────────────────────────
+// The fan-out manifest parser and the soft-outcome test pr-review's
+// `site-review` lanes use (the engine's root barrel).
+export { isSoftOutcome, parseBranchManifest, resolveDynamicBranches } from "lastlight-workflow-engine";
+
+// ── `on:` triggers ─────────────────────────────────────────────────────────
+// Guards a workflow's `on:` matchers carry (the router's per-branch policies),
+// and `defineGuard` for a workflow's own (#435 Phase 6, slice 2).
+export {
+  autonomyStage,
+  defineGuard,
+  dependencyPr,
+  issueIsQuestion,
+  issueIsWork,
+  notDependencyPr,
+  reporterRetriage,
+  requestedFromBot,
+  retryDependency,
+  retryNonDependency,
+  reviewRequestLabel,
+  securityScanSummary,
+  slackRepoOptional,
+  slackRepoTarget,
+} from "./triggers/index.js";
+export type {
+  EventFacts,
+  Guard,
+  GuardCatalog,
+  GuardDeps,
+  GuardInput,
+  GuardVerdict,
+  SlackRepoTargetOptions,
+} from "./triggers/index.js";
+
+// ── config → options ────────────────────────────────────────────────────────
+// The effective-config view a workflow's `configLayer` reads, and the one
+// model/variant lookup rule every built-in applies.
+export { modelFor, variantFor } from "./durable/workflows/config-view.js";
+export type { DurableConfigView } from "./durable/workflows/config-view.js";
+
+// ── phases and messages ─────────────────────────────────────────────────────
+export { phaseNote, postFinal, postPrLink } from "./durable/lib/phase-notes.js";
+export type { PhaseEvent, PhaseMessages } from "./durable/lib/phase-notes.js";
+export { phase, phaseIfAvailable, turnFailed } from "./durable/lib/phase.js";
+export type { PhaseOptions, PhaseTurn } from "./durable/lib/phase.js";
+export { sandboxAvailable } from "./durable/lib/sandbox.js";
+export type { SandboxRequirement } from "./durable/lib/sandbox.js";
+export { textBrowserSynth } from "./durable/lib/text-browser-synth.js";
+export type { PassSpec, TextBrowserSynthSpec } from "./durable/lib/text-browser-synth.js";
+
+// ── run vars as shell-script env ────────────────────────────────────────────
+export { lookupVar, varText } from "./durable/lib/script-vars.js";
+
+// ── the fix family (`pr-fix`, `dependabot-ci-fix`) ──────────────────────────
+export {
+  DIAGNOSE_MARKER,
+  FIX_MARKER,
+  FIX_SKIP_CLASSES,
+  PR_HARVEST_HOOK,
+  PUSH_GATE_SCRIPT,
+  UNTIL_PUSHED,
+  diagnoseThenFix,
+  fixConfigLayer,
+  fixOptions,
+  skipsFix,
+} from "./durable/lib/fix-loop.js";
+export type { FixLoopSpec, FixOptions } from "./durable/lib/fix-loop.js";
+
+// ── pr-review: post-review effects, triage, the evidence pipeline ───────────
+export {
+  REVIEW_FANOUT_PLAN_EFFECT,
+  REVIEW_LEDGER_EFFECT,
+  REVIEW_PLAN_EFFECT,
+  REVIEW_PUBLISH_EFFECT,
+  REVIEW_SURVEY_EFFECT,
+} from "./durable/lib/review-effects.js";
+export type {
+  FanoutPlanArgs,
+  PostReviewPolicy,
+  ReviewLedgerArgs,
+  ReviewPlan,
+  ReviewPlanArgs,
+  ReviewPostPlan,
+  ReviewPublishResult,
+  ReviewSurveyArgs,
+} from "./durable/lib/review-effects.js";
+export { parseTriageMarker } from "../engine/review-triage.js";
+export type { ReviewDepth, ReviewTriageScratch } from "../engine/review-triage.js";
+export {
+  ANALYSIS_SCRIPTS,
+  SELECT_POLICY_REASON,
+  SITE_FANOUT,
+  SITE_MERGE_EMPTY,
+  SITE_POLICY_REASON,
+  analysisScript,
+  siteGateCheckText,
+  siteGateScript,
+} from "./durable/lib/pr-review-analysis.js";
+
+// ── fan-out lanes ───────────────────────────────────────────────────────────
+// The per-backend concurrency ceiling, the provider-error retry test, a
+// branch's attached context and the gate re-run section; and whether a backend
+// leaves the workspace readable from the host.
+export { BACKEND_MAX_CONCURRENT, branchContextAppendix, gateRetrySection, isProviderError } from "./handlers/fanout.js";
+export { HOST_READABLE_WORKSPACE } from "./handlers/host-repo-dir.js";

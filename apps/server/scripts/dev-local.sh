@@ -29,7 +29,7 @@ _CALLER_DATABASE_URL="${DATABASE_URL:-}"
 # session JSONLs under $STATE_DIR. agent-sessions/ is the directory the
 # dashboard reads from (was opencode-home/ pre-refactor).
 STATE_DIR_LOCAL="$PROJECT_ROOT/data"
-mkdir -p "$STATE_DIR_LOCAL/agent-sessions/projects" "$STATE_DIR_LOCAL/secrets"
+mkdir -p "$STATE_DIR_LOCAL/agent-sessions/projects"
 
 # ── Sanity-check the default sandbox backend (gondolin) ──────────────────
 LASTLIGHT_SANDBOX="${LASTLIGHT_SANDBOX:-gondolin}"

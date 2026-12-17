@@ -25,13 +25,13 @@
  *
  * Without a checklist (the definition declares none, or the subject has no
  * surface that can show one) every message is a plain post and an empty one
- * is dropped: the YAML engine's legacy per-phase comments.
+ * is dropped: one comment per message.
  *
  * The lifecycle, from the bridge (`boot.ts` wires it):
  * - `start`: the run's first admission seeds the surface (a re-dispatch after a
  *   crash re-publishes the stored model rather than resetting it);
  * - `notify`: `ctx.notify` with its {@link NotifyMeta};
- * - `finish`: a failed run marks its running step(s) failed; then the
+ * - `finish`: a failed run marks its running or awaiting step(s) failed; then the
  *   completion ping (`✅ … complete` / `❌ … failed`) goes to the surfaces that
  *   want one (Slack; GitHub's finished checklist is its own signal), exactly
  *   the line the YAML scheduler sends through `reporter.noteTerminal`. The
@@ -71,7 +71,7 @@ export interface DurableChecklist {
    * checklist surface, a plain post.
    */
   noteApproval(run: WorkflowRun, def: WorkflowDefinition, message: string): Promise<void>;
-  /** The run ended (`succeeded` / `failed`): fail what was running, then the completion ping. */
+  /** The run ended (`succeeded` / `failed`): fail what was running or awaiting a gate, then the completion ping. */
   finish(run: WorkflowRun, def: WorkflowDefinition, outcome: { status: "succeeded" | "failed"; prNumber?: number }): Promise<void>;
   /** Drop a run's cached surface (a cancelled run). */
   forget(runId: string): void;
@@ -230,9 +230,12 @@ export function durableChecklist(deps: DurableChecklistDeps): DurableChecklist {
       const surface = surfaceOf(run, def);
       if (!surface) return;
       if (outcome.status === "failed") {
+        // `awaiting` too: a run that ends at its gate (rejected, timed out)
+        // otherwise leaves that step showing ⏸️ under a failed run.
+        const open = (s: { status: StepStatus }) => s.status === "running" || s.status === "awaiting";
         await update(surface, run, def, (model) =>
-          model.steps.some((s) => s.status === "running")
-            ? { ...model, steps: model.steps.map((s) => (s.status === "running" ? { ...s, status: "failed" as StepStatus } : s)) }
+          model.steps.some(open)
+            ? { ...model, steps: model.steps.map((s) => (open(s) ? { ...s, status: "failed" as StepStatus } : s)) }
             : null,
         );
       }

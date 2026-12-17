@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../../components/CodeBlock.astro';
 import DocsLayout from '../../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -160,7 +161,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		attempt</strong>:
 	</p>
 
-	<pre><code set:text={'attempt 1: class=reproducible cause=lockfile stale vs package.json | outcome=pushed gate=green\nattempt 2: class=env-mismatch cause=CI runs node 22, sandbox node 20 | outcome=gave-up gate=red'}/></pre>
+	<CodeBlock lang="text" code={'attempt 1: class=reproducible cause=lockfile stale vs package.json | outcome=pushed gate=green\nattempt 2: class=env-mismatch cause=CI runs node 22, sandbox node 20 | outcome=gave-up gate=red'} />
 
 	<p>
 		Attempt 3 therefore knows what was tried and what was ruled out, without
@@ -204,7 +205,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		<strong>note</strong> to the pull request's journal, one line at a time:
 	</p>
 
-	<pre><code set:text={'ruled-out: regenerating the lockfile changes nothing — the failure is in the source\nconstraint: the e2e job needs a postgres service; it can never run in this sandbox'}/></pre>
+	<CodeBlock lang="text" code={'ruled-out: regenerating the lockfile changes nothing — the failure is in the source\nconstraint: the e2e job needs a postgres service; it can never run in this sandbox'} />
 
 	<p>
 		Four kinds — <code>finding</code>, <code>constraint</code>,

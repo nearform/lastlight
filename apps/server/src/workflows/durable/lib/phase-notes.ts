@@ -1,14 +1,15 @@
 /**
- * A port's checklist messages (#435 Phase 2): the YAML `messages:` block of a
- * phase (`on_start` / `on_success` / `on_failure` / `on_skipped_done`) and the
- * workflow's `final_message`, as `ctx.notify` calls carrying checklist meta.
+ * A port's checklist messages (#435 Phase 2): a phase's messages (`on_start` /
+ * `on_success` / `on_failure` / `on_skipped_done`, the names the deleted YAML
+ * `messages:` block used) and the workflow's final message, as `ctx.notify`
+ * calls carrying checklist meta.
  *
  * On a run with a checklist surface (the definition declares `checklist`) each
  * call edits the one in-place status comment: `start` marks the step running,
  * `success` done, `failure` failed, `skipped` skipped, each with the message's
  * first line as the step's detail, and {@link postFinal} sets the footer.
- * Without one, each message is a plain post and an empty one posts nothing:
- * the YAML engine's legacy per-phase comments. Core decides which
+ * Without one, each message is a plain post and an empty one posts nothing.
+ * Core decides which
  * (`workflows/durable/checklist.ts`); a port never needs to know.
  *
  * Messages are TEMPLATES rendered over the run vars plus `vars`. Anything

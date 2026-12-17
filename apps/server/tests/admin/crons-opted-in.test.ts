@@ -56,7 +56,7 @@ vi.mock("#src/workflows/loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/workflows/loader.js")>();
   return {
     ...actual,
-    getCronWorkflows: vi.fn(() => [
+    getCrons: vi.fn(() => [
       { name: "repo-health", workflow: "repo-health", schedule: "0 9 * * 1", context: {} },
     ]),
   };

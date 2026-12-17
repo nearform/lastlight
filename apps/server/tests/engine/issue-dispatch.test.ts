@@ -10,10 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
+import type { LoggerPort } from "lastlight-workflow-engine";
 import {
+  buildContextSnapshot,
   effectiveRunApproval,
   enrichIssueThread,
   gateIssueDispatch,
+  hydrateIssueFacts,
   resolveDefaultBaseBranch,
   resolveIssueCheckout,
   type IssueCheckoutRequest,
@@ -35,7 +38,7 @@ const request = (over: Partial<IssueCheckoutRequest> = {}): IssueCheckoutRequest
   runId: RUN_ID,
   owner: "acme",
   repo: "widget",
-  number: 12,
+  target: { kind: "github", number: 12 },
   issueTitle: "Add dark mode",
   prepopulateSynthBranch: true,
   config: { buildAssets: "repo", sandbox: "docker" },
@@ -98,10 +101,17 @@ describe("resolveIssueCheckout", () => {
   });
 
   it("keys a run with no issue number on the run id", async () => {
-    const out = await resolveIssueCheckout(request({ number: undefined }), { github: null });
+    const out = await resolveIssueCheckout(request({ target: undefined }), { github: null });
     expect(out.branch).toBe("lastlight/demo-0123abcd");
     expect(out.issueKey).toBe("demo-0123abcd");
     expect(out.issueDir).toBe(".lastlight/demo-0123abcd");
+  });
+
+  it("keys a Jira ticket's run on the ticket, so its re-runs share a branch and docs (#501)", async () => {
+    const out = await resolveIssueCheckout(request({ target: { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" } }), { github: null });
+    expect(out.branch).toBe("lastlight/jira-kan-7");
+    expect(out.issueKey).toBe("jira-kan-7");
+    expect(out.issueDir).toBe(".lastlight/jira-kan-7");
   });
 
   it("relocates server-mode docs to the workspace root for a pre-cloned run on a whole-workspace backend", async () => {
@@ -134,6 +144,18 @@ describe("runAssetsConfig (a durable run's docs placement, from its frozen vars)
     expect(runAssetsConfig({ buildAssets: "repo" }, "demo", RUN_ID, { ...vars, issueDir: ".lastlight/issue-12" })).toEqual({
       notesDir: ".lastlight/issue-12",
     });
+  });
+
+  it("server mode: a Jira ticket's run keys the store on the ticket", () => {
+    expect(
+      runAssetsConfig({ buildAssets: "server" }, "build", RUN_ID, {
+        owner: "acme",
+        repo: "widget",
+        issueNumber: 0,
+        triggerId: "jira:acme.atlassian.net:KAN-7",
+        issueDir: "../.lastlight/jira-kan-7",
+      }),
+    ).toEqual({ buildAssetsKey: { owner: "acme", repo: "widget", issueKey: "jira-kan-7" }, buildAssetsRelocated: true });
   });
 
   it("nothing for a run dispatch gave no issueDir", () => {
@@ -172,6 +194,27 @@ describe("enrichIssueThread", () => {
     const broken = { getIssueBody: vi.fn(async () => { throw new Error("502"); }), listIssueComments: vi.fn(async () => []) };
     expect(await enrichIssueThread(broken as never, { owner: "acme", repo: "widget", issueNumber: 12 }, { screen: clean })).toBeUndefined();
     expect(clean).not.toHaveBeenCalled();
+  });
+});
+
+describe("buildContextSnapshot for a Jira ticket", () => {
+  const base = { owner: "acme", repo: "widget", sender: "Alice", branch: "lastlight/jira-kan-7", issueTitle: "Add dark mode" };
+
+  it("names the ticket, not an issue, and labels its text (the router's read, as issueBody) as the ticket's", () => {
+    const out = buildContextSnapshot({ ...base, target: { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" }, issueBody: "Jira ticket KAN-7: Add dark mode", commentBody: "@bot build" });
+    expect(out).toContain("Ticket and its latest comments:");
+    expect(out).toContain("Repo: acme/widget\nJira ticket: KAN-7");
+    expect(out).toContain("Ticket title: Add dark mode");
+    expect(out).toContain('source="jira-ticket"');
+    expect(out).toContain('source="jira-comment"');
+    expect(out).not.toMatch(/Issue (title|body)|github-/);
+  });
+
+  it("a GitHub issue's snapshot is unchanged", () => {
+    const out = buildContextSnapshot({ ...base, target: { kind: "github", number: 42 }, combinedContext: "thread" });
+    expect(out).toContain("Repo: acme/widget#42");
+    expect(out).toContain("Issue title: Add dark mode");
+    expect(out).toContain('source="github-issue-thread"');
   });
 });
 
@@ -285,14 +328,107 @@ describe("gateIssueDispatch (the build/stage gate, both branches)", () => {
 });
 
 describe("effectiveRunApproval", () => {
-  it("unions the stage's TRUE gates over the base, add-only; no stage gates: the base by identity", () => {
+  it("lays the stage's gates over the base, true AND false; no stage gates: the base by identity", () => {
     const base = { post_architect: false, post_reviewer: true };
+    const auto = { _stage: "build", _autonomous: true };
     expect(effectiveRunApproval(base, {})).toBe(base);
-    expect(effectiveRunApproval(base, { _autonomyGates: { post_reviewer: false } })).toBe(base);
-    expect(effectiveRunApproval(base, { _autonomyGates: { post_architect: true, post_reviewer: false } })).toEqual({
+    expect(effectiveRunApproval(base, auto)).toBe(base);
+    expect(effectiveRunApproval(base, { ...auto, _autonomyGates: { post_reviewer: false } })).toEqual({
+      post_architect: false,
+      post_reviewer: false,
+    });
+    expect(effectiveRunApproval(base, { ...auto, _autonomyGates: { post_architect: true } })).toEqual({
       post_architect: true,
       post_reviewer: true,
     });
-    expect(effectiveRunApproval(undefined, { _autonomyGates: { post_architect: true } })).toEqual({ post_architect: true });
+    expect(effectiveRunApproval(undefined, { ...auto, _autonomyGates: { post_architect: true } })).toEqual({
+      post_architect: true,
+    });
+  });
+
+  it("operator approval true + stage false: the autonomous run is off, a human's build stays on", () => {
+    // The mirevue-www case: plan approval on `@bot build`, none for the pipeline.
+    const operator = { post_architect: true };
+    const stage = { _stage: "build", _autonomous: true, _autonomyGates: { post_architect: false } };
+    expect(effectiveRunApproval(operator, stage)?.post_architect).toBe(false);
+    expect(effectiveRunApproval(operator, {})?.post_architect).toBe(true);
+  });
+
+  it("the repo's autonomy.gates go last, over the operator's stage gates", () => {
+    const stage = { _stage: "build", _autonomous: true, _autonomyGates: { post_architect: false } };
+    expect(effectiveRunApproval({ post_architect: true }, stage, { post_architect: true })).toEqual({
+      post_architect: true,
+    });
+    // …and clear a stage gate just as well.
+    expect(
+      effectiveRunApproval({}, { _autonomous: true, _autonomyGates: { post_reviewer: true } }, { post_reviewer: false }),
+    ).toEqual({ post_reviewer: false });
+  });
+
+  it("ignores the repo's autonomy.gates for a non-autonomous run", () => {
+    const base = { post_architect: true };
+    expect(effectiveRunApproval(base, {}, { post_architect: false })).toBe(base);
+    expect(effectiveRunApproval(base, undefined, { post_architect: false })).toBe(base);
+  });
+
+  it("applies the repo's autonomy.gates to an autonomous run whose stage sets no gates", () => {
+    expect(effectiveRunApproval({ post_architect: true }, { _autonomous: true }, { post_architect: false })).toEqual({
+      post_architect: false,
+    });
+  });
+
+  it("drops non-boolean leaves from both autonomy layers", () => {
+    const base = { post_architect: true };
+    expect(
+      effectiveRunApproval(base, { _autonomous: true, _autonomyGates: { post_architect: "no" } }, {
+        post_architect: 1 as unknown as boolean,
+      }),
+    ).toBe(base);
+  });
+});
+
+describe("hydrateIssueFacts (every trigger gives a run the same issue vars)", () => {
+  const issue = { title: "Login loops", body: "Redirects forever.", labels: [{ name: "bug" }, "needs-triage", { name: "" }] };
+  const client = (impl: () => Promise<unknown> = async () => issue) => ({ getIssue: vi.fn(impl) });
+  const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => log } as unknown as LoggerPort & { warn: ReturnType<typeof vi.fn> };
+  const hydrate = (context: Record<string, unknown>, gh: ReturnType<typeof client> | null = client()) =>
+    hydrateIssueFacts(gh as unknown as Pick<GitHubClient, "getIssue">, { owner: "acme", repo: "widget", context, workflowName: "issue-triage" }, { log });
+
+  it("a CLI/cron dispatch (repo + number only) reads the title, body and labels", async () => {
+    const gh = client();
+    const context: Record<string, unknown> = { repo: "acme/widget", issueNumber: 9 };
+    await hydrate(context, gh);
+    expect(gh.getIssue).toHaveBeenCalledWith("acme", "widget", 9);
+    expect(context).toMatchObject({ title: "Login loops", body: "Redirects forever.", labels: ["bug", "needs-triage"] });
+  });
+
+  it("a webhook dispatch that carries all three reads nothing", async () => {
+    const gh = client();
+    await hydrate({ issueNumber: 9, title: "t", body: "", labels: [] }, gh);
+    await hydrate({ issueNumber: 9, issueTitle: "t", issueBody: "b", issueLabels: ["x"] }, gh);
+    expect(gh.getIssue).not.toHaveBeenCalled();
+  });
+
+  it("fills only what is missing: a comment route's body (its comment) is kept", async () => {
+    const context: Record<string, unknown> = { issueNumber: 9, title: "from webhook", body: "the comment" };
+    await hydrate(context);
+    expect(context).toMatchObject({ title: "from webhook", body: "the comment", labels: ["bug", "needs-triage"] });
+  });
+
+  it("leaves a PR dispatch, a run with no issue, and a client-less host alone", async () => {
+    const gh = client();
+    await hydrate({ issueNumber: 9, prNumber: 9 }, gh);
+    await hydrate({ repo: "acme/widget" }, gh);
+    expect(gh.getIssue).not.toHaveBeenCalled();
+    const context: Record<string, unknown> = { issueNumber: 9 };
+    await hydrate(context, null);
+    expect(context).toEqual({ issueNumber: 9 });
+  });
+
+  it("a failed read warns and leaves the context as it was, never throwing", async () => {
+    const context: Record<string, unknown> = { issueNumber: 9 };
+    await expect(hydrate(context, client(async () => Promise.reject(new Error("404"))))).resolves.toBeUndefined();
+    expect(context).toEqual({ issueNumber: 9 });
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("Could not read the issue"), expect.objectContaining({ issueNumber: 9 }));
   });
 });

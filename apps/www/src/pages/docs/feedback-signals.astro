@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -72,14 +73,14 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		ships off:
 	</p>
 
-	<pre><code>{`feedback:
+	<CodeBlock lang="yaml" code={`feedback:
   enabled: true              # Slack signals, live
   github: true               # opt into the GitHub poller
   pollSchedule: "*/30 * * * *"
   windowDays: 14             # how long a comment stays pollable
   maxAnchorsPerTick: 500     # = 5 GraphQL requests per tick
   retentionDays: 90
-  otel: true`}</code></pre>
+  otel: true`} />
 
 	<p>
 		What keeps that affordable is that the cost is a property of the

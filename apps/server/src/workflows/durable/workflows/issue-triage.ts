@@ -1,11 +1,9 @@
 /**
  * `issue-triage` on the durable engine (#435 Phase 2, the first port).
  *
- * The YAML (`workflows/issue-triage.yaml`) is one agent phase, `triage`, on the
- * `issue-triage` skill, with `model: "{{models.triage}}"` and
- * `on_output.requires_marker: "TRIAGE_COMPLETE"`. Here that phase is one
- * `ctx.agent` step, and the marker check is its `parse`: a turn that succeeds
- * without signing off fails the run, as the YAML's postcondition does.
+ * One agent step, `triage`, on the `issue-triage` skill (model
+ * `models.triage`). The `TRIAGE_COMPLETE` marker check is its `parse`: a turn
+ * that succeeds without signing off fails the run.
  *
  * No park point, so a step rename never needs a version bump (decision 21).
  */
@@ -13,7 +11,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
+import { issueIsWork, reporterRetriage, slackRepoTarget, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `triage` turn's model; empty = the executor's default (`models.default`). */
@@ -25,8 +23,7 @@ export const options = z.object({
 export type IssueTriageOptions = z.output<typeof options>;
 
 /**
- * What the YAML read from config, as an option layer: `{{models.triage}}`,
- * which the engine resolves as `models.triage || models.default`, and the
+ * The run's config as an option layer: `models.triage || models.default`, and the
  * same chain for `variants`. `cfg` is the EFFECTIVE config (the repo layer
  * already folded in), read once at dispatch.
  */
@@ -69,6 +66,7 @@ export function parseTriageReport(output: string): TriageReport {
 export async function run(ctx: WorkflowContext<IssueTriageOptions>, opts: IssueTriageOptions = ctx.options): Promise<WorkflowOutcome> {
   const triage = await ctx.agent("triage", {
     skills: ["issue-triage"],
+    context: ["owner", "repo", "issueNumber", "issueLabels", "contextSnapshot"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
     access: "issues-write",
@@ -90,7 +88,7 @@ export const definition = defineWorkflow({
     "Triage a GitHub issue: read it, classify it, label it, and act on stale or incomplete reports. One agent invocation, no PR.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run" },
-  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "triage",
     description: [
@@ -112,5 +110,22 @@ export const definition = defineWorkflow({
     summary: "Triage one issue — classify and label it",
     deflect: ["triage this issue", "triage <repo>#<n>", "label this issue"],
   },
+  on: [
+    { event: "issue.opened", guard: issueIsWork },
+    { event: "issue.reopened" },
+    // A reporter's (or maintainer's) answer before a build re-opens triage.
+    { event: "comment.created", guard: reporterRetriage },
+    {
+      intent: "triage",
+      in: ["slack"],
+      guard: slackRepoTarget({
+        missing: "Which issue should I triage? e.g. `triage cliftonc/repo#42`",
+        // One issue only: a dispatch with no issue hands a single-issue workflow an empty target.
+        requireIssue: (repo) =>
+          `Which issue in ${repo}? Triage works on one issue — e.g. \`triage ${repo}#42\`. To ask *about* a repo's issues, just ask me directly and I'll look them up.`,
+      }),
+    },
+  ],
+  assets: { prompts: [], skills: ["issue-triage"] },
   run: (ctx) => run(ctx),
 });

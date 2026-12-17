@@ -6,7 +6,8 @@
     "outDir": "dist",
     "rootDir": "src",
     "paths": {
-      "#src/*": ["./src/*"]
+      "#src/*": ["./src/*"],
+      "lastlight-core/workflows": ["./src/workflows/public.ts"]
     }
   },
   "include": ["src/**/*"],

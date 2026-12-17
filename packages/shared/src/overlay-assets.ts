@@ -2,7 +2,7 @@
  * Enumerate the assets a deployment overlay overrides or adds.
  *
  * The instance overlay (`$LASTLIGHT_OVERLAY_DIR`, prod `instance/`) can replace
- * or add workflows, prompts, skills, and agent-context files by logical name —
+ * or add crons, prompts, skills, and agent-context files by logical name —
  * the layer-aware resolution lives in `src/workflows/loader.ts`. This module is
  * the read-only inverse: given the built-in (`coreRoot`) and overlay
  * (`overlayRoot`) trees, list every asset the overlay provides and whether it
@@ -16,11 +16,11 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 
-export type OverlayAssetType = "workflow" | "cron" | "prompt" | "skill" | "agent-context";
+export type OverlayAssetType = "cron" | "prompt" | "skill" | "agent-context";
 
 export interface OverlayAsset {
   type: OverlayAssetType;
-  /** Logical name — workflow/cron/skill name, or the filename for prompts/context. */
+  /** Logical name — cron/skill name, or the filename for prompts/context. */
   name: string;
   /** True when a same-named built-in exists under `coreRoot` (overlay shadows it);
    *  false when the overlay adds something the built-ins don't have. */
@@ -57,12 +57,11 @@ function listDirs(dir: string): string[] {
 const isYaml = (n: string): boolean => n.endsWith(".yaml") || n.endsWith(".yml");
 const isMarkdown = (n: string): boolean => n.endsWith(".md");
 
-/** Read a workflow YAML's `name`/`kind` without throwing on malformed files. */
-function readWorkflowMeta(filePath: string): { name: string; kind: string } | null {
+/** Read a cron YAML's `name` without throwing on malformed files. */
+function readCronName(filePath: string): string | null {
   try {
     const raw = parseYaml(readFileSync(filePath, "utf-8")) as Record<string, unknown> | null;
-    if (!raw || typeof raw.name !== "string") return null;
-    return { name: raw.name, kind: typeof raw.kind === "string" ? raw.kind : "" };
+    return raw && typeof raw.name === "string" ? raw.name : null;
   } catch {
     return null;
   }
@@ -70,20 +69,19 @@ function readWorkflowMeta(filePath: string): { name: string; kind: string } | nu
 
 /**
  * Index built-in assets by logical name so overlay entries can be tagged as
- * shadowing vs adding. Workflows/crons are keyed by their YAML `name`; prompts,
- * skills, and agent-context by filename / directory name.
+ * shadowing vs adding. Crons are keyed by their YAML `name`; prompts, skills,
+ * and agent-context by filename / directory name. (Workflows are TypeScript
+ * compiled into core, and an overlay's workflow YAML fails the boot, so there
+ * is no workflow asset to list.)
  */
 function indexBuiltins(coreRoot: string) {
-  const workflows = new Set<string>();
   const crons = new Set<string>();
-  const workflowDir = join(coreRoot, "workflows");
-  for (const file of listFiles(workflowDir, isYaml)) {
-    const meta = readWorkflowMeta(join(workflowDir, file));
-    if (!meta) continue;
-    (meta.kind === "cron" ? crons : workflows).add(meta.name);
+  const cronDir = join(coreRoot, "crons");
+  for (const file of listFiles(cronDir, isYaml)) {
+    const name = readCronName(join(cronDir, file));
+    if (name) crons.add(name);
   }
   return {
-    workflows,
     crons,
     prompts: new Set(listFiles(join(coreRoot, "workflows", "prompts"), isMarkdown)),
     skills: new Set(listDirs(join(coreRoot, "skills"))),
@@ -100,21 +98,16 @@ export function enumerateOverlayAssets(opts: EnumerateOpts): OverlayAsset[] {
   if (!overlayRoot || !isDir(overlayRoot)) return [];
   const builtins = coreRoot && isDir(coreRoot)
     ? indexBuiltins(coreRoot)
-    : { workflows: new Set<string>(), crons: new Set<string>(), prompts: new Set<string>(), skills: new Set<string>(), agentContext: new Set<string>() };
+    : { crons: new Set<string>(), prompts: new Set<string>(), skills: new Set<string>(), agentContext: new Set<string>() };
 
   const assets: OverlayAsset[] = [];
 
-  // Workflows + crons — keyed by YAML `name`, split by `kind`.
-  const overlayWorkflowDir = join(overlayRoot, "workflows");
-  for (const file of listFiles(overlayWorkflowDir, isYaml)) {
-    const meta = readWorkflowMeta(join(overlayWorkflowDir, file));
-    if (!meta) continue;
-    const isCron = meta.kind === "cron";
-    assets.push({
-      type: isCron ? "cron" : "workflow",
-      name: meta.name,
-      shadowsDefault: (isCron ? builtins.crons : builtins.workflows).has(meta.name),
-    });
+  // Crons — keyed by YAML `name`, under crons/ (#435 decision 13).
+  const overlayCronDir = join(overlayRoot, "crons");
+  for (const file of listFiles(overlayCronDir, isYaml)) {
+    const name = readCronName(join(overlayCronDir, file));
+    if (!name) continue;
+    assets.push({ type: "cron", name, shadowsDefault: builtins.crons.has(name) });
   }
 
   // Prompts — keyed by filename under workflows/prompts/.

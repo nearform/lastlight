@@ -55,8 +55,7 @@ export async function supersedeRun(runId: string, reason: string, deps: Supersed
       // Another engine's run (KNOWN_RUN_ENGINES): not ours to cancel, so not
       // ours to kill or fail either — its containers and execution rows are
       // left exactly as they are. It isn't executing in this process, so
-      // there is nothing to wait for; the new review still meets the run in
-      // `runSimpleWorkflow`, which refuses to start beside it.
+      // there is nothing to wait for.
       log.warn("Not superseding a run another workflow engine owns", {
         runId,
         workflow: run.workflowName,

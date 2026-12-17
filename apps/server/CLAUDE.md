@@ -15,7 +15,8 @@ and Slack messages), classifies them, and runs an AI agent against a target
 repo via **agentic-pi** (the coding-agent harness in `packages/agentic-pi`;
 in-process chat drives `pi-ai` directly). Everything non-trivial — triage, PR
 review, the full Architect→Executor→Reviewer build cycle, health reports — is
-expressed as a **YAML workflow** the harness executes phase-by-phase.
+a **durable TypeScript workflow** (`defineWorkflow`, run on OpenWorkflow; see
+`src/workflows/CLAUDE.md`) the harness executes step by step.
 
 ## Runtime
 
@@ -99,10 +100,10 @@ explicit per-task entry counts, never `models.default`, so the helpers stay
 cheap unless deliberately pinned.
 
 Two execution surfaces:
-- **Sandbox** — `agentic-pi run --format json` invoked per workflow phase
-  inside a Docker container (`src/sandbox/docker.ts`). Stream parsed to
-  capture session id, tokens, cost, stop reason. Used by every YAML
-  workflow.
+- **Sandbox** — `agentic-pi run --format json` invoked per workflow agent
+  step inside the configured sandbox backend (`src/sandbox/`; docker in
+  production). Stream parsed to capture session id, tokens, cost, stop
+  reason. Used by every workflow.
 - **Chat (in-process pi-ai)** — the chat path drives a `pi-ai` conversation
   directly in the harness process (`src/engine/chat/chat-runner.ts`), one
   session per messaging thread, resumed across turns. (This replaced the
@@ -130,6 +131,12 @@ src/
                         — production passes none.
   evals-api.ts          Public barrel for `lastlight/evals` — workflow driving
                         + overlay bootstrap symbols for external eval harnesses.
+  workflows/public.ts   The public module `lastlight-core/workflows` (#435
+                        Phase 6): the helpers a durable workflow compiles
+                        against. Built-in ports import only it, the engine's
+                        `/durable` entry, zod and node:* (pinned by
+                        tests/workflows/durable/port-imports.test.ts), so an
+                        overlay fork is a verbatim copy.
   managed-repos.ts      getManagedRepos / isManagedRepo /
                         unmanagedReposInContext helpers. The allowlist is
                         enforced at ingress (webhook connector, router) AND at
@@ -145,7 +152,7 @@ src/
     config.ts           Layered config load: config/default.yaml +
                         optional $LASTLIGHT_OVERLAY_DIR/config.yaml + env
                         overrides. Secrets stay env-only. Exposes
-                        getRuntimeConfig / getRoutes / getPublicConfig /
+                        getRuntimeConfig / getPublicConfig /
                         getBotName / resolveGithubAuth /
                         resolveKubernetesConfig, plus the single redaction
                         rule (SENSITIVE_KEY_RE + redactPublic) every
@@ -185,9 +192,13 @@ src/
                         persistence into chat-runner isn't reintroduced. See
                         spec/11-chat.md → "The thread transcript".
   engine/
-    router.ts           Deterministic, code-based routing of EventEnvelope
-                        → { skill, context }. Classifies build intent via a
-                        small LLM call. No LLM decides the tab.
+    router.ts           Routing of an EventEnvelope → every workflow whose
+                        `on:` matchers fit and whose guard lets it (#435
+                        Phase 6): global gates (hold, reply gates, mention →
+                        maintainer → approve/reject, Slack control intents),
+                        then `workflows/triggers/match.ts` + the guards, with
+                        contexts from `workflows/triggers/context.ts`.
+                        Classifies comments via a small LLM call.
     agent-executor.ts   Public executor surface: `executeAgent` /
                         `executeCommand`. Mints the scoped GitHub token,
                         assembles the sandbox env, then delegates to the
@@ -208,36 +219,35 @@ src/
                         and gates every PR-scoped webhook dispatch on the
                         snapshot below (run lock + decision, before any
                         sandbox), replying to the human it dropped.
-    pr-dispatch.ts      Dispatching a run against a PR, for every route and
-                        both engines: `resolveDispatchPrState`, THE gate
+    pr-dispatch.ts      Dispatching a run against a PR, for every route: `resolveDispatchPrState`, THE gate
                         (`applyPrDispatchGate`, `prPolicyConfig`), and
                         `preparePrDispatch` — snapshot (inherited or cold),
                         gate, the projection a run carries in its input and
                         on its row, and the checkout the sandbox pre-clones.
-                        `dispatchWorkflow`'s YAML and durable branches both
-                        call it; the PR-side twin of `build-gate.ts`.
+                        `dispatchWorkflow` calls it; the PR-side twin of
+                        `build-gate.ts`.
     issue-dispatch.ts   The issue side of a dispatch: `resolveDefaultBaseBranch`
                         (the repo default `{{baseBranch}}`, `main` on a failed
-                        read; both branches call it) and the durable branch's
-                        `resolveIssueCheckout` (`{{branch}}`, the synthesized
+                        read) and `resolveIssueCheckout` (`{{branch}}`, the synthesized
                         pre-clone, `{{issueDir}}` + build-asset key, via
-                        simple.ts's `resolveRunBranch` / `artifactIssueDir`),
+                        `workflows/run-setup.ts`'s `resolveRunBranch` / `artifactIssueDir`),
                         and `enrichIssueThread` (the issue body + comment
-                        thread, screened once, as `combinedContext`: the YAML
-                        branch for `ISSUE_THREAD_WORKFLOWS`, the durable one
-                        for a port's `policy.enrichIssueThread`).
+                        thread, screened once, as `combinedContext`, for a
+                        port that declares `policy.enrichIssueThread`).
                         And `gateIssueDispatch`: the build/stage gate
-                        (`applyBuildDispatchGate`) for both branches, which
+                        (`applyBuildDispatchGate`), which
                         stamps `_autonomous` / `_autonomyGates`;
-                        `effectiveRunApproval` folds the gates into a durable
-                        run's frozen approval map.
+                        `effectiveRunApproval` (→ `composeRunApproval` in
+                        `workflows/run-approval.ts`) folds the stage's and the
+                        repo's autonomy gates into the run's frozen approval
+                        map.
     pr-state.ts         The PR state machine: `resolvePrState()` — ONE
                         snapshot per dispatch of everything we know about a
                         PR (live GitHub facts + facts derived from our own
                         run history, keyed on the PR). The span of the run
                         lock is `prScopedWorkflows()` in
-                        workflows/pr-scope.ts, derived from each workflow's
-                        own `pr_scoped: true` YAML key.
+                        workflows/pr-scope.ts, derived from each workflow
+                        definition's own `policy.prScoped`.
                         Resolved at the dispatchWorkflow choke point and
                         persisted on `context.prState`. Never throws: every
                         read is best-effort and degrades to a value that
@@ -294,8 +304,8 @@ src/
                         point (so a cron/comment/Slack/CLI review gets one
                         too), persisted on `scratch.reviewCheck`, and
                         COMPLETED FROM THE RUN'S TERMINAL TRANSITION via the
-                        run store's TerminalRunObserver — so simple.ts,
-                        resume.ts, the queued-run TTL expiry and the admin
+                        run store's TerminalRunObserver — so a durable run's
+                        finish, the queued-run TTL expiry and the admin
                         cancel all resolve it for free. It used to be
                         completed inside a `.then()` on an in-memory promise
                         and stranded `in_progress` on every deploy.
@@ -324,11 +334,12 @@ src/
                         an intent (build / review / … / chat). Uses llm.ts.
                         The prompt is COMPOSED at runtime, not hardcoded: a
                         forkable base (workflows/prompts/classifier.md) + one
-                        `classification:` block per workflow YAML. Adding a
-                        workflow (even in an overlay) adds a routable intent
-                        with no core edit — the router's getWorkflowByIntent
-                        fallback routes it. `lastlight fork classifier` forks
-                        the base prompt. (issue #164)
+                        `classification` block per registered workflow
+                        definition (src/workflows/catalog.ts). Registering a
+                        workflow adds a classifiable intent; the workflow's own
+                        `on:` intent matcher routes it, no router edit.
+                        `lastlight fork classifier` forks the base prompt.
+                        (issue #164)
     jira/               Jira Cloud connector (#501). client.ts (REST client,
                         incl. admin-webhook CRUD), webhook-reconcile.ts (PURE:
                         config → desired webhook, diffed against Jira's list —
@@ -337,13 +348,12 @@ src/
                         bin that `lastlight jira webhook sync|status` runs in
                         the agent container, as `server db` runs
                         `lastlight-state`).
-  workflows/            See src/workflows/CLAUDE.md for the full runner
-                        story. Loads YAML definitions and executes them as
-                        a DAG (a workflow declaring no `depends_on` gets a
-                        synthesized chain), manages resume, approval gates,
-                        loop iterations. The scheduler runs ONE node at a
-                        time; the only concurrency is inside a `type:
-                        fanout` node.
+  workflows/            See src/workflows/CLAUDE.md. Dispatch-time policy
+                        (catalog, target-policy, pr-scope, run-setup,
+                        run-approval, fix-policy), admission + boot requeue,
+                        and the durable runtime below (the only runtime;
+                        the YAML dialect was deleted in #435 Phase 3,
+                        slice 4c).
     durable/engine/     The durable-workflow engine adapter (#435; the only
                         engine since the Phase 3 cut-over): `OpenWorkflowEngine` runs
                         OpenWorkflow over StateDb's client and its `ow_*`
@@ -370,21 +380,19 @@ src/
                         reconciler, gate timeout, retention),
                         retired-versions.ts (fail runs of unregistered
                         workflow versions, before the worker starts),
+                        reap.ts (reap-on-completion: a succeeded run's
+                        per-run workspace, from the bridge's finish hook),
                         notify.ts (a run's messages, from its row,
                         through transportFor),
                         boot.ts (`bootDurable`: all of the above built
                         on every boot; startServer's wiring:
                         dispatch's durable branch, admission, the
                         approval responders, worker start/stop).
-    handlers/           App-registered phase types, injected on
-                        `EnginePorts.handlers` so the runtime-agnostic
-                        engine needs no knowledge of GitHub or sandboxes:
-                        `post-review.ts` (in-process review submission),
-                        `fanout.ts` (N concurrent agent sessions in ONE
-                        provisioned workspace) and `survey-units.ts` (the
-                        per-unit review survey — one bounded model call per
-                        unit from the harness, no sandbox; the survey of
-                        the `review.analysis` evidence pipeline).
+    handlers/           What durable pr-review's app effects run:
+                        `post-review.ts` (`reviewPoster`: in-process review
+                        submission), `survey-units.ts` (`surveyUnitsBody`:
+                        one bounded model call per unit, no sandbox) and
+                        `fanout.ts` (site-review lane helpers).
                         NOT to be confused with
                         `src/cron/fanout.ts`, which fans a cron out over
                         repos.
@@ -408,7 +416,8 @@ src/
                         DockerSandbox adapter wraps.
     smol.ts             smolvm micro-VM driver the SmolSandbox adapter wraps.
     egress-allowlist.ts Single source of truth for HTTP egress hosts.
-                        GITHUB_HOSTS + providerHosts() + PACKAGE_REGISTRY_HOSTS,
+                        GITHUB_HOSTS + providerHosts() + PACKAGE_REGISTRY_HOSTS
+                        + the operator's sandbox.egress.allowHosts,
                         composed by defaultAllowlist(). The provider half is a
                         FUNCTION, not a constant, because it reads the
                         deployment-resolved registry — so a `providers:`
@@ -534,9 +543,9 @@ src/
                         (tests/storage/s3-sdk-isolation.test.ts). The sandbox
                         `ArtifactBackend` and the survey reply cache sit on it.
   cron/                 croner scheduler. Each tick dispatches a
-                        cron-kind workflow via the same runner.
-    scheduler.ts        register/update/unregister/has + the tick → runner.
-    jobs.ts             Build the job list from workflows/cron-*.yaml +
+                        cron's workflow through `dispatchWorkflow`.
+    scheduler.ts        register/update/unregister/has + the tick → runner.ts.
+    jobs.ts             Build the job list from crons/*.yaml +
                         cron_overrides rows + the operator `crons:` block.
                         A globally-OFF cron stays REGISTERED, marked
                         `_cronGloballyEnabled: false`, so a repo opt-in can
@@ -555,8 +564,8 @@ src/
                         a repo's `.lastlight/` edit lands on the next tick
                         with no scheduler churn.
     sandbox-sweep.ts    Hourly TTL/LRU workspace sweep (issue #106).
-    handlers.ts         The HOST-SIDE cron handler registry — what a cron
-                        YAML's `handler:` key may name. Built at boot (not a
+    handlers.ts         The HOST-SIDE cron handler registry — what a
+                        `crons/<name>.yaml`'s `handler:` key may name. Built at boot (not a
                         constant) because each handler needs collaborators that
                         only exist then. A cron declares EXACTLY ONE of
                         `workflow:` (dispatch an agent workflow) or `handler:`
@@ -565,7 +574,7 @@ src/
                         in the harness's own SQLite, unreachable from a sandbox,
                         and it posts to Slack, for which there is no agent tool.
                         A `registerDirect` job could do the same work but is
-                        invisible to `getCronWorkflows()`, so it gets no
+                        invisible to `getCrons()`, so it gets no
                         dashboard toggle, no schedule override, no per-repo
                         participation and no "Run now"; `handler:` buys all
                         four. An unresolvable name DROPS the cron with a boot
@@ -573,7 +582,7 @@ src/
                         conditional). `withLedger` wraps every registered
                         handler in ONE `cron_runs` row per invocation, keyed by
                         the cron's name — the same ledger, keyed the same way,
-                        that a workflow cron's fire writes via `runner.ts`. So
+                        that a workflow cron's fire writes via `src/cron/runner.ts`. So
                         `GET /crons` and the scheduler's failure alert read one
                         table and never branch on the kind of cron. It wraps
                         here, not in the scheduler, because admin "Run now"
@@ -608,12 +617,13 @@ src/
                         hardcode the same strings and
                         tests/cron/label-vocab.test.ts pins them together.
 
-workflows/              YAML workflow definitions consumed by the loader.
-                        build.yaml, pr-fix.yaml, pr-review.yaml,
-                        issue-triage.yaml, issue-comment.yaml,
-                        repo-health.yaml, cron-*.yaml.
-workflows/prompts/      Prompt templates referenced from phases via
-                        `prompt: prompts/architect.md` etc. Rendered with
+workflows/              Assets only: prompts/ and scripts/. No workflow YAML
+                        (workflows are durable TS in
+                        src/workflows/durable/workflows/; an overlay adds or
+                        replaces one with workflows/<name>.ts, and its
+                        workflows/*.yaml fails the boot). Crons are crons/.
+workflows/prompts/      Prompt templates the durable ports name
+                        (`prompts/architect.md` etc.). Rendered with
                         the template engine in src/workflows/templates.ts.
 workflows/scripts/      Shell scripts the durable ports run by logical name
                         (`ctx.bash(name, { script: "build/guardrails-gate.sh",
@@ -627,10 +637,10 @@ workflows/scripts/      Shell scripts the durable ports run by logical name
 skills/                 Skill directories — each contains SKILL.md
                         (with `name`/`description` frontmatter) plus
                         optional `scripts/`, `references/`, `assets/`.
-                        Phases declare `skills: [a, b]` (or sugar
-                        `skill: a`); the runner stages each into a
-                        per-phase bundle at `<workspaceRoot>/
-                        .lastlight-skills/<phase>/<name>/` (symlink for
+                        An agent step names them (`ctx.agent(name,
+                        { skills: [a, b] })`); the orchestrator stages
+                        each into a per-step bundle at `<workspaceRoot>/
+                        .lastlight-skills/<step>/<name>/` (symlink for
                         none, copy for docker/gondolin — gondolin mounts
                         only cwd so a symlink would dangle in the guest)
                         before the agent
@@ -638,7 +648,7 @@ skills/                 Skill directories — each contains SKILL.md
                         `--skill`/`skillPaths`. The bundle sits at the
                         workspace root — a sibling of any checked-out
                         repo, never in its git tree — and is keyed per
-                        phase so parallel phases stay isolated. The
+                        step so parallel lanes stay isolated. The
                         agent keeps cwd = the repo (no `cd` preamble);
                         docker bind-mounts the whole workspace so the
                         sibling bundle is reachable by an absolute
@@ -683,7 +693,12 @@ drizzle/                Generated migrations, per dialect (sqlite/, pg/) plus
                         via the package.json `files` field — `pnpm deploy`
                         reads it, so removing "drizzle" from `files` is a
                         boot-time crash in the image as well as on npm.
-deploy/                 Docker entrypoints, Caddyfile, systemd helpers.
+deploy/                 Docker entrypoints, Caddyfile, systemd helpers, and the
+                        reference deployments: k8s/ (kubernetes sandbox
+                        backend) and aws/ (Terraform: one EC2 instance behind
+                        an ALB, OIDC + SSM push-to-deploy, overlay templates;
+                        agent guide deploy/aws/CLAUDE.md, human guide
+                        deploy/aws/README.md).
 dashboard/              React+Vite admin SPA, served from /admin at runtime.
 ```
 
@@ -691,9 +706,12 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
 
 - **EventEnvelope** (`src/connectors/types.ts`) — canonical event shape.
   Every connector normalizes to it; the engine only ever sees EventEnvelopes.
-- **Workflow** — a YAML file listing phases. The runner knows nothing about
-  "build" vs "triage" — it just executes phases in order (or as a DAG). See
-  `src/workflows/CLAUDE.md`.
+- **Workflow** — a durable TypeScript definition (`defineWorkflow`: name,
+  version, zod options, `policy`, `run(ctx)`) under
+  `src/workflows/durable/workflows/`, run on OpenWorkflow; every agent turn,
+  command, gate and message is a recorded step, replayed rather than re-run
+  after a park or crash. Metadata (intents, policy, chat) comes from the
+  catalog (`src/workflows/catalog.ts`). See `src/workflows/CLAUDE.md`.
 - **PR state machine** (`src/engine/pr-state.ts` + `pr-decisions.ts`,
   `docs/plans/dependency-pr-resilience/09-state-machine.md`) — what the harness
   knows about a pull request is **resolved once per dispatch** into a `PrState`
@@ -708,8 +726,10 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   fan-out calls `dispatchWorkflow` directly and used to bypass every enrichment;
   and a `{ decision, reason, inputs }` verdict per gate, rendered in the log, the
   escalation comment and the admin panel from one source. The loser of the lock
-  is **dropped with a reason, not queued** — sound only because each dropped
-  case has a cron re-pickup. A skip that is **terminal** for the problem
+  **waits** when it is different work (admission admits one PR-scoped run per
+  PR at a time; `queuedBehind`, #435 Phase 6 slice 2f) and is **dropped with a
+  reason** when it duplicates the work in flight or is the merge — each
+  remaining drop has a cron re-pickup. A skip that is **terminal** for the problem
   (attempts or cost exhausted, or a diagnosis outside `fix.retryableClasses`)
   is not dropped silently: `pr-escalation.ts` records a run row, labels the PR
   `requires-human` and posts one comment. The row is the load-bearing part —
@@ -734,17 +754,72 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   instead of a `.then()` on an in-memory promise. Contract:
   `spec/05-router.md` → "The PR-scoped dispatch gate".
 - **Configuration & deployment overlay** (`src/config/config.ts`, `config/default.yaml`,
-  issue #61) — non-secret config (managed repos, routes, models, variants,
+  issue #61) — non-secret config (managed repos, models, variants,
   approvals, disables, cron participation) is loaded at startup from the packaged
   `config/default.yaml`, then an optional `$LASTLIGHT_OVERLAY_DIR/config.yaml`
   is layered on, then legacy env vars override. **A fourth layer, the target
   repo's own `.lastlight/`, is applied per dispatch — see "Per-repo config
   layer" below.** Maps deep-merge; arrays
   (`managedRepos`, `disabled.*`) replace; secrets stay env-only. The same
-  `LASTLIGHT_OVERLAY_DIR` root also overlays assets — `workflows/`,
-  `workflows/prompts/`, `skills/`, `agent-context/` — resolved layer-aware by
-  `src/workflows/loader.ts` (overlay wins by logical name; built-ins are the
-  fallback). The public `config/default.yaml` ships an **empty** `managedRepos`
+  `LASTLIGHT_OVERLAY_DIR` root also overlays assets — `workflows/prompts/`,
+  `workflows/scripts/`, `skills/`, `agent-context/`, `crons/` — resolved
+  layer-aware by `src/workflows/loader.ts` (overlay wins by logical name;
+  built-ins are the fallback). **Overlay workflows are TypeScript** (#435
+  Phase 6, `src/workflows/overlay/`): each `workflows/<name>.ts` at the top of
+  the overlay's `workflows/` is imported at boot and must export `definition`
+  (from `defineWorkflow`, named `<name>`), optionally `configLayer`; a built-in's
+  name replaces that built-in whole, a new name adds a workflow, and either
+  joins the catalog like a built-in (routing via `on:`, classification, policy,
+  crons, admin). Node strips the types natively; a `module.registerHooks` hook
+  (`overlay/hooks.ts`) resolves an overlay file's bare imports from core's own
+  location (anything Last Light has installed, no `node_modules` in the
+  overlay), maps `./x.js` to `./x.ts` and loads every overlay `.ts` as ESM —
+  the same in the image (`node dist`), dev (`tsx`) and vitest (vite does it
+  itself). A replacement needs its own `version` (`<builtin>-fork.1`); boot
+  records each overlay workflow's source hash + version in `harness_settings`
+  (`overlay-workflow-sources`) and refuses (exit 78) one edited without a
+  version bump, naming the file. An agent step naming a prompt or skill its
+  workflow's `assets` do not declare fails the run (`UndeclaredAssetError`).
+  `workflows.<name>:` in `config.yaml` sets that workflow's options (validated
+  at boot against its `options` schema, a typo naming the key; operator-only),
+  laid over its `configLayer` and frozen at dispatch. Only the operator overlay
+  is scanned, never a repo's `.lastlight/`. An overlay `workflows/*.yaml` fails
+  the boot, pointing at `workflows/<name>.ts` and `lastlight fork`.
+  **Tooling:** `lastlight fork <workflow>` copies core's source
+  snapshot `workflow-sources/<name>@<version>.ts` (committed byte copies of the
+  ports, `pnpm --filter lastlight-core sources`, pinned by
+  `workflow-sources.test.ts`, older versions kept forever; the CLI ships a copy,
+  `packages/cli/core-assets/`, so no checkout is needed) into the overlay with
+  only the version rewritten (`<v>-fork.1`) and `forkedFrom` added;
+  `--upstream-diff` diffs the snapshot at `forkedFrom.version` against the
+  current one. `lastlight-workflows check <overlayDir>` (this package's bin,
+  `src/workflows/overlay/check.ts`, on PATH in the image) typechecks the
+  overlay's `workflows/**/*.ts` with core's own `typescript` against core's
+  `node_modules` (so `typescript` and `@types/node` are runtime dependencies,
+  ~33 MB of image) and runs the loader's DB-free checks, printing
+  `file:line:col`, then (every overlay) every DB-free boot refusal through
+  `runBootChecks` (`overlay/boot-checks.ts`, shared with `startServer`) and,
+  given the running server's records (`lastlight-workflows hashes`), the
+  version-bump rule. `lastlight server update` runs it on the overlay's new
+  commit, staged in a temp tree, in the new image before `instance/` moves or
+  anything restarts, then `lastlight workflow graph` writes
+  `<overlay>/workflow-graphs/<name>@<version>.json` stamped with the source
+  hash; the dashboard serves an overlay graph only while that hash matches
+  (`graph-catalog.ts` `lookupGraph`), else shows the step list. The overlay
+  scaffold's `.github/workflows/validate.yml` runs the same check on PRs.
+  Several matching workflows on one PR run one at a time (the PR lock queues
+  the second). The operator's how-to is the site's `/docs/workflows/authoring`
+  page (`apps/www/src/pages/docs/workflows/authoring.astro`); the end-to-end
+  proof is `tests/e2e/overlay-workflows.e2e.test.ts` (an added workflow beside
+  pr-review, a `lastlight fork`ed pr-review with an extra step, a fork with new
+  triggers). An overlay `config.yaml` with a top-level `routes:` fails the boot
+  too (exit 78; #435 Phase 6): which workflow reacts to which event or request
+  is each workflow's own `on:`, and redirecting one means forking it
+  (`lastlight fork <workflow>`) and editing its `on:`. Boot also fails
+  (`validateWorkflowCatalog`) when a prompt or
+  skill an enabled workflow declares (its definition's `assets`) resolves
+  on no layer or is named in `disabled.prompts` / `disabled.skills`, naming
+  the workflow and the asset. The public `config/default.yaml` ships an **empty** `managedRepos`
   list and no private values; `src/managed-repos.ts` reads the effective list
   via `getManagedRepos()` (runtime config, not a baked constant). **Effective
   managed-repo list:** the approved list wins and restricts to exactly those
@@ -794,8 +869,9 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   shape exactly — `lastlight.yml`, `workflows/prompts/*.md`,
   `skills/<name>/SKILL.md`, `agent-context/*.md` — so the unpacked tree is handed
   to the same layer-aware asset loader with no second code path. **A repo may
-  never contribute workflow YAML** (phases, permission profiles and approval
-  gates stay the operator's; `populateCache()` skips `repo` layers structurally),
+  never contribute a workflow or a shell script** (steps, permission profiles
+  and approval gates stay the operator's; `populateCache()` skips `repo`
+  layers structurally),
   and its `agent-context/*.md` is **additive only** — a file whose basename an
   operator-owned layer already provides is dropped, so a repo can't neuter
   `security.md` / `rules.md`.
@@ -810,8 +886,9 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   - **Operator bounds** — the `repoConfig:` block in config
     (`enabled`, `allowKeys`, `allowedModels`, `allowAssets`). Default allow-list:
     `models`, `variants`, `crons`, `disabled.workflows`, `disabled.crons`,
-    `approval` (add-only — a repo may raise a gate, never clear one), `fix`,
-    `dependencies`, `review` (one-way clamped — next bullet). Inert out
+    `approval` and `autonomy.gates` (both ways — a repo may raise OR clear a
+    gate; see "Approval gates" below), `fix`, `dependencies`, `review` (one-way
+    clamped — next bullet), `notifications`, `services`, `gate`. Inert out
     of the box: nothing changes until a repo actually commits `.lastlight/`.
   - **`gate` — the one budget a repo may RAISE** (issue #385).
     `gate.timeoutSeconds` (one full build/test gate command) is repo-settable
@@ -822,8 +899,9 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     `config/default.yaml` with no code default — a missing key fails config
     load; `fix.gateTimeoutSeconds` is a deprecated overlay alias.
   - **Policy blocks** (`fix` / `dependencies` / `review`, issues #251/#252) —
-    budgets and blast-radius dials, so they generalise `approval`'s add-only
-    rule: **a repo may only ever be MORE conservative than the operator.** A
+    budgets and blast-radius dials, so: **a repo may only ever be MORE
+    conservative than the operator.** (Approval gates used to share this
+    add-only rule; they no longer do.) A
     loosening leaf is *dropped* with a `policy-downgrade` warning, and dropping
     IS the clamp (the base carries the operator's value, so the leaf resolves
     back to it). Per-key directions live with the sanitizers in
@@ -863,8 +941,8 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     **`review` is live as well**: `resolveReviewTrigger` is the one
     implementation of `review.trigger` on every route, and
     `src/cron/review-discovery.ts` is back to being a pure candidate finder.
-    `review` is deliberately NOT seeded onto the template context — `build.yaml`
-    already emits `output_var: review` and a top-level object would shadow it.
+    `review` is deliberately NOT seeded onto the template context — build's
+    reviewer loop output is `{{review.*}}` and a top-level object would shadow it.
   - **Cron participation** — a `crons: { enable, disable }` block, valid at
     EVERY layer. Operator `crons.disable` = off *by default* (the tick stays
     registered); a repo's `crons.enable` opts in even when globally off,
@@ -884,9 +962,10 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     composed agent context travels as `ExecutorConfig.agentContext` and is used
     verbatim by both delivery paths (workspace write, or the k8s
     `AgentContextSink`).
-  - **Resume** reuses the run's persisted `context.repoConfig` record instead of
-    re-resolving, so an edit made while a run was paused can't retarget it
-    mid-flight.
+  - **Every execution restores** the run's persisted `context.repoConfig`
+    record (at its dispatch tree sha, `src/workflows/durable/repo-assets.ts`)
+    instead of re-resolving, so an edit made while a run was parked can't
+    retarget it mid-flight.
   - **Surfaces** — `GET /admin/api/repos/:owner/:repo/config` (merged config +
     per-leaf provenance `default`/`overlay`/`env`/`repo`, the raw redacted repo
     layer, warnings, assets, effective policy; `?refresh=1` bypasses the TTL)
@@ -899,11 +978,11 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     `tests/admin/dashboard-config-mirror.test.ts` now pins the mirror and the
     tab's section list against the real type.
 - **Two execution modes**:
-  - **Sandbox** — workflow phases run inside a Docker sandbox
-    (`src/sandbox`) with a minted per-run GitHub token. Each phase invokes
-    `agentic-pi run --format json` in the container and the harness parses
-    the streamed events into an ExecutionResult + envelope jsonl. Every
-    phase writes an `executions` row.
+  - **Sandbox** — workflow agent steps run inside a sandbox
+    (`src/sandbox`) with a minted per-run GitHub token. Each turn invokes
+    `agentic-pi run --format json` and the harness parses the streamed
+    events into an ExecutionResult + envelope jsonl. Every turn or command
+    a step runs writes an `executions` row (`durable/projection.ts`).
   - **Chat** — the chat skill (`src/engine/chat/chat.ts`) drives a `pi-ai`
     conversation in-process. One session per messaging thread, resumed
     across turns. Each turn writes an `executions` row (triggerType=`chat`,
@@ -919,10 +998,11 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     under `agent-sessions/projects/-app/`.
 - **Permission profiles** (`src/engine/github/profiles.ts`) — each workflow maps to
   a `GitAccessProfile`: `read`, `issues-write`, `review-write`, `repo-write`.
-  Each workflow declares its own with the `git_access:` YAML key (issue #368 —
-  it was a `switch` over literal names in `runner.ts`, so a workflow shipped only
-  in a deployment overlay was stuck at `read`: it could neither submit a review
-  nor push). `gitAccessProfileForWorkflow` is the lookup, and the agent-executor
+  Each workflow declares its own as `policy.gitAccess` on its definition (a
+  step may narrow it with its own `access`; issue #368 — it was once a `switch`
+  over literal names, so a workflow shipped only in a deployment overlay was
+  stuck at `read`). `durableGitAccess` (`src/workflows/durable/git-access.ts`)
+  builds the step's `GitSandboxAccess` from it, and the agent-executor
   mints a downscoped installation token for the sandbox (minting is gated on **boot
   config**, `getRuntimeConfig().githubApp`, never live `process.env`). No profile
   forwards the App PEM today; every run uses that pre-minted scoped token, which
@@ -949,12 +1029,23 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   and `stale-build-branch.ts` relies on that author) (issue #268; `spec/09-sandbox.md` → "Invariant: the published commit
   is built by GitHub, not by git"). Local `git commit`s remain fine — they are
   folded in — and there is no `git push` fallback.
-- **Approval gates** — phases can declare `approval_gate: post_architect`.
+- **Approval gates** — a workflow parks on `ctx.approval("post_architect", …)`
+  behind a frozen option (e.g. build's `approvalGates`). Whether a gate fires is the run's EFFECTIVE approval map, composed once at
+  dispatch by `composeRunApproval` (`src/workflows/run-approval.ts`) and
+  frozen: operator `approval:` → repo `.lastlight/` `approval:` (every run), then
+  for an AUTONOMOUS run only → operator `autonomy.stages.<stage>.gates` → repo
+  `autonomy.gates`. Later wins and every leaf may be `true` or `false`, so the
+  autonomous scope beats the every-run scope and, within a scope, the repo beats
+  the operator — e.g. plan approval on a human's `@bot build` but not on the
+  pipeline's. `autonomy.gates` is the one repo-settable autonomy key (gates are
+  oversight, not spend); the default-branch trust rule is what keeps a PR from
+  lifting the gates on the agent reviewing it.
   When hit, the run persists with `status: paused`, a row in
   `workflow_approvals`, and the user can resolve it via GitHub comment
   (`@last-light approve` / `reject`), Slack slash command (`/approve`,
-  `/reject`), or the dashboard. Resume logic is in `src/workflows/resume.ts`
-  and is runtime-agnostic — it operates on `ExecutionResult` + DB rows.
+  `/reject`), or the dashboard. All three call `DurableResponder.decide`
+  (`src/workflows/durable/bridge.ts`), which records the decision and
+  re-queues the run; admission wakes it when a slot is free.
 - **Feedback signals** (`src/engine/feedback/`, `src/state/feedback-store.ts`,
   issue #255) — a 👍/👎 someone leaves on something the bot wrote, scored
   against the workflow run that wrote it, so a prompt/skill change's effect on
@@ -993,6 +1084,16 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   gateway override is allowlisted automatically).
   Entries with a leading dot (e.g. `.github.com`) match the apex AND
   every subdomain.
+  - **Operator hosts** — `sandbox.egress.allowHosts` in the overlay
+    `config.yaml` adds hosts (a registry mirror, an internal artifact host).
+    `loadConfig()` validates them (`parseOperatorAllowHosts`: no `*`, IP
+    literals, URLs/ports, single-label names, `localhost` or metadata names —
+    a bad entry fails the boot, exit 78) and installs them once
+    (`setOperatorAllowHosts`); `defaultAllowlist()` appends them last,
+    de-duplicated, so every backend gets them, and `dockerSandboxAllowlist()`
+    never filters one out. Operator-only: the repo `.lastlight/` layer has no
+    `sandbox` key. On docker, apply an edit with `lastlight server update` (it
+    recreates the egress sidecars, which read their config only at start).
   - **gondolin**: `agent-executor.ts` passes `allowedHttpHosts` to
     agentic-pi's `run()`. The VM's HTTP interceptor 502s anything off-list.
   - **docker** (SNI-peeking firewall, inspired by Vercel Sandbox):
@@ -1010,16 +1111,19 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     approach failed). See `src/sandbox/egress-firewall-config.ts` for
     the full architecture rationale and `docker-compose.test.ts` for
     the topology contract.
-  - **Opting out**: a workflow phase can declare `unrestricted_egress: true`
-    in YAML to bypass the allowlist for that phase only. Gondolin then
+  - **Opting out**: an agent step (or `sandboxSession`) can pass
+    `unrestrictedEgress: true` to bypass the allowlist for that step only. Gondolin then
     receives `["*"]` (wildcard allow-all); docker routes through the
     `coredns-open` + `nginx-egress-open` pair. Use sparingly — for
-    phases that need broad web access (e.g. an explore phase searching
-    third-party docs).
+    steps that need broad web access (e.g. explore's research steps
+    searching third-party docs).
   - **SSRF floor**: `coredns-open` hard-NXDOMAINs the cloud-metadata
     literals (`169.254.169.254`, `metadata.google.internal`) even in
     unrestricted mode. Strict mode blocks all private destinations
-    inherently — anything not in the allowlist resolves to NXDOMAIN.
+    inherently — anything not in the allowlist resolves to NXDOMAIN —
+    except a host the operator listed in `sandbox.egress.allowHosts`,
+    which is tunnelled to whatever it resolves to (that is the point of
+    listing an internal mirror).
   - **Caveat (no TLS termination)**: we peek SNI without decrypting,
     so a hostname like `evil.example.com` whose A record points at
     `10.0.0.5` would not be caught by the strict filter — but it would
@@ -1083,12 +1187,19 @@ data/
                             src/sandbox/egress-firewall-config.ts.
                             Bind-mounted read-only into the coredns + nginx
                             + otel-collector containers.
-  secrets/app.pem           Mode-600 copy of the GitHub App PEM. Copied
-                            here by deploy/entrypoint.sh so sandbox
-                            containers can read it via the shared volume
-                            (sandbox-entrypoint materializes an
-                            agent-readable copy only when ALLOW_APP_PEM=1).
 ```
+
+**A docker sandbox never mounts this directory** — only its own
+`sandboxes/<taskId>/` workspace (as a volume subpath) and the shared package
+cache. The sandbox `agent` user shares the harness's UID 10001, so file modes
+could not keep `lastlight.db`, `auth.json`, `proxy/` or other runs' transcripts
+and workspaces out; leaving them unmounted is the only boundary. Nothing secret
+lives here by design: the App PEM is copied to `/app/app.pem` in the container
+layer, and the entrypoint deletes the `secrets/app.pem` copy older images made
+for the long-gone `ALLOW_APP_PEM` sandbox path. A `.env` that still points
+`GITHUB_APP_PRIVATE_KEY_PATH` at that copy is repointed at the matching key in
+`/app` on boot (the choice recorded in `.app-key-name`), so no host has to edit
+its `.env` first.
 
 ## Commands
 
@@ -1126,12 +1237,10 @@ pnpm --filter @lastlight/dashboard typecheck            # dashboard typecheck
 pnpm --filter lastlight-core run db:generate:sqlite
 pnpm --filter lastlight-core run db:generate:pg
 
-# Sandbox integration tests — actually start a docker sandbox and run a no-AI
-# workflow (type: bash / type: script phases). Opt-in + self-gating: needs
-# docker + the lean image built, else skips instantly.
-docker compose --profile build-only build sandbox-base   # shared base first
-docker compose --profile build-only build sandbox        # then the lean image
-RUN_SANDBOX_IT=1 npx vitest run tests/sandbox/command-exec.integration.test.ts
+# Sandbox integration test — pre-clone base freshness against a real git
+# origin. Opt-in + self-gating: needs RUN_SANDBOX_IT=1 and git, else skips.
+# (The docker/smol workflow ITs went with the YAML dialect, #435 slice 4c.)
+RUN_SANDBOX_IT=1 npx vitest run tests/sandbox/base-freshness.integration.test.ts
 
 # The `lastlight` CLI (thin admin-API client + host-local `server` lifecycle,
 # fork, skills install, oauth) lives in packages/cli — see packages/cli/CLAUDE.md
@@ -1215,8 +1324,8 @@ accepted as aliases for the `LASTLIGHT_*` forms below):
 - `LASTLIGHT_THINKINGS` — per-task overrides as JSON, same key
   scheme as `LASTLIGHT_MODELS`. Example:
   `{"architect":"high","reviewer":"high","review":"high","triage":"minimal"}`.
-  Phases can also declare `variant: "{{variants.<phase>}}"` in YAML
-  for per-phase resolution.
+  Each workflow's `configLayer` resolves its steps' variants through
+  `variantFor` (`src/workflows/durable/workflows/config-view.ts`).
 
 Runtime:
 
@@ -1350,8 +1459,8 @@ Sandbox (smolvm `smol` backend — experimental, opt-in):
   resolves each host at VM start and the filter is IP-pinned (not
   apex+subdomain like docker SNI / gondolin); unresolvable apex-only entries
   are pre-dropped. Workspace bind-mounts at `/workspace` (smolvm's special
-  path → direct share). See `spec/09-sandbox.md`. Opt-in IT:
-  `RUN_SMOL_IT=1 SMOLVM_IMAGE=<archive> npx vitest run tests/sandbox/smol.integration.test.ts`.
+  path → direct share). See `spec/09-sandbox.md`. (Its opt-in IT ran a YAML
+  workflow and was deleted with the dialect in #435 slice 4c.)
 
 Sandbox (`kubernetes` backend — in development, opt-in):
 
@@ -1387,8 +1496,9 @@ Sandbox workspace provisioning (issue #107):
 - **Shallow clone** — read-only workflows (everything except the
   `repo-write` profiles `build` / `pr-fix` / `security-feedback`) pre-clone
   at `--depth 1 --single-branch`; code-pushing workflows keep `--depth 50`.
-  See `gitSandboxAccessForWorkflow` (`src/workflows/runner.ts`) →
-  `prePopulateWorkspace` (`src/sandbox/index.ts`).
+  See `durableGitAccess` (`src/workflows/durable/git-access.ts`, `shallow`
+  unless the minted profile is `repo-write`) → `prePopulateWorkspace`
+  (`src/sandbox/index.ts`).
 - **Base merge-base fetch** — a `--depth 1 --single-branch` head clone omits
   the base branch entirely, so `git diff origin/<base>...HEAD` (the three-dot PR
   diff the review agent *and* `post-review` anchor against) dies with "no merge
@@ -1415,7 +1525,7 @@ Sandbox workspace provisioning (issue #107):
   records the owning run: same run → preserve the checkout for the next
   phase; a different run reusing the dir → `git fetch` + `reset --hard` +
   `git clean -fdx -e node_modules` (deps stay warm). The whole fix family
-  (the `pr_fix_shaped: true` workflows) shares ONE workspace per PR —
+  (the `policy.prFixShaped` workflows) shares ONE workspace per PR —
   `${repo}-${prNumber}-fix`, not `…-${workflowName}` — because the PR-scoped
   run lock admits only one of them at a time and routing between `pr-fix` and
   `dependabot-ci-fix` genuinely varies by how the event arrived. See the
@@ -1425,7 +1535,7 @@ Sandbox workspace provisioning (issue #107):
   checkout and re-clone from the default branch** (`recreateFromBase`), so a
   re-triggered incomplete build starts again off current `main` and never
   inherits a stale feature branch. A same-run resume still preserves the
-  checkout. Policy is each workflow's own `workspace:` key, derived in
+  checkout. Policy is each workflow's own `policy.workspace`, read through
   `src/workflows/target-policy.ts`.
 
 Sandbox workspace reaping (issue #106):
@@ -1436,12 +1546,15 @@ Sandbox workspace reaping (issue #106):
   (prod hit 100%). Three cooperating mechanisms, all via
   `reapSandboxWorkspace` (`src/sandbox/reap.ts`, the single safe-remove
   authority: path-escape guard + live-container skip):
-  - **Reap-on-completion** — an *ephemeral* run's workspace is removed the
-    moment it finishes successfully (`reapOnSuccess` in
-    `src/workflows/simple.ts`). Failures are kept for post-mortem; the
-    reusable/recreate per-target classes (`workspace: per-target-reuse` /
-    `per-target-recreate`) are NOT reaped here — they're a warm
-    cache (issue #107) bounded by the sweep.
+  - **Reap-on-completion** — a durable run's ephemeral (`policy.workspace:
+    per-run`) workspace is removed the moment the run succeeds
+    (`cleanup.sandbox.reapOnCompletion`, default on): the bridge's finish
+    hook, which runs once per run, calls `reapSucceededRunWorkspace`
+    (`src/workflows/durable/reap.ts`), then collects the artifact namespace.
+    Failed runs keep theirs for post-mortem (the sweep below removes them).
+    The reusable/recreate per-target classes (`policy.workspace:
+    per-target-reuse` / `per-target-recreate`) are a warm cache (issue
+    #107) bounded by the sweep either way.
   - **Reap-on-cancel** — the admin cancel route
     (`src/admin/routes.ts`) reaps the run's workspace after killing its
     containers.
@@ -1466,21 +1579,21 @@ OpenTelemetry (optional):
 - **Feedback signals on the trace (issue #255).** A 👍/👎 somebody leaves on the bot's output exports one more span, `lastlight.feedback.signal` (OpenInference `EVALUATOR`), carrying `feedback.{source,emoji,score,sentiment,anchor.kind,anchor.url}` plus `langfuse.score.user_feedback`. It is **parented on the original run's span**, rebuilt from `workflow_runs.trace_id`/`span_id` as a remote context (`src/telemetry/feedback.ts`) — because the reaction arrives long after that span closed, and starting a fresh span would produce a second, disconnected trace nobody can relate to the work. No recorded trace (telemetry was off during the run) → it exports as its own root span. Caveat: Langfuse does not yet map `langfuse.score.*` on OTLP ingest, so today those attributes ride along on a correctly-placed span rather than becoming a Score; Phoenix reads the `EVALUATOR` kind now. Metrics: `lastlight.feedback.signals` + `lastlight.feedback.score`.
 - `LASTLIGHT_OTEL_FORWARD_TO_SANDBOX=true` (default) enables sandbox telemetry. On the **docker** backend, sandboxes export OTLP to an in-network `otel-collector` compose service (static IP `172.30.0.30` on `sandbox-egress`, dual-homed onto `proxy-egress`), which re-exports to the real backend; the sandbox is given only that internal endpoint (`http://172.30.0.30:4318`), never the backend endpoint or `OTEL_EXPORTER_OTLP_HEADERS`. The collector config is generated from the harness OTEL_* env by `writeOtelCollectorConfig` (`src/sandbox/egress-firewall-config.ts`). This is why custom-port/plaintext collectors no longer need firewall changes — the backend hop runs on the collector's trusted outbound leg, not through `ssl_preread`. On **gondolin**/**none** (agentic-pi runs in-process), `OTEL_*` env is forwarded directly and `LASTLIGHT_OTEL_COLLECTOR_HOSTS` (+ parsed endpoint hosts) feed gondolin's egress allowlist.
 
-Web search (optional, opt-in per workflow phase):
+Web search (optional, opt-in per agent step):
 
 - `TAVILY_API_KEY` / `BRAVE_SEARCH_API_KEY` / `EXA_API_KEY` — set any one
-  to enable agentic-pi's `web_search` and `web_fetch` tools for phases
-  that declare `web_search: true` in their YAML. Provider auto-detected
-  from whichever key is present (Tavily > Exa > Brave). Phases without
-  the field pass an explicit `webSearch: false` to agentic-pi so they
+  to enable agentic-pi's `web_search` and `web_fetch` tools for agent steps
+  that pass `webSearch: true`. Provider auto-detected
+  from whichever key is present (Tavily > Exa > Brave). Steps without
+  the option pass an explicit `webSearch: false` to agentic-pi so they
   ignore these keys — important, since agentic-pi otherwise auto-enables
   whenever any of the three env vars is present in `process.env`.
-- Currently only the `explore` workflow's research phases (`read_context`,
-  `socratic`, `synthesize`) opt in. Those phases also set
-  `unrestricted_egress: true` so provider API calls and any `web_fetch`
+- Currently the `explore` workflow's research steps (`read_context`,
+  `socratic`, `synthesize`) and `answer` opt in. They also set
+  `unrestrictedEgress: true` so provider API calls and any `web_fetch`
   to third-party docs sites flow through the open-mode firewall
-  (coredns-open + nginx-egress-open). The `publish` phase declares
-  neither — it stays on the strict allowlist for the only repo-write
+  (coredns-open + nginx-egress-open). explore's `publish` step sets
+  neither — it stays on the strict allowlist for the only write
   moment of the workflow.
 
 Admin dashboard:
@@ -1595,7 +1708,7 @@ sudo -u lastlight -i lastlight server update
 
 `lastlight server update` (`packages/cli/src/cli-server.ts`) is the single source of truth. It:
 
-1. `git pull` the `instance/` overlay **first** as the `lastlight` user (its
+1. Fetch the `instance/` overlay **first** as the `lastlight` user and stage its new commit for step 4's check (its
    read-only deploy key, `git@github-instance:cliftonc/lastlight-instance.git`;
    clones it if missing) and symlinks `instance/docker-compose.override.yml`
    into the project root — so a freshly-bumped core-version pin is visible
@@ -1643,8 +1756,24 @@ sudo -u lastlight -i lastlight server update
    lockfile-pinned — no npm round-trip), COPY'd in above the base's toolchain;
    the COPY layer is content-addressed on the bundle, so an unchanged agentic-pi
    doesn't rebuild the tail and sandbox-qa's ~300 MB Chromium stays cached.
-4. `docker compose up -d --remove-orphans` (recreates only what changed).
-5. Force-**recreates** the egress sidecars (`coredns-strict`, `coredns-open`,
+4. **Checks the overlay** (every overlay, workflows or not) before anything
+   live changes. Step 1 does not pull into `instance/` (it is bind-mounted
+   into the running agent): it `git fetch`es and extracts the upstream commit
+   into a temp tree, whose `deploy.version` drives steps 2-3. The check runs
+   on that tree in the image being deployed (`docker run --rm --entrypoint
+   lastlight-workflows -v <candidate>:/overlay:ro <image> check /overlay`; the
+   pulled image before it is re-tagged, or `--local`'s `lastlight-agent:candidate`):
+   the workflows' typecheck + loader checks and every DB-free boot refusal
+   (`runBootChecks`, `src/workflows/overlay/boot-checks.ts`, the function boot
+   itself runs), plus the version-bump rule against the running server's
+   records (`lastlight-workflows hashes`, via `docker compose exec`). Only
+   after it passes does `instance/` fast-forward to the checked commit, the
+   graphs land in the gitignored `instance/workflow-graphs/` and the image take
+   its local name; a failure changes nothing, so the running version (and any
+   later restart of it) keeps its overlay and image (`--skip-workflow-check`
+   to deploy anyway).
+5. `docker compose up -d --remove-orphans` (recreates only what changed).
+6. Force-**recreates** the egress sidecars (`coredns-strict`, `coredns-open`,
    `nginx-egress-strict`, `nginx-egress-open`, `otel-collector`) so they
    re-read any regenerated nginx/coredns/collector configs, then checks each is
    on its static `sandbox-egress` IP and fails the command if one isn't.
@@ -1653,8 +1782,8 @@ sudo -u lastlight -i lastlight server update
    their `ipv4_address`. A restart keeps the dynamic address, sandboxes' `--dns
    172.30.0.10` then hangs, and every sandboxed model call times out while
    `/health` stays green (both prod hosts, two days).
-6. Health-checks `http://127.0.0.1:8644/health`, with live progress throughout.
-7. **Prunes superseded images.** Each pulled version leaves the previous
+7. Health-checks `http://127.0.0.1:8644/health`, with live progress throughout.
+8. **Prunes superseded images.** Each pulled version leaves the previous
    `ghcr.io/nearform/lastlight-*:vX.Y.Z` tags on disk (four repos × ~3 GB), so
    without cleanup a host fills up (an early nearform outage: sandboxes failed
    to start at 95% disk). After a successful `up`, `server update` removes the
@@ -1718,9 +1847,10 @@ See **[`docs/RELEASING.md`](../../docs/RELEASING.md)** — the canonical runbook
 
 ## Sub-folder docs
 
-- `src/workflows/CLAUDE.md` — runner internals: phase types, linear vs DAG,
-  loop iteration naming (`reviewer_fix_1`, `reviewer_recheck_1`), approval gates,
-  resume semantics, taskId scoping, template rendering.
+- `src/workflows/CLAUDE.md` — the durable runtime: how a run flows from
+  dispatch to the worker, approvals and parking, cancel, retry, versioning,
+  workspaces/taskId/checkpoints, the per-repo layer on a run, templates and
+  prompt snapshots, testing.
 - `src/state/CLAUDE.md` — **read this before touching the schema.** The
   migration procedure (edit both schema files → generate both dialects → never
   hand-edit, never `push`), how the four drift guards divide the work, and the

@@ -135,13 +135,13 @@ export interface ChatRunnerConfig {
   /** Pi thinking level (off..xhigh). Forwarded as `reasoning` option. */
   thinking?: string;
   /**
-   * Agent persona / system prompt — composed by index.ts from agent-context +
+   * Agent persona / system prompt — composed by `startServer` (src/server.ts) from agent-context +
    * `chatSystemSuffix()` + the skill catalogue.
    *
    * A THUNK is resolved per turn. The workflow triggers the suffix advertises are
    * composed from the enabled workflow set, and an admin can disable a workflow
    * from the dashboard mid-process (the `workflow_overrides` table, enforced at
-   * dispatch in `simple.ts`) — a boot-time string would keep naming a trigger
+   * dispatch in `dispatchWorkflow`) — a boot-time string would keep naming a trigger
    * that had since become a no-op. The thunk may be async — resolving the
    * enabled set is a database read. A plain string stays supported for callers
    * with nothing dynamic to say.
@@ -520,7 +520,13 @@ export function resolveModel(spec: string): Model<Api> {
   // the request shape (a gateway with a different dialect declares its own
   // prefix, and takes the synthesized branch below).
   if (model) {
-    if (!endpoint) return model;
+    // An endpoint entry does not mean the endpoint moved: a gated built-in
+    // (`sandboxGateway`) or a renamed key gets one with the REGISTRY's base URL,
+    // which is not pi's (anthropic is `…/v1` there, bare in pi's catalogue;
+    // opencode's catalogue gives each model family its own route). Swapping it
+    // in sent every host-side call to the wrong path: on labs, a 404 on every
+    // survey unit and every chat turn from v0.44.0 on.
+    if (!endpoint?.baseUrlOverridden) return model;
     // Headers only ever come from a deployment-declared prefix (built-ins refuse
     // them), but such a prefix can still be one pi-ai's catalog knows.
     const headers = endpoint.headers ? { headers: { ...model.headers, ...endpoint.headers } } : {};

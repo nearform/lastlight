@@ -166,8 +166,10 @@ const pageDescription = description ?? `${title} — Last Light documentation.`;
 		min-width: 0;
 	}
 
+	/* No max-width: the article fills the column to the header's right edge,
+	   like the top-level pages, instead of stopping short of it. */
 	.docs-article {
-		max-width: 760px;
+		min-width: 0;
 	}
 
 	.docs-header {

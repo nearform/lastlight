@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import EvalsLayout from '../../layouts/EvalsLayout.astro';
 ---
 <EvalsLayout
@@ -13,9 +14,9 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 		dashboard to browse every past run.
 	</p>
 
-	<pre><code>lastlight-evals serve             # opens the dashboard over ./eval-results
+	<CodeBlock lang="bash" code={`lastlight-evals serve             # opens the dashboard over ./eval-results
 lastlight-evals serve --port 4319 # preferred port (default 4319)
-lastlight-evals serve --no-open   # start the server but don't open a browser</code></pre>
+lastlight-evals serve --no-open   # start the server but don't open a browser`} />
 
 	<h2>Two views</h2>
 
@@ -91,10 +92,10 @@ lastlight-evals serve --no-open   # start the server but don't open a browser</c
 		scorecard never got its final write. <code>clean</code> finalizes those:
 	</p>
 
-	<pre><code>lastlight-evals clean --dry-run   # list killed/crashed runs stuck "running"
+	<CodeBlock lang="bash" code={`lastlight-evals clean --dry-run   # list killed/crashed runs stuck "running"
 lastlight-evals clean             # finalize (mark interrupted; keeps partial scorecard + transcripts)
 lastlight-evals clean --delete    # remove the run dir instead
-#   --older-than to scope by age</code></pre>
+#   --older-than to scope by age`} />
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">

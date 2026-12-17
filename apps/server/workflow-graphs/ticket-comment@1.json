@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/ticket-comment.ts",
       "span": {
         "file": "src/workflows/durable/workflows/ticket-comment.ts",
-        "line": 66,
+        "line": 65,
         "column": 27,
-        "endLine": 74,
+        "endLine": 76,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "ticket-comment",
             "span": {
               "file": "src/workflows/durable/workflows/ticket-comment.ts",
-              "line": 73,
+              "line": 75,
               "column": 8,
-              "endLine": 73,
+              "endLine": 75,
               "endColumn": 25
             }
           },
@@ -41,9 +41,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/ticket-comment.ts",
-              "line": 51,
+              "line": 49,
               "column": 25,
-              "endLine": 56,
+              "endLine": 55,
               "endColumn": 5
             },
             "subgraph": "s1"
@@ -54,9 +54,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/ticket-comment.ts",
-              "line": 57,
+              "line": 56,
               "column": 7,
-              "endLine": 57,
+              "endLine": 56,
               "endColumn": 49
             },
             "subgraph": "s1"
@@ -76,9 +76,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/workflows/ticket-comment.ts",
-              "line": 58,
+              "line": 57,
               "column": 11,
-              "endLine": 58,
+              "endLine": 57,
               "endColumn": 51
             },
             "subgraph": "s1"
@@ -98,9 +98,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "src/workflows/durable/workflows/ticket-comment.ts",
-              "line": 62,
+              "line": 61,
               "column": 9,
-              "endLine": 62,
+              "endLine": 61,
               "endColumn": 80
             },
             "subgraph": "s1"
@@ -111,9 +111,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/ticket-comment.ts",
-              "line": 73,
+              "line": 75,
               "column": 17,
-              "endLine": 73,
+              "endLine": 75,
               "endColumn": 25
             }
           }
@@ -159,16 +159,16 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/ticket-comment.ts",
-              "line": 73,
+              "line": 75,
               "column": 17,
-              "endLine": 73,
+              "endLine": 75,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/ticket-comment.ts",
-              "line": 50,
+              "line": 48,
               "column": 1,
-              "endLine": 64,
+              "endLine": 63,
               "endColumn": 2
             }
           }

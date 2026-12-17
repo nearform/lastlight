@@ -226,6 +226,7 @@ function strFlagAll(name: string): string[] {
 }
 
 /** CLI flags that take a following value (so it isn't read as a tier name). */
+// `--engine` stays here while `--engine durable` is accepted (see runEval).
 const VALUE_FLAGS = new Set(["--runs", "--repeats", "--model", "--models", "--mode", "--overlay", "--datasets", "--models-file", "--instance", "--limit", "--f-beta", "--sandbox", "--engine", "--concurrency", "--repeat-concurrency"]);
 
 async function runEval(): Promise<number> {
@@ -260,8 +261,8 @@ async function runEval(): Promise<number> {
     runType = picked as "models" | "config";
   } else runType = "models";
 
-  // Asset roots FIRST — before any getWorkflow/runWorkflow. `--overlay` (or
-  // LASTLIGHT_OVERLAY_DIR) layers a deployment's own workflows/skills over the
+  // Asset roots FIRST — before any workflow runs. `--overlay` (or
+  // LASTLIGHT_OVERLAY_DIR) layers a deployment's own prompts/skills over the
   // built-ins, and also contributes its `evals/datasets/` (see discovery).
   // With neither set, auto-detect a local `./instance/` overlay checkout — the
   // Separate layout `init --clone` produces — so a bare run "just works".
@@ -529,15 +530,16 @@ async function runEval(): Promise<number> {
     p.log.error(`--sandbox must be one of ${SANDBOX_BACKENDS.join("|")}, got "${sandbox}".`);
     return 1;
   }
-  // Workflow engine (or EVAL_ENGINE): `durable` (default) runs core's durable
-  // port of the workflow, as production does after the #435 cut-over; `yaml`
-  // runs the YAML definition through the old runner, until it is deleted.
-  const ENGINES = ["durable", "yaml"] as const;
-  const engine = (strFlag("engine") ?? "durable") as (typeof ENGINES)[number];
-  if (!ENGINES.includes(engine)) {
-    p.log.error(`--engine must be one of ${ENGINES.join("|")}, got "${engine}".`);
+  // Every case runs core's durable workflow, as production does (#435). The
+  // `--engine` flag is retired: `--engine durable` (or EVAL_ENGINE=durable) is
+  // still accepted for one release so old scripts keep working; `yaml` is gone
+  // with the YAML dialect.
+  const engineFlag = strFlag("engine");
+  if (engineFlag !== undefined && engineFlag !== "durable") {
+    p.log.error(`--engine ${engineFlag} is gone: the YAML workflow engine was removed, and every case runs the durable workflow. Drop the flag.`);
     return 1;
   }
+  const engine = "durable";
   if (sandbox === "docker" || sandbox === "smol") {
     p.log.error(
       `--sandbox ${sandbox} isn't supported yet: it runs the whole agent inside the ` +
@@ -1110,7 +1112,6 @@ async function runEval(): Promise<number> {
         trial: t,
         judge,
         sandbox,
-        engine,
         keepWorkspace,
       });
       r.tier = w.tierName;
@@ -1636,10 +1637,6 @@ Run options:
                        in-process (fast, CI). gondolin isolates the agent's tools
                        in a QEMU micro-VM so it can't read host gold data (needs
                        QEMU natively — brew install qemu). Or EVAL_SANDBOX.
-  --engine <engine>    Workflow engine: durable (default) | yaml. durable runs core's
-                       durable port of the workflow, as production does; yaml runs
-                       the YAML definition through the old runner (removed with the
-                       YAML dialect). Or EVAL_ENGINE.
   --keep-workspace     Don't delete each trial's workspace — the whole checkout,
                        in a temp dir the OS reclaims within days. You do NOT need
                        this for the pipeline's artifacts: .lastlight/pr-review/ is

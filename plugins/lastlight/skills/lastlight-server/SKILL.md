@@ -1,7 +1,7 @@
 ---
 name: lastlight-server
 description: Install and configure a Last Light SERVER — the GitHub maintenance agent plus its docker-compose stack — on a host. Use when the user wants to "set up / install / deploy / stand up a Last Light server or instance", configure its GitHub App, models, managed repos, or domain, or get the agent running for the first time. Drives the `lastlight` CLI; for connecting an existing CLI to a server use lastlight-client instead, and for editing a running deployment's config use lastlight-overlay.
-version: 1.0.0
+version: 1.0.1
 tags: [lastlight, server, deploy, docker, setup]
 ---
 

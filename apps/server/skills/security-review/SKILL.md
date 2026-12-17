@@ -26,8 +26,8 @@ exactly when composing the issue (§9).
 
 ## Context
 
-- `context.repo` — `owner/name` to scan
-- `context.issueDir` — directory for the run summary file (e.g. `.lastlight/security-<date>`)
+- `owner`, `repo` — the repository to scan
+- `issueDir` — directory for the run summary file (e.g. `.lastlight/security-<date>`)
 
 ## Procedure
 

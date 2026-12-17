@@ -55,8 +55,18 @@ jobs:
           restore-keys: |
             turbo-${{ runner.os }}-
 
-      - name: Lint, typecheck, test, build
-        run: pnpm turbo run lint typecheck test build
+      # Builds first, tests after, never together. In one turbo invocation the
+      # suites ran beside tsc and three Vite builds, each vitest starting a
+      # worker per core, on a 4-core runner: tests bound by real subprocesses
+      # (git) and ELK layout crossed their timeouts with nothing wrong. Now two
+      # suites at a time, two workers each: four workers on four cores.
+      - name: Lint, typecheck, build
+        run: pnpm turbo run lint typecheck build
+
+      - name: Test
+        env:
+          VITEST_MAX_WORKERS: "2"
+        run: pnpm turbo run test --concurrency=2
 
       # #435 decision 21: the durable ports' graphs are the compatibility
       # contract. Diff each port's graph against the one committed on the PR's

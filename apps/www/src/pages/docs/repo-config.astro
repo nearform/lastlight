@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -19,8 +20,8 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		only for runs against that repo — and it lands last in the precedence chain:
 	</p>
 
-	<pre><code>config/default.yaml  →  instance/config.yaml  →  env  →  &lt;repo&gt;/.lastlight/lastlight.yml
-     (packaged)            (your overlay)        (env)          (the repo itself)</code></pre>
+	<CodeBlock lang="text" code={`config/default.yaml  →  instance/config.yaml  →  env  →  <repo>/.lastlight/lastlight.yml
+     (packaged)            (your overlay)        (env)          (the repo itself)`} />
 
 	<div class="docs-callout">
 		<div class="docs-callout-body">
@@ -39,13 +40,13 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		know about forking assets applies unchanged:
 	</p>
 
-	<pre><code>.lastlight/
+	<CodeBlock lang="text" code={`.lastlight/
 ├── lastlight.yml              # the config override
 ├── workflows/
-│   └── prompts/*.md           # prompt overrides — never workflow YAML
+│   └── prompts/*.md           # prompt overrides — never a workflow
 ├── skills/
-│   └── &lt;name&gt;/SKILL.md        # skill overrides
-└── agent-context/*.md         # ADDITIVE persona/rules files</code></pre>
+│   └── <name>/SKILL.md        # skill overrides
+└── agent-context/*.md         # ADDITIVE persona/rules files`} />
 
 	<p>
 		Three rules are baked in, and the tooling tells you about each one:
@@ -53,13 +54,14 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 
 	<ul>
 		<li>
-			<strong>No workflow YAML.</strong> A repo may retune what an agent is
-			<em>told</em>, never which phases run, with which skills, under which
-			GitHub permission profile, behind which approval gates. A
-			<code>workflows/*.yaml</code> file in the layer is rejected with a
-			<code>workflow-not-allowed</code> warning. Changing a workflow definition
-			is an operator action — <code>lastlight fork &lt;workflow&gt;</code> into
-			the instance overlay.
+			<strong>No workflows.</strong> A repo may retune what an agent is
+			<em>told</em>, never which steps run or under which GitHub permission
+			profile. Workflows come from Last Light or the operator's overlay, so a
+			repo has no way to define one; a <code>workflows/*.yaml</code> or
+			<code>workflows/*.ts</code> file in the layer is ignored with a
+			<code>workflow-not-allowed</code> warning, and a <code>workflows:</code>
+			options block in <code>lastlight.yml</code> is ignored too. Shell scripts
+			(<code>workflows/scripts/</code>) are operator-only too.
 		</li>
 		<li>
 			<strong><code>agent-context/</code> is additive only.</strong> A repo file
@@ -87,12 +89,12 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		note in every agent session. That whole policy is one file plus one prompt:
 	</p>
 
-	<pre><code>.lastlight/
+	<CodeBlock lang="text" code={`.lastlight/
 ├── lastlight.yml
 ├── agent-context/payments-house-rules.md
-└── workflows/prompts/review.md</code></pre>
+└── workflows/prompts/review.md`} />
 
-	<pre><code># .lastlight/lastlight.yml
+	<CodeBlock lang="yaml" code={`# .lastlight/lastlight.yml
 
 models:
   # A stronger reviewer for this repo only.
@@ -104,25 +106,30 @@ variants:
   review: high
 
 approval:
-  # Add-only: this repo demands a human before the executor pushes.
+  # Every build against this repo: a human approves the plan first.
   post_architect: true
+
+autonomy:
+  gates:
+    # …except autonomous builds, which go straight from plan to code.
+    post_architect: false
 
 crons:
   disable: [repo-health]     # sit out the nightly health report
   enable:  [security-scan]   # …but opt in to this one even if it's off globally
 
 disabled:
-  workflows: [demo]          # this repo never wants the demo workflow</code></pre>
+  workflows: [demo]          # this repo never wants the demo workflow`} />
 
 	<p>
 		Validate it before you push — the check is offline and runs the
 		<em>same</em> validators the server runs:
 	</p>
 
-	<pre><code>cd ~/code/payments
-lastlight repo config validate</code></pre>
+	<CodeBlock lang="bash" code={`cd ~/code/payments
+lastlight repo config validate`} />
 
-	<pre><code>Validating /Users/you/code/payments/.lastlight
+	<CodeBlock lang="text" code={`Validating /Users/you/code/payments/.lastlight
 
   agent-context
     ✓ agent-context/payments-house-rules.md
@@ -133,12 +140,13 @@ lastlight repo config validate</code></pre>
 
 Effective config overrides
   approval.post_architect = true
+  autonomy.gates.post_architect = false
   disabled.workflows = ["demo"]
   models.review = "anthropic/claude-opus-4-8"
   models.triage = "anthropic/claude-haiku-5-5"
   variants.review = "high"
 
-✓ Everything in this layer is within the shipped default bounds.</code></pre>
+✓ Everything in this layer is within the shipped default bounds.`} />
 
 	<p>
 		Then commit it to your <strong>default branch</strong> — that is the only ref
@@ -149,7 +157,7 @@ Effective config overrides
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
 			<code>lastlight repo fork</code> scaffolds the layer for you — it copies a
-			workflow's prompts and skills (never its YAML) into
+			workflow's prompts and skills into
 			<code>&lt;git repo root&gt;/.lastlight/</code>, so you start from the real
 			built-ins rather than a blank file. <code>lastlight repo fork</code> with
 			no argument lists what's forkable.
@@ -178,7 +186,11 @@ Effective config overrides
 			</tr>
 			<tr>
 				<td><code>approval</code></td>
-				<td><strong>Add-only.</strong> A repo may <em>raise</em> a gate for runs against itself; every <code>false</code> is dropped with a warning. A repo can never remove oversight the operator asked for.</td>
+				<td>Approval gates for every run against this repo, <code>true</code> or <code>false</code>. A repo may switch a gate on, or off even when the operator switched it on.</td>
+			</tr>
+			<tr>
+				<td><code>autonomy.gates</code></td>
+				<td>Approval gates for this repo's <a href="/docs/autonomous-mode">autonomous builds</a> only, <code>true</code> or <code>false</code>, applied after the operator's stage gates. The only autonomy setting a repo may change: which repos run autonomously, the stages, the budget and auto-merge stay the operator's.</td>
 			</tr>
 			<tr>
 				<td><code>disabled.workflows</code></td>
@@ -219,10 +231,10 @@ Effective config overrides
 		A repo can name the Slack channel its weekly digest goes to:
 	</p>
 
-	<pre class="docs-code"><code># .lastlight/lastlight.yml
+	<CodeBlock lang="yaml" code={`# .lastlight/lastlight.yml
 notifications:
   slack:
-    channel: C01ENGINEERING     # channel id, or "#eng-widgets"</code></pre>
+    channel: C01ENGINEERING     # channel id, or "#eng-widgets"`} />
 
 	<p>
 		This is the one repo-settable key with no <em>more conservative</em>
@@ -261,9 +273,10 @@ notifications:
 		<code>fix</code>, <code>dependencies</code> and <code>review</code> aren't
 		preferences — they're budgets and blast radius. Admitting them the way
 		<code>models</code> is admitted would let any repo vote itself a bigger
-		share of your money and your machines. So they follow the rule
-		<code>approval</code> already established, generalised: <strong>a repo may
-		only ever be more conservative than the operator.</strong>
+		share of your money and your machines. So they follow one rule: <strong>a
+		repo may only ever be more conservative than the operator.</strong>
+		(Approval gates don't follow it: they are how much a human looks at the
+		repo's own runs, so a repo may set them either way.)
 	</p>
 
 	<p>
@@ -282,7 +295,7 @@ notifications:
 		<code>policy-downgrade</code> warning; the run carries on regardless.
 	</p>
 
-	<pre><code># .lastlight/lastlight.yml — in a repo that wants to be careful
+	<CodeBlock lang="yaml" code={`# .lastlight/lastlight.yml — in a repo that wants to be careful
 
 fix:
   maxAttempts: 1               # ✓ lower than the operator's 3 — accepted
@@ -296,7 +309,7 @@ dependencies:
 
 review:
   trigger: on-request          # ✓ this repo opts itself out of automatic reviews
-  skipDraft: false             # ✗ add-only — dropped, drafts stay skipped</code></pre>
+  skipDraft: false             # ✗ add-only — dropped, drafts stay skipped`} />
 
 	<table class="docs-table">
 		<thead>
@@ -425,16 +438,16 @@ review:
 		within them.
 	</p>
 
-	<pre><code># instance/config.yaml
+	<CodeBlock lang="yaml" code={`# instance/config.yaml
 
 repoConfig:
   enabled: true                  # false ignores every repo's .lastlight/ entirely
   allowKeys: [models, variants, crons, disabled.workflows, disabled.crons, approval,
-              fix, dependencies, review]
+              autonomy.gates, fix, dependencies, review, notifications, services, gate]
   allowedModels: null            # null = any model whose provider you've configured;
                                  # a list restricts repos to exactly those model specs
   allowAssets: true              # false keeps lastlight.yml only — no repo prompts,
-                                 # skills or agent-context</code></pre>
+                                 # skills or agent-context`} />
 
 	<table class="docs-table">
 		<thead>
@@ -476,9 +489,9 @@ repoConfig:
 		is never silent.
 	</p>
 
-	<pre><code>lastlight repo config show acme/payments</code></pre>
+	<CodeBlock lang="bash" code={`lastlight repo config show acme/payments`} />
 
-	<pre><code>Effective config for acme/payments
+	<CodeBlock lang="text" code={`Effective config for acme/payments
   .lastlight/ from main@3f1c9ab, fetched 2026-07-31T09:12:04.117Z
 
 Models
@@ -488,6 +501,9 @@ Models
 
 Approval gates
   post_architect = true  (repo)
+
+Autonomy gates (this repo's autonomous runs)
+  post_architect = false  (repo)
 
 Fix policy
   maxAttempts = 1  (repo)
@@ -502,7 +518,7 @@ Repo assets
   ✓ agent-context/payments-house-rules.md
   ✓ workflows/prompts/review.md
 
-Values marked (repo) came from this repo's .lastlight/.</code></pre>
+Values marked (repo) came from this repo's .lastlight/.`} />
 
 	<p>
 		The same view — merged config with per-value provenance
@@ -540,13 +556,13 @@ Values marked (repo) came from this repo's .lastlight/.</code></pre>
 
 	<h2>Commands</h2>
 
-	<pre><code>lastlight repo fork                      # list what a repo may override
+	<CodeBlock lang="bash" code={`lastlight repo fork                      # list what a repo may override
 lastlight repo fork all                  # every workflow's prompts + skills + agent-context
-lastlight repo fork &lt;workflow&gt;           # one workflow's prompts + skills (never its YAML)
+lastlight repo fork <workflow>           # one workflow's prompts + skills
 lastlight repo fork agent-context [file] # persona files — ADDITIVE, rename before committing
 lastlight repo fork classifier           # the base intent-classifier prompts
 lastlight repo config validate           # check ./.lastlight/ offline; non-zero exit if rejected
-lastlight repo config show &lt;owner/repo&gt;  # what a server actually applies, with provenance</code></pre>
+lastlight repo config show <owner/repo>  # what a server actually applies, with provenance`} />
 
 	<p>
 		These run <strong>inside your own code repo</strong> and write to

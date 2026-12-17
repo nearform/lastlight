@@ -1,7 +1,6 @@
 /**
- * `pr-review` on the durable engine (#435 Phase 2), from
- * `workflows/pr-review.yaml`: review one pull request and post one formal
- * review. Never modifies code.
+ * `pr-review` on the durable engine (#435 Phase 2): review one pull request
+ * and post one formal review. Never modifies code.
  *
  * Both review shapes are ported (slice 13a: `review.analysis` off; 13b: on).
  *
@@ -57,10 +56,10 @@
  * (decide, anchor, rank; no GitHub writes), **publish** (idempotent: before
  * each POST it reads the head's reviews and posts nothing when this run's
  * review is already there), **ledger** (the PR's review ledger onto the
- * row). All three are the YAML engine's own `post-review` code, reached as
- * app effects (`lib/review-effects.ts`).
+ * row). All three are `handlers/post-review.ts`'s code, reached as app
+ * effects (`lib/review-effects.ts`).
  *
- * Dispatch (shared with the YAML branch, `engine/pr-dispatch.ts`): the PR
+ * Dispatch (`engine/pr-dispatch.ts`): the PR
  * gate (`resolveReviewTrigger`: mode, draft, dedup, supersede) decides BEFORE
  * the run exists, so no skip path runs inside the port; the checkout pins
  * the PR head (`policy.prepopulatePrHeadRef`, a fork through `headFetchRef`);
@@ -78,38 +77,47 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Json, WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import { phaseNote } from "../lib/phase-notes.js";
-import { turnFailed } from "../lib/phase.js";
-import { PR_HARVEST_HOOK } from "../lib/fix-loop.js";
 import {
+  analysisScript,
+  BACKEND_MAX_CONCURRENT,
+  branchContextAppendix,
+  gateRetrySection,
+  HOST_READABLE_WORKSPACE,
+  isProviderError,
+  isSoftOutcome,
+  modelFor,
+  parseBranchManifest,
+  parseTriageMarker,
+  phaseNote,
+  PR_HARVEST_HOOK,
+  resolveDynamicBranches,
+  REVIEW_FANOUT_PLAN_EFFECT,
   REVIEW_LEDGER_EFFECT,
   REVIEW_PLAN_EFFECT,
   REVIEW_PUBLISH_EFFECT,
-  REVIEW_FANOUT_PLAN_EFFECT,
   REVIEW_SURVEY_EFFECT,
-  type FanoutPlanArgs,
-  type ReviewSurveyArgs,
-  type ReviewLedgerArgs,
-  type ReviewPlan,
-  type ReviewPlanArgs,
-  type ReviewPublishResult,
-} from "../lib/review-effects.js";
-import { parseTriageMarker, type ReviewTriageScratch } from "../../../engine/review-triage.js";
-import { defineWorkflow, iterate, type DurableSandboxSession } from "lastlight-workflow-engine/durable";
-import { isSoftOutcome, parseBranchManifest, resolveDynamicBranches } from "lastlight-workflow-engine";
-import type { AgentResult, AgentStepOptions } from "lastlight-workflow-engine/durable";
-import { BACKEND_MAX_CONCURRENT, branchContextAppendix, gateRetrySection, isProviderError } from "../../handlers/fanout.js";
-import { HOST_READABLE_WORKSPACE } from "../../handlers/host-repo-dir.js";
-import {
-  analysisScript,
   SELECT_POLICY_REASON,
   SITE_FANOUT,
   SITE_MERGE_EMPTY,
   SITE_POLICY_REASON,
   siteGateCheckText,
   siteGateScript,
-} from "../lib/pr-review-analysis.js";
+  turnFailed,
+  variantFor,
+  type DurableConfigView,
+  type FanoutPlanArgs,
+  type ReviewLedgerArgs,
+  type ReviewPlan,
+  type ReviewPlanArgs,
+  type ReviewPublishResult,
+  type ReviewSurveyArgs,
+  type ReviewTriageScratch,
+  requestedFromBot,
+  reviewRequestLabel,
+  slackRepoTarget,
+} from "lastlight-core/workflows";
+import { defineWorkflow, iterate, type DurableSandboxSession } from "lastlight-workflow-engine/durable";
+import type { AgentResult, AgentStepOptions } from "lastlight-workflow-engine/durable";
 
 export const options = z.object({
   triageModel: z.string().default(""),
@@ -168,11 +176,10 @@ export const options = z.object({
 export type PrReviewOptions = z.output<typeof options>;
 
 /**
- * Models and variants as the YAML engine resolves them; the review policy
- * from the run's EFFECTIVE (repo-clamped) `review:` block, frozen. (The YAML
- * post-review reads the stale guard's `trigger` / `generatedPaths` off the
- * OPERATOR's block at post time; the frozen effective block is the one the
- * dispatch gate decided with, so the guard and the gate agree.)
+ * Models and variants through `modelFor` / `variantFor`; the review policy
+ * from the run's EFFECTIVE (repo-clamped) `review:` block, frozen: the block
+ * the dispatch gate decided with, so the post's stale guard (`trigger` /
+ * `generatedPaths`) and the gate agree.
  */
 export function configLayer(cfg: DurableConfigView): Partial<PrReviewOptions> {
   return {
@@ -371,7 +378,7 @@ async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrR
   const failures: string[] = [];
   const a = opts.analysis;
   // `prepare` / `probe-plan` / `falsify` need `falsifyAttached`, which no
-  // dispatch projects: they stay detached, as on the YAML engine.
+  // dispatch projects: they stay detached.
   await phaseNote(ctx, "prepare", "skipped");
 
   const facts = await ctx.bash("facts", analysisScript("facts", ctx.vars), { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "review-write" });
@@ -638,8 +645,8 @@ export const definition = defineWorkflow({
   description: "Review a single pull request: read the diff, check for issues, and post one\nformal review. Never modifies code.\n",
   options,
   policy: { gitAccess: "review-write", workspace: "per-target-reuse", prScoped: true, prepopulatePrHeadRef: true },
-  // Verbatim from the YAML (the `7db4fdb1` block: "approve this PR" is a
-  // REVIEW); the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`); the
+  // `7db4fdb1` block: "approve this PR" is a REVIEW.
   classification: {
     intent: "review",
     description:
@@ -655,6 +662,26 @@ export const definition = defineWorkflow({
     trigger: "review PRs on owner/repo",
     summary: "Review the open PRs on a repo",
     deflect: ["review PRs on <repo>", "check open PRs"],
+  },
+  on: [
+    // Every PR-attention event deserves a review of the current head; the
+    // review.trigger mode is enforced at the dispatch gate, not here.
+    { event: ["pr.opened", "pr.synchronize", "pr.reopened"] },
+    { event: "pr.checks_settled" },
+    { event: "pr.labeled", guard: reviewRequestLabel },
+    { event: "pr.review_requested", guard: requestedFromBot },
+    { intent: "review", in: ["pr"] },
+    { intent: "review", in: ["slack"], guard: slackRepoTarget({ missing: "Which repo should I review PRs for? e.g. `review cliftonc/repo`" }) },
+  ],
+  assets: {
+    prompts: [
+      "prompts/review-select.md",
+      "prompts/review-site.md",
+      "prompts/review-triage.md",
+      "prompts/review.md",
+      "prompts/survey-unit.md",
+    ],
+    skills: ["code-review", "pr-review"],
   },
   run: (ctx) => run(ctx),
 });

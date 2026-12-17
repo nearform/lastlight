@@ -1,11 +1,9 @@
 /**
  * `issue-comment` on the durable engine (#435 Phase 2).
  *
- * The YAML (`workflows/issue-comment.yaml`) is one agent phase, `respond`, on
- * the `issue-comment` skill. Since #501's 1c-0a the agent does not post its
- * reply: its final message IS the reply (`output_var: commentReply`) and the
- * harness posts it (`messages.on_success: "{{commentReply}}"`), or one short
- * note when the run fails. That is what lets a Jira mention share this reply
+ * One agent step, `respond`, on the `issue-comment` skill. Since #501's 1c-0a
+ * the agent does not post its reply: its final message IS the reply and the
+ * harness posts it, or one short note when the run fails. That is what lets a Jira mention share this reply
  * process: the message goes through `ctx.notify`, which core delivers through
  * `transportFor` (#501 §10), so it lands wherever the run's subject is.
  *
@@ -19,7 +17,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `respond` turn's model; empty = the executor's default. */
@@ -31,9 +29,9 @@ export const options = z.object({
 export type IssueCommentOptions = z.output<typeof options>;
 
 /**
- * `model: "{{models.comment}}"`, which the YAML engine falls back from to the
- * phase's own key (`models.respond || models.default`); no `variant:`, so the
- * variant is `variants.respond || variants.default`.
+ * `models.comment`, falling back (`modelFor`) to the step's own key
+ * (`models.respond || models.default`); the variant is
+ * `variants.respond || variants.default`.
  */
 export function configLayer(cfg: DurableConfigView): Partial<IssueCommentOptions> {
   return {
@@ -42,12 +40,13 @@ export function configLayer(cfg: DurableConfigView): Partial<IssueCommentOptions
   };
 }
 
-/** The YAML's `messages.on_failure`. */
+/** The note posted when the run fails. */
 export const FAILURE_NOTE = "I couldn't put together a reply — see the logs for details.";
 
 export async function run(ctx: WorkflowContext<IssueCommentOptions>, opts: IssueCommentOptions = ctx.options): Promise<WorkflowOutcome> {
   const respond = await ctx.agent("respond", {
     skills: ["issue-comment"],
+    context: ["owner", "repo", "issueNumber", "issueLabels", "contextSnapshot"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
     access: "issues-write",
@@ -69,5 +68,8 @@ export const definition = defineWorkflow({
     "Respond conversationally to a comment on an issue, without invoking the full Architect → Executor cycle. The harness posts the agent's final message as one comment; a failed run posts a short note.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run" },
+  // Any other mention on an issue, when nothing else took it.
+  on: [{ intent: "*", in: ["issue"], tier: "fallback" }],
+  assets: { prompts: [], skills: ["issue-comment"] },
   run: (ctx) => run(ctx),
 });

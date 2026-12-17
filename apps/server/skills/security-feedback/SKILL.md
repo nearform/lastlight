@@ -22,10 +22,10 @@ row/severity regex below — **if you change the grammar, update both in lockste
 
 ## Context
 
-- `context.repo` — `owner/name`
-- `context.issueNumber` — the security summary issue (parent)
-- `context.commentBody` — the triggering comment
-- `context.sender` — the commenter's GitHub login
+- `owner`, `repo` — the repository
+- `issueNumber` — the security summary issue (parent)
+- `sender` — the commenter's GitHub login
+- `contextSnapshot` — the triggering comment, among the run's other context
 
 The parent body is not passed — fetch it at step 1.
 

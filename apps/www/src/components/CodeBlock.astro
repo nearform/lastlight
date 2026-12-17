@@ -1,0 +1,29 @@
+---
+/**
+ * A syntax-highlighted code block for the hand-written .astro pages.
+ *
+ * Same Shiki theme pair as the markdown content collections (`shikiConfig` in
+ * astro.config.mjs) with `defaultColor: false`, so a block here and a fenced
+ * block on /spec render identically: Shiki emits --shiki-light / --shiki-dark
+ * per token, BaseLayout's `.astro-code` rules pick the one for the current
+ * theme, and the surface stays the global `pre` (var(--navy)).
+ *
+ * Pass the code as a template literal — `code={`...`}` — so `<`, `{` and
+ * friends need no HTML escaping. `lang` is any Shiki language; `text` turns
+ * highlighting off for trees and program output.
+ */
+import { Code } from 'astro:components';
+
+interface Props {
+	code: string;
+	lang?: string;
+}
+
+const { code, lang = 'text' } = Astro.props;
+---
+<Code
+	code={code}
+	lang={lang as never}
+	themes={{ light: 'github-light-high-contrast', dark: 'github-dark' }}
+	defaultColor={false}
+/>

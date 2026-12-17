@@ -1,9 +1,9 @@
 /**
  * A Jira ticket as a run reads it (#501, phase 1c): its summary, description
  * and latest comments, as text. The run gets no Jira tools, so this is all it
- * knows of the ticket. Built when the connector reads the ticket for an event
- * and again when a queued or interrupted run resumes, so both read the same
- * shape.
+ * knows of the ticket. Built when the connector reads the ticket for an event;
+ * the router passes it as the run's `body`, frozen at dispatch, so a queued,
+ * parked or retried run reads the same text.
  */
 import { adfToMarkdown } from "./adf.js";
 import type { JiraComment } from "./client.js";

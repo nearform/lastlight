@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   __resetLiveRunsForTest,
-  claimRun,
   isRunLive,
   markRunLive,
   waitForRunToStop,
@@ -33,16 +32,6 @@ describe("live-runs — which runs are executing in this process", () => {
     expect(isRunLive("run-1")).toBe(true);
     first();
     expect(isRunLive("run-1")).toBe(false);
-  });
-
-  it("claimRun takes a run that is not live, and refuses one that is", () => {
-    const release = claimRun("run-1");
-    expect(release).not.toBeNull();
-    expect(isRunLive("run-1")).toBe(true);
-    expect(claimRun("run-1")).toBeNull();
-    release!();
-    expect(isRunLive("run-1")).toBe(false);
-    expect(claimRun("run-1")).not.toBeNull();
   });
 
   it("waitForRunToStop waits for the last registration, not the latest", async () => {

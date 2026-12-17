@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { AddressInfo } from "node:net";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const TRIGGERS = ["triage", "review", "health", "security", "verify", "qa-test", "demo"];
+const TRIGGERS = ["triage", "review", "health", "security", "verify", "qa-test", "demo", "build"];
 
 const run = promisify(execFile);
 

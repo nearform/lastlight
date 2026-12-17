@@ -10,10 +10,12 @@
  */
 import { describe, expect, it } from "vitest";
 import { layoutGraph } from "openworkflow-graph/react";
+import { summarize } from "openworkflow-graph/render";
 import type { GraphDocument } from "openworkflow-graph/schema";
 import buildStepNames from "../../tests/workflows/durable/fixtures/step-names/build.json";
 import {
   approvalsByNode,
+  GRAPH_SUMMARY,
   executionsByNode,
   nodeIdForSelection,
   opaqueNodes,
@@ -160,4 +162,19 @@ describe("a recorded build run on the build graph", () => {
     });
     expect(skipped.states?.[node("architect").id]).toMatchObject({ status: "canceled", detail: "skipped" });
   });
+});
+
+describe("the summary keeps every agent step", () => {
+  // Without `keep`, pr-review's summary folded `siteReview()` into one
+  // "N steps inside" box and its agent lanes (each a transcript) were
+  // unreachable from the run view.
+  for (const [path, doc] of Object.entries(docs)) {
+    const graph = doc.workflows[0]?.graph;
+    if (!graph) continue;
+    it(path.split("/").pop() ?? path, () => {
+      const agents = graph.nodes.filter((n) => n.type === "step" && n.kind === "agent").map((n) => n.id);
+      const shown = new Set(summarize(graph, GRAPH_SUMMARY).graph.nodes.map((n) => n.id));
+      expect(agents.filter((id) => !shown.has(id))).toEqual([]);
+    });
+  }
 });

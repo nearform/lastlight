@@ -12,7 +12,7 @@ import type { PrState } from '#src/engine/pr-state.js';
 import { HOLD_LABEL } from '#src/cron/dependabot-discovery.js';
 import { dispatch, type DispatchDeps } from '#src/engine/dispatcher.js';
 import { applyPrDispatchGate, prPolicyConfig } from '#src/engine/pr-dispatch.js';
-import { registerRunEngine, resetRunEnginesForTest, type StateDb } from '#src/state/db.js';
+import { ApprovalNotPendingError, registerRunEngine, resetRunEnginesForTest, type StateDb } from '#src/state/db.js';
 import { makeTestDb } from '../helpers/state-db.js';
 
 /** Minimal EventEnvelope for dispatcher tests. */
@@ -54,7 +54,6 @@ function mockDb(over: Record<string, any> = {}) {
     latestSucceededForTrigger: vi.fn().mockReturnValue(null),
     resolveGateAndResume: vi.fn(),
     resolveGateAndFail: vi.fn(),
-    resolveReplyGateAndResume: vi.fn(),
     // workflow-run-store — the PR state machine's derived half
     latestForTrigger: vi.fn().mockReturnValue(null),
     activeForTrigger: vi.fn().mockReturnValue(null),
@@ -62,6 +61,9 @@ function mockDb(over: Record<string, any> = {}) {
     // workflow-run-store — the escalation record a terminal skip writes
     createRun: vi.fn(),
     finishRun: vi.fn(),
+    // workflow-run-store — the queue a run waits in behind the PR lock (2f)
+    listQueued: vi.fn().mockResolvedValue([]),
+    expireQueued: vi.fn().mockResolvedValue(1),
     // approval-store
     respond: vi.fn(),
     getPendingByTrigger: vi.fn(),
@@ -86,12 +88,13 @@ function mockDb(over: Record<string, any> = {}) {
       latestSucceededForTrigger: m.latestSucceededForTrigger,
       resolveGateAndResume: m.resolveGateAndResume,
       resolveGateAndFail: m.resolveGateAndFail,
-      resolveReplyGateAndResume: m.resolveReplyGateAndResume,
       latestForTrigger: m.latestForTrigger,
       activeForTrigger: m.activeForTrigger,
       latestSucceededForTriggers: m.latestSucceededForTriggers,
       createRun: m.createRun,
       finishRun: m.finishRun,
+      listQueued: m.listQueued,
+      expireQueued: m.expireQueued,
     },
     approvals: {
       respond: m.respond,
@@ -390,110 +393,96 @@ describe('dispatch — approval-response handler', () => {
     expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/no pending approval/i));
   });
 
-  it('approves: hands the gate to resumeGatedRun and reports resuming', async () => {
-    const envelope = makeEnvelope({ type: 'comment.created' });
-    const resumeGatedRun = vi.fn().mockResolvedValue('resumed');
+  /** A gated durable run, and the durable responder whose `decide` answers with `result`. */
+  function durableGate(id: string, result: { requeued: boolean; resumed?: boolean } | Error) {
     const db = mockDb({
-      getPendingByTrigger: vi.fn().mockReturnValue({ id: 'appr-1', workflowRunId: 'run-1' }),
-      getRun: vi.fn().mockReturnValue({
-        id: 'run-1',
-        workflowName: 'build',
-        triggerId: 'cliftonc/lastlight#3',
-        issueNumber: 3,
-      }),
+      getPendingByTrigger: vi.fn().mockReturnValue({ id: `appr-${id}`, workflowRunId: `run-${id}` }),
+      getRun: vi.fn().mockReturnValue({ id: `run-${id}`, workflowName: 'build', triggerId: 'o/r#3', issueNumber: 3, engine: 'durable' }),
     });
-    const deps = makeDeps(
-      approvalRoute({ decision: 'approved', repo: 'cliftonc/lastlight', issueNumber: 3 }),
-      { db: db as any, github: {} as any, resumeGatedRun },
-    );
+    const decide = result instanceof Error ? vi.fn().mockRejectedValue(result) : vi.fn().mockResolvedValue(result);
+    return { db, decide, durable: { engine: 'durable', decide } as any };
+  }
 
-    await dispatch(envelope, deps);
+  it('approves a durable run: its engine decides, and the reply says it is resuming', async () => {
+    const envelope = makeEnvelope({ type: 'comment.created' });
+    const { db, decide, durable } = durableGate('1', { requeued: true, resumed: true });
 
-    // The dispatcher delegates the resolve + cap-aware admit + resume to the
-    // injected callback (wired to resolveGateAndResume + resumeSimpleRun in index.ts).
-    expect(resumeGatedRun).toHaveBeenCalledWith('appr-1', 'maintainer');
+    await dispatch(envelope, makeDeps(approvalRoute({ decision: 'approved', repo: 'o/r', issueNumber: 3 }), { db: db as any, durable }));
+
+    expect(decide).toHaveBeenCalledWith('appr-1', true, 'maintainer', undefined);
     expect(db.approvals.respond).not.toHaveBeenCalled();
-    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/resuming/i));
+    expect(envelope.reply).toHaveBeenCalledWith('Approved by maintainer. Resuming `build`...');
   });
 
-  it('approves: hands a Slack-keyed gated run to resumeGatedRun (regression for #518)', async () => {
+  it('approves at capacity: says the run continues when a slot frees', async () => {
     const envelope = makeEnvelope({ type: 'comment.created' });
-    const resumeGatedRun = vi.fn().mockResolvedValue('resumed');
-    const db = mockDb({
-      getPendingForWorkflow: vi.fn().mockReturnValue({ id: 'appr-s', workflowRunId: 'run-s' }),
-      getRun: vi.fn().mockReturnValue({
-        id: 'run-s',
-        workflowName: 'explore',
-        triggerId: 'slack:T1:C1:1680000000.1',
-        issueNumber: null,
-      }),
-    });
-    const deps = makeDeps(
-      approvalRoute({ decision: 'approved', workflowRunId: 'run-s' }),
-      { db: db as any, github: {} as any, resumeGatedRun },
-    );
+    const { db, durable } = durableGate('q', { requeued: true, resumed: false });
 
-    await dispatch(envelope, deps);
+    await dispatch(envelope, makeDeps(approvalRoute({ decision: 'approved', repo: 'o/r', issueNumber: 3 }), { db: db as any, durable }));
 
-    // Before #518 the handler dropped a Slack-keyed run here; now it delegates it.
-    expect(resumeGatedRun).toHaveBeenCalledWith('appr-s', 'maintainer');
-    expect(db.approvals.respond).not.toHaveBeenCalled();
+    expect(envelope.reply).toHaveBeenCalledWith('Approved by maintainer. `build` will continue when a run slot frees.');
   });
 
-  it('approves at capacity: reports the run is queued', async () => {
+  it('approving a gate a racing responder already resolved replies instead of throwing', async () => {
     const envelope = makeEnvelope({ type: 'comment.created' });
-    const resumeGatedRun = vi.fn().mockResolvedValue('queued');
+    const { db, durable } = durableGate('r', new ApprovalNotPendingError('appr-r'));
+
+    await dispatch(envelope, makeDeps(approvalRoute({ decision: 'approved', repo: 'o/r', issueNumber: 3 }), { db: db as any, durable }));
+
+    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/already resolved/i));
+  });
+
+  it('a gate on a row no engine owns takes the no-runtime branch: approve records, reject fails', async () => {
+    const envelope = makeEnvelope({ type: 'comment.created' });
+    const { durable, decide } = durableGate('y', { requeued: true, resumed: true });
     const db = mockDb({
-      getPendingByTrigger: vi.fn().mockReturnValue({ id: 'appr-q', workflowRunId: 'run-q' }),
-      getRun: vi.fn().mockReturnValue({ id: 'run-q', workflowName: 'build', triggerId: 'o/r#2', issueNumber: 2 }),
+      getPendingByTrigger: vi.fn().mockReturnValue({ id: 'appr-y', workflowRunId: 'run-y' }),
+      getRun: vi.fn().mockReturnValue({ id: 'run-y', workflowName: 'build', triggerId: 'o/r#4', issueNumber: 4 }),
     });
-    const deps = makeDeps(
-      approvalRoute({ decision: 'approved', repo: 'o/r', issueNumber: 2 }),
-      { db: db as any, github: {} as any, resumeGatedRun },
-    );
 
-    await dispatch(envelope, deps);
+    for (const decision of ['approved', 'rejected'] as const) {
+      await dispatch(envelope, makeDeps(approvalRoute({ decision, repo: 'o/r', issueNumber: 4 }), { db: db as any, durable }));
+    }
 
-    expect(resumeGatedRun).toHaveBeenCalledWith('appr-q', 'maintainer');
-    const queuedReply = (envelope.reply as any).mock.calls[0][0] as string;
-    expect(queuedReply).toMatch(/queued/i);
-    // #519 review: a queued approval can be TTL-dropped, so the reply says so and
-    // points at retry as the recovery.
-    expect(queuedReply).toMatch(/retry/i);
+    expect(decide).not.toHaveBeenCalled();
+    expect(db.approvals.respond).toHaveBeenCalledWith('appr-y', 'approved', expect.any(String), undefined);
+    expect(db.runs.resolveGateAndFail).toHaveBeenCalledWith('appr-y', expect.any(String), undefined);
+    expect(envelope.reply).toHaveBeenCalledWith(expect.stringContaining("this server can't resume it"));
+    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/^Rejected by /));
   });
 
   it("approves but the run is gone: records and tells the approver it won't resume", async () => {
     const envelope = makeEnvelope({ type: 'comment.created' });
-    const resumeGatedRun = vi.fn();
+    const { durable, decide } = durableGate('x', { requeued: true });
     const db = mockDb({
       getPendingByTrigger: vi.fn().mockReturnValue({ id: 'appr-x', workflowRunId: 'run-x' }),
       getRun: vi.fn().mockReturnValue(undefined), // the run was cancelled/removed
     });
     const deps = makeDeps(
       approvalRoute({ decision: 'approved', repo: 'o/r', issueNumber: 1 }),
-      { db: db as any, github: {} as any, resumeGatedRun },
+      { db: db as any, durable },
     );
 
     await dispatch(envelope, deps);
 
-    expect(resumeGatedRun).not.toHaveBeenCalled();
+    expect(decide).not.toHaveBeenCalled();
     expect(db.approvals.respond).toHaveBeenCalledWith('appr-x', 'approved', 'maintainer', undefined);
     // The run is GONE — the reply says so, distinct from the no-wiring case below.
     expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/could not be found|cancelled or removed/i));
   });
 
   it("approves a live run with no resume wiring: records it and says resume isn't available (#519 review)", async () => {
-    // The run exists but this dispatcher has no resumeGatedRun (chat-only build,
-    // tests). The reply must NOT claim the run was cancelled/removed — that is a
+    // The run exists but this dispatcher has no durable runtime (chat-only
+    // build, tests). The reply must NOT claim the run was cancelled/removed — that is a
     // different cause the approver can't act on (cliftonc #519 review).
     const envelope = makeEnvelope({ type: 'comment.created' });
     const db = mockDb({
       getPendingByTrigger: vi.fn().mockReturnValue({ id: 'appr-w', workflowRunId: 'run-w' }),
-      getRun: vi.fn().mockReturnValue({ id: 'run-w', workflowName: 'build', triggerId: 'o/r#9', issueNumber: 9 }),
+      getRun: vi.fn().mockReturnValue({ id: 'run-w', workflowName: 'build', triggerId: 'o/r#9', issueNumber: 9, engine: 'durable' }),
     });
     const deps = makeDeps(
       approvalRoute({ decision: 'approved', repo: 'o/r', issueNumber: 9 }),
-      { db: db as any, github: {} as any }, // github present, but no resumeGatedRun wired
+      { db: db as any, github: {} as any }, // no durable runtime wired
     );
 
     await dispatch(envelope, deps);
@@ -502,64 +491,6 @@ describe('dispatch — approval-response handler', () => {
     const reply = (envelope.reply as any).mock.calls[0][0] as string;
     expect(reply).toMatch(/can't resume it automatically|stay paused/i);
     expect(reply).not.toMatch(/cancelled or removed|could not be found/i);
-  });
-
-  it('approving a cancelled gated run reports it inactive (regression for #518 review)', async () => {
-    const envelope = makeEnvelope({ type: 'comment.created' });
-    // The run was cancelled while the approval sat pending, so the cap-aware
-    // resolve refuses to revive it and reports "inactive".
-    const resumeGatedRun = vi.fn().mockResolvedValue('inactive');
-    const db = mockDb({
-      getPendingByTrigger: vi.fn().mockReturnValue({ id: 'appr-c', workflowRunId: 'run-c' }),
-      getRun: vi.fn().mockReturnValue({ id: 'run-c', workflowName: 'build', triggerId: 'o/r#5', issueNumber: 5 }),
-    });
-    const deps = makeDeps(
-      approvalRoute({ decision: 'approved', repo: 'o/r', issueNumber: 5 }),
-      { db: db as any, github: {} as any, resumeGatedRun },
-    );
-
-    await dispatch(envelope, deps);
-
-    expect(resumeGatedRun).toHaveBeenCalledWith('appr-c', 'maintainer');
-    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/no longer active/i));
-  });
-
-  it('approving a gate a racing responder already resolved replies instead of throwing', async () => {
-    const envelope = makeEnvelope({ type: 'comment.created' });
-    const resumeGatedRun = vi.fn().mockResolvedValue('already-resolved');
-    const db = mockDb({
-      getPendingByTrigger: vi.fn().mockReturnValue({ id: 'appr-r', workflowRunId: 'run-r' }),
-      getRun: vi.fn().mockReturnValue({ id: 'run-r', workflowName: 'build', triggerId: 'o/r#7', issueNumber: 7 }),
-    });
-    const deps = makeDeps(
-      approvalRoute({ decision: 'approved', repo: 'o/r', issueNumber: 7 }),
-      { db: db as any, github: {} as any, resumeGatedRun },
-    );
-
-    await dispatch(envelope, deps);
-
-    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/already resolved/i));
-  });
-
-  it('approves but cannot resume without a GitHub App', async () => {
-    const envelope = makeEnvelope({ type: 'comment.created' });
-    const dispatchWorkflow = vi.fn();
-    const db = mockDb({
-      getPendingByTrigger: vi.fn().mockReturnValue({ id: 'appr-1', workflowRunId: 'run-1' }),
-      getRun: vi.fn().mockReturnValue({ id: 'run-1', workflowName: 'build', triggerId: 'x/y#3', issueNumber: 3 }),
-    });
-    const deps = makeDeps(
-      approvalRoute({ decision: 'approved', repo: 'x/y', issueNumber: 3 }),
-      { db: db as any, github: null, dispatchWorkflow },
-    );
-
-    await dispatch(envelope, deps);
-
-    // No GitHub App → record the approval without the atomic resume.
-    expect(db.approvals.respond).toHaveBeenCalledWith('appr-1', 'approved', 'maintainer', undefined);
-    expect(db.runs.resolveGateAndResume).not.toHaveBeenCalled();
-    expect(dispatchWorkflow).not.toHaveBeenCalled();
-    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/cannot resume/i));
   });
 
   it('rejects: fails the run atomically and confirms', async () => {
@@ -599,6 +530,7 @@ describe('dispatch — a Slack text approve/reject finds the gate by its thread'
       currentPhase: 'waiting_approval',
       status: 'paused',
       startedAt: new Date().toISOString(),
+      engine: 'durable',
       ...run,
     });
     await db.approvals.create({ id: `${id}-gate`, workflowRunId: id, gate: 'post_architect', summary: 'plan ready', createdAt: new Date().toISOString() });
@@ -607,12 +539,12 @@ describe('dispatch — a Slack text approve/reject finds the gate by its thread'
   it('approves the gate of a run keyed on the thread (a Slack-triggered run)', async () => {
     const db = await makeTestDb();
     await parkedRun(db, 'run-thread', { triggerId: SLACK_TRIGGER, context: { channelId: CHANNEL, threadId: THREAD } });
-    const resumeGatedRun = vi.fn().mockResolvedValue('resumed');
+    const decide = vi.fn().mockResolvedValue({ requeued: true, resumed: true });
     const envelope = makeEnvelope({ type: 'message', source: 'slack' });
 
-    await dispatch(envelope, makeDeps(slackApproval({ decision: 'approved' }), { db, github: {} as any, resumeGatedRun }));
+    await dispatch(envelope, makeDeps(slackApproval({ decision: 'approved' }), { db, durable: { engine: 'durable', decide } as any }));
 
-    expect(resumeGatedRun).toHaveBeenCalledWith('run-thread-gate', 'alice');
+    expect(decide).toHaveBeenCalledWith('run-thread-gate', true, 'alice', undefined);
     expect(envelope.reply).toHaveBeenCalledWith('Approved by alice. Resuming `build`...');
   });
 
@@ -629,12 +561,12 @@ describe('dispatch — a Slack text approve/reject finds the gate by its thread'
       issueNumber: 8,
       context: { channelId: CHANNEL, threadId: '1700000000.999999' },
     });
-    const resumeGatedRun = vi.fn().mockResolvedValue('resumed');
+    const decide = vi.fn().mockResolvedValue({ requeued: true, resumed: true });
     const envelope = makeEnvelope({ type: 'message', source: 'slack' });
 
-    await dispatch(envelope, makeDeps(slackApproval({ decision: 'approved' }), { db, github: {} as any, resumeGatedRun }));
+    await dispatch(envelope, makeDeps(slackApproval({ decision: 'approved' }), { db, durable: { engine: 'durable', decide } as any }));
 
-    expect(resumeGatedRun).toHaveBeenCalledWith('run-issue-gate', 'alice');
+    expect(decide).toHaveBeenCalledWith('run-issue-gate', true, 'alice', undefined);
   });
 
   it('rejects with the reason: the gate resolved rejected, the run failed', async () => {
@@ -651,7 +583,7 @@ describe('dispatch — a Slack text approve/reject finds the gate by its thread'
     expect((await db.runs.getRun('run-thread'))!.status).toBe('failed');
   });
 
-  it('rejects a durable run\'s gate through its engine, and answers as the YAML path does', async () => {
+  it('rejects a durable run\'s gate through its engine, and says the run stopped', async () => {
     const db = await makeTestDb();
     await parkedRun(db, 'run-durable', { triggerId: 'acme/widgets#7', issueNumber: 7, context: { channelId: CHANNEL, threadId: THREAD } });
     const decide = vi.fn().mockResolvedValue({ requeued: true, resumed: false });
@@ -671,7 +603,7 @@ describe('dispatch — a Slack text approve/reject finds the gate by its thread'
 
     expect(decide).toHaveBeenCalledWith('run-durable-gate', false, 'alice', 'too risky');
     // Not "`build` will continue when a run slot frees": a rejection ends the run.
-    expect(envelope.reply).toHaveBeenCalledWith('Rejected by alice. Build cycle aborted. Reason: too risky');
+    expect(envelope.reply).toHaveBeenCalledWith('Rejected by alice. `build` stopped. Reason: too risky');
   });
 
   it('a thread with no gated run still answers "No pending approval found."', async () => {
@@ -679,7 +611,7 @@ describe('dispatch — a Slack text approve/reject finds the gate by its thread'
     await parkedRun(db, 'run-other', { triggerId: 'acme/widgets#8', issueNumber: 8, context: { channelId: CHANNEL, threadId: '1700000000.999999' } });
     const envelope = makeEnvelope({ type: 'message', source: 'slack' });
 
-    await dispatch(envelope, makeDeps(slackApproval({ decision: 'approved' }), { db, github: {} as any, resumeGatedRun: vi.fn() }));
+    await dispatch(envelope, makeDeps(slackApproval({ decision: 'approved' }), { db, github: {} as any }));
 
     expect(envelope.reply).toHaveBeenCalledWith('No pending approval found.');
   });
@@ -701,7 +633,6 @@ describe('dispatch — explore-reply handler', () => {
     const outcome = await dispatch(envelope, deps);
 
     expect(outcome).toEqual({ kind: 'handled', handler: 'explore-reply' });
-    expect(db.runs.resolveReplyGateAndResume).not.toHaveBeenCalled();
     expect(dispatchWorkflow).not.toHaveBeenCalled();
   });
 
@@ -716,75 +647,24 @@ describe('dispatch — explore-reply handler', () => {
 
     await dispatch(envelope, deps);
 
-    expect(db.runs.resolveReplyGateAndResume).not.toHaveBeenCalled();
     expect(dispatchWorkflow).not.toHaveBeenCalled();
   });
 
-  it('resolves the gate, appends the Q&A, resumes and re-dispatches explore (Slack)', async () => {
+  it('with no runtime to deliver the reply, says so and leaves the gate pending', async () => {
     const envelope = makeEnvelope({ type: 'message' });
-    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
+    const dispatchWorkflow = vi.fn();
     const db = mockDb({
-      getRun: vi.fn().mockReturnValue({
-        id: 'run-1',
-        triggerId: 'slack:team:chan:thread',
-        repo: 'lastlight',
-        issueNumber: undefined,
-        context: { owner: 'cliftonc' },
-        scratch: { socratic: { lastOutput: 'What problem are we solving?', qa: [] } },
-      }),
+      getRun: vi.fn().mockReturnValue({ id: 'run-1', workflowName: 'explore', triggerId: 'slack:team:chan:thread' }),
       getPendingForWorkflow: vi.fn().mockReturnValue({ id: 'gate-1', kind: 'reply' }),
     });
-    const deps = makeDeps(
-      replyRoute({ channelId: 'chan', threadId: 'thread' }),
-      { db: db as any, dispatchWorkflow },
-    );
+    const deps = makeDeps(replyRoute({ channelId: 'chan', threadId: 'thread' }), { db: db as any, dispatchWorkflow });
 
-    await dispatch(envelope, deps);
+    const outcome = await dispatch(envelope, deps);
 
-    // One atomic call resolves the gate, merges the Q&A scratch patch, and resumes.
-    expect(db.runs.resolveReplyGateAndResume).toHaveBeenCalledTimes(1);
-    const [runId, gateId, replyText, responder, scratchPatch] =
-      (db.runs.resolveReplyGateAndResume as any).mock.calls[0];
-    expect(runId).toBe('run-1');
-    expect(gateId).toBe('gate-1');
-    expect(replyText).toBe('my answer');
-    expect(responder).toBe('octocat');
-    expect(scratchPatch.socratic.qa).toHaveLength(1);
-    expect(scratchPatch.socratic.qa[0]).toMatchObject({
-      question: 'What problem are we solving?',
-      answer: 'my answer',
-      sender: 'octocat',
-    });
-    expect(dispatchWorkflow).toHaveBeenCalledWith(
-      'explore',
-      expect.objectContaining({ triggerId: 'slack:team:chan:thread', channelId: 'chan', threadId: 'thread' }),
-    );
-  });
-
-  it('records the question from the execution row the round wrote (awaited: the store is async)', async () => {
-    const envelope = makeEnvelope({ type: 'message' });
-    const db = mockDb({
-      getRun: vi.fn().mockReturnValue({
-        id: 'run-1',
-        triggerId: 'slack:team:chan:thread',
-        repo: 'lastlight',
-        context: { owner: 'cliftonc' },
-        scratch: { socratic: { lastOutputExecutionId: 'exec-7', qa: [] } },
-      }),
-      getPendingForWorkflow: vi.fn().mockReturnValue({ id: 'gate-1', kind: 'reply' }),
-      getExecutionOutput: vi.fn().mockResolvedValue('Should deliveries retry?'),
-    });
-    const deps = makeDeps(replyRoute({ channelId: 'chan', threadId: 'thread' }), {
-      db: db as any,
-      dispatchWorkflow: vi.fn().mockResolvedValue({ success: true }),
-    });
-
-    await dispatch(envelope, deps);
-
-    const scratchPatch = (db.runs.resolveReplyGateAndResume as any).mock.calls[0][4];
-    expect(db.executions.getExecutionOutput).toHaveBeenCalledWith('exec-7');
-    // A string, not a Promise (which `{{scratch.socratic.qa}}` rendered as `{}`).
-    expect(scratchPatch.socratic.qa[0].question).toBe('Should deliveries retry?');
+    expect(outcome).toEqual({ kind: 'handled', handler: 'explore-reply' });
+    expect(envelope.reply).toHaveBeenCalledWith("This `explore` run can't be resumed by this server; start it again.");
+    expect(db.approvals.respond).not.toHaveBeenCalled();
+    expect(dispatchWorkflow).not.toHaveBeenCalled();
   });
 });
 
@@ -1127,15 +1007,39 @@ describe('dispatch — the PR-scoped run lock', () => {
     expect(deps.dispatchWorkflow).not.toHaveBeenCalled();
   });
 
-  it('does not override the lock for an explicit @bot request — it replies instead', async () => {
-    // The lock is not policy but a physical constraint (one workspace, one
-    // branch, one agent), so `explicitRequest` — which DOES override the label
-    // guard, the mode, the draft filter and the per-SHA dedup — cannot buy past
-    // it. `resolveReviewTrigger` used to answer `dispatch` here; only the
-    // dispatcher's own inline guard stopped it, and that guard is gone.
+  it('queues an explicit @bot request for other work behind the run in flight, and says so (#435 Phase 6, 2f)', async () => {
+    // The lock is a physical constraint (one workspace, one branch, one agent),
+    // so `explicitRequest` cannot buy past it — but a review asked for while a
+    // FIX runs is different work, so it waits for the PR instead of being lost.
     const envelope = makeEnvelope({ type: 'comment.created', prNumber: 190, body: '@last-light review' });
     const db = mockDb({
       activeForTrigger: vi.fn().mockReturnValue({ id: 'run-7', workflowName: 'pr-fix' }),
+    });
+    const deps = makeDeps(
+      {
+        action: 'handler',
+        handler: 'pr-review',
+        context: { repo: 'cliftonc/lastlight', prNumber: 190 },
+      },
+      { db: db as any, github: prGithubStub() },
+    );
+
+    const outcome = await dispatch(envelope, deps);
+
+    expect(outcome).toEqual({ kind: 'dispatched', workflow: 'pr-review' });
+    expect(deps.dispatchWorkflow).toHaveBeenCalledWith(
+      'pr-review',
+      expect.objectContaining({ _queuedBehind: { workflow: 'pr-fix', runId: 'run-7' } }),
+    );
+    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/already working on this PR.*queued `pr-review`/i));
+  });
+
+  it('does not override the lock for an explicit @bot request for the SAME work — it replies instead', async () => {
+    // A review asked for while a review of this very head is mid-flight is a
+    // duplicate of the work in flight: dropped, with the reply.
+    const envelope = makeEnvelope({ type: 'comment.created', prNumber: 190, body: '@last-light review' });
+    const db = mockDb({
+      activeForTrigger: vi.fn().mockReturnValue({ id: 'run-7', workflowName: 'pr-review', context: { headSha: 'sha-current' } }),
     });
     const deps = makeDeps(
       {
@@ -1465,6 +1369,94 @@ describe('applyPrDispatchGate — the cron / api route crosses the same gate', (
     expect(d.reason).toMatch(/^run-in-flight: dependabot-ci-fix run-99/);
   });
 
+  describe('a lock loss for DIFFERENT work waits instead (#435 Phase 6, slice 2f)', () => {
+    const reviewArgs = (state: PrState) => ({
+      workflowName: 'pr-review',
+      state,
+      policy: policy(),
+      route: 'checks-settled' as const,
+      explicitRequest: true,
+      logPrefix: '[event]',
+    });
+    const fixHolder = { workflow: 'pr-fix', runId: 'run-fix', headSha: 'abcdef1234567890' };
+
+    it('queues a review behind a fix in flight', async () => {
+      const db = mockDb();
+      const d = await applyPrDispatchGate(reviewArgs(prState({ checksState: 'passing', runInFlight: fixHolder })), {
+        db: db as any,
+        github: prGithubStub(),
+      });
+      expect(d.decision).toBe('run');
+      expect(d.queuedBehind).toEqual({ workflow: 'pr-fix', runId: 'run-fix' });
+      expect(d.reason).toMatch(/^queued-behind: pr-fix run-fix/);
+    });
+
+    it('drops it when the same work already waits at this head', async () => {
+      const db = mockDb({
+        listQueued: vi.fn().mockResolvedValue([
+          { id: 'run-waiting', workflowName: 'pr-review', triggerId: 'cliftonc/lastlight#190', context: { headSha: 'abcdef1234567890' } },
+        ]),
+      });
+      const d = await applyPrDispatchGate(reviewArgs(prState({ checksState: 'passing', runInFlight: fixHolder })), {
+        db: db as any,
+        github: prGithubStub(),
+      });
+      expect(d.decision).toBe('skip');
+      expect(d.runInFlight?.runId).toBe('run-fix');
+      expect(d.reason).toMatch(/^queued-duplicate: pr-review run-waiting/);
+      expect(db.runs.expireQueued).not.toHaveBeenCalled();
+    });
+
+    it('replaces a waiter for an older head', async () => {
+      const db = mockDb({
+        listQueued: vi.fn().mockResolvedValue([
+          { id: 'run-stale', workflowName: 'pr-review', triggerId: 'cliftonc/lastlight#190', context: { headSha: '0ld0ld0' } },
+        ]),
+      });
+      const d = await applyPrDispatchGate(reviewArgs(prState({ checksState: 'passing', runInFlight: fixHolder })), {
+        db: db as any,
+        github: prGithubStub(),
+      });
+      expect(d.decision).toBe('run');
+      expect(d.queuedBehind?.runId).toBe('run-fix');
+      expect(db.runs.expireQueued).toHaveBeenCalledWith('run-stale', expect.stringMatching(/superseded/));
+    });
+
+    it('keeps the drop for the SAME kind of work: the fix family is one kind', async () => {
+      const db = mockDb();
+      const d = await applyPrDispatchGate(
+        {
+          workflowName: 'dependabot-ci-fix',
+          state: prState({ runInFlight: { workflow: 'pr-fix', runId: 'run-fix' } }),
+          policy: policy(),
+          route: 'attention',
+          logPrefix: '[dispatch]',
+        },
+        { db: db as any, github: prGithubStub() },
+      );
+      expect(d.decision).toBe('skip');
+      expect(d.queuedBehind).toBeUndefined();
+      expect(db.runs.listQueued).not.toHaveBeenCalled();
+    });
+
+    it('keeps the drop when the run would not run on a free PR either', async () => {
+      // A review of a head already reviewed: the disposition skips it without
+      // the lock, so there is nothing to wait for.
+      const db = mockDb();
+      const d = await applyPrDispatchGate(
+        {
+          ...reviewArgs(
+            prState({ checksState: 'passing', runInFlight: fixHolder, botReviewAtHead: { state: 'COMMENTED' } as any }),
+          ),
+          explicitRequest: false,
+        },
+        { db: db as any, github: prGithubStub() },
+      );
+      expect(d.decision).toBe('skip');
+      expect(d.queuedBehind).toBeUndefined();
+    });
+  });
+
   it('still escalates a genuinely terminal skip on this route — the crons reach most exhausted PRs', async () => {
     const db = mockDb();
     const github = prGithubStub();
@@ -1761,6 +1753,132 @@ describe('dispatch — the Slack thread transcript', () => {
     await dispatch(makeEnvelope({ type: 'issue.opened' }), deps);
 
     expect(sessionManager.addMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('dispatch — several workflows match one event (#435 Phase 6, slice 2e)', () => {
+  /** A SessionManager stub recording the transcript's writes. */
+  const sessionSpy = () => ({
+    addMessage: vi.fn(),
+    touchSession: vi.fn(),
+    getSession: vi.fn().mockReturnValue(undefined),
+    setAgentSessionId: vi.fn(),
+    findActiveThreadSession: vi.fn().mockReturnValue(null),
+  });
+  const twoRoutes = (a: string, b: string) => ({
+    action: 'handlers' as const,
+    routes: [
+      { handler: a, context: { repo: 'cliftonc/lastlight', issueNumber: 7, sender: 'octocat' } },
+      { handler: b, context: { repo: 'cliftonc/lastlight', issueNumber: 7, sender: 'octocat' } },
+    ],
+  });
+
+  it('dispatches every route, acks the event once, and reports each outcome', async () => {
+    const github = { reactToIssue: vi.fn().mockResolvedValue(undefined) } as any;
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
+    const deps = makeDeps({ action: 'ignore', reason: 'unused' }, { github, dispatchWorkflow });
+    deps.route = vi.fn().mockResolvedValue(twoRoutes('issue-triage', 'issue-audit'));
+
+    const outcome = await dispatch(makeEnvelope({ type: 'issue.opened', issueNumber: 7 }), deps);
+
+    expect(outcome).toEqual({
+      kind: 'multiple',
+      outcomes: [
+        { kind: 'dispatched', workflow: 'issue-triage' },
+        { kind: 'dispatched', workflow: 'issue-audit' },
+      ],
+    });
+    expect(dispatchWorkflow.mock.calls.map((c) => c[0])).toEqual(['issue-triage', 'issue-audit']);
+    expect(github.reactToIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it('wraps the thread transcript once, not once per route', async () => {
+    const sessionManager = sessionSpy();
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ queued: true, success: true });
+    const deps = makeDeps({ action: 'ignore', reason: 'unused' }, { sessionManager: sessionManager as any, dispatchWorkflow });
+    deps.route = vi.fn().mockResolvedValue(twoRoutes('answer', 'incident'));
+    const envelope = makeEnvelope({
+      type: 'message',
+      source: 'slack',
+      body: 'what broke in cliftonc/lastlight?',
+      raw: { sessionId: 'sess-1', channelId: 'C1', threadId: 'T1' },
+    });
+
+    await dispatch(envelope, deps);
+    await new Promise((r) => setImmediate(r));
+
+    const inbound = sessionManager.addMessage.mock.calls.filter((c) => c[1] === 'user');
+    expect(inbound).toEqual([[expect.anything(), 'user', 'what broke in cliftonc/lastlight?']]);
+    expect(dispatchWorkflow.mock.calls.map((c) => c[0])).toEqual(['answer', 'incident']);
+  });
+
+  it('applies the kill switch per route: a disabled one is skipped, the other runs and acks', async () => {
+    const github = { reactToIssue: vi.fn().mockResolvedValue(undefined) } as any;
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
+    const db = mockDb({ isWorkflowEnabled: vi.fn(async (name: string) => name !== 'issue-triage') });
+    const deps = makeDeps({ action: 'ignore', reason: 'unused' }, { db: db as any, github, dispatchWorkflow });
+    deps.route = vi.fn().mockResolvedValue(twoRoutes('issue-triage', 'issue-audit'));
+
+    const outcome = await dispatch(makeEnvelope({ type: 'issue.opened', issueNumber: 7 }), deps);
+
+    expect(outcome).toEqual({
+      kind: 'multiple',
+      outcomes: [
+        { kind: 'skipped', reason: 'workflow disabled: issue-triage' },
+        { kind: 'dispatched', workflow: 'issue-audit' },
+      ],
+    });
+    expect(dispatchWorkflow.mock.calls.map((c) => c[0])).toEqual(['issue-audit']);
+    expect(github.reactToIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it('a route that throws is reported as failed and the routes after it still dispatch', async () => {
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
+    const db = mockDb({
+      isWorkflowEnabled: vi.fn(async (name: string) => {
+        if (name === 'issue-triage') throw new Error('database is locked');
+        return true;
+      }),
+    });
+    const deps = makeDeps({ action: 'ignore', reason: 'unused' }, { db: db as any, dispatchWorkflow });
+    deps.route = vi.fn().mockResolvedValue(twoRoutes('issue-triage', 'issue-audit'));
+
+    const outcome = await dispatch(makeEnvelope({ type: 'issue.opened', issueNumber: 7 }), deps);
+
+    expect(outcome).toEqual({
+      kind: 'multiple',
+      outcomes: [
+        { kind: 'failed', workflow: 'issue-triage', error: 'database is locked' },
+        { kind: 'dispatched', workflow: 'issue-audit' },
+      ],
+    });
+    expect(dispatchWorkflow.mock.calls.map((c) => c[0])).toEqual(['issue-audit']);
+  });
+
+  it('a single route that throws still propagates to the caller', async () => {
+    const db = mockDb({ isWorkflowEnabled: vi.fn().mockRejectedValue(new Error('database is locked')) });
+    const deps = makeDeps({ action: 'handler', handler: 'issue-triage', context: { repo: 'cliftonc/lastlight', issueNumber: 7 } }, { db: db as any });
+
+    await expect(dispatch(makeEnvelope({ type: 'issue.opened', issueNumber: 7 }), deps)).rejects.toThrow('database is locked');
+  });
+});
+
+describe('dispatch — a reply beside the routes (#435 Phase 6 review fixes)', () => {
+  it("posts the mention path's reply and still dispatches the comment's event routes", async () => {
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
+    const deps = makeDeps({ action: 'ignore', reason: 'unused' }, { dispatchWorkflow });
+    deps.route = vi.fn().mockResolvedValue({
+      action: 'handlers',
+      routes: [{ handler: 'comment-log', context: { repo: 'cliftonc/lastlight', issueNumber: 7, sender: 'octocat' } }],
+      reply: { message: 'Only maintainers, sorry.' },
+    });
+    const envelope = makeEnvelope({ type: 'comment.created', issueNumber: 7 });
+
+    const outcome = await dispatch(envelope, deps);
+
+    expect(envelope.reply).toHaveBeenCalledWith('Only maintainers, sorry.');
+    expect(dispatchWorkflow.mock.calls.map((c) => c[0])).toEqual(['comment-log']);
+    expect(outcome).toEqual({ kind: 'dispatched', workflow: 'comment-log' });
   });
 });
 
@@ -2360,5 +2478,77 @@ describe("dispatch — Jira tickets (#501, phase 1c)", () => {
     });
     expect(envelope.reply).toHaveBeenCalledWith("The `ticket-comment` workflow is currently disabled.");
     expect(dispatchWorkflow).not.toHaveBeenCalled();
+  });
+});
+
+describe("dispatch — a once-only reply on GitHub (#534)", () => {
+  const route: Route = { action: "reply", message: "Maintainers only.", once: "maintainer-gate:octocat" };
+  const MARKER = "<!-- lastlight:once maintainer-gate:octocat -->";
+  const github = (comments: Array<{ user: string; body: string }>) =>
+    ({ listIssueComments: vi.fn(async () => comments.map((c) => ({ ...c, createdAt: "" }))) }) as any;
+
+  it("posts the reply with its marker the first time", async () => {
+    const envelope = makeEnvelope({ issueNumber: 7 });
+    const gh = github([{ user: "octocat", body: "@last-light build this" }]);
+
+    const outcome = await dispatch(envelope, makeDeps(route, { github: gh }));
+
+    expect(outcome).toEqual({ kind: "replied", message: "Maintainers only." });
+    expect(envelope.reply).toHaveBeenCalledWith(`Maintainers only.\n\n${MARKER}`);
+    expect(gh.listIssueComments).toHaveBeenCalledWith("cliftonc", "lastlight", 7, { maxPages: 3 });
+  });
+
+  it("stays silent once the bot has posted it on the thread", async () => {
+    const envelope = makeEnvelope({ issueNumber: 7 });
+    const gh = github([{ user: "last-light[bot]", body: `Maintainers only.\n\n${MARKER}` }]);
+
+    const outcome = await dispatch(envelope, makeDeps(route, { github: gh }));
+
+    expect(outcome.kind).toBe("ignored");
+    expect(envelope.reply).not.toHaveBeenCalled();
+  });
+
+  it("doesn't count the marker in someone else's comment", async () => {
+    const envelope = makeEnvelope({ issueNumber: 7 });
+    const gh = github([{ user: "mallory", body: MARKER }]);
+
+    await dispatch(envelope, makeDeps(route, { github: gh }));
+
+    expect(envelope.reply).toHaveBeenCalledWith(`Maintainers only.\n\n${MARKER}`);
+  });
+
+  it("replies when the thread can't be read", async () => {
+    const envelope = makeEnvelope({ issueNumber: 7 });
+    const gh = { listIssueComments: vi.fn(async () => { throw new Error("502"); }) } as any;
+
+    await dispatch(envelope, makeDeps(route, { github: gh }));
+
+    expect(envelope.reply).toHaveBeenCalledWith(`Maintainers only.\n\n${MARKER}`);
+  });
+
+  it("recognises its own comment under a configured BOT_LOGIN", async () => {
+    setRuntimeConfig({ botName: "last-light", botLogin: "custom-bot[bot]" } as any);
+    try {
+      const silent = makeEnvelope({ issueNumber: 7 });
+      await dispatch(silent, makeDeps(route, { github: github([{ user: "custom-bot[bot]", body: MARKER }]) }));
+      expect(silent.reply).not.toHaveBeenCalled();
+
+      // The derived `last-light[bot]` is not the bot here.
+      const posted = makeEnvelope({ issueNumber: 7 });
+      await dispatch(posted, makeDeps(route, { github: github([{ user: "last-light[bot]", body: MARKER }]) }));
+      expect(posted.reply).toHaveBeenCalledWith(`Maintainers only.\n\n${MARKER}`);
+    } finally {
+      resetRuntimeConfigForTests();
+    }
+  });
+
+  it("posts a reply without `once` as it is, with no read", async () => {
+    const envelope = makeEnvelope({ issueNumber: 7 });
+    const gh = github([]);
+
+    await dispatch(envelope, makeDeps({ action: "reply", message: "On hold." }, { github: gh }));
+
+    expect(envelope.reply).toHaveBeenCalledWith("On hold.");
+    expect(gh.listIssueComments).not.toHaveBeenCalled();
   });
 });

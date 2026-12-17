@@ -228,7 +228,15 @@ export function workflowTest<S extends OptionsSchema>(
     ...opts.services,
   };
 
-  const fn: WorkflowFn = (step) => def.run(createWorkflowContext({ step, services, runId, input }) as never);
+  const fn: WorkflowFn = (step) => def.run(
+      createWorkflowContext({
+        step,
+        services,
+        runId,
+        input,
+        ...(def.assets ? { declared: { workflow: def.name, assets: def.assets } } : {}),
+      }) as never,
+    );
   const result = (s: RunSnapshot): WorkflowTestResult =>
     s.status === "completed" ? { ...s, outcome: s.output as WorkflowOutcome } : s;
   const decide = async (gate: string, decision: ApprovalDecision) => {

@@ -11,10 +11,8 @@
  * (`ctx.prState.reviewLedger`) and writes the result with
  * `store.runs.mergeScratch(workflowId, { reviewLedger, reviewCoverage })`;
  * the next dispatch reads it back through core's `deriveReviewLedger(run,
- * priorState)`. A single-round eval calls `runWorkflow` with no store, so that
- * write is a no-op — a chained case therefore runs every round against the
- * engine's own `InMemoryStateStore` (`lastlight-workflow-engine/test-support`),
- * one workflow id per round, and reads the scratch back off it. Nothing of the
+ * priorState)`. A chained case names each round's run, and the harness reads
+ * the round's scratch back off `runDurableWorkflow`'s result. Nothing of the
  * fold is re-implemented here.
  *
  * The other three snapshot fields a re-review dispatch resolves from GitHub —
@@ -28,7 +26,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 
-import { InMemoryStateStore } from "lastlight-workflow-engine/test-support";
 import { anchorDelta, LINE_HASH_CHARS, locateUnit, type PriorReview, type UnitDelta } from "lastlight-code-facts";
 import { deriveReviewLedger, REVIEW_COVERAGE_SCRATCH_KEY, REVIEW_LEDGER_SCRATCH_KEY, type ReviewLedger } from "lastlight-core/evals";
 
@@ -40,23 +37,7 @@ function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 }).toString();
 }
 
-// ── the run store ───────────────────────────────────────────────────────────
-
-/**
- * The store a chained case dispatches every round through. The engine's own
- * in-memory fake, plus `setTraceContext` — the one `StateDb` run method the
- * runner calls outside the engine port (best-effort telemetry bookkeeping).
- */
-export function createRoundStore(): InMemoryStateStore {
-  const store = new InMemoryStateStore();
-  (store.runs as unknown as Record<string, unknown>).setTraceContext = async () => {};
-  return store;
-}
-
-/** A round's run scratch, as the next dispatch reads it. */
-export async function roundScratch(store: InMemoryStateStore, workflowId: string): Promise<Record<string, unknown>> {
-  return ((await store.runs.getRun(workflowId))?.scratch ?? {}) as Record<string, unknown>;
-}
+// ── the run scratch ─────────────────────────────────────────────────────────
 
 /** The ledger post-review wrote to a round's scratch, if it wrote one. */
 export function scratchLedger(scratch: Record<string, unknown>): unknown {

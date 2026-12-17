@@ -1,6 +1,6 @@
 /**
  * The host-side cron handler registry — what a cron YAML's `handler:` key may
- * name (see `CronWorkflowSchema` in the workflow engine for why that key
+ * name (see `CronSchema` in `lastlight-shared` for why that key
  * exists).
  *
  * A handler is plain code in the harness process: no sandbox, no agent, no

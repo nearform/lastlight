@@ -476,7 +476,7 @@ describe("fail-loud — staging cannot fail the run, and cannot be silent", () =
 
   it("is DEGRADED at most — it never reaches exit 2, and the facts still ship", () => {
     // §D12: a `facts` phase that exits non-zero fails the run, records no
-    // `assessedHeadShaByWorkflow`, and is re-dispatched by cron-review.yaml every
+    // `assessedHeadShaByWorkflow`, and is re-dispatched by crons/check-prs-awaiting-review.yaml every
     // thirty minutes forever. Staging is an affordance; it may not buy that.
     const result = runExtractor({
       extractor: "all",

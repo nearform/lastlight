@@ -37,7 +37,7 @@
  * the question being asked.
  */
 
-import type { RunRepoConfig } from "../workflows/simple.js";
+import type { RunRepoConfig } from "../workflows/repo-run-config.js";
 import { logger } from "../logging/logger.js";
 
 const log = logger("repo-channel");

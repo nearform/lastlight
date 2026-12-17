@@ -18,11 +18,8 @@ vi.mock("#src/workflows/loader.js", () => ({
   resolveSkillPaths: vi.fn(() => undefined),
 }));
 
-import { GitHubPostReviewHandler, type PostReviewRunScope } from "#src/workflows/handlers/post-review.js";
-import type { PhaseReporter } from "lastlight-workflow-engine";
+import { GitHubPostReviewHandler, reviewPoster, type PostReviewRunScope } from "#src/workflows/handlers/post-review.js";
 import type { TemplateContext } from "#src/workflows/templates.js";
-import type { AgentWorkflowDefinition, PhaseDefinition } from "#src/workflows/schema.js";
-import type { DagNode } from "#src/workflows/dag.js";
 import { setRuntimeConfig, resetRuntimeConfigForTests } from "#src/config/config.js";
 import type { ReviewConfig } from "lastlight-shared/config-types";
 // The COMPLETE review block (durations included) is derived from config/default.yaml by core (#385).
@@ -137,32 +134,35 @@ function startMock(): {
   };
 }
 
-function makeReporter() {
-  const failed: string[] = [];
-  const doneSteps: { key: string; status: string }[] = [];
-  const reporter: PhaseReporter = {
-    onStart: vi.fn(async () => {}),
-    onEnd: vi.fn(async () => {}),
-    step: vi.fn(async (key, status) => { doneSteps.push({ key, status }); }),
-    message: vi.fn(async () => {}),
-    approvalNote: vi.fn(async () => {}),
-    postNote: vi.fn(async () => {}),
-    persistPhase: vi.fn(async () => {}),
-    failWorkflow: vi.fn(async (e?: string) => { failed.push(e ?? ""); }),
-    footer: vi.fn(async () => {}),
-    noteTerminal: vi.fn(async () => {}),
-  };
-  return { reporter, failed, doneSteps };
+/** What one post-review step came to: the shape every assertion below reads. */
+interface PostOutcome {
+  status: "succeeded" | "failed";
+  results: { phase: string; success: boolean; output: string; error?: string }[];
 }
 
-const DEFINITION = {
-  name: "pr-review",
-  kind: "review",
-  phases: [{ name: "post-review", type: "post-review" }],
-} as unknown as AgentWorkflowDefinition;
-
-const PHASE = DEFINITION.phases[0] as PhaseDefinition;
-const NODE: DagNode = { name: "post-review", status: "pending", depends_on: [] } as unknown as DagNode;
+/**
+ * Post-review as a durable pr-review runs it (`post-review:plan` →
+ * `post-review:publish` → `post-review:ledger`, `durable/services.ts`), folded
+ * into one call; `failed` collects every error the step reports.
+ */
+async function runPostReview(run: PostReviewRunScope, failed: string[]): Promise<PostOutcome> {
+  const poster = reviewPoster(run);
+  const fail = (error: string): PostOutcome => {
+    failed.push(error);
+    return { status: "failed", results: [{ phase: "post-review", success: false, output: "", error }] };
+  };
+  const succeed = (output: string): PostOutcome => ({ status: "succeeded", results: [{ phase: "post-review", success: true, output }] });
+  const plan = await poster.plan();
+  if (plan.action === "fail") return fail(plan.error);
+  if (plan.action === "done") {
+    await poster.ledger(plan.ledger ?? null, plan.hostRepoDir);
+    return succeed(plan.summary);
+  }
+  const published = await poster.publish(plan);
+  if (!published.success) return fail(published.error);
+  await poster.ledger(plan.ledger, plan.hostRepoDir);
+  return succeed(published.summary);
+}
 
 describe("post-review action (runPostReview)", () => {
   let server: Server;
@@ -235,11 +235,8 @@ describe("post-review action (runPostReview)", () => {
       taskId,
       ...scope,
     };
-    const rep = makeReporter();
-    const handler = new GitHubPostReviewHandler(run, rep.reporter);
-    // Wrap so existing call sites keep using `executor.execute(NODE, {})` — the
-    // handler's execute takes the phase, which is constant for this suite.
-    return { executor: { execute: (node: DagNode, outputs: Record<string, unknown>) => handler.execute(PHASE, node, outputs) }, rep };
+    const rep = { failed: [] as string[] };
+    return { executor: { execute: (_node?: unknown, _outputs?: unknown) => runPostReview(run, rep.failed) }, rep };
   }
 
   it("posts a review from content-only findings (no pr_number/base_ref/head_sha)", async () => {
@@ -250,7 +247,7 @@ describe("post-review action (runPostReview)", () => {
       findings: [],
     });
     const { executor, rep } = makeExecutor(taskId);
-    const outcome = await executor.execute(NODE, {});
+    const outcome = await executor.execute();
     expect(outcome.status).toBe("succeeded");
     expect(rep.failed).toHaveLength(0);
     expect(reviews).toHaveLength(1);
@@ -267,7 +264,7 @@ describe("post-review action (runPostReview)", () => {
     const taskId = "widget-42-pr-review";
     seedFindings(taskId, "widget", { summary: "Looks good.", event: "APPROVE", findings: [] });
     const { executor } = makeExecutor(taskId);
-    const outcome = await executor.execute(NODE, {});
+    const outcome = await executor.execute();
     expect(outcome.status).toBe("succeeded");
     expect((reviews[0]!.body as { event: string }).event).toBe("COMMENT");
   });
@@ -278,7 +275,7 @@ describe("post-review action (runPostReview)", () => {
     const taskId = "widget-42-pr-review";
     seedFindings(taskId, "widget", { summary: "Looks good.", event: "APPROVE", findings: [] });
     const { executor } = makeExecutor(taskId);
-    await executor.execute(NODE, {});
+    await executor.execute();
     expect((reviews[0]!.body as { event: string }).event).toBe("APPROVE");
   });
 
@@ -291,7 +288,7 @@ describe("post-review action (runPostReview)", () => {
     const taskId = "widget-42-pronly";
     seedFindings(taskId, "widget", { summary: "Looks good.", event: "APPROVE", findings: [] });
     const { executor, rep } = makeExecutor(taskId, { issueNumber: 0, prNumber: 42 });
-    const outcome = await executor.execute(NODE, {});
+    const outcome = await executor.execute();
     expect(outcome.status).toBe("succeeded");
     expect(rep.failed).toHaveLength(0);
     expect(reviews).toHaveLength(1);
@@ -313,7 +310,7 @@ describe("post-review action (runPostReview)", () => {
       ],
     });
     const { executor, rep } = makeExecutor(taskId);
-    const outcome = await executor.execute(NODE, {});
+    const outcome = await executor.execute();
     expect(outcome.status).toBe("succeeded");
     expect(rep.failed).toHaveLength(0);
     expect(reviews).toHaveLength(1);
@@ -356,7 +353,7 @@ describe("post-review action (runPostReview)", () => {
         ],
       });
       const { executor, rep } = makeExecutor(taskId, { baseBranch: "main" });
-      const outcome = await executor.execute(NODE, {});
+      const outcome = await executor.execute();
       expect(outcome.status).toBe("succeeded");
       expect(rep.failed).toHaveLength(0);
       // The crux: with no local `.git`, the local git diff must never run.
@@ -375,7 +372,7 @@ describe("post-review action (runPostReview)", () => {
     const taskId = "widget-42-skip";
     seedFindings(taskId, "widget", { skip: true, summary: "already reviewed" });
     const { executor, rep } = makeExecutor(taskId);
-    const outcome = await executor.execute(NODE, {});
+    const outcome = await executor.execute();
     expect(outcome.status).toBe("succeeded");
     expect(rep.failed).toHaveLength(0);
     expect(reviews).toHaveLength(0);
@@ -385,7 +382,7 @@ describe("post-review action (runPostReview)", () => {
     const taskId = "widget-42-missing";
     seedFindings(taskId, "widget", null); // no file written
     const { executor, rep } = makeExecutor(taskId);
-    const outcome = await executor.execute(NODE, {});
+    const outcome = await executor.execute();
     expect(outcome.status).toBe("failed");
     expect(rep.failed.length).toBeGreaterThan(0);
     expect(reviews).toHaveLength(0);
@@ -438,7 +435,7 @@ describe("post-review action (runPostReview)", () => {
       seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
 
       const { executor, rep } = makeExecutor(taskId);
-      const outcome = await executor.execute(NODE, {});
+      const outcome = await executor.execute();
 
       expect(outcome.status).toBe("succeeded");
       expect(rep.failed).toHaveLength(0);
@@ -459,7 +456,7 @@ describe("post-review action (runPostReview)", () => {
       seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
 
       const { executor } = makeExecutor(taskId);
-      expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+      expect((await executor.execute()).status).toBe("succeeded");
       expect(reviews).toHaveLength(1);
     });
 
@@ -471,7 +468,7 @@ describe("post-review action (runPostReview)", () => {
       seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
 
       const { executor } = makeExecutor(taskId);
-      expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+      expect((await executor.execute()).status).toBe("succeeded");
       expect(reviews).toHaveLength(1);
       expect(comparedBaseheads).toHaveLength(0);
     });
@@ -501,7 +498,7 @@ describe("post-review action (runPostReview)", () => {
       seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
 
       const { executor } = makeExecutor(taskId, { baseBranch: "main", headSha: HEAD_SHA });
-      const outcome = await executor.execute(NODE, {});
+      const outcome = await executor.execute();
 
       expect(outcome.status).toBe("failed");
       expect(reviews).toHaveLength(0);
@@ -516,7 +513,7 @@ describe("post-review action (runPostReview)", () => {
       seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
 
       const { executor } = makeExecutor(taskId, { baseBranch: "main", headSha: HEAD_SHA });
-      const outcome = await executor.execute(NODE, {});
+      const outcome = await executor.execute();
 
       expect(outcome.status).toBe("succeeded");
       expect(outcome.results[0]!.output).toMatch(/^stale:/);
@@ -530,7 +527,7 @@ describe("post-review action (runPostReview)", () => {
       seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
 
       const { executor } = makeExecutor(taskId, { baseBranch: "main", headSha: sha });
-      const outcome = await executor.execute(NODE, {});
+      const outcome = await executor.execute();
 
       expect(outcome.status).not.toBe("failed");
     });
@@ -543,7 +540,7 @@ describe("post-review action (runPostReview)", () => {
       seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
 
       const { executor } = makeExecutor(taskId);
-      expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+      expect((await executor.execute()).status).toBe("succeeded");
       expect(reviews).toHaveLength(1);
     });
 
@@ -576,7 +573,7 @@ describe("post-review action (runPostReview)", () => {
         });
 
         const { executor } = makeExecutor(taskId);
-        expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+        expect((await executor.execute()).status).toBe("succeeded");
         expect(reviews).toHaveLength(1);
         expect((reviews[0]!.body as { event: string }).event).toBe("APPROVE");
       });
@@ -592,7 +589,7 @@ describe("post-review action (runPostReview)", () => {
         });
 
         const { executor } = makeExecutor(taskId);
-        const outcome = await executor.execute(NODE, {});
+        const outcome = await executor.execute();
         expect(outcome.status).toBe("succeeded");
         expect(reviews).toHaveLength(1);
         expect((reviews[0]!.body as { event: string }).event).toBe("COMMENT");
@@ -639,7 +636,7 @@ describe("post-review action (runPostReview)", () => {
         seedFindings(taskId, "widget", { summary: "ok", event: "COMMENT", findings: findings() });
 
         const { executor } = makeExecutor(taskId);
-        expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+        expect((await executor.execute()).status).toBe("succeeded");
         const posted = reviews[0]!.body as { comments: unknown[] };
         // All four anchorable findings post inline: the cap is configured and
         // deliberately ignored, because the deployment did not opt in.
@@ -666,7 +663,7 @@ describe("post-review action (runPostReview)", () => {
         });
 
         const { executor } = makeExecutor(taskId, { analysisEnabled: "true" });
-        expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+        expect((await executor.execute()).status).toBe("succeeded");
         const posted = reviews[0]!.body as { comments: unknown[]; body: string };
         // The `internal` finding is withheld even though the runtime config
         // says the pipeline is off — the run's own context says otherwise.
@@ -697,7 +694,7 @@ describe("post-review action (runPostReview)", () => {
           // body overflow" value — it must survive the string projection.
           maxBodyComments: "null",
         });
-        expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+        expect((await executor.execute()).status).toBe("succeeded");
         const posted = reviews[0]!.body as { comments: { line: number }[]; body: string };
 
         // The ctx inline budget bound (2, not the packaged 10)…
@@ -728,7 +725,7 @@ describe("post-review action (runPostReview)", () => {
         seedFindings(taskId, "widget", { summary: "ok", event: "COMMENT", findings: findings() });
 
         const { executor } = makeExecutor(taskId);
-        expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+        expect((await executor.execute()).status).toBe("succeeded");
         const posted = reviews[0]!.body as { comments: { line: number }[]; body: string };
 
         // Ranked by severity: the two Criticals take the budget.
@@ -776,7 +773,7 @@ describe("post-review action (runPostReview)", () => {
             return "Requesting changes for the two blocking defects.";
           },
         });
-        expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+        expect((await executor.execute()).status).toBe("succeeded");
         const posted = reviews[0]!.body as { comments: { line: number }[]; body: string };
 
         expect(posted.comments.map((c) => c.line)).toEqual([7, 8]);
@@ -819,7 +816,7 @@ describe("post-review action (runPostReview)", () => {
             return "Looks good.";
           },
         });
-        expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+        expect((await executor.execute()).status).toBe("succeeded");
         const posted = reviews[0]!.body as { body: string; event: string; comments: unknown[] };
         expect(posted.body).toContain(summary);
         expect(posted.body).toContain("site-finalize timed out");
@@ -847,7 +844,7 @@ describe("post-review action (runPostReview)", () => {
             throw new Error("provider down");
           },
         });
-        expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+        expect((await executor.execute()).status).toBe("succeeded");
         const posted = reviews[0]!.body as { body: string };
         expect(posted.body).not.toContain("on-diff C");
         expect(posted.body).not.toContain("Also flagged");
@@ -887,7 +884,7 @@ describe("post-review action (runPostReview)", () => {
         });
 
         const { executor } = makeExecutor(taskId);
-        expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+        expect((await executor.execute()).status).toBe("succeeded");
         const posted = reviews[0]!.body as { comments: { line: number }[]; body: string };
 
         // The inline budget is untouched by the body cap.
@@ -963,7 +960,7 @@ describe("post-review action (runPostReview)", () => {
         ]);
 
         const { executor } = makeExecutor(taskId);
-        const outcome = await executor.execute(NODE, {});
+        const outcome = await executor.execute();
         expect(outcome.status).toBe("succeeded");
         const posted = reviews[0]!.body as { comments: { body: string }[]; body: string };
 
@@ -1000,7 +997,7 @@ describe("post-review action (runPostReview)", () => {
         seedHypotheses(taskId, "widget", "contract", [{ discharge: "QUOTE", failureScenario: null }]);
 
         const { executor } = makeExecutor(taskId);
-        const outcome = await executor.execute(NODE, {});
+        const outcome = await executor.execute();
         expect(outcome.status).toBe("succeeded");
         expect((reviews[0]!.body as { comments: unknown[] }).comments).toHaveLength(1);
         // The `recorded-only` clause belongs to the boundary; with none applied
@@ -1059,7 +1056,7 @@ describe("post-review action (runPostReview)", () => {
           { analysisEnabled: "true", prState: { reviewLedger: ledgerWithOpen() } } as Partial<TemplateContext>,
           { store, workflowId: "run-2" },
         );
-        expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+        expect((await executor.execute()).status).toBe("succeeded");
 
         const posted = reviews[0]!.body as { comments: { line: number }[]; body: string };
         expect(posted.comments.map((c) => c.line)).toEqual([10]);
@@ -1089,7 +1086,7 @@ describe("post-review action (runPostReview)", () => {
         const mergeScratch = vi.fn(async () => {});
         const store = { runs: { mergeScratch, appendPhase: vi.fn(async () => {}) } } as unknown as PostReviewRunScope["store"];
         const { executor } = makeExecutor(taskId, { prState: { reviewLedger: ledgerWithOpen() } } as Partial<TemplateContext>, { store, workflowId: "run-3" });
-        expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+        expect((await executor.execute()).status).toBe("succeeded");
         // Posted as before: the ledger is the evidence pipeline's, and nothing reads it here.
         expect((reviews[0]!.body as { comments: unknown[] }).comments).toHaveLength(1);
         expect(mergeScratch).not.toHaveBeenCalled();
@@ -1133,7 +1130,7 @@ describe("post-review action (runPostReview)", () => {
         ...snapshot({ state: "APPROVED", submittedAt: AT_DISPATCH }),
       });
 
-      const outcome = await executor.execute(NODE, {});
+      const outcome = await executor.execute();
 
       expect(outcome.status).toBe("succeeded");
       expect(rep.failed).toHaveLength(0);
@@ -1151,7 +1148,7 @@ describe("post-review action (runPostReview)", () => {
         ...snapshot({ state: "APPROVED", submittedAt: AT_DISPATCH }),
       });
 
-      const outcome = await executor.execute(NODE, {});
+      const outcome = await executor.execute();
 
       expect(outcome.status).toBe("succeeded");
       expect(rep.failed).toHaveLength(0);
@@ -1172,7 +1169,7 @@ describe("post-review action (runPostReview)", () => {
         ...snapshot(null),
       });
 
-      const outcome = await executor.execute(NODE, {});
+      const outcome = await executor.execute();
 
       expect(outcome.status).toBe("succeeded");
       expect(rep.failed).toHaveLength(0);
@@ -1195,7 +1192,7 @@ describe("post-review action (runPostReview)", () => {
         ...snapshot({ state: "APPROVED", submittedAt: AT_DISPATCH }),
       });
 
-      const outcome = await executor.execute(NODE, {});
+      const outcome = await executor.execute();
 
       expect(outcome.status).toBe("succeeded");
       expect(reviews).toHaveLength(0);
@@ -1231,7 +1228,7 @@ describe("post-review action (runPostReview)", () => {
       seedFindings(taskId, "widget", { summary: SUMMARY, event: "APPROVE", findings: [] });
 
       const { executor, rep } = makeExecutor(taskId);
-      const outcome = await executor.execute(NODE, {});
+      const outcome = await executor.execute();
 
       expect(outcome.status).toBe("succeeded");
       expect(rep.failed).toHaveLength(0);
@@ -1248,7 +1245,7 @@ describe("post-review action (runPostReview)", () => {
         findings: [],
       });
       const { executor } = makeExecutor(taskId);
-      expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+      expect((await executor.execute()).status).toBe("succeeded");
       expect(reviews).toHaveLength(1);
     });
 
@@ -1271,7 +1268,7 @@ describe("post-review action (runPostReview)", () => {
       const taskId = "widget-42-dupe-changes";
       seedFindings(taskId, "widget", { summary: SUMMARY, event: "REQUEST_CHANGES", findings: [] });
       const { executor } = makeExecutor(taskId);
-      expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+      expect((await executor.execute()).status).toBe("succeeded");
       expect(reviews).toHaveLength(1);
     });
 
@@ -1285,7 +1282,7 @@ describe("post-review action (runPostReview)", () => {
       const taskId = "widget-42-dupe-asked";
       seedFindings(taskId, "widget", { summary: SUMMARY, event: "APPROVE", findings: [] });
       const { executor } = makeExecutor(taskId, { explicitRequest: true });
-      expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+      expect((await executor.execute()).status).toBe("succeeded");
       expect(reviews).toHaveLength(1);
     });
 
@@ -1300,7 +1297,7 @@ describe("post-review action (runPostReview)", () => {
         ],
       });
       const { executor } = makeExecutor(taskId, { baseBranch: "main" });
-      expect((await executor.execute(NODE, {})).status).toBe("succeeded");
+      expect((await executor.execute()).status).toBe("succeeded");
       expect(reviews).toHaveLength(1);
     });
   });

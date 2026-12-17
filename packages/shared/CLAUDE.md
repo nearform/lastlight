@@ -58,9 +58,14 @@ repo-config-schema.ts The PURE half of the per-repository `.lastlight/` config
                       Its `channel: null` is meaningful ("send me nothing") and
                       is distinguished from an absent key by PROVENANCE, which
                       is why that one leaf is flattened to a dotted
-                      `"slack.channel"` key in `RepoConfigSources`. `approval` is
-                      the original add-only case; `fix` / `dependencies` /
-                      `review` generalise it — a loosening leaf is DROPPED with
+                      `"slack.channel"` key in `RepoConfigSources`. Approval
+                      gates are the other exception: `approval` (every run) and
+                      `autonomy.gates` (the repo's autonomous runs only — the
+                      one repo-settable autonomy key) take `true` OR `false`,
+                      so a repo may clear an operator's gate; the default-branch
+                      trust rule is what keeps a PR from lifting the gates on
+                      the agent reviewing it. `fix` / `dependencies` /
+                      `review` stay one-way — a loosening leaf is DROPPED with
                       a `policy-downgrade` warning, and dropping is the clamp
                       (the base carries the operator's value, so the dropped
                       leaf resolves to exactly it). Leaves that even a one-way
@@ -126,20 +131,31 @@ core-pin.ts           readCorePin() — resolve the overlay's `deploy.version` c
                       pin (a git tag/ref). Read host-side by the CLI's server
                       lifecycle and in-container for the drift banner.
 overlay-assets.ts     Enumerate overlay vs core asset overrides/additions.
+overlay-workflow-files.ts  Overlay TypeScript workflows (#435 Phase 6): which
+                      files are workflows (`overlayWorkflowFiles`) and each
+                      one's source hash (`overlaySourceHash`: the file plus its
+                      relative-import closure). Here so core's boot loader and
+                      the CLI's `lastlight workflow graph` compute the same hash.
 overlay-bootstrap.ts  Overlay-repo scaffolding (detectGh, scaffoldOverlayFiles,
                       bootstrapOverlayRepo) used by `lastlight server setup`.
-workflow-loader.ts    Layer-aware workflow/asset loading (overlay wins by logical
-                      name; built-ins are the fallback). The layer-dependent half
-                      is `createAssetResolver(layers, disabled, opts)`; the
+workflow-loader.ts    Layer-aware asset loading (overlay wins by logical name;
+                      built-ins are the fallback): prompts, scripts, skills,
+                      agent-context and crons (`crons/*.yaml`). Workflow YAML
+                      is no longer read (#435 Phase 3): an overlay's top-level
+                      `workflows/*.yaml` fails the boot naming the file and
+                      `OVERLAY_WORKFLOWS_PLAN`; a `kind: cron` one gets a
+                      pointer to `crons/`. The layer-dependent half is
+                      `createAssetResolver(layers, disabled, opts)`; the
                       module-level exports (loadPromptTemplate, resolveSkillPaths,
-                      loadAgentContext, …) are a thin facade over one built from
-                      the last `configureWorkflowAssets` call. A caller composes a
-                      PER-RUN stack with `getAssetLayers()` + `makeLayer("repo",
-                      …)` + `getDisabledAssets()` rather than mutating the
-                      globals — concurrent runs share the process. `repo` layers
-                      are asset-only (`populateCache` refuses their workflow/cron
-                      YAML) and, under `agentContextAdditiveOnly`, may only ADD
-                      agent-context files; drops surface as `AssetWarning`s.
+                      loadAgentContext, getCrons, …) are a thin facade over one
+                      built from the last `configureWorkflowAssets` call. A
+                      caller composes a PER-RUN stack with `getAssetLayers()` +
+                      `makeLayer("repo", …)` + `getDisabledAssets()` rather than
+                      mutating the globals — concurrent runs share the process.
+                      `repo` layers are asset-only (their `workflows/*.yaml` are
+                      skipped) and, under `agentContextAdditiveOnly`, may only
+                      ADD agent-context files; drops surface as `AssetWarning`s.
+cron-schema.ts        `CronSchema` — the shape of one `crons/<name>.yaml`.
 index.ts              Public barrel.
 ```
 

@@ -61,6 +61,9 @@ importers:
       wrangler:
         specifier: ^4.171.0
         version: 4.171.0(@types/node@26.6.11)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   apps/evals/dashboard:
     dependencies:
@@ -206,6 +209,9 @@ importers:
       '@slack/web-api':
         specifier: ^8.6.0
         version: 8.7.0
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
       agentic-pi:
         specifier: workspace:*
         version: link:../../packages/agentic-pi
@@ -245,6 +251,9 @@ importers:
       pino-pretty:
         specifier: 13.2.0
         version: 13.2.0
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -261,9 +270,6 @@ importers:
       '@opentelemetry/sdk-trace-base':
         specifier: ^2.12.0
         version: 2.12.0(@opentelemetry/api@1.10.0)
-      '@types/node':
-        specifier: ^26.6.11
-        version: 26.6.11
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
@@ -274,14 +280,11 @@ importers:
         specifier: ^0.31.11
         version: 0.31.11
       openworkflow-graph:
-        specifier: 0.3.0
-        version: 0.3.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(elkjs@0.12.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: 0.4.0
+        version: 0.4.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(elkjs@0.12.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       tsx:
         specifier: ^4.23.15
         version: 4.23.15
-      typescript:
-        specifier: ^7.0.2
-        version: 7.0.2
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
@@ -322,8 +325,8 @@ importers:
         specifier: ^18.4.0
         version: 18.4.0
       openworkflow-graph:
-        specifier: 0.3.0
-        version: 0.3.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(elkjs@0.12.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: 0.4.0
+        version: 0.4.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(elkjs@0.12.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       prismjs:
         specifier: ^1.30.0
         version: 1.30.0
@@ -412,7 +415,7 @@ importers:
         version: 0.14.0
       '@earendil-works/pi-ai':
         specifier: ^1.8.0
-        version: 1.8.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.2)(zod@4.6.7)
+        version: 1.8.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(undici@7.30.2)(ws@8.23.2)(zod@4.6.7)
       '@earendil-works/pi-coding-agent':
         specifier: ^1.8.0
         version: 1.8.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(ws@8.23.2)(zod@4.6.7)
@@ -486,6 +489,9 @@ importers:
       cli-table3:
         specifier: ^0.6.5
         version: 0.6.5
+      diff:
+        specifier: ^9.0.0
+        version: 9.0.0
       lastlight-code-facts:
         specifier: workspace:*
         version: link:../code-facts
@@ -495,6 +501,9 @@ importers:
       lastlight-workflow-engine:
         specifier: workspace:*
         version: link:../workflow-engine
+      openworkflow-graph:
+        specifier: 0.4.0
+        version: 0.4.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(elkjs@0.12.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
     devDependencies:
       '@types/node':
         specifier: ^26.6.11
@@ -557,6 +566,9 @@ importers:
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: ^26.6.11
@@ -5878,8 +5890,8 @@ packages:
       drizzle-orm: '>=0.45.0 <2'
       openworkflow: '>=0.12.0 <0.13.0'
 
-  openworkflow-graph@0.3.0:
-    resolution: {integrity: sha512-23zzDq17aGTQ8O4Pu05X8B8KI0kgdi/P/WTZZEvin58x+kovUZqcfnXccIKEw40mlM/Ma4WBWfd0SEGcUiaqhw==}
+  openworkflow-graph@0.4.0:
+    resolution: {integrity: sha512-7Z1QvWsoJRxmjU3OgPEdQ5M3DnK660cCM1NLNHhcmE85Vo36nHUnPmLO60Jmk2M8op7ptLOkiEGvtUvRitg6ng==}
     engines: {node: '>=22.12.0'}
     hasBin: true
     peerDependencies:
@@ -13083,7 +13095,7 @@ snapshots:
       drizzle-orm: 0.45.4(@electric-sql/pglite@0.6.1)(@libsql/client@0.18.0)(@neondatabase/serverless@1.2.2)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@7.6.13)(@types/pg@8.23.1)(better-sqlite3@13.0.3)(pg@8.23.1)
       openworkflow: 0.12.0(@opentelemetry/api@1.10.0)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))
 
-  openworkflow-graph@0.3.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(elkjs@0.12.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  openworkflow-graph@0.4.0(@xyflow/react@13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(elkjs@0.12.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       ts-morph: 28.0.0
     optionalDependencies:
