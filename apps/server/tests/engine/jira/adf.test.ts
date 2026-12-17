@@ -189,6 +189,25 @@ describe("markdownToAdf", () => {
     });
   });
 
+  it("lets a code span win over emphasis whose marker falls inside it, as CommonMark does", () => {
+    const para = markdownToAdf("_Run `foo_` now_").content[0] as { content: Array<{ text: string; marks?: unknown[] }> };
+    // The code span stays whole; nothing outside it is cut by a marker inside it.
+    expect(para.content.find((n) => n.text === "foo_")?.marks).toEqual([{ type: "code" }]);
+    expect(para.content.map((n) => n.text).join("")).toBe("_Run foo_ now_");
+  });
+
+  it("still italicises around a code span when both markers are outside it", () => {
+    const para = markdownToAdf("*Run `foo` now*").content[0];
+    expect(para).toEqual({
+      type: "paragraph",
+      content: [
+        { type: "text", text: "Run ", marks: [{ type: "em" }] },
+        { type: "text", text: "foo", marks: [{ type: "code" }] },
+        { type: "text", text: " now", marks: [{ type: "em" }] },
+      ],
+    });
+  });
+
   it("leaves underscores in a code span alone", () => {
     const para = markdownToAdf("run `_x_` now").content[0];
     expect(para).toEqual({

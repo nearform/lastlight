@@ -247,8 +247,12 @@ const INLINE_PATTERNS: Array<{ re: RegExp; kind: "code" | "link" | "strong" | "e
 function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
   if (text === "") return [];
   let best: { index: number; match: RegExpMatchArray; kind: string } | null = null;
+  // A code span binds tighter than emphasis (CommonMark): a bold or italic
+  // marker inside one is literal, so `_Run \`foo_\` now_` keeps its code span.
+  const codeSpans = [...text.matchAll(/`[^`]+`/g)].map((c) => [c.index!, c.index! + c[0].length] as const);
+  const inCode = (i: number) => codeSpans.some(([s, e]) => i >= s && i < e);
   for (const { re, kind } of INLINE_PATTERNS) {
-    const m = text.match(re);
+    const m = kind === "strong" || kind === "em" ? firstOutsideCode(text, re, inCode) : text.match(re);
     if (m && m.index !== undefined && (best === null || m.index < best.index)) {
       best = { index: m.index, match: m, kind };
     }
@@ -272,6 +276,18 @@ function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
   }
   nodes.push(...parseInline(text.slice(best.index + m[0].length), marks));
   return nodes;
+}
+
+/** The first match of an emphasis pattern whose opening and closing markers both sit outside code spans. */
+function firstOutsideCode(text: string, re: RegExp, inCode: (i: number) => boolean): RegExpMatchArray | null {
+  const all = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  for (const m of text.matchAll(all)) {
+    const opens = m.index!;
+    // The closing marker is what follows the content (`*`, `**` or `_`).
+    const closes = opens + m[0].indexOf(m[1]!) + m[1]!.length;
+    if (!inCode(opens) && !inCode(closes)) return m;
+  }
+  return null;
 }
 
 function textNode(text: string, marks: AdfMark[]): AdfNode {
