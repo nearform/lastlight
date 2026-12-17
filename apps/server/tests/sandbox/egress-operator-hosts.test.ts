@@ -45,6 +45,13 @@ describe("parseOperatorAllowHosts", () => {
     ).toEqual(["npm.internal.example.com", "artifacts.example.com", "mirror.example.org"]);
   });
 
+  it("accepts hyphens inside labels and digit-led labels", () => {
+    expect(parseOperatorAllowHosts(["my-mirror.example-corp.com", "1password.example.com"])).toEqual([
+      "my-mirror.example-corp.com",
+      "1password.example.com",
+    ]);
+  });
+
   it("rejects a value that is not a list", () => {
     expect(() => parseOperatorAllowHosts("npm.example.com")).toThrow(/^Invalid config: sandbox\.egress\.allowHosts/);
     expect(() => parseOperatorAllowHosts({ a: 1 })).toThrow(/^Invalid config: sandbox\.egress\.allowHosts/);
@@ -69,6 +76,10 @@ describe("parseOperatorAllowHosts", () => {
     ["a URL", "https://npm.example.com"],
     ["a host with a port", "npm.example.com:8443"],
     ["a host with a path", "npm.example.com/registry"],
+    ["an empty label", "a..example.com"],
+    ["a label starting with a hyphen", "-bad.example.com"],
+    ["a label ending with a hyphen", "bad-.example.com"],
+    ["a label over 63 characters", `${"a".repeat(64)}.example.com`],
   ];
   for (const [label, entry] of rejected) {
     it(`rejects ${label}, naming the entry's index`, () => {

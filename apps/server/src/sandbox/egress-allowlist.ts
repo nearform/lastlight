@@ -174,6 +174,12 @@ export function parseOperatorAllowHosts(raw: unknown, path = "sandbox.egress.all
     if (!/^[a-z0-9.-]+$/.test(bare)) throw bad("must be a bare hostname (no scheme, port, path or spaces)");
     if (OPERATOR_DENIED_HOSTS.has(bare) || bare.endsWith(".localhost")) throw bad("is an internal or cloud-metadata name");
     if (!bare.includes(".")) throw bad("must be a fully qualified hostname (at least one dot)");
+    // Every label 1–63 chars, letters/digits/hyphens, no leading or trailing
+    // hyphen: `a..example.com` or `-x.example.com` would otherwise boot and
+    // never match what the operator meant.
+    if (bare.length > 253 || !bare.split(".").every((l) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l))) {
+      throw bad("is not a valid hostname (each dot-separated label must be 1–63 letters, digits or hyphens, not starting or ending with a hyphen)");
+    }
     const host = normalizeAllowlistHost(bare);
     if (!host || host !== bare) throw bad("is not a valid allowlist host");
     if (!out.includes(host)) out.push(host);
