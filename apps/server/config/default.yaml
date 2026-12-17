@@ -153,6 +153,24 @@ sandbox:
   # listed is somewhere the agent can send data, so add them deliberately.
   egress:
     allowHosts: []
+  # Sandbox PROFILES (issue #179): named images with the toolchains your repos
+  # need, so a Rust/JVM/.NET repo doesn't install them on every phase. Docker
+  # (and kubernetes, image: profiles only) — other backends warn and run stock.
+  # A profile is EITHER built on this host by `lastlight server update` from
+  # pinned mise `tools` + Debian `apt` packages layered on the stock sandbox,
+  # OR a prebuilt `image` your overlay publishes (`lastlight fork sandbox`
+  # scaffolds one; it must be built FROM the stock sandbox image).
+  # A repo picks one by NAME in .lastlight/lastlight.yml (`sandbox: rust`, or
+  # `sandbox: stock`); it can never name an image. Precedence per run: the
+  # repo's choice → repoProfiles → defaultProfile → the stock image. Frozen at
+  # dispatch and recorded on the run.
+  # profiles:
+  #   jvm:    { tools: [java@21, maven@3.9] }
+  #   rust:   { tools: [rust@1.83], apt: [protobuf-compiler] }
+  #   dotnet: { image: ghcr.io/acme/lastlight-sandbox-dotnet:v3 }
+  # defaultProfile: jvm
+  # repoProfiles:
+  #   acme/api: rust
     # allowHosts:
     #   - npm.internal.example.com
     #   - .artifacts.example.com
@@ -425,7 +443,8 @@ repoConfig:
   # measured against `allowedImages` below. Drop it from this list to refuse the whole
   # feature outright.
   allowKeys: [models, variants, crons, disabled.workflows, disabled.crons, approval,
-              autonomy.gates, fix, dependencies, review, notifications, services, gate]
+              autonomy.gates, fix, dependencies, review, notifications, services, gate,
+              sandbox]
   allowedModels: null            # null = any model whose provider prefix is configured;
                                  # a list restricts repos to exactly those model specs
   allowAssets: true              # allow the repo's prompt/skill/agent-context overrides

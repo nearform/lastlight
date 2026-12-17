@@ -13,6 +13,7 @@ import {
   effectiveGate,
   getAutonomyConfig,
   getSandboxTimeouts,
+  getSandboxProfiles,
 } from "./config/config.js";
 import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./storage/blob-config.js";
 import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
@@ -70,6 +71,7 @@ import {
   setInstallationDiscoveryError,
 } from "./managed-repos.js";
 import { resolveRepoRunConfig, repoConfigRunRecord } from "./workflows/repo-run-config.js";
+import { resolveSandboxProfile } from "lastlight-shared/sandbox-profiles";
 import { resolveAutonomyMerge } from "./workflows/run-approval.js";
 import { escalateFixModel, isFlakyPromoted } from "./workflows/fix-policy.js";
 import { isBotOwnedBranch } from "agentic-pi/dist/bot-branches.js";
@@ -882,6 +884,17 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       // frozen into the input so every execution renders the same values.
       const publicBase = config.publicUrl ? String(config.publicUrl).replace(/\/+$/, "") : "";
       const sandboxTimeouts = getSandboxTimeouts();
+      // The run's sandbox profile (issue #179): the repo's `.lastlight/` choice,
+      // else the operator's `repoProfiles` entry, else `defaultProfile`. Frozen
+      // into the vars (the executor reads it there, `runSandboxProfileConfig`)
+      // and recorded on the row with where it came from, so a run says which
+      // image it ran in. An unknown repo choice is dropped with a warning.
+      const { profile: sandboxProfile, warning: sandboxProfileWarning } = resolveSandboxProfile(
+        getSandboxProfiles(),
+        repoStr || undefined,
+        repoConfig?.sandbox,
+      );
+      if (sandboxProfileWarning) log.warn(sandboxProfileWarning, { workflowName, repo: repoStr });
       const runScope = {
         branch: issue.branch,
         ...(issue.prePopulateBranch ? { prePopulateBranch: issue.prePopulateBranch } : {}),
@@ -892,6 +905,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         ...(config.publicUrl ? { publicUrl: config.publicUrl } : {}),
         artifactBaseUrl: publicBase ? `${publicBase}/admin/api/public/artifacts/${owner}/${repo}/${issue.issueKey}` : "",
         botMention: `@${getBotName()}`,
+        ...(sandboxProfile ? { sandboxProfile: { name: sandboxProfile.name, image: sandboxProfile.image } } : {}),
         // A dependency-update bot owns the branch: `dependabot-ci-fix` drives
         // the bot instead of pushing, and its messages say so (#442).
         botOwnedBranch: isBotOwnedBranch(issue.branch),
@@ -1030,6 +1044,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             // form the YAML row records (`repoConfigRunRecord`): its tree sha
             // is what every execution restores the run's assets from.
             ...(repoConfig ? { repoConfig: repoConfigRunRecord(repoConfig) } : {}),
+            // The sandbox profile the run uses, and why (issue #179).
+            ...(sandboxProfile ? { sandboxProfile } : {}),
+            ...(sandboxProfileWarning ? { sandboxProfileWarning } : {}),
             // The snapshot on the row, as the YAML row carries it: the next
             // dispatch's run lock (`context.headSha`), per-head-SHA dedup and
             // escalation record (`context.prState`) read it back from here.

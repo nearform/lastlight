@@ -264,6 +264,19 @@ The overlay's PR CI (`validate.yml`) runs the same check with `--no-secrets` (no
 live `instance/` in place. `tests/server-update-workflows.test.ts` pins the
 order with git/docker/tar mocked.
 
+**Sandbox profiles (issue #179, `sandbox-profiles-cli.ts`).** Once the stock
+sandbox image is in place (after the deferred sandbox pull, or the `--local`
+sandbox build; also at the end of `server build`), `ensureSandboxProfiles`
+reads the overlay's `sandbox.profiles` with shared's `readOverlaySandboxProfiles`
+(the boot's own validator, so a block the server would refuse fails here) and
+builds each `tools`/`apt` profile in two stages (install, then bake the tools'
+env as `ENV`) unless the image's `dev.lastlight.profile-hash` label already
+matches, pulls each `image` profile, and runs the contract script against every
+one. A failure is reported but does not abort the deploy (on the pull path the
+agent is already serving): `server update` health-checks, then exits 1 naming
+the profile. Docker is reached through the injected `ProfileDocker`, so
+`tests/sandbox-profiles-cli.test.ts` scripts its replies.
+
 The CLI is the **control plane** — npm-versioned and separate from the agent image
 it builds, so it survives the agent container recreating itself. For the full
 release→deploy flow see [`docs/RELEASING.md`](../../docs/RELEASING.md) and
@@ -337,6 +350,10 @@ lastlight fork <workflow> --upstream-diff # in the overlay: unified diff of work
                                         # → the current version's snapshot, or "up to date"
 lastlight fork all                     # every prompt + skill + agent-context + classifier (no workflow code)
 lastlight fork agent-context [file]    # all agent-context/*.md (soul/rules/security), or one file
+lastlight fork sandbox [name]          # scaffold a sandbox profile image (issue #179):
+                                        # sandbox/<name>/Dockerfile FROM ghcr.io/nearform/lastlight-sandbox
+                                        # at deploy.version + .github/workflows/sandbox-image-<name>.yml
+                                        # (builds + pushes it to the overlay's GHCR) [--force]
 lastlight fork classifier              # the base intent-classifier prompts (classifier.md +
                                         # classify-adds-info.md) [--home <core checkout>] [--force]
 ```
@@ -381,7 +398,7 @@ the CLI can validate offline without an edge to core). It checks against the
 *shipped default* bounds — `DEFAULT_REPO_CONFIG_ALLOW_KEYS` = `models`,
 `variants`, `crons`, `disabled.workflows`, `disabled.crons`, `approval`,
 `autonomy.gates`, `fix`, `dependencies`, `review`, `notifications`, `services`,
-`gate` — since it can't know a deployment's narrowing; `repo
+`gate`, `sandbox` — since it can't know a deployment's narrowing; `repo
 config show` is the authoritative
 per-server answer. It errors if there's no `.lastlight/` directory at all, and
 prints three blocks: the accepted files grouped by role (config / prompt / skill

@@ -35,6 +35,11 @@ import { S3_CREDENTIAL_ENV } from "../storage/s3-blob-store.js";
 import { HOST_READABLE_WORKSPACE } from "../workflows/handlers/host-repo-dir.js";
 import type { SandboxBackend, BuildAssetsLocation, OtelConfig } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
+import {
+  emptySandboxProfiles,
+  parseSandboxProfiles,
+  type SandboxProfilesConfig,
+} from "lastlight-shared/sandbox-profiles";
 import type { UsageGateConfig } from "../engine/usage-gate.js";
 import {
   assertWebhookSecrets,
@@ -410,6 +415,13 @@ export interface LastLightConfig {
    * `src/sandbox/egress-allowlist.ts`, which every backend reads.
    */
   sandboxEgress: { allowHosts: string[] };
+  /**
+   * `sandbox.profiles` / `defaultProfile` / `repoProfiles` (issue #179): the
+   * named sandbox images a run is resolved onto at dispatch
+   * (`resolveSandboxProfile`). Optional so a hand-built config (tests) needs
+   * none; `loadConfig` always sets it.
+   */
+  sandboxProfiles?: SandboxProfilesConfig;
   /**
    * Retry/escalation budgets for the PR_FIX_SHAPED workflows (issue #251) and
    * the major-bump auto-merge policy (issue #252). Both blocks resolve through
@@ -1012,6 +1024,11 @@ export function defaultSandboxTimeouts(): SandboxTimeoutsConfig {
   return { ...packagedFileConfig().sandboxTimeouts };
 }
 
+/** The operator's sandbox profiles (issue #179) — boot config, else none. */
+export function getSandboxProfiles(): SandboxProfilesConfig {
+  return getRuntimeConfig()?.sandboxProfiles ?? emptySandboxProfiles();
+}
+
 /** The operator's `gate:` block — boot config, else the packaged one. */
 export function getGateConfig(): GateConfig {
   return currentConfig?.gate ?? defaultGateConfig();
@@ -1563,6 +1580,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     gate: fileCfg.gate,
     sandboxTimeouts: fileCfg.sandboxTimeouts,
     sandboxEgress: fileCfg.sandboxEgress,
+    sandboxProfiles: fileCfg.sandboxProfiles,
     fix: fileCfg.fix,
     dependencies: fileCfg.dependencies,
     concurrency: fileCfg.concurrency,
@@ -1611,6 +1629,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   gate: GateConfig;
   sandboxTimeouts: SandboxTimeoutsConfig;
   sandboxEgress: { allowHosts: string[] };
+  sandboxProfiles: SandboxProfilesConfig;
   fix: FixConfig;
   dependencies: DependenciesConfig;
   otel: OtelConfig;
@@ -1695,6 +1714,8 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   const sandboxEgress = {
     allowHosts: parseOperatorAllowHosts(isPlainObject(sandboxEgressRaw) ? sandboxEgressRaw.allowHosts : undefined),
   };
+  const sandboxProfiles = parseSandboxProfiles(sandboxRaw);
+  assertSandboxProfilesSupported(sandboxProfiles, backend);
   const gate: GateConfig = {
     timeoutSeconds: requiredSeconds(gateRaw.timeoutSeconds, "gate.timeoutSeconds"),
     maxTimeoutSeconds: requiredSeconds(gateRaw.maxTimeoutSeconds, "gate.maxTimeoutSeconds"),
@@ -2158,6 +2179,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     gate,
     sandboxTimeouts,
     sandboxEgress,
+    sandboxProfiles,
     fix,
     dependencies,
     otel: normalizeOtelFileConfig(otelRaw),
@@ -2417,6 +2439,36 @@ export function assertReviewAnalysisSupported(enabled: boolean, backend: Sandbox
       `Set review.analysis.enabled: false, or use a backend with a host-readable workspace ` +
       `(${(Object.keys(HOST_READABLE_WORKSPACE) as SandboxBackend[]).filter((b) => HOST_READABLE_WORKSPACE[b]).join(", ")}).`,
   );
+}
+
+/**
+ * Which sandbox profiles (issue #179) the backend can honour, checked at load.
+ *
+ * - `kubernetes` pulls every image from a registry, so a `tools`/`apt` profile
+ *   (built on a docker host by `lastlight server update`, never pushed) has no
+ *   image there: fail the boot naming it rather than fail every phase.
+ * - `gondolin` / `none` / `smol` run no container image at all: warn once and
+ *   run stock, the same way they treat dependency services.
+ */
+export function assertSandboxProfilesSupported(cfg: SandboxProfilesConfig, backend: SandboxBackend): void {
+  const names = Object.keys(cfg.profiles);
+  if (names.length === 0) return;
+  if (backend === "kubernetes") {
+    const built = names.filter((n) => !cfg.profiles[n]!.image);
+    if (built.length > 0) {
+      throw new Error(
+        `Invalid config: sandbox.profiles.${built[0]} is built on the host (tools/apt), which the kubernetes ` +
+          `backend cannot run: give it an image: your cluster can pull (${built.join(", ")}).`,
+      );
+    }
+    return;
+  }
+  if (backend !== "docker") {
+    log.warn("sandbox profiles need the docker or kubernetes backend; every run uses the stock sandbox", {
+      backend,
+      profiles: names,
+    });
+  }
 }
 
 function sandboxBackend(raw: unknown, path: string): SandboxBackend {

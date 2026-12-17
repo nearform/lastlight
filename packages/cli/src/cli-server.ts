@@ -35,6 +35,7 @@ import {
   pickTagCommit,
 } from "lastlight-shared";
 import { overlayWorkflowFiles } from "lastlight-shared/overlay-workflow-files";
+import { ensureSandboxProfiles, type ProfileDocker } from "./sandbox-profiles-cli.js";
 
 const exec = promisify(execFile);
 
@@ -1379,9 +1380,36 @@ async function pruneOldImages(home: string, keepTag: string, keep = KEEP_IMAGE_V
  * by default (use `server update --local` to build + up). Does not pull git or
  * bring the stack up.
  */
+/** Docker for the sandbox-profile steps, run from the server home. */
+function profileDocker(home: string): ProfileDocker {
+  return {
+    run: (label, cmd, args) => runStep(label, cmd, args, home),
+    capture: (cmd, args) => captureSoft(cmd, args, home),
+    log: (message) => console.log(chalk.dim(`  ${message}`)),
+  };
+}
+
+/**
+ * Build/pull the overlay's sandbox profiles (issue #179) after the stock
+ * sandbox image is in place. Returns the failure instead of throwing: on the
+ * pull path the agent is already serving by now, so the deploy still health-
+ * checks and prunes, and exits 1 at the end naming the profile.
+ */
+async function sandboxProfilesStep(home: string, overlayDir: string): Promise<Error | null> {
+  try {
+    await ensureSandboxProfiles(profileDocker(home), overlayDir);
+    return null;
+  } catch (err) {
+    p.log.error(`Sandbox profiles: ${(err as Error).message}`);
+    return err as Error;
+  }
+}
+
 export async function serverBuild(opts: ServerOpts): Promise<void> {
   const home = requireHome(opts);
   await buildImages(home);
+  const profileError = await sandboxProfilesStep(home, path.join(home, "instance"));
+  if (profileError) process.exit(1);
   p.log.success(`Built. Start with: ${chalk.cyan("lastlight server start")}`);
 }
 
@@ -1472,6 +1500,9 @@ async function updateWithOverlay(home: string, instance: string, staged: StagedO
   // still at the old commit. A failure stops there, so the running version
   // keeps its overlay and image and any later restart boots them unchanged.
   const isAgent = (img: (typeof PUBLISHED_IMAGES)[number]) => img.localTag === "lastlight-agent";
+  // Sandbox profiles (issue #179) are made available once the stock sandbox
+  // image they build on is in place; a failure is reported after health.
+  let profileError: Error | null = null;
   if (doBuild && !opts.local) {
     const tag = resolveImageTag(overlayDir);
     await pullImages(home, tag, isAgent, false); // agent only — the serving container
@@ -1482,6 +1513,7 @@ async function updateWithOverlay(home: string, instance: string, staged: StagedO
     await composeRun(home, "Recreate services", upArgv());
     await recreateAndVerifySidecars(home);
     await pullImages(home, tag, (img) => !isAgent(img)); // sandbox images, agent already up
+    profileError = await sandboxProfilesStep(home, instance);
   } else if (doBuild) {
     const sha = (await captureSoft("git", ["rev-parse", "HEAD"], home)) ?? "";
     await runStep("Build agent image (candidate)", "docker", buildCandidateAgentArgv(sha), home);
@@ -1500,6 +1532,7 @@ async function updateWithOverlay(home: string, instance: string, staged: StagedO
     } catch (err) {
       p.log.warn(`sandbox-qa build failed — browser QA will skip until rebuilt: ${(err as Error).message}`);
     }
+    profileError = await sandboxProfilesStep(home, instance);
     await guardSandboxNetwork(home);
     await composeRun(home, "Recreate services", upArgv());
     await recreateAndVerifySidecars(home);
@@ -1525,6 +1558,13 @@ async function updateWithOverlay(home: string, instance: string, staged: StagedO
     process.exit(1);
   }
   p.log.success("Healthy.");
+  if (profileError) {
+    p.log.error(
+      `Deployed, but a sandbox profile is not available: ${profileError.message}\n` +
+        `  Runs resolved onto it fail until it builds (an earlier build of it, if any, is still used).`,
+    );
+    process.exit(1);
+  }
   p.outro(chalk.green("Update complete."));
 }
 

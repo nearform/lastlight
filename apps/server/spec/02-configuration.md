@@ -55,6 +55,7 @@ interface LastLightConfig {
   sandbox: SandboxBackend;                // "gondolin" | "docker" | "smol" | "none" | "kubernetes"
   kubernetes?: Partial<KubernetesConfig>; // the `sandbox.kubernetes` block, normalized
   sandboxEgress: { allowHosts: string[] }; // `sandbox.egress.allowHosts`, validated + normalised; [] = none
+  sandboxProfiles?: SandboxProfilesConfig; // `sandbox.profiles` / `defaultProfile` / `repoProfiles`, validated
   buildAssets: "repo" | "server";         // where build handoff docs live
   buildAssetsDir: string;                  // server-mode store root ($STATE_DIR/build-assets)
   deploy: { version: string | null };      // core-version pin (git tag/ref) or null = track main
@@ -378,7 +379,7 @@ the CLI. A repo's config file can never fail a run.
 | Key | Default | Meaning |
 |---|---|---|
 | `repoConfig.enabled` | `true` | Master switch. `false` ignores every repo's `.lastlight/` — no fetch at all. |
-| `repoConfig.allowKeys` | `[models, variants, crons, disabled.workflows, disabled.crons, approval, fix, dependencies, review, gate, notifications, services]` | Dotted config paths a repo may set. An entry admits itself and everything beneath it (`models` admits `models.architect`; `disabled.workflows` does **not** admit `disabled.prompts`). |
+| `repoConfig.allowKeys` | `[models, variants, crons, disabled.workflows, disabled.crons, approval, autonomy.gates, fix, dependencies, review, notifications, services, gate, sandbox]` | Dotted config paths a repo may set. An entry admits itself and everything beneath it (`models` admits `models.architect`; `disabled.workflows` does **not** admit `disabled.prompts`). |
 | `repoConfig.allowedModels` | `null` | `null` = any model whose `provider/` prefix is a provider Last Light can wire. A list restricts to exactly those specs (exact match, never a prefix rule). |
 | `repoConfig.allowAssets` | `true` | Unpack and use the repo's `workflows/prompts/`, `skills/`, `agent-context/` overrides. `false` keeps `lastlight.yml` only. |
 | `repoConfig.allowedImages` | `[]` → `null` | Container images a repo may run as dependency services, registry-qualified (`docker.io/library/postgres:*`, `mcr.microsoft.com/mssql/server:*`). **Note the polarity is the INVERSE of `allowedModels`:** absent, `null` or `[]` permits **nothing**. A service image is arbitrary code pulled onto the operator's infrastructure, so the feature is inert until images are listed. Empty normalises to `null` so "unset" and "empty" are one state. |
@@ -406,6 +407,7 @@ the fallback when config isn't in reach, and must stay identical to
 | `gate.timeoutSeconds` | How long ONE full build/test gate command (install excluded) may run in this repo. Clamped to the operator's `gate.maxTimeoutSeconds`; the other `gate.*` leaves are operator-only. |
 | `notifications` | Where this repo's outbound Slack goes (`notifications.slack.channel`). The one repo-settable key with **no clamp direction** — see below. |
 | `services` | Dependency services a phase runs against (a test postgres, redis, …). A **capability grant**, not a clamp: it is a request measured against `allowedImages`, so shape is validated and a disallowed image is dropped with a `service-not-allowed` warning. See `09-sandbox.md` → "Dependency services". |
+| `sandbox` | Which of the deployment's sandbox profiles this repo's phases run in — a profile **name** (`PROFILE_NAME_RE`, or `stock`), never an image. A malformed value is dropped with `invalid-value`. A well-formed name the deployment doesn't define is not a config warning (the CLI validates offline and can't know the deployment's profiles); it is resolved at dispatch, where an unknown name falls back to the operator's choice and the run records `sandboxProfileWarning`. See "Sandbox profiles" below. |
 
 Arrays replace, per the merge semantics above — so a repo's `disabled.workflows`
 list replaces the operator's rather than adding to it. Operators who don't want
@@ -1452,7 +1454,8 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `approval` | `Record<string, boolean>`, `{}` | Gate name → enabled, for every run. `APPROVAL_GATES` replaces this wholesale. | **yes**, both ways |
 | `models` / `variants` | maps | Per-task model / reasoning-effort. | **yes** |
 | `sandbox.backend` / `sandbox.maxTurns` / `sandbox.kubernetes` | see Sandbox above | Backend selection + the k8s block. | no |
-| `sandbox.egress.allowHosts` | `string[]`, `[]` | Extra hosts the **strict** sandbox egress allowlist admits on top of the built-in list (GitHub, the resolved provider hosts, the public package registries) — a registry mirror, an internal artifact host. Each entry matches the host and every subdomain; a leading dot (`.artifacts.example.com`) is accepted and means the same. Appended last to `defaultAllowlist()` (`src/sandbox/egress-allowlist.ts`), de-duplicated, so every backend picks it up: gondolin / smol / none via the run's `EgressPolicy`, kubernetes via its `CiliumNetworkPolicy`, docker via the generated nginx + coredns configs (an operator host is never removed by the model-gateway filtering). **Validated at load**, failing the boot (exit 78) with an `Invalid config: sandbox.egress.allowHosts[i]` error naming the entry: not a list, a non-string or empty entry, any `*` (including the allow-all sentinel — allow-all stays the per-step `unrestrictedEgress`), an IP literal, a URL / port / path, a single-label name, `localhost` / `*.localhost`, or a cloud-metadata name (`169.254.169.254`, `metadata.google.internal`). Boot logs the added hosts once. Each host is somewhere the agent can send data, so add them deliberately. | no — `sandbox` has no repo-layer validator, so it is dropped even if an operator allow-lists it |
+| `sandbox.egress.allowHosts` | `string[]`, `[]` | Extra hosts the **strict** sandbox egress allowlist admits on top of the built-in list (GitHub, the resolved provider hosts, the public package registries) — a registry mirror, an internal artifact host. Each entry matches the host and every subdomain; a leading dot (`.artifacts.example.com`) is accepted and means the same. Appended last to `defaultAllowlist()` (`src/sandbox/egress-allowlist.ts`), de-duplicated, so every backend picks it up: gondolin / smol / none via the run's `EgressPolicy`, kubernetes via its `CiliumNetworkPolicy`, docker via the generated nginx + coredns configs (an operator host is never removed by the model-gateway filtering). **Validated at load**, failing the boot (exit 78) with an `Invalid config: sandbox.egress.allowHosts[i]` error naming the entry: not a list, a non-string or empty entry, any `*` (including the allow-all sentinel — allow-all stays the per-step `unrestrictedEgress`), an IP literal, a URL / port / path, a single-label name, `localhost` / `*.localhost`, or a cloud-metadata name (`169.254.169.254`, `metadata.google.internal`). Boot logs the added hosts once. Each host is somewhere the agent can send data, so add them deliberately. | no — the repo layer's `sandbox` key is a profile NAME (below); a repo's `sandbox: { egress: … }` is a non-string and is dropped with `invalid-value` |
+| `sandbox.profiles` / `sandbox.defaultProfile` / `sandbox.repoProfiles` | `{}` / `null` / `{}` | Named sandbox profiles — see "Sandbox profiles" below. | a repo picks one by name (`sandbox: <name>`), never defines one |
 | `sandbox.{agentTimeoutSeconds,commandTimeoutSeconds,untilBashTimeoutSeconds}` | `1800` / `300` / `30` | Default budgets when a step sets no `timeoutSeconds`: one agent turn (every backend — docker, smol, kubernetes `activeDeadlineSeconds`, gondolin), a bash step, and an `iterate` loop's `untilBash` check. | no |
 | `claudeCode.{tokenEnv,readyTimeoutSeconds,stallMinutes,pollSeconds}` | `CLAUDE_CODE_OAUTH_TOKEN` / `60` / `15` / `2` | The `claude-code` runtime ([Sandbox](09-sandbox.md#claude-code-runtime), `docs/claude-code-runtime.md`): the harness env var holding the operator's `claude setup-token` token, how long the CLI may take to show its input box, how long a quiet transcript may last before the phase is `error_stalled`, and the end-of-turn poll interval. Inert unless a `models.<role>` names `claude-code/<model>`. A malformed value stops the boot. | no |
 | `gate.{timeoutSeconds,maxTimeoutSeconds,phaseTimeoutSeconds}` | `900` / `1500` / `2400` | One full build/test gate command; the operator ceiling on a repo's `timeoutSeconds`; the budget for a phase that runs a gate (build `guardrails_gate`, executor). Validated at load: `timeoutSeconds <= maxTimeoutSeconds < phaseTimeoutSeconds`. Seeded on the run context as `{{gate.timeoutSeconds}}` etc. | `timeoutSeconds` only, clamped |
@@ -1507,6 +1510,52 @@ than leaving the two layers disagreeing about one leaf.
 `fix.gateTimeoutSeconds` is a **deprecated alias** for `gate.timeoutSeconds`
 (issue #385): set in an overlay it maps across with a warning; the fix loops and
 the agent's own gate commands now share the one `gate.timeoutSeconds` budget.
+
+### Sandbox profiles (`sandbox.profiles`, issue #179)
+
+A deployment names sandbox images with its teams' toolchains; a repo picks one
+by name. Parsed and validated by `parseSandboxProfiles`
+(`packages/shared/src/sandbox-profiles.ts` — in shared so `lastlight server
+update` refuses the same blocks the boot does).
+
+```yaml
+sandbox:
+  profiles:
+    rust:   { tools: [rust@1.83], apt: [protobuf-compiler] }   # built on the host
+    dotnet: { image: ghcr.io/acme/lastlight-sandbox-dotnet:v3 } # pulled
+  defaultProfile: null          # profile for repos that choose none; null = stock
+  repoProfiles:                 # operator assignment; keys are owner/repo, matched case-insensitively
+    acme/engine: rust
+```
+
+**Boot refusals** (`Invalid config: sandbox.…`, exit 78): a name outside
+`PROFILE_NAME_RE` (`^[a-z0-9][a-z0-9-]{0,39}$`) or the reserved `stock`; an
+unknown key; a `tools` entry that is not pinned `tool@version`; `image`
+together with `tools`/`apt`, or a profile with neither; a `defaultProfile` or
+`repoProfiles` target that is not a defined profile (or `stock`); a malformed
+`owner/repo`. Then `assertSandboxProfilesSupported` (`src/config/config.ts`):
+on `kubernetes` a profile without `image` refuses the boot (there is no host
+to build on); on `gondolin` / `smol` / `none` profiles warn once and are
+ignored.
+
+**Resolution** (`resolveSandboxProfile`), first hit wins: the repo layer's
+`sandbox:` → `repoProfiles[owner/repo]` → `defaultProfile` → stock. A repo
+naming an undefined profile gets a `warning` and falls through; the run never
+fails for it. `stock` at any step means "no profile". The repo layer's value
+is `RunRepoConfig.sandbox`, but the profile is resolved **separately** at the
+`dispatchWorkflow` choke point, because the repo layer resolves to `{}` when a
+repo has no `.lastlight/` or the layer is disabled, and the operator's
+`repoProfiles` / `defaultProfile` must still apply.
+
+**Frozen at dispatch.** The result is written into the run's frozen vars as
+`sandboxProfile: { name, image }` and onto the row as `context.sandboxProfile`
+(`{ name, image, source: "repo" | "operator-repo" | "default" }`) plus
+`context.sandboxProfileWarning`. Every durable execution reads it back
+(`runSandboxProfileConfig` → `ExecutorConfig.sandboxProfile`), so a parked or
+resumed run keeps its profile even if the repo or the overlay has since changed.
+The image itself is a fixed local tag for a built profile
+(`lastlight-sandbox-profile-<name>:latest`) or the operator's `image`; see
+`09-sandbox.md` → "Sandbox profiles" for how the image is made and used.
 
 ### Timeouts: config is the only source
 

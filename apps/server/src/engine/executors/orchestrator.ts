@@ -237,6 +237,21 @@ export function serviceEnv(services: ServiceSet): Record<string, string> {
   return { LASTLIGHT_SERVICES: JSON.stringify(map) };
 }
 
+/** The backends that run a container image a sandbox profile can replace (issue #179). */
+export const PROFILE_CAPABLE_BACKENDS: ReadonlySet<SandboxBackend> = new Set(["docker", "kubernetes"]);
+
+/**
+ * The image a step's sandbox runs. The browser-QA image wins for a
+ * `sandboxImage: "qa"` step (profiles don't cover it yet), then the run's
+ * sandbox profile on a backend that runs images, else the backend's own default
+ * (`undefined`). Other backends warned at config load and run stock.
+ */
+export function sandboxImageFor(config: ExecutorConfig, backend: SandboxBackend): string | undefined {
+  if (config.sandboxImage === "qa") return SANDBOX_IMAGE_QA;
+  if (config.sandboxProfile && PROFILE_CAPABLE_BACKENDS.has(backend)) return config.sandboxProfile.image;
+  return undefined;
+}
+
 /**
  * The provision → work → dispose bracket. Builds the adapter via the factory
  * (or the injected one), provisions the workspace, runs `fn`, and disposes in a
@@ -266,7 +281,7 @@ export async function withSandbox<T>(
     stateDir: ctx.stateDir,
     sandboxDir: ctx.config.sandboxDir,
     repoSubdir: ctx.config.repoSubdir,
-    imageName: ctx.config.sandboxImage === "qa" ? SANDBOX_IMAGE_QA : undefined,
+    imageName: sandboxImageFor(ctx.config, ctx.backend),
     otel: ctx.config.otel,
   });
   // Nothing is provisioned for work that is already cancelled.

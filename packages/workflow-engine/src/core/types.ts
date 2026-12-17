@@ -121,6 +121,12 @@ export interface ExecutorConfig {
    */
   sandboxImage?: "default" | "qa";
   /**
+   * The run's sandbox PROFILE (issue #179): the image every phase that isn't
+   * `sandboxImage: "qa"` runs in, in place of the stock one. Resolved and frozen
+   * at dispatch. Acted on by the docker and kubernetes backends only.
+   */
+  sandboxProfile?: { name: string; image: string };
+  /**
    * Where build handoff docs live for this run:
    *   - "repo" (default): the agent writes/commits `.lastlight/<issueKey>/`
    *     into the target repo branch; the stage-in/harvest seam is skipped.

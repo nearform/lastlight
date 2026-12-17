@@ -45,6 +45,8 @@ import {
 } from "lastlight-shared";
 import { resolveServerHome } from "./cli-config.js";
 import { enumerateOverlayAssets } from "lastlight-shared";
+import { readCorePin } from "lastlight-shared/core-pin";
+import { PROFILE_NAME_RE, STOCK_PROFILE } from "lastlight-shared/sandbox-profiles";
 
 export interface ForkOpts {
   /** `--home <dir>` — read the built-ins from this core checkout (not the bundled copy), and fork into its `instance/`. */
@@ -545,6 +547,116 @@ function printWorkflowNext(name: string, version: string, withAssets: boolean): 
   );
 }
 
+// ── sandbox profile image (issue #179) ──────────────────────────────────────
+
+/** The overlay-relative files `fork sandbox <name>` writes. */
+export function sandboxForkPaths(name: string): { dockerfile: string; workflow: string } {
+  return {
+    dockerfile: `sandbox/${name}/Dockerfile`,
+    workflow: `.github/workflows/sandbox-image-${name}.yml`,
+  };
+}
+
+/**
+ * The Dockerfile for a bring-your-own sandbox profile image. It EXTENDS the
+ * published sandbox at the overlay's pinned core version, so the image keeps
+ * the contract `server update` checks (uid-10001 `agent`, the entrypoint,
+ * agentic-pi, lastlight-facts) without the overlay having to know it.
+ */
+export function sandboxDockerfile(name: string, version: string): string {
+  return `# Sandbox profile "${name}" — a Last Light sandbox with your team's toolchain.
+#
+# It extends the published sandbox, so it keeps everything a phase needs: the
+# uid-10001 \`agent\` user, /home/agent/workspace, the entrypoint, agentic-pi and
+# lastlight-facts. \`lastlight server update\` checks for those and refuses an
+# image without them. Keep the FROM; add your tools below it.
+#
+# Most toolchains don't need this file at all: a profile with
+# \`tools: [java@21, maven@3.9]\` / \`apt: [...]\` is built on the host for you.
+# Use an image when you need something those can't express.
+ARG LASTLIGHT_VERSION=${version}
+FROM ghcr.io/nearform/lastlight-sandbox:\${LASTLIGHT_VERSION}
+
+USER root
+# Add your toolchain here, for example:
+# RUN apt-get update \\
+#  && apt-get install -y --no-install-recommends openjdk-21-jdk-headless maven \\
+#  && rm -rf /var/lib/apt/lists/*
+# The entrypoint runs as root and drops to \`agent\` itself: leave USER as root.
+`;
+}
+
+/** A GitHub Actions workflow that builds the image on change and pushes it to the overlay's GHCR. */
+export function sandboxImageWorkflow(name: string): string {
+  return `# Builds sandbox profile "${name}" (sandbox/${name}/Dockerfile) and pushes it to
+# this repository's GHCR. Rebuilds when the Dockerfile changes or deploy.version
+# moves, so the image tracks the core release it extends.
+#
+# Reference it from config.yaml:
+#   sandbox:
+#     profiles:
+#       ${name}:
+#         image: ghcr.io/<owner>/lastlight-sandbox-${name}:latest
+# A private package needs \`docker login ghcr.io\` on the deploy host.
+name: Sandbox image (${name})
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sandbox/${name}/**"
+      - "config.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core version
+        id: core
+        run: |
+          echo "version=$(yq '.deploy.version // "latest"' config.yaml)" >> "$GITHUB_OUTPUT"
+          # Image names must be lowercase; an owner may not be.
+          echo "owner=\${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: \${{ github.actor }}
+          password: \${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: sandbox/${name}
+          push: true
+          build-args: LASTLIGHT_VERSION=\${{ steps.core.outputs.version }}
+          tags: |
+            ghcr.io/\${{ steps.core.outputs.owner }}/lastlight-sandbox-${name}:latest
+            ghcr.io/\${{ steps.core.outputs.owner }}/lastlight-sandbox-${name}:\${{ steps.core.outputs.version }}
+`;
+}
+
+/** Write the two files, honouring skip-existing / `--force`. */
+export function forkSandbox(instanceDir: string, name: string, force: boolean): CopyResult[] {
+  if (!PROFILE_NAME_RE.test(name) || name === STOCK_PROFILE) {
+    throw new Error(`"${name}" is not a valid sandbox profile name: lowercase letters, digits and hyphens, not "${STOCK_PROFILE}".`);
+  }
+  const version = readCorePin(instanceDir) ?? "latest";
+  const files = sandboxForkPaths(name);
+  const write = (rel: string, content: string): CopyResult => {
+    const abs = path.join(instanceDir, rel);
+    const exists = fs.existsSync(abs);
+    if (exists && !force) return { rel, action: "skipped" };
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content);
+    return { rel, action: exists ? "overwritten" : "copied" };
+  };
+  return [write(files.dockerfile, sandboxDockerfile(name, version)), write(files.workflow, sandboxImageWorkflow(name))];
+}
+
 /** `lastlight fork` with no target — list forkable workflows + context files. */
 function listForkable(t: ForkTarget): void {
   configureWorkflowAssets({ builtInRoot: t.coreRoot });
@@ -567,6 +679,7 @@ function listForkable(t: ForkTarget): void {
   for (const rel of CLASSIFIER_PROMPTS) {
     console.log(`  ${rel}${mark(`prompt:${path.basename(rel)}`)}`);
   }
+  console.log(chalk.bold("\nSandbox profile image") + chalk.dim("  (lastlight fork sandbox <name>)  →  sandbox/<name>/Dockerfile + its CI workflow"));
   console.log(chalk.dim("\nFork one with: ") + chalk.cyan("lastlight fork <name>"));
   console.log(chalk.dim("Fork every prompt, skill and agent-context file (no workflow code): ") + chalk.cyan("lastlight fork all"));
 }
@@ -634,6 +747,27 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
     return;
   }
 
+  // sandbox — a bring-your-own sandbox profile image (issue #179).
+  if (target === "sandbox") {
+    const name = sub ?? "custom";
+    let results: CopyResult[];
+    try {
+      results = forkSandbox(t.instanceDir, name, opts.force ?? false);
+    } catch (err: unknown) {
+      console.error(chalk.red((err as Error).message));
+      process.exit(1);
+    }
+    printSummary(t, results, false);
+    console.log(
+      chalk.dim("\nNext: add your tools to the Dockerfile, push, and point a profile at the image in config.yaml:\n") +
+        chalk.cyan(`  sandbox:\n    profiles:\n      ${name}:\n        image: ghcr.io/<owner>/lastlight-sandbox-${name}:latest\n`) +
+        chalk.dim("Then ") + chalk.cyan("lastlight server update") +
+        chalk.dim(" pulls it and checks it can run a phase. A repo opts in with ") +
+        chalk.cyan(`sandbox: ${name}`) + chalk.dim(" in .lastlight/lastlight.yml."),
+    );
+    return;
+  }
+
   // Otherwise treat it as a workflow name.
   const names = builtInWorkflowNames(t.coreRoot);
   if (!names.includes(target)) {
@@ -642,6 +776,7 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
         chalk.dim(`\n  Workflows: ${names.join(", ")}`) +
         chalk.dim(`\n  Agent-context: "agent-context" (optionally a file, e.g. agent-context soul.md).`) +
         chalk.dim(`\n  Classifier: "classifier".`) +
+        chalk.dim(`\n  Sandbox image: "sandbox [name]".`) +
         chalk.dim(`\n  Everything: "all".`),
     );
     process.exit(1);

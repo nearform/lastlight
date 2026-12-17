@@ -46,7 +46,12 @@ name).
 
 Edit `instance/config.yaml` to set `managedRepos`, and optionally override
 `models`, `variants`, `approval`, `gate`, `fix`, `review`, `crons`,
-`disabled.*`, `workflows.<name>:` (a workflow's options). (`routes:` is retired:
+`disabled.*`, `workflows.<name>:` (a workflow's options), `sandbox.profiles`
+(sandbox images with a team's toolchain — `tools: [rust@1.83]` / `apt: [...]`
+built on the host, or a prebuilt `image:` scaffolded by `lastlight fork sandbox
+<name>`; repos pick one with `sandbox: <name>` in `.lastlight/lastlight.yml`,
+or assign them with `sandbox.repoProfiles`; see
+https://lastlight.dev/docs/sandbox-profiles). (`routes:` is retired:
 which workflow reacts to what is each workflow's `on:`; fork it to change that.) These are how a deployment tunes a workflow's behaviour. Secrets stay in
 `instance/secrets/.env` (never in config.yaml).
 
