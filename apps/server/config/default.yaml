@@ -144,6 +144,18 @@ sandbox:
   agentTimeoutSeconds: 1800     # one agent phase run, when the phase sets no timeout_seconds
   commandTimeoutSeconds: 300    # a type: bash / type: script phase with no timeout_seconds
   untilBashTimeoutSeconds: 30   # a generic_loop until_bash check with no timeout_seconds
+  # Extra hosts the strict sandbox egress allowlist admits, on top of the
+  # built-in list (GitHub, the configured model providers, public package
+  # registries) — e.g. a registry mirror or an internal artifact host. Each
+  # entry matches the host and every subdomain; a leading dot means the same.
+  # OPERATOR-ONLY: a repo's .lastlight/ can never set it. Validated at boot:
+  # no wildcards, IP literals, localhost or cloud-metadata names. Every host
+  # listed is somewhere the agent can send data, so add them deliberately.
+  egress:
+    allowHosts: []
+    # allowHosts:
+    #   - npm.internal.example.com
+    #   - .artifacts.example.com
 
 # The build/test GATE budget (issue #385) — one number for "a single full
 # build/test gate command" (install excluded), shared by the fix loops'

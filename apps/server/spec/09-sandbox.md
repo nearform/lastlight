@@ -897,7 +897,7 @@ for.
 
 ## Egress firewall
 
-The same allowlist drives both backends. Defined in
+The same allowlist drives every backend. Defined in
 `src/sandbox/egress-allowlist.ts` — `defaultAllowlist()` rather than a constant,
 because the provider hosts are deployment-resolved:
 
@@ -906,6 +906,49 @@ because the provider hosts are deployment-resolved:
 | `GITHUB_HOSTS` | `github.com`, `githubusercontent.com` |
 | `PROVIDER_HOSTS` | `anthropic.com`, `openai.com`, `openrouter.ai` — derived from the RESOLVED provider registry, so a `providers:` endpoint override moves the allowed host with it ([Configuration](/spec/02-configuration)) |
 | `PACKAGE_REGISTRY_HOSTS` | `npmjs.org`, `yarnpkg.com`, `pypi.org`, `pythonhosted.org`, `crates.io`, `golang.org`, `rubygems.org`, `alpinelinux.org`, `debian.org` |
+| operator hosts | `sandbox.egress.allowHosts` from config.yaml, appended last ([Configuration](/spec/02-configuration)) |
+
+### Operator-added hosts (`sandbox.egress.allowHosts`)
+
+An operator widens the strict list with `sandbox.egress.allowHosts` in the
+overlay `config.yaml` — a registry mirror or an internal artifact host:
+
+```yaml
+sandbox:
+  egress:
+    allowHosts:
+      - npm.internal.example.com
+      - .artifacts.example.com   # leading dot accepted; every entry matches apex + subdomains
+```
+
+`loadConfig()` validates the list and installs it once into
+`egress-allowlist.ts` (`setOperatorAllowHosts`), the same way it installs the
+resolved provider registry. `defaultAllowlist()` appends it after the
+registries, de-duplicated, so the generated firewall config order stays
+stable and every backend reads it through the one function.
+`dockerSandboxAllowlist()` never drops an operator host, even one that is also
+a gateway-only provider host. On docker no compose change is needed: the
+nginx and coredns configs are written by `egress-init` and again at harness
+boot, both through the same `loadConfig()`. The running sidecars only read them
+at start, though, so apply an edit with `lastlight server update`, which
+force-recreates them; a plain `restart agent` rewrites the files but leaves the
+old list in force until the sidecars are recreated. The in-process backends
+and kubernetes pick the list up on the harness restart.
+
+Rules, all enforced at boot (an `Invalid config:` error, exit 78):
+
+- each entry is a non-empty string and a bare, fully qualified hostname — no
+  scheme, port or path;
+- no `*` anywhere, so the allow-all sentinel cannot be configured (allow-all
+  is per-step `unrestrictedEgress` only);
+- no IP literals, `localhost` / `*.localhost`, or cloud-metadata names
+  (`169.254.169.254`, `metadata.google.internal`), so the SSRF floor holds;
+- operator-only: the per-repo `.lastlight/` layer has no `sandbox` key
+  (`sanitizeRepoConfigLayer` drops it with a warning, even if an operator
+  allow-lists it).
+
+Every added host is somewhere the agent can send data; the list is an
+explicit trust decision, not a convenience setting.
 
 ### gondolin enforcement
 

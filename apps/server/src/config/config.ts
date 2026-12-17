@@ -2,7 +2,12 @@ import { readFileSync, existsSync, statSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 import { parse as parseYaml } from "yaml";
-import { normalizeAllowlistHost } from "../sandbox/egress-allowlist.js";
+import {
+  normalizeAllowlistHost,
+  parseOperatorAllowHosts,
+  resetOperatorAllowHosts,
+  setOperatorAllowHosts,
+} from "../sandbox/egress-allowlist.js";
 import { HOLD_LABEL } from "../cron/dependabot-discovery.js";
 import { resolveConfigLayers } from "./config-resolve.js";
 import {
@@ -400,6 +405,12 @@ export interface LastLightConfig {
   /** The sandbox's default wall-clock budgets (issue #385), from `sandbox:`. */
   sandboxTimeouts: SandboxTimeoutsConfig;
   /**
+   * `sandbox.egress` — operator-only additions to the strict egress allowlist.
+   * `allowHosts` is validated and normalised at load and installed into
+   * `src/sandbox/egress-allowlist.ts`, which every backend reads.
+   */
+  sandboxEgress: { allowHosts: string[] };
+  /**
    * Retry/escalation budgets for the PR_FIX_SHAPED workflows (issue #251) and
    * the major-bump auto-merge policy (issue #252). Both blocks resolve through
    * all four layers (default → overlay → env → repo) and are clamped so a repo
@@ -690,6 +701,7 @@ export function resetRuntimeConfigForTests(): void {
   currentConfig = undefined;
   currentPublicConfig = undefined;
   autonomyReposOverride = null;
+  resetOperatorAllowHosts();
 }
 
 export function getPublicConfig(): PublicConfigBundle {
@@ -1354,6 +1366,10 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     // The S3 BlobStore's credentials (env-only by design; see s3-blob-store.ts).
     ...Object.values(S3_CREDENTIAL_ENV),
   ]);
+  // Operator-added egress hosts (`sandbox.egress.allowHosts`), installed once
+  // here like the provider registry above, so `defaultAllowlist()` — and with
+  // it every sandbox backend — includes them.
+  setOperatorAllowHosts(fileCfg.sandboxEgress.allowHosts);
   const variants = fileCfg.variants;
   const sandbox = fileCfg.sandbox.backend;
   assertSandboxGatewaySupported(fileCfg.providers, sandbox);
@@ -1546,6 +1562,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     autonomy: fileCfg.autonomy,
     gate: fileCfg.gate,
     sandboxTimeouts: fileCfg.sandboxTimeouts,
+    sandboxEgress: fileCfg.sandboxEgress,
     fix: fileCfg.fix,
     dependencies: fileCfg.dependencies,
     concurrency: fileCfg.concurrency,
@@ -1593,6 +1610,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   autonomy: AutonomyConfig;
   gate: GateConfig;
   sandboxTimeouts: SandboxTimeoutsConfig;
+  sandboxEgress: { allowHosts: string[] };
   fix: FixConfig;
   dependencies: DependenciesConfig;
   otel: OtelConfig;
@@ -1669,6 +1687,13 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     agentTimeoutSeconds: requiredSeconds(sandboxRaw.agentTimeoutSeconds, "sandbox.agentTimeoutSeconds"),
     commandTimeoutSeconds: requiredSeconds(sandboxRaw.commandTimeoutSeconds, "sandbox.commandTimeoutSeconds"),
     untilBashTimeoutSeconds: requiredSeconds(sandboxRaw.untilBashTimeoutSeconds, "sandbox.untilBashTimeoutSeconds"),
+  };
+  const sandboxEgressRaw = sandboxRaw.egress;
+  if (sandboxEgressRaw !== undefined && sandboxEgressRaw !== null && !isPlainObject(sandboxEgressRaw)) {
+    throw new Error(`Invalid config: sandbox.egress must be a mapping (got ${JSON.stringify(sandboxEgressRaw)}).`);
+  }
+  const sandboxEgress = {
+    allowHosts: parseOperatorAllowHosts(isPlainObject(sandboxEgressRaw) ? sandboxEgressRaw.allowHosts : undefined),
   };
   const gate: GateConfig = {
     timeoutSeconds: requiredSeconds(gateRaw.timeoutSeconds, "gate.timeoutSeconds"),
@@ -2132,6 +2157,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     autonomy,
     gate,
     sandboxTimeouts,
+    sandboxEgress,
     fix,
     dependencies,
     otel: normalizeOtelFileConfig(otelRaw),
