@@ -18,6 +18,7 @@ import { createWorkflowServices } from "#src/workflows/durable/services.js";
 import { sweepRetiredVersions } from "#src/workflows/durable/retired-versions.js";
 import { durableRunPoster } from "#src/workflows/durable/notify.js";
 import { bootDurable } from "#src/workflows/durable/boot.js";
+import { closedTargetGuard, guardTarget } from "#src/workflows/durable/target-guard.js";
 import { ApprovalNotPendingError } from "#src/state/db.js";
 import { installWebhookObservers } from "#src/notify/webhook/emitter.js";
 import { installReviewCheckObserver, openAndBindReviewCheck, readReviewCheck } from "#src/engine/review-check.js";
@@ -102,6 +103,23 @@ const socratic = defineWorkflow({
   },
 });
 
+/** A PR-scoped `gated`: its agent turn acts on PR `prNumber`. */
+const prGated = defineWorkflow({
+  name: "pr-gated",
+  version: "1",
+  options: z.object({}),
+  policy: { gitAccess: "read", workspace: "per-run", prScoped: true },
+  async run(ctx) {
+    const d = await ctx.approval("plan", { summary: "approve the fix?", message: "review {{approvalId}}" });
+    if (!d.approved) return { success: false, summary: "rejected" };
+    const r = await ctx.agent("fix", { prompt: "p.md" });
+    return { success: r.success, summary: r.output };
+  },
+});
+/** What GitHub says about the PR (`target-guard.ts`), and the agent turns that started. */
+let prState: { state: string; merged: boolean };
+let agentTurns = 0;
+
 let db: StateDb;
 let engine: OpenWorkflowEngine;
 let bridge: DurableBridge;
@@ -147,8 +165,26 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     const runtime: DurableRuntime = new DurableRuntime(
       engine,
       (def, run) => ({
-        ...createWorkflowServices(
-          { def, config: { sandbox: "none" }, assets: { loadPromptTemplate: () => "go", resolveSkillPaths: () => [] }, agent, store: db },
+        ...guardTarget(
+          createWorkflowServices(
+            {
+              def,
+              config: { sandbox: "none" },
+              assets: { loadPromptTemplate: () => "go", resolveSkillPaths: () => [] },
+              agent: { ...agent, runAgent: (...a) => (agentTurns++, agent.runAgent(...a)) },
+              store: db,
+            },
+            run,
+          ),
+          closedTargetGuard(
+            {
+              db,
+              github: { getPullRequest: async () => prState as never },
+              post: (r, m) => bridge.post(r, m),
+              log: { info() {}, warn() {}, error() {}, debug() {} } as never,
+            },
+            def.policy.prScoped === true,
+          ),
           run,
         ),
         ...bridge.services(),
@@ -157,6 +193,7 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     );
     runtime.register(gated);
     runtime.register(socratic);
+    runtime.register(prGated);
     runtime.register(lanes);
     blobs = new MemoryBlobStore();
     bridge = new DurableBridge(db, runtime, { blobs });
@@ -171,6 +208,8 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     bridge.post = async (_run, message) => void posted.push(message);
     posted.length = 0;
     dropSettle = false;
+    prState = { state: "open", merged: false };
+    agentTurns = 0;
     laneStop = "usage_limit";
   });
 
@@ -408,6 +447,44 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
       ["q1", "approved", "use postgres"],
       ["q2", "approved", "ship it"],
     ]);
+  });
+
+  it("a PR-scoped run whose PR merged while it waited is cancelled before its next turn, with a note", async () => {
+    await bridge.enqueue({
+      id: "wr-30",
+      workflow: "pr-gated",
+      triggerId: "o/r#9",
+      owner: "o",
+      repo: "r",
+      issueNumber: 9,
+      vars: { owner: "o", repo: "r", prNumber: 9 },
+      optionLayers: [],
+    });
+    await drive(async () => (await status("wr-30")) === "paused" && !!(await pendingApproval("wr-30")), "the gate");
+    prState = { state: "closed", merged: true };
+    expect(await bridge.decide((await pendingApproval("wr-30"))!.id, true, "alice")).toMatchObject({ requeued: true });
+    const engineRunId = (await db.runs.getRun("wr-30"))!.durableRunId!;
+    await drive(async () => (await engine.snapshot(engineRunId))?.status === "cancelled", "the engine run to cancel");
+    expect(await db.runs.getRun("wr-30")).toMatchObject({ status: "cancelled", context: expect.objectContaining({ error: "PR #9 was merged before the run's next step" }) });
+    expect(agentTurns).toBe(0);
+    expect(posted).toContain("Stopped: PR #9 was merged, so this pr-gated run did not continue.");
+  });
+
+  it("a PR-scoped run whose PR is still open runs its turn", async () => {
+    await bridge.enqueue({
+      id: "wr-31",
+      workflow: "pr-gated",
+      triggerId: "o/r#10",
+      owner: "o",
+      repo: "r",
+      issueNumber: 10,
+      vars: { owner: "o", repo: "r", prNumber: 10 },
+      optionLayers: [],
+    });
+    await drive(async () => !!(await pendingApproval("wr-31")), "the gate");
+    await bridge.decide((await pendingApproval("wr-31"))!.id, true, "alice");
+    await drive(async () => (await status("wr-31")) === "succeeded", "the run to finish");
+    expect(agentTurns).toBe(1);
   });
 
   it("cancelling a parked run makes a late approve fail, and nothing resumes", async () => {

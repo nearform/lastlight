@@ -46,6 +46,7 @@ import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
 import { reapSucceededRunWorkspace } from "./reap.js";
 import { artifactStore } from "../../sandbox/artifact-store.js";
+import { closedTargetGuard, guardTarget } from "./target-guard.js";
 
 /** What the GitHub / Slack / dashboard approval responders call for a durable run. */
 export interface DurableResponder {
@@ -155,8 +156,8 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   let bridge!: DurableBridge;
   const runtime = new DurableRuntime(
     engine,
-    async (def, run) => ({
-      ...createWorkflowServices(
+    async (def, run) => {
+      const services = createWorkflowServices(
         {
           def,
           config: deps.executorConfig,
@@ -176,11 +177,19 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
           log,
         },
         run,
-      ),
-      ...bridge.services(),
-      notify,
-      host,
-    }),
+      );
+      // A PR-scoped run stops before a turn once its PR has closed (target-guard.ts).
+      const guard = closedTargetGuard(
+        { db, github: deps.transport.github, post: (r, m) => bridge.post(r, m), log },
+        def.policy?.prScoped === true,
+      );
+      return {
+        ...guardTarget(services, guard, run),
+        ...bridge.services(),
+        notify,
+        host,
+      };
+    },
     { store: db, onExecutionEnd: (e) => bridge.onExecutionEnd(e) },
   );
   for (const def of deps.definitions) runtime.register(def);
