@@ -523,14 +523,21 @@ function printSummary(t: ForkTarget, results: CopyResult[], restartHint = true):
   );
 }
 
-/** What to do with a freshly forked workflow. */
-function printWorkflowNext(name: string): void {
+/**
+ * What to do with a freshly forked workflow. `version` is the fork's own
+ * (`<builtin>-fork.1`); the `--with-assets` hint is only for a fork made
+ * without it.
+ */
+function printWorkflowNext(name: string, version: string, withAssets: boolean): void {
   console.log(
-    chalk.dim(`\nworkflows/${name}.ts now replaces the built-in ${name} (version "<v>-fork.1"). Edit it, bumping`) +
-      chalk.dim("\nits version on every change (boot refuses an edit under the same version). Its prompts and skills") +
-      chalk.dim("\nstill come from core unless forked too (") +
-      chalk.cyan(`lastlight fork ${name} --with-assets`) +
-      chalk.dim(").\nCommit the overlay; ") +
+    chalk.dim(`\nworkflows/${name}.ts now replaces the built-in ${name} (version "${version}"). Edit it, bumping`) +
+      chalk.dim("\nits version on every change (boot refuses an edit under the same version).") +
+      (withAssets
+        ? chalk.dim(" Its prompts and skills\nare forked beside it.")
+        : chalk.dim(" Its prompts and skills\nstill come from core unless forked too (") +
+          chalk.cyan(`lastlight fork ${name} --with-assets`) +
+          chalk.dim(").")) +
+      chalk.dim("\nCommit the overlay; ") +
       chalk.cyan("lastlight server update") +
       chalk.dim(" typechecks it in the release's image before restarting. Later, ") +
       chalk.cyan(`lastlight fork ${name} --upstream-diff`) +
@@ -658,5 +665,5 @@ export async function fork(args: string[], opts: ForkOpts): Promise<void> {
   }
   if (opts.withAssets) results.push(...forkWorkflowAssets(t, target, opts.force ?? false));
   printSummary(t, results, false);
-  printWorkflowNext(target);
+  printWorkflowNext(target, `${currentBuiltInVersions(t.coreRoot)[target]}-fork.1`, opts.withAssets === true);
 }

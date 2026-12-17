@@ -127,10 +127,17 @@ describe("fork-cli", () => {
     expect(existsSync(join(inst, "workflows", "prompts", "architect.md"))).toBe(false);
     expect(existsSync(join(inst, "skills", "building"))).toBe(false);
     expect(output()).toContain("lastlight server update");
+    // The fork's real version, and the hint for the assets it did not copy.
+    expect(output()).toContain('now replaces the built-in build (version "2-fork.1")');
+    expect(output()).not.toContain("<v>");
+    expect(output()).toContain("lastlight fork build --with-assets");
   });
 
   it("--with-assets also copies every prompt and skill the workflow declares", async () => {
     await fork(["build"], { home: core, withAssets: true });
+    // Already forked: no hint to run --with-assets again.
+    expect(output()).toContain('(version "2-fork.1")');
+    expect(output()).not.toContain("--with-assets");
     const inst = join(core, "instance");
     expect(existsSync(join(inst, "workflows", "build.ts"))).toBe(true);
     for (const p of ["architect", "reviewer", "fix", "re-reviewer"]) {
