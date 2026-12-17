@@ -222,8 +222,13 @@ export async function startFakeJira(opts: {
       (comments.get(key) ?? [])
         .filter((c) => c.authorAccountId === opts.botAccountId)
         .map((c) => ({ id: c.id, markdown: adfToMarkdown(c.body), ...(c.parentId ? { parentId: c.parentId } : {}), edits: c.edits })),
-    transcript: () =>
-      [...comments.entries()]
+    transcript: () => {
+      // Run ids and this fake's port change every run; a history records neither.
+      const norm = (text: string) =>
+        text
+          .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>")
+          .replaceAll(`127.0.0.1:${port}`, "<jira>");
+      return [...comments.entries()]
         .filter(([, list]) => list.length > 0)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([key, list]) => ({
@@ -232,11 +237,12 @@ export async function startFakeJira(opts: {
             const root = c.parentId ? list.findIndex((p) => p.id === c.parentId) : -1;
             return {
               from: c.authorAccountId === opts.botAccountId ? "bot" : c.authorAccountId,
-              markdown: adfToMarkdown(c.body),
+              markdown: norm(adfToMarkdown(c.body)),
               ...(root >= 0 ? { inThread: root } : {}),
             };
           }),
-        })),
+        }));
+    },
     rejectToken: (on) => {
       rejecting = on;
     },
