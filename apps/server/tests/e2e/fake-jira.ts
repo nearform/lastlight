@@ -3,7 +3,9 @@
  * Jira transport call (#501): `myself`, one ticket's fields, and its comments
  * (list newest-first, read one, create, edit, delete). Every edit is kept with
  * whether it asked Jira to email watchers (`notifyUsers`), so a test can tell
- * the checklist's silent edits from its final one. The server reaches it through
+ * the checklist's silent edits from its final one. A body Jira would refuse
+ * gets Jira's answer (400 INVALID_INPUT) rather than being stored: a code mark
+ * beside anything but a link, which made a live run's question unpostable. The server reaches it through
  * `JIRA_SITE_URL`, the same seam a real site uses, so nothing in core knows it
  * is a fake.
  */
@@ -124,6 +126,25 @@ export async function startFakeJira(opts: {
       req.on("error", reject);
     });
 
+  /** Why Jira would refuse this ADF body, if it would (the rules a run has hit live). */
+  const invalidAdf = (node: { type?: string; marks?: Array<{ type: string }>; content?: unknown[] }): string | undefined => {
+    const marks = node.marks?.map((m) => m.type) ?? [];
+    if (marks.includes("code") && marks.some((m) => m !== "code" && m !== "link")) {
+      return `code combined with ${marks.filter((m) => m !== "code").join(", ")}`;
+    }
+    for (const child of (node.content ?? []) as Array<typeof node>) {
+      const why = invalidAdf(child);
+      if (why) return why;
+    }
+    return undefined;
+  };
+  const refuse = (res: ServerResponse, body: AdfDoc): boolean => {
+    const why = invalidAdf(body as Parameters<typeof invalidAdf>[0]);
+    if (!why) return false;
+    send(res, 400, { errorMessages: ["INVALID_INPUT"], errors: { comment: "INVALID_INPUT" }, fake: why });
+    return true;
+  };
+
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://fake");
     const method = req.method ?? "GET";
@@ -170,6 +191,7 @@ export async function startFakeJira(opts: {
     if (m[2] && !m[3] && method === "POST") {
       // `parentId` (undocumented on create) makes it a reply in that thread, as on a live site.
       const { body, parentId } = (await readBody(req)) as { body: AdfDoc; parentId?: number };
+      if (refuse(res, body)) return;
       const c = newComment(key, opts.botAccountId, body, parentId !== undefined ? String(parentId) : undefined);
       return send(res, 201, { id: c.id });
     }
@@ -185,7 +207,9 @@ export async function startFakeJira(opts: {
       });
     }
     if (target && method === "PUT") {
-      target.body = ((await readBody(req)) as { body: AdfDoc }).body;
+      const { body } = (await readBody(req)) as { body: AdfDoc };
+      if (refuse(res, body)) return;
+      target.body = body;
       target.edits.push({ markdown: adfToMarkdown(target.body), notifyUsers: url.searchParams.get("notifyUsers") !== "false" });
       return send(res, 200, { id: target.id });
     }
