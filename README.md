@@ -152,9 +152,7 @@ The dev script is explicitly safe with your personal config:
 If you want the Docker sandbox mode locally, build the image once first:
 
 ```bash
-cd apps/server   # the compose file lives in the server package
-docker compose --profile build-only build sandbox-base   # shared base first
-docker compose --profile build-only build sandbox
+pnpm sandbox:build   # sandbox-base, then sandbox
 ```
 
 Then run the harness (server + dashboard, with hot reload). These scripts live
@@ -295,12 +293,12 @@ lastlight server update --no-build  # just up + restart, don't touch images
 are never started — only built:
 
 ```bash
-cd apps/server
-docker compose build agent
-docker compose --profile build-only build sandbox-base   # shared base first
-docker compose --profile build-only build sandbox
-docker compose up -d agent
+pnpm compose build agent
+pnpm sandbox:build   # sandbox-base, then sandbox
+pnpm compose up -d agent
 ```
+
+`pnpm compose` is `docker compose -f apps/server/docker-compose.yml --project-directory .`: the compose file lives in `apps/server/` but its paths are relative to the repository root, so a bare `docker compose` from `apps/server/` fails.
 
 Set `LASTLIGHT_SANDBOX=docker` in your `instance/secrets/.env`. (Inside the harness container, gondolin's QEMU path isn't available unless you do the nested-virt setup yourself — the docker-sandbox path is the practical default for Docker deployments.)
 
@@ -571,7 +569,7 @@ Overlay files are read at startup only; `docker compose restart agent` after cha
 | Bot personality & communication style | `agent-context/soul.md` or overlay `instance/agent-context/` |
 | Operational rules, review guidelines, triage rules | `agent-context/rules.md` or overlay `instance/agent-context/` |
 | Skill definitions | `skills/*/SKILL.md` or overlay `instance/skills/` |
-| Workflow steps and triggers (Architect/Executor/Reviewer/PR, `on:`) | TypeScript in `apps/server/src/workflows/durable/workflows/`; fork one into the overlay with `lastlight fork <workflow>` or add your own as `instance/workflows/<name>.ts` ([guide](https://lastlight.dev/docs/workflows/authoring)); prompts in `workflows/prompts/` or the overlay's |
+| Workflow steps and triggers (Architect/Executor/Reviewer/PR, `on:`) | TypeScript in `apps/server/workflows/`; fork one into the overlay with `lastlight fork <workflow>` or add your own as `instance/workflows/<name>.ts` ([guide](https://lastlight.dev/docs/workflows/authoring)); prompts in `workflows/prompts/` or the overlay's |
 | Cron job schedules | `crons/*.yaml`, or an overlay's `crons/<name>.yaml` |
 
 ---
@@ -656,7 +654,7 @@ distinct from Last Light's internal sandbox skills in `apps/server/skills/`.
    - `pr.opened` → `pr-review`
    - `comment.created` with `@last-light` from a maintainer → routed by intent classifier (build / explore / question / triage / review / security / verify / qa-test / demo)
 3. **Workflow runtime** queues a durable run of the matching TypeScript workflow; once admitted, each agent step goes to `executeAgent` (`src/engine/agent-executor.ts`, which invokes agentic-pi) or, for chat, `ChatRunner` (`src/engine/chat/chat-runner.ts`, in-process pi-ai)
-4. **Build workflow** (`apps/server/src/workflows/durable/workflows/build.ts`) runs a multi-step cycle:
+4. **Build workflow** (`apps/server/workflows/build.ts`) runs a multi-step cycle:
    - **Guardrails · setup** — the agent works out install/typecheck/lint and names the repo's full test command, writing it to `.git/lastlight-gate.sh` (inside `.git`, so it is never committed). It does *not* run the suite.
    - **Guardrails · gate** — a deterministic `bash` step that runs that script **once**; the exit code is the verdict, so READY can only mean the full suite exited 0
    - **Architect** — read-only analysis, writes plan to `.lastlight/issue-N/architect-plan.md`
@@ -752,9 +750,7 @@ pnpm --filter lastlight-core dev:server
 ### `pnpm --filter lastlight-core dev` says the sandbox image is missing (docker-sandbox mode)
 
 ```bash
-cd apps/server   # the compose file lives in the server package
-docker compose --profile build-only build sandbox-base   # shared base first
-docker compose --profile build-only build sandbox
+pnpm sandbox:build   # sandbox-base, then sandbox
 ```
 
 ### Workflow run fails with `exit 127: sh: 1: agentic-pi: not found`
@@ -762,9 +758,7 @@ docker compose --profile build-only build sandbox
 The sandbox image needs `agentic-pi` baked in. Rebuild it:
 
 ```bash
-cd apps/server   # the compose file lives in the server package
-docker compose --profile build-only build sandbox-base   # shared base first
-docker compose --profile build-only build sandbox
+pnpm sandbox:build   # sandbox-base, then sandbox
 ```
 
 If you're on an old `lastlight-sandbox:latest`, this picks up the install step that the current `sandbox.Dockerfile` performs.

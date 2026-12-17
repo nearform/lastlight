@@ -14,7 +14,7 @@ import {
   definition,
   FAILURE_NOTE,
   parseAssessment,
-} from "#src/workflows/durable/workflows/dependabot-pr-merge.js";
+} from "#workflows/dependabot-pr-merge.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 
 /** What dispatch puts in the run input: the context plus the snapshot's projection. */

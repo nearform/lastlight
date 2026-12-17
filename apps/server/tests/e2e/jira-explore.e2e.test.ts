@@ -19,8 +19,8 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { definition } from "#src/workflows/durable/workflows/explore.js";
-import { definition as answer } from "#src/workflows/durable/workflows/answer.js";
+import { definition } from "#workflows/explore.js";
+import { definition as answer } from "#workflows/answer.js";
 import { oneExplorationPerTicket } from "#src/workflows/triggers/index.js";
 import { adfToMarkdown, markdownToAdf } from "#src/engine/jira/adf.js";
 import { JIRA_BOT_ACCOUNT_ID, startHarness, type Harness, type HelperLlmResponder } from "./harness.js";

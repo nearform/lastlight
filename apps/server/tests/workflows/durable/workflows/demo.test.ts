@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import type { HostInfo } from "lastlight-workflow-engine/durable";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { definition, MESSAGES, options } from "#src/workflows/durable/workflows/demo.js";
+import { definition, MESSAGES, options } from "#workflows/demo.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 
 const vars = {
@@ -32,13 +32,19 @@ const step = (status: string, message: string) => ({ message, meta: { step: "dem
 
 describe("demo port: the sandbox gate", () => {
   it("skips without failing on a host with no docker, and on docker without the QA image", async () => {
-    for (const services of [{}, { services: { host: docker(false) } }, { services: { host: { sandbox: "gondolin", qaImageAvailable: () => true } as HostInfo } }]) {
+    const cases: [object, string][] = [
+      [{}, "needs the docker sandbox; this host runs none"],
+      [{ services: { host: docker(false) } }, "the browser-QA image (lastlight-sandbox-qa) is not built on this host"],
+      [{ services: { host: { sandbox: "gondolin", qaImageAvailable: () => true } as HostInfo } }, "needs the docker sandbox; this host runs gondolin"],
+    ];
+    for (const [services, reason] of cases) {
       const t = workflowTest(definition, { vars, prompts, agents: { demo: REPORT }, ...services });
       const r = await t.run();
       expect(r.outcome).toEqual({ success: true, summary: "Demo skipped: needs the docker browser-QA image" });
       expect(t.calls).toEqual([]);
-      // No footer: the YAML's `{{demoResult}}` renders empty on a skip.
-      expect(t.notifyCalls).toEqual([step("skipped", MESSAGES.onSkippedDone!)]);
+      // No footer: the YAML's `{{demoResult}}` renders empty on a skip. The
+      // skip note says why (#509).
+      expect(t.notifyCalls).toEqual([step("skipped", MESSAGES.onSkippedDone!.replace("{{skipReason}}", reason))]);
     }
   });
 });

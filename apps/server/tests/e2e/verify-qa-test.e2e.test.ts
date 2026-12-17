@@ -15,8 +15,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
-import * as verify from "#src/workflows/durable/workflows/verify.js";
-import * as qaTest from "#src/workflows/durable/workflows/qa-test.js";
+import * as verify from "#workflows/verify.js";
+import * as qaTest from "#workflows/qa-test.js";
 import { startHarness, type Harness } from "./harness.js";
 import { twins } from "./twins.js";
 
@@ -41,7 +41,7 @@ const SCENARIOS: Scenario[] = [
     definition: verify.definition,
     text: "verify",
     browser: "verify_browser",
-    skippedNote: verify.BROWSER_MESSAGES.onSkippedDone!,
+    skippedNote: verify.BROWSER_MESSAGES.onSkippedDone!.replace("{{skipReason}}", "needs the docker sandbox; this host runs none"),
     subject: { kind: "issue", number: 21, title: "Add rate limiter" },
   },
   {
@@ -49,7 +49,7 @@ const SCENARIOS: Scenario[] = [
     definition: qaTest.definition,
     text: "qa_test",
     browser: "qa_browser",
-    skippedNote: qaTest.BROWSER_MESSAGES.onSkippedDone!,
+    skippedNote: qaTest.BROWSER_MESSAGES.onSkippedDone!.replace("{{skipReason}}", "needs the docker sandbox; this host runs none"),
     subject: { kind: "pr", number: 22, title: "Signup v2" },
   },
 ];

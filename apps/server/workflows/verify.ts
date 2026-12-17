@@ -83,7 +83,7 @@ export const VERIFY_MESSAGES: PhaseMessages = {
 export const BROWSER_MESSAGES: PhaseMessages = {
   onStart: "Browser QA available — driving the UI and capturing screenshots...",
   onSuccess: "Browser QA complete — screenshots captured.",
-  onSkippedDone: "Browser QA unavailable on this host — text verdict stands.",
+  onSkippedDone: "Browser QA skipped ({{skipReason}}) — text verdict stands.",
 };
 
 /** The `synthesize` phase's messages. */

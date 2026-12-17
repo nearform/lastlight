@@ -21,8 +21,8 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript } from "agentic-pi/testing";
-import { definition as answer } from "#src/workflows/durable/workflows/answer.js";
-import { definition as ticketComment } from "#src/workflows/durable/workflows/ticket-comment.js";
+import { definition as answer } from "#workflows/answer.js";
+import { definition as ticketComment } from "#workflows/ticket-comment.js";
 import { JIRA_BOT_ACCOUNT_ID, startHarness, type Harness, type HelperLlmResponder } from "./harness.js";
 import { jiraCommentCreated, jiraLabelAdded, type JiraActor } from "./payloads.js";
 import { twins } from "./twins.js";

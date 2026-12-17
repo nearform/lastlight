@@ -11,6 +11,7 @@ import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb
 import type { DurableResponder } from "../workflows/durable/boot.js";
 import { rejectionNotice } from "../workflows/durable/notices.js";
 import { NO_ENGINE_ERROR } from "../workflows/durable/engine-less-runs.js";
+import { isRunLive } from "../workflows/live-runs.js";
 import {
   graphAttempts,
   liveRunStatus,
@@ -2259,12 +2260,10 @@ export function createAdminRoutes(
     return c.json({ cancelled: id, killedContainers: killed, reapedWorkspace: reaped });
   });
 
-  // Retry a FAILED or CANCELLED workflow run — resume from where it stopped with
-  // the same context. `cancelled` covers a queue-drop after a server death and a
-  // manual cancel, both recoverable; the callback flips the row →running
-  // (compare-and-set) and re-dispatches via the same ledger-driven resume path
-  // the boot-recovery sweep uses. Sits under the `authMiddleware` guard above,
-  // like cancel/respond.
+  // Retry a FAILED or CANCELLED workflow run: a NEW run from its frozen input
+  // (`DurableBridge.retry`). `cancelled` covers a queue-drop after a server death
+  // and a manual cancel, both recoverable. Sits under the `authMiddleware` guard
+  // above, like cancel/respond.
   app.post("/workflow-runs/:id/retry", async (c) => {
     const id = c.req.param("id");
     const run = await db.runs.getRun(id);
@@ -2276,6 +2275,12 @@ export function createAdminRoutes(
     // A row no engine owns (a record, or a run from before the durable
     // engine) has no stored input: it has to be started again from its trigger.
     if (run.engine == null) return c.json({ error: NO_ENGINE_ERROR }, 409);
+    // A cancelled run stops at once on its row but only when its sandbox turn
+    // has been killed. A retry in that window would be admitted onto the same
+    // workspace and fail on WorkspaceBusyError mid-run (#490): say so now.
+    if (isRunLive(run.id)) {
+      return c.json({ error: "this run is still stopping — retry once it has stopped (usually a few seconds)" }, 409);
+    }
     if (!config.retryWorkflow) {
       return c.json({ error: "retry not available (runner not wired)" }, 503);
     }

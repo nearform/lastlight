@@ -15,7 +15,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { definition } from "#src/workflows/durable/workflows/explore.js";
+import { definition } from "#workflows/explore.js";
 import { startHarness, type Harness } from "./harness.js";
 import { issueComment } from "./payloads.js";
 import { twins } from "./twins.js";

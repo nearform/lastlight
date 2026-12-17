@@ -78,7 +78,7 @@ vi.mock("#src/engine/screen/screen.js", async () => {
 import { routeEvent, type RouterDeps } from "#src/engine/router.js";
 import { setRuntimeConfig, resetRuntimeConfigForTests, type LastLightConfig } from "#src/config/config.js";
 import { resetWorkflowCatalogForTest, setWorkflowCatalog } from "#src/workflows/catalog.js";
-import { builtInDurableWorkflows } from "#src/workflows/durable/workflows/index.js";
+import { builtInDurableWorkflows } from "#src/workflows/durable/registry.js";
 import { defineWorkflow, type WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { z } from "zod";
 import { autonomyStage, slackRepoOptional } from "#src/workflows/triggers/index.js";

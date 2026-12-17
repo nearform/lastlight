@@ -12,7 +12,7 @@ import { defineWorkflow, type HostInfo, type WorkflowContext } from "lastlight-w
 import { workflowTest } from "lastlight-workflow-engine/durable/testing";
 import { phaseNote, postFinal } from "#src/workflows/durable/lib/phase-notes.js";
 import { sandboxAvailable, type SandboxRequirement } from "#src/workflows/durable/lib/sandbox.js";
-import { modelFor, variantFor } from "#src/workflows/durable/workflows/config-view.js";
+import { modelFor, variantFor } from "#src/workflows/durable/config-view.js";
 
 const wf = (body: (ctx: WorkflowContext<unknown>) => Promise<string | void>) =>
   defineWorkflow({

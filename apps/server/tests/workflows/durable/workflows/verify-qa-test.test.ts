@@ -2,9 +2,8 @@
  * The `verify` and `qa-test` ports (#435 Phase 2) on the in-memory engine.
  * One shape, two ports: a text turn, a browser turn gated on docker + the QA
  * image, and a synthesis turn whose output is the checklist's footer. The
- * skip and failure paths are the YAML scheduler's: `synthesize` is
- * `none_failed_min_one_success`, so a skipped browser step still lets it run
- * on the text report alone, while a failed dep skips it.
+ * skip and failure paths: a skipped OR failed browser step still lets
+ * `synthesize` run on the text report alone (#509); a failed text step skips it.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -12,10 +11,10 @@ import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import type { HostInfo, WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import type { DurableConfigView } from "#src/workflows/durable/workflows/config-view.js";
+import type { DurableConfigView } from "#src/workflows/durable/config-view.js";
 import type { PhaseMessages } from "#src/workflows/durable/lib/phase-notes.js";
-import * as verify from "#src/workflows/durable/workflows/verify.js";
-import * as qaTest from "#src/workflows/durable/workflows/qa-test.js";
+import * as verify from "#workflows/verify.js";
+import * as qaTest from "#workflows/qa-test.js";
 
 interface PortCase {
   name: string;
@@ -101,8 +100,12 @@ for (const port of PORTS) {
 
   describe(`${port.name} port: the browser gate`, () => {
     it("on a host with no docker, or docker without the QA image: the browser step skips, synthesize runs on the text report alone and is the footer", async () => {
-      const hosts = [undefined, docker(false), { sandbox: "gondolin", qaImageAvailable: () => true } as HostInfo];
-      for (const host of hosts) {
+      const hosts: [HostInfo | undefined, string][] = [
+        [undefined, "needs the docker sandbox; this host runs none"],
+        [docker(false), "the browser-QA image (lastlight-sandbox-qa) is not built on this host"],
+        [{ sandbox: "gondolin", qaImageAvailable: () => true } as HostInfo, "needs the docker sandbox; this host runs gondolin"],
+      ];
+      for (const [host, reason] of hosts) {
         const t = make(host ? { services: { host } } : {});
         const r = await t.run();
         expect(r.outcome).toEqual({ success: true, summary: port.successSummary });
@@ -115,7 +118,8 @@ for (const port of PORTS) {
         expect(t.notifyCalls).toEqual([
           note(T, "running", M.text.onStart),
           note(T, "done", M.text.onSuccess),
-          note(B, "skipped", M.browser.onSkippedDone),
+          // The skip note says why (#509).
+          note(B, "skipped", M.browser.onSkippedDone!.replace("{{skipReason}}", reason)),
           note("synthesize", "running", M.synth.onStart),
           note("synthesize", "done", M.synth.onSuccess),
           { message: SYNTH, meta: { footer: true } },
@@ -172,16 +176,22 @@ for (const port of PORTS) {
       expect(t.executed()).not.toContain(`${B}:available`);
     });
 
-    it("a failed browser turn: a bare failed mark (no on_failure), synthesize skipped, the run fails", async () => {
-      const t = make({ services: QA_HOST, agents: { ...allAgents, [B]: { success: false, output: "", error: "chromium crashed" } } });
-      expect((await t.run()).outcome).toEqual({ success: false, summary: "chromium crashed" });
-      expect(t.calls.map((c) => c.step)).toEqual([T, B]);
+    it("a failed browser turn: a bare failed mark, and synthesize still posts the text report (#509)", async () => {
+      const t = make({ services: QA_HOST, agents: { ...allAgents, [B]: { success: false, output: "half a report", error: "chromium crashed" } } });
+      expect((await t.run()).outcome).toEqual({ success: true, summary: port.successSummary });
+      expect(t.calls.map((c) => c.step)).toEqual([T, B, "synthesize"]);
+      const synth = t.calls[2]!;
+      expect(synth.text).toContain(TEXT);
+      // The failed pass's output is not handed on as if it were a report.
+      expect(synth.text).not.toContain("half a report");
       expect(t.notifyCalls).toEqual([
         note(T, "running", M.text.onStart),
         note(T, "done", M.text.onSuccess),
         note(B, "running", M.browser.onStart),
         note(B, "failed"),
-        note("synthesize", "skipped"),
+        note("synthesize", "running", M.synth.onStart),
+        note("synthesize", "done", M.synth.onSuccess),
+        { message: SYNTH, meta: { footer: true } },
       ]);
     });
 

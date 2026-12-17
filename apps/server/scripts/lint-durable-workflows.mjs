@@ -33,7 +33,7 @@
  * Same TS 7 compiler-API shape as `lint-floating-promises.mjs` (read its
  * header for why that surface is `typescript/unstable/*`).
  *
- *   node scripts/lint-durable-workflows.mjs <project-dir>...
+ *   node scripts/lint-durable-workflows.mjs <project-dir | tsconfig.json path>...
  */
 import { API } from "typescript/unstable/sync";
 import {
@@ -48,7 +48,7 @@ import {
   isTryStatement,
 } from "typescript/unstable/ast/is";
 import { existsSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 const KERNEL_TYPES = new Set(["WorkflowContext", "DurableSandboxSession"]);
 const KERNEL = new Set(["step", "effect", "agent", "bash", "approval", "notify", "sleep", "admit", "parallel", "sandboxSession"]);
@@ -78,11 +78,18 @@ const calleeText = (call) => call.expression.getText().replace(/\s+/g, "");
 const api = new API({ cwd: process.cwd() });
 let total = 0;
 
-for (const dir of projectDirs) {
+/** Files already linted through an earlier project (a tsconfig.*.json that pulls in src/ again). */
+const seen = new Set();
+
+for (const arg of projectDirs) {
+  // A project dir (its tsconfig.json) or a tsconfig file itself, e.g.
+  // tsconfig.workflows.json for the built-ins outside src/.
+  const isConfig = arg.endsWith(".json");
+  const dir = isConfig ? dirname(arg) : arg;
   const root = resolve(dir);
-  const configPath = join(root, "tsconfig.json");
+  const configPath = isConfig ? resolve(arg) : join(root, "tsconfig.json");
   if (!existsSync(configPath)) {
-    console.error(`no tsconfig.json under ${dir}`);
+    console.error(`no ${isConfig ? arg : "tsconfig.json"} under ${dir}`);
     process.exit(2);
   }
   const snapshot = api.updateSnapshot({ openProjects: [configPath] });
@@ -106,6 +113,8 @@ for (const dir of projectDirs) {
 
   for (const fileName of program.getSourceFileNames()) {
     if (fileName.endsWith(".d.ts") || fileName.includes("node_modules") || !fileName.startsWith(root)) continue;
+    if (seen.has(fileName)) continue;
+    seen.add(fileName);
     const sf = program.getSourceFile(fileName);
     if (!sf) continue;
     const lines = sf.text.split("\n");

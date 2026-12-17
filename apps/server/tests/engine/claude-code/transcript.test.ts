@@ -70,6 +70,19 @@ describe("ClaudeTranscriptTranslator", () => {
     expect(events.filter((e) => e.type === "message_end")).toHaveLength(0);
   });
 
+  it("does not treat limit wording without the usage_limit_reached flag as a usage limit", () => {
+    // The transcript is session-writable and the words turn up in ordinary text;
+    // only Claude Code's own flag may requeue the run.
+    const line = JSON.stringify({
+      type: "assistant",
+      isApiErrorMessage: true,
+      message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "5-hour limit reached ∙ resets 3pm" }] },
+    });
+    const t = new ClaudeTranscriptTranslator({ sessionId: SESSION, now: () => new Date("2026-11-04T12:00:00Z") });
+    expect(t.translate(line).filter((e) => e.type === "fatal_error")).toEqual([]);
+    expect(t.usageLimit).toBeNull();
+  });
+
   it("detects the session-limit wording and the structured usage_limit_reached flag", () => {
     // Claude Code's wording on 2026-11-25: "hit your session limit", with apiError set.
     const line = JSON.stringify({

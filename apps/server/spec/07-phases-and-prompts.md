@@ -105,7 +105,7 @@ dispatch helpers it calls (`src/engine/issue-dispatch.ts`,
 
 Models and variants are not template variables any more: each port's
 `configLayer` resolves its steps' models into options at dispatch through
-`modelFor` / `variantFor` (`src/workflows/durable/workflows/config-view.ts`),
+`modelFor` / `variantFor` (`src/workflows/durable/config-view.ts`),
 in the order `models.<template>` → `models.<phase>` → `models.default`.
 
 The third policy block, `review`, is deliberately **not** a var: a dotted
@@ -344,7 +344,8 @@ and reads what it needs.
 are **not** committed into the target repo. Instead the executor stages the
 server store's copy into the workspace before each phase and harvests changes
 back afterwards (`stageArtifactsIn`/`harvestArtifactsOut`,
-`src/engine/agent-executor.ts`). For **pre-cloned** workflows on a
+`src/engine/agent-executor.ts`). A `bash`/`script` phase gets no stage-in, so
+only the files it changed are saved (`harvestChangedArtifactsOut`). For **pre-cloned** workflows on a
 whole-workspace backend (docker/none/smol) the staged dir is the **workspace
 root** — a sibling of the checkout — and `{{issueDir}}` becomes
 `../.lastlight/<issueKey>`, so the docs live entirely outside the repo tree and
@@ -376,8 +377,10 @@ active, else posted once as a standalone message. `verify`/`qa-test` use this
 their text and gated browser passes write short progress lines into the
 checklist and keep their full reports in the workflow's own scope; a terminal
 `synthesize` turn — which still runs on the text report alone when the
-browser phase is skipped, but not after a failure — folds them into one
-verdict for the footer.
+browser phase is skipped or fails (#509), but not after the text phase
+fails — folds them into one verdict for the footer. A skipped browser step's
+checklist line says why (`{{skipReason}}`: the backend it needs, or the
+missing QA image), from `sandboxUnavailableReason` in `lib/sandbox.ts`.
 
 **Where output goes.** Every path that delivers a run's output (a fresh
 dispatch, a resume after a restart or an approval, the admission queue) asks one
@@ -487,7 +490,7 @@ filesystem + `read` tool path.
 | Skill name validation + path resolution | `packages/shared/src/workflow-loader.ts` (`resolveSkillPaths`), re-exported by `src/workflows/loader.ts` |
 | Per-step skill bundle staging | `src/engine/executors/shared.ts`, `src/engine/agent-executor.ts` |
 | Run vars assembly | `src/server.ts` (`dispatchWorkflow`), `src/engine/issue-dispatch.ts`, `src/engine/pr-dispatch.ts`, `src/workflows/run-setup.ts` |
-| Model/variant resolution per port | `src/workflows/durable/workflows/config-view.ts` (`modelFor`, `variantFor`) |
+| Model/variant resolution per port | `src/workflows/durable/config-view.ts` (`modelFor`, `variantFor`) |
 
 ## Rebuild notes
 

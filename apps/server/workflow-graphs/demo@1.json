@@ -4,9 +4,9 @@
     {
       "name": "demo",
       "version": "1",
-      "file": "src/workflows/durable/workflows/demo.ts",
+      "file": "workflows/demo.ts",
       "span": {
-        "file": "src/workflows/durable/workflows/demo.ts",
+        "file": "workflows/demo.ts",
         "line": 82,
         "column": 27,
         "endLine": 113,
@@ -19,7 +19,7 @@
             "type": "start",
             "label": "demo",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
+              "file": "workflows/demo.ts",
               "line": 112,
               "column": 8,
               "endLine": 112,
@@ -43,7 +43,7 @@
               "file": "src/workflows/durable/lib/sandbox.ts",
               "line": 27,
               "column": 10,
-              "endLine": 40,
+              "endLine": 33,
               "endColumn": 5
             },
             "subgraph": "s3"
@@ -97,7 +97,7 @@
             },
             "callee": "ctx.agent",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
+              "file": "workflows/demo.ts",
               "line": 66,
               "column": 5,
               "endLine": 73,
@@ -189,7 +189,7 @@
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
+              "file": "workflows/demo.ts",
               "line": 75,
               "column": 7,
               "endLine": 75,
@@ -202,7 +202,7 @@
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
+              "file": "workflows/demo.ts",
               "line": 76,
               "column": 7,
               "endLine": 76,
@@ -237,7 +237,7 @@
             "type": "return",
             "label": "return",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
+              "file": "workflows/demo.ts",
               "line": 112,
               "column": 17,
               "endLine": 112,
@@ -341,14 +341,14 @@
             "kind": "call",
             "label": "run()",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
+              "file": "workflows/demo.ts",
               "line": 112,
               "column": 17,
               "endLine": 112,
               "endColumn": 25
             },
             "definition": {
-              "file": "src/workflows/durable/workflows/demo.ts",
+              "file": "workflows/demo.ts",
               "line": 64,
               "column": 1,
               "endLine": 80,
@@ -361,7 +361,7 @@
             "label": "phaseIfAvailable()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
+              "file": "workflows/demo.ts",
               "line": 65,
               "column": 22,
               "endLine": 74,
@@ -371,7 +371,7 @@
               "file": "src/workflows/durable/lib/phase.ts",
               "line": 68,
               "column": 1,
-              "endLine": 78,
+              "endLine": 82,
               "endColumn": 2
             }
           },
@@ -391,7 +391,7 @@
               "file": "src/workflows/durable/lib/sandbox.ts",
               "line": 26,
               "column": 1,
-              "endLine": 41,
+              "endLine": 34,
               "endColumn": 2
             }
           },
@@ -482,10 +482,10 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/phase.ts",
-              "line": 76,
+              "line": 80,
               "column": 9,
-              "endLine": 76,
-              "endColumn": 49
+              "endLine": 80,
+              "endColumn": 65
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -501,7 +501,7 @@
             "label": "postFinal()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/demo.ts",
+              "file": "workflows/demo.ts",
               "line": 78,
               "column": 9,
               "endLine": 78,

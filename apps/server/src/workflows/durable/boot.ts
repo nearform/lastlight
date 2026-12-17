@@ -47,6 +47,7 @@ import { createWorkflowServices } from "./services.js";
 import { jiraEffects } from "./lib/jira.js";
 import { reapSucceededRunWorkspace } from "./reap.js";
 import { artifactStore } from "../../sandbox/artifact-store.js";
+import { closedTargetGuard, guardTarget } from "./target-guard.js";
 
 /** What the GitHub / Slack / dashboard approval responders call for a durable run. */
 export interface DurableResponder {
@@ -178,10 +179,19 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
         },
         run,
       );
-      return {
+      // A PR-scoped run stops before a turn once its PR has closed (target-guard.ts).
+      const guard = closedTargetGuard(
+        { db, github: deps.transport.github, post: (r, m) => bridge.post(r, m), log },
+        def.policy?.prScoped === true,
+      );
+      // A Jira run's ports post on the ticket through these (`lib/jira.ts`):
+      // added before the guard wraps the effects, so they are guarded too.
+      const withJira = {
         ...services,
-        // A Jira run's ports post on the ticket through these (`lib/jira.ts`).
         effects: { ...services.effects, ...jiraEffects({ client: deps.transport.jiraClient, db }) },
+      };
+      return {
+        ...guardTarget(withJira, guard, run),
         ...bridge.services(),
         notify,
         host,

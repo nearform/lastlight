@@ -28,7 +28,7 @@ import {
 } from "fs";
 import { targetKey, type RunTarget } from "../workflows/run-target.js";
 import { readdir, stat } from "fs/promises";
-import { join, resolve, sep } from "path";
+import { dirname, join, relative, resolve, sep } from "path";
 
 /** Identity of one run's doc set within the store. */
 export interface BuildAssetRef {
@@ -266,6 +266,23 @@ export class BuildAssetStore {
     this.invalidate(ref.owner, ref.repo);
   }
 
+  /**
+   * Add the files that changed in `localDir` since `before` (a
+   * {@link snapshotFiles} of it) to the stored set. For a phase that had nothing
+   * staged in: its `localDir` may lack stored docs or hold older copies, so
+   * {@link harvestFrom} would delete or revert them.
+   */
+  harvestChangedFrom(ref: BuildAssetRef, localDir: string, before: Map<string, number>): void {
+    const changed = [...snapshotFiles(localDir)].filter(([file, ctime]) => before.get(file) !== ctime);
+    if (changed.length === 0) return;
+    const dest = this.dirFor(ref);
+    for (const [file] of changed) {
+      mkdirSync(dirname(join(dest, file)), { recursive: true });
+      cpSync(join(localDir, file), join(dest, file));
+    }
+    this.invalidate(ref.owner, ref.repo);
+  }
+
   // ── Admin listing (async, cached) ──────────────────────────────────────────
   // The dashboard's Artifacts tab drives these. Unlike the sync hot-path
   // methods above they walk the tree with `fs/promises` (so a large store never
@@ -419,4 +436,19 @@ export class BuildAssetStore {
     this.keyListCache.set(cacheKey, { at: now, rows });
     return rows;
   }
+}
+
+/**
+ * Change time of every file under `dir`, keyed by relative path. The change time
+ * and not the modification time, which `mv` and `cp -p` carry over.
+ */
+export function snapshotFiles(dir: string): Map<string, number> {
+  const files = new Map<string, number>();
+  if (!existsSync(dir)) return files;
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    files.set(relative(dir, path), statSync(path).ctimeMs);
+  }
+  return files;
 }

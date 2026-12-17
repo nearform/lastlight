@@ -9,8 +9,8 @@
  */
 
 import { mergeOptionLayers, type WorkflowDefinition } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./durable/workflows/config-view.js";
-import { portConfigLayer, type OverlayPort } from "./durable/workflows/index.js";
+import type { DurableConfigView } from "./durable/config-view.js";
+import { portConfigLayer, type OverlayPort } from "./durable/registry.js";
 import { getRuntimeConfig } from "../config/config.js";
 
 /**

@@ -5,7 +5,7 @@
  * checklist comment on the issue, edited in place to show the skip note.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { definition as demo, MESSAGES } from "#src/workflows/durable/workflows/demo.js";
+import { definition as demo, MESSAGES } from "#workflows/demo.js";
 import { startHarness, type Harness } from "./harness.js";
 import { twins } from "./twins.js";
 
@@ -35,7 +35,8 @@ for (const twin of twins("demo", demo)) {
       const comments = h.github.commentsOn(ISSUE.number);
       expect(comments).toHaveLength(1);
       expect(comments[0]).toContain("demo for #14");
-      expect(comments[0]).toContain(MESSAGES.onSkippedDone!);
+      // The skip line names the reason (#509).
+      expect(comments[0]).toContain(MESSAGES.onSkippedDone!.replace("{{skipReason}}", "needs the docker sandbox; this host runs none"));
       const posts = h.github.calls.filter((c) => c.method === "POST" && c.path.endsWith(`/issues/${ISSUE.number}/comments`));
       const edits = h.github.calls.filter((c) => c.method === "PATCH" && /\/issues\/comments\/\d+$/.test(c.path));
       expect(posts).toHaveLength(1);

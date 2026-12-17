@@ -9,7 +9,7 @@ import {
   type SkillsStatus,
 } from "../github/profiles.js";
 import { AgenticShim, truncateForLog, safeStringify } from "../event-shim.js";
-import { BuildAssetStore, type BuildAssetRef } from "../../state/build-assets.js";
+import { BuildAssetStore, snapshotFiles, type BuildAssetRef } from "../../state/build-assets.js";
 import { PR_NOTES_FILE_NAME, VERIFY_SCRIPT_NAME } from "../fix-scratch.js";
 import { logger } from "../../logging/logger.js";
 
@@ -257,6 +257,30 @@ export function harvestArtifactsOut(art: ServerArtifacts | undefined): void {
   if (!art) return;
   try {
     art.store.harvestFrom(art.ref, art.dir);
+  } catch (err: unknown) {
+    log.warn("Could not harvest build assets", { err });
+  }
+}
+
+/** Record the docs' change times for {@link harvestChangedArtifactsOut} (server mode). */
+export function snapshotArtifacts(art: ServerArtifacts | undefined): Map<string, number> | undefined {
+  if (!art) return undefined;
+  try {
+    return snapshotFiles(art.dir);
+  } catch (err: unknown) {
+    log.warn("Could not read build assets; this phase's changes won't be saved", { err });
+    return undefined;
+  }
+}
+
+/** Persist only the docs that changed since `before` to the store (server mode). */
+export function harvestChangedArtifactsOut(
+  art: ServerArtifacts | undefined,
+  before: Map<string, number> | undefined,
+): void {
+  if (!art || !before) return;
+  try {
+    art.store.harvestChangedFrom(art.ref, art.dir, before);
   } catch (err: unknown) {
     log.warn("Could not harvest build assets", { err });
   }

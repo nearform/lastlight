@@ -16,7 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { definition } from "#src/workflows/durable/workflows/dependabot-pr-merge.js";
+import { definition } from "#workflows/dependabot-pr-merge.js";
 import { startHarness, type Harness } from "./harness.js";
 import { twins } from "./twins.js";
 

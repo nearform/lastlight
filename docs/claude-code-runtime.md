@@ -1,5 +1,20 @@
 # The Claude Code runtime
 
+> **Local only.** This runtime is for a single operator, on their own machine,
+> working on their own repos. Do not use it on a shared or multi-user
+> deployment, and do not point it at repos where people you don't trust can
+> open issues or PRs.
+>
+> Run by hand, you read what goes into Claude Code and approve risky actions.
+> Here, Last Light feeds it issues and PRs written by other people, with
+> permissions bypassed and nobody watching, in a session that holds your
+> subscription token. An issue or PR author can ask the session to send the
+> token out: post it somewhere with their own credentials, or write it
+> encoded into a plan. The output scan below catches accidents, not that.
+> Last Light logs a warning once: at boot when a role in `models:` uses
+> `claude-code/`, else on the first `claude-code/` turn (a phase can name the
+> model itself).
+
 Last Light can run a phase in the real, interactive Claude Code CLI instead of
 its own agentic-pi agent. The CLI signs in with your own Claude subscription.
 You pick it per model role, and nothing turns it on by default: a deployment
@@ -66,19 +81,23 @@ A phase whose rendered prompt still calls a GitHub tool fails fast with
 tools`. That covers `executor`, `pr`, `fix`, `guardrails`, and the phases that
 comment on issues. It is better to fail at the start than to fail halfway.
 
+A fan-out phase's branches cannot use it either: they share one sandbox, where
+Claude Code sessions would collide, so such a branch fails fast with
+`claude-code is not supported inside a fan-out phase`.
+
 **Handoff notes, both `buildAssets` modes:**
 
 - `buildAssets.location: repo` (the default): the prompt tells Claude not to
   commit `.lastlight/`. After the phase, Last Light publishes the phase's
-  notes to the run's branch itself, as one signed commit through GitHub's
-  API. It publishes only the run's own notes dir (`.lastlight/<issue>/`). It
+  notes to the run's own branch itself (the `lastlight/…` branch the run
+  made, never a PR head it did not make, nor the repo's default branch), as one signed commit through GitHub's API. It publishes only the run's own notes dir (`.lastlight/<issue>/`). It
   reads only regular, singly-linked files (at most 50, each at most 1 MiB),
   follows no link, and runs no `git` in the tree the session wrote. If any
   file there is one it will not read (a link, a FIFO, too large), the phase
   fails with `error_publish` and nothing is published. Before the run's next agentic-pi phase starts, that phase's own
   sandbox moves its checkout onto the new commit (a fast-forward on the
-  checked-out branch, files untouched), so its later `github_publish` is not
-  refused.
+  checked-out branch, files untouched), and on to the branch's tip if it has
+  moved on since, so its later `github_publish` is not refused.
 - `buildAssets.location: server`: nothing changes. The notes are harvested
   from the workspace, as for any phase.
 
@@ -125,6 +144,14 @@ When the phase runs again, Last Light resumes the stopped Claude session from
 its kept transcript (`claude --resume`) with the message `continue`. This
 happens once: any other retry of the phase starts a fresh session.
 
+Only Claude Code's own `usage_limit_reached` flag counts as a usage limit, not
+wording that merely mentions a limit. The durable engine caps the waits: one
+agent step parks for a usage limit at most 10 times (`MAX_USAGE_LIMIT_RESUMES`
+in the workflow engine), and after that the limit is the step's result and the
+phase fails. The cap matters because the signal comes from a transcript the
+session itself can write: without it, a faked limit could park a run at every
+reset.
+
 ## Why the token lives in the sandbox
 
 Last Light already keeps model API keys out of sandboxes, behind its model
@@ -154,19 +181,35 @@ contained instead:
   redacts the files from inside the sandbox, and publishes nothing. The token
   is also scrubbed from the dashboard log and the kept transcript.
 
-The scan is a backstop, not a guarantee: a model could encode the token in a
-way no scan recognises. The controls that matter are the first two: the phase
-has nothing else to steal, and no way out except the Anthropic API.
+A file or directory the harness cannot read, or one that vanishes during the
+walk, also fails closed: the scan
+reports it as not checked, never as clean.
 
-## Terms: why the interactive CLI
+The scan catches accidents, such as a session that echoes its environment into a
+note. It does not stop a determined attacker: hex, line-wrapped base64, a token
+split over two lines and similar encodings all get past it. The controls that
+matter are the first two (the phase has nothing else to steal, and no way out
+except the Anthropic API), and above all the local-only rule at the top of this
+page: don't let people you don't trust write the session's input.
 
-Anthropic's terms explicitly allow an end user to sign in to the unmodified
-Claude Code binary with their own subscription, including where a platform
-hosts Claude Code. Last Light runs exactly that: the stock CLI, interactively,
-signed in with the operator's own token.
+## Terms
 
-It deliberately does **not** use `claude -p` or the Agent SDK. Anthropic's
-documentation treats `-p` as the Agent SDK, and says products built on it
-should authenticate with API keys. For the same reason this runtime is not a
-subscription login inside agentic-pi: that would make Last Light's own agent
-a third-party harness for the token.
+This section is our reading of Anthropic's terms, not legal advice and not a
+guarantee. Check [Anthropic's Claude Code legal and compliance
+page](https://code.claude.com/docs/en/legal-and-compliance) for your own use.
+
+As we read them, the terms allow an end user to sign in to the unmodified
+Claude Code binary with their own subscription. Last Light runs exactly that:
+the stock CLI, signed in with the operator's own token. A server where other
+people's repos or messages spend one subscription is what the sharing and
+intermediation clauses describe, which is one more reason this runtime is
+local only. Preinstalling Claude Code in hosted sandboxes or agent
+infrastructure needs the Commercial Terms, which is why the published images
+leave it out.
+
+The runtime drives the interactive CLI rather than `claude -p` or the Agent
+SDK. That is a design choice, not a terms requirement: [signed in with a
+plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan),
+`-p` and the Agent SDK also draw on the subscription. It is also why this
+runtime is not a subscription login inside agentic-pi: that would make Last
+Light's own agent a third-party harness for the token.

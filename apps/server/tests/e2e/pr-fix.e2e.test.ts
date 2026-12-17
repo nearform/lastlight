@@ -23,8 +23,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { definition as prFixDefinition } from "#src/workflows/durable/workflows/pr-fix.js";
-import { definition as ciFixDefinition } from "#src/workflows/durable/workflows/dependabot-ci-fix.js";
+import { definition as prFixDefinition } from "#workflows/pr-fix.js";
+import { definition as ciFixDefinition } from "#workflows/dependabot-ci-fix.js";
 import { readHarvestedMarkers } from "#src/engine/fix-harvest.js";
 import { startHarness, type Harness } from "./harness.js";
 import { twins } from "./twins.js";

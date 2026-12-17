@@ -13,7 +13,10 @@
     "test": "turbo run test --concurrency=2",
     "check": "turbo run lint typecheck build && turbo run test --concurrency=2",
     "dev": "pnpm --filter lastlight-core dev",
-    "cli": "pnpm --filter lastlight cli"
+    "cli": "pnpm --filter lastlight cli",
+    "compose": "docker compose -f apps/server/docker-compose.yml --project-directory .",
+    "sandbox:build": "pnpm compose --profile build-only build sandbox-base && pnpm compose --profile build-only build sandbox",
+    "sandbox:build-qa": "pnpm compose --profile build-only build sandbox-base && pnpm compose --profile build-only build sandbox-qa"
   },
   "devDependencies": {
     "turbo": "^2.11.13"

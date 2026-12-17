@@ -1460,7 +1460,7 @@ unchanged.
 | `routeEvent`, `RoutingResult`, `MAINTAINER_ROLES`, `BOT_MENTION` regex | `src/engine/router.ts` |
 | Build-intent classifier (compose + parse) | `src/engine/screen/classifier.ts` |
 | Composable base prompt + adds-info prompt | `workflows/prompts/classifier.md`, `workflows/prompts/classify-adds-info.md` |
-| Per-workflow category source | the `classification` field of each workflow definition (`src/workflows/durable/workflows/*.ts`) |
+| Per-workflow category source | the `classification` field of each workflow definition (`apps/server/workflows/*.ts`) |
 | Intent → workflow fallback | `workflowByIntent()` in `src/workflows/catalog.ts` |
 | PR snapshot | `src/engine/pr-state.ts` |
 | The PR-scoped set (the run lock's span), from each definition's `policy.prScoped` | `src/workflows/pr-scope.ts` |

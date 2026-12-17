@@ -55,6 +55,8 @@ import {
   CLAUDE_CODE_NOT_INSTALLED,
   claudeCodeModelId,
   isClaudeCodeModel,
+  CLAUDE_CODE_NOT_SHARED,
+  warnClaudeCodeLocalOnly,
 } from "../claude-code/model-ref.js";
 import { runClaudeCodeSession, type ClaudeCodeExecPort, type ClaudeCodeOutcome } from "../claude-code/session.js";
 import { findTokenLeak, redactInSandbox, scanTreeForToken, scrubToken } from "../claude-code/leak-scan.js";
@@ -69,9 +71,11 @@ import {
   emptyResult,
   finalizeFromRunResult,
   harvestArtifactsOut,
+  harvestChangedArtifactsOut,
   resolveSessionsDir,
   serverArtifacts,
   skillBundleKey,
+  snapshotArtifacts,
   stageArtifactsIn,
 } from "./shared.js";
 
@@ -376,6 +380,12 @@ export interface AgentTurnOpts {
    * provision it shares with five siblings belongs to none of them.
    */
   startTime?: number;
+  /**
+   * The turn runs in a sandbox session shared with other turns (a fan-out).
+   * A `claude-code` turn is refused there: every Claude session in one sandbox
+   * would share the fixed tmux session, the done marker and the cleanup kill.
+   */
+  shared?: boolean;
 }
 
 /**
@@ -409,7 +419,11 @@ export async function runAgentIn(
   const profile = access ? AGENTIC_PROFILE_FOR[access.profile] : undefined;
   const sessionsDir = resolveSessionsDir(config);
   const claudeCode = isClaudeCodeModel(model);
+  if (claudeCode && opts.shared) {
+    return { success: false, output: "", turns: 0, durationMs: 0, stopReason: "error_fatal", error: CLAUDE_CODE_NOT_SHARED };
+  }
   if (claudeCode) {
+    warnClaudeCodeLocalOnly((m) => log.warn(m));
     const refusal = claudeCodeRefusal(sandbox, prompt, config.telemetry?.phaseName);
     if (refusal) return { success: false, output: "", turns: 0, durationMs: 0, stopReason: "error_fatal", error: refusal };
   }
@@ -746,8 +760,11 @@ function claudePendingSyncPath(ctx: SandboxRunContext): string {
  * tip. Before the next agentic-pi phase starts, move the pointer forward,
  * inside THAT phase's sandbox (which holds the GitHub credential anyway; the
  * Claude sandbox never does, and the host never runs git in a sandbox-written
- * tree). Only a fast-forward on the checked-out branch: `reset --mixed`
- * leaves every file as it is. Best effort, once: a failed sync leaves the
+ * tree). First onto the notes commit with `reset --mixed`, which leaves every
+ * file as it is (the tree already holds those notes). Then, if the branch has
+ * moved on since (another push after the notes), a `merge --ff-only` onto the
+ * fetched tip, which updates the files those commits changed and refuses
+ * rather than overwrite anything. Best effort, once: a failed sync leaves the
  * phase to recover with the steps `github_publish`'s refusal spells out.
  */
 async function syncOntoClaudeNotes(sandbox: Sandbox, prov: ProvisionResult, ctx: SandboxRunContext): Promise<void> {
@@ -776,7 +793,9 @@ async function syncOntoClaudeNotes(sandbox: Sandbox, prov: ProvisionResult, ctx:
   const git = "git -c core.hooksPath=/dev/null -c core.fsmonitor=false";
   const command =
     `[ "$(${git} rev-parse --abbrev-ref HEAD)" = '${branch}' ] || exit 3; ` +
-    `${git} fetch origin '${branch}' && ${git} merge-base --is-ancestor HEAD ${oid} && ${git} reset --mixed ${oid} >/dev/null`;
+    `${git} fetch origin '${branch}' && ${git} merge-base --is-ancestor HEAD ${oid} && ${git} reset --mixed ${oid} >/dev/null && ` +
+    `{ [ "$(${git} rev-parse FETCH_HEAD)" = '${oid}' ] || ` +
+    `{ ${git} merge-base --is-ancestor ${oid} FETCH_HEAD && ${git} merge --ff-only --quiet FETCH_HEAD; }; }`;
   try {
     const r = await sandbox.runCommand(ctx.taskId, command, {
       cwd: prov.agentCwd,
@@ -877,7 +896,7 @@ function assistantText(e: SandboxEvent): string {
 /**
  * Check what this phase would hand on for the token: its final answer, and
  * every file in the workspace. Files that hold it are redacted from inside the
- * sandbox. A walk the file cap cut short fails closed. Returns the phase's
+ * sandbox. A walk the file cap cut short, or that met an unreadable entry, fails closed. Returns the phase's
  * error message, or null when clean.
  */
 async function claudeCodeLeaks(
@@ -900,7 +919,7 @@ async function claudeCodeLeaks(
     return `The Claude Code phase's output contained the Claude token (in ${where}); it was redacted and nothing was published`;
   }
   if (incomplete) {
-    return "The Claude Code phase's workspace is too large to check for the Claude token; nothing was published";
+    return "The Claude Code phase's workspace could not be fully checked for the Claude token (too large, or a file or directory the harness could not read); nothing was published";
   }
   return null;
 }
@@ -919,9 +938,21 @@ async function publishClaudeNotesFor(
   const access = ctx.access;
   const branch = access?.prePopulateBranch;
   const notesDir = ctx.config.notesDir;
-  if (!access || !branch || !ctx.hostGitToken) {
-    // Same verdicts as the publish path: a refused note is a lost handoff and
-    // fails the phase, even when it is the only one.
+  // Only the run's own branch (the one stored on its row at creation), and only
+  // a branch Last Light made itself (`lastlight/…`). A PR run's stored branch is
+  // the PR's head, which can be anyone's branch: notes never go there. A fork
+  // PR (its head fetched by `headFetchRef`) is refused outright, whatever its
+  // branch is called: a fork can name its branch `lastlight/…` too. A same-repo
+  // branch of that name needs push access to the repo already.
+  const noTarget = !access || !branch || !ctx.hostGitToken
+    ? "this run has no branch or GitHub token to publish them with"
+    : access.headFetchRef || !access.runBranch || access.runBranch !== branch || !branch.startsWith("lastlight/")
+      ? `${branch} is not a branch this run made`
+      : null;
+  if (noTarget) {
+    // Nothing to publish is not an error: a phase on a PR (a fork's included)
+    // that wrote no notes carries on. A refused note is a lost handoff and
+    // fails the phase, and so do notes with nowhere to go.
     const { files, refused } = await readNotesDir(prov.hostAgentCwd, { dir: notesDir });
     if (refused.length > 0) {
       const err = new NotesRefusedError(refused.map((r) => `${r.path} (${r.reason})`));
@@ -929,23 +960,16 @@ async function publishClaudeNotesFor(
     }
     return files.length === 0
       ? null
-      : {
-          stopReason: "error_publish",
-          error: "The Claude Code phase wrote notes but this run has no branch or GitHub token to publish them with",
-        };
+      : { stopReason: "error_publish", error: `The Claude Code phase wrote notes but ${noTarget}` };
   }
+  if (!access || !branch || !ctx.hostGitToken) return null; // narrowed by noTarget above
   const token = ctx.hostGitToken;
   const client = new GitHubClient({ getToken: async () => token, expiresAt: null, canRefresh: false });
   try {
     const out = await publishClaudeNotes({
       gh: {
         getBranchTip: (o, r, b) => client.getBranchTip(o, r, b),
-        getDefaultBranchTip: async (o, r) => {
-          const repo = await client.getRepository(o, r);
-          const tip = await client.getBranchTip(o, r, repo.default_branch);
-          if (!tip) throw new Error(`default branch ${repo.default_branch} of ${o}/${r} has no tip`);
-          return tip;
-        },
+        getDefaultBranch: async (o, r) => (await client.getRepository(o, r)).default_branch,
         createBranchAt: (o, r, b, sha) => client.createBranchAt(o, r, b, sha),
         publishSignedCommit: (c) => client.publishSignedCommit({ ...c, additions: c.additions.map((a) => ({ ...a, status: "M" as const })) }),
       },
@@ -1076,6 +1100,28 @@ async function withWorkspaceArtifacts<T>(
     return await fn();
   } finally {
     harvestArtifactsOut(artifacts);
+  }
+}
+
+/**
+ * Persist the server-mode build assets a command phase writes, so the next agent
+ * phase's stage-in doesn't replace them with older stored copies. Nothing is
+ * staged in here: that could overwrite what an earlier command phase wrote.
+ */
+async function withCommandArtifacts<T>(
+  prov: ProvisionResult,
+  ctx: SandboxRunContext,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const artifacts = serverArtifacts(
+    ctx.config,
+    hostRepoDirFor(prov, ctx.prePopulate, ctx.config.buildAssetsRelocated === true),
+  );
+  const before = snapshotArtifacts(artifacts);
+  try {
+    return await fn();
+  } finally {
+    harvestChangedArtifactsOut(artifacts, before);
   }
 }
 
@@ -1279,7 +1325,10 @@ export async function runSandboxedCommand(
   const startTime = Date.now();
   try {
     return await withSandbox(ctx, async (sandbox, prov) =>
-      withSandboxUsage(sandbox, await runCommandIn(sandbox, prov, spec, ctx, cmdOpts)),
+      withSandboxUsage(
+        sandbox,
+        await withCommandArtifacts(prov, ctx, () => runCommandIn(sandbox, prov, spec, ctx, cmdOpts)),
+      ),
     );
   } catch (err: unknown) {
     // A k8s ResourceQuota rejection on a bash/script phase is backpressure too:
@@ -1476,7 +1525,7 @@ export async function withSandboxSession<T>(
               signal: opts?.signal ?? ctx.signal,
               agentTimeoutSeconds: opts?.timeoutSeconds ?? ctx.agentTimeoutSeconds,
             },
-            { span: opts?.span },
+            { span: opts?.span, shared: true },
           ),
         runCommand: (spec, config, opts) =>
           runCommandIn(

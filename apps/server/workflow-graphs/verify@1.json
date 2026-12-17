@@ -4,9 +4,9 @@
     {
       "name": "verify",
       "version": "1",
-      "file": "src/workflows/durable/workflows/verify.ts",
+      "file": "workflows/verify.ts",
       "span": {
-        "file": "src/workflows/durable/workflows/verify.ts",
+        "file": "workflows/verify.ts",
         "line": 122,
         "column": 27,
         "endLine": 167,
@@ -19,7 +19,7 @@
             "type": "start",
             "label": "verify",
             "span": {
-              "file": "src/workflows/durable/workflows/verify.ts",
+              "file": "workflows/verify.ts",
               "line": 166,
               "column": 8,
               "endLine": 166,
@@ -63,9 +63,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 55,
+              "line": 56,
               "column": 74,
-              "endLine": 55,
+              "endLine": 56,
               "endColumn": 115
             },
             "subgraph": "s3"
@@ -133,9 +133,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 56,
+              "line": 57,
               "column": 7,
-              "endLine": 56,
+              "endLine": 57,
               "endColumn": 20
             },
             "subgraph": "s2"
@@ -201,7 +201,7 @@
               "file": "src/workflows/durable/lib/sandbox.ts",
               "line": 27,
               "column": 10,
-              "endLine": 40,
+              "endLine": 33,
               "endColumn": 5
             },
             "subgraph": "s10"
@@ -256,9 +256,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 66,
+              "line": 67,
               "column": 5,
-              "endLine": 66,
+              "endLine": 67,
               "endColumn": 79
             },
             "subgraph": "s11"
@@ -344,41 +344,6 @@
           },
           {
             "id": "n18",
-            "type": "branch",
-            "label": "if",
-            "span": {
-              "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 68,
-              "column": 7,
-              "endLine": 68,
-              "endColumn": 34
-            },
-            "subgraph": "s2"
-          },
-          {
-            "id": "n19",
-            "type": "step",
-            "kind": "notify",
-            "label": "notify:synthesize:skipped",
-            "name": {
-              "type": "literal",
-              "text": "notify:synthesize:skipped",
-              "patterns": [
-                "notify:synthesize:skipped"
-              ]
-            },
-            "callee": "ctx.notify",
-            "span": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 60,
-              "column": 10,
-              "endLine": 60,
-              "endColumn": 124
-            },
-            "subgraph": "s16"
-          },
-          {
-            "id": "n20",
             "type": "step",
             "kind": "notify",
             "label": "notify:synthesize:start",
@@ -397,10 +362,10 @@
               "endLine": 60,
               "endColumn": 124
             },
-            "subgraph": "s18"
+            "subgraph": "s17"
           },
           {
-            "id": "n21",
+            "id": "n19",
             "type": "step",
             "kind": "agent",
             "label": "synthesize",
@@ -414,15 +379,15 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 75,
+              "line": 72,
               "column": 77,
-              "endLine": 75,
+              "endLine": 72,
               "endColumn": 144
             },
-            "subgraph": "s17"
+            "subgraph": "s16"
           },
           {
-            "id": "n22",
+            "id": "n20",
             "type": "branch",
             "label": "if",
             "span": {
@@ -432,10 +397,10 @@
               "endLine": 57,
               "endColumn": 53
             },
-            "subgraph": "s17"
+            "subgraph": "s16"
           },
           {
-            "id": "n23",
+            "id": "n21",
             "type": "step",
             "kind": "notify",
             "label": "notify:synthesize:failure",
@@ -454,10 +419,10 @@
               "endLine": 60,
               "endColumn": 124
             },
-            "subgraph": "s19"
+            "subgraph": "s18"
           },
           {
-            "id": "n24",
+            "id": "n22",
             "type": "step",
             "kind": "notify",
             "label": "notify:synthesize:success",
@@ -476,23 +441,23 @@
               "endLine": 60,
               "endColumn": 124
             },
-            "subgraph": "s20"
+            "subgraph": "s19"
           },
           {
-            "id": "n25",
+            "id": "n23",
             "type": "branch",
             "label": "if",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 76,
+              "line": 73,
               "column": 7,
-              "endLine": 76,
+              "endLine": 73,
               "endColumn": 21
             },
             "subgraph": "s2"
           },
           {
-            "id": "n26",
+            "id": "n24",
             "type": "step",
             "kind": "notify",
             "label": "notify:final",
@@ -511,14 +476,14 @@
               "endLine": 69,
               "endColumn": 70
             },
-            "subgraph": "s21"
+            "subgraph": "s20"
           },
           {
-            "id": "n27",
+            "id": "n25",
             "type": "return",
             "label": "return",
             "span": {
-              "file": "src/workflows/durable/workflows/verify.ts",
+              "file": "workflows/verify.ts",
               "line": 166,
               "column": 17,
               "endLine": 166,
@@ -638,72 +603,55 @@
           {
             "from": "n18",
             "to": "n19",
-            "kind": "branch",
-            "label": "browser && !browser.success"
+            "kind": "next"
           },
           {
-            "from": "n18",
+            "from": "n19",
             "to": "n20",
-            "kind": "branch",
-            "label": "!(browser && !browser.success)"
+            "kind": "next"
           },
           {
             "from": "n20",
             "to": "n21",
-            "kind": "next"
+            "kind": "branch",
+            "label": "!result.success || opts.ok?.(result) === false"
+          },
+          {
+            "from": "n20",
+            "to": "n22",
+            "kind": "branch",
+            "label": "!(!result.success || opts.ok?.(result) === false)"
           },
           {
             "from": "n21",
-            "to": "n22",
+            "to": "n23",
             "kind": "next"
           },
           {
             "from": "n22",
             "to": "n23",
-            "kind": "branch",
-            "label": "!result.success || opts.ok?.(result) === false"
-          },
-          {
-            "from": "n22",
-            "to": "n24",
-            "kind": "branch",
-            "label": "!(!result.success || opts.ok?.(result) === false)"
+            "kind": "next"
           },
           {
             "from": "n23",
-            "to": "n25",
-            "kind": "next"
-          },
-          {
-            "from": "n24",
-            "to": "n25",
-            "kind": "next"
-          },
-          {
-            "from": "n25",
-            "to": "n26",
+            "to": "n24",
             "kind": "branch",
             "label": "synth.success"
           },
           {
             "from": "n9",
-            "to": "n27",
+            "to": "n25",
             "kind": "next"
           },
           {
-            "from": "n19",
-            "to": "n27",
-            "kind": "next"
-          },
-          {
-            "from": "n25",
-            "to": "n27",
+            "from": "n23",
+            "to": "n25",
             "kind": "branch",
             "label": "!synth.success"
           },
           {
-            "from": "n26",
-            "to": "n27",
+            "from": "n24",
+            "to": "n25",
             "kind": "next"
           }
         ],
@@ -713,14 +661,14 @@
             "kind": "call",
             "label": "run()",
             "span": {
-              "file": "src/workflows/durable/workflows/verify.ts",
+              "file": "workflows/verify.ts",
               "line": 166,
               "column": 17,
               "endLine": 166,
               "endColumn": 25
             },
             "definition": {
-              "file": "src/workflows/durable/workflows/verify.ts",
+              "file": "workflows/verify.ts",
               "line": 96,
               "column": 1,
               "endLine": 120,
@@ -733,7 +681,7 @@
             "label": "textBrowserSynth()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/verify.ts",
+              "file": "workflows/verify.ts",
               "line": 97,
               "column": 10,
               "endLine": 119,
@@ -741,9 +689,9 @@
             },
             "definition": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 46,
+              "line": 47,
               "column": 1,
-              "endLine": 80,
+              "endLine": 77,
               "endColumn": 2
             }
           },
@@ -754,9 +702,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 55,
+              "line": 56,
               "column": 22,
-              "endLine": 55,
+              "endLine": 56,
               "endColumn": 116
             },
             "definition": {
@@ -834,9 +782,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 58,
+              "line": 59,
               "column": 11,
-              "endLine": 58,
+              "endLine": 59,
               "endColumn": 54
             },
             "definition": {
@@ -854,9 +802,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 59,
+              "line": 60,
               "column": 11,
-              "endLine": 59,
+              "endLine": 60,
               "endColumn": 52
             },
             "definition": {
@@ -874,16 +822,16 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 65,
+              "line": 66,
               "column": 25,
-              "endLine": 67,
+              "endLine": 68,
               "endColumn": 4
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase.ts",
               "line": 68,
               "column": 1,
-              "endLine": 78,
+              "endLine": 82,
               "endColumn": 2
             }
           },
@@ -903,7 +851,7 @@
               "file": "src/workflows/durable/lib/sandbox.ts",
               "line": 26,
               "column": 1,
-              "endLine": 41,
+              "endLine": 34,
               "endColumn": 2
             }
           },
@@ -994,10 +942,10 @@
             "parent": "s9",
             "span": {
               "file": "src/workflows/durable/lib/phase.ts",
-              "line": 76,
+              "line": 80,
               "column": 9,
-              "endLine": 76,
-              "endColumn": 49
+              "endLine": 80,
+              "endColumn": 65
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",
@@ -1010,33 +958,13 @@
           {
             "id": "s16",
             "kind": "call",
-            "label": "phaseNote()",
-            "parent": "s2",
-            "span": {
-              "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 69,
-              "column": 11,
-              "endLine": 69,
-              "endColumn": 52
-            },
-            "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 50,
-              "column": 1,
-              "endLine": 61,
-              "endColumn": 2
-            }
-          },
-          {
-            "id": "s17",
-            "kind": "call",
             "label": "phase()",
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 75,
+              "line": 72,
               "column": 23,
-              "endLine": 75,
+              "endLine": 72,
               "endColumn": 145
             },
             "definition": {
@@ -1048,10 +976,10 @@
             }
           },
           {
-            "id": "s18",
+            "id": "s17",
             "kind": "call",
             "label": "phaseNote()",
-            "parent": "s17",
+            "parent": "s16",
             "span": {
               "file": "src/workflows/durable/lib/phase.ts",
               "line": 55,
@@ -1068,10 +996,10 @@
             }
           },
           {
-            "id": "s19",
+            "id": "s18",
             "kind": "call",
             "label": "phaseNote()",
-            "parent": "s17",
+            "parent": "s16",
             "span": {
               "file": "src/workflows/durable/lib/phase.ts",
               "line": 57,
@@ -1088,10 +1016,10 @@
             }
           },
           {
-            "id": "s20",
+            "id": "s19",
             "kind": "call",
             "label": "phaseNote()",
-            "parent": "s17",
+            "parent": "s16",
             "span": {
               "file": "src/workflows/durable/lib/phase.ts",
               "line": 58,
@@ -1108,15 +1036,15 @@
             }
           },
           {
-            "id": "s21",
+            "id": "s20",
             "kind": "call",
             "label": "postFinal()",
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 78,
+              "line": 75,
               "column": 9,
-              "endLine": 78,
+              "endLine": 75,
               "endColumn": 53
             },
             "definition": {
@@ -1130,9 +1058,9 @@
         ]
       },
       "stats": {
-        "nodes": 27,
-        "edges": 33,
-        "steps": 18,
+        "nodes": 25,
+        "edges": 30,
+        "steps": 17,
         "opaque": 0,
         "opaqueNames": 0
       }

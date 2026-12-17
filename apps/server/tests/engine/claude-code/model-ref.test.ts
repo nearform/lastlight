@@ -1,10 +1,12 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   CLAUDE_CODE_PREFIX,
   claudeCodeConfigured,
   claudeCodeModelId,
   isClaudeCodeModel,
   parseClaudeCodeConfig,
+  CLAUDE_CODE_LOCAL_ONLY_WARNING,
+  warnClaudeCodeLocalOnly,
 } from "#src/engine/claude-code/model-ref.js";
 
 describe("claude-code model references", () => {
@@ -38,5 +40,15 @@ describe("claude-code model references", () => {
     expect(() => parseClaudeCodeConfig({ stallMinutes: 0 })).toThrow(/claudeCode\.stallMinutes/);
     expect(() => parseClaudeCodeConfig({ tokenEnv: "" })).toThrow(/claudeCode\.tokenEnv/);
     expect(() => parseClaudeCodeConfig({ pollSeconds: "2" })).toThrow(/claudeCode\.pollSeconds/);
+  });
+});
+
+describe("warnClaudeCodeLocalOnly", () => {
+  it("warns once per process, whether boot or the first claude-code turn asks first", () => {
+    const warn = vi.fn();
+    warnClaudeCodeLocalOnly(warn);
+    warnClaudeCodeLocalOnly(warn);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(CLAUDE_CODE_LOCAL_ONLY_WARNING);
   });
 });

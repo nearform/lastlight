@@ -9,8 +9,9 @@
  * - the browser pass cannot run here (`requires_sandbox` / the QA image): it
  *   is skipped with `on_skipped_done` and `synthesize` runs on the text report
  *   alone (`none_failed_min_one_success`), its browser var absent;
- * - the browser pass fails: its (bare) failure note, `synthesize` skipped,
- *   the run fails;
+ * - the browser pass fails: its (bare) failure note, and `synthesize` still
+ *   runs on the text report alone (`all_done`, #509): a crashed browser must
+ *   not throw away a finished text report;
  * - `synthesize` fails: its failure note, the run fails, no footer.
  *
  * Step keys are read off the spec's object literal, so pass the spec inline
@@ -65,11 +66,7 @@ export async function textBrowserSynth(ctx: WorkflowContext<unknown>, spec: Text
   const browser = await phaseIfAvailable(ctx, spec.browser.key, spec.browser.messages, { requires: spec.requiresSandbox, image: "qa" }, () =>
     ctx.agent(spec.browser.key, { ...turn(spec.browser), sandboxImage: "qa" }),
   );
-  if (browser && !browser.success) {
-    await phaseNote(ctx, spec.synth.key, "skipped");
-    return turnFailed(spec.browser.key, browser);
-  }
-  if (browser) synthVars[spec.browser.outputVar] = browser.output;
+  if (browser?.success) synthVars[spec.browser.outputVar] = browser.output;
 
   // The reports are vars, never template text: `{{…}}` in them stays literal.
   const synth = await phase(ctx, spec.synth.key, spec.synth.messages, () => ctx.agent(spec.synth.key, { ...turn(spec.synth), vars: synthVars }));

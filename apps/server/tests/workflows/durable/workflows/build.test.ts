@@ -28,7 +28,7 @@ import {
   PR_MESSAGES,
   REVIEW_GATE_MESSAGE,
   REVIEW_MESSAGES,
-} from "#src/workflows/durable/workflows/build.js";
+} from "#workflows/build.js";
 
 const vars = {
   owner: "acme",
