@@ -212,15 +212,28 @@ See [Chat → Advertised capabilities](/spec/11-chat#advertised-capabilities).
 ### The checklist
 
 A definition that declares `checklist: { steps }` gets one in-place status
-surface per run — one GitHub comment or Slack message, seeded with the
-steps when the run first starts and edited in place by `ctx.notify(…, meta)`
-(below). The model is persisted on `scratch.checklist` and the surface
-handles on `scratch.notifier`, so any execution, in any process, edits the
-same message (`src/workflows/durable/checklist.ts`). Its title is
-`<workflow> for #<n>` on an issue or PR, `<workflow> for <owner>/<repo>` on a
-run with no number (a Slack-started `explore`), else the bare workflow name
-(`progressModelFor`, `src/notify/model.ts`). Without a checklist every message
-is a plain post.
+surface per run — one GitHub comment, Slack message or Jira comment, seeded
+with the steps when the run first starts and edited in place by
+`ctx.notify(…, meta)` (below). The model is persisted on `scratch.checklist`
+and the surface handles on `scratch.notifier`, so any execution, in any
+process, edits the same message (`src/workflows/durable/checklist.ts`). Its
+title is `<workflow> for #<n>` on an issue or PR, `<workflow> for <KEY>` on a
+Jira ticket, `<workflow> for <owner>/<repo>` on a run with no number (a
+Slack-started `explore`), else the bare workflow name (`progressModelFor`,
+`src/notify/model.ts`). Its "Branch" line links the run's branch on GitHub,
+so it shows only where that branch exists: a workflow that pushes it
+(`policy.gitAccess: repo-write`) or a run on a PR. Without a checklist every
+message is a plain post.
+
+On Jira (`src/notify/transports/jira.ts`) the checklist goes in the
+triggering comment's thread, or, for a run no comment started (the trigger
+label), roots a thread of its own that every later post replies in (the id
+saved as `scratch.notifier.jiraThreadRootId`). Jira emails watchers about a
+comment edit, so every edit asks it not to (`notifyUsers=false`) except the
+last: when the run finishes, `finish` re-renders the checklist with the
+completion line as a normal edit (`publishFinal`), which is the one email
+watchers get. So Jira sends no completion ping, as GitHub doesn't; Slack,
+whose edits can't notify, does.
 
 ## The kernel — `WorkflowContext`
 
@@ -1116,7 +1129,7 @@ The stage observer is the second and final call site of `advanceStage`. The firs
 
 Three things make it a no-op rather than an error: a run whose stored `context` names no `_stage` (a human-asked build must never acquire stage labels); a `_stage` naming a stage an operator has since removed; and chat-only mode. A degraded advance is logged as a warning but never fails the run.
 
-The bridge's `onFinish` also fails a checklist's still-running step and sends the completion ping, then — for a run started from a chat message (`context.replyOnFinish`) — the `*<workflow>* completed.` / `failed: …` closing line, since a durable dispatch returns `queued` and the dispatcher never posts it.
+The bridge's `onFinish` also fails a checklist's still-running step, makes the Jira checklist's final, notifying edit, and sends the completion ping where the surface takes one (Slack), then — for a run started from a chat message (`context.replyOnFinish`) — the `*<workflow>* completed.` / `failed: …` closing line, since a durable dispatch returns `queued` and the dispatcher never posts it.
 
 ## Retrying a failed run
 
