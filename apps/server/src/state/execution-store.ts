@@ -487,7 +487,6 @@ export class ExecutionStore {
         "recordFinish",
         "recordSkippedPhase",
         "markStaleAsFailed",
-        "markAllStaleForTrigger",
         "markLatestAsFailed",
         "setTranscriptPath",
       ], signal, "executions");
@@ -522,6 +521,18 @@ export class ExecutionStore {
       triggerActorType: record.triggerActorType ?? null,
       model: record.model ?? null,
     });
+  }
+
+  /** Get recent executions for a skill */
+  async recentExecutions(skill: string, limit = 10): Promise<ExecutionRecord[]> {
+    const { executions } = this.t;
+    const results = await this.client
+      .select(executionColumns(this.t))
+      .from(executions)
+      .where(eq(executions.skill, skill))
+      .orderBy(desc(executions.startedAt))
+      .limit(limit);
+    return results.map(deserialize);
   }
 
   /**
@@ -956,23 +967,6 @@ export class ExecutionStore {
     return !!row;
   }
 
-  /** Check if a skill has already completed successfully for a given trigger */
-  async isCompleted(skill: string, triggerId: string): Promise<boolean> {
-    const { executions } = this.t;
-    const [row] = await this.client
-      .select({ id: executions.id })
-      .from(executions)
-      .where(
-        and(
-          eq(executions.skill, skill),
-          eq(executions.triggerId, triggerId),
-          eq(executions.success, true),
-        ),
-      )
-      .limit(1);
-    return !!row;
-  }
-
   /**
    * Check if a phase should run: not currently running AND not already
    * succeeded. When `workflowRunId` is provided, scopes the check to that
@@ -1028,21 +1022,6 @@ export class ExecutionStore {
           isNull(executions.finishedAt),
         ),
       );
-    return changes(result);
-  }
-
-  /**
-   * Mark every unfinished execution row for a trigger as failed, regardless
-   * of skill. Used by the boot-time recovery sweep to clear out phases that
-   * were running when the harness crashed/restarted, so the runner's dedup
-   * logic doesn't think they're still in flight.
-   */
-  async markAllStaleForTrigger(triggerId: string, reason: string): Promise<number> {
-    const { executions } = this.t;
-    const result = await this.client
-      .update(executions)
-      .set({ finishedAt: new Date().toISOString(), success: false, error: reason })
-      .where(and(eq(executions.triggerId, triggerId), isNull(executions.finishedAt)));
     return changes(result);
   }
 
@@ -1142,9 +1121,10 @@ export class ExecutionStore {
             //   a build killed by something else blames whichever phase was
             //   skipped last, which is both wrong and very convincing.
             //
-            //   `markAllStaleForTrigger` — "stale: harness restarted", stamped
-            //   on every in-flight row when the process comes back up. That is
-            //   a fact about the HARNESS, not about this issue.
+            //   "stale: harness restarted" — what the retired YAML engine
+            //   stamped on every in-flight row when the process came back up
+            //   (old rows still carry it). That is a fact about the HARNESS,
+            //   not about this issue.
             //
             // The `stop_reason` test is NULL-safe deliberately: a bare
             // `<> 'skipped'` would drop every genuine failure, because SQL
@@ -1213,42 +1193,6 @@ export class ExecutionStore {
       }
     }
     return out;
-  }
-
-  /** Get recent executions for a skill */
-  async recentExecutions(skill: string, limit = 10): Promise<ExecutionRecord[]> {
-    const { executions } = this.t;
-    const results = await this.client
-      .select(executionColumns(this.t))
-      .from(executions)
-      .where(eq(executions.skill, skill))
-      .orderBy(desc(executions.startedAt))
-      .limit(limit);
-    return results.map(deserialize);
-  }
-
-  /**
-   * Count consecutive failures for a skill (for cron failure tracking).
-   *
-   * The compare is `=== false`, not `=== 0`: `success` is a boolean-mode
-   * column, so an integer compare is never true and this would report a
-   * permanent zero — silently disarming the cron failure alert.
-   */
-  async consecutiveFailures(skill: string): Promise<number> {
-    const { executions } = this.t;
-    const results = await this.client
-      .select({ success: executions.success })
-      .from(executions)
-      .where(and(eq(executions.skill, skill), isNotNull(executions.finishedAt)))
-      .orderBy(desc(executions.startedAt))
-      .limit(10);
-
-    let streak = 0;
-    for (const row of results) {
-      if (row.success === false) streak++;
-      else break;
-    }
-    return streak;
   }
 
   /** Get all executions with pagination */

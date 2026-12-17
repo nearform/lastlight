@@ -58,12 +58,16 @@ export function runConcurrencySuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       return { runId, approvalId };
     }
 
+    /** Approve a gate: the live atomic op (record + re-queue the parked run with its wake). */
+    const approve = (approvalId: string, responder: string) =>
+      db.runs.resolveGateAndRequeue(approvalId, "approved", responder, { wake: { signal: "approval:post_architect" } });
+
     describe("racing responders on one approval gate", () => {
       it("admits exactly one winner and rolls the loser back", async () => {
         const { runId, approvalId } = await seedPausedRun();
 
         const results = await Promise.allSettled([
-          db.runs.resolveGateAndResume(approvalId, "alice"),
+          approve(approvalId, "alice"),
           db.runs.resolveGateAndFail(approvalId, "bob", "changed my mind"),
         ]);
 
@@ -95,17 +99,17 @@ export function runConcurrencySuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
     });
 
-    describe("resolveGateAndResume refuses a cancelled run (#518 review)", () => {
+    describe("resolveGateAndRequeue refuses a cancelled run (#518 review)", () => {
       it("does not revive a run cancelled while it waited at the gate", async () => {
         const { runId, approvalId } = await seedPausedRun();
         // The operator cancels the run while it waits at the gate; cancelRun
         // leaves the approval pending, so the lookup still succeeds.
         await db.runs.cancelRun(runId);
 
-        const resumed = await db.runs.resolveGateAndResume(approvalId, "late-approver");
+        const { requeued } = await approve(approvalId, "late-approver");
 
-        // The run is NOT flipped back to running.
-        expect(resumed).toBeNull();
+        // The run is NOT re-queued.
+        expect(requeued).toBe(false);
         expect((await db.runs.getRun(runId))?.status).toBe("cancelled");
       });
     });
@@ -120,7 +124,7 @@ export function runConcurrencySuite(makeDb: MakeDb, _opts: SuiteOpts): void {
 
         const ops: Promise<unknown>[] = [];
         for (const [i, { approvalId }] of seeded.entries()) {
-          ops.push(db.runs.resolveGateAndResume(approvalId, `user-${i}`));
+          ops.push(approve(approvalId, `user-${i}`));
           ops.push(
             db.teams.recordResolution({
               login: `login-${i}`,
@@ -157,14 +161,14 @@ export function runConcurrencySuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       it("keeps the chain alive after an operation rejects", async () => {
         // A rejection must not poison the serializer for everyone queued behind it.
         const { approvalId } = await seedPausedRun();
-        await db.runs.resolveGateAndResume(approvalId, "first");
+        await approve(approvalId, "first");
 
-        await expect(db.runs.resolveGateAndResume(approvalId, "second")).rejects.toThrow(
+        await expect(approve(approvalId, "second")).rejects.toThrow(
           /not pending/i,
         );
 
         const { runId: laterRun, approvalId: laterApproval } = await seedPausedRun();
-        await db.runs.resolveGateAndResume(laterApproval, "third");
+        await approve(laterApproval, "third");
         expect((await db.runs.getRun(laterRun))?.status).toBe("queued");
       });
     });
@@ -175,7 +179,7 @@ export function runConcurrencySuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         for (let batch = 0; batch < 5; batch++) {
           const seeded = await Promise.all([seedPausedRun(), seedPausedRun(), seedPausedRun(), seedPausedRun()]);
           const results = await Promise.allSettled(
-            seeded.map(({ approvalId }) => db.runs.resolveGateAndResume(approvalId, "racer")),
+            seeded.map(({ approvalId }) => approve(approvalId, "racer")),
           );
           const failures = results
             .filter((r): r is PromiseRejectedResult => r.status === "rejected")

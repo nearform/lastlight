@@ -42,7 +42,8 @@ const ACTIVE_FIRST = ({ workflowRuns }: StateTables) => sql`CASE ${workflowRuns.
 
 /**
  * The workflow engines THIS build drives (`durable`, below); a NULL `engine`
- * column is a run the retired YAML engine wrote.
+ * column is a row no engine owns: a record (PR escalation, fork notice, retry
+ * intervention, eval bookkeeping) or a run from before the durable engine.
  *
  * It exists for rollback (#435, decision 15): an image must treat a row of an
  * engine it does not know as somebody else's — never resume, admit, retry,
@@ -66,8 +67,8 @@ const ACTIVE_FIRST = ({ workflowRuns }: StateTables) => sql`CASE ${workflowRuns.
 /**
  * `durable` is owned from the start: since the #435 Phase 3 cut-over it is
  * the only engine, and its dispatch is always wired (`bootDurable`). A row
- * with no engine is a YAML row: still "owned" (it can be displayed, cancelled
- * and is failed at boot by `retire-yaml-runs.ts`), never resumed.
+ * with no engine is still "owned" (it can be displayed, cancelled and
+ * finished; boot fails one left open, `engine-less-runs.ts`), never resumed.
  */
 const BUILT_IN_ENGINES = ["durable"] as const;
 const knownEngines: string[] = [...BUILT_IN_ENGINES];
@@ -245,8 +246,8 @@ export interface WorkflowRun {
   /** The `lastlight.workflow.run` span id — the parent a feedback span attaches to. */
   spanId?: string;
   /**
-   * The workflow engine that owns this run. Absent = the retired YAML engine
-   * (refused since #435 Phase 3: `retire-yaml-runs.ts`). A run
+   * The workflow engine that owns this run. Absent = no engine: a record row
+   * or a run from before the durable engine (`engine-less-runs.ts`). A run
    * whose engine this build doesn't know is never driven here — see
    * {@link KNOWN_RUN_ENGINES}.
    */
@@ -452,15 +453,9 @@ export class WorkflowRunStore {
         "finishRun",
         "cancelRun",
         "setPaused",
-        "restorePaused",
-        "setRunning",
-        "restartRun",
         "requeue",
-        "requeueRunning",
         "pauseForApproval",
-        "resolveGateAndResume",
         "resolveGateAndFail",
-        "resolveReplyGateAndResume",
         "requeueForAdmit",
         "resolveGateAndRequeue",
         "resolveReplyGateAndRequeue",
@@ -563,7 +558,7 @@ export class WorkflowRunStore {
    *
    * The three context mutations in this store — the error annotation in
    * {@link expireQueued} and {@link flipFinished}, the error clear in
-   * {@link restartRun} — used to be `json_patch` / `json_remove` SQL, which
+   * the YAML-era `restartRun` — used to be `json_patch` / `json_remove` SQL, which
    * Postgres has no equivalent for. `context` is a json-mode column, so the
    * builder hands the object over and takes one back and the merge is plain JS.
    * A missing row (or a NULL column) reads as `{}`, exactly what the
@@ -711,26 +706,20 @@ export class WorkflowRunStore {
     return row ? this.deserialize(row) : null;
   }
 
-  /** Find the most recent active (running, paused, or queued) workflow run for a trigger */
-  async getByTrigger(triggerId: string): Promise<WorkflowRun | null> {
+  /** List recent workflow runs, ordered by start time descending */
+  async listRecent(limit = 20): Promise<WorkflowRun[]> {
     const { workflowRuns } = this.t;
-    const [row] = await this.client
+    const rows = await this.client
       .select()
       .from(workflowRuns)
-      .where(
-        and(
-          eq(workflowRuns.triggerId, triggerId),
-          inArray(workflowRuns.status, ["queued", "running", "paused"]),
-        ),
-      )
       .orderBy(desc(workflowRuns.startedAt))
-      .limit(1);
-    return row ? this.deserialize(row) : null;
+      .limit(limit);
+    return rows.map((r) => this.deserialize(r));
   }
 
   /**
    * True if any run of `workflowName` exists for this trigger, in ANY status.
-   * Unlike `getByTrigger` (active runs only), this also sees a build that has
+   * Unlike `activeForTrigger` (active runs only), this also sees a build that has
    * already succeeded/failed/cancelled — the signal the router uses to gate
    * reporter-driven re-triage to the pre-build window.
    */
@@ -751,7 +740,7 @@ export class WorkflowRunStore {
    *
    * The board (`src/admin/board.ts`) joins a live list of open issues and pull
    * requests against our own run ledger, and the naive shape of that join is a
-   * `getByTrigger` per card — fifty cards, fifty statements. This is the same
+   * `activeForTrigger` per card — fifty cards, fifty statements. This is the same
    * answer as one `IN (...)` ordered newest-first, reduced in JS by keeping the
    * first row seen per trigger. `idx_workflow_runs_trigger` is on
    * (`trigger_id`, `status`), so both the filter and the optional status
@@ -819,7 +808,7 @@ export class WorkflowRunStore {
 
   /**
    * The most recent SUCCEEDED run of `workflowName` for this trigger, or null.
-   * Unlike `getByTrigger` (active rows only), this reads terminal history: the
+   * Unlike `activeForTrigger` (active rows only), this reads terminal history: the
    * dependency-workflow dedup guard reads the winner's stored `context.headSha`
    * to skip re-assessing a PR at a head SHA it already handled.
    */
@@ -973,17 +962,6 @@ export class WorkflowRunStore {
       .from(workflowRuns)
       .where(inArray(workflowRuns.status, ["queued", "running", "paused"]))
       .orderBy(desc(workflowRuns.startedAt));
-    return rows.map((r) => this.deserialize(r));
-  }
-
-  /** List recent workflow runs, ordered by start time descending */
-  async listRecent(limit = 20): Promise<WorkflowRun[]> {
-    const { workflowRuns } = this.t;
-    const rows = await this.client
-      .select()
-      .from(workflowRuns)
-      .orderBy(desc(workflowRuns.startedAt))
-      .limit(limit);
     return rows.map((r) => this.deserialize(r));
   }
 
@@ -1459,101 +1437,6 @@ export class WorkflowRunStore {
   }
 
   /**
-   * Put a run wrongly finished at an approval gate back to `paused`: one that
-   * reads `succeeded` while its `currentPhase` is still the `waiting_approval`
-   * marker. The retired YAML runner's resume path once stamped gate stops that
-   * way, which left the approval unanswerable. Nothing calls this since the
-   * YAML engine went (#435 slice 4c): a candidate for deletion. CAS-guarded on exactly that shape, so a run
-   * that genuinely completed is never touched; returns rows changed.
-   */
-  async restorePaused(id: string): Promise<number> {
-    const { workflowRuns } = this.t;
-    const now = new Date().toISOString();
-    const result = await this.client
-      .update(workflowRuns)
-      .set({ status: "paused", finishedAt: null, updatedAt: now })
-      .where(
-        and(
-          eq(workflowRuns.id, id),
-          eq(workflowRuns.status, "succeeded"),
-          eq(workflowRuns.currentPhase, "waiting_approval"),
-          ownedRunSql(this.t),
-        ),
-      );
-    return changes(result);
-  }
-
-  /** Resume a paused workflow run (set back to running) */
-  async setRunning(id: string, dbc: StateDbc = this.client): Promise<void> {
-    const { workflowRuns } = this.t;
-    const now = new Date().toISOString();
-    await dbc
-      .update(workflowRuns)
-      .set({ status: "running", updatedAt: now })
-      .where(and(eq(workflowRuns.id, id), ownedRunSql(this.t)));
-  }
-
-  /**
-   * Restart a FAILED or CANCELLED run so it can be retried from where it
-   * stopped. Unlike {@link setRunning} this also clears the terminal markers the
-   * stop left behind — `finished_at` and the `context.error` string
-   * (`flipFinished` / `expireQueued` wrote it) — so the row reads live again
-   * rather than "failed at …" / "dropped from queue …". The taskId, branch,
-   * scratch and phase_history are all preserved. This was the retired YAML
-   * runner's ledger-driven retry; a durable retry is a NEW run
-   * (`DurableBridge.retry`), so only tests call this now.
-   *
-   * `cancelled` is retryable because it covers two recoverable cases — a run
-   * TTL-dropped from the queue after a server death, and a manual dashboard
-   * cancel — neither of which is a permanent verdict. Guarded by
-   * `WHERE status IN ('failed','cancelled')` and returns the changed-row count
-   * so the caller can make retry a compare-and-set: a second concurrent retry
-   * click sees 0 rows changed and does NOT dispatch again.
-   *
-   * Clearing the error is an app-side read-modify-write now (see
-   * {@link readContext}); the CAS still rides on this one UPDATE, and a run in a
-   * terminal status has no other writer to race the read against.
-   */
-  async restartRun(id: string): Promise<number> {
-    const { workflowRuns } = this.t;
-    const now = new Date().toISOString();
-    const context = await this.readContext(id);
-    delete context.error;
-    const restart = {
-      status: "running" as const,
-      finishedAt: null,
-      updatedAt: now,
-      restartCount: sql`COALESCE(${workflowRuns.restartCount}, 0) + 1`,
-      context,
-      // A retried run starts clean: no usage-limit wait, no queue priority,
-      // and no wake owed to the attempt that ended.
-      notBefore: null,
-      admitPriority: 0,
-      wakeSignal: null,
-      wakeData: null,
-    };
-    const restartable = and(
-      eq(workflowRuns.id, id),
-      inArray(workflowRuns.status, ["failed", "cancelled"]),
-      ownedRunSql(this.t),
-    );
-    // A restart goes straight to `running`, not through admission, so it stamps
-    // the first admission itself: a run TTL-dropped from the queue before it was
-    // ever admitted starts here for the first time. Same single-statement split
-    // as admitRun, so the stamp can't fail apart from the status flip.
-    const first = await this.client
-      .update(workflowRuns)
-      .set({ ...restart, admittedAt: now })
-      .where(and(restartable, isNull(workflowRuns.admittedAt)));
-    if (changes(first) === 1) {
-      await this.notifyStart(id);
-      return 1;
-    }
-    const result = await this.client.update(workflowRuns).set(restart).where(restartable);
-    return changes(result);
-  }
-
-  /**
    * The ONE place a run (re-)enters the admission queue. Always sets `queued`
    * and RE-STAMPS `enqueuedAt` — the enqueue clock the admission TTL sweep reads
    * against `maxQueueWaitMs` — so a freshly-queued run gets a full wait window
@@ -1602,24 +1485,8 @@ export class WorkflowRunStore {
   }
 
   /**
-   * Backpressure requeue: flip a RUNNING run back to `queued` and re-stamp its
-   * enqueue clock. Used by the k8s backend when a pod-create is rejected by the
-   * namespace `ResourceQuota` (spec/09-sandbox.md (Concurrency)) — the run isn't failed, it's waiting
-   * for capacity, and the AdmissionController promotes it again as slots free.
-   * Re-stamping `enqueued_at` (not `started_at`) gives it a fresh `maxQueueWaitMs`
-   * window so the TTL sweep doesn't instantly expire a run that had been running
-   * for a while, while the run's real start time is preserved.
-   * CAS-guarded on `status = 'running'`; returns rows changed (0 = safe no-op,
-   * e.g. the run already finished or was cancelled between phases).
-   * `notBefore` holds it back until a usage-limit reset; admission clears it.
-   */
-  async requeueRunning(id: string, opts: { notBefore?: string } = {}): Promise<number> {
-    return this.markQueued(id, "running", this.client, { notBefore: opts.notBefore ?? null });
-  }
-
-  /**
    * A durable run parking itself for capacity (`ctx.admit`, #435) — the
-   * durable successor to {@link requeueRunning}. `running` → `queued`, with an
+   * durable successor to the YAML-era `requeueRunning`. `running` → `queued`, with an
    * optional `notBefore` (a usage-limit reset, #497) admission will not admit
    * before, and a priority so the run resumes ahead of fresh work. CAS-guarded
    * on `running`; returns rows changed. `wake` is the signal admission
@@ -1743,28 +1610,6 @@ export class WorkflowRunStore {
   }
 
   /**
-   * Increment the restart counter and return the new value. Used by
-   * `resumeOrphanedWorkflows` to enforce a retry budget so a run that
-   * crashes the host (agent OOM, etc.) eventually self-terminates instead
-   * of being re-dispatched on every boot.
-   */
-  async incrementRestartCount(id: string): Promise<number> {
-    const { workflowRuns } = this.t;
-    const now = new Date().toISOString();
-    // RETURNING collapses the old update-then-select pair into one statement —
-    // and one round trip — while keeping the read of the value this call wrote.
-    const [row] = await this.client
-      .update(workflowRuns)
-      .set({
-        restartCount: sql`COALESCE(${workflowRuns.restartCount}, 0) + 1`,
-        updatedAt: now,
-      })
-      .where(eq(workflowRuns.id, id))
-      .returning({ restartCount: workflowRuns.restartCount });
-    return row?.restartCount ?? 0;
-  }
-
-  /**
    * Throw {@link ForeignEngineRunError} when another engine owns `runId`, so an
    * atomic gate op rolls back before it records a decision this build would
    * then fail to act on. A missing run is left to the caller's own handling.
@@ -1864,40 +1709,6 @@ export class WorkflowRunStore {
   }
 
   /**
-   * Approve a gate and resume its run, atomically. Reads the approval to find
-   * its run, records the `approved` response, and flips the run back to
-   * `running` in one transaction; returns the run so the caller can dispatch.
-   * Used by the GitHub/Slack path (`index.ts`), which validates the dispatch
-   * target BEFORE calling this so the flip to `running` is always followed by a
-   * dispatch. The dashboard path does NOT use this — it can't prove a dispatch
-   * will follow before responding, so it records the approval and lets
-   * `resumeWorkflow` flip the run only as part of an actual dispatch.
-   */
-  async resolveGateAndResume(
-    approvalId: string,
-    responder: string,
-  ): Promise<WorkflowRun | null> {
-    return this.serialize(() =>
-      this.client.transaction(async (tx) => {
-        const approval = await this.approvals.getById(approvalId, tx);
-        if (!approval) throw new Error(`approval ${approvalId} not found`);
-        await this.assertOwned(approval.workflowRunId, tx);
-        // Lose the compare-and-set to any other responder FIRST (a second
-        // approve, or a reject that won the race) — that path still throws.
-        const changed = await this.approvals.respond(approvalId, "approved", responder, undefined, tx);
-        if (changed !== 1) {
-          throw new ApprovalNotPendingError(approvalId);
-        }
-        // Won the CAS, so the approval WAS pending — enqueue the run for the
-        // admission controller to promote (it owns the cap and does the resume).
-        // Returns null for a run cancelled while the approval sat pending.
-        if (!(await this.enqueuePausedLocked(approval.workflowRunId, tx))) return null;
-        return this.getRun(approval.workflowRunId, tx);
-      }),
-    );
-  }
-
-  /**
    * Move a PAUSED run into the admission queue (via {@link markQueued}, in `tx`).
    * Returns false when the run is NOT paused — cancelled/ended while the approval
    * sat pending — so the caller reports it inactive instead of reviving it
@@ -1907,17 +1718,6 @@ export class WorkflowRunStore {
    */
   private async enqueuePausedLocked(runId: string, tx: StateDbc): Promise<boolean> {
     return (await this.markQueued(runId, "paused", tx)) === 1;
-  }
-
-  /**
-   * The dashboard variant: the approval is already recorded (the route responds
-   * before this), so just enqueue the paused run for admission. Returns whether
-   * it was enqueued (false = no longer paused). See {@link enqueuePausedLocked}.
-   */
-  async enqueuePausedRun(runId: string): Promise<boolean> {
-    return this.serialize(() =>
-      this.client.transaction((tx) => this.enqueuePausedLocked(runId, tx)),
-    );
   }
 
   /**
@@ -1946,27 +1746,6 @@ export class WorkflowRunStore {
           tx,
         );
         return this.getRun(approval.workflowRunId, tx);
-      }),
-    );
-  }
-
-  async resolveReplyGateAndResume(
-    runId: string,
-    approvalId: string,
-    replyText: string,
-    responder: string,
-    scratchPatch: Record<string, unknown>,
-  ): Promise<WorkflowRun | null> {
-    return this.serialize(() =>
-      this.client.transaction(async (tx) => {
-        await this.assertOwned(runId, tx);
-        const changed = await this.approvals.resolveReplyGate(approvalId, replyText, responder, tx);
-        if (changed !== 1) {
-          throw new ApprovalNotPendingError(approvalId, "reply gate");
-        }
-        await this.mergeScratch(runId, scratchPatch, tx);
-        await this.setRunning(runId, tx);
-        return this.getRun(runId, tx);
       }),
     );
   }

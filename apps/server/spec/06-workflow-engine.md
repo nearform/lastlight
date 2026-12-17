@@ -696,10 +696,12 @@ cancelled — row first, so a crash in between is finished by the next
 sweep — and its surface is told the run stopped and must be started again,
 with a link.
 
-The cut-over had its one-time equivalent for YAML rows: `retireYamlRuns`
-(`retire-yaml-runs.ts`) fails every non-terminal row with no engine at
-boot, before boot recovery, rejects its gates and posts the same kind of
-notice. A row with no engine admitted anyway is failed by admission.
+Rows with no engine (records such as a PR escalation, and runs from before
+the durable engine) are closed the same way at boot, before boot recovery,
+by `closeEngineLessRuns` (`engine-less-runs.ts`): a non-terminal one has its
+gates rejected and its row failed, with no notice (the Phase 3 cut-over
+already told the surface of every YAML run it stopped). A row with no engine
+admitted anyway is failed by admission.
 
 **Engine upgrades.** An `openworkflow` or `openworkflow-drizzle` bump is its
 own PR, never mixed with workflow changes, and must pass the conformance
@@ -1377,7 +1379,7 @@ loader's source hash, which the scorecard records per case.
 | Middlewares, projection, telemetry | `apps/server/src/workflows/durable/{middleware,projection,telemetry}.ts` |
 | Checkpoints and workspace rebuild | `apps/server/src/workflows/durable/{checkpoint,workspace}.ts` |
 | Run lifecycle (enqueue, admission branch, parks, decisions, sweeps, retry) | `apps/server/src/workflows/durable/bridge.ts` |
-| Retired versions; the cut-over's YAML retirement | `apps/server/src/workflows/durable/{retired-versions,retire-yaml-runs}.ts` |
+| Retired versions; engine-less rows at boot | `apps/server/src/workflows/durable/{retired-versions,engine-less-runs}.ts` |
 | Checklist, notifications | `apps/server/src/workflows/durable/{checklist,notify}.ts` |
 | Boot wiring | `apps/server/src/workflows/durable/boot.ts` |
 | Committed graphs; dashboard graph catalog | `apps/server/workflow-graphs/`, `apps/server/src/workflows/durable/graph-catalog.ts` |

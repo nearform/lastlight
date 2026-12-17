@@ -18,8 +18,8 @@
  *
  * An admitted row is handed to the durable engine's branch (`durable.dispatch`:
  * start its engine run, or deliver the wake it is owed). A row with no engine
- * predates the durable engine and nothing can run it: `retireYamlRuns` fails
- * those at boot, and one admitted anyway is failed here.
+ * (a record, or a pre-durable run) is never queued and nothing can run it;
+ * one admitted anyway is failed here rather than holding a slot.
  *
  * **The enqueue ack is transient (issue #244).** A queued dispatch may post
  * "…is queued, it'll start automatically when a slot frees" and stash where it
@@ -35,7 +35,7 @@ import type { WorkflowRun } from "../state/workflow-run-store.js";
 import { noticeActions, readStoredNotice, type StoredNotice } from "../notify/stored-notice.js";
 import { transportFor, type TransportDeps } from "../notify/transport-for.js";
 import { durableRunSubject } from "./durable/notify.js";
-import { PREDATES_DURABLE_ERROR } from "./durable/retire-yaml-runs.js";
+import { NO_ENGINE_ERROR } from "./durable/engine-less-runs.js";
 import { logger } from "../logging/logger.js";
 import { isPrScoped } from "./pr-scope.js";
 import { findWorkflow } from "./catalog.js";
@@ -314,12 +314,11 @@ async function skipStaleWaiter(db: StateDb, run: WorkflowRun, transports: Admiss
 /** Fire-and-forget: hand a newly admitted run to its engine. */
 function dispatchAdmitted(db: StateDb, run: WorkflowRun, durable?: AdmissionDeps["durable"]): void {
   if (run.engine == null) {
-    // A run the retired YAML engine started (`retireYamlRuns` fails these at
-    // boot, so this is a row re-queued since). Nothing can run it: fail it
-    // rather than hold a slot forever.
-    log.warn("admitted a run that predates the durable engine; failing it", { runId: run.id, workflow: run.workflowName });
-    db.runs.finishRun(run.id, "failed", { error: PREDATES_DURABLE_ERROR }).catch((err: unknown) => {
-      log.error("could not fail a run that predates the durable engine", { runId: run.id, err });
+    // No engine owns it (nothing queues one; this is defensive). Nothing can
+    // run it: fail it rather than hold a slot forever.
+    log.warn("admitted a row no engine owns; failing it", { runId: run.id, workflow: run.workflowName });
+    db.runs.finishRun(run.id, "failed", { error: NO_ENGINE_ERROR }).catch((err: unknown) => {
+      log.error("could not fail an engine-less row", { runId: run.id, err });
     });
     return;
   }

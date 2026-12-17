@@ -9,7 +9,7 @@ import { createAdmissionController, K8S_SANITY_FUSE } from "#src/workflows/admis
 import type { StateDb } from "#src/state/db.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import { run as runSql } from "#src/state/dialect.js";
-import { PREDATES_DURABLE_ERROR } from "#src/workflows/durable/retire-yaml-runs.js";
+import { NO_ENGINE_ERROR } from "#src/workflows/durable/engine-less-runs.js";
 import { fixtureWorkflow, installCatalog, resetWorkflowCatalogForTest } from "./support/catalog.js";
 
 /** The durable engine's admission branch: every admitted durable row lands here. */
@@ -692,7 +692,7 @@ describe("createAdmissionController — a stale PR waiter (#435 Phase 6 review f
   });
 });
 
-describe("createAdmissionController — a run that predates the durable engine", () => {
+describe("createAdmissionController — a row no engine owns", () => {
   it("fails an admitted engine-less row with a clear error instead of dispatching it", async () => {
     const db = await makeDb();
     mockDispatch.mockClear();
@@ -710,7 +710,7 @@ describe("createAdmissionController — a run that predates the durable engine",
 
     const run = (await db.runs.getRun("yaml-01"))!;
     expect(run.status).toBe("failed");
-    expect(run.context?.error).toBe(PREDATES_DURABLE_ERROR);
+    expect(run.context?.error).toBe(NO_ENGINE_ERROR);
     expect(mockDispatch).not.toHaveBeenCalled();
   });
 });

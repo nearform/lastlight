@@ -10,7 +10,7 @@ import type { SessionSource, SessionMeta } from "./sessions.js";
 import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb, type WorkflowRun } from "../state/db.js";
 import type { DurableResponder } from "../workflows/durable/boot.js";
 import { rejectionNotice } from "../workflows/durable/notices.js";
-import { PREDATES_DURABLE_ERROR } from "../workflows/durable/retire-yaml-runs.js";
+import { NO_ENGINE_ERROR } from "../workflows/durable/engine-less-runs.js";
 import {
   graphAttempts,
   liveRunStatus,
@@ -2272,9 +2272,9 @@ export function createAdminRoutes(
       return c.json({ error: `cannot retry a run with status '${run.status}'` }, 400);
     }
     if (!isOwnedRun(run)) return c.json({ error: foreignEngineMessage(run) }, 409);
-    // A run the YAML engine started cannot be resumed since the durable
-    // cut-over (#435 Phase 3): it has to be started again from its trigger.
-    if (run.engine == null) return c.json({ error: PREDATES_DURABLE_ERROR }, 409);
+    // A row no engine owns (a record, or a run from before the durable
+    // engine) has no stored input: it has to be started again from its trigger.
+    if (run.engine == null) return c.json({ error: NO_ENGINE_ERROR }, 409);
     if (!config.retryWorkflow) {
       return c.json({ error: "retry not available (runner not wired)" }, 503);
     }
@@ -3136,9 +3136,6 @@ export function createAdminRoutes(
     // Actor logging (issue #205): attribute the approval to the authenticated
     // user, falling back to `admin` for password/anonymous sessions.
     const actor = actorFromContext(c) ?? "admin";
-    // A gate on a run the retired YAML engine started: nothing can resume it
-    // (`retireYamlRuns` rejects these at boot, so this is a late straggler).
-    if (gatedRun && gatedRun.engine == null) return c.json({ error: PREDATES_DURABLE_ERROR }, 409);
     let resume: "resumed" | "queued" | "inactive" | undefined;
     if (gatedRun && config.durable && gatedRun.engine === config.durable.engine) {
       // A durable run decides what a rejection means: both go to its engine,

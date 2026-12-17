@@ -13,7 +13,6 @@ import { HOLD_LABEL } from '#src/cron/dependabot-discovery.js';
 import { dispatch, type DispatchDeps } from '#src/engine/dispatcher.js';
 import { applyPrDispatchGate, prPolicyConfig } from '#src/engine/pr-dispatch.js';
 import { ApprovalNotPendingError, registerRunEngine, resetRunEnginesForTest, type StateDb } from '#src/state/db.js';
-import { PREDATES_DURABLE_ERROR } from '#src/workflows/durable/retire-yaml-runs.js';
 import { makeTestDb } from '../helpers/state-db.js';
 
 /** Minimal EventEnvelope for dispatcher tests. */
@@ -55,7 +54,6 @@ function mockDb(over: Record<string, any> = {}) {
     latestSucceededForTrigger: vi.fn().mockReturnValue(null),
     resolveGateAndResume: vi.fn(),
     resolveGateAndFail: vi.fn(),
-    resolveReplyGateAndResume: vi.fn(),
     // workflow-run-store — the PR state machine's derived half
     latestForTrigger: vi.fn().mockReturnValue(null),
     activeForTrigger: vi.fn().mockReturnValue(null),
@@ -90,7 +88,6 @@ function mockDb(over: Record<string, any> = {}) {
       latestSucceededForTrigger: m.latestSucceededForTrigger,
       resolveGateAndResume: m.resolveGateAndResume,
       resolveGateAndFail: m.resolveGateAndFail,
-      resolveReplyGateAndResume: m.resolveReplyGateAndResume,
       latestForTrigger: m.latestForTrigger,
       activeForTrigger: m.activeForTrigger,
       latestSucceededForTriggers: m.latestSucceededForTriggers,
@@ -435,7 +432,7 @@ describe('dispatch — approval-response handler', () => {
     expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/already resolved/i));
   });
 
-  it('refuses a gate on a run that predates the durable engine, recording nothing', async () => {
+  it('a gate on a row no engine owns takes the no-runtime branch: approve records, reject fails', async () => {
     const envelope = makeEnvelope({ type: 'comment.created' });
     const { durable, decide } = durableGate('y', { requeued: true, resumed: true });
     const db = mockDb({
@@ -448,9 +445,10 @@ describe('dispatch — approval-response handler', () => {
     }
 
     expect(decide).not.toHaveBeenCalled();
-    expect(db.approvals.respond).not.toHaveBeenCalled();
-    expect(db.runs.resolveGateAndFail).not.toHaveBeenCalled();
-    expect(envelope.reply).toHaveBeenCalledWith(`\`build\`: ${PREDATES_DURABLE_ERROR}.`);
+    expect(db.approvals.respond).toHaveBeenCalledWith('appr-y', 'approved', expect.any(String), undefined);
+    expect(db.runs.resolveGateAndFail).toHaveBeenCalledWith('appr-y', expect.any(String), undefined);
+    expect(envelope.reply).toHaveBeenCalledWith(expect.stringContaining("this server can't resume it"));
+    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/^Rejected by /));
   });
 
   it("approves but the run is gone: records and tells the approver it won't resume", async () => {
@@ -635,7 +633,6 @@ describe('dispatch — explore-reply handler', () => {
     const outcome = await dispatch(envelope, deps);
 
     expect(outcome).toEqual({ kind: 'handled', handler: 'explore-reply' });
-    expect(db.runs.resolveReplyGateAndResume).not.toHaveBeenCalled();
     expect(dispatchWorkflow).not.toHaveBeenCalled();
   });
 
@@ -650,75 +647,24 @@ describe('dispatch — explore-reply handler', () => {
 
     await dispatch(envelope, deps);
 
-    expect(db.runs.resolveReplyGateAndResume).not.toHaveBeenCalled();
     expect(dispatchWorkflow).not.toHaveBeenCalled();
   });
 
-  it('resolves the gate, appends the Q&A, resumes and re-dispatches explore (Slack)', async () => {
+  it('with no runtime to deliver the reply, says so and leaves the gate pending', async () => {
     const envelope = makeEnvelope({ type: 'message' });
-    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
+    const dispatchWorkflow = vi.fn();
     const db = mockDb({
-      getRun: vi.fn().mockReturnValue({
-        id: 'run-1',
-        triggerId: 'slack:team:chan:thread',
-        repo: 'lastlight',
-        issueNumber: undefined,
-        context: { owner: 'cliftonc' },
-        scratch: { socratic: { lastOutput: 'What problem are we solving?', qa: [] } },
-      }),
+      getRun: vi.fn().mockReturnValue({ id: 'run-1', workflowName: 'explore', triggerId: 'slack:team:chan:thread' }),
       getPendingForWorkflow: vi.fn().mockReturnValue({ id: 'gate-1', kind: 'reply' }),
     });
-    const deps = makeDeps(
-      replyRoute({ channelId: 'chan', threadId: 'thread' }),
-      { db: db as any, dispatchWorkflow },
-    );
+    const deps = makeDeps(replyRoute({ channelId: 'chan', threadId: 'thread' }), { db: db as any, dispatchWorkflow });
 
-    await dispatch(envelope, deps);
+    const outcome = await dispatch(envelope, deps);
 
-    // One atomic call resolves the gate, merges the Q&A scratch patch, and resumes.
-    expect(db.runs.resolveReplyGateAndResume).toHaveBeenCalledTimes(1);
-    const [runId, gateId, replyText, responder, scratchPatch] =
-      (db.runs.resolveReplyGateAndResume as any).mock.calls[0];
-    expect(runId).toBe('run-1');
-    expect(gateId).toBe('gate-1');
-    expect(replyText).toBe('my answer');
-    expect(responder).toBe('octocat');
-    expect(scratchPatch.socratic.qa).toHaveLength(1);
-    expect(scratchPatch.socratic.qa[0]).toMatchObject({
-      question: 'What problem are we solving?',
-      answer: 'my answer',
-      sender: 'octocat',
-    });
-    expect(dispatchWorkflow).toHaveBeenCalledWith(
-      'explore',
-      expect.objectContaining({ triggerId: 'slack:team:chan:thread', channelId: 'chan', threadId: 'thread' }),
-    );
-  });
-
-  it('records the question from the execution row the round wrote (awaited: the store is async)', async () => {
-    const envelope = makeEnvelope({ type: 'message' });
-    const db = mockDb({
-      getRun: vi.fn().mockReturnValue({
-        id: 'run-1',
-        triggerId: 'slack:team:chan:thread',
-        repo: 'lastlight',
-        context: { owner: 'cliftonc' },
-        scratch: { socratic: { lastOutputExecutionId: 'exec-7', qa: [] } },
-      }),
-      getPendingForWorkflow: vi.fn().mockReturnValue({ id: 'gate-1', kind: 'reply' }),
-      getExecutionOutput: vi.fn().mockResolvedValue('Should deliveries retry?'),
-    });
-    const deps = makeDeps(replyRoute({ channelId: 'chan', threadId: 'thread' }), {
-      db: db as any,
-      dispatchWorkflow: vi.fn().mockResolvedValue({ success: true }),
-    });
-
-    await dispatch(envelope, deps);
-
-    const scratchPatch = (db.runs.resolveReplyGateAndResume as any).mock.calls[0][4];
-    expect(db.executions.getExecutionOutput).toHaveBeenCalledWith('exec-7');
-    // A string, not a Promise (which `{{scratch.socratic.qa}}` rendered as `{}`).
-    expect(scratchPatch.socratic.qa[0].question).toBe('Should deliveries retry?');
+    expect(outcome).toEqual({ kind: 'handled', handler: 'explore-reply' });
+    expect(envelope.reply).toHaveBeenCalledWith("This `explore` run can't be resumed by this server; start it again.");
+    expect(db.approvals.respond).not.toHaveBeenCalled();
+    expect(dispatchWorkflow).not.toHaveBeenCalled();
   });
 });
 

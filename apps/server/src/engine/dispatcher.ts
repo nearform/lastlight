@@ -9,7 +9,6 @@ import { withThreadTranscript } from "../connectors/messaging/thread-transcript.
 import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb } from "../state/db.js";
 import type { DurableResponder } from "../workflows/durable/boot.js";
 import { rejectionNotice } from "../workflows/durable/notices.js";
-import { PREDATES_DURABLE_ERROR } from "../workflows/durable/retire-yaml-runs.js";
 import { qualifyRepo } from "../state/repo-ref.js";
 import type { GitHubClient } from "./github/github.js";
 import type { ChatResult } from "./chat/chat.js";
@@ -861,10 +860,8 @@ async function handlePrFix(
 }
 
 /**
- * Free-form user reply on a paused socratic explore run. Resolve the reply
- * gate with the message body, merge the Q&A into `scratch.socratic.qa` so the
- * next iteration sees the answer, and re-dispatch the explore workflow to
- * continue the loop.
+ * Free-form user reply on a paused socratic explore run: the durable run
+ * receives it as its reply gate's wake (`DurableResponder.reply`).
  */
 async function handleExploreReply(
   envelope: EventEnvelope,
@@ -901,78 +898,10 @@ async function handleExploreReply(
     }
     return handled;
   }
-  // Append the QA entry to scratch.socratic.qa. The runner reads this via
-  // {{scratch.socratic.qa}} on the next iteration. The bot's last question
-  // lives on the execution row that produced it — resolve
-  // `lastOutputExecutionId` through the DB; legacy rows that inline
-  // `lastOutput` work too.
-  const prevScratch = (run.scratch || {}) as Record<string, unknown>;
-  const prevSocratic = (prevScratch.socratic || {}) as Record<string, unknown>;
-  const qaList = Array.isArray(prevSocratic.qa) ? [...(prevSocratic.qa as unknown[])] : [];
-  // Awaited: the store is async, and an un-awaited read recorded the question
-  // as a Promise, which the prompt's `{{scratch.socratic.qa}}` rendered as `{}`.
-  const lastQuestion = prevSocratic.lastOutputExecutionId
-    ? ((await deps.db.executions.getExecutionOutput(prevSocratic.lastOutputExecutionId as string)) ?? "")
-    : ((prevSocratic.lastOutput as string | undefined) ?? "");
-  qaList.push({
-    question: lastQuestion,
-    answer: replyText,
-    sender,
-    at: new Date().toISOString(),
-  });
-  // One transaction: resolve the reply gate (recording the reply text), merge
-  // the QA into scratch, and flip the run back to running. Resume is then
-  // ledger-driven: the runner re-runs from the top, completed phases skip via
-  // shouldRunPhase, and the generic-loop node picks up from `scratch.iteration`
-  // (persisted when it paused). The atomic op's double-reply guard throws on a
-  // racing second reply — bail without a duplicate dispatch.
-  try {
-    await deps.db.runs.resolveReplyGateAndResume(workflowRunId, pending.id, replyText, sender, {
-      socratic: { ...prevSocratic, qa: qaList },
-    });
-  } catch (err) {
-    eventLog.warn("explore-reply: reply gate already resolved — skipping duplicate resume", {
-      pendingId: pending.id,
-      err,
-    });
-    return handled;
-  }
-
-  // Re-dispatch. Use channelId/threadId from the current event context (the
-  // router captured them from the reply envelope), not stored workflow
-  // context — they were never persisted there.
-  const isSlack = run.triggerId.startsWith("slack:");
-  const replyChannelId = context.channelId as string | undefined;
-  const replyThreadId = context.threadId as string | undefined;
-  // `dispatchWorkflow` speaks the qualified `owner/repo`, so compose it from
-  // the row's pair — through `qualifyRepo`, which is a no-op on a value that
-  // already carries a slash. This used to join unconditionally, so a legacy
-  // qualified `run.repo` produced `acme/acme/widgets`, which the dispatch split
-  // then read as the repo `acme` — a different real repository (issue #279).
-  const storedCtx = (run.context || {}) as Record<string, unknown>;
-  const storedOwner = storedCtx.owner as string | undefined;
-  const resumeRepo = qualifyRepo(run.owner ?? storedOwner, run.repo);
-  eventLog.info("explore-reply: resuming after reply", { workflowRunId, sender });
-  deps.dispatchWorkflow("explore", {
-    repo: resumeRepo || (isSlack ? undefined : run.triggerId.split("#")[0]),
-    issueNumber: run.issueNumber,
-    sender,
-    _triggerType: envelope.type === "message" ? "chat" : "webhook",
-    triggerId: isSlack ? run.triggerId : undefined,
-    channelId: replyChannelId,
-    threadId: replyThreadId,
-  })
-    .then(async (result) => {
-      // A Slack-started run was promised "I'll report back when it's done"
-      // (`handleMessageDispatch`), but that promise resolved when the run first
-      // paused. The resume that finishes it owes the thread the closing line —
-      // as a durable run's bridge posts it (`replyOnFinish`).
-      if (envelope.type !== "message" || result.queued || result.paused) return;
-      await envelope.reply(
-        result.success ? `*${run.workflowName}* completed.` : `*${run.workflowName}* failed${result.error ? `: ${result.error}` : ""}.`,
-      );
-    })
-    .catch((err) => eventLog.error("explore-reply resume failed", { err }));
+  // No durable runtime to deliver it (chat-only wiring, tests), or a row no
+  // engine owns: nothing can resume the run, so leave the gate pending.
+  eventLog.warn("explore-reply: no runtime can resume this run", { workflowRunId, engine: run.engine });
+  await envelope.reply(`This \`${run.workflowName}\` run can't be resumed by this server; start it again.`);
   return handled;
 }
 
@@ -1021,13 +950,6 @@ async function handleApprovalResponse(
   const gatedRun = await deps.db.runs.getRun(approval.workflowRunId);
   if (gatedRun && !isOwnedRun(gatedRun)) {
     await envelope.reply(foreignEngineMessage(gatedRun));
-    return handled;
-  }
-
-  // A gate on a run the retired YAML engine started: nothing can resume it
-  // (`retireYamlRuns` rejects these at boot, so this is a late straggler).
-  if (gatedRun && gatedRun.engine == null) {
-    await envelope.reply(`\`${gatedRun.workflowName}\`: ${PREDATES_DURABLE_ERROR}.`);
     return handled;
   }
 

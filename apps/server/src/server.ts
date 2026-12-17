@@ -1518,7 +1518,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           return;
         }
         if (workflowRun.engine == null) {
-          adminLog.warn("Cannot retry: the run predates the durable engine", { runId: workflowRun.id });
+          adminLog.warn("Cannot retry: no workflow engine owns the row", { runId: workflowRun.id });
           return;
         }
         const retryRunId = await durable!.retry(workflowRun, sender);
@@ -1896,13 +1896,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
   // Chat runs in-process via pi-ai — no long-lived server to boot.
 
-  // Boot recovery. First, the YAML runs the engine upgrade left in flight are
-  // failed with a "start it again" notice (#435 Phase 3). Then every queued
+  // Boot recovery. First, rows no engine owns that a crash left open (a PR
+  // escalation record, or a run from before the durable engine) are failed.
+  // Then every queued
   // run gets a fresh enqueue clock, so the admission TTL sweep does not drop a
   // run that was queued when the server died. A running durable run is
   // re-claimed by the engine's worker and healed by the bridge's reconciler; a
   // paused one waits for its approval.
-  await durable.retireYamlRuns().catch((err: unknown) => mainLog.error("Stopping YAML runs failed", { err }));
+  await durable.closeEngineLessRuns().catch((err: unknown) => mainLog.error("Closing engine-less rows failed", { err }));
   await refreshQueuedRuns(db).catch((err: unknown) => mainLog.error("Refreshing queued runs failed", { err }));
 
   // The durable runtime's retired-version sweep, then its worker — before

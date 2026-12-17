@@ -405,15 +405,14 @@ stale delivery cannot clear a newer wake. A `running` row still carrying a wake
 is a delivery a crash interrupted, and `listRunningWithWake` is what the
 reconciler re-sends from. A decision that lands while the run is still
 `running` (it has not parked yet) is recorded and leaves the row alone; the
-run's own check-before-park step reads it. `requeueForAdmit` is the durable
-successor to `requeueRunning`: `running → queued` with priority, an optional
+run's own check-before-park step reads it. `requeueForAdmit` parks a running
+row: `running → queued` with priority, an optional
 `not_before` and the admit wake (set in the same statement, so a crash cannot
 leave the row queued with nothing owed to it), for a `ctx.admit` capacity park. When it finds the row not `running` (a parallel lane of
 the same execution already parked it), the bridge records the second lane's
 wake in `scratch.owedWakes` instead, and delivers it on re-admission beside
 `wake_signal` (no column: a run owes extra wakes only for that one wait). `setDurableRunId` records the
-backing OpenWorkflow run once, and `restartRun` clears `not_before`, the
-priority and any owed wake. Retention (`durable.retentionDays`) reads
+backing OpenWorkflow run once. Retention (`durable.retentionDays`) reads
 `listPurgeable` — terminal durable rows that finished before the cutoff and
 still carry a `durable_run_id` — deletes the engine's `ow_*` history and the
 run's `runs/<runId>/` blobs, then `markDurablePurged` clears `durable_run_id`
@@ -436,8 +435,8 @@ read `started_at`; the two that want the queue clock — the TTL sweep and the
 
 **First admission is `admitted_at`.** Every re-entry to the queue (approval
 resume, a quota requeue) comes back through `admitRun`, so "the run started" is
-stored rather than inferred: `admitRun` and `restartRun` stamp `admitted_at`
-in the same statement as their status flip (`… AND admitted_at IS NULL`), and
+stored rather than inferred: `admitRun` stamps `admitted_at`
+in the same statement as its status flip (`… AND admitted_at IS NULL`), and
 only that write fires the start observers (the `run.started` webhook). When it
 changes nothing, the plain status CAS runs and fires nothing. One write means a
 failed stamp can't leave a run `running` with nothing dispatching it. A run created `running` gets it at creation. A
@@ -446,26 +445,29 @@ that already ran are not reported again after an upgrade.
 
 **Boot recovery of queued runs.** A run left `queued` when the harness died
 carries a stale enqueue clock that the sweep would instantly TTL-reap. On boot,
-`resumeOrphanedWorkflows` re-stamps each queued orphan's `enqueued_at`
-(`requeue`, a CAS on `status = 'queued'`) so the admission controller promotes
-it normally instead of dropping it. (`running` orphans are re-dispatched;
-`paused` are left for the approval flow.)
+`refreshQueuedRuns` (`boot-recovery.ts`) re-stamps each queued orphan's
+`enqueued_at` (`requeue`, a CAS on `status = 'queued'`) so the admission
+controller promotes it normally instead of dropping it. (`running` durable runs
+are re-claimed by the engine worker; `paused` are left for the approval flow.)
 
 Every path that puts a run into the admission queue — `requeue` (re-queue an
-orphan), `requeueRunning` (k8s backpressure), the approval enqueue, and the
-durable `requeueForAdmit` / resolve-and-requeue ops — goes through one private
+orphan) and the durable `requeueForAdmit` / resolve-and-requeue ops — goes
+through one private
 `markQueued(id, fromStatus, dbc, opts)` that always re-stamps `enqueued_at`
 (and never `started_at`), and sets `not_before` / `admit_priority` / the wake
 only when asked (an omitted field keeps the row's value). Keeping the enqueue-clock re-stamp in a
 single primitive is what stops a new queue path from forgetting it and having
 its run TTL-reaped.
 
-**Retrying a stopped run.** `restartRun` (CAS on `status IN ('failed',
-'cancelled')`) flips the row back to `running`, clears `finished_at` and the
-`context.error` annotation, and re-dispatches via the ledger-driven resume path.
-`cancelled` is retryable because it covers a queue-drop after a server death and
-a manual cancel — both recoverable, neither a permanent verdict. Reached from
-`lastlight workflow retry <id>` and the dashboard Retry button.
+**Retrying a stopped run.** A `failed` or `cancelled` durable run is retried as
+a NEW run from the stopped run's frozen input (`DurableBridge.retry`), linked
+both ways (`context.retryOf`, `scratch.retriedAs`); the stopped row is never
+reopened. `cancelled` is retryable because it covers a queue-drop after a server
+death and a manual cancel — both recoverable, neither a permanent verdict.
+Reached from `lastlight workflow retry <id>` and the dashboard Retry button. A
+row with no engine has no stored input and is refused. `restart_count` is a
+YAML-era column (the old runner's crash-loop budget) that nothing writes any
+more; it is kept, like every column, because the schema is additive-only.
 
 ### `workflow_approvals`
 
@@ -504,19 +506,21 @@ by gate) and their read-only history (who approved / rejected, when, and any
 comment) — distinct from `GET /admin/api/approvals`, which lists only pending
 gates across all runs.
 
-Approving resolves the gate atomically (`resolveGateAndResume`): it wins the
-compare-and-set over any racing responder (a second approve, or a reject), then —
-**only while the run is still `paused`** — moves it into the admission queue,
-**re-stamping the enqueue clock** (`enqueued_at`, as `requeue` does — never
-`started_at`, so the gated build's displayed duration is unaffected) so a gate
-open past `maxQueueWaitMs` isn't expired by the TTL sweep. The **admission controller
-owns the cap and the resume**: its serialized `admitNext` promotes the run (via
-`resumeSimpleRun`) when a slot is free, so an approval can't overrun
+Approving resolves the gate atomically (`resolveGateAndRequeue`, through
+`DurableBridge.decide`): it wins the compare-and-set over any racing responder
+(a second approve, or a reject), then — **only while the run is still
+`paused`** — moves it into the admission queue at priority with the decision as
+its wake, **re-stamping the enqueue clock** (`enqueued_at`, as `requeue` does —
+never `started_at`, so the gated build's displayed duration is unaffected) so a
+gate open past `maxQueueWaitMs` isn't expired by the TTL sweep. The **admission
+controller owns the cap and the resume**: its serialized `admitNext` promotes the
+run and delivers the wake when a slot is free, so an approval can't overrun
 `maxWorkflows` (issue #519 review). A run cancelled while its approval sat pending
-(`cancelRun` leaves the approval row pending) is **not** revived; the op returns
-null and the approver is told the run is no longer active (issue #518). The
-dashboard path (`enqueuePausedRun`) enqueues the same way, after the route has
-already recorded the response.
+is **not** revived: a finished row has its pending gates rejected by `lastlight`,
+so a late approve reads "already resolved" (issue #518). Every surface (GitHub,
+Slack, the dashboard) goes through the same op. `requested_by` is YAML-era:
+nothing writes it now (the run's `triggered_by` carries who started it), and it
+stays only on old approvals.
 
 ### `cron_overrides`
 
@@ -933,9 +937,12 @@ wired up.
 ### `workflow_runs.engine`
 
 Which workflow engine owns the run: `durable` for every run since the
-durable-workflow engine (#435); NULL for a run the YAML engine wrote. Boot
-fails any NULL row still in flight (`retire-yaml-runs.ts`), and admission fails
-one that is queued, since nothing can run it any more. The column exists so a
+durable-workflow engine (#435); NULL for a row no engine owns: a record written
+to note an event (a PR escalation, fork notice or retry intervention,
+`engine/pr-escalation.ts`; an eval's bookkeeping row) or a run from before the
+durable engine. Nothing can drive one, so boot fails any NULL row a crash left
+non-terminal (`engine-less-runs.ts`), admission fails one that is queued, and
+the retry route refuses one. The column exists so a
 release can be **rolled back** safely: a build drives only the rows whose
 engine it knows (`KNOWN_RUN_ENGINES` in `workflow-run-store.ts`). An engine
 becomes known through `registerRunEngine(name)`, which `bootDurable` calls
