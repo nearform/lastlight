@@ -4,7 +4,12 @@
     "noEmit": true,
     "rootDir": ".",
     "module": "preserve",
-    "moduleResolution": "bundler"
+    "moduleResolution": "bundler",
+    "paths": {
+      "#src/*": ["./src/*"],
+      "#workflows/*": ["./workflows/*"],
+      "lastlight-core/workflows": ["./src/workflows/public.ts"]
+    }
   },
   "include": ["tests/**/*"]
 }

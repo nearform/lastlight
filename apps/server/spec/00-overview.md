@@ -38,7 +38,7 @@ The terms used across this spec, in dependency order.
   `labels`, `authorAssociation`, the raw payload, and a `reply()` callback
   the engine uses to post back. Full schema in [Event Model](/spec/04-event-model).
 - **Workflow** — a durable TypeScript function, `defineWorkflow({ … })`,
-  under `src/workflows/durable/workflows/`. Every behaviour (build,
+  under `apps/server/workflows/`. Every behaviour (build,
   triage, review, explore, health, answer — a question answered directly
   without a PR — verify, qa-test, demo) is one. It runs on
   [OpenWorkflow](https://github.com/openworkflowdev/openworkflow), embedded

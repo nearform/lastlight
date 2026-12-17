@@ -36,7 +36,7 @@ import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { loadConfig } from "../../config/config.js";
 import { setWorkflowCatalog } from "../catalog.js";
 import { validateWorkflowCatalog } from "../catalog-validate.js";
-import { installOverlayWorkflows, registeredWorkflows } from "../durable/workflows/index.js";
+import { installOverlayWorkflows, registeredWorkflows } from "../durable/registry.js";
 import { configureWorkflowAssets, validateAssets } from "../loader.js";
 import { validateWorkflowOptionBlocks } from "../workflow-options.js";
 import { loadOverlayWorkflows, type OverlayWorkflow } from "./load.js";

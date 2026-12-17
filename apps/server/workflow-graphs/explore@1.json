@@ -4,9 +4,9 @@
     {
       "name": "explore",
       "version": "1",
-      "file": "src/workflows/durable/workflows/explore.ts",
+      "file": "workflows/explore.ts",
       "span": {
-        "file": "src/workflows/durable/workflows/explore.ts",
+        "file": "workflows/explore.ts",
         "line": 236,
         "column": 27,
         "endLine": 291,
@@ -19,7 +19,7 @@
             "type": "start",
             "label": "explore",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 290,
               "column": 8,
               "endLine": 290,
@@ -62,7 +62,7 @@
             },
             "callee": "ctx.agent",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 143,
               "column": 5,
               "endLine": 150,
@@ -132,7 +132,7 @@
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 152,
               "column": 7,
               "endLine": 152,
@@ -496,7 +496,7 @@
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 185,
               "column": 7,
               "endLine": 185,
@@ -575,7 +575,7 @@
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 192,
               "column": 7,
               "endLine": 192,
@@ -663,7 +663,7 @@
             },
             "callee": "ctx.agent",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 201,
               "column": 5,
               "endLine": 209,
@@ -733,7 +733,7 @@
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 211,
               "column": 7,
               "endLine": 211,
@@ -799,7 +799,7 @@
             },
             "callee": "ctx.agent",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 221,
               "column": 7,
               "endLine": 227,
@@ -869,7 +869,7 @@
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 231,
               "column": 7,
               "endLine": 231,
@@ -917,7 +917,7 @@
             "type": "return",
             "label": "return",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 290,
               "column": 17,
               "endLine": 290,
@@ -1311,14 +1311,14 @@
             "kind": "call",
             "label": "run()",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 290,
               "column": 17,
               "endLine": 290,
               "endColumn": 25
             },
             "definition": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 141,
               "column": 1,
               "endLine": 234,
@@ -1331,7 +1331,7 @@
             "label": "phase()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 142,
               "column": 22,
               "endLine": 151,
@@ -1411,7 +1411,7 @@
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 154,
               "column": 11,
               "endLine": 154,
@@ -1431,7 +1431,7 @@
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 155,
               "column": 11,
               "endLine": 155,
@@ -1451,7 +1451,7 @@
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 156,
               "column": 11,
               "endLine": 156,
@@ -1471,7 +1471,7 @@
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 161,
               "column": 9,
               "endLine": 161,
@@ -1491,7 +1491,7 @@
             "label": "iterate()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 162,
               "column": 22,
               "endLine": 184,
@@ -1511,7 +1511,7 @@
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 186,
               "column": 11,
               "endLine": 186,
@@ -1531,7 +1531,7 @@
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 187,
               "column": 11,
               "endLine": 187,
@@ -1551,7 +1551,7 @@
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 188,
               "column": 11,
               "endLine": 188,
@@ -1571,7 +1571,7 @@
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 193,
               "column": 11,
               "endLine": 193,
@@ -1591,7 +1591,7 @@
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 197,
               "column": 11,
               "endLine": 197,
@@ -1611,7 +1611,7 @@
             "label": "phase()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 200,
               "column": 23,
               "endLine": 210,
@@ -1691,7 +1691,7 @@
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 212,
               "column": 11,
               "endLine": 212,
@@ -1711,7 +1711,7 @@
             "label": "phase()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 216,
               "column": 25,
               "endLine": 230,
@@ -1791,7 +1791,7 @@
             "label": "postPrLink()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/explore.ts",
+              "file": "workflows/explore.ts",
               "line": 232,
               "column": 26,
               "endLine": 232,

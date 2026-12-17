@@ -4,9 +4,9 @@
     {
       "name": "pr-fix",
       "version": "1",
-      "file": "src/workflows/durable/workflows/pr-fix.ts",
+      "file": "workflows/pr-fix.ts",
       "span": {
-        "file": "src/workflows/durable/workflows/pr-fix.ts",
+        "file": "workflows/pr-fix.ts",
         "line": 64,
         "column": 27,
         "endLine": 91,
@@ -19,7 +19,7 @@
             "type": "start",
             "label": "pr-fix",
             "span": {
-              "file": "src/workflows/durable/workflows/pr-fix.ts",
+              "file": "workflows/pr-fix.ts",
               "line": 90,
               "column": 8,
               "endLine": 90,
@@ -649,7 +649,7 @@
             "type": "return",
             "label": "return",
             "span": {
-              "file": "src/workflows/durable/workflows/pr-fix.ts",
+              "file": "workflows/pr-fix.ts",
               "line": 90,
               "column": 17,
               "endLine": 90,
@@ -964,14 +964,14 @@
             "kind": "call",
             "label": "run()",
             "span": {
-              "file": "src/workflows/durable/workflows/pr-fix.ts",
+              "file": "workflows/pr-fix.ts",
               "line": 90,
               "column": 17,
               "endLine": 90,
               "endColumn": 25
             },
             "definition": {
-              "file": "src/workflows/durable/workflows/pr-fix.ts",
+              "file": "workflows/pr-fix.ts",
               "line": 56,
               "column": 1,
               "endLine": 62,
@@ -984,7 +984,7 @@
             "label": "diagnoseThenFix()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/pr-fix.ts",
+              "file": "workflows/pr-fix.ts",
               "line": 57,
               "column": 10,
               "endLine": 61,

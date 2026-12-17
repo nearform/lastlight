@@ -36,9 +36,7 @@ import {
 
 export const SERVER = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const GRAPHS_DIR = join(SERVER, "workflow-graphs");
-const PORTS_DIR = join(SERVER, "src/workflows/durable/workflows");
-/** Not ports: the registry and the config view. */
-const NOT_PORTS = new Set(["index.ts", "config-view.ts"]);
+const PORTS_DIR = join(SERVER, "workflows");
 
 /**
  * Where a durable run parks, so survives a deploy: `ctx.approval`,
@@ -51,7 +49,7 @@ export const PARK_KINDS = ["approval", "sleep", "admit"] as const;
 
 export function portFiles(): string[] {
   return readdirSync(PORTS_DIR)
-    .filter((f) => f.endsWith(".ts") && !NOT_PORTS.has(f))
+    .filter((f) => f.endsWith(".ts"))
     .sort()
     .map((f) => join(PORTS_DIR, f));
 }

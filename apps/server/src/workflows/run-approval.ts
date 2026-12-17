@@ -59,7 +59,7 @@ export function isAutonomousDispatch(extra: Record<string, unknown> | undefined)
  * beats the operator. `base` is layers 1–2, already merged (`repoConfig.approval`,
  * or the operator's map when the repo has no layer); this adds 3–4 when the
  * dispatch is autonomous. A `false` CLEARS the gate: a port's `configLayer`
- * (e.g. `durable/workflows/build.ts`) tests `=== true`. That is what lets an operator run an autonomous pipeline
+ * (e.g. `apps/server/workflows/build.ts`) tests `=== true`. That is what lets an operator run an autonomous pipeline
  * without the plan approval it still wants on a human's `@bot build`.
  *
  * Nothing to add (not autonomous, or no gates in 3–4) ⇒ `base` by identity, so a

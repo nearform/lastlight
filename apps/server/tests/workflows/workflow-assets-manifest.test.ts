@@ -3,7 +3,7 @@
  * code, and `workflow-assets.json` (the CLI's copy) to the declarations:
  *
  * - each built-in lists exactly the `prompts/*.md` paths and skill names its
- *   port's source uses (`src/workflows/durable/workflows/<name>.ts`, plus the
+ *   port's source uses (`workflows/<name>.ts`, plus the
  *   helper modules under `src/workflows/` whose imported functions it calls,
  *   followed through the public module `lastlight-core/workflows`), found by a
  *   static scan of the source;
@@ -19,7 +19,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { builtInDurableWorkflows } from "#src/workflows/durable/workflows/index.js";
+import { builtInDurableWorkflows } from "#src/workflows/durable/registry.js";
 import { resolveSkillPaths } from "#src/workflows/loader.js";
 
 const SERVER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -95,7 +95,7 @@ describe("built-in workflow assets", () => {
     it(`${def.name}: declares exactly the prompts and skills its port uses, and each one exists`, () => {
       expect(def.assets, `${def.name} declares no assets`).toBeDefined();
       const refs = def.assets!;
-      const found = scan(join(WORKFLOWS_SRC, "durable", "workflows", `${def.name}.ts`));
+      const found = scan(join(SERVER_ROOT, "workflows", `${def.name}.ts`));
       expect({ prompts: [...refs.prompts].sort(), skills: [...refs.skills].sort() }).toEqual({
         prompts: [...found.prompts].sort(),
         skills: [...found.skills].sort(),

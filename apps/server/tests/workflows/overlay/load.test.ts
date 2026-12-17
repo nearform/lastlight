@@ -19,7 +19,7 @@ import {
   installOverlayWorkflows,
   registeredWorkflows,
   resetOverlayWorkflowsForTest,
-} from "#src/workflows/durable/workflows/index.js";
+} from "#src/workflows/durable/registry.js";
 import { makeTestDb } from "../../helpers/state-db.js";
 
 const SERVER = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -78,7 +78,7 @@ describe("loadOverlayWorkflows", () => {
   });
 
   it("loads a verbatim copy of a built-in (only its version changed) through lastlight-core/workflows", async () => {
-    const source = readFileSync(join(SERVER, "src/workflows/durable/workflows/issue-triage.ts"), "utf8");
+    const source = readFileSync(join(SERVER, "workflows/issue-triage.ts"), "utf8");
     expect(source).toContain('version: "1",');
     const root = overlay({ "workflows/issue-triage.ts": source.replace('version: "1",', 'version: "1-fork.1",') });
     const [w] = await loadOverlayWorkflows(root);
@@ -151,7 +151,7 @@ describe("overlaySourceHash", () => {
 
 describe("the registry with an overlay installed", () => {
   it("replaces a built-in by name and adds a new one; the overlay's configLayer and the workflows.<name> block apply", async () => {
-    const source = readFileSync(join(SERVER, "src/workflows/durable/workflows/issue-triage.ts"), "utf8");
+    const source = readFileSync(join(SERVER, "workflows/issue-triage.ts"), "utf8");
     const root = overlay({
       "workflows/issue-triage.ts": source.replace('version: "1",', 'version: "1-fork.1",'),
       "workflows/release-notes.ts": added("release-notes"),
@@ -173,7 +173,7 @@ describe("the registry with an overlay installed", () => {
   });
 
   it("refuses a replacement that keeps the built-in's version", async () => {
-    const source = readFileSync(join(SERVER, "src/workflows/durable/workflows/issue-triage.ts"), "utf8");
+    const source = readFileSync(join(SERVER, "workflows/issue-triage.ts"), "utf8");
     const root = overlay({ "workflows/issue-triage.ts": source });
     const loaded = await loadOverlayWorkflows(root);
     expect(() => installOverlayWorkflows(loaded)).toThrow(

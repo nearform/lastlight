@@ -65,7 +65,7 @@ import {
   portConfigLayer,
   registeredWorkflows,
   type DurableConfigView,
-} from "./workflows/index.js";
+} from "./registry.js";
 
 const log = logger("durable-evals");
 

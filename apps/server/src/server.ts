@@ -106,7 +106,7 @@ import {
   builtInDurableWorkflows,
   configOptionLayer,
   registeredWorkflows,
-} from "./workflows/durable/workflows/index.js";
+} from "./workflows/durable/registry.js";
 import type { OverlayWorkflow } from "./workflows/overlay/load.js";
 import { runBootChecks, withTestWorkflows } from "./workflows/overlay/boot-checks.js";
 import { checkOverlayVersions } from "./workflows/overlay/versions.js";

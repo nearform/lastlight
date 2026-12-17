@@ -15,6 +15,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { executeAgent, executeCommand } from "#src/engine/agent-executor.js";
 import { FakeSandbox, type SandboxEvent } from "#src/sandbox/sandbox.js";
 import { QuotaExceededError } from "#src/sandbox/k8s/quota.js";
+import { BuildAssetStore } from "#src/state/build-assets.js";
 import { configureWorkflowAssets } from "#src/workflows/loader.js";
 
 /** Poll a predicate for up to `timeoutMs` — the agent-path shim flushes its
@@ -76,6 +77,83 @@ describe("Sandbox orchestrator (FakeSandbox)", () => {
     expect(fake.disposed).toBe(true);
     // The session-id notify fired from the replayed `session` event.
     expect(seen).toEqual(["sess-fake"]);
+  });
+
+  describe("command phases with server-mode build assets", () => {
+    const ref = { owner: "acme", repo: "app", issueKey: "issue-7" };
+    const doc = `.lastlight/${ref.issueKey}/x.json`;
+    const config = () => ({
+      sandbox: "none" as const,
+      stateDir,
+      sessionsDir,
+      buildAssets: "server" as const,
+      buildAssetsDir: join(stateDir, "build-assets"),
+      buildAssetsKey: ref,
+    });
+    const store = () => new BuildAssetStore(join(stateDir, "build-assets"));
+
+    /** Run an agent phase and return `x.json` as that agent saw it. */
+    async function docSeenByAgent(): Promise<string> {
+      let seen = "";
+      class ReadingSandbox extends FakeSandbox {
+        override async runAgent(...args: Parameters<FakeSandbox["runAgent"]>) {
+          seen = readFileSync(join(this.hostWorkspaceDir, doc), "utf-8");
+          return super.runAgent(...args);
+        }
+      }
+      const fake = new ReadingSandbox({ events: successEvents() });
+      const result = await executeAgent("read it", config(), { sandboxFactory: fake.asFactory() });
+      expect(result.success).toBe(true);
+      return seen;
+    }
+
+    it.each([
+      { kind: "bash" as const, command: `mkdir -p .lastlight/${ref.issueKey} && printf new > ${doc}` },
+      {
+        kind: "script" as const,
+        name: "facts",
+        runtime: "js" as const,
+        script: `import { mkdirSync, writeFileSync } from "fs";
+mkdirSync(".lastlight/${ref.issueKey}", { recursive: true });
+writeFileSync("${doc}", "new");`,
+      },
+    ])("gives the next agent what a $kind phase wrote, over an older stored copy", async (spec) => {
+      store().write(ref, "x.json", "old");
+      store().write(ref, "architect-plan.md", "plan");
+
+      const result = await executeCommand(spec, config(), { taskId: "t-write" });
+
+      expect(result.error).toBeUndefined();
+      expect(store().read(ref, "x.json")).toBe("new");
+      // The command phase never had this doc in its workspace.
+      expect(store().read(ref, "architect-plan.md")).toBe("plan");
+      expect(await docSeenByAgent()).toBe("new");
+    });
+
+    it("keeps what a failing command wrote", async () => {
+      const result = await executeCommand(
+        { kind: "bash", command: `mkdir -p .lastlight/${ref.issueKey} && printf new > ${doc}; exit 3` },
+        config(),
+        { taskId: "t-fail" },
+      );
+      expect(result.success).toBe(false);
+      expect(store().read(ref, "x.json")).toBe("new");
+    });
+
+    it("leaves a newer stored doc alone when the command didn't touch the workspace copy", async () => {
+      const opts = { taskId: "t-reused" };
+      await executeCommand(
+        { kind: "bash", command: `mkdir -p .lastlight/${ref.issueKey} && printf first > ${doc}` },
+        config(),
+        opts,
+      );
+      store().write(ref, "x.json", "newer");
+
+      const result = await executeCommand({ kind: "bash", command: `cat ${doc}` }, config(), opts);
+
+      expect(result.output).toBe("first");
+      expect(store().read(ref, "x.json")).toBe("newer");
+    });
   });
 
   describe("sandbox resource usage", () => {

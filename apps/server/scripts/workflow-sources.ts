@@ -23,11 +23,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { builtInDurableWorkflows } from "../src/workflows/durable/workflows/index.js";
+import { builtInDurableWorkflows } from "../src/workflows/durable/registry.js";
 
 export const SERVER = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SOURCES_DIR = join(SERVER, "workflow-sources");
-export const PORTS_DIR = join(SERVER, "src/workflows/durable/workflows");
+export const PORTS_DIR = join(SERVER, "workflows");
 export const CURRENT_FILE = "current.json";
 
 export const sourceFileName = (name: string, version: string): string => `${name}@${version}.ts`;

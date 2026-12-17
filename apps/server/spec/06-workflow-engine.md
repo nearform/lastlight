@@ -94,8 +94,8 @@ interface WorkflowPolicy {
 checklist key or asset, or an options schema that rejects `{}` — every
 option must have a default, so a workflow always runs with no configuration
 at all. The result is frozen. Each built-in is one module under
-`apps/server/src/workflows/durable/workflows/` exporting `definition`, a
-composable `run`, and `configLayer(cfg)`; `index.ts` is the registry
+`apps/server/workflows/` exporting `definition`, a
+composable `run`, and `configLayer(cfg)`; `src/workflows/durable/registry.ts` is the registry
 (`builtInDurableWorkflows`, `configOptionLayer`).
 
 ### The public workflow module
@@ -137,7 +137,7 @@ input. An execution reads `ctx.options` back from the input and never
 re-resolves, so a run parked for days resumes under the options it
 started with, and a config change applies to new runs only. Ports may not
 read live config at all: `scripts/lint-import-boundaries.mjs` rule
-`durable-ports-no-live-config` bans it under `workflows/durable/workflows/`.
+`durable-ports-no-live-config` bans it in `apps/server/workflows/*.ts`.
 Run-level facts the old runner composed per run — the effective approval
 map, the escalated fix model, the `flaky` promotion — are resolved at
 dispatch into options the same way.
@@ -1371,7 +1371,7 @@ loader's source hash, which the scorecard records per case.
 | `reviewLoop`, `iterate` | `packages/workflow-engine/src/durable/lib/` |
 | In-memory engine, `workflowTest`, conformance | `packages/workflow-engine/src/durable/testing/` |
 | Template engine, verdict, outcome classifiers, dynamic branches | `packages/workflow-engine/src/core/` |
-| The built-in workflows | `apps/server/src/workflows/durable/workflows/*.ts` (registry `index.ts`) |
+| The built-in workflows | `apps/server/workflows/*.ts` (registry `src/workflows/durable/registry.ts`) |
 | Port helpers (phases, notes, fix loop, pr-review pipeline) | `apps/server/src/workflows/durable/lib/` |
 | OpenWorkflow adapter | `apps/server/src/workflows/durable/engine/openworkflow-engine.ts` |
 | Runtime (register, start, per-execution context) | `apps/server/src/workflows/durable/runtime.ts` |

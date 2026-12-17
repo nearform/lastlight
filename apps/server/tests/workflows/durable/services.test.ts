@@ -15,7 +15,7 @@ import { durableGitAccess, durableTaskId } from "#src/workflows/durable/git-acce
 import { promptSnapshotKey, promptSnapshots, scriptSnapshotKey, scriptSnapshots } from "#src/workflows/durable/prompts.js";
 import { sandboxSessionPort } from "#src/workflows/durable/sessions.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
-import { definition as buildDefinition } from "#src/workflows/durable/workflows/build.js";
+import { definition as buildDefinition } from "#workflows/build.js";
 import { claudeCodePromptContext } from "#src/engine/claude-code/model-ref.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 

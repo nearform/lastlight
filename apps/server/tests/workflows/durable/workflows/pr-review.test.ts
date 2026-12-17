@@ -22,7 +22,7 @@ import {
   definition,
   REVIEW_COMMAND_POLICY,
   SELECT_COMMAND_POLICY,
-} from "#src/workflows/durable/workflows/pr-review.js";
+} from "#workflows/pr-review.js";
 import {
   REVIEW_FANOUT_PLAN_EFFECT,
   REVIEW_LEDGER_EFFECT,
