@@ -37,7 +37,11 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { __prePopulateWorkspaceForTest as prePopulateWorkspace, WorkspaceBusyError } from "#src/sandbox/index.js";
+import {
+  __prePopulateWorkspaceForTest as prePopulateWorkspace,
+  WorkspaceBusyError,
+  cleanupOrphanedSandboxes,
+} from "#src/sandbox/index.js";
 import { markRunLive, __resetLiveRunsForTest } from "#src/workflows/live-runs.js";
 
 const mockExec = vi.mocked(execFileSync);
@@ -513,5 +517,26 @@ describe("prePopulateWorkspace recreate-from-base (build, issue #153)", () => {
     // Same run → no git ops, no delete (the architect's plan.md must survive).
     expect(mockExec).not.toHaveBeenCalled();
     expect(existsSync(join(workDir, REPO, ".git"))).toBe(true);
+  });
+});
+
+describe("cleanupOrphanedSandboxes (issue #396)", () => {
+  beforeEach(() => mockExec.mockReset());
+
+  it("lists the sandboxes with stderr discarded and removes them", () => {
+    mockExec.mockReturnValueOnce("abc\ndef\n" as never).mockReturnValueOnce("" as never);
+    cleanupOrphanedSandboxes();
+    const [cmd, args, opts] = mockExec.mock.calls[0]!;
+    expect(cmd).toBe("docker");
+    expect(args).toEqual(["ps", "-q", "--filter", "name=lastlight-sandbox"]);
+    expect((opts as { stdio?: unknown }).stdio).toEqual(["ignore", "pipe", "ignore"]);
+    expect(mockExec.mock.calls[1]![1]).toEqual(["rm", "-f", "abc", "def"]);
+  });
+
+  it("no docker (missing CLI or socket) is not an error", () => {
+    mockExec.mockImplementationOnce(() => {
+      throw new Error("failed to connect to the docker API");
+    });
+    expect(() => cleanupOrphanedSandboxes()).not.toThrow();
   });
 });
