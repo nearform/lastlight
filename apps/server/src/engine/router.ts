@@ -774,12 +774,15 @@ async function routeJiraTicket(scope: Scope): Promise<Routing> {
   };
 
   if (intent === undefined) {
-    const question = `${envelope.title ?? ""}\n\n${envelope.body}`.trim();
+    // The same view of the ticket a mention gets (its text and latest
+    // comments, as `body`), with no `commentBody`: nothing was said but the
+    // ticket itself, as for a newly opened GitHub issue. The screen's flag
+    // goes on the ticket, there being no comment to carry it.
     const e = await evaluate(
       scope,
       candidates(defs, { kind: "event", type: "ticket.labeled" }),
       {},
-      () => jiraLabeledContext(base, `${flag}${question}`),
+      () => jiraLabeledContext(base, envelope.title, `${flag}${ticket}`),
     );
     return decide(e, noneReacts("ticket.labeled"));
   }

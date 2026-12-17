@@ -40,6 +40,7 @@ import { parkCheckpoints, runWorkspace } from "./workspace.js";
 import { stepSpans } from "./telemetry.js";
 import { sandboxSessionPort } from "./sessions.js";
 import { buildAssetIssueKey } from "../../state/build-assets.js";
+import { runTarget } from "../run-target.js";
 import { isNotesDir } from "../../engine/claude-code/publish-notes.js";
 import { claudeCodePromptContext } from "../../engine/claude-code/model-ref.js";
 import { harvestFixMarkers } from "../../engine/fix-harvest.js";
@@ -76,13 +77,13 @@ export function runAssetsConfig(
   const issueDir = typeof vars.issueDir === "string" ? vars.issueDir : undefined;
   if (!issueDir) return {};
   if (config.buildAssets === "server") {
-    // `issueNumber` is 0 on a run with no number (the YAML ctx's `?? 0`).
-    const num = (v: Json | undefined) => (typeof v === "number" && v > 0 ? v : undefined);
+    // The run's target from its frozen vars, as dispatch derived it.
+    const target = runTarget({ issueNumber: vars.issueNumber, prNumber: vars.prNumber, triggerId: vars.triggerId });
     return {
       buildAssetsKey: {
         owner: String(vars.owner ?? ""),
         repo: String(vars.repo ?? ""),
-        issueKey: buildAssetIssueKey(workflowName, num(vars.issueNumber) ?? num(vars.prNumber), runId),
+        issueKey: buildAssetIssueKey(workflowName, target, runId),
       },
       buildAssetsRelocated: issueDir.startsWith("../"),
     };

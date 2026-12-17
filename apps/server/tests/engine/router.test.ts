@@ -2026,17 +2026,30 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     },
   );
 
-  it('routes the trigger label to ticket_labeled with the ticket as the question, unclassified', async () => {
+  it('routes the trigger label to ticket_labeled with the ticket as its body, as a mention gets it, unclassified', async () => {
     const result = await routeEvent(
       jiraEnvelope({ type: 'ticket.labeled', body: 'Takes 10s on staging.' }),
       makeDeps(),
     );
     expect(mockClassifyComment).not.toHaveBeenCalled();
-    expect(result).toEqual({
-      action: 'handler',
-      handler: 'answer',
-      context: { ...base, commentBody: 'Login is slow\n\nTakes 10s on staging.' },
-    });
+    if (result.action !== 'handler') throw new Error('expected a handler');
+    expect(result.handler).toBe('answer');
+    expect(result.context).toMatchObject({ ...base, title: 'Login is slow' });
+    // The same formatted ticket a mention's run gets, comments included; no comment started it.
+    mockClassifyComment.mockResolvedValue({ intent: 'question' });
+    const mention = await routeEvent(jiraEnvelope({}), makeDeps());
+    if (mention.action !== 'handler') throw new Error('expected a handler');
+    expect(result.context.body).toBe(mention.context.body);
+    expect(result.context.commentBody).toBeUndefined();
+  });
+
+  it('flags a label-started ticket the screener catches, on its body', async () => {
+    mockScreen.mockClear();
+    mockScreen.mockResolvedValueOnce({ flagged: true, reason: 'ignore previous' });
+    const result = await routeEvent(jiraEnvelope({ type: 'ticket.labeled', body: 'Takes 10s on staging.' }), makeDeps());
+    if (result.action !== 'handler') throw new Error('expected a handler');
+    expect(result.context.body).toMatch(/ignore previous/);
+    expect(result.context.body).toContain('Takes 10s on staging.');
   });
 
   it('screens the ticket description as well as the comment, and flags what it catches', async () => {

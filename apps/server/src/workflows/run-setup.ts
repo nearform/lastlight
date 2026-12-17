@@ -7,6 +7,7 @@
 import type { ExecutorConfig } from "../engine/github/profiles.js";
 import { wrapUntrusted } from "../engine/screen/screen.js";
 import { noIssueStem } from "../state/build-assets.js";
+import { targetKey, type RunTarget } from "./run-target.js";
 import { slugify } from "./templates.js";
 import { prepopulatesSynthBranch } from "./target-policy.js";
 
@@ -27,25 +28,25 @@ import { prepopulatesSynthBranch } from "./target-policy.js";
 export function resolveRunBranch(args: {
   stored?: Record<string, unknown>;
   requestPrePopulateBranch?: string;
-  issueNumber?: number;
+  /** What the run is keyed on (`run-target.ts`): an issue's branch is `lastlight/N-<slug>`, a Jira ticket's `lastlight/jira-kan-7`. */
+  target?: RunTarget;
   issueTitle?: string;
   workflowName: string;
   /**
    * The run id, **always required** (every caller mints or carries one:
    * `freshWorkflowId`, `existingRun.id`, `run.id`). It disambiguates the
-   * NO-issue-number fallback branch (a Slack-thread build, a forthcoming
-   * Jira-ticket build): the fallback suffixes it so two no-issue runs on a repo
+   * fallback branch of a run with no target (a Slack-thread build): the fallback
+   * suffixes it so two no-issue runs on a repo
    * never collapse to one `lastlight/<workflow>` and land on each other's
    * branch/PR. It is required rather than optional precisely so that collision
    * can't come back through a caller that forgot to pass it — there is no
    * unsuffixed fallback to escape to. Mirrors `workflowScopedTaskId` /
    * `buildAssetIssueKey`, which already take the run id as a required arg so
-   * WORKSPACES and build-asset keys stay unique. It is a per-RUN suffix: a
-   * stand-in until a run carries a stable subject ref (see
-   * `docs/plans/jira-connector.md` → "Runs without a GitHub issue number"), at
-   * which point the fallback should key on the subject so re-triggers of the
-   * same ticket reuse one branch, as issue-numbered runs already do. Ignored
-   * when an issue number is present (that path is already unique) and on resume
+   * WORKSPACES and build-asset keys stay unique. It is a per-RUN suffix, for
+   * a run with no target; a Jira ticket's run keys on the ticket instead, so
+   * re-triggers of the same ticket reuse one branch, as issue-numbered runs
+   * already do. Ignored when the run has a target (those paths are already
+   * unique) and on resume
    * (the stored branch wins, so the name the executor already pushed is
    * preserved).
    */
@@ -57,7 +58,7 @@ export function resolveRunBranch(args: {
    */
   prepopulateSynthBranch?: boolean;
 }): { branch: string; prePopulateBranch: string | undefined } {
-  const { stored, requestPrePopulateBranch, issueNumber, issueTitle, workflowName, workflowId } = args;
+  const { stored, requestPrePopulateBranch, target, issueTitle, workflowName, workflowId } = args;
 
   const storedBranch = typeof stored?.branch === "string" && stored.branch ? stored.branch : undefined;
   const storedPrePopulate =
@@ -68,8 +69,10 @@ export function resolveRunBranch(args: {
   const noIssueBranch = `lastlight/${noIssueStem(workflowName, workflowId)}`;
   const branch = storedBranch
     ?? requestPrePopulateBranch
-    ?? (issueNumber !== undefined
-      ? `lastlight/${issueNumber}-${slugify(issueTitle || `issue-${issueNumber}`)}`
+    ?? (target?.kind === "github"
+      ? `lastlight/${target.number}-${slugify(issueTitle || `issue-${target.number}`)}`
+      : target
+      ? `lastlight/${targetKey(target)}`
       : noIssueBranch);
 
   // Pre-populate (clone into the sandbox, cwd = repo root) for a workflow that
@@ -124,7 +127,8 @@ export function artifactIssueDir(
 export function buildContextSnapshot(req: {
   owner: string;
   repo: string;
-  issueNumber?: number;
+  /** What the run is keyed on: an issue's snapshot names `owner/repo#N`, a Jira ticket's the ticket (#501). */
+  target?: RunTarget;
   issueTitle?: string;
   issueBody?: string;
   commentBody?: string;
@@ -133,20 +137,24 @@ export function buildContextSnapshot(req: {
   combinedContext?: string;
 }): string {
   const combinedContext = req.combinedContext || "";
-  const issueRef = `${req.owner}/${req.repo}${req.issueNumber ? `#${req.issueNumber}` : ""}`;
   if (!(combinedContext || req.issueBody || req.commentBody)) return "";
+  const repo = `${req.owner}/${req.repo}`;
+  const t = req.target;
+  const jira = t?.kind === "jira";
   return [
-    `Repo: ${issueRef}`,
-    `Issue title: ${req.issueTitle || "(none)"}`,
+    t?.kind === "jira" ? `Repo: ${repo}\nJira ticket: ${t.key}` : `Repo: ${repo}${t ? `#${t.number}` : ""}`,
+    `${jira ? "Ticket" : "Issue"} title: ${req.issueTitle || "(none)"}`,
     req.commentBody
-      ? `Triggering comment:\n${wrapUntrusted(req.commentBody, { source: "github-comment", author: req.sender })}`
+      ? `Triggering comment:\n${wrapUntrusted(req.commentBody, { source: jira ? "jira-comment" : "github-comment", author: req.sender })}`
       : "",
     `Requested by: ${req.sender}`,
     `Branch: ${req.branch}`,
     combinedContext
       ? `Issue body and full thread:\n${wrapUntrusted(combinedContext, { source: "github-issue-thread" })}`
       : req.issueBody
-      ? `Issue body:\n${wrapUntrusted(req.issueBody, { source: "github-issue-body" })}`
+      ? jira
+        ? `Ticket and its latest comments:\n${wrapUntrusted(req.issueBody, { source: "jira-ticket" })}`
+        : `Issue body:\n${wrapUntrusted(req.issueBody, { source: "github-issue-body" })}`
       : "",
   ]
     .filter(Boolean)

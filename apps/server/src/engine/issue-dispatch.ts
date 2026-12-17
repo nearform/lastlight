@@ -31,6 +31,7 @@
 import type { ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
 import { buildAssetIssueKey } from "../state/build-assets.js";
+import type { RunTarget } from "../workflows/run-target.js";
 import { artifactIssueDir, resolveRunBranch } from "../workflows/run-setup.js";
 import { composeRunApproval, type ApprovalGateConfig } from "../workflows/run-approval.js";
 import type { StateDb } from "../state/db.js";
@@ -69,12 +70,12 @@ export async function resolveDefaultBaseBranch(
 
 export interface IssueCheckoutRequest {
   workflowName: string;
-  /** The new `workflow_runs` id: it keys a no-issue run's branch and asset dir. */
+  /** The new `workflow_runs` id: it keys the branch and asset dir of a run with no target. */
   runId: string;
   owner: string;
   repo: string;
-  /** The issue or PR number (`issueNumber ?? prNumber`), if the run has one. */
-  number?: number;
+  /** What the run is keyed on (`run-target.ts`): its issue or PR number, or its Jira ticket. */
+  target?: RunTarget;
   issueTitle?: string;
   /** The PR checkout's pre-clone branch (`preparePrDispatch`): it wins. */
   prePopulateBranch?: string;
@@ -109,13 +110,13 @@ export async function resolveIssueCheckout(
 ): Promise<IssueCheckout> {
   const { branch, prePopulateBranch } = resolveRunBranch({
     requestPrePopulateBranch: req.prePopulateBranch,
-    issueNumber: req.number,
+    target: req.target,
     issueTitle: req.issueTitle,
     workflowName: req.workflowName,
     workflowId: req.runId,
     prepopulateSynthBranch: req.prepopulateSynthBranch,
   });
-  const issueKey = buildAssetIssueKey(req.workflowName, req.number, req.runId);
+  const issueKey = buildAssetIssueKey(req.workflowName, req.target, req.runId);
   const baseBranch =
     req.baseBranch ??
     (await resolveDefaultBaseBranch(deps.github, req.owner, req.repo, { workflowName: req.workflowName, log: deps.log }));

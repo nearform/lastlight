@@ -1434,6 +1434,22 @@ describe("GET /approvals/:id (focused approval enrichment)", () => {
     expect(body.artifactRef.githubUrl).toBeUndefined();
   });
 
+  it("finds a Jira ticket's run's docs under the ticket's key, as dispatch stored them (#501)", async () => {
+    const jiraRun = {
+      id: "run-2",
+      workflowName: "build",
+      triggerId: "jira:acme.atlassian.net:KAN-7",
+      repo: "widget",
+      // A row with no issue reads back with no `issueNumber` (undefined, not null).
+      context: { owner: "acme", branch: "lastlight/jira-kan-7", issueDir: ".lastlight/jira-kan-7" },
+    };
+    const approval = { id: "a2", status: "pending", workflowRunId: "run-2", artifact: "architect-plan.md" };
+    const res = await getApproval(makeDb(approval, jiraRun), "a2", { buildAssets: "server" });
+    const body = await res.json() as { artifactRef: any };
+    expect(res.status).toBe(200);
+    expect(body.artifactRef).toMatchObject({ mode: "server", owner: "acme", repo: "widget", issueKey: "jira-kan-7" });
+  });
+
   it("returns a repo-mode artifactRef with a GitHub blob URL", async () => {
     const approval = { id: "a1", status: "pending", workflowRunId: "run-1", artifact: "architect-plan.md" };
     const res = await getApproval(makeDb(approval, run), "a1", { buildAssets: "repo" });

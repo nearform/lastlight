@@ -11,7 +11,7 @@ import type { ExecutionFinish, NewExecution } from "lastlight-workflow-engine";
 import { skillBundleKey } from "#src/engine/executors/shared.js";
 import { FakeSandbox } from "#src/sandbox/sandbox.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
-import { durableGitAccess } from "#src/workflows/durable/git-access.js";
+import { durableGitAccess, durableTaskId } from "#src/workflows/durable/git-access.js";
 import { promptSnapshotKey, promptSnapshots, scriptSnapshotKey, scriptSnapshots } from "#src/workflows/durable/prompts.js";
 import { sandboxSessionPort } from "#src/workflows/durable/sessions.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
@@ -80,6 +80,33 @@ describe("durableGitAccess", () => {
     expect(access.profile).toBe("read");
     expect(access.shallow).toBe(true);
     expect(access.recreateFromBase).toBe(false);
+  });
+});
+
+describe("durableTaskId — a Jira ticket (#501)", () => {
+  const RUN = "0123abcd-0000-4000-8000-000000000000";
+  const KAN7 = { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" } as const;
+
+  it("a per-target workspace keys on the ticket, so a re-run lands on the same directory", () => {
+    expect(
+      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", repo: "widgets", target: KAN7, runId: RUN }),
+    ).toBe("widgets-jira-kan-7-build");
+  });
+
+  it("a per-run workspace still gets its own directory, named after the ticket", () => {
+    expect(durableTaskId({ policy: { gitAccess: "issues-write", workspace: "per-run" }, workflow: "explore", repo: "widgets", target: KAN7, runId: RUN })).toBe(
+      "widgets-jira-kan-7-explore-0123abcd",
+    );
+  });
+
+  it("a GitHub number keeps its names: per target, and the fix family's shared workspace", () => {
+    const issue = { kind: "github", number: 42 } as const;
+    expect(durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", repo: "widgets", target: issue, runId: RUN })).toBe(
+      "widgets-42-build",
+    );
+    expect(
+      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-reuse", prFixShaped: true }, workflow: "pr-fix", repo: "widgets", target: issue, runId: RUN }),
+    ).toBe("widgets-42-fix");
   });
 });
 

@@ -26,6 +26,7 @@ import {
   statSync,
   writeFileSync,
 } from "fs";
+import { targetKey, type RunTarget } from "../workflows/run-target.js";
 import { readdir, stat } from "fs/promises";
 import { join, resolve, sep } from "path";
 
@@ -115,19 +116,19 @@ export function noIssueStem(workflowName: string, workflowId: string): string {
 
 /**
  * Derive the stable per-run key used both as the store sub-path and (with a
- * `.lastlight/` prefix) as the in-repo `issueDir`. Issue-scoped runs share a
- * key by issue number; non-issue runs (explore, health, …) get a run-scoped
- * key so concurrent sessions never overlap. `artifactIssueDir`
- * (`src/workflows/run-setup.ts`) builds the run's `{{issueDir}}` from it.
+ * `.lastlight/` prefix) as the in-repo `issueDir`. Runs on one target share a
+ * key: `issue-N` for a GitHub issue or PR, `jira-kan-7` for a Jira ticket
+ * (#501). Other runs (explore, health, …) get a run-scoped key so concurrent
+ * sessions never overlap. `artifactIssueDir` (`src/workflows/run-setup.ts`)
+ * builds the run's `{{issueDir}}` from it.
  */
 export function buildAssetIssueKey(
   workflowName: string,
-  issueNumber: number | undefined,
+  target: RunTarget | undefined,
   workflowId: string,
 ): string {
-  return issueNumber !== undefined
-    ? `issue-${issueNumber}`
-    : noIssueStem(workflowName, workflowId);
+  if (!target) return noIssueStem(workflowName, workflowId);
+  return target.kind === "github" ? `issue-${target.number}` : targetKey(target);
 }
 
 /**

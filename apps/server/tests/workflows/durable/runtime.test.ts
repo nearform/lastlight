@@ -162,6 +162,15 @@ describe("DurableRuntime", () => {
     // The step output went to the store too; the engine memoized only a ref (decision 18).
     expect((await blobs.list("runs/wr-6/steps/")).length).toBeGreaterThan(0);
   });
+
+  it("works out the subject vars on every execution, for a run whose stored vars predate them (#501)", async () => {
+    // A build parked across a deploy, or retried from its old input, has no
+    // `subjectLink` stored, but its first use of a prompt loads today's.
+    const { runtime, calls, settle } = await harness({ prompt: () => "{{subjectLink}}|{{subjectRef}}|plan{{forSubject}}" });
+    const { engineRunId } = await runtime.start("triage-test", { runId: "wr-7", vars });
+    await settle(engineRunId);
+    expect(calls[0].prompt).toBe("Closes #7|#7|plan for #7");
+  });
 });
 
 /** A promise and the function that settles it. */

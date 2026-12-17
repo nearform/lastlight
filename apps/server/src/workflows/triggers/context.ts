@@ -259,7 +259,11 @@ export function jiraCommentContext(e: EventEnvelope, base: JiraBase, ticket: str
   return { ...base, _routeKey: "jira.ticket_comment", title: e.title, body: ticket, commentBody };
 }
 
-/** The context for `ticket.labeled`: the ticket's title and description as the question. */
-export function jiraLabeledContext(base: JiraBase, commentBody: string): Ctx {
-  return { ...base, commentBody };
+/**
+ * The context for `ticket.labeled`: the same view of the ticket a mention gets
+ * (its text and latest comments as `body`), and no `commentBody`, since no
+ * comment started the run.
+ */
+export function jiraLabeledContext(base: JiraBase, title: string | undefined, body: string): Ctx {
+  return { ...base, title, body };
 }

@@ -228,6 +228,7 @@ import { makeK8sApis } from "../sandbox/k8s/client.js";
 import { RunId } from "../sandbox/k8s/run-id.js";
 import { cachedServerVersion } from "./version.js";
 import { BuildAssetStore, buildAssetIssueKey } from "../state/build-assets.js";
+import { runTarget } from "../workflows/run-target.js";
 import type { WorkflowApproval } from "../state/approval-store.js";
 import type { PublicConfigBundle, BuildAssetsLocation } from "../config/config.js";
 import { logger } from "../logging/logger.js";
@@ -2500,7 +2501,7 @@ export function createAdminRoutes(
     // the fallback for a row whose owner column was never captured.
     const repo = run.repo;
     const owner = repo ? run.owner ?? ctxOwner : undefined;
-    const issueKey = buildAssetIssueKey(run.workflowName, run.issueNumber, run.id);
+    const issueKey = buildAssetIssueKey(run.workflowName, runTarget(run), run.id);
     return { owner, repo, issueKey, branch };
   }
 
@@ -3109,7 +3110,7 @@ export function createAdminRoutes(
       const owner = run.owner ?? ctxOwner ?? "";
       if (owner && repo) {
         const mode: BuildAssetsLocation = config.buildAssets ?? "repo";
-        const issueKey = buildAssetIssueKey(run.workflowName, run.issueNumber, run.id);
+        const issueKey = buildAssetIssueKey(run.workflowName, runTarget(run), run.id);
         const issueDir =
           typeof ctx.issueDir === "string" ? ctx.issueDir : `.lastlight/${issueKey}`;
         const branch = typeof ctx.branch === "string" ? ctx.branch : undefined;

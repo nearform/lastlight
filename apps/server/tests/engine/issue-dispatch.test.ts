@@ -12,6 +12,7 @@ import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { LoggerPort } from "lastlight-workflow-engine";
 import {
+  buildContextSnapshot,
   effectiveRunApproval,
   enrichIssueThread,
   gateIssueDispatch,
@@ -37,7 +38,7 @@ const request = (over: Partial<IssueCheckoutRequest> = {}): IssueCheckoutRequest
   runId: RUN_ID,
   owner: "acme",
   repo: "widget",
-  number: 12,
+  target: { kind: "github", number: 12 },
   issueTitle: "Add dark mode",
   prepopulateSynthBranch: true,
   config: { buildAssets: "repo", sandbox: "docker" },
@@ -100,10 +101,17 @@ describe("resolveIssueCheckout", () => {
   });
 
   it("keys a run with no issue number on the run id", async () => {
-    const out = await resolveIssueCheckout(request({ number: undefined }), { github: null });
+    const out = await resolveIssueCheckout(request({ target: undefined }), { github: null });
     expect(out.branch).toBe("lastlight/demo-0123abcd");
     expect(out.issueKey).toBe("demo-0123abcd");
     expect(out.issueDir).toBe(".lastlight/demo-0123abcd");
+  });
+
+  it("keys a Jira ticket's run on the ticket, so its re-runs share a branch and docs (#501)", async () => {
+    const out = await resolveIssueCheckout(request({ target: { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" } }), { github: null });
+    expect(out.branch).toBe("lastlight/jira-kan-7");
+    expect(out.issueKey).toBe("jira-kan-7");
+    expect(out.issueDir).toBe(".lastlight/jira-kan-7");
   });
 
   it("relocates server-mode docs to the workspace root for a pre-cloned run on a whole-workspace backend", async () => {
@@ -136,6 +144,18 @@ describe("runAssetsConfig (a durable run's docs placement, from its frozen vars)
     expect(runAssetsConfig({ buildAssets: "repo" }, "demo", RUN_ID, { ...vars, issueDir: ".lastlight/issue-12" })).toEqual({
       notesDir: ".lastlight/issue-12",
     });
+  });
+
+  it("server mode: a Jira ticket's run keys the store on the ticket", () => {
+    expect(
+      runAssetsConfig({ buildAssets: "server" }, "build", RUN_ID, {
+        owner: "acme",
+        repo: "widget",
+        issueNumber: 0,
+        triggerId: "jira:acme.atlassian.net:KAN-7",
+        issueDir: "../.lastlight/jira-kan-7",
+      }),
+    ).toEqual({ buildAssetsKey: { owner: "acme", repo: "widget", issueKey: "jira-kan-7" }, buildAssetsRelocated: true });
   });
 
   it("nothing for a run dispatch gave no issueDir", () => {
@@ -174,6 +194,27 @@ describe("enrichIssueThread", () => {
     const broken = { getIssueBody: vi.fn(async () => { throw new Error("502"); }), listIssueComments: vi.fn(async () => []) };
     expect(await enrichIssueThread(broken as never, { owner: "acme", repo: "widget", issueNumber: 12 }, { screen: clean })).toBeUndefined();
     expect(clean).not.toHaveBeenCalled();
+  });
+});
+
+describe("buildContextSnapshot for a Jira ticket", () => {
+  const base = { owner: "acme", repo: "widget", sender: "Alice", branch: "lastlight/jira-kan-7", issueTitle: "Add dark mode" };
+
+  it("names the ticket, not an issue, and labels its text (the router's read, as issueBody) as the ticket's", () => {
+    const out = buildContextSnapshot({ ...base, target: { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" }, issueBody: "Jira ticket KAN-7: Add dark mode", commentBody: "@bot build" });
+    expect(out).toContain("Ticket and its latest comments:");
+    expect(out).toContain("Repo: acme/widget\nJira ticket: KAN-7");
+    expect(out).toContain("Ticket title: Add dark mode");
+    expect(out).toContain('source="jira-ticket"');
+    expect(out).toContain('source="jira-comment"');
+    expect(out).not.toMatch(/Issue (title|body)|github-/);
+  });
+
+  it("a GitHub issue's snapshot is unchanged", () => {
+    const out = buildContextSnapshot({ ...base, target: { kind: "github", number: 42 }, combinedContext: "thread" });
+    expect(out).toContain("Repo: acme/widget#42");
+    expect(out).toContain("Issue title: Add dark mode");
+    expect(out).toContain('source="github-issue-thread"');
   });
 });
 

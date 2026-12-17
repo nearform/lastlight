@@ -81,6 +81,7 @@ import {
   hydrateIssueFacts,
   resolveIssueCheckout,
 } from "./engine/issue-dispatch.js";
+import { githubTarget, runTarget } from "./workflows/run-target.js";
 import {
   REVIEW_WORKFLOW,
   installReviewCheckObserver,
@@ -844,12 +845,16 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         slackTriggerId ??
         (typeof context.triggerId === "string" ? context.triggerId : `${owner}/${repo}${number ? `#${number}` : ""}`);
       const id = randomUUID();
+      // What the run is keyed on (`workflows/run-target.ts`): its issue or PR
+      // number, or the Jira ticket it was started from (#501).
+      const target = runTarget({ issueNumber, prNumber, triggerId });
+      const ticket = target?.kind === "jira" ? target : undefined;
       // The workspace key (`durableTaskId`, from the definition's `policy`),
       // named in the vars the steps read and on the row the cancel route reads.
       const taskId =
         typeof context.taskId === "string"
           ? context.taskId
-          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, number, runId: id });
+          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, target, runId: id });
       const issueTitle =
         typeof context.title === "string" ? context.title : typeof context.issueTitle === "string" ? context.issueTitle : "";
       // The issue side of the checkout (`engine/issue-dispatch.ts`): the run's
@@ -862,7 +867,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           runId: id,
           owner,
           repo,
-          number,
+          target,
           issueTitle,
           prePopulateBranch: checkout.prePopulateBranch,
           baseBranch: checkout.baseBranch,
@@ -901,7 +906,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         },
       };
       // The issue thread, for a port that declares it (`build`, `pr-fix`,
-      // `explore`): after the checkout's reads, in the YAML path's order.
+      // `explore`): after the checkout's reads, in the YAML path's order. A
+      // Jira run has none to fetch: the connector reads the ticket and its
+      // latest comments for every event, and the router passes that read as
+      // the run's `body`, so the ticket is already its `issueBody`.
       const combinedContext = durableDef.policy.enrichIssueThread
         ? await enrichIssueThread(github, { owner, repo, issueNumber }, { log })
         : undefined;
@@ -911,7 +919,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       const contextSnapshot = buildContextSnapshot({
         owner,
         repo,
-        issueNumber,
+        // As before for GitHub: the issue's number only, never a PR's.
+        target: ticket ?? githubTarget(issueNumber),
         issueTitle,
         issueBody: rawBody,
         commentBody: typeof context.commentBody === "string" ? context.commentBody : undefined,
@@ -945,6 +954,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               issueTitle,
               // As the YAML ctx's `issueNumber ?? prNumber ?? 0`.
               issueNumber: number ?? 0,
+              // The run's trigger id: the asset store reads the run's target from
+              // it (`services.ts`), and the runtime a Jira run's subject vars.
+              triggerId,
               // Cleared when the thread is enriched, as on the YAML path.
               issueBody: combinedContext ? "" : rawBody,
               sender,

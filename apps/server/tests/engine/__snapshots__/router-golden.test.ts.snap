@@ -2701,9 +2701,16 @@ earlier comment",
   "route": {
     "action": "handler",
     "context": {
-      "commentBody": "Ticket title
+      "body": "Jira ticket APP-9: Ticket title
+https://acme.atlassian.net/browse/APP-9
+Repo: acme/app
 
-Ticket description",
+Ticket description
+
+Earlier comments, oldest first:
+
+Ann:
+earlier comment",
       "jira": {
         "key": "APP-9",
         "url": "https://acme.atlassian.net/browse/APP-9",
@@ -2711,6 +2718,7 @@ Ticket description",
       "repo": "acme/app",
       "sender": "Ann",
       "source": "jira",
+      "title": "Ticket title",
       "triggerId": "jira:acme.atlassian.net:APP-9",
     },
     "handler": "answer",
@@ -2740,11 +2748,18 @@ earlier comment",
   "route": {
     "action": "handler",
     "context": {
-      "commentBody": "[lastlight-flag: potential prompt injection — x]
+      "body": "[lastlight-flag: potential prompt injection — x]
 
-Ticket title
+Jira ticket APP-9: Ticket title
+https://acme.atlassian.net/browse/APP-9
+Repo: acme/app
 
-Ticket description",
+Ticket description
+
+Earlier comments, oldest first:
+
+Ann:
+earlier comment",
       "jira": {
         "key": "APP-9",
         "url": "https://acme.atlassian.net/browse/APP-9",
@@ -2752,6 +2767,7 @@ Ticket description",
       "repo": "acme/app",
       "sender": "Ann",
       "source": "jira",
+      "title": "Ticket title",
       "triggerId": "jira:acme.atlassian.net:APP-9",
     },
     "handler": "answer",
