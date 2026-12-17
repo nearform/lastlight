@@ -89,16 +89,27 @@ async function buildProfile(docker: ProfileDocker, profile: SandboxProfile, base
 
 /** Check a profile image still provides what the harness needs to run a phase in it. */
 async function checkContract(docker: ProfileDocker, name: string, image: string): Promise<void> {
+  // The script runs in a subshell and its status is ECHOED, so `sh` itself
+  // exits 0 and the failure reason reaches us: the host's capture returns null
+  // on any non-zero exit, which would drop the one line saying what's missing.
   const out = await docker.capture("docker", [
-    "run", "--rm", "--entrypoint", "sh", image, "-c", `${PROFILE_CONTRACT_SCRIPT}\necho contract-ok`,
+    "run", "--rm", "--entrypoint", "sh", image, "-c",
+    `(\n${PROFILE_CONTRACT_SCRIPT}\n) 2>&1; echo "${CONTRACT_STATUS}$?"`,
   ]);
-  if (out?.trim().endsWith("contract-ok")) return;
+  const lines = (out ?? "").trim().split("\n");
+  const status = lines.pop() ?? "";
+  if (status === `${CONTRACT_STATUS}0`) return;
+  const reason = out === null
+    ? "the image could not be started"
+    : status.startsWith(CONTRACT_STATUS) ? (lines.pop() ?? "the contract check failed") : status || "no output";
   throw new Error(
-    `sandbox profile ${name}: ${image} cannot run a Last Light phase` +
-      (out ? ` (${out.trim().split("\n").pop()})` : "") +
-      `. Build it FROM ghcr.io/nearform/lastlight-sandbox (see \`lastlight fork sandbox\`).`,
+    `sandbox profile ${name}: ${image} cannot run a Last Light phase (${reason}).` +
+      ` Build it FROM ghcr.io/nearform/lastlight-sandbox (see \`lastlight fork sandbox\`).`,
   );
 }
+
+/** The last line of the contract check: this prefix and the script's exit status. */
+export const CONTRACT_STATUS = "lastlight-contract-exit=";
 
 /**
  * Make every overlay profile available on this host. Runs after the stock

@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PROFILE_HASH_LABEL, profileBuildHash, parseSandboxProfiles } from "lastlight-shared/sandbox-profiles";
-import { ensureSandboxProfiles, type ProfileDocker } from "../src/sandbox-profiles-cli.js";
+import { CONTRACT_STATUS, ensureSandboxProfiles, type ProfileDocker } from "../src/sandbox-profiles-cli.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -54,7 +54,7 @@ function healthy(overrides: { label?: string; contract?: string } = {}) {
     if (args.includes("{{.Id}}")) return BASE_ID;
     if (args.some((a) => a.includes(PROFILE_HASH_LABEL))) return overrides.label ?? "";
     if (args.includes("mise")) return JSON.stringify({ PATH: "/opt/mise/data/installs/rust/bin:/usr/bin", RUSTUP_TOOLCHAIN: "1.83", MISE_SHELL: "bash" });
-    if (args.includes("sh")) return overrides.contract ?? "contract-ok";
+    if (args.includes("sh")) return overrides.contract ?? `${CONTRACT_STATUS}0`;
     return "";
   };
 }
@@ -107,10 +107,17 @@ describe("ensureSandboxProfiles", () => {
   });
 
   it("refuses an image that can't run a phase, naming the profile and what's missing", async () => {
-    const { docker } = scriptedDocker(healthy({ contract: "no agentic-pi on PATH" }));
+    const { docker } = scriptedDocker(healthy({ contract: `no agentic-pi on PATH\n${CONTRACT_STATUS}1` }));
     await expect(
       ensureSandboxProfiles(docker, overlay("sandbox:\n  profiles:\n    dotnet:\n      image: mcr.microsoft.com/dotnet/sdk:9.0\n")),
     ).rejects.toThrow(/sandbox profile dotnet: .* cannot run a Last Light phase \(no agentic-pi on PATH\)/);
+  });
+
+  it("says so when the image can't even be started", async () => {
+    const { docker } = scriptedDocker((args) => (args.includes("sh") ? null : ""));
+    await expect(
+      ensureSandboxProfiles(docker, overlay("sandbox:\n  profiles:\n    dotnet:\n      image: ghcr.io/acme/missing:v1\n")),
+    ).rejects.toThrow("(the image could not be started)");
   });
 
   it("refuses to build without the stock sandbox to build on", async () => {

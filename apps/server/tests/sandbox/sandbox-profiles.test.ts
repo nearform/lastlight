@@ -99,6 +99,17 @@ describe("resolveSandboxProfile — repo choice → operator per-repo → defaul
     expect(warning).toContain('"sandbox: haskell"');
     expect(warning).toContain("stock, jvm, rust, dotnet");
   });
+
+  // `constructor` passes PROFILE_NAME_RE and `"constructor" in {}` is true: a
+  // membership test that walks the prototype would accept a profile nobody
+  // defined and hand back the inherited Object function as its config.
+  it("never treats an inherited object key as a defined profile", () => {
+    const { profile, warning } = resolveSandboxProfile(cfg(), "acme/api", "constructor");
+    expect(profile?.name).toBe("rust");
+    expect(warning).toContain('"sandbox: constructor"');
+    expect(() => parseSandboxProfiles({ ...PROFILES, defaultProfile: "constructor" })).toThrow("defaultProfile");
+    expect(() => parseSandboxProfiles({ ...PROFILES, repoProfiles: { "acme/x": "constructor" } })).toThrow("repoProfiles");
+  });
 });
 
 describe("a repo's `sandbox:` in .lastlight/lastlight.yml", () => {

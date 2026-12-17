@@ -620,7 +620,11 @@ jobs:
       - name: Core version
         id: core
         run: |
-          echo "version=$(yq '.deploy.version // "latest"' config.yaml)" >> "$GITHUB_OUTPUT"
+          # The same pin \`lastlight server update\` deploys: a string, trimmed;
+          # empty, \`main\` or \`latest\` (any case) all mean :latest.
+          v=$(yq '.deploy.version | select(tag == "!!str")' config.yaml | xargs)
+          case "$(printf %s "$v" | tr '[:upper:]' '[:lower:]')" in ""|main|latest) v=latest ;; esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
           # Image names must be lowercase; an owner may not be.
           echo "owner=\${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@v3

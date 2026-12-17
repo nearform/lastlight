@@ -27,6 +27,15 @@
 
 import { createHash } from "node:crypto";
 
+/**
+ * Own-property membership. `PROFILE_NAME_RE` admits `constructor`, and
+ * `"constructor" in {}` is true — an `in` check would accept a profile nobody
+ * defined and hand back the inherited Object function as its config.
+ */
+function hasProfile(profiles: Record<string, SandboxProfile>, name: string): boolean {
+  return Object.hasOwn(profiles, name);
+}
+
 /** The reserved name for the stock image. Selectable, never definable. */
 export const STOCK_PROFILE = "stock";
 
@@ -133,7 +142,7 @@ export function parseSandboxProfiles(sandbox: Record<string, unknown> | undefine
     }
   }
 
-  const known = (name: string) => name === STOCK_PROFILE || name in out.profiles;
+  const known = (name: string) => name === STOCK_PROFILE || hasProfile(out.profiles, name);
 
   const def = sandbox.defaultProfile;
   if (def !== undefined && def !== null) {
@@ -202,19 +211,20 @@ export function resolveSandboxProfile(
 ): { profile?: ResolvedSandboxProfile; warning?: string } {
   const pick = (name: string | null | undefined, source: SandboxProfileSource): ResolvedSandboxProfile | undefined => {
     if (!name || name === STOCK_PROFILE) return undefined;
-    const p = cfg.profiles[name];
-    return p ? { name, image: profileImage(p), source } : undefined;
+    if (!hasProfile(cfg.profiles, name)) return undefined;
+    return { name, image: profileImage(cfg.profiles[name]!), source };
   };
 
   let warning: string | undefined;
   if (repoChoice !== undefined) {
     if (repoChoice === STOCK_PROFILE) return {};
-    if (repoChoice in cfg.profiles) return { profile: pick(repoChoice, "repo") };
+    if (hasProfile(cfg.profiles, repoChoice)) return { profile: pick(repoChoice, "repo") };
     warning =
       `Ignored "sandbox: ${repoChoice}" in .lastlight/lastlight.yml: this deployment defines no such ` +
       `sandbox profile (defined: ${profileList(cfg)}).`;
   }
-  const operatorRepo = repo ? cfg.repoProfiles[repo.toLowerCase()] : undefined;
+  const repoKey = repo?.toLowerCase();
+  const operatorRepo = repoKey && Object.hasOwn(cfg.repoProfiles, repoKey) ? cfg.repoProfiles[repoKey] : undefined;
   if (operatorRepo !== undefined) return { profile: pick(operatorRepo, "operator-repo"), warning };
   return { profile: pick(cfg.defaultProfile, "default"), warning };
 }
