@@ -87,8 +87,8 @@ export function sweepSandboxes(opts: SweepOpts): SweepResult {
   }
 
   const kept = candidates.length - swept;
-  if (swept > 0) {
-    log.info("Sweep complete", { swept, kept, live });
-  }
+  // Logged on every sweep, a zero one included: a sweep that found nothing to
+  // reap must not look the same as one that never ran (#346).
+  log.info("Sweep complete", { swept, kept, live });
   return { swept, kept, live };
 }

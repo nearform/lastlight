@@ -231,7 +231,11 @@ async function prepareRun(
       // revoked). Record it so the caller fails the phase loudly instead of
       // running a toolless agent.
       mintError = msg;
-      mintErrorKind = "mint-failed";
+      // GitHub also 422s a mint whose PERMISSIONS the App lacks ("The
+      // permissions requested are not granted to this installation."). That
+      // one fails on every repo, public ones included, and the fix is on the
+      // App, not the repo list (#214).
+      mintErrorKind = PERMISSIONS_NOT_GRANTED.test(msg) ? "permissions-missing" : "mint-failed";
       log.warn("Could not mint git token", {
         owner: access.owner,
         repo: access.repo || "none",
@@ -436,7 +440,10 @@ export async function resolveModelCredentials(
  *  - `mint-failed`   — the right installation exists but rejected the mint:
  *    the repo was deleted, transferred, or its access revoked.
  */
-type MintErrorKind = "not-installed" | "mint-failed";
+type MintErrorKind = "not-installed" | "permissions-missing" | "mint-failed";
+
+/** GitHub's 422 message when a token asks for a permission the App installation lacks. */
+const PERMISSIONS_NOT_GRANTED = /permissions requested are not granted/i;
 
 /**
  * Build the failed {@link ExecutionResult} returned when a scoped GitHub token
@@ -455,6 +462,11 @@ function mintFailureResult(
       ? `Install the GitHub App on the "${access?.owner ?? "target"}" account — ` +
         `or un-suspend it there if it is installed but suspended, or remove ` +
         `${access?.owner ?? "that owner"}/* from managedRepos.`
+      : kind === "permissions-missing"
+        ? `The GitHub App lacks a permission the "${access?.profile ?? "?"}" profile ` +
+          `requests (see engine/github/profiles.ts) — this is not a repo-access ` +
+          `problem. Grant the permission in the App's settings, have the ` +
+          `installation owner accept the new permissions, then retry.`
       : `The GitHub App installation can't access this repo (deleted, ` +
         `transferred to another org, or access revoked) — remove it from ` +
         `managedRepos or grant the App access to the repo.`;

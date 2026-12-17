@@ -34,7 +34,7 @@ import {
   MIN_LOG_EXCERPT_BYTES,
   excerptJobLog,
 } from "./log-excerpt.js";
-import { currentBranch, diffWorktreeAgainst, hasLocalCommit } from "./worktree-diff.js";
+import { currentBranch, diffWorktreeAgainst, githubOrigin, hasLocalCommit } from "./worktree-diff.js";
 
 interface MaybeHttpError extends Error {
   status?: number;
@@ -551,6 +551,15 @@ export function buildGitHubTools(
       }),
       async ({ owner, repo, message, branch, base_branch, path: repoPath, exclude, include }) => {
         const cwd = repoPath ? resolve(workDir, repoPath) : workDir;
+        // The tree must be a checkout of the repo we are publishing to (#504):
+        // a wrong default cwd once pointed this at the HOST's own checkout,
+        // and only a missing commit stopped it publishing that tree.
+        const origin = githubOrigin(cwd);
+        if (origin && (origin.owner.toLowerCase() !== owner.toLowerCase() || origin.repo.toLowerCase() !== repo.toLowerCase())) {
+          throw new Error(
+            `refusing to publish — the working tree at ${cwd} is a checkout of ${origin.owner}/${origin.repo}, not ${owner}/${repo}. Nothing was published. Pass \`path\` pointing at the ${owner}/${repo} checkout.`,
+          );
+        }
         const target = branch || currentBranch(cwd);
         if (isBotOwnedBranch(target)) {
           throw botBranchRefusalError(target, botKindForBranch(target)!);

@@ -27,16 +27,19 @@ vi.mock("agentic-pi", () => ({
   },
 }));
 
+const REPO_NOT_ACCESSIBLE =
+  "GitHub App token request failed (422): There is at least one repository " +
+  "that does not exist or is not accessible to the parent installation.";
+/** The 422 the mint throws; a test may swap it for another GitHub message. */
+const mint = vi.hoisted(() => ({ error: "" }));
+
 // Make the token mint blow up exactly like GitHub's 422 for an inaccessible repo.
 vi.mock("#src/engine/github/git-auth.js", async (importActual) => {
   const actual = await importActual<typeof import("#src/engine/github/git-auth.js")>();
   return {
     ...actual,
     refreshGitAuth: vi.fn(async () => {
-      throw new Error(
-        "GitHub App token request failed (422): There is at least one repository " +
-          "that does not exist or is not accessible to the parent installation.",
-      );
+      throw new Error(mint.error);
     }),
   };
 });
@@ -73,6 +76,7 @@ describe("executeAgent — mint-failure fail-fast", () => {
   const savedAppId = process.env.GITHUB_APP_ID;
   beforeEach(() => {
     runSpy.mockClear();
+    mint.error = REPO_NOT_ACCESSIBLE;
     process.env.GITHUB_APP_ID = "12345"; // App configured → a mint is attempted
     // The App is installed on `cliftonc` only.
     initInstallationDirectory({ appId: "12345", privateKeyPath }).note("cliftonc", "121130978");
@@ -91,6 +95,19 @@ describe("executeAgent — mint-failure fail-fast", () => {
     expect(result.error).toMatch(/Could not mint a scoped GitHub token/);
     expect(result.error).toMatch(/cliftonc\/lastlight-test-repo/);
     // The decisive assertion: we bailed before ever reaching the agent runtime.
+    expect(result.error).toMatch(/can't access this repo/);
+    expect(runSpy).not.toHaveBeenCalled();
+  });
+
+  it("points at the App's permissions, not the repo, when GitHub says a permission isn't granted (#214)", async () => {
+    mint.error =
+      'GitHub App token request failed (422): {"message":"The permissions requested are not granted to this installation."}';
+
+    const result = await run("cliftonc", "lastlight-test-repo");
+
+    expect(result.stopReason).toBe("error_fatal");
+    expect(result.error).toMatch(/lacks a permission the "repo-write" profile requests/);
+    expect(result.error).not.toMatch(/managedRepos/);
     expect(runSpy).not.toHaveBeenCalled();
   });
 

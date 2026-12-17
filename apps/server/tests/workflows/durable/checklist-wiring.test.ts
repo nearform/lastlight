@@ -57,12 +57,17 @@ async function body(ctx: WorkflowContext<unknown>) {
   return { success: true, summary: "ok" };
 }
 
-const define = (name: string, checklist: boolean, run = body): WorkflowDefinition =>
+const define = (
+  name: string,
+  checklist: boolean,
+  run = body,
+  gitAccess: "read" | "repo-write" = "repo-write",
+): WorkflowDefinition =>
   defineWorkflow({
     name,
     version: "1",
     options: z.object({}),
-    policy: { gitAccess: "read", workspace: "per-run" },
+    policy: { gitAccess, workspace: "per-run" },
     ...(checklist ? { checklist: { steps: [{ key: "plan", label: "Plan" }, { key: "demo", label: "Demo" }] } } : {}),
     run: (ctx) => run(ctx as WorkflowContext<unknown>),
   });
@@ -204,6 +209,18 @@ describe("durable checklist on GitHub", () => {
     expect(model.footer).toBe(RESULT);
     expect(gh.edits.at(-1)!.body).toContain(RESULT);
     expect(qaChecks.n).toBe(1);
+  }, 30_000);
+
+  it("a read-only workflow's checklist names no branch: it never creates one (#168)", async () => {
+    const gh = fakeGitHub();
+    const def = define("read-demo", true, body, "read");
+    const { boot, admission } = start({ defs: [def], agent: agent(RESULT), github: gh.github });
+    await boot.start();
+    await boot.enqueue(issueRun("wr-r1", def.name));
+    await admission.admitNext();
+    await waitFor(boot, async () => gh.posts.length > 0, "the checklist");
+    expect(gh.posts[0]!.body).toContain("**Dark mode**");
+    expect(gh.posts[0]!.body).not.toContain("Branch:");
   }, 30_000);
 
   it("a skipped step shows skipped with its note and writes the YAML's skipped ledger row", async () => {

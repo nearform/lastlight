@@ -58,7 +58,7 @@ export const MESSAGES: PhaseMessages = {
   onStart: "Recording a demo — installing, running the app, and capturing the UI...",
   onSuccess: "Demo recorded — see the video below.",
   onFailure: "I couldn't record the demo — see the logs for details.",
-  onSkippedDone: "Demo unavailable on this host (needs the docker browser-QA image).",
+  onSkippedDone: "Demo skipped ({{skipReason}}).",
 };
 
 export async function run(ctx: WorkflowContext<DemoOptions>, opts: DemoOptions = ctx.options): Promise<WorkflowOutcome> {

@@ -136,7 +136,11 @@ export function durableChecklist(deps: DurableChecklistDeps): DurableChecklist {
         issueTitle: str(vars.issueTitle),
         owner: run.owner ?? undefined,
         repo: run.repo ?? undefined,
-        branch: str(vars.branch),
+        // Every issue dispatch names a branch, but only a workflow that can
+        // push ever creates it; a read-only run's (explore, triage, answer)
+        // would link to a branch that does not exist (#168). A PR-targeted
+        // run's branch is the PR's own, which does.
+        branch: def.policy.gitAccess === "repo-write" || vars.prNumber != null ? str(vars.branch) : undefined,
         runUrl: runDashboardUrl(deps.publicUrl, run.id, def.name),
       },
     );

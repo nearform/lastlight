@@ -377,8 +377,10 @@ active, else posted once as a standalone message. `verify`/`qa-test` use this
 their text and gated browser passes write short progress lines into the
 checklist and keep their full reports in the workflow's own scope; a terminal
 `synthesize` turn — which still runs on the text report alone when the
-browser phase is skipped, but not after a failure — folds them into one
-verdict for the footer.
+browser phase is skipped or fails (#509), but not after the text phase
+fails — folds them into one verdict for the footer. A skipped browser step's
+checklist line says why (`{{skipReason}}`: the backend it needs, or the
+missing QA image), from `sandboxUnavailableReason` in `lib/sandbox.ts`.
 
 **Where output goes.** Every path that delivers a run's output (a fresh
 dispatch, a resume after a restart or an approval, the admission queue) asks one

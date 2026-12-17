@@ -27,15 +27,24 @@ export function sandboxAvailable(ctx: WorkflowContext<unknown>, name: string, re
   return ctx.step(`${name}:available`, async () => {
     const host = ctx.host;
     if (!host) throw new Error(`sandboxAvailable("${name}"): no host facts wired (WorkflowServices.host)`);
-    if (host.sandbox !== req.requires) {
-      ctx.log.info("step skipped: sandbox backend does not match", { step: name, requires: req.requires, running: host.sandbox });
-      return false;
-    }
-    // As the YAML scheduler: the image is only checked on docker.
-    if (req.image === "qa" && host.sandbox === "docker" && !host.qaImageAvailable()) {
-      ctx.log.info("step skipped: the browser-QA image is not built here", { step: name });
-      return false;
-    }
-    return true;
+    const reason = sandboxUnavailableReason(host, req);
+    if (reason) ctx.log.info("step skipped", { step: name, reason });
+    return reason === undefined;
   });
+}
+
+/**
+ * Why a step with requirement `req` cannot run on `host`, in words a checklist
+ * reader can act on (#509), or undefined when it can. As the YAML scheduler:
+ * the image is only checked on docker.
+ */
+export function sandboxUnavailableReason(
+  host: NonNullable<WorkflowContext<unknown>["host"]>,
+  req: SandboxRequirement,
+): string | undefined {
+  if (host.sandbox !== req.requires) return `needs the ${req.requires} sandbox; this host runs ${host.sandbox}`;
+  if (req.image === "qa" && host.sandbox === "docker" && !host.qaImageAvailable()) {
+    return "the browser-QA image (lastlight-sandbox-qa) is not built on this host";
+  }
+  return undefined;
 }
