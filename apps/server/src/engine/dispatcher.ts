@@ -151,6 +151,12 @@ export type DispatchOutcome =
    * resolves, so they never see this variant synchronously.
    */
   | { kind: "queued"; workflow: string }
+  /**
+   * One route of a multi-route event threw (a DB or dispatch error). Only in
+   * a `multiple` outcome: the other routes still ran. A single route's throw
+   * propagates to the caller as it always did.
+   */
+  | { kind: "failed"; workflow: string; error: string }
   /** Several workflows matched one event (#435 Phase 6): each route's own outcome, in route order. */
   | { kind: "multiple"; outcomes: DispatchOutcome[] };
 
@@ -226,9 +232,20 @@ export async function dispatch(
   if (routing.routes.length === 1) {
     return dispatchRoute(envelope, routing.routes[0], deps, ack);
   }
+  // Each route is independent: one that throws is logged and reported as its
+  // own `failed` outcome, and the workflows after it still run.
   const outcomes: DispatchOutcome[] = [];
   for (const route of routing.routes) {
-    outcomes.push(await dispatchRoute(envelope, route, deps, ack));
+    try {
+      outcomes.push(await dispatchRoute(envelope, route, deps, ack));
+    } catch (err: unknown) {
+      eventLog.error("Route failed; dispatching the event's other workflows", {
+        workflow: route.handler,
+        repo: envelope.repo,
+        err,
+      });
+      outcomes.push({ kind: "failed", workflow: route.handler, error: err instanceof Error ? err.message : String(err) });
+    }
   }
   return { kind: "multiple", outcomes };
 }

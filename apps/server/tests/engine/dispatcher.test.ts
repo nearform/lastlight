@@ -1885,6 +1885,36 @@ describe('dispatch — several workflows match one event (#435 Phase 6, slice 2e
     expect(dispatchWorkflow.mock.calls.map((c) => c[0])).toEqual(['issue-audit']);
     expect(github.reactToIssue).toHaveBeenCalledTimes(1);
   });
+
+  it('a route that throws is reported as failed and the routes after it still dispatch', async () => {
+    const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
+    const db = mockDb({
+      isWorkflowEnabled: vi.fn(async (name: string) => {
+        if (name === 'issue-triage') throw new Error('database is locked');
+        return true;
+      }),
+    });
+    const deps = makeDeps({ action: 'ignore', reason: 'unused' }, { db: db as any, dispatchWorkflow });
+    deps.route = vi.fn().mockResolvedValue(twoRoutes('issue-triage', 'issue-audit'));
+
+    const outcome = await dispatch(makeEnvelope({ type: 'issue.opened', issueNumber: 7 }), deps);
+
+    expect(outcome).toEqual({
+      kind: 'multiple',
+      outcomes: [
+        { kind: 'failed', workflow: 'issue-triage', error: 'database is locked' },
+        { kind: 'dispatched', workflow: 'issue-audit' },
+      ],
+    });
+    expect(dispatchWorkflow.mock.calls.map((c) => c[0])).toEqual(['issue-audit']);
+  });
+
+  it('a single route that throws still propagates to the caller', async () => {
+    const db = mockDb({ isWorkflowEnabled: vi.fn().mockRejectedValue(new Error('database is locked')) });
+    const deps = makeDeps({ action: 'handler', handler: 'issue-triage', context: { repo: 'cliftonc/lastlight', issueNumber: 7 } }, { db: db as any });
+
+    await expect(dispatch(makeEnvelope({ type: 'issue.opened', issueNumber: 7 }), deps)).rejects.toThrow('database is locked');
+  });
 });
 
 describe('dispatch — a reply beside the routes (#435 Phase 6 review fixes)', () => {
