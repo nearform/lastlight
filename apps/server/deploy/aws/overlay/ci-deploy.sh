@@ -35,10 +35,15 @@ case "$MODE" in
       in_deploy && /^[^[:space:]#]/ { in_deploy = 0 }
       in_deploy && $1 == "version:" { gsub(/["'\'']/, "", $2); print $2; exit }
     ')
-    if [ -z "$version" ]; then
-      echo "deploy.version is not set in the overlay's config.yaml" >&2
-      exit 1
-    fi
+    # Unset, main, latest or null track main, as `lastlight server update` reads
+    # them (readCorePin): install the newest CLI release rather than pass the
+    # sentinel to npm as a version.
+    case "$(tr '[:upper:]' '[:lower:]' <<<"$version")" in
+      "" | main | latest | null | "~")
+        echo "deploy.version is unpinned; tracking main"
+        version=latest
+        ;;
+    esac
     echo "installing lastlight@$version"
     npm install -g --prefix "$HOME/.npm-global" "lastlight@$version"
     exec lastlight server update --yes

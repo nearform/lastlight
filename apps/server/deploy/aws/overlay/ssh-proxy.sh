@@ -19,7 +19,9 @@ user="$2"
 port="${3:-22}"
 pubkey="${SSH_PROXY_PUBKEY:-$HOME/.ssh/id_ed25519.pub}"
 
-if [[ "$target" == i-* ]]; then
+# An instance id is i- plus 8 or 17 hex digits; anything else (a Name tag such
+# as i-prod included) is looked up by tag.
+if [[ "$target" =~ ^i-([0-9a-f]{8}|[0-9a-f]{17})$ ]]; then
   instance="$target"
 else
   instance=$(aws ec2 describe-instances \
