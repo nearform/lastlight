@@ -92,8 +92,10 @@ managedRepos:
 
 If there are no repos yet, write `managedRepos: []` and tell the user to add
 entries before the bot will act. You can also override `models`, `variants`,
-`routes`, and `disabled.*` here — see the repo's `config/default.yaml` for the
-full shape.
+`disabled.*` and `workflows.<name>:` (a workflow's options) here — see the
+repo's `config/default.yaml` for the full shape. (`routes:` is retired and
+fails the boot: which workflow reacts to what is each workflow's own `on:`, so
+fork the workflow to change it.)
 
 ## `instance/.gitignore`
 
