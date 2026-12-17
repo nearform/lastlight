@@ -89,7 +89,7 @@ export class ApprovalStore {
    *
    * Guarded by `kind = 'reply' AND status = 'pending'` and returns the number
    * of rows changed (1 on success, 0 if the gate is missing / wrong kind /
-   * already resolved). {@link WorkflowRunStore.resolveReplyGateAndResume} uses
+   * already resolved). {@link WorkflowRunStore.resolveReplyGateAndRequeue} uses
    * the count as a double-reply concurrency guard — two replies racing on the
    * same thread, the second sees 0 rows and the transaction aborts before a
    * duplicate resume.

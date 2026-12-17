@@ -10,10 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
+import type { LoggerPort } from "lastlight-workflow-engine";
 import {
+  buildContextSnapshot,
   effectiveRunApproval,
   enrichIssueThread,
   gateIssueDispatch,
+  hydrateIssueFacts,
   resolveDefaultBaseBranch,
   resolveIssueCheckout,
   type IssueCheckoutRequest,
@@ -35,7 +38,7 @@ const request = (over: Partial<IssueCheckoutRequest> = {}): IssueCheckoutRequest
   runId: RUN_ID,
   owner: "acme",
   repo: "widget",
-  number: 12,
+  target: { kind: "github", number: 12 },
   issueTitle: "Add dark mode",
   prepopulateSynthBranch: true,
   config: { buildAssets: "repo", sandbox: "docker" },
@@ -98,10 +101,17 @@ describe("resolveIssueCheckout", () => {
   });
 
   it("keys a run with no issue number on the run id", async () => {
-    const out = await resolveIssueCheckout(request({ number: undefined }), { github: null });
+    const out = await resolveIssueCheckout(request({ target: undefined }), { github: null });
     expect(out.branch).toBe("lastlight/demo-0123abcd");
     expect(out.issueKey).toBe("demo-0123abcd");
     expect(out.issueDir).toBe(".lastlight/demo-0123abcd");
+  });
+
+  it("keys a Jira ticket's run on the ticket, so its re-runs share a branch and docs (#501)", async () => {
+    const out = await resolveIssueCheckout(request({ target: { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" } }), { github: null });
+    expect(out.branch).toBe("lastlight/jira-kan-7");
+    expect(out.issueKey).toBe("jira-kan-7");
+    expect(out.issueDir).toBe(".lastlight/jira-kan-7");
   });
 
   it("relocates server-mode docs to the workspace root for a pre-cloned run on a whole-workspace backend", async () => {
@@ -134,6 +144,18 @@ describe("runAssetsConfig (a durable run's docs placement, from its frozen vars)
     expect(runAssetsConfig({ buildAssets: "repo" }, "demo", RUN_ID, { ...vars, issueDir: ".lastlight/issue-12" })).toEqual({
       notesDir: ".lastlight/issue-12",
     });
+  });
+
+  it("server mode: a Jira ticket's run keys the store on the ticket", () => {
+    expect(
+      runAssetsConfig({ buildAssets: "server" }, "build", RUN_ID, {
+        owner: "acme",
+        repo: "widget",
+        issueNumber: 0,
+        triggerId: "jira:acme.atlassian.net:KAN-7",
+        issueDir: "../.lastlight/jira-kan-7",
+      }),
+    ).toEqual({ buildAssetsKey: { owner: "acme", repo: "widget", issueKey: "jira-kan-7" }, buildAssetsRelocated: true });
   });
 
   it("nothing for a run dispatch gave no issueDir", () => {
@@ -172,6 +194,27 @@ describe("enrichIssueThread", () => {
     const broken = { getIssueBody: vi.fn(async () => { throw new Error("502"); }), listIssueComments: vi.fn(async () => []) };
     expect(await enrichIssueThread(broken as never, { owner: "acme", repo: "widget", issueNumber: 12 }, { screen: clean })).toBeUndefined();
     expect(clean).not.toHaveBeenCalled();
+  });
+});
+
+describe("buildContextSnapshot for a Jira ticket", () => {
+  const base = { owner: "acme", repo: "widget", sender: "Alice", branch: "lastlight/jira-kan-7", issueTitle: "Add dark mode" };
+
+  it("names the ticket, not an issue, and labels its text (the router's read, as issueBody) as the ticket's", () => {
+    const out = buildContextSnapshot({ ...base, target: { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" }, issueBody: "Jira ticket KAN-7: Add dark mode", commentBody: "@bot build" });
+    expect(out).toContain("Ticket and its latest comments:");
+    expect(out).toContain("Repo: acme/widget\nJira ticket: KAN-7");
+    expect(out).toContain("Ticket title: Add dark mode");
+    expect(out).toContain('source="jira-ticket"');
+    expect(out).toContain('source="jira-comment"');
+    expect(out).not.toMatch(/Issue (title|body)|github-/);
+  });
+
+  it("a GitHub issue's snapshot is unchanged", () => {
+    const out = buildContextSnapshot({ ...base, target: { kind: "github", number: 42 }, combinedContext: "thread" });
+    expect(out).toContain("Repo: acme/widget#42");
+    expect(out).toContain("Issue title: Add dark mode");
+    expect(out).toContain('source="github-issue-thread"');
   });
 });
 
@@ -341,5 +384,51 @@ describe("effectiveRunApproval", () => {
         post_architect: 1 as unknown as boolean,
       }),
     ).toBe(base);
+  });
+});
+
+describe("hydrateIssueFacts (every trigger gives a run the same issue vars)", () => {
+  const issue = { title: "Login loops", body: "Redirects forever.", labels: [{ name: "bug" }, "needs-triage", { name: "" }] };
+  const client = (impl: () => Promise<unknown> = async () => issue) => ({ getIssue: vi.fn(impl) });
+  const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => log } as unknown as LoggerPort & { warn: ReturnType<typeof vi.fn> };
+  const hydrate = (context: Record<string, unknown>, gh: ReturnType<typeof client> | null = client()) =>
+    hydrateIssueFacts(gh as unknown as Pick<GitHubClient, "getIssue">, { owner: "acme", repo: "widget", context, workflowName: "issue-triage" }, { log });
+
+  it("a CLI/cron dispatch (repo + number only) reads the title, body and labels", async () => {
+    const gh = client();
+    const context: Record<string, unknown> = { repo: "acme/widget", issueNumber: 9 };
+    await hydrate(context, gh);
+    expect(gh.getIssue).toHaveBeenCalledWith("acme", "widget", 9);
+    expect(context).toMatchObject({ title: "Login loops", body: "Redirects forever.", labels: ["bug", "needs-triage"] });
+  });
+
+  it("a webhook dispatch that carries all three reads nothing", async () => {
+    const gh = client();
+    await hydrate({ issueNumber: 9, title: "t", body: "", labels: [] }, gh);
+    await hydrate({ issueNumber: 9, issueTitle: "t", issueBody: "b", issueLabels: ["x"] }, gh);
+    expect(gh.getIssue).not.toHaveBeenCalled();
+  });
+
+  it("fills only what is missing: a comment route's body (its comment) is kept", async () => {
+    const context: Record<string, unknown> = { issueNumber: 9, title: "from webhook", body: "the comment" };
+    await hydrate(context);
+    expect(context).toMatchObject({ title: "from webhook", body: "the comment", labels: ["bug", "needs-triage"] });
+  });
+
+  it("leaves a PR dispatch, a run with no issue, and a client-less host alone", async () => {
+    const gh = client();
+    await hydrate({ issueNumber: 9, prNumber: 9 }, gh);
+    await hydrate({ repo: "acme/widget" }, gh);
+    expect(gh.getIssue).not.toHaveBeenCalled();
+    const context: Record<string, unknown> = { issueNumber: 9 };
+    await hydrate(context, null);
+    expect(context).toEqual({ issueNumber: 9 });
+  });
+
+  it("a failed read warns and leaves the context as it was, never throwing", async () => {
+    const context: Record<string, unknown> = { issueNumber: 9 };
+    await expect(hydrate(context, client(async () => Promise.reject(new Error("404"))))).resolves.toBeUndefined();
+    expect(context).toEqual({ issueNumber: 9 });
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("Could not read the issue"), expect.objectContaining({ issueNumber: 9 }));
   });
 });

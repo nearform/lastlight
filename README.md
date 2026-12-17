@@ -211,7 +211,7 @@ lastlight cron                    # list crons, trigger one by hand
 lastlight stats / activity        # spend, token counts, the activity feed
 lastlight repo config validate    # check a repo's .lastlight/ config offline
 lastlight facts all --repo . --base main   # deterministic diff analysis (lastlight-code-facts)
-lastlight fork / pr / chat        # fork an overlay asset, PR helpers, chat
+lastlight fork / pr / chat        # fork a workflow or asset into the overlay, PR helpers, chat
 lastlight server …                # host-local lifecycle: setup/build/start/update/db
 ```
 
@@ -306,8 +306,8 @@ Set `LASTLIGHT_SANDBOX=docker` in your `instance/secrets/.env`. (Inside the harn
 
 ### Deployment overlay
 
-Everything specific to your deployment — managed repos, model/route/approval
-overrides, agent-context, secrets — lives in a single **`instance/`** folder
+Everything specific to your deployment — managed repos, model/approval
+overrides, agent-context, forked or added workflows, secrets — lives in a single **`instance/`** folder
 next to `docker-compose.yml`. It's mounted read-only at `/app/instance`
 (`LASTLIGHT_OVERLAY_DIR=/app/instance`) and is **never committed to the public
 repo or baked into the image**, so it's the natural home for a private config
@@ -316,8 +316,9 @@ repo.
 ```text
 instance/
   config.yaml            # overlay config — merged over the public config/default.yaml
+  workflows/<name>.ts    # (optional) a forked built-in or an added workflow (TypeScript)
   agent-context/*.md     # (optional) persona/rules overrides, merged by filename
-  workflows/*.yaml       # (optional) add or replace workflows by logical name
+  workflows/prompts/*.md # (optional) prompt overrides by logical name
   skills/<name>/SKILL.md # (optional) skill overrides
   secrets/               # host-only, gitignored: .env + GitHub App *.pem
     .env
@@ -342,8 +343,8 @@ printf 'managedRepos:\n  - your-org/repo-one\n' > instance/config.yaml
 
 Both the `agent` and `caddy` services read `instance/secrets/.env` via
 `env_file`, and the entrypoint also sources it inside the container — so **no
-repo-root `.env` is needed**. Merge rules: maps (`models`, `variants`, `routes`,
-`approval`) deep-merge over the public defaults; arrays (`managedRepos`,
+repo-root `.env` is needed**. Merge rules: maps (`models`, `variants`,
+`approval`, `workflows`) deep-merge over the public defaults; arrays (`managedRepos`,
 `disabled.*`) replace; environment variables override both. Overlay files are
 read at startup — edit and `docker compose restart agent` to apply, no rebuild.
 The dashboard **Config** tab shows Default / Overlay / Merged (non-secret) config
@@ -552,8 +553,10 @@ model and layout.
 ```text
 instance/
   config.yaml                 # non-secret config overrides only
-  workflows/*.yaml            # add/replace workflows by logical `name`
+  workflows/<name>.ts         # a forked built-in (lastlight fork <name>) or an added workflow
   workflows/prompts/*.md      # prompt overrides/fallbacks
+  workflows/scripts/<wf>/*.sh # shell-step script overrides
+  crons/<name>.yaml           # cron overrides/additions
   skills/<name>/SKILL.md      # skill overrides/fallbacks
   agent-context/*.md          # merged by filename; overlay replaces built-ins
   secrets/                    # host-only, gitignored: .env + *.pem
@@ -564,12 +567,12 @@ Overlay files are read at startup only; `docker compose restart agent` after cha
 
 | What | Where |
 |------|-------|
-| Managed repos, routes, models, variants, approvals, disables | overlay `instance/config.yaml` (over `config/default.yaml`) |
+| Managed repos, models, variants, approvals, disables, per-workflow options (`workflows.<name>`) | overlay `instance/config.yaml` (over `config/default.yaml`) |
 | Bot personality & communication style | `agent-context/soul.md` or overlay `instance/agent-context/` |
 | Operational rules, review guidelines, triage rules | `agent-context/rules.md` or overlay `instance/agent-context/` |
 | Skill definitions | `skills/*/SKILL.md` or overlay `instance/skills/` |
-| Workflow phases (Architect/Executor/Reviewer/PR) | `workflows/*.yaml` + `workflows/prompts/` or overlay equivalents |
-| Cron job schedules | `workflows/cron-*.yaml` or overlay workflows |
+| Workflow steps and triggers (Architect/Executor/Reviewer/PR, `on:`) | TypeScript in `apps/server/src/workflows/durable/workflows/`; fork one into the overlay with `lastlight fork <workflow>` or add your own as `instance/workflows/<name>.ts` ([guide](https://lastlight.dev/docs/workflows/authoring)); prompts in `workflows/prompts/` or the overlay's |
+| Cron job schedules | `crons/*.yaml`, or an overlay's `crons/<name>.yaml` |
 
 ---
 
@@ -586,7 +589,7 @@ workflow into my overlay"*, or *"scaffold a Last Light evals workspace"*.
 | `lastlight-guide` | Orientation & router — you're not sure which of the others you need. |
 | `lastlight-server` | Install & configure a Last Light server (agent + docker stack). |
 | `lastlight-client` | Point the `lastlight` CLI at a server and log in. |
-| `lastlight-overlay` | Create a deployment overlay and fork prompts/skills/persona; tune config. |
+| `lastlight-overlay` | Create a deployment overlay; fork or add workflows, prompts, skills, persona; tune config. |
 | `lastlight-debug` | Debug a failed or stuck run on a deployed instance over the admin API (no SSH). |
 | `lastlight-evals` | Scaffold & run a Last Light Evals workspace (datasets, models, comparisons). |
 | `lastlight-evals-loop` | Drive an eval toward a score target with an anti-gaming improvement loop. |
@@ -633,8 +636,8 @@ distinct from Last Light's internal sandbox skills in `apps/server/skills/`.
 │             Core Engine                 │
 │  Event Router (deterministic)           │
 │        ↓                                │
-│  Workflow Runner (YAML phases)          │
-│  - Sandbox: `agentic-pi run` per phase  │
+│  Durable workflows (TypeScript steps)   │
+│  - Sandbox: `agentic-pi run` per step   │
 │    in a gondolin VM or docker container │
 │  - Chat: in-process pi-ai loop          │
 │    one session per messaging thread     │
@@ -652,11 +655,10 @@ distinct from Last Light's internal sandbox skills in `apps/server/skills/`.
    - `issue.opened` → `issue-triage`
    - `pr.opened` → `pr-review`
    - `comment.created` with `@last-light` from a maintainer → routed by intent classifier (build / explore / question / triage / review / security / verify / qa-test / demo)
-3. **Workflow runner** loads the matching YAML, dispatches each phase to `executeAgent` (`src/engine/agent-executor.ts`, which invokes agentic-pi) or, for chat, `ChatRunner` (`src/engine/chat/chat-runner.ts`, in-process pi-ai)
-4. **Build workflow** (`workflows/build.yaml`) runs a multi-phase cycle:
-   - **Context** (`phase_0`) — gathers the issue/repo context the later phases read
+3. **Workflow runtime** queues a durable run of the matching TypeScript workflow; once admitted, each agent step goes to `executeAgent` (`src/engine/agent-executor.ts`, which invokes agentic-pi) or, for chat, `ChatRunner` (`src/engine/chat/chat-runner.ts`, in-process pi-ai)
+4. **Build workflow** (`apps/server/src/workflows/durable/workflows/build.ts`) runs a multi-step cycle:
    - **Guardrails · setup** — the agent works out install/typecheck/lint and names the repo's full test command, writing it to `.git/lastlight-gate.sh` (inside `.git`, so it is never committed). It does *not* run the suite.
-   - **Guardrails · gate** — a deterministic `bash` phase that runs that script **once**; the exit code is the verdict, so READY can only mean the full suite exited 0
+   - **Guardrails · gate** — a deterministic `bash` step that runs that script **once**; the exit code is the verdict, so READY can only mean the full suite exited 0
    - **Architect** — read-only analysis, writes plan to `.lastlight/issue-N/architect-plan.md`
    - **Executor** — TDD implementation following the plan
    - **Reviewer** — independent verification (no shared context with executor), with a **fix loop** of up to 2 cycles if it requests changes
@@ -672,14 +674,14 @@ them because webhooks are on.
 
 | Job | Workflow | Schedule | Condition |
 |-----|----------|----------|-----------|
-| Triage new issues | `cron-triage.yaml` | Every 15 min | Only without webhooks |
-| Check PRs awaiting review | `cron-review.yaml` | Every 30 min | Always — the stranded-review backstop |
-| Pick up ready issues (autonomy) | `cron-autonomy.yaml` | Every 20 min | Always |
-| Merge green dependency PRs | `cron-dependabot-merge.yaml` | Daily 14:00 | Always |
-| Fix red dependency PRs | `cron-dependabot-ci-fix.yaml` | Daily 15:00 | Always |
-| Weekly health report | `cron-health.yaml` | Mondays 9am | Always |
-| Weekly repo digest → Slack | `cron-digest.yaml` | Mondays 9am | Always, but inert until a channel resolves for the repo |
-| Weekly security scan | `cron-security.yaml` | Mondays 10am | Always |
+| Triage new issues | `crons/triage-new-issues.yaml` | Every 15 min | Only without webhooks |
+| Check PRs awaiting review | `crons/check-prs-awaiting-review.yaml` | Every 30 min | Always — the stranded-review backstop |
+| Pick up ready issues (autonomy) | `crons/pick-up-ready-issues.yaml` | Every 20 min | Always |
+| Merge green dependency PRs | `crons/merge-green-dependency-prs.yaml` | Daily 14:00 | Always |
+| Fix red dependency PRs | `crons/fix-red-dependency-prs.yaml` | Daily 15:00 | Always |
+| Weekly health report | `crons/weekly-health-report.yaml` | Mondays 9am | Always |
+| Weekly repo digest → Slack | `crons/repo-digest.yaml` | Mondays 9am | Always, but inert until a channel resolves for the repo |
+| Weekly security scan | `crons/weekly-security-scan.yaml` | Mondays 10am | Always |
 
 ---
 
@@ -698,7 +700,7 @@ lastlight/                      # private root package (lastlight-monorepo)
       src/                      #   index.ts (entry), engine/, connectors/,
                                 #   workflows/, sandbox/, cron/, admin/, state/ …
       config/                   #   config loader + config/default.yaml
-      workflows/                #   YAML workflow definitions + prompts/
+      workflows/                #   prompts/ and scripts/ the workflows use (no workflow YAML)
       skills/                   #   internal sandbox skills (pr-review, building, …)
       agent-context/            #   soul.md / rules.md / security.md (bot persona)
       dashboard/                #   React + Vite admin SPA

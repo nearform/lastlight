@@ -22,11 +22,17 @@ const REF = { owner: "acme", repo: "widget", issueKey: "issue-42" };
 
 describe("buildAssetIssueKey", () => {
   it("keys issue-scoped runs by number", () => {
-    expect(buildAssetIssueKey("build", 42, "abcdef12-3456")).toBe("issue-42");
+    expect(buildAssetIssueKey("build", { kind: "github", number: 42 }, "abcdef12-3456")).toBe("issue-42");
   });
 
   it("keys non-issue runs by workflow + short run id", () => {
     expect(buildAssetIssueKey("explore", undefined, "abcdef1234567890")).toBe("explore-abcdef12");
+  });
+});
+
+describe("buildAssetIssueKey — a Jira ticket (#501)", () => {
+  it("keys a ticket's run on the ticket", () => {
+    expect(buildAssetIssueKey("build", { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" }, "abcdef1234567890")).toBe("jira-kan-7");
   });
 });
 

@@ -158,7 +158,10 @@ extracts from the durable ports (`apps/server/workflow-graphs/`), with the
 library's own React component (`openworkflow-graph/react`, laid out by ELK).
 `components/DurableGraphView.tsx` wraps it; `DurableWorkflowDefinition.tsx` is
 the definition view, `RunGraphPane.tsx` the run view (graph, or a list of the
-run's own rows for an old YAML run). Three rules:
+run's own rows for an old YAML run). They are the only workflow views: the
+YAML pipeline and definition diagrams (`WorkflowPipeline`,
+`WorkflowDefinitionDiagram`, `pipeline-node`) and the YAML endpoints they read
+(`/workflows/:name`, `/full`, `/yaml`) are gone. Three rules:
 
 - **The server names attempts, the dashboard matches them.** The run-graph
   route folds each recorded step name onto its graph node (`graph-names.ts`)

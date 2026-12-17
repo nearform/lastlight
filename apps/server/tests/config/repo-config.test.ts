@@ -256,6 +256,18 @@ describe("resolveRepoConfig — allow-list", () => {
     expect(result.warnings.find((w) => w.path === "disabled.prompts")?.code).toBe("key-not-allowed");
   });
 
+  it("never takes workflows.<name> option blocks from a repo, even when an operator allow-lists the key", () => {
+    for (const allowKeys of [undefined, ["workflows"]]) {
+      const result = resolveRepoConfig(
+        base(),
+        policy(allowKeys ? { allowKeys } : {}),
+        layerWith({ workflows: { "pr-review": { trigger: "eager" } } }),
+      );
+      expect(result.merged).not.toHaveProperty("workflows");
+      expect(result.warnings.find((w) => w.path === "workflows")?.code).toBe("key-not-allowed");
+    }
+  });
+
   it("honours an operator narrowing the allow-list to a single leaf", () => {
     const result = resolveRepoConfig(
       base(),
@@ -995,6 +1007,15 @@ describe("sanitizeRepoFiles", () => {
   it("rejects a workflow YAML but accepts a prompt beside it", () => {
     const { accepted, warnings } = sanitizeRepoFiles(
       [file("workflows/foo.yaml"), file("workflows/bar.yml"), file("workflows/prompts/foo.md")],
+      policy(),
+    );
+    expect(accepted.map((f) => f.path)).toEqual(["workflows/prompts/foo.md"]);
+    expect(codes(warnings)).toEqual(["workflow-not-allowed", "workflow-not-allowed"]);
+  });
+
+  it("rejects a TypeScript or JavaScript workflow module too: only the operator overlay supplies workflow code", () => {
+    const { accepted, warnings } = sanitizeRepoFiles(
+      [file("workflows/build.ts"), file("workflows/x.mjs"), file("workflows/prompts/foo.md")],
       policy(),
     );
     expect(accepted.map((f) => f.path)).toEqual(["workflows/prompts/foo.md"]);

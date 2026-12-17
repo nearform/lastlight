@@ -1,39 +1,39 @@
 /**
  * Dispatching a run against an issue (or a run with no PR at all): the
- * issue-side twin of `./pr-dispatch.ts`, for both engines' branches of
- * `dispatchWorkflow`.
+ * issue-side twin of `./pr-dispatch.ts`, for `dispatchWorkflow` (`src/server.ts`).
  *
  * - {@link resolveDefaultBaseBranch}: the `{{baseBranch}}` a run gets when
  *   no PR named one (the repo's real default branch, `main` when that read
- *   fails). Both branches call it.
- * - {@link resolveIssueCheckout}: the durable branch's checkout: the
+ *   fails).
+ * - {@link resolveIssueCheckout}: the run's checkout: the
  *   `{{branch}}` the run works on, the branch the sandbox pre-clones, the
  *   base, and where its handoff docs live (`{{issueDir}}` plus the
- *   build-asset key). The YAML engine resolves the same facts inside
- *   `runSimpleWorkflow` (`resolveRunBranch`, `artifactIssueDir`), so this
- *   composes those two functions rather than copying them.
+ *   build-asset key), composed from `workflows/run-setup.ts`'s
+ *   `resolveRunBranch` and `artifactIssueDir`.
  *
+ * - {@link hydrateIssueFacts}: the issue's title, body and labels, read when
+ *   the dispatch carried only its number, so every trigger gives a run the
+ *   same issue vars.
  * - {@link enrichIssueThread}: the issue's real body and comment thread,
- *   screened once, as `combinedContext`, for the workflows whose agents need
- *   the whole history (`build`, `pr-fix`, `explore`). Both branches call it:
- *   the YAML one for {@link ISSUE_THREAD_WORKFLOWS}, the durable one for a
- *   definition whose `policy.enrichIssueThread` is set.
+ *   screened once, as `combinedContext`, for a definition whose
+ *   `policy.enrichIssueThread` is set (`build`, `pr-fix`, `explore`).
  *
  * - {@link gateIssueDispatch}: the BUILD (stage) dispatch gate around
- *   `./build-gate.ts`, for both branches: a stage dispatch is gated (in-flight
+ *   `./build-gate.ts`: a stage dispatch is gated (in-flight
  *   lock, already-built, hold, concurrency and spend budgets, #512's
  *   per-repo autonomy setting read through `isAutonomousRepo`), and a let-through
  *   one is stamped `_autonomous` plus the stage's `_autonomyGates`. The issue
  *   twin of `pr-dispatch.ts`'s `gatePrDispatch`.
- * - {@link effectiveRunApproval} / {@link buildContextSnapshot}: the parts of
- *   `runSimpleWorkflow`'s template context a durable run freezes at dispatch.
+ * - {@link effectiveRunApproval} / {@link buildContextSnapshot}: parts of the
+ *   run's template context, frozen into its input at dispatch.
  */
 
 import type { ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
 import { buildAssetIssueKey } from "../state/build-assets.js";
-import { artifactIssueDir, composeRunApproval, resolveRunBranch } from "../workflows/simple.js";
-import type { ApprovalGateConfig } from "../workflows/runner.js";
+import type { RunTarget } from "../workflows/run-target.js";
+import { artifactIssueDir, resolveRunBranch } from "../workflows/run-setup.js";
+import { composeRunApproval, type ApprovalGateConfig } from "../workflows/run-approval.js";
 import type { StateDb } from "../state/db.js";
 import { applyBuildDispatchGate, type BuildGateResult } from "./build-gate.js";
 import type { GitHubClient } from "./github/github.js";
@@ -70,14 +70,14 @@ export async function resolveDefaultBaseBranch(
 
 export interface IssueCheckoutRequest {
   workflowName: string;
-  /** The new `workflow_runs` id: it keys a no-issue run's branch and asset dir. */
+  /** The new `workflow_runs` id: it keys the branch and asset dir of a run with no target. */
   runId: string;
   owner: string;
   repo: string;
-  /** The issue or PR number (`issueNumber ?? prNumber`), if the run has one. */
-  number?: number;
+  /** What the run is keyed on (`run-target.ts`): its issue or PR number, or its Jira ticket. */
+  target?: RunTarget;
   issueTitle?: string;
-  /** The PR checkout's pre-clone branch (`preparePrDispatch`): it wins, as on the YAML path. */
+  /** The PR checkout's pre-clone branch (`preparePrDispatch`): it wins. */
   prePopulateBranch?: string;
   /** The PR checkout's base, when it learned one. Else the repo default is read. */
   baseBranch?: string;
@@ -101,8 +101,8 @@ export interface IssueCheckout {
 /**
  * The checkout of a durable run, resolved once at dispatch and frozen into
  * its input (decision 20), so every execution works on the same branch and
- * docs directory. A durable dispatch always creates a fresh row, so there is
- * no stored branch to pin to (the YAML path's reuse case).
+ * docs directory. A dispatch always creates a fresh row, so there is no
+ * stored branch to pin to.
  */
 export async function resolveIssueCheckout(
   req: IssueCheckoutRequest,
@@ -110,13 +110,13 @@ export async function resolveIssueCheckout(
 ): Promise<IssueCheckout> {
   const { branch, prePopulateBranch } = resolveRunBranch({
     requestPrePopulateBranch: req.prePopulateBranch,
-    issueNumber: req.number,
+    target: req.target,
     issueTitle: req.issueTitle,
     workflowName: req.workflowName,
     workflowId: req.runId,
     prepopulateSynthBranch: req.prepopulateSynthBranch,
   });
-  const issueKey = buildAssetIssueKey(req.workflowName, req.number, req.runId);
+  const issueKey = buildAssetIssueKey(req.workflowName, req.target, req.runId);
   const baseBranch =
     req.baseBranch ??
     (await resolveDefaultBaseBranch(deps.github, req.owner, req.repo, { workflowName: req.workflowName, log: deps.log }));
@@ -130,9 +130,58 @@ export async function resolveIssueCheckout(
 }
 
 /**
- * The YAML workflows whose dispatch fetches the issue thread. The YAML has no
- * key for it, so this is a name set; a durable port declares
- * `policy.enrichIssueThread`, pinned to this set by its parity test.
+ * Fill in an issue dispatch's `title`, `body` and `labels` from GitHub when
+ * its context lacks them, so a run's `issueTitle` / `issueBody` /
+ * `issueLabels` vars (and the `contextSnapshot` built from them) do not depend
+ * on how it was triggered: a webhook carries them, while `/api/run` (CLI,
+ * dashboard), a cron fan-out and a Slack request carry only the repo and the
+ * number. Mutates `context`, filling only the keys that are absent (an
+ * `issueTitle` / `issueBody` / `issueLabels` the caller passed counts as
+ * present), so a webhook dispatch costs no read and a comment route's `body`
+ * (its comment) is never replaced. A PR dispatch (`prNumber`) is left alone:
+ * its facts come from the PR snapshot (`./pr-dispatch.ts`).
+ *
+ * Best-effort: a failed read logs a warn and leaves them empty; it never
+ * fails the dispatch. The text is untrusted exactly as a webhook's is: the
+ * snapshot wraps it in untrusted-content markers (`buildContextSnapshot`).
+ */
+export async function hydrateIssueFacts(
+  github: Pick<GitHubClient, "getIssue"> | null,
+  req: { owner: string; repo: string; context: Record<string, unknown>; workflowName: string },
+  deps: { log?: LoggerPort } = {},
+): Promise<void> {
+  const { owner, repo, context } = req;
+  const issueNumber = context.issueNumber;
+  if (!github || !owner || !repo || typeof issueNumber !== "number" || issueNumber <= 0) return;
+  if (typeof context.prNumber === "number") return;
+  const hasTitle = typeof context.title === "string" || typeof context.issueTitle === "string";
+  const hasBody = typeof context.body === "string" || typeof context.issueBody === "string";
+  const hasLabels = Array.isArray(context.labels) || Array.isArray(context.issueLabels);
+  if (hasTitle && hasBody && hasLabels) return;
+  try {
+    const issue = await github.getIssue(owner, repo, issueNumber);
+    if (!hasTitle) context.title = issue.title ?? "";
+    if (!hasBody) context.body = issue.body ?? "";
+    if (!hasLabels) {
+      context.labels = (issue.labels ?? [])
+        .map((l: string | { name?: string }) => (typeof l === "string" ? l : l.name))
+        .filter((n: string | undefined): n is string => !!n);
+    }
+  } catch (err: unknown) {
+    (deps.log ?? dispatchLog).warn("Could not read the issue; its title/body/labels stay empty", {
+      workflowName: req.workflowName,
+      repo: `${owner}/${repo}`,
+      issueNumber,
+      err,
+    });
+  }
+}
+
+/**
+ * The workflows whose dispatch fetches the issue thread. Nothing reads this
+ * set any more: dispatch reads each definition's `policy.enrichIssueThread`
+ * (it was the YAML dialect's name table, and pinned the ports' policy until
+ * the YAML parity tests went in #435 slice 4c).
  */
 export const ISSUE_THREAD_WORKFLOWS: ReadonlySet<string> = new Set(["build", "pr-fix", "explore"]);
 
@@ -201,8 +250,8 @@ export type IssueGateDecision =
   | { decision: "dispatch"; gated: boolean };
 
 /**
- * The BUILD dispatch gate, at the `dispatchWorkflow` choke point, for both
- * engines' branches (the issue-side twin of the PR gate in `pr-dispatch.ts`).
+ * The BUILD dispatch gate, at the `dispatchWorkflow` choke point (the
+ * issue-side twin of the PR gate in `pr-dispatch.ts`).
  * Webhook, cron, `/api/*` and resume all funnel through there, so this is the
  * one place that can promise every dispatch surface crossed the gate.
  *
@@ -229,8 +278,8 @@ export type IssueGateDecision =
  *   effective approval map ({@link effectiveRunApproval}). They ride the context
  *   because they are properties of THIS dispatch, not of the issue.
  *
- * The YAML run carries both through `request.extra`; a durable run freezes
- * them into its options and its row context at dispatch (decision 20).
+ * The run freezes them into its options and its row context at dispatch
+ * (decision 20).
  */
 export async function gateIssueDispatch(
   req: { context: Record<string, unknown>; repo: string },
@@ -263,7 +312,7 @@ export async function gateIssueDispatch(
  * run's options: `base` is the operator's map with the repo's `approval:` leaves
  * over it (`repoConfig.approval`), and an AUTONOMOUS dispatch then layers the
  * stage's gates from the context and the repo's `autonomy.gates` over that —
- * each leaf `true` or `false`, later wins. One definition for both engines:
+ * each leaf `true` or `false`, later wins. The one definition:
  * {@link composeRunApproval}. Nothing to add ⇒ `base` by identity.
  */
 export function effectiveRunApproval(
@@ -273,4 +322,4 @@ export function effectiveRunApproval(
 ): ApprovalGateConfig | undefined {
   return composeRunApproval(base, context, repoAutonomyGates) as ApprovalGateConfig | undefined;
 }
-export { buildContextSnapshot } from "../workflows/simple.js";
+export { buildContextSnapshot } from "../workflows/run-setup.js";

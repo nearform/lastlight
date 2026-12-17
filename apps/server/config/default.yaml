@@ -144,6 +144,18 @@ sandbox:
   agentTimeoutSeconds: 1800     # one agent phase run, when the phase sets no timeout_seconds
   commandTimeoutSeconds: 300    # a type: bash / type: script phase with no timeout_seconds
   untilBashTimeoutSeconds: 30   # a generic_loop until_bash check with no timeout_seconds
+  # Extra hosts the strict sandbox egress allowlist admits, on top of the
+  # built-in list (GitHub, the configured model providers, public package
+  # registries) — e.g. a registry mirror or an internal artifact host. Each
+  # entry matches the host and every subdomain; a leading dot means the same.
+  # OPERATOR-ONLY: a repo's .lastlight/ can never set it. Validated at boot:
+  # no wildcards, IP literals, localhost or cloud-metadata names. Every host
+  # listed is somewhere the agent can send data, so add them deliberately.
+  egress:
+    allowHosts: []
+    # allowHosts:
+    #   - npm.internal.example.com
+    #   - .artifacts.example.com
 
 # The build/test GATE budget (issue #385) — one number for "a single full
 # build/test gate command" (install excluded), shared by the fix loops'
@@ -358,6 +370,17 @@ approval: {}
 # See spec/03-integrations.md.
 webhooks: []
 
+# Per-workflow options (#435 Phase 6): `workflows.<name>:` sets options of that
+# workflow's `options` schema, laid over what the rest of this config maps to
+# them, and frozen into each run at dispatch. Checked at boot: an unknown
+# workflow, a key the workflow does not declare, or a bad value fails the boot
+# naming it. Works for an overlay workflow's own options. Operator-only (a
+# repo's .lastlight/ cannot set it). Example:
+#   workflows:
+#     my-release-notes:
+#       maxEntries: 20
+workflows: {}
+
 # Per-repository configuration (issue #180). A managed repo may commit a
 # `.lastlight/` directory — mirroring the instance overlay's on-disk shape
 # (`lastlight.yml`, `workflows/prompts/*.md`, `skills/<name>/SKILL.md`,
@@ -427,6 +450,10 @@ bootstrap:
 hold:
   label: lastlight-ignore
 
+# Where a Slack-started `explore` files its spec (`owner/name`). Frozen into the
+# run's options at dispatch and rendered into the publish prompt as
+# `{{defaultRepo}}`, so it works on every sandbox backend. null = the repo the
+# baseline names, else the run's own repo. Env: EXPLORE_DEFAULT_REPO.
 explore:
   defaultRepo: null
 
@@ -1002,86 +1029,12 @@ disabled:
   skills: []
   agentContext: []
 
-routes:
-  github:
-    issue_opened: issue-triage
-    issue_answer: answer
-    issue_reopened: issue-triage
-    # A pipeline STAGE label was applied to an issue (the software-factory
-    # flow). The router drops every label that is not a configured
-    # `autonomy.stages.*.enter`, so this is inert until `autonomy.repos` names
-    # a repo — and it is guard 1 of the four that replace the bot-sender filter
-    # we deliberately opened for `issues.labeled`. A stage's own `workflow`
-    # wins over this route; it is only the fallback for a stage that names none.
-    issue_labeled: build
-    pr_opened: pr-review
-    pr_synchronize: pr-review
-    pr_reopened: pr-review
-    # `review.trigger: after-checks` — the head SHA's checks have settled on a
-    # PR that neither the fix nor the merge route claimed.
-    pr_checks_settled: pr-review
-    # `review.requestLabel` was applied (the `on-request` mechanism).
-    pr_labeled: pr-review
-    # A review was requested from the bot by name, or the `last-light/review`
-    # check's Re-run button was pressed.
-    pr_review_requested: pr-review
-    approval_response: approval-response
-    security_review: security-review
-    verify: verify
-    qa_test: qa-test
-    demo: demo
-    pr_fix: pr-fix
-    pr_review: pr-review
-    pr_comment: pr-comment
-    issue_build: build
-    issue_explore: explore
-    issue_comment: issue-comment
-    security_feedback: security-feedback
-    explore_reply: explore-reply
-  slack:
-    reset: chat-reset
-    status: status-report
-    approve: approval-response
-    reject: approval-response
-    build: build
-    triage: issue-triage
-    review: pr-review
-    security: security-review
-    verify: verify
-    qa_test: qa-test
-    demo: demo
-    explore: explore
-    answer: answer
-    chat: chat
-    explore_reply: explore-reply
-  # Jira ticket routes (issue #501). Must stay identical to defaultRouteConfig()
-  # in src/config/config.ts — tests/config pins the two together. `ticket_labeled`
-  # and `triage` both default to `answer` until the Jira-triage phase lands
-  # (`issue-triage` assumes a GitHub issue subject). `ticket_comment` replies to
-  # a mention that asks or discusses, as `issue_comment` does on GitHub, with
-  # read-only GitHub access (Jira has no chat mode); the rest mirror the classifier intents a ticket comment
-  # resolves to, reachable from phase 2.
-  jira:
-    ticket_labeled: answer
-    ticket_comment: ticket-comment
-    build: build
-    triage: answer
-    review: pr-review
-    security: security-review
-    verify: verify
-    qa_test: qa-test
-    demo: demo
-    explore: explore
-    answer: answer
-    approve: approval-response
-    reject: approval-response
-    explore_reply: explore-reply
 
 cron:
   webhooksEnabledCondition: true
 
 # Where a repo's outbound notifications go. TODAY this is read only by the
-# weekly Slack digest (`workflows/cron-digest.yaml`).
+# weekly Slack digest (`crons/repo-digest.yaml`).
 #
 # This block is the BASE the per-repository layer merges onto — a managed repo
 # sets `notifications: {slack: {channel: C01ABCDEFGH}}` in its

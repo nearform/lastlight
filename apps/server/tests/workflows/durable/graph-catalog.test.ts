@@ -2,7 +2,7 @@
  * `graph-catalog.ts`: the committed graphs as the admin API serves them
  * (#435 Phase 3, slice 3).
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -11,7 +11,10 @@ import {
   clearGraphCacheForTest,
   graphAttempts,
   liveRunStatus,
+  lookupGraph,
   missingGraphs,
+  overlayGraphs,
+  staleOverlayGraphs,
   readGraphDocument,
   summarizeDurableWorkflow,
 } from "#src/workflows/durable/graph-catalog.js";
@@ -43,6 +46,51 @@ describe("graph catalog", () => {
     const dir = tempDir();
     writeFileSync(join(dir, "bad@1.json"), "{ not json");
     expect(readGraphDocument("bad", "1", dir)).toBeUndefined();
+  });
+
+  describe("overlay graphs (#435 Phase 6, slice 4)", () => {
+    const doc = (name: string, version: string, sourceHash?: string) =>
+      JSON.stringify({ schemaVersion: 1, ...(sourceHash ? { sourceHash } : {}), workflows: [{ name, version, file: `workflows/${name}.ts`, graph: { nodes: [] } }] });
+    const setup = () => {
+      const overlay = tempDir();
+      const dir = join(overlay, "workflow-graphs");
+      mkdirSync(dir);
+      const graphs = overlayGraphs(overlay, [
+        { definition: { name: "pr-review", version: "1-fork.2" }, hash: "h2" },
+        { definition: { name: "release-notes", version: "3" }, hash: "r3" },
+      ]);
+      return { dir, graphs };
+    };
+
+    it("serves an overlay workflow's graph only when its source hash matches the loaded file", () => {
+      const { dir, graphs } = setup();
+      writeFileSync(join(dir, "pr-review@1-fork.2.json"), doc("pr-review", "1-fork.2", "h2"));
+      writeFileSync(join(dir, "release-notes@3.json"), doc("release-notes", "3", "stale"));
+      expect(lookupGraph("pr-review", "1-fork.2", { overlay: graphs })?.sourceHash).toBe("h2");
+      expect(lookupGraph("release-notes", "3", { overlay: graphs })).toBeUndefined();
+      expect(staleOverlayGraphs(graphs)).toEqual([{ name: "release-notes", version: "3" }]);
+    });
+
+    it("a missing overlay graph is no graph (never the built-in's), and one with no hash is stale", () => {
+      const { dir, graphs } = setup();
+      expect(lookupGraph("pr-review", "1-fork.2", { overlay: graphs })).toBeUndefined();
+      writeFileSync(join(dir, "pr-review@1-fork.2.json"), doc("pr-review", "1-fork.2"));
+      clearGraphCacheForTest();
+      expect(lookupGraph("pr-review", "1-fork.2", { overlay: graphs })).toBeUndefined();
+    });
+
+    it("an older version: the overlay's graph when there is one, else the committed one (the replaced built-in's runs)", () => {
+      const { dir, graphs } = setup();
+      writeFileSync(join(dir, "pr-review@1-fork.1.json"), doc("pr-review", "1-fork.1", "h1"));
+      expect(lookupGraph("pr-review", "1-fork.1", { overlay: graphs })?.sourceHash).toBe("h1");
+      expect(lookupGraph("pr-review", "1", { overlay: graphs })?.workflows[0]?.name).toBe("pr-review");
+      expect(lookupGraph("pr-review", "1", { overlay: graphs })?.sourceHash).toBeUndefined();
+    });
+
+    it("a workflow the overlay does not supply reads the committed graphs", () => {
+      const { graphs } = setup();
+      expect(lookupGraph("build", "1", { overlay: graphs })?.workflows[0]?.name).toBe("build");
+    });
   });
 
   it("summarizes a port from its graph: park points, steps, source", () => {

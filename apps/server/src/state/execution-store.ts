@@ -315,9 +315,9 @@ export interface ExecutionOutcomeCounts {
  *  - **`skipped`** — {@link ExecutionStore.recordSkippedPhase}. Stored
  *    `success = false` so {@link ExecutionStore.shouldRunPhase} re-evaluates the
  *    node on resume. The phase never ran.
- *  - **`error_quota`** — the k8s `ResourceQuota` rejected the pod. The runner
- *    treats it as an ordinary phase failure precisely so the run REQUEUES
- *    (`src/workflows/runner.ts`), and it costs $0 and 0 turns.
+ *  - **`error_quota`** — the k8s `ResourceQuota` rejected the pod
+ *    (stamped by `src/engine/executors/orchestrator.ts`). Backpressure, not
+ *    a fault, and it costs $0 and 0 turns.
  *
  * So the column correctly answers *"may this phase be skipped on resume?"*,
  * where skipped / quota-rejected / crashed are one answer. It was never asked
@@ -487,7 +487,6 @@ export class ExecutionStore {
         "recordFinish",
         "recordSkippedPhase",
         "markStaleAsFailed",
-        "markAllStaleForTrigger",
         "markLatestAsFailed",
         "setTranscriptPath",
       ], signal, "executions");
@@ -522,6 +521,18 @@ export class ExecutionStore {
       triggerActorType: record.triggerActorType ?? null,
       model: record.model ?? null,
     });
+  }
+
+  /** Get recent executions for a skill */
+  async recentExecutions(skill: string, limit = 10): Promise<ExecutionRecord[]> {
+    const { executions } = this.t;
+    const results = await this.client
+      .select(executionColumns(this.t))
+      .from(executions)
+      .where(eq(executions.skill, skill))
+      .orderBy(desc(executions.startedAt))
+      .limit(limit);
+    return results.map(deserialize);
   }
 
   /**
@@ -956,23 +967,6 @@ export class ExecutionStore {
     return !!row;
   }
 
-  /** Check if a skill has already completed successfully for a given trigger */
-  async isCompleted(skill: string, triggerId: string): Promise<boolean> {
-    const { executions } = this.t;
-    const [row] = await this.client
-      .select({ id: executions.id })
-      .from(executions)
-      .where(
-        and(
-          eq(executions.skill, skill),
-          eq(executions.triggerId, triggerId),
-          eq(executions.success, true),
-        ),
-      )
-      .limit(1);
-    return !!row;
-  }
-
   /**
    * Check if a phase should run: not currently running AND not already
    * succeeded. When `workflowRunId` is provided, scopes the check to that
@@ -1032,21 +1026,6 @@ export class ExecutionStore {
   }
 
   /**
-   * Mark every unfinished execution row for a trigger as failed, regardless
-   * of skill. Used by the boot-time recovery sweep to clear out phases that
-   * were running when the harness crashed/restarted, so the runner's dedup
-   * logic doesn't think they're still in flight.
-   */
-  async markAllStaleForTrigger(triggerId: string, reason: string): Promise<number> {
-    const { executions } = this.t;
-    const result = await this.client
-      .update(executions)
-      .set({ finishedAt: new Date().toISOString(), success: false, error: reason })
-      .where(and(eq(executions.triggerId, triggerId), isNull(executions.finishedAt)));
-    return changes(result);
-  }
-
-  /**
    * Mark the most recent execution for a skill/trigger as failed.
    * Used when the agent SDK reported success but the orchestrator decided
    * the business outcome was a failure (e.g. guardrails BLOCKED, reviewer
@@ -1095,8 +1074,8 @@ export class ExecutionStore {
    *
    *  - `workflow_runs.context.error` is OVERWRITTEN on the path that matters.
    *    A guardrails block writes the useful sentence via
-   *    `failWorkflow(rule.message)`, and `simple.ts` then calls `finishRun`
-   *    again with the failing phase's own `error` — the bare literal
+   *    `failWorkflow(rule.message)`, and the run's terminal `finishRun` can
+   *    then carry the failing phase's own `error` instead — the bare literal
    *    `"BLOCKED"`. (`latestForTriggers` also deliberately does not select
    *    `context`.)
    *  - `phase_history` only records a failure on a THROW: `persistPhase`
@@ -1142,9 +1121,10 @@ export class ExecutionStore {
             //   a build killed by something else blames whichever phase was
             //   skipped last, which is both wrong and very convincing.
             //
-            //   `markAllStaleForTrigger` — "stale: harness restarted", stamped
-            //   on every in-flight row when the process comes back up. That is
-            //   a fact about the HARNESS, not about this issue.
+            //   "stale: harness restarted" — what the retired YAML engine
+            //   stamped on every in-flight row when the process came back up
+            //   (old rows still carry it). That is a fact about the HARNESS,
+            //   not about this issue.
             //
             // The `stop_reason` test is NULL-safe deliberately: a bare
             // `<> 'skipped'` would drop every genuine failure, because SQL
@@ -1170,9 +1150,9 @@ export class ExecutionStore {
    * 200 ids.
    *
    * The board needs this because `workflow_runs.current_phase` answers a
-   * subtly different question. `persistPhase` — the only writer — is called on
-   * phase COMPLETION (`phase-executor.ts`, after the agent returns and after
-   * the approval gate), and it writes the phase that just finished. `createRun`
+   * subtly different question. `appendPhase` — the only writer — is called on
+   * step COMPLETION (`src/workflows/durable/projection.ts`, after the turn
+   * returns), and it writes the phase that just finished. `createRun`
    * seeds the column with `phases[0]`, so the column happens to be right during
    * the first phase and then lags by exactly one for every phase after it: a
    * run working on `executor` still reads `architect`.
@@ -1213,42 +1193,6 @@ export class ExecutionStore {
       }
     }
     return out;
-  }
-
-  /** Get recent executions for a skill */
-  async recentExecutions(skill: string, limit = 10): Promise<ExecutionRecord[]> {
-    const { executions } = this.t;
-    const results = await this.client
-      .select(executionColumns(this.t))
-      .from(executions)
-      .where(eq(executions.skill, skill))
-      .orderBy(desc(executions.startedAt))
-      .limit(limit);
-    return results.map(deserialize);
-  }
-
-  /**
-   * Count consecutive failures for a skill (for cron failure tracking).
-   *
-   * The compare is `=== false`, not `=== 0`: `success` is a boolean-mode
-   * column, so an integer compare is never true and this would report a
-   * permanent zero — silently disarming the cron failure alert.
-   */
-  async consecutiveFailures(skill: string): Promise<number> {
-    const { executions } = this.t;
-    const results = await this.client
-      .select({ success: executions.success })
-      .from(executions)
-      .where(and(eq(executions.skill, skill), isNotNull(executions.finishedAt)))
-      .orderBy(desc(executions.startedAt))
-      .limit(10);
-
-    let streak = 0;
-    for (const row of results) {
-      if (row.success === false) streak++;
-      else break;
-    }
-    return streak;
   }
 
   /** Get all executions with pagination */

@@ -13,7 +13,7 @@ const rowsDuo = [
 	["Hosting", "Self-hosted only: your host, your Docker stack", "SaaS: your code runs in Cognition's cloud"],
 	["Model choice", "BYO: Anthropic, OpenAI, OpenRouter and others", "Vendor model, no BYOM"],
 	["Trigger", "GitHub webhooks, Slack, cron sweeps, CLI", "Task / issue assignment"],
-	["Workflow control", "YAML DAGs you fork and override in an <code>instance/</code> overlay", "Fixed product behaviour"],
+	["Workflow control", "Open-source workflows whose prompts, skills and config you override in an <code>instance/</code> overlay", "Fixed product behaviour"],
 	["Isolation", "Docker / micro-VM sandbox with default-deny egress firewall", "Vendor cloud sandbox"],
 	["Human gates", "Built-in mid-run approvals via GitHub, Slack or dashboard", "Review the PR at the end"],
 	["Scope", "A suite: triage, review, build, security, health, chat", "Task → PR"],
@@ -71,7 +71,7 @@ const rowsDuo = [
 				<ul class="card-list">
 					<li><strong>Your code never leaves your infrastructure.</strong> The agent, its bash, its file I/O and its egress all sit inside a boundary you configure.</li>
 					<li><strong>Bring your own model.</strong> Route different workflows to different providers, and change that in config.</li>
-					<li><strong>Workflows as open config.</strong> Every phase, prompt and permission profile is YAML you can fork in an <code>instance/</code> overlay.</li>
+					<li><strong>Workflows you can read and steer.</strong> Every workflow is open-source code, and its prompts, skills, models and approval gates are files and config you override in an <code>instance/</code> overlay.</li>
 					<li><strong>A default-deny egress firewall</strong> plus four downscoped, per-run GitHub App token profiles.</li>
 					<li><strong>Mid-run approval gates.</strong> Pause after the architect's plan and resume from a GitHub comment, Slack, or the dashboard.</li>
 					<li><strong>Standing cron sweeps.</strong> Weekly health and security passes, not just reactive tasks.</li>

@@ -12,6 +12,14 @@
  * A registered workflow with no file is a boot warning and an empty state in
  * the UI, never a crash.
  *
+ * An overlay's own workflows (#435 Phase 6) have no committed graph: the
+ * CLI's `lastlight workflow graph` (run by `lastlight server update` before
+ * the restart) extracts each into `<overlay>/workflow-graphs/<name>@<version>.json`,
+ * stamped with the source hash it was extracted from (`sourceHash`). A graph is
+ * served for the registered version only when that hash is the loaded file's
+ * (`overlaySourceHash`); a missing or stale one is no graph, and the dashboard
+ * falls back to the step-list view.
+ *
  * Only the fields read here are typed: `openworkflow-graph` is a dev
  * dependency of core, and the dashboard (which depends on it) owns the full
  * schema.
@@ -48,6 +56,8 @@ interface WorkflowGraphJson {
 /** An `openworkflow-graph` document (`GraphDocument`), opaque past the fields above. */
 export interface GraphDocumentJson {
   schemaVersion: number;
+  /** An overlay graph's source hash (`overlaySourceHash` of the file it was extracted from). */
+  sourceHash?: string;
   workflows: WorkflowGraphJson[];
   [key: string]: unknown;
 }
@@ -88,6 +98,61 @@ export function readGraphDocument(
 /** Forget every cached document (tests that write graph files). */
 export function clearGraphCacheForTest(): void {
   cache.clear();
+}
+
+/** `<overlay>/workflow-graphs`, where `lastlight workflow graph` writes the overlay's graphs. */
+export const OVERLAY_GRAPHS_DIR = "workflow-graphs";
+
+/** The overlay's graphs: where they are, and each loaded overlay workflow's version + source hash. */
+export interface OverlayGraphs {
+  dir: string;
+  current: ReadonlyMap<string, { version: string; hash: string }>;
+}
+
+export function overlayGraphs(
+  overlayDir: string,
+  loaded: readonly { definition: Pick<WorkflowDefinition, "name" | "version">; hash: string }[],
+): OverlayGraphs {
+  return {
+    dir: join(overlayDir, OVERLAY_GRAPHS_DIR),
+    current: new Map(loaded.map((w) => [w.definition.name, { version: w.definition.version, hash: w.hash }])),
+  };
+}
+
+/**
+ * The graph document of `name@version`, from the overlay's graphs for an
+ * overlay workflow, else the committed graphs (`graphsDir`):
+ *
+ * - the registered version of an overlay workflow: its overlay graph, only
+ *   when the stamped `sourceHash` is the loaded file's (a stale graph is none);
+ * - an older version of an overlay workflow (a run that ran under it): its
+ *   overlay graph when one is there, else the committed one (a fork's runs of
+ *   the built-in it replaced);
+ * - anything else: the committed graph.
+ */
+export function lookupGraph(
+  name: string,
+  version: string,
+  source: { graphsDir?: string; overlay?: OverlayGraphs } = {},
+  log?: LoggerPort,
+): GraphDocumentJson | undefined {
+  const current = source.overlay?.current.get(name);
+  if (source.overlay && current) {
+    if (current.version === version) {
+      const doc = readGraphDocument(name, version, source.overlay.dir, log);
+      return doc?.sourceHash === current.hash ? doc : undefined;
+    }
+    const older = readGraphDocument(name, version, source.overlay.dir, log);
+    if (older) return older;
+  }
+  return readGraphDocument(name, version, source.graphsDir ?? WORKFLOW_GRAPHS_DIR, log);
+}
+
+/** The overlay workflows whose registered version has no graph matching their source. */
+export function staleOverlayGraphs(overlay: OverlayGraphs): { name: string; version: string }[] {
+  return [...overlay.current.entries()]
+    .filter(([name, cur]) => !lookupGraph(name, cur.version, { overlay }))
+    .map(([name, cur]) => ({ name, version: cur.version }));
 }
 
 /** The registered definitions with no committed graph, for the boot warning. */
@@ -165,7 +230,7 @@ export interface StepAttemptLike {
  * A step attempt as the dashboard's overlay reads it (`openworkflow-graph/live`'s
  * `AttemptRecord`): `stepName` is the name its graph node carries
  * ({@link graphStepName}: an approval's `:request`/`:check`, an admit's
- * `:park`/`:check`, a usage-limit park and an agent's `:resume:N` fold onto
+ * `:park`/`:check`, a usage-limit or quota park and a step's `:resume:N` fold onto
  * their node), `recordedName` what the kernel recorded.
  */
 export interface RunGraphAttempt {
@@ -243,4 +308,6 @@ export interface DurableGraphSource {
   options?(name: string): Record<string, unknown> | undefined;
   /** Default {@link WORKFLOW_GRAPHS_DIR}. */
   graphsDir?: string;
+  /** The overlay's own workflows' graphs (absent: no overlay workflows). */
+  overlayGraphs?: OverlayGraphs;
 }

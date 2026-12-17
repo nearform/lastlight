@@ -223,7 +223,7 @@ export interface RepoEntry {
   hasRepoConfig: boolean;
 }
 
-export type OverlayAssetType = "workflow" | "cron" | "prompt" | "skill" | "agent-context";
+export type OverlayAssetType = "cron" | "prompt" | "skill" | "agent-context";
 
 export interface OverlayAsset {
   type: OverlayAssetType;
@@ -448,8 +448,8 @@ export interface WorkflowRun {
    * fetch only (the list query omits the heavy JSON blobs). Carries the fix
    * harvest under `fixMarkers` — the attempt markers, the PR journal, and the
    * push gate the agent wrote for itself — which `PrStatePanel` renders — and,
-   * under `fanout[<phase>]`, a dynamic fan-out's planned branches (read via
-   * `fanoutPlanOf` in `lib/fanout-group.ts`), and pr-review's
+   * under `fanout[<phase>]`, a YAML-era dynamic fan-out's planned branches,
+   * and pr-review's
    * `reviewCoverage` / `reviewLedger` (read via `lib/review-ledger.ts`).
    */
   scratch?: Record<string, unknown>;
@@ -489,27 +489,6 @@ export interface TriggeredByUser {
   avatarUrl?: string | null;
 }
 
-/**
- * Dashboard-side view of a workflow YAML definition. Mirrors the subset
- * served by GET /admin/api/workflows/:name. The pipeline visualisation
- * fetches this on-demand to render the actual phases of any workflow,
- * including user-defined custom ones.
- */
-export interface WorkflowPhaseDefinition {
-  name: string;
-  label: string;
-  type: "context" | "agent" | "bash" | "script" | "post-review" | "fanout" | "survey-units";
-  hasLoop?: boolean;
-  approvalGate?: string;
-}
-
-export interface WorkflowDefinition {
-  name: string;
-  kind: string;
-  description?: string;
-  phases: WorkflowPhaseDefinition[];
-}
-
 /** Compact list of trigger source types — used for badges on the workflow list. */
 export type TriggerKind = "cron" | "github" | "slack" | "mention" | "internal";
 
@@ -526,23 +505,17 @@ export type TriggerInfo =
   | { kind: "internal"; description: string };
 
 /**
- * Summary returned by GET /workflows — one row per agent workflow YAML.
- * Used by the Workflows browser (left list).
+ * Summary returned by GET /workflows — one row per registered durable
+ * workflow; mirrors `DurableWorkflowSummary` in
+ * `src/workflows/durable/graph-catalog.ts`. Used by the Workflows browser.
  */
 export interface WorkflowSummary {
   name: string;
   kind: string;
   description?: string;
-  trigger?: string;
-  phaseCount: number;
-  hasDag: boolean;
   triggerKinds: TriggerKind[];
   /** Per-workflow kill switch. Disabled workflows skip every dispatch path. */
   enabled: boolean;
-  /**
-   * Present when the list is the durable registry (#435 Phase 3, slice 3);
-   * mirrors `DurableWorkflowSummary` in `src/workflows/durable/graph-catalog.ts`.
-   */
   engine?: "durable";
   version?: string;
   intent?: string;
@@ -579,95 +552,6 @@ export interface WorkflowRunGraph {
   run?: { status: string; error?: string };
   /** Why there is no graph, when there isn't one. */
   reason?: string;
-}
-
-/**
- * Full structured definition returned by GET /workflows/:name/full.
- * Mirrors the server's `AgentWorkflowDefinition` (src/workflows/schema.ts).
- * Phase fields are loosely typed here — the dashboard treats most of them
- * as opaque metadata to show in the phase detail drawer.
- */
-export interface WorkflowFullPhase {
-  name: string;
-  label?: string;
-  type: "context" | "agent" | "bash" | "script" | "post-review" | "fanout" | "survey-units";
-  prompt?: string;
-  /** type: bash — deterministic shell command run in the sandbox. */
-  command?: string;
-  /** type: script — inline source run in the sandbox. */
-  script?: string;
-  /** type: script — runtime selector (js/ts → node, python → uv run). */
-  runtime?: "js" | "ts" | "python";
-  /** type: bash/script — per-step timeout in seconds. */
-  timeout_seconds?: TemplatedNumber;
-  /** Singular sugar. Mutually exclusive with `skills`; use {@link phaseSkillNames}. */
-  skill?: string;
-  /** Plural skill list (e.g. pr-review's `skills: [pr-review, building, code-review]`). */
-  skills?: string[];
-  model?: string;
-  approval_gate?: string;
-  approval_gate_message?: string;
-  messages?: Record<string, string>;
-  loop?: {
-    max_cycles: number;
-    on_request_changes: { fix_prompt: string; fix_model?: string; re_review_prompt: string };
-    approval_gate?: string;
-    messages?: Record<string, string>;
-  };
-  generic_loop?: {
-    max_iterations: TemplatedNumber;
-    until?: string;
-    until_bash?: string;
-    interactive?: boolean;
-    gate_message?: string;
-    gate_kind?: "approve" | "reply";
-    scratch_key?: string;
-    fresh_context?: boolean;
-  };
-  on_output?: {
-    contains_BLOCKED?: { action: string; message?: string; unless_label?: string; unless_title_matches?: string; bypass_message?: string };
-    contains_READY?: { action: string; message?: string; unless_label?: string; unless_title_matches?: string; bypass_message?: string };
-  };
-  on_success?: { set_phase?: string };
-  /** type: fanout — the static branch list. */
-  branches?: { name: string; model?: string }[];
-  /** type: fanout — a DYNAMIC branch list, read from a workspace manifest at run time (capped at `max`). */
-  branches_from?: { file: string; max: number };
-  depends_on?: string[];
-  trigger_rule?: "all_success" | "one_success" | "none_failed" | "none_failed_min_one_success" | "all_done";
-  output_var?: string;
-}
-
-/**
- * A numeric YAML field that may be a literal or a config reference resolved at
- * run time, e.g. `timeout_seconds: { from: gate.phaseTimeoutSeconds }`.
- */
-export type TemplatedNumber = number | { from: string; default?: number };
-
-/** Render a {@link TemplatedNumber} as text — never hand the raw object to React. */
-export function formatTemplatedNumber(value: TemplatedNumber): string {
-  if (typeof value === "number") return String(value);
-  return value.default !== undefined ? `{ from: ${value.from}, default: ${value.default} }` : `{ from: ${value.from} }`;
-}
-
-export interface WorkflowFullDefinition {
-  name: string;
-  kind: string;
-  description?: string;
-  trigger?: string;
-  variables?: Record<string, string>;
-  phases: WorkflowFullPhase[];
-}
-
-/**
- * Normalize a phase's declared skills to a flat list — mirrors the server's
- * `phaseSkillNames` (src/workflows/schema.ts). A phase may use the plural
- * `skills: [...]` array or the singular `skill:` sugar; prefer the array.
- */
-export function phaseSkillNames(phase: WorkflowFullPhase): string[] {
-  if (phase.skills?.length) return phase.skills;
-  if (phase.skill) return [phase.skill];
-  return [];
 }
 
 /**
@@ -1542,21 +1426,14 @@ export const api = {
     reqAction<{ retrying: string; runId?: string }>(`/workflow-runs/${encodeURIComponent(id)}/retry`, {
       method: "POST",
     }),
-  workflowDefinition: (name: string) =>
-    req<{ workflow: WorkflowDefinition }>(`/workflows/${encodeURIComponent(name)}`),
   workflows: () => req<{ workflows: WorkflowSummary[] }>("/workflows"),
   workflowGraph: (name: string) => req<GraphDocument>(`/workflows/${encodeURIComponent(name)}/graph`),
   workflowDetail: (name: string) => req<DurableWorkflowDetail>(`/workflows/${encodeURIComponent(name)}/detail`),
-  workflowFull: (name: string) =>
-    req<{ workflow: WorkflowFullDefinition; triggers: TriggerInfo[]; enabled: boolean }>(
-      `/workflows/${encodeURIComponent(name)}/full`,
-    ),
   toggleWorkflow: (name: string) =>
     req<{ name: string; enabled: boolean }>(
       `/workflows/${encodeURIComponent(name)}/toggle`,
       { method: "POST" },
     ),
-  workflowYaml: (name: string) => reqText(`/workflows/${encodeURIComponent(name)}/yaml`),
   workflowPrompt: (name: string, path: string) =>
     reqText(`/workflows/${encodeURIComponent(name)}/prompt?path=${encodeURIComponent(path)}`),
   skill: (name: string) => reqText(`/skills/${encodeURIComponent(name)}`),

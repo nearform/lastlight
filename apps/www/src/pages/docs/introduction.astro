@@ -18,9 +18,11 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		— it runs on any model the <a href="https://github.com/earendil-works/pi" target="_blank" rel="noopener">pi coding agent</a> supports
 		(Claude, GPT, Gemini, Llama, and more; default <code>anthropic/claude-sonnet-5-5</code>) with a lightweight TypeScript harness that
 		handles webhook ingestion, Slack messaging, cron scheduling, sandbox isolation, and an
-		admin dashboard. Every piece of non-trivial behavior is expressed as a
-		<strong>YAML workflow</strong> — the harness itself knows nothing about "build" or
-		"triage" specifically; it just executes the phases a workflow declares.
+		admin dashboard. Every piece of non-trivial behavior is a
+		<strong>durable workflow</strong>: TypeScript run on
+		<a href="/docs/workflows/durable-engine">OpenWorkflow</a> inside the harness, with
+		each step recorded in Last Light's own database so a restart or deploy resumes a
+		run instead of losing it.
 	</p>
 
 	<h2>What it does out of the box</h2>
@@ -31,7 +33,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		<li><strong>Builds features on request</strong> — Architect plans, Executor implements, Reviewer verifies, fix-feedback loops, PR opened.</li>
 		<li><strong>Writes weekly health reports</strong> — open/stale issues, PR velocity, action items.</li>
 		<li><strong>Talks to you on Slack</strong> — per-thread conversation, DB-backed session history.</li>
-		<li><strong>Gives you a dashboard</strong> — live activity, pipeline DAGs, full session drill-down.</li>
+		<li><strong>Gives you a dashboard</strong> — live activity, workflow and run graphs, full session drill-down.</li>
 	</ul>
 
 	<h2>Who it's for</h2>

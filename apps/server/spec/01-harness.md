@@ -20,7 +20,7 @@ only thing that exists, every other layer is just a function it calls.
 | Direction | Boundary | What flows |
 |---|---|---|
 | In | Environment | All [Configuration](/spec/02-configuration) — env vars, secrets paths, model/variant overrides |
-| In | Disk | `STATE_DIR/lastlight.db` (or, on the Postgres runtime, the server named by `DATABASE_URL`), `STATE_DIR/secrets/app.pem`, prior workflow_runs rows |
+| In | Disk | `STATE_DIR/lastlight.db` (or, on the Postgres runtime, the server named by `DATABASE_URL`), the GitHub App PEM at `GITHUB_APP_PRIVATE_KEY_PATH`, prior workflow_runs rows |
 | In | Network | GitHub webhooks (HTTPS), Slack events (HTTP webhook by default; Socket Mode WebSocket as a dev fallback), admin dashboard HTTP, CLI POSTs |
 | In | OS | `SIGINT`, `SIGTERM` |
 | Out | Disk | Updated state rows, JSONL event logs, regenerated egress firewall configs |
@@ -93,11 +93,15 @@ differ.
     Webhooks start accepting requests (including `/webhooks/slack` in Slack
     webhook mode); in Slack socket mode the connector opens its Socket Mode
     connection instead. (`1138–1141`.)
-17. **`resumeOrphanedWorkflows()`** — scan `workflow_runs` for rows in
-    `running` state from a previous lifetime, mark their stale executions
-    failed, and re-dispatch each so the runner picks up at its last
-    completed phase. `paused` rows are left alone — they're waiting on
-    humans. (`1145–1169`.)
+17. **Boot recovery** — `durable.closeEngineLessRuns()` fails any row no
+    engine owns that a crash left in flight (a PR escalation record, or a run
+    from before the durable engine); `refreshQueuedRuns()` re-stamps the enqueue clock of every
+    `queued` row so the admission TTL does not drop it on the first tick;
+    `durable.start()` runs the retired-version sweep and starts the
+    OpenWorkflow worker; then the admission sweeper starts. A `running`
+    durable run is re-claimed by the worker once its lease lapses and replays
+    to its first unfinished step; `paused` rows wait for their decision. See
+    [Workflow Engine](/spec/06-workflow-engine#replay-and-resume).
 18. **Ready** — log `[main] Ready to receive events`. (`1171`.)
 19. **Signal handlers** — `SIGINT` / `SIGTERM` trigger `shutdown()`: stop
     cron, stop connectors, close DB, `process.exit(0)`. (`1173–1184`.)
@@ -123,9 +127,10 @@ differ.
 - **The per-repository config layer resolves at the same choke point.** Right
   after the managed-repo guard, `dispatchWorkflow()` calls
   `resolveRepoRunConfig(workflowName, context, { client: github })`
-  (`src/workflows/simple.ts`) so every trigger path — webhook, router, cron,
-  `/api/run`, `/api/build`, approval resume — gets one answer from one place. The
-  result is carried on the `SimpleWorkflowRequest` as `repoConfig`, never
+  (`src/workflows/repo-run-config.ts`) so every trigger path — webhook, router, cron,
+  `/api/run`, `/api/build` — gets one answer from one place. The
+  result is recorded on the run (`context.repoConfig`) and restored by every
+  execution at the dispatch tree sha, never
   installed into a module global (concurrent runs and cron fan-outs share the
   process). It never throws and never fails a run; the single refusal it can
   return is the repo disabling that workflow for itself in
@@ -133,7 +138,7 @@ differ.
   the unmanaged-repo guard. Only a context naming exactly one repo resolves a
   layer. See [Configuration](/spec/02-configuration).
 - **The PR state machine resolves at the same choke point.** For any workflow
-  declaring `pr_scoped: true` in its YAML (the packaged four are `pr-fix`,
+  whose definition sets `policy.prScoped` (the packaged four are `pr-fix`,
   `dependabot-ci-fix`, `dependabot-pr-merge` and `pr-review`;
   `prScopedWorkflows()` in `src/workflows/pr-scope.ts` derives the set from that
   metadata), `dispatchWorkflow()` resolves one `PrState` snapshot per dispatch
@@ -174,11 +179,10 @@ differ.
   continues. A missing Slack token is not fatal; a missing GitHub App is
   not fatal. Fatal-or-continue is decided at config validation, not
   scattered through boot.
-- **Restart-driven idempotency.** Resume relies on the runner's
-  per-(workflow_run_id, phase_name) dedup check (`shouldRunPhase()`):
-  completed phases are not re-executed, in-flight phases are confirmed by
-  liveness check, and the worst-case is a phase running twice — the
-  runner is built to tolerate that.
+- **Restart-driven idempotency.** Resume is durable replay: each completed
+  step returns its recorded result, so nothing completed runs again, and the
+  worst case is the step that was in flight running twice — which is why a
+  side effect that leaves the process is its own idempotent step.
 - **Exit codes are semantic.** `78` (`EX_CONFIG`) tells Docker / systemd /
   k8s that restarting will not help. `1` is everything else.
 
@@ -205,10 +209,11 @@ Supporting files referenced by name during boot:
 | `CronScheduler` + `getJobs()` | `src/cron/*` |
 | Admin dashboard mount | `src/admin/index.ts` |
 | Router | `src/engine/router.ts` |
-| Dispatch gate (route → workflow) | `src/engine/dispatcher.ts` (webhook route); `src/engine/pr-dispatch.ts` (the PR gate, and what a PR run carries, on every route and both engines) |
+| Dispatch gate (route → workflow) | `src/engine/dispatcher.ts` (webhook route); `src/engine/pr-dispatch.ts` (the PR gate, and what a PR run carries, on every route and every workflow) |
 | PR snapshot + pure decisions over it | `src/engine/pr-state.ts`, `src/engine/pr-decisions.ts` |
-| `dispatchWorkflow` → `runSimpleWorkflow` | `src/workflows/simple.ts` |
-| `resumeOrphanedWorkflows` | `src/workflows/resume.ts` |
+| `dispatchWorkflow` → `DurableBridge.enqueue` | `src/server.ts`, `src/workflows/durable/bridge.ts` |
+| Durable runtime + worker (`bootDurable`) | `src/workflows/durable/boot.ts` |
+| Boot recovery | `src/workflows/durable/engine-less-runs.ts`, `src/workflows/boot-recovery.ts` |
 
 ## Rebuild notes
 

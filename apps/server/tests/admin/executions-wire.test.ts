@@ -157,34 +157,6 @@ describe("GET /admin/api/executions wire format", () => {
   });
 });
 
-describe("consecutiveFailures", () => {
-  it("counts the failure streak — pinned against the boolean inversion", async () => {
-    // `execution-store` used to test `row.success === 0`. Under boolean mode
-    // that is never true, so this would return 0 forever and the cron failure
-    // alert would go quiet with nothing red anywhere.
-    const seed = async (id: string, success: boolean, startedAt: string) => {
-      await db.executions.recordStart({
-        id,
-        triggerType: "cron",
-        triggerId: "acme/widgets::health",
-        skill: "cron-health",
-        startedAt,
-      });
-      await db.executions.recordFinish(id, { success, durationMs: 1 });
-    };
-
-    await seed("c1", true, "2026-08-18T10:00:00.000Z");
-    await seed("c2", false, "2026-08-18T10:01:00.000Z");
-    await seed("c3", false, "2026-08-18T10:02:00.000Z");
-
-    expect(await db.executions.consecutiveFailures("cron-health")).toBe(2);
-
-    // A success at the head resets the streak to zero.
-    await seed("c4", true, "2026-08-18T10:03:00.000Z");
-    expect(await db.executions.consecutiveFailures("cron-health")).toBe(0);
-  });
-});
-
 describe("GET /workflow-runs/:id/executions — sandbox resource usage", () => {
   // The route serialises each row through an explicit field map, so a column the
   // store reads can still die at the HTTP boundary — which is exactly what

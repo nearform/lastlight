@@ -75,7 +75,7 @@ purposes:
   with tool support. No sandbox. No supervisor. Suitable for low-latency
   conversational replies. Used here.
 - **agentic-pi** — the sandboxed agent supervisor used by
-  [Workflow Engine](/spec/06-workflow-engine) phases. Higher overhead
+  [Workflow Engine](/spec/06-workflow-engine) agent steps. Higher overhead
   per session, full isolation, full tool surface.
 
 The runtimes share the provider abstraction and JSONL event-emission
@@ -122,10 +122,10 @@ double-recorded (`src/connectors/messaging/thread-transcript.ts`):
 |---|---|
 | Chat (`handler: chat`) | `ChatRunner`, per the flow above |
 | Anything else on a messaging envelope — a workflow dispatch, a router refusal, an approval or status reply | `withThreadTranscript`, which records the inbound message and wraps `envelope.reply` |
-| A workflow's own output into the thread (the runner's `postComment`, live and on boot-recovery) | `recordThreadMessageForThread`, addressed by (platform, channel, thread) — the runner never sees a messaging session id |
+| A workflow's own output into the thread (`ctx.notify`, through `durableRunPoster` → `transportFor`) | `recordThreadMessageForThread` in `src/notify/transport-for.ts`, addressed by (platform, channel, thread) — the workflow never sees a messaging session id |
 
 Each writer records **only what was delivered** — after the send resolves,
-inside its own error handling. The runner's Slack transport swallows and logs a
+inside its own error handling. The workflow's Slack transport swallows and logs a
 send failure, so recording outside that would write a message the user never saw
 and have the next chat turn rehydrate it as fact: the same context drift, from
 the other direction.
@@ -259,20 +259,17 @@ GitHub auth is configured — substituting two placeholders:
 | `{{workflowTriggers}}` | One deflection bullet per advertised workflow: its `chat.deflect` phrasings (quoted, ` / `-joined) and the reply that names its trigger |
 | `{{triggerList}}` | The backticked `chat.trigger` phrases, then the suggestable `RESERVED_CONTROL_INTENTS` (`approve`, `reject`, `status`, `reset` — `chat` is the router's fallback, not something a user types) |
 
-**A workflow is advertised iff it declares a `chat:` block**
+**A workflow is advertised iff its definition declares `chat`**
 (`trigger?` / `summary` / `deflect?` / `reply?` — see
-[Workflow engine §Schema](/spec/06-workflow-engine)). `classification:` is
+[Workflow engine → Routing and chat metadata](/spec/06-workflow-engine#routing-and-chat-metadata)). `classification` is
 deliberately **not** the gate. A classification block means "the classifier can
 tag a message with this intent"; it does not mean "a human should be told to
 type this", and the two diverge in both directions:
 
-- `demo` declares a classification block and a `routes.slack.demo` entry, but
-  the Slack switch has no `demo` branch and `demo` is in `WELL_KNOWN_INTENTS`,
-  so `fallbackWorkflowForIntent` returns undefined and a demo-classified
-  message falls through to plain chat. Advertising it would name a dead route.
-- `dependabot-ci-fix` / `dependabot-pr-merge` *are* reachable from a Slack
-  message via the overlay-intent fallback, but would arrive with a repo and no
-  PR number.
+- `dependabot-ci-fix` / `dependabot-pr-merge` classify, but their `on:`
+  intent matchers name only the `pr` / `issue` surfaces, so a Slack message
+  classified that way falls through to chat (it would arrive with a repo and
+  no PR number). Advertising them would name a dead route.
 
 An entry may omit `trigger` and supply `reply` instead — a workflow that must be
 explained but never typed. `repo-health` is the case: cron-only, no
@@ -282,10 +279,10 @@ report?" correctly.
 Two filters apply, and they are why this is composed per turn rather than
 concatenated once at boot:
 
-1. `listAgentWorkflows()` already excludes the static `disabled.workflows`.
+1. The catalog's `listWorkflows()` already excludes the static `disabled.workflows`.
 2. The **runtime kill switch** (`workflow_overrides`, toggled from the admin
-   dashboard and enforced at dispatch in `simple.ts`) is a per-call
-   `isWorkflowEnabled` predicate. It changes without an asset-version bump or a
+   dashboard and enforced at dispatch in `dispatchWorkflow`, `src/server.ts`) is a per-call
+   `isWorkflowEnabled` predicate. It changes without a catalog-version bump or a
    restart, and a workflow disabled there would otherwise still be advertised —
    typing its trigger then no-ops silently, indistinguishable from the bot
    ignoring the user.

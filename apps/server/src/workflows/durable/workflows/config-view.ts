@@ -6,7 +6,7 @@
  */
 
 import type { FixConfig, GateConfig, ModelConfig, ReviewConfig, VariantConfig } from "../../../config/config.js";
-import type { AutonomyMergeContext } from "../../simple.js";
+import type { AutonomyMergeContext } from "../../run-approval.js";
 
 export interface DurableConfigView {
   models: ModelConfig;
@@ -37,12 +37,23 @@ export interface DurableConfigView {
    * dispatch-time parts (`trigger` gate, `postsCheck`) are read at dispatch.
    */
   review?: ReviewConfig;
+  /**
+   * `explore.defaultRepo` (env `EXPLORE_DEFAULT_REPO`): where a Slack-started
+   * `explore` files its spec. Operator-only (not a repo-layer key).
+   */
+  exploreDefaultRepo?: string;
+  /**
+   * The operator's `workflows.<name>:` blocks from config.yaml (#435 Phase 6,
+   * decision 11), validated at boot against each workflow's `options`.
+   * `configOptionLayer` lays a workflow's block over its `configLayer`; a
+   * port never reads it. Operator-only (a repo's `.lastlight/` cannot set it).
+   */
+  workflows?: Readonly<Record<string, Record<string, unknown>>>;
 }
 
 /**
- * A phase's model as the YAML engine resolves it
- * (`PhaseExecutor.resolveModelVariant`, `resolveModel`), the rule every port's
- * `configLayer` applies:
+ * A phase's model, the rule every port's `configLayer` applies (the deleted
+ * YAML engine's `resolveModelVariant`, kept so model keys mean what they did):
  *
  *   `{{models.<template>}}` || models.<phase> || models.default
  *     || (with a fallback task) models.<fallback> || ""

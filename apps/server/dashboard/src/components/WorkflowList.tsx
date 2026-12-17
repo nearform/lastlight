@@ -314,7 +314,6 @@ function RunBody({
           <PhaseDetailPanel
             phaseName={selectedPhase!}
             run={run}
-            definition={null}
             execution={selectedExecution}
             totalExecutions={selectedExecutions.length}
             approvals={approvals}

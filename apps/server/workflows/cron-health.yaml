@@ -1,6 +1,0 @@
-kind: cron
-name: weekly-health-report
-schedule: "0 9 * * 1"
-workflow: repo-health
-context:
-  mode: report

@@ -11,19 +11,13 @@ import type {
   AgentPort,
   AgentRunOpts,
   AssetLoader,
-  EngineSpan,
   ExecutionFinish,
   ExecutionLedger,
-  LivenessPort,
   NewApproval,
   NewExecution,
-  ObservabilityPort,
   PhaseHistoryEntry,
   PhaseMarker,
-  PhaseReporter,
-  PhaseResult,
   RunStore,
-  StepStatus,
   WorkflowRunView,
   WorkflowStateStore,
 } from "../ports/ports.js";
@@ -213,11 +207,12 @@ export class InMemoryStateStore implements WorkflowStateStore {
     finishRun: async (id, status, opts) => {
       const row = this.ensureRun(id);
       // Mirrors the real store: a paused run is never flipped to `succeeded`,
-      // and a cancelled run is never flipped at all.
-      if (status === "succeeded" && row.status === "paused") return;
-      if (row.status === "cancelled" && status !== "cancelled") return;
+      // and a finished run is never flipped again.
+      if (status === "succeeded" && row.status === "paused") return false;
+      if (row.status === "succeeded" || row.status === "failed" || row.status === "cancelled") return false;
       if (opts?.terminalMarker) row.history.push({ ...opts.terminalMarker, timestamp: new Date().toISOString(), success: true } as PhaseHistoryEntry);
       row.status = status;
+      return true;
     },
     mergeScratch: async (id, patch) => {
       const row = this.ensureRun(id);
@@ -322,52 +317,6 @@ export class InMemoryStateStore implements WorkflowStateStore {
   };
 }
 
-// ── RecordingReporter ────────────────────────────────────────────────────────
-
-export interface RecordedStep {
-  key: string;
-  status: StepStatus;
-  template?: string;
-}
-
-/** A {@link PhaseReporter} that records everything and posts nowhere. */
-export class RecordingReporter implements PhaseReporter {
-  readonly steps: RecordedStep[] = [];
-  readonly notes: string[] = [];
-  readonly persisted: { phase: string; summary?: string }[] = [];
-  readonly failures: string[] = [];
-  readonly ends: PhaseResult[] = [];
-
-  async onStart(_phase: string): Promise<void> {}
-  async onEnd(_phase: string, result: PhaseResult): Promise<void> {
-    this.ends.push(result);
-  }
-  async step(key: string, status: StepStatus, template?: string): Promise<void> {
-    this.steps.push({ key, status, template });
-  }
-  async message(template: string | undefined): Promise<void> {
-    if (template) this.notes.push(template);
-  }
-  async approvalNote(template: string | undefined): Promise<void> {
-    if (template) this.notes.push(template);
-  }
-  async postNote(text: string): Promise<void> {
-    this.notes.push(text);
-  }
-  async persistPhase(phase: string, summary?: string): Promise<void> {
-    this.persisted.push({ phase, summary });
-  }
-  async failWorkflow(errorMsg?: string): Promise<void> {
-    this.failures.push(errorMsg ?? "");
-  }
-  async footer(markdown: string): Promise<void> {
-    this.notes.push(markdown);
-  }
-  async noteTerminal(markdown: string): Promise<void> {
-    this.notes.push(markdown);
-  }
-}
-
 // ── StubAssetLoader ──────────────────────────────────────────────────────────
 
 /** Returns a deterministic stub template per path + no skill paths. */
@@ -380,18 +329,3 @@ export class StubAssetLoader implements AssetLoader {
     return names.map((n) => `/fake/skills/${n}`);
   }
 }
-
-// ── Tiny no-op ports ─────────────────────────────────────────────────────────
-
-/** Liveness port that never sees a live container (the test default). */
-export const noopLiveness: LivenessPort = {
-  isPhaseContainerAlive: async () => false,
-};
-
-/** Observability port that runs the span body directly and drops metrics. */
-export const noopObservability: ObservabilityPort = {
-  withSpan: <T>(_name: string, _attrs: Record<string, unknown>, fn: (span?: EngineSpan) => Promise<T> | T) =>
-    Promise.resolve(fn(undefined)),
-  recordExecutionMetrics: () => {},
-  recordError: () => {},
-};

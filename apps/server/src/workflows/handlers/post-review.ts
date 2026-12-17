@@ -57,17 +57,9 @@ import { resolveHostRepoDir } from "./host-repo-dir.js";
 const log = logger("post-review");
 import type { ExecutorConfig } from "lastlight-workflow-engine";
 import type { TemplateContext } from "lastlight-workflow-engine";
-import type { PhaseDefinition } from "lastlight-workflow-engine";
-import type { DagNode } from "lastlight-workflow-engine";
-import type {
-  PhaseOutcome,
-  PhaseReporter,
-  PhaseResult,
-  PhaseTypeHandler,
-  WorkflowStateStore,
-} from "lastlight-workflow-engine";
+import type { WorkflowStateStore } from "lastlight-workflow-engine";
 
-/** Run-scoped data the `post-review` handler needs. */
+/** Run-scoped data post-review needs. */
 export interface PostReviewRunScope {
   ctx: TemplateContext;
   config: ExecutorConfig;
@@ -637,8 +629,7 @@ export async function recordReviewLedger(
 }
 
 /**
- * The `type: post-review` phase — the one workflow body genuinely coupled to
- * GitHub, lifted out of the engine into an app-registered {@link PhaseTypeHandler}.
+ * Post-review — the one workflow body genuinely coupled to GitHub.
  *
  * First-class, in-process PR-review submission. The reviewer agent writes only
  * *content* to `.lastlight/pr-review/findings.json` (`{ skip?, summary, event,
@@ -654,69 +645,8 @@ export async function recordReviewLedger(
  * {@link resolveReviewPost}, which is also what keeps that idempotency from
  * swallowing a maintainer's deliberate re-review of an unchanged head.
  */
-export class GitHubPostReviewHandler implements PhaseTypeHandler {
-  constructor(
-    private readonly run: PostReviewRunScope,
-    private readonly reporter: PhaseReporter,
-  ) {}
-
-  async execute(
-    phase: PhaseDefinition,
-    _node: DagNode,
-    _outputs: Readonly<Record<string, unknown>>,
-  ): Promise<PhaseOutcome> {
-    const phaseName = phase.name;
-    await this.reporter.onStart(phaseName);
-    await this.reporter.step(phaseName, "running", phase.messages?.on_start);
-
-    const succeed = async (summary: string): Promise<PhaseOutcome> => {
-      const result: PhaseResult = {
-        phase: phaseName,
-        success: true,
-        output: summary,
-      };
-      await this.reporter.persistPhase(phaseName, summary);
-      await this.reporter.onEnd(phaseName, result);
-      await this.reporter.step(phaseName, "done", phase.messages?.on_success);
-      return { results: [result], status: "succeeded" };
-    };
-    const fail = async (error: string): Promise<PhaseOutcome> => {
-      const result: PhaseResult = {
-        phase: phaseName,
-        success: false,
-        output: "",
-        error,
-      };
-      await this.reporter.onEnd(phaseName, result);
-      await this.reporter.step(phaseName, "failed", phase.messages?.on_failure);
-      // Record a failed phase_history entry so the dashboard pipeline renders
-      // this node red — the handler has no `executions` row (it runs in-process),
-      // and `persistPhase` only writes success entries, so without this a failed
-      // post-review would show as "pending" despite the run being marked failed.
-      if (this.run.store && this.run.workflowId) {
-        await this.run.store.runs.appendPhase(this.run.workflowId, phaseName, {
-          phase: phaseName,
-          timestamp: new Date().toISOString(),
-          success: false,
-          summary: error,
-        });
-      }
-      await this.reporter.failWorkflow(error);
-      log.error(error);
-      return { results: [result], status: "failed" };
-    };
-
-    const plan = await this.plan();
-    if (plan.action === "fail") return fail(plan.error);
-    if (plan.action === "done") {
-      await recordReviewLedger(this.run, plan.ledger ?? null, plan.hostRepoDir);
-      return succeed(plan.summary);
-    }
-    const published = await publishReviewPost(plan, this.buildReviewClient());
-    if (!published.success) return fail(published.error);
-    await recordReviewLedger(this.run, plan.ledger, plan.hostRepoDir);
-    return succeed(published.summary);
-  }
+export class GitHubPostReviewHandler {
+  constructor(private readonly run: PostReviewRunScope) {}
 
   /**
    * PLAN the review (#435 slice 13a): everything up to the POST — read the
@@ -724,7 +654,7 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
    * stale and duplicate guards), anchor, rank, write the summary and fold the
    * ledger — and return what to post as a JSON value. Writes nothing to
    * GitHub. A durable run records it as one step, so a replay re-plans
-   * nothing; the YAML handler calls it then {@link publishReviewPost} in turn.
+   * nothing.
    */
   async plan(): Promise<ReviewPlan> {
     const planFail = (error: string): ReviewPlan => ({ action: "fail", error });
@@ -1629,30 +1559,20 @@ export class GitHubPostReviewHandler implements PhaseTypeHandler {
 }
 
 /**
- * The three halves of a `post-review` phase as separate calls, for a durable
- * run's plan → publish → ledger steps (#435 slice 13a). The YAML handler runs
- * the same three in one phase.
+ * The three halves of post-review as separate calls, for a durable run's
+ * plan → publish → ledger steps (#435 slice 13a).
  */
 export function reviewPoster(run: PostReviewRunScope): {
   plan(): Promise<ReviewPlan>;
   publish(plan: ReviewPostPlan): Promise<ReviewPublishResult>;
   ledger(ledger: ReviewLedger | null, hostRepoDir: string | undefined): Promise<void>;
 } {
-  const noReporter = {} as PhaseReporter;
-  const handler = new GitHubPostReviewHandler(run, noReporter);
+  const handler = new GitHubPostReviewHandler(run);
   return {
     plan: () => handler.plan(),
     publish: (plan) => publishReviewPost(plan, resolveReviewGitHubClient(run.config)),
     ledger: (ledger, hostRepoDir) => recordReviewLedger(run, ledger, hostRepoDir),
   };
-}
-
-/** Build the app-registered `post-review` phase-type handler for a run. */
-export function makePostReviewHandler(
-  run: PostReviewRunScope,
-  reporter: PhaseReporter,
-): PhaseTypeHandler {
-  return new GitHubPostReviewHandler(run, reporter);
 }
 
 /**

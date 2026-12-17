@@ -412,9 +412,14 @@ export function repoLayerPathKind(path: string): RepoLayerPathKind | null {
   return null;
 }
 
-/** True when a path is a workflow DEFINITION — the one thing a repo may never contribute. */
+/**
+ * True when a path is a workflow DEFINITION — the one thing a repo may never
+ * contribute: the old YAML, or a TypeScript/JavaScript module like an
+ * overlay's `workflows/<name>.ts` (#435 Phase 6, decision 12: only the
+ * operator overlay supplies workflow code).
+ */
 export function isRepoWorkflowPath(path: string): boolean {
-  return /^workflows\/[^/]+\.ya?ml$/.test(path);
+  return /^workflows\/[^/]+\.(?:ya?ml|[cm]?ts|[cm]?js)$/.test(path);
 }
 
 /** Top-level directories inside `.lastlight/` that the layer claims. */
@@ -653,6 +658,15 @@ export function sanitizeRepoConfigLayer(
       continue;
     }
     switch (key) {
+      case "workflows":
+        // Per-workflow options (`workflows.<name>:`, #435 Phase 6 decision 11)
+        // are operator-only, even when an operator allow-lists the key.
+        warn(
+          "key-not-allowed",
+          key,
+          `Ignored "workflows" in .lastlight/${REPO_CONFIG_FILE}: per-workflow options are set in the operator's config.yaml only.`,
+        );
+        break;
       case "models":
         assignIfAny(layer, "models", sanitizeModels(value, policy, warn));
         break;

@@ -29,6 +29,15 @@ edit the source spec and let the sync run. The `/docs/` pages under
 both aligned with the code is the job of the
 [`docs-sync`](../../.claude/skills/docs-sync/SKILL.md) skill.
 
+## Code blocks
+
+Hand-written pages use `src/components/CodeBlock.astro`, never a bare
+`<pre><code>`: `<CodeBlock lang="yaml" code={`...`} />`. It renders through
+Shiki with the same light/dark theme pair as the markdown collections, so a
+block on /docs and one on /spec look the same. Pass the code as a template
+literal (no HTML escaping; escape only `` ` `` and `${`), and use `lang="text"`
+for trees and program output.
+
 ## Releases sync
 
 `/releases` is the changelog, rendered from the **GitHub Release bodies** —

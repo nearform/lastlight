@@ -4,18 +4,15 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { repoCommand } from "../src/repo-cli.js";
 
-const WORKFLOW_YAML = `
-kind: build
-name: build
-description: "test build"
-phases:
-  - name: architect
-    prompt: prompts/architect.md
-    skill: building
-  - name: reviewer
-    prompt: prompts/reviewer.md
-    skills: [code-review]
-`;
+/** A slice of core's `workflow-assets.json`: the prompts and skills each built-in declares. */
+const WORKFLOW_ASSETS = {
+  build: {
+    prompts: ["prompts/architect.md", "prompts/fix.md", "prompts/re-reviewer.md", "prompts/reviewer.md"],
+    skills: ["building", "code-review"],
+  },
+  "issue-triage": { prompts: [], skills: ["issue-triage"] },
+};
+
 
 /** A minimal core checkout to fork the built-ins FROM. */
 function makeCore(): string {
@@ -25,7 +22,6 @@ function makeCore(): string {
   mkdirSync(join(core, "skills", "code-review"), { recursive: true });
   mkdirSync(join(core, "agent-context"), { recursive: true });
 
-  writeFileSync(join(core, "workflows", "build.yaml"), WORKFLOW_YAML);
   for (const p of ["architect", "reviewer"]) {
     writeFileSync(join(core, "workflows", "prompts", `${p}.md`), `# ${p} (core)`);
   }
@@ -36,6 +32,8 @@ function makeCore(): string {
   writeFileSync(join(core, "skills", "code-review", "SKILL.md"), "# code-review (core)");
   writeFileSync(join(core, "agent-context", "soul.md"), "# soul (core)");
   writeFileSync(join(core, "agent-context", "rules.md"), "# rules (core)");
+  // The built-ins' declared assets, shaped as core ships them (`apps/server/workflow-assets.json`).
+  writeFileSync(join(core, "workflow-assets.json"), JSON.stringify({ workflows: WORKFLOW_ASSETS }));
   return core;
 }
 
@@ -76,7 +74,7 @@ describe("repo-cli", () => {
 
   // ── repo fork ────────────────────────────────────────────────────────────
 
-  it("forks a workflow's prompts + skills into .lastlight/ and NEVER its YAML", async () => {
+  it("forks a workflow's prompts + skills into .lastlight/ and NEVER its code", async () => {
     await repoCommand(["fork", "build"], { home: core, dir: repo });
     const layer = join(repo, ".lastlight");
 
@@ -87,19 +85,16 @@ describe("repo-cli", () => {
     expect(existsSync(join(layer, "skills", "building", "scripts", "run.sh"))).toBe(true);
     expect(existsSync(join(layer, "skills", "code-review", "SKILL.md"))).toBe(true);
 
-    // The definition itself is the operator's — it must not be forkable here.
-    expect(existsSync(join(layer, "workflows", "build.yaml"))).toBe(false);
-    expect(output()).toContain("workflow YAML was NOT copied");
+    expect(output()).toContain("workflow's code was NOT copied");
   });
 
-  it("forks everything a repo may contribute via `all`, still without workflow YAML", async () => {
+  it("forks everything a repo may contribute via `all`, still without workflow code", async () => {
     await repoCommand(["fork", "all"], { home: core, dir: repo });
     const layer = join(repo, ".lastlight");
 
     expect(existsSync(join(layer, "workflows", "prompts", "architect.md"))).toBe(true);
     expect(existsSync(join(layer, "workflows", "prompts", "classifier.md"))).toBe(true);
     expect(existsSync(join(layer, "agent-context", "soul.md"))).toBe(true);
-    expect(existsSync(join(layer, "workflows", "build.yaml"))).toBe(false);
   });
 
   it("warns that a forked agent-context file shares a built-in name and will be ignored", async () => {

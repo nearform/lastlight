@@ -181,8 +181,10 @@ const pageDescription = description ?? `${title} — Last Light specification.`;
 		min-width: 0;
 	}
 
+	/* No max-width: the article fills the column to the header's right edge,
+	   like the top-level pages, instead of stopping short of it. */
 	.spec-article {
-		max-width: 800px;
+		min-width: 0;
 	}
 
 	.spec-header {
@@ -301,6 +303,9 @@ const pageDescription = description ?? `${title} — Last Light specification.`;
 		color: inherit;
 		background: transparent;
 		padding: 0;
+		/* A key list like `review.analysis.{enabled,…}` has no break point, so
+		   without this one cell widened the whole page to ~3000px. */
+		overflow-wrap: anywhere;
 	}
 
 	.spec-article pre {

@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import EvalsLayout from '../../layouts/EvalsLayout.astro';
 ---
 <EvalsLayout
@@ -13,9 +14,9 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 		grades: by executing held-out tests.
 	</p>
 
-	<pre><code>lastlight-evals run code-fix                     # default model (heavy)
+	<CodeBlock lang="bash" code={`lastlight-evals run code-fix                     # default model (heavy)
 lastlight-evals run code-fix --model haiku       # one model
-lastlight-evals run code-fix --compare           # cross-vendor set</code></pre>
+lastlight-evals run code-fix --compare           # cross-vendor set`} />
 
 	<figure class="evals-figure">
 		<img src="/evals/scorecard-compare.png" alt="A code-fix comparison scorecard: nine models ranked by resolved rate, with bar charts for total cost and P50 latency, token usage, and error count, plus per-instance rows with resolved/tests/pr-opened badges." loading="lazy" />
@@ -68,8 +69,8 @@ lastlight-evals run code-fix --compare           # cross-vendor set</code></pre>
 		The usual path is a git-source case authored from a merged PR:
 	</p>
 
-	<pre><code>lastlight-evals add-case --pr &lt;url&gt; --code-fix --dry-run   # propose; don't write
-lastlight-evals add-case --pr &lt;url&gt; --code-fix             # write into ./datasets/code-fix (or --overlay)</code></pre>
+	<CodeBlock lang="bash" code={`lastlight-evals add-case --pr <url> --code-fix --dry-run   # propose; don't write
+lastlight-evals add-case --pr <url> --code-fix             # write into ./datasets/code-fix (or --overlay)`} />
 
 	<p>
 		It derives <code>repo</code>, <code>base_commit</code> (the merge-base of the

@@ -34,7 +34,7 @@ lastlight/                     # repo root — private orchestration package (la
     ├── cli/                   # published "lastlight" — the lean global bin + host-local server cmds
     ├── code-facts/            # published "lastlight-code-facts" — deterministic PR analysis (bin: lastlight-facts)
     ├── shared/                # lastlight-shared — light modules used by cli + core
-    ├── workflow-engine/       # lastlight-workflow-engine — core/ ports/ test-support/
+    ├── workflow-engine/       # lastlight-workflow-engine — durable/ (the workflow kernel) core/ ports/
     └── agentic-pi/            # published "agentic-pi" — the coding-agent harness core runs in the sandbox
 ```
 
@@ -118,7 +118,7 @@ Node is pinned to 22 (`.nvmrc`, `engines.node >= 22.23.4` at the root, set by as
 - [`apps/server/CLAUDE.md`](apps/server/CLAUDE.md) — the full dev guide (runtime,
   architecture, env, deployment) for `lastlight-core`.
 - [`apps/server/src/workflows/CLAUDE.md`](apps/server/src/workflows/CLAUDE.md) —
-  the workflow runner internals.
+  the durable workflow runtime (dispatch, parking, retry, workspaces).
 - [`apps/server/src/state/CLAUDE.md`](apps/server/src/state/CLAUDE.md) — the
   state layer: how to change the schema and migrate it on **both** dialects
   (SQLite + Postgres). Read before touching `src/state/schema/`.
@@ -127,7 +127,8 @@ Node is pinned to 22 (`.nvmrc`, `engines.node >= 22.23.4` at the root, set by as
 - [`packages/cli/CLAUDE.md`](packages/cli/CLAUDE.md) — the `lastlight` CLI
   (command catalogue + host-local `server` lifecycle / deploy flow).
 - [`packages/workflow-engine/CLAUDE.md`](packages/workflow-engine/CLAUDE.md) — the
-  runtime-agnostic workflow engine (scheduler + ports).
+  runtime-agnostic durable workflow kernel (`defineWorkflow`, `WorkflowContext`,
+  the `workflowTest` harness) + ports.
 - [`packages/shared/CLAUDE.md`](packages/shared/CLAUDE.md) — the light modules
   shared by cli + core (provider registry, overlay/config helpers).
 - [`packages/code-facts/CLAUDE.md`](packages/code-facts/CLAUDE.md) — the
@@ -138,6 +139,10 @@ Node is pinned to 22 (`.nvmrc`, `engines.node >= 22.23.4` at the root, set by as
 - [`apps/www/CLAUDE.md`](apps/www/CLAUDE.md) and the two dashboard guides
   ([server](apps/server/dashboard/CLAUDE.md), [evals](apps/evals/dashboard/CLAUDE.md)).
 - [`docs/RELEASING.md`](docs/RELEASING.md) — the automated publish + deploy runbook.
+- [`apps/server/deploy/aws/CLAUDE.md`](apps/server/deploy/aws/CLAUDE.md) — the AWS
+  reference deployment (Terraform: EC2 behind an ALB, push-to-deploy over OIDC +
+  SSM): its invariants and how to configure it safely. The human guide is the
+  [`README.md`](apps/server/deploy/aws/README.md) beside it.
 - [`docs/plans/monorepo-migration/`](docs/plans/monorepo-migration/) — the
   migration plan.
 - `AGENTS.md` files across the repo are thin pointers to the co-located

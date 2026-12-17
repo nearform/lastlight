@@ -72,6 +72,14 @@ COPY packages/cli/ packages/cli/
 COPY packages/code-facts/ packages/code-facts/
 COPY packages/shared/ packages/shared/
 COPY packages/workflow-engine/ packages/workflow-engine/
+# The CLI's `prebuild` (scripts/copy-core-assets.mjs) stages the built-ins
+# `lastlight fork` copies from — data only, never core code — so they ship in
+# the bundle too (and the build fails loudly without them).
+COPY apps/server/workflow-assets.json apps/server/workflow-assets.json
+COPY apps/server/workflow-sources/ apps/server/workflow-sources/
+COPY apps/server/workflows/prompts/ apps/server/workflows/prompts/
+COPY apps/server/skills/ apps/server/skills/
+COPY apps/server/agent-context/ apps/server/agent-context/
 RUN pnpm --filter lastlight-code-facts build \
  && pnpm --filter lastlight-workflow-engine build \
  && pnpm --filter lastlight-shared build \

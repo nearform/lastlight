@@ -6,10 +6,12 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   DuplicateStepNameError,
+  MAX_QUOTA_RESUMES,
   StepTimeoutError,
   defineWorkflow,
   readStatusLine,
   runMiddleware,
+  quotaNotBefore,
   usageLimitNotBefore,
   type SandboxSessionPort,
   type WorkflowContext,
@@ -187,6 +189,191 @@ describe("ctx.agent", () => {
   });
 });
 
+describe("declared assets (#435 Phase 6, decision 9)", () => {
+  const declaring = (body: (ctx: Ctx) => Promise<unknown>) =>
+    defineWorkflow({
+      name: "declares-assets",
+      version: "1",
+      options,
+      policy: { gitAccess: "read", workspace: "per-run" },
+      assets: { prompts: ["prompts/known.md"], skills: ["known-skill"] },
+      run: async (ctx) => {
+        await body(ctx);
+        return { success: true, summary: "done" };
+      },
+    });
+
+  it("runs an agent step whose prompt and skills are declared", async () => {
+    const t = workflowTest(
+      declaring((ctx) => ctx.agent("plan", { prompt: "prompts/known.md", skills: ["known-skill"] })),
+      { prompts: { "prompts/known.md": "hi" }, agents: { plan: "ok" } },
+    );
+    expect((await t.run()).status).toBe("completed");
+  });
+
+  it("fails the run at an undeclared prompt, naming the workflow, step and prompt, before the turn runs", async () => {
+    const t = workflowTest(declaring((ctx) => ctx.agent("plan", { prompt: "prompts/other.md" })), { agents: { plan: "ok" } });
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(r.error).toContain(
+      'workflow "declares-assets" step "plan" uses prompt "prompts/other.md", which is not declared in its assets',
+    );
+    expect(t.calls).toEqual([]);
+  });
+
+  it("fails the run at an undeclared skill", async () => {
+    const t = workflowTest(
+      declaring((ctx) => ctx.agent("triage", { skills: ["known-skill", "stray-skill"], context: ["repo"] })),
+      { agents: { triage: "ok" } },
+    );
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(r.error).toContain('uses skill "stray-skill"');
+    expect(t.calls).toEqual([]);
+  });
+
+  it("checks nothing for a workflow that declares no assets", async () => {
+    const t = harness((ctx) => ctx.agent("plan", { prompt: "prompts/anything.md" }).then(() => undefined), { agents: { plan: "ok" } });
+    expect((await t.run()).status).toBe("completed");
+  });
+});
+
+describe("a ResourceQuota rejection (error_quota) is deferred capacity, not a failure", () => {
+  it("parks a quota-rejected agent turn through admission with a backoff, then resumes it under <name>:resume:1", async () => {
+    const before = Date.now();
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("architect", { prompt: "p" });
+        return { success: r.success, summary: r.output };
+      },
+      {
+        agents: {
+          architect: { success: false, stopReason: "error_quota", error: "exceeded quota: pods" },
+          "architect:resume:1": "STATUS: OK",
+        },
+      },
+    );
+    const parked = await t.run();
+    expect(parked.status).toBe("parked");
+    expect(t.parks).toEqual([{ key: "architect:quota:1", notBefore: expect.any(String) }]);
+    // Held back at least the first backoff step, so a rejected pod is not retried hot.
+    expect(Date.parse(t.parks[0].notBefore!)).toBeGreaterThanOrEqual(before + 30_000);
+    const done = await t.admit("architect:quota:1");
+    expect(done.outcome).toEqual({ success: true, summary: "STATUS: OK" });
+    expect(t.executed()).toEqual([
+      "architect",
+      "admit:architect:quota:1:park",
+      "admit:architect:quota:1:check",
+      "architect:resume:1",
+    ]);
+  });
+
+  it("parks a quota-rejected command the same way", async () => {
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.bash("gate", "make test");
+        return { success: r.success, summary: r.output };
+      },
+      {
+        bash: {
+          gate: { success: false, stopReason: "error_quota", error: "exceeded quota: pods" },
+          "gate:resume:1": { success: true, output: "green" },
+        },
+      },
+    );
+    expect((await t.run()).status).toBe("parked");
+    expect(t.parks.map((p) => p.key)).toEqual(["gate:quota:1"]);
+    expect((await t.admit("gate:quota:1")).outcome).toEqual({ success: true, summary: "green" });
+  });
+
+  it("a sandbox session whose provisioning is quota-rejected parks the turn, then provisions again on resume", async () => {
+    let opens = 0;
+    const t = harness(
+      async (ctx) =>
+        ctx.sandboxSession("lanes", {}, async (s) => {
+          const r = await s.agent("lane", { prompt: "p" });
+          return { success: r.success, summary: r.output };
+        }),
+      {
+        agents: { "lane:resume:1": "STATUS: OK" },
+        services: {
+          sessions: {
+            async open() {
+              opens++;
+              if (opens === 1) throw Object.assign(new Error("exceeded quota: pods"), { stopReason: "error_quota" });
+              return {
+                runAgent: async () => ({ success: true, output: "STATUS: OK", turns: 1, durationMs: 1 }),
+                runCommand: async () => ({ success: true, output: "", turns: 0, durationMs: 1 }),
+                close: async () => {},
+              };
+            },
+          },
+        },
+      },
+    );
+    expect((await t.run()).status).toBe("parked");
+    expect(t.parks.map((p) => p.key)).toEqual(["lane:quota:1"]);
+    expect((await t.admit("lane:quota:1")).outcome).toEqual({ success: true, summary: "STATUS: OK" });
+    expect(opens).toBe(2);
+  });
+
+  it("a quota park and a usage-limit park on one step share the resume counter, so every name is unique", async () => {
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("architect", { prompt: "p" });
+        return { summary: r.output };
+      },
+      {
+        agents: {
+          architect: { success: false, stopReason: "error_quota" },
+          "architect:resume:1": { success: false, stopReason: "usage_limit" },
+          "architect:resume:2": "STATUS: OK",
+        },
+      },
+    );
+    await t.run();
+    await t.admit("architect:quota:1");
+    const done = await t.admit("architect:usage-limit:2");
+    expect(done.outcome?.summary).toBe("STATUS: OK");
+    expect(t.parks.map((p) => p.key)).toEqual(["architect:quota:1", "architect:usage-limit:2"]);
+  });
+
+  it("gives up after MAX_QUOTA_RESUMES parks and returns the rejection as the turn's result", async () => {
+    const t = harness(
+      async (ctx) => {
+        const r = await ctx.agent("architect", { prompt: "p" });
+        return { success: r.success, summary: r.stopReason ?? "" };
+      },
+      {
+        agents: Object.fromEntries(
+          ["architect", ...Array.from({ length: MAX_QUOTA_RESUMES }, (_, i) => `architect:resume:${i + 1}`)].map((n) => [
+            n,
+            { success: false, stopReason: "error_quota" },
+          ]),
+        ),
+      },
+    );
+    let snap = await t.run();
+    for (let n = 1; n <= MAX_QUOTA_RESUMES; n++) {
+      expect(snap.status).toBe("parked");
+      snap = await t.admit(`architect:quota:${n}`);
+    }
+    expect(snap.outcome).toEqual({ success: false, summary: "error_quota" });
+    expect(t.parks).toHaveLength(MAX_QUOTA_RESUMES);
+  });
+});
+
+describe("quotaNotBefore", () => {
+  const now = Date.UTC(2026, 0, 1);
+  const at = (ms: number) => new Date(now + ms).toISOString();
+  it("backs off from 30 s, doubling", () => {
+    expect(quotaNotBefore(1, now)).toBe(at(30_000));
+    expect(quotaNotBefore(2, now)).toBe(at(60_000));
+    expect(quotaNotBefore(3, now)).toBe(at(120_000));
+  });
+  it("waits at most 5 minutes", () => expect(quotaNotBefore(20, now)).toBe(at(300_000)));
+});
+
 describe("usageLimitNotBefore", () => {
   const now = Date.UTC(2026, 0, 1);
   const at = (ms: number) => new Date(now + ms).toISOString();
@@ -228,6 +415,47 @@ describe("ctx.bash and ctx.step", () => {
     );
     expect((await t.run()).outcome).toEqual({ success: true, summary: "READY" });
     expect(specs).toEqual(["script build/gate.sh\nISSUE_DIR=.lastlight/issue-1\nLIMIT=600\nPRIOR_FILE=<file, 7 chars>"]);
+  });
+
+  it("fails the run at a multi-line script env value on every backend, before it runs, pointing at files:", async () => {
+    for (const bad of ["auth\nlogin", "a\rb", "a\0b"]) {
+      const t = harness(
+        async (ctx) => void (await ctx.bash("hotspots", { script: "issue-triage/hotspots.sh", env: { TERMS: bad } })),
+        { bash: { hotspots: "ok" } },
+      );
+      const r = await t.run();
+      expect(r.status).toBe("failed");
+      expect(r.error).toContain('env value for "TERMS" contains a newline');
+      expect(r.error).toContain("files: { TERMS: … }");
+      // Thrown outside the step: never retried, nothing ran or recorded.
+      expect(t.calls).toEqual([]);
+      expect(t.engine.attempts.filter((a) => a.name === "hotspots")).toEqual([]);
+    }
+  });
+
+  it("fails the run at a script env or input-file name that is not UPPER_SNAKE", async () => {
+    for (const ref of [
+      { script: "x.sh", env: { terms: "a" } },
+      { script: "x.sh", files: { "my-file": "a\nb" } },
+    ]) {
+      const t = harness(async (ctx) => void (await ctx.bash("check", ref)), { bash: { check: "ok" } });
+      const r = await t.run();
+      expect(r.status).toBe("failed");
+      expect(r.error).toContain("must be UPPER_SNAKE");
+      expect(t.calls).toEqual([]);
+    }
+  });
+
+  it("multi-line data passes as an input file, and a template-string command is not checked", async () => {
+    const t = harness(
+      async (ctx) => {
+        await ctx.bash("hotspots", { script: "issue-triage/hotspots.sh", env: { LIMIT: 5 }, files: { TERMS: "auth\nlogin" } });
+        await ctx.bash("inline", "printf 'a\\nb'");
+      },
+      { bash: { hotspots: "ok", inline: "ok" } },
+    );
+    expect((await t.run()).status).toBe("completed");
+    expect(t.calls.map((c) => c.step)).toEqual(["hotspots", "inline"]);
   });
 
   it("a script's bytes come from services.scripts (the run's snapshot) before the asset loader", async () => {

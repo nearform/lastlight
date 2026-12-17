@@ -15,9 +15,9 @@ post the spec as a **comment on issue #{{issueNumber}}** in
 ### Slack-originated (triggered in a Slack thread)
 
 If there's no `{{issueNumber}}` (or it's `0`), the run originated from a
-Slack mention. Create a **new GitHub issue** in the configured destination
-repo — check the environment variable `EXPLORE_DEFAULT_REPO` for the
-`owner/name` to use, unless the baseline identified a specific target repo.
+Slack mention. Create a **new GitHub issue** in the destination repo:
+the repo the baseline identified as the target, if it names one;
+{{#if defaultRepo}}otherwise the configured destination, `{{defaultRepo}}`.{{/if}}{{#if !defaultRepo}}otherwise `{{owner}}/{{repo}}`.{{/if}}
 The new issue body should be the spec contents plus a trailer line crediting
 the Slack thread as the source.
 

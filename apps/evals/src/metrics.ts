@@ -38,7 +38,7 @@ export interface RunMetrics {
 /**
  * The in-process executor flushes its FINAL session envelope (the `result`
  * line that carries cost/tokens) fire-and-forget (`void shim.flush()`), so it
- * can land just after `runWorkflow` resolves. Wait for the jsonl tree to stop
+ * can land just after the workflow run resolves. Wait for the jsonl tree to stop
  * growing before reading metrics, so we don't miss it (and don't delete the
  * workspace out from under the pending write).
  */

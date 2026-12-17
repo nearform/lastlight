@@ -6,7 +6,7 @@
  * `reply`). Every round, retry, check and gate is its own named durable step,
  * so a resumed run re-enters the loop at the round it parked on.
  *
- * Names are the YAML engine's ledger labels (`PhaseRef`), so a durable run's
+ * Names are the ledger labels the retired YAML engine wrote, so a durable run's
  * executions, phase ledger and gate rows read the same as a YAML run's:
  * the round `<name>_iter_<i>`, its soft-failure retry `<name>_iter_<i>_retry`
  * (`_retry_<n>` from the second), the `untilBash` check `<name>_iter_<i>_check`
@@ -22,7 +22,7 @@
  * gets none, as the YAML `generic_loop` writes none.
  */
 
-import { isTerminated } from "../../core/phase-executor.js";
+import { isTerminated } from "../../core/outcome.js";
 import type { GitAccessProfile } from "../../core/types.js";
 import type { AgentResult, AgentStepOptions, ApprovalDecision, BashCommand, WorkflowContext } from "../context.js";
 import type { Json } from "../step.js";
@@ -60,8 +60,8 @@ export interface IterateGate {
    */
   step?: string;
   /**
-   * Gate after the LAST round too, as the YAML engine's interactive loop does
-   * (its gate has no last-round check), so that round's answer is recorded in
+   * Gate after the LAST round too, as the retired YAML engine's interactive
+   * loop did (its gate had no last-round check), so that round's answer is recorded in
    * `exchanges`. Default false: no gate after the last round.
    */
   afterLastRound?: boolean;

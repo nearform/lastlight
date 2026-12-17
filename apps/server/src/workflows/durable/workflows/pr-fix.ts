@@ -1,5 +1,5 @@
 /**
- * `pr-fix` on the durable engine (#435 Phase 2), from `workflows/pr-fix.yaml`:
+ * `pr-fix` on the durable engine (#435 Phase 2):
  * the lightweight PR fix, no architect and no reviewer.
  *
  * - `diagnose` (`prompts/diagnose-ci.md`, skill `fixing`): classifies the
@@ -23,9 +23,16 @@
 
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
-import { diagnoseThenFix, fixConfigLayer, fixOptions, type FixOptions } from "../lib/fix-loop.js";
-import type { PhaseMessages } from "../lib/phase-notes.js";
+import {
+  diagnoseThenFix,
+  fixConfigLayer,
+  fixOptions,
+  type DurableConfigView,
+  type FixOptions,
+  type PhaseMessages,
+  notDependencyPr,
+  retryNonDependency,
+} from "lastlight-core/workflows";
 
 export const options = fixOptions;
 export type PrFixOptions = FixOptions;
@@ -66,7 +73,7 @@ export const definition = defineWorkflow({
     prFixShaped: true,
     enrichIssueThread: true,
   },
-  // The YAML's phase labels (`stepsFromPhases`).
+  // The retired YAML's phase labels.
   checklist: {
     steps: [
       { key: "diagnose", label: "Diagnose the failure" },
@@ -74,5 +81,11 @@ export const definition = defineWorkflow({
     ],
   },
   // The YAML declares neither `classification:` nor `chat:`.
+  on: [
+    { event: "pr.checks_failed", guard: notDependencyPr },
+    { command: "retry", in: ["pr"], guard: retryNonDependency },
+    { intent: "build", in: ["pr"] },
+  ],
+  assets: { prompts: ["prompts/diagnose-ci.md", "prompts/pr-fix.md"], skills: ["building", "fixing"] },
   run: (ctx) => run(ctx),
 });

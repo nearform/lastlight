@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { resolveModel, resolveVariant, loadConfig, defaultRouteConfig } from '#src/config/config.js';
+import { resolveModel, resolveVariant, loadConfig } from '#src/config/config.js';
 import type { ModelConfig, VariantConfig } from '#src/config/config.js';
 
 describe('resolveModel', () => {
@@ -304,8 +304,8 @@ describe('loadConfig — provenance and the LASTLIGHT_MODELS/LASTLIGHT_MODEL int
     const config = loadConfig();
     const sources = config.publicConfig.sources as Record<string, any>;
     expect(sources.models.default).toBe('env');
-    // routes come entirely from the packaged default.yaml
-    expect(sources.routes.github.issue_opened).toBe('default');
+    // untouched leaves come entirely from the packaged default.yaml
+    expect(sources.concurrency.maxWorkflows).toBe('default');
   });
 });
 
@@ -371,30 +371,10 @@ describe('loadConfig — concurrency defaults and env overrides', () => {
   });
 });
 
-/**
- * `defaultRouteConfig()` is a second copy of `config/default.yaml`'s `routes:`
- * block, used whenever no config has been loaded. The two drifted once — verify
- * / qa_test / demo were added to the YAML only — which silently dropped those
- * workflows' `@bot` mention rows from the dashboard trigger table. Pin them.
- */
-describe("defaultRouteConfig mirrors config/default.yaml", () => {
-  const yamlRoutes = parseYaml(
-    readFileSync(resolve("config/default.yaml"), "utf-8"),
-  ).routes as {
-    github: Record<string, string>;
-    slack: Record<string, string>;
-    jira: Record<string, string>;
-  };
-
-  it("matches the packaged github routes exactly", () => {
-    expect(defaultRouteConfig().github).toEqual(yamlRoutes.github);
-  });
-
-  it("matches the packaged slack routes exactly", () => {
-    expect(defaultRouteConfig().slack).toEqual(yamlRoutes.slack);
-  });
-
-  it("matches the packaged jira routes exactly", () => {
-    expect(defaultRouteConfig().jira).toEqual(yamlRoutes.jira);
+/** `routes:` is retired (#435 Phase 6): the packaged config no longer carries it. */
+describe("config/default.yaml has no routes block", () => {
+  it("ships without routes:", () => {
+    const raw = parseYaml(readFileSync(resolve("config/default.yaml"), "utf-8")) as Record<string, unknown>;
+    expect(raw).not.toHaveProperty("routes");
   });
 });

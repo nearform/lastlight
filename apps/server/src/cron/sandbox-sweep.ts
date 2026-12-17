@@ -6,10 +6,10 @@ import { logger } from "../logging/logger.js";
 const log = logger("sandbox-sweep");
 
 /**
- * The in-harness backstop sweep for sandbox workspaces (issue #106). Reap-on-
- * completion (`src/workflows/simple.ts`) already removes an ephemeral run's dir
- * on success; this catches everything it can't — failed/crashed/cancelled-missed
- * leftovers — and bounds the reusable per-PR cache. It replaces the once-daily
+ * The in-harness sweep for sandbox workspaces (issue #106). Nothing reaps a
+ * run's dir on completion since the YAML runner went (#435), so this removes
+ * finished runs' dirs as well as failed/crashed/cancel-missed leftovers, and
+ * bounds the reusable per-PR cache. It replaces the once-daily
  * host cron (`scripts/cleanup-sandboxes.sh`), which lost the race: this runs
  * hourly, ages in HOURS with an explicit check (not `find -mtime`'s day
  * truncation, which kept ~48h), and never touches a dir whose container is live.

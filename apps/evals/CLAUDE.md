@@ -73,9 +73,9 @@ lastlight-evals serve [--port N]       # dashboard over ./eval-results
   (`--model`/`--compare` select the set). → `eval-results/<tier>[-compare]/`.
 - `config` (`--mode config`) — run a deployment's REAL per-step model config:
   `models`/`variants` from `--overlay`'s `config.yaml`, merged over core's
-  `config/default.yaml` (via `src/config.ts`) and threaded to `runWorkflow`
-  exactly as prod (`ctx.models` + the `models`/`variants` args) so core picks the
-  model per phase. The arm is the config/overlay (repeat `--overlay` for
+  `config/default.yaml` (via `src/config.ts`) and threaded to
+  `runDurableWorkflow` exactly as prod (`ctx.models` + the config view's
+  `models`/`variants`) so core picks the model per step. The arm is the config/overlay (repeat `--overlay` for
   side-by-side; `--model` overrides a config's `default`). →
   `eval-results/<tier>-config/` (own trend line). `examples/overlay/` is a
   ready-to-run sample. Both types share ALL downstream machinery (work-list →
@@ -158,7 +158,7 @@ The release commit is conventionally just the two version-file lines
 | `lastlight-shared/test-support` (`packages/shared/src/test-support/fake-github.ts`) | In-process fake GitHub REST API, shared with core's e2e harness (seeds fixtures, records mutations) **plus** the non-REST `fetchRepoConfigTree` seam for a repo's `.lastlight/`. |
 | `src/repo-config.ts` | Per-repo config layer (#180): reads a case's fixture tree and drives core's OWN resolver over it. The one file with deep `lastlight-core/dist/...` imports — see below. |
 | `src/pr-context.ts` | PR state machine (#251/#252): builds the `PrState` snapshot a case seeds and hands it to core's OWN `renderContext`. The head is the case's real `pr.head_commit` (`caseHeadSha`; the `e7a1d09` placeholder only when the case names no real head). A seed may set the re-review fields (`last_bot_review`, `bot_review_at_head`, `paths_since_last_bot_review`, `pr_diff_unchanged_since_last_review`, `review_ledger` — coerced by core's `coerceLedger`); `snapshot: true` also projects `prState` (chained cases only). Same shape as `repo-config.ts` — the harness supplies what core normally reads from live GitHub, core does the projection. No second copy of it here. |
-| `src/rereview.ts` / `src/rereview-node.ts` | **Chained re-review cases** (issue #429, a case's `rounds`). `rereview.ts` is node-free (the dashboard bundles it): `planRounds` (the case contract — validated, `null` for a one-round case), the per-round counts (`dispositionCounts`, `deltaCounts`, `ledgerCounts`, `coverageSummary`, `goldMatchedOf`) and the roll-ups (`rollupRereview` → `InstanceResult.rereview`, `summarizeRereview` → the dashboard's per-arm panel). `rereview-node.ts` is the Node half: the in-memory run store a chained case dispatches through (`createRoundStore`), `carryForward` (round k+1's `pr_state` from round k's posted review, local git and its run scratch via core's `deriveReviewLedger`), the mtime-based artifact freshness check for the reused workspace, the fake's `outdatedResolver`, and the `units` ORACLE (`cutUnits` / `UnitsOracle`: code-facts `all` + `units --prior` in a throwaway worktree, no model) plus `judgeComments` (code-facts' `anchorDelta` per posted comment — the late-discovery test). |
+| `src/rereview.ts` / `src/rereview-node.ts` | **Chained re-review cases** (issue #429, a case's `rounds`). `rereview.ts` is node-free (the dashboard bundles it): `planRounds` (the case contract — validated, `null` for a one-round case), the per-round counts (`dispositionCounts`, `deltaCounts`, `ledgerCounts`, `coverageSummary`, `goldMatchedOf`) and the roll-ups (`rollupRereview` → `InstanceResult.rereview`, `summarizeRereview` → the dashboard's per-arm panel). `rereview-node.ts` is the Node half: the round's run-scratch readers (`scratchLedger` / `scratchCoverage`; each round is its own named durable run), `carryForward` (round k+1's `pr_state` from round k's posted review, local git and its run scratch via core's `deriveReviewLedger`), the mtime-based artifact freshness check for the reused workspace, the fake's `outdatedResolver`, and the `units` ORACLE (`cutUnits` / `UnitsOracle`: code-facts `all` + `units --prior` in a throwaway worktree, no model) plus `judgeComments` (code-facts' `anchorDelta` per posted comment — the late-discovery test). |
 | `scripts/rereview-delta-replay.ts` | **The $0 re-review replay** (issue #429): given a checkout, a base and ordered round heads, cuts units at each head (`UnitsOracle`), deltas each against the previous round (new / changed / affected / unchanged; prints the unchanged units), and — with `--comments <json>` / `--comment <round>:<path>:<line>[-<end>]` — judges each real comment with `anchorDelta` (`unchanged` = a late discovery). `--json` writes the result, `--keep <dir>` keeps the per-round facts/units. Never fetches; the checkout must hold every head. |
 | `src/phase-replay-context.ts` | `run-context.json` — the `priorDiscussion` / `priorLedger` / `headSha` a pr-review run's `select` was rendered with, written beside the run's `pr-review/` artifact dir, read back by `micro-select` through `promptContext(inst, readStoredRunContext(artifacts))` so a replay of a RE-review is told what the run was told. Runs recorded before it existed read `{}` and render as before. |
 | `src/seed.ts` / `src/grade.ts` / `src/metrics.ts` | Workspace seeding (vendored fixture, git-source `base_commit` checkout, OR pr-review PR-head checkout — all from the `./.eval-cache/` mirror) / grading (execution TAP, behavioral, + `gradeReview` judge) / token-cost roll-up. |
@@ -321,7 +321,8 @@ human's own label.
   example.
 - **Add a tier:** drop a dir with `instances.json` + `tier.json`
   (`{ name, defaultWorkflow, description }`). No code change — `discovery.ts`
-  finds it. The workflow must be resolvable by core's `getWorkflow`.
+  finds it. The workflow must be a built-in durable workflow or one the arm's
+  overlay adds (`resolveEvalWorkflow`).
 - **Chain a pr-review case over its review rounds (issue #429):** add
   `rounds: [{ head_commit, label? }, …]` — every head the PR was reviewed at,
   oldest first, full SHAs, the LAST equal to `pr.head_commit`. The runner
@@ -371,30 +372,31 @@ human's own label.
   `upstream-broken`.
 - **Add a model:** add an entry to `models.json` `compare` (`id`, `label`,
   `envKey`); it runs only when its `envKey` is set.
-- **Eval an overlay's own workflows + datasets:**
-  `lastlight-evals run --overlay <repo>` (workflows shadow built-ins; datasets
-  read from `<repo>/evals/datasets/`).
+- **Eval an overlay's own prompts/skills, workflows + datasets:**
+  `lastlight-evals run --overlay <repo>` (prompts/skills/agent-context shadow
+  built-ins; datasets read from `<repo>/evals/datasets/`). Its TypeScript
+  workflows (`<repo>/workflows/*.ts`, e.g. from `lastlight fork <workflow>`)
+  run too — see "Overlay workflows" below. Overlay workflow YAML does not run
+  (the YAML engine is gone).
 
 ## Package architecture (the extraction seams)
 
 - **The barrel — the ONLY core coupling.** `run-instance.ts` imports
-  `runDurableWorkflow` / `getDurableWorkflow` (the default `--engine durable`),
-  `getWorkflow`, `runWorkflow` (`--engine yaml`, removed with the YAML
-  dialect), `ExecutorConfig`, `TemplateContext` from
+  `runDurableWorkflow` / `resolveEvalWorkflow` and `ExecutorConfig` from
   `lastlight/evals` (core's `src/evals-api.ts`). Never reach into
   `lastlight/dist/...` deep paths — the barrel is the stable contract. `init.ts`
   also pulls `detectGh` / `bootstrapOverlayRepo` from it, and `src/repo-config.ts`
   pulls `resolveRepoRunConfig` / `invalidateRepoLayer` / `RunRepoConfig` (issue
   #180). `"./dist/*"` is in core's `exports` map and so a deep path *would*
   resolve — don't; add the symbol to `evals-api.ts` instead.
-- **The asset-bootstrap footgun (`bootstrap.ts`).** Core's `getWorkflow`
-  resolves built-in workflows/skills/agent-context from `DEFAULT_ROOT =
+- **The asset-bootstrap footgun (`bootstrap.ts`).** Core's asset loader
+  resolves built-in prompts/skills/agent-context from `DEFAULT_ROOT =
   resolve(".")` (the cwd). In-repo that was the core checkout; here the cwd is
   wherever the user ran the CLI. So `run.ts` MUST call `bootstrapAssets()`
   (→ `configureWorkflowAssets({ builtInRoot, overlayRoot })`) **before any
-  `getWorkflow`/`runWorkflow`**. `builtInRoot` is the installed `lastlight`
-  package root (or `LASTLIGHT_CORE_DIR`). Forget the call and workflows silently
-  fail to resolve. It is the first thing `runEval` does.
+  workflow runs**. `builtInRoot` is the installed `lastlight` package root (or
+  `LASTLIGHT_CORE_DIR`). Forget the call and prompts and skills silently fail
+  to resolve. It is the first thing `runEval` does.
 - **Discovery, not a hardcoded map (`discovery.ts`).** Tiers are directories
   with an `instances.json`, discovered from built-in (`<pkg>/datasets`), user
   (`--datasets`), and overlay (`<overlay>/evals/datasets`) roots —
@@ -402,14 +404,14 @@ human's own label.
   (or the per-instance `workflow`). Adding a tier = dropping a directory; no
   code change.
 - **Overlay parity.** `--overlay <dir>` (or `LASTLIGHT_OVERLAY_DIR`) wires BOTH
-  the workflow/skill overlay (via `bootstrapAssets`) and the dataset overlay
+  the prompt/skill overlay (via `bootstrapAssets`) and the dataset overlay
   (via discovery) from one flag — a bootstrapped `init` repo is exactly such an
   overlay.
 
 ## The one invariant
 
 These evals run the **real** production workflows (`issue-triage`, `build`, …)
-— their actual YAML, prompts, and skills, unmodified. The only deviations from
+— their actual durable definitions, prompts, and skills, unmodified. The only deviations from
 production are the two we can't do unattended:
 
 1. **GitHub is mocked**, not bypassed — the agent's `github_*` calls hit an
@@ -419,24 +421,54 @@ production are the two we can't do unattended:
 If a change makes the eval diverge from prod in any *other* way, it's wrong —
 the whole point is to test what ships.
 
-## The two engines (`--engine`, #435 Phase 3)
+## The engine (#435 Phase 3)
 
-`--engine durable` (the default, `EVAL_ENGINE`) runs core's durable PORT of the
-workflow through `runDurableWorkflow` (`apps/server/src/workflows/durable/evals.ts`):
-the production engine adapter, runtime and services over a fresh `:memory:`
-StateDb, driven by `tick()` until the run finishes. The harness hands it the same
-context it built for the YAML runner (as the run's vars), the executor config,
-the repo layer, and a config view — the arm's `models`/`variants` and, for a
-PR-scoped case, `prPolicy`'s `fix`/`review` — which the port's own `configLayer`
-turns into options, exactly as dispatch does. The approval map is forced empty.
-A turn observer gives back YAML-shaped rows (`phase`, `success`, `output`,
-`error`) plus the `model` each step actually ran on, and brackets the phase
-windows; a chained re-review reads each round's scratch off the result rather
-than an in-memory store. `--engine yaml` keeps the old `runWorkflow` path until
-the YAML dialect is deleted; an overlay-only workflow (no built-in port) needs
-it. `src/engine-smoke.test.ts` is the $0 guard: one triage case end to end on
-BOTH engines with agentic-pi's scripted model. The scorecard stamps
-`meta.engine`.
+Every case runs core's durable workflow through `runDurableWorkflow`
+(`apps/server/src/workflows/durable/evals.ts`): the production engine adapter,
+runtime and services over a fresh `:memory:` StateDb, driven by `tick()` until
+the run finishes. The harness hands it the context it built (as the run's vars),
+the executor config, the repo layer, and a config view — the arm's
+`models`/`variants` and, for a PR-scoped case, `prPolicy`'s `fix`/`review` —
+which the definition's own `configLayer` turns into options, exactly as dispatch
+does. The approval map is forced empty. A turn observer gives back per-step rows
+(`phase`, `success`, `output`, `error`) plus the `model` each step actually ran
+on, and brackets the phase windows; a chained re-review names each round's run
+and reads its scratch off the result. A workflow name neither a built-in nor
+the arm's overlay defines is a harness error. The YAML engine
+(`--engine yaml`) is gone; `--engine durable` / `EVAL_ENGINE=durable` is still
+accepted for one release and anything else is refused.
+`src/engine-smoke.test.ts` is the $0 guard: one triage case end to end with
+agentic-pi's scripted model. The scorecard still stamps `meta.engine`
+(`durable`).
+
+### Overlay workflows (#435 Phase 6, slice 5)
+
+An evals workspace is an overlay directory, and the arm's overlay is where its
+workflows come from: `Arm.overlayDir` (a `config` arm's own `--overlay`; a
+`models` arm carries the primary `--overlay`, or the auto-detected
+`./instance`). `run-instance.ts` resolves the case's workflow with core's
+`resolveEvalWorkflow(name, arm.overlayDir)` and hands `overlayDir` to
+`runDurableWorkflow`, which loads `<overlay>/workflows/*.ts` through the
+server's own loader (`src/workflows/overlay/load.ts` + its module hooks, once
+per process per overlay): a same-name file replaces the built-in, a new name
+adds one, a replacement that keeps the built-in's version is refused. The
+overlay `config.yaml`'s `workflows.<name>:` blocks ride on the arm
+(`Arm.workflowOptions`, `loadOverlayWorkflowOptions`) into the config view's
+`workflows`, where core validates them against that registry (as boot does)
+and lays them over the workflow's `configLayer`. **Not applied:** the boot
+refusal of an edited file under an unchanged version, which compares against
+the hash recorded in the server's database; an eval run has no persistent
+store. Instead every result stamps `workflowStamp` (`name`, `version`,
+`origin` built-in/overlay, source `hash` — the loader's `overlaySourceHash`
+over the file and its relative imports, or over the shipped
+`workflow-sources/<name>@<version>.ts` for a built-in — and `forkedFrom`),
+set when the workflow resolves so an errored case still has it. The
+dashboard's run strip (`MetaStrip`, `lib/workflowStamps.ts`) shows one entry per
+distinct stamp and names the arms when they ran different code.
+`src/overlay-workflows.test.ts` is the $0 guard (a fork + an added workflow,
+scripted model). Under vitest, vite resolves the overlay files' bare imports
+from this package (hence the `zod` devDependency); under Node core's hooks
+resolve them against core.
 
 ## How the mock actually works (don't break these)
 
@@ -458,21 +490,18 @@ BOTH engines with agentic-pi's scripted model. The scorecard stamps
   extension loads but no real installation token is ever minted. The workflow's
   `profile` (issues-write / repo-write, derived from the workflow name) still
   decides which tools exist.
-- **Seeding without a clone.** `runWorkflow` only clones from GitHub when
+- **Seeding without a clone.** A run only clones from GitHub when
   `ctx.prePopulateBranch` is set. The eval **never sets it**, so no clone
   happens and the agent's cwd is the workspace root `<stateDir>/sandboxes/
   <taskId>` — exactly the dir `seed.ts` pre-populates (fixture @ base_commit +
   a local bare `origin`, so `git push` works offline). If you ever set
-  `prePopulateBranch`, the runner will try to clone real GitHub.
-- **Gates need a DB.** A phase only pauses when `db && workflowId && the gate is
-  enabled`. The eval passes **no `db`** and an **empty `approvalConfig`**, so
-  every gate is a no-op. Don't add a db just for metrics (see below). The one
-  exception is a chained re-review case (`rounds`): it passes the engine's own
-  `InMemoryStateStore` (`lastlight-workflow-engine/test-support`) and a
-  per-round workflow id, because the review ledger rides in the RUN's scratch
-  (`post-review` → `store.runs.mergeScratch`) and the next round must read it
-  back the way a dispatch does. `approvalConfig` stays empty, so gates are
-  still inert.
+  `prePopulateBranch`, the run will try to clone real GitHub.
+- **Gates are off.** `runDurableWorkflow` forces the approval map empty and
+  has no approvals service, so no step parks; a run that would park fails
+  loudly (a harness error) instead of hanging. A chained re-review case
+  (`rounds`) names each round's run (`runId`), because the review ledger rides
+  in the RUN's scratch (`post-review` → `mergeScratch`) and the next round must
+  read it back the way a dispatch does.
 - **The per-repo config layer is NOT a REST route (issue #180).** A managed repo's
   committed `.lastlight/` is read by the HARNESS, not by an agent tool, through
   `GitHubClient.fetchRepoConfigTree` — core's own seam for exactly this ("lives on
@@ -484,7 +513,7 @@ BOTH engines with agentic-pi's scripted model. The scorecard stamps
   (presence IS the declaration — same zero-config spirit as `context/<id>/`); no
   fixture ⇒ `status: "absent"` ⇒ **no layer**, which is the path every pre-#180
   case takes and must stay bit-identical. `run-instance.ts` then hands the
-  resolved `RunRepoConfig` to `runWorkflow`'s 10th argument exactly as
+  resolved `RunRepoConfig` to `runDurableWorkflow`'s `repoConfig` exactly as
   `dispatchWorkflow` does in prod. Everything in between — bounds, unpack, merge,
   provenance, warnings, the per-run asset resolver — is core's, unmodified; the
   harness only supplies the two things core normally reads from boot state (the
@@ -507,7 +536,7 @@ BOTH engines with agentic-pi's scripted model. The scorecard stamps
 
 Token/cost come from the session jsonl the executor's shim writes — and the
 *final* result envelope is flushed **fire-and-forget** (`void shim.flush()` in
-`agent-executor.ts`). So it can land after `runWorkflow` resolves.
+`agent-executor.ts`). So it can land after the workflow run resolves.
 `run-instance.ts` calls `drainSessions()` (wait for the jsonl tree to go quiet)
 before `collectMetrics()` and before deleting the temp workspace. Remove the
 drain and cost silently reads 0.
@@ -628,17 +657,17 @@ provider just needs its key set + a registry id — no harness change.
 ## Adding a workflow/tier
 
 When pointing the harness at a new real workflow, check:
-- `gitAccessProfileForWorkflow` (in core, `lastlight`'s `workflows/runner.ts`;
-  a lookup over each workflow's own `git_access:` YAML key since issue #368)
-  maps it to a profile → which `github_*` tools the agent gets. This lives in
-  the installed `lastlight` package now, not here.
+- The definition's `policy.gitAccess` (read by `durableGitAccess` in core's
+  `src/workflows/durable/git-access.ts`; a step may narrow it with its own
+  `access`) maps it to a profile → which `github_*` tools the agent gets. This
+  lives in core (`lastlight-core`), not here.
 - `fake-github.ts` implements every REST endpoint that profile's tools call.
   Unimplemented routes return 404 on purpose (loud, not silent) — add the route
   rather than masking it.
 - A tier is just a directory with `instances.json` + `tier.json` (its
   `defaultWorkflow`). No `TIERS` map to edit — `discovery.ts` finds it. The
-  workflow itself must be resolvable by core's `getWorkflow` (a built-in, or an
-  overlay workflow under `<overlay>/workflows/`).
+  workflow itself must be a built-in durable workflow or one the arm's overlay
+  defines (`resolveEvalWorkflow`).
 
 ## Parallelism (three axes)
 

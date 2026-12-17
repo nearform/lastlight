@@ -40,6 +40,50 @@ export const OVERLAY_GITIGNORE = [
   ".env",
   "*.pem",
   "",
+  "# Generated on deploy by `lastlight server update` (`lastlight workflow graph`):",
+  "# the dashboard's graphs of workflows/*.ts, stamped with each file's source hash.",
+  "workflow-graphs/",
+  "",
+].join("\n");
+
+/**
+ * `.github/workflows/validate.yml` for a fresh overlay (#435 Phase 6): on every
+ * pull request, validate the overlay (its `workflows/*.ts`, `config.yaml` and
+ * the workflow catalog) inside the agent image of the core version the overlay
+ * pins (`deploy.version`): the check `lastlight server update` runs before it
+ * changes anything, with `--no-secrets` because CI has no `secrets/`.
+ */
+export const OVERLAY_VALIDATE_WORKFLOW = [
+  "# Validate this overlay's TypeScript workflows against the Last Light release it",
+  "# pins (config.yaml deploy.version): the same in-image check `lastlight server",
+  "# update` runs before restarting. Written by the overlay scaffold.",
+  "name: Validate overlay",
+  "",
+  "on:",
+  "  pull_request:",
+  "  push:",
+  "    branches: [main]",
+  "",
+  "permissions:",
+  "  contents: read",
+  "",
+  "jobs:",
+  "  workflows:",
+  "    runs-on: ubuntu-latest",
+  "    steps:",
+  "      - uses: actions/checkout@v4",
+  "      - name: Check the overlay against its release",
+  "        run: |",
+  "          # Every overlay: workflows/*.ts plus config.yaml and the workflow catalog,",
+  "          # as the server checks them at boot. --no-secrets: CI has no secrets/,",
+  "          # so a secret the config requires (JIRA_* with jira.enabled) is not demanded.",
+  "          # deploy.version pins the release; unset, main or latest means :latest.",
+  `          version=$(yq '.deploy.version // "latest"' config.yaml)`,
+  '          case "$version" in ""|null|main|latest) version=latest ;; esac',
+  '          docker run --rm --entrypoint lastlight-workflows \\',
+  '            -v "$PWD:/overlay:ro" \\',
+  '            "ghcr.io/nearform/lastlight-agent:${version}" check /overlay --no-secrets',
+  "",
 ].join("\n");
 
 /** Placeholder `config.yaml` for a fresh overlay (no managed repos yet). */
@@ -123,9 +167,11 @@ export const OVERLAY_README = [
   "```",
   "config.yaml            # overlay config — merged over public config/default.yaml",
   "agent-context/*.md     # (optional) persona/rules overrides, merged by filename",
-  "workflows/*.yaml       # (optional) add or replace workflows by logical name",
+  "workflows/<name>.ts    # (optional) add a workflow, or replace a built-in (lastlight fork <name>)",
   "workflows/prompts/*.md # (optional) prompt overrides",
   "skills/<name>/SKILL.md # (optional) skill overrides",
+  "workflow-graphs/       # generated on deploy, gitignored: graphs of workflows/*.ts",
+  ".github/workflows/validate.yml  # checks workflows/*.ts + config.yaml in the pinned release's image on PRs",
   "secrets/               # host-only, gitignored: .env + GitHub App *.pem",
   "  .env.example         # template (the only tracked file under secrets/)",
   "```",
@@ -138,7 +184,10 @@ export const OVERLAY_README = [
   "```",
   "",
   "Editing the overlay is **restart-only** (no image rebuild):",
-  "`git pull` then `lastlight server restart agent`.",
+  "`git pull` then `lastlight server restart agent`. A change to `workflows/*.ts`",
+  "is better deployed with `lastlight server update`, which typechecks it in the",
+  "release's image (as `.github/workflows/validate.yml` does on every PR) and",
+  "extracts its graph before restarting.",
   "",
   "## Pinning the core version",
   "",
@@ -220,6 +269,8 @@ export function scaffoldOverlayFiles(instanceDir: string): ScaffoldResult {
   writeIfMissing(".gitignore", OVERLAY_GITIGNORE);
   writeIfMissing("README.md", OVERLAY_README);
   writeIfMissing(path.join("secrets", ".env.example"), OVERLAY_ENV_EXAMPLE);
+  fs.mkdirSync(path.join(instanceDir, ".github", "workflows"), { recursive: true });
+  writeIfMissing(path.join(".github", "workflows", "validate.yml"), OVERLAY_VALIDATE_WORKFLOW);
 
   return { created };
 }

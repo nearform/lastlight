@@ -1,6 +1,5 @@
 /**
- * `dependabot-ci-fix` on the durable engine (#435 Phase 2), from
- * `workflows/dependabot-ci-fix.yaml`: fix a dependency-update PR (Dependabot /
+ * `dependabot-ci-fix` on the durable engine (#435 Phase 2): fix a dependency-update PR (Dependabot /
  * Renovate) that cannot merge on its own. It never classifies or merges:
  * once the checks go green, `dependabot-pr-merge` owns that decision.
  *
@@ -25,9 +24,16 @@
 
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "./config-view.js";
-import { diagnoseThenFix, fixConfigLayer, fixOptions, type FixOptions } from "../lib/fix-loop.js";
-import type { PhaseMessages } from "../lib/phase-notes.js";
+import {
+  diagnoseThenFix,
+  fixConfigLayer,
+  fixOptions,
+  type DurableConfigView,
+  type FixOptions,
+  type PhaseMessages,
+  dependencyPr,
+  retryDependency,
+} from "lastlight-core/workflows";
 
 export const options = fixOptions;
 export type DependabotCiFixOptions = FixOptions;
@@ -74,14 +80,14 @@ export const definition = defineWorkflow({
     prScoped: true,
     prFixShaped: true,
   },
-  // The YAML's phase labels (`stepsFromPhases`).
+  // The retired YAML's phase labels.
   checklist: {
     steps: [
       { key: "diagnose", label: "Diagnose the failing checks" },
       { key: "fix", label: "Fix failing checks" },
     ],
   },
-  // Verbatim from the YAML: the router still reads the YAML copy until the cut-over. No `chat:`.
+  // What the classifier and router read for this workflow (`catalog.ts`). No `chat:`.
   classification: {
     intent: "dependabot-ci-fix",
     description:
@@ -92,5 +98,12 @@ export const definition = defineWorkflow({
       'PR AUTHOR: dependabot[bot], PR CHECKS: failing, COMMENT: "@bot can you take a look at this?" → INTENT: DEPENDABOTCIFIX, REPO: NONE, ISSUE: NONE, REASON: NONE',
     ],
   },
+  on: [
+    { event: "pr.checks_failed", guard: dependencyPr },
+    { command: "retry", in: ["pr"], guard: retryDependency },
+    // The issue surface is today's (latent) behaviour, kept for a deliberate fix later.
+    { intent: "dependabot-ci-fix", in: ["pr", "issue"] },
+  ],
+  assets: { prompts: ["prompts/dependabot-ci-fix.md", "prompts/diagnose-ci.md"], skills: ["building", "fixing"] },
   run: (ctx) => run(ctx),
 });

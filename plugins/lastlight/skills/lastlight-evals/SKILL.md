@@ -127,7 +127,6 @@ lastlight-evals run pr-review --f-beta 0.5      # pr-review F-beta β (default 1
 lastlight-evals run pr-review --judge-with-diff # feed the PR diff to the judge (higher fidelity; off by default)
 lastlight-evals run pr-review --no-inject-context # DON'T inject synthetic repo-context into the checkout (clean A/B control)
 lastlight-evals run pr-review --sandbox gondolin # isolate the agent's tools in a QEMU micro-VM (anti-spoil). Or EVAL_SANDBOX
-lastlight-evals run triage --engine yaml          # run the YAML definition on the old runner instead of the durable port (default `durable`, as production runs). Or EVAL_ENGINE. Overlay-only workflows (no built-in port) need `yaml`
 lastlight-evals run pr-review --keep-workspace  # don't delete each trial's workspace (inspect .lastlight/ artifacts afterwards). Costs disk
 lastlight-evals run pr-review --concurrency 4   # run 4 cases of the SAME arm at once (default 1=serial). Arms stay serial; forced to 1 on --sandbox gondolin
 lastlight-evals run triage --no-open            # don't open the report
@@ -137,6 +136,22 @@ lastlight-evals serve                           # browse past runs in the dashbo
 lastlight-evals clean --dry-run                 # list killed/crashed runs that are stuck "running"
 lastlight-evals clean                           # finalize them (mark interrupted; --delete to remove)
 ```
+
+### The overlay's own workflows (forks and added workflows)
+
+An overlay's `workflows/<name>.ts` (written by `lastlight fork <workflow>`, or
+authored from scratch) runs in evals exactly as on a server booted with that
+overlay: the harness loads it through the server's own loader, so a file named
+after a built-in **replaces** it and a new name adds a workflow a case or tier
+can name (`workflow` / `tier.json` `defaultWorkflow`). `config.yaml`'s
+`workflows.<name>:` option blocks apply and are validated as boot validates
+them. Each result stamps the workflow it ran (`workflowStamp`: `version`,
+`origin`, source `hash`, `forkedFrom`), and the dashboard's run strip shows it
+(`pr-review@1-fork.2 #<hash8>`, an `overlay` badge, the arms named when they ran
+different code). Bump a fork's `version` on every edit: the server refuses to
+boot an edited fork under an unchanged version (evals has no store to check
+against, so only the hash would tell the two edits apart). Overlay workflow
+YAML does not run anywhere.
 
 ### `--repeats N` — never report one arm as a number
 
