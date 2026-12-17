@@ -131,6 +131,11 @@ core-pin.ts           readCorePin() — resolve the overlay's `deploy.version` c
                       pin (a git tag/ref). Read host-side by the CLI's server
                       lifecycle and in-container for the drift banner.
 overlay-assets.ts     Enumerate overlay vs core asset overrides/additions.
+overlay-workflow-files.ts  Overlay TypeScript workflows (#435 Phase 6): which
+                      files are workflows (`overlayWorkflowFiles`) and each
+                      one's source hash (`overlaySourceHash`: the file plus its
+                      relative-import closure). Here so core's boot loader and
+                      the CLI's `lastlight workflow graph` compute the same hash.
 overlay-bootstrap.ts  Overlay-repo scaffolding (detectGh, scaffoldOverlayFiles,
                       bootstrapOverlayRepo) used by `lastlight server setup`.
 workflow-loader.ts    Layer-aware asset loading (overlay wins by logical name;
@@ -151,11 +156,6 @@ workflow-loader.ts    Layer-aware asset loading (overlay wins by logical name;
                       skipped) and, under `agentContextAdditiveOnly`, may only
                       ADD agent-context files; drops surface as `AssetWarning`s.
 cron-schema.ts        `CronSchema` — the shape of one `crons/<name>.yaml`.
-workflow-assets.ts    `BUILT_IN_WORKFLOW_ASSETS`: the prompts and skills each
-                      built-in workflow uses, as data — what `lastlight fork` /
-                      `repo fork` copy, since the workflows are TS in core and
-                      the CLI may never import core. Pinned against the ports by
-                      core's `tests/workflows/workflow-assets-manifest.test.ts`.
 index.ts              Public barrel.
 ```
 

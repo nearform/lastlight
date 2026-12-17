@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../../components/CodeBlock.astro';
 import DocsLayout from '../../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -130,7 +131,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		<code>durable:</code> in <code>config.yaml</code>:
 	</p>
 
-	<pre><code>durable:
+	<CodeBlock lang="yaml" code={`durable:
   blobStore:
     adapter: local         # files under $STATE_DIR/blobs (the default)
     # adapter: s3          # AWS S3, Cloudflare R2, MinIO, GCS interop
@@ -141,7 +142,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
       prefix: null
       forcePathStyle: false
   retentionDays: 90        # then a finished run's engine history + runs/ blobs go
-  gateTimeoutHours: null   # reject an approval still pending after this long</code></pre>
+  gateTimeoutHours: null   # reject an approval still pending after this long`} />
 
 	<p>
 		S3 credentials are env-only (<code>LASTLIGHT_BLOB_S3_ACCESS_KEY_ID</code> /
@@ -163,9 +164,9 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	<h2 id="customising">Customising</h2>
 
 	<p>
-		The workflows are compiled into Last Light. What they <em>say</em> to an agent
-		is not, and an <a href="/docs/configuration">instance overlay</a> overrides it
-		file by file, by logical name:
+		The built-in workflows are compiled into Last Light. What they <em>say</em> to
+		an agent is not, and an <a href="/docs/configuration">instance overlay</a>
+		overrides it file by file, by logical name:
 	</p>
 
 	<ul>
@@ -177,21 +178,18 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	</ul>
 
 	<p>
-		<code>lastlight fork &lt;workflow&gt;</code> copies a workflow's prompts and
-		skills into the overlay to edit (see <a href="/docs/cli">CLI</a>). A managed
-		repository can override prompts, skills and a bounded part of the config for
-		its own runs; see <a href="/docs/repo-config">Per-repo config</a>.
+		<code>lastlight fork &lt;workflow&gt; --with-assets</code> copies a workflow and
+		its prompts and skills into the overlay to edit (see <a href="/docs/cli">CLI</a>).
+		A managed repository can override prompts, skills and a bounded part of the
+		config for its own runs; see <a href="/docs/repo-config">Per-repo config</a>.
 	</p>
 
-	<div class="docs-callout">
-		<div class="docs-callout-body">
-			<strong>Workflow YAML is no longer read.</strong> An overlay cannot add a
-			workflow or change a workflow's steps yet. A YAML file left at the top of an
-			overlay's <code>workflows/</code> directory stops the server at boot with a
-			message naming the file, rather than being silently ignored. Overlay
-			workflows written in TypeScript are planned.
-		</div>
-	</div>
+	<p>
+		To change the code itself, an overlay forks a built-in or adds a workflow of
+		its own: a TypeScript file, <code>workflows/&lt;name&gt;.ts</code>, loaded at
+		boot. A file named after a built-in replaces it, including its triggers. See
+		<a href="/docs/workflows/authoring">Fork or add a workflow</a>.
+	</p>
 
 	<h2>Scheduled jobs</h2>
 
@@ -204,14 +202,14 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		names a schedule and either a workflow to dispatch or a built-in handler:
 	</p>
 
-	<pre><code># crons/triage-new-issues.yaml
+	<CodeBlock lang="yaml" code={`# crons/triage-new-issues.yaml
 name: triage-new-issues
 schedule: "*/15 * * * *"
 workflow: issue-triage
 context:
   mode: scan
 condition:
-  unless: webhooksEnabled</code></pre>
+  unless: webhooksEnabled`} />
 
 	<p>
 		Crons used to live in <code>workflows/</code>. One left there now stops the
@@ -223,9 +221,9 @@ condition:
 			<span class="label">&larr; Prev</span>
 			<span class="title">Workflows overview</span>
 		</a>
-		<a href="/docs/workflows/build" class="next">
+		<a href="/docs/workflows/authoring" class="next">
 			<span class="label">Next &rarr;</span>
-			<span class="title">Build workflow</span>
+			<span class="title">Fork or add a workflow</span>
 		</a>
 	</div>
 </DocsLayout>

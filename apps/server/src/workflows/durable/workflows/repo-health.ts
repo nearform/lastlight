@@ -10,7 +10,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `report` turn's model; empty = the executor's default. */
@@ -58,5 +58,6 @@ export const definition = defineWorkflow({
     deflect: ["weekly health report", "repo health", "health check on <repo>"],
     reply: "\"Weekly health reports run on a cron schedule, not on demand from chat — ask a maintainer to configure the repo-health cron, or run `npm run cli -- health owner/repo` from the harness host.\" (health is NOT an interactive chat trigger; do not suggest typing it here.)",
   },
+  assets: { prompts: [], skills: ["repo-health"] },
   run: (ctx) => run(ctx),
 });

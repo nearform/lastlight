@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import EvalsLayout from '../../layouts/EvalsLayout.astro';
 ---
 <EvalsLayout
@@ -25,9 +26,9 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 
 	<h2>The three flows</h2>
 
-	<pre><code>lastlight-evals add-case --pr &lt;url&gt; --review --dry-run     # propose a pr-review case; don't write
-lastlight-evals add-case --pr &lt;url&gt; --code-fix --dry-run   # propose a code-fix (build) case
-lastlight-evals add-case --issue &lt;url&gt; --dry-run           # propose a triage case</code></pre>
+	<CodeBlock lang="bash" code={`lastlight-evals add-case --pr <url> --review --dry-run     # propose a pr-review case; don't write
+lastlight-evals add-case --pr <url> --code-fix --dry-run   # propose a code-fix (build) case
+lastlight-evals add-case --issue <url> --dry-run           # propose a triage case`} />
 
 	<p>
 		<code>--dry-run</code> prints the proposed instance JSON so you (or an agent

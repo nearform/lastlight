@@ -34,6 +34,7 @@ most one (confirmed on HELD-OUT once). A single-candidate round is just K=1.
   | 1 | (a)   | instance/skills/code-review/SKILL.md | +0.08 | ACCEPT |
   | 2 | (a)   | instance/workflows/prompts/reviewer.md | +0.03 | ACCEPT |
   | 3 | (a)   | instance/repo-context/AGENTS.md | -0.01 | REJECT (leak) |
+  | 4 | (w)   | instance/workflows/pr-review.ts @ 1-fork.2 #3f9a1c07 | +0.02 | ACCEPT |
 - Winner: #1 — <why (highest trainΔ; tie-break rule if used)>
 - Winner change:
     file: instance/skills/code-review/SKILL.md
@@ -59,7 +60,10 @@ most one (confirmed on HELD-OUT once). A single-candidate round is just K=1.
   reproducibility.
 - Always record **both** train and held-out deltas. A missing held-out number
   means the decision is INCONCLUSIVE, not KEEP.
-- For lever (b)/(c), record the **human sign-off** and, for (c), the **evidence**
+- For lever (w), record the fork's `version` and the stamp's short hash
+  (`workflowStamp.hash`) per candidate, so the journal names the exact code each
+  train Δ came from.
+- For lever (b)/(c) and a kept (w), record the **human sign-off** and, for (c), the **evidence**
   that the gold was wrong.
 - Keep the **Running best** line current — it's the at-a-glance progress toward
   the target and the input to the plateau check.

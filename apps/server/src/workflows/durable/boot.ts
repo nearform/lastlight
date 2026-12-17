@@ -10,8 +10,9 @@
  *
  * 1. `bootDurable(...)` before the admission controller (it takes `.admission`);
  * 2. `setAdmitNext(admission.admitNext)` once the controller exists;
- * 3. `retireYamlRuns()` before boot recovery: YAML runs left in flight by the
- *    upgrade are failed, so nothing tries to resume them;
+ * 3. `closeEngineLessRuns()` before boot recovery: rows no engine owns (a
+ *    record a crash left open, or a pre-durable run) are failed, so nothing
+ *    tries to resume them;
  * 4. `start()` after boot recovery and before `admission.start()`: the
  *    retired-version sweep runs BEFORE the engine worker starts, so a run of a
  *    retired version is never claimed;
@@ -39,7 +40,7 @@ import { qaImageAvailable } from "../../sandbox/images.js";
 import { durableChecklist } from "./checklist.js";
 import { durableReplyPoster, durableRunPoster } from "./notify.js";
 import { sweepRetiredVersions } from "./retired-versions.js";
-import { retireYamlRuns, type RetiredYamlRun } from "./retire-yaml-runs.js";
+import { closeEngineLessRuns } from "./engine-less-runs.js";
 import { DurableRuntime } from "./runtime.js";
 import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
@@ -75,8 +76,8 @@ export interface DurableBoot {
   enqueue(req: EnqueueRequest): Promise<void>;
   /** Retry a failed/cancelled durable run as a new run (`DurableBridge.retry`). */
   retry(run: WorkflowRun, sender: string): Promise<string | null>;
-  /** Fail the YAML runs the upgrade left in flight (`retire-yaml-runs.ts`); boot, before recovery. */
-  retireYamlRuns(): Promise<RetiredYamlRun[]>;
+  /** Fail the engine-less rows a crash left open (`engine-less-runs.ts`); boot, before recovery. */
+  closeEngineLessRuns(): Promise<string[]>;
   setAdmitNext(fn: () => Promise<void>): void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -273,7 +274,7 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     definition: (name) => runtime.definition(name),
     enqueue: (req) => bridge.enqueue(req),
     retry: (run, sender) => bridge.retry(run, sender),
-    retireYamlRuns: () => retireYamlRuns(db, { log, post: bridge.post, publicUrl: deps.publicUrl }),
+    closeEngineLessRuns: () => closeEngineLessRuns(db, { log }),
     setAdmitNext: (fn) => {
       bridge.kick = fn;
     },

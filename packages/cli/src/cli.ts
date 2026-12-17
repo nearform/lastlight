@@ -42,7 +42,7 @@ import {
   tokenIsExpired,
   DEFAULT_URL,
 } from "./cli-config.js";
-import { table, age, colorStatus, checkmark, execMark, followSSE } from "./cli-format.js";
+import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, type ServerHealth } from "./cli-format.js";
 import { renderTimeline, renderMessage, renderRaw } from "./cli-timeline.js";
 
 // ── arg parsing ────────────────────────────────────────────────────────────
@@ -56,8 +56,11 @@ const BOOLEAN_FLAGS = new Set([
   "dry-run", "truncate",
   // `setup` mode selectors (skip the interactive client/server prompt)
   "client", "server",
-  // `fork` / `repo fork` — overwrite existing assets
-  "force",
+  // `fork` / `repo fork` — overwrite existing files; `fork <workflow>` — also
+  // its prompts + skills / what changed upstream since the fork
+  "force", "with-assets", "upstream-diff",
+  // `server update` — deploy without the in-image overlay workflow check
+  "skip-workflow-check",
   // `repo config show` — make the server bypass its repo-layer TTL
   "refresh",
   // `skills install` — skip the claude marketplace path, copy skill dirs directly
@@ -324,7 +327,11 @@ const HELP_TOPICS: Record<string, string> = {
 ${chalk.bold("Workflow")} (inspect + retry workflow runs on the instance)
   lastlight workflow list [--status s] [--workflow name] [--limit n]
   lastlight workflow log <id> [--follow]
-  lastlight workflow retry <id>      Re-run a failed or cancelled run from where it stopped`,
+  lastlight workflow retry <id>      Re-run a failed or cancelled run from where it stopped
+  lastlight workflow graph [overlayDir]
+                                     ${chalk.dim("(host-local)")} Extract the overlay's workflows/*.ts graphs into
+                                     <overlay>/workflow-graphs/ for the dashboard ${chalk.dim("(server update runs it)")}
+                                     ${chalk.dim("[--home <core checkout>]")}`,
 
   session: `
 ${chalk.bold("Session")} (read agent session transcripts)
@@ -388,7 +395,9 @@ ${chalk.bold("Server")} (host-local — run on the server; manages the docker st
   lastlight server restart [service] Restart a service (default: agent)
   lastlight server update            Pull core + overlay, fetch prebuilt images, recreate, restart sidecars
                                      [--no-core] [--no-overlay] [--no-build] [--no-prune] [--local] [--yes]
+                                     [--skip-workflow-check]
                                      ${chalk.dim("(pulls prebuilt images from GHCR by default; --local builds from source; prunes old image versions unless --no-prune)")}
+                                     ${chalk.dim("(an overlay's workflows/*.ts are typechecked in the new image before anything restarts)")}
   lastlight server status            Compose state + core/overlay version drift
   lastlight server db check          Can the agent reach its state database? ${chalk.dim("[--url <url>]")}
   lastlight server db migrate        Copy the SQLite state into Postgres — one way, verified
@@ -397,20 +406,26 @@ ${chalk.bold("Server")} (host-local — run on the server; manages the docker st
   ${chalk.dim("Working dir resolves from --home, then LASTLIGHT_HOME, then ~/.lastlight, then ~/lastlight.")}`,
 
   fork: `
-${chalk.bold("Fork")} (host-local — copy built-in assets into the deployment overlay)
+${chalk.bold("Fork")} (host-local — copy built-ins into the deployment overlay)
   lastlight fork                     List forkable workflows + agent-context (marks what's forked)
-  lastlight fork all                 Copy every workflow + prompts + skills + agent-context
-  lastlight fork <workflow>          Copy a workflow + its prompts + skills into instance/
+  lastlight fork <workflow>          Copy the workflow's TypeScript to instance/workflows/<workflow>.ts
+                                     ${chalk.dim('(replaces the built-in; version "<v>-fork.1", forkedFrom recorded)')}
+                                     [--with-assets] also copy the prompts + skills it declares
+  lastlight fork <workflow> --upstream-diff
+                                     What changed in the built-in since the fork (run in the overlay)
+  lastlight fork all                 Copy every prompt + skill + agent-context file (no workflow code)
   lastlight fork agent-context       Copy soul.md / rules.md / security.md into instance/
   lastlight fork agent-context <f>   Copy a single agent-context file (e.g. soul.md)
-                                     [--home dir] [--force to overwrite existing]
-                                     Reads built-ins bundled with the CLI — no checkout needed.`,
+  lastlight fork classifier          Copy the base intent-classifier prompts
+                                     [--home <core checkout>] [--force to overwrite existing]
+                                     Reads the built-ins this CLI ships (its own version, no checkout
+                                     needed); --home reads them from a core checkout instead.`,
 
   repo: `
 ${chalk.bold("Repo")} (a managed repo's own .lastlight/ config layer — run inside your code repo)
   lastlight repo fork                List what a repo may override into ./.lastlight/
   lastlight repo fork all            Every workflow's prompts + skills + agent-context + classifier
-  lastlight repo fork <workflow>     A workflow's PROMPTS + SKILLS ${chalk.dim("(never its YAML — that stays the operator's)")}
+  lastlight repo fork <workflow>     A workflow's PROMPTS + SKILLS ${chalk.dim("(never its code — that stays the operator's)")}
   lastlight repo fork agent-context [file]
                                      Copy agent-context/*.md ${chalk.dim("(ADDITIVE only — rename before committing)")}
   lastlight repo fork classifier     The base intent-classifier prompts
@@ -767,14 +782,16 @@ async function cmdStatus(): Promise<void> {
   const { servers } = listServers();
   const saved = servers.find((s) => s.url === t.url);
   let health: unknown = null;
-  let healthOk = false;
+  let server: ServerHealth = { kind: "unreachable" };
   try {
     const res = await fetch(`${t.url}/health`);
-    healthOk = res.ok;
-    health = res.ok ? await res.json() : null;
+    // The body on a 503 too: a degraded server answers with why.
+    health = await res.json().catch(() => null);
+    server = serverHealth(res, health);
   } catch {
-    healthOk = false;
+    server = serverHealth(null, null);
   }
+  const healthOk = server.kind === "healthy";
   let authMethods: unknown = null;
   try {
     const res = await fetch(`${t.url}/admin/api/auth-required`);
@@ -791,11 +808,11 @@ async function cmdStatus(): Promise<void> {
   }
 
   if (JSON_OUT) {
-    out("", { url: t.url, tokenPresent: Boolean(t.token), tokenValid, healthOk, health, authMethods, savedAt: saved?.savedAt, servers: servers.length });
+    out("", { url: t.url, tokenPresent: Boolean(t.token), tokenValid, healthOk, serverState: server.kind, health, authMethods, savedAt: saved?.savedAt, servers: servers.length });
     return;
   }
   console.log(`${chalk.bold("Instance")}   ${t.url}`);
-  console.log(`${chalk.bold("Server")}     ${healthOk ? chalk.green("healthy") : chalk.red("unreachable")}`);
+  console.log(`${chalk.bold("Server")}     ${renderServerHealth(server)}`);
   console.log(`${chalk.bold("Token")}      ${
     !t.token ? chalk.yellow("none — run: lastlight login")
     : tokenValid === false ? chalk.red("expired/invalid — run: lastlight login")
@@ -905,7 +922,8 @@ async function cmdWorkflow(): Promise<void> {
     out(chalk.green(data?.runId && data.runId !== id ? `✓ retrying ${id} as ${data.runId}` : `✓ retrying ${id}`), data);
     return;
   }
-  die("Usage: lastlight workflow list|log|retry");
+  if (sub === "graph") return cmdWorkflowGraph();
+  die("Usage: lastlight workflow list|log|retry|graph");
 }
 
 // ── debug: sessions ───────────────────────────────────────────────────────────
@@ -1285,6 +1303,7 @@ async function cmdServer(): Promise<void> {
         build: !flags["no-build"],
         local: flags.local === true,
         prune: !flags["no-prune"],
+        workflowCheck: !flags["skip-workflow-check"],
       });
       case "status": {
         const res = await srv.serverStatus({ home });
@@ -1313,7 +1332,7 @@ async function cmdServer(): Promise<void> {
       "  lastlight server list|logs [service|container] [--tail n] [--since dur] [--follow]\n" +
       "  lastlight server setup|build|start|stop|restart|update|status [service] [--home dir]\n" +
       "  lastlight server db check [--url <url>] | db migrate [--to <url>] [--dry-run] [--truncate]\n" +
-      "    update flags: --no-core --no-overlay --no-build --no-prune --local --yes\n" +
+      "    update flags: --no-core --no-overlay --no-build --no-prune --local --yes --skip-workflow-check\n" +
       "    (update pulls prebuilt images from GHCR by default; --local builds from source)",
   );
 }
@@ -1500,19 +1519,59 @@ async function cmdSetup(): Promise<void> {
   await runSetup();
 }
 
+// ── workflow graph (host-local) ───────────────────────────────────────────────
+
+/**
+ * `lastlight workflow graph [overlayDir]` — extract the overlay workflows'
+ * graphs into `<overlay>/workflow-graphs/` (src/workflow-graph-cli.ts). The
+ * overlay is the argument, else cwd when it is one, else the server home's
+ * `instance/`. Core's SOURCES (the helpers `lastlight-core/workflows` exports)
+ * come from a core checkout (`--home`, else cwd / its parent / the server
+ * home): the CLI bundles core's built-in assets, not its source, so with no
+ * checkout the helpers' own steps are opaque in the graph.
+ */
+async function cmdWorkflowGraph(): Promise<void> {
+  const home = typeof flags.home === "string" ? flags.home : undefined;
+  const { findCoreCheckout, resolveForkTarget } = await import("./fork-cli.js");
+  const { extractOverlayGraphs } = await import("./workflow-graph-cli.js");
+  let overlay: string | undefined = positionals[2] ? path.resolve(positionals[2]) : undefined;
+  if (!overlay) {
+    try {
+      overlay = resolveForkTarget({ home }).instanceDir;
+    } catch (err) {
+      die((err as Error).message);
+    }
+  }
+  const coreRoot = findCoreCheckout(home);
+  if (!coreRoot) console.error(chalk.yellow("No core checkout found (pass --home <core checkout>); helpers' steps will be opaque."));
+  const { written, warnings } = await extractOverlayGraphs(overlay!, coreRoot);
+  if (!written.length && !warnings.length) {
+    console.log(chalk.dim(`No overlay workflows in ${overlay}/workflows.`));
+    return;
+  }
+  for (const w of written) console.log(`${chalk.green("✓")} ${w}`);
+  for (const w of warnings) console.log(chalk.yellow(`! ${w}`));
+}
+
 // ── fork (host-local) ──────────────────────────────────────────────────────
 
 /**
- * `lastlight fork [target]` — copy a built-in workflow (plus its prompts +
- * skills) or the agent-context files (soul.md and friends) into the deployment
- * overlay so they can be edited per-deployment. Host-local: operates on files
+ * `lastlight fork [target]` — copy a built-in workflow's TypeScript (with
+ * `--with-assets`, its prompts + skills too) or the agent-context files
+ * (soul.md and friends) into the deployment overlay so they can be edited
+ * per-deployment. Host-local: operates on files
  * in the working dir (resolved via --home / LASTLIGHT_HOME / serverHome), not
  * over HTTP. See src/fork-cli.ts.
  */
 async function cmdFork(): Promise<void> {
   const home = typeof flags.home === "string" ? flags.home : undefined;
   const { fork } = await import("./fork-cli.js");
-  await fork(positionals.slice(1), { home, force: flags.force === true });
+  await fork(positionals.slice(1), {
+    home,
+    force: flags.force === true,
+    withAssets: flags["with-assets"] === true,
+    upstreamDiff: flags["upstream-diff"] === true,
+  });
 }
 
 // ── repo (a managed repo's own .lastlight/ layer) ──────────────────────────

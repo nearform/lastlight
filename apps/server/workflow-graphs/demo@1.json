@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/demo.ts",
       "span": {
         "file": "src/workflows/durable/workflows/demo.ts",
-        "line": 75,
+        "line": 82,
         "column": 27,
-        "endLine": 100,
+        "endLine": 113,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "demo",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 99,
+              "line": 112,
               "column": 8,
-              "endLine": 99,
+              "endLine": 112,
               "endColumn": 25
             }
           },
@@ -98,9 +98,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 59,
+              "line": 66,
               "column": 5,
-              "endLine": 66,
+              "endLine": 73,
               "endColumn": 7
             },
             "subgraph": "s4"
@@ -190,9 +190,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 68,
+              "line": 75,
               "column": 7,
-              "endLine": 68,
+              "endLine": 75,
               "endColumn": 12
             },
             "subgraph": "s1"
@@ -203,9 +203,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 69,
+              "line": 76,
               "column": 7,
-              "endLine": 69,
+              "endLine": 76,
               "endColumn": 20
             },
             "subgraph": "s1"
@@ -238,9 +238,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 99,
+              "line": 112,
               "column": 17,
-              "endLine": 99,
+              "endLine": 112,
               "endColumn": 25
             }
           }
@@ -342,16 +342,16 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 99,
+              "line": 112,
               "column": 17,
-              "endLine": 99,
+              "endLine": 112,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 57,
+              "line": 64,
               "column": 1,
-              "endLine": 73,
+              "endLine": 80,
               "endColumn": 2
             }
           },
@@ -362,9 +362,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 58,
+              "line": 65,
               "column": 22,
-              "endLine": 67,
+              "endLine": 74,
               "endColumn": 4
             },
             "definition": {
@@ -502,9 +502,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/demo.ts",
-              "line": 71,
+              "line": 78,
               "column": 9,
-              "endLine": 71,
+              "endLine": 78,
               "endColumn": 52
             },
             "definition": {

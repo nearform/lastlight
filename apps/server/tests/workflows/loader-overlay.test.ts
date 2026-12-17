@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import {
-  OVERLAY_WORKFLOWS_PLAN,
+  OVERLAY_WORKFLOWS_DOCS,
   clearWorkflowCache,
   configureWorkflowAssets,
   createAssetResolver,
@@ -83,7 +83,7 @@ describe("workflow YAML in an overlay fails the boot", () => {
     clearWorkflowCache();
   });
 
-  it("refuses an overlay workflows/foo.yaml, naming the file and the Phase 6 plan", () => {
+  it("refuses an overlay workflows/foo.yaml, naming the file, the TypeScript replacement and its docs", () => {
     write(overlay, "workflows", "foo.yaml", wf("foo"));
     let message = "";
     try {
@@ -93,8 +93,9 @@ describe("workflow YAML in an overlay fails the boot", () => {
     }
     expect(message).toContain(join(overlay, "workflows", "foo.yaml"));
     expect(message).toContain("workflow YAML is no longer read");
-    expect(message).toContain(OVERLAY_WORKFLOWS_PLAN);
-    expect(OVERLAY_WORKFLOWS_PLAN).toMatch(/docs\/plans\/durable-workflows\/migration\/phase-6-overlay-workflows\.md$/);
+    expect(message).toContain("workflows/<name>.ts");
+    expect(message).toContain("lastlight fork <workflow>");
+    expect(message).toContain(OVERLAY_WORKFLOWS_DOCS);
   });
 
   it("refuses an unparseable file the same way (it is still workflow YAML)", () => {

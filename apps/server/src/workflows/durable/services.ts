@@ -58,7 +58,7 @@ import {
   type ReviewSurveyArgs,
 } from "./lib/review-effects.js";
 import { renderTemplate, type TemplateContext, type WorkflowStateStore } from "lastlight-workflow-engine";
-import type { AppEffect } from "lastlight-workflow-engine/durable";
+import { assertDeclaredAsset, type AppEffect } from "lastlight-workflow-engine/durable";
 import { surveyUnitsBody, type UnitModelCall } from "../handlers/survey-units.js";
 
 /**
@@ -167,7 +167,7 @@ export function reviewEffects(
   deps: {
     config: ExecutorConfig;
     store?: ProjectionStore;
-    def?: Pick<WorkflowDefinition, "name">;
+    def?: Pick<WorkflowDefinition, "name" | "assets">;
     assets?: AssetLoader;
     prompts?: PromptSnapshots;
     surveyCall?: UnitModelCall;
@@ -199,6 +199,11 @@ export function reviewEffects(
     // never fails; the step's signal (a cancel) aborts the calls in flight.
     [REVIEW_SURVEY_EFFECT]: async ({ args, signal }) => {
       const a = args as unknown as ReviewSurveyArgs;
+      // An undeclared prompt fails the step like any agent step's (decision 9),
+      // outside the degrade-don't-fail try below.
+      if (deps.def?.assets) {
+        assertDeclaredAsset({ workflow: deps.def.name, assets: deps.def.assets }, a.phase, "prompt", a.prompt);
+      }
       let system: string | undefined;
       let promptError: unknown;
       try {

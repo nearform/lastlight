@@ -128,7 +128,6 @@ describe("DurableRuntime", () => {
       runId: "wr-2",
       baseBranch: "main",
       shallow: true,
-      allowMcpAppAuth: false,
     });
     expect(calls[0].opts.signal).toBeInstanceOf(AbortSignal);
   });

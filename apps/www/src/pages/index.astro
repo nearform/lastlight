@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../components/CodeBlock.astro';
 // Last Light: the self-hosted software factory for GitHub
 import BaseLayout from '../layouts/BaseLayout.astro';
 
@@ -298,10 +299,10 @@ const description = "A self-hosted, MIT-licensed AI software factory for your Gi
 		<h3 class="setup-option-heading">Option A: set it up with Claude Code <span class="badge-warn" style="color: var(--teal); background: rgba(26, 122, 138, 0.12);">recommended</span></h3>
 		<div class="step-block" style="border-top: none; padding-top: 0;">
 			<p>Last Light ships <a href="https://docs.claude.com/en/docs/claude-code" target="_blank" rel="noopener">Claude Code</a> skills that install, configure and launch the whole stack for you. Install the CLI and the skills:</p>
-			<pre><code>npm i -g lastlight          # or run it via npx
-lastlight skills install    # adds the bundled Claude Code skills</code></pre>
+			<CodeBlock lang="bash" code={`npm i -g lastlight          # or run it via npx
+lastlight skills install    # adds the bundled Claude Code skills`} />
 			<p>Then open Claude Code in an empty directory and ask:</p>
-			<pre><code>"set up a Last Light server"</code></pre>
+			<CodeBlock lang="text" code={`"set up a Last Light server"`} />
 			<p>The <code>lastlight-server</code> skill checks prerequisites, scaffolds the working directory, walks you through the GitHub App, model and managed repos, launches the docker stack, and verifies it's healthy. Sibling skills cover the rest: <code>lastlight-client</code> (point a CLI at a server), <code>lastlight-overlay</code> (customize workflows &amp; persona), and <code>lastlight-evals</code> (scaffold an evals workspace). See the <a href="/docs/quickstart">quick start</a> or the <a href="/docs/cli#claude-code-skills">CLI reference</a> for details.</p>
 		</div>
 
@@ -310,11 +311,11 @@ lastlight skills install    # adds the bundled Claude Code skills</code></pre>
 		<div class="step-block" style="border-top: none; padding-top: 0;">
 			<h3><span class="step-label">Step 1</span> Set a model API key</h3>
 			<p>Last Light runs on any model the <a href="https://github.com/earendil-works/pi" target="_blank" rel="noopener">pi coding agent</a> supports: Claude, GPT, Gemini, Llama, and more. Set the key matching your chosen model in <code>.env</code>:</p>
-			<pre><code>ANTHROPIC_API_KEY=sk-ant-...
+			<CodeBlock lang="bash" code={`ANTHROPIC_API_KEY=sk-ant-...
 # or
 OPENAI_API_KEY=sk-...
 # or use one OpenRouter key for Claude / GPT / Gemini / Llama / ...
-OPENROUTER_API_KEY=sk-or-v1-...</code></pre>
+OPENROUTER_API_KEY=sk-or-v1-...`} />
 			<p>The default model is <code>anthropic/claude-sonnet-5-5</code>. Override it, globally or per-phase, via <code>LASTLIGHT_MODEL</code> / <code>LASTLIGHT_MODELS</code>.</p>
 			<p>Running your models through a gateway — for central spend accounting, key custody, rate limiting or audit — or self-hosting them? Point any provider at your own endpoint with a <code>providers:</code> block in your overlay <code>config.yaml</code>; the setup wizard offers it as a provider choice, and the sandbox firewall follows the URL for you. See <a href="/docs/configuration#provider-endpoints">Configuration</a>.</p>
 			<p>No API key? You can pay with a subscription you already have instead. <code>lastlight oauth login</code> signs you in with Claude Pro/Max, ChatGPT Plus/Pro, or GitHub Copilot. All three work on the default gondolin sandbox, where the model call runs host-side against your credential store. The one exception is Codex on the Docker and smolvm backends: the call happens inside the guest there, and Codex has no in-guest token route.</p>
@@ -322,9 +323,9 @@ OPENROUTER_API_KEY=sk-or-v1-...</code></pre>
 
 		<div class="step-block">
 			<h3><span class="step-label">Step 2</span> Clone Last Light</h3>
-			<pre><code>git clone https://github.com/nearform/lastlight.git
+			<CodeBlock lang="bash" code={`git clone https://github.com/nearform/lastlight.git
 cd lastlight
-npm install</code></pre>
+npm install`} />
 		</div>
 
 		<div class="step-block">
@@ -346,30 +347,30 @@ npm install</code></pre>
 
 		<div class="step-block">
 			<h3><span class="step-label">Step 4</span> Configure</h3>
-			<pre><code>cp .env.example .env</code></pre>
+			<CodeBlock lang="bash" code={`cp .env.example .env`} />
 			<p>Fill in your GitHub App credentials in <code>.env</code>:</p>
-			<pre><code>GITHUB_APP_ID=123456
+			<CodeBlock lang="bash" code={`GITHUB_APP_ID=123456
 GITHUB_APP_PRIVATE_KEY_PATH=./your-app.private-key.pem
-WEBHOOK_SECRET=your-secret-here</code></pre>
+WEBHOOK_SECRET=your-secret-here`} />
 			<p>Then add your repos to <code>agent-context/rules.md</code>:</p>
-			<pre><code>## Managed Repositories
+			<CodeBlock lang="markdown" code={`## Managed Repositories
 - yourname/your-repo
-- yourname/another-repo</code></pre>
+- yourname/another-repo`} />
 		</div>
 
 		<div class="step-block">
 			<h3><span class="step-label">Step 5</span> Run it</h3>
-			<pre><code># Start the server (with hot reload)
-npm run dev</code></pre>
+			<CodeBlock lang="bash" code={`# Start the server (with hot reload)
+npm run dev`} />
 			<p>Then trigger work via the CLI in another terminal:</p>
-			<pre><code># Build cycle for a specific issue
+			<CodeBlock lang="bash" code={`# Build cycle for a specific issue
 npx tsx src/cli.ts https://github.com/owner/repo/issues/42
 npx tsx src/cli.ts owner/repo#42          # shorthand
 
 # Run maintenance tasks
 npx tsx src/cli.ts triage owner/repo      # triage scan
 npx tsx src/cli.ts review owner/repo      # PR review scan
-npx tsx src/cli.ts health owner/repo      # health report</code></pre>
+npx tsx src/cli.ts health owner/repo      # health report`} />
 			<p>The CLI talks to the running server. It does not execute agents directly, so start the server first.</p>
 		</div>
 
@@ -392,11 +393,11 @@ npx tsx src/cli.ts health owner/repo      # health report</code></pre>
 			<p>Talk to Last Light from Slack. Uses Socket Mode (WebSocket), so no public URL is needed. The bot responds to DMs and @mentions in channels, with multi-turn conversation support.</p>
 
 			<p>Create an app at <a href="https://api.slack.com/apps" target="_blank" rel="noopener">api.slack.com/apps</a> with Socket Mode enabled and bot token scopes for messaging, then add to <code>.env</code>:</p>
-			<pre><code>SLACK_BOT_TOKEN=xoxb-...
-SLACK_APP_TOKEN=xapp-...</code></pre>
+			<CodeBlock lang="bash" code={`SLACK_BOT_TOKEN=xoxb-...
+SLACK_APP_TOKEN=xapp-...`} />
 			<p>Optionally restrict access and set a delivery channel for cron reports:</p>
-			<pre><code>SLACK_ALLOWED_USERS=U01ABC,U02DEF    # limit who can interact
-SLACK_DELIVERY_CHANNEL=C01XYZ        # channel for health reports</code></pre>
+			<CodeBlock lang="bash" code={`SLACK_ALLOWED_USERS=U01ABC,U02DEF    # limit who can interact
+SLACK_DELIVERY_CHANNEL=C01XYZ        # channel for health reports`} />
 			<p>Chat interactions are read-only by default. The bot can answer questions and create issues, but won't make code changes from Slack. Build requests go through GitHub.</p>
 		</div>
 	</section>
@@ -623,7 +624,7 @@ SLACK_DELIVERY_CHANNEL=C01XYZ        # channel for health reports</code></pre>
 		justify-content: center;
 		text-align: center;
 		padding: 2rem;
-		max-width: 880px;
+		max-width: 1200px;
 		margin: 0 auto;
 	}
 
@@ -676,7 +677,7 @@ SLACK_DELIVERY_CHANNEL=C01XYZ        # channel for health reports</code></pre>
 	.subtitle {
 		font-size: 1.15rem;
 		color: var(--text-muted);
-		max-width: 640px;
+		max-width: 820px;
 		margin-bottom: 2rem;
 		line-height: 1.65;
 	}

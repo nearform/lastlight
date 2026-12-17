@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../../components/CodeBlock.astro';
 import DocsLayout from '../../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -145,12 +146,12 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		memory. Phases coordinate through the branch — the code and tests they
 		commit — and a folder of plain-text build documents keyed by the issue:
 	</p>
-	<pre><code>.lastlight/issue-42/
+	<CodeBlock lang="text" code={`.lastlight/issue-42/
   guardrails-report.md   ← install/typecheck/lint results, the gate command and how long it took
   architect-plan.md      ← problem statement with file:line evidence, files to change, test strategy
   status.md              ← current phase, guardrails and reviewer status, loop counters
   executor-summary.md    ← files changed, actual test/lint output, deviations from the plan
-  reviewer-verdict.md    ← the verdict, the issues found, and what was run</code></pre>
+  reviewer-verdict.md    ← the verdict, the issues found, and what was run`} />
 	<ul>
 		<li><strong>Guardrails → Architect.</strong> The report tells the architect which verification commands really exist, so the plan can rely on them. The gate script itself lives in <code>.git/lastlight-gate.sh</code> and is never committed.</li>
 		<li><strong>Architect → Executor.</strong> The executor treats the plan as its ground truth instead of re-deriving intent from the issue body.</li>
@@ -184,13 +185,13 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		model for executor and reviewer (speed), and a small/cheap model for
 		guardrails (cost).
 	</p>
-	<pre><code set:text={'LASTLIGHT_MODELS=\'{"architect":"openai/gpt-5.5","guardrails":"anthropic/claude-haiku-5-5"}\''}/></pre>
+	<CodeBlock lang="bash" code={'LASTLIGHT_MODELS=\'{"architect":"openai/gpt-5.5","guardrails":"anthropic/claude-haiku-5-5"}\''} />
 	<p>
 		Or use a single <a href="https://openrouter.ai" target="_blank" rel="noopener">OpenRouter</a>
 		key to mix vendors freely from one billing surface — useful if you don't want
 		to manage separate OpenAI and Anthropic accounts:
 	</p>
-	<pre><code set:text={'LASTLIGHT_MODELS=\'{"architect":"openrouter/anthropic/claude-sonnet-4.5","guardrails":"openrouter/google/gemini-2.5-flash"}\''}/></pre>
+	<CodeBlock lang="bash" code={'LASTLIGHT_MODELS=\'{"architect":"openrouter/anthropic/claude-sonnet-4.5","guardrails":"openrouter/google/gemini-2.5-flash"}\''} />
 	<p>
 		Per-phase reasoning effort goes through <code>LASTLIGHT_THINKING</code> /
 		<code>LASTLIGHT_THINKINGS</code> — typical setup is <code>high</code> for
@@ -198,9 +199,9 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	</p>
 
 	<div class="docs-next">
-		<a href="/docs/workflows/durable-engine" class="prev">
+		<a href="/docs/workflows/fork-a-workflow" class="prev">
 			<span class="label">&larr; Prev</span>
-			<span class="title">The durable engine</span>
+			<span class="title">Fork a workflow, step by step</span>
 		</a>
 		<a href="/docs/workflows/explore" class="next">
 			<span class="label">Next &rarr;</span>

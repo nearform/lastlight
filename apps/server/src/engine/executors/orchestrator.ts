@@ -265,7 +265,6 @@ export async function withSandbox<T>(
     imageName: ctx.config.sandboxImage === "qa" ? SANDBOX_IMAGE_QA : undefined,
     otel: ctx.config.otel,
   });
-  if (ctx.backend === "docker") ensureClaudeCodeStateDir(ctx.stateDir);
   // Nothing is provisioned for work that is already cancelled.
   if (ctx.signal?.aborted) throw new SandboxAbortedError("sandbox", ctx.signal.reason);
   let provisioned: ProvisionResult | undefined;
@@ -722,19 +721,6 @@ function claudeMemory(ctx: SandboxRunContext): string | undefined {
   } catch (err: unknown) {
     log.warn("Could not compose the agent context for the Claude Code session", { err });
     return undefined;
-  }
-}
-
-/**
- * Every docker sandbox masks `/data/claude-code` with an empty tmpfs. Create
- * the mountpoint first, as the harness and private, so docker never creates
- * it (as root) on the shared volume. Best effort.
- */
-function ensureClaudeCodeStateDir(stateDir: string): void {
-  try {
-    mkdirSync(join(stateDir, "claude-code"), { recursive: true, mode: 0o700 });
-  } catch (err: unknown) {
-    log.warn("Could not create the claude-code state dir", { err });
   }
 }
 

@@ -41,10 +41,22 @@
 import { z } from "zod";
 import { defineWorkflow, iterate } from "lastlight-workflow-engine/durable";
 import type { IterateExchange, Json, WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import { phaseNote, postPrLink, type PhaseMessages } from "../lib/phase-notes.js";
-import { phase, turnFailed } from "../lib/phase.js";
-import { githubAccess, isJiraRun, JIRA_POST_EFFECT, type JiraPostResult } from "../lib/jira.js";
+import {
+  modelFor,
+  phase,
+  phaseNote,
+  postPrLink,
+  turnFailed,
+  variantFor,
+  type DurableConfigView,
+  type PhaseMessages,
+  oneExplorationPerTicket,
+  slackRepoTarget,
+  githubAccess,
+  isJiraRun,
+  JIRA_POST_EFFECT,
+  type JiraPostResult,
+} from "lastlight-core/workflows";
 
 export const options = z.object({
   /** `read_context`'s model; empty = the executor's default. */
@@ -299,6 +311,30 @@ export const definition = defineWorkflow({
     trigger: "explore owner/repo",
     summary: "Shape an idea into a spec before any code is written",
     deflect: ["help me think through <idea>", "brainstorm <idea>", "spec this out"],
+  },
+  on: [
+    { intent: "explore", in: ["issue"] },
+    // From a Jira mention (#501, 2b): one exploration per ticket at a time.
+    { intent: "explore", in: ["jira"], guard: oneExplorationPerTicket },
+    {
+      intent: "explore",
+      in: ["slack"],
+      guard: slackRepoTarget({
+        missing:
+          "I'd love to help explore that idea, but I need to know which repo to work against. " +
+          "Could you restate your request and include the repo? For example: " +
+          '"let\'s explore adding webhooks to cliftonc/lastlight"',
+      }),
+    },
+  ],
+  assets: {
+    prompts: [
+      "prompts/explore-ask.md",
+      "prompts/explore-publish.md",
+      "prompts/explore-read.md",
+      "prompts/explore-synthesize.md",
+    ],
+    skills: [],
   },
   run: (ctx) => run(ctx),
 });

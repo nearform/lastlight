@@ -23,9 +23,9 @@ const description = "Frequently asked questions about Last Light — the self-ho
 				<div class="faq-answer">
 					<p>Three things:</p>
 					<ol>
-						<li>An API key for your chosen model — <code>OPENAI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, or <code>OPENROUTER_API_KEY</code> (Last Light runs on any model the <a href="https://github.com/earendil-works/pi" target="_blank" rel="noopener">pi coding agent</a> supports — Claude, GPT, Gemini, Llama, and more; one OpenRouter key reaches most of them through a single endpoint)</li>
+						<li>Access to a model: an API key for one of the supported providers (<code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, <code>OPENROUTER_API_KEY</code>, <code>GEMINI_API_KEY</code> and about fifteen more), or a Claude, ChatGPT or GitHub Copilot subscription login. Last Light runs on any model the <a href="https://github.com/earendil-works/pi" target="_blank" rel="noopener">pi coding agent</a> supports, and a single OpenRouter key reaches most of them.</li>
 						<li>A <a href="https://docs.github.com/en/apps/creating-github-apps" target="_blank" rel="noopener">GitHub App</a> with Issues, PRs, and Contents permissions</li>
-						<li>Node.js 20+. Docker is required only when <code>LASTLIGHT_SANDBOX=docker</code>; the default gondolin sandbox uses HVF/KVM with no Docker dependency.</li>
+						<li>A Linux host with Docker for a production deploy, which runs as a Docker Compose stack with one sandbox container per agent step. Locally you can use the gondolin micro-VM sandbox instead (it needs HVF or KVM, not Docker). The <code>lastlight</code> CLI needs Node.js 22.19 or later.</li>
 					</ol>
 					<p>See the <a href="/#get-started">Get Started</a> guide for step-by-step instructions.</p>
 				</div>
@@ -35,7 +35,7 @@ const description = "Frequently asked questions about Last Light — the self-ho
 				<summary>Which LLM does it use?</summary>
 				<div class="faq-answer">
 					<p>The agent runtime is <a href="https://github.com/nearform/lastlight/tree/main/packages/agentic-pi" target="_blank" rel="noopener">agentic-pi</a> (workflow phases) plus <code>@earendil-works/pi-ai</code> (in-process chat). It runs on any model the <a href="https://github.com/earendil-works/pi" target="_blank" rel="noopener">pi coding agent</a> supports — Claude, GPT, Gemini, Llama, and more, as <code>openai/…</code>, <code>anthropic/…</code> or <code>openrouter/&lt;vendor&gt;/&lt;model&gt;</code> strings. The default model is <code>anthropic/claude-sonnet-5-5</code>, configurable via the <code>LASTLIGHT_MODEL</code> environment variable.</p>
-					<p>Per-phase overrides go through <code>LASTLIGHT_MODELS</code> as JSON — e.g. <code>&#123;"chat":"openai/gpt-5.1-mini","architect":"openai/gpt-5.5"&#125;</code>. Set <code>OPENAI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, and/or <code>OPENROUTER_API_KEY</code> to match — one OpenRouter key covers most providers. Legacy <code>OPENCODE_*</code> env vars are still read as fallbacks.</p>
+					<p>Per-step overrides go in the <code>models:</code> block of your overlay's <code>config.yaml</code>, or the <code>LASTLIGHT_MODELS</code> JSON env var, e.g. <code>&#123;"chat":"openai/gpt-5.1-mini","architect":"openai/gpt-5.5"&#125;</code>. Set the API key for each provider you use. Legacy <code>OPENCODE_*</code> env vars are still read as fallbacks.</p>
 				</div>
 			</details>
 
@@ -54,23 +54,23 @@ const description = "Frequently asked questions about Last Light — the self-ho
 				<summary>How does the bot authenticate with GitHub?</summary>
 				<div class="faq-answer">
 					<p>Last Light authenticates as a <strong>GitHub App</strong>, not a personal account. It generates short-lived installation tokens (expire in ~1 hour) using your App's private key. Every action — comments, labels, PR reviews — shows up as coming from the bot, not you.</p>
-					<p>The harness handles token generation, refresh, and per-workflow downscoping automatically (see permission profiles below). For git operations inside sandboxes, a credential file is synced before each command.</p>
+					<p>The harness mints a fresh token for each step, cut down to that workflow's permission profile (see below). The sandbox receives only that token, in its environment: git authenticates with it through an HTTP header, and nothing is written to disk. The App's private key never leaves the harness.</p>
 				</div>
 			</details>
 
 			<details class="faq-item">
-				<summary>What's the difference between webhook mode and cron mode?</summary>
+				<summary>Do I need webhooks, or can it poll?</summary>
 				<div class="faq-answer">
-					<p><strong>Webhooks</strong> react in real-time — GitHub sends events (issue opened, PR created, comment posted) to your endpoint, and the agent handles them immediately. Requires a publicly reachable URL.</p>
-					<p><strong>Cron</strong> polls on a schedule — the agent checks for new issues, PRs, and stale items periodically (e.g. every 15 minutes). No public URL needed, but responses are delayed.</p>
-					<p>Use one or the other — not both. Webhooks are better for responsive repos; cron is simpler to deploy.</p>
+					<p><strong>Webhooks</strong> react in real time: GitHub sends events (issue opened, PR created, comment posted) to your endpoint and the agent handles them immediately. This needs a publicly reachable URL, and it is how <code>@mention</code> commands reach the bot.</p>
+					<p><strong>Scheduled jobs</strong> run either way. Without webhooks, a scan every 15 minutes triages new issues, with no public URL needed but a delay before anything happens; with webhooks that scan switches itself off. The rest always run, and some double as a backstop for a webhook that never arrived: picking up issues labelled ready for the agent, catching PRs still waiting for a review, fixing and merging dependency PRs, and the weekly health, security and digest reports.</p>
+					<p>Use webhooks if you can. Polling alone works for triage, but nobody can talk to the bot from an issue or PR.</p>
 				</div>
 			</details>
 
 			<details class="faq-item">
 				<summary>Can the bot actually fix bugs and open PRs?</summary>
 				<div class="faq-answer">
-					<p>Yes. When a maintainer @mentions the bot on an issue, it clones the repo into an isolated sandbox (a gondolin micro-VM by default, or a Docker container if <code>LASTLIGHT_SANDBOX=docker</code>), reads the code, makes changes, runs tests, and opens a PR. It's not magic — it works best for well-scoped issues with clear descriptions.</p>
+					<p>Yes. When a maintainer @mentions the bot on an issue, it clones the repo into an isolated sandbox (a Docker container in production, or a gondolin micro-VM), plans the change, implements it, runs the tests, has a reviewer step check the result, and opens a PR. The commits are made through GitHub's API, so they are signed by the bot. It's not magic — it works best for well-scoped issues with clear descriptions.</p>
 					<p>The bot always links back to the original issue and posts validation results so you can review before merging.</p>
 				</div>
 			</details>
@@ -85,7 +85,7 @@ const description = "Frequently asked questions about Last Light — the self-ho
 			<details class="faq-item">
 				<summary>What's the difference between Sandbox Sessions and Chat Sessions?</summary>
 				<div class="faq-answer">
-					<p><strong>Sandbox sessions</strong> are agent runs that executed inside a sandbox — triage, PR review, build, health report, anything driven by a workflow. Each agent step runs <code>agentic-pi run</code> in a gondolin micro-VM (or Docker container when <code>LASTLIGHT_SANDBOX=docker</code>); events are streamed into a Claude-SDK-style JSONL envelope on disk and listed on the dashboard's <em>Sandbox Sessions</em> tab.</p>
+					<p><strong>Sandbox sessions</strong> are agent runs that executed inside a sandbox — triage, PR review, build, health report, anything driven by a workflow. Each agent step runs <code>agentic-pi run</code> in a sandbox (a Docker container in production, or a gondolin micro-VM); events are streamed into a Claude-SDK-style JSONL envelope on disk and listed on the dashboard's <em>Sandbox Sessions</em> tab.</p>
 					<p><strong>Chat sessions</strong> are conversations from Slack threads. They run an in-process <code>@earendil-works/pi-ai</code> chat loop inside the harness — one pi-ai conversation per Slack thread, history rehydrated from the <code>messaging_messages</code> table on every turn, so context holds for hours or days. Every turn is persisted (<code>executions</code> table) and one thread becomes one growing, coherent JSONL. They live on the dashboard's <em>Chat Sessions</em> tab.</p>
 					<p>In short: sandbox sessions are one-shot workflow runs; chat sessions are multi-turn conversations glued to a Slack thread.</p>
 				</div>
@@ -122,7 +122,7 @@ const description = "Frequently asked questions about Last Light — the self-ho
 			<details class="faq-item">
 				<summary>How do permission profiles downscope the GitHub token?</summary>
 				<div class="faq-answer">
-					<p>The GitHub App itself has broad permissions (contents read/write, issues read/write, PRs read/write). But every workflow declares a <code>profile</code> — one of <code>read</code>, <code>issues-write</code>, <code>review-write</code>, or <code>repo-write</code>. Before spawning a sandbox, the harness mints an installation token that only has the scopes that profile needs.</p>
+					<p>The GitHub App itself has broad permissions (contents read/write, issues read/write, PRs read/write). But every workflow declares a profile as <code>policy.gitAccess</code>: one of <code>read</code>, <code>issues-write</code>, <code>review-write</code> or <code>repo-write</code>, which a single step can narrow further. Before each step, the harness mints an installation token with only the scopes that profile needs.</p>
 					<p>The practical effect: a triage run literally cannot push code, a review run cannot open issues, etc. Even if a prompt got compromised, the token handed into the sandbox doesn't have the write permission in the first place.</p>
 				</div>
 			</details>
@@ -134,30 +134,30 @@ const description = "Frequently asked questions about Last Light — the self-ho
 			<details class="faq-item">
 				<summary>How do I change what the bot does?</summary>
 				<div class="faq-answer">
-					<p>Every behavior is a workflow — <code>build</code>, <code>issue-triage</code>, <code>pr-review</code>, <code>repo-health</code> and the rest — written in TypeScript and compiled into Last Light. What an agent is asked to do lives in files you can override from your <a href="/docs/configuration">instance overlay</a> without touching that code: the prompts under <code>workflows/prompts/</code>, the shell scripts under <code>workflows/scripts/</code>, the <code>SKILL.md</code> files under <code>skills/</code>, the agent persona under <code>agent-context/</code>, and the models, gates and budgets in <code>config.yaml</code>. <code>lastlight fork &lt;workflow&gt;</code> copies a workflow's prompts and skills into the overlay for you to edit.</p>
-					<p>Scheduled jobs are small YAML files in <code>crons/</code>; an overlay cron with the same <code>name</code> replaces the built-in one. Adding or restructuring a workflow itself is not possible from an overlay yet: overlay workflows written in TypeScript are planned, and a leftover workflow YAML file in an overlay stops the server at boot rather than being ignored. See <a href="/docs/workflows/durable-engine">the durable engine</a>.</p>
+					<p>Every behavior is a workflow — <code>build</code>, <code>issue-triage</code>, <code>pr-review</code>, <code>repo-health</code> and the rest — written in TypeScript and compiled into Last Light. What an agent is asked to do lives in files you can override from your <a href="/docs/configuration">instance overlay</a> without touching that code: the prompts under <code>workflows/prompts/</code>, the shell scripts under <code>workflows/scripts/</code>, the <code>SKILL.md</code> files under <code>skills/</code>, the agent persona under <code>agent-context/</code>, and the models, gates and budgets in <code>config.yaml</code>. <code>lastlight fork &lt;workflow&gt;</code> copies a workflow's TypeScript into the overlay for you to edit, and <code>--with-assets</code> adds its prompts and skills.</p>
+					<p>Scheduled jobs are small YAML files in <code>crons/</code>; an overlay cron with the same <code>name</code> replaces the built-in one. An overlay can also replace a workflow with its own fork, or add a new one, as a TypeScript file in <code>workflows/</code>; see <a href="/docs/workflows/authoring">Fork or add a workflow</a>, and <a href="/docs/workflows/fork-a-workflow">Fork a workflow, step by step</a> for a worked example.</p>
 				</div>
 			</details>
 
 			<details class="faq-item">
 				<summary>Can I add my own skills?</summary>
 				<div class="faq-answer">
-					<p>Yes. Create a new directory under <code>skills/</code> with a <code>SKILL.md</code> file — name, description, and tags in the frontmatter, instructions in the body. Skills are plain Markdown that the agent follows as instructions. The agent discovers new skills automatically.</p>
+					<p>Yes. Create a directory under your overlay's <code>skills/</code> with a <code>SKILL.md</code> file: <code>name</code> and <code>description</code> in the frontmatter, instructions in the body. A skill with the same name as a built-in replaces it. A new skill is used where something asks for it: a workflow step lists it in its <code>skills</code> (fork the workflow to add it), and setting <code>chat: true</code> in the frontmatter offers it to Slack chat.</p>
 				</div>
 			</details>
 
 			<details class="faq-item">
 				<summary>How do I add more repos?</summary>
 				<div class="faq-answer">
-					<p>Just install the GitHub App on additional repos — no code changes needed. The bot handles all installed repos automatically.</p>
+					<p>By default, install the GitHub App on the repos and the bot works on every repo it can see. Installing it on another account or org works too; one server handles several installations. If you set a <code>managedRepos</code> list in <code>config.yaml</code>, or approve repos on the dashboard (Config → Managed repos), only those repos get work, so add new ones there as well.</p>
 				</div>
 			</details>
 
 			<details class="faq-item">
 				<summary>Can a single repo have its own settings?</summary>
 				<div class="faq-answer">
-					<p>Yes — a managed repo can commit a <code>.lastlight/</code> directory that overrides a bounded subset of config for runs against itself: models and reasoning effort, extra approval gates, which scheduled jobs it takes part in, and its own prompts, skills and agent-context files. Same on-disk shape as the deployment overlay, so <code>lastlight repo fork</code> scaffolds it from the real built-ins and <code>lastlight repo config validate</code> checks it offline before you push.</p>
-					<p>It is always read from the repo's <strong>default branch</strong>, never a pull-request head — so a PR can't reconfigure the agent reviewing it. A repo can never define a workflow or a cron (permission profiles stay yours), and can only add agent-context files rather than shadow your <code>rules.md</code>/<code>security.md</code>. What's on offer at all is bounded by a <code>repoConfig:</code> block you control, and the whole feature can be switched off with <code>repoConfig.enabled: false</code>. See <a href="/docs/repo-config">Per-repo config</a>.</p>
+					<p>Yes — a managed repo can commit a <code>.lastlight/</code> directory that overrides a bounded subset of config for runs against itself: models and reasoning effort, approval gates (on or off), which scheduled jobs it takes part in, budgets it may only tighten, and its own prompts, skills and agent-context files. Same on-disk shape as the deployment overlay, so <code>lastlight repo fork</code> scaffolds it from the real built-ins and <code>lastlight repo config validate</code> checks it offline before you push.</p>
+					<p>It is always read from the repo's <strong>default branch</strong>, never a pull-request head — so a PR can't reconfigure the agent reviewing it. A repo can never define a workflow, a script or a cron (steps and permission profiles stay yours). Because it can switch approval gates off, protect the repo's default branch, and can only add agent-context files rather than shadow your <code>rules.md</code>/<code>security.md</code>. What's on offer at all is bounded by a <code>repoConfig:</code> block you control, and the whole feature can be switched off with <code>repoConfig.enabled: false</code>. See <a href="/docs/repo-config">Per-repo config</a>.</p>
 				</div>
 			</details>
 		</div>
@@ -169,7 +169,7 @@ const description = "Frequently asked questions about Last Light — the self-ho
 				<summary>How much does it cost to run?</summary>
 				<div class="faq-answer">
 					<p>The main cost is model API usage on whichever model you've configured. Each issue triage or PR review is roughly one agent session. For a repo with a few events per day, expect modest API costs. Build requests (cloning, editing, testing) use more tokens but are less frequent.</p>
-					<p>Set <code>OPENAI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, and/or <code>OPENROUTER_API_KEY</code> to match your <code>LASTLIGHT_MODEL</code> and costs depend on usage. Cheap models like <code>anthropic/claude-haiku-4-5-20251001</code> or <code>openrouter/google/gemini-2.5-flash</code> can be routed to high-volume phases (triage, screen) via <code>LASTLIGHT_MODELS</code> to keep the bill down. OpenRouter adds a small per-token markup over going direct, but in exchange you get a single key + dashboard for every model.</p>
+					<p>Costs depend on usage, and the dashboard shows tokens and cost for every run. A cheaper model such as <code>anthropic/claude-haiku-5-5</code> can be routed to high-volume steps (triage, the prompt-injection screener, the comment classifier) through <code>models:</code> to keep the bill down, and the autonomous pipeline has daily spend budgets. OpenRouter adds a small per-token markup over going direct, but in exchange you get a single key + dashboard for every model.</p>
 					<p>The agent itself is free and open-source.</p>
 				</div>
 			</details>
@@ -207,8 +207,9 @@ const description = "Frequently asked questions about Last Light — the self-ho
 			<details class="faq-item">
 				<summary>Is there a risk of the bot going rogue?</summary>
 				<div class="faq-answer">
-					<p>The bot can only do what its GitHub App permissions allow. It can't delete repos, manage org settings, or access repos where it's not installed. Build requests only trigger when a maintainer explicitly @mentions the bot. All actions are logged as session trajectories in <code>logs/</code>.</p>
+					<p>The bot can only do what its GitHub App permissions allow. It can't delete repos, manage org settings, or access repos where it's not installed. Build requests only trigger when a maintainer explicitly @mentions the bot. Every agent session is recorded as a transcript you can read on the dashboard, and every run is in the state database.</p>
 					<p>For extra safety: install the App with read-only Contents permission if you don't want the bot pushing code, and only grant write access to Issues and PRs.</p>
+					<p>See <a href="/security">Security</a> for how each layer works and what a secure deployment looks like.</p>
 				</div>
 			</details>
 		</div>

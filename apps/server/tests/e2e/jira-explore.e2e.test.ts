@@ -12,16 +12,21 @@
  * last edit, which carries the completion line. Nothing is written to
  * GitHub: a Jira exploration runs read-only there.
  *
- * A label-started exploration (an operator routing the trigger label to
- * explore) has no comment to thread under: its checklist roots its thread.
+ * A label-started exploration has no comment to thread under: its checklist
+ * roots its thread. The built-ins send the trigger label to `answer`; an
+ * operator sends it to `explore` with a fork of each (explore's `on:` gains
+ * the label, answer's loses it), as this scenario does.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { definition } from "#src/workflows/durable/workflows/explore.js";
+import { definition as answer } from "#src/workflows/durable/workflows/answer.js";
+import { oneExplorationPerTicket } from "#src/workflows/triggers/index.js";
 import { adfToMarkdown, markdownToAdf } from "#src/engine/jira/adf.js";
 import { JIRA_BOT_ACCOUNT_ID, startHarness, type Harness, type HelperLlmResponder } from "./harness.js";
 import { jiraCommentCreated, jiraLabelAdded, type JiraActor } from "./payloads.js";
 import { twins, type Twin } from "./twins.js";
+import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 
 const ALICE: JiraActor = { accountId: "acct-alice", displayName: "Alice Example" };
 const MENTION = `[~accountid:${JIRA_BOT_ACCOUNT_ID}]`;
@@ -73,13 +78,19 @@ function exploreScripts(): ScriptHandle[] {
   ];
 }
 
-const harnessOptions = (twin: Twin, config: Record<string, unknown> = {}) => ({
+const harnessOptions = (twin: Twin, durableWorkflows?: WorkflowDefinition[]) => ({
   ...twin.options,
   models: { explore: "explore", architect: "explore-architect", executor: "explore-executor" },
   jira: { tickets: [TICKET], allowedAccountIds: [ALICE.accountId] },
   helperLlm,
-  ...(Object.keys(config).length ? { config } : {}),
+  ...(durableWorkflows ? { durableWorkflows } : {}),
 });
+
+/** The operator's forks that send the trigger label to explore rather than answer. */
+const labelToExplore: WorkflowDefinition[] = [
+  { ...definition, on: [...(definition.on ?? []), { event: "ticket.labeled", guard: oneExplorationPerTicket }] },
+  { ...answer, on: (answer.on ?? []).filter((m) => !("event" in m && m.event === "ticket.labeled")) },
+];
 
 /** The checklist's edits: every one silent but the last, which carries the outcome. */
 function expectSilentEditsThenOneLoud(edits: Array<{ markdown: string; notifyUsers: boolean }>) {
@@ -181,7 +192,7 @@ for (const twin of twins("jira-explore-label", definition)) {
     let scripts: ScriptHandle[] = [];
 
     beforeAll(async () => {
-      h = await startHarness(harnessOptions(twin, { routes: { jira: { ticket_labeled: "explore" } } }));
+      h = await startHarness(harnessOptions(twin, labelToExplore));
       scripts = exploreScripts();
     }, 120_000);
 

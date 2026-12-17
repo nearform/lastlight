@@ -51,6 +51,19 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       return id;
     }
 
+    /** Approve a gate through the live atomic op; the run as it stands after. */
+    async function approve(approvalId: string, responder: string) {
+      const { run } = await db.runs.resolveGateAndRequeue(approvalId, "approved", responder, {
+        wake: { signal: "lastlight:approval:test" },
+      });
+      return run;
+    }
+
+    /** A capacity requeue as ordinary work: `running` → `queued` at priority 0. */
+    function requeueRunning(id: string, opts: { notBefore?: string } = {}) {
+      return db.runs.requeueForAdmit(id, { notBefore: opts.notBefore ?? null, priority: ADMIT_PRIORITY.normal });
+    }
+
     describe("latestForTriggers", () => {
       it("returns the NEWEST run per trigger, in one pass", async () => {
         const older = await makeRun({
@@ -339,70 +352,6 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
     });
 
-    describe("getWorkflowRunByTrigger", () => {
-      it("returns the active run for a trigger", async () => {
-        const id = randomUUID();
-        const now = new Date().toISOString();
-        await db.runs.createRun({
-          id,
-          workflowName: "build",
-          triggerId: "owner/repo#10",
-          currentPhase: "executor",
-          status: "running",
-          startedAt: now,
-        });
-
-        const run = await db.runs.getByTrigger("owner/repo#10");
-        expect(run).not.toBeNull();
-        expect(run!.id).toBe(id);
-      });
-
-      it("ignores failed or succeeded runs", async () => {
-        const id = randomUUID();
-        const now = new Date().toISOString();
-        await db.runs.createRun({
-          id,
-          workflowName: "build",
-          triggerId: "owner/repo#11",
-          currentPhase: "executor",
-          status: "running",
-          startedAt: now,
-        });
-        await db.runs.finishRun(id, "failed");
-
-        expect(await db.runs.getByTrigger("owner/repo#11")).toBeNull();
-      });
-
-      it("returns null when no run exists for trigger", async () => {
-        expect(await db.runs.getByTrigger("owner/repo#999")).toBeNull();
-      });
-
-      it("returns the most recent active run when multiple exist", async () => {
-        const id1 = randomUUID();
-        const id2 = randomUUID();
-
-        await db.runs.createRun({
-          id: id1,
-          workflowName: "build",
-          triggerId: "owner/repo#12",
-          currentPhase: "guardrails",
-          status: "running",
-          startedAt: new Date(Date.now() - 1000).toISOString(),
-        });
-        await db.runs.createRun({
-          id: id2,
-          workflowName: "build",
-          triggerId: "owner/repo#12",
-          currentPhase: "architect",
-          status: "running",
-          startedAt: new Date().toISOString(),
-        });
-
-        const run = await db.runs.getByTrigger("owner/repo#12");
-        expect(run!.id).toBe(id2);
-      });
-    });
-
     describe("activeWorkflowRuns", () => {
       it("returns only running and paused runs", async () => {
         const now = new Date().toISOString();
@@ -570,16 +519,16 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         const paused = await makeRun({ ...foreign, status: "paused" });
         const failed = await makeRun({ ...foreign, status: "failed" });
 
-        expect(await db.runs.requeueRunning(running)).toBe(0);
+        expect(await requeueRunning(running)).toBe(0);
         await db.runs.setPaused(running);
         await db.runs.finishRun(running, "failed", { error: "boom" });
         expect(await db.runs.cancelRun(running)).toBe(false);
         expect((await db.runs.getRun(running))!.status).toBe("running");
 
-        await db.runs.setRunning(paused);
+        expect(await db.runs.cancelRun(paused)).toBe(false);
         expect((await db.runs.getRun(paused))!.status).toBe("paused");
 
-        expect(await db.runs.restartRun(failed)).toBe(0);
+        expect(await db.runs.cancelRun(failed)).toBe(false);
         expect((await db.runs.getRun(failed))!.status).toBe("failed");
       });
 
@@ -593,10 +542,10 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         const runId = await makeRun({ ...foreign, status: "paused", currentPhase: "waiting_approval" });
         const approvalId = await pendingGate(runId);
 
-        await expect(db.runs.resolveGateAndResume(approvalId, "bob")).rejects.toBeInstanceOf(ForeignEngineRunError);
+        await expect(approve(approvalId, "bob")).rejects.toBeInstanceOf(ForeignEngineRunError);
         await expect(db.runs.resolveGateAndFail(approvalId, "bob", "no")).rejects.toBeInstanceOf(ForeignEngineRunError);
         await expect(
-          db.runs.resolveReplyGateAndResume(runId, approvalId, "hi", "bob", { socratic: {} }),
+          db.runs.resolveReplyGateAndRequeue(runId, approvalId, "hi", "bob", { wake: { signal: "s" } }),
         ).rejects.toBeInstanceOf(ForeignEngineRunError);
 
         expect((await db.approvals.getById(approvalId))!.status).toBe("pending");
@@ -606,7 +555,6 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       it("still shows a foreign run to display and lock reads", async () => {
         const id = await makeRun({ ...foreign, triggerId: "acme/widget#9", workflowName: "pr-review" });
         expect((await db.runs.listActive()).map((r) => r.id)).toContain(id);
-        expect((await db.runs.getByTrigger("acme/widget#9"))!.id).toBe(id);
         expect((await db.runs.activeForTrigger(["pr-review"], "acme/widget#9"))?.id).toBe(id);
       });
     });
@@ -735,7 +683,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
     });
 
-    describe("resolveGateAndResume — approve path", () => {
+    describe("approving a gate (resolveGateAndRequeue) — approve path", () => {
       it("approves the gate and enqueues the run, bumping enqueued_at but not the displayed duration (#519)", async () => {
         // A build that paused at a gate ten minutes ago, then gets approved: the
         // duration the dashboard shows must survive approve→admit, not recount
@@ -751,7 +699,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
           createdAt: new Date().toISOString(),
         });
 
-        const result = await db.runs.resolveGateAndResume(approvalId, "bob");
+        const result = await approve(approvalId, "bob");
 
         // ENQUEUES for the admission controller (which owns the cap and does the
         // resume) — not a straight flip to running.
@@ -768,7 +716,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
 
       it("throws on an unknown approval id", async () => {
-        await expect(db.runs.resolveGateAndResume("no-such-approval", "bob")).rejects.toThrow();
+        await expect(approve("no-such-approval", "bob")).rejects.toThrow();
       });
 
       it("does not resume a stale approval that was already resolved", async () => {
@@ -786,7 +734,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
 
         // A TYPED error, so the dispatcher distinguishes this expected race via
         // instanceof rather than a brittle message match (#519 review).
-        await expect(db.runs.resolveGateAndResume(approvalId, "bob")).rejects.toBeInstanceOf(
+        await expect(approve(approvalId, "bob")).rejects.toBeInstanceOf(
           ApprovalNotPendingError,
         );
         expect((await db.runs.getRun(runId))!.status).toBe("failed");
@@ -806,7 +754,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
           createdAt: new Date().toISOString(),
         });
 
-        await db.runs.resolveGateAndResume(approvalId, "bob");
+        await approve(approvalId, "bob");
 
         await expect(db.runs.resolveGateAndFail(approvalId, "carol", "too late")).rejects.toThrow(
           "not pending",
@@ -855,164 +803,6 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
     });
 
-    describe("resolveReplyGateAndResume — the socratic explore-reply atomic op", () => {
-      it("resolves the reply gate, merges scratch, and sets the run running in one step", async () => {
-        const runId = await makeRun({ status: "paused" });
-        const approvalId = randomUUID();
-        await db.approvals.create({
-          id: approvalId,
-          workflowRunId: runId,
-          gate: "socratic_1",
-          summary: "What problem are we solving?",
-          kind: "reply",
-          createdAt: new Date().toISOString(),
-        });
-
-        const scratchPatch = { socratic: { qa: [{ question: "Q1", answer: "A1" }] } };
-        const run = await db.runs.resolveReplyGateAndResume(
-          runId,
-          approvalId,
-          "A1",
-          "alice",
-          scratchPatch,
-        );
-
-        // Returns the resumed run
-        expect(run).not.toBeNull();
-        expect(run!.id).toBe(runId);
-        expect(run!.status).toBe("running");
-
-        // Gate resolved with the reply text recorded
-        const approval = await db.approvals.getById(approvalId);
-        expect(approval!.status).toBe("approved");
-        expect(approval!.response).toBe("A1");
-        expect(approval!.respondedBy).toBe("alice");
-
-        // Scratch merged
-        const reloaded = await db.runs.getRun(runId);
-        expect(reloaded!.status).toBe("running");
-        expect(reloaded!.scratch).toEqual(scratchPatch);
-      });
-
-      it("double-reply concurrency guard: a second resolve throws and leaves the run paused", async () => {
-        const runId = await makeRun({ status: "paused" });
-        const approvalId = randomUUID();
-        await db.approvals.create({
-          id: approvalId,
-          workflowRunId: runId,
-          gate: "socratic_1",
-          summary: "Q",
-          kind: "reply",
-          createdAt: new Date().toISOString(),
-        });
-
-        await db.runs.resolveReplyGateAndResume(runId, approvalId, "first", "alice", {});
-        await db.runs.setPaused(runId); // pretend it paused again on the next iteration
-
-        // A racing second reply against the already-resolved gate must not resume.
-        await expect(
-          db.runs.resolveReplyGateAndResume(runId, approvalId, "second", "bob", {}),
-        ).rejects.toThrow();
-        expect((await db.runs.getRun(runId))!.status).toBe("paused");
-      });
-
-      it("rolls back the gate resolution when the scratch patch is not serializable", async () => {
-        const runId = await makeRun({ status: "paused" });
-        const approvalId = randomUUID();
-        await db.approvals.create({
-          id: approvalId,
-          workflowRunId: runId,
-          gate: "socratic_1",
-          summary: "Q",
-          kind: "reply",
-          createdAt: new Date().toISOString(),
-        });
-
-        // A BigInt makes JSON.stringify throw mid-transaction (natural poison input).
-        const poison = { socratic: { n: BigInt(1) } } as unknown as Record<string, unknown>;
-        await expect(
-          db.runs.resolveReplyGateAndResume(runId, approvalId, "A1", "alice", poison),
-        ).rejects.toThrow();
-
-        // Nothing applied: gate still pending, run still paused, scratch untouched.
-        expect((await db.approvals.getById(approvalId))!.status).toBe("pending");
-        const reloaded = await db.runs.getRun(runId);
-        expect(reloaded!.status).toBe("paused");
-        expect(reloaded!.scratch).toBeUndefined();
-      });
-    });
-
-    describe("restartRun — retry a failed run", () => {
-      it("flips failed→running, clears finished_at and context.error, bumps restart_count", async () => {
-        const runId = await makeRun();
-        // Simulate a failed run: finishRun writes status, finished_at and the
-        // context.error annotation.
-        await db.runs.finishRun(runId, "failed", { error: "boom" });
-        const failed = (await db.runs.getRun(runId))!;
-        expect(failed.status).toBe("failed");
-        expect(failed.finishedAt).toBeTruthy();
-        expect(failed.context).toEqual({ error: "boom" });
-
-        const changed = await db.runs.restartRun(runId);
-        expect(changed).toBe(1);
-
-        const restarted = (await db.runs.getRun(runId))!;
-        expect(restarted.status).toBe("running");
-        expect(restarted.finishedAt).toBeFalsy();
-        // The stale error annotation is gone so the row no longer reads "failed at".
-        expect(restarted.context).toEqual({});
-        expect(restarted.restartCount).toBe(1);
-      });
-
-      it("preserves context (taskId, branch) and scratch across the restart", async () => {
-        const runId = await makeRun({
-          context: { taskId: "acme-1-explore-abcd1234", branch: "lastlight/1-foo", owner: "acme" },
-          scratch: { socratic: { qa: [{ question: "Q1", answer: "A1" }] } },
-        });
-        await db.runs.finishRun(runId, "failed", { error: "read_context crashed" });
-
-        expect(await db.runs.restartRun(runId)).toBe(1);
-
-        const restarted = (await db.runs.getRun(runId))!;
-        expect(restarted.context).toEqual({
-          taskId: "acme-1-explore-abcd1234",
-          branch: "lastlight/1-foo",
-          owner: "acme",
-        });
-        expect(restarted.scratch).toEqual({ socratic: { qa: [{ question: "Q1", answer: "A1" }] } });
-      });
-
-      it("is a compare-and-set: a non-retryable run is not restarted (0 rows changed)", async () => {
-        // A running run — the concurrency guard: a second retry click after the
-        // first already flipped it to running must not re-dispatch.
-        const runId = await makeRun({ status: "running" });
-        expect(await db.runs.restartRun(runId)).toBe(0);
-        expect((await db.runs.getRun(runId))!.status).toBe("running");
-
-        // A succeeded run is likewise untouched.
-        const doneId = await makeRun({ status: "succeeded" });
-        expect(await db.runs.restartRun(doneId)).toBe(0);
-        expect((await db.runs.getRun(doneId))!.status).toBe("succeeded");
-      });
-
-      it("retries a queue-dropped 'cancelled' run and clears the drop reason", async () => {
-        // A run TTL-expired from the queue after a server death is `cancelled` with
-        // a `context.error` drop reason. It must be retryable (the reported bug).
-        const runId = await makeRun({ status: "queued" });
-        expect(await db.runs.expireQueued(runId, "dropped from queue after waiting too long")).toBe(1);
-        const cancelled = (await db.runs.getRun(runId))!;
-        expect(cancelled.status).toBe("cancelled");
-        expect(cancelled.context).toEqual({ error: "dropped from queue after waiting too long" });
-
-        expect(await db.runs.restartRun(runId)).toBe(1);
-        const restarted = (await db.runs.getRun(runId))!;
-        expect(restarted.status).toBe("running");
-        expect(restarted.finishedAt).toBeFalsy();
-        expect(restarted.context).toEqual({});
-        expect(restarted.restartCount).toBe(1);
-      });
-    });
-
     describe("enqueued_at — the admission clock split from started_at (#519)", () => {
       it("createRun stamps enqueued_at for a run born queued, and leaves it unset otherwise", async () => {
         const start = new Date(Date.now() - 120_000).toISOString();
@@ -1051,7 +841,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
     });
 
-    describe("requeueRunning — backpressure requeue on quota rejection", () => {
+    describe("capacity requeue (requeueForAdmit) — backpressure on quota rejection", () => {
       it("flips running→queued, stamping enqueued_at without moving the DISPLAYED duration (#519)", async () => {
         const id = "run-bp-1";
         const startMs = Date.now() - 3_600_000; // 1h ago
@@ -1061,7 +851,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
           startedAt: new Date(startMs).toISOString(),
         } as any);
 
-        const changed = await db.runs.requeueRunning(id);
+        const changed = await requeueRunning(id);
 
         expect(changed).toBe(1);
         const after = (await db.runs.getRun(id))!;
@@ -1074,19 +864,19 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect(Date.parse(after.enqueuedAt!)).toBeGreaterThan(startMs);
       });
 
-      it("requeueRunning is a no-op on a non-running run (CAS guard)", async () => {
+      it("a capacity requeue is a no-op on a non-running run (CAS guard)", async () => {
         const id = "run-bp-2";
         await db.runs.createRun({
           id, workflowName: "build", triggerId: "t2", owner: "o", repo: "r",
           issueNumber: 2, currentPhase: "phase_0", status: "queued",
           startedAt: new Date().toISOString(),
         } as any);
-        expect(await db.runs.requeueRunning(id)).toBe(0);
+        expect(await requeueRunning(id)).toBe(0);
         expect((await db.runs.getRun(id))!.status).toBe("queued");
       });
     });
 
-    describe("requeueRunning with notBefore — a run waiting for a usage reset", () => {
+    describe("capacity requeue with notBefore — a run waiting for a usage reset", () => {
       it("stores not_before on the requeue and clears it on the next admit", async () => {
         const id = "run-nb-1";
         await db.runs.createRun({
@@ -1095,7 +885,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
           startedAt: new Date().toISOString(),
         } as any);
         const at = "2026-11-04T15:00:00.000Z";
-        expect(await db.runs.requeueRunning(id, { notBefore: at })).toBe(1);
+        expect(await requeueRunning(id, { notBefore: at })).toBe(1);
         const queued = (await db.runs.getRun(id))!;
         expect(queued.status).toBe("queued");
         expect(queued.notBefore).toBe(at);
@@ -1110,31 +900,27 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
           id, workflowName: "build", triggerId: "tnb3", owner: "o", repo: "r",
           issueNumber: 3, currentPhase: "phase_0", status: "running", startedAt,
         } as any);
-        await db.runs.requeueRunning(id, { notBefore: "2026-11-04T15:00:00.000Z" });
+        await requeueRunning(id, { notBefore: "2026-11-04T15:00:00.000Z" });
         const queued = (await db.runs.getRun(id))!;
         expect(queued.startedAt).toBe(startedAt);
         expect(queued.enqueuedAt).toBeTruthy();
         expect(queued.enqueuedAt).not.toBe(startedAt);
       });
 
-      it("an approval resume does not carry a not_before, and a restart clears a stale one", async () => {
+      it("an approval resume does not carry a not_before", async () => {
         const id = "run-nb-4";
         await db.runs.createRun({
           id, workflowName: "build", triggerId: "tnb4", owner: "o", repo: "r",
           issueNumber: 4, currentPhase: "phase_0", status: "running",
           startedAt: new Date().toISOString(),
         } as any);
-        await db.runs.requeueRunning(id, { notBefore: "2099-01-01T00:00:00.000Z" });
-        expect(await db.runs.cancelRun(id)).toBe(true); // cancelled while waiting
-        expect(await db.runs.restartRun(id)).toBe(1);
-        expect((await db.runs.getRun(id))!.notBefore ?? null).toBeNull();
         const approvalId = "appr-nb-4";
         await db.runs.pauseForApproval(
           id,
           { id: approvalId, workflowRunId: id, gate: "g", summary: "s", kind: "approve", createdAt: new Date().toISOString() },
           { phase: "waiting_approval", summary: "w" },
         );
-        await db.runs.resolveGateAndResume(approvalId, "me");
+        await approve(approvalId, "me");
         const resumed = (await db.runs.getRun(id))!;
         expect(resumed.status).toBe("queued");
         expect(resumed.notBefore ?? null).toBeNull();
@@ -1147,7 +933,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
           issueNumber: 2, currentPhase: "phase_0", status: "running",
           startedAt: new Date().toISOString(),
         } as any);
-        await db.runs.requeueRunning(id);
+        await requeueRunning(id);
         expect((await db.runs.getRun(id))!.notBefore ?? null).toBeNull();
       });
     });
@@ -1383,23 +1169,6 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         const answered = await gate(run);
         await db.approvals.respond(answered, "approved", "alice");
         expect(await db.approvals.getPendingForSlackThread("C2", "1.1", "slack:T:C2:1.1")).toBeNull();
-      });
-    });
-
-    describe("getByTrigger includes queued", () => {
-      it("returns a queued run for the trigger", async () => {
-        const id = await makeRun({ status: "queued", triggerId: "acme/repo#42" });
-        const run = await db.runs.getByTrigger("acme/repo#42");
-        expect(run).not.toBeNull();
-        expect(run!.id).toBe(id);
-        expect(run!.status).toBe("queued");
-      });
-
-      it("returns running run over older queued run", async () => {
-        await makeRun({ status: "queued", triggerId: "acme/repo#43", startedAt: "2024-01-01T00:00:00.000Z" });
-        const runId = await makeRun({ status: "running", triggerId: "acme/repo#43", startedAt: "2024-01-01T00:01:00.000Z" });
-        const run = await db.runs.getByTrigger("acme/repo#43");
-        expect(run!.id).toBe(runId);
       });
     });
 
@@ -1746,23 +1515,21 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
           { id: approvalId, workflowRunId: id, gate: "g", summary: "s", kind: "approve", createdAt: new Date().toISOString() },
           { phase: "waiting_approval", summary: "w" },
         );
-        await db.runs.resolveGateAndResume(approvalId, "me");
+        await approve(approvalId, "me");
         expect((await db.runs.getRun(id))?.status).toBe("queued");
         expect(await db.runs.admitRun(id)).toBe(1);
         expect(seen).toEqual([[id, "running"]]);
       });
 
-      it("fires start once through a quota requeue and a restart", async () => {
+      it("fires start once through a quota requeue", async () => {
         const seen: string[] = [];
         db.runs.addStartObserver((run) => seen.push(run.id));
         const id = await makeRun({ status: "queued" });
         await db.runs.admitRun(id);
         const admittedAt = (await db.runs.getRun(id))?.admittedAt;
         expect(admittedAt).toBeTruthy();
-        expect(await db.runs.requeueRunning(id)).toBe(1);
+        expect(await requeueRunning(id)).toBe(1);
         expect(await db.runs.admitRun(id)).toBe(1);
-        await db.runs.finishRun(id, "failed");
-        expect(await db.runs.restartRun(id)).toBe(1);
         expect(seen).toEqual([id]);
         expect((await db.runs.getRun(id))?.admittedAt).toBe(admittedAt); // never re-stamped
       });
@@ -1784,16 +1551,6 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         db.runs.addStartObserver((run) => seen.push(run.id));
         const id = await makeRun({ status: "running" });
         expect(await db.runs.admitRun(id)).toBe(0);
-        expect(seen).toEqual([id]);
-      });
-
-      it("fires start on the restart of a run dropped from the queue before it was admitted", async () => {
-        const seen: string[] = [];
-        db.runs.addStartObserver((run) => seen.push(run.id));
-        const id = await makeRun({ status: "queued" });
-        expect(await db.runs.expireQueued(id, "dropped from queue after waiting too long")).toBe(1);
-        expect(await db.runs.restartRun(id)).toBe(1);
-        expect(await db.runs.restartRun(id)).toBe(0);
         expect(seen).toEqual([id]);
       });
 
@@ -2030,7 +1787,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect(run.notBefore).toBeUndefined();
 
         // So a later backpressure requeue starts as ordinary work.
-        await db.runs.requeueRunning(id);
+        await requeueRunning(id);
         expect((await db.runs.getRun(id))!.admitPriority).toBe(0);
       });
 
@@ -2061,7 +1818,7 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       it("resolveGateAndRequeue on a run that has not parked records the decision but leaves the run alone", async () => {
         const { runId, approvalId } = await pausedWithApproval();
         // The decision raced the run's park: the run is still `running`.
-        await db.runs.setRunning(runId);
+        await runSql(db.client, sql`UPDATE workflow_runs SET status = 'running' WHERE id = ${runId}`);
         const { run, requeued } = await db.runs.resolveGateAndRequeue(approvalId, "approved", "bob", { wake });
         expect(requeued).toBe(false);
         expect(run!.status).toBe("running");
@@ -2125,18 +1882,6 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect(run.engineVersion).toBe("openworkflow@0.12.0");
       });
 
-      it("restartRun clears the wait, the priority and any owed wake", async () => {
-        const id = await makeRun({ status: "running" });
-        await db.runs.requeueForAdmit(id, { notBefore: "2030-01-01T00:00:00.000Z" });
-        await db.runs.setWake(id, wake);
-        await db.runs.expireQueued(id, "test");
-        expect(await db.runs.restartRun(id)).toBe(1);
-        const run = (await db.runs.getRun(id))!;
-        expect(run.status).toBe("running");
-        expect(run.admitPriority).toBe(0);
-        expect(run.notBefore).toBeUndefined();
-        expect(run.wakeSignal).toBeUndefined();
-      });
     });
   });
 }

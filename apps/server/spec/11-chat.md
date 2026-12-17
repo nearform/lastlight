@@ -266,13 +266,10 @@ deliberately **not** the gate. A classification block means "the classifier can
 tag a message with this intent"; it does not mean "a human should be told to
 type this", and the two diverge in both directions:
 
-- `demo` declares a classification block and a `routes.slack.demo` entry, but
-  the Slack switch has no `demo` branch and `demo` is in `WELL_KNOWN_INTENTS`,
-  so `fallbackWorkflowForIntent` returns undefined and a demo-classified
-  message falls through to plain chat. Advertising it would name a dead route.
-- `dependabot-ci-fix` / `dependabot-pr-merge` *are* reachable from a Slack
-  message via the overlay-intent fallback, but would arrive with a repo and no
-  PR number.
+- `dependabot-ci-fix` / `dependabot-pr-merge` classify, but their `on:`
+  intent matchers name only the `pr` / `issue` surfaces, so a Slack message
+  classified that way falls through to chat (it would arrive with a repo and
+  no PR number). Advertising them would name a dead route.
 
 An entry may omit `trigger` and supply `reply` instead — a workflow that must be
 explained but never typed. `repo-health` is the case: cron-only, no

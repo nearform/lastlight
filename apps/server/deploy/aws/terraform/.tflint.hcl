@@ -1,0 +1,11 @@
+# tflint --init && tflint --recursive   (from this directory)
+plugin "terraform" {
+  enabled = true
+  preset  = "all"
+}
+
+plugin "aws" {
+  enabled = true
+  version = "0.45.0"
+  source  = "github.com/terraform-linters/tflint-ruleset-aws"
+}

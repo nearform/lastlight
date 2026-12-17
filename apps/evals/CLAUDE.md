@@ -321,7 +321,8 @@ human's own label.
   example.
 - **Add a tier:** drop a dir with `instances.json` + `tier.json`
   (`{ name, defaultWorkflow, description }`). No code change — `discovery.ts`
-  finds it. The workflow must be a built-in durable workflow (`getDurableWorkflow`).
+  finds it. The workflow must be a built-in durable workflow or one the arm's
+  overlay adds (`resolveEvalWorkflow`).
 - **Chain a pr-review case over its review rounds (issue #429):** add
   `rounds: [{ head_commit, label? }, …]` — every head the PR was reviewed at,
   oldest first, full SHAs, the LAST equal to `pr.head_commit`. The runner
@@ -371,16 +372,17 @@ human's own label.
   `upstream-broken`.
 - **Add a model:** add an entry to `models.json` `compare` (`id`, `label`,
   `envKey`); it runs only when its `envKey` is set.
-- **Eval an overlay's own prompts/skills + datasets:**
+- **Eval an overlay's own prompts/skills, workflows + datasets:**
   `lastlight-evals run --overlay <repo>` (prompts/skills/agent-context shadow
-  built-ins; datasets read from `<repo>/evals/datasets/`). Overlay workflow
-  YAML no longer runs — the YAML engine is gone; overlay TypeScript workflows
-  are #435 Phase 6.
+  built-ins; datasets read from `<repo>/evals/datasets/`). Its TypeScript
+  workflows (`<repo>/workflows/*.ts`, e.g. from `lastlight fork <workflow>`)
+  run too — see "Overlay workflows" below. Overlay workflow YAML does not run
+  (the YAML engine is gone).
 
 ## Package architecture (the extraction seams)
 
 - **The barrel — the ONLY core coupling.** `run-instance.ts` imports
-  `runDurableWorkflow` / `getDurableWorkflow` and `ExecutorConfig` from
+  `runDurableWorkflow` / `resolveEvalWorkflow` and `ExecutorConfig` from
   `lastlight/evals` (core's `src/evals-api.ts`). Never reach into
   `lastlight/dist/...` deep paths — the barrel is the stable contract. `init.ts`
   also pulls `detectGh` / `bootstrapOverlayRepo` from it, and `src/repo-config.ts`
@@ -431,13 +433,42 @@ which the definition's own `configLayer` turns into options, exactly as dispatch
 does. The approval map is forced empty. A turn observer gives back per-step rows
 (`phase`, `success`, `output`, `error`) plus the `model` each step actually ran
 on, and brackets the phase windows; a chained re-review names each round's run
-and reads its scratch off the result. A workflow with no built-in durable
-definition (an overlay-only workflow YAML) is a harness error. The YAML engine
+and reads its scratch off the result. A workflow name neither a built-in nor
+the arm's overlay defines is a harness error. The YAML engine
 (`--engine yaml`) is gone; `--engine durable` / `EVAL_ENGINE=durable` is still
 accepted for one release and anything else is refused.
 `src/engine-smoke.test.ts` is the $0 guard: one triage case end to end with
 agentic-pi's scripted model. The scorecard still stamps `meta.engine`
 (`durable`).
+
+### Overlay workflows (#435 Phase 6, slice 5)
+
+An evals workspace is an overlay directory, and the arm's overlay is where its
+workflows come from: `Arm.overlayDir` (a `config` arm's own `--overlay`; a
+`models` arm carries the primary `--overlay`, or the auto-detected
+`./instance`). `run-instance.ts` resolves the case's workflow with core's
+`resolveEvalWorkflow(name, arm.overlayDir)` and hands `overlayDir` to
+`runDurableWorkflow`, which loads `<overlay>/workflows/*.ts` through the
+server's own loader (`src/workflows/overlay/load.ts` + its module hooks, once
+per process per overlay): a same-name file replaces the built-in, a new name
+adds one, a replacement that keeps the built-in's version is refused. The
+overlay `config.yaml`'s `workflows.<name>:` blocks ride on the arm
+(`Arm.workflowOptions`, `loadOverlayWorkflowOptions`) into the config view's
+`workflows`, where core validates them against that registry (as boot does)
+and lays them over the workflow's `configLayer`. **Not applied:** the boot
+refusal of an edited file under an unchanged version, which compares against
+the hash recorded in the server's database; an eval run has no persistent
+store. Instead every result stamps `workflowStamp` (`name`, `version`,
+`origin` built-in/overlay, source `hash` — the loader's `overlaySourceHash`
+over the file and its relative imports, or over the shipped
+`workflow-sources/<name>@<version>.ts` for a built-in — and `forkedFrom`),
+set when the workflow resolves so an errored case still has it. The
+dashboard's run strip (`MetaStrip`, `lib/workflowStamps.ts`) shows one entry per
+distinct stamp and names the arms when they ran different code.
+`src/overlay-workflows.test.ts` is the $0 guard (a fork + an added workflow,
+scripted model). Under vitest, vite resolves the overlay files' bare imports
+from this package (hence the `zod` devDependency); under Node core's hooks
+resolve them against core.
 
 ## How the mock actually works (don't break these)
 
@@ -635,7 +666,8 @@ When pointing the harness at a new real workflow, check:
   rather than masking it.
 - A tier is just a directory with `instances.json` + `tier.json` (its
   `defaultWorkflow`). No `TIERS` map to edit — `discovery.ts` finds it. The
-  workflow itself must be a built-in durable workflow (`getDurableWorkflow`).
+  workflow itself must be a built-in durable workflow or one the arm's overlay
+  defines (`resolveEvalWorkflow`).
 
 ## Parallelism (three axes)
 
