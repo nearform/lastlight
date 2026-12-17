@@ -132,9 +132,12 @@ function applyMarks(text: string, marks?: AdfMark[]): string {
 /**
  * Convert markdown to an ADF document. Covers the constructs the harness emits
  * in note()/reply() text: paragraphs, ATX headings, bullet/numbered lists,
- * fenced code blocks, `>` blockquotes, and inline links/bold/italic/code. Only the asterisk
- * emphasis forms are honoured (`**bold**`, `*italic*`) so identifiers and URLs
- * with underscores are not mangled.
+ * fenced code blocks, `>` blockquotes, and inline links/bold/italic/code. Bold is
+ * `**bold**`; italic is `*italic*` or `_italic_`, the underscore form only where
+ * CommonMark would take it: an underscore touching a letter or digit (or another
+ * underscore) on its outer side doesn't open or close emphasis, so identifiers
+ * (`some_snake_case`, `__init__`) and URLs with underscores are not mangled. The
+ * harness's own notes use `_…_` (the reply gate's "Just reply to this thread").
  */
 export function markdownToAdf(markdown: string): AdfDoc {
   return { type: "doc", version: 1, content: blocksFromMarkdown(markdown) };
@@ -238,6 +241,7 @@ const INLINE_PATTERNS: Array<{ re: RegExp; kind: "code" | "link" | "strong" | "e
   { re: /\[([^\]]+)\]\(([^)]+)\)/, kind: "link" },
   { re: /\*\*([^*]+)\*\*/, kind: "strong" },
   { re: /\*([^*]+)\*/, kind: "em" },
+  { re: /(?<![\p{L}\p{N}_])_(?=\S)([^_\n]*?\S)_(?![\p{L}\p{N}_])/u, kind: "em" },
 ];
 
 function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
@@ -257,7 +261,10 @@ function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
 
   const m = best.match;
   if (best.kind === "code") {
-    nodes.push(textNode(m[1], [...marks, { type: "code" }]));
+    // ADF lets `code` combine only with `link`: Jira refuses the whole comment
+    // (400 INVALID_INPUT) for a code span inside bold or italic, so it keeps
+    // only a link it sits in.
+    nodes.push(textNode(m[1], [...marks.filter((mk) => mk.type === "link"), { type: "code" }]));
   } else if (best.kind === "link") {
     nodes.push(...parseInline(m[1], [...marks, { type: "link", attrs: { href: m[2] } }]));
   } else {

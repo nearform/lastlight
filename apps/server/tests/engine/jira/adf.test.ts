@@ -145,9 +145,60 @@ describe("markdownToAdf", () => {
     ]);
   });
 
-  it("does not treat underscores as emphasis", () => {
+  it("does not treat underscores inside a word as emphasis", () => {
     const para = markdownToAdf("call some_snake_case()").content[0];
     expect(para).toEqual({ type: "paragraph", content: [{ type: "text", text: "call some_snake_case()" }] });
+  });
+
+  it("takes _underscores_ around words as italic, as CommonMark does (the reply gate's note)", () => {
+    const para = markdownToAdf("_Just reply to this thread — no need to @mention me._ Then _done_.").content[0];
+    expect(para).toEqual({
+      type: "paragraph",
+      content: [
+        { type: "text", text: "Just reply to this thread — no need to @mention me.", marks: [{ type: "em" }] },
+        { type: "text", text: " Then " },
+        { type: "text", text: "done", marks: [{ type: "em" }] },
+        { type: "text", text: "." },
+      ],
+    });
+  });
+
+  it.each([
+    ["a dunder name", "see __init__ and __main__"],
+    ["snake_case on both sides", "a_b and c_d"],
+    ["a URL", "open https://x.io/a_b_c/d_e"],
+    ["a lone underscore", "x _ y _ z"],
+    ["an underscore opening on a space", "_ not this_"],
+  ])("leaves underscores alone in %s", (_name, text) => {
+    expect(markdownToAdf(text).content[0]).toEqual({ type: "paragraph", content: [{ type: "text", text }] });
+  });
+
+  it.each([
+    ["italic", "_Say `we're done` now._"],
+    ["bold", "**Say `we're done` now.**"],
+  ])("gives a code span inside %s the code mark alone, which is all Jira allows beside it (the reply gate's note)", (_name, md) => {
+    const para = markdownToAdf(md).content[0] as { content: Array<{ text: string; marks?: unknown[] }> };
+    expect(para.content.find((n) => n.text === "we're done")?.marks).toEqual([{ type: "code" }]);
+  });
+
+  it("keeps a link on a code span inside it", () => {
+    const para = markdownToAdf("[`x`](https://x.io)").content[0];
+    expect(para).toEqual({
+      type: "paragraph",
+      content: [{ type: "text", text: "x", marks: [{ type: "link", attrs: { href: "https://x.io" } }, { type: "code" }] }],
+    });
+  });
+
+  it("leaves underscores in a code span alone", () => {
+    const para = markdownToAdf("run `_x_` now").content[0];
+    expect(para).toEqual({
+      type: "paragraph",
+      content: [
+        { type: "text", text: "run " },
+        { type: "text", text: "_x_", marks: [{ type: "code" }] },
+        { type: "text", text: " now" },
+      ],
+    });
   });
 });
 
