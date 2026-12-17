@@ -42,7 +42,7 @@ import {
   tokenIsExpired,
   DEFAULT_URL,
 } from "./cli-config.js";
-import { table, age, colorStatus, checkmark, execMark, followSSE } from "./cli-format.js";
+import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, type ServerHealth } from "./cli-format.js";
 import { renderTimeline, renderMessage, renderRaw } from "./cli-timeline.js";
 
 // ── arg parsing ────────────────────────────────────────────────────────────
@@ -782,14 +782,16 @@ async function cmdStatus(): Promise<void> {
   const { servers } = listServers();
   const saved = servers.find((s) => s.url === t.url);
   let health: unknown = null;
-  let healthOk = false;
+  let server: ServerHealth = { kind: "unreachable" };
   try {
     const res = await fetch(`${t.url}/health`);
-    healthOk = res.ok;
-    health = res.ok ? await res.json() : null;
+    // The body on a 503 too: a degraded server answers with why.
+    health = await res.json().catch(() => null);
+    server = serverHealth(res, health);
   } catch {
-    healthOk = false;
+    server = serverHealth(null, null);
   }
+  const healthOk = server.kind === "healthy";
   let authMethods: unknown = null;
   try {
     const res = await fetch(`${t.url}/admin/api/auth-required`);
@@ -806,11 +808,11 @@ async function cmdStatus(): Promise<void> {
   }
 
   if (JSON_OUT) {
-    out("", { url: t.url, tokenPresent: Boolean(t.token), tokenValid, healthOk, health, authMethods, savedAt: saved?.savedAt, servers: servers.length });
+    out("", { url: t.url, tokenPresent: Boolean(t.token), tokenValid, healthOk, serverState: server.kind, health, authMethods, savedAt: saved?.savedAt, servers: servers.length });
     return;
   }
   console.log(`${chalk.bold("Instance")}   ${t.url}`);
-  console.log(`${chalk.bold("Server")}     ${healthOk ? chalk.green("healthy") : chalk.red("unreachable")}`);
+  console.log(`${chalk.bold("Server")}     ${renderServerHealth(server)}`);
   console.log(`${chalk.bold("Token")}      ${
     !t.token ? chalk.yellow("none — run: lastlight login")
     : tokenValid === false ? chalk.red("expired/invalid — run: lastlight login")
