@@ -23,7 +23,6 @@ interface ClaudeUsage {
 
 const ZERO_USAGE: ClaudeUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
-const LIMIT_RE = /\b(usage limit|limit reached|hit your (?:\w+ )?limit|limit (?:will )?resets?)\b/i;
 const AUTH_RE = /authentication_error|invalid api key|oauth token (?:has )?(?:expired|revoked)|please run \/login|not logged in/i;
 
 function isObject(v: unknown): v is Json {
@@ -160,13 +159,17 @@ export class ClaudeTranscriptTranslator {
     };
   }
 
-  /** `usageLimitFlag`: Claude Code set `apiError: "usage_limit_reached"`, which beats matching the wording. */
+  /**
+   * `usageLimitFlag`: Claude Code set `apiError: "usage_limit_reached"`. Only
+   * that flag means a usage limit: the wording alone also turns up in ordinary
+   * text, and a limit requeues the run. The text is read only for the reset time.
+   */
   private apiError(text: string, usageLimitFlag = false): SandboxEvent[] {
     if (AUTH_RE.test(text)) {
       this.auth = true;
       return [{ type: "fatal_error", error: { name: "auth_failed", message: "Claude Code sign-in failed or expired" } }];
     }
-    if (usageLimitFlag || LIMIT_RE.test(text)) {
+    if (usageLimitFlag) {
       this.limit = { resetsAt: parseLimitReset(text, this.now()) };
       return [{ type: "fatal_error", error: { name: "usage_limit", message: text.slice(0, 200) } }];
     }

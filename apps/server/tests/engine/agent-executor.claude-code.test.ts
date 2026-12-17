@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { durableGitAccess } from "#src/workflows/durable/git-access.js";
 
 vi.mock("#src/logging/logger.js", () => {
   const noopLogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => noopLogger };
@@ -25,7 +26,7 @@ vi.mock("#src/engine/claude-code/publish-notes.js", async (importActual) => {
   return { ...actual, publishClaudeNotes: (...a: unknown[]) => publishSpy(...a) };
 });
 
-const { executeAgent, executeCommand } = await import("#src/engine/agent-executor.js");
+const { executeAgent, executeCommand, withAgentSession } = await import("#src/engine/agent-executor.js");
 const { FakeSandbox } = await import("#src/sandbox/sandbox.js");
 
 const SESSION = "6f1c2a9e-0000-4000-8000-000000000001";
@@ -45,9 +46,13 @@ async function run(
     prompt?: string;
     phase?: string;
     buildAssets?: "repo" | "server";
-    access?: boolean;
+    /** `"durable"`: the access a durable step is minted with (`durableGitAccess`). */
+    access?: boolean | "durable";
     stateDir?: string;
     runId?: string;
+    runBranch?: string;
+    prePopulateBranch?: string;
+    headFetchRef?: string;
     agentContext?: string;
     notesDir?: string;
   } = {},
@@ -76,13 +81,23 @@ async function run(
     {
       sandboxFactory: fake.asFactory(),
       taskId: "run-42-architect",
-      ...(opts.access
+      ...(opts.access === "durable"
+        ? {
+            githubAccess: durableGitAccess({
+              policy: { gitAccess: "repo-write", workspace: "per-target-recreate" },
+              runId: opts.runId ?? "run-42",
+              vars: { owner: "acme", repo: "widget", branch: "lastlight/7-x", prePopulateBranch: "lastlight/7-x" },
+            }),
+          }
+        : opts.access
         ? {
             githubAccess: {
               owner: "acme",
               repo: "widget",
               profile: "repo-write",
-              prePopulateBranch: "lastlight/7-x",
+              prePopulateBranch: opts.prePopulateBranch ?? "lastlight/7-x",
+              runBranch: opts.runBranch ?? "lastlight/7-x",
+              ...(opts.headFetchRef ? { headFetchRef: opts.headFetchRef } : {}),
               ...(opts.runId ? { runId: opts.runId } : {}),
             } as never,
           }
@@ -104,6 +119,17 @@ function emitsBasicSession() {
       sessionId: SESSION,
       message: { role: "assistant", content: [{ type: "text", text: "Plan written." }], usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } } },
     });
+    return { kind: "done", sessionId: SESSION };
+  });
+}
+
+/** A session that writes one note into the run's notes dir, as a phase handing work to the next does. */
+function emitsSessionWithNote() {
+  sessionSpy.mockImplementation(async (_port, o) => {
+    mkdirSync(join(o.cwd, ".lastlight", "issue-7"), { recursive: true });
+    writeFileSync(join(o.cwd, ".lastlight", "issue-7", "plan.md"), "# Plan\n");
+    o.onEvent({ type: "session", id: SESSION, timestamp: "2026-11-04T10:00:00Z" });
+    o.onEvent({ type: "message_end", sessionId: SESSION, message: { role: "assistant", content: [{ type: "text", text: "Done." }] } });
     return { kind: "done", sessionId: SESSION };
   });
 }
@@ -381,10 +407,12 @@ describe("executeAgent on a claude-code model", () => {
     expect(next.fake.receivedCommand).toContain(oid);
     expect(next.fake.receivedCommand).toContain("reset --mixed");
     expect(next.fake.receivedCommand).toContain("merge-base --is-ancestor");
+    // a branch that moved on past the notes commit is fast-forwarded to its fetched tip
+    expect(next.fake.receivedCommand).toContain("merge --ff-only --quiet FETCH_HEAD");
     expect(next.fake.receivedCommandOpts?.sandboxEnv?.GIT_CONFIG_COUNT).toBe("2");
     // a hook or fsmonitor the earlier sandbox planted never runs with the credential
     const gits = next.fake.receivedCommand!.match(/\bgit\b[^;&|]*/g)!;
-    expect(gits.length).toBe(4);
+    expect(gits.length).toBe(7);
     for (const g of gits) {
       expect(g).toContain("-c core.hooksPath=/dev/null");
       expect(g).toContain("-c core.fsmonitor=false");
@@ -459,6 +487,58 @@ describe("executeAgent on a claude-code model", () => {
     expect(result).toMatchObject({ success: false, stopReason: "error_publish" });
     expect(result.error).toContain("plan.md (symlink)");
     expect(publishSpy).not.toHaveBeenCalled();
+  });
+
+  it("publishes on a durable run, whose access carries the run's branch", async () => {
+    emitsBasicSession();
+    const { result } = await run({ access: "durable", buildAssets: "repo" });
+    expect(result.success).toBe(true);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(publishSpy.mock.calls[0]![0]).toMatchObject({ owner: "acme", repo: "widget", branch: "lastlight/7-x" });
+  });
+
+  // A branch the run may not publish to: another run's, a fork PR's head (even
+  // one the fork named lastlight/), and a PR head the run did not make.
+  const refusedTargets = [
+    ["a branch that is not the run's own", { runBranch: "lastlight/8-other" }],
+    ["a fork PR's head the fork named lastlight/", { headFetchRef: "refs/pull/9/head" }],
+    ["a PR head the run did not make, though it is the stored branch", { prePopulateBranch: "feature/contributor", runBranch: "feature/contributor" }],
+  ] as const;
+
+  it.each(refusedTargets)("fails the phase when it wrote notes for %s, publishing nothing", async (_name, target) => {
+    emitsSessionWithNote();
+    const { result } = await run({ access: true, buildAssets: "repo", ...target });
+    expect(result).toMatchObject({ success: false, stopReason: "error_publish" });
+    expect(result.error).toContain("not a branch this run made");
+    expect(publishSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(refusedTargets)("carries on when it wrote no notes for %s", async (_name, target) => {
+    emitsBasicSession();
+    const { result } = await run({ access: true, buildAssets: "repo", ...target });
+    expect(result.success).toBe(true);
+    expect(publishSpy).not.toHaveBeenCalled();
+  });
+
+  it("refuses a claude-code turn inside a shared fan-out session, starting no Claude session", async () => {
+    const { stateDir, sessionsDir } = dirs();
+    const fake = new FakeSandbox({
+      claudeCodePort: fakePort,
+      returnRunResult: { success: true, output: "done", turns: 1, durationMs: 1, stopReason: "end_turn" } as never,
+    });
+    const config = {
+      sandbox: "docker" as const,
+      stateDir,
+      sessionsDir,
+      model: "claude-code/claude-opus-5-5",
+      telemetry: { workflowName: "build", phaseName: "survey" },
+    };
+    const result = await withAgentSession(config as never, { sandboxFactory: fake.asFactory(), taskId: "run-42-survey" }, (s) =>
+      s.runAgent("Survey this unit.", config as never),
+    );
+    expect(result).toMatchObject({ success: false, stopReason: "error_fatal" });
+    expect(result.error).toContain("not supported inside a fan-out phase");
+    expect(sessionSpy).not.toHaveBeenCalled();
   });
 
   it("fails the phase when the publish fails", async () => {

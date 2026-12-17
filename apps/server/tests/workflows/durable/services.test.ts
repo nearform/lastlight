@@ -52,7 +52,14 @@ describe("script snapshots", () => {
 });
 
 describe("durableGitAccess", () => {
-  const vars = { owner: "acme", repo: "widgets", prePopulateBranch: "lastlight/7-x", headFetchRef: "", baseBranch: "main" };
+  const vars = {
+    owner: "acme",
+    repo: "widgets",
+    branch: "lastlight/7-x",
+    prePopulateBranch: "lastlight/7-x",
+    headFetchRef: "",
+    baseBranch: "main",
+  };
 
   it("derives the access from the definition's policy and the run's vars", () => {
     expect(
@@ -62,6 +69,7 @@ describe("durableGitAccess", () => {
       repo: "widgets",
       profile: "repo-write",
       prePopulateBranch: "lastlight/7-x",
+      runBranch: "lastlight/7-x",
       baseBranch: "main",
       headFetchRef: undefined,
       runId: "wr-1",

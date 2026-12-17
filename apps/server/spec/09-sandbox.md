@@ -726,9 +726,12 @@ operator's model reference selects it; no default and no workflow does.
   token-scrubbed transcript is kept at
   `$STATE_DIR/claude-code/<runId>/<phase>.jsonl` (`0600`).
 - **Exits:** not ready, stalled, timeout, terminal exited, sign-in failed, and
-  usage limit, each a distinct `stopReason`. A `usage_limit` result carries
-  `retryAfter`, and the run is requeued with `not_before`
-  ([State](10-state.md)). The next attempt resumes the session once, with
+  usage limit, each a distinct `stopReason`. Only Claude Code's
+  `apiError: "usage_limit_reached"` flag is a usage limit; wording alone is
+  not. A `usage_limit` result carries `retryAfter`, and the run is requeued
+  with `not_before` ([State](10-state.md)); the durable engine parks one agent
+  step at most `MAX_USAGE_LIMIT_RESUMES` (10) times, then returns the limit as
+  the step's result. The next attempt resumes the session once, with
   `continue`.
 - **Refusals:** a non-docker backend, a missing token, or a rendered prompt
   that names a `github_*` tool outside its quoted, untrusted blocks fails the

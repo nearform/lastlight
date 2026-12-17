@@ -191,6 +191,12 @@ buildAssets:
 # claude-code/<model>` in your overlay to run that role's phases in the real,
 # interactive Claude Code CLI (docker sandbox only), signed in with your own
 # subscription token from `claude setup-token`. See docs/claude-code-runtime.md.
+#
+# ⚠ LOCAL ONLY: for a single operator on their own machine and their own repos.
+# Not for shared or multi-user deployments. Don't point it at repos where
+# people you don't trust can open issues or PRs: their text drives a session,
+# permissions bypassed, that holds your subscription token. Boot logs a
+# warning whenever a role uses claude-code/.
 # claudeCode:
 #   tokenEnv: CLAUDE_CODE_OAUTH_TOKEN   # env var holding the token
 #   readyTimeoutSeconds: 60             # session must reach its prompt by then
