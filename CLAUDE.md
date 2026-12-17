@@ -139,6 +139,10 @@ Node is pinned to 22 (`.nvmrc`, `engines.node >= 22.23.4` at the root, set by as
 - [`apps/www/CLAUDE.md`](apps/www/CLAUDE.md) and the two dashboard guides
   ([server](apps/server/dashboard/CLAUDE.md), [evals](apps/evals/dashboard/CLAUDE.md)).
 - [`docs/RELEASING.md`](docs/RELEASING.md) — the automated publish + deploy runbook.
+- [`apps/server/deploy/aws/CLAUDE.md`](apps/server/deploy/aws/CLAUDE.md) — the AWS
+  reference deployment (Terraform: EC2 behind an ALB, push-to-deploy over OIDC +
+  SSM): its invariants and how to configure it safely. The human guide is the
+  [`README.md`](apps/server/deploy/aws/README.md) beside it.
 - [`docs/plans/monorepo-migration/`](docs/plans/monorepo-migration/) — the
   migration plan.
 - `AGENTS.md` files across the repo are thin pointers to the co-located

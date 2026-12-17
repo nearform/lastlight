@@ -1,0 +1,95 @@
+name: AWS Terraform
+
+# Static checks for the AWS reference deployment (apps/server/deploy/aws): format, validate the
+# examples, terraform test against mocked providers, tflint, and shellcheck on the overlay scripts
+# and the rendered user data. Nothing touches AWS: no credentials, no plan against an account.
+# A leaf workflow, path-filtered, so it costs nothing on PRs that don't touch the directory.
+on:
+  pull_request:
+    paths:
+      - apps/server/deploy/aws/**
+      - .github/workflows/aws-terraform.yml
+  push:
+    branches: [main]
+    paths:
+      - apps/server/deploy/aws/**
+      - .github/workflows/aws-terraform.yml
+
+concurrency:
+  group: aws-terraform-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The module's declared minimum (required_version >= 1.11) still parses and validates it.
+  minimum-version:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/server/deploy/aws/terraform
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.11.4"
+          terraform_wrapper: false
+
+      - name: Validate the examples
+        run: |
+          for dir in examples/*/; do
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+          done
+
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/server/deploy/aws/terraform
+    steps:
+      - uses: actions/checkout@v7
+
+      # terraform test needs a recent Terraform: 1.11 refuses to tear down the mocked data volume
+      # (it honours prevent_destroy even under a mock).
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.16.6"
+          terraform_wrapper: false
+
+      - name: Format
+        run: terraform fmt -check -recursive -diff
+
+      - name: Test the module (mocked providers)
+        working-directory: apps/server/deploy/aws/terraform/modules/lastlight-ec2
+        run: |
+          terraform init -backend=false -input=false
+          terraform test
+
+      - name: Validate the examples
+        run: |
+          for dir in examples/*/; do
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+          done
+
+      - uses: terraform-linters/setup-tflint@v4
+
+      - name: tflint
+        run: |
+          tflint --init --config "$PWD/.tflint.hcl"
+          tflint --recursive --config "$PWD/.tflint.hcl"
+        env:
+          # The aws ruleset is downloaded from GitHub releases.
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: shellcheck
+        run: |
+          shellcheck ../overlay/ci-deploy.sh ../overlay/ssh-proxy.sh
+          # The user data is a template: render it, then check the script.
+          echo 'templatefile("../../modules/lastlight-ec2/user-data.sh.tftpl", { data_volume_serial = "vol0123456789abcdef0", swap_gb = 8, service_user = "lastlight" })' \
+            | terraform -chdir=examples/basic console -var zone_name=example.com -var overlay_repo_owner=o -var overlay_repo_name=r \
+            | sed '1d;$d' > "$RUNNER_TEMP/user-data.sh"
+          shellcheck "$RUNNER_TEMP/user-data.sh"

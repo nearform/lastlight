@@ -269,6 +269,13 @@ it builds, so it survives the agent container recreating itself. For the full
 release→deploy flow see [`docs/RELEASING.md`](../../docs/RELEASING.md) and
 `apps/server/CLAUDE.md` → Deployment.
 
+The AWS reference deployment
+([`apps/server/deploy/aws/`](../../apps/server/deploy/aws/CLAUDE.md)) ships an
+overlay template, `overlay/ci-deploy.sh`, that drives this command over SSM:
+`server update --yes` (full) and `server update --no-core --no-build --yes` +
+`server restart agent` (fast). Renaming or changing those flags breaks every
+deployment built from it, so update the template with them.
+
 ## Jira webhook (`jira-cli.ts`, #501)
 
 ```bash

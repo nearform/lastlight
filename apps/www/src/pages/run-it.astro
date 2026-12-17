@@ -15,6 +15,9 @@ const description = "Stand up your own software factory — fork Last Light, con
 		<p class="subtitle" style="font-size: 0.95rem; margin-top: 1rem;">
 			For the authoritative step-by-step — including every optional env var, Slack OAuth login, approval gates, and the dashboard password — read <a href="/docs/production">Production deploy</a> in the docs.
 		</p>
+		<p class="subtitle" style="font-size: 0.95rem; margin-top: 0.5rem;">
+			On AWS? A <a href="https://github.com/nearform/lastlight/tree/main/apps/server/deploy/aws" target="_blank" rel="noopener">Terraform module</a> builds the host for you: a private EC2 instance behind its own load balancer, with backups, alarms and push-to-deploy. See <a href="#aws">Step 6</a>.
+		</p>
 	</section>
 
 	<section class="security-advisory">
@@ -166,6 +169,12 @@ services:
 		<p class="section-desc">A complete, <code>kubectl apply -k</code>-able example lives in <a href="https://github.com/nearform/lastlight/tree/main/apps/server/deploy/k8s" target="_blank" rel="noopener">apps/server/deploy/k8s/</a> — a restricted-PodSecurity sandbox namespace, RBAC scoped to exactly the verbs the harness calls, a pod-count <code>ResourceQuota</code> (the cluster, not an app-level counter, is the concurrency authority), the harness Deployment + data PVC + Service, and a ConfigMap wiring <code>sandbox.backend: kubernetes</code>. Each PR gets a reused per-PR workspace PVC, and egress is enforced with a <code>CiliumNetworkPolicy</code> pair where Cilium is available (it degrades gracefully — no enforcement, not a failure — otherwise). Follow its README for the edits it needs (image tag, Secret, StorageClass, ingress, managed repos).</p>
 		<p class="section-note">Want gondolin's QEMU micro-VM sandboxing instead? That's the <a href="https://github.com/nearform/lastlight/blob/main/apps/server/deploy/native/README.md" target="_blank" rel="noopener">native systemd deploy</a> (Step 3 above) and its <code>lastlight-agent-qemu</code> image — a different, VM-host-only path, not this manifest set.</p>
 		<p class="section-note">Create the K8s Secret from your local files: <code>kubectl create secret generic lastlight-secrets --namespace lastlight --from-file=.env=instance/secrets/.env --from-file=app.pem=instance/secrets/app.pem</code></p>
+		</div>
+
+		<div class="step-block" id="aws">
+			<h3><span class="step-label">Step 6</span> Running on AWS <span class="step-label">optional</span></h3>
+		<p class="section-desc">A Terraform module in <a href="https://github.com/nearform/lastlight/tree/main/apps/server/deploy/aws" target="_blank" rel="noopener">apps/server/deploy/aws/</a> runs the Docker Compose stack on one EC2 instance in a private subnet, behind its own Application Load Balancer with an ACM certificate. The instance has no public IP and no SSH port; you reach it through SSM Session Manager. Its data lives on a separate encrypted volume that survives replacing the instance, and AWS Backup snapshots it daily. CloudWatch alarms recover or reboot the instance on a failed status check. CloudFront in front is optional.</p>
+		<p class="section-desc">Pushes to your overlay repository deploy themselves: its GitHub Actions workflow assumes a role through GitHub OIDC, with no stored AWS keys, and that role may run one SSM command on that one instance. The module creates a VPC or uses yours. Its README lists every variable, a cost estimate and the setup steps, from the first <code>terraform apply</code> to <code>lastlight server setup</code> on the host.</p>
 		</div>
 	</section>
 

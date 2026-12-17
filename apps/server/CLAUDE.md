@@ -693,7 +693,12 @@ drizzle/                Generated migrations, per dialect (sqlite/, pg/) plus
                         via the package.json `files` field — `pnpm deploy`
                         reads it, so removing "drizzle" from `files` is a
                         boot-time crash in the image as well as on npm.
-deploy/                 Docker entrypoints, Caddyfile, systemd helpers.
+deploy/                 Docker entrypoints, Caddyfile, systemd helpers, and the
+                        reference deployments: k8s/ (kubernetes sandbox
+                        backend) and aws/ (Terraform: one EC2 instance behind
+                        an ALB, OIDC + SSM push-to-deploy, overlay templates;
+                        agent guide deploy/aws/CLAUDE.md, human guide
+                        deploy/aws/README.md).
 dashboard/              React+Vite admin SPA, served from /admin at runtime.
 ```
 
