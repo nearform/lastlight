@@ -294,7 +294,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   }
 
   // Clean up any sandbox containers left over from a previous run
-  if (!testing.skipOrphanedSandboxCleanup) cleanupOrphanedSandboxes();
+  if (!testing.skipOrphanedSandboxCleanup) cleanupOrphanedSandboxes(config.sandbox);
 
   // Ensure state directory structure exists (mountable as Docker volume)
   for (const sub of ["sessions", "logs", "sandboxes"]) {
