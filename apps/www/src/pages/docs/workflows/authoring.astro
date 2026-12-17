@@ -175,6 +175,151 @@ export const definition = defineWorkflow(&#123;
 		<code>disabled.workflows</code> apply by name, as for a built-in.
 	</p>
 
+	<h2 id="code-or-sandbox">Code or sandbox?</h2>
+
+	<p>
+		Most deterministic work in a workflow can go in one of two places: a
+		<code>ctx.step</code> in TypeScript, or a <code>ctx.bash</code> script in the
+		sandbox. The rule:
+	</p>
+
+	<ul>
+		<li><strong>Logic over data the run already has goes in <code>ctx.step</code>.</strong> Parsing, deciding, scoring, shaping the inputs for the next step. A step is recorded and replayed rather than re-run, <code>lastlight-workflows check</code> typechecks it, <code>workflowTest</code> can test it, and it needs no sandbox. Start here.</li>
+		<li><strong>Anything that reads or runs the repository checkout stays in the sandbox</strong>, as <code>ctx.bash</code> with a script file: searching the code, running tools, running tests. A <code>ctx.step</code> runs inside the server process. The checkout is untrusted (a symlink can point out of the workspace, and git config or attributes change what git does), the server has none of the sandbox's resource limits, and the kubernetes backend has no checkout on the server at all.</li>
+	</ul>
+
+	<p>
+		An issue workflow that does both: <code>signals</code> pulls the search terms
+		out of the issue text in TypeScript, <code>hotspots</code> greps the checkout
+		for them in the sandbox, and the agent step gets the result.
+	</p>
+
+	<pre><code>// workflows/issue-hotspots.ts
+import &#123; defineWorkflow &#125; from "lastlight-workflow-engine/durable";
+import &#123; z &#125; from "zod";
+
+export const definition = defineWorkflow(&#123;
+  name: "issue-hotspots",
+  version: "1",
+  description: "Triage a new issue with the files it most likely concerns.",
+  options: z.object(&#123;&#125;),
+  // prepopulateSynthBranch: the sandbox starts with a checkout of the default branch.
+  policy: &#123; gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true &#125;,
+  on: [&#123; event: "issue.opened" &#125;],
+  assets: &#123; prompts: [], skills: ["issue-triage"] &#125;,
+  async run(ctx) &#123;
+    // Code: the issue text is already in the run's vars.
+    const terms = await ctx.step("signals", async () => &#123;
+      const text = `$&#123;String(ctx.input.vars.issueTitle ?? "")&#125;\n$&#123;String(ctx.input.vars.issueBody ?? "")&#125;`;
+      const quoted = text.match(/`[^`\n]+`/g) ?? [];
+      return [...new Set(quoted.map((t) =&gt; t.slice(1, -1)))].slice(0, 10);
+    &#125;);
+    // Sandbox: searching the checkout. Multi-line data goes in files:, never env.
+    const hotspots = await ctx.bash("hotspots", &#123;
+      script: "issue-hotspots/hotspots.sh",
+      env: &#123; MAX_FILES: 20 &#125;,
+      files: &#123; TERMS: terms.join("\n") &#125;,
+    &#125;);
+    const triage = await ctx.agent("triage", &#123;
+      skills: ["issue-triage"],
+      context: ["owner", "repo", "issueNumber", "issueLabels", "contextSnapshot", "hotspots"],
+      vars: &#123; hotspots: hotspots.output &#125;,
+      access: "issues-write",
+    &#125;);
+    return &#123; success: triage.success, summary: triage.success ? "triaged" : triage.error ?? "triage failed" &#125;;
+  &#125;,
+&#125;);</code></pre>
+
+	<p>
+		There is no GitHub client inside <code>ctx.step</code>, and sandbox scripts
+		are shell only. Read GitHub through an agent step, or from a script with the
+		run's <code>GITHUB_TOKEN</code>.
+	</p>
+
+	<h2 id="scripts">Script steps</h2>
+
+	<p>
+		<code>ctx.bash(name, &#123; script, env, files &#125;)</code> runs a shell script
+		file in the sandbox. Scripts live in the overlay's
+		<code>workflows/scripts/</code> and are named by their path under it, so
+		<code>script: "issue-hotspots/hotspots.sh"</code> is
+		<code>instance/workflows/scripts/issue-hotspots/hotspots.sh</code>. They
+		resolve like prompts (the overlay's copy wins over a built-in of the same
+		name; a repository's <code>.lastlight/</code> never supplies one) and are
+		snapshotted with the run. A script is never rendered, so
+		<code>&#123;&#123;…&#125;&#125;</code> in it stays literal: everything it needs comes
+		in as an environment variable or an input file. It runs with
+		<code>sh</code> from the step's working directory, the checkout when the run
+		has one. Exit 0 is success and stdout is the step's <code>output</code>.
+	</p>
+
+	<pre><code>#!/bin/sh
+# workflows/scripts/issue-hotspots/hotspots.sh
+# Inputs: $TERMS, a file of search terms, one per line (unset when there are none);
+#         $MAX_FILES, how many files to print.
+# Output: the files that mention the most terms, most first.
+[ -n "$&#123;TERMS:-&#125;" ] || exit 0
+while IFS= read -r term || [ -n "$term" ]; do
+  [ -n "$term" ] &amp;&amp; git grep -l -F -e "$term" -- . 2&gt;/dev/null
+done &lt; "$TERMS" | sort | uniq -c | sort -rn | head -n "$&#123;MAX_FILES:-20&#125;"</code></pre>
+
+	<ul>
+		<li><strong><code>env</code> is for single-line parameters.</strong> Names are UPPER_SNAKE. A value containing a newline, carriage return or NUL fails the step before it runs, on every backend and in <code>workflowTest</code>, with an error naming the key. The docker sandbox passes env on the <code>docker exec</code> command line and cannot carry one.</li>
+		<li><strong><code>files</code> is for anything multi-line</strong>: a list, a JSON document, an issue body. Each entry is written to a file beside the script, and its env var holds that file's path, not the content. An empty or <code>undefined</code> value writes no file and sets no variable. The content is written as given, so the last line may have no trailing newline: read it with <code>while IFS= read -r line || [ -n "$line" ]</code>. The kubernetes backend cannot stage input files and fails the step.</li>
+	</ul>
+
+	<p>
+		To work on the repository, the run needs a checkout. A pull request workflow
+		gets the PR head with <code>prepopulatePrHeadRef: true</code>. An issue
+		workflow gets one with <code>prepopulateSynthBranch: true</code>: the sandbox
+		clones the default branch and creates the run's branch
+		(<code>lastlight/&lt;issue&gt;-&lt;title-slug&gt;</code>) from it locally, so a
+		script can search the code. If a branch of that name was already pushed, it is
+		cloned instead. Without either policy there is no checkout.
+	</p>
+
+	<h2 id="vars">Run vars</h2>
+
+	<p>
+		Every run gets a set of vars, fixed when it is dispatched. Code reads them as
+		<code>ctx.input.vars</code> (also <code>ctx.vars</code>); a prompt template
+		reads them as <code>&#123;&#123;name&#125;&#125;</code>. The ones a workflow usually
+		wants:
+	</p>
+
+	<table class="docs-table">
+		<thead>
+			<tr><th>Var</th><th>Value</th></tr>
+		</thead>
+		<tbody>
+			<tr><td><code>owner</code>, <code>repo</code></td><td>The repository, <code>repo</code> without the owner.</td></tr>
+			<tr><td><code>issueNumber</code></td><td>The issue or pull request number; 0 when there is none.</td></tr>
+			<tr><td><code>issueTitle</code>, <code>issueBody</code>, <code>issueLabels</code></td><td>The issue's title, body and label names. A dispatch that carries only the number (<code>lastlight run</code>, the dashboard, a cron, Slack) reads them from GitHub, so they are the same however the run started. <code>issueBody</code> is empty when the policy sets <code>enrichIssueThread</code>; the body and comments are in <code>combinedContext</code> instead.</td></tr>
+			<tr><td><code>commentBody</code>, <code>sender</code></td><td>The comment or message that triggered the run, and who sent it.</td></tr>
+			<tr><td><code>contextSnapshot</code></td><td>The repository, issue title, triggering comment, sender, branch and issue body as one block, with every piece of user text wrapped in untrusted-content markers. Give this to an agent rather than the raw <code>issueBody</code>.</td></tr>
+			<tr><td><code>branch</code>, <code>baseBranch</code></td><td>The branch the run works on (the PR head, or <code>lastlight/&lt;issue&gt;-&lt;title-slug&gt;</code>) and the branch it diffs against.</td></tr>
+			<tr><td><code>issueDir</code>, <code>taskId</code></td><td>Where the run's handoff documents live, and its workspace key.</td></tr>
+			<tr><td><code>gate</code>, <code>timeouts</code>, <code>dependencies</code>, <code>bootstrapLabel</code>, <code>botMention</code></td><td>The effective budgets and settings the run is under.</td></tr>
+			<tr><td>PR facts (<code>prNumber</code>, <code>headSha</code>, <code>checksState</code>, <code>prLabels</code>, …)</td><td>On a pull request run, the PR as it was when the run was let through.</td></tr>
+		</tbody>
+	</table>
+
+	<p>
+		The full list is in the spec: <a href="/spec/07-phases-and-prompts#variable-context">Variable context</a>.
+		The rest of the dispatch context (<code>title</code>, <code>body</code>,
+		<code>labels</code>, …) is in the vars too.
+	</p>
+
+	<p>
+		What an agent step sees depends on its kind. A step with a
+		<code>prompt</code> renders the template over all the vars plus its own
+		<code>vars</code>. A skill-only step (<code>skills</code> and no
+		<code>prompt</code>) lists only the keys named in its <code>context: [...]</code>,
+		looked up in the run vars and its own <code>vars</code>, and leaves out any
+		that are empty. A step var the agent should see must be named in
+		<code>context</code> too, as <code>hotspots</code> is above.
+	</p>
+
 	<h2 id="triggers">Triggers: <code>on:</code></h2>
 
 	<p>

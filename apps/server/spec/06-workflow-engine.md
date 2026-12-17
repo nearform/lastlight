@@ -309,7 +309,11 @@ family's `push-gate.sh`, pr-review's pipeline scripts and gates), each
 headed by its inputs and output contract. The orchestrator stages it and
 runs `sh <path>` from the step's cwd; on `kubernetes` the text is the
 `sh -c` body and input files are refused. The mirrored transcript shows the
-script path and env **names**, never values.
+script path and env **names**, never values. Env names are UPPER_SNAKE and
+env values single-line: docker passes them as `docker exec -e` argv and
+refuses a newline, so the kernel throws `ScriptEnvError` for a value with
+`\n`, `\r` or NUL (or a bad name) before the step runs, on every backend and
+in `workflowTest`, naming the key. Multi-line data goes in `files:`.
 
 Exit 0 is `success: true`. stdout is the result's `output`. The command runs
 in the same workspace as the run's agent turns, with the run's minted

@@ -1,7 +1,7 @@
 ---
 name: lastlight-overlay
 description: Create or customize a Last Light deployment OVERLAY (the private instance/ repo) — scaffold it, fork a built-in workflow (its TypeScript) or write a new one, fork prompts, skills, or the agent persona (agent-context), and tune config, so a deployment can override them. Use when the user wants to "create a Last Light overlay / instance repo", "customize / fork a workflow", "add / write a new workflow", "change what a workflow reacts to (its triggers)", "override a prompt or skill", "change the agent's persona/soul/rules", or tune a deployment's config without forking the whole codebase. For first-time server install use lastlight-server.
-version: 1.5.0
+version: 1.6.0
 tags: [lastlight, overlay, instance, fork, workflows, customization]
 ---
 
@@ -117,7 +117,10 @@ To add a step to a built-in, change its triggers (`on:`), or write a workflow
 of your own, read **`references/authoring.md`**. It covers the file rules
 (one workflow per top-level `workflows/<name>.ts`, helpers in a subdirectory,
 imports from what Last Light has installed), a complete added workflow with
-its `workflows.<name>:` options, the `on:` matchers and guards, the check, the
+its `workflows.<name>:` options, when logic belongs in `ctx.step` versus a
+sandbox script, script steps (`workflows/scripts/`, single-line `env`,
+multi-line data via `files:`), the run vars a workflow can read, the `on:`
+matchers and guards, the check, the
 deploy, what happens to runs in flight, PR-lock queueing, and measuring a fork
 with evals. Write the file, run the check, then deploy (step 4).
 

@@ -103,6 +103,115 @@ Boot checks the block against the `options` schema: an unknown workflow, an
 undeclared key or a bad value stops the boot naming the key. The block works for
 built-ins and forks too; a repo's `.lastlight/` cannot set it.
 
+## Code or sandbox?
+
+- **Logic over data the run already has goes in `ctx.step` (the default).**
+  Parsing, deciding, scoring, shaping inputs for the next step. It is recorded
+  and replayed (not re-run), typechecked by `lastlight-workflows check`,
+  testable in `workflowTest`, and needs no sandbox.
+- **Anything that reads or runs the repo checkout stays in the sandbox**, as
+  `ctx.bash` with a script file: code search, tools, tests. `ctx.step` runs in
+  the server process: the checkout is untrusted (symlinks can point out of the
+  workspace; git config/attributes change what git does), the server has no
+  sandbox resource limits, and the kubernetes backend has no host-side
+  checkout at all.
+- There is no GitHub client for `ctx.step` and no TypeScript sandbox script.
+  Read GitHub from an agent step, or from a script with `$GITHUB_TOKEN`.
+
+An issue workflow doing both (`signals` reads the issue text in TS,
+`hotspots` greps the checkout):
+
+```ts
+// instance/workflows/issue-hotspots.ts
+export const definition = defineWorkflow({
+  name: "issue-hotspots",
+  version: "1",
+  description: "Triage a new issue with the files it most likely concerns.",
+  options: z.object({}),
+  // prepopulateSynthBranch: the sandbox starts with a checkout of the default branch.
+  policy: { gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true },
+  on: [{ event: "issue.opened" }],
+  assets: { prompts: [], skills: ["issue-triage"] },
+  async run(ctx) {
+    const terms = await ctx.step("signals", async () => {
+      const text = `${String(ctx.input.vars.issueTitle ?? "")}\n${String(ctx.input.vars.issueBody ?? "")}`;
+      const quoted = text.match(/`[^`\n]+`/g) ?? [];
+      return [...new Set(quoted.map((t) => t.slice(1, -1)))].slice(0, 10);
+    });
+    const hotspots = await ctx.bash("hotspots", {
+      script: "issue-hotspots/hotspots.sh",
+      env: { MAX_FILES: 20 },
+      files: { TERMS: terms.join("\n") }, // multi-line: files:, never env
+    });
+    const triage = await ctx.agent("triage", {
+      skills: ["issue-triage"],
+      context: ["owner", "repo", "issueNumber", "issueLabels", "contextSnapshot", "hotspots"],
+      vars: { hotspots: hotspots.output },
+      access: "issues-write",
+    });
+    return { success: triage.success, summary: triage.success ? "triaged" : triage.error ?? "triage failed" };
+  },
+});
+```
+
+```sh
+#!/bin/sh
+# instance/workflows/scripts/issue-hotspots/hotspots.sh
+# Inputs: $TERMS, a file of search terms, one per line (unset when none); $MAX_FILES.
+[ -n "${TERMS:-}" ] || exit 0
+while IFS= read -r term || [ -n "$term" ]; do
+  [ -n "$term" ] && git grep -l -F -e "$term" -- . 2>/dev/null
+done < "$TERMS" | sort | uniq -c | sort -rn | head -n "${MAX_FILES:-20}"
+```
+
+## Script steps
+
+- `ctx.bash(name, { script: "<dir>/<name>.sh", env, files })`. Scripts live in
+  the overlay's `workflows/scripts/`, resolved like prompts (overlay wins over a
+  built-in of the same name; a repo's `.lastlight/` never supplies one) and
+  snapshotted per run. **Never rendered**: `{{…}}` stays literal. Runs with
+  `sh` from the step's cwd (the checkout when there is one); exit 0 is
+  success, stdout is `output`.
+- **`env` values are single-line.** Names UPPER_SNAKE. A value with `\n`, `\r`
+  or NUL fails the step before it runs, on every backend and in `workflowTest`,
+  naming the key (docker passes env as `docker exec -e` argv and cannot carry
+  it).
+- **Multi-line data goes in `files: { NAME: content }`.** The content is written
+  beside the script and `$NAME` holds the file's **path**. An empty or
+  `undefined` value writes no file and sets no var. The last line may lack a
+  trailing newline: read with `while IFS= read -r l || [ -n "$l" ]`. The
+  kubernetes backend cannot stage input files.
+- **A checkout to search**: a PR workflow sets `prepopulatePrHeadRef: true`
+  (the PR head); an issue workflow sets `prepopulateSynthBranch: true` (the
+  default branch cloned, the run's `lastlight/<issue>-<slug>` branch created
+  from it locally; an already-pushed branch of that name is cloned instead).
+  Neither: no checkout.
+
+## Run vars
+
+`ctx.input.vars` (or `ctx.vars`), frozen at dispatch; a prompt template reads
+the same names as `{{name}}`. The ones a workflow usually wants:
+
+- `owner`, `repo` (bare), `issueNumber` (issue or PR number, 0 if none).
+- `issueTitle`, `issueBody`, `issueLabels`: the same whatever the trigger (a
+  dispatch carrying only the number — `lastlight run`, the dashboard, a cron,
+  Slack — reads them from GitHub). `issueBody` is empty under
+  `policy.enrichIssueThread`; the thread is in `combinedContext`.
+- `commentBody`, `sender`: the triggering comment/message and its author.
+- `contextSnapshot`: repo, title, comment, sender, branch and body with every
+  piece of user text in untrusted-content markers. Give agents this, not raw
+  `issueBody`.
+- `branch`, `baseBranch`, `issueDir`, `taskId`, `gate`, `timeouts`,
+  `dependencies`, `bootstrapLabel`, `botMention`; on a PR run the PR facts
+  (`prNumber`, `headSha`, `checksState`, `prLabels`, …). The raw dispatch
+  context keys (`title`, `body`, `labels`, …) are there too. Full list: spec
+  07 "Variable context".
+
+A `prompt` agent step renders over all vars plus its own `vars`. A
+**skill-only** step (no `prompt`) lists only the keys in its `context: [...]`,
+looked up in the run vars and its own `vars`, skipping empty ones: name a step
+var in `context` too, or the agent never sees it.
+
 ## `on:` matchers and guards
 
 - `{ event: "pr.opened" }` (or a list). Events: `issue.opened`,
