@@ -3,27 +3,20 @@
  * overlay's workflows over them (#435 Phase 6, slice 3). `startServer`
  * registers `registeredWorkflows()` on every boot (`bootDurable`); tests and
  * the e2e harness layer fixtures on top through `startServer({ durableWorkflows })`.
+ *
+ * The built-ins live at `apps/server/workflows/<name>.ts`, beside their
+ * prompts and scripts, where an overlay keeps its own, so a fork
+ * (`lastlight fork`) sits at the same relative path as the built-in it
+ * replaces. They are outside `src/`, which core's `tsc` (rootDir `src`) cannot
+ * import from: `tsconfig.workflows.json` compiles them into
+ * `dist/builtin-workflows/`, and this module loads them by path when it is
+ * first imported (a top-level await), from the sources under tsx and vitest
+ * and from `dist/` once built. `tests/workflows/durable/registry.test.ts`
+ * pins {@link BUILT_IN_NAMES} to the directory.
  */
 
 import { mergeOptionLayers, type WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { DurableConfigView } from "./config-view.js";
-import * as answer from "./answer.js";
-import * as build from "./build.js";
-import * as dependabotCiFix from "./dependabot-ci-fix.js";
-import * as dependabotPrMerge from "./dependabot-pr-merge.js";
-import * as demo from "./demo.js";
-import * as explore from "./explore.js";
-import * as issueComment from "./issue-comment.js";
-import * as issueTriage from "./issue-triage.js";
-import * as prComment from "./pr-comment.js";
-import * as prFix from "./pr-fix.js";
-import * as prReview from "./pr-review.js";
-import * as qaTest from "./qa-test.js";
-import * as repoHealth from "./repo-health.js";
-import * as securityFeedback from "./security-feedback.js";
-import * as securityReview from "./security-review.js";
-import * as ticketComment from "./ticket-comment.js";
-import * as verify from "./verify.js";
 
 interface Port {
   definition: WorkflowDefinition;
@@ -31,25 +24,51 @@ interface Port {
   configLayer(cfg: DurableConfigView): Record<string, unknown>;
 }
 
-const PORTS: readonly Port[] = [
-  answer,
-  build,
-  dependabotCiFix,
-  dependabotPrMerge,
-  demo,
-  explore,
-  issueComment,
-  issueTriage,
-  prComment,
-  prFix,
-  prReview,
-  qaTest,
-  repoHealth,
-  securityFeedback,
-  securityReview,
-  ticketComment,
-  verify,
-] as Port[];
+/** Every built-in, by its file name under `apps/server/workflows/`, in registration order. */
+export const BUILT_IN_NAMES = [
+  "answer",
+  "build",
+  "dependabot-ci-fix",
+  "dependabot-pr-merge",
+  "demo",
+  "explore",
+  "issue-comment",
+  "issue-triage",
+  "pr-comment",
+  "pr-fix",
+  "pr-review",
+  "qa-test",
+  "repo-health",
+  "security-feedback",
+  "security-review",
+  "ticket-comment",
+  "verify",
+] as const;
+
+/**
+ * Where built-in `name` is: `apps/server/workflows/<name>.ts` when this module
+ * runs from source (`src/workflows/durable/registry.ts`), else
+ * `dist/builtin-workflows/<name>.js` (beside `dist/workflows/durable/registry.js`).
+ */
+export function builtInWorkflowUrl(name: string, from: string = import.meta.url): URL {
+  return from.endsWith(".ts")
+    ? new URL(`../../../workflows/${name}.ts`, from)
+    : new URL(`../../builtin-workflows/${name}.js`, from);
+}
+
+async function loadBuiltIn(name: string): Promise<Port> {
+  const url = builtInWorkflowUrl(name);
+  const mod = (await import(url.href)) as Partial<Port>;
+  if (!mod.definition || typeof mod.configLayer !== "function") {
+    throw new Error(`built-in workflow ${url.pathname} must export definition and configLayer`);
+  }
+  if (mod.definition.name !== name) {
+    throw new Error(`built-in workflow ${url.pathname} defines "${mod.definition.name}", not "${name}"`);
+  }
+  return mod as Port;
+}
+
+const PORTS: readonly Port[] = await Promise.all(BUILT_IN_NAMES.map(loadBuiltIn));
 
 /** Every built-in port's definition. */
 export const builtInDurableWorkflows: readonly WorkflowDefinition[] = PORTS.map((p) => p.definition);

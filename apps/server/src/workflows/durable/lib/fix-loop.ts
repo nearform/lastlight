@@ -50,7 +50,7 @@ import { z } from "zod";
 import { iterate } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import { parseDiagnosisMarker, parseFixOutcomeMarker, type DiagnosisMarker } from "../../../engine/fix-markers.js";
-import { modelFor, variantFor, type DurableConfigView } from "../workflows/config-view.js";
+import { modelFor, variantFor, type DurableConfigView } from "../config-view.js";
 import { phaseNote, type PhaseMessages } from "./phase-notes.js";
 import { phase, turnFailed } from "./phase.js";
 

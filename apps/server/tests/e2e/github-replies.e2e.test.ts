@@ -13,7 +13,7 @@ import { clearScripts, type ScriptHandle } from "agentic-pi/testing";
 import { BOT_NAME, defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { issueComment, issueLabeled } from "./payloads.js";
 import { FILES, ISSUE, LABELS, registerBuildScripts } from "./build-fixtures.js";
-import { definition as build } from "#src/workflows/durable/workflows/build.js";
+import { definition as build } from "#workflows/build.js";
 import { twins } from "./twins.js";
 
 const MENTION = `@${BOT_NAME}`;

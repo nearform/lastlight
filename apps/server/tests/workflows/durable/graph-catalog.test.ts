@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { builtInDurableWorkflows } from "#src/workflows/durable/workflows/index.js";
+import { builtInDurableWorkflows } from "#src/workflows/durable/registry.js";
 import {
   clearGraphCacheForTest,
   graphAttempts,

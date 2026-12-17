@@ -1,0 +1,11 @@
+{
+  "//": "Emits the built-in workflows (workflows/*.ts) into dist/builtin-workflows/, where dist/workflows/durable/registry.js loads them. Runs after the main `tsc`: with `paths` cleared, `lastlight-core/workflows` resolves through the package's own `exports` to dist/workflows/public.d.ts, so no src/ file joins this program, and at run time Node resolves the same specifier to dist/workflows/public.js.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "workflows",
+    "outDir": "dist/builtin-workflows",
+    "paths": {}
+  },
+  "include": ["workflows/*.ts"],
+  "exclude": []
+}

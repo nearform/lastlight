@@ -22,7 +22,7 @@ import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/test
 import { startHarness, type Harness } from "./harness.js";
 import { pullRequest } from "./payloads.js";
 import { twins } from "./twins.js";
-import { definition } from "#src/workflows/durable/workflows/pr-review.js";
+import { definition } from "#workflows/pr-review.js";
 
 const PR = 3;
 const HEAD = "feature/divide";

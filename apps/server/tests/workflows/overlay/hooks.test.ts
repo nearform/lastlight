@@ -86,7 +86,7 @@ describe("overlay module hooks", () => {
   });
 
   it("tsx (dev): the loader loads a verbatim built-in fork against core's own public module", async () => {
-    const source = readFileSync(join(SERVER, "src/workflows/durable/workflows/issue-triage.ts"), "utf8");
+    const source = readFileSync(join(SERVER, "workflows/issue-triage.ts"), "utf8");
     const root = tempDir({
       "overlay/workflows/issue-triage.ts": source.replace('version: "1",', 'version: "1-fork.1",'),
       "overlay/workflows/added.ts": ADDED,

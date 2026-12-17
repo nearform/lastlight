@@ -12,10 +12,10 @@ import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import type { HostInfo, WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import type { DurableConfigView } from "#src/workflows/durable/workflows/config-view.js";
+import type { DurableConfigView } from "#src/workflows/durable/config-view.js";
 import type { PhaseMessages } from "#src/workflows/durable/lib/phase-notes.js";
-import * as verify from "#src/workflows/durable/workflows/verify.js";
-import * as qaTest from "#src/workflows/durable/workflows/qa-test.js";
+import * as verify from "#workflows/verify.js";
+import * as qaTest from "#workflows/qa-test.js";
 
 interface PortCase {
   name: string;

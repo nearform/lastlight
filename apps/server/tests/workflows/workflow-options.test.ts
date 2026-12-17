@@ -6,8 +6,8 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import { unknownOptionKeys, validateWorkflowOptionBlocks } from "#src/workflows/workflow-options.js";
-import { builtInDurableWorkflows, portConfigLayer } from "#src/workflows/durable/workflows/index.js";
-import type { DurableConfigView } from "#src/workflows/durable/workflows/config-view.js";
+import { builtInDurableWorkflows, portConfigLayer } from "#src/workflows/durable/registry.js";
+import type { DurableConfigView } from "#src/workflows/durable/config-view.js";
 
 const notes = defineWorkflow({
   name: "release-notes",

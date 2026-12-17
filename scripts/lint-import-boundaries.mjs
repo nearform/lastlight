@@ -28,6 +28,8 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RULE_SETS = {
   server: {
     root: join(repoRoot, "apps/server/src"),
+    // The built-in workflows sit beside their prompts, outside src/.
+    extraRoots: [join(repoRoot, "apps/server/workflows")],
     rules: [
       {
         name: "engine-barrel-only",
@@ -58,11 +60,12 @@ const RULE_SETS = {
         // #435 decision 20: a port's settings are its options, resolved ONCE
         // at dispatch and frozen in the run input. A port that reads config
         // itself would resume a parked run under different settings from the
-        // steps it already recorded. `config-view.ts` is the one file that may
-        // name config's TYPES, for the view each port's `configLayer` reads.
+        // steps it already recorded. `src/workflows/durable/config-view.ts` is
+        // the one file that names config's TYPES, for the view each port's
+        // `configLayer` reads. The ports are `apps/server/workflows/*.ts`.
         test: (spec, file) => {
           const f = file.split("\\").join("/");
-          if (!/apps\/server\/src\/workflows\/durable\/workflows\//.test(f) || f.endsWith("/config-view.ts")) return false;
+          if (!/apps\/server\/workflows\/[^/]+\.ts$/.test(f)) return false;
           return spec.startsWith(".") && resolve(dirname(file), spec).split("\\").join("/").includes("/apps/server/src/config/");
         },
         message:
@@ -187,7 +190,7 @@ const walk = (dir) =>
   });
 
 let violations = 0;
-for (const file of walk(set.root)) {
+for (const file of [set.root, ...(set.extraRoots ?? [])].flatMap(walk)) {
   const source = stripComments(readFileSync(file, "utf8"));
   for (const re of SPECIFIER_RES) {
     for (const match of source.matchAll(re)) {

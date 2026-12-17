@@ -617,11 +617,15 @@ src/
                         hardcode the same strings and
                         tests/cron/label-vocab.test.ts pins them together.
 
-workflows/              Assets only: prompts/ and scripts/. No workflow YAML
-                        (workflows are durable TS in
-                        src/workflows/durable/workflows/; an overlay adds or
+workflows/              The built-in workflows (<name>.ts, loaded by
+                        src/workflows/durable/registry.ts) and their assets,
+                        prompts/ and scripts/; an overlay adds or
                         replaces one with workflows/<name>.ts, and its
-                        workflows/*.yaml fails the boot). Crons are crons/.
+                        workflows/*.yaml fails the boot. They sit outside
+                        src/, so tsconfig.workflows.build.json compiles them
+                        into dist/builtin-workflows/ (`build` runs both
+                        tscs) and tsconfig.workflows.json typechecks and
+                        lints them. Crons are crons/.
 workflows/prompts/      Prompt templates the durable ports name
                         (`prompts/architect.md` etc.). Rendered with
                         the template engine in src/workflows/templates.ts.
@@ -708,7 +712,7 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   Every connector normalizes to it; the engine only ever sees EventEnvelopes.
 - **Workflow** — a durable TypeScript definition (`defineWorkflow`: name,
   version, zod options, `policy`, `run(ctx)`) under
-  `src/workflows/durable/workflows/`, run on OpenWorkflow; every agent turn,
+  `apps/server/workflows/`, run on OpenWorkflow; every agent turn,
   command, gate and message is a recorded step, replayed rather than re-run
   after a park or crash. Metadata (intents, policy, chat) comes from the
   catalog (`src/workflows/catalog.ts`). See `src/workflows/CLAUDE.md`.
@@ -1325,7 +1329,7 @@ accepted as aliases for the `LASTLIGHT_*` forms below):
   scheme as `LASTLIGHT_MODELS`. Example:
   `{"architect":"high","reviewer":"high","review":"high","triage":"minimal"}`.
   Each workflow's `configLayer` resolves its steps' variants through
-  `variantFor` (`src/workflows/durable/workflows/config-view.ts`).
+  `variantFor` (`src/workflows/durable/config-view.ts`).
 
 Runtime:
 

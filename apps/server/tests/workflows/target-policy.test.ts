@@ -14,7 +14,7 @@ import {
   __resetTargetPolicyCacheForTest,
 } from "#src/workflows/target-policy.js";
 import { validateWorkflowCatalog } from "#src/workflows/catalog-validate.js";
-import { builtInDurableWorkflows } from "#src/workflows/durable/workflows/index.js";
+import { builtInDurableWorkflows } from "#src/workflows/durable/registry.js";
 import { fixtureWorkflow, installCatalog, resetWorkflowCatalogForTest } from "./support/catalog.js";
 
 /**

@@ -12,7 +12,7 @@ import {
   type WorkflowDefinition,
   type WorkflowPolicy,
 } from "lastlight-workflow-engine/durable";
-import { builtInDurableWorkflows } from "../../../src/workflows/durable/workflows/index.js";
+import { builtInDurableWorkflows } from "../../../src/workflows/durable/registry.js";
 import { resetWorkflowCatalogForTest, setWorkflowCatalog } from "../../../src/workflows/catalog.js";
 
 export interface FixtureSpec {

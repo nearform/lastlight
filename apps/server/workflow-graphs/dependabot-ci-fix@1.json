@@ -4,9 +4,9 @@
     {
       "name": "dependabot-ci-fix",
       "version": "1",
-      "file": "src/workflows/durable/workflows/dependabot-ci-fix.ts",
+      "file": "workflows/dependabot-ci-fix.ts",
       "span": {
-        "file": "src/workflows/durable/workflows/dependabot-ci-fix.ts",
+        "file": "workflows/dependabot-ci-fix.ts",
         "line": 71,
         "column": 27,
         "endLine": 109,
@@ -19,7 +19,7 @@
             "type": "start",
             "label": "dependabot-ci-fix",
             "span": {
-              "file": "src/workflows/durable/workflows/dependabot-ci-fix.ts",
+              "file": "workflows/dependabot-ci-fix.ts",
               "line": 108,
               "column": 8,
               "endLine": 108,
@@ -649,7 +649,7 @@
             "type": "return",
             "label": "return",
             "span": {
-              "file": "src/workflows/durable/workflows/dependabot-ci-fix.ts",
+              "file": "workflows/dependabot-ci-fix.ts",
               "line": 108,
               "column": 17,
               "endLine": 108,
@@ -964,14 +964,14 @@
             "kind": "call",
             "label": "run()",
             "span": {
-              "file": "src/workflows/durable/workflows/dependabot-ci-fix.ts",
+              "file": "workflows/dependabot-ci-fix.ts",
               "line": 108,
               "column": 17,
               "endLine": 108,
               "endColumn": 25
             },
             "definition": {
-              "file": "src/workflows/durable/workflows/dependabot-ci-fix.ts",
+              "file": "workflows/dependabot-ci-fix.ts",
               "line": 61,
               "column": 1,
               "endLine": 69,
@@ -984,7 +984,7 @@
             "label": "diagnoseThenFix()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/dependabot-ci-fix.ts",
+              "file": "workflows/dependabot-ci-fix.ts",
               "line": 63,
               "column": 10,
               "endLine": 68,

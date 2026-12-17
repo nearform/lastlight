@@ -10,7 +10,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { definition as answer } from "#src/workflows/durable/workflows/answer.js";
+import { definition as answer } from "#workflows/answer.js";
 import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { issueOpened } from "./payloads.js";
 import { twins } from "./twins.js";

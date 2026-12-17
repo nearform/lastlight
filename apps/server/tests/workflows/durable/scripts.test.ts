@@ -22,7 +22,7 @@ import { basename, join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createAssetResolver, makeLayer } from "#src/workflows/loader.js";
 import { ANALYSIS_SCRIPTS, analysisScript, siteGateScript } from "#src/workflows/durable/lib/pr-review-analysis.js";
-import { GATE_SCRIPT, gateScript } from "#src/workflows/durable/workflows/build.js";
+import { GATE_SCRIPT, gateScript } from "#workflows/build.js";
 import { PUSH_GATE_SCRIPT } from "#src/workflows/durable/lib/fix-loop.js";
 
 const APP_ROOT = join(import.meta.dirname, "..", "..", "..");
