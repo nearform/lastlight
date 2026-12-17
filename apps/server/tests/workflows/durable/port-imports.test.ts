@@ -12,8 +12,8 @@
  * Anything else (a deep `../lib/…` path, core internals, the engine's root
  * barrel, a third-party package) fails here, naming the file and specifier:
  * re-export what the port needs from `src/workflows/public.ts` instead.
- * `index.ts` (the registry) and `config-view.ts` (the config view the public
- * module re-exports) live in the directory but are not ports.
+ * The ports are `apps/server/workflows/*.ts` (the registry, `src/workflows/durable/registry.ts`,
+ * loads them by name).
  */
 import { describe, expect, it } from "vitest";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -21,10 +21,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SERVER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const PORTS_DIR = join(SERVER_ROOT, "src", "workflows", "durable", "workflows");
-const NOT_PORTS = new Set(["index.ts", "config-view.ts"]);
+const PORTS_DIR = join(SERVER_ROOT, "workflows");
 const PORTS = readdirSync(PORTS_DIR)
-  .filter((f) => f.endsWith(".ts") && !NOT_PORTS.has(f))
+  .filter((f) => f.endsWith(".ts"))
   .sort();
 
 /** Every module specifier a source file names: static and type imports, re-exports, side-effect and dynamic imports. */
@@ -44,7 +43,7 @@ function violation(spec: string): string | null {
   const sibling = /^\.\/([\w-]+)\.js$/.exec(spec);
   if (sibling) {
     const file = `${sibling[1]}.ts`;
-    if (!NOT_PORTS.has(file) && existsSync(join(PORTS_DIR, file))) return null;
+    if (existsSync(join(PORTS_DIR, file))) return null;
   }
   return "not the engine's durable entry, lastlight-core/workflows, zod, node:* or a sibling port";
 }

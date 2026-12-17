@@ -4,9 +4,9 @@
     {
       "name": "qa-test",
       "version": "1",
-      "file": "src/workflows/durable/workflows/qa-test.ts",
+      "file": "workflows/qa-test.ts",
       "span": {
-        "file": "src/workflows/durable/workflows/qa-test.ts",
+        "file": "workflows/qa-test.ts",
         "line": 115,
         "column": 27,
         "endLine": 159,
@@ -19,7 +19,7 @@
             "type": "start",
             "label": "qa-test",
             "span": {
-              "file": "src/workflows/durable/workflows/qa-test.ts",
+              "file": "workflows/qa-test.ts",
               "line": 158,
               "column": 8,
               "endLine": 158,
@@ -518,7 +518,7 @@
             "type": "return",
             "label": "return",
             "span": {
-              "file": "src/workflows/durable/workflows/qa-test.ts",
+              "file": "workflows/qa-test.ts",
               "line": 158,
               "column": 17,
               "endLine": 158,
@@ -713,14 +713,14 @@
             "kind": "call",
             "label": "run()",
             "span": {
-              "file": "src/workflows/durable/workflows/qa-test.ts",
+              "file": "workflows/qa-test.ts",
               "line": 158,
               "column": 17,
               "endLine": 158,
               "endColumn": 25
             },
             "definition": {
-              "file": "src/workflows/durable/workflows/qa-test.ts",
+              "file": "workflows/qa-test.ts",
               "line": 89,
               "column": 1,
               "endLine": 113,
@@ -733,7 +733,7 @@
             "label": "textBrowserSynth()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/qa-test.ts",
+              "file": "workflows/qa-test.ts",
               "line": 90,
               "column": 10,
               "endLine": 112,

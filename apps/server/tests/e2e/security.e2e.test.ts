@@ -9,8 +9,8 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { definition as securityReview } from "#src/workflows/durable/workflows/security-review.js";
-import { definition as securityFeedback } from "#src/workflows/durable/workflows/security-feedback.js";
+import { definition as securityReview } from "#workflows/security-review.js";
+import { definition as securityFeedback } from "#workflows/security-feedback.js";
 import { startHarness, type Harness } from "./harness.js";
 import { issueComment } from "./payloads.js";
 import { twins } from "./twins.js";

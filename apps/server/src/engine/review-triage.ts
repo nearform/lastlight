@@ -10,7 +10,7 @@
  * ```
  *
  * That one line is the whole tier mechanism. The durable `pr-review` port
- * (`src/workflows/durable/workflows/pr-review.ts`) parses it with
+ * (`apps/server/workflows/pr-review.ts`) parses it with
  * {@link parseTriageMarker} and skips the evidence pipeline on `light`; the
  * depth reaches `prompts/review.md` as `{{scratch.reviewTriage.*}}` in the
  * review step's vars, in the {@link ReviewTriageScratch} shape below.

@@ -19,7 +19,7 @@
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
-import type { DurableConfigView } from "../durable/workflows/config-view.js";
+import type { DurableConfigView } from "../durable/config-view.js";
 import { overlaySourceHash, overlayWorkflowFiles } from "lastlight-shared/overlay-workflow-files";
 import { registerOverlayRoot } from "./hooks.js";
 

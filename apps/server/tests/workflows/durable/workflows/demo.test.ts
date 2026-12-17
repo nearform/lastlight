@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import type { HostInfo } from "lastlight-workflow-engine/durable";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { definition, MESSAGES, options } from "#src/workflows/durable/workflows/demo.js";
+import { definition, MESSAGES, options } from "#workflows/demo.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 
 const vars = {

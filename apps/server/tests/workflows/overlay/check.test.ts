@@ -18,7 +18,7 @@ import { checkOverlayVersions, OVERLAY_SOURCES_SETTING, type OverlaySourceRecord
 import { overlaySourceHash } from "#src/workflows/overlay/load.js";
 import { resetRuntimeConfigForTests } from "#src/config/config.js";
 import { resetWorkflowCatalogForTest } from "#src/workflows/catalog.js";
-import { resetOverlayWorkflowsForTest } from "#src/workflows/durable/workflows/index.js";
+import { resetOverlayWorkflowsForTest } from "#src/workflows/durable/registry.js";
 import { configureWorkflowAssets } from "#src/workflows/loader.js";
 
 const SERVER = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -68,7 +68,7 @@ const lines = (problems: { file: string; line: number; col: number; message: str
 
 describe("lastlight-workflows check", () => {
   it("passes a good overlay: an added workflow with a lib/ helper, and a verbatim pr-review fork", async () => {
-    const source = readFileSync(join(SERVER, "src/workflows/durable/workflows/pr-review.ts"), "utf8");
+    const source = readFileSync(join(SERVER, "workflows/pr-review.ts"), "utf8");
     const root = overlay({
       "workflows/lib/text.ts": `export const shout = (s: string): string => s.toUpperCase();\n`,
       "workflows/release-notes.ts": added("release-notes", {
@@ -123,7 +123,7 @@ describe("lastlight-workflows check", () => {
   }, TIMEOUT);
 
   it("reports a replacement that keeps the built-in's version, at the version", async () => {
-    const source = readFileSync(join(SERVER, "src/workflows/durable/workflows/issue-triage.ts"), "utf8");
+    const source = readFileSync(join(SERVER, "workflows/issue-triage.ts"), "utf8");
     const root = overlay({ "workflows/issue-triage.ts": source });
     const { problems } = await checkOverlay(root);
     const line = source.slice(0, source.indexOf('  version: "1",')).split("\n").length;

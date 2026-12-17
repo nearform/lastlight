@@ -105,7 +105,7 @@ dispatch helpers it calls (`src/engine/issue-dispatch.ts`,
 
 Models and variants are not template variables any more: each port's
 `configLayer` resolves its steps' models into options at dispatch through
-`modelFor` / `variantFor` (`src/workflows/durable/workflows/config-view.ts`),
+`modelFor` / `variantFor` (`src/workflows/durable/config-view.ts`),
 in the order `models.<template>` → `models.<phase>` → `models.default`.
 
 The third policy block, `review`, is deliberately **not** a var: a dotted
@@ -487,7 +487,7 @@ filesystem + `read` tool path.
 | Skill name validation + path resolution | `packages/shared/src/workflow-loader.ts` (`resolveSkillPaths`), re-exported by `src/workflows/loader.ts` |
 | Per-step skill bundle staging | `src/engine/executors/shared.ts`, `src/engine/agent-executor.ts` |
 | Run vars assembly | `src/server.ts` (`dispatchWorkflow`), `src/engine/issue-dispatch.ts`, `src/engine/pr-dispatch.ts`, `src/workflows/run-setup.ts` |
-| Model/variant resolution per port | `src/workflows/durable/workflows/config-view.ts` (`modelFor`, `variantFor`) |
+| Model/variant resolution per port | `src/workflows/durable/config-view.ts` (`modelFor`, `variantFor`) |
 
 ## Rebuild notes
 

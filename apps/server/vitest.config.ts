@@ -8,6 +8,8 @@ export default defineConfig({
   resolve: {
     alias: {
       "#src": resolve(__dirname, "src"),
+      // The built-in workflows (apps/server/workflows/*.ts), outside src/.
+      "#workflows": resolve(__dirname, "workflows"),
       // The public workflow module a built-in imports by its package name
       // (src/workflows/public.ts; tsconfig.json `paths` says the same to tsc).
       "lastlight-core/workflows": resolve(__dirname, "src/workflows/public.ts"),

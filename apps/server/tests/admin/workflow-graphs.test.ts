@@ -17,7 +17,7 @@ import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
 import type { SessionSource } from "#src/admin/sessions.js";
 import type { StateDb } from "#src/state/db.js";
-import { builtInDurableWorkflows } from "#src/workflows/durable/workflows/index.js";
+import { builtInDurableWorkflows } from "#src/workflows/durable/registry.js";
 import type { DurableGraphSource } from "#src/workflows/durable/graph-catalog.js";
 import { makeTestDb } from "../helpers/state-db.js";
 
@@ -81,7 +81,7 @@ describe("GET /workflows with the durable registry", () => {
     expect(workflows.map((w) => w.name)).toEqual([...builtInDurableWorkflows.map((d) => d.name), "ungraphed"].sort());
     expect(workflows.every((w) => w.engine === "durable")).toBe(true);
     const build = workflows.find((w) => w.name === "build")!;
-    expect(build).toMatchObject({ version: "1", hasGraph: true, source: "src/workflows/durable/workflows/build.ts" });
+    expect(build).toMatchObject({ version: "1", hasGraph: true, source: "workflows/build.ts" });
     expect(build.parks).toContainEqual({ kind: "approval", label: "approval:post_architect" });
     expect(workflows.find((w) => w.name === "issue-triage")?.parks).toEqual([]);
     expect(workflows.find((w) => w.name === "ungraphed")).toMatchObject({ hasGraph: false, parks: [] });

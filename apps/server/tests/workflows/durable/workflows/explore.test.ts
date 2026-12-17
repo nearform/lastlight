@@ -19,7 +19,7 @@ import {
   PUBLISH_MESSAGES,
   READ_MESSAGES,
   SYNTH_MESSAGES,
-} from "#src/workflows/durable/workflows/explore.js";
+} from "#workflows/explore.js";
 
 const vars = {
   owner: "acme",

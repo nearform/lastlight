@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import * as ticketComment from "#src/workflows/durable/workflows/ticket-comment.js";
+import * as ticketComment from "#workflows/ticket-comment.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 
 const { definition } = ticketComment;

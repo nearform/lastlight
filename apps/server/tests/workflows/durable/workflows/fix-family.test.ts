@@ -31,8 +31,8 @@ import {
   PUSH_GATE_SCRIPT,
   fixOptions,
 } from "#src/workflows/durable/lib/fix-loop.js";
-import * as prFix from "#src/workflows/durable/workflows/pr-fix.js";
-import * as ciFix from "#src/workflows/durable/workflows/dependabot-ci-fix.js";
+import * as prFix from "#workflows/pr-fix.js";
+import * as ciFix from "#workflows/dependabot-ci-fix.js";
 
 const vars = {
   owner: "acme",

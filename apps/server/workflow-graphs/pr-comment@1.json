@@ -4,9 +4,9 @@
     {
       "name": "pr-comment",
       "version": "1",
-      "file": "src/workflows/durable/workflows/pr-comment.ts",
+      "file": "workflows/pr-comment.ts",
       "span": {
-        "file": "src/workflows/durable/workflows/pr-comment.ts",
+        "file": "workflows/pr-comment.ts",
         "line": 66,
         "column": 27,
         "endLine": 77,
@@ -19,7 +19,7 @@
             "type": "start",
             "label": "pr-comment",
             "span": {
-              "file": "src/workflows/durable/workflows/pr-comment.ts",
+              "file": "workflows/pr-comment.ts",
               "line": 76,
               "column": 8,
               "endLine": 76,
@@ -40,7 +40,7 @@
             },
             "callee": "ctx.agent",
             "span": {
-              "file": "src/workflows/durable/workflows/pr-comment.ts",
+              "file": "workflows/pr-comment.ts",
               "line": 49,
               "column": 25,
               "endLine": 55,
@@ -53,7 +53,7 @@
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/pr-comment.ts",
+              "file": "workflows/pr-comment.ts",
               "line": 56,
               "column": 7,
               "endLine": 56,
@@ -75,7 +75,7 @@
             },
             "callee": "ctx.notify",
             "span": {
-              "file": "src/workflows/durable/workflows/pr-comment.ts",
+              "file": "workflows/pr-comment.ts",
               "line": 57,
               "column": 11,
               "endLine": 57,
@@ -97,7 +97,7 @@
             },
             "callee": "ctx.notify",
             "span": {
-              "file": "src/workflows/durable/workflows/pr-comment.ts",
+              "file": "workflows/pr-comment.ts",
               "line": 62,
               "column": 9,
               "endLine": 62,
@@ -110,7 +110,7 @@
             "type": "return",
             "label": "return",
             "span": {
-              "file": "src/workflows/durable/workflows/pr-comment.ts",
+              "file": "workflows/pr-comment.ts",
               "line": 76,
               "column": 17,
               "endLine": 76,
@@ -158,14 +158,14 @@
             "kind": "call",
             "label": "run()",
             "span": {
-              "file": "src/workflows/durable/workflows/pr-comment.ts",
+              "file": "workflows/pr-comment.ts",
               "line": 76,
               "column": 17,
               "endLine": 76,
               "endColumn": 25
             },
             "definition": {
-              "file": "src/workflows/durable/workflows/pr-comment.ts",
+              "file": "workflows/pr-comment.ts",
               "line": 48,
               "column": 1,
               "endLine": 64,

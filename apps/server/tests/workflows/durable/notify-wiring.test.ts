@@ -23,7 +23,7 @@ import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { createAdmissionController } from "#src/workflows/admission.js";
 import { bootDurable, type DurableBoot } from "#src/workflows/durable/boot.js";
 import { DURABLE_ENGINE } from "#src/workflows/durable/bridge.js";
-import { definition as answer, FAILURE_NOTE, START_NOTE } from "#src/workflows/durable/workflows/answer.js";
+import { definition as answer, FAILURE_NOTE, START_NOTE } from "#workflows/answer.js";
 import { LEGS } from "./support/legs.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

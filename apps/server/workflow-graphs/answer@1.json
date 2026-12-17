@@ -4,9 +4,9 @@
     {
       "name": "answer",
       "version": "1",
-      "file": "src/workflows/durable/workflows/answer.ts",
+      "file": "workflows/answer.ts",
       "span": {
-        "file": "src/workflows/durable/workflows/answer.ts",
+        "file": "workflows/answer.ts",
         "line": 67,
         "column": 27,
         "endLine": 102,
@@ -19,7 +19,7 @@
             "type": "start",
             "label": "answer",
             "span": {
-              "file": "src/workflows/durable/workflows/answer.ts",
+              "file": "workflows/answer.ts",
               "line": 101,
               "column": 8,
               "endLine": 101,
@@ -40,7 +40,7 @@
             },
             "callee": "ctx.notify",
             "span": {
-              "file": "src/workflows/durable/workflows/answer.ts",
+              "file": "workflows/answer.ts",
               "line": 48,
               "column": 9,
               "endLine": 48,
@@ -62,7 +62,7 @@
             },
             "callee": "ctx.agent",
             "span": {
-              "file": "src/workflows/durable/workflows/answer.ts",
+              "file": "workflows/answer.ts",
               "line": 49,
               "column": 24,
               "endLine": 57,
@@ -75,7 +75,7 @@
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/answer.ts",
+              "file": "workflows/answer.ts",
               "line": 58,
               "column": 7,
               "endLine": 58,
@@ -97,7 +97,7 @@
             },
             "callee": "ctx.notify",
             "span": {
-              "file": "src/workflows/durable/workflows/answer.ts",
+              "file": "workflows/answer.ts",
               "line": 59,
               "column": 11,
               "endLine": 59,
@@ -119,7 +119,7 @@
             },
             "callee": "ctx.notify",
             "span": {
-              "file": "src/workflows/durable/workflows/answer.ts",
+              "file": "workflows/answer.ts",
               "line": 63,
               "column": 9,
               "endLine": 63,
@@ -132,7 +132,7 @@
             "type": "return",
             "label": "return",
             "span": {
-              "file": "src/workflows/durable/workflows/answer.ts",
+              "file": "workflows/answer.ts",
               "line": 101,
               "column": 17,
               "endLine": 101,
@@ -185,14 +185,14 @@
             "kind": "call",
             "label": "run()",
             "span": {
-              "file": "src/workflows/durable/workflows/answer.ts",
+              "file": "workflows/answer.ts",
               "line": 101,
               "column": 17,
               "endLine": 101,
               "endColumn": 25
             },
             "definition": {
-              "file": "src/workflows/durable/workflows/answer.ts",
+              "file": "workflows/answer.ts",
               "line": 47,
               "column": 1,
               "endLine": 65,

@@ -9,8 +9,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import * as issueComment from "#src/workflows/durable/workflows/issue-comment.js";
-import * as prComment from "#src/workflows/durable/workflows/pr-comment.js";
+import * as issueComment from "#workflows/issue-comment.js";
+import * as prComment from "#workflows/pr-comment.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 
 const vars = { owner: "acme", repo: "widget", issueNumber: 42, commentBody: "@last-light why is login slow?", taskId: "widget-42-x" };

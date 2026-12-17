@@ -30,7 +30,7 @@ import { BOT_NAME, startHarness, type Harness } from "./harness.js";
 import { issueLabeled } from "./payloads.js";
 import { BRANCH, DIR, FILES, ISSUE, LABELS, registerBuildScripts, usage } from "./build-fixtures.js";
 import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
-import { definition, GUARDRAILS_BLOCKED, GUARDRAILS_MESSAGES } from "#src/workflows/durable/workflows/build.js";
+import { definition, GUARDRAILS_BLOCKED, GUARDRAILS_MESSAGES } from "#workflows/build.js";
 import { twins } from "./twins.js";
 
 /** The architect gate is the one under test; the reviewer gate would park the fix loop a second time. */

@@ -1,0 +1,10 @@
+{
+  "//": "Typechecks the built-in workflows (workflows/*.ts) against core's SOURCE, for `typecheck` and the durable/floating-promise lints. They sit outside src/, so tsconfig.json (rootDir src) cannot hold them; tsconfig.workflows.build.json emits them.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["workflows/*.ts"],
+  "exclude": []
+}

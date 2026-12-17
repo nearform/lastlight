@@ -5,7 +5,7 @@
  * checklist comment on the issue, edited in place to show the skip note.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { definition as demo, MESSAGES } from "#src/workflows/durable/workflows/demo.js";
+import { definition as demo, MESSAGES } from "#workflows/demo.js";
 import { startHarness, type Harness } from "./harness.js";
 import { twins } from "./twins.js";
 

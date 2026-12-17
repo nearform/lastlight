@@ -4,9 +4,9 @@
     {
       "name": "verify",
       "version": "1",
-      "file": "src/workflows/durable/workflows/verify.ts",
+      "file": "workflows/verify.ts",
       "span": {
-        "file": "src/workflows/durable/workflows/verify.ts",
+        "file": "workflows/verify.ts",
         "line": 122,
         "column": 27,
         "endLine": 167,
@@ -19,7 +19,7 @@
             "type": "start",
             "label": "verify",
             "span": {
-              "file": "src/workflows/durable/workflows/verify.ts",
+              "file": "workflows/verify.ts",
               "line": 166,
               "column": 8,
               "endLine": 166,
@@ -518,7 +518,7 @@
             "type": "return",
             "label": "return",
             "span": {
-              "file": "src/workflows/durable/workflows/verify.ts",
+              "file": "workflows/verify.ts",
               "line": 166,
               "column": 17,
               "endLine": 166,
@@ -713,14 +713,14 @@
             "kind": "call",
             "label": "run()",
             "span": {
-              "file": "src/workflows/durable/workflows/verify.ts",
+              "file": "workflows/verify.ts",
               "line": 166,
               "column": 17,
               "endLine": 166,
               "endColumn": 25
             },
             "definition": {
-              "file": "src/workflows/durable/workflows/verify.ts",
+              "file": "workflows/verify.ts",
               "line": 96,
               "column": 1,
               "endLine": 120,
@@ -733,7 +733,7 @@
             "label": "textBrowserSynth()",
             "parent": "s1",
             "span": {
-              "file": "src/workflows/durable/workflows/verify.ts",
+              "file": "workflows/verify.ts",
               "line": 97,
               "column": 10,
               "endLine": 119,

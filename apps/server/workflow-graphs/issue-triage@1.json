@@ -4,9 +4,9 @@
     {
       "name": "issue-triage",
       "version": "1",
-      "file": "src/workflows/durable/workflows/issue-triage.ts",
+      "file": "workflows/issue-triage.ts",
       "span": {
-        "file": "src/workflows/durable/workflows/issue-triage.ts",
+        "file": "workflows/issue-triage.ts",
         "line": 84,
         "column": 27,
         "endLine": 131,
@@ -19,7 +19,7 @@
             "type": "start",
             "label": "issue-triage",
             "span": {
-              "file": "src/workflows/durable/workflows/issue-triage.ts",
+              "file": "workflows/issue-triage.ts",
               "line": 130,
               "column": 8,
               "endLine": 130,
@@ -40,7 +40,7 @@
             },
             "callee": "ctx.agent",
             "span": {
-              "file": "src/workflows/durable/workflows/issue-triage.ts",
+              "file": "workflows/issue-triage.ts",
               "line": 67,
               "column": 24,
               "endLine": 74,
@@ -53,7 +53,7 @@
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/issue-triage.ts",
+              "file": "workflows/issue-triage.ts",
               "line": 75,
               "column": 7,
               "endLine": 75,
@@ -66,7 +66,7 @@
             "type": "branch",
             "label": "if",
             "span": {
-              "file": "src/workflows/durable/workflows/issue-triage.ts",
+              "file": "workflows/issue-triage.ts",
               "line": 76,
               "column": 7,
               "endLine": 76,
@@ -79,7 +79,7 @@
             "type": "return",
             "label": "return",
             "span": {
-              "file": "src/workflows/durable/workflows/issue-triage.ts",
+              "file": "workflows/issue-triage.ts",
               "line": 130,
               "column": 17,
               "endLine": 130,
@@ -129,14 +129,14 @@
             "kind": "call",
             "label": "run()",
             "span": {
-              "file": "src/workflows/durable/workflows/issue-triage.ts",
+              "file": "workflows/issue-triage.ts",
               "line": 130,
               "column": 17,
               "endLine": 130,
               "endColumn": 25
             },
             "definition": {
-              "file": "src/workflows/durable/workflows/issue-triage.ts",
+              "file": "workflows/issue-triage.ts",
               "line": 66,
               "column": 1,
               "endLine": 82,

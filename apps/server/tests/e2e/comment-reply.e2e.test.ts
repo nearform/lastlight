@@ -6,8 +6,8 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript } from "agentic-pi/testing";
-import { definition as issueComment } from "#src/workflows/durable/workflows/issue-comment.js";
-import { definition as prComment } from "#src/workflows/durable/workflows/pr-comment.js";
+import { definition as issueComment } from "#workflows/issue-comment.js";
+import { definition as prComment } from "#workflows/pr-comment.js";
 import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { issueComment as commentPayload } from "./payloads.js";
 import { twins } from "./twins.js";

@@ -24,9 +24,9 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { definition as answer, START_NOTE } from "#src/workflows/durable/workflows/answer.js";
-import { definition as explore } from "#src/workflows/durable/workflows/explore.js";
-import { definition as build } from "#src/workflows/durable/workflows/build.js";
+import { definition as answer, START_NOTE } from "#workflows/answer.js";
+import { definition as explore } from "#workflows/explore.js";
+import { definition as build } from "#workflows/build.js";
 import { BRANCH, FILES, ISSUE as BUILD_ISSUE, LABELS, registerBuildScripts } from "./build-fixtures.js";
 import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { SLACK_CHANNEL } from "./fake-slack.js";
