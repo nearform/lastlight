@@ -892,7 +892,8 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     `models`, `variants`, `crons`, `disabled.workflows`, `disabled.crons`,
     `approval` and `autonomy.gates` (both ways — a repo may raise OR clear a
     gate; see "Approval gates" below), `fix`, `dependencies`, `review` (one-way
-    clamped — next bullet), `notifications`, `services`, `gate`. Inert out
+    clamped — next bullet), `notifications`, `services`, `gate`, `sandbox`
+    (a sandbox profile NAME — below). Inert out
     of the box: nothing changes until a repo actually commits `.lastlight/`.
   - **`gate` — the one budget a repo may RAISE** (issue #385).
     `gate.timeoutSeconds` (one full build/test gate command) is repo-settable
@@ -1488,6 +1489,29 @@ Sandbox (`kubernetes` backend — in development, opt-in):
   egress via `CiliumNetworkPolicy`, per-PR workspace PVCs, quota-based
   backpressure). Opt-in IT: `RUN_K8S_IT=1 npx vitest run
   tests/sandbox/k8s/kubernetes.integration.test.ts`.
+
+Sandbox profiles (issue #179):
+
+- `sandbox.profiles` in the overlay `config.yaml` names images with a team's
+  toolchain: pinned `tools` (mise) + `apt` that `lastlight server update`
+  builds on the host `FROM lastlight-sandbox:latest` (tag
+  `lastlight-sandbox-profile-<name>:latest`, rebuilt only when its hash label
+  changes), or a prebuilt `image` it pulls; either must pass the sandbox
+  contract check. A repo picks one with `sandbox: <name>` in
+  `.lastlight/lastlight.yml` — a NAME, never an image; the operator can assign
+  them centrally (`repoProfiles`, `defaultProfile`). Precedence repo →
+  `repoProfiles` → `defaultProfile` → stock; an unknown repo choice warns and
+  falls through. Resolved at the `dispatchWorkflow` choke point (not in the repo
+  layer, which is `{}` for a repo without `.lastlight/`) and frozen into the
+  run's vars, so a parked run keeps its profile. docker: full; kubernetes:
+  `image` profiles only (a `tools` profile refuses the boot); other backends
+  warn and ignore. Parser + build renderers in
+  `packages/shared/src/sandbox-profiles.ts`; contract in
+  `spec/02-configuration.md` + `spec/09-sandbox.md` → "Sandbox profiles".
+- **Fixed alongside:** repo-declared `services:` now actually reach a durable
+  run's `ExecutorConfig` (`repoExecutorConfigFromRecord` in
+  `src/workflows/durable/repo-assets.ts`); before, they were validated and
+  recorded but never handed to the sandbox.
 
 Sandbox dependency services (`docs/plans/sandbox-services`):
 

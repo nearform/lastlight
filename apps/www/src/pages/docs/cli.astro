@@ -218,6 +218,7 @@ lastlight fork <workflow> --upstream-diff # what changed in the built-in since t
 lastlight fork all                    # every prompt, skill, persona and classifier file (no workflow code)
 lastlight fork agent-context [file]   # copy soul.md / rules.md / security.md (all, or one named file)
 lastlight fork classifier             # copy the base intent-classifier prompts (classifier.md + adds-info)
+lastlight fork sandbox [name]         # scaffold a sandbox profile image: sandbox/<name>/Dockerfile + its CI build
 lastlight workflow graph [overlayDir] # extract the overlay workflows' graphs (server update runs it)`} />
 	<p>
 		A forked workflow replaces the built-in of that name: its steps, triggers

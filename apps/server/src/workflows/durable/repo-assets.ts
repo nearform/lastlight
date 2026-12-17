@@ -30,7 +30,7 @@
  * failure degrades to the operator's assets with a warning, never a failed run.
  */
 
-import type { AssetLoader, LoggerPort } from "lastlight-workflow-engine";
+import type { AssetLoader, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
 import type { RepoLayer } from "../../config/repo-config.js";
 import { logger } from "../../logging/logger.js";
 import type { StateDb } from "../../state/db.js";
@@ -50,6 +50,13 @@ export interface RunAssets {
    * as for every YAML run without one.
    */
   agentContext?: string;
+  /**
+   * The repo layer's SANDBOX inputs for every step of the run: its dependency
+   * `services` and the operator bounds frozen with them. Read straight off the
+   * recorded layer (no network, no asset tree needed), so a repo that declares
+   * services but ships no prompt overrides still gets them.
+   */
+  repoExecutorConfig?: Pick<ExecutorConfig, "services" | "serviceBounds">;
 }
 
 export interface RunAssetsDeps {
@@ -73,6 +80,22 @@ export function recordFromContext(context: unknown): RepoConfigRunRecord | undef
   return { ...record, assets: Array.isArray(record.assets) ? record.assets : [], warnings: record.warnings ?? [] };
 }
 
+/**
+ * The executor inputs a recorded layer carries for the sandbox. The services
+ * and their bounds are stored whole on the record (`repoConfigRunRecord`), so
+ * this is a read, never a re-resolve: a run keeps what it was dispatched with.
+ */
+export function repoExecutorConfigFromRecord(
+  record: RepoConfigRunRecord,
+): Pick<ExecutorConfig, "services" | "serviceBounds"> | undefined {
+  const services = record.applied?.services;
+  if (!services || Object.keys(services).length === 0) return undefined;
+  return {
+    services,
+    serviceBounds: record.applied.serviceBounds ?? { allowedImages: null, maxServices: 0 },
+  };
+}
+
 /** The assets one execution of `runId` uses. Never throws. */
 export async function runAssetsFor(deps: RunAssetsDeps): Promise<RunAssets> {
   const log = deps.log ?? logger("repo-config");
@@ -86,7 +109,15 @@ export async function runAssetsFor(deps: RunAssetsDeps): Promise<RunAssets> {
     log.warn("Could not read the run's repo-config record", { runId: deps.runId, err });
     return fallback;
   }
-  if (!record || record.assets.length === 0) return fallback;
+  if (!record) return fallback;
+  const repoExecutorConfig = repoExecutorConfigFromRecord(record);
+  const out = await assetsForRecord(deps, record, log);
+  return repoExecutorConfig ? { ...out, repoExecutorConfig } : out;
+}
+
+async function assetsForRecord(deps: RunAssetsDeps, record: RepoConfigRunRecord, log: LoggerPort): Promise<RunAssets> {
+  const fallback: RunAssets = { assets: deps.globalAssets };
+  if (record.assets.length === 0) return fallback;
 
   const snapshots = deps.blobs ? new RunBlobs(deps.blobs, deps.runId) : undefined;
   const snapshot = await readSnapshot(snapshots, log, deps.runId);

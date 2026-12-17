@@ -97,6 +97,12 @@ export interface RunRepoConfig {
   /** The operator bounds in force when this run was dispatched. */
   serviceBounds: { allowedImages: string[] | null; maxServices: number };
   /**
+   * The repo's sandbox profile choice (issue #179), a name only. Resolved
+   * against the operator's profiles at dispatch (`resolveSandboxProfile`), where
+   * an unknown name is dropped with a warning. Undefined when the repo chose none.
+   */
+  sandbox?: string;
+  /**
    * Effective fix/dependency/review policy (issues #251, #252). Clamped at
    * resolve time so these are never looser than the operator's own values —
    * a consumer can read them directly without re-checking the bounds.
@@ -263,6 +269,7 @@ export async function resolveRepoRunConfig(
       // config edit mid-run would retarget it — the same reason `resume` reuses the
       // persisted repoConfig rather than re-resolving.
       serviceBounds: { allowedImages: policy.allowedImages, maxServices: policy.maxServices },
+      ...(resolved.merged.sandbox ? { sandbox: resolved.merged.sandbox } : {}),
       sources: resolved.sources,
       warnings: resolved.warnings,
     },
@@ -321,6 +328,8 @@ export interface RepoConfigRunRecord {
      */
     services?: Record<string, unknown>;
     serviceBounds?: { allowedImages: string[] | null; maxServices: number };
+    /** The repo's `sandbox:` profile choice — always the repo's own, like `services`. */
+    sandbox?: string;
   };
   assets: string[];
   warnings: RepoConfigWarning[];
@@ -362,6 +371,7 @@ export function repoConfigRunRecord(cfg: RunRepoConfig): RepoConfigRunRecord {
       notifications: wonBy({ "slack.channel": cfg.notifications.slack.channel }, cfg.sources.notifications),
       services: Object.keys(cfg.services ?? {}).length > 0 ? cfg.services : undefined,
       serviceBounds: Object.keys(cfg.services ?? {}).length > 0 ? cfg.serviceBounds : undefined,
+      sandbox: cfg.sandbox,
     },
     assets: cfg.assets,
     warnings: cfg.warnings,
@@ -588,6 +598,7 @@ export async function restoreRepoRunConfig(
       // retarget it mid-flight.
       services: applied.services ?? {},
       serviceBounds: applied.serviceBounds ?? { allowedImages: null, maxServices: 0 },
+      ...(applied.sandbox ? { sandbox: applied.sandbox } : {}),
       sources: {
         models: sourcesOf(models, applied.models),
         variants: sourcesOf(variants, applied.variants),

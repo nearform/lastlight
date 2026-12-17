@@ -417,6 +417,7 @@ ${chalk.bold("Fork")} (host-local — copy built-ins into the deployment overlay
   lastlight fork agent-context       Copy soul.md / rules.md / security.md into instance/
   lastlight fork agent-context <f>   Copy a single agent-context file (e.g. soul.md)
   lastlight fork classifier          Copy the base intent-classifier prompts
+  lastlight fork sandbox [name]      Scaffold a sandbox profile image (Dockerfile + CI build)
                                      [--home <core checkout>] [--force to overwrite existing]
                                      Reads the built-ins this CLI ships (its own version, no checkout
                                      needed); --home reads them from a core checkout instead.`,

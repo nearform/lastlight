@@ -19,6 +19,7 @@
  * editing config.yaml. Unset, or the sentinels `main` / `latest`, mean "track
  * main" and return `null`.
  */
+import { parseSandboxProfiles, type SandboxProfilesConfig } from "./sandbox-profiles.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -94,4 +95,23 @@ function readDeployBlock(overlayDir: string): Record<string, unknown> | null {
     /* no overlay / no config.yaml / parse error → track main */
   }
   return null;
+}
+
+/**
+ * The overlay's sandbox profiles (issue #179), parsed with the validator the
+ * server boots with. No config.yaml (or no `sandbox:`) is no profiles; a
+ * MALFORMED profile block throws, naming the key, so `server update` never
+ * deploys a config the server would then refuse.
+ */
+export function readOverlaySandboxProfiles(overlayDir: string): SandboxProfilesConfig {
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(readFileSync(join(overlayDir, "config.yaml"), "utf8"));
+  } catch {
+    return parseSandboxProfiles(undefined);
+  }
+  const sandbox = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>).sandbox : undefined;
+  return parseSandboxProfiles(
+    sandbox && typeof sandbox === "object" && !Array.isArray(sandbox) ? (sandbox as Record<string, unknown>) : undefined,
+  );
 }

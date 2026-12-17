@@ -13,6 +13,7 @@ import {
   effectiveGate,
   getAutonomyConfig,
   getSandboxTimeouts,
+  getSandboxProfiles,
 } from "./config/config.js";
 import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./storage/blob-config.js";
 import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
@@ -70,6 +71,7 @@ import {
   setInstallationDiscoveryError,
 } from "./managed-repos.js";
 import { resolveRepoRunConfig, repoConfigRunRecord } from "./workflows/repo-run-config.js";
+import { resolveSandboxProfile } from "lastlight-shared/sandbox-profiles";
 import { resolveAutonomyMerge } from "./workflows/run-approval.js";
 import { escalateFixModel, isFlakyPromoted } from "./workflows/fix-policy.js";
 import { isBotOwnedBranch } from "agentic-pi/dist/bot-branches.js";
@@ -123,6 +125,21 @@ import { indexTranscripts } from "./admin/transcript-index.js";
 import { SessionLog } from "./session-log.js";
 import { triggerActorTypeFor } from "./engine/trigger-actor.js";
 import { JiraHealth } from "./engine/jira/health.js";
+
+/**
+ * Dispatch-context keys a caller may never supply to a run's vars. The
+ * webhook's raw `_prState` (its projection is set below) and the gate's
+ * `_queuedBehind` (the row's) are internal; `sandboxProfile` is the image the
+ * run's sandbox starts from (issue #179) — resolved here from operator config
+ * alone, so an `/api/run` context carrying one would otherwise run any image
+ * whenever no profile resolved (a resolved one overwrote it; none did not).
+ */
+export const HARNESS_OWNED_VARS: ReadonlySet<string> = new Set([
+  "_prState",
+  "_queuedBehind",
+  "sandboxProfile",
+  "sandboxProfileWarning",
+]);
 
 /**
 /**
@@ -882,6 +899,17 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       // frozen into the input so every execution renders the same values.
       const publicBase = config.publicUrl ? String(config.publicUrl).replace(/\/+$/, "") : "";
       const sandboxTimeouts = getSandboxTimeouts();
+      // The run's sandbox profile (issue #179): the repo's `.lastlight/` choice,
+      // else the operator's `repoProfiles` entry, else `defaultProfile`. Frozen
+      // into the vars (the executor reads it there, `runSandboxProfileConfig`)
+      // and recorded on the row with where it came from, so a run says which
+      // image it ran in. An unknown repo choice is dropped with a warning.
+      const { profile: sandboxProfile, warning: sandboxProfileWarning } = resolveSandboxProfile(
+        getSandboxProfiles(),
+        repoStr || undefined,
+        repoConfig?.sandbox,
+      );
+      if (sandboxProfileWarning) log.warn(sandboxProfileWarning, { workflowName, repo: repoStr });
       const runScope = {
         branch: issue.branch,
         ...(issue.prePopulateBranch ? { prePopulateBranch: issue.prePopulateBranch } : {}),
@@ -892,6 +920,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         ...(config.publicUrl ? { publicUrl: config.publicUrl } : {}),
         artifactBaseUrl: publicBase ? `${publicBase}/admin/api/public/artifacts/${owner}/${repo}/${issue.issueKey}` : "",
         botMention: `@${getBotName()}`,
+        // Always written, last over the caller's context: a resolved profile,
+        // or `undefined` — which the vars' JSON round-trip drops — so no
+        // caller-supplied `sandboxProfile` can survive even if the
+        // HARNESS_OWNED_VARS filter above were bypassed.
+        sandboxProfile: sandboxProfile ? { name: sandboxProfile.name, image: sandboxProfile.image } : undefined,
         // A dependency-update bot owns the branch: `dependabot-ci-fix` drives
         // the bot instead of pushing, and its messages say so (#442).
         botOwnedBranch: isBotOwnedBranch(issue.branch),
@@ -947,9 +980,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           // so a port's prompt renders what its YAML prompt rendered.
           vars: JSON.parse(
             JSON.stringify({
-              // Less the webhook's raw `_prState` (its projection is below) and
-              // the gate's `_queuedBehind` (the row's, below).
-              ...Object.fromEntries(Object.entries(context).filter(([k]) => k !== "_prState" && k !== "_queuedBehind")),
+              // Less the keys the harness alone sets (`HARNESS_OWNED_VARS`): a
+              // caller's context (`/api/run` takes one) must never supply them.
+              ...Object.fromEntries(Object.entries(context).filter(([k]) => !HARNESS_OWNED_VARS.has(k))),
               owner,
               repo,
               taskId,
@@ -1030,6 +1063,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             // form the YAML row records (`repoConfigRunRecord`): its tree sha
             // is what every execution restores the run's assets from.
             ...(repoConfig ? { repoConfig: repoConfigRunRecord(repoConfig) } : {}),
+            // The sandbox profile the run uses, and why (issue #179).
+            ...(sandboxProfile ? { sandboxProfile } : {}),
+            ...(sandboxProfileWarning ? { sandboxProfileWarning } : {}),
             // The snapshot on the row, as the YAML row carries it: the next
             // dispatch's run lock (`context.headSha`), per-head-SHA dedup and
             // escalation record (`context.prState`) read it back from here.

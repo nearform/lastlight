@@ -49,6 +49,7 @@ const BLOCKS: Record<keyof RepoMergedConfig, true> = {
   notifications: true,
   gate: true,
   services: true,
+  sandbox: true,
 };
 
 /** The blocks that carry per-leaf provenance — every one but `services`, which is always the repo's. */

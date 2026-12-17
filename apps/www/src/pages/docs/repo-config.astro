@@ -213,6 +213,10 @@ Effective config overrides
 				<td>How long one full build/test gate command may run for this repo — size it to your real suite. Clamped to the operator's ceiling. See <a href="#policy">below</a>.</td>
 			</tr>
 			<tr>
+				<td><code>sandbox</code></td>
+				<td>Which of the deployment's <a href="/docs/sandbox-profiles">sandbox profiles</a> this repo's phases run in — a profile <em>name</em>, never an image. An unknown name is ignored with a warning and the run uses the operator's choice.</td>
+			</tr>
+			<tr>
 				<td><code>notifications</code></td>
 				<td>Which Slack channel this repo's <a href="/docs/slack#digest">weekly digest</a> goes to. The one key with <em>no</em> clamp direction — a channel isn't more or less conservative. See <a href="#notifications">below</a>.</td>
 			</tr>
@@ -443,7 +447,8 @@ review:
 repoConfig:
   enabled: true                  # false ignores every repo's .lastlight/ entirely
   allowKeys: [models, variants, crons, disabled.workflows, disabled.crons, approval,
-              autonomy.gates, fix, dependencies, review, notifications, services, gate]
+              autonomy.gates, fix, dependencies, review, notifications, services, gate,
+              sandbox]
   allowedModels: null            # null = any model whose provider you've configured;
                                  # a list restricts repos to exactly those model specs
   allowAssets: true              # false keeps lastlight.yml only — no repo prompts,
@@ -577,9 +582,9 @@ lastlight repo config show <owner/repo>  # what a server actually applies, with 
 			<span class="label">← Previous</span>
 			<span class="title">Configuration</span>
 		</a>
-		<a href="/docs/observability" class="next">
+		<a href="/docs/sandbox-profiles" class="next">
 			<span class="label">Next →</span>
-			<span class="title">Observability</span>
+			<span class="title">Sandbox profiles</span>
 		</a>
 	</div>
 </DocsLayout>

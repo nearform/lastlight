@@ -1,0 +1,244 @@
+---
+import CodeBlock from '../../components/CodeBlock.astro';
+import DocsLayout from '../../layouts/DocsLayout.astro';
+---
+<DocsLayout
+	slug="sandbox-profiles"
+	description="Give the sandbox your team's toolchain — Rust, a JDK and Maven, a pinned Python — as named sandbox profiles the overlay defines and each repo picks by name."
+>
+	<p>
+		Every agent phase runs in a sandbox built from one stock image. It carries
+		Node, Python, Go and the usual build tools, which covers most JavaScript and
+		Python repos. It does not carry Rust, a JDK, Maven, .NET or the system
+		libraries your code links against. Without them a review can read the code
+		but can't build it, and a fix can't run the tests that would show it works.
+	</p>
+	<p>
+		<strong>Sandbox profiles</strong> fix that. Your deployment overlay defines
+		named profiles, each one the stock sandbox plus a toolchain. A repo picks
+		a profile by name in its <a href="/docs/repo-config"><code>.lastlight/</code></a>,
+		and the operator can also assign profiles to repos centrally. Every phase of
+		a run against that repo then runs in the profile's image.
+	</p>
+
+	<h2>Define profiles in the overlay</h2>
+
+	<p>
+		A profile is built one of two ways. In most cases you list <strong>pinned
+		tools</strong> and <strong>apt packages</strong>, and the deploy host builds
+		the image for you:
+	</p>
+
+	<CodeBlock lang="yaml" code={`# instance/config.yaml
+sandbox:
+  profiles:
+    rust:
+      tools: [rust@1.83]               # installed with mise; always pin a version
+      apt: [protobuf-compiler]
+    jvm:
+      tools: [java@temurin-21, maven@3.9.9]
+    dotnet:
+      image: ghcr.io/acme/lastlight-sandbox-dotnet:v3   # or bring your own image
+
+  defaultProfile: null                 # a profile name for every repo that doesn't choose
+  repoProfiles:                        # the operator's assignment, per repo
+    acme/billing-engine: jvm`} />
+
+	<table class="docs-table">
+		<thead>
+			<tr><th>Key</th><th>What it does</th></tr>
+		</thead>
+		<tbody>
+			<tr>
+				<td><code>profiles.&lt;name&gt;.tools</code></td>
+				<td>Tools to install with <a href="https://mise.jdx.dev">mise</a>, each pinned as <code>tool@version</code>. A tool without a version is rejected, so an unchanged profile always builds the same image.</td>
+			</tr>
+			<tr>
+				<td><code>profiles.&lt;name&gt;.apt</code></td>
+				<td>Debian packages to install.</td>
+			</tr>
+			<tr>
+				<td><code>profiles.&lt;name&gt;.image</code></td>
+				<td>A prebuilt image to pull instead of building one. It can't be combined with <code>tools</code> or <code>apt</code>. See <a href="#own-image">Bring your own image</a>.</td>
+			</tr>
+			<tr>
+				<td><code>defaultProfile</code></td>
+				<td>The profile for repos that don't choose one. <code>null</code> (the default) means the stock image.</td>
+			</tr>
+			<tr>
+				<td><code>repoProfiles</code></td>
+				<td>An <code>owner/repo</code> → profile map. Use it when you'd rather not wait for each repo to commit a <code>.lastlight/</code>.</td>
+			</tr>
+		</tbody>
+	</table>
+
+	<p>
+		Profile names are lowercase letters, digits and hyphens. <code>stock</code>
+		is reserved: it means the stock image. A malformed block, such as an unpinned
+		tool, an unknown <code>defaultProfile</code> or a profile with nothing in
+		it, stops the server from booting with a message naming the key.
+		<code>lastlight server update</code> runs the same check before it changes
+		anything.
+	</p>
+
+	<h2>Pick one in the repo</h2>
+
+	<CodeBlock lang="yaml" code={`# .lastlight/lastlight.yml
+sandbox: rust`} />
+
+	<p>
+		A repo can only <em>name</em> a profile the operator defined. It can never
+		name an image, so a repo can't make the deployment run arbitrary code. The
+		value is read from the default branch, like the rest of
+		<code>.lastlight/</code>, so a pull request can't switch the image used to
+		review it. <code>lastlight repo config validate</code> checks the name's
+		format offline, and <code>lastlight repo config show &lt;owner/repo&gt;</code>
+		shows the value the server applies.
+	</p>
+
+	<p>The profile for a run is chosen in this order. The first match wins:</p>
+	<ol>
+		<li>the repo's own <code>sandbox:</code> in <code>.lastlight/lastlight.yml</code>;</li>
+		<li>the operator's <code>repoProfiles</code> entry for the repo;</li>
+		<li><code>defaultProfile</code>;</li>
+		<li>the stock image.</li>
+	</ol>
+	<p>
+		If a repo names a profile this deployment doesn't define, its choice is
+		ignored and the run uses the next match in the list. The run still goes
+		ahead, and its record carries a warning. That follows the per-repo layer's
+		general rule: a repo's config file can never fail a run. The operator can
+		withdraw the setting from repos entirely by removing <code>sandbox</code>
+		from <code>repoConfig.allowKeys</code>.
+	</p>
+	<p>
+		The profile is chosen once, when a run is dispatched, and recorded on the
+		run. A run that waits for an approval, or restarts after a deploy, finishes
+		on the profile it started with, even if the repo has since chosen another.
+	</p>
+
+	<h2>How the images are built</h2>
+
+	<p>
+		<code>lastlight server update</code> (and <code>server build</code>) makes
+		every profile available after it has pulled or built the stock sandbox:
+	</p>
+	<ul>
+		<li>
+			A <code>tools</code>/<code>apt</code> profile is built on the host,
+			<code>FROM</code> the stock sandbox, and tagged
+			<code>lastlight-sandbox-profile-&lt;name&gt;:latest</code>. The tools'
+			environment (<code>PATH</code> and the toolchain variables) is written
+			into the image as plain <code>ENV</code>, so nothing calls mise while a
+			phase runs. A repo's own <code>mise.toml</code> or
+			<code>.tool-versions</code> can't trigger an install that the egress
+			firewall would block anyway.
+		</li>
+		<li>
+			Each built image carries a hash of what it installs and the stock image
+			it was built on. An unchanged profile on an unchanged release isn't
+			rebuilt. A new release rebuilds every profile once.
+		</li>
+		<li>An <code>image</code> profile is pulled.</li>
+		<li>
+			Either way, the image is then checked: it must still have the
+			uid-10001 <code>agent</code> user, <code>/home/agent/workspace</code>,
+			the sandbox entrypoint, <code>git</code>, <code>agentic-pi</code> and
+			<code>lastlight-facts</code>. An image that can't run a phase fails the
+			deploy, not your next review.
+		</li>
+	</ul>
+	<p>
+		A profile that fails to build doesn't stop the deploy. The new release still
+		goes live and is health-checked. Then the command exits non-zero and names
+		the profile. If an earlier update built that profile, runs keep using that
+		image. If none did, a run assigned to the profile fails at its first phase,
+		with a message telling you to run <code>lastlight server update</code>.
+	</p>
+
+	<h2 id="own-image">Bring your own image</h2>
+
+	<p>
+		For anything <code>tools</code> and <code>apt</code> can't express, build
+		your own image and point a profile at it. The overlay command scaffolds
+		both the Dockerfile and a GitHub Actions workflow that publishes it:
+	</p>
+
+	<CodeBlock lang="text" code={`$ lastlight fork sandbox dotnet
+Forked into instance/
+
+  ＋ copied  sandbox/dotnet/Dockerfile
+  ＋ copied  .github/workflows/sandbox-image-dotnet.yml`} />
+
+	<p>
+		The Dockerfile starts <code>FROM ghcr.io/nearform/lastlight-sandbox</code>
+		at your overlay's pinned <code>deploy.version</code>, so the image keeps
+		everything a phase needs. Keep that <code>FROM</code> and add your tools
+		below it. The workflow rebuilds the image when the Dockerfile or
+		<code>config.yaml</code> changes and pushes it to your organisation's GHCR.
+		Then reference it:
+	</p>
+
+	<CodeBlock lang="yaml" code={`sandbox:
+  profiles:
+    dotnet:
+      image: ghcr.io/acme/lastlight-sandbox-dotnet:latest`} />
+
+	<p>
+		A private package needs a <code>docker login ghcr.io</code> on the deploy
+		host. When you bump <code>deploy.version</code>, the image's
+		<code>:latest</code> moves to the new release once the workflow finishes.
+		Run <code>lastlight server update</code> after that to pick it up.
+	</p>
+
+	<h2>Caches and the egress firewall</h2>
+
+	<p>
+		A profile doesn't change what the sandbox may reach. Phases still run behind
+		the strict egress allowlist, which already admits the public package
+		registries, crates.io and Maven Central. Add a private mirror with
+		<a href="/docs/configuration"><code>sandbox.egress.allowHosts</code></a>.
+		Dependency downloads for npm, pnpm, yarn and uv share one cache volume. Cargo,
+		Go modules, Gradle and Maven get a cache volume per repository, because their
+		caches can hold configuration that runs code. Pull requests from forks get no
+		toolchain cache at all.
+	</p>
+
+	<h2>Where profiles work</h2>
+
+	<table class="docs-table">
+		<thead>
+			<tr><th>Backend</th><th>Profiles</th></tr>
+		</thead>
+		<tbody>
+			<tr>
+				<td><code>docker</code></td>
+				<td>Full support: <code>tools</code>/<code>apt</code> profiles are built on the host and <code>image</code> profiles are pulled.</td>
+			</tr>
+			<tr>
+				<td><code>kubernetes</code></td>
+				<td><code>image</code> profiles only. The cluster pulls images from a registry, and there's no host to build on. A <code>tools</code> profile stops the boot.</td>
+			</tr>
+			<tr>
+				<td><code>gondolin</code> / <code>smol</code> / <code>none</code></td>
+				<td>Not supported. The server logs a warning at boot and every run uses the stock environment.</td>
+			</tr>
+		</tbody>
+	</table>
+
+	<p>
+		Browser-QA phases always run in their own QA image. They take precedence over
+		a profile.
+	</p>
+
+	<div class="docs-next">
+		<a href="/docs/repo-config">
+			<span class="label">← Previous</span>
+			<span class="title">Per-repo config</span>
+		</a>
+		<a href="/docs/observability" class="next">
+			<span class="label">Next →</span>
+			<span class="title">Observability</span>
+		</a>
+	</div>
+</DocsLayout>

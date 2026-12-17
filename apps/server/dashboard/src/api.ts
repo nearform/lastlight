@@ -304,6 +304,11 @@ export interface RepoMergedConfig {
    * dropped. Always the repo's own, so it has no entry in the sources below.
    */
   services: Record<string, unknown>;
+  /**
+   * The repo's sandbox profile choice (`sandbox: rust`, issue #179), a name only.
+   * Absent when the repo chose none. Always the repo's own, like `services`.
+   */
+  sandbox?: string;
 }
 
 /** Provenance mirror of {@link RepoMergedConfig} — each leaf tagged with its winning layer. */

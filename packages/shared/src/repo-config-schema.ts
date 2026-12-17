@@ -63,6 +63,7 @@ import {
   type ReviewPolicy,
 } from "./config-types.js";
 import { ImageAllowlist, parseServiceSpec } from "./sandbox-services.js";
+import { isProfileName } from "./sandbox-profiles.js";
 
 // ---------------------------------------------------------------------------
 // Bounds
@@ -163,6 +164,10 @@ export const DEFAULT_REPO_CONFIG_ALLOW_KEYS: readonly string[] = [
   "notifications",
   "services",
   "gate",
+  // A NAME of one of the operator's `sandbox.profiles` (issue #179). Never an
+  // image ref and never any other `sandbox.*` key: the operator owns the set of
+  // images, the repo only picks from it.
+  "sandbox",
 ];
 
 /**
@@ -361,6 +366,14 @@ export interface RepoMergedConfig {
    * always either the repo's own block or empty.
    */
   services: Record<string, unknown>;
+  /**
+   * The repo's choice of sandbox profile (issue #179), a NAME only, checked for
+   * shape here. Whether the deployment defines it is core's question at
+   * dispatch (`resolveSandboxProfile` in `sandbox-profiles.ts`), because the
+   * offline CLI validator has no operator profiles to check against. Undefined
+   * when the repo didn't choose.
+   */
+  sandbox?: string;
 }
 
 /** Provenance mirror of {@link RepoMergedConfig} — each leaf tagged with its winning layer. */
@@ -712,6 +725,18 @@ export function sanitizeRepoConfigLayer(
         break;
       case "gate":
         assignIfAny(layer, "gate", sanitizeGate(value, policy, base, warn));
+        break;
+      case "sandbox":
+        if (isProfileName(value)) {
+          layer.sandbox = value;
+        } else {
+          warn(
+            "invalid-value",
+            "sandbox",
+            `Ignored "sandbox" in .lastlight/${REPO_CONFIG_FILE}: it must name one of this deployment's ` +
+              `sandbox profiles (lowercase letters, digits and hyphens), or "stock".`,
+          );
+        }
         break;
       default:
         // Allow-listed by the operator but not a key this module knows how to
@@ -1684,6 +1709,8 @@ function shapeMerged(value: Record<string, unknown>): RepoMergedConfig {
     notifications: shapeNotifications(value.notifications),
     services: shapeServices(value.services),
     gate: shapeGate(value.gate),
+    // Only a string is a repo's choice: the operator's own `sandbox:` is a mapping.
+    ...(isProfileName(value.sandbox) ? { sandbox: value.sandbox } : {}),
   };
 }
 

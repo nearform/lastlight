@@ -8,6 +8,7 @@ import type { OtelConfig, SandboxBackend } from "../config/config.js";
 import type { ServiceSet } from "lastlight-shared/sandbox-services";
 import { resolveKubernetesConfig } from "../config/config.js";
 import { createTaskSandbox, setupTaskWorktree, prePopulateWorkspace } from "./index.js";
+import { isHostBuiltProfileImage, localImageExists } from "./images.js";
 import { GITHUB_EXTRAHEADER_KEY, githubExtraheaderValue } from "./git-http-auth.js";
 import type { DockerSandbox as DockerDriver } from "./docker.js";
 import { SmolSandbox as SmolDriver, smolAvailable, SMOL_WORKSPACE_DIR } from "./smol.js";
@@ -402,6 +403,18 @@ class DockerSandbox implements Sandbox {
     const dnsIp = this.opts.egress.unrestricted
       ? process.env.LASTLIGHT_DNS_OPEN || "172.30.0.11"
       : process.env.LASTLIGHT_DNS_STRICT || "172.30.0.10";
+
+    // A host-built sandbox profile image (issue #179) can't be pulled, so a
+    // missing one would surface as a docker pull error and then the generic
+    // "no docker sandbox" below. Say what is actually wrong. Failing the phase
+    // rather than running stock: the repo was promised a toolchain.
+    const image = this.opts.imageName;
+    if (image && isHostBuiltProfileImage(image) && !localImageExists(image)) {
+      throw new Error(
+        `Sandbox profile image ${image} is not built on this host. Run \`lastlight server update\` ` +
+          `(or \`lastlight server build\`) after adding the profile to sandbox.profiles.`,
+      );
+    }
 
     const sbx = await createTaskSandbox({
       taskId: this.opts.taskId,
