@@ -124,6 +124,16 @@ function guardText(m: { guard?: { guardName: string } }): string {
  * naming that intent, and `"*"` is labelled by its tier.
  */
 function slackRow(def: WorkflowDefinition, m: IntentMatcher, intent: string): TriggerInfo {
+  const row = slackRowUnguarded(def, m, intent);
+  // A guarded matcher says so, like every other row: it does not always run.
+  return { ...row, description: `${row.description}${guardText(m)}` };
+}
+
+function slackRowUnguarded(
+  def: WorkflowDefinition,
+  m: IntentMatcher,
+  intent: string,
+): { kind: "slack"; command: string; description: string } {
   if (intent === "*") {
     const what =
       m.tier === "claim"

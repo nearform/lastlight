@@ -41,7 +41,8 @@ describe("getWorkflowTriggers — Slack rows", () => {
   it("describes a workflow by its chat trigger phrase", () => {
     configureWorkflowAssets();
     const triage = getWorkflowTriggers("issue-triage").find((t) => t.kind === "slack");
-    expect(triage).toMatchObject({ description: "Slack: `triage owner/repo#N`" });
+    // A guarded matcher says so, like every other row.
+    expect(triage).toMatchObject({ description: "Slack: `triage owner/repo#N` (if slackRepoTarget)" });
   });
 
   it("falls back to the summary for a workflow with no phrase to type", () => {
