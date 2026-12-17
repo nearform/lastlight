@@ -41,7 +41,7 @@ const SCENARIOS: Scenario[] = [
     definition: verify.definition,
     text: "verify",
     browser: "verify_browser",
-    skippedNote: verify.BROWSER_MESSAGES.onSkippedDone!,
+    skippedNote: verify.BROWSER_MESSAGES.onSkippedDone!.replace("{{skipReason}}", "needs the docker sandbox; this host runs none"),
     subject: { kind: "issue", number: 21, title: "Add rate limiter" },
   },
   {
@@ -49,7 +49,7 @@ const SCENARIOS: Scenario[] = [
     definition: qaTest.definition,
     text: "qa_test",
     browser: "qa_browser",
-    skippedNote: qaTest.BROWSER_MESSAGES.onSkippedDone!,
+    skippedNote: qaTest.BROWSER_MESSAGES.onSkippedDone!.replace("{{skipReason}}", "needs the docker sandbox; this host runs none"),
     subject: { kind: "pr", number: 22, title: "Signup v2" },
   },
 ];

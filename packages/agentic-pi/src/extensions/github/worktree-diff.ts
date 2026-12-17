@@ -75,6 +75,22 @@ function gitText(cwd: string, args: string[], indexFile?: string): string {
   return git(cwd, args, indexFile).toString("utf8");
 }
 
+/**
+ * The `owner/repo` a working tree's `origin` names on github.com, or null when
+ * it has no origin or the origin is not a github.com URL (a local bare remote,
+ * a GitHub Enterprise host). Null means "can't tell", never "mismatch".
+ */
+export function githubOrigin(cwd: string): { owner: string; repo: string } | null {
+  let url: string;
+  try {
+    url = gitText(cwd, ["remote", "get-url", "origin"]).trim();
+  } catch {
+    return null;
+  }
+  const m = url.match(/^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i);
+  return m ? { owner: m[1]!, repo: m[2]! } : null;
+}
+
 /** Is this commit object present in the local object store? */
 export function hasLocalCommit(cwd: string, oid: string): boolean {
   try {

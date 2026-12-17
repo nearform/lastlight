@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { markRunLive } from "#src/workflows/live-runs.js";
 import { NO_ENGINE_ERROR } from "#src/workflows/durable/engine-less-runs.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1139,6 +1140,24 @@ describe("POST /workflow-runs/:id/retry", () => {
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: string }).error).toBe(NO_ENGINE_ERROR);
     expect(retryWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("409s while a cancelled run is still stopping, without calling the callback (#490)", async () => {
+    const db = makeRetryDb({ id: "r1", status: "cancelled" });
+    const retryWorkflow = vi.fn(async () => "r2");
+    const app = createAdminRoutes(db, mockSessions, mockSessions, makeConfig({ adminPassword: "", retryWorkflow }));
+    const release = markRunLive("r1");
+    try {
+      const res = await request(app, "/workflow-runs/r1/retry", { method: "POST" });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toMatch(/still stopping/);
+      expect(retryWorkflow).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+    // Once it has stopped, the same retry goes through.
+    const res = await request(app, "/workflow-runs/r1/retry", { method: "POST" });
+    expect(res.status).toBe(200);
   });
 
   it("409s when the run has no stored input to retry from", async () => {

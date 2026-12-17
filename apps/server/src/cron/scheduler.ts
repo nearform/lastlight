@@ -1,6 +1,7 @@
 import { Cron } from "croner";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import type { StateDb } from "../state/db.js";
+import type { CronRunFinish } from "../state/cron-run-store.js";
 import { logger } from "../logging/logger.js";
 import type { StorageCheck } from "../state/storage-guard.js";
 
@@ -160,12 +161,35 @@ export class CronScheduler {
       // trace correlate with no plumbing.
       await tracer().startActiveSpan(`cron.${job.name}`, async (span) => {
         log.info("Running", { job: job.name });
+        // The same `cron_runs` row every other cron fire writes (#346), keyed
+        // on the job's name, so "did every cron fire today?" is one query and
+        // the consecutive-failure alert below can see these jobs too. Best
+        // effort: a ledger write that fails must not stop the sweep itself.
+        const ledgerId = await this.db.cronRuns
+          .start({ cronName: job.name, handler: job.name, source: "schedule", actor: null })
+          .catch((err: unknown) => {
+            log.warn("Could not record the cron fire", { job: job.name, err });
+            return undefined;
+          });
+        const startedAt = Date.now();
         try {
           await job.handler();
+          if (ledgerId) await this.finishLedger(job.name, ledgerId, { status: "ok" });
+          log.info("Completed", { job: job.name, durationMs: Date.now() - startedAt });
         } catch (err: unknown) {
           log.error("Job failed", { job: job.name, err });
           span.recordException(err instanceof Error ? err : new Error(String(err)));
           span.setStatus({ code: SpanStatusCode.ERROR });
+          if (ledgerId) {
+            await this.finishLedger(job.name, ledgerId, {
+              status: "failed",
+              error: err instanceof Error ? err.message : String(err),
+            });
+            const failures = await this.db.cronRuns.recentFailures(job.name).catch(() => 0);
+            if (failures >= MAX_CONSECUTIVE_FAILURES) {
+              log.error("ALERT: job has failed consecutively", { job: job.name, failures });
+            }
+          }
         } finally {
           span.end();
           this.running.delete(job.name);
@@ -175,6 +199,13 @@ export class CronScheduler {
 
     this.jobs.set(job.name, cronJob);
     log.info("Registered", { job: job.name, schedule: job.schedule });
+  }
+
+  /** Stamp a direct job's ledger row; a failed write is logged, never thrown. */
+  private async finishLedger(name: string, id: string, result: CronRunFinish): Promise<void> {
+    await this.db.cronRuns.finish(id, result).catch((err: unknown) => {
+      log.warn("Could not record the cron fire's outcome", { job: name, err });
+    });
   }
 
   /** Whether a cron with this name is currently registered. */

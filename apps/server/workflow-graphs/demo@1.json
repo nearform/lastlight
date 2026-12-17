@@ -43,7 +43,7 @@
               "file": "src/workflows/durable/lib/sandbox.ts",
               "line": 27,
               "column": 10,
-              "endLine": 40,
+              "endLine": 33,
               "endColumn": 5
             },
             "subgraph": "s3"
@@ -371,7 +371,7 @@
               "file": "src/workflows/durable/lib/phase.ts",
               "line": 68,
               "column": 1,
-              "endLine": 78,
+              "endLine": 82,
               "endColumn": 2
             }
           },
@@ -391,7 +391,7 @@
               "file": "src/workflows/durable/lib/sandbox.ts",
               "line": 26,
               "column": 1,
-              "endLine": 41,
+              "endLine": 34,
               "endColumn": 2
             }
           },
@@ -482,10 +482,10 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/phase.ts",
-              "line": 76,
+              "line": 80,
               "column": 9,
-              "endLine": 76,
-              "endColumn": 49
+              "endLine": 80,
+              "endColumn": 65
             },
             "definition": {
               "file": "src/workflows/durable/lib/phase-notes.ts",

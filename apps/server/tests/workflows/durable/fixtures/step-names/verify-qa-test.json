@@ -1,5 +1,5 @@
 {
-  "qa-test port: run > a failed browser turn: a bare failed mark (no on_failure), synthesize skipped, the run fails": [
+  "qa-test port: run > a failed browser turn: a bare failed mark, and synthesize still posts the text report (#509)": [
     [
       "notify:notify:qa_test:start",
       "agent:qa_test",
@@ -8,7 +8,10 @@
       "notify:notify:qa_browser:start",
       "agent:qa_browser",
       "notify:notify:qa_browser:failure",
-      "notify:notify:synthesize:skipped"
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:final"
     ]
   ],
   "qa-test port: run > a failed synthesis: on_failure, the run fails, no footer": [
@@ -132,7 +135,10 @@
       "notify:notify:qa_browser:start",
       "agent:qa_browser",
       "notify:notify:qa_browser:failure",
-      "notify:notify:synthesize:skipped"
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:final"
     ],
     [
       "notify:notify:qa_test:start",
@@ -219,7 +225,7 @@
       "notify:notify:final"
     ]
   ],
-  "verify port: run > a failed browser turn: a bare failed mark (no on_failure), synthesize skipped, the run fails": [
+  "verify port: run > a failed browser turn: a bare failed mark, and synthesize still posts the text report (#509)": [
     [
       "notify:notify:verify:start",
       "agent:verify",
@@ -228,7 +234,10 @@
       "notify:notify:verify_browser:start",
       "agent:verify_browser",
       "notify:notify:verify_browser:failure",
-      "notify:notify:synthesize:skipped"
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:final"
     ]
   ],
   "verify port: run > a failed synthesis: on_failure, the run fails, no footer": [
@@ -352,7 +361,10 @@
       "notify:notify:verify_browser:start",
       "agent:verify_browser",
       "notify:notify:verify_browser:failure",
-      "notify:notify:synthesize:skipped"
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:final"
     ],
     [
       "notify:notify:verify:start",

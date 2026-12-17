@@ -17,7 +17,7 @@
  */
 import type { Json, NotifyMeta, WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import { phaseNote, type PhaseMessages } from "./phase-notes.js";
-import { sandboxAvailable, type SandboxRequirement } from "./sandbox.js";
+import { sandboxAvailable, sandboxUnavailableReason, type SandboxRequirement } from "./sandbox.js";
 
 /** What a phase's turn returns: an agent or bash step's result. */
 export interface PhaseTurn {
@@ -73,7 +73,11 @@ export async function phaseIfAvailable<T extends PhaseTurn>(
   turn: () => Promise<T>,
 ): Promise<T | undefined> {
   if (await sandboxAvailable(ctx, key, requirement)) return phase(ctx, key, messages, turn);
-  await phaseNote(ctx, key, "skipped", messages);
+  // `{{skipReason}}` in the skip message says why (#509). Read here rather
+  // than recorded: only the notify step below consumes it, and that step is
+  // recorded, so a replay never re-reads the host.
+  const skipReason = (ctx.host && sandboxUnavailableReason(ctx.host, requirement)) || "not available on this host";
+  await phaseNote(ctx, key, "skipped", messages, { skipReason });
   return undefined;
 }
 

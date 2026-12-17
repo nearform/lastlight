@@ -319,6 +319,25 @@ describe("github_publish", () => {
     }
   });
 
+  test("refuses a working tree whose github.com origin is a different repo, before any request (#504)", async () => {
+    const r = repo();
+    const fake = await fakeGitHub(r.base);
+    try {
+      execFileSync("git", ["remote", "add", "origin", "https://github.com/nearform/lastlight.git"], { cwd: r.dir });
+      writeFileSync(join(r.dir, "a.txt"), "two\n");
+      const out = await callPublish(fake.url, { owner: "o", repo: "r", message: "fix: thing", path: r.dir });
+      assert.match(JSON.stringify(out), /checkout of nearform\/lastlight, not o\/r/);
+      assert.equal(fake.requests.length, 0);
+      // The right repo (any case, ssh or https form) publishes.
+      execFileSync("git", ["remote", "set-url", "origin", "git@github.com:O/R.git"], { cwd: r.dir });
+      const ok = await callPublish(fake.url, { owner: "o", repo: "r", message: "fix: thing", path: r.dir });
+      assert.equal(ok.published, true, JSON.stringify(ok));
+    } finally {
+      await fake.close();
+      r.cleanup();
+    }
+  });
+
   test("include narrows what reaches GitHub to the listed pathspecs", async () => {
     // End-to-end proof that the schema parameter is wired through to the diff,
     // not just that diffWorktreeAgainst can narrow. The five artifact phases
