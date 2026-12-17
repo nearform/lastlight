@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync } from "fs";
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { findTokenLeak, redactInSandbox, scanTreeForToken } from "#src/engine/claude-code/leak-scan.js";
@@ -69,6 +69,24 @@ describe("scanTreeForToken", () => {
     for (let i = 0; i < 5; i++) writeFileSync(join(dir, "repo", `f${i}.txt`), "x");
     expect((await scanTreeForToken(dir, TOKEN, { maxFiles: 3 })).incomplete).toBe(true);
     expect((await scanTreeForToken(dir, TOKEN)).incomplete).toBe(false);
+  });
+
+  // Root reads through mode 000, so this needs an ordinary user.
+  it.skipIf(process.getuid?.() === 0)("reports an incomplete scan when a file or directory cannot be read, rather than clean", async () => {
+    const file = tree();
+    writeFileSync(join(file, "repo", "hidden.txt"), TOKEN);
+    chmodSync(join(file, "repo", "hidden.txt"), 0o000);
+    const dir = tree();
+    mkdirSync(join(dir, "repo", "locked"));
+    writeFileSync(join(dir, "repo", "locked", "x"), TOKEN);
+    chmodSync(join(dir, "repo", "locked"), 0o000);
+    try {
+      expect(await scanTreeForToken(file, TOKEN)).toEqual({ hits: [], incomplete: true });
+      expect(await scanTreeForToken(dir, TOKEN)).toEqual({ hits: [], incomplete: true });
+    } finally {
+      chmodSync(join(file, "repo", "hidden.txt"), 0o644);
+      chmodSync(join(dir, "repo", "locked"), 0o755);
+    }
   });
 
   it("reports an incomplete scan past the byte budget, without reading the rest", async () => {
