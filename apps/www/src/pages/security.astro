@@ -33,13 +33,13 @@ const layers = [
 	},
 	{
 		title: 'Network egress is default-deny',
-		body: 'A sandbox can reach GitHub, your model provider and the package registries, and nothing else. Off-list names do not resolve. Cloud metadata endpoints are blocked even for phases that opt into open egress.',
-		config: 'providers: · unrestricted_egress',
+		body: 'A sandbox can reach GitHub, your model provider and the package registries, and nothing else. Off-list names do not resolve. Cloud metadata endpoints are blocked even for steps that opt into open egress.',
+		config: 'providers: · unrestrictedEgress',
 	},
 	{
 		title: 'Tokens are scoped to the job',
 		body: 'Each phase gets a fresh GitHub App installation token cut down to its workflow\'s profile. A triage run gets a read-only token and cannot push. The token expires within the hour, and git sends it only to github.com.',
-		config: 'git_access: in each workflow',
+		config: 'policy.gitAccess in each workflow',
 	},
 	{
 		title: 'Model keys stay out of the container',
@@ -78,7 +78,7 @@ const checklist = [
 		items: [
 			'Docker Compose with sandbox.backend: docker, so the SNI firewall, internal network and model gateway are all in play.',
 			'Run lastlight server update for every upgrade. It recreates the egress sidecars and checks each is on its pinned address.',
-			'Leave unrestricted_egress to the phases that ship with it, and audit any overlay workflow that adds it.',
+			'Leave unrestrictedEgress to the steps that ship with it, and audit any overlay workflow that adds it.',
 		],
 	},
 	{
@@ -287,11 +287,12 @@ const checklist = [
 				<p>Every phase, unless its workflow says otherwise. Only the allowlist resolves, and only the allowlist is tunnelled.</p>
 			</div>
 			<div class="mode-card">
-				<h4>Open, per phase</h4>
-				<p>A phase that declares <code>unrestricted_egress: true</code> can reach any public host. That is for research that has to read third-party docs. In the built-in workflows, only the research phases of <code>explore</code> and the <code>answer</code> workflow use it. The <code>explore</code> phase that publishes to the repo stays strict.</p>
-				<CodeBlock lang="yaml" code={`phases:
-  - name: research
-    unrestricted_egress: true`} />
+				<h4>Open, per step</h4>
+				<p>An agent step that passes <code>unrestrictedEgress: true</code> can reach any public host. That is for research that has to read third-party docs. In the built-in workflows, only the research steps of <code>explore</code> and the <code>answer</code> workflow use it. The <code>explore</code> step that publishes to the repo stays strict.</p>
+				<CodeBlock lang="ts" code={`await ctx.agent("research", {
+  prompt: "prompts/research.md",
+  unrestrictedEgress: true,
+});`} />
 			</div>
 		</div>
 
@@ -355,7 +356,7 @@ COMPOSE_PROFILES=model-gateway`} />
 	<!-- Tokens -->
 	<section id="tokens">
 		<h2>GitHub permission profiles</h2>
-		<p class="section-desc">The GitHub App has broad permissions, and no single run does. Each workflow declares a <code>git_access:</code> profile, and the harness mints a token with only those scopes for every phase.</p>
+		<p class="section-desc">The GitHub App has broad permissions, and no single run does. Each workflow declares a profile as <code>policy.gitAccess</code> (a step may narrow it with its own <code>access</code>), and the harness mints a token with only those scopes for every step.</p>
 		<div class="table-wrap">
 			<table class="allow-table profile-table">
 				<thead>
@@ -417,7 +418,7 @@ COMPOSE_PROFILES=model-gateway`} />
 		<details class="faq-item">
 			<summary>Can a repo's own <code>.lastlight/</code> config weaken the rules?</summary>
 			<div class="faq-answer">
-				<p>Only within bounds you set. It is read from the default branch, never a PR head, and a repo can never contribute workflow YAML, so phases, permission profiles and egress settings stay yours. Its agent-context files are additive only: one that tries to replace <code>security.md</code> or <code>rules.md</code> is dropped. Budget settings can only be tightened. A repo can switch approval gates off, which is why the repo's default branch should be protected. Narrow what a repo may set with <code>repoConfig.allowKeys</code>, or switch the feature off with <code>repoConfig.enabled: false</code>.</p>
+				<p>Only within bounds you set. It is read from the default branch, never a PR head, and a repo can never contribute a workflow or a script, so steps, permission profiles and egress settings stay yours. Its agent-context files are additive only: one that tries to replace <code>security.md</code> or <code>rules.md</code> is dropped. Budget settings can only be tightened. A repo can switch approval gates off, which is why the repo's default branch should be protected. Narrow what a repo may set with <code>repoConfig.allowKeys</code>, or switch the feature off with <code>repoConfig.enabled: false</code>.</p>
 			</div>
 		</details>
 
@@ -431,7 +432,7 @@ COMPOSE_PROFILES=model-gateway`} />
 		<details class="faq-item">
 			<summary>Can I add a host to the allowlist?</summary>
 			<div class="faq-answer">
-				<p>A deployment changes the allowlist by moving a provider's endpoint, which takes its host with it. Beyond that, the list is code, so widening it is a change everyone can review rather than a quiet config edit. If your repos need a registry or mirror that isn't listed, <a href={questionUrl} target="_blank" rel="noopener">open an issue</a>. For a one-off research phase, <code>unrestricted_egress: true</code> is the per-phase escape hatch.</p>
+				<p>A deployment changes the allowlist by moving a provider's endpoint, which takes its host with it. Beyond that, the list is code, so widening it is a change everyone can review rather than a quiet config edit. If your repos need a registry or mirror that isn't listed, <a href={questionUrl} target="_blank" rel="noopener">open an issue</a>. For a one-off research step, <code>unrestrictedEgress: true</code> is the per-step escape hatch.</p>
 			</div>
 		</details>
 
