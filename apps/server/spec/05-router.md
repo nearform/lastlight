@@ -57,7 +57,7 @@ A **guard** (`defineGuard`, `src/workflows/triggers/`) narrows a matcher with
 policy the event alone cannot express — `issueIsQuestion` / `issueIsWork`,
 `autonomyStage`, `reviewRequestLabel`, `requestedFromBot`, `dependencyPr` /
 `notDependencyPr`, the retry pair, `reporterRetriage`, `securityScanSummary`,
-the Slack repo-target guards — and returns run (with extra context), skip with
+the Slack repo-target guards, `oneExplorationPerTicket` (Jira) — and returns run (with extra context), skip with
 a reason, or a reply. Guards share one memoised `EventFacts` per event, so a
 classifier call is made at most once whatever number of guards ask. A guard
 that **throws** skips its own candidate only (logged at warn with the
@@ -159,6 +159,12 @@ instead. Only the configured handle matches — there is no legacy fallback (see
 | `message` classified APPROVE / REJECT | `skill: approval-response` | A typed `approve` / `reject [reason]` (with or without the @mention) names no run, repo or issue: the context carries the thread (`channelId`, `threadId`, the `slack:` `triggerId`), and the dispatcher resolves the gate of the run reporting to that thread — one keyed on it, or one keyed on an issue that stored it (`approvals.getPendingForSlackThread`). Both engines. Until the thread was passed, every one answered "No pending approval found." |
 | `message` classified BUILD with a managed repo | `skill: build` (`slack.build`) | The thread is the **requester**, the issue the **subject** (`docs/plans/jira-connector.md` §10): the context carries `channelId` / `threadId` but no `slack:` trigger, so the run keys on `owner/repo#N` (dedup, `@bot approve` on the issue), its plain messages go to the issue, and its checklist and approval note — with Approve/Reject buttons — reach the thread as well (`notify/transport-for.ts`). The dispatcher acks the start; a build parked at a gate posts no "Build cycle complete."; a durable run's closing line goes to the thread |
 | `pr_review.submitted` / `pr_review_comment.created` | `ignore` | "not yet handled" — placeholder |
+| `ticket.comment` with pending reply gate, in the waiting run's thread | `skill: explore-reply` | Same short-circuit as GitHub, with no mention needed; a comment elsewhere on the ticket is routed as any comment is |
+| `ticket.comment` without a bot mention | `ignore` | reason: "comment doesn't mention the bot". The connector passes such a comment on only while the ticket has a pending reply gate |
+| `ticket.comment` classified EXPLORE | `skill: explore`, or a reply | `explore`'s `intent explore in=jira`, guarded by `oneExplorationPerTicket`: with one in progress on the ticket, a reply linking its thread instead (the reply gate's lookup takes a ticket's newest gate) |
+| `ticket.comment` classified CHAT / QUESTION / STATUS | `skill: ticket-comment` | The shared reply process (`docs/plans/jira-connector.md` §10a) |
+| `ticket.comment`, any other intent | `reply` | "`<intent>` isn't available from Jira yet" |
+| `ticket.labeled` | `skill: answer` | The built-in taking the event. An operator sends it to `explore` instead with a fork of each: `explore`'s `on:` gains `{ event: "ticket.labeled", guard: oneExplorationPerTicket }` and `answer`'s loses it (both would run otherwise) |
 
 The remaining comment types — maintainer @-mentions without a special
 command, and free-form Slack messages — reach the classifier.
@@ -171,12 +177,19 @@ Before any mention parsing, the router asks the DB:
 deps.db.getPendingReplyGateByTrigger(triggerId)
 ```
 
-`triggerId` is `"${repo}#${issueNumber}"` for GitHub events and
-`"slack:${teamId}:${channelId}:${threadId}"` for Slack messages. If a
-paused workflow is waiting on this conversation, the comment becomes the
-next loop iteration's input — no `@last-light` mention required, no
-maintainer check, no classifier call. This is the mechanism that lets
-the explore workflow have a natural back-and-forth with a human.
+`triggerId` is `"${repo}#${issueNumber}"` for GitHub events,
+`"slack:${teamId}:${channelId}:${threadId}"` for Slack messages and
+`"jira:${site}:${key}"` for a Jira ticket comment. If a paused workflow is
+waiting on this conversation, the comment becomes the next loop
+iteration's input — no `@last-light` mention required, no maintainer
+check, no classifier call. On Jira only a comment in the waiting run's
+thread counts (a ticket can hold other threads); one elsewhere is routed as
+any comment is. This is the mechanism that lets the explore workflow have a
+natural back-and-forth with a human.
+
+The answer is screened for prompt injection before it reaches the run, as a
+mention is (`handleExploreReply` in the dispatcher, on every surface): a
+flagged answer still goes through, with the screener's warning in front.
 
 (`router.ts:97–112` for GitHub, `272–288` for Slack.)
 

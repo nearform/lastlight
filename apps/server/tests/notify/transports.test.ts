@@ -160,6 +160,65 @@ describe("JiraTransport", () => {
     await new JiraTransport({ client, key: "KAN-1", threadRootId: "10001" }).note("hi");
     expect(client.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("hi"), { parentId: "10001" });
   });
+
+  const checklistClient = () =>
+    ({ addComment: vi.fn(async () => "10020"), updateComment: vi.fn(async () => {}) }) as unknown as JiraClient & {
+      addComment: ReturnType<typeof vi.fn>;
+      updateComment: ReturnType<typeof vi.fn>;
+    };
+
+  it("publish posts the checklist in the thread once, saves its id, then edits it without emailing watchers", async () => {
+    const client = checklistClient();
+    const save = vi.fn();
+    const t = new JiraTransport({ client, key: "KAN-1", threadRootId: "10001", save });
+    await t.publish("v1", MODEL);
+    await t.publish("v2", MODEL);
+    expect(client.addComment).toHaveBeenCalledTimes(1);
+    expect(client.addComment).toHaveBeenCalledWith("KAN-1", markdownToAdf("v1"), { parentId: "10001" });
+    expect(save).toHaveBeenCalledWith({ jiraKey: "KAN-1", jiraCommentId: "10020" });
+    expect(client.updateComment).toHaveBeenCalledWith("KAN-1", "10020", markdownToAdf("v2"), { notifyUsers: false });
+  });
+
+  it("publishFinal is a normal edit, so watchers get one email with the finished checklist", async () => {
+    const client = checklistClient();
+    const t = new JiraTransport({ client, key: "KAN-1", commentId: "10020" });
+    await t.publishFinal("done\n\n✅ **explore complete**.", MODEL);
+    expect(client.addComment).not.toHaveBeenCalled();
+    expect(client.updateComment).toHaveBeenCalledWith("KAN-1", "10020", markdownToAdf("done\n\n✅ **explore complete**."), { notifyUsers: true });
+  });
+
+  it("a label-started run's first post (its checklist) becomes the thread its later posts reply in", async () => {
+    const client = checklistClient();
+    const save = vi.fn();
+    const t = new JiraTransport({ client, key: "KAN-1", save, adoptThreadRoot: true });
+    await t.publish("checklist", MODEL);
+    expect(client.addComment).toHaveBeenNthCalledWith(1, "KAN-1", markdownToAdf("checklist"), { parentId: undefined });
+    expect(save).toHaveBeenCalledWith({ jiraThreadRootId: "10020" });
+    expect(save).toHaveBeenCalledWith({ jiraKey: "KAN-1", jiraCommentId: "10020" });
+    await t.note("What database?");
+    expect(client.addComment).toHaveBeenNthCalledWith(2, "KAN-1", markdownToAdf("What database?"), { parentId: "10020" });
+  });
+
+  it("adopts no root when the run already has a thread, or when not asked to", async () => {
+    const threaded = checklistClient();
+    await new JiraTransport({ client: threaded, key: "KAN-1", threadRootId: "10001", adoptThreadRoot: true }).note("a");
+    await new JiraTransport({ client: threaded, key: "KAN-1", threadRootId: "10001", adoptThreadRoot: true }).note("b");
+    expect(threaded.addComment).toHaveBeenLastCalledWith("KAN-1", markdownToAdf("b"), { parentId: "10001" });
+    const plain = checklistClient();
+    const t = new JiraTransport({ client: plain, key: "KAN-1" });
+    await t.note("a");
+    await t.note("b");
+    expect(plain.addComment).toHaveBeenLastCalledWith("KAN-1", markdownToAdf("b"), { parentId: undefined });
+  });
+
+  it("re-attaches to a resumed run's checklist comment, and wants no completion ping", async () => {
+    const client = checklistClient();
+    const t = new JiraTransport({ client, key: "KAN-1", commentId: "10020" });
+    await t.publish("v3", MODEL);
+    expect(client.addComment).not.toHaveBeenCalled();
+    expect(client.updateComment).toHaveBeenCalledWith("KAN-1", "10020", markdownToAdf("v3"), { notifyUsers: false });
+    expect(t.terminalPing).toBe(false);
+  });
 });
 
 describe("notifierHandleSaver (both engines' checklist handle saves)", () => {

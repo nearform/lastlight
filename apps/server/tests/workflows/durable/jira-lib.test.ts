@@ -1,0 +1,126 @@
+/** A port's helpers for a run started from a Jira ticket (#501, 2b): its GitHub access, and posting on the ticket. */
+import { describe, expect, it, vi } from "vitest";
+import { githubAccess, isJiraRun, jiraEffects, JIRA_POST_EFFECT, type JiraPostResult } from "#src/workflows/durable/lib/jira.js";
+import type { JiraClient } from "#src/engine/jira/client.js";
+import { markdownToAdf } from "#src/engine/jira/adf.js";
+import { makeTestDb } from "../../helpers/state-db.js";
+
+describe("githubAccess", () => {
+  it("is read-only on a Jira run, and what the step asks for anywhere else", () => {
+    expect(githubAccess({ vars: { triggerId: "jira:acme.atlassian.net:KAN-7" } }, "issues-write")).toBe("read");
+    expect(githubAccess({ vars: { triggerId: "acme/widgets#12" } }, "issues-write")).toBe("issues-write");
+    expect(githubAccess({ vars: { triggerId: "slack:T1:C1:1.2" } }, "issues-write")).toBe("issues-write");
+    expect(githubAccess({ vars: {} }, "repo-write")).toBe("repo-write");
+    expect(isJiraRun({ triggerId: "jira:acme.atlassian.net:KAN-7" })).toBe(true);
+  });
+});
+
+describe(`the ${JIRA_POST_EFFECT} effect`, () => {
+  /** A ticket's comments as a client sees them: what's already there, and what the effect posts. */
+  const RUN_STARTED = "2026-12-17T10:00:00.000Z";
+  const DURING_RUN = "2026-12-17T10:05:00.000Z";
+
+  function ticket(seed: Array<{ id: string; author: string; markdown: string; parentId?: string; created?: string }> = []) {
+    const comments = seed.map((c) => ({
+      id: c.id,
+      authorAccountId: c.author,
+      body: markdownToAdf(c.markdown),
+      created: c.created ?? DURING_RUN,
+      ...(c.parentId ? { parentId: c.parentId } : {}),
+    }));
+    let next = 10200;
+    const client = {
+      getRecentComments: vi.fn(async () => [...comments]),
+      myself: vi.fn(async () => ({ accountId: "acct-bot" })),
+      addComment: vi.fn(async (_key: string, body: unknown) => {
+        const id = String(next++);
+        comments.push({ id, authorAccountId: "acct-bot", body: body as never, created: DURING_RUN });
+        return id;
+      }),
+    };
+    return { client, comments };
+  }
+
+  async function setup(client: Partial<JiraClient> | null) {
+    const db = await makeTestDb();
+    await db.runs.createRun({
+      id: "run-1",
+      workflowName: "explore",
+      triggerId: "jira:acme.atlassian.net:KAN-7",
+      currentPhase: "publish",
+      phaseHistory: [],
+      status: "running",
+      context: {},
+      startedAt: RUN_STARTED,
+    } as never);
+    const effect = jiraEffects({ client: client as JiraClient | null, db })[JIRA_POST_EFFECT]!;
+    const call = (markdown: string) =>
+      effect({ runId: "run-1", step: "publish:post-spec", args: { markdown }, input: { vars: {}, options: {} } as never, signal: new AbortController().signal }) as unknown as Promise<JiraPostResult>;
+    return { db, call };
+  }
+
+  it("posts top-level on the run's ticket and links to the comment, after one read and no account lookup", async () => {
+    const { client } = ticket([{ id: "9", author: "acct-alice", markdown: "Something else" }]);
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toEqual({
+      ok: true,
+      commentId: "10200",
+      url: "https://acme.atlassian.net/browse/KAN-7?focusedCommentId=10200",
+    });
+    expect(client.addComment).toHaveBeenCalledWith("KAN-7", markdownToAdf("# Spec"));
+    expect(client.getRecentComments).toHaveBeenCalledTimes(1);
+    expect(client.myself).not.toHaveBeenCalled();
+  });
+
+  it("adopts the bot's own top-level comment with the same text: a retry after a crash that landed the post", async () => {
+    const { client } = ticket([{ id: "10150", author: "acct-bot", markdown: "# Spec" }]);
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toMatchObject({ ok: true, commentId: "10150" });
+    expect(client.addComment).not.toHaveBeenCalled();
+  });
+
+  it("doesn't adopt an earlier exploration's identical spec: only what this run posted since it started", async () => {
+    const { client } = ticket([{ id: "10050", author: "acct-bot", markdown: "# Spec", created: "2026-12-16T15:00:00.000Z" }]);
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toMatchObject({ ok: true, commentId: "10200" });
+    expect(client.addComment).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't adopt the same text from someone else, or a reply in a thread", async () => {
+    const { client } = ticket([
+      { id: "10150", author: "acct-alice", markdown: "# Spec" },
+      { id: "10151", author: "acct-bot", markdown: "# Spec", parentId: "10100" },
+    ]);
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toMatchObject({ ok: true, commentId: "10200" });
+    expect(client.addComment).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a post that errored but landed as posted", async () => {
+    const { client, comments } = ticket();
+    client.addComment.mockImplementationOnce(async (_key: string, body: unknown) => {
+      comments.push({ id: "10300", authorAccountId: "acct-bot", body: body as never, created: DURING_RUN });
+      throw new Error("socket hang up");
+    });
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toMatchObject({ ok: true, commentId: "10300" });
+  });
+
+  it("still posts when it can't read the ticket first", async () => {
+    const { client } = ticket();
+    client.getRecentComments.mockRejectedValueOnce(new Error("Jira 503"));
+    const { call } = await setup(client);
+    expect(await call("# Spec")).toMatchObject({ ok: true, commentId: "10200" });
+  });
+
+  it("answers a failure rather than throwing: Jira refusing, no client, or nothing to post", async () => {
+    const refusing = ticket();
+    refusing.client.addComment.mockRejectedValue(new Error("Jira 500"));
+    const refused = await setup(refusing.client);
+    expect(await refused.call("# Spec")).toEqual({ ok: false, error: "Jira 500" });
+    const noClient = await setup(null);
+    expect(await noClient.call("# Spec")).toMatchObject({ ok: false });
+    const empty = await setup(ticket().client);
+    expect(await empty.call("  ")).toEqual({ ok: false, error: "nothing to post" });
+  });
+});

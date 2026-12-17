@@ -42,6 +42,23 @@ export interface SubjectFields {
   jira: unknown;
 }
 
+/**
+ * The thread a Jira-started run talks in: the root of its triggering
+ * comment's thread (`context.jira.threadRootId`), else, for a run started by
+ * the trigger label, the first post it made, adopted as the root
+ * (`scratch.notifier.jiraThreadRootId`). Undefined until a label-started run
+ * has posted.
+ */
+export function jiraThreadRootOf(run: {
+  context?: Record<string, unknown> | null;
+  scratch?: Record<string, unknown> | null;
+}): string | undefined {
+  const fromContext = (run.context?.jira as { threadRootId?: unknown } | undefined)?.threadRootId;
+  if (typeof fromContext === "string" && fromContext) return fromContext;
+  const adopted = (run.scratch?.notifier as { jiraThreadRootId?: unknown } | undefined)?.jiraThreadRootId;
+  return typeof adopted === "string" && adopted ? adopted : undefined;
+}
+
 export function runSubject(f: SubjectFields): RunSubject {
   const subject: RunSubject = {};
   const number =

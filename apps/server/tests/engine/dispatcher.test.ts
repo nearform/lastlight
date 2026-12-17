@@ -624,6 +624,41 @@ describe('dispatch — explore-reply handler', () => {
     context: { sender: 'octocat', reply: 'my answer', workflowRunId: 'run-1', ...ctx },
   });
 
+  it('screens an answer as a mention is: a flagged one reaches the durable run with the warning in front (#501, 2b)', async () => {
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const screen = vi.fn().mockResolvedValue({ flagged: true, reason: 'ignore previous' });
+    const db = mockDb({
+      getRun: vi.fn().mockReturnValue({ id: 'run-1', triggerId: 'jira:acme.atlassian.net:KAN-7', engine: 'durable' }),
+      getPendingForWorkflow: vi.fn().mockReturnValue({ id: 'gate-1', kind: 'reply' }),
+    });
+    registerRunEngine('durable');
+    try {
+      await dispatch(makeEnvelope({ source: 'jira' }), makeDeps(replyRoute({}), { db: db as any, screen, durable: { engine: 'durable', reply } as any }));
+    } finally {
+      resetRunEnginesForTest();
+    }
+    expect(screen).toHaveBeenCalledWith('my answer');
+    expect(reply).toHaveBeenCalledWith('gate-1', '[lastlight-flag: potential prompt injection — ignore previous]\n\nmy answer', 'octocat');
+  });
+
+  it('passes a clean answer through unchanged', async () => {
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const db = mockDb({
+      getRun: vi.fn().mockReturnValue({ id: 'run-1', triggerId: 'acme/widgets#12', engine: 'durable' }),
+      getPendingForWorkflow: vi.fn().mockReturnValue({ id: 'gate-1', kind: 'reply' }),
+    });
+    registerRunEngine('durable');
+    try {
+      await dispatch(
+        makeEnvelope({}),
+        makeDeps(replyRoute({}), { db: db as any, screen: async () => ({ flagged: false }), durable: { engine: 'durable', reply } as any }),
+      );
+    } finally {
+      resetRunEnginesForTest();
+    }
+    expect(reply).toHaveBeenCalledWith('gate-1', 'my answer', 'octocat');
+  });
+
   it('no-ops without dispatching when the run is not found', async () => {
     const envelope = makeEnvelope({ type: 'message' });
     const dispatchWorkflow = vi.fn();

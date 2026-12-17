@@ -92,6 +92,29 @@ export class ProgressNotifier implements ProgressReporter {
     return this.noteTo(this.transports, markdown);
   }
 
+  /**
+   * The run's last edit of the status surface, `model` with `line` (the
+   * completion line) under it, for the transports that make one
+   * ({@link NotifierTransport.publishFinal}). Takes the model rather than
+   * using its own: a notifier rebuilt in a fresh process has none until
+   * something publishes.
+   */
+  finalize(model: ProgressModel, line: string): Promise<void> {
+    return this.enqueue(async () => {
+      this.model = model;
+      const finals = this.transports.filter((t) => t.publishFinal);
+      if (finals.length === 0) return;
+      const body = `${renderProgress(model)}\n\n${line}`;
+      await Promise.all(
+        finals.map((t) =>
+          t.publishFinal!(body, model).catch((err: unknown) => {
+            log.warn("Final publish failed", { err });
+          }),
+        ),
+      );
+    });
+  }
+
   noteApproval(markdown: string, meta: ApprovalNoteMeta): Promise<void> {
     return this.enqueue(async () => {
       if (!markdown.trim() || this.transports.length === 0) return;

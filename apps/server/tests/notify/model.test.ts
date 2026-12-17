@@ -102,3 +102,9 @@ describe("progressModelFor", () => {
     expect(progressModelFor(steps, { workflowName: "explore" }).title).toBe("explore");
   });
 });
+
+describe("progressModelFor's title for a Jira run (#501)", () => {
+  it("names the ticket where an issue's number would be, ahead of the repo", () => {
+    expect(progressModelFor(steps(), { workflowName: "explore", ref: "KAN-7", owner: "o", repo: "r" }).title).toBe("explore for KAN-7");
+  });
+});

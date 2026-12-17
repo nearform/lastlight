@@ -1,0 +1,117 @@
+{
+  "scenario": "jira-explore",
+  "runs": [
+    {
+      "workflow": "explore",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "explore:read_context",
+          "success": true
+        },
+        {
+          "skill": "explore:socratic_iter_1",
+          "success": true
+        },
+        {
+          "skill": "explore:socratic_iter_2",
+          "success": true
+        },
+        {
+          "skill": "explore:synthesize",
+          "success": true
+        },
+        {
+          "skill": "explore:publish",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "read_context",
+          "success": true
+        },
+        {
+          "phase": "socratic_iter_1",
+          "success": true
+        },
+        {
+          "phase": "waiting_approval",
+          "success": true
+        },
+        {
+          "phase": "socratic_iter_2",
+          "success": true
+        },
+        {
+          "phase": "synthesize",
+          "success": true
+        },
+        {
+          "phase": "publish",
+          "success": true
+        },
+        {
+          "phase": "complete",
+          "success": true
+        }
+      ],
+      "approvals": [
+        {
+          "gate": "socratic_iter_1",
+          "status": "approved"
+        }
+      ]
+    }
+  ],
+  "github": [],
+  "jira": [
+    {
+      "key": "KAN-7",
+      "comments": [
+        {
+          "from": "acct-alice",
+          "markdown": "[~accountid:acct-bot] explore how we'd add SSO"
+        },
+        {
+          "from": "bot",
+          "markdown": "### 🤖 explore for KAN-7\n\n**Single sign-on for the admin app**\n\nLive run: [watch on the dashboard](http://127.0.0.1/admin/?run=<id>&tab=runs&wf=explore)\n\n- ✅ **Read existing context** — Context doc written to `.lastlight/jira-kan-7/explore-context.md` (local to this run — set `buildAssets.location: server` to get a viewable/editable link).\n- ✅ **Socratic questioning**\n- ✅ **Synthesize spec** — Writing up the spec from our conversation...\n- ✅ **Publish spec** — Spec posted on the ticket: [the spec](https://<jira>/browse/KAN-7?focusedCommentId=20007)\n\n✅ **explore complete**.",
+          "inThread": 0
+        },
+        {
+          "from": "bot",
+          "markdown": "Which IdP should we start with: Okta or Azure AD?\n\n---\n\n*Just reply to this thread with your answers — no need to @mention me. I'll keep going until we have enough to write this up.* *Say *`we're done`* at any point to jump straight to the spec draft.*",
+          "inThread": 0
+        },
+        {
+          "from": "acct-alice",
+          "markdown": "Unrelated: the logo is the wrong blue"
+        },
+        {
+          "from": "acct-alice",
+          "markdown": "[~accountid:acct-bot] explore audit logging too"
+        },
+        {
+          "from": "bot",
+          "markdown": "An exploration is already in progress on this ticket: answer its latest question in [its thread](http://<jira>/browse/KAN-7?focusedCommentId=20000). I can start another once it's done.",
+          "inThread": 4
+        },
+        {
+          "from": "acct-alice",
+          "markdown": "Okta first, please",
+          "inThread": 0
+        },
+        {
+          "from": "bot",
+          "markdown": "## SSO for the admin app\n\nLog in with Okta over OIDC; keep password login as a fallback."
+        },
+        {
+          "from": "bot",
+          "markdown": "Thanks — that's everything I needed. I've written it up as a spec and posted it on the ticket: [the spec](https://<jira>/browse/KAN-7?focusedCommentId=20007).",
+          "inThread": 0
+        }
+      ]
+    }
+  ]
+}

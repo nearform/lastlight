@@ -58,6 +58,15 @@ export interface NotifierTransport {
    */
   publish(markdown: string, model?: ProgressModel): Promise<void>;
   /**
+   * The run's last edit of the status surface, when it is done or failed:
+   * `markdown` is the checklist with the completion line under it. For a
+   * surface whose `publish` edits silently but where the end of a run should
+   * still notify, in place of a separate completion message (Jira: watchers
+   * get one email carrying the finished checklist). Optional: a transport
+   * without it makes no final edit.
+   */
+  publishFinal?(markdown: string, model?: ProgressModel): Promise<void>;
+  /**
    * Post a *new, separate* message (not an edit). Used for approval prompts —
    * moments worth an actual notification, since an in-place edit is silent.
    * Returns the message's handle when the surface gives one, so a transient
@@ -124,4 +133,13 @@ export interface NotifierState {
   slackTs?: string;
   slackChannel?: string;
   slackThread?: string;
+  /** The Jira ticket the checklist comment is on, and the comment's id. */
+  jiraKey?: string;
+  jiraCommentId?: string;
+  /**
+   * The thread a label-started Jira run talks in: its first post (the
+   * checklist comment, normally), adopted as the root since no comment
+   * started the run. A comment-started run's thread is on its context.
+   */
+  jiraThreadRootId?: string;
 }

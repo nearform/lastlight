@@ -12,6 +12,7 @@ import { getBotLogin, getBotName, isAutonomousRepo, stageWorkflow } from "../../
 import { isManagedRepo } from "../../managed-repos.js";
 import { isDependencyPr } from "../../cron/dependabot-discovery.js";
 import type { EventEnvelope } from "../../connectors/types.js";
+import { jiraThreadRootOf } from "../../notify/run-subject.js";
 import { defineGuard, type Guard, type GuardInput } from "./guard.js";
 import {
   MAINTAINER_ROLES,
@@ -202,4 +203,22 @@ export function slackRepoTarget(options: SlackRepoTargetOptions): Guard {
 export const slackRepoOptional: Guard = defineGuard("slackRepoOptional", ({ classified }) => {
   const repo = classified?.repo;
   return repo && !isManagedRepo(repo) ? { reply: unmanagedRepoReply(repo) } : { run: true };
+});
+
+/**
+ * One exploration per Jira ticket at a time (#501, 2b): asked for another while
+ * one is in progress, the requester is pointed at the running one's thread.
+ * The reply gate's lookup takes a ticket's newest waiting gate, so a second
+ * exploration would take the first one's answers.
+ */
+export const oneExplorationPerTicket: Guard = defineGuard("oneExplorationPerTicket", async ({ event, workflow, deps }) => {
+  const jira = event.jira;
+  if (!jira || !deps.db) return { run: true };
+  const active = await deps.db.runs.activeForTrigger([workflow.name], `jira:${jira.site}:${jira.key}`);
+  if (!active) return { run: true };
+  const root = jiraThreadRootOf(active);
+  const where = root ? `in [its thread](${jira.url}?focusedCommentId=${root})` : "on this ticket";
+  return {
+    reply: `An exploration is already in progress on this ticket: answer its latest question ${where}. I can start another once it's done.`,
+  };
 });

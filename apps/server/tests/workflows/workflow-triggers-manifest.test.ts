@@ -42,7 +42,11 @@ const EXPECTED: Record<string, string[]> = {
     "intent dependabot-ci-fix in=pr|issue",
   ],
   "dependabot-pr-merge": ["event pr.checks_passed", "intent dependabot-pr-merge in=pr|issue"],
-  explore: ["intent explore in=issue", "intent explore in=slack guard=slackRepoTarget"],
+  explore: [
+    "intent explore in=issue",
+    "intent explore in=jira guard=oneExplorationPerTicket",
+    "intent explore in=slack guard=slackRepoTarget",
+  ],
   "issue-comment": ["intent * in=issue tier=fallback"],
   "issue-triage": [
     "event issue.opened guard=issueIsWork",

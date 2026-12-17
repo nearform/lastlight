@@ -44,6 +44,7 @@ import { closeEngineLessRuns } from "./engine-less-runs.js";
 import { DurableRuntime } from "./runtime.js";
 import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
+import { jiraEffects } from "./lib/jira.js";
 import { reapSucceededRunWorkspace } from "./reap.js";
 import { artifactStore } from "../../sandbox/artifact-store.js";
 import { closedTargetGuard, guardTarget } from "./target-guard.js";
@@ -183,8 +184,14 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
         { db, github: deps.transport.github, post: (r, m) => bridge.post(r, m), log },
         def.policy?.prScoped === true,
       );
+      // A Jira run's ports post on the ticket through these (`lib/jira.ts`):
+      // added before the guard wraps the effects, so they are guarded too.
+      const withJira = {
+        ...services,
+        effects: { ...services.effects, ...jiraEffects({ client: deps.transport.jiraClient, db }) },
+      };
       return {
-        ...guardTarget(services, guard, run),
+        ...guardTarget(withJira, guard, run),
         ...bridge.services(),
         notify,
         host,

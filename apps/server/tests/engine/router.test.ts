@@ -21,7 +21,7 @@ import { resetWorkflowCatalogForTest, setWorkflowCatalog } from '#src/workflows/
 import { builtInDurableWorkflows } from '#src/workflows/durable/registry.js';
 import { defineWorkflow, type WorkflowDefinition } from 'lastlight-workflow-engine/durable';
 import { z } from 'zod';
-import { autonomyStage, defineGuard, slackRepoOptional } from '#src/workflows/triggers/index.js';
+import { autonomyStage, defineGuard, oneExplorationPerTicket, slackRepoOptional } from '#src/workflows/triggers/index.js';
 import { screenForInjection } from '#src/engine/screen/screen.js';
 import { setRuntimeConfig, resetRuntimeConfigForTests, type LastLightConfig } from '#src/config/config.js';
 import type { TicketComment } from '#src/engine/jira/ticket-context.js';
@@ -2016,7 +2016,7 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     );
   });
 
-  it.each(['build', 'triage', 'explore', 'review', 'approve', 'reset'])(
+  it.each(['build', 'triage', 'review', 'approve', 'reset'])(
     'refuses %s with one comment saying it is not available from Jira yet',
     async (intent) => {
       mockClassifyComment.mockResolvedValue({ intent });
@@ -2079,6 +2079,98 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
   it('ignores the trigger label on a held ticket silently', async () => {
     const result = await routeEvent(jiraEnvelope({ type: 'ticket.labeled', labels: ['lastlight-ignore'] }), makeDeps());
     expect(result).toEqual({ action: 'ignore', reason: 'on-hold: `lastlight-ignore` is applied to KAN-1' });
+  });
+  // A run waiting at a reply gate on the ticket (#501, 2b): `threadRootId` is the thread it talks in.
+  const waitingDeps = (threadRootId: string | undefined) => ({
+    db: {
+      runs: {
+        hasRunForTrigger: vi.fn().mockReturnValue(false),
+        getRun: vi.fn().mockResolvedValue({ id: 'run-x', context: threadRootId ? { jira: { threadRootId } } : {} }),
+      },
+      approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue({ id: 'gate-1', workflowRunId: 'run-x' }) },
+    } as unknown as RouterDeps['db'],
+  });
+  const answerContext = (reply: string) => ({
+    repo: 'cliftonc/drizzle-cube',
+    sender: 'Ada',
+    reply,
+    workflowRunId: 'run-x',
+    source: 'jira',
+    triggerId: 'jira:acme.atlassian.net:KAN-1',
+  });
+
+  it('takes a comment in the waiting run\'s thread as its answer, mention or not, without classifying it', async () => {
+    mockClassifyComment.mockClear();
+    const deps = waitingDeps('100');
+    const inThread = { ...ticket, commentId: '105', threadRootId: '100' };
+    const plain = await routeEvent(jiraEnvelope({ body: 'Postgres, please', jira: inThread }), deps);
+    expect(plain).toEqual({ action: 'handler', handler: 'explore-reply', context: answerContext('Postgres, please') });
+    const mentioned = await routeEvent(jiraEnvelope({ body: '@last-light Postgres, please', jira: inThread }), deps);
+    expect(mentioned).toMatchObject({ handler: 'explore-reply', context: { reply: '@last-light Postgres, please' } });
+    expect(mockClassifyComment).not.toHaveBeenCalled();
+    expect(deps.db!.approvals.getPendingReplyGateByTrigger).toHaveBeenCalledWith('jira:acme.atlassian.net:KAN-1');
+  });
+
+  it('a comment outside the waiting run\'s thread is no answer: ignored without a mention, routed as usual with one', async () => {
+    const elsewhere = { ...ticket, commentId: '200', threadRootId: '200' };
+    const ignored = await routeEvent(jiraEnvelope({ body: 'unrelated', jira: elsewhere }), waitingDeps('100'));
+    expect(ignored).toEqual({ action: 'ignore', reason: "comment doesn't mention the bot" });
+    mockClassifyComment.mockResolvedValue({ intent: 'question' });
+    const routed = await routeEvent(jiraEnvelope({ jira: elsewhere }), waitingDeps('100'));
+    expect(routed).toMatchObject({ action: 'handler', handler: 'ticket-comment' });
+  });
+
+  it('a waiting run with no thread yet (label-started) takes any comment', async () => {
+    const result = await routeEvent(jiraEnvelope({ body: 'Postgres, please' }), waitingDeps(undefined));
+    expect(result).toMatchObject({ action: 'handler', handler: 'explore-reply' });
+  });
+
+  it('ignores a comment without a mention when nothing waits', async () => {
+    const result = await routeEvent(jiraEnvelope({ body: 'looks good to me' }), makeDeps());
+    expect(result).toEqual({ action: 'ignore', reason: "comment doesn't mention the bot" });
+  });
+  it('starts explore from a mention, with the ticket as its body and the mention as what was asked (#501, 2b)', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'explore' });
+    const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(null) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };
+    const result = await routeEvent(jiraEnvelope({}), deps);
+    expect(result).toEqual({
+      action: 'handler',
+      handler: 'explore',
+      // The label every classified Jira comment gets, whichever workflow takes it.
+      context: { ...replyContext, _routeKey: 'jira.ticket_comment' },
+    });
+    expect(deps.db!.runs.activeForTrigger).toHaveBeenCalledWith(['explore'], 'jira:acme.atlassian.net:KAN-1');
+  });
+
+  it('points at the exploration already in progress on the ticket rather than starting a second', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'explore' });
+    const active = { id: 'run-e', context: { jira: { threadRootId: '300' } } };
+    const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(active) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };
+    const result = await routeEvent(jiraEnvelope({}), deps);
+    expect(result.action).toBe('reply');
+    if (result.action === 'reply') {
+      expect(result.message).toContain('already in progress');
+      expect(result.message).toContain('https://acme.atlassian.net/browse/KAN-1?focusedCommentId=300');
+    }
+  });
+
+  it('holds a forked explore that takes the trigger label to the same limit, through the same guard', async () => {
+    // How an operator now sends the label to explore: a fork whose `on:` adds
+    // it (and an answer whose `on:` drops it, else both would run).
+    const explore = builtInDurableWorkflows.find((d) => d.name === 'explore')!;
+    const answer = builtInDurableWorkflows.find((d) => d.name === 'answer')!;
+    useCatalog({
+      without: ['explore', 'answer'],
+      extra: [
+        { ...explore, on: [...(explore.on ?? []), { event: 'ticket.labeled', guard: oneExplorationPerTicket }] },
+        { ...answer, on: (answer.on ?? []).filter((m) => !('event' in m && m.event === 'ticket.labeled')) },
+      ],
+    });
+    const active = { id: 'run-e', context: {}, scratch: { notifier: { jiraThreadRootId: '301' } } };
+    const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(active) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };
+    const result = await routeEvent(jiraEnvelope({ type: 'ticket.labeled' }), deps);
+    expect(result).toMatchObject({ action: 'reply' });
+    if (result.action === 'reply') expect(result.message).toContain('focusedCommentId=301');
   });
 });
 

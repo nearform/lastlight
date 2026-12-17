@@ -23,6 +23,7 @@ import { alreadyReplied, onceMarker } from "./once-reply.js";
 import { getBotLogin } from "../config/config.js";
 import { logger } from "../logging/logger.js";
 import { recordActivity } from "../activity.js";
+import { flagPrefix, screenForInjection } from "./screen/screen.js";
 
 const eventLog = logger("event");
 const dispatchLog = logger("dispatch");
@@ -73,6 +74,11 @@ export type RunChatFn = (
  * branch test names the exact Route it wants without mocking the classifier.
  */
 export interface DispatchDeps {
+  /**
+   * The prompt-injection screen for an answer to a reply gate (default
+   * `screenForInjection`). A test seam: an answer is screened as a mention is.
+   */
+  screen?: (text: string) => Promise<{ flagged: boolean; reason?: string }>;
   db: StateDb;
   github: GitHubClient | null;
   /**
@@ -888,10 +894,20 @@ async function handleExploreReply(
     eventLog.warn("explore-reply: no pending reply gate", { workflowRunId });
     return handled;
   }
+  // The answer goes straight into the run's next agent turn, so it is screened
+  // as a mention is, on every surface (GitHub, Slack, Jira): a flagged answer
+  // still goes through, with the screener's warning in front of it. The
+  // screener fails open, so a screening error never holds an answer back.
+  const screen = deps.screen ?? ((text: string) => screenForInjection(text));
+  const verdict = await screen(replyText);
+  if (verdict.flagged) {
+    eventLog.warn("Screener flagged a reply-gate answer", { workflowRunId, reason: verdict.reason || "no reason" });
+  }
+  const answer = verdict.flagged ? `${flagPrefix(verdict.reason)}${replyText}` : replyText;
   if (deps.durable && run.engine === deps.durable.engine) {
     // A durable run receives the reply as its wake's payload; no scratch Q&A.
     try {
-      await deps.durable.reply(pending.id, replyText, sender);
+      await deps.durable.reply(pending.id, answer, sender);
     } catch (err) {
       if (!(err instanceof ApprovalNotPendingError)) throw err;
       eventLog.warn("explore-reply: reply gate already resolved", { pendingId: pending.id });

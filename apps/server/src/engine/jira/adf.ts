@@ -132,9 +132,12 @@ function applyMarks(text: string, marks?: AdfMark[]): string {
 /**
  * Convert markdown to an ADF document. Covers the constructs the harness emits
  * in note()/reply() text: paragraphs, ATX headings, bullet/numbered lists,
- * fenced code blocks, `>` blockquotes, and inline links/bold/italic/code. Only the asterisk
- * emphasis forms are honoured (`**bold**`, `*italic*`) so identifiers and URLs
- * with underscores are not mangled.
+ * fenced code blocks, `>` blockquotes, and inline links/bold/italic/code. Bold is
+ * `**bold**`; italic is `*italic*` or `_italic_`, the underscore form only where
+ * CommonMark would take it: an underscore touching a letter or digit (or another
+ * underscore) on its outer side doesn't open or close emphasis, so identifiers
+ * (`some_snake_case`, `__init__`) and URLs with underscores are not mangled. The
+ * harness's own notes use `_…_` (the reply gate's "Just reply to this thread").
  */
 export function markdownToAdf(markdown: string): AdfDoc {
   return { type: "doc", version: 1, content: blocksFromMarkdown(markdown) };
@@ -238,13 +241,18 @@ const INLINE_PATTERNS: Array<{ re: RegExp; kind: "code" | "link" | "strong" | "e
   { re: /\[([^\]]+)\]\(([^)]+)\)/, kind: "link" },
   { re: /\*\*([^*]+)\*\*/, kind: "strong" },
   { re: /\*([^*]+)\*/, kind: "em" },
+  { re: /(?<![\p{L}\p{N}_])_(?=\S)([^_\n]*?\S)_(?![\p{L}\p{N}_])/u, kind: "em" },
 ];
 
 function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
   if (text === "") return [];
   let best: { index: number; match: RegExpMatchArray; kind: string } | null = null;
+  // A code span binds tighter than emphasis (CommonMark): a bold or italic
+  // marker inside one is literal, so `_Run \`foo_\` now_` keeps its code span.
+  const codeSpans = [...text.matchAll(/`[^`]+`/g)].map((c) => [c.index!, c.index! + c[0].length] as const);
+  const inCode = (i: number) => codeSpans.some(([s, e]) => i >= s && i < e);
   for (const { re, kind } of INLINE_PATTERNS) {
-    const m = text.match(re);
+    const m = kind === "strong" || kind === "em" ? firstOutsideCode(text, re, inCode) : text.match(re);
     if (m && m.index !== undefined && (best === null || m.index < best.index)) {
       best = { index: m.index, match: m, kind };
     }
@@ -257,7 +265,10 @@ function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
 
   const m = best.match;
   if (best.kind === "code") {
-    nodes.push(textNode(m[1], [...marks, { type: "code" }]));
+    // ADF lets `code` combine only with `link`: Jira refuses the whole comment
+    // (400 INVALID_INPUT) for a code span inside bold or italic, so it keeps
+    // only a link it sits in.
+    nodes.push(textNode(m[1], [...marks.filter((mk) => mk.type === "link"), { type: "code" }]));
   } else if (best.kind === "link") {
     nodes.push(...parseInline(m[1], [...marks, { type: "link", attrs: { href: m[2] } }]));
   } else {
@@ -265,6 +276,18 @@ function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
   }
   nodes.push(...parseInline(text.slice(best.index + m[0].length), marks));
   return nodes;
+}
+
+/** The first match of an emphasis pattern whose opening and closing markers both sit outside code spans. */
+function firstOutsideCode(text: string, re: RegExp, inCode: (i: number) => boolean): RegExpMatchArray | null {
+  const all = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  for (const m of text.matchAll(all)) {
+    const opens = m.index!;
+    // The closing marker is what follows the content (`*`, `**` or `_`).
+    const closes = opens + m[0].indexOf(m[1]!) + m[1]!.length;
+    if (!inCode(opens) && !inCode(closes)) return m;
+  }
+  return null;
 }
 
 function textNode(text: string, marks: AdfMark[]): AdfNode {

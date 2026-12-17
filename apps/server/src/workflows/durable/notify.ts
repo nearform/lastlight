@@ -20,7 +20,7 @@
 import type { LoggerPort } from "lastlight-workflow-engine";
 import { recordThreadMessage } from "../../connectors/messaging/thread-transcript.js";
 import { registerSlackAnchor } from "../../engine/feedback/slack.js";
-import { runSubject, type RunSubject } from "../../notify/run-subject.js";
+import { runSubject, type RunSubject, jiraThreadRootOf } from "../../notify/run-subject.js";
 import { transportFor, type DeliveryPath, type TransportDeps } from "../../notify/transport-for.js";
 import type { WorkflowRun } from "../../state/workflow-run-store.js";
 
@@ -29,6 +29,11 @@ export type RunPoster = (run: WorkflowRun, message: string) => Promise<void>;
 /** A durable run's subject, read from its row (the fields dispatch wrote). */
 export function durableRunSubject(run: WorkflowRun): RunSubject {
   const stored = (run.context ?? {}) as Record<string, unknown>;
+  // A label-started Jira run's thread is the first post it made (see
+  // `jiraThreadRootOf`), so its later posts reply there too.
+  const threadRootId = jiraThreadRootOf(run);
+  const jira =
+    threadRootId && stored.jira && typeof stored.jira === "object" ? { ...(stored.jira as object), threadRootId } : stored.jira;
   return runSubject({
     owner: run.owner,
     repo: run.repo,
@@ -36,7 +41,7 @@ export function durableRunSubject(run: WorkflowRun): RunSubject {
     triggerId: run.triggerId,
     channelId: stored.channelId,
     threadId: stored.threadId,
-    jira: stored.jira,
+    jira,
   });
 }
 
