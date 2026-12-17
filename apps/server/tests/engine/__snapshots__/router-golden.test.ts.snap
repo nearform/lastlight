@@ -2334,7 +2334,7 @@ earlier comment",
       "title": "Ticket title",
       "triggerId": "jira:acme.atlassian.net:APP-9",
     },
-    "handler": "ticket-comment",
+    "handler": "issue-comment",
   },
 }
 `;
@@ -2415,7 +2415,7 @@ Comment from Ann:
 }
 `;
 
-exports[`router golden: today's routing, pinned > jira: comment chat → ticket-comment 1`] = `
+exports[`router golden: today's routing, pinned > jira: comment chat → issue-comment 1`] = `
 {
   "calls": [
     {
@@ -2473,12 +2473,12 @@ earlier comment",
       "title": "Ticket title",
       "triggerId": "jira:acme.atlassian.net:APP-9",
     },
-    "handler": "ticket-comment",
+    "handler": "issue-comment",
   },
 }
 `;
 
-exports[`router golden: today's routing, pinned > jira: comment question → ticket-comment 1`] = `
+exports[`router golden: today's routing, pinned > jira: comment question → issue-comment 1`] = `
 {
   "calls": [
     {
@@ -2536,12 +2536,12 @@ earlier comment",
       "title": "Ticket title",
       "triggerId": "jira:acme.atlassian.net:APP-9",
     },
-    "handler": "ticket-comment",
+    "handler": "issue-comment",
   },
 }
 `;
 
-exports[`router golden: today's routing, pinned > jira: comment status → ticket-comment 1`] = `
+exports[`router golden: today's routing, pinned > jira: comment status → issue-comment 1`] = `
 {
   "calls": [
     {
@@ -2599,7 +2599,7 @@ earlier comment",
       "title": "Ticket title",
       "triggerId": "jira:acme.atlassian.net:APP-9",
     },
-    "handler": "ticket-comment",
+    "handler": "issue-comment",
   },
 }
 `;
@@ -2664,7 +2664,7 @@ earlier comment",
       "title": "Ticket title",
       "triggerId": "jira:acme.atlassian.net:APP-9",
     },
-    "handler": "ticket-comment",
+    "handler": "issue-comment",
   },
 }
 `;

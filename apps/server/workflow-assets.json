@@ -132,12 +132,6 @@
         "security-review"
       ]
     },
-    "ticket-comment": {
-      "prompts": [],
-      "skills": [
-        "issue-comment"
-      ]
-    },
     "verify": {
       "prompts": [
         "prompts/verify-browser.md",

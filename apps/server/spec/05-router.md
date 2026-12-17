@@ -162,7 +162,7 @@ instead. Only the configured handle matches — there is no legacy fallback (see
 | `ticket.comment` with pending reply gate, in the waiting run's thread | `skill: explore-reply` | Same short-circuit as GitHub, with no mention needed; a comment elsewhere on the ticket is routed as any comment is |
 | `ticket.comment` without a bot mention | `ignore` | reason: "comment doesn't mention the bot". The connector passes such a comment on only while the ticket has a pending reply gate |
 | `ticket.comment` classified EXPLORE | `skill: explore`, or a reply | `explore`'s `intent explore in=jira`, guarded by `oneExplorationPerTicket`: with one in progress on the ticket, a reply linking its thread instead (the reply gate's lookup takes a ticket's newest gate) |
-| `ticket.comment` classified CHAT / QUESTION / STATUS | `skill: ticket-comment` | The shared reply process (`docs/plans/jira-connector.md` §10a) |
+| `ticket.comment` classified CHAT / QUESTION / STATUS | `skill: issue-comment` | The shared reply process (`docs/plans/jira-connector.md` §10a), with read-only GitHub access on a Jira run |
 | `ticket.comment`, any other intent | `reply` | "`<intent>` isn't available from Jira yet" |
 | `ticket.labeled` | `skill: answer` | The built-in taking the event. An operator sends it to `explore` instead with a fork of each: `explore`'s `on:` gains `{ event: "ticket.labeled", guard: oneExplorationPerTicket }` and `answer`'s loses it (both would run otherwise) |
 

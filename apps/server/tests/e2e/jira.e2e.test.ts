@@ -2,7 +2,7 @@
  * Jira (#501, phase 1c) — the inbound path end to end, against a FakeJira:
  *
  *  - a mention that asks a question → router (classifier: QUESTION) →
- *    `ticket-comment` → one scripted agent turn whose final message the harness
+ *    `issue-comment` (read-only on GitHub) → one scripted agent turn whose final message the harness
  *    posts back on the ticket, in the mention's thread — and a mention inside
  *    that thread gets its reply in the same thread;
  *  - the trigger label → `answer`, unclassified → its "Researching…" start
@@ -16,13 +16,13 @@
  * signature, screening, ticket read, routing, the run's Jira subject, and
  * delivery to the ticket.
  *
- * The two that start a run run on the durable `ticket-comment` and `answer`
+ * The two that start a run run on the durable `issue-comment` and `answer`
  * ports; their recorded histories include the ticket's comments and threads.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript } from "agentic-pi/testing";
 import { definition as answer } from "#workflows/answer.js";
-import { definition as ticketComment } from "#workflows/ticket-comment.js";
+import { definition as issueComment } from "#workflows/issue-comment.js";
 import { JIRA_BOT_ACCOUNT_ID, startHarness, type Harness, type HelperLlmResponder } from "./harness.js";
 import { jiraCommentCreated, jiraLabelAdded, type JiraActor } from "./payloads.js";
 import { twins } from "./twins.js";
@@ -64,8 +64,8 @@ async function eventually(check: () => void, label: string, timeoutMs = 30_000):
   }
 }
 
-for (const twin of twins("jira-ticket-comment", ticketComment)) {
-  describe(`e2e: jira mention → ticket-comment (${twin.engine})`, () => {
+for (const twin of twins("jira-issue-comment", issueComment)) {
+  describe(`e2e: jira mention → issue-comment (${twin.engine})`, () => {
     let h: Harness;
 
     beforeAll(async () => {
@@ -81,7 +81,7 @@ for (const twin of twins("jira-ticket-comment", ticketComment)) {
       await h?.stop();
     });
 
-    it("replies to a mention on the ticket through ticket-comment", async () => {
+    it("replies to a mention on the ticket through issue-comment", async () => {
       const jira = h.jira!;
       const turn = registerScript("comment", [{ text: REPLY, usage: { input: 900, output: 60 } }]);
       const asked = jira.addHumanComment(ASKED.key, ALICE.accountId, `${MENTION} why is login slow?`);
@@ -92,8 +92,8 @@ for (const twin of twins("jira-ticket-comment", ticketComment)) {
       expect(res.status).toBe(200);
 
       const run = await h.waitForRun(
-        (runs) => runs.find((r) => r.workflowName === "ticket-comment" && ["succeeded", "failed"].includes(r.status)),
-        { label: "ticket-comment to finish" },
+        (runs) => runs.find((r) => r.workflowName === "issue-comment" && ["succeeded", "failed"].includes(r.status)),
+        { label: "issue-comment to finish" },
       );
       expect(run.status, JSON.stringify(run.context)).toBe("succeeded");
       expect(run.engine ?? "yaml").toBe(twin.engine);
@@ -128,7 +128,7 @@ for (const twin of twins("jira-ticket-comment", ticketComment)) {
       );
       const run = await h.waitForRun(
         (runs) => runs.find((r) => !earlier.has(r.id) && ["succeeded", "failed"].includes(r.status)),
-        { label: "the second ticket-comment to finish" },
+        { label: "the second issue-comment to finish" },
       );
       expect(run.status).toBe("succeeded");
       turn.assertConsumed();
@@ -144,7 +144,7 @@ for (const twin of twins("jira-ticket-comment", ticketComment)) {
       );
 
       const history = await h.recordHistory();
-      expect(history.runs.map((r) => r.workflow)).toEqual(["ticket-comment", "ticket-comment"]);
+      expect(history.runs.map((r) => r.workflow)).toEqual(["issue-comment", "issue-comment"]);
       expect(history.jira).toEqual([
         {
           key: ASKED.key,

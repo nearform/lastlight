@@ -47,7 +47,7 @@ const EXPECTED: Record<string, string[]> = {
     "intent explore in=jira guard=oneExplorationPerTicket",
     "intent explore in=slack guard=slackRepoTarget",
   ],
-  "issue-comment": ["intent * in=issue tier=fallback"],
+  "issue-comment": ["intent * in=issue tier=fallback", "intent chat|question|status in=jira"],
   "issue-triage": [
     "event issue.opened guard=issueIsWork",
     "event issue.reopened",
@@ -72,7 +72,6 @@ const EXPECTED: Record<string, string[]> = {
   "repo-health": [],
   "security-feedback": ["intent * in=issue tier=claim guard=securityScanSummary"],
   "security-review": ["command security-review in=issue|pr", "intent security in=slack guard=slackRepoTarget"],
-  "ticket-comment": ["intent chat|question|status in=jira"],
   verify: ["command verify in=issue|pr", "intent verify in=issue|pr", "intent verify in=slack guard=slackRepoTarget"],
 };
 

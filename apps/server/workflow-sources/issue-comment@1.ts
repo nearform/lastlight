@@ -7,6 +7,14 @@
  * process: the message goes through `ctx.notify`, which core delivers through
  * `transportFor` (#501 §10), so it lands wherever the run's subject is.
  *
+ * A Jira ticket is a subject too (#501): a mention on a ticket that asks or
+ * discusses runs this workflow, with the ticket in place of the issue (the
+ * router formats it into the run's `body`). On a Jira run the agent gets the
+ * `jira` handle instead of the issue's number and labels, and read-only
+ * GitHub access (`githubAccess`), so a Jira mention can't close, label or edit
+ * anything on GitHub. (This was `ticket-comment`, a near-copy that existed
+ * only because the YAML dialect set access per workflow.)
+ *
  * An empty reply gets the failure note, not silence (#501 1c-0a): the executor
  * already reclassifies an empty final message as a failed turn, and the port
  * says so itself rather than relying on it.
@@ -17,7 +25,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
+import { githubAccess, isJiraRun, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `respond` turn's model; empty = the executor's default. */
@@ -46,10 +54,12 @@ export const FAILURE_NOTE = "I couldn't put together a reply — see the logs fo
 export async function run(ctx: WorkflowContext<IssueCommentOptions>, opts: IssueCommentOptions = ctx.options): Promise<WorkflowOutcome> {
   const respond = await ctx.agent("respond", {
     skills: ["issue-comment"],
-    context: ["owner", "repo", "issueNumber", "issueLabels", "contextSnapshot"],
+    context: isJiraRun(ctx.vars)
+      ? ["owner", "repo", "jira", "contextSnapshot"]
+      : ["owner", "repo", "issueNumber", "issueLabels", "contextSnapshot"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
-    access: "issues-write",
+    access: githubAccess(ctx, "issues-write"),
   });
   if (!respond.success || !respond.output.trim()) {
     await ctx.notify("failure-note", FAILURE_NOTE);
@@ -65,11 +75,15 @@ export const definition = defineWorkflow({
   name: "issue-comment",
   version: "1",
   description:
-    "Respond conversationally to a comment on an issue, without invoking the full Architect → Executor cycle. The harness posts the agent's final message as one comment; a failed run posts a short note.",
+    "Respond conversationally to a comment on an issue or a Jira ticket, without invoking the full Architect → Executor cycle. The harness posts the agent's final message as one comment; a failed run posts a short note. On a Jira ticket its GitHub access is read-only.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run" },
-  // Any other mention on an issue, when nothing else took it.
-  on: [{ intent: "*", in: ["issue"], tier: "fallback" }],
+  on: [
+    // Any other mention on an issue, when nothing else took it.
+    { intent: "*", in: ["issue"], tier: "fallback" },
+    // A Jira comment that asks or discusses; any other ask gets the "not from Jira yet" reply.
+    { intent: ["chat", "question", "status"], in: ["jira"] },
+  ],
   assets: { prompts: [], skills: ["issue-comment"] },
   run: (ctx) => run(ctx),
 });

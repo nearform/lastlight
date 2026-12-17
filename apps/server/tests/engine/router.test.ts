@@ -1984,7 +1984,7 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     async (intent) => {
       mockClassifyComment.mockResolvedValue({ intent, repo: 'cliftonc/lastlight' });
       const result = await routeEvent(jiraEnvelope({}), makeDeps());
-      expect(result).toEqual({ action: 'handler', handler: 'ticket-comment', context: replyContext });
+      expect(result).toEqual({ action: 'handler', handler: 'issue-comment', context: replyContext });
       expect(mockClassifyComment).toHaveBeenCalledWith('@last-light why is login slow?', { issueTitle: 'Login is slow' });
     },
   );
@@ -2117,7 +2117,7 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     expect(ignored).toEqual({ action: 'ignore', reason: "comment doesn't mention the bot" });
     mockClassifyComment.mockResolvedValue({ intent: 'question' });
     const routed = await routeEvent(jiraEnvelope({ jira: elsewhere }), waitingDeps('100'));
-    expect(routed).toMatchObject({ action: 'handler', handler: 'ticket-comment' });
+    expect(routed).toMatchObject({ action: 'handler', handler: 'issue-comment' });
   });
 
   it('a waiting run with no thread yet (label-started) takes any comment', async () => {

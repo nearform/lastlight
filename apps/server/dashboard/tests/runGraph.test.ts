@@ -70,7 +70,7 @@ describe("the definition view's graphs", () => {
   const entries = Object.entries(docs);
 
   it("has a committed graph for every port", () => {
-    expect(entries.length).toBeGreaterThanOrEqual(17);
+    expect(entries.length).toBeGreaterThanOrEqual(16);
   });
 
   for (const [path, doc] of entries) {

@@ -7,9 +7,9 @@
       "file": "workflows/issue-comment.ts",
       "span": {
         "file": "workflows/issue-comment.ts",
-        "line": 64,
+        "line": 74,
         "column": 27,
-        "endLine": 75,
+        "endLine": 89,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "issue-comment",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 74,
+              "line": 88,
               "column": 8,
-              "endLine": 74,
+              "endLine": 88,
               "endColumn": 25
             }
           },
@@ -41,9 +41,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 47,
+              "line": 55,
               "column": 25,
-              "endLine": 53,
+              "endLine": 63,
               "endColumn": 5
             },
             "subgraph": "s1"
@@ -54,9 +54,9 @@
             "label": "if",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 54,
+              "line": 64,
               "column": 7,
-              "endLine": 54,
+              "endLine": 64,
               "endColumn": 49
             },
             "subgraph": "s1"
@@ -76,9 +76,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 55,
+              "line": 65,
               "column": 11,
-              "endLine": 55,
+              "endLine": 65,
               "endColumn": 51
             },
             "subgraph": "s1"
@@ -98,9 +98,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 60,
+              "line": 70,
               "column": 9,
-              "endLine": 60,
+              "endLine": 70,
               "endColumn": 80
             },
             "subgraph": "s1"
@@ -111,9 +111,9 @@
             "label": "return",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 74,
+              "line": 88,
               "column": 17,
-              "endLine": 74,
+              "endLine": 88,
               "endColumn": 25
             }
           }
@@ -159,16 +159,16 @@
             "label": "run()",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 74,
+              "line": 88,
               "column": 17,
-              "endLine": 74,
+              "endLine": 88,
               "endColumn": 25
             },
             "definition": {
               "file": "workflows/issue-comment.ts",
-              "line": 46,
+              "line": 54,
               "column": 1,
-              "endLine": 62,
+              "endLine": 72,
               "endColumn": 2
             }
           }

@@ -724,7 +724,8 @@ container by name; it is not read from `secrets/.env`:
 Which workflow a Jira ticket reaches is each workflow's own `on:` (#435
 Phase 6): an intent matcher with `in: ["jira"]`, or a `ticket.labeled` event.
 A mention that asks or discusses (chat / question / status) reaches
-**`ticket-comment`**, the `issue-comment` skill with read-only GitHub access.
+**`issue-comment`**, the same workflow an issue mention reaches, with
+read-only GitHub access on a Jira run.
 Jira has no chat mode. The trigger label reaches **`answer`** (assess + reply)
 rather than `issue-triage`, because `issue-triage` assumes a GitHub-issue
 subject and a Jira ticket has none until the Jira-triage phase lands. A Jira

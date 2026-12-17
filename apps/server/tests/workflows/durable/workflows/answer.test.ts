@@ -52,6 +52,26 @@ describe("answer port: run", () => {
     expect(call.text).toContain("as a comment on issue #9");
   });
 
+  it("asks for issues-write on GitHub, and read-only on a Jira ticket, whose answer the harness posts (#501)", async () => {
+    const accessOf = async (vars: WorkflowTestOptions["vars"]) => {
+      let access: unknown;
+      const t = workflowTest(definition, {
+        vars,
+        agents: {
+          answer: (call) => {
+            access = call.opts.githubAccess;
+            return ANSWER;
+          },
+        },
+        prompts,
+      });
+      await t.run();
+      return (access as { profile?: string } | undefined)?.profile;
+    };
+    expect(await accessOf(issueVars)).toBe("issues-write");
+    expect(await accessOf({ ...slackVars, triggerId: "jira:acme.atlassian.net:KAN-4", jira: { key: "KAN-4", url: "https://acme.atlassian.net/browse/KAN-4" } })).toBe("read");
+  });
+
   it("a Slack question (no issue) renders the thread delivery and no label step", async () => {
     const t = workflowTest(definition, { vars: slackVars, agents: { answer: ANSWER }, prompts });
     await t.run();

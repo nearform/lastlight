@@ -718,8 +718,8 @@ async function routeMessage(scope: Scope): Promise<Routing> {
  * the connector mapped from the project/component — the classifier's repo is
  * not consulted. `ticket.labeled` (the trigger label) is an event matcher,
  * unclassified; a comment is classified and reaches the workflows that match
- * its intent `in: ["jira"]` (`ticket-comment`: one reply from the shared reply
- * process with read-only GitHub access, plan §10a). Any other ask gets one
+ * its intent `in: ["jira"]` (`issue-comment`: one reply from the shared reply
+ * process, with read-only GitHub access on a Jira run, plan §10a). Any other ask gets one
  * comment saying it isn't available from Jira yet.
  */
 async function routeJiraTicket(scope: Scope): Promise<Routing> {
