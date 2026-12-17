@@ -2487,7 +2487,7 @@ describe("dispatch — Jira tickets (#501, phase 1c)", () => {
     makeEnvelope({ source: "jira", type: "ticket.comment", issueNumber: undefined, body: "@last-light why?" });
   const route = {
     action: "handler" as const,
-    handler: "ticket-comment",
+    handler: "issue-comment",
     context: { repo: "cliftonc/lastlight", triggerId: "jira:acme.atlassian.net:KAN-1", source: "jira" },
   };
 
@@ -2496,7 +2496,7 @@ describe("dispatch — Jira tickets (#501, phase 1c)", () => {
     const dispatchWorkflow = vi.fn().mockResolvedValue({ success: true });
     await dispatch(envelope, makeDeps(route, { dispatchWorkflow }));
     expect(dispatchWorkflow).toHaveBeenCalledWith(
-      "ticket-comment",
+      "issue-comment",
       expect.objectContaining({ triggerId: "jira:acme.atlassian.net:KAN-1", _triggerType: "webhook" }),
     );
     await new Promise((r) => setTimeout(r, 0));
@@ -2509,9 +2509,9 @@ describe("dispatch — Jira tickets (#501, phase 1c)", () => {
     const dispatchWorkflow = vi.fn();
     expect(await dispatch(envelope, makeDeps(route, { db: db as any, dispatchWorkflow }))).toEqual({
       kind: "skipped",
-      reason: "workflow disabled: ticket-comment",
+      reason: "workflow disabled: issue-comment",
     });
-    expect(envelope.reply).toHaveBeenCalledWith("The `ticket-comment` workflow is currently disabled.");
+    expect(envelope.reply).toHaveBeenCalledWith("The `issue-comment` workflow is currently disabled.");
     expect(dispatchWorkflow).not.toHaveBeenCalled();
   });
 });

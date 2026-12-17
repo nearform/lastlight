@@ -105,3 +105,39 @@ describe.each([
   });
 
 });
+
+describe("issue-comment port on a Jira ticket (#501; was `ticket-comment`)", () => {
+  const { definition } = issueComment;
+  // As the router hands a Jira mention over: the ticket as `body`, the mention as
+  // `commentBody`, no issue number, the ticket's handle under `jira`.
+  const jiraVars = {
+    owner: "acme",
+    repo: "widget",
+    issueNumber: 0,
+    issueTitle: "Login is slow",
+    issueBody: "Jira ticket KAN-1: Login is slow\nhttps://acme.atlassian.net/browse/KAN-1\nRepo: acme/widget",
+    commentBody: "why is login slow?",
+    triggerId: "jira:acme.atlassian.net:KAN-1",
+    jira: { key: "KAN-1", url: "https://acme.atlassian.net/browse/KAN-1", commentId: "10001" },
+    taskId: "widget-run-issue-comment-x",
+  };
+
+  it("gives the agent the ticket's handle in place of the issue's, and a read-only token", async () => {
+    let access: unknown;
+    const t = workflowTest(definition, {
+      vars: jiraVars,
+      agents: {
+        respond: (call) => {
+          access = call.opts.githubAccess;
+          return REPLY;
+        },
+      },
+    });
+    const r = await t.run();
+    expect(r.outcome).toEqual({ success: true, summary: "Replied" });
+    expect(t.notifications).toEqual([REPLY]);
+    expect(access).toEqual({ owner: "acme", repo: "widget", profile: "read" });
+    expect(t.calls[0].text).toContain("KAN-1");
+    expect(t.calls[0].text).not.toMatch(/issueNumber|issueLabels/);
+  });
+});

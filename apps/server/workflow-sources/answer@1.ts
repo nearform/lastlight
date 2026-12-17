@@ -10,7 +10,9 @@
  * Every message goes through `ctx.notify`, which core delivers through
  * `transportFor` (#501 §10): a Slack run's answer lands in its thread with its
  * feedback anchor, and a Jira subject needs no change here once the resolver
- * knows it. An empty answer gets the failure note (#501 1c-0a).
+ * knows it. An empty answer gets the failure note (#501 1c-0a). On a Jira
+ * run (the trigger label) its GitHub access is read-only (`githubAccess`):
+ * the answer reaches the ticket through the harness.
  *
  * No park point, so a step rename never needs a version bump (decision 21).
  */
@@ -18,7 +20,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { issueIsQuestion, slackRepoTarget, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
+import { githubAccess, issueIsQuestion, slackRepoTarget, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `answer` turn's model; empty = the executor's default. */
@@ -51,7 +53,7 @@ export async function run(ctx: WorkflowContext<AnswerOptions>, opts: AnswerOptio
     skills: ["issue-answer"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
-    access: "issues-write",
+    access: githubAccess(ctx, "issues-write"),
     webSearch: true,
     unrestrictedEgress: true,
   });

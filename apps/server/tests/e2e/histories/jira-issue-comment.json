@@ -1,12 +1,12 @@
 {
-  "scenario": "jira-ticket-comment",
+  "scenario": "jira-issue-comment",
   "runs": [
     {
-      "workflow": "ticket-comment",
+      "workflow": "issue-comment",
       "status": "succeeded",
       "executions": [
         {
-          "skill": "ticket-comment:respond",
+          "skill": "issue-comment:respond",
           "success": true
         }
       ],
@@ -20,11 +20,11 @@
       "approvals": []
     },
     {
-      "workflow": "ticket-comment",
+      "workflow": "issue-comment",
       "status": "succeeded",
       "executions": [
         {
-          "skill": "ticket-comment:respond",
+          "skill": "issue-comment:respond",
           "success": true
         }
       ],

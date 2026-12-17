@@ -67,6 +67,12 @@
       "notify:notify:post-reply"
     ]
   ],
+  "issue-comment port on a Jira ticket (#501; was `ticket-comment`) > gives the agent the ticket's handle in place of the issue's, and a read-only token": [
+    [
+      "agent:respond",
+      "notify:notify:post-reply"
+    ]
+  ],
   "pr-comment port > an empty reply gets the failure note, not silence (#501 1c-0a)": [
     [
       "agent:respond",

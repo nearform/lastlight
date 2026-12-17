@@ -50,7 +50,7 @@ function violation(spec: string): string | null {
 
 describe("built-in ports import only the public surface", () => {
   it("finds the ports", () => {
-    expect(PORTS.length).toBeGreaterThanOrEqual(17);
+    expect(PORTS.length).toBeGreaterThanOrEqual(16);
   });
 
   for (const file of PORTS) {

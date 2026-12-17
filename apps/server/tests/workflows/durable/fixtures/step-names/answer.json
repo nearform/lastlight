@@ -6,6 +6,18 @@
       "notify:notify:post-answer"
     ]
   ],
+  "answer port: run > asks for issues-write on GitHub, and read-only on a Jira ticket, whose answer the harness posts (#501)": [
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:post-answer"
+    ],
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:post-answer"
+    ]
+  ],
   "answer port: run > parks on a usage limit and does not repeat the start note on resume or replay": [
     [
       "notify:notify:start-note",

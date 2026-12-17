@@ -41,7 +41,6 @@ export const BUILT_IN_NAMES = [
   "repo-health",
   "security-feedback",
   "security-review",
-  "ticket-comment",
   "verify",
 ] as const;
 
