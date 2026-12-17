@@ -223,6 +223,11 @@ const BROKEN: Record<string, { files: Record<string, string>; file: string; mess
     file: "workflows",
     message: /Autonomy stage "design" dispatches workflow "designer", which does not react to its label/,
   },
+  "the shipped build stage with build disabled": {
+    files: { "config.yaml": "disabled:\n  workflows: [build]\n" },
+    file: "workflows",
+    message: /Autonomy stage "build" targets missing or disabled workflow: build/,
+  },
 };
 
 describe("lastlight-workflows check: the boot's own refusals", () => {

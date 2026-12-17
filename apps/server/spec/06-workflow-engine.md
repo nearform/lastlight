@@ -177,8 +177,9 @@ declares in `assets` that resolves on no asset layer or is named in
 does not count, and a definition that declares no `assets` is skipped); a
 cron whose
 `workflow:` is missing or disabled; and a bad `on:` trigger
-(`validateTriggers`: a `label` on a non-`*.labeled` event, a stage workflow
-that does not react to its label). It warns when a pull-request trigger names
+(`validateTriggers`: a `label` on a non-`*.labeled` event, an autonomy stage
+whose workflow is missing or disabled, as a cron's is, or does not react to
+its label). It warns when a pull-request trigger names
 a workflow that is not PR-scoped, an intent nothing classifies, or one command
 declared by several workflows without guards. (`routes:` is retired, #435
 Phase 6: an overlay that sets it fails `loadConfig`.)

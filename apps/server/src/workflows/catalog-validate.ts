@@ -161,6 +161,8 @@ const LABEL_EVENTS: ReadonlySet<TriggerEventType> = new Set<TriggerEventType>(["
  *
  * - error: a `label` on an event matcher that names no `*.labeled` event (it
  *   could never match);
+ * - error: an autonomy stage whose workflow is missing or disabled (as a
+ *   cron's target is), so entering the stage would run nothing;
  * - error: an autonomy stage whose workflow is enabled but does not react to
  *   the stage's label (`{ event: "issue.labeled", guard: autonomyStage }`), so
  *   entering the stage would run nothing;
@@ -230,7 +232,14 @@ export function validateTriggers(defs: readonly WorkflowDefinition[], log: Logge
   const byName = new Map(defs.map((d) => [d.name, d]));
   for (const [stage, cfg] of Object.entries(getAutonomyConfig().stages)) {
     const target = byName.get(stageWorkflow(cfg));
-    if (!target) continue;
+    // Worded as `validateCronTargets` words a cron's: entering the stage would
+    // move its labels and run nothing.
+    if (!target) {
+      throw new Error(
+        `Autonomy stage "${stage}" targets missing or disabled workflow: ${stageWorkflow(cfg)} — ` +
+          `enable the workflow, or drop the stage (an empty autonomy.stages.${stage}.enter)`,
+      );
+    }
     const reacts = (target.on ?? []).some(
       (m) => isEventMatcher(m) && matcherEvents(m).includes("issue.labeled") && m.guard?.guardName === "autonomyStage",
     );

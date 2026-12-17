@@ -439,7 +439,9 @@ export const notDraftTitle = defineGuard("notDraftTitle", (&#123; event &#125;) 
 		the server runs at boot before it opens its database: the whole
 		<code>config.yaml</code> (a leftover <code>routes:</code> block included),
 		two workflows claiming one classifier intent, an autonomy stage whose
-		workflow does not react to its label, and every <code>on:</code> trigger.
+		workflow is disabled or does not react to its label (disabling
+		<code>build</code> means dropping the shipped <code>build</code> stage too),
+		and every <code>on:</code> trigger.
 		Errors print as <code>file:line:col</code>.
 	</p>
 

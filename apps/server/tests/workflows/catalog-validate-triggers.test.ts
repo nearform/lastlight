@@ -2,7 +2,7 @@
  * `validateTriggers` (#435 Phase 6, slice 2d): the boot checks over the enabled
  * workflows' `on:` triggers, and its wiring into `validateWorkflowCatalog`.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LoggerPort } from "lastlight-workflow-engine";
 import type { TriggerMatcher } from "lastlight-workflow-engine/durable";
 import { validateTriggers, validateWorkflowCatalog } from "#src/workflows/catalog-validate.js";
@@ -35,6 +35,10 @@ afterEach(() => {
 });
 
 describe("validateTriggers", () => {
+  // No autonomy stages unless a test sets them: the shipped `build` stage
+  // would otherwise refuse every fixture catalog that lacks `build`.
+  beforeEach(() => setRuntimeConfig({ autonomy: { repos: [], stages: {}, budget: {} } } as unknown as LastLightConfig));
+
   it("accepts a label on a labeled event", () => {
     expect(() => validateTriggers([wf("sec", [{ event: "issue.labeled", label: "needs-security" }])])).not.toThrow();
     expect(() =>
@@ -131,9 +135,11 @@ describe("validateTriggers", () => {
       expect(() => validateTriggers([wf("design", [{ event: ["issue.labeled"], guard: autonomyStage }])])).not.toThrow();
     });
 
-    it("ignores a stage whose workflow is not enabled", () => {
+    it("refuses a stage whose workflow is missing or disabled, as a cron's target is refused", () => {
       stages({ design: { enter: "needs-design", workflow: "design" } });
-      expect(() => validateTriggers([wf("other", [])])).not.toThrow();
+      expect(() => validateTriggers([wf("other", [])])).toThrow(
+        /Autonomy stage "design" targets missing or disabled workflow: design/,
+      );
     });
 
     it("a stage naming no workflow means build", () => {
