@@ -354,11 +354,6 @@ export interface GitSandboxAccess {
   repo: string;
   profile: GitAccessProfile;
   /**
-   * When true, sandbox MCP can mint/refresh tokens using the app PEM.
-   * Leave false for lower-trust runs to keep private key material inaccessible.
-   */
-  allowMcpAppAuth?: boolean;
-  /**
    * When set, the harness pre-clones the repo at this branch into the
    * task's workspace before the sandbox container starts.
    */

@@ -61,7 +61,6 @@ describe("durableGitAccess", () => {
       owner: "acme",
       repo: "widgets",
       profile: "repo-write",
-      allowMcpAppAuth: false,
       prePopulateBranch: "lastlight/7-x",
       baseBranch: "main",
       headFetchRef: undefined,

@@ -189,12 +189,10 @@ curl -X POST https://lastlight.example.com/webhooks/github -d '&#123;&#125;'</co
 		<li><code>lastlight.db</code> — the SQLite state database: executions, workflow runs, approvals, cron history, users, messaging sessions, feedback signals. <em>Absent when you run on Postgres</em> — the same tables live on your server instead (next section).</li>
 		<li><code>agent-sessions/projects/</code> — JSONL session files (Claude-SDK-style envelope written by <code>event-shim.ts</code> — the full audit trail for every run, read by the dashboard). Override the location with <code>LASTLIGHT_SESSIONS_DIR</code>.</li>
 		<li><code>sandboxes/</code> — cloned repos, one per task (gondolin or docker).</li>
-		<li><code>sandbox-data/</code> — shared volume mounted into docker-mode sandboxes.</li>
 		<li><code>logs/</code> — structured harness logs.</li>
-		<li><code>secrets/app.pem</code> — mode-600 copy of the GitHub App key, used by sandbox containers via the shared volume.</li>
 	</ul>
 
-	<p>Back this volume up if you care about the audit trail.</p>
+	<p>A docker sandbox mounts only its own directory under <code>sandboxes/</code>, never the rest of this volume. Back the volume up if you care about the audit trail.</p>
 
 	<h3 id="using-postgres-instead-of-sqlite">Using Postgres instead of SQLite</h3>
 

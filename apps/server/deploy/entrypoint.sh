@@ -44,7 +44,7 @@ done
 # Ensure state directory structure exists and is owned by lastlight.
 # agent-sessions/ is where agentic-pi's event shim writes JSONL envelopes
 # the dashboard reads (path is set by LASTLIGHT_SESSIONS_DIR).
-mkdir -p "$STATE_DIR"/{logs,sandboxes,secrets,agent-sessions}
+mkdir -p "$STATE_DIR"/{logs,sandboxes,agent-sessions}
 # Claim ownership of the volume — but ONLY when it isn't already ours. A blind
 # `chown -R` over $STATE_DIR ran on EVERY boot and, on a busy instance, walked
 # >1.5M files (sandboxes/ holds cloned repos incl. node_modules): ~3 minutes of
@@ -55,28 +55,27 @@ mkdir -p "$STATE_DIR"/{logs,sandboxes,secrets,agent-sessions}
 # one-time recursive claim; steady state is already `lastlight` → skip instantly.
 # The newly-created subdirs above are chowned unconditionally (cheap, and they
 # may be new even on an already-claimed volume).
-chown lastlight:lastlight "$STATE_DIR"/{logs,sandboxes,secrets,agent-sessions}
+chown lastlight:lastlight "$STATE_DIR"/{logs,sandboxes,agent-sessions}
 if [ "$(stat -c %U "$STATE_DIR" 2>/dev/null)" != "lastlight" ]; then
   echo "Claiming $STATE_DIR ownership (first boot / uid change) — one-time…"
   chown -R lastlight:lastlight "$STATE_DIR"
 fi
 
-# Copy PEM to the data volume so sandbox containers can access it via shared
-# volume (LASTLIGHT_SANDBOX=docker fallback path only — gondolin doesn't go
-# through this). Owner is `lastlight` so the host harness (which exec's via
-# gosu lastlight below) can read it for in-process GitHub API calls.
-# Sandbox-entrypoint runs as root before switching to `agent`, so it can
-# still read this 600 file and materialize an agent-readable copy when
-# ALLOW_APP_PEM=1.
-for pem in "$SECRETS"/*.pem; do
-  if [ -f "$pem" ]; then
-    cp "$pem" "$STATE_DIR/secrets/app.pem"
-    chown lastlight:lastlight "$STATE_DIR/secrets/app.pem"
-    chmod 600 "$STATE_DIR/secrets/app.pem"
-    echo "Copied PEM to data volume for sandbox access"
-    break
+# The GitHub App key lives in /app (copied above) and nowhere else. Older
+# images also copied it to $STATE_DIR/secrets/app.pem for a sandbox-side App
+# auth path that no longer exists — and every docker sandbox mounted that
+# volume, as the same UID. Remove the leftover copy. A deployment whose .env
+# still points GITHUB_APP_PRIVATE_KEY_PATH at it keeps it (removing it would
+# fail the boot) and is told to move the path to ./app.pem.
+if [ -e "$STATE_DIR/secrets/app.pem" ]; then
+  if grep -qs 'data/secrets/app.pem' "$APP_DIR/.env"; then
+    echo "WARNING: GITHUB_APP_PRIVATE_KEY_PATH points at $STATE_DIR/secrets/app.pem. Set it to ./app.pem and restart so this copy can be removed." >&2
+  else
+    rm -f "$STATE_DIR/secrets/app.pem"
+    rmdir "$STATE_DIR/secrets" 2>/dev/null || true
+    echo "Removed the legacy App key copy from the data volume"
   fi
-done
+fi
 
 # Source .env if available
 if [ -f "$APP_DIR/.env" ]; then
