@@ -1,0 +1,975 @@
+---
+// Last Light — Security
+import BaseLayout from '../layouts/BaseLayout.astro';
+
+const title = "Security — Last Light";
+const description = "How Last Light contains an autonomous coding agent: per-phase sandboxes, default-deny network egress, downscoped GitHub tokens, a credential gateway that keeps model keys out of the sandbox, and what a secure deployment looks like.";
+
+const repo = 'https://github.com/nearform/lastlight';
+const questionUrl = `${repo}/issues/new?labels=security&title=${encodeURIComponent('Security question: ')}`;
+const advisoryUrl = `${repo}/security/advisories/new`;
+
+const layers = [
+	{
+		title: 'Only signed events get in',
+		body: 'Every GitHub webhook is checked against its HMAC-SHA256 signature with a constant-time compare before anything parses it. Slack events in webhook mode are verified against the signing secret.',
+		config: 'WEBHOOK_SECRET · SLACK_SIGNING_SECRET',
+	},
+	{
+		title: 'Only maintainers start work',
+		body: 'An @mention from anyone who is not an owner, member or collaborator gets one polite reply and nothing runs. The managed-repo list is checked at ingress and again at the dispatch choke point, so the CLI and API cannot reach an unmanaged repo either.',
+		config: 'managedRepos · requireRepoApproval',
+	},
+	{
+		title: 'Untrusted text is fenced',
+		body: 'Issue bodies, PR descriptions and comments are wrapped in untrusted-content markers, and a cheap screening model flags likely injection attempts. The agent\'s security rules tell it to treat fenced text as data, and a repo cannot override those rules.',
+		config: 'agent-context/security.md',
+	},
+	{
+		title: 'The whole agent runs in the sandbox',
+		body: 'Not just its tools. The agent runtime, its shell, the repo\'s tests and install scripts all run inside the boundary, in a fresh container or micro-VM per phase, as a non-root user, with a memory cap and a wall-clock timeout.',
+		config: 'sandbox.backend · sandbox.agentTimeoutSeconds',
+	},
+	{
+		title: 'Network egress is default-deny',
+		body: 'A sandbox can reach GitHub, your model provider and the package registries, and nothing else. Off-list names do not resolve. Cloud metadata endpoints are blocked even for phases that opt into open egress.',
+		config: 'providers: · unrestricted_egress',
+	},
+	{
+		title: 'Tokens are scoped to the job',
+		body: 'Each phase gets a fresh GitHub App installation token cut down to its workflow\'s profile. A triage run gets a read-only token and cannot push. The token expires within the hour, and git sends it only to github.com.',
+		config: 'git_access: in each workflow',
+	},
+	{
+		title: 'Model keys stay out of the container',
+		body: 'A container\'s environment holds no provider key. Each agent turn gets only its own model\'s key, never the shell or test processes. Turn on the model gateway and the sandbox holds only a placeholder.',
+		config: 'providers.<name>.sandboxGateway',
+	},
+	{
+		title: 'Known secrets are masked everywhere',
+		body: 'The value of every credential the harness knows about is registered and replaced with [REDACTED] in the logs, the agent transcripts, telemetry, error messages and command output. That includes keys, OAuth tokens and every minted GitHub token.',
+		config: 'automatic',
+	},
+	{
+		title: 'GitHub builds every commit',
+		body: 'Code-writing phases publish through GitHub\'s API, which builds and signs the commit server-side under the bot\'s identity. There is no git push fallback, so every change on a branch is signed and attributable.',
+		config: 'automatic (repo-write profile)',
+	},
+	{
+		title: 'Humans hold the gates',
+		body: 'Approval gates pause a run until someone approves. A repo\'s own .lastlight/ config is read from its default branch only, so a pull request cannot reconfigure the agent reviewing it. A repo can never add workflows or change permission profiles.',
+		config: 'approval: · repoConfig:',
+	},
+];
+
+const checklist = [
+	{
+		group: 'Host',
+		items: [
+			'A dedicated VM or cloud project that runs nothing else. Not a CI runner, not a shared Kubernetes node, not a developer laptop.',
+			'No network path to production systems or databases. No VPC peering, no VPN, no shared security groups.',
+			'A cloud identity with no permissions, or none at all. On AWS, require IMDSv2 with a hop limit of 1 so containers cannot reach instance credentials.',
+			'Inbound ports limited to 80/443 (Caddy) and SSH from known addresses. The agent itself listens on 127.0.0.1 only.',
+		],
+	},
+	{
+		group: 'Sandbox',
+		items: [
+			'Docker Compose with sandbox.backend: docker, so the SNI firewall, internal network and model gateway are all in play.',
+			'Run lastlight server update for every upgrade. It recreates the egress sidecars and checks each is on its pinned address.',
+			'Leave unrestricted_egress to the phases that ship with it, and audit any overlay workflow that adds it.',
+		],
+	},
+	{
+		group: 'GitHub App',
+		items: [
+			'Install the App on the repos you want managed, not on the whole organisation by default.',
+			'Set managedRepos, or turn on requireRepoApproval, so a new install grants nothing until you approve it.',
+			'Protect default branches: require a pull-request review, so the bot proposes changes and a human merges them.',
+			'Keep the App private key in instance/secrets/ with mode 600, and rotate it if the host is ever suspect.',
+		],
+	},
+	{
+		group: 'Model keys',
+		items: [
+			'Set sandboxGateway: true on every provider that supports it.',
+			'Use a dedicated key per deployment, with a spend limit set at the provider.',
+			'Route through your own LLM gateway with providers: if you need retention or audit controls. The egress allowlist follows the URL.',
+		],
+	},
+	{
+		group: 'Dashboard and chat',
+		items: [
+			'Set ADMIN_PASSWORD and a stable ADMIN_SECRET, or configure Slack or GitHub OAuth login. With no login method set, the dashboard is open.',
+			'With Slack login, set SLACK_ALLOWED_WORKSPACE to your team.',
+			'Set SLACK_ALLOWED_USERS. Slack messages do not go through the GitHub maintainer gate, and an empty list allows everyone in the workspace.',
+		],
+	},
+	{
+		group: 'Secrets and config',
+		items: [
+			'Secrets live only in instance/secrets/.env on the host. Never in config.yaml, which is version-controlled.',
+			'Keep the overlay repo private and pull it with a read-only deploy key.',
+			'Pin deploy.version to a release tag, and deploy a risky release to a canary instance first.',
+		],
+	},
+];
+---
+
+<BaseLayout title={title} description={description}>
+
+	<section class="page-header">
+		<h1>Security, <span class="accent">layer by layer</span></h1>
+		<p class="subtitle">Last Light runs code a model wrote, in response to text that strangers can write. Each layer below is built on the assumption that the one before it has failed. Here is what each layer does, how you configure it, and what a secure deployment looks like.</p>
+	</section>
+
+	<section class="security-advisory">
+		<div class="advisory-card">
+			<h3>Treat it as untrusted software on its own host</h3>
+			<p>Last Light is early-stage and may have undetected security issues. The agent container controls the host's Docker daemon so it can start sandboxes, so anyone who compromises the harness controls that host. Give it a machine of its own, away from your other infrastructure. See the <a href="#checklist">deployment checklist</a> below.</p>
+		</div>
+	</section>
+
+	<!-- Topology -->
+	<section>
+		<h2>What a deployment looks like</h2>
+		<p class="section-desc">The Docker Compose stack, as <code>lastlight server setup</code> creates it. The agent holds every secret. Sandboxes sit on a network with no route out except through the firewall sidecars.</p>
+		<figure class="topology">
+			<svg viewBox="0 0 960 470" role="img" aria-labelledby="topo-title topo-desc">
+				<title id="topo-title">Last Light deployment topology</title>
+				<desc id="topo-desc">GitHub and Slack reach Caddy over TLS. Caddy forwards to the agent on localhost. The agent starts one sandbox container per phase on an internal network. The sandbox reaches the internet only through a DNS sinkhole, an SNI firewall and the model gateway.</desc>
+				<defs>
+					<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+						<path d="M0,0 L10,5 L0,10 z" class="d-arrowhead" />
+					</marker>
+				</defs>
+
+				<!-- Row 1: ingress -->
+				<rect x="20" y="30" width="190" height="74" rx="8" class="d-box" />
+				<text x="115" y="62" class="d-title" text-anchor="middle">GitHub · Slack</text>
+				<text x="115" y="84" class="d-sub" text-anchor="middle">signed webhooks</text>
+
+				<rect x="290" y="30" width="190" height="74" rx="8" class="d-box" />
+				<text x="385" y="62" class="d-title" text-anchor="middle">Caddy</text>
+				<text x="385" y="84" class="d-sub" text-anchor="middle">TLS on :443</text>
+
+				<rect x="560" y="30" width="380" height="74" rx="8" class="d-box hot" />
+				<text x="750" y="58" class="d-title" text-anchor="middle">Last Light agent · 127.0.0.1:8644</text>
+				<text x="750" y="80" class="d-sub" text-anchor="middle">holds App key, model keys, state DB</text>
+				<text x="750" y="96" class="d-sub" text-anchor="middle">starts sandboxes via the Docker socket</text>
+
+				<path d="M210,67 L286,67" class="d-line" marker-end="url(#arrow)" />
+				<path d="M480,67 L556,67" class="d-line" marker-end="url(#arrow)" />
+
+				<!-- Sandbox network zone -->
+				<rect x="20" y="170" width="640" height="280" rx="12" class="d-zone" />
+				<text x="40" y="442" class="d-zone-label">sandbox-egress network · internal: true · no route out</text>
+
+				<!-- spawn arrow -->
+				<path d="M640,104 L640,138 L155,138 L155,226" class="d-line" marker-end="url(#arrow)" />
+				<text x="400" y="130" class="d-note" text-anchor="middle">one container per phase · downscoped token</text>
+
+				<rect x="45" y="230" width="220" height="190" rx="8" class="d-box safe" />
+				<text x="155" y="262" class="d-title" text-anchor="middle">Sandbox</text>
+				<text x="155" y="290" class="d-sub" text-anchor="middle">agent + shell + tests</text>
+				<text x="155" y="310" class="d-sub" text-anchor="middle">non-root user</text>
+				<text x="155" y="330" class="d-sub" text-anchor="middle">memory cap · timeout</text>
+				<text x="155" y="350" class="d-sub" text-anchor="middle">no proxy settings</text>
+				<text x="155" y="370" class="d-sub" text-anchor="middle">no model key in env</text>
+
+				<rect x="365" y="222" width="270" height="56" rx="8" class="d-box" />
+				<text x="500" y="245" class="d-title" text-anchor="middle">DNS sinkhole</text>
+				<text x="500" y="265" class="d-sub" text-anchor="middle">off-list name → NXDOMAIN</text>
+
+				<rect x="365" y="296" width="270" height="56" rx="8" class="d-box" />
+				<text x="500" y="319" class="d-title" text-anchor="middle">SNI firewall</text>
+				<text x="500" y="339" class="d-sub" text-anchor="middle">tunnels allowlisted hosts only</text>
+
+				<rect x="365" y="370" width="270" height="56" rx="8" class="d-box safe" />
+				<text x="500" y="393" class="d-title" text-anchor="middle">Model gateway</text>
+				<text x="500" y="413" class="d-sub" text-anchor="middle">swaps placeholder for real key</text>
+
+				<path d="M265,250 L361,250" class="d-line" marker-end="url(#arrow)" />
+				<path d="M265,324 L361,324" class="d-line" marker-end="url(#arrow)" />
+				<path d="M265,398 L361,398" class="d-line" marker-end="url(#arrow)" />
+				<text x="313" y="243" class="d-note" text-anchor="middle">DNS</text>
+				<text x="313" y="317" class="d-note" text-anchor="middle">TLS</text>
+				<text x="313" y="391" class="d-note" text-anchor="middle">model call</text>
+
+				<!-- Internet -->
+				<rect x="720" y="270" width="220" height="80" rx="8" class="d-box" />
+				<text x="830" y="300" class="d-title" text-anchor="middle">Allowlisted hosts</text>
+				<text x="830" y="320" class="d-sub" text-anchor="middle">GitHub · model provider</text>
+				<text x="830" y="337" class="d-sub" text-anchor="middle">package registries</text>
+
+				<rect x="720" y="372" width="220" height="56" rx="8" class="d-box" />
+				<text x="830" y="396" class="d-title" text-anchor="middle">Model provider API</text>
+				<text x="830" y="415" class="d-sub" text-anchor="middle">real key, verified TLS</text>
+
+				<path d="M635,324 L716,312" class="d-line" marker-end="url(#arrow)" />
+				<path d="M635,398 L716,400" class="d-line" marker-end="url(#arrow)" />
+			</svg>
+		</figure>
+		<p class="section-note">The other backends make the same promises by other means. <strong>gondolin</strong> runs the agent in a QEMU micro-VM whose HTTP interceptor rejects off-list hosts, and makes the model call outside the VM, so the key never enters it. <strong>kubernetes</strong> runs a Pod per phase and enforces egress with a <code>CiliumNetworkPolicy</code>. Without Cilium, nothing enforces egress, so treat that combination as unfiltered.</p>
+	</section>
+
+	<!-- Layers -->
+	<section>
+		<h2>Ten layers of defence</h2>
+		<p class="section-desc">Roughly in the order an event meets them, from the webhook arriving to the commit landing.</p>
+		<ol class="layers-grid">
+			{layers.map((l, i) => (
+				<li class="layer-card">
+					<span class="layer-num">{String(i + 1).padStart(2, '0')}</span>
+					<h3>{l.title}</h3>
+					<p>{l.body}</p>
+					<p class="layer-config"><span>Configured by</span> <code>{l.config}</code></p>
+				</li>
+			))}
+		</ol>
+	</section>
+
+	<!-- Egress -->
+	<section id="egress">
+		<h2>Network egress, in detail</h2>
+		<p class="section-desc">On the Docker backend the filter needs no cooperation from the code inside the sandbox. It gets no proxy settings at all, so an SDK that ignores <code>HTTPS_PROXY</code> is filtered the same as one that honours it.</p>
+		<div class="flow">
+			<div class="flow-step">
+				<span class="step-num">1</span>
+				<div>
+					<strong>The sandbox looks up a name</strong>
+					<p>Its only DNS server is the strict sinkhole on the sandbox network.</p>
+				</div>
+			</div>
+			<div class="flow-step">
+				<span class="step-num">2</span>
+				<div>
+					<strong>Only allowlisted names resolve</strong>
+					<p>They resolve to the firewall's address. Every other name gets NXDOMAIN.</p>
+				</div>
+			</div>
+			<div class="flow-step">
+				<span class="step-num">3</span>
+				<div>
+					<strong>The firewall reads the TLS SNI</strong>
+					<p>If the host is on the list, nginx tunnels the connection to the real upstream.</p>
+				</div>
+			</div>
+			<div class="flow-step">
+				<span class="step-num">4</span>
+				<div>
+					<strong>There is no other way out</strong>
+					<p>The sandbox network is <code>internal</code>. A raw IP has no route, and the harness and dashboard are unreachable.</p>
+				</div>
+			</div>
+		</div>
+
+		<h3 class="sub-h">The allowlist</h3>
+		<div class="table-wrap">
+			<table class="allow-table">
+				<thead>
+					<tr><th>Group</th><th>Hosts (apex and all subdomains)</th><th>Where it comes from</th></tr>
+				</thead>
+				<tbody>
+					<tr><td>GitHub</td><td><code>github.com</code>, <code>githubusercontent.com</code></td><td>Fixed</td></tr>
+					<tr><td>Model providers</td><td>Every configured provider's API host, e.g. <code>anthropic.com</code>, <code>openai.com</code>, <code>openrouter.ai</code></td><td>The resolved provider registry. Move a provider with <code>providers:</code> and the allowed host moves with it</td></tr>
+					<tr><td>Package registries</td><td><code>npmjs.org</code>, <code>yarnpkg.com</code>, <code>nodejs.org</code>, <code>pypi.org</code>, <code>pythonhosted.org</code>, <code>crates.io</code>, <code>golang.org</code>, <code>rubygems.org</code>, <code>alpinelinux.org</code>, <code>debian.org</code></td><td>Fixed</td></tr>
+				</tbody>
+			</table>
+		</div>
+		<p class="step-detail">The list lives in one file, <a href={`${repo}/blob/main/apps/server/src/sandbox/egress-allowlist.ts`} target="_blank" rel="noopener"><code>egress-allowlist.ts</code></a>, and every backend reads it. A provider routed through the model gateway is removed from the strict list, so the sandbox cannot call it directly.</p>
+
+		<div class="mode-grid">
+			<div class="mode-card recommended">
+				<span class="badge">Default</span>
+				<h4>Strict</h4>
+				<p>Every phase, unless its workflow says otherwise. Only the allowlist resolves, and only the allowlist is tunnelled.</p>
+			</div>
+			<div class="mode-card">
+				<h4>Open, per phase</h4>
+				<p>A phase that declares <code>unrestricted_egress: true</code> can reach any public host. That is for research that has to read third-party docs. In the built-in workflows, only the research phases of <code>explore</code> and the <code>answer</code> workflow use it. The <code>explore</code> phase that publishes to the repo stays strict.</p>
+				<pre><code>phases:
+  - name: research
+    unrestricted_egress: true</code></pre>
+			</div>
+		</div>
+
+		<div class="callout-grid">
+			<div class="callout">
+				<h4>SSRF floor</h4>
+				<p>Even in open mode, the cloud metadata names <code>169.254.169.254</code> and <code>metadata.google.internal</code> never resolve. No workflow setting can remove this floor.</p>
+			</div>
+			<div class="callout warn">
+				<h4>What it doesn't do</h4>
+				<p>The firewall reads the SNI but does not terminate TLS. In open mode, a public hostname that resolves to a private address would be tunnelled to it. Strict mode never resolves such a name. This is one more reason to keep the host off your internal network.</p>
+			</div>
+		</div>
+	</section>
+
+	<!-- Credential gateway -->
+	<section id="model-gateway">
+		<h2>The credential gateway</h2>
+		<p class="section-desc">The agent has to call a model, so something in the sandbox has to authenticate. The model gateway, available on the Docker backend, moves that credential out of the sandbox.</p>
+		<div class="compare-grid">
+			<div class="compare-card">
+				<h4>Without the gateway</h4>
+				<ul class="config-list">
+					<li>The container's environment holds no provider key.</li>
+					<li>Each agent turn gets its own model's key, passed to that one process by name, never on a command line.</li>
+					<li>Shell commands, tests and script phases get no key at all.</li>
+					<li>The agent process still holds the key while its turn runs.</li>
+				</ul>
+			</div>
+			<div class="compare-card recommended">
+				<span class="badge">Recommended</span>
+				<h4>With <code>sandboxGateway: true</code></h4>
+				<ul class="config-list">
+					<li>The sandbox holds the placeholder <code>lastlight-model-gateway</code> and calls the gateway on the internal network.</li>
+					<li>The gateway drops whatever credential arrived, adds the real key, and forwards over verified TLS.</li>
+					<li>It forwards only model-call paths. Everything else gets a 404.</li>
+					<li>Its key file is mode 0600, and the sandbox sees an empty, root-only directory where that file lives.</li>
+					<li>The provider's host leaves the strict allowlist.</li>
+				</ul>
+			</div>
+		</div>
+		<p class="step-detail">Turn it on per provider in your overlay's <code>config.yaml</code>, keep the key in <code>instance/secrets/.env</code> as usual, and start the sidecar with the <code>model-gateway</code> compose profile:</p>
+		<pre><code># instance/config.yaml
+providers:
+  anthropic:
+    sandboxGateway: true
+  openai:
+    sandboxGateway: true
+  # your own gateway or provider works too
+  acme:
+    baseUrl: https://llm.corp.example/v1
+    api: openai-completions
+    envKey: ACME_API_KEY
+    sandboxGateway: true
+
+# the host environment for docker compose
+COMPOSE_PROFILES=model-gateway</code></pre>
+		<p class="section-note">The gateway speaks the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses dialects. If every model of a gated provider needs some other dialect, the boot fails rather than leaking the key. nginx reads the key once at start, so after rotating it run <code>lastlight server start agent</code>, then <code>docker compose restart model-gateway</code>. See <a href="/spec/09-sandbox#model-gateway--keys-stay-out-of-the-sandbox">the sandbox spec</a> for the full contract.</p>
+	</section>
+
+	<!-- Tokens -->
+	<section id="tokens">
+		<h2>GitHub permission profiles</h2>
+		<p class="section-desc">The GitHub App has broad permissions, and no single run does. Each workflow declares a <code>git_access:</code> profile, and the harness mints a token with only those scopes for every phase.</p>
+		<div class="table-wrap">
+			<table class="allow-table profile-table">
+				<thead>
+					<tr><th>Profile</th><th>Contents</th><th>Issues</th><th>Pull requests</th><th>Used by</th></tr>
+				</thead>
+				<tbody>
+					<tr><td><code>read</code></td><td>read</td><td>read</td><td>read</td><td>Triage, health reports, anything that only reads</td></tr>
+					<tr><td><code>issues-write</code></td><td>read</td><td>write</td><td>write</td><td>Comments and labels. Cannot open PRs or submit reviews</td></tr>
+					<tr><td><code>review-write</code></td><td>read</td><td>write</td><td>write</td><td>PR review. Also gets the tools to open PRs and submit reviews</td></tr>
+					<tr><td><code>repo-write</code></td><td class="hot-cell">write</td><td>write</td><td>write</td><td>Build, PR fix, security fix. The only profile that can publish a commit</td></tr>
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<!-- Checklist -->
+	<section id="checklist">
+		<h2>A secure deployment, checklist</h2>
+		<p class="section-desc">What we'd want to see before pointing Last Light at repos that matter.</p>
+		<div class="checklist-grid">
+			{checklist.map((g) => (
+				<div class="check-group">
+					<h3>{g.group}</h3>
+					<ul class="check-list">
+						{g.items.map((item) => <li>{item}</li>)}
+					</ul>
+				</div>
+			))}
+		</div>
+	</section>
+
+	<!-- FAQ -->
+	<section class="faq-section" id="faq">
+		<h2>Security FAQ</h2>
+
+		<details class="faq-item" open>
+			<summary>Should I run Last Light on its own server?</summary>
+			<div class="faq-answer">
+				<p>Yes. The agent container mounts the host's Docker socket so it can start a sandbox per phase. That makes the harness the most privileged thing on the host: whoever compromises it can start containers with any mounts they like. The sandboxes are built to contain the agent, but the harness is the trust root, and it is early-stage software.</p>
+				<p>So give it a small VM or a separate cloud project that runs nothing else and can reach nothing internal. Don't run it on your CI runners, a shared Kubernetes node, a bastion, or a machine with credentials for anything beyond GitHub and your model provider. A cheap VPS is a perfectly good home.</p>
+			</div>
+		</details>
+
+		<details class="faq-item">
+			<summary>Can a stranger's issue or PR make it do something?</summary>
+			<div class="faq-answer">
+				<p>A stranger can't start a build, a fix or any other @mention workflow. Those are limited to owners, members and collaborators. Automatic workflows, like triage on a new issue and review on a new PR, do read text strangers wrote. That text is fenced as untrusted, screened for injection, and handled by a run whose token matches its job. Triage gets a read-only token, so even a fully successful injection cannot push code.</p>
+				<p>Fork PRs are never fixed by the bot, and the <code>lastlight-ignore</code> label stops it acting on any issue or PR at all.</p>
+			</div>
+		</details>
+
+		<details class="faq-item">
+			<summary>Can it merge code into my default branch?</summary>
+			<div class="faq-answer">
+				<p>Build and fix runs push to a working branch and open or update a pull request. Whether that reaches your default branch is up to your branch protection. Require a review on the default branch and a human approves every change. The one built-in workflow that merges is <code>dependabot-pr-merge</code>, for dependency PRs that pass your checks. Disable it with <code>disabled.workflows</code> if you don't want it.</p>
+			</div>
+		</details>
+
+		<details class="faq-item">
+			<summary>Can a repo's own <code>.lastlight/</code> config weaken the rules?</summary>
+			<div class="faq-answer">
+				<p>Only within bounds you set. It is read from the default branch, never a PR head, and a repo can never contribute workflow YAML, so phases, permission profiles and egress settings stay yours. Its agent-context files are additive only: one that tries to replace <code>security.md</code> or <code>rules.md</code> is dropped. Budget settings can only be tightened. A repo can switch approval gates off, which is why the repo's default branch should be protected. Narrow what a repo may set with <code>repoConfig.allowKeys</code>, or switch the feature off with <code>repoConfig.enabled: false</code>.</p>
+			</div>
+		</details>
+
+		<details class="faq-item">
+			<summary>Do my code and prompts go anywhere else?</summary>
+			<div class="faq-answer">
+				<p>Your code goes to GitHub and to the model provider you configured, and nowhere else. The firewall makes that structural rather than a promise. Telemetry is off by default. When you turn it on, prompt and message content is excluded unless you also set <code>LASTLIGHT_OTEL_INCLUDE_CONTENT=true</code>. To keep model traffic inside your own perimeter, point a provider at your LLM gateway with <code>providers:</code>.</p>
+			</div>
+		</details>
+
+		<details class="faq-item">
+			<summary>Can I add a host to the allowlist?</summary>
+			<div class="faq-answer">
+				<p>A deployment changes the allowlist by moving a provider's endpoint, which takes its host with it. Beyond that, the list is code, so widening it is a change everyone can review rather than a quiet config edit. If your repos need a registry or mirror that isn't listed, <a href={questionUrl} target="_blank" rel="noopener">open an issue</a>. For a one-off research phase, <code>unrestricted_egress: true</code> is the per-phase escape hatch.</p>
+			</div>
+		</details>
+
+		<details class="faq-item">
+			<summary>What does the dashboard expose, and who can see it?</summary>
+			<div class="faq-answer">
+				<p>Run history, transcripts, configuration with secrets masked, and controls to cancel runs and resolve approvals. Login is required once a password or an OAuth provider is configured. With none of them, the dashboard is open, so set one before the host is reachable. Transcripts have known credential values masked, but they still contain your code, so treat dashboard access like repo access.</p>
+			</div>
+		</details>
+
+		<details class="faq-item">
+			<summary>Is Slack covered by the same gates as GitHub?</summary>
+			<div class="faq-answer">
+				<p>No. The maintainer gate reads GitHub's author association, which Slack messages don't carry. Anyone who can message the bot in your workspace can ask it to run workflows and resolve approvals, unless you set <code>SLACK_ALLOWED_USERS</code>. An empty list allows everyone. Set it before you invite the bot to shared channels.</p>
+			</div>
+		</details>
+	</section>
+
+	<!-- Contact -->
+	<section id="contact">
+		<h2>Questions and reports</h2>
+		<div class="contact-grid">
+			<a class="contact-card" href={questionUrl} target="_blank" rel="noopener">
+				<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+				<h3>Ask a security question</h3>
+				<p>How do I harden X? Does Y apply to my setup? Open a public GitHub issue labelled <code>security</code>. Others probably have the same question.</p>
+				<span class="contact-cta">Open an issue →</span>
+			</a>
+			<a class="contact-card private" href={advisoryUrl} target="_blank" rel="noopener">
+				<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+				<h3>Report a vulnerability</h3>
+				<p>Found a way past a sandbox, the firewall, a token scope or a gate? Report it privately through a GitHub security advisory. Only the maintainers see it until a fix ships. <strong>Please don't open a public issue for a vulnerability.</strong></p>
+				<span class="contact-cta">Report privately →</span>
+			</a>
+		</div>
+	</section>
+
+</BaseLayout>
+
+<style is:global>
+	section {
+		max-width: 1200px;
+		margin: 0 auto;
+		padding: 2.5rem 2rem;
+	}
+
+	section h2 {
+		font-size: 1.4rem;
+		margin-bottom: 0.75rem;
+		letter-spacing: -0.01em;
+	}
+
+	.accent { color: var(--gold); }
+
+	.section-desc {
+		color: var(--text-muted);
+		margin-bottom: 1rem;
+		line-height: 1.65;
+		font-size: 0.92rem;
+		max-width: 820px;
+	}
+
+	.section-note {
+		background: var(--bg-card);
+		border-left: 3px solid var(--teal);
+		padding: 0.75rem 1rem;
+		border-radius: 0 8px 8px 0;
+		font-size: 0.85rem;
+		color: var(--text-muted);
+		margin-top: 1rem;
+		line-height: 1.6;
+	}
+
+	.step-detail {
+		font-size: 0.9rem;
+		color: var(--text-muted);
+		margin: 0.9rem 0;
+		line-height: 1.6;
+	}
+
+	.sub-h {
+		font-size: 1rem;
+		margin: 2rem 0 0.75rem;
+	}
+
+	/* Header */
+	.page-header {
+		max-width: 1200px;
+		margin: 0 auto;
+		padding: 4rem 2rem 1rem;
+	}
+
+	.page-header h1 {
+		font-size: clamp(1.8rem, 4vw, 2.5rem);
+		margin-bottom: 1rem;
+		letter-spacing: -0.02em;
+	}
+
+	.page-header .subtitle {
+		font-size: 1.1rem;
+		color: var(--text-muted);
+		max-width: 800px;
+		line-height: 1.65;
+	}
+
+	/* Advisory */
+	.security-advisory {
+		padding-top: 0.5rem;
+		padding-bottom: 0;
+	}
+
+	.advisory-card {
+		background: rgba(232, 117, 42, 0.08);
+		border: 1px solid rgba(232, 117, 42, 0.3);
+		border-radius: 10px;
+		padding: 1.25rem 1.5rem;
+	}
+
+	.advisory-card h3 {
+		font-size: 0.95rem;
+		color: var(--orange);
+		margin-bottom: 0.5rem;
+	}
+
+	.advisory-card p {
+		font-size: 0.88rem;
+		color: var(--text-muted);
+		line-height: 1.7;
+	}
+
+	/* Topology diagram */
+	.topology {
+		margin: 1.25rem 0 0;
+		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		padding: 1rem;
+		overflow-x: auto;
+	}
+
+	.topology svg {
+		display: block;
+		width: 100%;
+		min-width: 680px;
+		height: auto;
+	}
+
+	.d-box { fill: var(--fill-grey); stroke: var(--border-bright); stroke-width: 1.2; }
+	.d-box.hot { fill: var(--fill-orange); stroke: var(--orange); }
+	.d-box.safe { fill: var(--fill-teal); stroke: var(--teal); }
+	.d-zone { fill: none; stroke: var(--teal); stroke-width: 1.5; stroke-dasharray: 7 5; }
+	.d-zone-label { fill: var(--teal); font-family: var(--mono); font-size: 12px; }
+	.d-title { fill: var(--text-bright); font-family: var(--sans); font-size: 15px; font-weight: 600; }
+	.d-sub { fill: var(--text-muted); font-family: var(--sans); font-size: 12px; }
+	.d-note { fill: var(--diag-grey); font-family: var(--mono); font-size: 11px; }
+	.d-line { fill: none; stroke: var(--diag-line); stroke-width: 1.6; }
+	.d-arrowhead { fill: var(--diag-line); }
+
+	/* Layers */
+	.layers-grid {
+		list-style: none;
+		padding: 0;
+		margin: 1.25rem 0 0;
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr));
+		gap: 1rem;
+	}
+
+	.layer-card {
+		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		padding: 1.25rem 1.25rem 1rem;
+		display: flex;
+		flex-direction: column;
+		transition: border-color 0.25s, background 0.25s;
+	}
+
+	.layer-card:hover {
+		border-color: var(--border-bright);
+		background: var(--bg-card-hover);
+	}
+
+	.layer-num {
+		font-family: var(--mono);
+		font-size: 0.75rem;
+		font-weight: 600;
+		color: var(--gold-ink);
+		letter-spacing: 0.08em;
+	}
+
+	.layer-card h3 {
+		font-size: 0.98rem;
+		margin: 0.3rem 0 0.45rem;
+	}
+
+	.layer-card p {
+		font-size: 0.85rem;
+		color: var(--text-muted);
+		line-height: 1.6;
+	}
+
+	.layer-card .layer-config {
+		margin-top: auto;
+		padding-top: 0.85rem;
+		font-size: 0.76rem;
+	}
+
+	.layer-config span {
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		font-size: 0.68rem;
+		color: var(--diag-grey);
+		margin-right: 0.35rem;
+	}
+
+	/* Egress flow */
+	.flow {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+		gap: 0.75rem;
+		margin: 1.25rem 0 0.5rem;
+	}
+
+	.flow-step {
+		display: flex;
+		gap: 0.75rem;
+		align-items: flex-start;
+		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		padding: 1rem;
+	}
+
+	.flow-step strong {
+		display: block;
+		font-size: 0.9rem;
+		color: var(--text-bright);
+		margin-bottom: 0.25rem;
+	}
+
+	.flow-step p {
+		font-size: 0.82rem;
+		color: var(--text-muted);
+		line-height: 1.55;
+	}
+
+	.step-num {
+		flex-shrink: 0;
+		width: 1.75rem;
+		height: 1.75rem;
+		border-radius: 50%;
+		background: var(--teal);
+		color: var(--on-accent);
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		font-weight: 600;
+		display: grid;
+		place-items: center;
+	}
+
+	/* Tables */
+	.table-wrap {
+		overflow-x: auto;
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		margin-top: 0.75rem;
+	}
+
+	.allow-table {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 0.85rem;
+	}
+
+	.allow-table th {
+		text-align: left;
+		font-size: 0.72rem;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		color: var(--teal);
+		background: var(--bg-card);
+		padding: 0.7rem 1rem;
+		border-bottom: 1px solid var(--border);
+	}
+
+	.allow-table td {
+		padding: 0.7rem 1rem;
+		color: var(--text-muted);
+		border-bottom: 1px solid var(--border);
+		vertical-align: top;
+		line-height: 1.55;
+	}
+
+	.allow-table tr:last-child td { border-bottom: none; }
+	.allow-table td:first-child { color: var(--text-bright); white-space: nowrap; }
+	.hot-cell { color: var(--orange) !important; font-weight: 600; }
+
+	/* Strict vs open, gateway compare */
+	.mode-grid, .compare-grid, .callout-grid {
+		display: grid;
+		grid-template-columns: repeat(2, 1fr);
+		gap: 1rem;
+		margin-top: 1.5rem;
+		align-items: start;
+	}
+
+	.mode-card, .compare-card {
+		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		padding: 1.25rem;
+		position: relative;
+	}
+
+	.mode-card.recommended, .compare-card.recommended {
+		border-color: var(--teal-dark);
+	}
+
+	.badge {
+		position: absolute;
+		top: -0.55rem;
+		right: 0.9rem;
+		background: var(--teal);
+		color: var(--on-accent);
+		font-size: 0.65rem;
+		font-weight: 600;
+		padding: 0.15rem 0.55rem;
+		border-radius: 4px;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+	}
+
+	.mode-card h4, .compare-card h4, .callout h4 {
+		font-size: 0.95rem;
+		margin-bottom: 0.45rem;
+		color: var(--text-bright);
+	}
+
+	.mode-card p, .callout p {
+		font-size: 0.85rem;
+		color: var(--text-muted);
+		line-height: 1.6;
+	}
+
+	.mode-card pre { margin: 0.75rem 0 0; }
+
+	.callout {
+		border-left: 3px solid var(--teal);
+		background: var(--bg-card);
+		border-radius: 0 10px 10px 0;
+		padding: 1rem 1.25rem;
+	}
+
+	.callout.warn { border-left-color: var(--orange); }
+	.callout.warn h4 { color: var(--orange); }
+
+	.config-list {
+		list-style: none;
+		padding: 0;
+		margin: 0.5rem 0 0;
+	}
+
+	.config-list li {
+		font-size: 0.85rem;
+		color: var(--text-muted);
+		line-height: 1.6;
+		padding: 0.3rem 0 0.3rem 1.4rem;
+		position: relative;
+	}
+
+	.config-list li::before {
+		content: '';
+		position: absolute;
+		left: 0.2rem;
+		top: 0.85em;
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--teal);
+	}
+
+	.compare-card:not(.recommended) .config-list li::before { background: var(--diag-grey); }
+
+	/* Checklist */
+	.checklist-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+		gap: 1rem;
+		margin-top: 1.25rem;
+	}
+
+	.check-group {
+		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		padding: 1.15rem 1.25rem;
+	}
+
+	.check-group h3 {
+		font-size: 0.78rem;
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+		color: var(--teal);
+		margin-bottom: 0.6rem;
+	}
+
+	.check-list {
+		list-style: none;
+		padding: 0;
+		margin: 0;
+	}
+
+	.check-list li {
+		position: relative;
+		padding: 0.35rem 0 0.35rem 1.7rem;
+		font-size: 0.85rem;
+		color: var(--text-muted);
+		line-height: 1.55;
+	}
+
+	.check-list li::before {
+		content: '';
+		position: absolute;
+		left: 0;
+		top: 0.5rem;
+		width: 1rem;
+		height: 1rem;
+		border-radius: 4px;
+		border: 1.5px solid var(--teal);
+		background:
+			linear-gradient(45deg, transparent 45%, var(--teal) 45% 58%, transparent 58%) 2px 5px / 5px 5px no-repeat,
+			linear-gradient(-45deg, transparent 42%, var(--teal) 42% 55%, transparent 55%) 5px 2px / 8px 8px no-repeat;
+	}
+
+	/* FAQ */
+	.faq-section h2 { margin-bottom: 1rem; }
+
+	.faq-item {
+		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		margin-bottom: 0.5rem;
+		transition: border-color 0.25s;
+	}
+
+	.faq-item:hover { border-color: var(--border-bright); }
+	.faq-item[open] { border-color: var(--teal-dark); }
+
+	.faq-item summary {
+		padding: 1rem 1.25rem;
+		cursor: pointer;
+		font-weight: 500;
+		font-size: 0.95rem;
+		color: var(--text-bright);
+		list-style: none;
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+	}
+
+	.faq-item summary::-webkit-details-marker { display: none; }
+
+	.faq-item summary::before {
+		content: '+';
+		font-family: var(--mono);
+		font-size: 1.1rem;
+		color: var(--teal);
+		flex-shrink: 0;
+		width: 1.25rem;
+		text-align: center;
+	}
+
+	.faq-item[open] summary::before { content: '\2212'; }
+
+	.faq-answer { padding: 0 1.25rem 1.25rem 3.25rem; }
+
+	.faq-answer p {
+		font-size: 0.9rem;
+		color: var(--text-muted);
+		line-height: 1.7;
+		margin-bottom: 0.6rem;
+	}
+
+	/* Contact */
+	.contact-grid {
+		display: grid;
+		grid-template-columns: repeat(2, 1fr);
+		gap: 1rem;
+		margin-top: 1rem;
+	}
+
+	.contact-card {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		padding: 1.5rem;
+		color: inherit;
+		text-decoration: none;
+		transition: border-color 0.25s, background 0.25s, transform 0.2s;
+	}
+
+	.contact-card:hover {
+		border-color: var(--teal);
+		background: var(--bg-card-hover);
+		transform: translateY(-2px);
+	}
+
+	.contact-card svg { color: var(--teal); }
+	.contact-card.private svg { color: var(--orange); }
+	.contact-card.private:hover { border-color: var(--orange); }
+
+	.contact-card h3 {
+		font-size: 1.05rem;
+		color: var(--text-bright);
+	}
+
+	.contact-card p {
+		font-size: 0.87rem;
+		color: var(--text-muted);
+		line-height: 1.6;
+	}
+
+	.contact-cta {
+		margin-top: auto;
+		padding-top: 0.4rem;
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		font-weight: 600;
+		color: var(--teal);
+	}
+
+	.contact-card.private .contact-cta { color: var(--orange); }
+
+	@media (max-width: 720px) {
+		.mode-grid, .compare-grid, .callout-grid, .contact-grid { grid-template-columns: 1fr; }
+		.faq-answer { padding-left: 1.25rem; }
+	}
+</style>
