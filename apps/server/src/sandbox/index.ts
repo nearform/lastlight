@@ -22,14 +22,14 @@ export {
  * Clean up orphaned sandbox containers from previous runs.
  * Called on startup to remove containers that survived a harness restart.
  *
- * Only the docker backend starts such containers, so any other backend skips
- * it (issue #396): on kubernetes there is no docker socket, and the CLI's
- * "failed to connect to the docker API" line reached the harness's stderr as
- * an unlevelled, error-shaped line on every boot. Its stderr is discarded on
- * the docker backend too, since the failure is expected and handled below.
+ * It runs whatever the configured backend, so containers a previous docker
+ * backend left behind are still swept after an operator switches backend.
+ * Without docker (no CLI, or no socket, as on kubernetes) the call fails and
+ * that is fine, so its stderr is discarded (issue #396): the CLI's "failed to
+ * connect to the docker API" line used to reach the harness's stderr as an
+ * unlevelled, error-shaped line on every boot.
  */
-export function cleanupOrphanedSandboxes(backend: string): void {
-  if (backend !== "docker") return;
+export function cleanupOrphanedSandboxes(): void {
   try {
     const out = execFileSync("docker", [
       "ps", "-q", "--filter", "name=lastlight-sandbox",

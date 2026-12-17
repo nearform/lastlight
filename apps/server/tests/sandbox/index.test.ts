@@ -523,14 +523,9 @@ describe("prePopulateWorkspace recreate-from-base (build, issue #153)", () => {
 describe("cleanupOrphanedSandboxes (issue #396)", () => {
   beforeEach(() => mockExec.mockReset());
 
-  it.each(["kubernetes", "gondolin", "none", "smol"])("never runs docker on the %s backend", (backend) => {
-    cleanupOrphanedSandboxes(backend);
-    expect(mockExec).not.toHaveBeenCalled();
-  });
-
-  it("on docker, lists the sandboxes with stderr discarded and removes them", () => {
+  it("lists the sandboxes with stderr discarded and removes them", () => {
     mockExec.mockReturnValueOnce("abc\ndef\n" as never).mockReturnValueOnce("" as never);
-    cleanupOrphanedSandboxes("docker");
+    cleanupOrphanedSandboxes();
     const [cmd, args, opts] = mockExec.mock.calls[0]!;
     expect(cmd).toBe("docker");
     expect(args).toEqual(["ps", "-q", "--filter", "name=lastlight-sandbox"]);
@@ -538,10 +533,10 @@ describe("cleanupOrphanedSandboxes (issue #396)", () => {
     expect(mockExec.mock.calls[1]![1]).toEqual(["rm", "-f", "abc", "def"]);
   });
 
-  it("on docker, a missing daemon is not an error", () => {
+  it("no docker (missing CLI or socket) is not an error", () => {
     mockExec.mockImplementationOnce(() => {
       throw new Error("failed to connect to the docker API");
     });
-    expect(() => cleanupOrphanedSandboxes("docker")).not.toThrow();
+    expect(() => cleanupOrphanedSandboxes()).not.toThrow();
   });
 });
