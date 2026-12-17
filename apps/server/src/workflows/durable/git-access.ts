@@ -29,8 +29,7 @@ export function durableGitAccess(req: {
     repo: String(vars.repo ?? ""),
     profile,
     prePopulateBranch: str(vars.prePopulateBranch),
-    // The run's own branch, as the YAML runner's `runBranch`: Claude Code
-    // notes publish only to it.
+    // The run's own branch: Claude Code notes publish only to it.
     runBranch: str(vars.branch),
     baseBranch: str(vars.baseBranch),
     headFetchRef: str(vars.headFetchRef),
