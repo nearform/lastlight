@@ -138,7 +138,7 @@ for (const twin of twins("pr-fix", prFixDefinition)) {
       await h?.stop();
     });
 
-    it("drops a dispatch while another PR-scoped run holds the PR's lock", async () => {
+    it("queues a dispatch while another PR-scoped run holds the PR's lock (#435 Phase 6, 2f)", async () => {
       await h.db.runs.createRun({
         id: lockId,
         workflowName: "pr-review",
@@ -151,13 +151,22 @@ for (const twin of twins("pr-fix", prFixDefinition)) {
         context: {},
         startedAt: new Date().toISOString(),
       });
+      // Different work from the paused review: it waits for the PR rather
+      // than being dropped, and admission holds it while the review is paused.
+      expect(await dispatchAndDecide(h, "pr-fix", { prNumber: PR })).toBe("run");
+      const waiting = await h.waitForRun((runs) => runs.find((r) => r.workflowName === "pr-fix"), {
+        label: "the pr-fix row",
+      });
+      expect(waiting.status).toBe("queued");
+      expect(waiting.context?.queuedBehind).toEqual({ workflow: "pr-review", runId: lockId });
+      // A second dispatch of the same work is a duplicate of the waiter.
       expect(await dispatchAndDecide(h, "pr-fix", { prNumber: PR })).toBe("skip");
-      expect((await h.runs()).filter((r) => r.workflowName === "pr-fix")).toEqual([]);
+      expect((await h.runs()).filter((r) => r.workflowName === "pr-fix")).toHaveLength(1);
     });
 
     it("diagnoses, fixes and pushes in round 1: the PR branch goes green, the journal note recorded", async () => {
+      // The review lets go of the PR; the waiting fix is admitted.
       await h.db.runs.finishRun(lockId, "cancelled");
-      expect(await dispatchAndDecide(h, "pr-fix", { prNumber: PR })).toBe("run");
       const run = await h.waitForRun(finished("pr-fix"), { label: "pr-fix to finish", timeoutMs: 180_000 });
       expect(run.status, JSON.stringify(run.context)).toBe("succeeded");
       expect(run.engine ?? "yaml").toBe(twin.engine);

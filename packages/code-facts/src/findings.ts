@@ -32,7 +32,7 @@
  * ── `--repair`: the §D12 FLOOR, and what makes this a mechanism ─────────────
  *
  * A gate that can only fail is a gate that eventually takes a run down —
- * `cron-review.yaml` re-dispatches every thirty minutes and a phase that never
+ * `crons/check-prs-awaiting-review.yaml` re-dispatches every thirty minutes and a phase that never
  * closes burns the budget forever. So the last iteration runs with `--repair`:
  * every uncovered hypothesis is APPENDED at `tier: "internal"` (recorded, never
  * posted), and every unbacked deletion is **un-deleted** — removed from

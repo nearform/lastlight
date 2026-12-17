@@ -11,9 +11,13 @@ import type { ExecutionFinish, NewExecution } from "lastlight-workflow-engine";
 import { skillBundleKey } from "#src/engine/executors/shared.js";
 import { FakeSandbox } from "#src/sandbox/sandbox.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
-import { durableGitAccess } from "#src/workflows/durable/git-access.js";
+import { durableGitAccess, durableTaskId } from "#src/workflows/durable/git-access.js";
 import { promptSnapshotKey, promptSnapshots, scriptSnapshotKey, scriptSnapshots } from "#src/workflows/durable/prompts.js";
 import { sandboxSessionPort } from "#src/workflows/durable/sessions.js";
+import { createWorkflowServices } from "#src/workflows/durable/services.js";
+import { definition as buildDefinition } from "#src/workflows/durable/workflows/build.js";
+import { claudeCodePromptContext } from "#src/engine/claude-code/model-ref.js";
+import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 
 describe("prompt snapshots (decision 20)", () => {
   it("a run keeps the text it first used; a new run gets the current text", async () => {
@@ -64,7 +68,6 @@ describe("durableGitAccess", () => {
       owner: "acme",
       repo: "widgets",
       profile: "repo-write",
-      allowMcpAppAuth: false,
       prePopulateBranch: "lastlight/7-x",
       runBranch: "lastlight/7-x",
       baseBranch: "main",
@@ -85,6 +88,33 @@ describe("durableGitAccess", () => {
     expect(access.profile).toBe("read");
     expect(access.shallow).toBe(true);
     expect(access.recreateFromBase).toBe(false);
+  });
+});
+
+describe("durableTaskId — a Jira ticket (#501)", () => {
+  const RUN = "0123abcd-0000-4000-8000-000000000000";
+  const KAN7 = { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" } as const;
+
+  it("a per-target workspace keys on the ticket, so a re-run lands on the same directory", () => {
+    expect(
+      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", repo: "widgets", target: KAN7, runId: RUN }),
+    ).toBe("widgets-jira-kan-7-build");
+  });
+
+  it("a per-run workspace still gets its own directory, named after the ticket", () => {
+    expect(durableTaskId({ policy: { gitAccess: "issues-write", workspace: "per-run" }, workflow: "explore", repo: "widgets", target: KAN7, runId: RUN })).toBe(
+      "widgets-jira-kan-7-explore-0123abcd",
+    );
+  });
+
+  it("a GitHub number keeps its names: per target, and the fix family's shared workspace", () => {
+    const issue = { kind: "github", number: 42 } as const;
+    expect(durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", repo: "widgets", target: issue, runId: RUN })).toBe(
+      "widgets-42-build",
+    );
+    expect(
+      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-reuse", prFixShaped: true }, workflow: "pr-fix", repo: "widgets", target: issue, runId: RUN }),
+    ).toBe("widgets-42-fix");
   });
 });
 
@@ -144,5 +174,30 @@ describe("skillBundleKey", () => {
   it("gives `:`-separated step names that sanitise alike their own directories", () => {
     expect(key("a:b_c")).not.toBe(key("a_b:c"));
     expect(key("a:b_c")).toMatch(/^a_b_c-[0-9a-f]{8}$/);
+  });
+});
+
+const DONE = { success: true, output: "", turns: 0, durationMs: 0 };
+
+describe("promptContext (the retired YAML runner's promptContextFor)", () => {
+  const services = (externalizeArtifacts: boolean) =>
+    createWorkflowServices(
+      {
+        def: buildDefinition as unknown as WorkflowDefinition,
+        config: { sandbox: "none" },
+        assets: { loadPromptTemplate: () => "", resolveSkillPaths: () => [] },
+        agent: { runAgent: async () => DONE, runCommand: async () => DONE },
+      },
+      { runId: "wr-1", vars: { externalizeArtifacts } },
+    );
+
+  it("a claude-code model gets the publish facts for the run's frozen build-assets mode; any other model nothing", () => {
+    const claude = "claude-code/claude-opus-5-5";
+    expect(services(false).promptContext?.(claude)).toEqual(claudeCodePromptContext(claude, "repo"));
+    expect(services(false).promptContext?.(claude)).toMatchObject({ hostPublishesArtifacts: true });
+    expect(services(true).promptContext?.(claude)).toEqual(claudeCodePromptContext(claude, "server"));
+    expect(services(true).promptContext?.(claude)).toMatchObject({ hostPublishesArtifacts: false });
+    expect(services(false).promptContext?.("anthropic/claude-sonnet-5-5")).toEqual({});
+    expect(services(false).promptContext?.(undefined)).toEqual({});
   });
 });

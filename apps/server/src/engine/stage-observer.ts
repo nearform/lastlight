@@ -13,7 +13,7 @@
  *                └──▶ agent-blocked     (failed | cancelled)
  * ```
  *
- * ## Why an observer, and not a line in `simple.ts`
+ * ## Why an observer, and not a line in the runner
  *
  * The precedent is exact, and it is `./review-check.ts`: the `last-light/review`
  * check used to be completed from a `.then()` chained onto the in-memory
@@ -21,8 +21,8 @@
  * expiry and every crash. The fix was not routing but DURABILITY — make the
  * projection follow the run's PERSISTED terminal transition, wherever that
  * transition happens. Hanging off `TerminalRunObserver` is what makes
- * `simple.ts`, `resume.ts`, the queued-run TTL expiry and the admin cancel all
- * move the label for free, and what stops a ninth terminal path being added
+ * a durable run's finish (`DurableBridge`), the queued-run TTL expiry and the
+ * admin cancel all move the label for free, and what stops a ninth terminal path being added
  * without one. A stage label stranded at `agent-building` is the same class of
  * bug as a check stranded at `in_progress`, with a worse symptom: it is the
  * source of truth for where an issue has got to, so a human scanning the

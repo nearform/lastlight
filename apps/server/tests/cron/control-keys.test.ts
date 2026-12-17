@@ -69,7 +69,7 @@ let cronDef: { name: string; workflow: string; schedule: string; context: Record
 
 vi.mock("#src/workflows/loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/workflows/loader.js")>();
-  return { ...actual, getCronWorkflows: () => [cronDef] };
+  return { ...actual, getCrons: () => [cronDef] };
 });
 
 vi.mock("#src/managed-repos.js", async (importOriginal) => {

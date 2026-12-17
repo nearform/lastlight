@@ -26,7 +26,7 @@ vi.mock("#src/workflows/loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/workflows/loader.js")>();
   return {
     ...actual,
-    getCronWorkflows: () => [
+    getCrons: () => [
       { name: "merge-green-dependency-prs", workflow: "dependabot-pr-merge", schedule: "0 * * * *" },
       { name: "repo-digest", handler: "repo-digest", schedule: "0 9 * * 1" },
     ],

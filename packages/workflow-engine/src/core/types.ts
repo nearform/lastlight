@@ -133,13 +133,15 @@ export interface ExecutorConfig {
   /**
    * Server-mode artifact identity for this run. Used by the stage-in/harvest
    * seam to locate the run's docs in the store at
-   * `<buildAssetsDir>/<owner>/<repo>/<issueKey>/`. Set per run from simple.ts.
+   * `<buildAssetsDir>/<owner>/<repo>/<issueKey>/`. Set per run by core's
+   * durable services (`runAssetsConfig` in `workflows/durable/services.ts`).
    */
   buildAssetsKey?: { owner: string; repo: string; issueKey: string };
   /**
    * True when this run's server-mode artifacts live at the sandbox **workspace
    * root** (a sibling of the checked-out repo) rather than inside the repo tree.
-   * Set per run from simple.ts when the run is server-mode, pre-cloned, and on a
+   * Set per run by core's `runAssetsConfig` (`workflows/durable/services.ts`)
+   * when the run is server-mode, pre-cloned, and on a
    * backend that mounts the whole workspace (docker/none/smol) — so the agent's
    * `git add -A` can never see the docs and no `.git/info/exclude` backstop is
    * needed. gondolin mounts only cwd, so it keeps the in-repo path (false) and
@@ -351,11 +353,6 @@ export interface GitSandboxAccess {
   owner: string;
   repo: string;
   profile: GitAccessProfile;
-  /**
-   * When true, sandbox MCP can mint/refresh tokens using the app PEM.
-   * Leave false for lower-trust runs to keep private key material inaccessible.
-   */
-  allowMcpAppAuth?: boolean;
   /**
    * When set, the harness pre-clones the repo at this branch into the
    * task's workspace before the sandbox container starts.

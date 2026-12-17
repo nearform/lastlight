@@ -17,6 +17,14 @@ import { overlayFromAttempts, type AttemptRecord, type NodeRunState, type RunOve
 import { matchSteps } from "openworkflow-graph/match";
 import type { GraphDocument, GraphNode, WorkflowGraph } from "openworkflow-graph/schema";
 
+/**
+ * The summary view's options. A port's status messages (`phaseNote`) are
+ * bookkeeping, not flow. An agent turn has a transcript to open, so a helper
+ * holding one is never folded into a "N steps" box: it stays a frame around
+ * its steps.
+ */
+export const GRAPH_SUMMARY = { hide: ["notify"], keep: ["agent"] } as const;
+
 /** One step attempt as the server sends it: `stepName` is the graph node's name. */
 export interface RunGraphAttempt extends AttemptRecord {
   /** What the kernel recorded (`approval:plan:request`, `architect:resume:1`). */

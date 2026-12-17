@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/security-feedback.ts",
       "span": {
         "file": "src/workflows/durable/workflows/security-feedback.ts",
-        "line": 49,
+        "line": 50,
         "column": 27,
-        "endLine": 57,
+        "endLine": 62,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "security-feedback",
             "span": {
               "file": "src/workflows/durable/workflows/security-feedback.ts",
-              "line": 56,
+              "line": 61,
               "column": 8,
-              "endLine": 56,
+              "endLine": 61,
               "endColumn": 25
             }
           },
@@ -43,7 +43,7 @@
               "file": "src/workflows/durable/workflows/security-feedback.ts",
               "line": 39,
               "column": 26,
-              "endLine": 44,
+              "endLine": 45,
               "endColumn": 5
             },
             "subgraph": "s1"
@@ -54,9 +54,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/workflows/security-feedback.ts",
-              "line": 45,
+              "line": 46,
               "column": 7,
-              "endLine": 45,
+              "endLine": 46,
               "endColumn": 24
             },
             "subgraph": "s1"
@@ -67,9 +67,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/security-feedback.ts",
-              "line": 56,
+              "line": 61,
               "column": 17,
-              "endLine": 56,
+              "endLine": 61,
               "endColumn": 25
             }
           }
@@ -105,16 +105,16 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/security-feedback.ts",
-              "line": 56,
+              "line": 61,
               "column": 17,
-              "endLine": 56,
+              "endLine": 61,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/security-feedback.ts",
               "line": 38,
               "column": 1,
-              "endLine": 47,
+              "endLine": 48,
               "endColumn": 2
             }
           }

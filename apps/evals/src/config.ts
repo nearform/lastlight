@@ -116,6 +116,29 @@ export function loadOverlayReview(overlayDir?: string): Record<string, unknown> 
 }
 
 /**
+ * The overlay's `workflows:` block — its per-workflow option overrides
+ * (`workflows.<name>.<option>`, #435 Phase 6 decision 11), verbatim. Like
+ * {@link loadOverlayReview} it is a property of the DEPLOYMENT under test, so it
+ * rides on the arm; core validates each block against the workflow's `options`
+ * schema (the overlay's own workflows included) and lays it over the
+ * workflow's `configLayer`, exactly as boot and dispatch do. Core's
+ * `default.yaml` ships `workflows: {}`, so only the overlay is read.
+ *
+ * @returns the blocks that are mappings, or undefined when there are none.
+ */
+export function loadOverlayWorkflowOptions(overlayDir?: string): Record<string, Record<string, unknown>> | undefined {
+  if (!overlayDir) return undefined;
+  const raw = readYamlMap(join(overlayDir, "config.yaml"))["workflows"];
+  if (!isPlainObject(raw)) return undefined;
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [name, block] of Object.entries(raw)) {
+    if (!isPlainObject(block)) throw new Error(`${join(overlayDir, "config.yaml")}: \`workflows.${name}\` must be a mapping`);
+    out[name] = block;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
  * Render a phase `model:` template against the models map — by calling CORE'S
  * OWN template engine (`lastlight-workflow-engine`'s `renderTemplate`, the
  * exact function `resolveModelVariant` feeds these templates through), not a
@@ -145,8 +168,8 @@ function renderModelTemplate(template: string, models: ModelConfig): string {
  *   rendered `{{models.X}}` template  →  models[phaseName]
  *     →  models[fallbackPhase]  →  models.default
  *
- * `fallbackPhase` mirrors core's `fallbackTask` parameter (both resolvers:
- * `phase-executor.ts resolveModelVariant` and `fanout.ts`'s copy) — for a
+ * `fallbackPhase` mirrors the `fallback` parameter of core's `modelFor` /
+ * `variantFor` (`apps/server/src/workflows/durable/workflows/config-view.ts`) — for a
  * fan-out branch row the task name is the branch LABEL
  * (`survey_branch_contract`) and the fallback task is the parent phase name,
  * so a branch resolves `models[<label>]` → `models[<parent>]` → default.

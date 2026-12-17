@@ -8,6 +8,9 @@ export default defineConfig({
   resolve: {
     alias: {
       "#src": resolve(__dirname, "src"),
+      // The public workflow module a built-in imports by its package name
+      // (src/workflows/public.ts; tsconfig.json `paths` says the same to tsc).
+      "lastlight-core/workflows": resolve(__dirname, "src/workflows/public.ts"),
     },
   },
   test: {
@@ -18,6 +21,15 @@ export default defineConfig({
     // test time out at 60 s (issue #388).
     ...(process.env.VITEST_MAX_WORKERS ? { maxWorkers: Number(process.env.VITEST_MAX_WORKERS) } : {}),
     environment: "node",
+    // 20 s, not vitest's 5 s. Much of this suite is integration tests bound by
+    // real subprocesses and WASM, not by our code: the git workspace tests run
+    // ~24 real `git` processes each (1-2 s alone), the in-process sandbox abort
+    // test drives a real agent session (~4 s), and each file's first PGlite test
+    // boots and migrates Postgres (~1 s). Under a busy CI runner they crossed
+    // 5 s and failed with nothing wrong. A RAISE, never a cut: speed comes from
+    // removing work (the git config above, CI running tests after builds).
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
     // Default suite: tests/ tree (mirrors src/). The eval HARNESS now lives in
     // the separate `lastlight-evals` package; core keeps just the slim seam guard
     // (`tests/engine/agent-executor.seam.test.ts`) proving it still forwards
@@ -44,7 +56,10 @@ export default defineConfig({
     // this package, where contributors keep their real dev `.env`. A
     // `LASTLIGHT_SANDBOX=docker` there beat a test's own overlay and failed it on
     // that machine only (issue #388).
+    //
+    // GIT_CONFIG_SYSTEM: see tests/helpers/git-test-system.gitconfig.
     env: {
+      GIT_CONFIG_SYSTEM: resolve(__dirname, "tests/helpers/git-test-system.gitconfig"),
       LASTLIGHT_LOCAL_DEV: "1",
       LASTLIGHT_SKIP_DOTENV: "1",
       LOG_LEVEL: process.env.LOG_LEVEL || "fatal",

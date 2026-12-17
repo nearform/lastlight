@@ -18,9 +18,11 @@ startServer()
   .catch((err) => {
     logger("main").fatal("Fatal error", { err });
     // Exit 78 (EX_CONFIG) to signal Docker restart policy that looping won't help.
-    // Common causes: bad PEM, wrong App ID, missing env vars.
+    // Common causes: bad PEM, wrong App ID, missing env vars, and any config
+    // value the loader rejects ("Invalid config: …").
     const msg = err?.message || "";
-    const isConfig = msg.includes("could not be decoded") ||
+    const isConfig = msg.startsWith("Invalid config") ||
+      msg.includes("could not be decoded") ||
       msg.includes("not found") ||
       msg.includes("ENOENT") ||
       msg.includes("required");

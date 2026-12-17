@@ -211,7 +211,7 @@ describe("installStageObserver", () => {
     installStageObserver(db, { github });
     await seedStageRun(db, "run-unknown", { _stage: "nope", _autonomous: true });
 
-    await expect(db.runs.finishRun("run-unknown", "succeeded")).resolves.toBeUndefined();
+    await expect(db.runs.finishRun("run-unknown", "succeeded")).resolves.toBe(true);
     await settle();
 
     expect(github.addLabels).not.toHaveBeenCalled();
@@ -228,7 +228,7 @@ describe("installStageObserver", () => {
     installStageObserver(db, { github });
     await seedStageRun(db, "run-boom");
 
-    await expect(db.runs.finishRun("run-boom", "succeeded")).resolves.toBeUndefined();
+    await expect(db.runs.finishRun("run-boom", "succeeded")).resolves.toBe(true);
     await settle();
 
     // The add failed, so the remove was never attempted — the issue stays on
@@ -238,15 +238,16 @@ describe("installStageObserver", () => {
   });
 
   it("firing twice is harmless — the advance is idempotent at both ends", async () => {
-    // The observer can fire more than once for one run (a restart-resumed run
-    // that finishes twice, a cancel racing a finish). It carries no dedup
-    // state and needs none: re-adding a present label is a GitHub no-op and
-    // `removeLabel` swallows the 404 that means "already gone".
+    // The store finishes a run once, but the observer must not depend on it:
+    // it carries no dedup state and needs none. Re-adding a present label is
+    // a GitHub no-op and `removeLabel` swallows the 404 that means "already
+    // gone". Driven through a second observer registration, since a second
+    // finishRun no longer fires the observers.
     const github = fakeGithub();
+    installStageObserver(db, { github });
     installStageObserver(db, { github });
     await seedStageRun(db, "run-twice");
 
-    await db.runs.finishRun("run-twice", "succeeded");
     await db.runs.finishRun("run-twice", "succeeded");
     await settle();
 

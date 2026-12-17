@@ -65,7 +65,7 @@ function run(owner: string, repo: string) {
   return executeAgent(
     "assess PR",
     { sandbox: "none" },
-    { githubAccess: { owner, repo, profile: "repo-write", allowMcpAppAuth: false } },
+    { githubAccess: { owner, repo, profile: "repo-write" } },
   );
 }
 

@@ -1,25 +1,18 @@
 /**
  * `demo` on the durable engine (#435 Phase 2).
  *
- * The YAML (`workflows/demo.yaml`) has two phases:
- * - `phase_0`, `type: context`: a dashboard marker with no agent call. It has
- *   no durable step, and no checklist row (`stepsFromPhases` drops context
- *   phases), so the checklist is the one `demo` step.
- * - `demo`: `prompts/demo.md` on the `demo`, `browser-qa` and `building`
- *   skills, in the browser-QA image, `requires_sandbox: docker`. Its output
- *   (`output_var: demoResult`) is the workflow's `final_message`, which
- *   becomes the checklist's footer.
+ * One step, `demo`: `prompts/demo.md` on the `demo`, `browser-qa` and
+ * `building` skills, in the browser-QA image, docker only. Its output is the
+ * workflow's final message, which becomes the checklist's footer.
  *
- * `status_checklist: true`: every message edits one in-place status comment
+ * A checklist workflow: every message edits one in-place status comment
  * (`lib/phase-notes.ts`), delivered through `ctx.notify` → `transportFor`, so
  * Slack and Jira need nothing here.
  *
- * The skip is the YAML scheduler's: on a host without docker, or on docker
- * without the QA image, the step is marked skipped with `on_skipped_done` and
- * the run SUCCEEDS with no footer (the YAML's `{{demoResult}}` renders empty,
- * and an empty `final_message` is a no-op). A failed turn marks the step
- * failed with `on_failure` and fails the run; the YAML posts `final_message`
- * only on success, so there is no footer then either.
+ * On a host without docker, or on docker without the QA image, the step is
+ * marked skipped with `on_skipped_done` and the run SUCCEEDS with no footer.
+ * A failed turn marks the step failed with `on_failure` and fails the run,
+ * with no footer either.
  *
  * The one park point is the usage-limit admit inside `ctx.agent`.
  */
@@ -27,9 +20,16 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import { postFinal, type PhaseMessages } from "../lib/phase-notes.js";
-import { phaseIfAvailable, turnFailed } from "../lib/phase.js";
+import {
+  modelFor,
+  phaseIfAvailable,
+  postFinal,
+  turnFailed,
+  variantFor,
+  type DurableConfigView,
+  type PhaseMessages,
+  slackRepoTarget,
+} from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `demo` turn's model; empty = the executor's default. */
@@ -53,7 +53,7 @@ export function configLayer(cfg: DurableConfigView): Partial<DemoOptions> {
   };
 }
 
-/** The `demo` phase's YAML `messages`. */
+/** The `demo` phase's messages. */
 export const MESSAGES: PhaseMessages = {
   onStart: "Recording a demo — installing, running the app, and capturing the UI...",
   onSuccess: "Demo recorded — see the video below.",
@@ -86,9 +86,9 @@ export const definition = defineWorkflow({
     "Record a short demo VIDEO of a PR or feature and post it. Drives the repo's web UI in a real headless browser, screen-records the session, and composites a titled, size-capped mp4 with ffmpeg. Never modifies code. The demo phase needs the docker backend and the browser-QA image; anywhere else it is SKIPPED and the run completes without a video rather than failing. Delivery is one in-place status comment whose footer becomes the report.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true, prepopulatePrHeadRef: true },
-  // The YAML's phase labels, context phases dropped (`stepsFromPhases`).
+  // The retired YAML's phase labels, its context phases dropped.
   checklist: { steps: [{ key: "demo", label: "Demo" }] },
-  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "demo",
     description:
@@ -103,5 +103,11 @@ export const definition = defineWorkflow({
     summary: "Record a short demo video of a feature or PR",
     deflect: ["demo this", "record a demo of <feature>", "make a video showing <X>", "show me a before/after of the fix"],
   },
+  on: [
+    { command: "demo", in: ["issue", "pr"] },
+    { intent: "demo", in: ["issue", "pr"] },
+    { intent: "demo", in: ["slack"], guard: slackRepoTarget({ missing: "Which repo should I demo? e.g. `demo cliftonc/repo#42 -- the dark-mode toggle`" }) },
+  ],
+  assets: { prompts: ["prompts/demo.md"], skills: ["browser-qa", "building", "demo"] },
   run: (ctx) => run(ctx),
 });

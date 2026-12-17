@@ -25,9 +25,9 @@ export type SweepTrigger = "cron" | "manual" | "startup" | "library";
  *      cap (`maxIdlePVCs`).
  *   2. **Host-local artifact dirs** — the artifact store is host-local on every
  *      backend (`LocalArtifactBackend`), so a pod's uploaded `.lastlight/` lands
- *      at `<sandboxDir>/<taskId>` on the harness even under k8s. Reap-on-success
- *      (`simple.ts`) and the cancel route gc these on their own paths, but
- *      cancel-missed / failed / reuse-success runs would otherwise accumulate
+ *      at `<sandboxDir>/<taskId>` on the harness even under k8s. The cancel
+ *      route gcs these on its own path, but every other finished run's would
+ *      otherwise accumulate
  *      indefinitely (nothing else sweeps `<sandboxDir>` on k8s). When `stateDir`
  *      is given, this delegates to the same `sweepSandboxes` the host backend
  *      uses (age + LRU, same knobs) to bound them.

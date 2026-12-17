@@ -15,7 +15,8 @@
  * finds the live row and skips it as `run-in-flight`.
  *
  * A second scenario, `build-blocked`: guardrails says BLOCKED, the run stops
- * there with every later step skipped.
+ * there with every later step skipped, and the on_blocked note (where the
+ * guardrails report is) goes out beside the checklist.
  *
  * Every agent does real work in the sandbox checkout (edit/write tools) and
  * publishes it the way production does, with `github_publish`: FakeGitHub
@@ -28,7 +29,8 @@ import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/test
 import { BOT_NAME, startHarness, type Harness } from "./harness.js";
 import { issueLabeled } from "./payloads.js";
 import { BRANCH, DIR, FILES, ISSUE, LABELS, registerBuildScripts, usage } from "./build-fixtures.js";
-import { definition, GUARDRAILS_BLOCKED } from "#src/workflows/durable/workflows/build.js";
+import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
+import { definition, GUARDRAILS_BLOCKED, GUARDRAILS_MESSAGES } from "#src/workflows/durable/workflows/build.js";
 import { twins } from "./twins.js";
 
 /** The architect gate is the one under test; the reviewer gate would park the fix loop a second time. */
@@ -212,6 +214,10 @@ describe(`e2e: build-blocked (${twin.engine}: guardrails BLOCKED)`, () => {
     );
     const checklist = h.github.commentsOn(ISSUE.number)[0]!;
     expect(checklist).toContain(GUARDRAILS_BLOCKED.message);
+    // The on_blocked note beside the checklist, rendered over the run's vars.
+    const comments = h.github.commentsOn(ISSUE.number);
+    expect(comments).toHaveLength(2);
+    expect(comments[1]).toBe(renderTemplate(GUARDRAILS_MESSAGES.onBlocked, { branch: BRANCH, issueDir: DIR } as unknown as TemplateContext));
     const history = await h.recordHistory();
     expect(history.runs[0]!.executions.map((e) => e.skill)).toEqual(["build:guardrails"]);
   }, 240_000);

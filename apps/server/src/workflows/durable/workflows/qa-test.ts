@@ -1,29 +1,32 @@
 /**
  * `qa-test` on the durable engine (#435 Phase 2): the `verify` port's shape
  * (`lib/text-browser-synth.ts`, whose header has the skip and failure
- * semantics, the YAML scheduler's), over `workflows/qa-test.yaml`:
- * - `phase_0`, `type: context`: no durable step, no checklist row.
+ * semantics), three steps:
  * - `qa_test`: the text QA flow (`prompts/qa-test.md`, skills `qa-test`,
  *   `building`), output `qaResult`.
  * - `qa_browser`: the browser pass (`prompts/qa-browser.md`, skills
- *   `qa-test`, `building`, `browser-qa`) in the QA image, `requires_sandbox:
- *   docker`, output `qaBrowserResult`.
+ *   `qa-test`, `building`, `browser-qa`) in the QA image, docker only, output
+ *   `qaBrowserResult`.
  * - `synthesize`: one report from both (`prompts/qa-synth.md`), output
- *   `synthesisResult` = `final_message`, the checklist's footer.
- *   `depends_on: [qa_test, qa_browser]` under `none_failed_min_one_success`,
- *   so it still runs when the browser pass is skipped, on the text report
- *   alone (`qaBrowserResult` absent), and its output is the footer.
+ *   `synthesisResult` = the final message, the checklist's footer. It still
+ *   runs when the browser pass is skipped, on the text report alone
+ *   (`qaBrowserResult` absent).
  *
- * Models: `{{models.qa-test}}` on every phase, else `models.<phase name>`
+ * Models: `models.qa-test` on every step, else `models.<step name>`
  * (`qa_test`, `qa_browser`, `synthesize`), else the default.
  */
 
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import type { PhaseMessages } from "../lib/phase-notes.js";
-import { textBrowserSynth } from "../lib/text-browser-synth.js";
+import {
+  modelFor,
+  textBrowserSynth,
+  variantFor,
+  type DurableConfigView,
+  type PhaseMessages,
+  slackRepoTarget,
+} from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `qa_test` turn's model; empty = the executor's default. */
@@ -50,8 +53,8 @@ export type QaTestOptions = z.output<typeof options>;
  * default.
  */
 export function configLayer(cfg: DurableConfigView): Partial<QaTestOptions> {
-  // Each call names the YAML phase's template key and phase name: the YAML
-  // engine's fallback chain (`modelFor` / `variantFor`, config-view.ts).
+  // Each call names the step's model key and step name: the fallback chain
+  // in `modelFor` / `variantFor` (config-view.ts).
   return {
     model: modelFor(cfg, "qa-test", "qa_test"),
     variant: variantFor(cfg, "qa-test", "qa_test"),
@@ -62,21 +65,21 @@ export function configLayer(cfg: DurableConfigView): Partial<QaTestOptions> {
   };
 }
 
-/** The `qa_test` phase's YAML `messages`. */
+/** The `qa_test` phase's messages. */
 export const QA_MESSAGES: PhaseMessages = {
   onStart: "Running the QA flow — installing, running, and exercising each step...",
   onSuccess: "Text QA flow complete.",
   onFailure: "I couldn't complete the QA run — see the logs for details.",
 };
 
-/** The `qa_browser` phase's YAML `messages` (it has no `on_failure`). */
+/** The `qa_browser` phase's messages (it has no `on_failure`). */
 export const BROWSER_MESSAGES: PhaseMessages = {
   onStart: "Browser QA available — driving the UI and capturing screenshots...",
   onSuccess: "Browser QA complete — screenshots captured.",
   onSkippedDone: "Browser QA unavailable on this host — text report stands.",
 };
 
-/** The `synthesize` phase's YAML `messages`. */
+/** The `synthesize` phase's messages. */
 export const SYNTH_MESSAGES: PhaseMessages = {
   onStart: "Synthesizing the final report...",
   onSuccess: "Report posted below.",
@@ -116,7 +119,7 @@ export const definition = defineWorkflow({
     "Run an automated QA flow against a repo's CLI or locally-served app and report step-level pass/fail with evidence. Installs and runs the code in the sandbox, exercises the flow, and posts one QA report. Never modifies code. A final synthesize phase folds the text report and the browser evidence into ONE report delivered as the status comment's footer. The browser phase needs the docker backend and the browser-QA image; anywhere else it is skipped and the text report stands alone.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true, prepopulatePrHeadRef: true },
-  // The YAML's phase labels, context phases dropped (`stepsFromPhases`).
+  // The retired YAML's phase labels, its context phases dropped.
   checklist: {
     steps: [
       { key: "qa_test", label: "QA Test" },
@@ -124,7 +127,7 @@ export const definition = defineWorkflow({
       { key: "synthesize", label: "Summary" },
     ],
   },
-  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "qa-test",
     description:
@@ -138,6 +141,19 @@ export const definition = defineWorkflow({
     trigger: "qa-test owner/repo#N -- <steps>",
     summary: "Drive an app or CLI through a flow and report step-level pass/fail",
     deflect: ["qa test the <flow> flow", "run through <flow> and tell me what breaks", "smoke-test the CLI commands"],
+  },
+  on: [
+    { command: "qa-test", in: ["issue", "pr"] },
+    { intent: "qa-test", in: ["issue", "pr"] },
+    {
+      intent: "qa-test",
+      in: ["slack"],
+      guard: slackRepoTarget({ missing: "Which repo should I QA-test? e.g. `qa-test cliftonc/repo#42 -- login, create a project`" }),
+    },
+  ],
+  assets: {
+    prompts: ["prompts/qa-browser.md", "prompts/qa-synth.md", "prompts/qa-test.md"],
+    skills: ["browser-qa", "building", "qa-test"],
   },
   run: (ctx) => run(ctx),
 });

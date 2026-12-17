@@ -39,7 +39,7 @@ AFTER THE GATE (targeted tests, typecheck, lint, build green; full suite passed 
    - Test / lint / typecheck results (paste actual output)
    - Any deviations from the plan, known issues
 2. Update {{issueDir}}/status.md: current_phase = executor
-3. Publish with `github_publish` — `{ owner: "{{owner}}", repo: "{{repo}}", message: "feat: implement #{{issueNumber}}\n\nTested: {test command} -> {result}\nScope-risk: {low|medium|high}"{{#if externalizeArtifacts}}, exclude: [".lastlight"]{{/if}} }`.
+3. Publish with `github_publish` — `{ owner: "{{owner}}", repo: "{{repo}}", message: "feat: {{#if subjectRef}}implement {{subjectRef}}{{/if}}{{#if !subjectRef}}implement the planned change{{/if}}\n\nTested: {test command} -> {result}\nScope-risk: {low|medium|high}"{{#if externalizeArtifacts}}, exclude: [".lastlight"]{{/if}} }`.
    The message's first line is the headline and everything after it is the body,
    so fill in the actual test command, its result, and your scope-risk judgement.
    It commits the working tree and pushes it as ONE signed commit, and folds in

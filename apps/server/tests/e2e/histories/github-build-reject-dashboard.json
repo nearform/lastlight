@@ -1,0 +1,59 @@
+{
+  "scenario": "github-build-reject-dashboard",
+  "runs": [
+    {
+      "workflow": "build",
+      "status": "failed",
+      "executions": [
+        {
+          "skill": "build:guardrails",
+          "success": true
+        },
+        {
+          "skill": "build:guardrails_gate",
+          "success": true
+        },
+        {
+          "skill": "build:architect",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "guardrails",
+          "success": true
+        },
+        {
+          "phase": "guardrails_gate",
+          "success": true
+        },
+        {
+          "phase": "waiting_approval",
+          "success": true
+        }
+      ],
+      "approvals": [
+        {
+          "gate": "post_architect",
+          "status": "rejected"
+        }
+      ]
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/12/labels",
+    "DELETE /repos/acme/widgets/issues/12/labels/ready-for-agent",
+    "DELETE /repos/acme/widgets/issues/12/labels/ready-for-human",
+    "DELETE /repos/acme/widgets/issues/12/labels/agent-blocked",
+    "DELETE /repos/acme/widgets/git/refs/heads%2Flastlight%2F12-add-a-multiply-helper",
+    "POST /repos/acme/widgets/issues/12/comments",
+    "POST /repos/acme/widgets/git/refs",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /repos/acme/widgets/issues/12/comments",
+    "POST /repos/acme/widgets/issues/12/comments",
+    "POST /repos/acme/widgets/issues/12/labels",
+    "DELETE /repos/acme/widgets/issues/12/labels/agent-building"
+  ]
+}

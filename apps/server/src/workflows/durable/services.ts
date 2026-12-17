@@ -40,7 +40,9 @@ import { parkCheckpoints, runWorkspace } from "./workspace.js";
 import { stepSpans } from "./telemetry.js";
 import { sandboxSessionPort } from "./sessions.js";
 import { buildAssetIssueKey } from "../../state/build-assets.js";
+import { runTarget } from "../run-target.js";
 import { isNotesDir } from "../../engine/claude-code/publish-notes.js";
+import { claudeCodePromptContext } from "../../engine/claude-code/model-ref.js";
 import { harvestFixMarkers } from "../../engine/fix-harvest.js";
 import { PR_HARVEST_HOOK } from "./lib/fix-loop.js";
 import { reviewPoster, type PostReviewRunScope, type ReviewPostPlan } from "../handlers/post-review.js";
@@ -56,12 +58,11 @@ import {
   type ReviewSurveyArgs,
 } from "./lib/review-effects.js";
 import { renderTemplate, type TemplateContext, type WorkflowStateStore } from "lastlight-workflow-engine";
-import type { AppEffect } from "lastlight-workflow-engine/durable";
+import { assertDeclaredAsset, type AppEffect } from "lastlight-workflow-engine/durable";
 import { surveyUnitsBody, type UnitModelCall } from "../handlers/survey-units.js";
 
 /**
- * The run's handoff-docs placement, as `runSimpleWorkflow` tags a YAML run's
- * config: in server mode the store key (`buildAssetsKey`) and whether the
+ * The run's handoff-docs placement on its executor config: in server mode the store key (`buildAssetsKey`) and whether the
  * docs sit at the workspace root (`buildAssetsRelocated`, an `issueDir` the
  * dispatch made `../`-relative); in repo mode the run's own notes dir. Read
  * from the frozen input vars dispatch wrote (`issueDir`, `owner`, `repo`,
@@ -76,13 +77,13 @@ export function runAssetsConfig(
   const issueDir = typeof vars.issueDir === "string" ? vars.issueDir : undefined;
   if (!issueDir) return {};
   if (config.buildAssets === "server") {
-    // `issueNumber` is 0 on a run with no number (the YAML ctx's `?? 0`).
-    const num = (v: Json | undefined) => (typeof v === "number" && v > 0 ? v : undefined);
+    // The run's target from its frozen vars, as dispatch derived it.
+    const target = runTarget({ issueNumber: vars.issueNumber, prNumber: vars.prNumber, triggerId: vars.triggerId });
     return {
       buildAssetsKey: {
         owner: String(vars.owner ?? ""),
         repo: String(vars.repo ?? ""),
-        issueKey: buildAssetIssueKey(workflowName, num(vars.issueNumber) ?? num(vars.prNumber), runId),
+        issueKey: buildAssetIssueKey(workflowName, target, runId),
       },
       buildAssetsRelocated: issueDir.startsWith("../"),
     };
@@ -166,7 +167,7 @@ export function reviewEffects(
   deps: {
     config: ExecutorConfig;
     store?: ProjectionStore;
-    def?: Pick<WorkflowDefinition, "name">;
+    def?: Pick<WorkflowDefinition, "name" | "assets">;
     assets?: AssetLoader;
     prompts?: PromptSnapshots;
     surveyCall?: UnitModelCall;
@@ -198,6 +199,11 @@ export function reviewEffects(
     // never fails; the step's signal (a cancel) aborts the calls in flight.
     [REVIEW_SURVEY_EFFECT]: async ({ args, signal }) => {
       const a = args as unknown as ReviewSurveyArgs;
+      // An undeclared prompt fails the step like any agent step's (decision 9),
+      // outside the degrade-don't-fail try below.
+      if (deps.def?.assets) {
+        assertDeclaredAsset({ workflow: deps.def.name, assets: deps.def.assets }, a.phase, "prompt", a.prompt);
+      }
       let system: string | undefined;
       let promptError: unknown;
       try {
@@ -333,14 +339,14 @@ export function createWorkflowServices(
       runCommand: (spec, config, opts) => exec.runCommand(spec, config, withWorkspace(withAccess(opts))),
     },
     assets: deps.assets,
-    // The reviewer's `reviewer-verdict.md` fallback, as the YAML runner's (`verdictFallback` turns).
+    // The reviewer's `reviewer-verdict.md` fallback (`verdictFallback` turns).
     verdictReader: fileVerdictReader,
     // The turn hook a PR-scoped port names on its agent steps (`turnHook`):
-    // the YAML engine's `onPhaseEnd` harvest (`engine/fix-harvest.ts`), which
+    // the fix-marker harvest (`engine/fix-harvest.ts`), which
     // parses the fix family's marker lines, DRAINS the PR journal and READS
     // the push gate onto `scratch.fixMarkers`, from the run row's checkout,
     // inside the agent step, so a replay never drains twice. Fix-shaped is the
-    // definition's `policy.prFixShaped`, not a YAML lookup.
+    // definition's `policy.prFixShaped`.
     ...(deps.store
       ? {
           turnHooks: {
@@ -365,6 +371,11 @@ export function createWorkflowServices(
       ...(deps.blobs ? [blobCodec(deps.blobs, run.runId)] : []),
     ],
     log,
+    // A claude-code step has no GitHub tools: its prompt must not ask it to
+    // publish its notes (repo mode: the orchestrator publishes them after the
+    // turn). The retired YAML runner's `promptContextFor`, on the run's frozen
+    // `externalizeArtifacts`.
+    promptContext: (model) => claudeCodePromptContext(model, run.vars.externalizeArtifacts === true ? "server" : "repo"),
     baseConfig: () => ({
       ...deps.config,
       ...runAssetsConfig(deps.config, def.name, run.runId, run.vars),

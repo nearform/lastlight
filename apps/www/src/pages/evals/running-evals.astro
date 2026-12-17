@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import EvalsLayout from '../../layouts/EvalsLayout.astro';
 ---
 <EvalsLayout
@@ -22,12 +23,12 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 		<code>--overlay .</code>.
 	</p>
 
-	<pre><code>lastlight-evals run                       # default model, default tier
+	<CodeBlock lang="bash" code={`lastlight-evals run                       # default model, default tier
 lastlight-evals run triage                # one tier
 lastlight-evals run triage code-fix       # multiple tiers → combined tabbed report
 lastlight-evals run --compare             # cross-vendor set (key-gated)
 lastlight-evals run triage --runs 3       # repeat each case 3× (worst-case verdict, mean metrics)
-lastlight-evals run pr-review --limit 3   # only the first 3 cases (controlled / cheap)</code></pre>
+lastlight-evals run pr-review --limit 3   # only the first 3 cases (controlled / cheap)`} />
 
 	<h2>Grading, in one sentence per tier</h2>
 
@@ -55,7 +56,7 @@ lastlight-evals run pr-review --limit 3   # only the first 3 cases (controlled /
 		</thead>
 		<tbody>
 			<tr><td><code>--mode &lt;models|config&gt;</code></td><td>Comparison axis (default <code>models</code>; a TTY with no flags asks). See <a href="/evals/models">Models</a>.</td></tr>
-			<tr><td><code>--overlay &lt;dir&gt;</code></td><td>Layer a deployment's workflows / skills + evals over the built-ins. Repeatable in <code>--mode config</code>.</td></tr>
+			<tr><td><code>--overlay &lt;dir&gt;</code></td><td>Layer a deployment's prompts / skills + evals over the built-ins. Repeatable in <code>--mode config</code>.</td></tr>
 			<tr><td><code>--model &lt;m[,m2]&gt;</code></td><td>Select model(s), fuzzy-matched; in config mode, override each config's default.</td></tr>
 			<tr><td><code>--compare</code></td><td>Cross-vendor set (only models whose provider key is present).</td></tr>
 			<tr><td><code>--instance &lt;id[,id]&gt;</code></td><td>Run only these <strong>exact</strong> <code>instance_id</code>(s) (or <code>EVAL_INSTANCE</code>) — not a substring.</td></tr>

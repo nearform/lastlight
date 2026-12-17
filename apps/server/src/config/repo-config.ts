@@ -21,7 +21,9 @@
  * `.lastlight/lastlight.yml` that re-points the model, disables the review
  * workflow and drops the approval gates of the very agent reviewing it. The
  * default branch is the one ref that has already passed the repo's own review
- * and branch-protection rules.
+ * and branch-protection rules. It is also what lets a repo CLEAR an approval
+ * gate (`approval:` / `autonomy.gates:` take `false`): that decision can only
+ * land through the repo's own merge process, never through the PR it governs.
  *
  * ── The failure rule ──────────────────────────────────────────────────────
  * Warn, drop the bad bits, run anyway. A repo's config file must never fail a

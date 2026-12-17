@@ -1,0 +1,8 @@
+# Copy to terraform.tfvars. Nothing secret belongs here: Last Light's secrets live only on the
+# host, in the overlay's gitignored secrets/.env.
+region             = "eu-west-1"
+zone_name          = "example.com"
+subdomain          = "lastlight"
+overlay_repo_owner = "my-org"
+overlay_repo_name  = "lastlight-instance"
+# alarm_topic_arn  = "arn:aws:sns:eu-west-1:123456789012:alerts"

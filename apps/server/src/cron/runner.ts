@@ -355,7 +355,7 @@ function prContext(pr: CronCandidate, discoverKey: string | undefined): Record<s
 }
 
 /**
- * The ISSUE dispatch context — the autonomy backstop sweep (`cron-autonomy.yaml`).
+ * The ISSUE dispatch context — the autonomy backstop sweep (`crons/pick-up-ready-issues.yaml`).
  *
  * Shaped to match what the `issue.labeled` webhook route emits, because both
  * reach `applyBuildDispatchGate` at the `dispatchWorkflow` choke point and the

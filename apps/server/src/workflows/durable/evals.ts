@@ -22,9 +22,28 @@
  * process that started it, so a snapshot buys nothing) and there are no
  * workspace checkpoints, which would otherwise rebuild a lost workspace by
  * cloning from GitHub.
+ *
+ * **Overlay workflows (#435 Phase 6, slice 5).** With `overlayDir` (the evals
+ * workspace, which is an overlay directory) the run picks its workflow from
+ * the same registry the server builds: `<overlayDir>/workflows/*.ts` imported
+ * by the boot loader (`overlay/load.ts`, its module hooks included), a
+ * same-name file replacing the built-in, a new name adding one, and the
+ * replacement-keeps-the-built-in's-version refusal applied. The workspace
+ * config's `workflows.<name>:` blocks (`config.workflows`) are validated
+ * against that registry as boot validates them and laid over the workflow's
+ * `configLayer`. The one boot check that does NOT apply is the version-hash
+ * refusal (`overlay/versions.ts`: an edited file under an unchanged version):
+ * it compares against the hash recorded in a persistent store at the last
+ * boot, and an eval run has none (a fresh `:memory:` db per run, nothing to
+ * replay). Instead every result carries a {@link EvalWorkflowStamp} (version
+ * plus the same source hash), so two arms over different edits of one fork
+ * stay distinguishable even when nobody bumped the version.
  */
 
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AgentPort, ExecutionResult, ExecutorConfig, PhaseResult } from "lastlight-workflow-engine";
 import type { Json, WorkflowDefinition, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import { effectiveGate, getSandboxTimeouts } from "../../config/config.js";
@@ -32,12 +51,21 @@ import { logger } from "../../logging/logger.js";
 import { qaImageAvailable } from "../../sandbox/images.js";
 import { StateDb } from "../../state/db.js";
 import { loadPromptTemplate, loadScript, resolveSkillPaths } from "../loader.js";
-import type { RunRepoConfig } from "../simple.js";
+import type { RunRepoConfig } from "../repo-run-config.js";
 import { OpenWorkflowEngine } from "./engine/index.js";
 import { repoLayerResolver } from "./repo-assets.js";
 import { DurableRuntime } from "./runtime.js";
 import { createWorkflowServices, type TurnObserver } from "./services.js";
-import { builtInDurableWorkflows, configOptionLayer, type DurableConfigView } from "./workflows/index.js";
+import { loadOverlayWorkflows, overlaySourceHash, type OverlayWorkflow } from "../overlay/load.js";
+import { validateWorkflowOptionBlocks } from "../workflow-options.js";
+import {
+  builtInDurableWorkflows,
+  checkOverlayPorts,
+  configOptionLayer,
+  portConfigLayer,
+  registeredWorkflows,
+  type DurableConfigView,
+} from "./workflows/index.js";
 
 const log = logger("durable-evals");
 
@@ -51,13 +79,20 @@ export interface DurableEvalHooks {
 }
 
 export interface DurableEvalRequest {
-  /** A built-in port's name (`issue-triage`, `pr-review`, …). */
+  /** A registered workflow's name: a built-in (`issue-triage`, `pr-review`, …) or one `overlayDir` adds or replaces. */
   workflow: string;
+  /**
+   * The evals workspace (an overlay directory). Its `workflows/*.ts` are
+   * loaded through the server's own loader and layered over the built-ins
+   * (see the module comment). Absent: built-ins only.
+   */
+  overlayDir?: string;
   /** The run's vars: the template context the caller built (owner, repo, taskId, …). Must be JSON. */
   vars: Record<string, unknown>;
   /**
    * The run's effective config, as dispatch hands it to the port's
-   * `configLayer`. `approval` is forced empty (gates off); an absent `gate`
+   * `configLayer`. Its `workflows` (the workspace config's `workflows.<name>:`
+   * blocks) are validated against the registry and applied over it. `approval` is forced empty (gates off); an absent `gate`
    * is the operator's (or the repo layer's) effective budget, and a repo
    * layer's models, variants, fix and review apply as dispatch applies them.
    */
@@ -91,6 +126,86 @@ export interface DurableEvalResult {
   /** The run's scratch when it finished (pr-review's ledger and coverage). */
   scratch: Record<string, unknown>;
   outcome?: WorkflowOutcome;
+  /** Which code ran: the workflow's version and source hash. */
+  workflow: EvalWorkflowStamp;
+}
+
+/**
+ * Which workflow code an eval run executed, for a scorecard to stamp. `hash`
+ * is the overlay loader's source hash (`overlaySourceHash`: sha256 over the
+ * file and its relative-import closure), the same value boot records for the
+ * version rule; a built-in's is taken over its shipped
+ * `workflow-sources/<name>@<version>.ts` snapshot, and is absent when the
+ * core install carries none.
+ */
+export interface EvalWorkflowStamp {
+  name: string;
+  version: string;
+  origin: "built-in" | "overlay";
+  hash?: string;
+  /** A fork's `forkedFrom` (the built-in it was copied from). */
+  forkedFrom?: { workflow: string; version: string };
+}
+
+/** A workflow resolved for an eval run: its definition, its overlay module (if any) and its stamp. */
+export interface EvalWorkflow {
+  definition: WorkflowDefinition;
+  stamp: EvalWorkflowStamp;
+  /** The workspace's whole overlay set (the registry the run sees). */
+  overlay: readonly OverlayWorkflow[];
+}
+
+/** `apps/server/workflow-sources`, from `src/…` and `dist/…` alike. */
+const WORKFLOW_SOURCES_DIR = fileURLToPath(new URL("../../../workflow-sources/", import.meta.url));
+
+/** Each workspace's overlay workflows, loaded once per process (Node caches the modules by URL anyway). */
+const loaded = new Map<string, Promise<OverlayWorkflow[]>>();
+
+/**
+ * The overlay workflows of the workspace at `overlayDir`, loaded and checked
+ * as boot loads and checks them. Throws an `OverlayWorkflowError` naming the
+ * file for one that fails to load, and the registry's error for a
+ * replacement that keeps the built-in's version.
+ */
+export function loadEvalOverlayWorkflows(overlayDir: string): Promise<OverlayWorkflow[]> {
+  const key = resolve(overlayDir);
+  let p = loaded.get(key);
+  if (!p) {
+    p = loadOverlayWorkflows(key).then((ws) => {
+      checkOverlayPorts(ws);
+      return ws;
+    });
+    // A failed load is not cached: a fixed file loads on the next call.
+    p.catch(() => loaded.delete(key));
+    loaded.set(key, p);
+  }
+  return p;
+}
+
+/**
+ * The workflow named `name` as a run over `overlayDir` would get it: the
+ * workspace's own file when it has one, else the built-in. `undefined` when
+ * neither exists.
+ */
+export async function resolveEvalWorkflow(name: string, overlayDir?: string): Promise<EvalWorkflow | undefined> {
+  const overlay = overlayDir ? await loadEvalOverlayWorkflows(overlayDir) : [];
+  const own = overlay.find((w) => w.definition.name === name);
+  if (own) {
+    const d = own.definition;
+    return {
+      definition: d,
+      overlay,
+      stamp: { name, version: d.version, origin: "overlay", hash: own.hash, ...(d.forkedFrom ? { forkedFrom: { ...d.forkedFrom } } : {}) },
+    };
+  }
+  const def = getDurableWorkflow(name);
+  if (!def) return undefined;
+  const snapshot = `${WORKFLOW_SOURCES_DIR}${name}@${def.version}.ts`;
+  return {
+    definition: def,
+    overlay,
+    stamp: { name, version: def.version, origin: "built-in", ...(existsSync(snapshot) ? { hash: overlaySourceHash(snapshot) } : {}) },
+  };
 }
 
 /** The registered built-in port named `name`, if any. */
@@ -100,8 +215,22 @@ export function getDurableWorkflow(name: string): WorkflowDefinition | undefined
 
 /** Run `req.workflow` to completion and report what it did. Throws only for a harness error (unknown workflow, a run that parked). */
 export async function runDurableWorkflow(req: DurableEvalRequest): Promise<DurableEvalResult> {
-  const def = getDurableWorkflow(req.workflow);
-  if (!def) throw new Error(`no built-in durable workflow named "${req.workflow}"`);
+  const resolved = await resolveEvalWorkflow(req.workflow, req.overlayDir);
+  if (!resolved) {
+    throw new Error(
+      `no built-in durable workflow named "${req.workflow}"` +
+        (req.overlayDir ? ` and no ${req.overlayDir}/workflows/${req.workflow}.ts` : ""),
+    );
+  }
+  const { definition: def, overlay, stamp } = resolved;
+  // The workspace's `workflows.<name>:` blocks, refused as boot refuses them
+  // (an unregistered workflow, an undeclared key, a rejected value).
+  if (req.config.workflows) {
+    validateWorkflowOptionBlocks(req.config.workflows, registeredWorkflows(overlay), {
+      configLayer: (name, cfg) => portConfigLayer(name, cfg, overlay),
+      view: { ...req.config, approval: {} },
+    });
+  }
   const runId = req.runId ?? randomUUID();
   // What dispatch would have frozen into the vars and handed the config
   // layer, for a caller that built its own context: the effective gate budget
@@ -206,7 +335,7 @@ export async function runDurableWorkflow(req: DurableEvalRequest): Promise<Durab
       startedAt: new Date().toISOString(),
     } as Parameters<StateDb["runs"]["createRun"]>[0]);
 
-    const configLayer = configOptionLayer(def.name, configView);
+    const configLayer = configOptionLayer(def.name, configView, overlay);
     const { engineRunId } = await runtime.start(def.name, {
       runId,
       vars,
@@ -230,6 +359,7 @@ export async function runDurableWorkflow(req: DurableEvalRequest): Promise<Durab
       phases,
       scratch,
       ...(outcome ? { outcome } : {}),
+      workflow: stamp,
     };
   } finally {
     await engine.stop().catch((err: unknown) => log.warn("durable eval engine stop failed", { runId, err }));

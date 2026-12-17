@@ -9,11 +9,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { getWorkflow } from "#src/workflows/loader.js";
 import * as issueComment from "#src/workflows/durable/workflows/issue-comment.js";
 import * as prComment from "#src/workflows/durable/workflows/pr-comment.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 
 const vars = { owner: "acme", repo: "widget", issueNumber: 42, commentBody: "@last-light why is login slow?", taskId: "widget-42-x" };
 const REPLY = "It's the session lookup — `src/auth.ts:42` queries without an index.";
@@ -23,7 +21,7 @@ describe.each([
   ["issue-comment", issueComment],
   ["pr-comment", prComment],
 ] as const)("%s port", (name, port) => {
-  const { definition, configLayer } = port;
+  const { definition } = port;
 
   it("runs one respond turn on its skill with an issues-write token, and posts the reply as exactly one message", async () => {
     let access: unknown;
@@ -106,16 +104,4 @@ describe.each([
     }
   });
 
-  it("matches workflows/" + name + ".yaml: one respond phase, its skill; routing, policy, messages and the model chain", () => {
-    const yaml = getWorkflow(name);
-    expect(yaml.phases.map((p) => p.name)).toEqual(["respond"]);
-    expect(yaml.phases[0].skills ?? [yaml.phases[0].skill]).toEqual([name]);
-    expect(yaml.phases[0].output_var).toBe("commentReply");
-    expectYamlParity(name, {
-      definition,
-      configLayer,
-      models: [{ phase: "respond", model: "model", variant: "variant" }],
-      messages: { respond: { onSuccess: "{{commentReply}}", onFailure: port.FAILURE_NOTE } },
-    });
-  });
 });

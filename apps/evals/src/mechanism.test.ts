@@ -31,7 +31,6 @@ import { defaultFixConfig, resolveReviewGitHubClient } from "lastlight-core/eval
 import { computeMartianRanking, type MartianSidecar } from "./report.js";
 import type { InstanceResult } from "./schema.js";
 import { loadMergedConfig, resolvePhaseModel } from "./config.js";
-import { modelTemplateForRow } from "./phase-models.js";
 import { modelsArm, configArm, releaseOverlayGuard } from "./arm.js";
 import { collectMetrics } from "./metrics.js";
 
@@ -388,7 +387,7 @@ describe("repo-config layer — fixture → core's real resolver (issue #180)", 
   it("degrades to the operator config for a repo with no layer, and when the seam throws", async () => {
     const plain = await startFakeGitHub({ owner: "lastlight-evals", repo: "plain" });
     try {
-      // `absent` ⇒ no layer at all ⇒ `runWorkflow` is called exactly as it was
+      // `absent` ⇒ no layer at all ⇒ the workflow runs exactly as it did
       // before the feature existed.
       expect(await resolve(plain, "lastlight-evals/plain")).toEqual({});
       // A client that FAILS, and one that doesn't implement the seam at all
@@ -719,59 +718,6 @@ describe("config run type — per-step model resolution (config.ts)", () => {
   });
 });
 
-describe("modelTemplateForRow — ledger label → YAML model template (phase-models.ts)", () => {
-  // A pr-review-shaped def: a fanout phase whose `model:` template must govern
-  // every `<parent>_branch_<name>` row, plus one branch with its own override.
-  const phases = [
-    { name: "seed" },
-    {
-      name: "survey",
-      model: "{{models.review-survey}}",
-      branches: [{ name: "contract" }, { name: "tests", model: "{{models.survey-tests}}" }],
-    },
-    { name: "review", model: "{{models.review}}" },
-  ];
-
-  it("maps declared phase names to their own template (old behaviour)", () => {
-    expect(modelTemplateForRow(phases, "survey")).toEqual({
-      template: "{{models.review-survey}}",
-      fallbackPhase: undefined,
-    });
-    expect(modelTemplateForRow(phases, "seed")).toEqual({ template: undefined, fallbackPhase: undefined });
-  });
-
-  it("maps branch rows to the parent's template with the parent as fallback task", () => {
-    for (const label of ["survey_branch_contract", "survey_branch_contract_retry", "survey_branch_contract_check", "survey_branch_contract_regate"]) {
-      expect(modelTemplateForRow(phases, label)).toEqual({
-        template: "{{models.review-survey}}",
-        fallbackPhase: "survey",
-      });
-    }
-  });
-
-  it("a branch-level model: override beats the parent template (forward-looking)", () => {
-    expect(modelTemplateForRow(phases, "survey_branch_tests")).toEqual({
-      template: "{{models.survey-tests}}",
-      fallbackPhase: "survey",
-    });
-  });
-
-  it("a branch row's own modelTemplate wins — a dynamic fan-out has no branch list to look up", () => {
-    // `site-001-b` is in no YAML `branches:`; core stamped the pair model on the row.
-    expect(modelTemplateForRow(phases, "survey_branch_site-001-b", "pair/model")).toEqual({
-      template: "pair/model",
-      fallbackPhase: "survey",
-    });
-    // Absent, the declaration lookup is unchanged.
-    expect(modelTemplateForRow(phases, "survey_branch_tests", undefined).template).toBe("{{models.survey-tests}}");
-  });
-
-  it("loop-derived and unknown labels keep the old no-template behaviour", () => {
-    expect(modelTemplateForRow(phases, "review_fix_1")).toEqual({ template: undefined, fallbackPhase: undefined });
-    expect(modelTemplateForRow(phases, "nonexistent")).toEqual({ template: undefined, fallbackPhase: undefined });
-  });
-});
-
 describe("Arm seam — model-selection adapters (arm.ts)", () => {
   // A stand-in core root (just the one file loadMergedConfig reads) + an overlay
   // that retargets some phases — mirrors the config.ts test fixtures.
@@ -894,58 +840,10 @@ describe("Arm seam — model-selection adapters (arm.ts)", () => {
       }
     });
 
-    it("records fan-out BRANCH rows with the survey model, not models.default (money trap 12, deterministic-pr-levers.md)", () => {
-      const { root, overlay } = makeRoots();
-      try {
-        // A wp-shaped overlay: surveys pinned to haiku, review to sonnet.
-        writeFileSync(
-          join(overlay, "config.yaml"),
-          [
-            "models:",
-            "  default: anthropic/claude-sonnet-4-6",
-            "  review-survey: anthropic/claude-haiku-4-5",
-            "  survey-tests: openai/gpt-5.5-mini",
-            "  review: anthropic/claude-sonnet-4-6",
-          ].join("\n") + "\n",
-        );
-        const arm = configArm(root, overlay);
-        const phases = [
-          {
-            name: "survey",
-            model: "{{models.review-survey}}",
-            branches: [{ name: "contract" }, { name: "tests", model: "{{models.survey-tests}}" }],
-          },
-          { name: "adjudicate", model: "{{models.review-survey}}" },
-        ];
-        // The exact recording path run-instance.ts takes for a wf.phases row:
-        // ledger label → modelTemplateForRow → arm.recordPhaseModel.
-        const record = (label: string) => {
-          const { template, fallbackPhase } = modelTemplateForRow(phases, label);
-          return arm.recordPhaseModel(template, label, fallbackPhase);
-        };
-        // Branch rows inherit the parent's template — the measured bug recorded
-        // these as models.default (sonnet) while the sessions ran haiku.
-        expect(record("survey_branch_contract")).toBe("anthropic/claude-haiku-4-5");
-        expect(record("survey_branch_contract_retry")).toBe("anthropic/claude-haiku-4-5");
-        // A branch-level `model:` override wins over the parent's (forward-looking).
-        expect(record("survey_branch_tests")).toBe("openai/gpt-5.5-mini");
-        // The parent row itself is unchanged.
-        expect(record("survey")).toBe("anthropic/claude-haiku-4-5");
-        // A generic-loop iteration re-runs ITS OWN phase — `adjudicate_iter_1`
-        // is the adjudicate phase, template and all. The measured bug (say-side
-        // ladder, 2026-08-25): the row stamped models.default while the session
-        // envelope ran the template's answer.
-        expect(record("adjudicate_iter_1")).toBe("anthropic/claude-haiku-4-5");
-        expect(record("adjudicate_iter_1_check")).toBe("anthropic/claude-haiku-4-5");
-      } finally {
-        rmSync(root, { recursive: true, force: true });
-      }
-    });
-
     it("records the falsify {{#if}} pair too — it falls through to review-survey, not default", () => {
       const { root, overlay } = makeRoots();
       try {
-        // The literal template from apps/server/workflows/pr-review.yaml. The
+        // The literal template the deleted pr-review YAML used. The
         // oracle got its own key so "is this model good enough at writing AND
         // RUNNING a probe?" is one variable; the `{{#if}}` pair is what keeps
         // the unset case landing on `review-survey` rather than on `default`.
@@ -959,14 +857,6 @@ describe("Arm seam — model-selection adapters (arm.ts)", () => {
         expect(unset).not.toContain("{{");
         writeFileSync(join(overlay, "config.yaml"), `${base}  review-falsify: openai/gpt-5.5\n`);
         expect(configArm(root, overlay).recordPhaseModel(tpl, "falsify")).toBe("openai/gpt-5.5");
-        // And through the LEDGER label the loop actually reports under —
-        // `falsify` is a generic_loop, so its rows arrive as `falsify_iter_N`.
-        writeFileSync(join(overlay, "config.yaml"), base);
-        const phases = [{ name: "falsify", model: tpl }];
-        const { template, fallbackPhase } = modelTemplateForRow(phases, "falsify_iter_1");
-        expect(configArm(root, overlay).recordPhaseModel(template, "falsify_iter_1", fallbackPhase)).toBe(
-          "anthropic/claude-haiku-4-5",
-        );
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -975,7 +865,7 @@ describe("Arm seam — model-selection adapters (arm.ts)", () => {
     it("records the adjudicate {{#if}} fallback pair as a real model id, never template residue", () => {
       const { root, overlay } = makeRoots();
       try {
-        // The literal template from apps/server/workflows/pr-review.yaml.
+        // The literal template the deleted pr-review YAML used.
         const tpl =
           "{{#if models.review-adjudicate}}{{models.review-adjudicate}}{{/if}}" +
           "{{#if !models.review-adjudicate}}{{models.review}}{{/if}}";

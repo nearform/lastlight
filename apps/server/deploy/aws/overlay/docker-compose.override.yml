@@ -1,0 +1,17 @@
+# Overlay compose override for the AWS deployment. Copy to the overlay repository's root.
+#
+# The ALB terminates TLS and forwards to the instance on the module's `port` (3001 by default), so:
+# - publish the agent (it listens on 8644 in the container) on that port;
+# - drop Caddy: nothing needs it to obtain certificates or listen on 80/443.
+services:
+  agent:
+    ports:
+      - "3001:8644"
+
+  caddy:
+    profiles: ["disabled"]
+
+  # Optional: run the model-gateway sidecar, so sandboxGateway providers keep their keys out of
+  # the sandboxes. Uncomment to enable it.
+  # model-gateway:
+  #   profiles: !reset []

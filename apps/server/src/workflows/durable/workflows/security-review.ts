@@ -1,9 +1,9 @@
 /**
  * `security-review` on the durable engine (#435 Phase 2).
  *
- * The YAML (`workflows/security-review.yaml`) is one agent phase, `scan`, on the
- * `security-review` skill with a `issues-write` token, and no marker, messages or
- * output: the turn's success is the run's. Here it is one `ctx.agent` step.
+ * One agent step, `scan`, on the `security-review` skill with an
+ * `issues-write` token, and no marker, messages or output: the turn's success
+ * is the run's.
  * The skill files the one summary issue itself.
  *
  * No park point, so a step rename never needs a version bump (decision 21).
@@ -12,7 +12,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
+import { slackRepoTarget, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `scan` turn's model; empty = the executor's default. */
@@ -24,8 +24,8 @@ export const options = z.object({
 export type SecurityReviewOptions = z.output<typeof options>;
 
 /**
- * `model: "{{models.security}}"` and `variant: "{{variants.security}}"`, each
- * falling back as the YAML engine does to the phase's own key, then the default.
+ * `models.security` and `variants.security`, each falling back (`modelFor` /
+ * `variantFor`) to the step's own key, then the default.
  */
 export function configLayer(cfg: DurableConfigView): Partial<SecurityReviewOptions> {
   return {
@@ -37,6 +37,7 @@ export function configLayer(cfg: DurableConfigView): Partial<SecurityReviewOptio
 export async function run(ctx: WorkflowContext<SecurityReviewOptions>, opts: SecurityReviewOptions = ctx.options): Promise<WorkflowOutcome> {
   const scan = await ctx.agent("scan", {
     skills: ["security-review"],
+    context: ["owner", "repo", "issueDir"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
     access: "issues-write",
@@ -52,7 +53,7 @@ export const definition = defineWorkflow({
     "Scan the repository for security issues with open-source tools (npm audit, semgrep, gitleaks) plus AI review, and file ONE summary issue per run: a task list of every finding grouped by Critical / High / Medium / Low. Honours SECURITY.md for known false positives and accepted risks.",
   options,
   policy: { gitAccess: "issues-write", workspace: "per-run" },
-  // Verbatim from the YAML: the router still reads the YAML's copy until the cut-over.
+  // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "security",
     description: "SECURITY — The user wants a security scan/review of a repo: \"security review cliftonc/repo\", \"scan for vulnerabilities\", \"check security\", \"can you do a security review of <repo>?\".\n",
@@ -67,5 +68,10 @@ export const definition = defineWorkflow({
     summary: "Security-scan a repo",
     deflect: ["security review", "scan for vulnerabilities", "check security of <repo>"],
   },
+  on: [
+    { command: "security-review", in: ["issue", "pr"] },
+    { intent: "security", in: ["slack"], guard: slackRepoTarget({ missing: "Which repo should I scan? e.g. `security review cliftonc/repo`" }) },
+  ],
+  assets: { prompts: [], skills: ["security-review"] },
   run: (ctx) => run(ctx),
 });

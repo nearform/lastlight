@@ -1,0 +1,7 @@
+name: triage-new-issues
+schedule: "*/15 * * * *"
+workflow: issue-triage
+context:
+  mode: scan
+condition:
+  unless: webhooksEnabled

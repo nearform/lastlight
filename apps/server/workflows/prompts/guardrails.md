@@ -78,7 +78,7 @@ AFTER CHECKING:
 4. Write {{issueDir}}/status.md with current_phase: guardrails AND
    guardrails_status: GATE_PENDING (setup ok), BOOTSTRAP, or BLOCKED. Never write
    READY — only the harness's full-suite run can.
-{{#if !externalizeArtifacts}}5. `github_publish` with `{ owner: "{{owner}}", repo: "{{repo}}", message: "docs: guardrails check for #{{issueNumber}}", include: [".lastlight"] }` — one signed commit of `.lastlight/` only, so the dependency install you just ran does not ride along. It also creates the branch on GitHub if it isn't there yet. Write the report and status file first: with nothing under `.lastlight/` it reports `published: false` and creates no branch.{{/if}}{{#if externalizeArtifacts}}5. Do NOT git add or commit {{issueDir}}/ — the harness persists it to the Last Light server automatically.{{/if}}
+{{#if !externalizeArtifacts}}5. `github_publish` with `{ owner: "{{owner}}", repo: "{{repo}}", message: "docs: guardrails check{{forSubject}}", include: [".lastlight"] }` — one signed commit of `.lastlight/` only, so the dependency install you just ran does not ride along. It also creates the branch on GitHub if it isn't there yet. Write the report and status file first: with nothing under `.lastlight/` it reports `published: false` and creates no branch.{{/if}}{{#if externalizeArtifacts}}5. Do NOT git add or commit {{issueDir}}/ — the harness persists it to the Last Light server automatically.{{/if}}
 
 ESCAPE HATCH — bootstrap tasks (CHECK THIS FIRST):
 If THE ISSUE ABOVE is itself asking to ADD the tooling you're checking for —
@@ -112,8 +112,8 @@ IF A BLOCKING CONDITION ABOVE HOLDS:
   - labels including {{bootstrapLabel}} so subsequent build attempts on this issue
     can detect that the task IS to set up guardrails (the orchestrator will then
     skip the BLOCKED gate and let the executor install the missing tooling).
-- Use github_add_issue_comment on issue #{{issueNumber}} to link the guardrails issue
-- OUTPUT must include: BLOCKED
+{{#if issueNumber}}- Use github_add_issue_comment on issue #{{issueNumber}} to link the guardrails issue
+{{/if}}- OUTPUT must include: BLOCKED
 
 OTHERWISE — every check that EXISTS passes (absent lint/typecheck is fine):
 - OUTPUT must include: GATE_PENDING (the harness now runs the full suite)

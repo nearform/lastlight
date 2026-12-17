@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { setStep, upsertBefore, stepsFromPhases, buildProgressModel, runDashboardUrl } from "#src/notify/model.js";
+import { setStep, upsertBefore, progressModelFor, runDashboardUrl } from "#src/notify/model.js";
 import type { ProgressStep } from "#src/notify/types.js";
-import type { AgentWorkflowDefinition } from "#src/workflows/schema.js";
 
 const steps = (): ProgressStep[] => [
   { key: "a", label: "A", status: "pending" },
@@ -56,32 +55,6 @@ describe("upsertBefore", () => {
   });
 });
 
-describe("stepsFromPhases", () => {
-  const def = {
-    kind: "build",
-    name: "build",
-    phases: [
-      { name: "phase_0", label: "Context", type: "context" },
-      { name: "guardrails", label: "Guardrails", type: "agent" },
-      { name: "architect", type: "agent" },
-    ],
-  } as unknown as AgentWorkflowDefinition;
-
-  it("skips context phases and uses labels (falling back to a title-cased name)", () => {
-    const out = stepsFromPhases(def);
-    expect(out.map((s) => s.key)).toEqual(["guardrails", "architect"]);
-    expect(out[0].label).toBe("Guardrails");
-    expect(out[1].label).toBe("Architect"); // derived from name
-    expect(out.every((s) => s.status === "pending")).toBe(true);
-  });
-
-  it("marks completed phases as done (resume re-seeding)", () => {
-    const out = stepsFromPhases(def, new Set(["guardrails"]));
-    expect(out.find((s) => s.key === "guardrails")?.status).toBe("done");
-    expect(out.find((s) => s.key === "architect")?.status).toBe("pending");
-  });
-});
-
 describe("runDashboardUrl", () => {
   it("builds an encoded run deep link and trims a trailing slash", () => {
     expect(runDashboardUrl("https://ll.example.com/", "run 1", "build")).toBe(
@@ -94,15 +67,11 @@ describe("runDashboardUrl", () => {
   });
 });
 
-describe("buildProgressModel", () => {
-  const def = {
-    kind: "build",
-    name: "build",
-    phases: [{ name: "guardrails", label: "Guardrails", type: "agent" }],
-  } as unknown as AgentWorkflowDefinition;
+describe("progressModelFor", () => {
+  const steps = [{ key: "guardrails", label: "Guardrails", status: "pending" as const }];
 
   it("adds a live-run meta line when runUrl is set, after the branch link", () => {
-    const model = buildProgressModel(def, {
+    const model = progressModelFor(steps, {
       workflowName: "build",
       number: 936,
       owner: "o",
@@ -117,7 +86,7 @@ describe("buildProgressModel", () => {
   });
 
   it("omits the live-run line when runUrl is absent", () => {
-    const model = buildProgressModel(def, {
+    const model = progressModelFor(steps, {
       workflowName: "build",
       number: 936,
       owner: "o",
@@ -125,5 +94,11 @@ describe("buildProgressModel", () => {
       branch: "lastlight/936",
     });
     expect(model.meta?.some((m) => m.startsWith("Live run:"))).toBe(false);
+  });
+
+  it("titles a run by its number, else its repo, else the bare workflow name (never `explore for explore`)", () => {
+    expect(progressModelFor(steps, { workflowName: "build", number: 936, owner: "o", repo: "r" }).title).toBe("build for #936");
+    expect(progressModelFor(steps, { workflowName: "explore", owner: "o", repo: "r" }).title).toBe("explore for o/r");
+    expect(progressModelFor(steps, { workflowName: "explore" }).title).toBe("explore");
   });
 });

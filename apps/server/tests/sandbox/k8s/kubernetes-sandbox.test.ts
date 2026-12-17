@@ -30,6 +30,7 @@ import {
   EGRESS_POLICY_LABEL,
 } from "#src/sandbox/k8s/egress-policy.js";
 import { EgressEnsurer } from "#src/sandbox/k8s/egress-ensurer.js";
+import { resetOperatorAllowHosts, setOperatorAllowHosts } from "#src/sandbox/egress-allowlist.js";
 import { SkillBundleRegistry } from "#src/sandbox/k8s/skill-bundle.js";
 import { AgentContextRegistry } from "#src/sandbox/k8s/agent-context-registry.js";
 import { createArtifactStore, artifactStore as sharedArtifactStore } from "#src/sandbox/artifact-store.js";
@@ -814,6 +815,25 @@ describe("KubernetesSandbox egress policy", () => {
       expect(create.mock.calls.length).toBeGreaterThan(1);
     },
   );
+
+  it("the strict policy admits the operator's sandbox.egress.allowHosts", async () => {
+    setOperatorAllowHosts(["npm.internal.example.com"]);
+    try {
+      const { apis, customCreated } = fakeApis();
+      const sbx = new KubernetesSandbox(factoryOpts, cfg(apis, { egressEnsurer: new EgressEnsurer() }));
+      await sbx.provision();
+      await sbx.runCommand("t1", "true", { cwd: "/w", timeoutSeconds: 30 } as any);
+
+      const strictBody = customCreated.mock.calls
+        .map((c: any) => c[0].body)
+        .find((b: any) => b.metadata.name === STRICT_POLICY_NAME);
+      const fqdns = strictBody.spec.egress.flatMap((rule: any) => rule.toFQDNs ?? []);
+      expect(fqdns).toContainEqual({ matchName: "npm.internal.example.com" });
+      expect(fqdns).toContainEqual({ matchPattern: "*.npm.internal.example.com" });
+    } finally {
+      resetOperatorAllowHosts();
+    }
+  });
 
   it("builds the harness toEndpoints rule from an endpoint with an explicit port", async () => {
     const { apis, customCreated } = fakeApis();

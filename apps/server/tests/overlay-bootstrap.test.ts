@@ -7,7 +7,9 @@ import {
   OVERLAY_GITIGNORE,
   OVERLAY_ENV_EXAMPLE,
   OVERLAY_CONFIG_PLACEHOLDER,
+  OVERLAY_VALIDATE_WORKFLOW,
 } from "lastlight-shared/overlay-bootstrap";
+import { parse as parseYaml } from "yaml";
 
 describe("scaffoldOverlayFiles", () => {
   let dir: string;
@@ -22,7 +24,7 @@ describe("scaffoldOverlayFiles", () => {
   it("creates the default overlay files in a fresh dir", () => {
     const { created } = scaffoldOverlayFiles(dir);
     expect(created.sort()).toEqual(
-      ["config.yaml", ".gitignore", "README.md", join("secrets", ".env.example")].sort(),
+      ["config.yaml", ".gitignore", "README.md", join("secrets", ".env.example"), join(".github", "workflows", "validate.yml")].sort(),
     );
     expect(existsSync(join(dir, "config.yaml"))).toBe(true);
     expect(existsSync(join(dir, ".gitignore"))).toBe(true);
@@ -50,6 +52,22 @@ describe("overlay templates", () => {
     expect(OVERLAY_GITIGNORE).toContain("secrets/*");
     expect(OVERLAY_GITIGNORE).toContain("!secrets/.env.example");
     expect(OVERLAY_GITIGNORE).toContain("*.pem");
+    // Graphs of workflows/*.ts are generated on deploy (#435 Phase 6).
+    expect(OVERLAY_GITIGNORE.split("\n")).toContain("workflow-graphs/");
+  });
+
+  it("validate.yml runs the in-image workflow check on pull requests at the pinned version", () => {
+    const wf = parseYaml(OVERLAY_VALIDATE_WORKFLOW) as {
+      on: Record<string, unknown>;
+      jobs: { workflows: { steps: { run?: string }[] } };
+    };
+    expect(Object.keys(wf.on)).toContain("pull_request");
+    const run = wf.jobs.workflows.steps.map((s) => s.run ?? "").join("\n");
+    expect(run).toContain("yq '.deploy.version");
+    expect(run).toContain("docker run --rm --entrypoint lastlight-workflows \\\n");
+    expect(run).toContain('"ghcr.io/nearform/lastlight-agent:${version}" check /overlay --no-secrets');
+    // Every overlay is checked (config + catalog), not only one with workflows/*.ts.
+    expect(run).not.toContain("exit 0");
   });
 
   it(".env.example carries the required keys and no real secrets", () => {

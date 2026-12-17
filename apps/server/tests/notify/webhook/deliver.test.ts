@@ -87,10 +87,11 @@ describe("deliverWebhook", () => {
 
   it("aborts a hanging receiver at the timeout on every attempt and still resolves", async () => {
     const { fn } = fakeFetch(["hang"]);
-    const started = Date.now();
+    // Resolving at all is the proof: without the per-attempt abort, a hanging
+    // receiver never answers and this await never returns. (A wall-clock bound
+    // here only measured how busy the machine was.)
     const r = await deliverWebhook(endpoint, "k", payload, { fetch: fn as never, sleep: noSleep, timeoutMs: 20 });
     expect(r).toEqual({ ok: false, attempts: 4 });
-    expect(Date.now() - started).toBeLessThan(2000);
   });
 
   it("the per-attempt timeout timer never keeps the process alive", async () => {

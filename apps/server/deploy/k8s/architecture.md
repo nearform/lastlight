@@ -83,7 +83,7 @@ sequenceDiagram
   O->>K: stageSkills() · runAgent(prompt)
   K->>API: create creds + prompt Secrets
   K->>API: createNamespacedPod
-  Note over API: 403 exceeded quota →<br/>QuotaExceededError → requeue run
+  Note over API: 403 exceeded quota →<br/>QuotaExceededError → park run for capacity
   API->>P: schedule
   K->>API: patch Secret ownerRefs → Pod uid
   P->>P: init: clone → skills → agent-context
@@ -160,8 +160,9 @@ Four properties this buys:
   reclaim selector matches both by construction (F7).
 - **Backpressure is an event, not a failure.** A quota `403` becomes
   `QuotaExceededError`, translated layer by layer — adapter → `error_quota` →
-  `backpressure` → `requeueRunning`. The information flows *outward* and re-queues
-  the run rather than terminating it.
+  the durable kernel's capacity park (`admit:<step>:quota:<n>`, with a backoff) →
+  `requeueForAdmit`. The information flows *outward* and re-queues the run
+  rather than terminating it; once re-admitted the step runs again.
 - **Anti-corruption at the port.** The engine never learns a Kubernetes noun. It
   passes an intent-only `EgressPolicy.unrestricted`; the adapter alone maps it to
   `strict` / `open` and a `CiliumNetworkPolicy`. Swap the backend and the

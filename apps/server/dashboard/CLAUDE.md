@@ -158,7 +158,10 @@ extracts from the durable ports (`apps/server/workflow-graphs/`), with the
 library's own React component (`openworkflow-graph/react`, laid out by ELK).
 `components/DurableGraphView.tsx` wraps it; `DurableWorkflowDefinition.tsx` is
 the definition view, `RunGraphPane.tsx` the run view (graph, or a list of the
-run's own rows for an old YAML run). Three rules:
+run's own rows for an old YAML run). They are the only workflow views: the
+YAML pipeline and definition diagrams (`WorkflowPipeline`,
+`WorkflowDefinitionDiagram`, `pipeline-node`) and the YAML endpoints they read
+(`/workflows/:name`, `/full`, `/yaml`) are gone. Three rules:
 
 - **The server names attempts, the dashboard matches them.** The run-graph
   route folds each recorded step name onto its graph node (`graph-names.ts`)
@@ -171,14 +174,21 @@ run's own rows for an old YAML run). Three rules:
   it gets a new object, so the run view keeps the document keyed by
   `<name>@<version>` across polls and refreshes only the attempts.
 - **Summary by default.** `DurableGraphView` draws the library's summary
-  view (`summary={{ hide: ["notify"] }}`: a port's `phaseNote` status steps
-  are bookkeeping) with a "full graph" toggle, `lean="end"` and no minimap.
+  view (`summary={{ hide: ["notify"], keep: ["agent"] }}`: a port's
+  `phaseNote` status steps are bookkeeping, and a helper holding an agent
+  step is never folded into one "N steps" box, so every turn with a
+  transcript stays reachable) with a "full graph" toggle, `lean="end"` and no
+  minimap.
   The run view adds a third option, `list`: the same time-ordered rows an old
   YAML run shows (`lib/run-phase-list.ts`). The pick is remembered in
   `localStorage` (`ll.durableGraph.view`); a page with no run falls back to the
   summary.
   The summary is derived in the browser from the same committed graph, and
   the run overlay moves onto it inside the library: never re-derive it here.
+- **A box per run.** A step that ran several times (a fan-out's lanes, a
+  loop's iterations) draws one box per recorded step name inside its node
+  (the library's `NodeRunState.instances`); `onRunClick` selects that step
+  name, so the transcript panel opens that run, not the node's latest.
 - **No made-up run state.** The definition view passes no overlay; a park
   point is marked by its step kind and listed in the side panel, not painted
   "waiting".

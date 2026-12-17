@@ -82,7 +82,7 @@ function runFor(prompt: string, repo: string, profile: "read" | "repo-write") {
   return executeAgent(
     prompt,
     { sandbox: "none", stateDir, sessionsDir },
-    { githubAccess: { owner: "acme", repo, profile, allowMcpAppAuth: false } },
+    { githubAccess: { owner: "acme", repo, profile } },
   );
 }
 
@@ -97,12 +97,12 @@ describe("executeAgent — per-run GitHub credentials (issue #215)", () => {
   beforeEach(() => {
     captured.length = 0;
     process.env.GITHUB_APP_ID = "12345";
-    process.env.GITHUB_APP_PRIVATE_KEY_PATH = "/app/data/secrets/app.pem";
+    process.env.GITHUB_APP_PRIVATE_KEY_PATH = "/app/app.pem";
     process.env.GITHUB_APP_INSTALLATION_ID = "67890";
     delete process.env.GITHUB_TOKEN;
     // Which installation a run mints against is resolved from its OWNER, so the
     // directory has to know `acme` before either run can get a token.
-    initInstallationDirectory({ appId: "12345", privateKeyPath: "/app/data/secrets/app.pem" })
+    initInstallationDirectory({ appId: "12345", privateKeyPath: "/app/app.pem" })
       .note("acme", "67890");
   });
   afterEach(() => {
@@ -138,7 +138,7 @@ describe("executeAgent — per-run GitHub credentials (issue #215)", () => {
     }
     // And after both restores — the state the next run inherits.
     expect(process.env.GITHUB_APP_ID).toBe("12345");
-    expect(process.env.GITHUB_APP_PRIVATE_KEY_PATH).toBe("/app/data/secrets/app.pem");
+    expect(process.env.GITHUB_APP_PRIVATE_KEY_PATH).toBe("/app/app.pem");
     expect(process.env.GITHUB_TOKEN).toBeUndefined();
   });
 

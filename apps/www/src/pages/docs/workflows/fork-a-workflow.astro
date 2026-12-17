@@ -1,0 +1,608 @@
+---
+import CodeBlock from '../../../components/CodeBlock.astro';
+import DocsLayout from '../../../layouts/DocsLayout.astro';
+---
+<DocsLayout
+	slug="workflows/fork-a-workflow"
+	description="A worked example, from an empty overlay to a deployed fork: fork Last Light's issue-triage workflow, add a TypeScript step and a sandbox script, change its skill, check it, deploy it and watch it run."
+>
+	<p>
+		This page walks one real fork from start to finish. It takes the built-in
+		<a href="/docs/workflows/issue-triage">issue-triage</a> workflow, which is a
+		single agent turn, and gives it two steps that run before the agent: one
+		that reads the issue text, and one that searches the code for what the issue
+		names. The agent then ends its triage comment with a <strong>Where to look</strong>
+		section that points at the likely files.
+	</p>
+
+	<p>
+		Every command and every piece of code below is what was run; long parts are
+		trimmed, never invented. The reference for each topic is
+		<a href="/docs/workflows/authoring">Fork or add a workflow</a>, and how a
+		workflow runs is <a href="/docs/workflows/durable-engine">the durable engine</a>.
+	</p>
+
+	<p>You need:</p>
+
+	<ul>
+		<li>A deployment overlay in its own git repository (the <code>instance/</code> directory; see <a href="/docs/configuration">Configuration</a>).</li>
+		<li>The <code>lastlight</code> CLI at the release you will deploy, v0.50.0 or later. <code>lastlight fork</code> uses the built-in sources the CLI ships, so it works with no checkout of Last Light.</li>
+		<li>Docker, to run the check locally.</li>
+	</ul>
+
+	<p>
+		The examples use a managed repository called <code>acme/widgets</code> and
+		an overlay checked out at <code>~/lastlight-overlay</code>.
+	</p>
+
+	<h2 id="fork">1. Fork the workflow</h2>
+
+	<p>
+		In the overlay repository, fork issue-triage with its assets, so its skill
+		is copied too:
+	</p>
+
+	<CodeBlock lang="bash" code={`$ cd ~/lastlight-overlay
+$ lastlight fork issue-triage --with-assets
+Forked into /home/ops/lastlight-overlay
+
+  ＋ copied  workflows/issue-triage.ts
+  ＋ copied  skills/issue-triage/
+
+2 written, 0 skipped.
+
+workflows/issue-triage.ts now replaces the built-in issue-triage (version "1-fork.1"). Edit it, bumping
+its version on every change (boot refuses an edit under the same version). Its prompts and skills
+are forked beside it.
+Commit the overlay; lastlight server update typechecks it in the release's image before restarting. Later, lastlight fork issue-triage --upstream-diff shows what changed upstream.`} />
+
+	<p>It writes two things:</p>
+
+	<CodeBlock lang="text" code={`lastlight-overlay/
+├── config.yaml
+├── skills/
+│   └── issue-triage/              # the forked skill
+│       ├── SKILL.md
+│       └── references/AGENT-BRIEF.md
+└── workflows/
+    └── issue-triage.ts            # the forked workflow`} />
+
+	<ul>
+		<li><code>workflows/issue-triage.ts</code> is the built-in's TypeScript, byte for byte, except that <code>version</code> is now <code>"1-fork.1"</code> and it has gained <code>forkedFrom: &#123; workflow: "issue-triage", version: "1" &#125;</code>. Because the file is named after a built-in, it replaces that built-in once deployed.</li>
+		<li><code>skills/issue-triage/</code> is the skill the workflow's agent step runs. An overlay skill replaces the built-in of the same name.</li>
+	</ul>
+
+	<p>
+		At this point the fork does exactly what the built-in does. Its
+		<code>run</code> is one agent step, and its policy gives it no checkout:
+	</p>
+
+	<CodeBlock lang="ts" code={`export async function run(ctx: WorkflowContext<IssueTriageOptions>, opts: IssueTriageOptions = ctx.options): Promise<WorkflowOutcome> {
+  const triage = await ctx.agent("triage", {
+    skills: ["issue-triage"],
+    context: ["owner", "repo", "issueNumber", "issueLabels", "contextSnapshot"],
+    model: opts.model || undefined,
+    variant: opts.variant || undefined,
+    access: "issues-write",
+    parse: parseTriageReport,
+  });
+  // … the success and marker checks, then the run's summary
+}
+
+export const definition = defineWorkflow({
+  name: "issue-triage",
+  version: "1-fork.1",
+  forkedFrom: { workflow: "issue-triage", version: "1" },
+  // …
+  policy: { gitAccess: "issues-write", workspace: "per-run" },
+  // … classification, chat and on: [...], as in the built-in
+  assets: { prompts: [], skills: ["issue-triage"] },
+  run: (ctx) => run(ctx),
+});`} />
+
+	<h2 id="edit">2. Edit the workflow</h2>
+
+	<p>
+		The new <code>run</code> has three steps, each of a different kind. The rule
+		for choosing is in
+		<a href="/docs/workflows/authoring#code-or-sandbox">Code or sandbox?</a>:
+	</p>
+
+	<ul>
+		<li><strong><code>signals</code> is a <code>ctx.step</code></strong>: TypeScript in the server. It only reads the issue title and body, which are already in the run's vars, so it needs no sandbox and no model. Its result is recorded, and a replay returns it instead of running it again.</li>
+		<li><strong><code>hotspots</code> is a <code>ctx.bash</code> script</strong>: it searches the repository, so it runs in the sandbox, against the checkout. A <code>ctx.step</code> must never touch the checkout.</li>
+		<li><strong><code>triage</code> is the agent</strong>, last, with the results of both in front of it.</li>
+	</ul>
+
+	<p>
+		<code>signals</code> calls a plain function, defined in the same file, that
+		returns a typed record:
+	</p>
+
+	<CodeBlock lang="ts" code={`/** What the \`signals\` step reads off the issue before any sandbox starts. */
+export interface IssueSignals {
+  /** A first guess at the kind of report, from its wording alone. */
+  kind: "bug" | "enhancement" | "question" | "unclear";
+  hasRepro: boolean;
+  hasStackTrace: boolean;
+  hasVersion: boolean;
+  /** Code-ish terms (backticked words, file paths, CamelCase names) to search the checkout for. */
+  terms: string[];
+}
+
+/**
+ * Deterministic reading of the issue text: no model, no sandbox. Runs as its
+ * own recorded step, so a replay never re-derives it.
+ */
+export function readSignals(title: string, body: string): IssueSignals {
+  const text = \`\${title}\\n\${body}\`;
+  const lower = text.toLowerCase();
+  const kind: IssueSignals["kind"] = /\\?\\s*$/.test(title.trim()) || /^(how|why|what|is there|can i|does)\\b/i.test(title)
+    ? "question"
+    : /\\b(errors?|crash(?:es|ed|ing)?|fail(?:s|ed|ing)?|broken|bug|exceptions?|regression|doesn'?t work|not working)\\b/.test(lower)
+      ? "bug"
+      : /\\b(add|support|feature|allow|would be nice|request|proposal)\\b/.test(lower)
+        ? "enhancement"
+        : "unclear";
+  const terms = new Set<string>();
+  for (const [, t] of text.matchAll(/\`([^\`\\n]{3,60})\`/g)) terms.add(t.trim());
+  for (const [t] of text.matchAll(/\\b[\\w./-]+\\.(?:ts|tsx|js|jsx|mjs|py|go|rs|java|rb|json|ya?ml|md|sql)\\b/g)) terms.add(t);
+  for (const [t] of text.matchAll(/\\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\\b/g)) terms.add(t);
+  return {
+    kind,
+    hasRepro: /\\b(steps to reproduce|repro|reproduce|to reproduce|minimal example)\\b/.test(lower),
+    hasStackTrace: /\\n\\s+at .+\\(.+:\\d+:\\d+\\)|Traceback \\(most recent call last\\)/.test(text),
+    hasVersion: /\\bv?\\d+\\.\\d+(?:\\.\\d+)?\\b/.test(text),
+    terms: [...terms].filter((t) => !/\\s{2,}/.test(t)).slice(0, 12),
+  };
+}`} />
+
+	<p>Then the new <code>run</code>:</p>
+
+	<CodeBlock lang="ts" code={`const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+export async function run(ctx: WorkflowContext<IssueTriageOptions>, opts: IssueTriageOptions = ctx.options): Promise<WorkflowOutcome> {
+  const vars = ctx.input.vars;
+  // 1. Read the report itself: a typed record, no model.
+  const signals = await ctx.step("signals", async () => readSignals(str(vars.issueTitle), str(vars.issueBody)));
+
+  // 2. Look for the code the report names, in a shallow checkout of the default branch.
+  const hotspots = await ctx.bash(
+    "hotspots",
+    // One term per line, so an input file: env values may not hold newlines.
+    { script: "issue-triage/hotspots.sh", files: { TERMS_FILE: signals.terms.join("\\n") } },
+    { access: "read", timeoutSeconds: 120 },
+  );
+  const likelyCode = hotspots.success && hotspots.output.trim() !== "" ? hotspots.output.trim() : "(no matches)";
+
+  // 3. Triage, with both in front of the agent.
+  const triage = await ctx.agent("triage", {
+    skills: ["issue-triage"],
+    context: ["owner", "repo", "issueNumber", "issueLabels", "issueSignals", "likelyCode", "contextSnapshot"],
+    vars: {
+      issueSignals: [
+        \`guessed kind: \${signals.kind}\`,
+        \`repro steps: \${signals.hasRepro ? "yes" : "no"}\`,
+        \`stack trace: \${signals.hasStackTrace ? "yes" : "no"}\`,
+        \`version named: \${signals.hasVersion ? "yes" : "no"}\`,
+        \`terms searched: \${signals.terms.length ? signals.terms.join(", ") : "none"}\`,
+      ].join("\\n"),
+      likelyCode,
+    },
+    model: opts.model || undefined,
+    variant: opts.variant || undefined,
+    access: "issues-write",
+    parse: parseTriageReport,
+  });
+  if (!triage.success) return { success: false, summary: triage.error || \`triage failed (\${triage.stopReason ?? "unknown"})\` };
+  if (!triage.value) return { success: false, summary: triage.parseError ?? \`missing completion marker "\${MARKER}"\` };
+  const { triaged, labelled, commented, hotspots: pointed } = triage.value;
+  return {
+    success: true,
+    summary: \`Triaged (fork): \${triaged ?? "?"} triaged, \${labelled ?? "?"} labelled, \${commented ?? "?"} commented; guessed \${signals.kind}, \${pointed ?? 0} files pointed at\`,
+  };
+}`} />
+
+	<p>Three things in it are worth a closer look.</p>
+
+	<p>
+		<strong>Passing data to a skill-only agent step.</strong> The
+		<code>triage</code> step has <code>skills</code> and no <code>prompt</code>,
+		so the agent sees only the run vars named in its <code>context</code> list.
+		A value computed during the run goes in the step's <code>vars</code>
+		<em>and</em> its name goes in <code>context</code>. Put it only in
+		<code>vars</code> and the agent never sees it. Here that is
+		<code>issueSignals</code> and <code>likelyCode</code>. See
+		<a href="/docs/workflows/authoring#vars">Run vars</a>.
+	</p>
+
+	<p>
+		<strong>Multi-line data goes to a script as a file.</strong> The search terms
+		are one per line, so they go in <code>files:</code>, not <code>env:</code>.
+		The sandbox writes <code>TERMS_FILE</code>'s content to a file beside the
+		script and sets <code>$TERMS_FILE</code> to its path. An earlier draft passed
+		the terms as <code>env: &#123; TERMS: … &#125;</code>. An env value with a
+		newline fails the step before it runs, on every backend, with:
+	</p>
+
+	<CodeBlock lang="text" code={`bash step "hotspots" (script "issue-triage/hotspots.sh"): env value for "TERMS" contains a newline, carriage return or NUL; env values must be single-line, so pass multi-line data as an input file instead: files: { TERMS: … } (the env var then holds the file's path)`} />
+
+	<p>
+		<strong>The sign-off reports the new count.</strong> The skill will end its
+		<code>TRIAGE_COMPLETE</code> line with <code>hotspots=&lt;N&gt;</code>, so
+		the parser that reads that line learns the key:
+	</p>
+
+	<CodeBlock lang="ts" code={`export interface TriageReport {
+  repo?: string;
+  triaged?: number;
+  labelled?: number;
+  commented?: number;
+  /** Files the comment listed under "Where to look". */
+  hotspots?: number;
+}
+
+// in parseTriageReport:
+-    else if (key === "triaged" || key === "labelled" || key === "commented") {
++    else if (key === "triaged" || key === "labelled" || key === "commented" || key === "hotspots") {`} />
+
+	<p>
+		Last, the definition. The policy gains <code>prepopulateSynthBranch: true</code>:
+		the sandbox clones the default branch before the run starts, so
+		<code>hotspots</code> has code to search. Without it an issue workflow has
+		no checkout. The triggers, the classifier text and the options stay as the
+		built-in had them.
+	</p>
+
+	<CodeBlock lang="ts" code={`export const definition = defineWorkflow({
+  name: "issue-triage",
+  version: "1-fork.2",
+  forkedFrom: { workflow: "issue-triage", version: "1" },
+  description:
+    "Triage a GitHub issue (fork): read signals off the report, search the checkout for the code it names, then classify, label and point at the likely code.",
+  options,
+  // The fork pre-clones the default branch so \`hotspots\` can search it.
+  policy: { gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true },
+  // … classification, chat and on: [...], exactly as the built-in had them
+  assets: { prompts: [], skills: ["issue-triage"] },
+  run: (ctx) => run(ctx),
+});`} />
+
+	<h2 id="script">3. Add the script</h2>
+
+	<p>
+		Scripts live under the overlay's <code>workflows/scripts/</code> and are
+		named by their path there, so <code>script: "issue-triage/hotspots.sh"</code>
+		is <code>workflows/scripts/issue-triage/hotspots.sh</code>. It runs with
+		<code>sh</code> in the checkout. It always exits 0, and what it prints is the
+		step's <code>output</code>:
+	</p>
+
+	<CodeBlock lang="bash" code={`#!/bin/sh
+# workflows/scripts/issue-triage/hotspots.sh
+# issue-triage · hotspots — where in the checkout does the issue's vocabulary live?
+#
+# Inputs (env):
+#   TERMS_FILE  path to a file of search terms, one per line, read off the issue by
+#               the \`signals\` step (unset when there are none)
+# Inputs (files): the checkout (cwd), a shallow clone of the default branch.
+#
+# Output contract: always exits 0. Prints up to 8 lines, \`<path> (<n> hits: <terms>)\`,
+# most-hit file first, or nothing when no term matches or there is no checkout.
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "(no checkout)"
+  exit 0
+fi
+[ -n "\${TERMS_FILE:-}" ] && [ -f "$TERMS_FILE" ] || exit 0
+tmp=$(mktemp)
+# \`|| [ -n "$term" ]\` keeps a last line with no trailing newline.
+while IFS= read -r term || [ -n "$term" ]; do
+  [ -n "$term" ] || continue
+  # A path-looking term also matches by file name.
+  case "$term" in
+    */*|*.*) git ls-files -- ":!.*" | grep -F -- "$(basename "$term")" | head -5 | while IFS= read -r f; do printf '%s\\t%s\\n' "$f" "$term"; done >>"$tmp" ;;
+  esac
+  git grep -I -l -F -- "$term" -- ':!*.lock' ':!*lock.json' ':!*.min.js' ':!.*' 2>/dev/null | head -20 | while IFS= read -r f; do printf '%s\\t%s\\n' "$f" "$term"; done >>"$tmp"
+done <"$TERMS_FILE"
+if [ -s "$tmp" ]; then
+  sort -u "$tmp" | awk -F'\\t' '{ n[$1]++; t[$1] = (t[$1] ? t[$1] ", " : "") $2 } END { for (f in n) printf "%d\\t%s\\t%s\\n", n[f], f, t[f] }' \\
+    | sort -t "$(printf '\\t')" -k1,1nr -k2,2 | head -8 \\
+    | awk -F'\\t' '{ printf "%s (%d hits: %s)\\n", $2, $1, $3 }'
+fi
+rm -f "$tmp"
+exit 0`} />
+
+	<p>
+		Read input files with <code>while IFS= read -r term || [ -n "$term" ]</code>.
+		The content is written exactly as given, and
+		<code>signals.terms.join("\n")</code> leaves no newline after the last term.
+		A plain <code>while read</code> loop would drop it. A script is never
+		rendered as a template, so everything it needs arrives as an environment
+		variable or an input file. More in
+		<a href="/docs/workflows/authoring#scripts">Script steps</a>.
+	</p>
+
+	<h2 id="skill">4. Edit the forked skill</h2>
+
+	<p>
+		The workflow now hands the agent two new values; the skill has to say what to
+		do with them. In <code>skills/issue-triage/SKILL.md</code>, a new section goes
+		after the label set-up:
+	</p>
+
+	<CodeBlock lang="markdown" code={`## 0a. Use the pre-read signals and the likely code
+
+Before you run, the workflow has already done two things, and both are in your
+Context block:
+
+- **\`issueSignals\`** — a deterministic first read of the report: a guessed kind
+  (\`bug\` / \`enhancement\` / \`question\` / \`unclear\`), whether it has repro steps, a
+  stack trace and a version, and the code terms it names. It is a heuristic from
+  wording only. Confirm or overrule it from the issue itself; never label from it
+  alone.
+- **\`likelyCode\`** — files in the default branch that contain those terms, most
+  hits first. Your working directory is a read-only checkout of that branch, so
+  you can open them.
+
+Use them like this:
+
+1. Open the top two or three \`likelyCode\` files and check that they really are
+   what the issue is about. Drop any that are not.
+2. When you post a triage summary (\`ready-for-agent\`, \`ready-for-human\` or
+   \`needs-triage\`), end it with a **Where to look** section: one bullet per file
+   you confirmed, with a few words on why. If none held up, write "No obvious
+   starting point in the code." Do not propose a fix.
+3. When you post the needs-info template and \`issueSignals\` says there are no
+   repro steps on a \`bug\`, make the repro steps the first question.`} />
+
+	<p>And the sign-off line at the end of the skill gains the count:</p>
+
+	<CodeBlock lang="diff" code={`-TRIAGE_COMPLETE: repo=<owner/repo> triaged=<N> labelled=<N> commented=<N>
++TRIAGE_COMPLETE: repo=<owner/repo> triaged=<N> labelled=<N> commented=<N> hotspots=<N>
+
+ Emit it **only after actually doing the work** with the \`github_*\` tools (a scan
+-that legitimately found nothing to do still counts — set the counts to 0). If you
++that legitimately found nothing to do still counts — set the counts to 0).
++\`hotspots\` is the number of files you listed under **Where to look**. If you`} />
+
+	<p>
+		The agent's working directory is the checkout, which is why the skill can tell
+		it to open the files. That checkout exists only because of the policy change
+		in step 2.
+	</p>
+
+	<h2 id="version">5. Bump the version</h2>
+
+	<p>
+		Every edit to a workflow file gets a new version: <code>1-fork.1</code>
+		becomes <code>1-fork.2</code>. The server records a hash of each overlay
+		workflow's source with its version. If a deploy changes the source and keeps
+		the version, the deploy check and the boot both stop and name the file. The
+		reason is replay: a run that crashed or parked resumes on the version it
+		started on, and replaying its recorded steps against different code under the
+		same version would be wrong.
+	</p>
+
+	<p>
+		A fork may also never reuse the built-in's own version. Set it back to
+		<code>"1"</code> and the check says:
+	</p>
+
+	<CodeBlock lang="text" code={`workflows/issue-triage.ts:159:3: replaces the built-in "issue-triage" but keeps its version "1": give the replacement its own version (e.g. "1-fork.1")
+
+1 problem(s) in /overlay`} />
+
+	<h2 id="check">6. Check it locally</h2>
+
+	<p>
+		<code>lastlight-workflows check</code> ships in the agent image. It
+		typechecks <code>workflows/</code> against the exact release, then runs every
+		check the server runs at boot. From the overlay root:
+	</p>
+
+	<CodeBlock lang="bash" code={`docker run --rm --entrypoint lastlight-workflows \\
+  -v "$PWD:/overlay:ro" ghcr.io/nearform/lastlight-agent:v0.50.0 check /overlay --no-secrets`} />
+
+	<p>
+		<code>--no-secrets</code> skips the secrets your config requires, since they
+		are not on your machine; everything else is checked. On an Apple silicon
+		machine add <code>--platform linux/amd64</code>.
+	</p>
+
+	<p>
+		The first draft of <code>signals</code> used a plain arrow function. The check
+		caught it:
+	</p>
+
+	<CodeBlock lang="text" code={`workflows/issue-triage.ts:118:51: error TS2739: Type 'IssueSignals' is missing the following properties from type 'Promise<unknown>': then, catch, [Symbol.toStringTag], finally
+workflows/issue-triage.ts:124:64: error TS18046: 'signals' is of type 'unknown'.
+workflows/issue-triage.ts:135:26: error TS18046: 'signals' is of type 'unknown'.
+…
+
+9 problem(s) in /overlay`} />
+
+	<p>
+		<code>ctx.step</code> takes a function that returns a promise. The sync arrow
+		returned a plain <code>IssueSignals</code> (TS2739), and every later use of
+		<code>signals</code> was then <code>unknown</code>. Make it
+		<code>async</code>:
+	</p>
+
+	<CodeBlock lang="ts" code={`// fails the check: the arrow returns IssueSignals, not a Promise
+const signals = await ctx.step("signals", () => readSignals(str(vars.issueTitle), str(vars.issueBody)));
+
+// passes
+const signals = await ctx.step("signals", async () => readSignals(str(vars.issueTitle), str(vars.issueBody)));`} />
+
+	<p>Then the check passes:</p>
+
+	<CodeBlock lang="text" code={`1 overlay workflow(s) OK: workflows/issue-triage.ts
+Version rule not checked (no running server's records given); boot still enforces it.`} />
+
+	<p>
+		The version rule is checked for real at deploy, against the running server's
+		records (step 8). To see the graph the dashboard will draw, run
+		<code>lastlight workflow graph</code> in the overlay beside a checkout of
+		Last Light. Without a checkout, steps inside Last Light's own helpers draw as
+		one node; this workflow has none.
+	</p>
+
+	<CodeBlock lang="bash" code={`$ lastlight workflow graph . --home ~/src/lastlight
+✓ workflow-graphs/issue-triage@1-fork.2.json`} />
+
+	<p>
+		The graph is <code>signals → hotspots → triage</code>, then the two
+		<code>if</code> checks on the triage result. The output directory,
+		<code>workflow-graphs/</code>, is gitignored.
+	</p>
+
+	<h2 id="pr">7. Commit and open a pull request</h2>
+
+	<p>
+		Commit the workflow, the script and the skill on a branch and open a pull
+		request in the overlay repository. The overlay's
+		<code>.github/workflows/validate.yml</code> runs the same check on it, in the
+		image of the release that <code>deploy.version</code> pins.
+	</p>
+
+	<p>
+		<code>lastlight server setup</code> writes that file when it creates an
+		overlay. An overlay created before v0.50.0 does not have it: add it by hand.
+		This is the file the scaffold writes:
+	</p>
+
+	<CodeBlock lang="yaml" code={`# .github/workflows/validate.yml
+# Validate this overlay's TypeScript workflows against the Last Light release it
+# pins (config.yaml deploy.version): the same in-image check \`lastlight server
+# update\` runs before restarting. Written by the overlay scaffold.
+name: Validate overlay
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the overlay against its release
+        run: |
+          # Every overlay: workflows/*.ts plus config.yaml and the workflow catalog,
+          # as the server checks them at boot. --no-secrets: CI has no secrets/,
+          # so a secret the config requires (JIRA_* with jira.enabled) is not demanded.
+          # deploy.version pins the release; unset, main or latest means :latest.
+          version=$(yq '.deploy.version // "latest"' config.yaml)
+          case "$version" in ""|null|main|latest) version=latest ;; esac
+          docker run --rm --entrypoint lastlight-workflows \\
+            -v "$PWD:/overlay:ro" \\
+            "ghcr.io/nearform/lastlight-agent:\${version}" check /overlay --no-secrets`} />
+
+	<h2 id="deploy">8. Deploy</h2>
+
+	<p>
+		Overlay workflows need v0.50.0 or later. If the overlay pins an older release,
+		bump it in the same pull request:
+	</p>
+
+	<CodeBlock lang="yaml" code={`# config.yaml
+deploy:
+  version: v0.50.0`} />
+
+	<p>
+		Merge, then run <code>lastlight server update</code> on the host. If your
+		overlay repository has an Action that runs it on every push to
+		<code>main</code>, merging is enough. <code>server update</code>:
+	</p>
+
+	<ol>
+		<li>fetches the overlay's new commit into a temporary directory, without touching the live <code>instance/</code>;</li>
+		<li>pulls the release's images and runs the check in the new agent image, with the live secrets and the running server's record of each workflow's source, so an edit without a version bump is caught here;</li>
+		<li>extracts the workflow graphs;</li>
+		<li>only if the check passed, moves <code>instance/</code> to the new commit, copies the graphs into <code>instance/workflow-graphs/</code> and restarts the server.</li>
+	</ol>
+
+	<p>
+		If the check fails, nothing changes: the server keeps running the old overlay
+		on the old image. At boot the server registers
+		<code>issue-triage@1-fork.2</code> in place of the built-in. A run that was
+		still in flight on the version it replaced cannot resume. Boot fails it and
+		tells its issue so, with a link to the run; start it again to run the fork.
+		issue-triage never parks, so only a run caught mid-turn by the restart is
+		affected. See
+		<a href="/docs/workflows/authoring#deploying">What happens to runs in flight</a>.
+	</p>
+
+	<h2 id="run">9. What you see</h2>
+
+	<p>
+		Open a new issue on <code>acme/widgets</code> (a question goes to the
+		<a href="/docs/workflows/answer">answer</a> workflow instead, as before), or
+		triage an existing one with <code>lastlight acme/widgets#12</code>. In the
+		dashboard:
+	</p>
+
+	<ul>
+		<li>The run's graph pane is headed <code>issue-triage@1-fork.2</code> and draws <code>signals → hotspots → triage</code>, marking each step as it finishes.</li>
+		<li><code>signals</code> finishes at once; it is TypeScript in the server.</li>
+		<li><code>hotspots</code> is a row of its own. Its output is the script's stdout: up to eight lines of <code>&lt;path&gt; (&lt;n&gt; hits: &lt;terms&gt;)</code>, or nothing when no term matched.</li>
+		<li><code>triage</code> is the agent turn, with its transcript as before. Its context block now lists <code>issueSignals</code> and <code>likelyCode</code>.</li>
+		<li>The run's summary reads like <code>Triaged (fork): 1 triaged, 1 labelled, 1 commented; guessed bug, 2 files pointed at</code>.</li>
+	</ul>
+
+	<p>
+		On the issue, the bot labels it as before. When it posts a triage summary,
+		the summary ends with a <strong>Where to look</strong> section: one bullet per
+		file the agent opened and confirmed, each with a few words on why. When none
+		of the files held up it says "No obvious starting point in the code."
+	</p>
+
+	<h2 id="upstream">10. Stay current, or go back</h2>
+
+	<p>
+		From now on the fork is yours: fixes to the built-in issue-triage do not reach
+		it. After you upgrade the CLI to a new release, ask what changed upstream since
+		you forked:
+	</p>
+
+	<CodeBlock lang="bash" code={`$ lastlight fork issue-triage --upstream-diff
+issue-triage: up to date (forked from issue-triage@1, the current built-in).`} />
+
+	<p>
+		When the built-in has moved on, the same command prints a unified diff between
+		the built-in at the version you forked and the built-in now. Apply what you
+		want by hand, then bump your version.
+	</p>
+
+	<p>
+		To go back to the built-in, delete the fork and deploy. Delete the forked
+		skill and the script too: an overlay skill replaces the built-in skill by name
+		even with no fork, and this one tells the agent about context the built-in
+		workflow does not provide.
+	</p>
+
+	<CodeBlock lang="bash" code={`git rm workflows/issue-triage.ts
+git rm -r workflows/scripts/issue-triage skills/issue-triage
+git commit -m "Go back to the built-in issue-triage"`} />
+
+	<p>
+		On the next boot the built-in <code>issue-triage@1</code> is registered again.
+		A run still in flight on <code>1-fork.2</code> is retired the same way as in
+		step 8.
+	</p>
+
+	<div class="docs-next">
+		<a href="/docs/workflows/authoring" class="prev">
+			<span class="label">&larr; Prev</span>
+			<span class="title">Fork or add a workflow</span>
+		</a>
+		<a href="/docs/workflows/build" class="next">
+			<span class="label">Next &rarr;</span>
+			<span class="title">Build workflow</span>
+		</a>
+	</div>
+</DocsLayout>

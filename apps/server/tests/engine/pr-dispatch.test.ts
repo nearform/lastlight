@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTestDb } from "../helpers/state-db.js";
 import type { StateDb } from "#src/state/db.js";
 import { applyDerivedState, prTriggerId, type PrState } from "#src/engine/pr-state.js";
-import { preparePrDispatch, type PrDispatchRequest } from "#src/engine/pr-dispatch.js";
+import { enqueueQueuedWaiter, pendingOnPr, preparePrDispatch, type PrDispatchRequest } from "#src/engine/pr-dispatch.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
 
 const WORKFLOW = "dependabot-pr-merge";
@@ -205,5 +205,69 @@ describe("preparePrDispatch: the projection is what the next dispatch reads back
     await applyDerivedState(after, { db: d.db, github: null, botLogin: "last-light[bot]" });
     expect(after.runInFlight).toBeNull();
     expect(after.assessedHeadShaByWorkflow[WORKFLOW]).toBe("aaaa111");
+  });
+});
+
+describe("enqueueQueuedWaiter: the same-kind dedupe is atomic per PR (#435 Phase 6 review fixes)", () => {
+  const PR = "acme/widget#7";
+
+  async function enqueueRow(d: StateDb, id: string, workflowName: string, headSha: string) {
+    await d.runs.createRun({
+      id,
+      workflowName,
+      triggerId: PR,
+      currentPhase: "queued",
+      status: "queued",
+      startedAt: new Date().toISOString(),
+      engine: "durable",
+      context: { headSha, queuedBehind: { workflow: "pr-review", runId: "run-holder" } },
+    });
+  }
+
+  it("two concurrent same-kind waiters at one head: the second is a duplicate, never a second row", async () => {
+    db = await makeTestDb();
+    const d = db;
+    // A's enqueue is held open until B has either reached its own lookup (no
+    // serializer) or is waiting behind A on the PR (serializer).
+    let releaseA!: () => void;
+    const aHeld = new Promise<void>((r) => (releaseA = r));
+    let aEntered!: () => void;
+    const aIn = new Promise<void>((r) => (aEntered = r));
+    let bLookedUp!: () => void;
+    const bLookup = new Promise<void>((r) => (bLookedUp = r));
+    const listQueued = d.runs.listQueued.bind(d.runs);
+    let lookups = 0;
+    d.runs.listQueued = (async () => {
+      if (++lookups === 2) bLookedUp();
+      return listQueued();
+    }) as typeof d.runs.listQueued;
+
+    const a = enqueueQueuedWaiter({ db: d, workflowName: "pr-fix", triggerId: PR, headSha: "aaaa111" }, async () => {
+      aEntered();
+      await aHeld;
+      await enqueueRow(d, "run-a", "pr-fix", "aaaa111");
+    });
+    await aIn;
+    const b = enqueueQueuedWaiter({ db: d, workflowName: "dependabot-ci-fix", triggerId: PR, headSha: "aaaa111" }, async () => {
+      await enqueueRow(d, "run-b", "dependabot-ci-fix", "aaaa111");
+    });
+    if (pendingOnPr(PR) < 2) await bLookup;
+    releaseA();
+
+    expect(await a).toEqual({ enqueued: true });
+    expect(await b).toMatchObject({ enqueued: false, duplicateOf: { id: "run-a" } });
+    expect((await d.runs.listQueued()).map((r) => r.id)).toEqual(["run-a"]);
+    expect(pendingOnPr(PR)).toBe(0);
+  });
+
+  it("a waiter at a newer head replaces the stale one", async () => {
+    db = await makeTestDb();
+    await enqueueRow(db, "run-old", "pr-fix", "aaaa111");
+    const r = await enqueueQueuedWaiter({ db, workflowName: "pr-fix", triggerId: PR, headSha: "bbbb222" }, async () => {
+      await enqueueRow(db!, "run-new", "pr-fix", "bbbb222");
+    });
+    expect(r).toEqual({ enqueued: true });
+    expect((await db.runs.getRun("run-old"))!.status).toBe("cancelled");
+    expect((await db.runs.listQueued()).map((x) => x.id)).toEqual(["run-new"]);
   });
 });

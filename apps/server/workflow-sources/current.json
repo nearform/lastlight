@@ -1,0 +1,19 @@
+{
+  "answer": "1",
+  "build": "1",
+  "demo": "1",
+  "dependabot-ci-fix": "1",
+  "dependabot-pr-merge": "1",
+  "explore": "1",
+  "issue-comment": "1",
+  "issue-triage": "1",
+  "pr-comment": "1",
+  "pr-fix": "1",
+  "pr-review": "1",
+  "qa-test": "1",
+  "repo-health": "1",
+  "security-feedback": "1",
+  "security-review": "1",
+  "ticket-comment": "1",
+  "verify": "1"
+}

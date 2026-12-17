@@ -1,7 +1,8 @@
 import "@xyflow/react/dist/style.css";
 import { useCallback, useRef, useState } from "react";
 import { WorkflowGraph } from "openworkflow-graph/react";
-import type { RunOverlay } from "openworkflow-graph/live";
+import type { RunInstance, RunOverlay } from "openworkflow-graph/live";
+import { GRAPH_SUMMARY } from "../lib/run-graph";
 import type {
   GraphNode,
   WorkflowGraph as WorkflowGraphDoc,
@@ -14,6 +15,13 @@ interface Props {
   /** The rendered id of the selected node. */
   selectedId?: string;
   onNodeClick?: (node: GraphNode, id: string) => void;
+  /**
+   * A click on one run of a step that ran several times (a fan-out lane, a
+   * loop iteration): the step draws a box per run, named by its step name.
+   */
+  onRunClick?: (node: GraphNode, id: string, run: RunInstance) => void;
+  /** The step name of the selected run, outlined among its step's boxes. */
+  selectedRun?: string;
   /** Extra controls rendered at the left of the toolbar. */
   toolbar?: React.ReactNode;
   /**
@@ -51,14 +59,15 @@ function rememberedView(): View | null {
  * component memoises its node handlers, and a fresh arrow per render would
  * re-wire them on every poll of a live run.
  */
-/** A port's status messages (`phaseNote`) are bookkeeping, not flow. */
-const SUMMARY = { hide: ["notify"] } as const;
+const SUMMARY = GRAPH_SUMMARY;
 
 export function DurableGraphView({
   graph,
   overlay,
   selectedId,
   onNodeClick,
+  onRunClick,
+  selectedRun,
   toolbar,
   list,
 }: Props) {
@@ -83,6 +92,13 @@ export function DurableGraphView({
   clickRef.current = onNodeClick;
   const handleClick = useCallback(
     (node: GraphNode, id: string) => clickRef.current?.(node, id),
+    [],
+  );
+  const runRef = useRef(onRunClick);
+  runRef.current = onRunClick;
+  const handleRunClick = useCallback(
+    (node: GraphNode, id: string, run: RunInstance) =>
+      runRef.current?.(node, id, run),
     [],
   );
   const onLayoutError = useCallback(
@@ -130,7 +146,9 @@ export function DurableGraphView({
             summary={view === "summary" ? SUMMARY : false}
             {...(overlay ? { overlay } : {})}
             {...(selectedId ? { selectedId } : {})}
+            {...(selectedRun ? { selectedRun } : {})}
             onNodeClick={handleClick}
+            onRunClick={handleRunClick}
             onLayoutError={onLayoutError}
           />
         </div>

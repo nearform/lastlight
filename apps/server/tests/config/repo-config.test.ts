@@ -256,6 +256,18 @@ describe("resolveRepoConfig — allow-list", () => {
     expect(result.warnings.find((w) => w.path === "disabled.prompts")?.code).toBe("key-not-allowed");
   });
 
+  it("never takes workflows.<name> option blocks from a repo, even when an operator allow-lists the key", () => {
+    for (const allowKeys of [undefined, ["workflows"]]) {
+      const result = resolveRepoConfig(
+        base(),
+        policy(allowKeys ? { allowKeys } : {}),
+        layerWith({ workflows: { "pr-review": { trigger: "eager" } } }),
+      );
+      expect(result.merged).not.toHaveProperty("workflows");
+      expect(result.warnings.find((w) => w.path === "workflows")?.code).toBe("key-not-allowed");
+    }
+  });
+
   it("honours an operator narrowing the allow-list to a single leaf", () => {
     const result = resolveRepoConfig(
       base(),
@@ -320,10 +332,10 @@ describe("resolveRepoConfig — model bounds", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Approval — add-only
+// Approval gates — a repo may set them either way
 // ---------------------------------------------------------------------------
 
-describe("resolveRepoConfig — approval is add-only", () => {
+describe("resolveRepoConfig — approval gates go both ways", () => {
   it("honours an upgrade (repo raises a gate the operator left off)", () => {
     const result = resolveRepoConfig(base(), policy(), layerWith({ approval: { post_architect: true } }));
     expect(result.merged.approval.post_architect).toBe(true);
@@ -331,26 +343,89 @@ describe("resolveRepoConfig — approval is add-only", () => {
     expect(result.warnings).toEqual([]);
   });
 
-  it("rejects a downgrade of an operator-set gate and keeps the operator value", () => {
+  it("repo approval false clears an operator-set gate", () => {
     const result = resolveRepoConfig(
       base({ approval: { post_architect: true } }, { approval: { post_architect: "overlay" } }),
       policy(),
       layerWith({ approval: { post_architect: false } }),
     );
-    expect(result.merged.approval.post_architect).toBe(true);
-    expect(result.sources.approval.post_architect).toBe("overlay");
-    expect(result.warnings.find((w) => w.path === "approval.post_architect")?.code).toBe("approval-downgrade");
+    expect(result.merged.approval.post_architect).toBe(false);
+    expect(result.sources.approval.post_architect).toBe("repo");
+    expect(result.warnings).toEqual([]);
   });
 
-  it("drops a `false` gate the operator never set (a no-op, still reported)", () => {
+  it("keeps a `false` gate the operator never set", () => {
     const result = resolveRepoConfig(base(), policy(), layerWith({ approval: { post_architect: false } }));
-    expect(result.merged.approval.post_architect).toBeUndefined();
-    expect(result.warnings.find((w) => w.path === "approval.post_architect")).toBeDefined();
+    expect(result.merged.approval.post_architect).toBe(false);
+    expect(result.warnings).toEqual([]);
   });
 
   it("drops a non-boolean gate value", () => {
     const result = resolveRepoConfig(base(), policy(), layerWith({ approval: { post_architect: "yes" } }));
     expect(result.warnings.find((w) => w.path === "approval.post_architect")?.code).toBe("invalid-value");
+  });
+
+  it("an operator can pin a gate by allow-listing only the leaves a repo may set", () => {
+    const result = resolveRepoConfig(
+      base({ approval: { post_architect: true } }),
+      policy({ allowKeys: ["approval.post_reviewer"] }),
+      layerWith({ approval: { post_architect: false, post_reviewer: true } }),
+    );
+    expect(result.merged.approval).toEqual({ post_architect: true, post_reviewer: true });
+    expect(result.warnings.find((w) => w.path === "approval.post_architect")?.code).toBe("key-not-allowed");
+  });
+});
+
+describe("resolveRepoConfig — autonomy.gates (the one repo-settable autonomy key)", () => {
+  const autonomyPolicy = () => policy({ allowKeys: [...POLICY.allowKeys, "autonomy.gates"] });
+
+  it("is in the shipped allow-list", () => {
+    expect(DEFAULT_REPO_CONFIG_ALLOW_KEYS).toContain("autonomy.gates");
+  });
+
+  it("carries the repo's autonomy gates, true and false, with repo provenance", () => {
+    const result = resolveRepoConfig(
+      base(),
+      autonomyPolicy(),
+      layerWith({ autonomy: { gates: { post_architect: false, post_reviewer: true } } }),
+    );
+    expect(result.merged.autonomy.gates).toEqual({ post_architect: false, post_reviewer: true });
+    expect(result.sources.autonomy).toEqual({ "gates.post_architect": "repo", "gates.post_reviewer": "repo" });
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("is empty when the repo sets none", () => {
+    expect(resolveRepoConfig(base(), autonomyPolicy(), layerWith({})).merged.autonomy.gates).toEqual({});
+  });
+
+  it("still rejects every other autonomy key from a repo", () => {
+    const result = resolveRepoConfig(
+      base(),
+      autonomyPolicy(),
+      layerWith({
+        autonomy: {
+          repos: ["acme/widget"],
+          stages: { build: { enter: "go" } },
+          budget: { dailyUsd: 1000 },
+          gates: { post_reviewer: false },
+        },
+      }),
+    );
+    expect(result.merged.autonomy.gates).toEqual({ post_reviewer: false });
+    const refused = result.warnings.filter((w) => w.code === "key-not-allowed").map((w) => w.path);
+    expect(refused).toEqual(["autonomy.repos", "autonomy.stages", "autonomy.budget"]);
+  });
+
+  it("is refused outright when the operator drops it from allowKeys", () => {
+    const result = resolveRepoConfig(base(), policy(), layerWith({ autonomy: { gates: { post_architect: false } } }));
+    expect(result.merged.autonomy.gates).toEqual({});
+    expect(result.warnings.find((w) => w.path === "autonomy")?.code).toBe("key-not-allowed");
+  });
+
+  it("drops a non-boolean autonomy gate", () => {
+    const result = resolveRepoConfig(base(), autonomyPolicy(), layerWith({ autonomy: { gates: { post_architect: "no" } } }));
+    expect(result.merged.autonomy.gates).toEqual({});
+    expect(result.warnings.find((w) => w.path === "autonomy.gates.post_architect")?.code).toBe("invalid-value");
   });
 });
 
@@ -932,6 +1007,15 @@ describe("sanitizeRepoFiles", () => {
   it("rejects a workflow YAML but accepts a prompt beside it", () => {
     const { accepted, warnings } = sanitizeRepoFiles(
       [file("workflows/foo.yaml"), file("workflows/bar.yml"), file("workflows/prompts/foo.md")],
+      policy(),
+    );
+    expect(accepted.map((f) => f.path)).toEqual(["workflows/prompts/foo.md"]);
+    expect(codes(warnings)).toEqual(["workflow-not-allowed", "workflow-not-allowed"]);
+  });
+
+  it("rejects a TypeScript or JavaScript workflow module too: only the operator overlay supplies workflow code", () => {
+    const { accepted, warnings } = sanitizeRepoFiles(
+      [file("workflows/build.ts"), file("workflows/x.mjs"), file("workflows/prompts/foo.md")],
       policy(),
     );
     expect(accepted.map((f) => f.path)).toEqual(["workflows/prompts/foo.md"]);

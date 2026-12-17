@@ -1,18 +1,8 @@
 import { readFileSync, existsSync, readdirSync, statSync } from "fs";
 import { join, resolve, basename } from "path";
 import { parse as parseYaml } from "yaml";
-import {
-  AgentWorkflowSchema,
-  CronWorkflowSchema,
-  phaseSkillNames,
-  intentToken,
-  RESERVED_CONTROL_INTENTS,
-  type AgentWorkflowDefinition,
-  type CronWorkflowDefinition,
-  type LoggerPort,
-  noopLogger,
-} from "lastlight-workflow-engine";
-import type { DisabledConfig, RouteConfig } from "./config-types.js";
+import type { DisabledConfig } from "./config-types.js";
+import { CronSchema, type CronDefinition } from "./cron-schema.js";
 
 /**
  * One root that can contribute assets. The ordered stack is resolved
@@ -23,13 +13,16 @@ import type { DisabledConfig, RouteConfig } from "./config-types.js";
  * stack — it's handed to `createAssetResolver()` for the duration of a single
  * run — because up to `concurrency.maxWorkflows` runs (plus a cron fan-out
  * across every managed repo) are in flight at once and a global would race.
- * It is also asset-only: `populateCache()` refuses to read workflow/cron YAML
- * from it (a repo may not define workflows).
+ * It is also asset-only: `populateCache()` never reads its crons or looks at
+ * its `workflows/*.yaml` (a repo may not define workflows or crons).
  */
 export interface AssetLayer {
-  name: "built-in" | "overlay" | "legacy" | "repo";
+  name: "built-in" | "overlay" | "repo";
   root: string;
+  /** `<root>/workflows/` — prompt templates (`prompts/`) and shell scripts (`scripts/`). */
   workflowRoot: string;
+  /** `<root>/crons/` — one `<name>.yaml` per cron (#435 decision 13). */
+  cronRoot: string;
   skillRoot: string;
   claudeSkillRoot?: string;
   agentContextRoot: string;
@@ -41,10 +34,17 @@ export interface WorkflowAssetConfig {
   disabled?: Partial<DisabledConfig>;
 }
 
+/** Where a cron's file came from. */
 export interface WorkflowOrigin {
   layer: string;
   filePath: string;
 }
+
+/**
+ * The docs page for overlay TypeScript workflows (#435 Phase 6). Named by the
+ * boot error an overlay's workflow YAML gets.
+ */
+export const OVERLAY_WORKFLOWS_DOCS = "https://lastlight.dev/docs/workflows/authoring";
 
 const DEFAULT_ROOT = resolve(".");
 let layers: AssetLayer[] = [makeLayer("built-in", DEFAULT_ROOT)];
@@ -57,17 +57,16 @@ let disabled: DisabledConfig = emptyDisabled();
  */
 let defaultResolver: AssetResolver = createAssetResolver(layers, disabled);
 
-const agentCache = new Map<string, AgentWorkflowDefinition>();
-const cronCache = new Map<string, CronWorkflowDefinition>();
-const agentOrigins = new Map<string, WorkflowOrigin>();
+const cronCache = new Map<string, CronDefinition>();
 const cronOrigins = new Map<string, WorkflowOrigin>();
 let cachePopulated = false;
 
 /**
  * Bumped every time the asset layers change (reconfigure / cache clear). Lets
- * downstream consumers that derive state from the workflow set — notably the
- * classifier's composed prompt + intent vocabulary — cheaply detect staleness
- * without a cross-layer import or a callback registry. Read via `getAssetVersion()`.
+ * downstream consumers that derive state from the asset set — notably the
+ * workflow catalog's `catalogVersion()`, which the classifier's composed prompt
+ * keys on — cheaply detect staleness without a cross-layer import or a
+ * callback registry. Read via `getAssetVersion()`.
  */
 let assetVersion = 0;
 
@@ -99,7 +98,7 @@ function existingDir(path: string): boolean {
  * overlay's on-disk layout exactly (`workflows/prompts/x.md`, `skills/<n>/SKILL.md`,
  * `agent-context/*.md`), so there is one shape to learn and `lastlight fork`
  * output drops straight into a repo. Only `claudeSkillRoot` differs — the
- * `.claude/skills` fallback is a built-in/legacy convenience, not an overlay or
+ * `.claude/skills` fallback is a built-in convenience, not an overlay or
  * repo surface.
  */
 export function makeLayer(name: AssetLayer["name"], rootOrWorkflowDir: string): AssetLayer {
@@ -109,8 +108,9 @@ export function makeLayer(name: AssetLayer["name"], rootOrWorkflowDir: string): 
     name,
     root,
     workflowRoot,
+    cronRoot: join(root, "crons"),
     skillRoot: join(root, "skills"),
-    claudeSkillRoot: name === "built-in" || name === "legacy" ? join(root, ".claude/skills") : undefined,
+    claudeSkillRoot: name === "built-in" ? join(root, ".claude/skills") : undefined,
     agentContextRoot: join(root, "agent-context"),
   };
 }
@@ -152,26 +152,8 @@ export function getDisabledAssets(): DisabledConfig {
   };
 }
 
-/** Legacy wrapper used by older tests to point directly at a workflow directory. */
-export function setWorkflowDir(dir: string): void {
-  const workflowRoot = resolve(dir);
-  layers = [{
-    name: "legacy",
-    root: resolve("."),
-    workflowRoot,
-    skillRoot: resolve("skills"),
-    claudeSkillRoot: resolve(".claude/skills"),
-    agentContextRoot: resolve("agent-context"),
-  }];
-  disabled = emptyDisabled();
-  defaultResolver = createAssetResolver(layers, disabled);
-  clearWorkflowCache();
-}
-
 export function clearWorkflowCache(): void {
-  agentCache.clear();
   cronCache.clear();
-  agentOrigins.clear();
   cronOrigins.clear();
   cachePopulated = false;
   assetVersion++;
@@ -182,8 +164,7 @@ export function getAssetVersion(): number {
   return assetVersion;
 }
 
-function loadYamlFile(filePath: string): unknown {
-  if (!existsSync(filePath)) throw new Error(`Workflow file not found: ${filePath}`);
+function readYaml(filePath: string): unknown {
   const raw = readFileSync(filePath, "utf-8");
   try {
     return parseYaml(raw);
@@ -193,11 +174,49 @@ function loadYamlFile(filePath: string): unknown {
   }
 }
 
-function workflowFiles(dir: string): string[] {
+function yamlFiles(dir: string): string[] {
   if (!existingDir(dir)) return [];
   return readdirSync(dir)
     .filter((f) => f.endsWith(".yaml") || f.endsWith(".yml"))
     .sort();
+}
+
+/**
+ * A YAML file at the top of a layer's `workflows/` is refused, never read
+ * (#435 Phase 3). Workflows are TypeScript (an overlay's `workflows/*.ts`
+ * since Phase 6, loaded by core); a leftover file would otherwise be ignored
+ * silently, and its owner would never learn their workflow stopped existing. A cron left there gets a pointer to
+ * where it moves (slice 4b). Only the top level: `workflows/prompts/` and
+ * `workflows/scripts/` are assets and stay. The built-in layer ships no
+ * workflow YAML, so only its crons are checked; a repo layer is never passed
+ * here (its `workflows/*.yaml` are skipped, as they always were).
+ */
+function refuseWorkflowYaml(layer: AssetLayer): void {
+  for (const file of yamlFiles(layer.workflowRoot)) {
+    const filePath = join(layer.workflowRoot, file);
+    let raw: unknown;
+    try {
+      raw = parseYaml(readFileSync(filePath, "utf-8"));
+    } catch {
+      raw = undefined; // unparseable: still workflow YAML, still refused below
+    }
+    if ((raw as Record<string, unknown> | undefined)?.kind === "cron") {
+      // Crons moved out of `workflows/` (#435 Phase 3, slice 4b). Refused rather
+      // than read: a cron left behind would otherwise just stop ticking, silently.
+      const name = (raw as Record<string, unknown>).name;
+      throw new Error(
+        `${filePath} is a cron, and crons no longer live in workflows/ — move it to ` +
+          `${join(layer.cronRoot, `${typeof name === "string" && name ? name : basename(file, ".yaml")}.yaml`)} ` +
+          "(its `kind: cron` line may stay or go)",
+      );
+    }
+    if (layer.name === "built-in") continue;
+    throw new Error(
+      `${filePath}: workflow YAML is no longer read. Workflows are TypeScript now: an overlay adds or replaces ` +
+        `one with workflows/<name>.ts (start from a built-in with \`lastlight fork <workflow>\`; see ` +
+        `${OVERLAY_WORKFLOWS_DOCS}). Remove the file.`,
+    );
+  }
 }
 
 function populateCache(): void {
@@ -211,101 +230,43 @@ function populateCache(): void {
     // to `createAssetResolver`, never into this global stack, but the guard
     // makes the invariant structural instead of merely conventional.
     if (layer.name === "repo") continue;
-    const namesInLayer = new Set<string>();
-    const cronNamesInLayer = new Set<string>();
-    for (const file of workflowFiles(layer.workflowRoot)) {
-      const filePath = join(layer.workflowRoot, file);
-      const raw = loadYamlFile(filePath);
-      const kind = (raw as Record<string, unknown>)?.kind;
+    refuseWorkflowYaml(layer);
 
-      if (kind === "cron") {
-        const result = CronWorkflowSchema.safeParse(raw);
-        if (!result.success) {
-          throw new Error(`Invalid cron workflow in ${filePath}: ${JSON.stringify(result.error.format())}`);
-        }
-        if (cronNamesInLayer.has(result.data.name)) {
-          throw new Error(`Duplicate cron workflow name "${result.data.name}" in ${layer.name} layer`);
-        }
-        cronNamesInLayer.add(result.data.name);
-        // A `handler:` cron has no target workflow, so `disabled.workflows`
-        // cannot reach it — `disabled.crons` / `crons.disable` is its only
-        // off switch. Guarded rather than coerced: `includes(undefined)` is
-        // false today, but only by accident of the array's contents.
-        const targetDisabled =
-          result.data.workflow !== undefined && disabled.workflows.includes(result.data.workflow);
-        if (!disabled.crons.includes(result.data.name) && !targetDisabled) {
-          cronCache.set(result.data.name, result.data);
-          cronOrigins.set(result.data.name, { layer: layer.name, filePath });
-        }
+    const cronNamesInLayer = new Set<string>();
+    for (const file of yamlFiles(layer.cronRoot)) {
+      const filePath = join(layer.cronRoot, file);
+      const result = CronSchema.safeParse(readYaml(filePath));
+      if (!result.success) {
+        throw new Error(`Invalid cron in ${filePath}: ${JSON.stringify(result.error.format())}`);
+      }
+      if (cronNamesInLayer.has(result.data.name)) {
+        throw new Error(`Duplicate cron name "${result.data.name}" in ${layer.name} layer`);
+      }
+      cronNamesInLayer.add(result.data.name);
+      // A `handler:` cron has no target workflow, so `disabled.workflows`
+      // cannot reach it — `disabled.crons` / `crons.disable` is its only off
+      // switch.
+      const targetDisabled = result.data.workflow !== undefined && disabled.workflows.includes(result.data.workflow);
+      if (!disabled.crons.includes(result.data.name) && !targetDisabled) {
+        cronCache.set(result.data.name, result.data);
+        cronOrigins.set(result.data.name, { layer: layer.name, filePath });
       } else {
-        const result = AgentWorkflowSchema.safeParse(raw);
-        if (!result.success) {
-          throw new Error(`Invalid workflow in ${filePath}: ${JSON.stringify(result.error.format())}`);
-        }
-        if (namesInLayer.has(result.data.name)) {
-          throw new Error(`Duplicate workflow name "${result.data.name}" in ${layer.name} layer`);
-        }
-        namesInLayer.add(result.data.name);
-        if (!disabled.workflows.includes(result.data.name)) {
-          agentCache.set(result.data.name, result.data);
-          agentOrigins.set(result.data.name, { layer: layer.name, filePath });
-        } else {
-          agentCache.delete(result.data.name);
-          agentOrigins.delete(result.data.name);
-        }
+        cronCache.delete(result.data.name);
+        cronOrigins.delete(result.data.name);
       }
     }
   }
 }
 
-export function getWorkflow(name: string): AgentWorkflowDefinition {
-  populateCache();
-  if (disabled.workflows.includes(name)) throw new Error(`Workflow is disabled: "${name}"`);
-  const cached = agentCache.get(name);
-  if (cached) return cached;
-  throw new Error(`Workflow not found: "${name}" (looked in ${layers.map((l) => l.workflowRoot).join(", ")})`);
-}
-
-export function getCronWorkflows(): CronWorkflowDefinition[] {
+/** Every enabled cron, across the layers (an overlay cron shadows a built-in by `name`). */
+export function getCrons(): CronDefinition[] {
   populateCache();
   return Array.from(cronCache.values());
 }
 
-export function listAgentWorkflows(): AgentWorkflowDefinition[] {
-  populateCache();
-  return Array.from(agentCache.values());
-}
-
-/**
- * The enabled workflow that claims a given classifier intent via its
- * `classification.intent`, if any. Backs the router's data-driven fallback: an
- * intent the router's bespoke switch doesn't handle routes to its owning
- * workflow. Returns undefined for control intents and unclaimed tokens.
- */
-export function getWorkflowByIntent(intent: string): AgentWorkflowDefinition | undefined {
-  populateCache();
-  for (const def of agentCache.values()) {
-    if (def.classification?.intent === intent) return def;
-  }
-  return undefined;
-}
-
-export function getWorkflowOrigin(name: string): WorkflowOrigin | undefined {
-  populateCache();
-  return agentOrigins.get(name);
-}
-
-export function getCronWorkflowOrigin(name: string): WorkflowOrigin | undefined {
+export function getCronOrigin(name: string): WorkflowOrigin | undefined {
   populateCache();
   return cronOrigins.get(name);
-}
-
-export function loadWorkflowYamlRaw(name: string): string {
-  populateCache();
-  if (disabled.workflows.includes(name)) throw new Error(`Workflow is disabled: "${name}"`);
-  const origin = agentOrigins.get(name);
-  if (!origin) throw new Error(`Workflow file not found for logical name: ${name}`);
-  return readFileSync(origin.filePath, "utf-8");
 }
 
 function assertSafeRelative(relativePath: string, kind: string): void {
@@ -372,7 +333,7 @@ export interface AssetResolver {
    * The absolute path of a shell script by logical name (`build/guardrails-gate.sh`
    * → `<layer>/workflows/scripts/build/guardrails-gate.sh`), last layer wins.
    * A `repo` layer is never consulted: a script runs in the sandbox as the
-   * workflow's own code, so it is operator-owned like the workflow YAML
+   * workflow's own code, so it is operator-owned like the workflow itself
    * (`populateCache` skips repo layers for the same reason).
    */
   resolveScriptPath(logicalName: string): string;
@@ -569,8 +530,8 @@ export function createAssetResolver(
 
 // ---------------------------------------------------------------------------
 // Module-level asset facade. Thin delegations to the default resolver — kept so
-// every existing call site (runner, classifier, chat-skills, admin routes,
-// profiles, the CLI's `fork`, the evals bootstrap) is unchanged by the
+// every existing call site (classifier, chat-skills, admin routes, profiles,
+// the CLI's `fork`, the evals bootstrap) is unchanged by the
 // introduction of per-run resolvers.
 // ---------------------------------------------------------------------------
 
@@ -610,279 +571,21 @@ export function loadAgentContext(): string {
   return defaultResolver.loadAgentContext();
 }
 
-// Route targets that are IN-PROCESS handlers, not workflow YAML files — so
-// they're allowed even though `agentCache` (which only holds workflows) can't
-// vouch for them. `build` is deliberately absent: it's a real workflow
-// (`build.yaml`), validated the normal way via the cache.
-const INTERNAL_ROUTE_TARGETS: Record<string, ReadonlySet<string>> = {
-  "github.approval_response": new Set(["approval-response"]),
-  "github.explore_reply": new Set(["explore-reply"]),
-  "slack.approve": new Set(["approval-response"]),
-  "slack.reject": new Set(["approval-response"]),
-  "slack.reset": new Set(["chat-reset"]),
-  "slack.status": new Set(["status-report"]),
-  "slack.chat": new Set(["chat"]),
-  "slack.explore_reply": new Set(["explore-reply"]),
-  "jira.approve": new Set(["approval-response"]),
-  "jira.reject": new Set(["approval-response"]),
-  "jira.chat": new Set(["chat"]),
-  "jira.explore_reply": new Set(["explore-reply"]),
-};
-
 /**
- * Route keys whose target MUST be a PR-scoped workflow (`pr_scoped: true`).
+ * Boot-time checks over the ASSET stack: the `disabled.*` entries, the cron
+ * files (parsed, so a bad one fails here) and the refusal of workflow YAML in
+ * an overlay's `workflows/` (`refuseWorkflowYaml`).
  *
- * A list of ROUTE KEYS, not of workflow names — that distinction is the whole
- * point. The router's branches are code and cannot be reconfigured; the
- * workflow each one dispatches can be. Remapping one of these to a workflow
- * that does not declare `pr_scoped` drops the PR run lock, the per-head-SHA
- * dedup and escalation for it, and every one of those is a REFUSAL, so nothing
- * looks wrong until two agents push the same branch (issue #256).
- *
- * `pr_comment` is deliberately absent: it routes to a conversational workflow
- * that is not, and should not be, PR-scoped.
+ * Classification, workflow policy, `on:` triggers, each cron's target
+ * workflow, and each workflow's prompts and skills (resolvable, not disabled)
+ * are checked by core's `validateWorkflowCatalog` against the registered
+ * durable definitions (#435 Phase 3).
  */
-const PR_SCOPED_ROUTE_KEYS: ReadonlySet<string> = new Set([
-  "github.pr_opened",
-  "github.pr_synchronize",
-  "github.pr_reopened",
-  "github.pr_checks_settled",
-  "github.pr_labeled",
-  "github.pr_review_requested",
-  "github.pr_fix",
-  "github.pr_review",
-  "slack.review",
-  "jira.review",
-]);
-
-/**
- * Warn — never throw — when a configured route that dispatches against a pull
- * request targets a workflow that does not declare `pr_scoped: true`.
- *
- * A warning because the operator may have a reason: a route pointed at a
- * genuinely non-PR workflow is a choice, and failing boot over it would be
- * worse than the silence it replaces. What matters is that the choice is
- * VISIBLE, which it was not.
- */
-function warnUnscopedPrRoutes(routes: RouteConfig | undefined, log: LoggerPort): void {
-  if (!routes) return;
-  for (const [surface, values] of Object.entries(routes) as Array<[keyof RouteConfig, Record<string, string>]>) {
-    for (const [routeName, target] of Object.entries(values)) {
-      const routeKey = `${surface}.${routeName}`;
-      if (!PR_SCOPED_ROUTE_KEYS.has(routeKey)) continue;
-      const def = agentCache.get(target);
-      if (!def || def.pr_scoped === true) continue;
-      log.warn(
-        "PR-scoped route targets a workflow that does not declare pr_scoped: true — " +
-        "the PR run lock, per-head-SHA dedup and escalation will not apply; " +
-        "add `pr_scoped: true` to its workflow YAML if that is not intended",
-        { routeKey, target },
-      );
-    }
-  }
-}
-
-/**
- * The five runtime-policy keys of issue #368. A workflow declaring NONE of them
- * gets the whole default policy — read token, cold per-run workspace, no
- * head-ref pinning — which is right for most workflows and wrong, silently, for
- * a fork of one of the built-ins that had those behaviours before the keys
- * existed. `warnUndeclaredRoutedPolicy` is the safety net for exactly that.
- */
-const POLICY_KEYS = [
-  "git_access",
-  "workspace",
-  "prepopulate_synth_branch",
-  "prepopulate_pr_head_ref",
-  "pr_fix_shaped",
-] as const;
-
-function declaresAnyPolicy(def: AgentWorkflowDefinition): boolean {
-  return POLICY_KEYS.some((k) => def[k] !== undefined);
-}
-
-/**
- * Warn — never throw — when a workflow reachable from a configured
- * `routes.github.*` declares none of the runtime-policy keys.
- *
- * This is the chosen alternative to a compatibility floor. The five keys
- * replaced hardcoded name tables in a HARD cutover (issue #368), so a
- * deployment that forked, say, `pr-review` before they existed keeps the name
- * and silently resolves to `git_access: read` — it stops being able to submit
- * a review, and reviews the base branch. A legacy-name union would have fixed
- * that at the cost of a permanent dual surface; a loud warning at load fixes it
- * once. The built-ins are covered instead by the equivalence test, which fails
- * CI on a missed key.
- *
- * Scoped to ROUTED workflows because that is where the exposure is: a workflow
- * nothing dispatches cannot be silently mis-provisioned, and warning on every
- * `read`-profile workflow (the correct answer for most of them) would train the
- * operator to ignore the line.
- */
-function warnUndeclaredRoutedPolicy(routes: RouteConfig | undefined, log: LoggerPort): void {
-  if (!routes) return;
-  const seen = new Set<string>();
-  for (const values of Object.values(routes) as Array<Record<string, string>>) {
-    for (const target of Object.values(values)) {
-      if (seen.has(target)) continue;
-      seen.add(target);
-      const def = agentCache.get(target);
-      if (!def || declaresAnyPolicy(def)) continue;
-      log.warn(
-        "Routed workflow declares none of the runtime-policy keys — it will get the " +
-        "defaults (git_access: read, workspace: per-run, no pre-populate). If this is a " +
-        "fork of a built-in made before those keys existed, it has SILENTLY lost its " +
-        "token profile, its warm per-PR workspace and its PR head-ref pinning; copy the " +
-        "keys across from the built-in it forked",
-        { workflow: target, keys: [...POLICY_KEYS] },
-      );
-    }
-  }
-}
-
-/**
- * `pr_fix_shaped` implies `pr_scoped`. Throws — unlike the warnings above, this
- * is not a choice an operator can coherently make: `pr_fix_shaped` routes the
- * workflow through `handlePrFix`, which reads the head branch, the fork verdict
- * and the CI evidence off the `PrState` snapshot that only the PR-scoped
- * dispatch gate resolves. Outside the gate there is no snapshot, so the
- * workflow has nothing to fix.
- */
-function validatePolicyInvariants(): void {
-  for (const [wfName, def] of agentCache) {
-    if (def.pr_fix_shaped === true && def.pr_scoped !== true) {
-      throw new Error(
-        `Workflow "${wfName}" declares pr_fix_shaped: true but not pr_scoped: true — ` +
-        "a pr-fix-shaped workflow is dispatched through handlePrFix, which reads the " +
-        "PrState snapshot only the PR-scoped dispatch gate resolves",
-      );
-    }
-    if (def.workspace === "per-target-recreate" && def.prepopulate_synth_branch !== true && def.prepopulate_pr_head_ref !== true) {
-      throw new Error(
-        `Workflow "${wfName}" declares workspace: per-target-recreate but no pre-populate ` +
-        "source (prepopulate_synth_branch or prepopulate_pr_head_ref) — recreate-from-base " +
-        "only means anything for a workflow whose workspace is pre-cloned",
-      );
-    }
-  }
-}
-
-function validateRouteTargets(routes?: RouteConfig): void {
-  if (!routes) return;
-  for (const [surface, values] of Object.entries(routes) as Array<[keyof RouteConfig, Record<string, string>]>) {
-    for (const [routeName, target] of Object.entries(values)) {
-      const routeKey = `${surface}.${routeName}`;
-      if (target.includes("/") || target.includes("..")) throw new Error(`Unsafe route target for ${routeKey}: ${target}`);
-      if (INTERNAL_ROUTE_TARGETS[routeKey]?.has(target)) continue;
-      if (agentCache.has(target)) continue;
-      if (disabled.workflows.includes(target)) {
-        throw new Error(`Route ${routeKey} targets disabled workflow: ${target}`);
-      }
-      throw new Error(`Route ${routeKey} targets missing workflow or internal handler: ${target}`);
-    }
-  }
-}
-
-export function validateAssets(routes?: RouteConfig, log: LoggerPort = noopLogger): void {
+export function validateAssets(): void {
   populateCache();
   for (const route of ["workflows", "crons"] as const) {
     for (const name of disabled[route]) {
       if (name.includes("/") || name.includes("..")) throw new Error(`Unsafe disabled ${route} entry: ${name}`);
     }
   }
-
-  // Every enabled cron must target a workflow that still exists (and isn't
-  // disabled) — otherwise the cron boots fine and only fails on first tick.
-  //
-  // A `handler:` cron is deliberately NOT checked here, and cannot be: the
-  // host-side handler registry is built at runtime from collaborators that may
-  // legitimately be absent (the digest needs a Slack connector), so failing boot
-  // on a missing handler would stop a Slack-less deployment from starting at
-  // all. `jobs.ts` warns and drops such a cron at registration instead — the
-  // one layer that can tell "typo" from "not available here".
-  for (const [cronName, def] of cronCache) {
-    if (!def.workflow) continue;
-    if (!agentCache.has(def.workflow)) {
-      throw new Error(`Cron "${cronName}" targets missing or disabled workflow: ${def.workflow}`);
-    }
-  }
-
-  // Classifier `classification` blocks: each declared intent must be unique
-  // across workflows (two owners would make routing/parsing ambiguous), must
-  // not shadow a reserved control intent (approve/reject/status/reset/chat —
-  // the harness owns those), and its derived prompt token must be collision-free
-  // (e.g. `qa-test` and `qa_test` both → QATEST). A base classifier template
-  // must also exist to compose into. This runs at boot so a bad overlay fails
-  // fast instead of on the first classified event.
-  const controlIntents = new Set<string>(RESERVED_CONTROL_INTENTS);
-  const intentOwner = new Map<string, string>();
-  const tokenOwner = new Map<string, string>();
-  let anyClassification = false;
-  for (const [wfName, def] of agentCache) {
-    const c = def.classification;
-    if (!c) continue;
-    anyClassification = true;
-    if (controlIntents.has(c.intent)) {
-      throw new Error(
-        `Workflow "${wfName}" classification.intent "${c.intent}" is a reserved control intent (${[...controlIntents].join(", ")})`,
-      );
-    }
-    const prevIntent = intentOwner.get(c.intent);
-    if (prevIntent) {
-      throw new Error(
-        `Workflows "${prevIntent}" and "${wfName}" both claim classifier intent "${c.intent}" — an intent must have exactly one owning workflow`,
-      );
-    }
-    intentOwner.set(c.intent, wfName);
-    const token = intentToken(c.intent);
-    const prevToken = tokenOwner.get(token);
-    if (prevToken) {
-      throw new Error(
-        `Workflows "${prevToken}" and "${wfName}" derive the same classifier token "${token}" from different intents — rename one classification.intent`,
-      );
-    }
-    tokenOwner.set(token, wfName);
-  }
-  if (anyClassification) {
-    try {
-      resolvePromptPath("prompts/classifier.md");
-    } catch (err: unknown) {
-      throw new Error(`Classifier base template prompts/classifier.md: ${(err as Error).message}`);
-    }
-  }
-
-  // Every enabled workflow's phase asset references (prompt templates and
-  // skills) must resolve now — so a missing/disabled overlay asset fails at
-  // startup instead of on the first event. Skip templated refs (containing
-  // "{{"), which can only be resolved at render time.
-  for (const [wfName, def] of agentCache) {
-    for (const phase of def.phases) {
-      const promptRefs = [
-        phase.prompt,
-        phase.loop?.on_request_changes.fix_prompt,
-        phase.loop?.on_request_changes.re_review_prompt,
-      ].filter((p): p is string => typeof p === "string" && p.length > 0 && !p.includes("{{"));
-      for (const ref of promptRefs) {
-        try {
-          resolvePromptPath(ref);
-        } catch (err: unknown) {
-          throw new Error(`Workflow "${wfName}" phase "${phase.name}" prompt "${ref}": ${(err as Error).message}`);
-        }
-      }
-      const skillNames = phaseSkillNames(phase).filter((n) => !n.includes("{{"));
-      if (skillNames.length) {
-        try {
-          resolveSkillPaths(skillNames);
-        } catch (err: unknown) {
-          throw new Error(`Workflow "${wfName}" phase "${phase.name}" skills: ${(err as Error).message}`);
-        }
-      }
-    }
-  }
-
-  validatePolicyInvariants();
-
-  validateRouteTargets(routes);
-  warnUnscopedPrRoutes(routes, log);
-  warnUndeclaredRoutedPolicy(routes, log);
 }
