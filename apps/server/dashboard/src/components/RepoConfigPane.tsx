@@ -45,6 +45,9 @@ const SECTIONS = [
   "variants",
   "disabled",
   "approval",
+  // The repo's gates for its autonomous runs only (`autonomy.gates`); nested,
+  // so its rows read `autonomy.gates.<gate>`.
+  "autonomy",
   "fix",
   "dependencies",
   "review",
@@ -172,7 +175,7 @@ function WarningsBlock({ warnings }: { warnings: RepoConfigWarning[] }) {
   );
 }
 
-const TYPE_ORDER: OverlayAsset["type"][] = ["workflow", "cron", "prompt", "skill", "agent-context"];
+const TYPE_ORDER: OverlayAsset["type"][] = ["cron", "prompt", "skill", "agent-context"];
 
 function AssetsBlock({ assets }: { assets: OverlayAsset[] }) {
   if (assets.length === 0) return null;

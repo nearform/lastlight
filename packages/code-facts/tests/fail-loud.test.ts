@@ -6,7 +6,7 @@
  *  1. **An empty result and an unavailable analyser must never be
  *     indistinguishable** (locked decision 6). This is the dependency-cruiser
  *     failure with money on it.
- *  2. **No analysis phase may fail the run** (§D12). `cron-review.yaml`
+ *  2. **No analysis phase may fail the run** (§D12). `crons/check-prs-awaiting-review.yaml`
  *     re-dispatches every thirty minutes and `assessedHeadShaByWorkflow` is
  *     populated from SUCCEEDED runs only, so a phase that exits non-zero fails
  *     the run, records nothing, and is retried forever — at 2–3x the cost of

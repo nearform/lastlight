@@ -44,9 +44,16 @@ const noSessions = {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** What a `lanes` step's first attempt hits (a resume always succeeds). */
+let laneStop: "usage_limit" | "error_quota" = "usage_limit";
+
 const agent: AgentPort = {
-  async runAgent() {
-    return { success: true, output: "built", turns: 1, durationMs: 1 };
+  async runAgent(_prompt, config) {
+    const step = config.telemetry?.phaseName ?? "";
+    if (step.startsWith("lane_") && !step.includes(":resume:")) {
+      return { success: false, output: "", turns: 0, durationMs: 1, stopReason: laneStop };
+    }
+    return { success: true, output: step.startsWith("lane_") ? step : "built", turns: 1, durationMs: 1 };
   },
   async runCommand() {
     return { success: true, output: "", turns: 0, durationMs: 1 };
@@ -65,6 +72,18 @@ const gated = defineWorkflow({
     await ctx.admit("capacity");
     const r = await ctx.agent("build", { prompt: "p.md" });
     return { success: r.success, summary: `${ctx.options.label}:${r.output}` };
+  },
+});
+
+/** Two parallel lanes whose turns both hit backpressure at once, so both park in one execution. */
+const lanes = defineWorkflow({
+  name: "lanes",
+  version: "1",
+  options: z.object({}),
+  policy: { gitAccess: "read", workspace: "per-run" },
+  async run(ctx) {
+    const out = await ctx.parallel(["a", "b"], { max: 2 }, async (id) => (await ctx.agent(`lane_${id}`, { prompt: "p.md" })).output);
+    return { success: true, summary: out.join(",") };
   },
 });
 
@@ -175,11 +194,12 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     runtime.register(gated);
     runtime.register(socratic);
     runtime.register(prGated);
+    runtime.register(lanes);
     blobs = new MemoryBlobStore();
     bridge = new DurableBridge(db, runtime, { blobs });
     admission = createAdmissionController({
       db,
-      resumeOpts: {} as never,
+      transports: {} as never,
       maxWorkflows: 2,
       maxQueueWaitMs: 3_600_000,
       durable: { engine: DURABLE_ENGINE, dispatch: (run) => bridge.dispatch(run) },
@@ -190,6 +210,7 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     dropSettle = false;
     prState = { state: "open", merged: false };
     agentTurns = 0;
+    laneStop = "usage_limit";
   });
 
   afterEach(async () => {
@@ -225,6 +246,29 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     const snap = await engine.snapshot(done!.durableRunId!);
     expect(snap?.output).toMatchObject({ success: true, summary: "L:built" });
   });
+
+  for (const stop of ["usage_limit", "error_quota"] as const) {
+    it(`two parallel lanes that both park for ${stop} in one execution both resume, and the run completes`, async () => {
+      laneStop = stop;
+      const id = `wr-lanes-${stop}`;
+      await bridge.enqueue({ id, workflow: "lanes", triggerId: "o/r#9", owner: "o", repo: "r", issueNumber: 9, vars: { owner: "o", repo: "r" }, optionLayers: [] });
+      // Both lanes parked: the run gave its slot back and both waits exist.
+      await drive(async () => {
+        const row = await db.runs.getRun(id);
+        if (row?.status !== "queued" || !row.durableRunId) return false;
+        const waits = (await engine.listSteps(row.durableRunId)).filter((a) => a.kind === "signal-wait" && a.status === "running");
+        return waits.length === 2;
+      }, "both lanes to park");
+      // The wait is over (the reset / the backoff elapsed): admission may take it.
+      await runSql(db.client, sql`UPDATE workflow_runs SET not_before = NULL WHERE id = ${id}`);
+      await admission.admitNext();
+      await drive(async () => (await status(id)) === "succeeded", "both lanes to resume and the run to finish");
+      const snap = await engine.snapshot((await db.runs.getRun(id))!.durableRunId!);
+      expect(snap?.output).toMatchObject({ success: true, summary: "lane_a:resume:1,lane_b:resume:1" });
+      // The second lane's joined wake was delivered and taken: nothing is still owed.
+      expect(((await db.runs.getRun(id))?.scratch as { owedWakes?: string[] } | undefined)?.owedWakes ?? []).toEqual([]);
+    });
+  }
 
   it("the admin run-graph route draws a parked run: its version, its steps named as graph nodes, parked", async () => {
     const graphsDir = mkdtempSync(join(tmpdir(), "ll-graphs-"));
@@ -545,6 +589,29 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
       expect(await status("wr-8")).toBe("succeeded");
     });
 
+    it("finishes a run once when the reconciler and the execution's settle both see its engine run end", async () => {
+      // The settle after an execution re-reads the engine snapshot for up to
+      // ~2 s; the reconciler sweep reads it too. Whichever finishes the row
+      // second must not finish it again: once meant a second terminal
+      // marker, a second completion ping and a second chat closing line.
+      const finishes: string[] = [];
+      const terminal: string[] = [];
+      bridge.onFinish = async (run, s) => void finishes.push(`${run.id}:${s}`);
+      db.runs.addTerminalObserver((run, s) => void (run.id === "wr-21" && terminal.push(s)));
+      await enqueue("wr-21");
+      await drive(async () => !!(await pendingApproval("wr-21")) && (await status("wr-21")) === "paused", "the gate");
+      dropSettle = true;
+      await bridge.decide((await pendingApproval("wr-21"))!.id, true, "bob");
+      const engineRunId = (await db.runs.getRun("wr-21"))!.durableRunId!;
+      await drive(async () => (await engine.snapshot(engineRunId))?.status === "completed", "the engine run to complete");
+      await bridge.sweep();
+      bridge.onExecutionEnd({ runId: "wr-21", engineRunId });
+      await bridge.settled();
+      expect(await status("wr-21")).toBe("succeeded");
+      expect(finishes).toEqual(["wr-21:succeeded"]);
+      expect(terminal).toEqual(["succeeded"]);
+    });
+
     it("rejects a gate left pending past gateTimeoutHours, through the decision path", async () => {
       await enqueue("wr-9");
       await drive(async () => !!(await pendingApproval("wr-9")) && (await status("wr-9")) === "paused", "the gate");
@@ -616,6 +683,27 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     expect(await sweepRetiredVersions(db, v2)).toEqual([]);
   });
 
+  it("an overlay fork replacing a workflow under its own version retires the replaced version's parked runs (#435 Phase 6, decision 3)", async () => {
+    await enqueue("wr-30");
+    await drive(async () => !!(await pendingApproval("wr-30")) && (await status("wr-30")) === "paused", "the gate");
+    const engineRunId = (await db.runs.getRun("wr-30"))!.durableRunId!;
+    await engine.stop();
+
+    // The next boot registers the overlay's fork in the built-in's place: same
+    // name, the version `lastlight fork` writes. No draining: the parked run
+    // of version 1 gets the standard retired-version treatment.
+    engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+    const forked = new DurableRuntime(engine, () => ({}) as never, { store: db });
+    forked.register(defineWorkflow({ ...gated, version: "1-fork.1", forkedFrom: { workflow: "gated", version: "1" } }));
+    const notices: string[] = [];
+    const retired = await sweepRetiredVersions(db, forked, { post: async (_run, msg) => void notices.push(msg) });
+
+    expect(retired).toEqual([{ engineRunId, runId: "wr-30", workflow: "gated", version: "1" }]);
+    expect(await db.runs.getRun("wr-30")).toMatchObject({ status: "failed" });
+    expect((await engine.snapshot(engineRunId))?.status).toBe("cancelled");
+    expect(notices).toEqual([expect.stringContaining("`gated` run (version 1) was stopped")]);
+  });
+
   it("bootDurable: a deploy retiring a parked run's version fails it before the worker starts, refuses a late approve, and runs a new one on v2", async () => {
     await enqueue("wr-16");
     await drive(async () => !!(await pendingApproval("wr-16")) && (await status("wr-16")) === "paused", "the gate");
@@ -647,7 +735,7 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     });
     const bootAdmission = createAdmissionController({
       db,
-      resumeOpts: {} as never,
+      transports: {} as never,
       maxWorkflows: 2,
       maxQueueWaitMs: 3_600_000,
       durable: boot.admission,

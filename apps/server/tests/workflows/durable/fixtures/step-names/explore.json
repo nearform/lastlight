@@ -1,4 +1,34 @@
 {
+  "explore port: config and parity > explore.defaultRepo is frozen into the options and rendered into the publish prompt as {{defaultRepo}}": [
+    [
+      "notify:notify:read_context:start",
+      "agent:read_context",
+      "notify:notify:read_context:success",
+      "notify:notify:socratic:start",
+      "agent:socratic_iter_1",
+      "notify:notify:socratic:success",
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:publish:start",
+      "agent:publish",
+      "notify:notify:publish:success"
+    ],
+    [
+      "notify:notify:read_context:start",
+      "agent:read_context",
+      "notify:notify:read_context:success",
+      "notify:notify:socratic:start",
+      "agent:socratic_iter_1",
+      "notify:notify:socratic:success",
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:publish:start",
+      "agent:publish",
+      "notify:notify:publish:success"
+    ]
+  ],
   "explore port: run > READY on round 1: no gate, synthesize and publish, the publish output as the step's note and the ledger's terminal marker": [
     [
       "notify:notify:read_context:start",

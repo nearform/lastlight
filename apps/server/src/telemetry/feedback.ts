@@ -22,7 +22,7 @@ const log = logger("otel");
  * so the obvious implementation — start a span now — produces a second,
  * disconnected trace that no backend can relate to the work. Instead we
  * remembered the run's trace and span ids (`workflow_runs.trace_id/span_id`,
- * written by the observability adapter in `src/workflows/runner.ts`) and
+ * written at run start by `src/workflows/durable/telemetry.ts`) and
  * synthesize a **remote parent context** from them here. The signal is then
  * exported as a late-arriving child of `lastlight.workflow.run`, in the *same
  * trace*, and Phoenix / Langfuse show the score against the run it is about.

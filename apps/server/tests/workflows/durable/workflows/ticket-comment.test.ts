@@ -9,12 +9,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { getWorkflow } from "#src/workflows/loader.js";
 import * as ticketComment from "#src/workflows/durable/workflows/ticket-comment.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 
-const { definition, configLayer } = ticketComment;
+const { definition } = ticketComment;
 
 // As the router hands a Jira mention over: the ticket as `body`, the mention as
 // `commentBody`, no issue number, the ticket's handle under `jira`.
@@ -114,16 +112,4 @@ describe("ticket-comment port", () => {
     }
   });
 
-  it("matches workflows/ticket-comment.yaml: one respond phase on issue-comment; routing, policy, messages and the model chain", () => {
-    const yaml = getWorkflow("ticket-comment");
-    expect(yaml.phases.map((p) => p.name)).toEqual(["respond"]);
-    expect(yaml.phases[0].skills ?? [yaml.phases[0].skill]).toEqual(["issue-comment"]);
-    expect(yaml.phases[0].output_var).toBe("commentReply");
-    expectYamlParity("ticket-comment", {
-      definition,
-      configLayer,
-      models: [{ phase: "respond", model: "model", variant: "variant" }],
-      messages: { respond: { onSuccess: "{{commentReply}}", onFailure: ticketComment.FAILURE_NOTE } },
-    });
-  });
 });

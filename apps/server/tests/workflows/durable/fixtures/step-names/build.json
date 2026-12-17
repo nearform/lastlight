@@ -342,6 +342,29 @@
       "notify:notify:pr:pr-link"
     ]
   ],
+  "build port: architect, executor, reviewer, pr > each turn's prompt context (services.promptContext) comes from its own model, else the base config's, over the run vars": [
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "notify:notify:reviewer:approved:1",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:success",
+      "notify:notify:pr:pr-link"
+    ]
+  ],
   "build port: architect, executor, reviewer, pr > max cycles: blocked with on_max_cycles (and the note), then the PR with review.approved false": [
     [
       "notify:notify:guardrails:start",
@@ -516,6 +539,7 @@
       "notify:notify:guardrails:start",
       "agent:guardrails",
       "notify:notify:guardrails:blocked",
+      "notify:notify:guardrails:blocked-note",
       "notify:notify:guardrails_gate:skipped",
       "notify:notify:architect:skipped",
       "notify:notify:executor:skipped",
@@ -552,6 +576,7 @@
       "notify:notify:guardrails_gate:start",
       "bash:guardrails_gate",
       "notify:notify:guardrails_gate:blocked",
+      "notify:notify:guardrails_gate:blocked-note",
       "notify:notify:architect:skipped",
       "notify:notify:executor:skipped",
       "notify:notify:reviewer:skipped",
@@ -796,11 +821,12 @@
       "wait:approval:post_architect"
     ]
   ],
-  "build port: guardrails > BLOCKED stops the run: the step blocked with the rule's message (its row failed), every later step skipped, no other turn": [
+  "build port: guardrails > BLOCKED stops the run: the step blocked with the rule's message (its row failed), the on_blocked note, every later step skipped, no other turn": [
     [
       "notify:notify:guardrails:start",
       "agent:guardrails",
       "notify:notify:guardrails:blocked",
+      "notify:notify:guardrails:blocked-note",
       "notify:notify:guardrails_gate:skipped",
       "notify:notify:architect:skipped",
       "notify:notify:executor:skipped",
@@ -926,6 +952,7 @@
       "notify:notify:guardrails_gate:start",
       "bash:guardrails_gate",
       "notify:notify:guardrails_gate:blocked",
+      "notify:notify:guardrails_gate:blocked-note",
       "notify:notify:architect:skipped",
       "notify:notify:executor:skipped",
       "notify:notify:reviewer:skipped",

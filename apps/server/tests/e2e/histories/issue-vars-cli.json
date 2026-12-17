@@ -1,0 +1,24 @@
+{
+  "scenario": "issue-vars-cli",
+  "runs": [
+    {
+      "workflow": "issue-triage",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "issue-triage:triage",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "triage",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": []
+}

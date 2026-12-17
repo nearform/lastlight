@@ -1,0 +1,154 @@
+{
+  "workflows": {
+    "answer": {
+      "prompts": [
+        "prompts/answer.md"
+      ],
+      "skills": [
+        "issue-answer"
+      ]
+    },
+    "build": {
+      "prompts": [
+        "prompts/architect.md",
+        "prompts/executor.md",
+        "prompts/fix.md",
+        "prompts/guardrails.md",
+        "prompts/pr.md",
+        "prompts/re-reviewer.md",
+        "prompts/reviewer.md"
+      ],
+      "skills": [
+        "building",
+        "code-review"
+      ]
+    },
+    "demo": {
+      "prompts": [
+        "prompts/demo.md"
+      ],
+      "skills": [
+        "browser-qa",
+        "building",
+        "demo"
+      ]
+    },
+    "dependabot-ci-fix": {
+      "prompts": [
+        "prompts/dependabot-ci-fix.md",
+        "prompts/diagnose-ci.md"
+      ],
+      "skills": [
+        "building",
+        "fixing"
+      ]
+    },
+    "dependabot-pr-merge": {
+      "prompts": [
+        "prompts/dependabot-pr-merge.md"
+      ],
+      "skills": [
+        "code-review",
+        "dependency-impact"
+      ]
+    },
+    "explore": {
+      "prompts": [
+        "prompts/explore-ask.md",
+        "prompts/explore-publish.md",
+        "prompts/explore-read.md",
+        "prompts/explore-synthesize.md"
+      ],
+      "skills": []
+    },
+    "issue-comment": {
+      "prompts": [],
+      "skills": [
+        "issue-comment"
+      ]
+    },
+    "issue-triage": {
+      "prompts": [],
+      "skills": [
+        "issue-triage"
+      ]
+    },
+    "pr-comment": {
+      "prompts": [],
+      "skills": [
+        "pr-comment"
+      ]
+    },
+    "pr-fix": {
+      "prompts": [
+        "prompts/diagnose-ci.md",
+        "prompts/pr-fix.md"
+      ],
+      "skills": [
+        "building",
+        "fixing"
+      ]
+    },
+    "pr-review": {
+      "prompts": [
+        "prompts/review-select.md",
+        "prompts/review-site.md",
+        "prompts/review-triage.md",
+        "prompts/review.md",
+        "prompts/survey-unit.md"
+      ],
+      "skills": [
+        "code-review",
+        "pr-review"
+      ]
+    },
+    "qa-test": {
+      "prompts": [
+        "prompts/qa-browser.md",
+        "prompts/qa-synth.md",
+        "prompts/qa-test.md"
+      ],
+      "skills": [
+        "browser-qa",
+        "building",
+        "qa-test"
+      ]
+    },
+    "repo-health": {
+      "prompts": [],
+      "skills": [
+        "repo-health"
+      ]
+    },
+    "security-feedback": {
+      "prompts": [],
+      "skills": [
+        "security-feedback"
+      ]
+    },
+    "security-review": {
+      "prompts": [],
+      "skills": [
+        "security-review"
+      ]
+    },
+    "ticket-comment": {
+      "prompts": [],
+      "skills": [
+        "issue-comment"
+      ]
+    },
+    "verify": {
+      "prompts": [
+        "prompts/verify-browser.md",
+        "prompts/verify-synth.md",
+        "prompts/verify.md"
+      ],
+      "skills": [
+        "browser-qa",
+        "building",
+        "verify"
+      ]
+    }
+  }
+}

@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { getWorkflow, loadPromptTemplate } from "#src/workflows/loader.js";
+import { loadPromptTemplate } from "#src/workflows/loader.js";
+import { DIAGNOSE_MARKER, FIX_MARKER as FIX_LOOP_MARKER, FIX_SKIP_CLASSES } from "#src/workflows/durable/lib/fix-loop.js";
 import { renderTemplate } from "#src/workflows/templates.js";
 import type { TemplateContext } from "#src/workflows/templates.js";
 import {
@@ -87,15 +88,12 @@ describe("fixing skill — the completion markers", () => {
     expect(skill).toContain(FIX_MARKER);
   });
 
-  it("matches what the workflows enforce with requires_marker — colon included", () => {
+  it("matches what the fix loop enforces — colon included", () => {
     // The postcondition is a bare substring test, so it must name the tag WITH
     // its colon: the parser only recognises `<TAG>:`, and the bare tag let an
     // output that merely mentioned it pass a gate it then parsed to nothing.
-    for (const name of ["pr-fix", "dependabot-ci-fix"]) {
-      const byPhase = new Map(getWorkflow(name).phases.map((p) => [p.name, p]));
-      expect(byPhase.get("diagnose")?.on_output?.requires_marker).toBe(`${DIAGNOSIS_MARKER}:`);
-      expect(byPhase.get("fix")?.on_output?.requires_marker).toBe(`${FIX_MARKER}:`);
-    }
+    expect(DIAGNOSE_MARKER).toBe(`${DIAGNOSIS_MARKER}:`);
+    expect(FIX_LOOP_MARKER).toBe(`${FIX_MARKER}:`);
   });
 
   it("tells the diagnose prompt to emit the marker and keep `class=` unique", () => {
@@ -204,23 +202,14 @@ describe("fixing skill — the journal", () => {
 });
 
 describe("fixing skill — the non-fixable classes gate the fix phase", () => {
-  it.each(["pr-fix", "dependabot-ci-fix"])("%s skip_if covers exactly the three", (name) => {
-    const fix = getWorkflow(name).phases.find((p) => p.name === "fix")!;
-    const exprs = Array.isArray(fix.skip_if) ? fix.skip_if : [fix.skip_if!];
-    // The PARSED class off the harvest, not a substring of the diagnose output:
-    // the output form matched an agent's prose, matched a replayed prior-attempt
-    // line, and evaluated empty across a resume boundary.
-    expect(exprs).toEqual(
-      NON_FIXABLE.map((cls) => `scratch.fixMarkers.diagnosis.class == '${cls}'`),
-    );
+  it("the fix loop skips the fix on exactly the three", () => {
+    expect([...FIX_SKIP_CLASSES].sort()).toEqual([...NON_FIXABLE].sort());
   });
 
-  it("keeps the two fixable classes OUT of skip_if", () => {
-    const fix = getWorkflow("pr-fix").phases.find((p) => p.name === "fix")!;
-    const joined = (Array.isArray(fix.skip_if) ? fix.skip_if : [fix.skip_if!]).join(" ");
+  it("keeps the two fixable classes OUT of the skip list", () => {
     const nonFixable: readonly string[] = NON_FIXABLE;
     for (const cls of CLASSES.filter((c) => !nonFixable.includes(c))) {
-      expect(joined).not.toContain(`'${cls}'`);
+      expect(FIX_SKIP_CLASSES as readonly string[]).not.toContain(cls);
     }
   });
 });

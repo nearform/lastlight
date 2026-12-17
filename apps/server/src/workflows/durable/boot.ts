@@ -10,8 +10,9 @@
  *
  * 1. `bootDurable(...)` before the admission controller (it takes `.admission`);
  * 2. `setAdmitNext(admission.admitNext)` once the controller exists;
- * 3. `retireYamlRuns()` before boot recovery: YAML runs left in flight by the
- *    upgrade are failed, so nothing tries to resume them;
+ * 3. `closeEngineLessRuns()` before boot recovery: rows no engine owns (a
+ *    record a crash left open, or a pre-durable run) are failed, so nothing
+ *    tries to resume them;
  * 4. `start()` after boot recovery and before `admission.start()`: the
  *    retired-version sweep runs BEFORE the engine worker starts, so a run of a
  *    retired version is never claimed;
@@ -39,10 +40,12 @@ import { qaImageAvailable } from "../../sandbox/images.js";
 import { durableChecklist } from "./checklist.js";
 import { durableReplyPoster, durableRunPoster } from "./notify.js";
 import { sweepRetiredVersions } from "./retired-versions.js";
-import { retireYamlRuns, type RetiredYamlRun } from "./retire-yaml-runs.js";
+import { closeEngineLessRuns } from "./engine-less-runs.js";
 import { DurableRuntime } from "./runtime.js";
 import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
+import { reapSucceededRunWorkspace } from "./reap.js";
+import { artifactStore } from "../../sandbox/artifact-store.js";
 import { closedTargetGuard, guardTarget } from "./target-guard.js";
 
 /** What the GitHub / Slack / dashboard approval responders call for a durable run. */
@@ -51,6 +54,12 @@ export interface DurableResponder {
   /** `resumed`: a re-queued run was admitted at once (see `DurableBridge.decide`). */
   decide(approvalId: string, approved: boolean, responder: string, reason?: string): Promise<{ requeued: boolean; resumed?: boolean }>;
   reply(approvalId: string, text: string, responder: string): Promise<{ requeued: boolean }>;
+  /**
+   * Post `text` where the run posts its own messages (the issue, PR or Slack
+   * thread). For a decision that arrived with no reply channel of its own:
+   * the dashboard and the CLI.
+   */
+  announce(runId: string, text: string): Promise<void>;
 }
 
 export interface DurableBoot {
@@ -67,8 +76,8 @@ export interface DurableBoot {
   enqueue(req: EnqueueRequest): Promise<void>;
   /** Retry a failed/cancelled durable run as a new run (`DurableBridge.retry`). */
   retry(run: WorkflowRun, sender: string): Promise<string | null>;
-  /** Fail the YAML runs the upgrade left in flight (`retire-yaml-runs.ts`); boot, before recovery. */
-  retireYamlRuns(): Promise<RetiredYamlRun[]>;
+  /** Fail the engine-less rows a crash left open (`engine-less-runs.ts`); boot, before recovery. */
+  closeEngineLessRuns(): Promise<string[]>;
   setAdmitNext(fn: () => Promise<void>): void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -89,6 +98,8 @@ export interface DurableBootDeps {
   resolveRepoLayer?: (repo: string) => Promise<RepoLayer | undefined>;
   /** Test seam: the host facts `ctx.host` reports (default: the executor config's backend + `qaImageAvailable`). */
   host?: HostInfo;
+  /** Test seam: the live-container probe reap-on-completion consults (default: `docker ps`). */
+  isWorkspaceLive?: (taskId: string) => boolean;
   /** Engine timings (tests shorten them). */
   engine?: { leaseDurationMs?: number; cancelPollMs?: number };
   log?: LoggerPort;
@@ -224,7 +235,23 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     const def = runtime.definition(run.workflowName);
     if (!def) return;
     if (status === "cancelled") return checklist.forget(run.id);
-    await checklist.finish(run, def, { status, ...(outcome?.prNumber ? { prNumber: outcome.prNumber } : {}) });
+    try {
+      await checklist.finish(run, def, { status, ...(outcome?.prNumber ? { prNumber: outcome.prNumber } : {}) });
+    } finally {
+      // `cleanup.sandbox.reapOnCompletion`: a succeeded run's per-run
+      // workspace goes now, not at the next sweep (reap.ts).
+      if (status === "succeeded") {
+        const rt = getRuntimeConfig();
+        await reapSucceededRunWorkspace(run, def, {
+          enabled: rt?.cleanup?.sandbox?.reapOnCompletion !== false,
+          stateDir: deps.executorConfig.stateDir ?? rt?.stateDir ?? "data",
+          sandboxDir: deps.executorConfig.sandboxDir ?? rt?.sandboxDir,
+          gc: (taskId) => artifactStore.gc(taskId),
+          ...(deps.isWorkspaceLive ? { isLive: deps.isWorkspaceLive } : {}),
+          log,
+        });
+      }
+    }
   };
   log.info("durable runtime booted", { workflows: deps.definitions.map((d) => `${d.name}@${d.version}`) });
 
@@ -241,12 +268,16 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
       engine: DURABLE_ENGINE,
       decide: (id, approved, responder, reason) => bridge.decide(id, approved, responder, reason),
       reply: (id, text, responder) => bridge.reply(id, text, responder),
+      announce: async (runId, text) => {
+        const run = await db.runs.getRun(runId);
+        if (run) await bridge.post(run, text);
+      },
     },
     handles: (name) => !!runtime.definition(name),
     definition: (name) => runtime.definition(name),
     enqueue: (req) => bridge.enqueue(req),
     retry: (run, sender) => bridge.retry(run, sender),
-    retireYamlRuns: () => retireYamlRuns(db, { log, post: bridge.post, publicUrl: deps.publicUrl }),
+    closeEngineLessRuns: () => closeEngineLessRuns(db, { log }),
     setAdmitNext: (fn) => {
       bridge.kick = fn;
     },

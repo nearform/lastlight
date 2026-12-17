@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  * The mechanism exists so such a cron is a first-class citizen: dashboard
  * toggle, `cron_overrides` schedule, operator `crons.disable`, per-repo
  * participation and "Run now". A `registerDirect` job — the sandbox sweep's
- * shape — gets none of those, because it is invisible to `getCronWorkflows()`.
+ * shape — gets none of those, because it is invisible to `getCrons()`.
  */
 
 type CronDef = {
@@ -22,7 +22,7 @@ type CronDef = {
 const cronDefs = vi.fn<() => CronDef[]>(() => []);
 vi.mock("#src/workflows/loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/workflows/loader.js")>();
-  return { ...actual, getCronWorkflows: () => cronDefs() };
+  return { ...actual, getCrons: () => cronDefs() };
 });
 vi.mock("#src/managed-repos.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/managed-repos.js")>();
@@ -43,7 +43,7 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 const { getJobs } = await import("#src/cron/jobs.js");
-const { CronWorkflowSchema } = await import("lastlight-workflow-engine");
+const { CronSchema: CronWorkflowSchema } = await import("lastlight-shared");
 const { makeTestDb } = await import("../helpers/state-db.js");
 // Hoisted 2026-08-22, with the three above, because they were NOT: imported
 // inside the first test body, the module-graph load was billed to that test's
@@ -65,7 +65,7 @@ beforeEach(() => {
   warnSpy.mockReset();
 });
 
-describe("CronWorkflowSchema — exactly one of workflow/handler", () => {
+describe("CronSchema — exactly one of workflow/handler", () => {
   const base = { kind: "cron" as const, name: "x", schedule: "0 9 * * 1" };
 
   it("accepts a workflow cron", () => {

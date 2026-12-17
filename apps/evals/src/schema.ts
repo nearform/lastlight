@@ -627,6 +627,15 @@ export interface RereviewResult {
   costUsd: number;
 }
 
+/** Which workflow code a case ran: see {@link InstanceResult.workflowStamp}. */
+export interface WorkflowStamp {
+  name: string;
+  version: string;
+  origin: "built-in" | "overlay";
+  hash?: string;
+  forkedFrom?: { workflow: string; version: string };
+}
+
 export interface InstanceResult {
   instance_id: string;
   /** The run arm's axis label: a model id in `models` runs, the config/overlay
@@ -723,6 +732,16 @@ export interface InstanceResult {
     path: string;
     bytes: number;
   }[];
+  /**
+   * Which workflow code ran (#435 Phase 6, slice 5): core's
+   * `EvalWorkflowStamp`, stamped when the workflow resolved. `origin` is
+   * `overlay` when the arm's workspace supplied `workflows/<name>.ts` (a fork
+   * replacing the built-in, or an added workflow), else `built-in`. `hash` is
+   * the overlay loader's source hash (the file plus its relative imports), so
+   * two arms over different edits of one fork differ here even when nobody
+   * bumped `version`. Absent on runs measured before the stamp existed.
+   */
+  workflowStamp?: WorkflowStamp;
   /** The target repo's committed `.lastlight/` config layer (issue #180), when
    * the case declared one at `<datasetDir>/lastlight/<instance_id>/`. Absent for
    * every case without a fixture — i.e. the whole pre-#180 corpus, which runs on

@@ -8,16 +8,19 @@ import type { SessionManager } from "../connectors/index.js";
 import { withThreadTranscript } from "../connectors/messaging/thread-transcript.js";
 import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb } from "../state/db.js";
 import type { DurableResponder } from "../workflows/durable/boot.js";
+import { rejectionNotice } from "../workflows/durable/notices.js";
 import { qualifyRepo } from "../state/repo-ref.js";
 import type { GitHubClient } from "./github/github.js";
 import type { ChatResult } from "./chat/chat.js";
-import { routeEvent, type Route, type RouterDeps } from "./router.js";
+import { routeEvent, toRouting, type HandlerRoute, type Route, type RouterDeps, type Routing } from "./router.js";
 import { runDashboardUrl } from "../notify/model.js";
 import { isPrFixShaped } from "../workflows/target-policy.js";
 import type { InterventionRequest, PrState } from "./pr-state.js";
 import { holdReply, type PrPolicyConfig, type ReviewTriggerOptions } from "./pr-decisions.js";
 import { applyPrDispatchGate, prPolicyConfig, resolveDispatchPrState } from "./pr-dispatch.js";
 import { noticeForkPr } from "./pr-escalation.js";
+import { alreadyReplied, onceMarker } from "./once-reply.js";
+import { getBotLogin } from "../config/config.js";
 import { logger } from "../logging/logger.js";
 import { recordActivity } from "../activity.js";
 
@@ -27,8 +30,8 @@ const dispatchLog = logger("dispatch");
 /**
  * Route handlers that are NOT workflows.
  *
- * Everything else the router can name — `pr-review`, `issue-triage`, a fork
- * named in `routes.github.*` — is a workflow definition, and is therefore
+ * Everything else the router can name — `pr-review`, `issue-triage`, an
+ * overlay's workflow — is a workflow definition, and is therefore
  * subject to the admin kill switch below. These five are in-process branches of
  * `dispatch` itself: they have no YAML, no `workflow_runs` row, and no
  * definition for `getWorkflow` to resolve, so the admin toggle route already
@@ -80,33 +83,22 @@ export interface DispatchDeps {
   storage?: StorageCheck;
   dispatchWorkflow: DispatchWorkflowFn;
   /**
-   * Resolve an approved gate and admit its run respecting the concurrency cap:
-   * `"resumed"` now (under cap), `"queued"` for the admission controller to
-   * promote (at cap), or `"inactive"` (the run was cancelled/ended while the
-   * approval sat pending — not revived). INJECTED because the cap, the admission
-   * controller and `resumeSimpleRun` all live in `index.ts`. Omitted (chat-only
-   * wiring, tests) means an approval is recorded but not resumed.
-   */
-  resumeGatedRun?: (
-    approvalId: string,
-    sender: string,
-  ) => Promise<"resumed" | "queued" | "inactive" | "already-resolved">;
-  /**
    * The durable runtime's decision path (#435): a gate on a run of this engine
    * is decided through it (recorded, and the parked run re-queued with the
-   * decision as its wake) instead of the YAML resume. Absent: off.
+   * decision as its wake). Absent (chat-only wiring, tests): a decision is
+   * recorded and nothing resumes.
    */
   durable?: DurableResponder;
   sessionManager: SessionManager;
   runChat: RunChatFn;
-  route?: (envelope: EventEnvelope, deps: RouterDeps) => Promise<Route>;
+  route?: (envelope: EventEnvelope, deps: RouterDeps) => Promise<Route | Routing>;
   publicUrl?: string;
   /**
    * Resolve the target repo's `.lastlight/` POLICY layer for this dispatch.
    *
    * INJECTED rather than imported so the dispatcher keeps no edge to the runner
-   * (`resolveRepoRunConfig` lives in `workflows/simple.ts`, which drags the
-   * loader, the sandbox and the artifact store in with it). `main()` wires the
+   * (`resolveRepoRunConfig` lives in `workflows/repo-run-config.ts`, with the
+   * repo-layer fetch and cache behind it). `main()` wires the
    * very same call `dispatchWorkflow` makes one level down, so both gates read
    * ONE config.
    *
@@ -157,7 +149,15 @@ export type DispatchOutcome =
    * Fire-and-forget webhook paths return `dispatched` before the promise
    * resolves, so they never see this variant synchronously.
    */
-  | { kind: "queued"; workflow: string };
+  | { kind: "queued"; workflow: string }
+  /**
+   * One route of a multi-route event threw (a DB or dispatch error). Only in
+   * a `multiple` outcome: the other routes still ran. A single route's throw
+   * propagates to the caller as it always did.
+   */
+  | { kind: "failed"; workflow: string; error: string }
+  /** Several workflows matched one event (#435 Phase 6): each route's own outcome, in route order. */
+  | { kind: "multiple"; outcomes: DispatchOutcome[] };
 
 /**
  * Turn an EventEnvelope into a workflow dispatch (or an in-process handler
@@ -168,17 +168,19 @@ export async function dispatch(
   inbound: EventEnvelope,
   deps: DispatchDeps,
 ): Promise<DispatchOutcome> {
-  const route = await (deps.route ?? routeEvent)(inbound, {
-    db: deps.db,
-    github: deps.github,
-    // Threaded one level up so the `pr.labeled` branch can see a repo's own
-    // `review.requestLabel`. Same resolver, same 60 s cache, so the resolution
-    // this triggers usually warms the one the dispatch gate makes below.
-    resolveRepoPolicy: deps.resolveRepoPolicy,
-  });
+  const routing = toRouting(
+    await (deps.route ?? routeEvent)(inbound, {
+      db: deps.db,
+      github: deps.github,
+      // Threaded one level up so the `reviewRequestLabel` guard can see a repo's
+      // own `review.requestLabel`. Same resolver, same 60 s cache, so the
+      // resolution this triggers usually warms the one the dispatch gate makes.
+      resolveRepoPolicy: deps.resolveRepoPolicy,
+    }),
+  );
 
-  if (route.action === "ignore") {
-    return { kind: "ignored", reason: route.reason };
+  if (routing.action === "ignore") {
+    return { kind: "ignored", reason: routing.reason };
   }
 
   if (deps.storage) {
@@ -203,26 +205,91 @@ export async function dispatch(
   // first place); `chat-reset` is skipped because it deactivates the session it
   // would be writing to.
   const chatOwnsTranscript =
-    route.action === "handler" && (route.handler === "chat" || route.handler === "chat-reset");
+    routing.action === "handlers" &&
+    routing.routes.length === 1 &&
+    (routing.routes[0].handler === "chat" || routing.routes[0].handler === "chat-reset");
   const envelope = chatOwnsTranscript
     ? inbound
     : withThreadTranscript(inbound, deps.sessionManager);
 
-  if (route.action === "reply") {
-    await envelope.reply(route.message);
-    return { kind: "replied", message: route.message };
-  }
+  if (routing.action === "reply") return postRoutingReply(envelope, routing, deps);
+  // A comment's event matchers routed AND its @-mention path answered (the
+  // maintainer gate, "no workflow takes @bot x"): the answer is posted too.
+  if (routing.reply) await postRoutingReply(envelope, routing.reply, deps);
 
-  // route.action === "handler"
+
+  // Every workflow that matched runs (#435 Phase 6, slice 2e). The transcript
+  // wrap above and the 👀 ack are once per EVENT; the kill switch, the PR state,
+  // the gate and the handler are per route. One route takes exactly the path a
+  // single-handler event always took, and returns its own outcome.
+  let acked = false;
+  const ack = () => {
+    if (acked) return;
+    acked = true;
+    ackGithubEvent(envelope, deps.github);
+  };
+  if (routing.routes.length === 1) {
+    return dispatchRoute(envelope, routing.routes[0], deps, ack);
+  }
+  // Each route is independent: one that throws is logged and reported as its
+  // own `failed` outcome, and the workflows after it still run.
+  const outcomes: DispatchOutcome[] = [];
+  for (const route of routing.routes) {
+    try {
+      outcomes.push(await dispatchRoute(envelope, route, deps, ack));
+    } catch (err: unknown) {
+      eventLog.error("Route failed; dispatching the event's other workflows", {
+        workflow: route.handler,
+        repo: envelope.repo,
+        err,
+      });
+      outcomes.push({ kind: "failed", workflow: route.handler, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return { kind: "multiple", outcomes };
+}
+
+/**
+ * Post a routing reply. `once` keys it once-only on a GitHub thread: skipped
+ * when the bot already posted the reply with that key there (#534).
+ */
+async function postRoutingReply(
+  envelope: EventEnvelope,
+  reply: { message: string; once?: string },
+  deps: DispatchDeps,
+): Promise<DispatchOutcome> {
+  let message = reply.message;
+  if (reply.once && envelope.source === "github" && deps.github && envelope.repo && envelope.issueNumber) {
+    const [owner, repo] = envelope.repo.split("/");
+    const target = { owner, repo, issueNumber: envelope.issueNumber, botLogin: getBotLogin() };
+    if (await alreadyReplied(deps.github, target, reply.once)) {
+      return { kind: "ignored", reason: `already replied on this thread (${reply.once})` };
+    }
+    message = `${message}\n\n${onceMarker(reply.once)}`;
+  }
+  await envelope.reply(message);
+  return { kind: "replied", message: reply.message };
+}
+
+/**
+ * One route of a routed event: the kill switch, the in-process handlers, the PR
+ * state machine and its gate, then the workflow dispatch. `ack` reacts 👀 on
+ * the triggering subject the first time any route gets past the kill switch.
+ */
+async function dispatchRoute(
+  envelope: EventEnvelope,
+  route: HandlerRoute,
+  deps: DispatchDeps,
+  ack: () => void,
+): Promise<DispatchOutcome> {
   const { handler, context } = route;
   const routeKey = typeof context._routeKey === "string" ? context._routeKey : undefined;
 
   // ── The admin kill switch, read BEFORE the first side effect ──────────────
   //
-  // `runSimpleWorkflow` reads it too and remains the backstop for the paths
-  // that never reach this function (cron ticks, `/api/run`), but that read is
-  // the LAST step of a dispatch — and by the time it says "disabled" this one
-  // has already: reacted 👀 on the triggering comment (immediately below),
+  // `dispatchWorkflow` reads it too, as the backstop for the paths that never
+  // reach this function (cron ticks, `/api/run`) — but by the time a later
+  // read says "disabled", this one would already have: reacted 👀 on the triggering comment (immediately below),
   // resolved the PR state machine at the cost of several GitHub reads, and —
   // for `pr-review` under `review.trigger: after-checks` — posted the
   // `last-light/review` "Waiting for CI" placeholder from the skip path.
@@ -258,7 +325,7 @@ export async function dispatch(
   // issue/PR comments, review comments, opened issues/PRs — and every explore
   // socratic reply (each arrives here as its own comment.created → explore-reply).
   // Fire-and-forget; the build path additionally reacts 🚀 when it starts.
-  ackGithubEvent(envelope, deps.github);
+  ack();
 
   // Chat messages: handle in-process (no sandbox, low latency).
   if (handler === "chat") {
@@ -342,9 +409,9 @@ export async function dispatch(
   // For a PR-scoped workflow the authority is the snapshot's `runInFlight`
   // (09 → S4), NOT `db.executions.isRunning`. **That guard has never worked at
   // all for them**: it is called with a bare workflow name and a bare issue
-  // number, while every phase ledger row is written by `phase-executor.ts`
+  // number, while every step ledger row is written (`durable/projection.ts`)
   // with `skill = "<workflow>:<phase>"` and `trigger_id = "owner/repo#N"`, so
-  // no row can ever match on both and it has always returned false. The lock
+  // no row can ever match on both and it always returns false. The lock
   // now lives in the DECISION functions (`runLockDrop`), so the cron fan-out
   // and `/api/run` obey it too — it used to be read here and in
   // `resolveReviewTrigger` only, which left `fix-red-dependency-prs` free to
@@ -428,6 +495,17 @@ export async function dispatch(
         );
       }
       return { kind: "skipped", reason: `${handler}: ${disposition.reason}` };
+    }
+    // A run that waits for the PR's run in flight (#435 Phase 6, slice 2f):
+    // `dispatchWorkflow` marks its row and admission holds it until the PR is
+    // free. A human who asked is told it is coming, not dropped.
+    if (disposition.queuedBehind) {
+      context._queuedBehind = disposition.queuedBehind;
+      if (explicitRequest) {
+        await envelope.reply(
+          `I'm already working on this PR (\`${disposition.queuedBehind.workflow}\`). I've queued \`${handler}\` to start as soon as that run finishes.`,
+        );
+      }
     }
   }
 
@@ -564,7 +642,8 @@ async function handleMessageDispatch(
   deps.dispatchWorkflow(handler, { ...workflowContext, _triggerType: "chat" }, onRunStart)
     .then(async (result) => {
       if (result.queued) {
-        // Queued — the enqueue ack was already posted by runSimpleWorkflow.
+        // Queued — a durable run posts its own closing line when it finishes
+        // (`context.replyOnFinish`).
       } else if (result.paused) {
         // Paused at a gate — the workflow already posted instructions.
       } else if (result.success) {
@@ -769,6 +848,8 @@ async function handlePrFix(
     // Cron-only: WHY the red sweep summoned this PR (checks-failing | behind |
     // dirty | blocked). Nothing in the snapshot can reconstruct it.
     ...(typeof context.reason === "string" ? { reason: context.reason } : {}),
+    // The gate's verdict that this run waits for the PR's run in flight.
+    ...(context._queuedBehind ? { _queuedBehind: context._queuedBehind } : {}),
     _prState: state,
     _triggerType: "webhook",
   }).catch((err) => {
@@ -779,10 +860,8 @@ async function handlePrFix(
 }
 
 /**
- * Free-form user reply on a paused socratic explore run. Resolve the reply
- * gate with the message body, merge the Q&A into `scratch.socratic.qa` so the
- * next iteration sees the answer, and re-dispatch the explore workflow to
- * continue the loop.
+ * Free-form user reply on a paused socratic explore run: the durable run
+ * receives it as its reply gate's wake (`DurableResponder.reply`).
  */
 async function handleExploreReply(
   envelope: EventEnvelope,
@@ -819,78 +898,10 @@ async function handleExploreReply(
     }
     return handled;
   }
-  // Append the QA entry to scratch.socratic.qa. The runner reads this via
-  // {{scratch.socratic.qa}} on the next iteration. The bot's last question
-  // lives on the execution row that produced it — resolve
-  // `lastOutputExecutionId` through the DB; legacy rows that inline
-  // `lastOutput` work too.
-  const prevScratch = (run.scratch || {}) as Record<string, unknown>;
-  const prevSocratic = (prevScratch.socratic || {}) as Record<string, unknown>;
-  const qaList = Array.isArray(prevSocratic.qa) ? [...(prevSocratic.qa as unknown[])] : [];
-  // Awaited: the store is async, and an un-awaited read recorded the question
-  // as a Promise, which the prompt's `{{scratch.socratic.qa}}` rendered as `{}`.
-  const lastQuestion = prevSocratic.lastOutputExecutionId
-    ? ((await deps.db.executions.getExecutionOutput(prevSocratic.lastOutputExecutionId as string)) ?? "")
-    : ((prevSocratic.lastOutput as string | undefined) ?? "");
-  qaList.push({
-    question: lastQuestion,
-    answer: replyText,
-    sender,
-    at: new Date().toISOString(),
-  });
-  // One transaction: resolve the reply gate (recording the reply text), merge
-  // the QA into scratch, and flip the run back to running. Resume is then
-  // ledger-driven: the runner re-runs from the top, completed phases skip via
-  // shouldRunPhase, and the generic-loop node picks up from `scratch.iteration`
-  // (persisted when it paused). The atomic op's double-reply guard throws on a
-  // racing second reply — bail without a duplicate dispatch.
-  try {
-    await deps.db.runs.resolveReplyGateAndResume(workflowRunId, pending.id, replyText, sender, {
-      socratic: { ...prevSocratic, qa: qaList },
-    });
-  } catch (err) {
-    eventLog.warn("explore-reply: reply gate already resolved — skipping duplicate resume", {
-      pendingId: pending.id,
-      err,
-    });
-    return handled;
-  }
-
-  // Re-dispatch. Use channelId/threadId from the current event context (the
-  // router captured them from the reply envelope), not stored workflow
-  // context — they were never persisted there.
-  const isSlack = run.triggerId.startsWith("slack:");
-  const replyChannelId = context.channelId as string | undefined;
-  const replyThreadId = context.threadId as string | undefined;
-  // `dispatchWorkflow` speaks the qualified `owner/repo`, so compose it from
-  // the row's pair — through `qualifyRepo`, which is a no-op on a value that
-  // already carries a slash. This used to join unconditionally, so a legacy
-  // qualified `run.repo` produced `acme/acme/widgets`, which the dispatch split
-  // then read as the repo `acme` — a different real repository (issue #279).
-  const storedCtx = (run.context || {}) as Record<string, unknown>;
-  const storedOwner = storedCtx.owner as string | undefined;
-  const resumeRepo = qualifyRepo(run.owner ?? storedOwner, run.repo);
-  eventLog.info("explore-reply: resuming after reply", { workflowRunId, sender });
-  deps.dispatchWorkflow("explore", {
-    repo: resumeRepo || (isSlack ? undefined : run.triggerId.split("#")[0]),
-    issueNumber: run.issueNumber,
-    sender,
-    _triggerType: envelope.type === "message" ? "chat" : "webhook",
-    triggerId: isSlack ? run.triggerId : undefined,
-    channelId: replyChannelId,
-    threadId: replyThreadId,
-  })
-    .then(async (result) => {
-      // A Slack-started run was promised "I'll report back when it's done"
-      // (`handleMessageDispatch`), but that promise resolved when the run first
-      // paused. The resume that finishes it owes the thread the closing line —
-      // as a durable run's bridge posts it (`replyOnFinish`).
-      if (envelope.type !== "message" || result.queued || result.paused) return;
-      await envelope.reply(
-        result.success ? `*${run.workflowName}* completed.` : `*${run.workflowName}* failed${result.error ? `: ${result.error}` : ""}.`,
-      );
-    })
-    .catch((err) => eventLog.error("explore-reply resume failed", { err }));
+  // No durable runtime to deliver it (chat-only wiring, tests), or a row no
+  // engine owns: nothing can resume the run, so leave the gate pending.
+  eventLog.warn("explore-reply: no runtime can resume this run", { workflowRunId, engine: run.engine });
+  await envelope.reply(`This \`${run.workflowName}\` run can't be resumed by this server; start it again.`);
   return handled;
 }
 
@@ -947,13 +958,11 @@ async function handleApprovalResponse(
     try {
       const { requeued, resumed } = await deps.durable.decide(approval.id, decision === "approved", sender, reason);
       await envelope.reply(
-        // A rejected gate ends the run (every port's gate fails it, as the YAML
-        // `resolveGateAndFail` does), so the reply is the YAML path's: it
+        // A rejected gate ends the run (every port's gate fails it), so it
         // never "continues when a run slot frees".
         decision === "rejected"
-          ? `Rejected by ${sender}. Build cycle aborted.${reason ? ` Reason: ${reason}` : ""}`
-          : // An approved run admitted at once is resuming, as the YAML path says.
-            requeued && resumed
+          ? rejectionNotice(sender, gatedRun.workflowName, reason)
+          : requeued && resumed
             ? `Approved by ${sender}. Resuming \`${gatedRun.workflowName}\`...`
             : requeued
               ? `Approved by ${sender}. \`${gatedRun.workflowName}\` will continue when a run slot frees.`
@@ -964,73 +973,41 @@ async function handleApprovalResponse(
       await envelope.reply("This approval gate was already resolved by another response.");
       return handled;
     }
-  } else if (decision === "approved") {
-    // Re-trigger the workflow — resume logic picks up from DB state.
-    const workflowRun = await deps.db.runs.getRun(approval.workflowRunId);
-    if (workflowRun && !deps.github) {
-      // Record the approval, but we can't resume without the GitHub App.
-      await deps.db.approvals.respond(approval.id, "approved", sender, reason);
-      await envelope.reply(
-        "Approval recorded, but cannot resume: GitHub App is not configured. Configure GITHUB_APP_ID and related env vars to enable build resumption.",
-      );
-      return handled;
-    }
-    if (workflowRun && deps.github && deps.resumeGatedRun) {
-      // Resolve the gate and admit the run under the concurrency cap: resume now
-      // (under cap), queue for admission (at cap), or inactive (cancelled/ended
-      // while the approval sat pending — not revived). Owning the cap here keeps
-      // approval-resume from overrunning maxWorkflows (#519 review), and the
-      // stored-row resume carries a Slack-/Jira-keyed run too (#518).
-      const outcome = await deps.resumeGatedRun(approval.id, sender);
-      if (outcome === "resumed") {
-        await envelope.reply(`Approved by ${sender}. Resuming \`${workflowRun.workflowName}\`...`);
-      } else if (outcome === "queued") {
-        await envelope.reply(
-          `Approved by ${sender}. \`${workflowRun.workflowName}\` is queued — it will resume when a run slot frees. ` +
-            `If the queue stays full past the wait limit it may be dropped; retry the run to requeue it.`,
-        );
-      } else if (outcome === "already-resolved") {
-        await envelope.reply("This approval gate was already resolved by another response.");
-      } else {
-        await envelope.reply(`Approval noted, but \`${workflowRun.workflowName}\` is no longer active — not resumed.`);
-      }
-    } else {
-      // Record the decision, then explain ACCURATELY why it won't resume — the
-      // two causes are different and an approver told the wrong one can't act on
-      // it (issue #518; #519 review).
-      await deps.db.approvals.respond(approval.id, "approved", sender, reason);
-      if (!workflowRun) {
-        await envelope.reply(
-          "Approval recorded, but its run could not be found — it may have been cancelled or removed.",
-        );
-      } else {
-        // The run exists but this dispatcher has no resume wiring. NOT reachable
-        // in production — `index.ts` sets `github` and `resumeGatedRun` together,
-        // so this only fires in a partial build / tests. Kept distinct from the
-        // "run not found" case so the reply never misreports the cause, and
-        // phrased for a human in case the wiring ever diverges.
-        await envelope.reply(
-          `Approval recorded for \`${workflowRun.workflowName}\`, but this server can't resume it automatically — it will stay paused.`,
-        );
-      }
-    }
   } else {
-    // One transaction: respond 'rejected' + fail the run (a no-op if the run
-    // is already gone).
-    await deps.db.runs.resolveGateAndFail(approval.id, sender, reason);
+    // No run to drive: it was removed, or this dispatcher has no durable
+    // runtime (chat-only wiring, tests). A rejection still fails the run (one
+    // transaction; a no-op when it is gone). An approval is recorded, with a
+    // reply that says why nothing resumes — the two causes need different
+    // replies (issue #518).
+    if (decision === "rejected") {
+      await deps.db.runs.resolveGateAndFail(approval.id, sender, reason);
+      await envelope.reply(`Rejected by ${sender}. Build cycle aborted.${reason ? ` Reason: ${reason}` : ""}`);
+      return recordApprovalActivity(envelope, deps, approval, decision, sender, reason);
+    }
+    await deps.db.approvals.respond(approval.id, "approved", sender, reason);
     await envelope.reply(
-      `Rejected by ${sender}. Build cycle aborted.${reason ? ` Reason: ${reason}` : ""}`,
+      gatedRun
+        ? `Approval recorded for \`${gatedRun.workflowName}\`, but this server can't resume it automatically — it will stay paused.`
+        : "Approval recorded, but its run could not be found — it may have been cancelled or removed.",
     );
   }
 
-  // The activity log's Slack + GitHub approval seam (issue #206). BOTH external
-  // routes land here — a Slack button click and a `@bot approve` comment are
-  // routed to `approval-response` alike — so one call covers them, complementing
-  // the dashboard's own route in `admin/routes.ts`.
-  //
-  // Placed after the branches rather than inside them: every path above that
-  // reaches here actually resolved the gate, and the early `!approval` return
-  // deliberately writes nothing, because nothing was resolved.
+  return recordApprovalActivity(envelope, deps, approval, decision, sender, reason);
+}
+
+/**
+ * The activity log's Slack + GitHub approval seam (issue #206): one row per
+ * resolved gate. Both external routes land in `approval-response`, so one call
+ * covers them, complementing the dashboard's own route in `admin/routes.ts`.
+ */
+async function recordApprovalActivity(
+  envelope: EventEnvelope,
+  deps: DispatchDeps,
+  approval: { id: string; gate: string; workflowRunId: string },
+  decision: "approved" | "rejected",
+  sender: string,
+  reason: string | undefined,
+): Promise<DispatchOutcome> {
   await recordActivity(deps.db, {
     actorLogin: sender === "unknown" ? null : sender,
     actorType: envelope.type === "message" ? "slack" : "github",
@@ -1043,9 +1020,9 @@ async function handleApprovalResponse(
       ...(reason ? { reason } : {}),
     },
   });
-
-  return handled;
+  return { kind: "handled", handler: "approval-response" };
 }
+
 
 /**
  * Conversational chat turn. Records an `executions` row so chat usage shows up

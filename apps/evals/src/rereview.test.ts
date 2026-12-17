@@ -31,13 +31,11 @@ import {
 } from "./rereview.js";
 import {
   carryForward,
-  createRoundStore,
   cutUnits,
   judgeComments,
   outdatedResolver,
   priorReviewFromUnits,
   readFreshJson,
-  roundScratch,
   snapshotMtimes,
   UnitsOracle,
   type RoundUnit,
@@ -355,18 +353,6 @@ describe("carryForward / outdatedResolver", () => {
     head = h2;
     expect(isOutdated({ path: "src/a.ts", line: 3, commitId: h1 })).toBe(false);
     expect(isOutdated({ path: "src/a.ts", line: 3 })).toBe(false);
-  });
-});
-
-describe("the run store a chained case dispatches through", () => {
-  it("keeps each round's scratch apart, as post-review's mergeScratch writes it", async () => {
-    const store = createRoundStore();
-    await store.runs.mergeScratch("t:round-1", { reviewLedger: { a: 1 } });
-    await store.runs.mergeScratch("t:round-1", { reviewCoverage: { b: 2 } });
-    expect(await roundScratch(store, "t:round-1")).toEqual({ reviewLedger: { a: 1 }, reviewCoverage: { b: 2 } });
-    expect(await roundScratch(store, "t:round-2")).toEqual({});
-    // A fresh workflow id runs every phase (no dedup hit across rounds).
-    expect(await store.executions.shouldRunPhase("pr-review:units", "acme/widgets#7", "t:round-2")).toBe("run");
   });
 });
 

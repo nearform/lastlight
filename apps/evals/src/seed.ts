@@ -5,8 +5,8 @@
  * the exact dir `setupTaskWorktree` would create) with a repo checked out at a
  * base commit, and points its `origin` at a LOCAL bare repo — so the real
  * workflow's `git push origin HEAD` succeeds fully offline with NO GitHub clone.
- * Because the eval calls `runWorkflow` with no `ctx.prePopulateBranch`, the
- * runner never triggers its own GitHub clone and the agent works directly in
+ * Because the eval runs the workflow with no `ctx.prePopulateBranch`, the
+ * run never triggers its own GitHub clone and the agent works directly in
  * this seeded dir.
  *
  * Two provenances, same end state:

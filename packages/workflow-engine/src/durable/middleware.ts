@@ -71,7 +71,8 @@ export function retryDefaults(overrides: Partial<Record<StepKind, StepRetryPolic
 // ── Timeouts ─────────────────────────────────────────────────────────────────
 
 /**
- * Per-kind attempt timeouts, from the YAML engine's phase timeouts. `undefined`
+ * Per-kind attempt timeouts (carried over from the retired YAML engine's
+ * phase timeouts). `undefined`
  * means no timeout: an agent turn and a command already carry their own
  * `timeoutSeconds` down to the sandbox, so the durable timeout for them is set
  * per call (`ctx.agent(..., { timeoutSeconds })` passes it here as well).

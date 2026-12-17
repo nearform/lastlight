@@ -144,6 +144,18 @@ sandbox:
   agentTimeoutSeconds: 1800     # one agent phase run, when the phase sets no timeout_seconds
   commandTimeoutSeconds: 300    # a type: bash / type: script phase with no timeout_seconds
   untilBashTimeoutSeconds: 30   # a generic_loop until_bash check with no timeout_seconds
+  # Extra hosts the strict sandbox egress allowlist admits, on top of the
+  # built-in list (GitHub, the configured model providers, public package
+  # registries) — e.g. a registry mirror or an internal artifact host. Each
+  # entry matches the host and every subdomain; a leading dot means the same.
+  # OPERATOR-ONLY: a repo's .lastlight/ can never set it. Validated at boot:
+  # no wildcards, IP literals, localhost or cloud-metadata names. Every host
+  # listed is somewhere the agent can send data, so add them deliberately.
+  egress:
+    allowHosts: []
+    # allowHosts:
+    #   - npm.internal.example.com
+    #   - .artifacts.example.com
 
 # The build/test GATE budget (issue #385) — one number for "a single full
 # build/test gate command" (install excluded), shared by the fix loops'
@@ -331,6 +343,16 @@ cleanup:
 deploy:
   version: null
 
+# Human-in-the-loop approval gates (gate name -> true/false) for EVERY run. A
+# gate fires only when its leaf is `true`. Layers, later wins, each true OR false:
+#   1. this block                                    every run
+#   2. a repo's .lastlight/ `approval:`              every run against that repo
+#   3. `autonomy.stages.<stage>.gates` (below)       autonomous runs only
+#   4. a repo's .lastlight/ `autonomy.gates:`        that repo's autonomous runs only
+# So `approval: { post_architect: true }` plus `autonomy.stages.build.gates:
+# { post_architect: false }` keeps plan approval on a human's `@bot build` and
+# lifts it for the pipeline. A repo may clear a gate set here (`false`); drop
+# `approval` / `autonomy.gates` from `repoConfig.allowKeys` to pin them.
 approval: {}
 
 # Outgoing webhooks: POST a signed JSON event to each endpoint when a run starts,
@@ -347,6 +369,17 @@ approval: {}
 # X-Lastlight-Event and X-Request-ID (the payload's deliveryId, kept on retries).
 # See spec/03-integrations.md.
 webhooks: []
+
+# Per-workflow options (#435 Phase 6): `workflows.<name>:` sets options of that
+# workflow's `options` schema, laid over what the rest of this config maps to
+# them, and frozen into each run at dispatch. Checked at boot: an unknown
+# workflow, a key the workflow does not declare, or a bad value fails the boot
+# naming it. Works for an overlay workflow's own options. Operator-only (a
+# repo's .lastlight/ cannot set it). Example:
+#   workflows:
+#     my-release-notes:
+#       maxEntries: 20
+workflows: {}
 
 # Per-repository configuration (issue #180). A managed repo may commit a
 # `.lastlight/` directory — mirroring the instance overlay's on-disk shape
@@ -369,7 +402,13 @@ repoConfig:
   # makes the operator's `crons:` block below un-overridable — the kill switch.
   # `fix` / `dependencies` / `review` are clamped one-way (see those blocks): a
   # repo can only ever be MORE conservative than the values set here.
-  # `notifications` is the exception to that rule — it is ROUTING (which Slack
+  # `approval` and `autonomy.gates` are NOT clamped: a repo may turn an approval
+  # gate on OR off (`false` clears one set here) — `approval` for every run
+  # against it, `autonomy.gates` for its autonomous runs only. Gates are how much
+  # a human looks at the repo's own runs, and the default-branch trust rule means
+  # only the repo's merged config can change them, never the PR being reviewed.
+  # `autonomy.gates` is the ONE repo-settable autonomy key — see `autonomy:`.
+  # `notifications` is the other exception — it is ROUTING (which Slack
   # channel this repo's digest goes to), and a channel has no more/less
   # conservative direction, so the repo's value simply wins. What bounds it is
   # the default-branch trust rule above plus Slack itself: the bot can only post
@@ -380,7 +419,7 @@ repoConfig:
   # measured against `allowedImages` below. Drop it from this list to refuse the whole
   # feature outright.
   allowKeys: [models, variants, crons, disabled.workflows, disabled.crons, approval,
-              fix, dependencies, review, notifications, services, gate]
+              autonomy.gates, fix, dependencies, review, notifications, services, gate]
   allowedModels: null            # null = any model whose provider prefix is configured;
                                  # a list restricts repos to exactly those model specs
   allowAssets: true              # allow the repo's prompt/skill/agent-context overrides
@@ -411,6 +450,10 @@ bootstrap:
 hold:
   label: lastlight-ignore
 
+# Where a Slack-started `explore` files its spec (`owner/name`). Frozen into the
+# run's options at dispatch and rendered into the publish prompt as
+# `{{defaultRepo}}`, so it works on every sandbox backend. null = the repo the
+# baseline names, else the run's own repo. Env: EXPLORE_DEFAULT_REPO.
 explore:
   defaultRepo: null
 
@@ -830,10 +873,14 @@ review:
 #
 # OPERATOR-ONLY, deliberately — the same reasoning `review.analysis` carries
 # above. Autonomy is SPEND on the operator's budget, and there is no "more
-# conservative" direction for a repo to clamp it toward, so there is no
-# repo-settable autonomy key and `repoConfig.allowKeys` must NOT gain one: a
-# repo that could add itself here could spend the operator's money by committing
-# a file. A repo opts OUT with the affordances it already owns — an explicit
+# conservative" direction for a repo to clamp it toward, so `repos`, `stages`,
+# `budget` and a stage's `on_merge` are not repo-settable and
+# `repoConfig.allowKeys` must NOT gain them: a repo that could add itself here
+# could spend the operator's money by committing a file. The ONE exception is
+# `autonomy.gates` — a repo's own approval gates for its autonomous runs,
+# applied after the stage's `gates` below. Gates decide how much a human looks
+# at a run, not whether it runs or what it costs, and the layer is read only
+# from the default branch. A repo opts OUT with the affordances it already owns — an explicit
 # `disabled.workflows: [build]` in its `.lastlight/lastlight.yml` turns the
 # pipeline off for the whole repo, and the hold label turns it off for one
 # issue.
@@ -861,10 +908,13 @@ autonomy:
       on_success: ready-for-human  # terminal — a human reviews, and merges, the PR
       on_failure: agent-blocked    # terminal — the run stopped; a human reads why
       workflow: build
-      # Human-in-the-loop approval gates, ON by default and merged ADD-ONLY onto
-      # the run's effective approval map: this block can turn a gate ON that the
-      # workflow left off, never off one the operator's `approval:` block asked
-      # for. The names are the gates `workflows/build.yaml` already declares.
+      # Human-in-the-loop approval gates for this stage's (autonomous) runs, ON
+      # by default, laid over the run's effective approval map: `true` turns a
+      # gate on, `false` turns it OFF — even one the top-level `approval:` block
+      # sets for every run. So an operator can keep plan approval on a human's
+      # `@bot build` and run the pipeline without it. A repo's own
+      # `autonomy.gates` (its .lastlight/lastlight.yml) is applied after these.
+      # The names are the gates the `build` workflow declares.
       gates:
         post_architect: true
         post_reviewer: true
@@ -979,86 +1029,12 @@ disabled:
   skills: []
   agentContext: []
 
-routes:
-  github:
-    issue_opened: issue-triage
-    issue_answer: answer
-    issue_reopened: issue-triage
-    # A pipeline STAGE label was applied to an issue (the software-factory
-    # flow). The router drops every label that is not a configured
-    # `autonomy.stages.*.enter`, so this is inert until `autonomy.repos` names
-    # a repo — and it is guard 1 of the four that replace the bot-sender filter
-    # we deliberately opened for `issues.labeled`. A stage's own `workflow`
-    # wins over this route; it is only the fallback for a stage that names none.
-    issue_labeled: build
-    pr_opened: pr-review
-    pr_synchronize: pr-review
-    pr_reopened: pr-review
-    # `review.trigger: after-checks` — the head SHA's checks have settled on a
-    # PR that neither the fix nor the merge route claimed.
-    pr_checks_settled: pr-review
-    # `review.requestLabel` was applied (the `on-request` mechanism).
-    pr_labeled: pr-review
-    # A review was requested from the bot by name, or the `last-light/review`
-    # check's Re-run button was pressed.
-    pr_review_requested: pr-review
-    approval_response: approval-response
-    security_review: security-review
-    verify: verify
-    qa_test: qa-test
-    demo: demo
-    pr_fix: pr-fix
-    pr_review: pr-review
-    pr_comment: pr-comment
-    issue_build: build
-    issue_explore: explore
-    issue_comment: issue-comment
-    security_feedback: security-feedback
-    explore_reply: explore-reply
-  slack:
-    reset: chat-reset
-    status: status-report
-    approve: approval-response
-    reject: approval-response
-    build: build
-    triage: issue-triage
-    review: pr-review
-    security: security-review
-    verify: verify
-    qa_test: qa-test
-    demo: demo
-    explore: explore
-    answer: answer
-    chat: chat
-    explore_reply: explore-reply
-  # Jira ticket routes (issue #501). Must stay identical to defaultRouteConfig()
-  # in src/config/config.ts — tests/config pins the two together. `ticket_labeled`
-  # and `triage` both default to `answer` until the Jira-triage phase lands
-  # (`issue-triage` assumes a GitHub issue subject). `ticket_comment` replies to
-  # a mention that asks or discusses, as `issue_comment` does on GitHub, with
-  # read-only GitHub access (Jira has no chat mode); the rest mirror the classifier intents a ticket comment
-  # resolves to, reachable from phase 2.
-  jira:
-    ticket_labeled: answer
-    ticket_comment: ticket-comment
-    build: build
-    triage: answer
-    review: pr-review
-    security: security-review
-    verify: verify
-    qa_test: qa-test
-    demo: demo
-    explore: explore
-    answer: answer
-    approve: approval-response
-    reject: approval-response
-    explore_reply: explore-reply
 
 cron:
   webhooksEnabledCondition: true
 
 # Where a repo's outbound notifications go. TODAY this is read only by the
-# weekly Slack digest (`workflows/cron-digest.yaml`).
+# weekly Slack digest (`crons/repo-digest.yaml`).
 #
 # This block is the BASE the per-repository layer merges onto — a managed repo
 # sets `notifications: {slack: {channel: C01ABCDEFGH}}` in its

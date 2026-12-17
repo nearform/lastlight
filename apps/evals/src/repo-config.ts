@@ -12,7 +12,7 @@
  * through the `fetchRepoConfigTree` seam, and core's OWN dispatch-time resolver
  * (`resolveRepoRunConfig` → `fetchRepoLayer` → `sanitizeRepoFiles` → unpack →
  * `resolveRepoConfig`) runs against it unmodified. The resulting `RunRepoConfig`
- * goes to `runWorkflow`'s repo-config argument exactly as `dispatchWorkflow`
+ * goes to `runDurableWorkflow`'s `repoConfig` exactly as `dispatchWorkflow`
  * passes it in production, so the layer reaches the agent through the real
  * per-run asset resolver — prompts, skills and agent-context included.
  *
@@ -126,7 +126,7 @@ export interface EvalRepoConfigOptions {
  *  - the **base config** the layer merges onto. Core builds one from the loaded
  *    runtime config; the eval never loads one, so we project the ARM's model
  *    selection into the same shape. That keeps `repoConfig.models` — which
- *    `runWorkflow` prefers over the `models` argument once a layer exists —
+ *    `runDurableWorkflow` prefers over the arm's `models` once a layer exists —
  *    equal to what the arm would have produced, so a layer that doesn't set
  *    `models:` leaves the comparison axis untouched. (A fixture that DOES set
  *    `models:` overrides the arm for that case. Production-faithful, and
@@ -150,9 +150,9 @@ export async function resolveEvalRepoConfig(
       // takes plain strings, so drop the holes rather than merging `undefined`.
       variants: Object.fromEntries(Object.entries(opts.variants ?? {}).filter(([, v]) => typeof v === "string")),
       disabled: { workflows: [], crons: [], prompts: [], skills: [], agentContext: [] },
-      // Empty, matching the eval's empty `approvalConfig`: the repo layer is
-      // add-only, so a fixture can raise a gate but never clear one — and with
-      // no `db` a raised gate is inert anyway (gates need a db to pause on).
+      // Empty, matching the eval's empty `approvalConfig`: a fixture's gates
+      // (true or false) land on nothing — and with no `db` a raised gate is
+      // inert anyway (gates need a db to pause on).
       approval: {},
     },
     sources: { models: {}, variants: {}, disabled: {}, approval: {} },

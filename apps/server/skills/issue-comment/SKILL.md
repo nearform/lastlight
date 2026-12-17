@@ -27,10 +27,10 @@ If the context has a `jira` value (`key`, `url`), the mention came from Jira
 ticket `jira.key`, not from a GitHub issue:
 
 - **The ticket is in your context, and that's all of it you can see.**
-  `issueTitle` is its summary, `issueBody` its text and latest comments (each
-  reply under the comment that started its thread), and `commentBody` the
-  mention. You have no Jira tools, so don't look for the ticket on GitHub.
-  Ignore `issueNumber`: it is `0`, not a GitHub issue.
+  In `contextSnapshot`, the issue title is its summary, the issue body its
+  text and latest comments (each reply under the comment that started its
+  thread), and the triggering comment the mention. You have no Jira tools, so
+  don't look for the ticket on GitHub.
 - **You can read the mapped repo** (`repo`) to answer: its code, docs, and its
   GitHub issues (to point at a related one, or a likely duplicate).
 - **You can't change anything.** Closing, reopening, labelling or marking a

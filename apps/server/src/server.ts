@@ -18,10 +18,9 @@ import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./stor
 import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
 import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager } from "./connectors/index.js";
 import { dispatch, type DispatchDeps } from "./engine/dispatcher.js";
-import { preparePrDispatch, type PrDispatch, type PrDispatchRequest } from "./engine/pr-dispatch.js";
+import { enqueueQueuedWaiter, preparePrDispatch, type PrDispatch, type PrDispatchRequest } from "./engine/pr-dispatch.js";
 import { MessageBatcher } from "./engine/chat/message-batcher.js";
 import { chatSystemSuffix, handleChatMessage, loadAgentContext } from "./engine/chat/chat.js";
-import { configureWorkflowAssets, validateAssets } from "./workflows/loader.js";
 import { ChatRunner } from "./engine/chat/chat-runner.js";
 import { buildReadSkillTool, loadChatSkillCatalogue } from "./engine/chat/chat-skills.js";
 import { configureGitAuth } from "./engine/github/git-auth.js";
@@ -29,7 +28,7 @@ import {
   getInstallationDirectory,
   initInstallationDirectory,
 } from "./engine/github/installations.js";
-import { StateDb, ApprovalNotPendingError, type TriggerActorType, type WorkflowRun } from "./state/db.js";
+import { StateDb, type TriggerActorType } from "./state/db.js";
 import { redactDbUrl } from "lastlight-shared/database-url";
 import { CronScheduler, type WorkflowRunner } from "./cron/scheduler.js";
 import { getJobs } from "./cron/jobs.js";
@@ -54,7 +53,7 @@ import { agentContextRegistry } from "./sandbox/k8s/agent-context-registry.js";
 import { mountArtifactUpload } from "./sandbox/k8s/artifact-upload-route.js";
 import { artifactStore } from "./sandbox/artifact-store.js";
 import { writeEgressFirewallConfigs, writeOtelCollectorConfig } from "./sandbox/egress-firewall-config.js";
-import { gatewayHostsStillAllowed } from "./sandbox/egress-allowlist.js";
+import { gatewayHostsStillAllowed, operatorAllowHosts } from "./sandbox/egress-allowlist.js";
 import { writeModelGatewayConfig } from "./sandbox/model-gateway.js";
 import { initTelemetry, shutdownTelemetry } from "./telemetry/index.js";
 import { authMiddleware, authIsEnabled, actorFromContext } from "./admin/auth.js";
@@ -69,13 +68,9 @@ import {
   overriddenYamlApprovalKeys,
   setInstallationDiscoveryError,
 } from "./managed-repos.js";
-import {
-  resolveRepoRunConfig,
-  repoConfigRunRecord,
-  resolveAutonomyMerge,
-  escalateFixModel,
-  isFlakyPromoted,
-} from "./workflows/simple.js";
+import { resolveRepoRunConfig, repoConfigRunRecord } from "./workflows/repo-run-config.js";
+import { resolveAutonomyMerge } from "./workflows/run-approval.js";
+import { escalateFixModel, isFlakyPromoted } from "./workflows/fix-policy.js";
 import { isBotOwnedBranch } from "agentic-pi/dist/bot-branches.js";
 import { prScopedWorkflows } from "./engine/pr-state.js";
 import {
@@ -83,8 +78,10 @@ import {
   effectiveRunApproval,
   enrichIssueThread,
   gateIssueDispatch,
+  hydrateIssueFacts,
   resolveIssueCheckout,
 } from "./engine/issue-dispatch.js";
+import { githubTarget, runTarget } from "./workflows/run-target.js";
 import {
   REVIEW_WORKFLOW,
   installReviewCheckObserver,
@@ -100,11 +97,19 @@ import { runDashboardUrl } from "./notify/model.js";
 import { handleSlackReaction, registerSlackAnchor } from "./engine/feedback/slack.js";
 import { feedbackAnchorObserver, pollFeedbackReactions } from "./cron/feedback-poll.js";
 import { drainFeedbackExport } from "./engine/feedback/ingest.js";
-import { resumeOrphanedWorkflows, resumeSimpleRun, type ResumeOptions } from "./workflows/resume.js";
+import { refreshQueuedRuns } from "./workflows/boot-recovery.js";
+import type { ExecutorConfig } from "lastlight-workflow-engine";
 import { createAdmissionController, type AdmissionController } from "./workflows/admission.js";
 import { bootDurable, type DurableBoot } from "./workflows/durable/boot.js";
-import { builtInDurableWorkflows, configOptionLayer } from "./workflows/durable/workflows/index.js";
-import { missingGraphs, type DurableGraphSource } from "./workflows/durable/graph-catalog.js";
+import {
+  builtInDurableWorkflows,
+  configOptionLayer,
+  registeredWorkflows,
+} from "./workflows/durable/workflows/index.js";
+import type { OverlayWorkflow } from "./workflows/overlay/load.js";
+import { runBootChecks, withTestWorkflows } from "./workflows/overlay/boot-checks.js";
+import { checkOverlayVersions } from "./workflows/overlay/versions.js";
+import { missingGraphs, overlayGraphs, staleOverlayGraphs, type DurableGraphSource, type OverlayGraphs } from "./workflows/durable/graph-catalog.js";
 import { reviewLedgerContext } from "./engine/pr-decisions.js";
 import { durableTaskId } from "./workflows/durable/git-access.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
@@ -201,6 +206,12 @@ export interface StartServerOptions {
     /** The same for the build (stage) gate: once per STAGE dispatch, after it decided. */
     onIssueGate?: (e: { decision: "dispatch" | "skip"; reason?: string }) => void;
     /**
+     * Called once per connector event after `dispatch()` returns, with its
+     * outcome. An event answered with silence posts nothing, so this is how a
+     * test knows it was handled.
+     */
+    onDispatched?: (e: { source: string; type: string; kind: string; reason?: string }) => void;
+    /**
      * Point the Slack connector's Web API client at this base URL (the e2e
      * harness's FakeSlack). Needs Slack configured (`SLACK_BOT_TOKEN`).
      */
@@ -220,19 +231,6 @@ export interface ServerHandle {
 }
 
 /**
- * The built-in durable ports with a test's fixtures layered on: a fixture with
- * a built-in's name replaces it, any other is added.
- */
-function withTestWorkflows(
-  builtIns: readonly WorkflowDefinition[],
-  extra: readonly WorkflowDefinition[] | undefined,
-): WorkflowDefinition[] {
-  if (!extra?.length) return [...builtIns];
-  const names = new Set(extra.map((d) => d.name));
-  return [...builtIns.filter((d) => !names.has(d.name)), ...extra];
-}
-
-/**
  * Boot Last Light: load + validate config, open the state DB, wire connectors,
  * the dispatch pipeline, cron and the admin dashboard, open the HTTP listener
  * and start boot recovery. `src/server.ts` is the process entry around it.
@@ -248,14 +246,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // phase whose prompt/skill can't resolve — all unfixable by a restart, so we
   // exit 78 (EX_CONFIG) to stop Docker's restart policy from looping.
   let config: ReturnType<typeof loadConfig>;
+  let overlayLoaded: OverlayWorkflow[] = [];
   try {
-    config = loadConfig();
-    configureWorkflowAssets({
-      builtInRoot: config.builtInRoot,
-      overlayRoot: config.overlayDir,
-      disabled: config.disabled,
-    });
-    validateAssets(config.routes, logger("workflows"));
+    // Every DB-free boot refusal, shared with `lastlight-workflows check` so a
+    // deploy's pre-restart check refuses exactly what this boot would
+    // (`workflows/overlay/boot-checks.ts`).
+    ({ config, overlay: overlayLoaded } = await runBootChecks({
+      durableWorkflows: opts.durableWorkflows,
+      log: logger("workflows"),
+    }));
   } catch (err: unknown) {
     startupLog.fatal((err as Error).message, { err });
     startupLog.fatal("Fix your config/overlay and restart.");
@@ -316,6 +315,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // the collector's trusted outbound leg, not through the firewall.
   const proxyDir = writeEgressFirewallConfigs(config.stateDir);
   configLog.info("Egress firewall configs", { dir: proxyDir });
+  const operatorHosts = operatorAllowHosts();
+  if (operatorHosts.length > 0) {
+    configLog.info("Operator egress hosts added to the sandbox allowlist", {
+      hosts: operatorHosts,
+      source: "sandbox.egress.allowHosts",
+    });
+  }
   for (const { host, coveredBy } of gatewayHostsStillAllowed()) {
     configLog.warn("Gateway-only provider host stays reachable from docker sandboxes", {
       host,
@@ -360,6 +366,27 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // NEVER log dbTarget raw: on the Postgres runtime it carries the userinfo,
   // and operational logs go to a sink that outlives the process.
   configLog.info("Database", { path: redactDbUrl(dbTarget), dialect: db.dialect });
+
+  // An overlay workflow edited without a version bump would replay changed
+  // code under its parked runs (#435 Phase 6, decision 3): refuse the boot.
+  try {
+    await checkOverlayVersions(db, overlayLoaded);
+  } catch (err: unknown) {
+    startupLog.fatal((err as Error).message, { err });
+    startupLog.fatal("Fix your config/overlay and restart.");
+    await db.close();
+    process.exit(78); // EX_CONFIG — sysexits.h convention
+  }
+  if (overlayLoaded.length) {
+    logger("workflows").info("overlay workflows loaded", {
+      workflows: overlayLoaded.map((w) => ({
+        name: w.definition.name,
+        version: w.definition.version,
+        replaces: builtInDurableWorkflows.some((d) => d.name === w.definition.name),
+        file: w.file,
+      })),
+    });
+  }
 
   // The dashboard's repo approval state (Config → Managed repos) lives in the
   // state db and wins over the overlay's managedRepos / requireRepoApproval once
@@ -480,8 +507,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       : null;
 
   // The `last-light/review` check is a PROJECTION OF RUN STATE (09 → S2): this
-  // is the one wiring that makes every terminal transition — `simple.ts`,
-  // `resume.ts`, the queued-run TTL expiry, the admin cancel — conclude an open
+  // is the one wiring that makes every terminal transition — a durable run's
+  // finish, the queued-run TTL expiry, the admin cancel — conclude an open
   // check, instead of a `.then()` on an in-memory promise that a deploy,
   // a crash or an admission-queued run silently outlives.
   installReviewCheckObserver(db, {
@@ -588,8 +615,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     }
   }
 
-  // Late-bound: constructed after resumeOpts (below) because it closes over
-  // resumeOpts. dispatchWorkflow closures run long after boot, so assignment
+  // Late-bound: constructed after the durable runtime (below), whose admission
+  // branch it takes. dispatchWorkflow closures run long after boot, so assignment
   // before first use is safe. Mirrors the cron/notifier late-bound patterns.
   let admissionController: AdmissionController;
   // Late-bound like the controller: dispatchWorkflow closes over it.
@@ -676,18 +703,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       return { success: false, error: msg };
     }
 
-    // Choke-point admin kill switch. `runSimpleWorkflow` reads it too — and
-    // stays the backstop, since it is the function `apps/evals` calls — but it
-    // reads it at the BOTTOM of the stack, after everything below has already
-    // been paid for: the repo config layer, `resolvePrState`'s GitHub reads,
+    // Choke-point admin kill switch, read here at the TOP of the stack, before
+    // anything below has been paid for: the repo config layer, `resolvePrState`'s GitHub reads,
     // `resolveSpecContext`'s obligation reads, and the review gate, whose
     // `carried-over` placeholder is exempt from the `attention` route limit and
     // so could post a check on behalf of a workflow that is switched off. This
     // is the cron / `/api/run` / resume half of the same fix the dispatcher
     // makes for the webhook and Slack routes.
     //
-    // `success: true`, matching `runSimpleWorkflow`: a disabled workflow is a
-    // deliberate setting, not a failure, and a cron fan-out must not paint
+    // `success: true`: a disabled workflow is a deliberate setting, not a failure, and a cron fan-out must not paint
     // itself red or count the skip against `failures`.
     if (!(await db.isWorkflowEnabled(workflowName))) {
       log.info("Skipped — disabled in admin dashboard", { workflowName, repo: repoStr });
@@ -713,14 +737,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
     // Every workflow is a durable run (#435, since the Phase 3 cut-over): it is
     // queued here and admission starts it. A name with no registered durable
-    // definition is refused, never handed to the YAML runner, which can no
-    // longer resume what it starts (the code below the durable branch is
-    // unreachable and goes with the YAML dialect). An overlay can still name a
-    // workflow that only exists as overlay YAML: that is the case this catches.
+    // definition is refused (a route or cron may still name one: overlay
+    // workflow YAML fails the boot, but a `routes.*` entry can point anywhere).
     //
-    // It crosses the repo config layer and the PR-scoped dispatch gate exactly
-    // as the YAML path below does (the refusal, then the run lock / dedup /
-    // escalation through `preparePrDispatch`, shared with the YAML path), and reads both ONCE,
+    // It crosses the repo config layer and the PR-scoped dispatch gate (the
+    // refusal, then the run lock / dedup / escalation through
+    // `preparePrDispatch`), and reads both ONCE,
     // here, into the run's frozen input (decision 20): the effective
     // models/variants as an option layer, the PR snapshot's projection and
     // checkout as vars, and the issue side of the checkout (`resolveIssueCheckout`:
@@ -743,7 +765,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         log.warn(msg, { workflowName, refusal });
         return { success: false, error: msg };
       }
-      // The build (stage) gate, shared with the YAML branch below. Its result
+      // The build (stage) gate. Its result
       // is frozen into the run: `_autonomous` / `_stage` / `_autonomyGates`
       // onto the row context (build-gate.ts reads active rows' `_autonomous`
       // for the concurrency ceiling; the stage observer reads `_stage`), and
@@ -751,6 +773,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       if ((await issueGateFor(context, repoStr ?? "")).decision === "skip") return { success: true };
       // The lock's span is still `prScopedWorkflows()` (the YAML's `pr_scoped`);
       // a port declares the same on its policy, pinned by its parity test.
+      const prScoped = prScopedWorkflows().has(workflowName) || durableDef.policy.prScoped === true;
       const prDispatch = await prDispatchFor({
         workflowName,
         context,
@@ -758,20 +781,26 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         owner,
         repo,
         policy: {
-          prScoped: prScopedWorkflows().has(workflowName) || durableDef.policy.prScoped === true,
+          prScoped,
           prFixShaped: durableDef.policy.prFixShaped === true,
           prepopulatePrHeadRef: durableDef.policy.prepopulatePrHeadRef === true,
         },
       });
       if (prDispatch.decision === "skip") return { success: true };
-      const { projection: prProjection, checkout } = prDispatch;
+      const { projection: prProjection, checkout, queuedBehind } = prDispatch;
+      // An issue dispatch that carries only the number (`/api/run`, a cron,
+      // Slack) reads the issue's title, body and labels here, so every trigger
+      // gives the run the same `issueTitle` / `issueBody` / `issueLabels`. After
+      // the gates, so a skipped dispatch costs no read; best-effort.
+      await hydrateIssueFacts(github, { owner, repo, context, workflowName }, { log });
       // The run's effective config, frozen into its options (decision 20): the
-      // approval map with the stage's gates unioned in (add-only), the gate
+      // approval map (operator ⊕ repo, then for an autonomous dispatch the
+      // stage's gates and the repo's `autonomy.gates`, true or false), the gate
       // budget, and the autonomy facts the build gate stamped on the context.
       const runGate = repoConfig?.gate ?? effectiveGate();
       const autonomyMerge = resolveAutonomyMerge(context, getAutonomyConfig().stages);
-      // The fix family's per-attempt policy, composed as `runSimpleWorkflow`
-      // composes the YAML run's, from the same two facts the snapshot projected
+      // The fix family's per-attempt policy, from the two facts the snapshot
+      // projected
       // (`priorAttempts`, `flakyDeferrals`) and the run's effective `fix:`
       // block: the model escalation (`escalateFixModel`, above
       // `fix.escalateModelAfterAttempt`) and the `flaky` promotion
@@ -787,11 +816,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         fix: runFix,
         flakyPromoted: isFlakyPromoted(flakyDeferrals, runFix),
         variants: repoConfig?.variants ?? config.variants,
-        approval: effectiveRunApproval(repoConfig?.approval ?? config.approval, context),
+        approval: effectiveRunApproval(repoConfig?.approval ?? config.approval, context, repoConfig?.autonomyGates),
         gate: runGate,
         autonomous: context._autonomous === true,
         autonomyMerge,
         review: repoConfig?.review ?? config.review,
+        ...(config.exploreDefaultRepo ? { exploreDefaultRepo: config.exploreDefaultRepo } : {}),
+        // Operator-only: a repo's `.lastlight/` cannot set `workflows.*`.
+        workflows: config.workflows,
       });
 
       // The YAML branch's `wantsReviewCheck`, on the run's effective review block.
@@ -813,12 +845,16 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         slackTriggerId ??
         (typeof context.triggerId === "string" ? context.triggerId : `${owner}/${repo}${number ? `#${number}` : ""}`);
       const id = randomUUID();
-      // The workspace key, in the YAML engine's shapes (see `durableTaskId`),
+      // What the run is keyed on (`workflows/run-target.ts`): its issue or PR
+      // number, or the Jira ticket it was started from (#501).
+      const target = runTarget({ issueNumber, prNumber, triggerId });
+      const ticket = target?.kind === "jira" ? target : undefined;
+      // The workspace key (`durableTaskId`, from the definition's `policy`),
       // named in the vars the steps read and on the row the cancel route reads.
       const taskId =
         typeof context.taskId === "string"
           ? context.taskId
-          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, number, runId: id });
+          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, target, runId: id });
       const issueTitle =
         typeof context.title === "string" ? context.title : typeof context.issueTitle === "string" ? context.issueTitle : "";
       // The issue side of the checkout (`engine/issue-dispatch.ts`): the run's
@@ -831,7 +867,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           runId: id,
           owner,
           repo,
-          number,
+          target,
           issueTitle,
           prePopulateBranch: checkout.prePopulateBranch,
           baseBranch: checkout.baseBranch,
@@ -840,7 +876,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         },
         { github, log },
       );
-      // The YAML run's run-scope template names (`runSimpleWorkflow`'s ctx),
+      // The run-scope template names (`{{branch}}`, `{{issueDir}}`, …),
       // frozen into the input so every execution renders the same values.
       const publicBase = config.publicUrl ? String(config.publicUrl).replace(/\/+$/, "") : "";
       const sandboxTimeouts = getSandboxTimeouts();
@@ -857,7 +893,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         // A dependency-update bot owns the branch: `dependabot-ci-fix` drives
         // the bot instead of pushing, and its messages say so (#442).
         botOwnedBranch: isBotOwnedBranch(issue.branch),
-        // `runSimpleWorkflow`'s ctx: the bootstrap label the guardrails prompt
+        // The bootstrap label the guardrails prompt
         // names, the effective gate budget (`{{gate.timeoutSeconds}}`) and the
         // sandbox timeouts. (`review` is never seeded: build's reviewer loop
         // output is `{{review.*}}`.)
@@ -870,17 +906,21 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         },
       };
       // The issue thread, for a port that declares it (`build`, `pr-fix`,
-      // `explore`): after the checkout's reads, in the YAML path's order.
+      // `explore`): after the checkout's reads, in the YAML path's order. A
+      // Jira run has none to fetch: the connector reads the ticket and its
+      // latest comments for every event, and the router passes that read as
+      // the run's `body`, so the ticket is already its `issueBody`.
       const combinedContext = durableDef.policy.enrichIssueThread
         ? await enrichIssueThread(github, { owner, repo, issueNumber }, { log })
         : undefined;
       const rawBody = typeof context.body === "string" ? context.body : typeof context.issueBody === "string" ? context.issueBody : "";
       const sender = typeof context.sender === "string" ? context.sender : "unknown";
-      // `{{contextSnapshot}}`, as `runSimpleWorkflow` builds it (shared code).
+      // `{{contextSnapshot}}` (`run-setup.ts`).
       const contextSnapshot = buildContextSnapshot({
         owner,
         repo,
-        issueNumber,
+        // As before for GitHub: the issue's number only, never a PR's.
+        target: ticket ?? githubTarget(issueNumber),
         issueTitle,
         issueBody: rawBody,
         commentBody: typeof context.commentBody === "string" ? context.commentBody : undefined,
@@ -888,8 +928,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         branch: issue.branch,
         combinedContext,
       });
-      try {
-        await durable.enqueue({
+      const engine = durable;
+      const enqueue = () =>
+        engine.enqueue({
           id,
           workflow: workflowName,
           triggerId,
@@ -904,14 +945,18 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           // so a port's prompt renders what its YAML prompt rendered.
           vars: JSON.parse(
             JSON.stringify({
-              // Less the webhook's raw `_prState`: its projection is below.
-              ...Object.fromEntries(Object.entries(context).filter(([k]) => k !== "_prState")),
+              // Less the webhook's raw `_prState` (its projection is below) and
+              // the gate's `_queuedBehind` (the row's, below).
+              ...Object.fromEntries(Object.entries(context).filter(([k]) => k !== "_prState" && k !== "_queuedBehind")),
               owner,
               repo,
               taskId,
               issueTitle,
               // As the YAML ctx's `issueNumber ?? prNumber ?? 0`.
               issueNumber: number ?? 0,
+              // The run's trigger id: the asset store reads the run's target from
+              // it (`services.ts`), and the runtime a Jira run's subject vars.
+              triggerId,
               // Cleared when the thread is enriched, as on the YAML path.
               issueBody: combinedContext ? "" : rawBody,
               sender,
@@ -925,10 +970,18 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               // plus `prState` and `explicitRequest`): the run reads the PR as
               // it was when the gate let it through.
               ...prProjection,
+              // The run's effective `dependencies:` block (operator ⊕ repo,
+              // clamped), so `prompts/dependabot-pr-merge.md` states the policy
+              // it runs under (`{{dependencies.autoMergeMaxImpact}}`, …). The
+              // YAML path seeded it; the durable dispatch dropped it at the
+              // cut-over and the prompt rendered the three values empty.
+              // (`review` stays off the vars: build's reviewer loop emits a
+              // `review` var that `prompts/pr.md` reads.)
+              dependencies: repoConfig?.dependencies ?? config.dependencies,
               // pr-review with the evidence pipeline on: the review ledger's
               // template keys (`priorReviewJson` for `units`, `priorLedger`
-              // for `select`), which the YAML runner derives from the row's
-              // snapshot at run time (#429). Vars only, never the row: the
+              // for `select`), derived from the snapshot here, at dispatch
+              // (#429). Vars only, never the row: the
               // row already carries the snapshot they come from.
               ...(prProjection.analysisEnabled === "true" ? reviewLedgerContext(prProjection.prState) : {}),
               // Where the sandbox pre-clones (`durableGitAccess` reads
@@ -960,6 +1013,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             ...(typeof context._stage === "string" ? { _stage: context._stage } : {}),
             ...(context._autonomous === true ? { _autonomous: true } : {}),
             ...(context._autonomyGates ? { _autonomyGates: context._autonomyGates } : {}),
+            // The PR's run in flight this run waits for (#435 Phase 6, slice
+            // 2f): admission holds it until the PR is free, and the queue TTL
+            // never drops it.
+            ...(queuedBehind ? { queuedBehind } : {}),
+            // PR-scoped at dispatch: admission treats this run as its PR's
+            // lock holder by this mark, not only by the current catalog, so a
+            // holder whose workflow is later disabled or removed still holds.
+            ...(prScoped ? { prScoped: true } : {}),
             // Started from a chat message: the bridge posts the dispatcher's
             // closing line when the run finishes (see `DurableBridge.finish`).
             ...(context._triggerType === "chat" ? { replyOnFinish: true } : {}),
@@ -974,9 +1035,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           },
           // The `last-light/review` check, opened and bound to the row the
           // moment it exists, before admission can run (or finish) it: a
-          // durable run is always created `queued`, so this is the YAML
-          // path's `bindQueuedReviewCheck` and `onRunStart` binding in one.
-          // The run store's terminal observer concludes it, as for a YAML row.
+          // durable run is always created `queued`. The run store's terminal
+          // observer concludes it.
           ...(reviewCheckHead
             ? {
                 afterCreate: async (runId: string) => {
@@ -990,6 +1050,31 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               }
             : {}),
         });
+      try {
+        if (queuedBehind) {
+          // A waiter behind the PR's run in flight: the same-kind dedupe and
+          // the row's creation are one step per PR (`enqueueQueuedWaiter`), so
+          // two racing same-kind events cannot both queue.
+          const queued = await enqueueQueuedWaiter(
+            {
+              db,
+              workflowName,
+              triggerId,
+              headSha: typeof prProjection.headSha === "string" ? prProjection.headSha : undefined,
+            },
+            enqueue,
+          );
+          if (!queued.enqueued) {
+            log.info("Dropped a duplicate queued waiter", {
+              workflowName,
+              triggerId,
+              duplicateOf: queued.duplicateOf.id,
+            });
+            return { success: true };
+          }
+        } else {
+          await enqueue();
+        }
       } catch (err) {
         log.warn("durable enqueue refused", { workflowName, err });
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -1042,6 +1127,19 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       webhookSecret: config.webhookSecret,
       botLogin: config.botLogin,
       app,
+      // `envelope.reply` for a GitHub event: the router's and dispatcher's own
+      // short replies (the maintainer gate, a hold, approval confirmations),
+      // posted as a comment on the issue or PR (#534). A failed post is logged,
+      // as Jira's and Slack's are, so a reply never fails the dispatch.
+      replyFn: github
+        ? async (owner, repo, issueNumber, body) => {
+            try {
+              await github.postComment(owner, repo, issueNumber, body);
+            } catch (err) {
+              logger("github").warn("Failed to post a reply comment", { repo: `${owner}/${repo}`, issueNumber, err });
+            }
+          }
+        : undefined,
       // Settle-aware gate: emit a dependency-PR checks event only once the head
       // SHA's checks have fully settled (green/red), so a multi-app repo fires
       // one event per SHA — the last suite to complete — not one per suite.
@@ -1190,13 +1288,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     );
   }
 
-  // Host-side cron handlers — what a `cron-*.yaml` may name in `handler:`.
+  // Host-side cron handlers — what a `crons/<name>.yaml` may name in `handler:`.
   // Built here rather than imported as a constant because every handler needs
   // collaborators that only exist once the server has booted.
   //
   // The digest is registered only when there is BOTH a GitHub client to read
   // repos through and a Slack connector to post with. Missing either, the
-  // handler is absent and `getJobs` drops `cron-digest.yaml` with a warning
+  // handler is absent and `getJobs` drops `crons/repo-digest.yaml` with a warning
   // naming it — which is the whole point: a cron that silently ticks into
   // nothing is exactly the failure mode this feature replaced.
   const cronHandlers = buildCronHandlers({
@@ -1245,7 +1343,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // PR discoverers keyed by a cron context's `discover` value. Each returns the
   // eligible PRs (in code, no LLM) and the runner fans out one bounded single-PR
   // run each (with prNumber + head ref) — the shape the pr.* webhooks produce.
-  // Add a discoverer + a `cron-*.yaml` with the matching `discover:` key to
+  // Add a discoverer + a `crons/<name>.yaml` with the matching `discover:` key to
   // introduce a new sweep. The harness `github` client (App auth) is passed to
   // every discoverer, so a discoverer only needs the subset of it it uses.
   // Named CRON_DISCOVERERS, not PR_DISCOVERERS: the autonomy backstop sweep
@@ -1275,7 +1373,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // which the webhook route crosses too.
     "prs-awaiting-review": (repos, gh, opts) =>
       discoverPrsAwaitingReview(repos, gh, { ...opts, botLogin: config.botLogin }),
-    // The autonomy backstop sweep (`workflows/cron-autonomy.yaml`): find the
+    // The autonomy backstop sweep (`crons/pick-up-ready-issues.yaml`): find the
     // open issues sitting at a stage's `enter` label and fan out one bounded
     // single-issue run of the stage's workflow each. It closes the one gap the
     // label pipeline has — a dropped or undelivered `issues.labeled` webhook
@@ -1302,38 +1400,19 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   });
   const cron = new CronScheduler(db, cronRunner, storage);
 
-  // Options for the ledger-driven resume machinery (`resumeSimpleRun`). Shared
-  // by the boot-time orphan sweep (`resumeOrphanedWorkflows`, below) AND the
-  // dashboard/CLI "retry a failed run" callback (`retryWorkflow`, in mountAdmin)
-  // so both reconstruct context from the stored `workflow_runs` row identically.
-  const resumeOpts: ResumeOptions = {
-    db,
-    github,
-    config: {
-      model: config.model,
-      maxTurns: config.maxTurns,
-      stateDir: config.stateDir,
-      sandboxDir: config.sandboxDir,
-      sessionsDir: config.sessionsDir,
-      sandbox: config.sandbox,
-      buildAssets: config.buildAssets,
-      buildAssetsDir: config.buildAssetsDir,
-      otel: config.otel,
-      githubApiBaseUrl: testing.githubApiBaseUrl,
-    },
-    models: config.models,
-    variants: config.variants,
-    approvalConfig: config.approval,
-    bootstrapLabel: config.bootstrapLabel,
-    publicUrl: config.publicUrl,
-    // A resumed or queued run's delivery (`notify/transport-for.ts`, resume
-    // rules): a Slack run's messages go to its thread and are recorded into
-    // its conversation, since a run that finished after a restart still owes
-    // its thread a transcript.
-    slackConnector,
-    sessionManager,
-    // A Jira run's messages go back to its ticket after a queue or restart too.
-    jiraClient,
+  // The deployment's executor config: what every durable run's agent and
+  // commands execute with (`bootDurable`).
+  const executorConfig: ExecutorConfig = {
+    model: config.model,
+    maxTurns: config.maxTurns,
+    stateDir: config.stateDir,
+    sandboxDir: config.sandboxDir,
+    sessionsDir: config.sessionsDir,
+    sandbox: config.sandbox,
+    buildAssets: config.buildAssets,
+    buildAssetsDir: config.buildAssetsDir,
+    otel: config.otel,
+    githubApiBaseUrl: testing.githubApiBaseUrl,
   };
 
   // The durable-workflow runtime (#435), the only engine since the cut-over.
@@ -1342,9 +1421,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   durable = bootDurable({
         db,
         config: config.durable,
-        executorConfig: resumeOpts.config,
+        executorConfig,
         blobs: blobStore,
-        definitions: withTestWorkflows(builtInDurableWorkflows, opts.durableWorkflows),
+        definitions: withTestWorkflows(registeredWorkflows(), opts.durableWorkflows),
         // `feedbackEnabled` as the YAML dispatch's: `ctx.notify` posts on the
         // dispatch rules, so a Slack answer registers its feedback anchor
         // (#255). The bridge's own notices use the resume rules: none.
@@ -1352,21 +1431,36 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         publicUrl: config.publicUrl,
       });
   // A registered workflow with no committed graph still runs; the dashboard
-  // shows an empty state for it. Say so once at boot rather than crash.
-  for (const missing of missingGraphs(durable.runtime.definitions())) {
+  // shows an empty state for it. Say so once at boot rather than crash. An
+  // overlay workflow's graph is not committed but extracted on deploy
+  // (`lastlight workflow graph`, run by `server update`); without a current one
+  // the dashboard shows its step list, which is fine, so that is debug only.
+  const overlayNames = new Set(overlayLoaded.map((w) => w.definition.name));
+  for (const missing of missingGraphs(durable.runtime.definitions().filter((d) => !overlayNames.has(d.name)))) {
     logger("durable").warn("registered workflow has no committed graph", {
       workflow: missing.name,
       version: missing.version,
       hint: "run `pnpm --filter lastlight-core graphs` and commit workflow-graphs/",
     });
   }
+  const overlayGraphSource = config.overlayDir && overlayLoaded.length ? overlayGraphs(config.overlayDir, overlayLoaded) : undefined;
+  for (const stale of overlayGraphSource ? staleOverlayGraphs(overlayGraphSource) : []) {
+    logger("durable").debug("overlay workflow has no graph matching its source; the dashboard shows its step list", {
+      workflow: stale.name,
+      version: stale.version,
+      hint: "`lastlight server update` extracts it, or run `lastlight workflow graph` in the overlay",
+    });
+  }
 
-  // Construct the admission controller now that resumeOpts is ready.
   // `admissionController` was declared (let) above dispatchWorkflow so the
-  // closure can reference it; we assign here, after resumeOpts.
+  // closure can reference it; it is built here, after the durable runtime it
+  // hands admitted runs to.
   admissionController = createAdmissionController({
     db,
-    resumeOpts,
+    // The queued notice's edit/remove and the expiry message: a Slack run's
+    // goes to its thread (recorded into its conversation), a Jira run's to its
+    // ticket.
+    transports: { github, slackConnector, sessionManager, jiraClient },
     maxWorkflows: config.concurrency.maxWorkflows,
     maxQueueWaitMs: config.concurrency.maxQueueWaitMs,
     backpressureMode: config.sandbox === "kubernetes",
@@ -1380,7 +1474,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     mountAdmin(app, db, {
       jiraHealth: jiraHealth ?? undefined,
       ...(durable ? { durable: durable.responder } : {}),
-      ...(durable ? { durableGraphs: durableGraphSource(durable) } : {}),
+      ...(durable ? { durableGraphs: durableGraphSource(durable, overlayGraphSource) } : {}),
       cronScheduler: cron,
       triggerCron: cronRunner,
       // "Run now" for a host-side cron. Resolved against the SAME registry the
@@ -1423,41 +1517,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       githubOAuthClientSecret: process.env.GITHUB_OAUTH_CLIENT_SECRET,
       githubOAuthRedirectUri: process.env.GITHUB_OAUTH_REDIRECT_URI,
       githubAllowedOrg: process.env.GITHUB_ALLOWED_ORG,
-      resumeWorkflow: async (workflowRun, sender) => {
-        if (!github) {
-          // Config, not a dead run — the run stays paused and resumes once the
-          // App is configured, so don't tell the operator it's "no longer active".
-          adminLog.warn("Cannot resume workflow: GitHub App not configured", { runId: workflowRun.id });
-          return "unavailable";
-        }
-        // The route already recorded the approval; enqueue the paused run for
-        // the admission controller, which owns the cap and does the resume
-        // (resumeSimpleRun) when it promotes (#519 review). A run cancelled/ended
-        // while the approval sat pending is NOT revived (#518). The stored-row
-        // resume carries a Slack-/Jira-keyed run too (#518). The outcome flows
-        // back so the route can tell the operator it didn't resume (#519 review).
-        const enqueued = await db.runs.enqueuePausedRun(workflowRun.id);
-        if (!enqueued) {
-          adminLog.warn("Not resuming: run is no longer paused", { runId: workflowRun.id });
-          return "inactive";
-        }
-        adminLog.info("Enqueued after dashboard approval", {
-          workflowName: workflowRun.workflowName,
-          runId: workflowRun.id,
-          sender,
-        });
-        await admissionController.admitNext().catch((err) =>
-          adminLog.error("admitNext after approval failed", { runId: workflowRun.id, err }));
-        return (await db.runs.getRun(workflowRun.id))?.status === "running" ? "resumed" : "queued";
-      },
-      // Retry a FAILED or CANCELLED run, resuming from where it stopped with the
-      // full context reconstructed from the stored `workflow_runs.context` +
-      // `scratch` — so it also retries Slack-thread-scoped runs (e.g. an
-      // `explore` started from Slack). Same `resumeSimpleRun` path the approval
-      // resume (`resumeWorkflow` / `resumeGatedRun`) now takes.
-      // The failed phase's ledger row is `success=0`, so it re-runs while
-      // already-succeeded phases skip; a queue-dropped `cancelled` run ran no
-      // phases and starts clean.
+      // Retry a FAILED or CANCELLED durable run (#435) as a NEW run from the
+      // same frozen input (`DurableBridge.retry`): its engine run is keyed on
+      // the row id and an ended one cannot be reopened. The route has already
+      // refused a run that predates the durable engine.
       retryWorkflow: async (workflowRun, sender) => {
         if (workflowRun.status !== "failed" && workflowRun.status !== "cancelled") {
           adminLog.warn("Cannot retry: not in a retryable status", {
@@ -1466,35 +1529,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           });
           return;
         }
-        // A durable run (#435) is retried as a NEW run from the same frozen
-        // input (`DurableBridge.retry`): its engine run is keyed on the row id
-        // and an ended one cannot be reopened. The route has already refused a
-        // YAML row: nothing can resume one since the cut-over.
-        if (workflowRun.engine != null) {
-          const retryRunId = await durable!.retry(workflowRun, sender);
-          if (!retryRunId) adminLog.warn("Cannot retry: the run has no stored durable input", { runId: workflowRun.id });
-          return retryRunId ?? undefined;
-        }
-        // Compare-and-set: flip failed/cancelled→running and clear the terminal
-        // markers. If a racing retry already flipped it, changes===0 and we don't
-        // dispatch.
-        const changed = await db.runs.restartRun(workflowRun.id);
-        if (changed !== 1) {
-          adminLog.warn("Retry: run is no longer retryable (raced) — skipping dispatch", {
-            runId: workflowRun.id,
-          });
+        if (workflowRun.engine == null) {
+          adminLog.warn("Cannot retry: no workflow engine owns the row", { runId: workflowRun.id });
           return;
         }
-        const fresh = await db.runs.getRun(workflowRun.id);
-        if (!fresh) return;
-        adminLog.info("Retrying", {
-          workflowName: fresh.workflowName,
-          runId: fresh.id,
-          previousPhase: workflowRun.currentPhase,
-          sender,
-        });
-        resumeSimpleRun(fresh, resumeOpts).catch((err) =>
-          adminLog.error("Retry failed", { runId: fresh.id, err }));
+        const retryRunId = await durable!.retry(workflowRun, sender);
+        if (!retryRunId) adminLog.warn("Cannot retry: the run has no stored durable input", { runId: workflowRun.id });
+        return retryRunId ?? undefined;
       },
     });
     adminLog.info("Dashboard mounted at /admin");
@@ -1630,38 +1671,6 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     storage,
     dispatchWorkflow,
     ...(durable ? { durable: durable.responder } : {}),
-    // Resolve an approved gate and admit its run under the concurrency cap:
-    // resume now (under cap), queue for admission (at cap), or inactive
-    // (cancelled while the approval sat pending). Full-context resume, so a
-    // Slack-/Jira-keyed run resumes too (#518) without overrunning the cap (#519).
-    resumeGatedRun: async (approvalId, sender) => {
-      // Resolve the gate and ENQUEUE the run; the admission controller owns the
-      // cap and does the resume (resumeSimpleRun) when it promotes — serialized,
-      // so an approval can't overrun maxWorkflows (#519 review). admitNext
-      // promotes it now if a slot is free, else it waits in the queue; null means
-      // the run was cancelled while the approval sat pending (#518).
-      let resolved: WorkflowRun | null;
-      try {
-        resolved = await db.runs.resolveGateAndResume(approvalId, sender);
-      } catch (err) {
-        // A racing responder resolved this gate between the dispatcher's
-        // pre-read and the serialized respond CAS — the loser. Report it so the
-        // approver gets a reply rather than a swallowed "Dispatch threw" (#519 review).
-        // A typed error, not a message match, so a reworded message can't silently
-        // turn this expected race back into a crash (#519 review).
-        if (err instanceof ApprovalNotPendingError) return "already-resolved";
-        throw err;
-      }
-      if (!resolved) return "inactive";
-      // Capture the narrowed run as a const so the admitNext `.catch` closure
-      // below reads a plainly non-null `WorkflowRun`, with no reliance on
-      // flow-narrowing reaching into the lambda.
-      const run = resolved;
-      await admissionController.admitNext().catch((err) =>
-        logger("dispatch").error("admitNext after approval failed", { runId: run.id, err }));
-      const after = await db.runs.getRun(run.id);
-      return after?.status === "running" ? "resumed" : "queued";
-    },
     sessionManager,
     // One in-process chat turn. handleChatMessage manages session resume via
     // sessionManager internally; the dispatcher uses resumeAgentSessionId only
@@ -1756,6 +1765,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     });
     try {
       const outcome = await dispatch(envelope, dispatchDeps);
+      testing.onDispatched?.({
+        source: envelope.source,
+        type: envelope.type,
+        kind: outcome.kind,
+        ...("reason" in outcome ? { reason: outcome.reason } : {}),
+      });
       if (outcome.kind === "ignored") {
         eventLog.info("Ignored", { reason: outcome.reason });
       } else if (outcome.kind === "skipped") {
@@ -1807,8 +1822,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
   // Sandbox-workspace reaping backstop (issue #106) — a DIRECT (non-sandboxed)
   // job, registered regardless of `github` so it runs in chat-only mode too.
-  // Reap-on-completion (workflows/simple.ts) handles the common case; this
-  // sweeps failed/crashed leftovers and bounds the reusable per-PR cache. It
+  // The retired YAML runner reaped an ephemeral run's workspace on success;
+  // durable runs do not, so this sweep is what removes finished workspaces,
+  // failed/crashed leftovers, and bounds the reusable per-PR cache. It
   // replaces the out-of-band host cron (scripts/cleanup-sandboxes.sh).
   // The `kubernetes` backend reclaims idle cluster PVCs (Plan 5) AND sweeps the
   // host-local artifact dirs its pods upload to (`<sandboxDir>/<taskId>`, since
@@ -1892,16 +1908,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
   // Chat runs in-process via pi-ai — no long-lived server to boot.
 
-  // Boot-time recovery: any workflow_runs left in 'running' state from a
-  // previous harness lifetime have already had their sandbox containers
-  // killed by cleanupOrphanedSandboxes(). Mark their stale execution rows as
-  // failed and re-dispatch each run so the runner can pick up after the last
-  // completed phase. Skips 'paused' runs — those intentionally wait for a
-  // human approval and are resumed via the dashboard / GitHub comment flow.
-  // First, the YAML runs the engine upgrade left in flight are failed with a
-  // "start it again" notice (#435 Phase 3), so the sweep below never resumes one.
-  await durable.retireYamlRuns().catch((err: unknown) => mainLog.error("Stopping YAML runs failed", { err }));
-  resumeOrphanedWorkflows(resumeOpts).catch((err) => mainLog.error("Resume sweep failed", { err }));
+  // Boot recovery. First, rows no engine owns that a crash left open (a PR
+  // escalation record, or a run from before the durable engine) are failed.
+  // Then every queued
+  // run gets a fresh enqueue clock, so the admission TTL sweep does not drop a
+  // run that was queued when the server died. A running durable run is
+  // re-claimed by the engine's worker and healed by the bridge's reconciler; a
+  // paused one waits for its approval.
+  await durable.closeEngineLessRuns().catch((err: unknown) => mainLog.error("Closing engine-less rows failed", { err }));
+  await refreshQueuedRuns(db).catch((err: unknown) => mainLog.error("Refreshing queued runs failed", { err }));
 
   // The durable runtime's retired-version sweep, then its worker — before
   // admission starts promoting rows (boot.ts).
@@ -1950,9 +1965,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
  * the operator config resolves them today (no repo layer, no trigger context:
  * what a plain dispatch would freeze).
  */
-function durableGraphSource(durable: DurableBoot): DurableGraphSource {
+function durableGraphSource(durable: DurableBoot, overlay?: OverlayGraphs): DurableGraphSource {
   return {
     engine: durable.responder.engine,
+    ...(overlay ? { overlayGraphs: overlay } : {}),
     definitions: () => durable.runtime.definitions(),
     run: async (durableRunId) => {
       const snap = await durable.engine.snapshot(durableRunId);
@@ -1976,6 +1992,7 @@ function durableGraphSource(durable: DurableBoot): DurableGraphSource {
         gate: effectiveGate(),
         fix: config.fix,
         review: config.review,
+        workflows: config.workflows,
       });
       return def.options.parse(layer ?? {});
     },

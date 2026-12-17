@@ -242,7 +242,7 @@ export function renderTemplate(template: string, ctx: TemplateContext): string {
     if (!ctx.publicUrl) return branchHref;
     // Whole-workspace backends relocate the docs to ../.lastlight/<key> (so
     // `git add -A` skips them); the store key is the bare <key> either way,
-    // matching resume.ts.
+    // matching `buildAssetIssueKey` (core's `state/build-assets.ts`).
     const issueKey = ctx.issueDir.replace(/^(?:\.\.\/)?\.lastlight\//, "");
     const base = String(ctx.publicUrl).replace(/\/+$/, "");
     const q =

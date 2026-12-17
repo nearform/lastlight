@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -80,8 +81,8 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 
 	<p>Add the tokens to <code>.env</code> (or <code>instance/secrets/.env</code> in production):</p>
 
-	<pre><code>SLACK_BOT_TOKEN=xoxb-...
-SLACK_SIGNING_SECRET=...        # enables webhook mode (the default)</code></pre>
+	<CodeBlock lang="bash" code={`SLACK_BOT_TOKEN=xoxb-...
+SLACK_SIGNING_SECRET=...        # enables webhook mode (the default)`} />
 
 	<p>
 		<strong>Socket Mode (dev fallback).</strong> Without a public URL, set
@@ -94,8 +95,8 @@ SLACK_SIGNING_SECRET=...        # enables webhook mode (the default)</code></pre
 
 	<p>Optional restrictions and routing:</p>
 
-	<pre><code>SLACK_ALLOWED_USERS=U01ABC,U02DEF  # Comma-separated user IDs allowed to interact
-SLACK_DELIVERY_CHANNEL=C01XYZ      # Channel for cron health reports</code></pre>
+	<CodeBlock lang="bash" code={`SLACK_ALLOWED_USERS=U01ABC,U02DEF  # Comma-separated user IDs allowed to interact
+SLACK_DELIVERY_CHANNEL=C01XYZ      # Channel for cron health reports`} />
 
 	<p>
 		Restart the harness. You should see a <code>[slack] Connected</code> log line,
@@ -123,7 +124,7 @@ SLACK_DELIVERY_CHANNEL=C01XYZ      # Channel for cron health reports</code></pre
 		repos are digested at once.
 	</p>
 
-	<pre><code>Top-level post:
+	<CodeBlock lang="text" code={`Top-level post:
 acme/widgets — week to 9 Aug
 
 Review reliability dominated the week: three fixes closed the last
@@ -154,7 +155,7 @@ Repo
 Last Light
 • 14 runs — 12 ok, 2 failed
 • reviewed 6 · fixed CI on 3
-• $4.12 across 40 phases</code></pre>
+• $4.12 across 40 phases`} />
 
 	<p>
 		The numbers and the lists are computed in code, from the GitHub API and Last
@@ -193,19 +194,19 @@ Last Light
 		its <a href="/docs/repo-config#notifications"><code>.lastlight/lastlight.yml</code></a>:
 	</p>
 
-	<pre><code>notifications:
+	<CodeBlock lang="yaml" code={`notifications:
   slack:
-    channel: C01ENGINEERING</code></pre>
+    channel: C01ENGINEERING`} />
 
 	<p>
 		<strong>2. You route it.</strong> Map repos to channels in your overlay's
 		<code>config.yaml</code>:
 	</p>
 
-	<pre><code>slack:
+	<CodeBlock lang="yaml" code={`slack:
   repoChannels:
     acme/widgets: C01ENGINEERING
-    acme/gadgets: C02PLATFORM</code></pre>
+    acme/gadgets: C02PLATFORM`} />
 
 	<p>
 		<strong>3. One channel for everything.</strong> Set
@@ -227,7 +228,7 @@ Last Light
 		dashboard or <code>lastlight cron</code>. To see it now rather than on Monday:
 	</p>
 
-	<pre><code>lastlight cron trigger repo-digest</code></pre>
+	<CodeBlock lang="bash" code={`lastlight cron trigger repo-digest`} />
 
 	<h2>Enable OAuth dashboard login</h2>
 
@@ -252,10 +253,10 @@ Last Light
 
 	<p>Add the following to <code>.env</code>:</p>
 
-	<pre><code>SLACK_OAUTH_CLIENT_ID=...
+	<CodeBlock lang="bash" code={`SLACK_OAUTH_CLIENT_ID=...
 SLACK_OAUTH_CLIENT_SECRET=...
 SLACK_OAUTH_REDIRECT_URI=https://your-host/admin/api/oauth/slack/callback
-SLACK_ALLOWED_WORKSPACE=T01ABCDEF   # Optional: restrict to one team_id or domain</code></pre>
+SLACK_ALLOWED_WORKSPACE=T01ABCDEF   # Optional: restrict to one team_id or domain`} />
 
 	<p>
 		With these set, the dashboard login page shows a "Login with Slack" button

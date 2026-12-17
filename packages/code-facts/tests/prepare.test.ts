@@ -148,7 +148,7 @@ describe("install", () => {
   });
 
   it("records a failed install as a FACT, never as a throw", () => {
-    // §D12: a phase that fails hard is re-dispatched by cron-review.yaml every
+    // §D12: a phase that fails hard is re-dispatched by crons/check-prs-awaiting-review.yaml every
     // thirty minutes, forever. `prepare` may not be the thing that does that.
     const repo = tree({ "package.json": "{}", "package-lock.json": "{}" });
     const { exec } = fakeExec([failed, failed]);

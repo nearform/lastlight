@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import EvalsLayout from '../../layouts/EvalsLayout.astro';
 ---
 <EvalsLayout
@@ -13,10 +14,10 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 		harness or a forked workflow.
 	</p>
 
-	<pre><code>lastlight-evals run triage                       # default model
+	<CodeBlock lang="bash" code={`lastlight-evals run triage                       # default model
 lastlight-evals run triage --model haiku         # one model
 lastlight-evals run triage --compare             # cross-vendor set
-lastlight-evals run triage --runs 3              # repeat each case (worst-case verdict)</code></pre>
+lastlight-evals run triage --runs 3              # repeat each case (worst-case verdict)`} />
 
 	<figure class="evals-figure">
 		<img src="/evals/triage-scorecard.png" alt="A triage comparison scorecard: nine models ranked by behavioral pass rate, with cost and latency bars, and per-instance rows showing the exact label / category / state checks each case asserts." loading="lazy" />
@@ -55,8 +56,8 @@ lastlight-evals run triage --runs 3              # repeat each case (worst-case 
 		real resolved issue:
 	</p>
 
-	<pre><code>lastlight-evals add-case --issue &lt;url&gt; --dry-run   # propose a triage case; don't write
-lastlight-evals add-case --issue &lt;url&gt;             # write into ./datasets/triage (or --overlay)</code></pre>
+	<CodeBlock lang="bash" code={`lastlight-evals add-case --issue <url> --dry-run   # propose a triage case; don't write
+lastlight-evals add-case --issue <url>             # write into ./datasets/triage (or --overlay)`} />
 
 	<p>
 		<code>add-case --issue</code> pulls the issue content and the labels that were

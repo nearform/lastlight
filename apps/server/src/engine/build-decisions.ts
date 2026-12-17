@@ -119,8 +119,8 @@ export interface BuildTriggerInputs {
  * `workflow_runs.triggerId` stores.
  *
  * Verified byte-for-byte against the two places that already mint it —
- * `src/workflows/simple.ts` (`${owner}/${repo}#${number}`, the id every
- * issue/PR-scoped run is recorded under) and the router's re-triage branch
+ * `dispatchWorkflow` in `src/server.ts` (`${owner}/${repo}#${number}`, the id
+ * every issue/PR-scoped run is recorded under) and the router's re-triage branch
  * (`${envelope.repo}#${envelope.issueNumber}`, where `envelope.repo` is already
  * `owner/repo`). It has to match exactly: `alreadyBuilt` is a lookup on this
  * string, so a single character of drift means the idempotency key silently

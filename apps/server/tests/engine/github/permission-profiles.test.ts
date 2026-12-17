@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { GITHUB_PERMISSION_PROFILES } from "#src/engine/github/profiles.js";
-import { gitAccessProfileForWorkflow } from "#src/workflows/runner.js";
+import { gitAccessFor as gitAccessProfileForWorkflow } from "#src/workflows/target-policy.js";
 
 /**
  * Issue #239: a `pr-comment` run 403'd ("Resource not accessible by

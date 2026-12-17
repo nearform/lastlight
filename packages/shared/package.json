@@ -1,6 +1,6 @@
 {
   "name": "lastlight-shared",
-  "version": "0.17.0",
+  "version": "0.20.2",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/nearform/lastlight.git",
@@ -51,6 +51,10 @@
       "types": "./dist/sandbox-services.d.ts",
       "import": "./dist/sandbox-services.js"
     },
+    "./overlay-workflow-files": {
+      "types": "./dist/overlay-workflow-files.d.ts",
+      "import": "./dist/overlay-workflow-files.js"
+    },
     "./database-url": {
       "types": "./dist/database-url.d.ts",
       "import": "./dist/database-url.js"
@@ -75,9 +79,10 @@
   "dependencies": {
     "@clack/prompts": "^1.9.0",
     "@earendil-works/pi-ai": "^1.8.0",
-    "lastlight-workflow-engine": "workspace:*",
     "chalk": "^6.0.1",
-    "yaml": "^2.9.1"
+    "lastlight-workflow-engine": "workspace:*",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

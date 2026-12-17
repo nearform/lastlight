@@ -2,12 +2,11 @@
  * OTel for durable runs (#435).
  *
  * A durable run executes in many passes, possibly days apart and in another
- * process, so it cannot be one in-memory span the way a YAML run's
- * `lastlight.workflow.run` is. Instead:
+ * process, so it cannot be one in-memory span. Instead:
  *
  * - **At start** a `lastlight.workflow.run` span is opened and ended at once,
- *   and its ids go on the `workflow_runs` row (`setTraceContext`), exactly
- *   where the YAML engine puts them. Feedback signals attach to it unchanged.
+ *   and its ids go on the `workflow_runs` row (`setTraceContext`). Feedback
+ *   signals attach to it from there.
  * - **Each step** that really executes (inside the body: never on replay)
  *   opens a `lastlight.workflow.phase` span whose parent is that recorded run
  *   span, joined by id as a remote context. The executor's own

@@ -9,7 +9,7 @@
  * goes straight to the PR.
  */
 import { registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { resolveRunBranch } from "#src/workflows/simple.js";
+import { resolveRunBranch } from "#src/workflows/run-setup.js";
 import { buildAssetIssueKey } from "#src/state/build-assets.js";
 
 
@@ -29,12 +29,12 @@ export const FILES = {
 };
 
 export const BRANCH = resolveRunBranch({
-  issueNumber: ISSUE.number,
+  target: { kind: "github", number: ISSUE.number },
   issueTitle: ISSUE.title,
   workflowName: "build",
   workflowId: "unused-with-an-issue-number",
 }).branch;
-export const DIR = `.lastlight/${buildAssetIssueKey("build", ISSUE.number, "unused")}`;
+export const DIR = `.lastlight/${buildAssetIssueKey("build", { kind: "github", number: ISSUE.number }, "unused")}`;
 
 export const LABELS = ["ready-for-agent", "agent-building", "ready-for-human", "agent-blocked"];
 

@@ -614,7 +614,7 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
    *  created for it (they exist before the Pod per the ordering rule), so a
    *  failed create doesn't orphan them — then rethrow. A ResourceQuota rejection
    *  is backpressure, not a failure: rethrow a typed error so the orchestrator
-   *  stamps `error_quota` and the run requeues (see the Concurrency section of
+   *  stamps `error_quota` and the run parks for capacity (see the Concurrency section of
    *  `spec/09-sandbox.md`). */
   private async createPodOrCleanupSecrets(
     manifest: V1Pod,

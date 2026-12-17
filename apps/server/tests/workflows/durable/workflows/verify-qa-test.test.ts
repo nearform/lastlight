@@ -11,9 +11,7 @@ import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import type { HostInfo, WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { getWorkflow } from "#src/workflows/loader.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
-import { expectYamlParity } from "../support/yaml-parity.js";
 import type { DurableConfigView } from "#src/workflows/durable/workflows/config-view.js";
 import type { PhaseMessages } from "#src/workflows/durable/lib/phase-notes.js";
 import * as verify from "#src/workflows/durable/workflows/verify.js";
@@ -249,36 +247,5 @@ for (const port of PORTS) {
       });
     });
 
-    it(`matches workflows/${port.name}.yaml: the checklist, phases, messages, policy and routing`, () => {
-      const yaml = getWorkflow(port.name);
-      expect(yaml.phases.map((p) => [p.name, p.type ?? "agent", p.depends_on, p.trigger_rule])).toEqual([
-        ["phase_0", "context", [], undefined],
-        [T, "agent", ["phase_0"], undefined],
-        [B, "agent", [T], undefined],
-        // A browser skip still runs synthesize; a failed dep (or no succeeded one) does not.
-        ["synthesize", "agent", [T, B], "none_failed_min_one_success"],
-      ]);
-      expect(yaml.status_checklist).toBe(true);
-      const [, text, browser, synth] = yaml.phases;
-      expect([text!.prompt, browser!.prompt, synth!.prompt]).toEqual([port.prompts.text, port.prompts.browser, port.prompts.synth]);
-      expect(text!.skills).toEqual(port.textSkills);
-      expect(browser!.skills).toEqual(port.browserSkills);
-      expect(synth!.skills).toBeUndefined();
-      expect(text!.requires_sandbox).toBeUndefined();
-      expect(browser!.requires_sandbox).toBe("docker");
-      expect(browser!.sandbox_image).toBe("qa");
-      expect([text!.output_var, browser!.output_var, synth!.output_var]).toEqual([port.textVar, port.browserVar, "synthesisResult"]);
-      expect(yaml.final_message).toBe("{{synthesisResult}}");
-      expectYamlParity(port.name, {
-        definition: port.definition,
-        configLayer: port.configLayer,
-        models: [
-          { phase: T, model: "model", variant: "variant" },
-          { phase: B, model: "browserModel", variant: "browserVariant" },
-          { phase: "synthesize", model: "synthModel", variant: "synthVariant" },
-        ],
-        messages: { [T]: port.messages.text, [B]: port.messages.browser, synthesize: port.messages.synth },
-      });
-    });
   });
 }

@@ -62,7 +62,7 @@ export interface CronRepoResolution {
 }
 
 export interface ResolveCronReposOptions {
-  /** The cron's name, as declared in its `cron-*.yaml` — the key repos list. */
+  /** The cron's name, as declared in its `crons/<name>.yaml` — the key repos list. */
   cron: string;
   /** The candidate repos (the cron context's `repos[]`). */
   repos: readonly string[];
