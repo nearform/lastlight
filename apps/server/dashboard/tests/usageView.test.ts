@@ -83,6 +83,15 @@ describe("usageState", () => {
     v.snapshot!.updatedAt = "2026-11-07T09:46:00Z";
     expect(usageState(v, NOW)).toEqual({ kind: "unavailable", reason: "usage data stale, updated 14 min ago" });
   });
+
+  it("a snapshot dated in the future reads as unavailable, not open, whichever way the gate decides", () => {
+    const reason = "usage data unavailable: updatedAt is in the future";
+    for (const verdict of [{ held: false as const, reason }, { held: true as const, maxPercent: 80, reason }]) {
+      const v = view({ verdict });
+      v.snapshot!.updatedAt = "2026-11-07T11:00:00Z";
+      expect(usageState(v, NOW)).toEqual({ kind: "unavailable", reason });
+    }
+  });
 });
 
 describe("usageRows", () => {
