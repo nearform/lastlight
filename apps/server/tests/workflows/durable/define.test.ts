@@ -39,6 +39,13 @@ describe("defineWorkflow", () => {
     ).toThrow(/needs a default/);
   });
 
+  it("rejects an asset declared twice", () => {
+    expect(() => defineWorkflow({ ...wf, assets: { prompts: ["prompts/a.md", "prompts/a.md"], skills: [] } })).toThrow(
+      /prompts asset "prompts\/a.md" is declared twice/,
+    );
+    expect(() => defineWorkflow({ ...wf, assets: { prompts: [], skills: ["x", "x"] } })).toThrow(/skills asset "x"/);
+  });
+
   it("freezes the definition", () => {
     expect(Object.isFrozen(wf)).toBe(true);
   });

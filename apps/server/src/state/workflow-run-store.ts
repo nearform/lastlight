@@ -917,6 +917,34 @@ export class WorkflowRunStore {
   }
 
   /**
+   * Every run for this trigger that has been ADMITTED and not finished —
+   * `running`, or `paused` at a gate — oldest first. Admission's half of the PR
+   * run lock (#435 Phase 6, slice 2f) picks the holder out of these (which of
+   * them are PR-scoped is a catalog question the store cannot answer: a run's
+   * workflow may since have been disabled or removed). Unlike
+   * {@link activeForTrigger} it ignores `queued` rows, which are the waiters,
+   * not the holder, and it sees only runs this build OWNS
+   * ({@link ownedRunSql}): a foreign engine's `running` row is never driven
+   * here, so it would never finish and would hold the PR for the whole
+   * rollback window.
+   */
+  async startedForTrigger(triggerId: string): Promise<WorkflowRun[]> {
+    const { workflowRuns } = this.t;
+    const rows = await this.client
+      .select()
+      .from(workflowRuns)
+      .where(
+        and(
+          eq(workflowRuns.triggerId, triggerId),
+          inArray(workflowRuns.status, ["running", "paused"]),
+          ownedRunSql(this.t),
+        ),
+      )
+      .orderBy(asc(workflowRuns.startedAt));
+    return rows.map((r) => this.deserialize(r));
+  }
+
+  /**
    * The most recent SUCCEEDED run of EACH of `workflowNames` for this trigger,
    * keyed by workflow name. Absent keys mean "never succeeded here".
    *

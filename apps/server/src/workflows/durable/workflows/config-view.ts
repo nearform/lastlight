@@ -42,6 +42,13 @@ export interface DurableConfigView {
    * `explore` files its spec. Operator-only (not a repo-layer key).
    */
   exploreDefaultRepo?: string;
+  /**
+   * The operator's `workflows.<name>:` blocks from config.yaml (#435 Phase 6,
+   * decision 11), validated at boot against each workflow's `options`.
+   * `configOptionLayer` lays a workflow's block over its `configLayer`; a
+   * port never reads it. Operator-only (a repo's `.lastlight/` cannot set it).
+   */
+  workflows?: Readonly<Record<string, Record<string, unknown>>>;
 }
 
 /**

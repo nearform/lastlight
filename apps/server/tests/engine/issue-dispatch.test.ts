@@ -10,10 +10,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
+import type { LoggerPort } from "lastlight-workflow-engine";
 import {
   effectiveRunApproval,
   enrichIssueThread,
   gateIssueDispatch,
+  hydrateIssueFacts,
   resolveDefaultBaseBranch,
   resolveIssueCheckout,
   type IssueCheckoutRequest,
@@ -341,5 +343,51 @@ describe("effectiveRunApproval", () => {
         post_architect: 1 as unknown as boolean,
       }),
     ).toBe(base);
+  });
+});
+
+describe("hydrateIssueFacts (every trigger gives a run the same issue vars)", () => {
+  const issue = { title: "Login loops", body: "Redirects forever.", labels: [{ name: "bug" }, "needs-triage", { name: "" }] };
+  const client = (impl: () => Promise<unknown> = async () => issue) => ({ getIssue: vi.fn(impl) });
+  const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => log } as unknown as LoggerPort & { warn: ReturnType<typeof vi.fn> };
+  const hydrate = (context: Record<string, unknown>, gh: ReturnType<typeof client> | null = client()) =>
+    hydrateIssueFacts(gh as unknown as Pick<GitHubClient, "getIssue">, { owner: "acme", repo: "widget", context, workflowName: "issue-triage" }, { log });
+
+  it("a CLI/cron dispatch (repo + number only) reads the title, body and labels", async () => {
+    const gh = client();
+    const context: Record<string, unknown> = { repo: "acme/widget", issueNumber: 9 };
+    await hydrate(context, gh);
+    expect(gh.getIssue).toHaveBeenCalledWith("acme", "widget", 9);
+    expect(context).toMatchObject({ title: "Login loops", body: "Redirects forever.", labels: ["bug", "needs-triage"] });
+  });
+
+  it("a webhook dispatch that carries all three reads nothing", async () => {
+    const gh = client();
+    await hydrate({ issueNumber: 9, title: "t", body: "", labels: [] }, gh);
+    await hydrate({ issueNumber: 9, issueTitle: "t", issueBody: "b", issueLabels: ["x"] }, gh);
+    expect(gh.getIssue).not.toHaveBeenCalled();
+  });
+
+  it("fills only what is missing: a comment route's body (its comment) is kept", async () => {
+    const context: Record<string, unknown> = { issueNumber: 9, title: "from webhook", body: "the comment" };
+    await hydrate(context);
+    expect(context).toMatchObject({ title: "from webhook", body: "the comment", labels: ["bug", "needs-triage"] });
+  });
+
+  it("leaves a PR dispatch, a run with no issue, and a client-less host alone", async () => {
+    const gh = client();
+    await hydrate({ issueNumber: 9, prNumber: 9 }, gh);
+    await hydrate({ repo: "acme/widget" }, gh);
+    expect(gh.getIssue).not.toHaveBeenCalled();
+    const context: Record<string, unknown> = { issueNumber: 9 };
+    await hydrate(context, null);
+    expect(context).toEqual({ issueNumber: 9 });
+  });
+
+  it("a failed read warns and leaves the context as it was, never throwing", async () => {
+    const context: Record<string, unknown> = { issueNumber: 9 };
+    await expect(hydrate(context, client(async () => Promise.reject(new Error("404"))))).resolves.toBeUndefined();
+    expect(context).toEqual({ issueNumber: 9 });
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("Could not read the issue"), expect.objectContaining({ issueNumber: 9 }));
   });
 });

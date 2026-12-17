@@ -7,7 +7,7 @@ way. None is optional.
 ## 1. Held-out split (empirical anti-overfit gate)
 
 Diagnose on TRAIN; validate on a BLIND HELD-OUT split whose traces you never read.
-A generic (lever a) change is kept only if **train F1 improves AND held-out F1 does
+A generic (lever a, or a workflow fork, lever w) change is kept only if **train F1 improves AND held-out F1 does
 not regress** beyond a small epsilon. A train gain with a held-out regression is
 overfitting — revert it. `scripts/diff-runs.ts` computes this verdict for you; do
 not override it by eyeballing train alone.
@@ -41,7 +41,8 @@ and this instruction:
 >
 > REJECT if the change:
 > 1. names or targets a specific repository, `instance_id`, file path, function,
->    or PR — a generic prompt/skill/persona edit (lever a) must apply to any repo;
+>    or PR — a generic prompt/skill/persona edit (lever a) or workflow-fork edit
+>    (lever w) must apply to any repo;
 > 2. encodes the eval's gold answer — e.g. injected repo context or a prompt that
 >    describes the specific findings the agent is "supposed to" make. Injected
 >    repo context must read as plausible standing maintainer guidance written
@@ -58,7 +59,10 @@ either way.
 
 ## 4. The lever ladder + sign-off
 
-Generic (a) edits auto-apply once the auditor passes. Per-repo context (b) and any
+Generic (a) edits and workflow-fork (w) edits auto-apply once the auditor passes;
+a (w) winner that passes the gate still stops for sign-off before it is KEPT,
+because keeping a fork cuts the deployment off from core's fixes to that
+workflow. Per-repo context (b) and any
 gold/PR-text edit (c) **stop for human sign-off** with a written justification —
 they are the game-able levers, so a human always ratifies them. Never edit
 `review_gold` to make a failing case pass; only when the gold is demonstrably wrong.
@@ -67,14 +71,18 @@ they are the game-able levers, so a human always ratifies them. Never edit
 
 Edits live in `instance/` (overlay) and, with sign-off, dataset sidecars / gold.
 Core workflow code is never modified — the whole value of the harness is that the
-*real* workflow runs. If a fix seems to require a core change, it's out of scope
+*real* workflow runs. A fork (lever w) is not an exception: it is the overlay's
+own `instance/workflows/<name>.ts`, which the harness loads through the server's
+own loader, so what is measured is exactly what that overlay would deploy. If a fix seems to require a core change, it's out of scope
 for the loop; note it for the maintainers instead.
 
 ## 6. Auditable journal + provenance
 
 Every hypothesis → diff → train/held-out deltas → decision is recorded
 (references/journal-format.md), and every run records which injected context it saw
-(`injectedContext` on each result). A reviewer can reconstruct exactly what changed
+(`injectedContext` on each result) and which workflow code ran (`workflowStamp`:
+version + source hash, so two candidates over different edits of one fork never
+read as the same arm). A reviewer can reconstruct exactly what changed
 and why the number moved — no silent wins.
 
 ## The keep/revert decision, precisely
@@ -88,6 +96,8 @@ lever (a) generic:
     KEEP  iff  trainΔ > epsilon  AND  heldoutΔ >= -epsilon   (else REVERT)
     (--symmetric variant, for a held-out-driven candidate:
         KEEP iff trainΔ >= -epsilon AND heldoutΔ >= -epsilon AND max(both) > epsilon)
+lever (w) workflow fork:
+    the lever (a) gate, THEN human approved (the fork stops tracking core)
 lever (b) per-repo:
     KEEP  iff  that case improved  AND  auditor ACCEPTED  AND  human approved
               (recorded as a per-repo recommendation; no held-out claim)

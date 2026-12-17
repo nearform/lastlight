@@ -78,9 +78,22 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      every replay). Ships `retryDefaults` (agent 2 attempts,
                      everything else 3) and `timeouts`; core registers the rest.
   define.ts          `defineWorkflow({ name, version, options: zod, policy, run })`
-                     — every option needs a default — and `resolveWorkflowOptions`
+                     — every option needs a default; optional `assets`
+                     (`{ prompts, skills }` it uses, decision 9 of #435
+                     Phase 6; `createWorkflowContext({ declared })` makes an
+                     agent step naming an undeclared prompt or skill throw
+                     `UndeclaredAssetError` before it runs, and the
+                     `workflowTest` harness passes the definition's) and
+                     `forkedFrom` (an overlay fork's base) —
+                     and `resolveWorkflowOptions`
                      (layers deep-merged, validated, deep-frozen, JSON-safe),
                      resolved ONCE at dispatch and never on resume.
+  triggers.ts        `on:` matcher types (#435 Phase 6, slice 2): event /
+                     typed command / classified intent matchers, each with an
+                     optional `TriggerGuard` (core's `defineGuard` builds them;
+                     here `evaluate` takes `never`), `TRIGGER_EVENT_TYPES`
+                     (core type-tests it is a subset of its `EventType`), and
+                     `validateTriggerMatchers`, which `defineWorkflow` runs.
   context.ts         `WorkflowContext` and its CLOSED kernel: step, effect (an
                      app effect `services.effects[name]` run as one recorded
                      step: pr-review's publish, #435 slice 13a), agent (with
@@ -93,7 +106,11 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      through `services.scripts` (core's per-run snapshot) or
                      `assets.loadScript`, never rendered, its parameters env
                      vars and input files; the executor gets a `ShellFileSpec`
-                     (`CommandSpec` kind `file`); `iterate`'s `untilBash`
+                     (`CommandSpec` kind `file`); an env name that is not
+                     UPPER_SNAKE or a value with `\n`/`\r`/NUL throws
+                     `ScriptEnvError` before the step runs, on every backend
+                     and in `workflowTest`, since docker alone refuses them
+                     (multi-line data goes in `files`); `iterate`'s `untilBash`
                      takes either), approval,
                      notify, sleep, admit, parallel (settles every lane),
                      sandboxSession (its handle: agent, bash, and `step`:

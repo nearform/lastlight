@@ -33,7 +33,7 @@ instance (SWE-bench shape)
    │
    ├─ start fake GitHub (seeded with the issue, records every mutation)
    ├─ (code-fix) seed workspace: fixture repo @ base_commit + local bare origin
-   ├─ run the REAL built-in durable workflow (issue-triage / build / …) from lastlight core:
+   ├─ run the REAL durable workflow (issue-triage / build / …, or the overlay's own fork) from lastlight core:
    │    runDurableWorkflow(sandbox:"none", githubApiBaseUrl→fake, gates off)
    └─ grade:
         • execution  — apply held-out tests, run them → FAIL_TO_PASS / PASS_TO_PASS
@@ -150,8 +150,9 @@ tests) is taken through the **real** production workflow end to end:
    every mutating call the agent makes.
 2. For `code-fix`, the **workspace is seeded** with the fixture repo at its base
    commit plus a local bare `origin`, so `git push` works fully offline.
-3. The **real workflow YAML** (`issue-triage`, `build`, …) is loaded from
-   `lastlight` and run with `sandbox:"none"` by default (in-process), the agent's
+3. The **real durable workflow** (`issue-triage`, `build`, …) is taken from
+   `lastlight` (or from the overlay's `workflows/<name>.ts`, see
+   [overlays](#your-own-workflows--datasets-overlays)) and run with `sandbox:"none"` by default (in-process), the agent's
    `github_*` tools pointed at the fake, and approval gates disabled (so it never
    pauses). Pass `--sandbox gondolin` to isolate the agent's bash/file tools in a
    QEMU micro-VM (see [Isolation](#isolation---sandbox) below).
@@ -300,9 +301,19 @@ story. One flag wires both:
 lastlight-evals run --overlay ~/work/lastlight-instance     # or LASTLIGHT_OVERLAY_DIR
 ```
 
-- Overlay **workflows/skills** are layered over core via core's [asset
+- Overlay **prompts/skills** are layered over core via core's [asset
   overlay](https://lastlight.dev/docs/configuration/) (same mechanism the
   production harness uses).
+- Overlay **TypeScript workflows** (`workflows/<name>.ts`, e.g. written by
+  `lastlight fork <workflow>`) are loaded through the server's own loader: a
+  file named after a built-in replaces it, a new name adds a workflow a tier or
+  case can name (`workflow` / `tier.json` `defaultWorkflow`), and
+  `config.yaml`'s `workflows.<name>:` option blocks apply. Every result is
+  stamped with the workflow's `version` and source hash (`workflowStamp`,
+  shown in the dashboard's run strip), so two arms over different edits of a
+  fork stay distinguishable. The server's "edited without a version bump" boot
+  refusal does not apply: it compares against a hash recorded in the server's
+  database, and an eval run has none.
 - Overlay **datasets** are discovered at `<overlay>/evals/datasets/<tier>/`, and
   shadow built-in tiers of the same name.
 - An overlay **`evals/models.json`** is picked up automatically (or pass

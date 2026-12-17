@@ -20,8 +20,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, variantFor, type DurableConfigView } from "./config-view.js";
-import { PR_HARVEST_HOOK } from "../lib/fix-loop.js";
+import { modelFor, PR_HARVEST_HOOK, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `assess` turn's model; empty = the executor's default. */
@@ -121,5 +120,11 @@ export const definition = defineWorkflow({
       'PR AUTHOR: renovate[bot], PR CHECKS: passing, COMMENT: "@bot can you look at this?" → INTENT: DEPENDABOTPRMERGE, REPO: NONE, ISSUE: NONE, REASON: NONE',
     ],
   },
+  on: [
+    { event: "pr.checks_passed" },
+    // The issue surface is today's (latent) behaviour, kept for a deliberate fix later.
+    { intent: "dependabot-pr-merge", in: ["pr", "issue"] },
+  ],
+  assets: { prompts: ["prompts/dependabot-pr-merge.md"], skills: ["code-review", "dependency-impact"] },
   run: (ctx) => run(ctx),
 });

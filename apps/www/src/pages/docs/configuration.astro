@@ -22,7 +22,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	<h2>Config files &amp; overlay</h2>
 
 	<p>
-		Non-secret config — managed repos, routes, models, variants, approvals, and
+		Non-secret config — managed repos, models, variants, approvals, and
 		<code>disabled.*</code> — lives in YAML. The public <code>config/default.yaml</code>
 		ships safe defaults (and an <strong>empty</strong> <code>managedRepos</code> list).
 		Your deployment overrides go in an overlay selected by
@@ -45,18 +45,42 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 				<td><code>LASTLIGHT_OVERLAY_DIR</code></td>
 				<td>No</td>
 				<td>—</td>
-				<td>Trusted overlay root. Layers <code>config.yaml</code> over the defaults and overlays assets under <code>workflows/prompts/</code>, <code>workflows/scripts/</code>, <code>skills/</code>, <code>agent-context/</code> and <code>crons/</code> (overlay wins by logical name). A workflow YAML file at the top of its <code>workflows/</code> stops the boot: workflows are TypeScript compiled into Last Light (see <a href="/docs/workflows/durable-engine">the durable engine</a>). Secrets are read from its <code>secrets/</code> subdir. Read at startup — <code>docker compose restart agent</code> to apply.</td>
+				<td>Trusted overlay root. Layers <code>config.yaml</code> over the defaults and overlays assets under <code>workflows/prompts/</code>, <code>workflows/scripts/</code>, <code>skills/</code>, <code>agent-context/</code> and <code>crons/</code> (overlay wins by logical name). Its <code>workflows/&lt;name&gt;.ts</code> files add or replace workflows; a workflow YAML file at the top of its <code>workflows/</code> stops the boot (see <a href="/docs/workflows/durable-engine">the durable engine</a>). Secrets are read from its <code>secrets/</code> subdir. Read at startup — <code>docker compose restart agent</code> to apply.</td>
 			</tr>
 		</tbody>
 	</table>
 
 	<p>
-		Merge rules: maps (<code>models</code>, <code>variants</code>, <code>routes</code>,
+		Merge rules: maps (<code>models</code>, <code>variants</code>,
 		<code>approval</code>) deep-merge over the defaults; arrays (<code>managedRepos</code>,
-		<code>disabled.*</code>) replace; environment variables override both. Secrets
+		<code>disabled.*</code>) replace; environment variables override both. Which
+		workflow reacts to which event is not config: each workflow declares it in its own
+		<code>on:</code> triggers, and an overlay that still sets <code>routes:</code> fails
+		the boot (fork the workflow with <code>lastlight fork &lt;workflow&gt;</code> and
+		edit its <code>on:</code> instead). Secrets
 		(GitHub App key, provider API keys, Slack tokens, admin secret) stay env-only and
 		never appear in the dashboard <strong>Config</strong> tab, which shows the
 		Default / Overlay / Merged non-secret config.
+	</p>
+
+	<h3 id="workflow-options">Per-workflow options — <code>workflows.&lt;name&gt;</code></h3>
+
+	<p>
+		A <code>workflows:</code> block sets a workflow's own options, by workflow
+		name. It works for built-ins, forks and workflows the overlay adds:
+	</p>
+
+	<pre><code>workflows:
+  license-audit:
+    allowed: [MIT, Apache-2.0]</code></pre>
+
+	<p>
+		Boot checks each block against that workflow's <code>options</code> schema. An
+		unknown workflow, an undeclared key or a rejected value stops the boot and
+		names the key. The values are laid over what the workflow reads from the rest
+		of the config, and frozen into each run at dispatch. A repository's
+		<code>.lastlight/</code> cannot set them. See
+		<a href="/docs/workflows/authoring#options">Fork or add a workflow</a>.
 	</p>
 
 	<h3>Managed repos and repo approval</h3>

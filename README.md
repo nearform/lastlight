@@ -211,7 +211,7 @@ lastlight cron                    # list crons, trigger one by hand
 lastlight stats / activity        # spend, token counts, the activity feed
 lastlight repo config validate    # check a repo's .lastlight/ config offline
 lastlight facts all --repo . --base main   # deterministic diff analysis (lastlight-code-facts)
-lastlight fork / pr / chat        # fork an overlay asset, PR helpers, chat
+lastlight fork / pr / chat        # fork a workflow or asset into the overlay, PR helpers, chat
 lastlight server …                # host-local lifecycle: setup/build/start/update/db
 ```
 
@@ -306,8 +306,8 @@ Set `LASTLIGHT_SANDBOX=docker` in your `instance/secrets/.env`. (Inside the harn
 
 ### Deployment overlay
 
-Everything specific to your deployment — managed repos, model/route/approval
-overrides, agent-context, secrets — lives in a single **`instance/`** folder
+Everything specific to your deployment — managed repos, model/approval
+overrides, agent-context, forked or added workflows, secrets — lives in a single **`instance/`** folder
 next to `docker-compose.yml`. It's mounted read-only at `/app/instance`
 (`LASTLIGHT_OVERLAY_DIR=/app/instance`) and is **never committed to the public
 repo or baked into the image**, so it's the natural home for a private config
@@ -316,6 +316,7 @@ repo.
 ```text
 instance/
   config.yaml            # overlay config — merged over the public config/default.yaml
+  workflows/<name>.ts    # (optional) a forked built-in or an added workflow (TypeScript)
   agent-context/*.md     # (optional) persona/rules overrides, merged by filename
   workflows/prompts/*.md # (optional) prompt overrides by logical name
   skills/<name>/SKILL.md # (optional) skill overrides
@@ -342,8 +343,8 @@ printf 'managedRepos:\n  - your-org/repo-one\n' > instance/config.yaml
 
 Both the `agent` and `caddy` services read `instance/secrets/.env` via
 `env_file`, and the entrypoint also sources it inside the container — so **no
-repo-root `.env` is needed**. Merge rules: maps (`models`, `variants`, `routes`,
-`approval`) deep-merge over the public defaults; arrays (`managedRepos`,
+repo-root `.env` is needed**. Merge rules: maps (`models`, `variants`,
+`approval`, `workflows`) deep-merge over the public defaults; arrays (`managedRepos`,
 `disabled.*`) replace; environment variables override both. Overlay files are
 read at startup — edit and `docker compose restart agent` to apply, no rebuild.
 The dashboard **Config** tab shows Default / Overlay / Merged (non-secret) config
@@ -552,6 +553,7 @@ model and layout.
 ```text
 instance/
   config.yaml                 # non-secret config overrides only
+  workflows/<name>.ts         # a forked built-in (lastlight fork <name>) or an added workflow
   workflows/prompts/*.md      # prompt overrides/fallbacks
   workflows/scripts/<wf>/*.sh # shell-step script overrides
   crons/<name>.yaml           # cron overrides/additions
@@ -565,11 +567,11 @@ Overlay files are read at startup only; `docker compose restart agent` after cha
 
 | What | Where |
 |------|-------|
-| Managed repos, routes, models, variants, approvals, disables | overlay `instance/config.yaml` (over `config/default.yaml`) |
+| Managed repos, models, variants, approvals, disables, per-workflow options (`workflows.<name>`) | overlay `instance/config.yaml` (over `config/default.yaml`) |
 | Bot personality & communication style | `agent-context/soul.md` or overlay `instance/agent-context/` |
 | Operational rules, review guidelines, triage rules | `agent-context/rules.md` or overlay `instance/agent-context/` |
 | Skill definitions | `skills/*/SKILL.md` or overlay `instance/skills/` |
-| Workflow steps (Architect/Executor/Reviewer/PR) | TypeScript in `apps/server/src/workflows/durable/workflows/` (not overridable from an overlay yet); prompts in `workflows/prompts/` or the overlay's |
+| Workflow steps and triggers (Architect/Executor/Reviewer/PR, `on:`) | TypeScript in `apps/server/src/workflows/durable/workflows/`; fork one into the overlay with `lastlight fork <workflow>` or add your own as `instance/workflows/<name>.ts` ([guide](https://lastlight.dev/docs/workflows/authoring)); prompts in `workflows/prompts/` or the overlay's |
 | Cron job schedules | `crons/*.yaml`, or an overlay's `crons/<name>.yaml` |
 
 ---
@@ -587,7 +589,7 @@ workflow into my overlay"*, or *"scaffold a Last Light evals workspace"*.
 | `lastlight-guide` | Orientation & router — you're not sure which of the others you need. |
 | `lastlight-server` | Install & configure a Last Light server (agent + docker stack). |
 | `lastlight-client` | Point the `lastlight` CLI at a server and log in. |
-| `lastlight-overlay` | Create a deployment overlay and fork prompts/skills/persona; tune config. |
+| `lastlight-overlay` | Create a deployment overlay; fork or add workflows, prompts, skills, persona; tune config. |
 | `lastlight-debug` | Debug a failed or stuck run on a deployed instance over the admin API (no SSH). |
 | `lastlight-evals` | Scaffold & run a Last Light Evals workspace (datasets, models, comparisons). |
 | `lastlight-evals-loop` | Drive an eval toward a score target with an anti-gaming improvement loop. |

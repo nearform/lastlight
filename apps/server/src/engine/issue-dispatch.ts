@@ -11,6 +11,9 @@
  *   build-asset key), composed from `workflows/run-setup.ts`'s
  *   `resolveRunBranch` and `artifactIssueDir`.
  *
+ * - {@link hydrateIssueFacts}: the issue's title, body and labels, read when
+ *   the dispatch carried only its number, so every trigger gives a run the
+ *   same issue vars.
  * - {@link enrichIssueThread}: the issue's real body and comment thread,
  *   screened once, as `combinedContext`, for a definition whose
  *   `policy.enrichIssueThread` is set (`build`, `pr-fix`, `explore`).
@@ -123,6 +126,54 @@ export async function resolveIssueCheckout(
     issueDir: artifactIssueDir(req.config, issueKey, !!prePopulateBranch),
     issueKey,
   };
+}
+
+/**
+ * Fill in an issue dispatch's `title`, `body` and `labels` from GitHub when
+ * its context lacks them, so a run's `issueTitle` / `issueBody` /
+ * `issueLabels` vars (and the `contextSnapshot` built from them) do not depend
+ * on how it was triggered: a webhook carries them, while `/api/run` (CLI,
+ * dashboard), a cron fan-out and a Slack request carry only the repo and the
+ * number. Mutates `context`, filling only the keys that are absent (an
+ * `issueTitle` / `issueBody` / `issueLabels` the caller passed counts as
+ * present), so a webhook dispatch costs no read and a comment route's `body`
+ * (its comment) is never replaced. A PR dispatch (`prNumber`) is left alone:
+ * its facts come from the PR snapshot (`./pr-dispatch.ts`).
+ *
+ * Best-effort: a failed read logs a warn and leaves them empty; it never
+ * fails the dispatch. The text is untrusted exactly as a webhook's is: the
+ * snapshot wraps it in untrusted-content markers (`buildContextSnapshot`).
+ */
+export async function hydrateIssueFacts(
+  github: Pick<GitHubClient, "getIssue"> | null,
+  req: { owner: string; repo: string; context: Record<string, unknown>; workflowName: string },
+  deps: { log?: LoggerPort } = {},
+): Promise<void> {
+  const { owner, repo, context } = req;
+  const issueNumber = context.issueNumber;
+  if (!github || !owner || !repo || typeof issueNumber !== "number" || issueNumber <= 0) return;
+  if (typeof context.prNumber === "number") return;
+  const hasTitle = typeof context.title === "string" || typeof context.issueTitle === "string";
+  const hasBody = typeof context.body === "string" || typeof context.issueBody === "string";
+  const hasLabels = Array.isArray(context.labels) || Array.isArray(context.issueLabels);
+  if (hasTitle && hasBody && hasLabels) return;
+  try {
+    const issue = await github.getIssue(owner, repo, issueNumber);
+    if (!hasTitle) context.title = issue.title ?? "";
+    if (!hasBody) context.body = issue.body ?? "";
+    if (!hasLabels) {
+      context.labels = (issue.labels ?? [])
+        .map((l: string | { name?: string }) => (typeof l === "string" ? l : l.name))
+        .filter((n: string | undefined): n is string => !!n);
+    }
+  } catch (err: unknown) {
+    (deps.log ?? dispatchLog).warn("Could not read the issue; its title/body/labels stay empty", {
+      workflowName: req.workflowName,
+      repo: `${owner}/${repo}`,
+      issueNumber,
+      err,
+    });
+  }
 }
 
 /**

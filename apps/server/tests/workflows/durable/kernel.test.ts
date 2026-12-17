@@ -189,6 +189,55 @@ describe("ctx.agent", () => {
   });
 });
 
+describe("declared assets (#435 Phase 6, decision 9)", () => {
+  const declaring = (body: (ctx: Ctx) => Promise<unknown>) =>
+    defineWorkflow({
+      name: "declares-assets",
+      version: "1",
+      options,
+      policy: { gitAccess: "read", workspace: "per-run" },
+      assets: { prompts: ["prompts/known.md"], skills: ["known-skill"] },
+      run: async (ctx) => {
+        await body(ctx);
+        return { success: true, summary: "done" };
+      },
+    });
+
+  it("runs an agent step whose prompt and skills are declared", async () => {
+    const t = workflowTest(
+      declaring((ctx) => ctx.agent("plan", { prompt: "prompts/known.md", skills: ["known-skill"] })),
+      { prompts: { "prompts/known.md": "hi" }, agents: { plan: "ok" } },
+    );
+    expect((await t.run()).status).toBe("completed");
+  });
+
+  it("fails the run at an undeclared prompt, naming the workflow, step and prompt, before the turn runs", async () => {
+    const t = workflowTest(declaring((ctx) => ctx.agent("plan", { prompt: "prompts/other.md" })), { agents: { plan: "ok" } });
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(r.error).toContain(
+      'workflow "declares-assets" step "plan" uses prompt "prompts/other.md", which is not declared in its assets',
+    );
+    expect(t.calls).toEqual([]);
+  });
+
+  it("fails the run at an undeclared skill", async () => {
+    const t = workflowTest(
+      declaring((ctx) => ctx.agent("triage", { skills: ["known-skill", "stray-skill"], context: ["repo"] })),
+      { agents: { triage: "ok" } },
+    );
+    const r = await t.run();
+    expect(r.status).toBe("failed");
+    expect(r.error).toContain('uses skill "stray-skill"');
+    expect(t.calls).toEqual([]);
+  });
+
+  it("checks nothing for a workflow that declares no assets", async () => {
+    const t = harness((ctx) => ctx.agent("plan", { prompt: "prompts/anything.md" }).then(() => undefined), { agents: { plan: "ok" } });
+    expect((await t.run()).status).toBe("completed");
+  });
+});
+
 describe("a ResourceQuota rejection (error_quota) is deferred capacity, not a failure", () => {
   it("parks a quota-rejected agent turn through admission with a backoff, then resumes it under <name>:resume:1", async () => {
     const before = Date.now();
@@ -366,6 +415,47 @@ describe("ctx.bash and ctx.step", () => {
     );
     expect((await t.run()).outcome).toEqual({ success: true, summary: "READY" });
     expect(specs).toEqual(["script build/gate.sh\nISSUE_DIR=.lastlight/issue-1\nLIMIT=600\nPRIOR_FILE=<file, 7 chars>"]);
+  });
+
+  it("fails the run at a multi-line script env value on every backend, before it runs, pointing at files:", async () => {
+    for (const bad of ["auth\nlogin", "a\rb", "a\0b"]) {
+      const t = harness(
+        async (ctx) => void (await ctx.bash("hotspots", { script: "issue-triage/hotspots.sh", env: { TERMS: bad } })),
+        { bash: { hotspots: "ok" } },
+      );
+      const r = await t.run();
+      expect(r.status).toBe("failed");
+      expect(r.error).toContain('env value for "TERMS" contains a newline');
+      expect(r.error).toContain("files: { TERMS: … }");
+      // Thrown outside the step: never retried, nothing ran or recorded.
+      expect(t.calls).toEqual([]);
+      expect(t.engine.attempts.filter((a) => a.name === "hotspots")).toEqual([]);
+    }
+  });
+
+  it("fails the run at a script env or input-file name that is not UPPER_SNAKE", async () => {
+    for (const ref of [
+      { script: "x.sh", env: { terms: "a" } },
+      { script: "x.sh", files: { "my-file": "a\nb" } },
+    ]) {
+      const t = harness(async (ctx) => void (await ctx.bash("check", ref)), { bash: { check: "ok" } });
+      const r = await t.run();
+      expect(r.status).toBe("failed");
+      expect(r.error).toContain("must be UPPER_SNAKE");
+      expect(t.calls).toEqual([]);
+    }
+  });
+
+  it("multi-line data passes as an input file, and a template-string command is not checked", async () => {
+    const t = harness(
+      async (ctx) => {
+        await ctx.bash("hotspots", { script: "issue-triage/hotspots.sh", env: { LIMIT: 5 }, files: { TERMS: "auth\nlogin" } });
+        await ctx.bash("inline", "printf 'a\\nb'");
+      },
+      { bash: { hotspots: "ok", inline: "ok" } },
+    );
+    expect((await t.run()).status).toBe("completed");
+    expect(t.calls.map((c) => c.step)).toEqual(["hotspots", "inline"]);
   });
 
   it("a script's bytes come from services.scripts (the run's snapshot) before the asset loader", async () => {

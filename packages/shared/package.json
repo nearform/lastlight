@@ -51,6 +51,10 @@
       "types": "./dist/sandbox-services.d.ts",
       "import": "./dist/sandbox-services.js"
     },
+    "./overlay-workflow-files": {
+      "types": "./dist/overlay-workflow-files.d.ts",
+      "import": "./dist/overlay-workflow-files.js"
+    },
     "./database-url": {
       "types": "./dist/database-url.d.ts",
       "import": "./dist/database-url.js"

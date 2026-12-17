@@ -8,6 +8,7 @@
   },
   "files": [
     "dist",
+    "core-assets",
     "plugins",
     ".claude-plugin"
   ],
@@ -30,9 +31,9 @@
     "node": ">=22.19"
   },
   "scripts": {
-    "prepare": "node scripts/copy-plugin.mjs",
-    "prebuild": "node scripts/copy-plugin.mjs",
-    "prepack": "node scripts/copy-plugin.mjs",
+    "prepare": "node scripts/copy-plugin.mjs && node scripts/copy-core-assets.mjs --if-present",
+    "prebuild": "node scripts/copy-plugin.mjs && node scripts/copy-core-assets.mjs",
+    "prepack": "node scripts/copy-plugin.mjs && node scripts/copy-core-assets.mjs",
     "build": "tsc && node -e \"require('fs').chmodSync('dist/cli.js', 0o755)\"",
     "typecheck": "tsc --noEmit && pnpm run lint:boundaries",
     "test": "vitest run",
@@ -41,11 +42,13 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",
+    "chalk": "^6.0.1",
+    "cli-table3": "^0.6.5",
+    "diff": "^9.0.0",
     "lastlight-code-facts": "workspace:*",
     "lastlight-shared": "workspace:*",
     "lastlight-workflow-engine": "workspace:*",
-    "chalk": "^6.0.1",
-    "cli-table3": "^0.6.5"
+    "openworkflow-graph": "0.4.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

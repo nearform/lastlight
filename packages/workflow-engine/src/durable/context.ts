@@ -23,7 +23,7 @@ import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile, Sh
 import { renderTemplate, type TemplateContext } from "../core/templates.js";
 import { isSoftOutcome } from "../core/outcome.js";
 import { parseReviewerVerdict } from "../core/verdict.js";
-import type { WorkflowInput } from "./define.js";
+import type { WorkflowAssets, WorkflowInput } from "./define.js";
 import { composeMiddleware, retryDefaults, timeouts, type StepMiddleware } from "./middleware.js";
 import {
   admitSignal,
@@ -416,7 +416,12 @@ export interface AgentStepOptions<P = never> {
 export interface ScriptRef {
   /** Logical name under `workflows/scripts/`, e.g. `build/guardrails-gate.sh`. */
   script: string;
-  /** Parameters, set on this one command. An `undefined` value is not set. */
+  /**
+   * Parameters, set on this one command. An `undefined` value is not set.
+   * Names are UPPER_SNAKE and values single-line (no `\n`, `\r` or NUL):
+   * the step throws {@link ScriptEnvError} before it runs otherwise. Put
+   * multi-line data in `files`.
+   */
   env?: Record<string, string | number | boolean | undefined>;
   /**
    * Input files: env var name → content, written beside the staged script; the
@@ -424,6 +429,50 @@ export interface ScriptRef {
    * and sets no var.
    */
   files?: Record<string, string | undefined>;
+}
+
+/**
+ * Thrown by a bash step whose {@link ScriptRef} env would fail on some
+ * backend: a name that is not UPPER_SNAKE, or a value carrying a newline,
+ * carriage return or NUL. Docker passes env as `docker exec -e` argv and
+ * refuses such a value while gondolin and `none` accept it, so without this
+ * check a workflow passes its tests and local runs and fails on prod's first
+ * event. Multi-line data is an input file (`files:`).
+ */
+export class ScriptEnvError extends Error {
+  constructor(
+    readonly step: string,
+    readonly script: string,
+    readonly key: string,
+    readonly reason: "name" | "value",
+  ) {
+    super(
+      reason === "name"
+        ? `bash step "${step}" (script "${script}"): env name "${key}" must be UPPER_SNAKE ([A-Z_][A-Z0-9_]*)`
+        : `bash step "${step}" (script "${script}"): env value for "${key}" contains a newline, carriage return or NUL; ` +
+            `env values must be single-line, so pass multi-line data as an input file instead: ` +
+            `files: { ${key}: … } (the env var then holds the file's path)`,
+    );
+    this.name = "ScriptEnvError";
+  }
+}
+
+const SCRIPT_ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+const SCRIPT_ENV_UNSAFE = /[\n\r\0]/;
+
+/**
+ * Refuse a {@link ScriptRef} whose env would fail on some backend (see
+ * {@link ScriptEnvError}). A template-string command has no env to check.
+ */
+export function assertScriptEnv(step: string, command: BashCommand): void {
+  if (typeof command === "string") return;
+  for (const [k, v] of Object.entries(command.env ?? {})) {
+    if (!SCRIPT_ENV_NAME.test(k)) throw new ScriptEnvError(step, command.script, k, "name");
+    if (v !== undefined && SCRIPT_ENV_UNSAFE.test(String(v))) throw new ScriptEnvError(step, command.script, k, "value");
+  }
+  for (const k of Object.keys(command.files ?? {})) {
+    if (!SCRIPT_ENV_NAME.test(k)) throw new ScriptEnvError(step, command.script, k, "name");
+  }
 }
 
 /** What `ctx.bash` / `session.bash` run: a template string, or a script file. */
@@ -702,6 +751,45 @@ export interface CreateContextArgs {
   services: WorkflowServices;
   runId: string;
   input: WorkflowInput;
+  /**
+   * The workflow's declared `assets` (#435 Phase 6, decision 9). When set, an
+   * agent step naming a prompt or skill not in it fails before it runs, naming
+   * the missing declaration, so a declaration cannot silently go stale.
+   * Absent (a definition that declares none): nothing is checked.
+   */
+  declared?: { workflow: string; assets: WorkflowAssets };
+}
+
+/** Thrown by an agent step naming a prompt or skill its workflow does not declare in `assets`. */
+export class UndeclaredAssetError extends Error {
+  constructor(
+    readonly workflow: string,
+    readonly step: string,
+    readonly kind: "prompt" | "skill",
+    readonly asset: string,
+  ) {
+    super(
+      `workflow "${workflow}" step "${step}" uses ${kind} "${asset}", which is not declared in its assets: ` +
+        `add it to defineWorkflow({ assets: { ${kind}s: [...] } })`,
+    );
+    this.name = "UndeclaredAssetError";
+  }
+}
+
+/**
+ * Refuse a prompt or skill missing from `declared` (see
+ * {@link CreateContextArgs.declared}). Exported for app effects that load a
+ * prompt themselves (core's survey effect).
+ */
+export function assertDeclaredAsset(
+  declared: CreateContextArgs["declared"],
+  step: string,
+  kind: "prompt" | "skill",
+  asset: string,
+): void {
+  if (!declared) return;
+  const list = kind === "prompt" ? declared.assets.prompts : declared.assets.skills;
+  if (!list.includes(asset)) throw new UndeclaredAssetError(declared.workflow, step, kind, asset);
 }
 
 /**
@@ -868,6 +956,10 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     target: (env: StepEnv) => Promise<ExecTarget>,
   ): Promise<AgentResult<P>> => {
     const o = opts as AgentStepOptions<unknown>;
+    // Outside any step: an undeclared asset is a bug in the workflow, so the
+    // run fails at once (no retries, nothing recorded) and the same on replay.
+    if (o.prompt) assertDeclaredAsset(args.declared, name, "prompt", o.prompt);
+    for (const skill of o.skills ?? []) assertDeclaredAsset(args.declared, name, "skill", skill);
     const record = await withBackpressure(name, await runTurn(name, o, target), (resume) => runTurn(resume, o, target, name));
     return parseWith(record, opts.parse);
   };
@@ -892,11 +984,17 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
     command: BashCommand,
     opts: BashStepOptions,
     target: (env: StepEnv) => Promise<ExecTarget>,
-  ): Promise<AgentResult> => ({
-    ...(await withBackpressure(name, await commandStep(name, command, opts, target), (resume) =>
-      commandStep(resume, command, opts, target),
-    )),
-  });
+  ): Promise<AgentResult> => {
+    // Outside any step, like an undeclared asset: a bad script env is a bug in
+    // the workflow, so the run fails at once on every backend (no retries,
+    // nothing recorded) rather than only when docker refuses it.
+    assertScriptEnv(name, command);
+    return {
+      ...(await withBackpressure(name, await commandStep(name, command, opts, target), (resume) =>
+        commandStep(resume, command, opts, target),
+      )),
+    };
+  };
 
   const commandStep = (name: string, command: BashCommand, opts: BashStepOptions, target: (env: StepEnv) => Promise<ExecTarget>) =>
     step

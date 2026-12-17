@@ -16,8 +16,9 @@
  *
  * Being PR-scoped is a fact about a workflow, so it is declared on the workflow
  * (`policy.prScoped` on its durable definition) and read back off the workflow
- * catalog. `validateWorkflowCatalog` warns when a configured
- * `routes.github.pr_*` target does not declare it.
+ * catalog. `validateWorkflowCatalog` (`validateTriggers`) warns when a workflow
+ * reacting to a pull-request event does not declare it. (Handlers were remapped
+ * through `routes.github.*` until #435 Phase 6 retired it for `on:`.)
  *
  * ## Why the lock's span is EVERY PR-scoped workflow, not per family
  *

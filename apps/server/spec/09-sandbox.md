@@ -1068,8 +1068,8 @@ core did not know by name was stuck at `read` — it could not submit a review o
 push. See [Workflow Engine → Policy](/spec/06-workflow-engine#policy).
 Because this field decides what the minted token *can do* rather than only
 adding restrictions, a workflow declaring `repo-write` mints itself a push
-token; workflows are compiled into Last Light, so that is a code-reviewed
-choice.
+token; workflows come from core or the operator's overlay (never a managed
+repo's `.lastlight/`), so that is a code-reviewed or operator choice.
 
 Per phase:
 

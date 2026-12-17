@@ -1,0 +1,55 @@
+{
+  "scenario": "overlay-fork-pr-review",
+  "runs": [
+    {
+      "workflow": "pr-review",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "pr-review:house-rules",
+          "success": true
+        },
+        {
+          "skill": "pr-review:review",
+          "success": true
+        }
+      ],
+      "skipped": [
+        "pr-review:facts",
+        "pr-review:falsify",
+        "pr-review:merge",
+        "pr-review:prepare",
+        "pr-review:probe-plan",
+        "pr-review:reconcile",
+        "pr-review:seed",
+        "pr-review:select",
+        "pr-review:site-finalize",
+        "pr-review:site-plan",
+        "pr-review:site-review",
+        "pr-review:survey-units",
+        "pr-review:triage",
+        "pr-review:units",
+        "pr-review:units-ingest"
+      ],
+      "phases": [
+        {
+          "phase": "house-rules",
+          "success": true
+        },
+        {
+          "phase": "review",
+          "success": true
+        },
+        {
+          "phase": "post-review",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/4/reactions",
+    "POST /repos/acme/widgets/pulls/4/reviews"
+  ]
+}

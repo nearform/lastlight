@@ -606,6 +606,27 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     expect(await sweepRetiredVersions(db, v2)).toEqual([]);
   });
 
+  it("an overlay fork replacing a workflow under its own version retires the replaced version's parked runs (#435 Phase 6, decision 3)", async () => {
+    await enqueue("wr-30");
+    await drive(async () => !!(await pendingApproval("wr-30")) && (await status("wr-30")) === "paused", "the gate");
+    const engineRunId = (await db.runs.getRun("wr-30"))!.durableRunId!;
+    await engine.stop();
+
+    // The next boot registers the overlay's fork in the built-in's place: same
+    // name, the version `lastlight fork` writes. No draining: the parked run
+    // of version 1 gets the standard retired-version treatment.
+    engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+    const forked = new DurableRuntime(engine, () => ({}) as never, { store: db });
+    forked.register(defineWorkflow({ ...gated, version: "1-fork.1", forkedFrom: { workflow: "gated", version: "1" } }));
+    const notices: string[] = [];
+    const retired = await sweepRetiredVersions(db, forked, { post: async (_run, msg) => void notices.push(msg) });
+
+    expect(retired).toEqual([{ engineRunId, runId: "wr-30", workflow: "gated", version: "1" }]);
+    expect(await db.runs.getRun("wr-30")).toMatchObject({ status: "failed" });
+    expect((await engine.snapshot(engineRunId))?.status).toBe("cancelled");
+    expect(notices).toEqual([expect.stringContaining("`gated` run (version 1) was stopped")]);
+  });
+
   it("bootDurable: a deploy retiring a parked run's version fails it before the worker starts, refuses a late approve, and runs a new one on v2", async () => {
     await enqueue("wr-16");
     await drive(async () => !!(await pendingApproval("wr-16")) && (await status("wr-16")) === "paused", "the gate");

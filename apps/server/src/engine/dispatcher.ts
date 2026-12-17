@@ -13,7 +13,7 @@ import { PREDATES_DURABLE_ERROR } from "../workflows/durable/retire-yaml-runs.js
 import { qualifyRepo } from "../state/repo-ref.js";
 import type { GitHubClient } from "./github/github.js";
 import type { ChatResult } from "./chat/chat.js";
-import { routeEvent, type Route, type RouterDeps } from "./router.js";
+import { routeEvent, toRouting, type HandlerRoute, type Route, type RouterDeps, type Routing } from "./router.js";
 import { runDashboardUrl } from "../notify/model.js";
 import { isPrFixShaped } from "../workflows/target-policy.js";
 import type { InterventionRequest, PrState } from "./pr-state.js";
@@ -31,8 +31,8 @@ const dispatchLog = logger("dispatch");
 /**
  * Route handlers that are NOT workflows.
  *
- * Everything else the router can name — `pr-review`, `issue-triage`, a fork
- * named in `routes.github.*` — is a workflow definition, and is therefore
+ * Everything else the router can name — `pr-review`, `issue-triage`, an
+ * overlay's workflow — is a workflow definition, and is therefore
  * subject to the admin kill switch below. These five are in-process branches of
  * `dispatch` itself: they have no YAML, no `workflow_runs` row, and no
  * definition for `getWorkflow` to resolve, so the admin toggle route already
@@ -92,7 +92,7 @@ export interface DispatchDeps {
   durable?: DurableResponder;
   sessionManager: SessionManager;
   runChat: RunChatFn;
-  route?: (envelope: EventEnvelope, deps: RouterDeps) => Promise<Route>;
+  route?: (envelope: EventEnvelope, deps: RouterDeps) => Promise<Route | Routing>;
   publicUrl?: string;
   /**
    * Resolve the target repo's `.lastlight/` POLICY layer for this dispatch.
@@ -150,7 +150,15 @@ export type DispatchOutcome =
    * Fire-and-forget webhook paths return `dispatched` before the promise
    * resolves, so they never see this variant synchronously.
    */
-  | { kind: "queued"; workflow: string };
+  | { kind: "queued"; workflow: string }
+  /**
+   * One route of a multi-route event threw (a DB or dispatch error). Only in
+   * a `multiple` outcome: the other routes still ran. A single route's throw
+   * propagates to the caller as it always did.
+   */
+  | { kind: "failed"; workflow: string; error: string }
+  /** Several workflows matched one event (#435 Phase 6): each route's own outcome, in route order. */
+  | { kind: "multiple"; outcomes: DispatchOutcome[] };
 
 /**
  * Turn an EventEnvelope into a workflow dispatch (or an in-process handler
@@ -161,17 +169,19 @@ export async function dispatch(
   inbound: EventEnvelope,
   deps: DispatchDeps,
 ): Promise<DispatchOutcome> {
-  const route = await (deps.route ?? routeEvent)(inbound, {
-    db: deps.db,
-    github: deps.github,
-    // Threaded one level up so the `pr.labeled` branch can see a repo's own
-    // `review.requestLabel`. Same resolver, same 60 s cache, so the resolution
-    // this triggers usually warms the one the dispatch gate makes below.
-    resolveRepoPolicy: deps.resolveRepoPolicy,
-  });
+  const routing = toRouting(
+    await (deps.route ?? routeEvent)(inbound, {
+      db: deps.db,
+      github: deps.github,
+      // Threaded one level up so the `reviewRequestLabel` guard can see a repo's
+      // own `review.requestLabel`. Same resolver, same 60 s cache, so the
+      // resolution this triggers usually warms the one the dispatch gate makes.
+      resolveRepoPolicy: deps.resolveRepoPolicy,
+    }),
+  );
 
-  if (route.action === "ignore") {
-    return { kind: "ignored", reason: route.reason };
+  if (routing.action === "ignore") {
+    return { kind: "ignored", reason: routing.reason };
   }
 
   if (deps.storage) {
@@ -196,26 +206,83 @@ export async function dispatch(
   // first place); `chat-reset` is skipped because it deactivates the session it
   // would be writing to.
   const chatOwnsTranscript =
-    route.action === "handler" && (route.handler === "chat" || route.handler === "chat-reset");
+    routing.action === "handlers" &&
+    routing.routes.length === 1 &&
+    (routing.routes[0].handler === "chat" || routing.routes[0].handler === "chat-reset");
   const envelope = chatOwnsTranscript
     ? inbound
     : withThreadTranscript(inbound, deps.sessionManager);
 
-  if (route.action === "reply") {
-    let message = route.message;
-    if (route.once && envelope.source === "github" && deps.github && envelope.repo && envelope.issueNumber) {
-      const [owner, repo] = envelope.repo.split("/");
-      const target = { owner, repo, issueNumber: envelope.issueNumber, botLogin: getBotLogin() };
-      if (await alreadyReplied(deps.github, target, route.once)) {
-        return { kind: "ignored", reason: `already replied on this thread (${route.once})` };
-      }
-      message = `${message}\n\n${onceMarker(route.once)}`;
-    }
-    await envelope.reply(message);
-    return { kind: "replied", message: route.message };
-  }
+  if (routing.action === "reply") return postRoutingReply(envelope, routing, deps);
+  // A comment's event matchers routed AND its @-mention path answered (the
+  // maintainer gate, "no workflow takes @bot x"): the answer is posted too.
+  if (routing.reply) await postRoutingReply(envelope, routing.reply, deps);
 
-  // route.action === "handler"
+
+  // Every workflow that matched runs (#435 Phase 6, slice 2e). The transcript
+  // wrap above and the 👀 ack are once per EVENT; the kill switch, the PR state,
+  // the gate and the handler are per route. One route takes exactly the path a
+  // single-handler event always took, and returns its own outcome.
+  let acked = false;
+  const ack = () => {
+    if (acked) return;
+    acked = true;
+    ackGithubEvent(envelope, deps.github);
+  };
+  if (routing.routes.length === 1) {
+    return dispatchRoute(envelope, routing.routes[0], deps, ack);
+  }
+  // Each route is independent: one that throws is logged and reported as its
+  // own `failed` outcome, and the workflows after it still run.
+  const outcomes: DispatchOutcome[] = [];
+  for (const route of routing.routes) {
+    try {
+      outcomes.push(await dispatchRoute(envelope, route, deps, ack));
+    } catch (err: unknown) {
+      eventLog.error("Route failed; dispatching the event's other workflows", {
+        workflow: route.handler,
+        repo: envelope.repo,
+        err,
+      });
+      outcomes.push({ kind: "failed", workflow: route.handler, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return { kind: "multiple", outcomes };
+}
+
+/**
+ * Post a routing reply. `once` keys it once-only on a GitHub thread: skipped
+ * when the bot already posted the reply with that key there (#534).
+ */
+async function postRoutingReply(
+  envelope: EventEnvelope,
+  reply: { message: string; once?: string },
+  deps: DispatchDeps,
+): Promise<DispatchOutcome> {
+  let message = reply.message;
+  if (reply.once && envelope.source === "github" && deps.github && envelope.repo && envelope.issueNumber) {
+    const [owner, repo] = envelope.repo.split("/");
+    const target = { owner, repo, issueNumber: envelope.issueNumber, botLogin: getBotLogin() };
+    if (await alreadyReplied(deps.github, target, reply.once)) {
+      return { kind: "ignored", reason: `already replied on this thread (${reply.once})` };
+    }
+    message = `${message}\n\n${onceMarker(reply.once)}`;
+  }
+  await envelope.reply(message);
+  return { kind: "replied", message: reply.message };
+}
+
+/**
+ * One route of a routed event: the kill switch, the in-process handlers, the PR
+ * state machine and its gate, then the workflow dispatch. `ack` reacts 👀 on
+ * the triggering subject the first time any route gets past the kill switch.
+ */
+async function dispatchRoute(
+  envelope: EventEnvelope,
+  route: HandlerRoute,
+  deps: DispatchDeps,
+  ack: () => void,
+): Promise<DispatchOutcome> {
   const { handler, context } = route;
   const routeKey = typeof context._routeKey === "string" ? context._routeKey : undefined;
 
@@ -259,7 +326,7 @@ export async function dispatch(
   // issue/PR comments, review comments, opened issues/PRs — and every explore
   // socratic reply (each arrives here as its own comment.created → explore-reply).
   // Fire-and-forget; the build path additionally reacts 🚀 when it starts.
-  ackGithubEvent(envelope, deps.github);
+  ack();
 
   // Chat messages: handle in-process (no sandbox, low latency).
   if (handler === "chat") {
@@ -429,6 +496,17 @@ export async function dispatch(
         );
       }
       return { kind: "skipped", reason: `${handler}: ${disposition.reason}` };
+    }
+    // A run that waits for the PR's run in flight (#435 Phase 6, slice 2f):
+    // `dispatchWorkflow` marks its row and admission holds it until the PR is
+    // free. A human who asked is told it is coming, not dropped.
+    if (disposition.queuedBehind) {
+      context._queuedBehind = disposition.queuedBehind;
+      if (explicitRequest) {
+        await envelope.reply(
+          `I'm already working on this PR (\`${disposition.queuedBehind.workflow}\`). I've queued \`${handler}\` to start as soon as that run finishes.`,
+        );
+      }
     }
   }
 
@@ -771,6 +849,8 @@ async function handlePrFix(
     // Cron-only: WHY the red sweep summoned this PR (checks-failing | behind |
     // dirty | blocked). Nothing in the snapshot can reconstruct it.
     ...(typeof context.reason === "string" ? { reason: context.reason } : {}),
+    // The gate's verdict that this run waits for the PR's run in flight.
+    ...(context._queuedBehind ? { _queuedBehind: context._queuedBehind } : {}),
     _prState: state,
     _triggerType: "webhook",
   }).catch((err) => {

@@ -20,6 +20,8 @@
  */
 
 import type { StateDb } from "../state/db.js";
+import type { WorkflowRun } from "../state/workflow-run-store.js";
+import { makeOpSerializer, type OpSerializer } from "../state/client.js";
 import type { GitHubClient } from "./github/github.js";
 import {
   getRuntimeConfig,
@@ -34,6 +36,7 @@ import {
   resolveSpecContext,
   prScopedWorkflows,
   prStateForRun,
+  prTriggerId,
   type InterventionRequest,
   type PrState,
 } from "./pr-state.js";
@@ -47,6 +50,7 @@ import {
   type ReviewTriggerOptions,
 } from "./pr-decisions.js";
 import { postReviewCheckForSkip, REVIEW_WORKFLOW } from "./review-check.js";
+import { isPrFixShaped } from "../workflows/target-policy.js";
 import { supersedeRun } from "./supersede.js";
 import { escalatePr, recordIntervention, type EscalationDeps } from "./pr-escalation.js";
 import { logger } from "../logging/logger.js";
@@ -212,11 +216,14 @@ export async function applyPrDispatchGate(
   deps: PrGateDeps,
 ): Promise<Decision<FixDisposition>> {
   const { workflowName, state, policy, route } = args;
-  const disposition = resolveDispatchDisposition(workflowName, state, policy, {
+  const decided = resolveDispatchDisposition(workflowName, state, policy, {
     explicitRequest: args.explicitRequest,
     dedupOnHeadSha: true,
     route,
   });
+  // A run-lock drop may become a wait instead (#435 Phase 6, slice 2f).
+  const disposition =
+    decided.decision === "skip" && decided.runInFlight ? ((await queueBehindLock(args, deps, decided)) ?? decided) : decided;
   const gateLog = args.logPrefix === "[dispatch]" ? dispatchLog : eventLog;
   gateLog.info("Dispatch gate decision", {
     workflow: workflowName,
@@ -316,6 +323,155 @@ export async function applyPrDispatchGate(
 }
 
 // ---------------------------------------------------------------------------
+// The run lock queues (#435 Phase 6, slice 2f)
+// ---------------------------------------------------------------------------
+
+/**
+ * The kind of work a PR-scoped run is, for the lock's dedupe: the fix family
+ * (`pr-fix`, `dependabot-ci-fix`: one shared workspace, and which of them an
+ * event reaches varies by how it arrived) is one kind; every other workflow is
+ * its own.
+ */
+const MERGE_WORKFLOW = "dependabot-pr-merge";
+
+function workKind(workflowName: string): string {
+  return isPrFixShaped(workflowName) ? "fix-family" : workflowName;
+}
+
+/**
+ * A run-lock drop, reconsidered: should this run WAIT for the PR's run in
+ * flight instead of being dropped? Returns the `run` decision marked
+ * `queuedBehind`, or null to keep the drop.
+ *
+ * It waits when, and only when:
+ *
+ * - it is not the merge. `dependabot-pr-merge` decides on LIVE check state
+ *   (`mayMerge`) that the holder can invalidate by pushing — the exact 09 → S4
+ *   sequence the lock exists for — and what it does (enable auto-merge, or
+ *   merge) is irreversible, so a merge decided now must never run later on a
+ *   frozen snapshot. It stays a drop; the next `pr.checks_passed` and the
+ *   green sweep (`merge-green-dependency-prs`) re-decide on fresh state;
+ * - it is a different kind of work from the holder's ({@link workKind}). The
+ *   same kind is a duplicate of the work in flight — a webhook redelivery, a
+ *   second push while the review runs, `@bot retry` aimed at a fix that is
+ *   happening — and stays a drop (with the dispatcher's reply to a human who
+ *   asked), exactly as before; `pr-review`'s supersede of a review of an older
+ *   head is decided before this and is untouched;
+ * - the disposition, decided as though the PR were free, would RUN it. A run
+ *   that would be skipped, deferred or escalated anyway is not queued: queueing
+ *   it would only defer the skip, and an escalation must not label a PR while
+ *   another run is still working it. Those stay the lock drop they were, and
+ *   the cron re-pickups re-decide them later;
+ * - no run of the same kind already waits for this PR at the same head. One at
+ *   a different head is stale the moment this one exists and is cancelled in
+ *   its favour (`expireQueued`), the queue's counterpart of the review
+ *   supersede; one at the same head makes this a duplicate, dropped.
+ */
+async function queueBehindLock(
+  args: PrGateArgs,
+  deps: PrGateDeps,
+  locked: Decision<FixDisposition>,
+): Promise<Decision<FixDisposition> | null> {
+  const { workflowName, state, policy, route } = args;
+  const holder = locked.runInFlight;
+  if (!holder || workflowName === MERGE_WORKFLOW || workKind(holder.workflow) === workKind(workflowName)) return null;
+  const free = resolveDispatchDisposition(workflowName, { ...state, runInFlight: null }, policy, {
+    explicitRequest: args.explicitRequest,
+    dedupOnHeadSha: true,
+    route,
+  });
+  if (free.decision !== "run" || free.supersedes) return null;
+
+  const triggerId = prTriggerId(state.repo, state.prNumber);
+  // The early answer, so a duplicate gets the dispatcher's "already working on
+  // it" reply. `enqueueQueuedWaiter` asks again, atomically, at enqueue.
+  const dup = await queuedDuplicate(deps.db, workflowName, triggerId, state.headSha);
+  if (dup) {
+    return {
+      ...locked,
+      reason: `queued-duplicate: ${dup.workflowName} ${dup.id} already waits for this PR (${locked.reason})`,
+    };
+  }
+  return {
+    ...free,
+    reason: `queued-behind: ${holder.workflow} ${holder.runId} is working this PR, so this run waits for it — ${free.reason}`,
+    queuedBehind: { workflow: holder.workflow, runId: holder.runId },
+  };
+}
+
+/**
+ * A queued run of the same kind ({@link workKind}) already waiting on this PR
+ * at this head, or null. Any queued run of that kind counts, marked or not:
+ * one created beside the holder for the same event never crossed the lock
+ * branch. One at a DIFFERENT head is stale the moment a newer dispatch exists
+ * and is cancelled in its favour (the queue's counterpart of the review
+ * supersede).
+ */
+async function queuedDuplicate(
+  db: StateDb,
+  workflowName: string,
+  triggerId: string,
+  headSha: string | undefined,
+): Promise<WorkflowRun | null> {
+  const waiting = (await db.runs.listQueued()).filter(
+    (r) => r.triggerId === triggerId && workKind(r.workflowName) === workKind(workflowName),
+  );
+  for (const w of waiting) {
+    const head = (w.context as { headSha?: unknown } | undefined)?.headSha;
+    if (typeof head === "string" && head && headSha && head !== headSha) {
+      await db.runs.expireQueued(w.id, `superseded by a ${workflowName} dispatch at ${headSha.slice(0, 7)}`);
+      continue;
+    }
+    return w;
+  }
+  return null;
+}
+
+/**
+ * One in-process serializer per PR, for the queue's check-then-create. Last
+ * Light is one process per database (the named atomic ops use an in-process
+ * mutex too; Postgres is a storage choice, not multi-instance), so this is the
+ * whole lock. Entries are dropped when their last op settles.
+ */
+const prQueues = new Map<string, { serialize: OpSerializer; pending: number }>();
+
+/** Ops queued or running on this PR's serializer. Observability and tests. */
+export function pendingOnPr(triggerId: string): number {
+  return prQueues.get(triggerId)?.pending ?? 0;
+}
+
+function serializeOnPr<T>(triggerId: string, fn: () => Promise<T>): Promise<T> {
+  let entry = prQueues.get(triggerId);
+  if (!entry) prQueues.set(triggerId, (entry = { serialize: makeOpSerializer(), pending: 0 }));
+  const e = entry;
+  e.pending++;
+  return e.serialize(fn).finally(() => {
+    if (--e.pending === 0 && prQueues.get(triggerId) === e) prQueues.delete(triggerId);
+  });
+}
+
+/**
+ * Enqueue a run that waits behind its PR's run in flight (`queuedBehind`), with
+ * the same-kind dedupe and the row's creation as ONE step per PR. The gate's
+ * own lookup ({@link queueBehindLock}) runs long before the row exists (the
+ * snapshot projection and the checkout resolve in between), so two concurrent
+ * same-kind events — two check suites, a redelivery racing the original —
+ * both passed it and both queued, and the work ran twice. Here the lookup and
+ * `enqueue` run under the PR's serializer: the second finds the first's row.
+ */
+export function enqueueQueuedWaiter(
+  req: { db: StateDb; workflowName: string; triggerId: string; headSha: string | undefined },
+  enqueue: () => Promise<void>,
+): Promise<{ enqueued: true } | { enqueued: false; duplicateOf: WorkflowRun }> {
+  return serializeOnPr(req.triggerId, async () => {
+    const dup = await queuedDuplicate(req.db, req.workflowName, req.triggerId, req.headSha);
+    if (dup) return { enqueued: false as const, duplicateOf: dup };
+    await enqueue();
+    return { enqueued: true as const };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // preparePrDispatch — what `dispatchWorkflow` needs before it creates a run
 // ---------------------------------------------------------------------------
 
@@ -360,6 +516,11 @@ export type PrDispatch =
        */
       projection: Record<string, unknown>;
       checkout: PrCheckout;
+      /**
+       * The PR's run in flight this run waits for (#435 Phase 6, slice 2f):
+       * the run is created `queued` and admission holds it until the PR is free.
+       */
+      queuedBehind?: { workflow: string; runId: string };
     };
 
 /**
@@ -369,10 +530,10 @@ export type PrDispatch =
 export async function preparePrDispatch(req: PrDispatchRequest, deps: PrDispatchDeps): Promise<PrDispatch> {
   const gated = await gatePrDispatch(req, deps);
   if (gated.decision === "skip") return gated;
-  const { prState, explicitRequest } = gated;
+  const { prState, explicitRequest, queuedBehind } = gated;
   const projection = prState ? await projectPrDispatch(req.workflowName, prState, explicitRequest, req.repoConfig, deps) : {};
   const checkout = await resolvePrCheckout(req, prState, deps);
-  return { decision: "run", prState, explicitRequest, projection, checkout };
+  return { decision: "run", prState, explicitRequest, projection, checkout, ...(queuedBehind ? { queuedBehind } : {}) };
 }
 
 /**
@@ -384,7 +545,8 @@ export async function gatePrDispatch(
   req: PrDispatchRequest,
   deps: PrDispatchDeps,
 ): Promise<
-  { decision: "skip"; disposition: Decision<FixDisposition> } | { decision: "run"; prState: PrState | null; explicitRequest: boolean }
+  | { decision: "skip"; disposition: Decision<FixDisposition> }
+  | { decision: "run"; prState: PrState | null; explicitRequest: boolean; queuedBehind?: { workflow: string; runId: string } }
 > {
   // ── The PR state machine (09-state-machine.md → S3) ────────────────────
   //
@@ -475,8 +637,17 @@ export async function gatePrDispatch(
       // fan-out, count against `failures`.
       return { decision: "skip", disposition };
     }
+    if (disposition.queuedBehind) return { decision: "run", prState, explicitRequest, queuedBehind: disposition.queuedBehind };
   }
-  return { decision: "run", prState, explicitRequest };
+  // The event route decided already and handed its verdict down with the snapshot.
+  const inheritedWait = queuedBehindFrom(req.context._queuedBehind);
+  return { decision: "run", prState, explicitRequest, ...(inheritedWait ? { queuedBehind: inheritedWait } : {}) };
+}
+
+function queuedBehindFrom(raw: unknown): { workflow: string; runId: string } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const { workflow, runId } = raw as Record<string, unknown>;
+  return typeof workflow === "string" && typeof runId === "string" ? { workflow, runId } : undefined;
 }
 
 /**
@@ -520,8 +691,8 @@ export async function projectPrDispatch(
   // workflow. The reviewer is the only consumer, and the fix family's
   // prompts are template files that would render none of these variables
   // while still paying for the reads. The cost of naming the workflow is
-  // that a deployment which remaps `routes.github.pr_opened` to a FORK of
-  // `pr-review` gets the plumbing but no obligations; that is a degradation
+  // that a deployment whose FORK of `pr-review` (under another name) reacts
+  // to `pr.opened` gets the plumbing but no obligations; that is a degradation
   // the block announces, not a silent one.
   if (reviewConfig.analysis.enabled && workflowName === REVIEW_WORKFLOW) {
     await resolveSpecContext(prState, { github: deps.github });

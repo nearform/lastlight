@@ -6,13 +6,18 @@
   "main": "dist/index.js",
   "bin": {
     "lastlight-state": "dist/state/state-cli.js",
-    "lastlight-jira": "dist/engine/jira/jira-cli.js"
+    "lastlight-jira": "dist/engine/jira/jira-cli.js",
+    "lastlight-workflows": "dist/workflows/overlay/check-cli.js"
   },
   "exports": {
     ".": "./dist/index.js",
     "./evals": {
       "types": "./dist/evals-api.d.ts",
       "import": "./dist/evals-api.js"
+    },
+    "./workflows": {
+      "types": "./dist/workflows/public.d.ts",
+      "import": "./dist/workflows/public.js"
     },
     "./dist/*": "./dist/*",
     "./package.json": "./package.json"
@@ -24,6 +29,8 @@
     "workflows",
     "crons",
     "workflow-graphs",
+    "workflow-sources",
+    "workflow-assets.json",
     "skills",
     "agent-context",
     "deploy",
@@ -71,6 +78,7 @@
     "lint:durable": "node scripts/lint-durable-workflows.mjs . ../../packages/workflow-engine",
     "graphs": "tsx scripts/workflow-graphs.ts generate",
     "graphs:check": "tsx scripts/workflow-graphs.ts check",
+    "sources": "tsx scripts/workflow-sources.ts",
     "typecheck": "tsc --noEmit && pnpm run typecheck:test && pnpm run lint:boundaries && pnpm run lint:promises && pnpm run lint:durable"
   },
   "dependencies": {
@@ -96,6 +104,7 @@
     "@sinclair/typebox": "^0.34.49",
     "@slack/bolt": "^5.2.0",
     "@slack/web-api": "^8.6.0",
+    "@types/node": "^26.6.11",
     "agentic-pi": "workspace:*",
     "arctic": "^3.7.0",
     "croner": "^11.1.0",
@@ -109,6 +118,7 @@
     "pg": "^8.23.1",
     "pino": "10.4.0",
     "pino-pretty": "13.2.0",
+    "typescript": "7.0.2",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
@@ -116,13 +126,11 @@
     "@electric-sql/pglite": "^0.6.1",
     "@opentelemetry/context-async-hooks": "^3.1.2",
     "@opentelemetry/sdk-trace-base": "^2.12.0",
-    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "concurrently": "^10.1.0",
     "drizzle-kit": "^0.31.11",
     "openworkflow-graph": "0.4.0",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
 }

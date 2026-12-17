@@ -37,6 +37,9 @@ import { transportFor, type TransportDeps } from "../notify/transport-for.js";
 import { durableRunSubject } from "./durable/notify.js";
 import { PREDATES_DURABLE_ERROR } from "./durable/retire-yaml-runs.js";
 import { logger } from "../logging/logger.js";
+import { isPrScoped } from "./pr-scope.js";
+import { findWorkflow } from "./catalog.js";
+import { isPrFixShaped } from "./target-policy.js";
 export { nextNotBefore } from "./usage-wait.js";
 
 const log = logger("admission");
@@ -128,11 +131,11 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
     for (;;) {
       if ((await db.runs.countRunning()) >= cap) break;
       const queued = await db.runs.listQueued();
-      // A run waiting out a usage-limit reset (#497 `notBefore`) stays queued
-      // without blocking the runs behind it. ISO strings compare in time order.
-      const nowIso = new Date().toISOString();
-      const next = queued.find((r) => !r.notBefore || r.notBefore <= nowIso);
+      const next = await nextAdmissible(db, queued);
       if (!next) break;
+      // A waiter that queued behind its PR's run in flight is re-checked on
+      // the way in: its snapshot is from when it queued.
+      if (await skipStaleWaiter(db, next, transports)) continue;
       const changes = await db.runs.admitRun(next.id);
       if (changes !== 1) {
         // CAS lost — another admitter won this row; re-check from scratch.
@@ -183,6 +186,131 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
   return { admitNext, sweep, start, stop };
 }
 
+/** Was this run dispatched PR-scoped? Recorded on its row at dispatch (`context.prScoped`). */
+const dispatchedPrScoped = (run: WorkflowRun) => (run.context as { prScoped?: unknown } | undefined)?.prScoped === true;
+
+/**
+ * The PR a queued run would hold the run lock on, or null when it is not
+ * PR-scoped (`policy.prScoped`, or marked so at dispatch): one PR-scoped run
+ * per PR at a time.
+ */
+function prLockKey(run: WorkflowRun): string | null {
+  return (dispatchedPrScoped(run) || isPrScoped(run.workflowName)) && run.triggerId ? run.triggerId : null;
+}
+
+/**
+ * Does this started run hold its PR's lock? A PR-scoped run does — judged by
+ * what it was at DISPATCH (`context.prScoped`) as well as by the current
+ * catalog, so a holder whose workflow has since been disabled, removed or
+ * re-declared is still seen; and a run of a workflow the catalog no longer
+ * knows at all is treated as PR-scoped, conservatively (a row from before the
+ * mark, of a workflow nobody can now ask about).
+ */
+function holdsPrLock(run: WorkflowRun): boolean {
+  return dispatchedPrScoped(run) || isPrScoped(run.workflowName) || !findWorkflow(run.workflowName);
+}
+
+/** Is a PR-scoped run on this PR running or paused (this build's runs only)? */
+async function prHeld(db: StateDb, triggerId: string): Promise<boolean> {
+  return (await db.runs.startedForTrigger(triggerId)).some(holdsPrLock);
+}
+
+/**
+ * The first queued run admission may promote now, in queue order.
+ *
+ * A run waiting out a usage-limit reset (#497 `notBefore`) stays queued
+ * without blocking the runs behind it — unless they are on the same PR.
+ *
+ * The PR run lock's admission half (#435 Phase 6, slice 2f): a PR-scoped run
+ * is admitted only when no PR-scoped run on its PR is running or paused, and
+ * only the FIRST queued PR-scoped run on a PR is a candidate (a later one waits
+ * its turn behind it, whatever holds the earlier one back). The dispatch gate
+ * lets a second workflow's run on a busy PR through to the queue instead of
+ * dropping it (`queuedBehind`), and several workflows matching one event are
+ * created together; this is what keeps them from ever running at once.
+ */
+async function nextAdmissible(db: StateDb, queued: readonly WorkflowRun[]): Promise<WorkflowRun | undefined> {
+  // ISO strings compare in time order.
+  const nowIso = new Date().toISOString();
+  const prTurnTaken = new Set<string>();
+  for (const run of queued) {
+    const pr = prLockKey(run);
+    if (pr) {
+      if (prTurnTaken.has(pr)) continue;
+      prTurnTaken.add(pr);
+    }
+    if (run.notBefore && run.notBefore > nowIso) continue;
+    if (pr && (await prHeld(db, pr))) continue;
+    return run;
+  }
+  return undefined;
+}
+
+/** The review workflow: a newer head gets its own review (`pr.synchronize`). */
+const REVIEW_WORKFLOW = "pr-review";
+
+/**
+ * Head-sensitive work: what it does is about the head it was queued for, and
+ * a newer head brings its own run (a push fires `pr.synchronize` → a review,
+ * its check suite → a fix). Everything else (an overlay audit on `pr.opened`)
+ * still matters after a push, and only the PR closing makes it stale.
+ */
+const headSensitive = (workflowName: string) => workflowName === REVIEW_WORKFLOW || isPrFixShaped(workflowName);
+
+/**
+ * Why a run that queued behind its PR's run in flight (`queuedBehind`, #435
+ * Phase 6) must not start now, or null to admit it. It carries its
+ * dispatch-time snapshot, and the holder may have taken a long time: the PR
+ * may have been closed or merged, or (for head-sensitive work) a human may
+ * have pushed. One live PR read; a failed read admits it (fails open, as the
+ * dispatch gate's reads do).
+ */
+export async function staleWaiterReason(
+  run: WorkflowRun,
+  github: Pick<NonNullable<AdmissionTransports["github"]>, "getPullRequest"> | null | undefined,
+): Promise<string | null> {
+  const ctx = (run.context ?? {}) as { queuedBehind?: unknown; headSha?: unknown };
+  if (!ctx.queuedBehind || !github || !run.owner || !run.repo || !run.issueNumber) return null;
+  let pr: { state?: string; merged?: boolean | null; head?: { sha?: string } };
+  try {
+    pr = await github.getPullRequest(run.owner, run.repo, run.issueNumber);
+  } catch (err: unknown) {
+    log.warn("Could not re-read a queued waiter's PR; admitting it", { runId: run.id, err });
+    return null;
+  }
+  if (pr.state && pr.state !== "open") return `the PR was ${pr.merged ? "merged" : "closed"} while it waited`;
+  const queuedAt = typeof ctx.headSha === "string" ? ctx.headSha : "";
+  const now = pr.head?.sha ?? "";
+  if (headSensitive(run.workflowName) && queuedAt && now && now !== queuedAt) {
+    return `the PR's head moved from ${queuedAt.slice(0, 7)} to ${now.slice(0, 7)} while it waited`;
+  }
+  return null;
+}
+
+/**
+ * Finish a stale waiter as skipped (cancelled, with the reason — a queued
+ * pr-review's check resolves through the terminal observer) and, when a human
+ * asked for it by name (the dispatcher told them it was queued), say it did
+ * not run. True when it was skipped.
+ */
+async function skipStaleWaiter(db: StateDb, run: WorkflowRun, transports: AdmissionTransports): Promise<boolean> {
+  const why = await staleWaiterReason(run, transports.github);
+  if (!why) return false;
+  const reason = `skipped: ${why}`;
+  if ((await db.runs.expireQueued(run.id, reason)) !== 1) return true;
+  log.info("Skipped a stale queued waiter", { runId: run.id, workflow: run.workflowName, reason });
+  const holder = (run.context as { queuedBehind?: { workflow?: unknown } } | undefined)?.queuedBehind?.workflow;
+  if ((run.context as { explicitRequest?: unknown } | undefined)?.explicitRequest === true && transports.github) {
+    const body =
+      `\`${run.workflowName}\` was queued behind \`${typeof holder === "string" ? holder : "another run"}\`, ` +
+      `but ${why}, so it did not run.`;
+    transports.github.postComment(run.owner!, run.repo!, run.issueNumber!, body).catch((err: unknown) => {
+      log.warn("Failed to tell the requester a queued run was skipped", { runId: run.id, err });
+    });
+  }
+  return true;
+}
+
 /** Fire-and-forget: hand a newly admitted run to its engine. */
 function dispatchAdmitted(db: StateDb, run: WorkflowRun, durable?: AdmissionDeps["durable"]): void {
   if (run.engine == null) {
@@ -218,6 +346,13 @@ async function expireStaleRuns(
     // a durable capacity park — #435). Dropping it would discard that work, so
     // it waits as long as it takes.
     if ((run.admitPriority ?? 0) > 0) continue;
+    // A run waiting for its PR's run in flight (#435 Phase 6, slice 2f) is not
+    // waiting for capacity: it runs when that run finishes, however long it
+    // takes, so the PR loses nothing. Marked at dispatch (`queuedBehind`), or
+    // found blocked now (several workflows created on one event).
+    if ((run.context as { queuedBehind?: unknown } | undefined)?.queuedBehind) continue;
+    const pr = prLockKey(run);
+    if (pr && (await prHeld(db, pr))) continue;
     // The enqueue clock, not the run's start — split in #519 so a requeue no
     // longer rewrites `startedAt`. Falls back to `startedAt` for rows predating
     // `enqueuedAt`, which is exactly the pre-split behaviour. A run that may

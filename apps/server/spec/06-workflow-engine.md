@@ -74,6 +74,8 @@ defineWorkflow({
   classification?: { intent: string; description: string; examples?: string[] };
   chat?: { trigger?: string; summary: string; deflect?: string[]; reply?: string };
   checklist?: { steps: { key: string; label: string }[] };
+  assets?: { prompts: string[]; skills: string[] };  // what it uses (checked at boot)
+  forkedFrom?: { workflow: string; version: string }; // an overlay fork's base
   run(ctx: WorkflowContext<Options>): Promise<WorkflowOutcome>;
 });
 
@@ -89,12 +91,35 @@ interface WorkflowPolicy {
 ```
 
 `defineWorkflow` throws on an invalid name, an empty version, a duplicate
-checklist key, or an options schema that rejects `{}` — every option must
-have a default, so a workflow always runs with no configuration at all.
-The result is frozen. Each built-in is one module under
+checklist key or asset, or an options schema that rejects `{}` — every
+option must have a default, so a workflow always runs with no configuration
+at all. The result is frozen. Each built-in is one module under
 `apps/server/src/workflows/durable/workflows/` exporting `definition`, a
 composable `run`, and `configLayer(cfg)`; `index.ts` is the registry
 (`builtInDurableWorkflows`, `configOptionLayer`).
+
+### The public workflow module
+
+A built-in imports only what an overlay fork can: `lastlight-workflow-engine/durable`,
+`lastlight-core/workflows`, `zod`, `node:*` and other ports beside it. The
+public module `lastlight-core/workflows` (`src/workflows/public.ts`, a
+package `exports` subpath) re-exports the helpers real workflows use: the
+config view and `modelFor` / `variantFor`, phase notes and `phase`, the fix
+loop, `textBrowserSynth`, the script-var readers, pr-review's effects,
+triage and fan-out helpers, the engine's dynamic-branch parsers, and `z`.
+So a built-in copied byte-for-byte into an overlay compiles, and a change to
+a helper breaks the built-ins in core's CI first
+(`tests/workflows/durable/port-imports.test.ts` fails on any other import,
+naming the file and specifier). Inside core the self-reference resolves
+through the package's own `exports` at run time; `tsconfig.json` `paths` and
+the vitest alias point it at the source for typechecking and tests.
+
+Each built-in declares `assets`, the prompts and skills it uses;
+`tests/workflows/workflow-assets-manifest.test.ts` pins each declaration
+against a scan of the port's source (following the helpers it calls through
+the public module) and writes `apps/server/workflow-assets.json` from them,
+which `lastlight fork` / `repo fork` read as data from the copy the CLI ships
+(`packages/cli/core-assets/`; the CLI may never import core).
 
 ### Options are resolved once and frozen
 
@@ -146,23 +171,31 @@ no head-ref pinning (issues #256, #368).
 boot and refuses: `prFixShaped` without `prScoped` (the fix handler reads
 the head branch and CI evidence off a snapshot only the PR gate resolves);
 `per-target-recreate` with no pre-populate source; duplicate, reserved or
-token-colliding classifier intents; a prompt or skill an enabled built-in
-workflow uses (its `BUILT_IN_WORKFLOW_ASSETS` entry in `lastlight-shared`,
-pinned against the port sources by `workflow-assets-manifest.test.ts`) that
-resolves on no asset layer or is named in `disabled.prompts` /
-`disabled.skills` (a workflow in `disabled.workflows` does not count, and a
-registered definition that is not a built-in is skipped); a cron whose
-`workflow:` is missing or disabled; and a route target that is neither an
-in-process handler nor an enabled workflow. It warns when a
-`routes.github.pr_*` target is not PR-scoped.
+token-colliding classifier intents; a prompt or skill an enabled workflow
+declares in `assets` that resolves on no asset layer or is named in
+`disabled.prompts` / `disabled.skills` (a workflow in `disabled.workflows`
+does not count, and a definition that declares no `assets` is skipped); a
+cron whose
+`workflow:` is missing or disabled; and a bad `on:` trigger
+(`validateTriggers`: a `label` on a non-`*.labeled` event, an autonomy stage
+whose workflow is missing or disabled, as a cron's is, or does not react to
+its label). It warns when a pull-request trigger names
+a workflow that is not PR-scoped, an intent nothing classifies, or one command
+declared by several workflows without guards. (`routes:` is retired, #435
+Phase 6: an overlay that sets it fails `loadConfig`.)
 
 ### Routing and chat metadata
 
-`classification` makes a workflow self-describing to the router: its
-`description` and `examples` are composed into the classifier prompt, and
-its `intent` becomes routable through the router's `workflowByIntent`
-fallback, so registering a workflow can add an intent with no router edit.
-See [Router → Build-intent classifier](/spec/05-router#build-intent-classifier).
+`classification` makes a workflow self-describing to the classifier: its
+`description` and `examples` are composed into the classifier prompt, so
+registering a workflow can add an intent with no router edit.
+
+`on:` (#435 Phase 6) declares what the workflow reacts to: event matchers
+(`{ event, label?, guard? }`), typed commands (`{ command, in?, guard? }`) and
+classified intents (`{ intent, in?, tier?, guard? }`), each optionally
+narrowed by a guard from `lastlight-core/workflows`. Every workflow whose
+matcher fits and whose guard lets it runs; this replaced the operator's
+`routes:` map. See [Router → Triggers](/spec/05-router#triggers-each-workflows-on-435-phase-6).
 
 `chat` is its counterpart for the chat agent: what the bot tells a human to
 type, composed into the chat system prompt from the enabled workflow set.
@@ -277,7 +310,11 @@ family's `push-gate.sh`, pr-review's pipeline scripts and gates), each
 headed by its inputs and output contract. The orchestrator stages it and
 runs `sh <path>` from the step's cwd; on `kubernetes` the text is the
 `sh -c` body and input files are refused. The mirrored transcript shows the
-script path and env **names**, never values.
+script path and env **names**, never values. Env names are UPPER_SNAKE and
+env values single-line: docker passes them as `docker exec -e` argv and
+refuses a newline, so the kernel throws `ScriptEnvError` for a value with
+`\n`, `\r` or NUL (or a bad name) before the step runs, on every backend and
+in `workflowTest`, naming the key. Multi-line data goes in `files:`.
 
 Exit 0 is `success: true`. stdout is the result's `output`. The command runs
 in the same workspace as the run's agent turns, with the run's minted
@@ -827,13 +864,153 @@ prompts (`workflows/prompts/`), shell scripts (`workflows/scripts/`), skills,
 `.lastlight/` may override prompts, skills and additive agent context within
 the operator's bounds — never scripts, crons or workflows.
 
-**Workflows themselves are compiled into Last Light.** A workflow YAML file
-at the top of an overlay's `workflows/` is refused at boot with a message
-saying so; it is never silently ignored. Overlay-defined workflows return as
-TypeScript in Phase 6 (`docs/plans/durable-workflows/migration/phase-6-overlay-workflows.md`):
-a port exports both its `definition` and a composable `run` so an overlay
-can shadow a built-in by composing it. `lastlight fork` copies prompts,
-skills and agent context, never workflow YAML.
+**Overlay workflows are TypeScript** (#435 Phase 6). An overlay's
+`workflows/<name>.ts` (top level only; helpers live in a subdirectory such as
+`workflows/lib/` and are reached by relative import) is imported at boot
+(`src/workflows/overlay/load.ts`). Each file must export `definition`, built
+with `defineWorkflow` and named after the file, and may export
+`configLayer(cfg)` as a built-in does. A name a built-in has **replaces** it
+whole (its steps, prompts, policy and `on:` triggers); a new name **adds** a
+workflow. Either way the definition joins the catalog like a built-in: it
+routes through its `on:`, is classifiable, gets its declared git access,
+crons may target it and the dashboard lists it. Only the operator overlay is
+scanned; a repo's `.lastlight/` never supplies workflow code (a
+`workflows/*.ts` there is dropped with `workflow-not-allowed`).
+
+- **Loading.** Node strips the types natively (unflagged since Node 22.18;
+  the image runs `node dist/index.js`, dev runs `tsx`). A synchronous module
+  hook (`src/workflows/overlay/hooks.ts`, `module.registerHooks`) resolves
+  every bare import from an overlay file **as if core imported it** (so
+  `lastlight-core/workflows`, `lastlight-workflow-engine/durable`, `zod`, or
+  anything else Last Light has installed, from an overlay with no
+  `node_modules`, sharing core's module instances), maps a relative `./x.js`
+  to `./x.ts`, and loads every overlay `.ts` as an ES module. A file that
+  fails to import, exports no `definition`, exports something not built by
+  `defineWorkflow`, or is named differently from its workflow fails the boot
+  (exit 78) naming the file.
+- **Versions.** A replacement must use its own `version` (`lastlight fork`
+  writes `<builtin>-fork.1`), so runs parked under the built-in's version get
+  the retired-version treatment above rather than replaying the overlay's
+  code. Each overlay workflow's source hash (its file plus every file it
+  reaches by relative import) and version are recorded in `harness_settings`
+  (`overlay-workflow-sources`); a boot that finds a workflow changed while its
+  version did not fails, naming the file and asking for a version bump.
+- **Assets.** Boot checks every registered workflow's declared `assets`
+  (`validateWorkflowCatalog`), overlay ones included. At run time an agent
+  step naming a prompt or skill its workflow does not declare fails the run
+  before the turn runs (`UndeclaredAssetError`, the engine's
+  `createWorkflowContext`; pr-review's survey effect checks its prompt the
+  same way). A workflow that declares no `assets` is not checked.
+- **Options.** `workflows.<name>:` in the operator's `config.yaml` sets that
+  workflow's options over its `configLayer`, frozen at dispatch (see
+  [Configuration](/spec/02-configuration)). Boot validates the block as it
+  runs: laid over the workflow's `configLayer` (`bootOptionBlockBase`, the
+  operator's config; so a required option the configLayer supplies need not
+  be in the block). A key the configLayer composes from the run's approval
+  or autonomy facts is refused, pointing at `approval:` / `autonomy:`
+  (found by probing the configLayer with every gate off then on; for
+  `build`: `approvalGates`, `autonomous`, `autonomyMerge`), because the block
+  lies over the run's frozen approval map and would silently override every
+  operator, repo and stage gate. Keys composed from the repo-settable blocks
+  (`models` / `variants`, `fix`, `review`, `gate`) stay settable: the block is
+  the operator's and wins over a repo's `.lastlight/` value for that option.
+
+A workflow YAML file at the top of an overlay's `workflows/` is refused at
+boot, pointing at `workflows/<name>.ts`, `lastlight fork <workflow>` and the
+docs page; it is never silently ignored. The operator's how-to (forking,
+adding, `on:` and guards, the check, deploys, evals) is the site's
+[Fork or add a workflow](/docs/workflows/authoring) page.
+
+Three end-to-end scenarios pin the whole path (`tests/e2e/overlay-workflows.e2e.test.ts`,
+histories `overlay-added-workflow`, `overlay-fork-pr-review`,
+`overlay-fork-triggers`): an added workflow on `pr.opened` beside the built-in
+pr-review on one PR (both run, never at once), a fork of pr-review made by the
+CLI's own `fork` with one step added (the built-in never runs; the run is at
+`1-fork.1`), and a fork of issue-triage whose `on:` is one `issue.labeled`
+label (an opened issue runs nothing; the label runs it).
+
+**Tooling:**
+
+- **`lastlight fork <workflow>`** (CLI, `packages/cli/src/fork-cli.ts`) writes
+  `<overlay>/workflows/<workflow>.ts` from core's source snapshot
+  `workflow-sources/<workflow>@<version>.ts` at the version
+  `workflow-sources/current.json` names, changing only `version: "<v>"` to
+  `"<v>-fork.1"` and adding `forkedFrom: { workflow, version }`. It refuses
+  when the file exists (`--force` overwrites); `--with-assets` also copies
+  the prompts and skills the workflow declares. The snapshots are byte copies
+  of the ports (`scripts/workflow-sources.ts`, `pnpm --filter lastlight-core
+  sources`), shipped in core's `files` and pinned by
+  `tests/workflows/durable/workflow-sources.test.ts`; a snapshot of an older
+  version is never deleted. The CLI ships a copy of the snapshots, the
+  manifest, the prompts, skills and persona files (`core-assets/`, staged
+  from `apps/server/` at its build, pinned byte-for-byte by
+  `packages/cli/tests/core-assets-bundle.test.ts`), so fork needs no core
+  checkout and copies the CLI's own version; `--home <core checkout>` reads a
+  checkout instead. `lastlight fork <workflow> --upstream-diff`
+  prints the unified diff between the snapshot at the fork's
+  `forkedFrom.version` and the current one, or "up to date". There is no boot
+  warning or dashboard badge for a fork behind upstream.
+- **`lastlight-workflows check <overlayDir>`** (core bin,
+  `src/workflows/overlay/check.ts`; on PATH in the agent image) typechecks
+  every `.ts` under the overlay's `workflows/` with core's own `typescript`
+  (a runtime dependency of core for this), resolving bare imports against
+  core's `node_modules` and `lastlight-core/workflows` against the public
+  module, then, when that is clean, runs the loader's static checks: each
+  file exports a `definition` named after it, a replacement does not reuse
+  the built-in's version, every declared prompt and skill resolves on the
+  overlay + built-in layers (minus `disabled.*`), every prompt or skill the
+  source names is declared, and `config.yaml`'s `workflows.<name>:` blocks
+  fit. Then, for every overlay (with or without `workflows/*.ts`), it runs
+  `runBootChecks` (`src/workflows/overlay/boot-checks.ts`), the very function
+  `startServer` runs for every refusal that needs no database: `loadConfig`
+  (a retired `routes:`, every config check), the asset layers, the overlay
+  registry, the whole catalog (`validateWorkflowCatalog`: classifier-intent
+  clashes, policy, cron targets, `on:` triggers, an autonomy stage whose
+  workflow lacks the `autonomyStage` matcher) and the `workflows.<name>:`
+  blocks; `<overlay>/secrets/.env` is read first, as the entrypoint reads it.
+  Given `--previous-hashes <file>` (the running server's
+  `overlay-workflow-sources` records, printed by `lastlight-workflows hashes`
+  inside the live container), it also applies the version rule
+  (`overlayVersionProblems`, `versions.ts`, the same function boot's
+  `checkOverlayVersions` applies to the state db). Problems print as
+  `file:line:col: message` relative to the overlay; exit 1.
+- **Graphs.** `lastlight workflow graph [overlayDir]` (CLI,
+  `src/workflow-graph-cli.ts`, `openworkflow-graph`) extracts each overlay
+  workflow's graph into `<overlay>/workflow-graphs/<name>@<version>.json`
+  (gitignored), stamped with `sourceHash` = the loader's source hash
+  (`overlaySourceHash`, `lastlight-shared`). The graph catalog
+  (`durable/graph-catalog.ts`, `lookupGraph`) serves an overlay workflow's
+  registered version only from there and only while the hash matches the
+  loaded file; a missing or stale graph is no graph, and the dashboard shows
+  the step list. An older version of an overlay workflow reads its overlay
+  graph if present, else the committed one (a fork's runs of the built-in it
+  replaced).
+- **Deploy.** `lastlight server update` never checks the live overlay in
+  place, because `instance/` is bind-mounted into the running agent: it
+  `git fetch`es the overlay and extracts the upstream commit (`git archive`)
+  into a temp tree, reads `deploy.version` from there, and runs the check on
+  that tree inside the agent image it is about to deploy (`docker run --rm
+  --entrypoint lastlight-workflows -v <candidate>:/overlay:ro
+  [-v instance/secrets:/overlay/secrets:ro] [-v <records>:/previous-hashes.json:ro]
+  <image> check /overlay [--previous-hashes /previous-hashes.json]`), with
+  the image still under its registry name (pull) or `lastlight-agent:candidate`
+  (`--local`, built with `docker build`). The records come from
+  `docker compose exec -T --user lastlight agent lastlight-workflows hashes`;
+  with no running agent (a first deploy) the version rule is left to boot.
+  The graphs are extracted into the candidate tree. Only after a passing
+  check does it fast-forward `instance/` to the checked commit, copy the
+  graphs into `instance/workflow-graphs/`, re-tag `lastlight-agent` (and,
+  with `--local`, build the sandbox images) and restart. A failed check
+  stops the deploy with the errors and changes nothing: the running
+  version, its overlay checkout and its image tags stay as they were, so a
+  later restart boots them unchanged. `--skip-workflow-check` skips the check
+  and the graphs. The overlay scaffold writes `.github/workflows/validate.yml`,
+  which runs the same check on every pull request at the overlay's pinned
+  `deploy.version` with `--no-secrets` (CI has no `secrets/`): `loadConfig`'s
+  `requireSecrets: false`, whose one seam (`secretEnv`) stands in a
+  placeholder for a secret the config requires (`JIRA_*` once
+  `jira.enabled`); every structural refusal still runs. No records there, so
+  the version rule is boot's.
 
 ## Concurrency cap and admission
 
@@ -851,6 +1028,23 @@ one free slot. An admitted row goes to the durable branch
 (`DurableBridge.dispatch`): the first admission starts its engine run, a
 re-admission delivers the wake it is owed. A paused or parked run holds no
 slot.
+
+**One PR-scoped run per PR** (#435 Phase 6 — the PR run lock's
+admission half, `spec/05-router.md` → "The PR-scoped dispatch gate"). Among
+the queued rows of `policy.prScoped` workflows on one trigger (`owner/repo#N`),
+only the first in queue order is a candidate, and only while no PR-scoped row
+on that trigger is `running` or `paused`. The holder is any started row this
+build owns (`startedForTrigger` filters `ownedRunSql`: a foreign engine's row
+never finishes here) that was dispatched PR-scoped (`context.prScoped`), is
+PR-scoped in the current catalog, or names a workflow the catalog no longer
+knows. A paused run holds no slot but still holds its PR. Other work is
+admitted past a held row. The TTL below skips a row held this way (marked
+`queuedBehind` at dispatch, or blocked now), so a run waiting for its PR is
+never dropped, even behind a holder parked at a gate. A `queuedBehind` row is
+re-read when it is next (`staleWaiterReason`): its PR closed or merged, or for
+`pr-review` and the fix family a head moved past the one it queued at,
+cancels it with the reason (and tells a requester who asked by name) instead
+of admitting it.
 
 Two promotion paths:
 
@@ -1117,6 +1311,16 @@ the engine adapter and `DurableRuntime` over a `:memory:` `StateDb`, ticks the
 engine until the run is terminal, and returns a report. An eval arm is an
 options override. There is no other engine to select.
 
+With `overlayDir` (the evals workspace, an overlay directory) the run's
+workflow comes from the same registry the server builds:
+`<overlay>/workflows/*.ts` loaded by the boot loader, a same-name file
+replacing the built-in, a new name adding one, and the workspace config's
+`workflows.<name>:` blocks validated and applied. The boot refusal of an
+edited overlay workflow under an unchanged version does not apply (it needs
+the hash recorded in a persistent store; an eval run has none). Every result
+carries the workflow's stamp instead: `version`, origin, `forkedFrom` and the
+loader's source hash, which the scorecard records per case.
+
 ## Invariants
 
 - **Workflow code reaches the engine only through the kernel.** No port
@@ -1177,6 +1381,9 @@ options override. There is no other engine to select.
 | Checklist, notifications | `apps/server/src/workflows/durable/{checklist,notify}.ts` |
 | Boot wiring | `apps/server/src/workflows/durable/boot.ts` |
 | Committed graphs; dashboard graph catalog | `apps/server/workflow-graphs/`, `apps/server/src/workflows/durable/graph-catalog.ts` |
+| Built-in source snapshots (fork, `--upstream-diff`) | `apps/server/workflow-sources/`, `apps/server/scripts/workflow-sources.ts` (`sources`) |
+| Overlay workflow check (in the image) | `apps/server/src/workflows/overlay/check.ts`, `check-cli.ts` (`lastlight-workflows`) |
+| Overlay workflow graphs | `packages/cli/src/workflow-graph-cli.ts` → `<overlay>/workflow-graphs/` |
 | Graph generation and the compatibility gate | `apps/server/scripts/workflow-graphs.ts` (`graphs`, `graphs:check`) |
 | Durable lint | `apps/server/scripts/lint-durable-workflows.mjs` |
 | Workflow catalog + boot validation | `apps/server/src/workflows/catalog.ts`, `catalog-validate.ts` |

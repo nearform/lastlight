@@ -1,11 +1,17 @@
 /**
  * Workflow-catalog fixtures: a definition with only the metadata the readers
- * look at (classification, chat, policy), and a helper that installs a set of
+ * look at (classification, chat, policy, assets), and a helper that installs a set of
  * them on top of — or instead of — the built-in ports.
  */
 
 import { z } from "zod";
-import { defineWorkflow, type WorkflowDefinition, type WorkflowPolicy } from "lastlight-workflow-engine/durable";
+import {
+  defineWorkflow,
+  type TriggerMatcher,
+  type WorkflowAssets,
+  type WorkflowDefinition,
+  type WorkflowPolicy,
+} from "lastlight-workflow-engine/durable";
 import { builtInDurableWorkflows } from "../../../src/workflows/durable/workflows/index.js";
 import { resetWorkflowCatalogForTest, setWorkflowCatalog } from "../../../src/workflows/catalog.js";
 
@@ -14,6 +20,8 @@ export interface FixtureSpec {
   classification?: { intent: string; description: string; examples?: string[] };
   chat?: { trigger?: string; summary: string; deflect?: string[]; reply?: string };
   policy?: Partial<WorkflowPolicy>;
+  assets?: WorkflowAssets;
+  on?: readonly TriggerMatcher[];
 }
 
 export function fixtureWorkflow(spec: FixtureSpec): WorkflowDefinition {
@@ -24,6 +32,8 @@ export function fixtureWorkflow(spec: FixtureSpec): WorkflowDefinition {
     policy: { gitAccess: "read", workspace: "per-run", ...spec.policy },
     ...(spec.classification ? { classification: spec.classification } : {}),
     ...(spec.chat ? { chat: spec.chat } : {}),
+    ...(spec.assets ? { assets: spec.assets } : {}),
+    ...(spec.on ? { on: spec.on } : {}),
     async run() {
       return { success: true, summary: "" };
     },
