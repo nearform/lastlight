@@ -2,7 +2,7 @@ import { execFileSync, execFile as execFileCb, spawn } from "child_process";
 import { promisify } from "util";
 import { existsSync, readFileSync } from "fs";
 import { dirname, isAbsolute, join, relative, resolve } from "path";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { AGENTIC_PROFILES, type GitAccessProfile } from "../engine/github/profiles.js";
 import { logger } from "../logging/logger.js";
 import { CGROUP_USAGE_SCRIPT, parseUsageLine, type ResourceUsage } from "./resource-usage.js";
@@ -28,6 +28,8 @@ const log = logger("sandbox");
  * Volumes mounted at runtime:
  * - Task worktree (/home/agent/workspace): per-task git repo
  * - Shared package-manager download cache (/cache)
+ * - Per-repo toolchain download cache (/repo-cache), when the phase is for one
+ *   trusted repo (see {@link repoCacheVolume})
  *
  * Never the harness's data volume. It holds the state DB, the OAuth credential
  * store, other runs' transcripts and workspaces, and the generated firewall and
@@ -116,6 +118,33 @@ export type WorkspaceMount =
 const WORKSPACE_DIR = "/home/agent/workspace";
 /** Shared package-manager download cache mount (issue #107). */
 const PKG_CACHE_DIR = "/cache";
+/** Per-repo toolchain download cache mount (Cargo, Go modules, Gradle, Maven). */
+const REPO_CACHE_DIR = "/repo-cache";
+
+/**
+ * The docker named volume holding one repo's toolchain download caches.
+ *
+ * These caches are NOT safe to share the way `/cache` is. npm / pnpm / yarn /
+ * uv check every tarball against the lockfile's hash, so a poisoned entry is
+ * rejected, but these hold content that runs: a Gradle user home executes every
+ * script in `init.d/`, a `CARGO_HOME/config.toml` can set `build.rustc-wrapper`,
+ * and Maven's local repository is trusted without verification. On a shared
+ * volume one repo's agent could plant code that runs in another repo's sandbox
+ * with that repo's token. One volume per repo keeps that boundary: a phase can
+ * only ever poison its own repo's later phases, which its per-target workspace
+ * reuse (`node_modules` survives across runs) already allows.
+ *
+ * Keyed on the lowercased `owner/repo` (GitHub names are case-insensitive), with
+ * a short hash so two names that slug the same can never share a volume. Docker
+ * creates the volume on first use.
+ */
+export function repoCacheVolume(owner: string, repo: string): string {
+  const full = `${owner}/${repo}`.toLowerCase();
+  const slug = full.replace(/[^a-z0-9_.-]+/g, "-").slice(0, 80);
+  const hash = createHash("sha256").update(full).digest("hex").slice(0, 10);
+  const prefix = process.env.LASTLIGHT_REPO_CACHE_VOLUME_PREFIX || "lastlight_repo-cache";
+  return `${prefix}-${slug}-${hash}`;
+}
 
 export class DockerSandbox {
   private config: SandboxConfig;
@@ -132,6 +161,13 @@ export class DockerSandbox {
     taskId: string;
     worktreePath: string;
     workspaceMount: WorkspaceMount;
+    /**
+     * The repo whose toolchain download cache this sandbox may use. Omitted for
+     * a phase with no single repo, and for a fork PR, whose head is untrusted
+     * code that would otherwise seed the base repo's cache. See
+     * {@link repoCacheVolume}.
+     */
+    repoCache?: { owner: string; repo: string };
   }): Promise<SandboxInfo> {
     const containerName = `lastlight-sandbox-${opts.taskId}-${randomUUID().slice(0, 8)}`;
     const worktreePath = resolve(opts.worktreePath);
@@ -185,6 +221,23 @@ export class DockerSandbox {
       // (not guaranteed reachable under strict egress).
       "-e", "UV_PYTHON_DOWNLOADS=never",
     );
+
+    // Toolchain download caches for the JVM, Rust and Go, on a volume of this
+    // repo's own (see repoCacheVolume for why they can't join /cache). Without
+    // them every phase re-downloads the whole dependency tree (#506). The env
+    // is set only alongside the mount, so a phase without one keeps each
+    // tool's default (an empty per-container home).
+    if (opts.repoCache) {
+      dockerArgs.push(
+        "-v", `${repoCacheVolume(opts.repoCache.owner, opts.repoCache.repo)}:${REPO_CACHE_DIR}`,
+        "-e", `CARGO_HOME=${REPO_CACHE_DIR}/cargo`,
+        "-e", `GOMODCACHE=${REPO_CACHE_DIR}/go-mod`,
+        "-e", `GRADLE_USER_HOME=${REPO_CACHE_DIR}/gradle`,
+        // Maven has no env var for its local repository; MAVEN_OPTS reaches
+        // the JVM of every Maven version (MAVEN_ARGS is 3.9+ only).
+        "-e", `MAVEN_OPTS=-Dmaven.repo.local=${REPO_CACHE_DIR}/m2/repository`,
+      );
+    }
 
     // Resolve git mounts for worktrees (if .git is a file pointing elsewhere).
     // In volume-subpath mode these are still emitted as bind mounts; the

@@ -60,6 +60,21 @@ export function sandboxAvailable(): boolean {
   return _sandboxAvailable;
 }
 
+/**
+ * Which repo's toolchain download cache a docker sandbox may mount, if any.
+ * None for a phase with no pre-cloned repo, and none for a fork PR
+ * (`headFetchRef` is set exactly when the head lives in a fork,
+ * `engine/pr-dispatch.ts`): its code runs in a workspace labelled with the BASE
+ * repo, so a shared cache would let an outside contributor seed code that a
+ * later `repo-write` phase of the base repo executes. See `repoCacheVolume`.
+ */
+export function repoCacheFor(
+  pre: { owner: string; repo: string; headFetchRef?: string } | undefined,
+): { owner: string; repo: string } | undefined {
+  if (!pre || pre.headFetchRef) return undefined;
+  return { owner: pre.owner, repo: pre.repo };
+}
+
 function isWithinDir(parent: string, child: string): boolean {
   return child === parent || child.startsWith(`${parent}${sep}`);
 }
@@ -185,6 +200,7 @@ export async function createTaskSandbox(opts: {
       taskId: opts.taskId,
       worktreePath: workDir,
       workspaceMount: resolveWorkspaceMount(opts.stateDir, workDir),
+      repoCache: repoCacheFor(opts.prePopulate),
     });
     return {
       sandbox,

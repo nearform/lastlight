@@ -149,6 +149,20 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   agent runs as the harness's own UID (10001), so file modes could not keep
   the state DB, `auth.json`, `proxy/` or other runs' transcripts out.
 - `/cache` — the shared package-manager download cache.
+- `/repo-cache` — the target repo's OWN toolchain download cache, a named
+  volume per repo (`repoCacheVolume`: `lastlight_repo-cache-<slug>-<hash>`,
+  prefix overridable with `LASTLIGHT_REPO_CACHE_VOLUME_PREFIX`), with
+  `CARGO_HOME`, `GOMODCACHE`, `GRADLE_USER_HOME` and
+  `MAVEN_OPTS=-Dmaven.repo.local=…` pointed into it. Per repo rather than on
+  `/cache` because these caches hold content that runs (a Gradle `init.d`
+  script, a Cargo `config.toml` `rustc-wrapper`, an unverified Maven jar),
+  where npm/pnpm/yarn/uv check each tarball against the lockfile hash: shared,
+  one repo's agent could plant code that runs in another repo's sandbox.
+  Mounted only when the phase pre-clones one repo and is not a fork PR
+  (`repoCacheFor`): a fork's head runs in a workspace labelled with the base
+  repo, so it would otherwise seed code into the base repo's later
+  `repo-write` phases. Volumes are not reaped; `docker volume rm` one to reset
+  a repo's cache.
 - Network: `lastlight_sandbox-egress` (internal — no host route).
 - DNS: `--dns 172.30.0.10` (strict) or `--dns 172.30.0.11` (open).
 - Memory: `--memory 2g --memory-swap 2g` by default.
@@ -910,7 +924,7 @@ because the provider hosts are deployment-resolved:
 |---|---|
 | `GITHUB_HOSTS` | `github.com`, `githubusercontent.com` |
 | `PROVIDER_HOSTS` | `anthropic.com`, `openai.com`, `openrouter.ai` — derived from the RESOLVED provider registry, so a `providers:` endpoint override moves the allowed host with it ([Configuration](/spec/02-configuration)) |
-| `PACKAGE_REGISTRY_HOSTS` | `npmjs.org`, `yarnpkg.com`, `pypi.org`, `pythonhosted.org`, `crates.io`, `golang.org`, `rubygems.org`, `alpinelinux.org`, `debian.org` |
+| `PACKAGE_REGISTRY_HOSTS` | `npmjs.org`, `yarnpkg.com`, `nodejs.org`, `pypi.org`, `pythonhosted.org`, `crates.io`, `static.rust-lang.org`, `golang.org`, `maven.org`, `repo.maven.apache.org`, `gradle.org`, `rubygems.org`, `alpinelinux.org`, `debian.org` |
 | operator hosts | `sandbox.egress.allowHosts` from config.yaml, appended last ([Configuration](/spec/02-configuration)) |
 
 ### Operator-added hosts (`sandbox.egress.allowHosts`)
