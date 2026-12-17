@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -35,9 +36,9 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		One full build/test gate command gets <code>gate.timeoutSeconds</code>
 		(900 by default). If your suite takes longer, set it in the repo:
 	</p>
-	<pre><code># .lastlight/lastlight.yml
+	<CodeBlock lang="yaml" code={`# .lastlight/lastlight.yml
 gate:
-  timeoutSeconds: 1200         # our full suite takes ~14 minutes on a cold sandbox</code></pre>
+  timeoutSeconds: 1200         # our full suite takes ~14 minutes on a cold sandbox`} />
 	<p>
 		The guardrails report records the command it ran and how long it took, so
 		use that number plus some headroom. A repo value is clamped to the operator's

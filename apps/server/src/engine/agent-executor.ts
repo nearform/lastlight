@@ -152,14 +152,10 @@ async function prepareRun(
   // defense in depth so a downstream tool gating regression can't burn
   // more access than the profile allowed.
   //
-  // GITHUB_APP_* env vars are forwarded to agentic-pi *only* when the access
-  // profile opts into App PEM access via `allowMcpAppAuth`. That is currently
-  // never set (see gitSandboxAccessForWorkflow): the github extension can't
-  // read the PEM in the sandbox and skips rather than falling back, so we keep
-  // the App key out entirely and every run uses just the minted `GITHUB_TOKEN`
-  // below — which also stops agents minting elevated tokens themselves. The
-  // branch is retained so per-profile App auth can be re-enabled if the
-  // sandbox-side PEM is ever materialized.
+  // The App's own credentials (GITHUB_APP_ID / _INSTALLATION_ID /
+  // _PRIVATE_KEY_PATH) never reach a run: every run gets only the minted,
+  // profile-scoped `GITHUB_TOKEN` below, so an agent can never mint itself a
+  // token wider than its profile.
   //
   // `ghEnv` is the run's ONLY GitHub credential carrier: the container backends
   // pass it as the container env, and the in-process ones hand the same keys to
@@ -171,7 +167,6 @@ async function prepareRun(
   let mintError: string | undefined;
   let mintErrorKind: MintErrorKind | undefined;
   const access = opts?.githubAccess;
-  const allowAppAuth = access?.allowMcpAppAuth === true;
   const app = resolveGithubApp(config);
 
   // WHICH installation to mint against is a function of the run's OWNER. A
@@ -189,11 +184,6 @@ async function prepareRun(
     ? await directory?.resolve(access.owner)
     : await directory?.soleInstallationId();
 
-  if (app && allowAppAuth && installationId) {
-    ghEnv.GITHUB_APP_ID = app.appId;
-    ghEnv.GITHUB_APP_INSTALLATION_ID = installationId;
-    ghEnv.GITHUB_APP_PRIVATE_KEY_PATH = app.privateKeyPath;
-  }
   if (app && access?.owner && !installationId) {
     mintErrorKind = "not-installed";
     mintError = `the GitHub App is not installed on "${access.owner}"`;

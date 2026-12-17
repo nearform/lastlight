@@ -88,7 +88,7 @@ dispatch helpers it calls (`src/engine/issue-dispatch.ts`,
 | Variable | Source |
 |---|---|
 | `owner`, `repo`, `issueNumber`, `prNumber` | The triggering envelope or dispatch context |
-| `issueTitle`, `issueBody`, `issueLabels`, `commentBody`, `sender` | Same |
+| `issueTitle`, `issueBody`, `issueLabels`, `commentBody`, `sender` | Same. An issue dispatch that carries only the number (`/api/run`, a cron, Slack) has the title, body and labels read from GitHub at dispatch (`hydrateIssueFacts`, best-effort: a failed read leaves them empty), so every trigger gives a run the same issue vars |
 | `subjectRef`, `subjectLink`, `forSubject` | The run's subject as a prompt names it (`src/workflows/subject-vars.ts`). `subjectRef`: `#42`, or a Jira ticket's `KAN-7`. `subjectLink`, the line that ties a PR to it: `Closes #42`, or for a ticket `Jira: [KAN-7](<url>)` plus a hidden `<!-- lastlight:jira KAN-7 -->` marker. `forSubject`: ` for #42` / ` for KAN-7`, for a commit message inside an `{{#if}}` block (the engine doesn't nest blocks): `docs: architect plan{{forSubject}}`. All empty with no subject (a Slack-thread build); `subjectLink` is empty for a PR. Not stored: worked out from `issueNumber` / `prNumber` / `triggerId` whenever a run's template context is built, so a run that started before them, a retry and an eval all get them |
 | `branch` | Derived — `lastlight/{issueNumber}-{slug}` for builds (`lastlight/jira-kan-7` for a Jira ticket); the PR head for PR workflows (`resolveRunBranch`) |
 | `taskId` | `durableTaskId` (`src/workflows/durable/git-access.ts`) — see [Workflow Engine → taskId scoping](/spec/06-workflow-engine#taskid-scoping) |

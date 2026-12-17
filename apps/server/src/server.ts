@@ -18,12 +18,9 @@ import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./stor
 import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
 import { ConnectorRegistry, GitHubWebhookConnector, SlackConnector, SessionManager } from "./connectors/index.js";
 import { dispatch, type DispatchDeps } from "./engine/dispatcher.js";
-import { preparePrDispatch, type PrDispatch, type PrDispatchRequest } from "./engine/pr-dispatch.js";
+import { enqueueQueuedWaiter, preparePrDispatch, type PrDispatch, type PrDispatchRequest } from "./engine/pr-dispatch.js";
 import { MessageBatcher } from "./engine/chat/message-batcher.js";
 import { chatSystemSuffix, handleChatMessage, loadAgentContext } from "./engine/chat/chat.js";
-import { configureWorkflowAssets, validateAssets } from "./workflows/loader.js";
-import { setWorkflowCatalog } from "./workflows/catalog.js";
-import { validateWorkflowCatalog } from "./workflows/catalog-validate.js";
 import { ChatRunner } from "./engine/chat/chat-runner.js";
 import { buildReadSkillTool, loadChatSkillCatalogue } from "./engine/chat/chat-skills.js";
 import { configureGitAuth } from "./engine/github/git-auth.js";
@@ -56,7 +53,7 @@ import { agentContextRegistry } from "./sandbox/k8s/agent-context-registry.js";
 import { mountArtifactUpload } from "./sandbox/k8s/artifact-upload-route.js";
 import { artifactStore } from "./sandbox/artifact-store.js";
 import { writeEgressFirewallConfigs, writeOtelCollectorConfig } from "./sandbox/egress-firewall-config.js";
-import { gatewayHostsStillAllowed } from "./sandbox/egress-allowlist.js";
+import { gatewayHostsStillAllowed, operatorAllowHosts } from "./sandbox/egress-allowlist.js";
 import { writeModelGatewayConfig } from "./sandbox/model-gateway.js";
 import { initTelemetry, shutdownTelemetry } from "./telemetry/index.js";
 import { authMiddleware, authIsEnabled, actorFromContext } from "./admin/auth.js";
@@ -81,6 +78,7 @@ import {
   effectiveRunApproval,
   enrichIssueThread,
   gateIssueDispatch,
+  hydrateIssueFacts,
   resolveIssueCheckout,
 } from "./engine/issue-dispatch.js";
 import { githubTarget, runTarget } from "./workflows/run-target.js";
@@ -103,8 +101,15 @@ import { refreshQueuedRuns } from "./workflows/boot-recovery.js";
 import type { ExecutorConfig } from "lastlight-workflow-engine";
 import { createAdmissionController, type AdmissionController } from "./workflows/admission.js";
 import { bootDurable, type DurableBoot } from "./workflows/durable/boot.js";
-import { builtInDurableWorkflows, configOptionLayer } from "./workflows/durable/workflows/index.js";
-import { missingGraphs, type DurableGraphSource } from "./workflows/durable/graph-catalog.js";
+import {
+  builtInDurableWorkflows,
+  configOptionLayer,
+  registeredWorkflows,
+} from "./workflows/durable/workflows/index.js";
+import type { OverlayWorkflow } from "./workflows/overlay/load.js";
+import { runBootChecks, withTestWorkflows } from "./workflows/overlay/boot-checks.js";
+import { checkOverlayVersions } from "./workflows/overlay/versions.js";
+import { missingGraphs, overlayGraphs, staleOverlayGraphs, type DurableGraphSource, type OverlayGraphs } from "./workflows/durable/graph-catalog.js";
 import { reviewLedgerContext } from "./engine/pr-decisions.js";
 import { durableTaskId } from "./workflows/durable/git-access.js";
 import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
@@ -226,19 +231,6 @@ export interface ServerHandle {
 }
 
 /**
- * The built-in durable ports with a test's fixtures layered on: a fixture with
- * a built-in's name replaces it, any other is added.
- */
-function withTestWorkflows(
-  builtIns: readonly WorkflowDefinition[],
-  extra: readonly WorkflowDefinition[] | undefined,
-): WorkflowDefinition[] {
-  if (!extra?.length) return [...builtIns];
-  const names = new Set(extra.map((d) => d.name));
-  return [...builtIns.filter((d) => !names.has(d.name)), ...extra];
-}
-
-/**
  * Boot Last Light: load + validate config, open the state DB, wire connectors,
  * the dispatch pipeline, cron and the admin dashboard, open the HTTP listener
  * and start boot recovery. `src/server.ts` is the process entry around it.
@@ -254,18 +246,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // phase whose prompt/skill can't resolve — all unfixable by a restart, so we
   // exit 78 (EX_CONFIG) to stop Docker's restart policy from looping.
   let config: ReturnType<typeof loadConfig>;
+  let overlayLoaded: OverlayWorkflow[] = [];
   try {
-    config = loadConfig();
-    configureWorkflowAssets({
-      builtInRoot: config.builtInRoot,
-      overlayRoot: config.overlayDir,
-      disabled: config.disabled,
-    });
-    validateAssets(config.routes, logger("workflows"));
-    // The registered definitions are what routes, classifies and scopes a run
-    // (#435 Phase 3, slice 4): install them before anything reads the catalog.
-    setWorkflowCatalog(withTestWorkflows(builtInDurableWorkflows, opts.durableWorkflows));
-    validateWorkflowCatalog(config.routes, logger("workflows"));
+    // Every DB-free boot refusal, shared with `lastlight-workflows check` so a
+    // deploy's pre-restart check refuses exactly what this boot would
+    // (`workflows/overlay/boot-checks.ts`).
+    ({ config, overlay: overlayLoaded } = await runBootChecks({
+      durableWorkflows: opts.durableWorkflows,
+      log: logger("workflows"),
+    }));
   } catch (err: unknown) {
     startupLog.fatal((err as Error).message, { err });
     startupLog.fatal("Fix your config/overlay and restart.");
@@ -326,6 +315,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // the collector's trusted outbound leg, not through the firewall.
   const proxyDir = writeEgressFirewallConfigs(config.stateDir);
   configLog.info("Egress firewall configs", { dir: proxyDir });
+  const operatorHosts = operatorAllowHosts();
+  if (operatorHosts.length > 0) {
+    configLog.info("Operator egress hosts added to the sandbox allowlist", {
+      hosts: operatorHosts,
+      source: "sandbox.egress.allowHosts",
+    });
+  }
   for (const { host, coveredBy } of gatewayHostsStillAllowed()) {
     configLog.warn("Gateway-only provider host stays reachable from docker sandboxes", {
       host,
@@ -370,6 +366,27 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // NEVER log dbTarget raw: on the Postgres runtime it carries the userinfo,
   // and operational logs go to a sink that outlives the process.
   configLog.info("Database", { path: redactDbUrl(dbTarget), dialect: db.dialect });
+
+  // An overlay workflow edited without a version bump would replay changed
+  // code under its parked runs (#435 Phase 6, decision 3): refuse the boot.
+  try {
+    await checkOverlayVersions(db, overlayLoaded);
+  } catch (err: unknown) {
+    startupLog.fatal((err as Error).message, { err });
+    startupLog.fatal("Fix your config/overlay and restart.");
+    await db.close();
+    process.exit(78); // EX_CONFIG — sysexits.h convention
+  }
+  if (overlayLoaded.length) {
+    logger("workflows").info("overlay workflows loaded", {
+      workflows: overlayLoaded.map((w) => ({
+        name: w.definition.name,
+        version: w.definition.version,
+        replaces: builtInDurableWorkflows.some((d) => d.name === w.definition.name),
+        file: w.file,
+      })),
+    });
+  }
 
   // The dashboard's repo approval state (Config → Managed repos) lives in the
   // state db and wins over the overlay's managedRepos / requireRepoApproval once
@@ -756,6 +773,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       if ((await issueGateFor(context, repoStr ?? "")).decision === "skip") return { success: true };
       // The lock's span is still `prScopedWorkflows()` (the YAML's `pr_scoped`);
       // a port declares the same on its policy, pinned by its parity test.
+      const prScoped = prScopedWorkflows().has(workflowName) || durableDef.policy.prScoped === true;
       const prDispatch = await prDispatchFor({
         workflowName,
         context,
@@ -763,13 +781,18 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         owner,
         repo,
         policy: {
-          prScoped: prScopedWorkflows().has(workflowName) || durableDef.policy.prScoped === true,
+          prScoped,
           prFixShaped: durableDef.policy.prFixShaped === true,
           prepopulatePrHeadRef: durableDef.policy.prepopulatePrHeadRef === true,
         },
       });
       if (prDispatch.decision === "skip") return { success: true };
-      const { projection: prProjection, checkout } = prDispatch;
+      const { projection: prProjection, checkout, queuedBehind } = prDispatch;
+      // An issue dispatch that carries only the number (`/api/run`, a cron,
+      // Slack) reads the issue's title, body and labels here, so every trigger
+      // gives the run the same `issueTitle` / `issueBody` / `issueLabels`. After
+      // the gates, so a skipped dispatch costs no read; best-effort.
+      await hydrateIssueFacts(github, { owner, repo, context, workflowName }, { log });
       // The run's effective config, frozen into its options (decision 20): the
       // approval map (operator ⊕ repo, then for an autonomous dispatch the
       // stage's gates and the repo's `autonomy.gates`, true or false), the gate
@@ -799,6 +822,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         autonomyMerge,
         review: repoConfig?.review ?? config.review,
         ...(config.exploreDefaultRepo ? { exploreDefaultRepo: config.exploreDefaultRepo } : {}),
+        // Operator-only: a repo's `.lastlight/` cannot set `workflows.*`.
+        workflows: config.workflows,
       });
 
       // The YAML branch's `wantsReviewCheck`, on the run's effective review block.
@@ -903,8 +928,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         branch: issue.branch,
         combinedContext,
       });
-      try {
-        await durable.enqueue({
+      const engine = durable;
+      const enqueue = () =>
+        engine.enqueue({
           id,
           workflow: workflowName,
           triggerId,
@@ -919,8 +945,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           // so a port's prompt renders what its YAML prompt rendered.
           vars: JSON.parse(
             JSON.stringify({
-              // Less the webhook's raw `_prState`: its projection is below.
-              ...Object.fromEntries(Object.entries(context).filter(([k]) => k !== "_prState")),
+              // Less the webhook's raw `_prState` (its projection is below) and
+              // the gate's `_queuedBehind` (the row's, below).
+              ...Object.fromEntries(Object.entries(context).filter(([k]) => k !== "_prState" && k !== "_queuedBehind")),
               owner,
               repo,
               taskId,
@@ -986,6 +1013,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             ...(typeof context._stage === "string" ? { _stage: context._stage } : {}),
             ...(context._autonomous === true ? { _autonomous: true } : {}),
             ...(context._autonomyGates ? { _autonomyGates: context._autonomyGates } : {}),
+            // The PR's run in flight this run waits for (#435 Phase 6, slice
+            // 2f): admission holds it until the PR is free, and the queue TTL
+            // never drops it.
+            ...(queuedBehind ? { queuedBehind } : {}),
+            // PR-scoped at dispatch: admission treats this run as its PR's
+            // lock holder by this mark, not only by the current catalog, so a
+            // holder whose workflow is later disabled or removed still holds.
+            ...(prScoped ? { prScoped: true } : {}),
             // Started from a chat message: the bridge posts the dispatcher's
             // closing line when the run finishes (see `DurableBridge.finish`).
             ...(context._triggerType === "chat" ? { replyOnFinish: true } : {}),
@@ -1015,6 +1050,31 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
               }
             : {}),
         });
+      try {
+        if (queuedBehind) {
+          // A waiter behind the PR's run in flight: the same-kind dedupe and
+          // the row's creation are one step per PR (`enqueueQueuedWaiter`), so
+          // two racing same-kind events cannot both queue.
+          const queued = await enqueueQueuedWaiter(
+            {
+              db,
+              workflowName,
+              triggerId,
+              headSha: typeof prProjection.headSha === "string" ? prProjection.headSha : undefined,
+            },
+            enqueue,
+          );
+          if (!queued.enqueued) {
+            log.info("Dropped a duplicate queued waiter", {
+              workflowName,
+              triggerId,
+              duplicateOf: queued.duplicateOf.id,
+            });
+            return { success: true };
+          }
+        } else {
+          await enqueue();
+        }
       } catch (err) {
         log.warn("durable enqueue refused", { workflowName, err });
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -1363,7 +1423,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         config: config.durable,
         executorConfig,
         blobs: blobStore,
-        definitions: withTestWorkflows(builtInDurableWorkflows, opts.durableWorkflows),
+        definitions: withTestWorkflows(registeredWorkflows(), opts.durableWorkflows),
         // `feedbackEnabled` as the YAML dispatch's: `ctx.notify` posts on the
         // dispatch rules, so a Slack answer registers its feedback anchor
         // (#255). The bridge's own notices use the resume rules: none.
@@ -1371,12 +1431,24 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         publicUrl: config.publicUrl,
       });
   // A registered workflow with no committed graph still runs; the dashboard
-  // shows an empty state for it. Say so once at boot rather than crash.
-  for (const missing of missingGraphs(durable.runtime.definitions())) {
+  // shows an empty state for it. Say so once at boot rather than crash. An
+  // overlay workflow's graph is not committed but extracted on deploy
+  // (`lastlight workflow graph`, run by `server update`); without a current one
+  // the dashboard shows its step list, which is fine, so that is debug only.
+  const overlayNames = new Set(overlayLoaded.map((w) => w.definition.name));
+  for (const missing of missingGraphs(durable.runtime.definitions().filter((d) => !overlayNames.has(d.name)))) {
     logger("durable").warn("registered workflow has no committed graph", {
       workflow: missing.name,
       version: missing.version,
       hint: "run `pnpm --filter lastlight-core graphs` and commit workflow-graphs/",
+    });
+  }
+  const overlayGraphSource = config.overlayDir && overlayLoaded.length ? overlayGraphs(config.overlayDir, overlayLoaded) : undefined;
+  for (const stale of overlayGraphSource ? staleOverlayGraphs(overlayGraphSource) : []) {
+    logger("durable").debug("overlay workflow has no graph matching its source; the dashboard shows its step list", {
+      workflow: stale.name,
+      version: stale.version,
+      hint: "`lastlight server update` extracts it, or run `lastlight workflow graph` in the overlay",
     });
   }
 
@@ -1402,7 +1474,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     mountAdmin(app, db, {
       jiraHealth: jiraHealth ?? undefined,
       ...(durable ? { durable: durable.responder } : {}),
-      ...(durable ? { durableGraphs: durableGraphSource(durable) } : {}),
+      ...(durable ? { durableGraphs: durableGraphSource(durable, overlayGraphSource) } : {}),
       cronScheduler: cron,
       triggerCron: cronRunner,
       // "Run now" for a host-side cron. Resolved against the SAME registry the
@@ -1458,7 +1530,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           return;
         }
         if (workflowRun.engine == null) {
-          adminLog.warn("Cannot retry: the run predates the durable engine", { runId: workflowRun.id });
+          adminLog.warn("Cannot retry: no workflow engine owns the row", { runId: workflowRun.id });
           return;
         }
         const retryRunId = await durable!.retry(workflowRun, sender);
@@ -1836,13 +1908,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
   // Chat runs in-process via pi-ai — no long-lived server to boot.
 
-  // Boot recovery. First, the YAML runs the engine upgrade left in flight are
-  // failed with a "start it again" notice (#435 Phase 3). Then every queued
+  // Boot recovery. First, rows no engine owns that a crash left open (a PR
+  // escalation record, or a run from before the durable engine) are failed.
+  // Then every queued
   // run gets a fresh enqueue clock, so the admission TTL sweep does not drop a
   // run that was queued when the server died. A running durable run is
   // re-claimed by the engine's worker and healed by the bridge's reconciler; a
   // paused one waits for its approval.
-  await durable.retireYamlRuns().catch((err: unknown) => mainLog.error("Stopping YAML runs failed", { err }));
+  await durable.closeEngineLessRuns().catch((err: unknown) => mainLog.error("Closing engine-less rows failed", { err }));
   await refreshQueuedRuns(db).catch((err: unknown) => mainLog.error("Refreshing queued runs failed", { err }));
 
   // The durable runtime's retired-version sweep, then its worker — before
@@ -1892,9 +1965,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
  * the operator config resolves them today (no repo layer, no trigger context:
  * what a plain dispatch would freeze).
  */
-function durableGraphSource(durable: DurableBoot): DurableGraphSource {
+function durableGraphSource(durable: DurableBoot, overlay?: OverlayGraphs): DurableGraphSource {
   return {
     engine: durable.responder.engine,
+    ...(overlay ? { overlayGraphs: overlay } : {}),
     definitions: () => durable.runtime.definitions(),
     run: async (durableRunId) => {
       const snap = await durable.engine.snapshot(durableRunId);
@@ -1918,6 +1992,7 @@ function durableGraphSource(durable: DurableBoot): DurableGraphSource {
         gate: effectiveGate(),
         fix: config.fix,
         review: config.review,
+        workflows: config.workflows,
       });
       return def.options.parse(layer ?? {});
     },

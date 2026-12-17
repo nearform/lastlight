@@ -44,7 +44,7 @@ done
 # Ensure state directory structure exists and is owned by lastlight.
 # agent-sessions/ is where agentic-pi's event shim writes JSONL envelopes
 # the dashboard reads (path is set by LASTLIGHT_SESSIONS_DIR).
-mkdir -p "$STATE_DIR"/{logs,sandboxes,secrets,agent-sessions}
+mkdir -p "$STATE_DIR"/{logs,sandboxes,agent-sessions}
 # Claim ownership of the volume — but ONLY when it isn't already ours. A blind
 # `chown -R` over $STATE_DIR ran on EVERY boot and, on a busy instance, walked
 # >1.5M files (sandboxes/ holds cloned repos incl. node_modules): ~3 minutes of
@@ -55,28 +55,11 @@ mkdir -p "$STATE_DIR"/{logs,sandboxes,secrets,agent-sessions}
 # one-time recursive claim; steady state is already `lastlight` → skip instantly.
 # The newly-created subdirs above are chowned unconditionally (cheap, and they
 # may be new even on an already-claimed volume).
-chown lastlight:lastlight "$STATE_DIR"/{logs,sandboxes,secrets,agent-sessions}
+chown lastlight:lastlight "$STATE_DIR"/{logs,sandboxes,agent-sessions}
 if [ "$(stat -c %U "$STATE_DIR" 2>/dev/null)" != "lastlight" ]; then
   echo "Claiming $STATE_DIR ownership (first boot / uid change) — one-time…"
   chown -R lastlight:lastlight "$STATE_DIR"
 fi
-
-# Copy PEM to the data volume so sandbox containers can access it via shared
-# volume (LASTLIGHT_SANDBOX=docker fallback path only — gondolin doesn't go
-# through this). Owner is `lastlight` so the host harness (which exec's via
-# gosu lastlight below) can read it for in-process GitHub API calls.
-# Sandbox-entrypoint runs as root before switching to `agent`, so it can
-# still read this 600 file and materialize an agent-readable copy when
-# ALLOW_APP_PEM=1.
-for pem in "$SECRETS"/*.pem; do
-  if [ -f "$pem" ]; then
-    cp "$pem" "$STATE_DIR/secrets/app.pem"
-    chown lastlight:lastlight "$STATE_DIR/secrets/app.pem"
-    chmod 600 "$STATE_DIR/secrets/app.pem"
-    echo "Copied PEM to data volume for sandbox access"
-    break
-  fi
-done
 
 # Source .env if available
 if [ -f "$APP_DIR/.env" ]; then
@@ -85,6 +68,55 @@ if [ -f "$APP_DIR/.env" ]; then
   source "$APP_DIR/.env"
   set +a
 fi
+
+# The GitHub App key lives in /app (copied above) and nowhere else. Older
+# images also copied it to $STATE_DIR/secrets/app.pem for a sandbox-side App
+# auth path that no longer exists, and older .env files pointed
+# GITHUB_APP_PRIVATE_KEY_PATH at that copy. Repoint such a path at the
+# matching key in /app (the exported value wins over the .env the harness
+# inherits, so the host's .env needs no edit), then remove the copy. Runs after
+# .env is sourced so it sees the effective value.
+LEGACY_PEM="$STATE_DIR/secrets/app.pem"
+LEGACY_PEM_CHOICE="$STATE_DIR/.app-key-name"
+case "${GITHUB_APP_PRIVATE_KEY_PATH:-}" in
+  *data/secrets/app.pem)
+    match=""
+    if [ -f "$LEGACY_PEM" ]; then
+      for pem in "$APP_DIR"/*.pem; do
+        if [ -f "$pem" ] && cmp -s "$pem" "$LEGACY_PEM"; then match="$pem"; break; fi
+      done
+    else
+      # The copy is already gone: an earlier boot moved the path and recorded
+      # which key it matched. Without that record, use the one key in /app if
+      # there is exactly one. (An array, not `set --`: "$@" is the harness
+      # command exec'd below.)
+      chosen="$(cat "$LEGACY_PEM_CHOICE" 2>/dev/null || true)"
+      pems=("$APP_DIR"/*.pem)
+      if [ -n "$chosen" ] && [ -f "$APP_DIR/$chosen" ]; then match="$APP_DIR/$chosen"
+      elif [ "${#pems[@]}" -eq 1 ] && [ -f "${pems[0]}" ]; then match="${pems[0]}"; fi
+    fi
+    if [ -n "$match" ]; then
+      export GITHUB_APP_PRIVATE_KEY_PATH="$match"
+      # Only the file NAME, so a later boot finds the same key after the copy
+      # is gone, even with several keys in instance/secrets/.
+      basename "$match" > "$LEGACY_PEM_CHOICE"
+      chown lastlight:lastlight "$LEGACY_PEM_CHOICE"
+      echo "GITHUB_APP_PRIVATE_KEY_PATH points at the legacy data-volume copy; using $match instead (update .env to ./$(basename "$match") to silence this)"
+    else
+      echo "WARNING: GITHUB_APP_PRIVATE_KEY_PATH points at the legacy copy $LEGACY_PEM and no single key in $APP_DIR matches it, so it is left as is. Point it at your key in instance/secrets/." >&2
+    fi
+    ;;
+esac
+case "${GITHUB_APP_PRIVATE_KEY_PATH:-}" in
+  *data/secrets/app.pem) ;;
+  *)
+    if [ -e "$LEGACY_PEM" ]; then
+      rm -f "$LEGACY_PEM"
+      rmdir "$STATE_DIR/secrets" 2>/dev/null || true
+      echo "Removed the legacy App key copy from the data volume"
+    fi
+    ;;
+esac
 
 # Fix Docker socket permissions — host GID may differ from container docker group
 if [ -S /var/run/docker.sock ]; then

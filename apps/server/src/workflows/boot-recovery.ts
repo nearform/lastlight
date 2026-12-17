@@ -9,7 +9,7 @@
  * enqueue clock (`db.runs.requeue`) at boot, and admission promotes it as slots
  * free. Nothing is dispatched here: admission owns promotion.
  *
- * Runs after `retireYamlRuns`, so the rows it finds are durable ones. Running
+ * Runs after `closeEngineLessRuns`, so the rows it finds are durable ones. Running
  * and paused rows are not touched: the durable worker re-claims a running
  * engine run once its lease lapses, the bridge's reconciler heals the row, and
  * a paused run waits for its approval.

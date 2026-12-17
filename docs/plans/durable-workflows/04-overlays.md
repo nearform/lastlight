@@ -1,5 +1,7 @@
 # 04 — Overlays in TypeScript
 
+> **Superseded (2026-12-16)** by the decisions in [`migration/phase-6-overlay-workflows.md`](migration/phase-6-overlay-workflows.md): an overlay forks a whole workflow and replaces the built-in by name; there is no step-level composition.
+
 > **Scheduled 2026-12-13** as [Phase 6](migration/phase-6-overlay-workflows.md)
 > of the migration, targeted at the first release after the cut-over
 > ([`09-decisions.md`](09-decisions.md) amendment 9). It was deferred on

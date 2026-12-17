@@ -26,8 +26,14 @@ const log = logger("sandbox");
  * workspace after volumes are mounted — no post-run docker exec needed.
  *
  * Volumes mounted at runtime:
- * - Shared data volume (/data): secrets (app.pem), session logs
  * - Task worktree (/home/agent/workspace): per-task git repo
+ * - Shared package-manager download cache (/cache)
+ *
+ * Never the harness's data volume. It holds the state DB, the OAuth credential
+ * store, other runs' transcripts and workspaces, and the generated firewall and
+ * model-gateway configs, and the sandbox agent runs as the harness's own UID,
+ * so file modes would not keep any of it out. The workspace arrives as a
+ * subpath of that volume and nothing else does.
  */
 
 export interface SandboxConfig {
@@ -130,40 +136,14 @@ export class DockerSandbox {
     const containerName = `lastlight-sandbox-${opts.taskId}-${randomUUID().slice(0, 8)}`;
     const worktreePath = resolve(opts.worktreePath);
 
-    // Shared data — mounted at /data inside the sandbox. Contains secrets
-    // (app.pem) and the agent-sessions session-jsonl tree (see
-    // deploy/sandbox-entrypoint.sh for the layout it expects).
-    //
-    // SANDBOX_DATA_VOLUME accepts either:
-    //   - a Docker named volume name (e.g. "lastlight_agent-data") — used in
-    //     production where the harness runs in the same compose stack
-    //   - a host filesystem path (relative or absolute, starting with `/`,
-    //     `.`, or `~`) — used in local dev so the host can inspect/edit the
-    //     same dir without copying things in and out of a named volume
-    //
-    // Default is the production named volume, so existing behavior is preserved.
-    const dataVolumeRaw = process.env.SANDBOX_DATA_VOLUME || "lastlight_agent-data";
-    const dataMount = isPathLike(dataVolumeRaw)
-      ? resolveHostPath(dataVolumeRaw)  // bind mount → absolute host path
-      : dataVolumeRaw;                  // named volume → pass through
-
-    // /data is the same volume the workspace is carved out of (or the same
-    // host path), so the same -v form covers both — bind for path mode,
-    // named volume for volume mode. The workspace itself needs the more
-    // precise `--mount … volume-subpath=…` form in volume mode so the
-    // sandbox sees the harness's sandboxes/<taskId>/ dir rather than an
-    // empty docker-auto-created bind target on the host filesystem (the
-    // bug that made staged skills invisible — the two paths look identical
-    // but live in different physical locations).
-    const dockerArgs: string[] = ["-v", `${dataMount}:/data`];
-    // /data/proxy holds the generated firewall configs and the model gateway's
-    // key file (mode 0600, owned by the harness UID, which the sandbox agent
-    // shares). Cover it with an empty, root-only tmpfs so the agent can neither
-    // read the key nor rewrite a config a sidecar loads.
-    dockerArgs.push("--mount", "type=tmpfs,destination=/data/proxy,tmpfs-size=4096,tmpfs-mode=0500");
-    // /data/claude-code keeps claude-code phases' raw transcripts for a later
-    // resume (harness-only state): masked the same way.
-    dockerArgs.push("--mount", "type=tmpfs,destination=/data/claude-code,tmpfs-size=4096,tmpfs-mode=0500");
+    // Only the task's own workspace is mounted, never the rest of the data
+    // volume it is carved out of (see the header). In volume mode the workspace
+    // needs the `--mount … volume-subpath=…` form so the sandbox sees the
+    // harness's sandboxes/<taskId>/ dir rather than an empty
+    // docker-auto-created bind target on the host filesystem (the bug that made
+    // staged skills invisible — the two paths look identical but live in
+    // different physical locations).
+    const dockerArgs: string[] = [];
     if (opts.workspaceMount.type === "bind") {
       dockerArgs.push("-v", `${opts.workspaceMount.hostPath}:${WORKSPACE_DIR}`);
     } else {
@@ -268,8 +248,8 @@ export class DockerSandbox {
     ];
 
     try {
-      // The entrypoint handles all setup: AGENTS.md, opencode.json, app.pem
-      // materialization, and git config. No docker exec calls needed.
+      // The entrypoint handles all setup (workspace ownership, the AGENTS.md
+      // fallback, the readiness marker). No docker exec calls needed.
       const containerId = execCmd("docker", args).trim();
 
       const info: SandboxInfo = { containerId, containerName, worktreePath };
@@ -951,31 +931,6 @@ function execSafe(cmd: string, args: string[]): void {
 function isSubpath(parent: string, child: string): boolean {
   const rel = relative(parent, child);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
-/**
- * A SANDBOX_DATA_VOLUME value is a host filesystem path (rather than a Docker
- * named volume) when it begins with `/`, `./`, `../`, or `~`. Named volumes
- * cannot contain those characters, so this disambiguation is unambiguous.
- */
-function isPathLike(value: string): boolean {
-  return value.startsWith("/") ||
-    value.startsWith("./") ||
-    value.startsWith("../") ||
-    value.startsWith("~");
-}
-
-/**
- * Resolve a path-like SANDBOX_DATA_VOLUME value to an absolute host path
- * suitable for `docker run -v <host>:/data`. Expands `~` and resolves
- * relative paths against the harness cwd.
- */
-function resolveHostPath(value: string): string {
-  let p = value;
-  if (p.startsWith("~")) {
-    p = (process.env.HOME || "") + p.slice(1);
-  }
-  return resolve(p);
 }
 
 /**

@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -31,11 +32,11 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		command runs against that saved instance.
 	</p>
 
-	<pre><code>lastlight login                       # prompts for the instance URL
+	<CodeBlock lang="bash" code={`lastlight login                       # prompts for the instance URL
 lastlight login https://ll.example.com
 lastlight login https://ll.example.com --password   # headless fallback (no browser)
 lastlight logout                      # forget the saved instance + token
-lastlight status                      # instance URL, server health, token validity</code></pre>
+lastlight status                      # instance URL, server health, token validity`} />
 
 	<p>
 		<strong>Target resolution</strong> for every command, highest priority
@@ -57,8 +58,8 @@ lastlight status                      # instance URL, server health, token valid
 		tagged <code>cli</code>.
 	</p>
 
-	<pre><code>lastlight chat "what does the build workflow do?"
-lastlight chat                        # interactive REPL</code></pre>
+	<CodeBlock lang="bash" code={`lastlight chat "what does the build workflow do?"
+lastlight chat                        # interactive REPL`} />
 
 	<h2>Triggering work</h2>
 
@@ -68,7 +69,7 @@ lastlight chat                        # interactive REPL</code></pre>
 		cycle is always an explicit opt-in via <code>build</code>.
 	</p>
 
-	<pre><code>lastlight &lt;github-url&gt;                 # default: triage that issue
+	<CodeBlock lang="bash" code={`lastlight <github-url>                 # default: triage that issue
 lastlight owner/repo#42               # shorthand for the same
 lastlight build owner/repo#42         # FULL build cycle (architect → executor → reviewer → PR)
 lastlight triage owner/repo           # scan a repo for issues to triage
@@ -78,7 +79,7 @@ lastlight review owner/repo#99        # review one PR
 lastlight verify owner/repo#42 -- "the rate limiter blocks"   # test a claim → CONFIRMED/REFUTED
 lastlight qa-test owner/repo#42 -- "login, create a project"  # drive a flow → step pass/fail
 lastlight health owner/repo           # weekly health report
-lastlight security owner/repo         # security review</code></pre>
+lastlight security owner/repo         # security review`} />
 
 	<h3>Un-sticking a pull request</h3>
 
@@ -91,8 +92,8 @@ lastlight security owner/repo         # security review</code></pre>
 		next attempt as a note, so the agent knows what you knew.
 	</p>
 
-	<pre><code>lastlight pr retry owner/repo#42
-lastlight pr retry owner/repo#42 the arm64 runner was flaky</code></pre>
+	<CodeBlock lang="bash" code={`lastlight pr retry owner/repo#42
+lastlight pr retry owner/repo#42 the arm64 runner was flaky`} />
 
 	<p>
 		It is the same act as commenting <code>@last-light retry</code> on the PR or
@@ -116,12 +117,12 @@ lastlight pr retry owner/repo#42 the arm64 runner was flaky</code></pre>
 	</p>
 
 	<h3>Workflow runs</h3>
-	<pre><code>lastlight workflow list [--status failed] [--workflow pr-review] [--limit 20]
-lastlight workflow log &lt;run-id&gt; [--follow]    # phases + per-phase status; --follow tails live</code></pre>
+	<CodeBlock lang="bash" code={`lastlight workflow list [--status failed] [--workflow pr-review] [--limit 20]
+lastlight workflow log <run-id> [--follow]    # phases + per-phase status; --follow tails live`} />
 
 	<h3>Agent sessions</h3>
-	<pre><code>lastlight session list [--limit 30]
-lastlight session log &lt;session-id&gt; [--follow] [--since N] [--full]</code></pre>
+	<CodeBlock lang="bash" code={`lastlight session list [--limit 30]
+lastlight session log <session-id> [--follow] [--since N] [--full]`} />
 	<p>
 		<code>session log</code> renders the transcript like the dashboard timeline —
 		tool calls paired with one-line result summaries. <code>--follow</code>
@@ -129,9 +130,9 @@ lastlight session log &lt;session-id&gt; [--follow] [--since N] [--full]</code><
 	</p>
 
 	<h3>Log search</h3>
-	<pre><code>lastlight logs search "ECONNREFUSED"                   # search execution errors (default)
+	<CodeBlock lang="bash" code={`lastlight logs search "ECONNREFUSED"                   # search execution errors (default)
 lastlight logs search "rate limit" --scope all         # errors + transcript content
-lastlight logs search "could not clone" --scope messages --limit 20</code></pre>
+lastlight logs search "could not clone" --scope messages --limit 20`} />
 
 	<h3>Server / container logs</h3>
 	<p>
@@ -139,17 +140,17 @@ lastlight logs search "could not clone" --scope messages --limit 20</code></pre>
 		harness plus the egress sidecars) over the API — for crashes before any
 		session was written, or a misbehaving sidecar.
 	</p>
-	<pre><code>lastlight server list                                  # the lastlight-* containers + status
+	<CodeBlock lang="bash" code={`lastlight server list                                  # the lastlight-* containers + status
 lastlight server logs                                  # the agent harness (default)
 lastlight server logs --tail 500 --since 10m --follow
-lastlight server logs coredns-strict                   # a specific service/container</code></pre>
+lastlight server logs coredns-strict                   # a specific service/container`} />
 
 	<h3>Approvals &amp; stats</h3>
-	<pre><code>lastlight approvals list                               # pending approval gates
-lastlight approvals approve &lt;id&gt; [--reason "..."]
-lastlight approvals reject  &lt;id&gt; [--reason "..."]
+	<CodeBlock lang="bash" code={`lastlight approvals list                               # pending approval gates
+lastlight approvals approve <id> [--reason "..."]
+lastlight approvals reject  <id> [--reason "..."]
 lastlight stats                                        # totals + per-skill success/fail
-lastlight stats --daily 14                             # cost / token rollups</code></pre>
+lastlight stats --daily 14                             # cost / token rollups`} />
 
 	<h3>Crons</h3>
 	<p>
@@ -160,10 +161,10 @@ lastlight stats --daily 14                             # cost / token rollups</c
 		<code>lastlight workflow list</code>. The same <em>Run now</em> button is on
 		the dashboard's Crons tab.
 	</p>
-	<pre><code>lastlight cron list                                    # schedule, next/last run, status
-lastlight cron trigger &lt;name&gt;                           # run a cron now (fire-and-forget)
-lastlight cron enable &lt;name&gt;                            # enable a disabled cron (idempotent)
-lastlight cron disable &lt;name&gt;                           # disable a cron (idempotent)</code></pre>
+	<CodeBlock lang="bash" code={`lastlight cron list                                    # schedule, next/last run, status
+lastlight cron trigger <name>                           # run a cron now (fire-and-forget)
+lastlight cron enable <name>                            # enable a disabled cron (idempotent)
+lastlight cron disable <name>                           # disable a cron (idempotent)`} />
 
 	<h2>Server lifecycle (host-local)</h2>
 	<p>
@@ -174,14 +175,14 @@ lastlight cron disable &lt;name&gt;                           # disable a cron (
 		working dir resolves from <code>--home</code> → <code>LASTLIGHT_HOME</code> →
 		the saved <code>serverHome</code> → <code>~/lastlight</code>.
 	</p>
-	<pre><code>lastlight server setup                # scaffold/adopt the working dir (clone core + overlay)
+	<CodeBlock lang="bash" code={`lastlight server setup                # scaffold/adopt the working dir (clone core + overlay)
 lastlight server start [service]      # docker compose up -d
 lastlight server stop  [service]      # stop one service, or the whole stack (down)
 lastlight server restart [service]    # restart a service (default: agent)
 lastlight server update               # pull core + overlay, build, recreate, restart sidecars, health-check
 lastlight server status               # compose state + core/overlay version drift + forked-asset overrides
 lastlight server db check             # can the agent reach its state database?
-lastlight server db migrate           # copy the SQLite state into Postgres — one way, verified</code></pre>
+lastlight server db migrate           # copy the SQLite state into Postgres — one way, verified`} />
 	<p>
 		<code>server update</code> is the CLI equivalent of the production
 		<code>deploy.sh</code>; it accepts <code>--no-core</code>,
@@ -201,27 +202,38 @@ lastlight server db migrate           # copy the SQLite state into Postgres — 
 		&rarr; SQLite is not supported.
 	</p>
 
-	<h2>Forking built-in assets</h2>
+	<h2>Forking built-ins</h2>
 	<p>
-		The <code>instance/</code> overlay can override any built-in prompt, skill,
-		or persona file — it wins by logical name at startup.
+		The <code>instance/</code> overlay can replace any built-in workflow and
+		override any prompt, skill or persona file, by name, at startup.
 		<code>lastlight fork</code> (host-local) copies the built-ins you want to
-		customise into the overlay so you can edit them per-deployment, instead of
-		hand-copying files. Workflows themselves are TypeScript compiled into the
-		image and run on the <a href="/docs/workflows/durable-engine">durable
-		engine</a>, so <code>fork</code> copies what a workflow <em>uses</em>, never
-		the workflow: an overlay cannot change a workflow's steps or add one yet
-		(overlay TypeScript workflows are planned), and a workflow YAML file left in
-		an overlay stops the server at boot.
+		customise into the overlay so you can edit them per deployment. The CLI
+		ships the built-ins it copies, so it needs no checkout of Last Light and
+		works offline; keep it at the release you deploy.
 	</p>
-	<pre><code>lastlight fork                        # list forkable workflows + agent-context (marks what's forked)
-lastlight fork &lt;workflow&gt;              # copy every prompt &amp; skill a workflow uses
+	<CodeBlock lang="bash" code={`lastlight fork                        # list forkable workflows + agent-context (marks what's forked)
+lastlight fork <workflow>              # the workflow's TypeScript → instance/workflows/<workflow>.ts
+lastlight fork <workflow> --with-assets   # … plus every prompt & skill it declares
+lastlight fork <workflow> --upstream-diff # what changed in the built-in since the fork
+lastlight fork all                    # every prompt, skill, persona and classifier file (no workflow code)
 lastlight fork agent-context [file]   # copy soul.md / rules.md / security.md (all, or one named file)
-lastlight fork classifier             # copy the base intent-classifier prompts (classifier.md + adds-info)</code></pre>
+lastlight fork classifier             # copy the base intent-classifier prompts (classifier.md + adds-info)
+lastlight workflow graph [overlayDir] # extract the overlay workflows' graphs (server update runs it)`} />
+	<p>
+		A forked workflow replaces the built-in of that name: its steps, triggers
+		and policy. The copy is the built-in's source with its version set to
+		<code>&lt;version&gt;-fork.1</code> and a <code>forkedFrom</code> field added.
+		Bump the version on every edit; the server refuses to boot on an edited
+		file whose version did not change. Writing and deploying a workflow is
+		covered in <a href="/docs/workflows/authoring">Fork or add a workflow</a>, and
+		<a href="/docs/workflows/fork-a-workflow">Fork a workflow, step by step</a>
+		walks one fork from <code>lastlight fork</code> to a deployed run.
+	</p>
 	<p>
 		It writes into the overlay resolved from <code>--home</code> (else the cwd
-		if it's an overlay or checkout, else the server home); pass
-		<code>--force</code> to overwrite assets already present. Forked assets then
+		if it's an overlay or checkout, else the server home). An existing workflow
+		fork is refused, and an existing prompt or skill is skipped; pass
+		<code>--force</code> to overwrite either. Forked assets then
 		show up as <strong>overrides</strong> — in <code>lastlight server status</code>
 		and in the dashboard's Config → Overrides pane — each tagged "shadows
 		default" or "added".
@@ -237,13 +249,13 @@ lastlight fork classifier             # copy the base intent-classifier prompts 
 		server's <code>instance/</code> overlay, and refuse to run outside a git repo.
 		See <a href="/docs/repo-config">Per-repo config</a> for the full contract.
 	</p>
-	<pre><code>lastlight repo fork                      # list what a repo may override
+	<CodeBlock lang="bash" code={`lastlight repo fork                      # list what a repo may override
 lastlight repo fork all                  # every workflow's prompts + skills + agent-context + classifier
-lastlight repo fork &lt;workflow&gt;           # one workflow's PROMPTS + SKILLS
+lastlight repo fork <workflow>           # one workflow's PROMPTS + SKILLS
 lastlight repo fork agent-context [file] # persona files (ADDITIVE — rename before committing)
 lastlight repo fork classifier           # the base intent-classifier prompts [--home dir] [--force]
 lastlight repo config validate           # check ./.lastlight/ offline, exactly as the server would [--json]
-lastlight repo config show &lt;owner/repo&gt;  # the effective post-bounds config + provenance [--refresh] [--json]</code></pre>
+lastlight repo config show <owner/repo>  # the effective post-bounds config + provenance [--refresh] [--json]`} />
 	<p>
 		<code>repo config validate</code> is fully offline — it runs the same
 		validators the server runs, against the <em>shipped default</em> bounds — and
@@ -265,9 +277,9 @@ lastlight repo config show &lt;owner/repo&gt;  # the effective post-bounds confi
 		it copies the bundled skills into <code>~/.claude/skills</code>. Pass <code>--local</code> to
 		use the copy bundled with this CLI instead of the remote.
 	</p>
-	<pre><code>lastlight skills install              # → ~/.claude/skills (user) [--scope project] [--local] [--no-marketplace]
+	<CodeBlock lang="bash" code={`lastlight skills install              # → ~/.claude/skills (user) [--scope project] [--local] [--no-marketplace]
 lastlight skills list                 # bundled skills + where they're installed
-lastlight skills uninstall            # remove them [--scope user|project]</code></pre>
+lastlight skills uninstall            # remove them [--scope user|project]`} />
 	<p>
 		The bundle includes <code>lastlight-server</code>, <code>lastlight-client</code>,
 		<code>lastlight-overlay</code> and <code>lastlight-evals</code>. You can also
@@ -287,10 +299,10 @@ lastlight skills uninstall            # remove them [--scope user|project]</code
 		deterministic substrate Last Light's reviewer reasons over, and it is useful
 		on its own for answering "what does this diff actually touch?".
 	</p>
-	<pre><code>lastlight facts all --repo . --base main --head HEAD --out facts.json
+	<CodeBlock lang="bash" code={`lastlight facts all --repo . --base main --head HEAD --out facts.json
 lastlight facts constants --repo . --base main    # one extractor
 lastlight facts toolchain                         # pinned tool versions vs what resolved
-lastlight-facts …                                 # the same code, as its own binary</code></pre>
+lastlight-facts …                                 # the same code, as its own binary`} />
 	<p>
 		Extractors: <code>facts</code>, <code>contracts</code>,
 		<code>constants</code>, <code>deps</code>, <code>patterns</code>,
@@ -330,9 +342,9 @@ lastlight-facts …                                 # the same code, as its own 
 	</p>
 
 	<h2>Setup wizard</h2>
-	<pre><code>lastlight setup                       # first-run wizard — asks: client (login) or server (stack)
+	<CodeBlock lang="bash" code={`lastlight setup                       # first-run wizard — asks: client (login) or server (stack)
 lastlight setup --client              # skip the prompt: configure this machine as a client
-lastlight setup --server              # skip the prompt: run the full server config wizard</code></pre>
+lastlight setup --server              # skip the prompt: run the full server config wizard`} />
 
 	<h2>Global flags</h2>
 

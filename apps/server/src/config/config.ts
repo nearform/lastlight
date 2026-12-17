@@ -2,7 +2,12 @@ import { readFileSync, existsSync, statSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 import { parse as parseYaml } from "yaml";
-import { normalizeAllowlistHost } from "../sandbox/egress-allowlist.js";
+import {
+  normalizeAllowlistHost,
+  parseOperatorAllowHosts,
+  resetOperatorAllowHosts,
+  setOperatorAllowHosts,
+} from "../sandbox/egress-allowlist.js";
 import { HOLD_LABEL } from "../cron/dependabot-discovery.js";
 import { resolveConfigLayers } from "./config-resolve.js";
 import {
@@ -49,7 +54,7 @@ const log = logger("config");
  * leaked into every `loadConfig()` a test ran — and, since the values land in the
  * worker's shared `process.env`, into every test after it (issue #388).
  */
-function loadDotEnv(path: string): void {
+export function loadDotEnv(path: string): void {
   if (process.env.LASTLIGHT_SKIP_DOTENV === "1") return;
   if (!existsSync(path)) return;
   const content = readFileSync(path, "utf-8");
@@ -172,12 +177,12 @@ export interface VariantConfig {
 // keeps resolving unchanged.
 export type { SandboxBackend, BuildAssetsLocation, OtelConfig } from "lastlight-workflow-engine";
 
-// DisabledConfig / RouteConfig moved into `lastlight-shared` (the workflow
-// loader — which lives there now — needs them, and shared must never depend
-// back on core; locked decision 11). Imported for in-file use and re-exported
-// so every existing `../config/config.js` importer keeps resolving unchanged.
-import type { DisabledConfig, RouteConfig } from "lastlight-shared/config-types";
-export type { DisabledConfig, RouteConfig } from "lastlight-shared/config-types";
+// DisabledConfig moved into `lastlight-shared` (the workflow loader — which
+// lives there now — needs it, and shared must never depend back on core;
+// locked decision 11). Imported for in-file use and re-exported so every
+// existing `../config/config.js` importer keeps resolving unchanged.
+import type { DisabledConfig } from "lastlight-shared/config-types";
+export type { DisabledConfig } from "lastlight-shared/config-types";
 
 // The `fix:` / `dependencies:` / `review:` policy blocks (issues #251/#252).
 // They live in `lastlight-shared` for the same reason as the two above PLUS one
@@ -313,7 +318,6 @@ export interface LastLightConfig {
    * See src/managed-repos.ts.
    */
   requireRepoApproval: boolean;
-  routes: RouteConfig;
   disabled: DisabledConfig;
   /**
    * Which crons participate, per layer (issue #180). Normalized here from the
@@ -401,6 +405,12 @@ export interface LastLightConfig {
   /** The sandbox's default wall-clock budgets (issue #385), from `sandbox:`. */
   sandboxTimeouts: SandboxTimeoutsConfig;
   /**
+   * `sandbox.egress` — operator-only additions to the strict egress allowlist.
+   * `allowHosts` is validated and normalised at load and installed into
+   * `src/sandbox/egress-allowlist.ts`, which every backend reads.
+   */
+  sandboxEgress: { allowHosts: string[] };
+  /**
    * Retry/escalation budgets for the PR_FIX_SHAPED workflows (issue #251) and
    * the major-bump auto-merge policy (issue #252). Both blocks resolve through
    * all four layers (default → overlay → env → repo) and are clamped so a repo
@@ -453,6 +463,14 @@ export interface LastLightConfig {
    * `notifications`. Empty by default. See spec/03-integrations.md.
    */
   webhooks: WebhookEndpointConfig[];
+  /**
+   * Per-workflow options (`workflows.<name>:`, #435 Phase 6 decision 11),
+   * operator-only. Each block is validated at boot against that workflow's
+   * `options` schema (`validateWorkflowOptionBlocks`) and laid over its
+   * `configLayer` at dispatch (`configOptionLayer`), so it is frozen into the
+   * run's options like every other config. Empty by default.
+   */
+  workflows: Record<string, Record<string, unknown>>;
 }
 
 /**
@@ -683,6 +701,7 @@ export function resetRuntimeConfigForTests(): void {
   currentConfig = undefined;
   currentPublicConfig = undefined;
   autonomyReposOverride = null;
+  resetOperatorAllowHosts();
 }
 
 export function getPublicConfig(): PublicConfigBundle {
@@ -690,10 +709,6 @@ export function getPublicConfig(): PublicConfigBundle {
     loadConfig();
   }
   return currentPublicConfig!;
-}
-
-export function getRoutes(): RouteConfig {
-  return currentConfig?.routes || defaultRouteConfig();
 }
 
 /**
@@ -749,18 +764,15 @@ export function getAutonomyConfig(): AutonomyConfig {
 }
 
 /**
- * The workflow a stage dispatches: the stage's own `workflow`, else
- * `routes.github.issue_labeled`, else `build`.
+ * The workflow a stage dispatches: the stage's own `workflow`, else `build`.
  *
- * The stage comes FIRST because it is the value that varies per stage. The
- * route ships set (`issue_labeled: build`) and an overlay cannot unset it, so
- * the route-first order this replaced sent every stage's entry label to the
- * same workflow (issue #452). One function, because the router, the board and
- * the build dispatch gate must agree on it — the gate counts runs of this
- * workflow, so a disagreement is a budget that counts the wrong runs.
+ * One function, because the router, the board and the build dispatch gate
+ * must agree on it — the gate counts runs of this workflow, so a disagreement
+ * is a budget that counts the wrong runs. (The `routes.github.issue_labeled`
+ * fallback it once read is retired with `routes:`, #435 Phase 6.)
  */
 export function stageWorkflow(stage: AutonomyStageConfig): string {
-  return stage.workflow || getRoutes().github?.issue_labeled || "build";
+  return stage.workflow || "build";
 }
 
 /**
@@ -1087,6 +1099,23 @@ function applyDeprecatedGateAlias(layer: Record<string, unknown> | null, label: 
  * nothing; an overlay that still sets it is told once and loads. Dropped per
  * layer, before the merge, like the aliases above.
  */
+/**
+ * `routes:` is retired (#435 Phase 6): each workflow declares the events and
+ * requests it reacts to in its own `on:`. Refused rather than ignored, because
+ * an overlay that remapped an event would otherwise boot and quietly send it
+ * to the built-in workflow instead.
+ */
+function refuseRetiredRoutes(layer: Record<string, unknown> | null, overlayDir: string | undefined): void {
+  if (!layer || !("routes" in layer)) return;
+  const path = overlayDir ? join(overlayDir, "config.yaml") : "config.yaml";
+  throw new Error(
+    "config.yaml: `routes:` is no longer supported (#435 Phase 6). Each workflow declares the events and requests " +
+      "it reacts to in its own `on:` triggers. To send an event to a different workflow, fork the workflow that " +
+      "should handle it (`lastlight fork <workflow>`) and edit its `on:`. " +
+      `Remove \`routes:\` from ${path}.`,
+  );
+}
+
 function dropRetiredDurableSwitch(layer: Record<string, unknown> | null, label: string): void {
   const durable = layer && isPlainObject(layer.durable) ? layer.durable : undefined;
   if (!durable || !("enabled" in durable)) return;
@@ -1244,12 +1273,28 @@ export function redactPublic<T>(value: T): T {
   return value;
 }
 
+export interface LoadConfigOptions {
+  /**
+   * `false` = validate the config without the deployment's secrets (the
+   * overlay's PR CI: `lastlight-workflows check --no-secrets`). A secret the
+   * config itself requires (e.g. `JIRA_*` once `jira.enabled`) is then
+   * stood in by a placeholder instead of failing the load; every structural
+   * check still runs. Only `secretEnv` inside `loadConfig` reads it,
+   * so it can never loosen anything else. Default `true` (boot, deploy).
+   */
+  requireSecrets?: boolean;
+}
+
 /**
  * Load configuration from config/default.yaml, optional LASTLIGHT_OVERLAY_DIR/config.yaml,
  * then legacy environment variables. Secrets remain env-only.
  */
-export function loadConfig(): LastLightConfig {
+export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
   loadDotEnv(resolve(".env"));
+  // THE seam for a secret the config requires: the env value, or (only when
+  // secrets are not required) a placeholder that satisfies presence checks.
+  const secretEnv = (name: string): string | undefined =>
+    process.env[name] ?? (opts.requireSecrets === false ? `<${name}: not checked without secrets>` : undefined);
 
   const builtInConfigPath = defaultConfigPath();
   const builtInRoot = resolve(dirname(builtInConfigPath), "..");
@@ -1278,6 +1323,7 @@ export function loadConfig(): LastLightConfig {
     }
     overlayRaw = readYamlFile(join(overlayDir, "config.yaml"), false);
   }
+  refuseRetiredRoutes(overlayRaw, overlayDir);
   applyDeprecatedGateAlias(overlayRaw, "overlay");
   applySiteConcurrencyAlias(overlayRaw, "overlay");
   dropRetiredDurableSwitch(overlayRaw, "overlay");
@@ -1320,6 +1366,10 @@ export function loadConfig(): LastLightConfig {
     // The S3 BlobStore's credentials (env-only by design; see s3-blob-store.ts).
     ...Object.values(S3_CREDENTIAL_ENV),
   ]);
+  // Operator-added egress hosts (`sandbox.egress.allowHosts`), installed once
+  // here like the provider registry above, so `defaultAllowlist()` — and with
+  // it every sandbox backend — includes them.
+  setOperatorAllowHosts(fileCfg.sandboxEgress.allowHosts);
   const variants = fileCfg.variants;
   const sandbox = fileCfg.sandbox.backend;
   assertSandboxGatewaySupported(fileCfg.providers, sandbox);
@@ -1413,10 +1463,10 @@ export function loadConfig(): LastLightConfig {
   // fail-hard rule) rather than starting a connector that cannot authenticate.
   const jira = fileCfg.jira.enabled
     ? ((): JiraConfig => {
-        const siteUrl = process.env.JIRA_SITE_URL?.trim();
-        const email = process.env.JIRA_EMAIL?.trim();
-        const apiToken = process.env.JIRA_API_TOKEN;
-        const webhookSecret = process.env.JIRA_WEBHOOK_SECRET;
+        const siteUrl = secretEnv("JIRA_SITE_URL")?.trim();
+        const email = secretEnv("JIRA_EMAIL")?.trim();
+        const apiToken = secretEnv("JIRA_API_TOKEN");
+        const webhookSecret = secretEnv("JIRA_WEBHOOK_SECRET");
         if (!siteUrl) throw new Error("jira.enabled requires JIRA_SITE_URL");
         if (!email || !apiToken) {
           throw new Error("jira.enabled requires JIRA_EMAIL and JIRA_API_TOKEN");
@@ -1489,7 +1539,6 @@ export function loadConfig(): LastLightConfig {
     deploy: fileCfg.deploy,
     managedRepos: fileCfg.managedRepos,
     requireRepoApproval: fileCfg.requireRepoApproval,
-    routes: fileCfg.routes,
     disabled: fileCfg.disabled,
     crons: fileCfg.crons,
     otel,
@@ -1513,6 +1562,7 @@ export function loadConfig(): LastLightConfig {
     autonomy: fileCfg.autonomy,
     gate: fileCfg.gate,
     sandboxTimeouts: fileCfg.sandboxTimeouts,
+    sandboxEgress: fileCfg.sandboxEgress,
     fix: fileCfg.fix,
     dependencies: fileCfg.dependencies,
     concurrency: fileCfg.concurrency,
@@ -1522,6 +1572,7 @@ export function loadConfig(): LastLightConfig {
     teamVisibility: fileCfg.teamVisibility,
     repoConfig: fileCfg.repoConfig,
     webhooks: fileCfg.webhooks,
+    workflows: fileCfg.workflows,
   };
   assertWebhookSecrets(config.webhooks, process.env);
   setRuntimeConfig(config);
@@ -1539,7 +1590,6 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   managedRepos: string[];
   requireRepoApproval: boolean;
   botName: string;
-  routes: RouteConfig;
   disabled: DisabledConfig;
   crons: CronsConfig;
   models: ModelConfig;
@@ -1560,6 +1610,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   autonomy: AutonomyConfig;
   gate: GateConfig;
   sandboxTimeouts: SandboxTimeoutsConfig;
+  sandboxEgress: { allowHosts: string[] };
   fix: FixConfig;
   dependencies: DependenciesConfig;
   otel: OtelConfig;
@@ -1585,11 +1636,11 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   teamVisibility: TeamVisibilityConfig;
   repoConfig: RepoConfigPolicy;
   webhooks: WebhookEndpointConfig[];
+  workflows: Record<string, Record<string, unknown>>;
 } {
   const managedRepos = stringArray(raw.managedRepos, "managedRepos");
   const requireRepoApproval = optionalBoolean(raw.requireRepoApproval, "requireRepoApproval") ?? false;
   const botName = typeof raw.botName === "string" && raw.botName.trim() ? raw.botName.trim() : "last-light";
-  const routes = normalizeRoutes(raw.routes);
   const disabledRaw = isPlainObject(raw.disabled) ? raw.disabled : {};
   const modelsRaw = isPlainObject(raw.models) ? raw.models : {};
   const variantsRaw = isPlainObject(raw.variants) ? raw.variants : {};
@@ -1636,6 +1687,13 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     agentTimeoutSeconds: requiredSeconds(sandboxRaw.agentTimeoutSeconds, "sandbox.agentTimeoutSeconds"),
     commandTimeoutSeconds: requiredSeconds(sandboxRaw.commandTimeoutSeconds, "sandbox.commandTimeoutSeconds"),
     untilBashTimeoutSeconds: requiredSeconds(sandboxRaw.untilBashTimeoutSeconds, "sandbox.untilBashTimeoutSeconds"),
+  };
+  const sandboxEgressRaw = sandboxRaw.egress;
+  if (sandboxEgressRaw !== undefined && sandboxEgressRaw !== null && !isPlainObject(sandboxEgressRaw)) {
+    throw new Error(`Invalid config: sandbox.egress must be a mapping (got ${JSON.stringify(sandboxEgressRaw)}).`);
+  }
+  const sandboxEgress = {
+    allowHosts: parseOperatorAllowHosts(isPlainObject(sandboxEgressRaw) ? sandboxEgressRaw.allowHosts : undefined),
   };
   const gate: GateConfig = {
     timeoutSeconds: requiredSeconds(gateRaw.timeoutSeconds, "gate.timeoutSeconds"),
@@ -2073,7 +2131,6 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     managedRepos,
     requireRepoApproval,
     botName,
-    routes,
     disabled: {
       workflows: optionalStringArray(disabledRaw.workflows, "disabled.workflows"),
       crons: disabledCrons,
@@ -2100,6 +2157,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     autonomy,
     gate,
     sandboxTimeouts,
+    sandboxEgress,
     fix,
     dependencies,
     otel: normalizeOtelFileConfig(otelRaw),
@@ -2119,7 +2177,26 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     teamVisibility,
     repoConfig,
     webhooks: normalizeWebhooks(raw.webhooks),
+    workflows: normalizeWorkflowBlocks(raw.workflows),
   };
+}
+
+/**
+ * `workflows:` — one mapping of options per workflow name. Only the shape is
+ * checked here; the keys and values are checked against each workflow's own
+ * `options` schema once the workflows are registered
+ * (`validateWorkflowOptionBlocks`, at boot).
+ */
+function normalizeWorkflowBlocks(raw: unknown): Record<string, Record<string, unknown>> {
+  if (raw === undefined || raw === null) return {};
+  if (!isPlainObject(raw)) throw new Error("config: `workflows` must be a mapping of workflow name → options");
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [name, block] of Object.entries(raw)) {
+    if (block === null || block === undefined) continue;
+    if (!isPlainObject(block)) throw new Error(`config: \`workflows.${name}\` must be a mapping of that workflow's options`);
+    out[name] = block;
+  }
+  return out;
 }
 
 /**
@@ -2293,103 +2370,6 @@ function normalizeKubernetesFileConfig(raw: Record<string, unknown>): Partial<Ku
     out.harnessPodLabels = stringRecord(raw.harnessPodLabels, "kubernetes.harnessPodLabels");
   }
   return out;
-}
-
-function normalizeRoutes(raw: unknown): RouteConfig {
-  const defaults = defaultRouteConfig();
-  if (!isPlainObject(raw)) return defaults;
-  return {
-    github: { ...defaults.github, ...(isPlainObject(raw.github) ? stringRecord(raw.github, "routes.github") : {}) },
-    slack: { ...defaults.slack, ...(isPlainObject(raw.slack) ? stringRecord(raw.slack, "routes.slack") : {}) },
-    jira: { ...defaults.jira, ...(isPlainObject(raw.jira) ? stringRecord(raw.jira, "routes.jira") : {}) },
-  };
-}
-
-/**
- * The in-code route table used when no config has been loaded yet (tests, and
- * any read before `loadConfig`). It MIRRORS the `routes:` block of
- * `config/default.yaml` and must stay identical to it — the two drifted once
- * (verify / qa_test / demo were added to the YAML only), which silently removed
- * those workflows' `@bot` mention triggers from the dashboard's trigger table.
- * `tests/config.test.ts` pins the two together.
- */
-export function defaultRouteConfig(): RouteConfig {
-  return {
-    github: {
-      issue_opened: "issue-triage",
-      issue_answer: "answer",
-      issue_reopened: "issue-triage",
-      // A pipeline STAGE label was applied to an issue (software factory). The
-      // router drops every label that is not a configured
-      // `autonomy.stages.*.enter`, so this is inert until `autonomy.repos`
-      // names a repo.
-      issue_labeled: "build",
-      pr_opened: "pr-review",
-      pr_synchronize: "pr-review",
-      pr_reopened: "pr-review",
-      // Phase 7's three new PR-review routes. Each falls back to `pr_review`
-      // when unset, so an overlay that pins only `pr_review` still redirects
-      // all of them.
-      pr_checks_settled: "pr-review",
-      pr_labeled: "pr-review",
-      pr_review_requested: "pr-review",
-      approval_response: "approval-response",
-      security_review: "security-review",
-      verify: "verify",
-      qa_test: "qa-test",
-      demo: "demo",
-      pr_fix: "pr-fix",
-      pr_review: "pr-review",
-      pr_comment: "pr-comment",
-      issue_build: "build",
-      issue_explore: "explore",
-      issue_comment: "issue-comment",
-      security_feedback: "security-feedback",
-      explore_reply: "explore-reply",
-    },
-    slack: {
-      reset: "chat-reset",
-      status: "status-report",
-      approve: "approval-response",
-      reject: "approval-response",
-      build: "build",
-      triage: "issue-triage",
-      review: "pr-review",
-      security: "security-review",
-      verify: "verify",
-      qa_test: "qa-test",
-      demo: "demo",
-      explore: "explore",
-      answer: "answer",
-      chat: "chat",
-      explore_reply: "explore-reply",
-    },
-    // Jira ticket routes (issue #501). `ticket_labeled` is the trigger-label
-    // entry; it and `triage` both default to `answer` (assess + reply) until the
-    // Jira-triage phase lands — `issue-triage` assumes a GitHub issue subject, so
-    // a Jira comment classified `triage` would run it without one.
-    // `ticket_comment` is the reply to a mention that asks or discusses (chat /
-    // question / status): `issue-comment`'s skill with read-only GitHub access
-    // (`ticket-comment`), as `issue_comment` is on GitHub; Jira has no chat mode.
-    // The rest mirror the classifier intents a `ticket.comment` resolves to,
-    // reachable from phase 2.
-    jira: {
-      ticket_labeled: "answer",
-      ticket_comment: "ticket-comment",
-      build: "build",
-      triage: "answer",
-      review: "pr-review",
-      security: "security-review",
-      verify: "verify",
-      qa_test: "qa-test",
-      demo: "demo",
-      explore: "explore",
-      answer: "answer",
-      approve: "approval-response",
-      reject: "approval-response",
-      explore_reply: "explore-reply",
-    },
-  };
 }
 
 function stringRecord(raw: Record<string, unknown>, path: string): Record<string, string> {

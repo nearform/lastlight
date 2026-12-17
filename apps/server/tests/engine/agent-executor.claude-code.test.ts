@@ -222,13 +222,6 @@ describe("executeAgent on a claude-code model", () => {
     expect(sessionSpy.mock.calls[0]![1].memory).toBe("# Last Light\nNever push to main.");
   });
 
-  it("creates the harness-only claude-code state dir before a docker sandbox starts", async () => {
-    const { stateDir } = await run({ model: "deepseek/deepseek-chat", phase: "executor" });
-    const st = statSync(join(stateDir, "claude-code"));
-    expect(st.isDirectory()).toBe(true);
-    expect(st.mode & 0o777).toBe(0o700);
-  });
-
   it("maps a usage limit to a retryable stop with the reset time", async () => {
     sessionSpy.mockResolvedValue({ kind: "usage_limit", sessionId: SESSION, resetsAt: "2026-11-04T15:00:00.000Z" });
     const { result } = await run();

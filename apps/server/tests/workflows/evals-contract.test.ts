@@ -16,6 +16,7 @@ describe("lastlight/evals barrel contract", () => {
   it("exposes the durable entry: runDurableWorkflow over a request, a per-step result", () => {
     expect(typeof barrel.runDurableWorkflow).toBe("function");
     expect(typeof barrel.getDurableWorkflow).toBe("function");
+    expect(typeof barrel.resolveEvalWorkflow).toBe("function");
     expect(typeof barrel.configureWorkflowAssets).toBe("function");
     expectTypeOf<DurableEvalRequest>().toHaveProperty("workflow").toEqualTypeOf<string>();
     expectTypeOf<DurableEvalRequest>().toHaveProperty("vars");
@@ -24,6 +25,8 @@ describe("lastlight/evals barrel contract", () => {
     expectTypeOf<DurableEvalResult>().toHaveProperty("success").toEqualTypeOf<boolean>();
     expectTypeOf<DurableEvalResult>().toHaveProperty("phases");
     expectTypeOf<DurableEvalResult>().toHaveProperty("scratch");
+    expectTypeOf<DurableEvalRequest>().toHaveProperty("overlayDir").toEqualTypeOf<string | undefined>();
+    expectTypeOf<DurableEvalResult>().toHaveProperty("workflow");
   });
 
   it("no longer exports the YAML engine", () => {

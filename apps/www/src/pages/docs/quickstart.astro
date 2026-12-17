@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -24,8 +25,8 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 
 	<p>Install the <code>lastlight</code> CLI, then install the Claude Code skills:</p>
 
-	<pre><code>npm i -g lastlight          # or run it via npx
-lastlight skills install    # → ~/.claude/skills (user scope)</code></pre>
+	<CodeBlock lang="bash" code={`npm i -g lastlight          # or run it via npx
+lastlight skills install    # → ~/.claude/skills (user scope)`} />
 
 	<p>
 		When the <code>claude</code> CLI is present, <code>lastlight skills install</code> registers
@@ -37,8 +38,8 @@ lastlight skills install    # → ~/.claude/skills (user scope)</code></pre>
 		You can also register the marketplace directly:
 	</p>
 
-	<pre><code>claude plugin marketplace add nearform/lastlight
-claude plugin install lastlight@lastlight-skills</code></pre>
+	<CodeBlock lang="bash" code={`claude plugin marketplace add nearform/lastlight
+claude plugin install lastlight@lastlight-skills`} />
 
 	<h2>2. Ask Claude to set it up</h2>
 
@@ -84,7 +85,7 @@ claude plugin install lastlight@lastlight-skills</code></pre>
 
 	<p>Once the server skill finishes, confirm the agent is up:</p>
 
-	<pre><code>curl http://127.0.0.1:8644/health</code></pre>
+	<CodeBlock lang="bash" code={`curl http://127.0.0.1:8644/health`} />
 
 	<p>
 		Then open the dashboard at <code>/admin</code>, or trigger work from the CLI — see

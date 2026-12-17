@@ -1,9 +1,11 @@
-# The three levers — what to edit, and the escalation ladder
+# The levers — what to edit, and the escalation ladder
 
-All three levers change eval outcomes **without touching core** — the real
-production workflow always runs unmodified. You only edit the deployment overlay
-(`instance/`) and, with sign-off, the dataset. Prefer the lowest lever that can
-move the whole failure cluster; escalate only with a written reason.
+Every lever changes eval outcomes **without touching core** — core's code is
+never edited. You only edit the deployment overlay (`instance/`) and, with
+sign-off, the dataset. Prefer the lowest lever that can move the whole failure
+cluster; escalate only with a written reason. The ladder is (a) → (w) → (b) →
+(c): (w), forking the workflow, is generic like (a) but heavier, and (b)/(c) are
+the game-able, signed-off ones.
 
 ## Pattern → lever map
 
@@ -12,6 +14,7 @@ move the whole failure cluster; escalate only with a written reason.
 | Posts noise / nits the rubric says to suppress (precision loss) | (a) tighten the severity/precision bar in `code-review` skill |
 | Misses a whole class of real issues, e.g. security, concurrency (recall loss) | (a) add that class to the reviewer's what-to-check rubric/prompt |
 | Reviews against the wrong conventions for a repo | (a) generic repo-context, or (b) per-repo context |
+| The failure is in the phase wiring no prompt can reach: a step that never runs, runs in the wrong order, on the wrong model/option, or a missing step (e.g. a verification pass before posting) | (w) fork the workflow |
 | Wrong-fit findings because it lacks a repo's build/test/domain norms | (b) per-repo `AGENTS.md` (a portable recommendation) |
 | A gold comment is a non-actionable nit, or a clear real finding scores as a false positive because gold omits it | (c) fix the gold — rare, evidence required |
 
@@ -27,9 +30,6 @@ skill). Common targets:
 - `instance/skills/pr-review/SKILL.md` — the review procedure (confidence gate,
   findings-file contract).
 - `instance/workflows/prompts/reviewer.md` — the reviewer prompt text.
-- Not a lever: `instance/workflows/pr-review.yaml`. Phase wiring is the
-  durable workflow compiled into core; the harness runs no overlay workflow
-  YAML (the YAML engine is gone).
 - `instance/agent-context/rules.md` / `soul.md` — global persona/rules the agent
   reads via the workspace `AGENTS.md`.
 - `instance/repo-context/AGENTS.md` — **generic** synthetic repo context the
@@ -37,6 +37,39 @@ skill). Common targets:
   help a reviewer on any codebase (e.g. "prefer concrete, line-anchored findings;
   suppress pure style nits"). Held-out gates a keep, so it must genuinely
   generalize.
+
+## (w) Fork the workflow — *generic, measured like (a), kept with sign-off*
+
+When the diagnosed pattern lives in the workflow's wiring rather than its text,
+fork the workflow's TypeScript into the overlay and edit that. The harness loads
+`instance/workflows/<name>.ts` through the server's own loader, so the fork
+**replaces the built-in** in every eval run exactly as it would on a server
+booted with that overlay.
+
+```bash
+lastlight fork pr-review   # run from the evals workspace or inside instance/ (no checkout needed;
+                           # keep the lastlight CLI at the same version as lastlight-evals)
+# → instance/workflows/pr-review.ts, version "1-fork.1", forkedFrom { pr-review, 1 }
+```
+
+- **Minimal edit, then bump `version` on every candidate** (`1-fork.1` →
+  `1-fork.2`, …). Boot refuses an edited fork whose version did not change, and
+  the bump keeps the journal's candidates distinct by name too.
+- **Same discipline as (a).** It must generalize to every repo (no
+  `instance_id`, repo or path special-cases in the code), passes the auditor, is
+  ranked on TRAIN (§7a) and confirmed on HELD-OUT once (§7b).
+- **Check the stamp.** Every result carries `workflowStamp` (`name`, `version`,
+  `origin: "overlay"`, source `hash`; the dashboard's run strip shows it as
+  `pr-review@1-fork.2 #<hash8>` with an `overlay` badge). Before reading a diff,
+  confirm the baseline ran the code you think it did and each candidate ran its
+  own edit: two arms with one hash measured the same code.
+- **Keeping a fork is a maintenance commitment**, so a KEEP stops for human
+  sign-off with the Δ and the diff against the built-in: from then on core's
+  fixes to that workflow do not reach the deployment (`lastlight fork pr-review
+  --upstream-diff` shows what it is missing). Prefer an (a) edit that moves the
+  same cluster.
+- Never a lever: workflow YAML (the YAML engine is gone; `instance/workflows/*.yaml`
+  refuses the server's boot), and core's own workflow source.
 
 ## (b) Per-repo injected context — *portable finding, signed-off*
 
@@ -77,6 +110,8 @@ on its own grounds to edit gold; it's why the headline metric is F1, not F0.5.
 
 ## Escalation ladder
 
-Try (a) first. Escalate to (b) only when the pattern is genuinely repo-specific
-(a convention that doesn't generalize). Escalate to (c) only when the eval is
-wrong. Record the reason for every escalation in the journal.
+Try (a) first. Escalate to (w) only when the pattern is in the workflow's wiring
+and no prompt/skill edit can move it. Escalate to (b) only when the pattern is
+genuinely repo-specific (a convention that doesn't generalize). Escalate to (c)
+only when the eval is wrong. Record the reason for every escalation in the
+journal.

@@ -115,6 +115,11 @@ in **references/levers.md**):
 
 - **(a) generic — auto.** Edit an overlay prompt/skill/persona, or add a generic
   `instance/repo-context/AGENTS.md` injected into every repo. Must be general.
+- **(w) fork the workflow — generic, kept with sign-off.** `lastlight fork <wf>`
+  into the overlay, edit its TypeScript minimally, bump its `version` per
+  candidate. Measured exactly like (a) (train ranks, held-out confirms once);
+  only for a pattern in the phase wiring that no prompt can reach. Check each
+  result's `workflowStamp` (version + source hash) to confirm which code ran.
 - **(b) per-repo context — signed-off.** A `datasets/pr-review/context/<id>/AGENTS.md`
   the harness injects only for that repo — the portable *"add this to your repo"*
   finding. Human approves before writing.
@@ -143,8 +148,8 @@ Apply each surviving candidate on its **own throwaway branch** (or stash between
 candidates) so their §7a measurements don't cross-contaminate — only the winner is
 committed in §8.
 
-- **Lever (a)** (incl. generic `repo-context/AGENTS.md`): apply automatically to
-  `instance/…` once the auditor passes.
+- **Lever (a)** (incl. generic `repo-context/AGENTS.md`) **and (w)** (a fork's
+  edit): apply automatically to `instance/…` once the auditor passes.
 - **Lever (b)/(c)**: **STOP.** Present the diff + the written justification and ask
   the human to approve before writing to the dataset.
 
@@ -182,6 +187,9 @@ collapse into one gated run.
 
 - **KEEP** the winner iff its train F1 improved **and** held-out did **not** regress
   (the helper's verdict). Train ↑ with held-out ↓ = **overfit → revert**.
+- **Lever (w)**: a winning fork passes the same gate, then **stops for sign-off**
+  before it is kept — keeping it means the deployment stops receiving core's
+  fixes to that workflow (show the Δ and the diff against the built-in).
 - **Lever (b)** per-repo edits are case-scoped: keep iff that case improved, the
   auditor passed, and the human approved — recorded as a per-repo recommendation,
   not a workflow change (no held-out claim is made for it).

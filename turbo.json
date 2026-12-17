@@ -2,9 +2,33 @@
   "$schema": "https://turbo.build/schema.json",
   "tasks": {
     "build": { "dependsOn": ["^build"], "outputs": ["dist/**", "dashboard/dist/**"] },
+    "lastlight#build": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/server/workflow-assets.json",
+        "$TURBO_ROOT$/apps/server/workflow-sources/**",
+        "$TURBO_ROOT$/apps/server/workflows/prompts/**",
+        "$TURBO_ROOT$/apps/server/skills/**",
+        "$TURBO_ROOT$/apps/server/agent-context/**"
+      ],
+      "outputs": ["dist/**", "core-assets/**"]
+    },
     "lastlight-evals#build": { "dependsOn": ["^build", "@lastlight/evals-dashboard#build"], "outputs": ["dist/**"] },
     "typecheck": { "dependsOn": ["^build"] },
     "test": { "dependsOn": ["^build"], "env": ["VITEST_MAX_WORKERS"] },
+    "lastlight#test": {
+      "dependsOn": ["^build", "lastlight#build"],
+      "env": ["VITEST_MAX_WORKERS"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/server/workflow-assets.json",
+        "$TURBO_ROOT$/apps/server/workflow-sources/**",
+        "$TURBO_ROOT$/apps/server/workflows/prompts/**",
+        "$TURBO_ROOT$/apps/server/skills/**",
+        "$TURBO_ROOT$/apps/server/agent-context/**"
+      ]
+    },
     "lint": {}
   }
 }

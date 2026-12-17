@@ -7,9 +7,9 @@
       "file": "src/workflows/durable/workflows/pr-fix.ts",
       "span": {
         "file": "src/workflows/durable/workflows/pr-fix.ts",
-        "line": 57,
+        "line": 64,
         "column": 27,
-        "endLine": 78,
+        "endLine": 91,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "pr-fix",
             "span": {
               "file": "src/workflows/durable/workflows/pr-fix.ts",
-              "line": 77,
+              "line": 90,
               "column": 8,
-              "endLine": 77,
+              "endLine": 90,
               "endColumn": 25
             }
           },
@@ -650,9 +650,9 @@
             "label": "return",
             "span": {
               "file": "src/workflows/durable/workflows/pr-fix.ts",
-              "line": 77,
+              "line": 90,
               "column": 17,
-              "endLine": 77,
+              "endLine": 90,
               "endColumn": 25
             }
           }
@@ -965,16 +965,16 @@
             "label": "run()",
             "span": {
               "file": "src/workflows/durable/workflows/pr-fix.ts",
-              "line": 77,
+              "line": 90,
               "column": 17,
-              "endLine": 77,
+              "endLine": 90,
               "endColumn": 25
             },
             "definition": {
               "file": "src/workflows/durable/workflows/pr-fix.ts",
-              "line": 49,
+              "line": 56,
               "column": 1,
-              "endLine": 55,
+              "endLine": 62,
               "endColumn": 2
             }
           },
@@ -985,9 +985,9 @@
             "parent": "s1",
             "span": {
               "file": "src/workflows/durable/workflows/pr-fix.ts",
-              "line": 50,
+              "line": 57,
               "column": 10,
-              "endLine": 54,
+              "endLine": 61,
               "endColumn": 5
             },
             "definition": {

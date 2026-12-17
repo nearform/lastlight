@@ -131,6 +131,12 @@ src/
                         — production passes none.
   evals-api.ts          Public barrel for `lastlight/evals` — workflow driving
                         + overlay bootstrap symbols for external eval harnesses.
+  workflows/public.ts   The public module `lastlight-core/workflows` (#435
+                        Phase 6): the helpers a durable workflow compiles
+                        against. Built-in ports import only it, the engine's
+                        `/durable` entry, zod and node:* (pinned by
+                        tests/workflows/durable/port-imports.test.ts), so an
+                        overlay fork is a verbatim copy.
   managed-repos.ts      getManagedRepos / isManagedRepo /
                         unmanagedReposInContext helpers. The allowlist is
                         enforced at ingress (webhook connector, router) AND at
@@ -146,7 +152,7 @@ src/
     config.ts           Layered config load: config/default.yaml +
                         optional $LASTLIGHT_OVERLAY_DIR/config.yaml + env
                         overrides. Secrets stay env-only. Exposes
-                        getRuntimeConfig / getRoutes / getPublicConfig /
+                        getRuntimeConfig / getPublicConfig /
                         getBotName / resolveGithubAuth /
                         resolveKubernetesConfig, plus the single redaction
                         rule (SENSITIVE_KEY_RE + redactPublic) every
@@ -186,9 +192,13 @@ src/
                         persistence into chat-runner isn't reintroduced. See
                         spec/11-chat.md → "The thread transcript".
   engine/
-    router.ts           Deterministic, code-based routing of EventEnvelope
-                        → { skill, context }. Classifies build intent via a
-                        small LLM call. No LLM decides the tab.
+    router.ts           Routing of an EventEnvelope → every workflow whose
+                        `on:` matchers fit and whose guard lets it (#435
+                        Phase 6): global gates (hold, reply gates, mention →
+                        maintainer → approve/reject, Slack control intents),
+                        then `workflows/triggers/match.ts` + the guards, with
+                        contexts from `workflows/triggers/context.ts`.
+                        Classifies comments via a small LLM call.
     agent-executor.ts   Public executor surface: `executeAgent` /
                         `executeCommand`. Mints the scoped GitHub token,
                         assembles the sandbox env, then delegates to the
@@ -326,8 +336,8 @@ src/
                         forkable base (workflows/prompts/classifier.md) + one
                         `classification` block per registered workflow
                         definition (src/workflows/catalog.ts). Registering a
-                        workflow adds a routable intent with no router edit —
-                        the router's workflowByIntent fallback routes it.
+                        workflow adds a classifiable intent; the workflow's own
+                        `on:` intent matcher routes it, no router edit.
                         `lastlight fork classifier` forks the base prompt.
                         (issue #164)
     jira/               Jira Cloud connector (#501). client.ts (REST client,
@@ -406,7 +416,8 @@ src/
                         DockerSandbox adapter wraps.
     smol.ts             smolvm micro-VM driver the SmolSandbox adapter wraps.
     egress-allowlist.ts Single source of truth for HTTP egress hosts.
-                        GITHUB_HOSTS + providerHosts() + PACKAGE_REGISTRY_HOSTS,
+                        GITHUB_HOSTS + providerHosts() + PACKAGE_REGISTRY_HOSTS
+                        + the operator's sandbox.egress.allowHosts,
                         composed by defaultAllowlist(). The provider half is a
                         FUNCTION, not a constant, because it reads the
                         deployment-resolved registry — so a `providers:`
@@ -608,7 +619,8 @@ src/
 
 workflows/              Assets only: prompts/ and scripts/. No workflow YAML
                         (workflows are durable TS in
-                        src/workflows/durable/workflows/; an overlay's
+                        src/workflows/durable/workflows/; an overlay adds or
+                        replaces one with workflows/<name>.ts, and its
                         workflows/*.yaml fails the boot). Crons are crons/.
 workflows/prompts/      Prompt templates the durable ports name
                         (`prompts/architect.md` etc.). Rendered with
@@ -709,8 +721,10 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   fan-out calls `dispatchWorkflow` directly and used to bypass every enrichment;
   and a `{ decision, reason, inputs }` verdict per gate, rendered in the log, the
   escalation comment and the admin panel from one source. The loser of the lock
-  is **dropped with a reason, not queued** — sound only because each dropped
-  case has a cron re-pickup. A skip that is **terminal** for the problem
+  **waits** when it is different work (admission admits one PR-scoped run per
+  PR at a time; `queuedBehind`, #435 Phase 6 slice 2f) and is **dropped with a
+  reason** when it duplicates the work in flight or is the merge — each
+  remaining drop has a cron re-pickup. A skip that is **terminal** for the problem
   (attempts or cost exhausted, or a diagnosis outside `fix.retryableClasses`)
   is not dropped silently: `pr-escalation.ts` records a run row, labels the PR
   `requires-human` and posts one comment. The row is the load-bearing part —
@@ -735,7 +749,7 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   instead of a `.then()` on an in-memory promise. Contract:
   `spec/05-router.md` → "The PR-scoped dispatch gate".
 - **Configuration & deployment overlay** (`src/config/config.ts`, `config/default.yaml`,
-  issue #61) — non-secret config (managed repos, routes, models, variants,
+  issue #61) — non-secret config (managed repos, models, variants,
   approvals, disables, cron participation) is loaded at startup from the packaged
   `config/default.yaml`, then an optional `$LASTLIGHT_OVERLAY_DIR/config.yaml`
   is layered on, then legacy env vars override. **A fourth layer, the target
@@ -745,12 +759,62 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   `LASTLIGHT_OVERLAY_DIR` root also overlays assets — `workflows/prompts/`,
   `workflows/scripts/`, `skills/`, `agent-context/`, `crons/` — resolved
   layer-aware by `src/workflows/loader.ts` (overlay wins by logical name;
-  built-ins are the fallback). An overlay `workflows/*.yaml` fails the boot:
-  workflows are TypeScript compiled into core (overlay TS workflows are #435
-  Phase 6). Boot also fails (`validateWorkflowCatalog`) when a prompt or
-  skill an enabled built-in workflow uses (its `BUILT_IN_WORKFLOW_ASSETS`
-  entry) resolves on no layer or is named in `disabled.prompts` /
-  `disabled.skills`, naming the workflow and the asset. The public `config/default.yaml` ships an **empty** `managedRepos`
+  built-ins are the fallback). **Overlay workflows are TypeScript** (#435
+  Phase 6, `src/workflows/overlay/`): each `workflows/<name>.ts` at the top of
+  the overlay's `workflows/` is imported at boot and must export `definition`
+  (from `defineWorkflow`, named `<name>`), optionally `configLayer`; a built-in's
+  name replaces that built-in whole, a new name adds a workflow, and either
+  joins the catalog like a built-in (routing via `on:`, classification, policy,
+  crons, admin). Node strips the types natively; a `module.registerHooks` hook
+  (`overlay/hooks.ts`) resolves an overlay file's bare imports from core's own
+  location (anything Last Light has installed, no `node_modules` in the
+  overlay), maps `./x.js` to `./x.ts` and loads every overlay `.ts` as ESM —
+  the same in the image (`node dist`), dev (`tsx`) and vitest (vite does it
+  itself). A replacement needs its own `version` (`<builtin>-fork.1`); boot
+  records each overlay workflow's source hash + version in `harness_settings`
+  (`overlay-workflow-sources`) and refuses (exit 78) one edited without a
+  version bump, naming the file. An agent step naming a prompt or skill its
+  workflow's `assets` do not declare fails the run (`UndeclaredAssetError`).
+  `workflows.<name>:` in `config.yaml` sets that workflow's options (validated
+  at boot against its `options` schema, a typo naming the key; operator-only),
+  laid over its `configLayer` and frozen at dispatch. Only the operator overlay
+  is scanned, never a repo's `.lastlight/`. An overlay `workflows/*.yaml` fails
+  the boot, pointing at `workflows/<name>.ts` and `lastlight fork`.
+  **Tooling:** `lastlight fork <workflow>` copies core's source
+  snapshot `workflow-sources/<name>@<version>.ts` (committed byte copies of the
+  ports, `pnpm --filter lastlight-core sources`, pinned by
+  `workflow-sources.test.ts`, older versions kept forever; the CLI ships a copy,
+  `packages/cli/core-assets/`, so no checkout is needed) into the overlay with
+  only the version rewritten (`<v>-fork.1`) and `forkedFrom` added;
+  `--upstream-diff` diffs the snapshot at `forkedFrom.version` against the
+  current one. `lastlight-workflows check <overlayDir>` (this package's bin,
+  `src/workflows/overlay/check.ts`, on PATH in the image) typechecks the
+  overlay's `workflows/**/*.ts` with core's own `typescript` against core's
+  `node_modules` (so `typescript` and `@types/node` are runtime dependencies,
+  ~33 MB of image) and runs the loader's DB-free checks, printing
+  `file:line:col`, then (every overlay) every DB-free boot refusal through
+  `runBootChecks` (`overlay/boot-checks.ts`, shared with `startServer`) and,
+  given the running server's records (`lastlight-workflows hashes`), the
+  version-bump rule. `lastlight server update` runs it on the overlay's new
+  commit, staged in a temp tree, in the new image before `instance/` moves or
+  anything restarts, then `lastlight workflow graph` writes
+  `<overlay>/workflow-graphs/<name>@<version>.json` stamped with the source
+  hash; the dashboard serves an overlay graph only while that hash matches
+  (`graph-catalog.ts` `lookupGraph`), else shows the step list. The overlay
+  scaffold's `.github/workflows/validate.yml` runs the same check on PRs.
+  Several matching workflows on one PR run one at a time (the PR lock queues
+  the second). The operator's how-to is the site's `/docs/workflows/authoring`
+  page (`apps/www/src/pages/docs/workflows/authoring.astro`); the end-to-end
+  proof is `tests/e2e/overlay-workflows.e2e.test.ts` (an added workflow beside
+  pr-review, a `lastlight fork`ed pr-review with an extra step, a fork with new
+  triggers). An overlay `config.yaml` with a top-level `routes:` fails the boot
+  too (exit 78; #435 Phase 6): which workflow reacts to which event or request
+  is each workflow's own `on:`, and redirecting one means forking it
+  (`lastlight fork <workflow>`) and editing its `on:`. Boot also fails
+  (`validateWorkflowCatalog`) when a prompt or
+  skill an enabled workflow declares (its definition's `assets`) resolves
+  on no layer or is named in `disabled.prompts` / `disabled.skills`, naming
+  the workflow and the asset. The public `config/default.yaml` ships an **empty** `managedRepos`
   list and no private values; `src/managed-repos.ts` reads the effective list
   via `getManagedRepos()` (runtime config, not a baked constant). **Effective
   managed-repo list:** the approved list wins and restricts to exactly those
@@ -1015,6 +1079,16 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   gateway override is allowlisted automatically).
   Entries with a leading dot (e.g. `.github.com`) match the apex AND
   every subdomain.
+  - **Operator hosts** — `sandbox.egress.allowHosts` in the overlay
+    `config.yaml` adds hosts (a registry mirror, an internal artifact host).
+    `loadConfig()` validates them (`parseOperatorAllowHosts`: no `*`, IP
+    literals, URLs/ports, single-label names, `localhost` or metadata names —
+    a bad entry fails the boot, exit 78) and installs them once
+    (`setOperatorAllowHosts`); `defaultAllowlist()` appends them last,
+    de-duplicated, so every backend gets them, and `dockerSandboxAllowlist()`
+    never filters one out. Operator-only: the repo `.lastlight/` layer has no
+    `sandbox` key. On docker, apply an edit with `lastlight server update` (it
+    recreates the egress sidecars, which read their config only at start).
   - **gondolin**: `agent-executor.ts` passes `allowedHttpHosts` to
     agentic-pi's `run()`. The VM's HTTP interceptor 502s anything off-list.
   - **docker** (SNI-peeking firewall, inspired by Vercel Sandbox):
@@ -1041,7 +1115,10 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   - **SSRF floor**: `coredns-open` hard-NXDOMAINs the cloud-metadata
     literals (`169.254.169.254`, `metadata.google.internal`) even in
     unrestricted mode. Strict mode blocks all private destinations
-    inherently — anything not in the allowlist resolves to NXDOMAIN.
+    inherently — anything not in the allowlist resolves to NXDOMAIN —
+    except a host the operator listed in `sandbox.egress.allowHosts`,
+    which is tunnelled to whatever it resolves to (that is the point of
+    listing an internal mirror).
   - **Caveat (no TLS termination)**: we peek SNI without decrypting,
     so a hostname like `evil.example.com` whose A record points at
     `10.0.0.5` would not be caught by the strict filter — but it would
@@ -1105,12 +1182,19 @@ data/
                             src/sandbox/egress-firewall-config.ts.
                             Bind-mounted read-only into the coredns + nginx
                             + otel-collector containers.
-  secrets/app.pem           Mode-600 copy of the GitHub App PEM. Copied
-                            here by deploy/entrypoint.sh so sandbox
-                            containers can read it via the shared volume
-                            (sandbox-entrypoint materializes an
-                            agent-readable copy only when ALLOW_APP_PEM=1).
 ```
+
+**A docker sandbox never mounts this directory** — only its own
+`sandboxes/<taskId>/` workspace (as a volume subpath) and the shared package
+cache. The sandbox `agent` user shares the harness's UID 10001, so file modes
+could not keep `lastlight.db`, `auth.json`, `proxy/` or other runs' transcripts
+and workspaces out; leaving them unmounted is the only boundary. Nothing secret
+lives here by design: the App PEM is copied to `/app/app.pem` in the container
+layer, and the entrypoint deletes the `secrets/app.pem` copy older images made
+for the long-gone `ALLOW_APP_PEM` sandbox path. A `.env` that still points
+`GITHUB_APP_PRIVATE_KEY_PATH` at that copy is repointed at the matching key in
+`/app` on boot (the choice recorded in `.app-key-name`), so no host has to edit
+its `.env` first.
 
 ## Commands
 
@@ -1619,7 +1703,7 @@ sudo -u lastlight -i lastlight server update
 
 `lastlight server update` (`packages/cli/src/cli-server.ts`) is the single source of truth. It:
 
-1. `git pull` the `instance/` overlay **first** as the `lastlight` user (its
+1. Fetch the `instance/` overlay **first** as the `lastlight` user and stage its new commit for step 4's check (its
    read-only deploy key, `git@github-instance:cliftonc/lastlight-instance.git`;
    clones it if missing) and symlinks `instance/docker-compose.override.yml`
    into the project root — so a freshly-bumped core-version pin is visible
@@ -1667,8 +1751,24 @@ sudo -u lastlight -i lastlight server update
    lockfile-pinned — no npm round-trip), COPY'd in above the base's toolchain;
    the COPY layer is content-addressed on the bundle, so an unchanged agentic-pi
    doesn't rebuild the tail and sandbox-qa's ~300 MB Chromium stays cached.
-4. `docker compose up -d --remove-orphans` (recreates only what changed).
-5. Force-**recreates** the egress sidecars (`coredns-strict`, `coredns-open`,
+4. **Checks the overlay** (every overlay, workflows or not) before anything
+   live changes. Step 1 does not pull into `instance/` (it is bind-mounted
+   into the running agent): it `git fetch`es and extracts the upstream commit
+   into a temp tree, whose `deploy.version` drives steps 2-3. The check runs
+   on that tree in the image being deployed (`docker run --rm --entrypoint
+   lastlight-workflows -v <candidate>:/overlay:ro <image> check /overlay`; the
+   pulled image before it is re-tagged, or `--local`'s `lastlight-agent:candidate`):
+   the workflows' typecheck + loader checks and every DB-free boot refusal
+   (`runBootChecks`, `src/workflows/overlay/boot-checks.ts`, the function boot
+   itself runs), plus the version-bump rule against the running server's
+   records (`lastlight-workflows hashes`, via `docker compose exec`). Only
+   after it passes does `instance/` fast-forward to the checked commit, the
+   graphs land in the gitignored `instance/workflow-graphs/` and the image take
+   its local name; a failure changes nothing, so the running version (and any
+   later restart of it) keeps its overlay and image (`--skip-workflow-check`
+   to deploy anyway).
+5. `docker compose up -d --remove-orphans` (recreates only what changed).
+6. Force-**recreates** the egress sidecars (`coredns-strict`, `coredns-open`,
    `nginx-egress-strict`, `nginx-egress-open`, `otel-collector`) so they
    re-read any regenerated nginx/coredns/collector configs, then checks each is
    on its static `sandbox-egress` IP and fails the command if one isn't.
@@ -1677,8 +1777,8 @@ sudo -u lastlight -i lastlight server update
    their `ipv4_address`. A restart keeps the dynamic address, sandboxes' `--dns
    172.30.0.10` then hangs, and every sandboxed model call times out while
    `/health` stays green (both prod hosts, two days).
-6. Health-checks `http://127.0.0.1:8644/health`, with live progress throughout.
-7. **Prunes superseded images.** Each pulled version leaves the previous
+7. Health-checks `http://127.0.0.1:8644/health`, with live progress throughout.
+8. **Prunes superseded images.** Each pulled version leaves the previous
    `ghcr.io/nearform/lastlight-*:vX.Y.Z` tags on disk (four repos × ~3 GB), so
    without cleanup a host fills up (an early nearform outage: sandboxes failed
    to start at 95% disk). After a successful `up`, `server update` removes the

@@ -20,13 +20,6 @@ export interface DisabledConfig {
   agentContext: string[];
 }
 
-export interface RouteConfig {
-  github: Record<string, string>;
-  slack: Record<string, string>;
-  /** Jira ticket routes (issue #501) — `ticket_labeled` plus the comment intents. */
-  jira: Record<string, string>;
-}
-
 // ---------------------------------------------------------------------------
 // fix: — the PR_FIX_SHAPED retry policy (issue #251)
 // ---------------------------------------------------------------------------

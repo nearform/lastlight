@@ -20,7 +20,7 @@ only thing that exists, every other layer is just a function it calls.
 | Direction | Boundary | What flows |
 |---|---|---|
 | In | Environment | All [Configuration](/spec/02-configuration) — env vars, secrets paths, model/variant overrides |
-| In | Disk | `STATE_DIR/lastlight.db` (or, on the Postgres runtime, the server named by `DATABASE_URL`), `STATE_DIR/secrets/app.pem`, prior workflow_runs rows |
+| In | Disk | `STATE_DIR/lastlight.db` (or, on the Postgres runtime, the server named by `DATABASE_URL`), the GitHub App PEM at `GITHUB_APP_PRIVATE_KEY_PATH`, prior workflow_runs rows |
 | In | Network | GitHub webhooks (HTTPS), Slack events (HTTP webhook by default; Socket Mode WebSocket as a dev fallback), admin dashboard HTTP, CLI POSTs |
 | In | OS | `SIGINT`, `SIGTERM` |
 | Out | Disk | Updated state rows, JSONL event logs, regenerated egress firewall configs |
@@ -93,9 +93,9 @@ differ.
     Webhooks start accepting requests (including `/webhooks/slack` in Slack
     webhook mode); in Slack socket mode the connector opens its Socket Mode
     connection instead. (`1138–1141`.)
-17. **Boot recovery** — `durable.retireYamlRuns()` fails any run the YAML
-    engine left in flight (a one-time cut-over step, with a "start it again"
-    notice); `refreshQueuedRuns()` re-stamps the enqueue clock of every
+17. **Boot recovery** — `durable.closeEngineLessRuns()` fails any row no
+    engine owns that a crash left in flight (a PR escalation record, or a run
+    from before the durable engine); `refreshQueuedRuns()` re-stamps the enqueue clock of every
     `queued` row so the admission TTL does not drop it on the first tick;
     `durable.start()` runs the retired-version sweep and starts the
     OpenWorkflow worker; then the admission sweeper starts. A `running`
@@ -213,7 +213,7 @@ Supporting files referenced by name during boot:
 | PR snapshot + pure decisions over it | `src/engine/pr-state.ts`, `src/engine/pr-decisions.ts` |
 | `dispatchWorkflow` → `DurableBridge.enqueue` | `src/server.ts`, `src/workflows/durable/bridge.ts` |
 | Durable runtime + worker (`bootDurable`) | `src/workflows/durable/boot.ts` |
-| Boot recovery | `src/workflows/durable/retire-yaml-runs.ts`, `src/workflows/boot-recovery.ts` |
+| Boot recovery | `src/workflows/durable/engine-less-runs.ts`, `src/workflows/boot-recovery.ts` |
 
 ## Rebuild notes
 

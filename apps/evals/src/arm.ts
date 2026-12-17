@@ -35,6 +35,7 @@ import { basename } from "node:path";
 import {
   loadMergedConfig,
   loadOverlayReview,
+  loadOverlayWorkflowOptions,
   resolvePhaseModel,
   type ModelConfig,
   type VariantConfig,
@@ -86,6 +87,16 @@ export interface Arm {
    * one place that already owns that coupling.
    */
   readonly review?: Record<string, unknown>;
+  /**
+   * The overlay (evals workspace) this arm runs: where `run-instance.ts` loads
+   * `workflows/*.ts` from (#435 Phase 6, slice 5), through core's own overlay
+   * loader, so a fork replaces the built-in and an added workflow runs exactly
+   * as on a server booted with that overlay. Undefined ⇒ built-ins only.
+   */
+  readonly overlayDir?: string;
+  /** The overlay `config.yaml`'s `workflows.<name>:` option blocks (see
+   * {@link loadOverlayWorkflowOptions}); core validates and applies them. */
+  readonly workflowOptions?: Record<string, Record<string, unknown>>;
   /** Repoint the process-global asset root to this arm's overlay before its
    * cases run. Guarded (ADR 0001): throws if a second, different overlay is
    * activated while one is still in use. No-op for `models` arms. */
@@ -121,6 +132,8 @@ export function modelsArm(id: string, family: string, overlayDir?: string): Arm 
     label: id,
     family,
     review: loadOverlayReview(overlayDir),
+    ...(overlayDir ? { overlayDir } : {}),
+    workflowOptions: loadOverlayWorkflowOptions(overlayDir),
     activate() {
       /* no overlay to switch — built-in assets only */
     },
@@ -156,6 +169,8 @@ export function configArm(builtInRoot: string, overlayDir: string | undefined, d
   return {
     label,
     review: loadOverlayReview(overlayDir),
+    ...(overlayDir ? { overlayDir } : {}),
+    workflowOptions: loadOverlayWorkflowOptions(overlayDir),
     // config arms keep their own serial family (one overlay at a time — the
     // asset root is a process global; see ADR 0001).
     family: label,

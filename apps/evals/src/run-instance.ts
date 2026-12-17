@@ -7,8 +7,8 @@
  *      commit + a local bare `origin` so `git push` works offline.
  *   3. Resolve the target repo's committed `.lastlight/` config layer (if the
  *      case declares one) through core's own dispatch-time resolver.
- *   4. Run the REAL built-in durable workflow (build / issue-triage / …)
- *      through `runDurableWorkflow` with `sandbox` (default `"none"`;
+ *   4. Run the REAL durable workflow (build / issue-triage / …, or the arm
+ *      workspace's own `workflows/<name>.ts`) through `runDurableWorkflow` with `sandbox` (default `"none"`;
  *      `"gondolin"` isolates the agent's tools in a QEMU micro-VM — see
  *      `opts.sandbox`), `githubApiBaseUrl → fake GitHub`, and gates off. No
  *      real GitHub creds.
@@ -25,7 +25,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import {
-  getDurableWorkflow,
+  resolveEvalWorkflow,
   resolveReviewGitHubClient,
   runDurableWorkflow,
   type ExecutorConfig,
@@ -373,13 +373,20 @@ export async function runInstance(inst: SweBenchInstance, opts: RunInstanceOptio
     // the diff run. Falls back to the workspace root if nothing was seeded.
     const repoDir = seed?.workDir ?? join(stateDir, "sandboxes", taskId);
 
-    // Every round of a case runs the same built-in workflow definition. A
-    // name with no built-in durable workflow (an overlay-only workflow YAML)
-    // has nothing to run: a harness error, not a measured failure.
-    const def = getDurableWorkflow(workflowName);
-    if (!def) {
-      throw new Error(`no built-in durable workflow named "${workflowName}" (overlay workflow YAML no longer runs)`);
+    // Every round of a case runs the same workflow definition: the arm's
+    // workspace's `workflows/<name>.ts` when it has one (a fork replacing the
+    // built-in, or an added workflow, loaded by core's own overlay loader),
+    // else the built-in. A name neither knows has nothing to run: a harness
+    // error, not a measured failure. The stamp is recorded before the run, so
+    // an errored case still says which code it ran.
+    const resolved = await resolveEvalWorkflow(workflowName, opts.arm.overlayDir);
+    if (!resolved) {
+      throw new Error(
+        `no workflow named "${workflowName}": not a built-in` +
+          (opts.arm.overlayDir ? ` and no ${join(opts.arm.overlayDir, "workflows", `${workflowName}.ts`)}` : ""),
+      );
     }
+    result.workflowStamp = resolved.stamp;
     // A round's run scratch, by workflow id (a chained case reads it between
     // rounds).
     const durableScratch = new Map<string, Record<string, unknown>>();
@@ -515,7 +522,7 @@ export async function runInstance(inst: SweBenchInstance, opts: RunInstanceOptio
       // on a different template context and must NOT be compared across that
       // boundary — not in `diff-runs.ts`, not against `2026-08-20_074355`, not
       // against the leaderboard entry that run backed. Re-baseline instead.
-      const wantsPrContext = def.policy.prScoped === true || !!inst.pr_state;
+      const wantsPrContext = resolved.definition.policy.prScoped === true || !!inst.pr_state;
       if (wantsPrContext) {
         Object.assign(
           ctx,
@@ -662,7 +669,7 @@ export async function runInstance(inst: SweBenchInstance, opts: RunInstanceOptio
         }
       };
 
-      // 4. Run the built-in durable workflow over the context, executor config,
+      // 4. Run the resolved durable workflow over the context, executor config,
       // repo layer and arm model maps. The config view is what dispatch hands a
       // definition's `configLayer`: a `models` arm's empty map leaves every
       // step on `config.model` (one model everywhere). Gates are always off. A
@@ -674,11 +681,13 @@ export async function runInstance(inst: SweBenchInstance, opts: RunInstanceOptio
         const policy = wantsPrContext ? prPolicy(round.seed, opts.arm.review as ReviewOverride | undefined) : undefined;
         const run = await runDurableWorkflow({
           workflow: workflowName,
+          ...(opts.arm.overlayDir ? { overlayDir: opts.arm.overlayDir } : {}),
           vars: ctx,
           config: {
             models: (prepared.models ?? {}) as never,
             variants: (prepared.variants ?? {}) as never,
             ...(policy ? { fix: policy.fix, review: policy.review } : {}),
+            ...(opts.arm.workflowOptions ? { workflows: opts.arm.workflowOptions } : {}),
           },
           executorConfig: config,
           ...(repoRun.repoConfig ? { repoConfig: repoRun.repoConfig } : {}),

@@ -15,6 +15,7 @@ import type { z } from "zod";
 import type { GitAccessProfile } from "../core/types.js";
 import type { WorkflowContext } from "./context.js";
 import type { Json } from "./step.js";
+import { validateTriggerMatchers, type TriggerMatcher } from "./triggers.js";
 
 export interface WorkflowPolicy {
   gitAccess: GitAccessProfile;
@@ -41,6 +42,14 @@ export interface WorkflowOutcome {
    * the run's phase ledger as the row finishes (e.g. `complete`).
    */
   terminalPhase?: string;
+}
+
+/** What a workflow declares it uses (`WorkflowSpec.assets`). */
+export interface WorkflowAssets {
+  /** Prompt templates, relative to `workflows/` (e.g. `prompts/review.md`). */
+  prompts: readonly string[];
+  /** Skill names (`skills/<name>/SKILL.md`). */
+  skills: readonly string[];
 }
 
 /** Any zod schema whose output is a plain object. */
@@ -72,6 +81,26 @@ export interface WorkflowSpec<S extends OptionsSchema> {
    * `NotifyMeta.step` names; `label` is what people see.
    */
   checklist?: { steps: { key: string; label: string }[] };
+  /**
+   * The prompts and skills the workflow uses (#435 Phase 6, decision 9). Boot
+   * checks each resolves on the asset layers and is not disabled; `lastlight
+   * fork` reads it to list what a fork travels with. Absent: nothing is
+   * checked (a workflow that names no assets, or a test fixture).
+   */
+  assets?: WorkflowAssets;
+  /**
+   * Set by `lastlight fork` on an overlay copy of a built-in: the built-in's
+   * name and the version the copy was taken from (decision 3), so an upstream
+   * diff knows its base.
+   */
+  forkedFrom?: { workflow: string; version: string };
+  /**
+   * What the workflow reacts to (#435 Phase 6, slice 2): events, typed
+   * `@bot <verb>` commands and classified requests, each optionally narrowed
+   * by a guard. Absent: the workflow is only ever dispatched directly (crons,
+   * `/api/run`, another workflow).
+   */
+  on?: readonly TriggerMatcher[];
   run(ctx: WorkflowContext<z.output<S>>): Promise<WorkflowOutcome>;
 }
 
@@ -104,6 +133,12 @@ export function defineWorkflow<S extends OptionsSchema>(spec: WorkflowSpec<S>): 
   const keys = spec.checklist?.steps.map((st) => st.key) ?? [];
   const dup = keys.find((k, i) => keys.indexOf(k) !== i);
   if (dup !== undefined) throw new Error(`workflow "${spec.name}": checklist step "${dup}" is declared twice`);
+  for (const kind of ["prompts", "skills"] as const) {
+    const list = spec.assets?.[kind] ?? [];
+    const twice = list.find((a, i) => list.indexOf(a) !== i);
+    if (twice !== undefined) throw new Error(`workflow "${spec.name}": ${kind} asset "${twice}" is declared twice`);
+  }
+  if (spec.on !== undefined) validateTriggerMatchers(spec.name, spec.on);
   return Object.freeze({ ...spec });
 }
 

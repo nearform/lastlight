@@ -3,3 +3,6 @@
 # here; the package `files` allowlist still ships them in the npm tarball.
 /plugins/
 /.claude-plugin/
+# Built-ins staged by scripts/copy-core-assets.mjs from apps/server/ (what
+# `lastlight fork` copies from). Shipped via `files`, never committed.
+/core-assets/

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { PREDATES_DURABLE_ERROR } from "#src/workflows/durable/retire-yaml-runs.js";
+import { NO_ENGINE_ERROR } from "#src/workflows/durable/engine-less-runs.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1131,13 +1131,13 @@ describe("POST /workflow-runs/:id/retry", () => {
     expect(retryWorkflow.mock.calls[0][1]).toBe("admin");
   });
 
-  it("refuses a run the retired YAML engine started (409), without calling the callback", async () => {
+  it("refuses a row no engine owns (409), without calling the callback", async () => {
     const db = makeRetryDb({ id: "r1", status: "failed", engine: null });
     const retryWorkflow = vi.fn(async () => "r2");
     const app = createAdminRoutes(db, mockSessions, mockSessions, makeConfig({ adminPassword: "", retryWorkflow }));
     const res = await request(app, "/workflow-runs/r1/retry", { method: "POST" });
     expect(res.status).toBe(409);
-    expect(((await res.json()) as { error: string }).error).toBe(PREDATES_DURABLE_ERROR);
+    expect(((await res.json()) as { error: string }).error).toBe(NO_ENGINE_ERROR);
     expect(retryWorkflow).not.toHaveBeenCalled();
   });
 
@@ -1259,7 +1259,6 @@ describe("POST /approvals/:id/respond", () => {
   function makeApprovalDb(over: { approval?: any; run?: any; respondChanges?: number } = {}) {
     const calls = {
       respond: [] as any[],
-      resolveGateAndResume: [] as any[],
       resolveGateAndFail: [] as any[],
     };
     const approval = "approval" in over ? over.approval : { id: "appr-1", status: "pending", workflowRunId: "run-1" };
@@ -1276,7 +1275,6 @@ describe("POST /approvals/:id/respond", () => {
       runs: {
         ...((mockDb as unknown as { runs: Record<string, unknown> }).runs),
         getRun: vi.fn(() => run),
-        resolveGateAndResume: vi.fn((...args: any[]) => { calls.resolveGateAndResume.push(args); return run; }),
         resolveGateAndFail: vi.fn((...args: any[]) => { calls.resolveGateAndFail.push(args); return run; }),
       },
     } as unknown as StateDb;
@@ -1304,15 +1302,14 @@ describe("POST /approvals/:id/respond", () => {
     expect(res.status).toBe(400);
   });
 
-  it("refuses (409) a gate on a run that predates the durable engine, recording nothing", async () => {
-    const { db, calls } = makeApprovalDb({ run: { id: "run-1", workflowName: "build", triggerId: "o/r#3", issueNumber: 3 } });
-    for (const decision of ["approved", "rejected"] as const) {
-      const res = await respond(db, "appr-1", { decision });
-      expect(res.status).toBe(409);
-      expect(((await res.json()) as { error: string }).error).toBe(PREDATES_DURABLE_ERROR);
-    }
-    expect(calls.respond).toEqual([]);
-    expect(calls.resolveGateAndFail).toEqual([]);
+  it("a gate on a row no engine owns takes the no-runtime branch: approve records, reject fails", async () => {
+    const engineLess = { id: "run-1", workflowName: "build", triggerId: "o/r#3", issueNumber: 3 };
+    const approve = makeApprovalDb({ run: engineLess });
+    expect((await respond(approve.db, "appr-1", { decision: "approved" })).status).toBe(200);
+    expect(approve.calls.respond).toEqual([["appr-1", "approved", "admin", undefined]]);
+    const reject = makeApprovalDb({ run: engineLess });
+    expect((await respond(reject.db, "appr-1", { decision: "rejected" })).status).toBe(200);
+    expect(reject.calls.resolveGateAndFail).toEqual([["appr-1", "admin", undefined]]);
   });
 
   it("a durable run's decision goes to its engine; the outcome reflects where the run is (#555 review)", async () => {
@@ -1366,7 +1363,6 @@ describe("POST /approvals/:id/respond", () => {
     const res = await respond(db, "appr-1", { decision: "approved" }); // no durable runtime
     expect(res.status).toBe(200);
     expect(calls.respond).toEqual([["appr-1", "approved", "admin", undefined]]);
-    expect(calls.resolveGateAndResume).toEqual([]);
   });
 
   it("409s and does NOT resume when the approval CAS loses a race", async () => {
@@ -1375,7 +1371,6 @@ describe("POST /approvals/:id/respond", () => {
     const { db, calls } = makeApprovalDb({ respondChanges: 0 });
     const res = await respond(db, "appr-1", { decision: "approved" });
     expect(res.status).toBe(409);
-    expect(calls.resolveGateAndResume).toEqual([]);
   });
 
   it("rejects by failing the run atomically", async () => {

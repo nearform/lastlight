@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import EvalsLayout from '../../layouts/EvalsLayout.astro';
 ---
 <EvalsLayout
@@ -99,16 +100,16 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 		held. Both read only the ids you pass, so the held-out split stays blind.
 	</p>
 
-	<pre><code># Diagnose: rank the train-split failures by impact.
-npx tsx scripts/mine-failures.ts &lt;train-scorecard&gt;.json --train &lt;train-ids&gt; --keywords
+	<CodeBlock lang="bash" code={`# Diagnose: rank the train-split failures by impact.
+npx tsx scripts/mine-failures.ts <train-scorecard>.json --train <train-ids> --keywords
 
 # Decide: the keep-or-revert verdict for the winning candidate.
-npx tsx scripts/diff-runs.ts &lt;baseline&gt;.json &lt;candidate&gt;.json \
-    --train &lt;train-ids&gt; --heldout &lt;heldout-ids&gt;
+npx tsx scripts/diff-runs.ts <baseline>.json <candidate>.json \\
+    --train <train-ids> --heldout <heldout-ids>
 
 # → per-case deltas, arm summary, and:
 # VERDICT: KEEP — train ↑ and held-out held  (or)  REVERT — OVERFIT: train ↑ but held-out regressed
-# --symmetric swaps in the non-regressive gate: neither split may regress, one must improve.</code></pre>
+# --symmetric swaps in the non-regressive gate: neither split may regress, one must improve.`} />
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">

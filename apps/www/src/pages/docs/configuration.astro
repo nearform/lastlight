@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 <DocsLayout
@@ -16,13 +17,13 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		<code>apps/server/src/config/config.ts</code> in the repo; this page mirrors it.
 	</p>
 
-	<pre><code>config/default.yaml  →  instance/config.yaml  →  env  →  &lt;repo&gt;/.lastlight/lastlight.yml
-     (packaged)            (your overlay)        (env)          (per-repo, bounded)</code></pre>
+	<CodeBlock lang="text" code={`config/default.yaml  →  instance/config.yaml  →  env  →  <repo>/.lastlight/lastlight.yml
+     (packaged)            (your overlay)        (env)          (per-repo, bounded)`} />
 
 	<h2>Config files &amp; overlay</h2>
 
 	<p>
-		Non-secret config — managed repos, routes, models, variants, approvals, and
+		Non-secret config — managed repos, models, variants, approvals, and
 		<code>disabled.*</code> — lives in YAML. The public <code>config/default.yaml</code>
 		ships safe defaults (and an <strong>empty</strong> <code>managedRepos</code> list).
 		Your deployment overrides go in an overlay selected by
@@ -45,18 +46,43 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 				<td><code>LASTLIGHT_OVERLAY_DIR</code></td>
 				<td>No</td>
 				<td>—</td>
-				<td>Trusted overlay root. Layers <code>config.yaml</code> over the defaults and overlays assets under <code>workflows/prompts/</code>, <code>workflows/scripts/</code>, <code>skills/</code>, <code>agent-context/</code> and <code>crons/</code> (overlay wins by logical name). A workflow YAML file at the top of its <code>workflows/</code> stops the boot: workflows are TypeScript compiled into Last Light (see <a href="/docs/workflows/durable-engine">the durable engine</a>). Secrets are read from its <code>secrets/</code> subdir. Read at startup — <code>docker compose restart agent</code> to apply.</td>
+				<td>Trusted overlay root. Layers <code>config.yaml</code> over the defaults and overlays assets under <code>workflows/prompts/</code>, <code>workflows/scripts/</code>, <code>skills/</code>, <code>agent-context/</code> and <code>crons/</code> (overlay wins by logical name). Its <code>workflows/&lt;name&gt;.ts</code> files add or replace workflows (see <a href="/docs/workflows/authoring">Fork or add a workflow</a>). Secrets are read from its <code>secrets/</code> subdir. Read at startup — <code>docker compose restart agent</code> to apply.</td>
 			</tr>
 		</tbody>
 	</table>
 
 	<p>
-		Merge rules: maps (<code>models</code>, <code>variants</code>, <code>routes</code>,
+		Merge rules: maps (<code>models</code>, <code>variants</code>,
 		<code>approval</code>) deep-merge over the defaults; arrays (<code>managedRepos</code>,
-		<code>disabled.*</code>) replace; environment variables override both. Secrets
+		<code>disabled.*</code>) replace; environment variables override both. Which
+		workflow reacts to which event is not config: each workflow declares it in its own
+		<code>on:</code> triggers, and an overlay that still sets <code>routes:</code> fails
+		the boot (fork the workflow with <code>lastlight fork &lt;workflow&gt;</code> and
+		edit its <code>on:</code> instead; <a href="/docs/workflows/fork-a-workflow">Fork a workflow, step by step</a>
+		walks a fork end to end). Secrets
 		(GitHub App key, provider API keys, Slack tokens, admin secret) stay env-only and
 		never appear in the dashboard <strong>Config</strong> tab, which shows the
 		Default / Overlay / Merged non-secret config.
+	</p>
+
+	<h3 id="workflow-options">Per-workflow options — <code>workflows.&lt;name&gt;</code></h3>
+
+	<p>
+		A <code>workflows:</code> block sets a workflow's own options, by workflow
+		name. It works for built-ins, forks and workflows the overlay adds:
+	</p>
+
+	<CodeBlock lang="yaml" code={`workflows:
+  license-audit:
+    allowed: [MIT, Apache-2.0]`} />
+
+	<p>
+		Boot checks each block against that workflow's <code>options</code> schema. An
+		unknown workflow, an undeclared key or a rejected value stops the boot and
+		names the key. The values are laid over what the workflow reads from the rest
+		of the config, and frozen into each run at dispatch. A repository's
+		<code>.lastlight/</code> cannot set them. See
+		<a href="/docs/workflows/authoring#options">Fork or add a workflow</a>.
 	</p>
 
 	<h3>Managed repos and repo approval</h3>
@@ -271,7 +297,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		reach a model that isn't one of the ~18 registry entries.
 	</p>
 
-	<pre><code>{`providers:
+	<CodeBlock lang="yaml" code={`providers:
   # A gateway that speaks Anthropic's dialect: only the URL moves. The models,
   # the request shape and ANTHROPIC_API_KEY are all inherited.
   anthropic:
@@ -282,7 +308,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
   acme:
     baseUrl: https://llm.corp.example/v1
     api: openai-completions        # or anthropic-messages
-    envKey: ACME_API_KEY`}</code></pre>
+    envKey: ACME_API_KEY`} />
 
 	<p>
 		On a provider Last Light already knows you may also re-point <code>envKey</code> — that is how a
@@ -311,7 +337,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		own prefix instead.
 	</p>
 
-	<pre><code>{`providers:
+	<CodeBlock lang="yaml" code={`providers:
   anthropic:
     sandboxGateway: true       # a built-in provider: nothing else to set
   commandcode:
@@ -320,7 +346,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
     envKey: COMMANDCODE_API_KEY
     headers:
       x-cmd-zdr: "1"           # values are strings — quote numbers
-    sandboxGateway: true       # docker backend: the key stays out of the sandbox`}</code></pre>
+    sandboxGateway: true       # docker backend: the key stays out of the sandbox`} />
 
 	<p>
 		By default each agent turn in a container sandbox holds the key for its own model, because the
@@ -612,14 +638,14 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		<code>instance/config.yaml</code>.
 	</p>
 
-	<pre><code># instance/config.yaml
+	<CodeBlock lang="yaml" code={`# instance/config.yaml
 
 review:
-  postsCheck: false            # post the `last-light/review` Check Run
+  postsCheck: false            # post the \`last-light/review\` Check Run
   placeholderCheck: true       # also post the queued/neutral placeholder while a review waits
   sweepPendingGraceMinutes: 60 # the sweep reviews pending CI only after this long
   trigger: after-checks        # eager | after-checks | on-request
-  requestLabel: null           # the label that asks for a review in `on-request`
+  requestLabel: null           # the label that asks for a review in \`on-request\`
   skipDraft: true              # skip draft PRs
   generatedPaths:              # a push touching only these earns no re-review
     - "*.lock"
@@ -635,7 +661,7 @@ review:
     timeoutSeconds: 300
   analysis:
     enabled: false             # the review evidence pipeline — off, and inert
-    maxSpecObligations: 40     # SAFETY BOUND for the `spec` family — should never bind
+    maxSpecObligations: 40     # SAFETY BOUND for the \`spec\` family — should never bind
     maxObligations: 48         # TOTAL backstop over the five facts-derived
                                # families, which are capped PER FAMILY (contract
                                # 12, enforcement 12, state 8, security 8, tests
@@ -675,7 +701,7 @@ review:
     maxBodyComments: 5         # body-tier budget. N = top N by severity
                                # (default 5); 0 = no overflow at all;
                                # null = unlimited
-                               # (`thresholds` and `internalFloor` were removed
+                               # (\`thresholds\` and \`internalFloor\` were removed
                                #  in 2026-09 — the boundary no longer gates on a
                                #  finding's confidence; both keys are ignored.
                                #  So are surveyEngine, reviewEngine,
@@ -684,8 +710,8 @@ review:
                                #  with the agent survey and the adjudicator)
   risk:                        # risk tiers for the pipeline — a repo may set
     rules: []                  # its own in .lastlight/, matched FIRST. e.g.
-                               #   - &#123; glob: "src/billing/**", tier: critical &#125;
-                               #   - &#123; glob: "*.stories.tsx", tier: low &#125;
+                               #   - { glob: "src/billing/**", tier: critical }
+                               #   - { glob: "*.stories.tsx", tier: low }
                                # built-ins apply after: docs/tests/generated low,
                                # migrations/schema/auth/CI high, else medium
 
@@ -712,7 +738,7 @@ dependencies:
   autoMergeMaxImpact: medium   # none | low | medium | high — ceiling for a MAJOR bump
   requireSettledChecks: true   # no merge decision until the head SHA's checks settle
   minSettledChecks: 1          # …and there must be at least this many
-  auditComment: true           # post the evidence comment when auto-merging a major</code></pre>
+  auditComment: true           # post the evidence comment when auto-merging a major`} />
 
 	<div class="docs-callout">
 		<div class="docs-callout-body">
@@ -1048,6 +1074,43 @@ dependencies:
 		clamps and the three keys a repo can't touch at all.
 	</p>
 
+	<h2 id="sandbox-egress">Sandbox egress allowlist — <code>sandbox.egress.allowHosts</code></h2>
+
+	<p>
+		A sandbox reaches only the hosts on its egress allowlist: GitHub, the
+		model providers you have configured, and the public package registries.
+		If your repositories install from a registry mirror or an internal
+		artifact host, add it in your overlay's <code>config.yaml</code>:
+	</p>
+
+	<CodeBlock lang="yaml" code={`sandbox:
+  egress:
+    allowHosts:
+      - npm.internal.example.com
+      - .artifacts.example.com   # leading dot accepted; same meaning`} />
+
+	<p>
+		Each entry matches the host and every subdomain, the same as the built-in
+		entries. The hosts are added for every sandbox backend. Each entry is
+		checked at startup, and a bad one stops the server with an error that
+		names it. Rejected: wildcards (<code>*</code>), IP addresses, URLs, ports
+		or paths, names without a dot, <code>localhost</code>, and the
+		cloud-metadata names (<code>169.254.169.254</code>,
+		<code>metadata.google.internal</code>). The startup log lists the hosts
+		that were added.
+	</p>
+
+	<p>
+		Only the operator can set this. A repository's <code>.lastlight/</code>
+		cannot, even if <code>sandbox</code> is added to
+		<code>repoConfig.allowKeys</code>. Every host you add is somewhere the
+		agent can send data, so add hosts deliberately. On the
+		<code>docker</code> backend, apply a change with
+		<code>lastlight server update</code>: it recreates the egress firewall
+		containers, which read the list only when they start. For a single step
+		that needs the open web, use that step's unrestricted egress instead.
+	</p>
+
 	<h2>Build assets</h2>
 
 	<p>
@@ -1289,14 +1352,14 @@ dependencies:
 		GitHub delivers no webhook for reactions at all — so it ships off:
 	</p>
 
-	<pre><code>{`feedback:
+	<CodeBlock lang="yaml" code={`feedback:
   enabled: true              # Slack signals, live
   github: false              # opt into the GitHub reaction poller
   pollSchedule: "*/30 * * * *"
   windowDays: 14             # how long a bot comment stays pollable
   maxAnchorsPerTick: 500     # = 5 GraphQL requests per tick
   retentionDays: 90
-  otel: true                 # export each signal onto the run's trace`}</code></pre>
+  otel: true                 # export each signal onto the run's trace`} />
 
 	<p>
 		Env overrides: <code>LASTLIGHT_FEEDBACK_ENABLED</code>,
@@ -1318,12 +1381,12 @@ dependencies:
 		own account owns:
 	</p>
 
-	<pre><code>{`teamVisibility:
+	<CodeBlock lang="yaml" code={`teamVisibility:
   enabled: false             # operator switch — needs the App's \`Members: read\`
   ttlMinutes: 60             # how long a resolved answer is reused
   maxTeamsPerUser: 50        # more teams than this ⇒ show everything
   maxPagesPerTeam: 20        # 100 repos/page; a bigger grant ⇒ show everything
-  maxRequestsPerResolve: 60  # ceiling for one cache miss`}</code></pre>
+  maxRequestsPerResolve: 60  # ceiling for one cache miss`} />
 
 	<div class="docs-callout">
 		<div class="docs-callout-body">

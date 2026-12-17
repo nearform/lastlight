@@ -1,4 +1,5 @@
 ---
+import CodeBlock from '../../components/CodeBlock.astro';
 import EvalsLayout from '../../layouts/EvalsLayout.astro';
 ---
 <EvalsLayout
@@ -31,8 +32,8 @@ import EvalsLayout from '../../layouts/EvalsLayout.astro';
 		as its own checkout and let the runner auto-detect everything:
 	</p>
 
-	<pre><code>lastlight-evals init my-evals --clone your-org/lastlight-instance
-cd my-evals &amp;&amp; lastlight-evals run     # bare run — overlay + datasets auto-detected</code></pre>
+	<CodeBlock lang="bash" code={`lastlight-evals init my-evals --clone your-org/lastlight-instance
+cd my-evals && lastlight-evals run     # bare run — overlay + datasets auto-detected`} />
 
 	<p>This produces:</p>
 
@@ -59,8 +60,8 @@ cd my-evals &amp;&amp; lastlight-evals run     # bare run — overlay + datasets
 		placeholders and its own <code>config.yaml</code> alongside <code>evals/</code>:
 	</p>
 
-	<pre><code>lastlight-evals init my-evals          # or: lastlight-evals init  (→ ./lastlight-evals-workspace)
-cd my-evals &amp;&amp; lastlight-evals run --overlay .</code></pre>
+	<CodeBlock lang="bash" code={`lastlight-evals init my-evals          # or: lastlight-evals init  (→ ./lastlight-evals-workspace)
+cd my-evals && lastlight-evals run --overlay .`} />
 
 	<p>
 		In a TTY it offers <code>git init</code> plus a private <code>gh repo create</code>.
@@ -85,21 +86,23 @@ cd my-evals &amp;&amp; lastlight-evals run --overlay .</code></pre>
 		An overlay's <code>workflows/prompts/</code>, <code>workflows/scripts/</code>,
 		<code>skills/</code>, and <code>agent-context/</code> <strong>shadow the
 		core built-ins by logical name</strong> — the same deployment-overlay
-		mechanism production uses. The workflows themselves are TypeScript in the
-		<code>lastlight</code> package and every case runs them on the durable
-		engine, so an overlay changes what a workflow's agents are told, not its
-		steps. To customize a workflow, <em>fork</em> its prompts and skills into
-		your overlay with the
+		mechanism production uses. Its <code>workflows/&lt;name&gt;.ts</code> files
+		replace or add workflows too: the harness loads them with the server's own
+		loader, and every result is stamped with the workflow's version and source
+		hash. To customize a workflow, <em>fork</em> it (or only its prompts and
+		skills) into your overlay with the
 		<code>lastlight</code> CLI. This works from an evals workspace with no core
 		checkout, because the defaults it forks from ship inside the
 		<code>lastlight</code> package:
 	</p>
 
-	<pre><code>lastlight fork                       # list forkable workflows + agent-context (marks what's already forked)
-lastlight fork &lt;workflow&gt;            # copy every prompt &amp; skill a workflow uses (never the workflow)
+	<CodeBlock lang="bash" code={`lastlight fork                       # list forkable workflows + agent-context (marks what's already forked)
+lastlight fork <workflow>            # the workflow's TypeScript (bump its version per candidate)
+lastlight fork <workflow> --with-assets   # … plus every prompt & skill it declares
+lastlight fork all                   # every prompt, skill and persona file (no workflow code)
 lastlight fork agent-context         # copy soul.md / rules.md / security.md (the persona)
 lastlight fork agent-context soul.md # just one persona file
-#   --force to overwrite an existing copy; --home &lt;dir&gt; to target a specific working dir</code></pre>
+#   --force to overwrite an existing copy; --home <dir> to target a specific working dir`} />
 
 	<p>
 		Run it from the workspace root to target <code>./instance</code>, or from
@@ -112,7 +115,7 @@ lastlight fork agent-context soul.md # just one persona file
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
-			The whole loop is: <strong>fork a workflow → edit the prompt/skill →
+			The whole loop is: <strong>fork a workflow → edit its code, prompt or skill →
 			<code>lastlight-evals run</code> → read the scorecard delta</strong>. That's
 			how you tune a deployment's workflows against real, graded cases instead of
 			by feel.

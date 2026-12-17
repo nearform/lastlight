@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Sandbox container entrypoint — runs as root after volumes are mounted.
 # Used only when LASTLIGHT_SANDBOX=docker (the gondolin sandbox runs in
-# process and doesn't go through this script). Fixes permissions, writes
-# AGENTS.md, sets up git identity, then drops to the agent user via gosu.
+# process and doesn't go through this script). Fixes permissions, writes the
+# AGENTS.md fallback, then drops to the agent user via gosu.
 set -euo pipefail
 
 AGENT_HOME="/home/agent"
@@ -39,22 +39,9 @@ if [ -d /cache ]; then
   done
 fi
 
-# ── App PEM: keep shared copy unreadable by the agent by default ──
-if [ -f /data/secrets/app.pem ]; then
-  chmod 600 /data/secrets/app.pem 2>/dev/null || true
-fi
-
-# Optionally materialize an agent-readable PEM for high-trust runs only.
-# The harness forwards GITHUB_APP_PRIVATE_KEY_PATH into the sandbox env so
-# any tool inside that needs the App key can find it.
-if [ "${ALLOW_APP_PEM:-0}" = "1" ] && [ -f /data/secrets/app.pem ]; then
-  cp /data/secrets/app.pem "$AGENT_HOME/.config/app.pem"
-  chown agent:agent "$AGENT_HOME/.config/app.pem"
-  chmod 600 "$AGENT_HOME/.config/app.pem"
-  export GITHUB_APP_PRIVATE_KEY_PATH="$AGENT_HOME/.config/app.pem"
-else
-  export GITHUB_APP_PRIVATE_KEY_PATH=""
-fi
+# No secrets reach this container by file: the harness's data volume is not
+# mounted (only this task's workspace and the shared package cache are), and
+# the only GitHub credential is the minted, profile-scoped token in the env.
 
 # ── AGENTS.md — agentic-pi auto-loads this from cwd as the agent's
 # system context (same convention as CLAUDE.md). ──

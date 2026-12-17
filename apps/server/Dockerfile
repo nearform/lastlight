@@ -107,6 +107,14 @@ COPY packages/cli/ packages/cli/
 COPY packages/code-facts/ packages/code-facts/
 COPY packages/shared/ packages/shared/
 COPY packages/workflow-engine/ packages/workflow-engine/
+# The CLI's `prebuild` (scripts/copy-core-assets.mjs) stages the built-ins
+# `lastlight fork` copies from — data only, never core code — so they ship in
+# the bundle too (and the build fails loudly without them).
+COPY apps/server/workflow-assets.json apps/server/workflow-assets.json
+COPY apps/server/workflow-sources/ apps/server/workflow-sources/
+COPY apps/server/workflows/prompts/ apps/server/workflows/prompts/
+COPY apps/server/skills/ apps/server/skills/
+COPY apps/server/agent-context/ apps/server/agent-context/
 # Build in dependency order: code-facts + engine (leaves) → shared → cli.
 RUN pnpm --filter lastlight-code-facts build \
  && pnpm --filter lastlight-workflow-engine build \
@@ -179,6 +187,13 @@ RUN mkdir -p /opt/lastlight/bin \
  && ln -sf /opt/lastlight/bin/lastlight-facts /usr/local/bin/lastlight-facts
 
 COPY --from=build /app /app
+# `lastlight-workflows check /overlay` (#435 Phase 6): typechecks an overlay's
+# TypeScript workflows against THIS image's core + node_modules (core ships
+# `typescript` and `@types/node` as runtime deps for it, ~33 MB). On PATH so
+# `lastlight server update` and an overlay's validate.yml can run it with
+# `docker run --rm --entrypoint lastlight-workflows -v <overlay>:/overlay:ro <image> check /overlay`.
+RUN chmod +x /app/dist/workflows/overlay/check-cli.js \
+ && ln -sf /app/dist/workflows/overlay/check-cli.js /usr/local/bin/lastlight-workflows
 # pnpm deploy packs per the `files` field — restore what it omits (do NOT
 # widen `files`: the npm tarball file list is a fence).
 COPY --from=build /repo/apps/server/dashboard/dist /app/dashboard/dist
