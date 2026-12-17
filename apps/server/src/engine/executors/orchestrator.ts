@@ -674,6 +674,10 @@ export async function runAgentIn(
       acc.endedOnToolCall(),
       acc.outputCapStop(),
     );
+    // finalizeFromRunResult queues the transcript's result line without
+    // waiting for it; a turn isn't over until its transcript is on disk, or a
+    // reader (or a cleanup) right after the turn races the last write.
+    await shim.flush();
     recordExecutionMetrics("agent", {
       "sandbox.backend": ctx.backend,
       model,
