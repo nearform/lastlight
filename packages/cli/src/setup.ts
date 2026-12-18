@@ -171,7 +171,7 @@ export function buildEnvContent(config: SetupConfig): string {
     lines.push(
       "# ── GitHub App (required) ────────────────────────────────",
       `GITHUB_APP_ID=${config.GITHUB_APP_ID}`,
-      // PEM lives at instance/secrets/app.pem; the entrypoint symlinks it to /app/app.pem.
+      // PEM lives at instance/secrets/app.pem; the entrypoint copies it to /app/app.pem.
       `GITHUB_APP_PRIVATE_KEY_PATH=./app.pem`,
       // Optional. Installations are discovered from the App JWT and resolved
       // per repository owner, so an App installed on several accounts needs

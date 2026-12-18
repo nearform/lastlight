@@ -16,7 +16,7 @@ const log = logger("slack");
 /**
  * A resolved approval-button click, handed to the app for routing. `envelope`
  * carries a `reply()` that posts a confirmation into the button's thread, so
- * the same approval-resolution path used by `/approve` can run unchanged.
+ * the same approval-resolution path a typed `approve` uses can run unchanged.
  */
 /** Per-message overrides for {@link SlackConnector.sendMessage}. */
 export interface SendMessageOptions {
@@ -151,7 +151,7 @@ export class SlackConnector extends MessagingConnector {
   /**
    * Register the hook that routes an approval button click into the app's
    * dispatcher. Wired in `src/server.ts` (after the dispatch deps exist) to the
-   * same `approval-response` resolution path as the `/approve` slash command.
+   * same `approval-response` resolution path as a typed `approve` / `reject`.
    */
   onApprovalAction(handler: (action: SlackApprovalAction) => Promise<void>): void {
     this.approvalHandler = handler;
@@ -431,7 +431,7 @@ export class SlackConnector extends MessagingConnector {
   /**
    * Resolve an approval button click: rewrite the prompt message to a
    * button-free resolved state, then route the decision through the app's
-   * approval handler (the same path as the `/approve` slash command).
+   * approval handler (the same path as a typed `approve` / `reject`).
    */
   private async handleInteraction(payload: any): Promise<void> {
     if (!payload || payload.type !== "block_actions") return;
