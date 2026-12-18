@@ -79,6 +79,20 @@ describe("Sandbox orchestrator (FakeSandbox)", () => {
     expect(seen).toEqual(["sess-fake"]);
   });
 
+  it("has the turn's transcript, result line included, on disk when it returns", async () => {
+    const fake = new FakeSandbox({ events: successEvents() });
+
+    await executeAgent("do the thing", { sandbox: "none", stateDir, sessionsDir }, { sandboxFactory: fake.asFactory() });
+
+    // Read straight away: a write still in flight would leave the result line out
+    // (and a cleanup racing it fails with ENOTEMPTY).
+    const projects = join(sessionsDir, "projects");
+    const files = readdirSync(projects, { recursive: true }).map(String).filter((f) => f.endsWith(".jsonl"));
+    expect(files).toHaveLength(1);
+    const lines = readFileSync(join(projects, files[0]), "utf-8").trim().split("\n");
+    expect(JSON.parse(lines.at(-1)!).type).toBe("result");
+  });
+
   describe("command phases with server-mode build assets", () => {
     const ref = { owner: "acme", repo: "app", issueKey: "issue-7" };
     const doc = `.lastlight/${ref.issueKey}/x.json`;
