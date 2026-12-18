@@ -1166,6 +1166,52 @@ describe("KubernetesSandbox (creds + workspace + prompt)", () => {
     },
   );
 
+  it("runAgent: the pi secrets lead the prompt Secret as a stdin frame with --stdin-secrets, never the creds Secret, env or argv", async () => {
+    const run = async (piSecrets?: Record<string, string>) => {
+      const { apis, created, secretsCreated } = fakeApis();
+      const sbx = new KubernetesSandbox(
+        { taskId: "acme-web-pr12", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: "/tmp", timeoutSeconds: 120 } as any,
+        cfg(apis),
+      );
+      await sbx.provision(pre as any);
+      await sbx.runAgent(
+        "acme-web-pr12",
+        "REVIEW THIS PR",
+        {
+          model: "anthropic/claude-sonnet-4-6", timeoutSeconds: 60, gateTimeoutSeconds: 900,
+          sandboxEnv: {}, credentialEnv: { ANTHROPIC_API_KEY: "sk-model" },
+          agentCwd: "/home/agent/workspace/web",
+          ...(piSecrets ? { piSecrets } : {}),
+        } as any,
+        () => {},
+      );
+      await sbx.dispose();
+      const pod = created[0];
+      return {
+        prompt: secretsCreated.find((s: any) => s.metadata.name.endsWith("-prompt")).stringData.prompt as string,
+        creds: secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds")).stringData as Record<string, string>,
+        command: pod.spec.containers[0].command as string[],
+        podJson: JSON.stringify(pod),
+      };
+    };
+
+    const secrets = { DOCS_KEY: "docs-secret-k8s", LASTLIGHT_MCP_TOKEN_SENTRY: "oauth-tok-k8s" };
+    const withPi = await run(secrets);
+    const nl = withPi.prompt.indexOf("\n");
+    expect(JSON.parse(withPi.prompt.slice(0, nl))).toEqual({ env: secrets });
+    expect(withPi.prompt.slice(nl + 1)).toBe("REVIEW THIS PR");
+    expect(withPi.command[2]).toContain("--stdin-secrets");
+    expect(withPi.creds).not.toHaveProperty("DOCS_KEY");
+    expect(withPi.creds).not.toHaveProperty("LASTLIGHT_MCP_TOKEN_SENTRY");
+    expect(withPi.creds.ANTHROPIC_API_KEY).toBe("sk-model");
+    expect(withPi.podJson).not.toContain("docs-secret-k8s");
+    expect(withPi.podJson).not.toContain("oauth-tok-k8s");
+
+    const without = await run();
+    expect(without.prompt).toBe("REVIEW THIS PR");
+    expect(without.command[2]).not.toContain("--stdin-secrets");
+  });
+
   it("runCommand: no prompt Secret, no `< /lastlight/prompt`, creds via envFrom", async () => {
     const { apis, created, secretsCreated } = fakeApis();
     const sbx = new KubernetesSandbox(

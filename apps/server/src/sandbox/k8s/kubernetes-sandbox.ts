@@ -11,6 +11,7 @@ import type {
   SandboxEvent,
 } from "../sandbox.js";
 import { parseLine } from "../sandbox.js";
+import { agentStdin } from "../stdin-secrets.js";
 import type { SandboxBackend } from "../../config/config.js";
 import { artifactStore, type ArtifactStore } from "../artifact-store.js";
 import { loadAgentContext } from "../../workflows/loader.js";
@@ -341,6 +342,7 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       webSearch: opts.webSearch === true,
       webSearchProvider: opts.webSearch === true && Boolean(opts.webSearchProvider),
       trustProject: opts.trustProject === true,
+      stdinSecrets: opts.piSecrets !== undefined,
       artifactUpload: Boolean(this.artifactToken),
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
     });
@@ -367,7 +369,11 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       env: { ...this.opts.env, ...opts.sandboxEnv, ...(opts.credentialEnv ?? {}) },
       cwd: opts.agentCwd,
       onLine: parseLine(onEvent),
-      promptText: prompt,
+      // The pi secrets ride the prompt Secret as its first line (the stdin
+      // frame), never the creds Secret: that one is `envFrom`'d into every
+      // container's env (init containers included), the prompt file only into
+      // the agent container.
+      promptText: agentStdin(prompt, opts.piSecrets),
       timeoutSeconds: opts.timeoutSeconds,
     }));
     return undefined; // orchestrator reconstructs the result from the streamed events

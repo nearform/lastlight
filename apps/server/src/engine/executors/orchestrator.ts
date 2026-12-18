@@ -430,23 +430,23 @@ async function piTurnFor(
  * The turn's pi config, routed per backend: the in-process adapter takes it as
  * `run()` options (`piConfig` + `piEnv`, never `process.env`); a container's
  * agentic-pi reads the JSON from `AGENTIC_PI_PI_CONFIG` (no secrets — it goes
- * on the `docker exec` argv), the secret values from its credential channel and
- * the extensions as `--extension` flags.
+ * on the `docker exec` argv), the secret values from the first line of its
+ * stdin (`piSecrets`, never env: `/proc/<pid>/environ` is readable by the
+ * model's same-UID shell) and the extensions as `--extension` flags. The
+ * model credential stays in `credentialEnv`, untouched.
  */
 function piDelivery(
   turn: PiTurn | undefined,
   backend: SandboxBackend,
   credentialEnv: Record<string, string> | undefined,
 ): {
-  credentialEnv: Record<string, string> | undefined;
   sandboxEnv: Record<string, string>;
-  opts: Pick<RunAgentOpts, "piConfig" | "piEnv" | "piExtensionPaths">;
+  opts: Pick<RunAgentOpts, "piConfig" | "piEnv" | "piExtensionPaths" | "piSecrets">;
 } {
-  if (!turn) return { credentialEnv, sandboxEnv: {}, opts: {} };
+  if (!turn) return { sandboxEnv: {}, opts: {} };
   if (backend === "none" || backend === "gondolin") {
     const piConfig = { ...turn.run, ...(turn.extensionPaths.length ? { extensionPaths: turn.extensionPaths } : {}) };
     return {
-      credentialEnv,
       sandboxEnv: {},
       opts: {
         ...(hasPiRun(piConfig) ? { piConfig } : {}),
@@ -454,12 +454,13 @@ function piDelivery(
       },
     };
   }
+  // The model credential wins: a server's `${VAR}` naming it is refused at
+  // load, and leaving it out of the frame keeps a gateway placeholder from ever
+  // being shadowed by a server's value of the same name.
+  const piSecrets = Object.fromEntries(Object.entries(turn.env).filter(([k]) => !(credentialEnv && k in credentialEnv)));
   return {
-    // The model credential wins: a server's `${VAR}` naming it is refused at
-    // load, and this keeps a gateway placeholder from ever being replaced.
-    credentialEnv: Object.keys(turn.env).length ? { ...turn.env, ...(credentialEnv ?? {}) } : credentialEnv,
     sandboxEnv: hasPiRun(turn.run) ? { [PI_CONFIG_ENV]: JSON.stringify(turn.run) } : {},
-    opts: turn.extensionPaths.length ? { piExtensionPaths: turn.extensionPaths } : {},
+    opts: { piSecrets, ...(turn.extensionPaths.length ? { piExtensionPaths: turn.extensionPaths } : {}) },
   };
 }
 
@@ -709,7 +710,7 @@ export async function runAgentIn(
           thinking,
           profile,
           authFile,
-          ...(pi.credentialEnv && Object.keys(pi.credentialEnv).length > 0 ? { credentialEnv: pi.credentialEnv } : {}),
+          ...(credentialEnv && Object.keys(credentialEnv).length > 0 ? { credentialEnv } : {}),
           sandboxEnv: {
             ...agentGitIdentityEnv(getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`, ctx.env.GIT_TOKEN),
             // The container backends reach agentic-pi only through its env;

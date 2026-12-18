@@ -175,7 +175,26 @@ describe("container backends — extensions as --extension, path-asserted", () =
     const k8s = SRC("k8s/kubernetes-sandbox.ts");
     expect(k8s).toMatch(/stagePiExtensions\([^)]*\)[^{]*\{\s*if \(hostPaths\?\.length\) \{\s*throw new Error/);
     expect(k8s).toMatch(/if \(opts\.piExtensionPaths\?\.length\) \{\s*throw new Error/);
-    // Its pi config + secrets ride the creds Secret with the rest of the env.
+    // Its (secret-free) pi config rides the creds Secret with the rest of the env;
+    // the pi secrets lead the prompt instead (kubernetes-sandbox.test.ts).
     expect(k8s).toContain("env: { ...this.opts.env, ...opts.sandboxEnv, ...(opts.credentialEnv ?? {}) },");
   });
+});
+
+describe("container adapters hand the driver the pi secrets for the stdin frame", () => {
+  const base = { model: "m", sandboxEnv: {}, agentCwd: "/w", timeoutSeconds: 60, gateTimeoutSeconds: 60 };
+  const secrets = { DOCS_KEY: "v-secret-123" };
+
+  for (const backend of ["docker", "smol"] as const) {
+    it(`${backend}: piSecrets → the driver's stdinSecrets, nothing added to credentialEnv`, async () => {
+      const sandbox = sandboxFor(backend, { taskId: "t", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: tmp("ll-pi-state-") });
+      const runAgent = vi.fn(async () => {});
+      if (backend === "docker") (sandbox as unknown as { sbx: unknown }).sbx = { sandbox: { runAgent }, workDir: "/w", cleanup: async () => {} };
+      else (sandbox as unknown as { driver: unknown }).driver = { runAgent };
+      await sandbox.runAgent("t", "go", { ...base, piSecrets: secrets }, () => {});
+      const driverOpts = (runAgent.mock.calls[0] as unknown as [string, string, Record<string, unknown>])[2];
+      expect(driverOpts.stdinSecrets).toEqual(secrets);
+      expect(driverOpts.credentialEnv).toBeUndefined();
+    });
+  }
 });
