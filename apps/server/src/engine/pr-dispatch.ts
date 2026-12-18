@@ -775,5 +775,15 @@ export async function resolvePrCheckout(
       dispatchLog.warn("Could not resolve PR head ref; agent will need to clone via MCP", { workflowName, err });
     }
   }
+  // However the branch was chosen, a fork stays a fork: `headFetchRef` is what
+  // every fork-sensitive decision keys on (no per-repo cache volume, never
+  // `pi.trustProject`), and a re-dispatch — a retry spreads the stored context,
+  // `prePopulateBranch` included — takes the context path above, which never
+  // looked. The live snapshot says so when there is one; otherwise the run's
+  // own stored ref, accepted only as THIS PR's `refs/pull/<N>/head`.
+  if (out.prePopulateBranch && !out.headFetchRef && prNumber !== undefined) {
+    const ownRef = `refs/pull/${prNumber}/head`;
+    if (prState?.isFork || context.headFetchRef === ownRef) out.headFetchRef = ownRef;
+  }
   return out;
 }

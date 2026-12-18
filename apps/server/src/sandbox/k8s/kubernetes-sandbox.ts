@@ -325,6 +325,7 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       thinking: Boolean(opts.thinking),
       webSearch: opts.webSearch === true,
       webSearchProvider: opts.webSearch === true && Boolean(opts.webSearchProvider),
+      trustProject: opts.trustProject === true,
       artifactUpload: Boolean(this.artifactToken),
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
     });

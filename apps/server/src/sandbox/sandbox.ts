@@ -216,6 +216,13 @@ export interface RunAgentOpts {
   skillDirs?: string[];
   webSearch?: boolean;
   webSearchProvider?: "tavily" | "brave" | "exa";
+  /**
+   * Load the checkout's own pi config (`.pi/settings.json`, `.pi/extensions`,
+   * `.pi/SYSTEM.md`, …). The orchestrator decides it from the operator's
+   * `pi.trustProject` (never for a fork PR); unset = untrusted, agentic-pi's
+   * default. Each adapter forwards it as-is and decides nothing itself.
+   */
+  trustProject?: boolean;
   /** Test/eval escape hatch — only honoured by the in-process adapter. */
   githubApiBaseUrl?: string;
   /**
@@ -479,6 +486,7 @@ class DockerSandbox implements Sandbox {
       skillDirs: opts.skillDirs,
       webSearch: opts.webSearch,
       webSearchProvider: opts.webSearchProvider,
+      trustProject: opts.trustProject,
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),
@@ -592,6 +600,7 @@ class SmolSandbox implements Sandbox {
       skillDirs: opts.skillDirs,
       webSearch: opts.webSearch,
       webSearchProvider: opts.webSearchProvider,
+      trustProject: opts.trustProject,
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),
@@ -753,6 +762,14 @@ class InProcessSandbox implements Sandbox {
       // Pi loads explicit `skillPaths` even with this set, so the declared
       // list still arrives — it is the ONLY thing that arrives.
       noSkills: true,
+      // pi's agent dir would otherwise be the HARNESS's own ~/.pi/agent,
+      // shared by every in-process run: whatever is there (an operator's
+      // personal extensions, settings, SYSTEM.md) would join every agent. A
+      // fresh, empty one per run. Model auth is unaffected — it comes from
+      // `authFile` above — and the checkout's `.pi/` stays untrusted
+      // (agentic-pi's default; nothing here sets `trustProject`).
+      freshAgentDir: true,
+      trustProject: opts.trustProject === true,
       allowedHttpHosts,
       webSearch: opts.webSearch === true,
       webSearchProvider: opts.webSearchProvider,

@@ -22,6 +22,9 @@ import {
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionEvent, RetrySettings } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { RunConfig } from "./args.js";
 import { Emitter, type EmitterRecord, type EmitterSink } from "./emitter.js";
@@ -69,6 +72,26 @@ export async function runOnce(
   prompt: string,
   deps: RunOnceDeps,
 ): Promise<RunOnceExitCode> {
+  // A fresh agent dir holds nothing a previous process could have planted
+  // there (settings.json, extensions/, models.json, SYSTEM.md): a caller that
+  // runs many agents over untrusted checkouts, as a reused container does,
+  // asks for one per run. Otherwise pi's own (~/.pi/agent or
+  // $PI_CODING_AGENT_DIR) — the user's config is the point of a CLI run.
+  if (!config.freshAgentDir) return runOnceIn(config, prompt, deps, getAgentDir());
+  const agentDir = mkdtempSync(join(tmpdir(), "agentic-pi-agent-"));
+  try {
+    return await runOnceIn(config, prompt, deps, agentDir);
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true });
+  }
+}
+
+async function runOnceIn(
+  config: RunConfig,
+  prompt: string,
+  deps: RunOnceDeps,
+  agentDir: string,
+): Promise<RunOnceExitCode> {
   const warn = deps.onWarn ?? (() => undefined);
 
   // Resolved up front so the telemetry extension_status can be emitted in the
@@ -86,7 +109,10 @@ export async function runOnce(
   // threaded into the session. ModelRegistry is now a sync facade over that
   // runtime; `refresh()` loads models.json so resolveModel's custom-model
   // fallback can see registered providers.
-  const modelRuntime = await ModelRuntime.create({ authPath: config.authFile });
+  const modelRuntime = await ModelRuntime.create({
+    authPath: config.authFile ?? join(agentDir, "auth.json"),
+    modelsPath: join(agentDir, "models.json"),
+  });
   const modelRegistry = new ModelRegistry(modelRuntime);
   // Endpoint overrides go on BEFORE the refresh so models.json composes over an
   // already-moved provider rather than the vendor default (lastlight#373).
@@ -260,9 +286,8 @@ export async function runOnce(
 
   // Build the resource loader ourselves so we can inject the bundled
   // pi-fff extension via additionalExtensionPaths while preserving Pi's
-  // default discovery (~/.pi/agent + project .pi). Mirrors the loader
-  // createAgentSession would build by default (same cwd + agentDir).
-  const agentDir = getAgentDir();
+  // default discovery of the agent dir. Mirrors the loader createAgentSession
+  // would build by default (same cwd + agentDir), except for project trust.
 
   // Build the settings manager ourselves (same cwd + agentDir createAgentSession
   // would use) so we can raise Pi's transient-error retry budget. Pi's defaults
@@ -271,17 +296,32 @@ export async function runOnce(
   // resolved retry block on top of the operator's settings.json via
   // applyOverrides — flags win, then their file config, then our defaults — so
   // we never clobber an explicit `retry` (or its `provider` sub-settings).
-  const settingsManager = SettingsManager.create(config.cwd, agentDir);
+  //
+  // The project (cwd) is UNTRUSTED unless the caller says otherwise. pi's SDK
+  // defaults to trusted — only its CLI ever asks — and a trusted project's
+  // `.pi/` is code and prompt: `.pi/extensions/*.ts` runs in this process
+  // (holding the model key and GitHub token), `.pi/SYSTEM.md` replaces the
+  // system prompt, `.pi/settings.json` can set the shell. The cwd is usually
+  // a checkout of someone else's branch (a PR under review), so it must not
+  // get any of that. This ONE instance goes to the loader and the session
+  // too: the loader would otherwise build its own, trusted one.
+  const settingsManager = SettingsManager.create(config.cwd, agentDir, {
+    projectTrusted: config.trustProject === true,
+  });
   const fileRetry: RetrySettings = {
     ...settingsManager.getGlobalSettings().retry,
     ...settingsManager.getProjectSettings().retry,
   };
-  settingsManager.applyOverrides({
-    retry: resolveRetrySettings(
-      { maxRetries: config.maxRetries, baseDelayMs: config.retryBaseDelayMs },
-      fileRetry,
-    ),
-  });
+  const retry = resolveRetrySettings(
+    { maxRetries: config.maxRetries, baseDelayMs: config.retryBaseDelayMs },
+    fileRetry,
+  );
+  // The resource loader's reload() re-reads settings from disk, dropping every
+  // applyOverrides() made before it — and the loader shares this manager (so
+  // project trust holds for both). So the overrides go on now, for anything
+  // the loader reads, and again right after the reload, for the session.
+  const applyRunOverrides = () => settingsManager.applyOverrides({ retry });
+  applyRunOverrides();
 
   const warmingVeto = cacheWarmingVeto(settingsManager.getGlobalSettings().cacheWarming);
   // Tool calls only happen inside session.prompt(), after the emitter below
@@ -300,6 +340,7 @@ export async function runOnce(
   const resourceLoader = new DefaultResourceLoader({
     cwd: config.cwd,
     agentDir,
+    settingsManager,
     additionalExtensionPaths: fileSearch.packageDir ? [fileSearch.packageDir] : [],
     extensionFactories: [warmingVeto, policyGate].filter((f) => f !== undefined),
     // Operator-mapped skill folders (e.g. --skill ~/.claude/skills). Additive
@@ -309,6 +350,7 @@ export async function runOnce(
     noSkills: skills.noSkills,
   });
   await resourceLoader.reload();
+  applyRunOverrides();
 
   // A load failure (e.g. missing native binary for this platform) is
   // collected, not thrown — downgrade to a skip and warn so the run
@@ -328,6 +370,7 @@ export async function runOnce(
 
   const { session } = await createAgentSession({
     cwd: config.cwd,
+    agentDir,
     model,
     thinkingLevel: config.thinking,
     sessionManager,

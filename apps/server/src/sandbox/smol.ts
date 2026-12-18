@@ -253,6 +253,8 @@ export class SmolSandbox {
       webSearch?: boolean;
       webSearchProvider?: "tavily" | "brave" | "exa";
       skillDirs?: string[];
+      /** Pass `--trust-project` (the orchestrator's decision; see `RunAgentOpts.trustProject`). */
+      trustProject?: boolean;
       onLine?: (line: string) => void;
       /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
       signal?: AbortSignal;
@@ -305,6 +307,9 @@ export class SmolSandbox {
     // (Measured: 69/69 agent sessions of one eval arm carried the operator's
     // personal `~/.agents/skills` catalogue into a declared-`[survey-pass]` pass.)
     piArgs.push("--no-skills");
+    // A fresh pi agent dir per turn: same reasoning as docker.ts.
+    piArgs.push("--fresh-agent-dir");
+    if (opts?.trustProject === true) piArgs.push("--trust-project");
     if (!PATH_RE.test(model)) {
       throw new Error(`Refusing to pass model "${model}" — bad charset`);
     }

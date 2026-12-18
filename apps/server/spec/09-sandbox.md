@@ -667,6 +667,8 @@ result = await agenticRun({
   cwd: agentCwd,            // the pre-cloned repo (workspace root if not pre-cloned)
   noSession: true,
   skillPaths,               // per-phase skill bundle dirs, absolute (see Skills §)
+  noSkills: true,           // the declared skills are the whole list
+  freshAgentDir: true,      // an empty pi agent dir per turn (below)
   allowedHttpHosts,         // gondolin: gondolinHostPatterns(allowlist); none: allowlist; unrestricted: ["*"]
   webSearch: config.webSearch === true,
   webSearchProvider: config.webSearchProvider,
@@ -674,6 +676,32 @@ result = await agenticRun({
   onWarn: (msg) => console.warn(`[agentic] ${msg}`),
 });
 ```
+
+**Invariant: the checkout supplies no pi config (unless the operator trusts it).** pi loads config from two
+places besides its arguments: the project (`<cwd>/.pi/` — `settings.json`,
+`extensions/`, `mcp.json`, `SYSTEM.md`, `APPEND_SYSTEM.md`, project skills) and
+its agent dir (`~/.pi/agent`). Both are refused. The cwd is a checkout of
+someone else's branch — a PR head under review — and that config is code and
+prompt: an extension runs in the agentic-pi process, which holds the turn's
+model credential and GitHub token, and `SYSTEM.md` replaces the system prompt.
+pi's SDK treats a project as trusted unless told otherwise; agentic-pi leaves
+it **untrusted** by default (`trustProject` / `--trust-project` opts in). Core
+passes it only where the operator's `pi.trustProject` names the repo (see
+`02-configuration.md` → "The pi agent"), and never for a fork PR's head — the
+decision is the orchestrator's (`projectTrustFor`), and every adapter only
+forwards it. The agent dir is a **fresh, empty directory per turn**
+(`freshAgentDir` / `--fresh-agent-dir`, passed on every backend): in a reused
+container a previous phase's `bash` could have written to `~/.pi/agent`, and
+on gondolin/none it is the harness host's own, shared by every run. Model auth
+is unaffected (the container backends use env credentials, the in-process ones
+`authFile`). Context files are a different mechanism and still load:
+`AGENTS.md` / `CLAUDE.md` are found by walking up from the cwd whatever the
+trust setting — which is how the harness's own `AGENTS.md` at the workspace
+root reaches the agent, and why a repo's own `AGENTS.md` is read too.
+Pinned by agentic-pi's `test/project-trust.test.ts` (each case with a positive
+control) and core's `tests/sandbox/fresh-agent-dir.test.ts`,
+`tests/config/pi-trust-project.test.ts` and
+`tests/engine/orchestrator-project-trust.test.ts`.
 
 **Gate timeout.** Core always passes the run's resolved `gate.timeoutSeconds`
 to agentic-pi (`agentic-pi run --gate-timeout <seconds>` on the container

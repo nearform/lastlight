@@ -1558,6 +1558,34 @@ The image itself is a fixed local tag for a built profile
 (`lastlight-sandbox-profile-<name>:latest`) or the operator's `image`; see
 `09-sandbox.md` → "Sandbox profiles" for how the image is made and used.
 
+### The pi agent (`pi:`)
+
+Configuration of the pi coding agent that runs every agent turn. Parsed by
+`parsePiConfig` (`packages/shared/src/pi-config.ts`); an unknown key or a bad
+value fails the load (`Invalid config: pi.…`, exit 78). **Operator-only:** a
+repo's `.lastlight/` `pi` key answers `key-not-allowed` even when an operator
+adds `pi` to `repoConfig.allowKeys` — a repo may never vouch for itself.
+
+```yaml
+pi:
+  trustProject: false          # default; or true, or [acme/api, acme/*]
+```
+
+`trustProject` decides whether a run's **checkout** may supply its own pi
+config: `.pi/settings.json`, `.pi/extensions/*.ts`, `.pi/mcp.json`,
+`.pi/SYSTEM.md` / `APPEND_SYSTEM.md` and project skills. That config is code
+and prompt (an extension runs beside the turn's model credential and GitHub
+token; `SYSTEM.md` replaces the system prompt), and the checkout is whatever
+branch the run is on — a PR head under review included — so trusting it
+trusts everyone who can push a branch to the repo. Off by default; an
+organisation whose repos are private and whose contributors are its own may
+turn it on, for every managed repo (`true`) or a list (`owner/repo` or
+`owner/*`, case-insensitive). **A fork PR's head is never trusted**, whatever
+the setting (`headFetchRef` is set exactly for forks). Decided per agent turn
+by `projectTrustFor` in the orchestrator and handed to agentic-pi as
+`--trust-project` / `trustProject`; see `09-sandbox.md` → "Invariant: the
+checkout supplies no pi config".
+
 ### Timeouts: config is the only source
 
 Every workload timeout lives in `config/default.yaml` — `sandbox.*TimeoutSeconds`,

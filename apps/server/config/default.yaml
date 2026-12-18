@@ -175,6 +175,18 @@ sandbox:
     #   - npm.internal.example.com
     #   - .artifacts.example.com
 
+# The pi coding agent that runs every agent turn.
+pi:
+  # Whether a run's CHECKOUT may supply its own pi config: .pi/settings.json,
+  # .pi/extensions/*.ts, .pi/mcp.json, .pi/SYSTEM.md, project skills. That is
+  # code and prompt — an extension runs beside the turn's model key and GitHub
+  # token, SYSTEM.md replaces the system prompt — and the checkout is whatever
+  # branch the run is on, a PR head under review included. So trusting it
+  # trusts everyone who can push a branch. Off by default. `true` trusts every
+  # managed repo; a list (`[acme/api, acme/*]`) trusts those. A fork PR's head
+  # is never trusted, whatever this says. Operator-only.
+  trustProject: false
+
 # The build/test GATE budget (issue #385) — one number for "a single full
 # build/test gate command" (install excluded), shared by the fix loops'
 # until_bash gate and the agent's own gate commands (core passes it to

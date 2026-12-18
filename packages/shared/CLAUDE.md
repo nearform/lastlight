@@ -107,6 +107,14 @@ sandbox-profiles.ts   Sandbox profiles (issue #179): parseSandboxProfiles (the
                       core and the CLI refuse and build identically.
                       `readOverlaySandboxProfiles` (core-pin.ts) reads it off
                       an overlay's config.yaml for the CLI.
+pi-config.ts          The operator's `pi:` block (config of the pi agent every
+                      turn runs): parsePiConfig (strict; the boot fails on a bad
+                      key) and isProjectTrusted — whether a run's checkout may
+                      supply its own `.pi/` config (`pi.trustProject`: false by
+                      default, true, or a repo list; never a fork PR's head).
+                      Operator-only: repo-config-schema.ts refuses a repo's `pi`
+                      key even when allow-listed. Here so the CLI can validate an
+                      overlay offline.
 sandbox-services.ts   The dependency-service domain model (a repo-declared test
                       postgres/redis a phase runs against): PortMapping,
                       ServiceSpec, ServiceSet, ImageAllowlist, parseServiceSpec.
