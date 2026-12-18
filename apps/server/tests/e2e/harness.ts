@@ -318,7 +318,7 @@ const FACTS_BIN = join(HERE, "..", "..", "..", "..", "packages", "code-facts", "
 
 /** A cron's declared `name:` (what `disabled.crons` matches), else its file name. */
 function cronName(file: string, text: string): string {
-  return /^name:\s*["']?([^"'\s#]+)/m.exec(text)?.[1] ?? file.replace(/\.yaml$/, "");
+  return /^name:\s*["']?([^"'\s#]+)/m.exec(text)?.[1] ?? file.replace(/\.ya?ml$/, "");
 }
 
 /**
@@ -330,7 +330,7 @@ function cronName(file: string, text: string): string {
  */
 const CRONS_DIR = join(HERE, "..", "..", "crons");
 const BUILTIN_CRONS = readdirSync(CRONS_DIR)
-  .filter((f) => f.endsWith(".yaml"))
+  .filter((f) => /\.ya?ml$/.test(f))
   .map((f) => cronName(f, readFileSync(join(CRONS_DIR, f), "utf8")));
 
 /**
@@ -341,7 +341,7 @@ const BUILTIN_CRONS = readdirSync(CRONS_DIR)
  */
 function withCronsDisabled(cfg: Record<string, unknown>, overlayFiles: Record<string, unknown> | undefined): Record<string, unknown> {
   const overlayCrons = Object.entries(overlayFiles ?? {})
-    .filter(([p]) => /^crons\/[^/]+\.yaml$/.test(p))
+    .filter(([p]) => /^crons\/[^/]+\.ya?ml$/.test(p))
     .map(([p, text]) => cronName(p.slice("crons/".length), typeof text === "string" ? text : ""));
   const disabled = isPlainObject(cfg.disabled) ? (cfg.disabled as Record<string, unknown>) : {};
   const own = Array.isArray(disabled.crons) ? (disabled.crons as unknown[]).filter((c): c is string => typeof c === "string") : [];
@@ -699,7 +699,13 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     const deadline = Date.now() + (o?.timeoutMs ?? 120_000);
     for (;;) {
       const hit = pick(await runs());
-      if (hit) return hit;
+      if (hit) {
+        // A run's row turns terminal BEFORE its finish work (the checklist's
+        // final edit, the completion ping) runs: wait for that too, so a test
+        // reading what a finished run posted never races it.
+        if (["succeeded", "failed", "cancelled"].includes(hit.status)) await server.settled();
+        return hit;
+      }
       if (Date.now() > deadline) {
         const seen = (await runs()).map((r) => `${r.workflowName}:${r.status}@${r.currentPhase}`).join(", ");
         throw new Error(`timed out waiting for ${o?.label ?? "run"} (runs: ${seen || "none"})`);
