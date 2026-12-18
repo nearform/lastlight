@@ -765,8 +765,13 @@ async function routeJiraTicket(scope: Scope): Promise<Routing> {
   // `@<bot> reject [reason]` (the connector writes Jira's account mention as
   // `@<handle>`), typed and matched exactly, anywhere on the ticket, ahead of
   // screening and classification. Nothing else is ever taken as a decision.
-  const approveMatch = isComment ? comment.match(bot.command("approve\\b")) : null;
-  const rejectMatch = isComment ? comment.match(bot.command("reject\\b(.*)")) : null;
+  // A Jira comment is rich text, so formatting around the words (`*approve*`,
+  // a command copied in code formatting) is markup, not part of the command:
+  // matched with emphasis and code markers dropped, `_` only at a word's edge
+  // (a snake_case word in a reason keeps its underscores).
+  const plain = isComment ? comment.replace(/[*`~]+/g, "").replace(/(^|\s)_+|_+(?=[\s.,!?]|$)/g, "$1") : "";
+  const approveMatch = isComment ? plain.match(bot.command("approve\\b")) : null;
+  const rejectMatch = isComment ? plain.match(bot.command("reject\\b(.*)")) : null;
   if (approveMatch || rejectMatch) {
     return one("approval-response", {
       repo: gate.repo,

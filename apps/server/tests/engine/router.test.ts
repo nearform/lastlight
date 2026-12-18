@@ -1985,6 +1985,10 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
       ['@last-light reject the plan skips the cache', 'rejected', 'the plan skips the cache'],
       ['@last-light reject', 'rejected', undefined],
       ['Read it twice. @last-light approve', 'approved', undefined],
+      // Formatting is markup, not words: italic or bold, or a command copied in code formatting.
+      ['@last-light *approve*', 'approved', undefined],
+      ['`@last-light approve`', 'approved', undefined],
+      ['_@last-light reject_ the **cache_key** is wrong', 'rejected', 'the cache_key is wrong'],
     ])('takes "%s" as the gate decision, keyed to the ticket, without classifying it', async (body, decision, reason) => {
       mockClassifyComment.mockClear();
       const result = await routeEvent(jiraEnvelope({ body }), makeDeps());
