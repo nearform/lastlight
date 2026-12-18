@@ -1,0 +1,243 @@
+---
+import CodeBlock from '../../../components/CodeBlock.astro';
+import DocsLayout from '../../../layouts/DocsLayout.astro';
+import { communityWorkflows } from '../../../data/community-workflows';
+
+const workflows = [...communityWorkflows].sort((a, b) => a.name.localeCompare(b.name));
+const searchText = (w: (typeof workflows)[number]) =>
+	[w.name, w.summary, w.author, ...(w.tags ?? []), ...(w.mcpServers ?? []), ...w.prerequisites].join(' ').toLowerCase();
+---
+<DocsLayout
+	slug="workflows/community"
+	description="Workflows written by the Last Light community: copy one into your deployment overlay. Each lists its prerequisites and how to install it."
+>
+	<p>
+		Workflows other people have written for their own deployments, ready to copy into
+		yours. Each one is a folder laid out exactly as it sits in an
+		<a href="/docs/workflows/authoring">overlay</a>, with a README that says what it does
+		and how to install it.
+	</p>
+
+	<p>
+		<strong>Check the prerequisites first.</strong> Most community workflows need
+		something set up on your instance before they can do anything: an MCP server and a
+		sign-in, a sandbox profile, a Slack channel. They're listed on each card.
+	</p>
+
+	<h2>Workflows</h2>
+
+	{workflows.length > 3 && (
+		<input
+			type="search"
+			class="cw-filter"
+			placeholder={`Filter ${workflows.length} workflows by name, tag or prerequisite`}
+			aria-label="Filter community workflows"
+			data-cw-filter
+		/>
+	)}
+
+	<div class="cw-grid" data-cw-grid>
+		{workflows.map((w) => (
+			<article class="cw-card" data-cw-text={searchText(w)}>
+				<div class="cw-head">
+					<a class="cw-name" href={w.source}><code>{w.name}</code></a>
+					<span class="cw-version">Last Light {w.lastlight}+</span>
+				</div>
+				<p class="cw-summary">{w.summary}</p>
+
+				<div class="cw-section">
+					<span class="cw-label">Prerequisites</span>
+					<ul>
+						{w.prerequisites.map((p) => <li>{p}</li>)}
+					</ul>
+				</div>
+
+				<div class="cw-section">
+					<span class="cw-label">Triggers</span>
+					<ul>
+						{w.triggers.map((t) => <li>{t}</li>)}
+					</ul>
+				</div>
+
+				<div class="cw-foot">
+					{w.mcpServers && w.mcpServers.length > 0 && (
+						<span>MCP: {w.mcpServers.map((s) => <code>{s}</code>)}</span>
+					)}
+					{w.tags && w.tags.length > 0 && <span class="cw-tags">{w.tags.map((t) => <span class="cw-tag">{t}</span>)}</span>}
+					<span class="cw-meta">
+						by <a href={`https://github.com/${w.author}`}>{w.author}</a> &middot; <a href={w.source}>source &amp; install</a>
+					</span>
+				</div>
+			</article>
+		))}
+	</div>
+	<p class="cw-empty" data-cw-empty hidden>No workflow matches that filter.</p>
+
+	<h2>Installing one</h2>
+
+	<ol>
+		<li>Set up its <strong>prerequisites</strong> on your instance.</li>
+		<li>Copy the folder's <code>workflows/</code> files into your overlay at the same paths, and merge its <code>config.yaml</code> (if it has one) into yours.</li>
+		<li>Deploy. <code>lastlight server update</code> checks the overlay first: it typechecks every workflow and refuses a broken one without changing what's running.</li>
+	</ol>
+
+	<p>
+		A community workflow runs with the same permissions as any workflow in your overlay,
+		so read it before you deploy it: what it triggers on, the GitHub access its
+		<code>policy</code> asks for, and anything its prompt tells the agent to do.
+	</p>
+
+	<h2>Share yours</h2>
+
+	<p>
+		Anyone can add a workflow to this page. <strong>Open a pull request on
+		<a href="https://github.com/nearform/lastlight">nearform/lastlight</a> adding one entry to
+		<code>apps/www/src/data/community-workflows.ts</code></strong>: its name, a one-line
+		summary, its prerequisites, its triggers, the oldest Last Light release it runs on, and
+		a link to its source.
+	</p>
+
+	<CodeBlock lang="ts" code={`{
+  name: 'my-workflow',
+  summary: 'What it does, in one sentence.',
+  source: 'https://github.com/you/your-repo/tree/main/my-workflow',
+  author: 'you',
+  lastlight: '0.54.1',
+  prerequisites: ['Anything the instance needs first: an MCP server, a sign-in, a profile'],
+  triggers: ['@<bot> my-command … on an issue'],
+  mcpServers: ['my-server'],   // optional
+  tags: ['publishing'],        // optional
+},`} />
+
+	<p>
+		The workflow itself can live in your own public repo, or in
+		<a href="https://github.com/cliftonc/lastlight-workflows">cliftonc/lastlight-workflows</a>
+		(open a pull request there with a new folder). Either way, give it a README that covers
+		what it does, its prerequisites, its triggers and how to install it, and check it in an
+		overlay first: <code>lastlight-workflows check &lt;overlay&gt;</code> in the agent image,
+		or deploy it to a test instance.
+	</p>
+
+	<div class="docs-next">
+		<a href="/docs/workflows/fork-a-workflow" class="prev">
+			<span class="label">&larr; Prev</span>
+			<span class="title">Fork a workflow, step by step</span>
+		</a>
+		<a href="/docs/workflows/build" class="next">
+			<span class="label">Next &rarr;</span>
+			<span class="title">Build workflow</span>
+		</a>
+	</div>
+</DocsLayout>
+
+<script>
+	const input = document.querySelector<HTMLInputElement>('[data-cw-filter]');
+	const cards = [...document.querySelectorAll<HTMLElement>('[data-cw-text]')];
+	const empty = document.querySelector<HTMLElement>('[data-cw-empty]');
+	input?.addEventListener('input', () => {
+		const q = input.value.trim().toLowerCase();
+		let shown = 0;
+		for (const card of cards) {
+			const match = !q || (card.dataset.cwText ?? '').includes(q);
+			card.hidden = !match;
+			if (match) shown++;
+		}
+		if (empty) empty.hidden = shown > 0;
+	});
+</script>
+
+<style>
+	.cw-filter {
+		inline-size: 100%;
+		padding: 0.6rem 0.8rem;
+		margin-block: 0.5rem 1rem;
+		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		color: inherit;
+		font: inherit;
+	}
+
+	.cw-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+		gap: 1rem;
+		margin-block: 1.25rem 1.75rem;
+	}
+
+	.cw-card {
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+		padding: 1.1rem 1.25rem;
+		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 10px;
+	}
+
+	.cw-card[hidden] {
+		display: none;
+	}
+
+	.cw-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.5rem;
+	}
+
+	.cw-name {
+		font-size: 1.1rem;
+		font-weight: 600;
+	}
+
+	.cw-version {
+		font-size: 0.8rem;
+		color: var(--text-muted, inherit);
+	}
+
+	.cw-summary {
+		margin: 0;
+	}
+
+	.cw-section ul {
+		margin: 0.25rem 0 0;
+		padding-inline-start: 1.1rem;
+		font-size: 0.9rem;
+	}
+
+	.cw-label {
+		font-size: 0.75rem;
+		font-weight: 600;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		color: var(--gold);
+	}
+
+	.cw-foot {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 1rem;
+		margin-block-start: auto;
+		font-size: 0.85rem;
+	}
+
+	.cw-tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.35rem;
+	}
+
+	.cw-tag {
+		padding: 0.05rem 0.5rem;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		font-size: 0.75rem;
+	}
+
+	.cw-meta {
+		margin-inline-start: auto;
+	}
+</style>
