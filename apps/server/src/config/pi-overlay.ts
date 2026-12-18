@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 import type { SandboxBackend } from "lastlight-workflow-engine";
-import { piEnvVarNames, piMcpHosts, type PiConfig, type PiConfigFiles } from "lastlight-shared/pi-config";
+import { isLoopbackHost, piEnvVarNames, piMcpHosts, type PiConfig, type PiConfigFiles } from "lastlight-shared/pi-config";
 import { parseOperatorAllowHosts } from "../sandbox/egress-allowlist.js";
 
 /**
@@ -67,16 +67,45 @@ export function readPiOverlayFiles(overlayDir: string | undefined): PiOverlayFil
   return out;
 }
 
+export { isLoopbackHost };
+
+const isInProcess = (backend: SandboxBackend): boolean => backend === "gondolin" || backend === "none";
+
 /**
  * The pi capabilities a backend can't honour, refused at load (exit 78):
  *
  * - a **stdio** MCP server on `gondolin` / `none`: the in-process agent would
  *   start it on the harness HOST, beside the App key and every run's state;
+ * - a **loopback** HTTP server on `docker` / `smol` / `kubernetes`: there the
+ *   MCP client runs in the sandbox, whose `localhost` is its own — shared with
+ *   the repo's services and anything the agent starts — so the server's token
+ *   would go to whatever listens there;
+ * - a **non-443 port** on those backends: the egress firewall tunnels TLS on
+ *   443 only, so the server would be unreachable;
  * - **extensions** on `kubernetes`: the pod receives files only through the
  *   skill-bundle tar, which doesn't carry them yet.
  */
 export function assertPiSupported(pi: PiConfig, backend: SandboxBackend): void {
-  if (backend === "gondolin" || backend === "none") {
+  if (!isInProcess(backend)) {
+    for (const [name, s] of Object.entries(pi.mcp.servers)) {
+      if (s.enabled === false || !s.url) continue;
+      const url = new URL(s.url);
+      if (isLoopbackHost(url.hostname)) {
+        throw new Error(
+          `Invalid config: pi.mcp.servers.${name}.url is a loopback URL, which on the ${backend} backend is the ` +
+            `sandbox's own localhost (shared with the repo's services), not the harness host: the server's credentials ` +
+            `would go to whatever listens there. Use a real hostname, or the gondolin / none backend.`,
+        );
+      }
+      if (url.port !== "" && url.port !== "443") {
+        throw new Error(
+          `Invalid config: pi.mcp.servers.${name}.url uses port ${url.port}, but the ${backend} backend's egress ` +
+            `firewall tunnels TLS on 443 only: serve it on https://…:443.`,
+        );
+      }
+    }
+  }
+  if (isInProcess(backend)) {
     const stdio = Object.entries(pi.mcp.servers).find(([, s]) => s.enabled !== false && s.command !== undefined);
     if (stdio) {
       throw new Error(
@@ -93,29 +122,28 @@ export function assertPiSupported(pi: PiConfig, backend: SandboxBackend): void {
   }
 }
 
-/** `localhost`, `127.0.0.1` (any `127.x`) and `[::1]`, as a URL's hostname spells them. */
-export function isLoopbackHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
-}
-
 /**
  * The egress hosts the MCP servers need, validated like
  * `sandbox.egress.allowHosts` (no IPs, no internal or metadata names), each
  * error naming the server's key.
  *
- * A LOOPBACK URL (`localhost`, `127.0.0.1`, `[::1]`) is accepted and joins no
- * allowlist: it is a server on the harness host itself (a local dev server, the
- * e2e fakes), reachable from the in-process backends and never through the
- * egress firewall. Every other IP literal is still refused.
+ * A LOOPBACK URL (`localhost`, `127.0.0.1`, `[::1]`) joins no allowlist: it is
+ * a server on the harness host itself (a local dev server, the e2e fakes),
+ * accepted only on the in-process backends (`assertPiSupported`). Every other
+ * IP literal is still refused.
+ *
+ * On `gondolin` / `none` the hosts are validated but returned EMPTY: there the
+ * MCP client runs in the harness process (pi's MCP extension, host-side), so
+ * the VM never dials the server and its allowlist needn't open to it. Only the
+ * container backends, where the client runs in the sandbox, add them.
  */
-export function piMcpEgressHosts(pi: PiConfig): string[] {
+export function piMcpEgressHosts(pi: PiConfig, backend: SandboxBackend): string[] {
   const out: string[] = [];
   for (const { host, path } of piMcpHosts(pi)) {
     if (isLoopbackHost(host)) continue;
     for (const h of parseOperatorAllowHosts([host], path)) if (!out.includes(h)) out.push(h);
   }
-  return out;
+  return isInProcess(backend) ? [] : out;
 }
 
 /** The `${VAR}` names the MCP servers reference that the harness env doesn't set. */

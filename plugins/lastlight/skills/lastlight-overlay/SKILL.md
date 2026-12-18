@@ -102,19 +102,25 @@ pi:
     pr-review: { codemode: { enabled: true }, mcp: { servers: [sentry] } }   # subsets; [] = none
 ```
 
-- Secrets: always `${VAR}`, with the value in `instance/secrets/.env`. Never a
-  literal; `!command` is refused. `LASTLIGHT_*` / `GITHUB_*` / `GIT_*` names are
-  reserved.
+- Secrets: always `${VAR}` (never bare `$VAR`; `$$` is a literal `$`), with
+  the value in `instance/secrets/.env`. A literal in a credential-looking
+  header / env var / URL is refused, as is `!command`. `LASTLIGHT_*` /
+  `GITHUB_*` / `GIT_*` names are reserved, and so is any model or web-search
+  key (`ANTHROPIC_API_KEY`, a `providers:` key, `TAVILY_API_KEY`, …): give the
+  server its own.
 - Files: `instance/pi/settings.json` and `instance/pi/mcp.json`
   (`{ "mcpServers": {…} }`) are bases; config.yaml wins (servers by name).
 - Refused at boot: unknown keys, `type: sse`, `oauth` on stdio, `oauth` plus an
   `Authorization` header, a missing extension file, an unknown workflow or
-  server name, a server URL on a non-loopback IP or metadata name (a loopback
-  `localhost` / `127.0.0.1` URL is allowed and joins no allowlist), stdio
-  servers on the `gondolin`/`none` backends, extensions on `kubernetes`.
-- An http server's host joins the egress allowlist; on docker apply with
-  `lastlight server update`. A stdio server's command must be in the sandbox
-  image (use a sandbox profile).
+  server name, two server names differing only by `-`/`_` or case, a non-https
+  server URL (http only on loopback), a URL on a non-loopback IP or metadata
+  name, `settings` keys `packages` / `extensions` / `skills` / `prompts` /
+  `themes`, stdio servers on `gondolin`/`none`, loopback URLs or a non-443 port
+  on `docker`/`smol`/`kubernetes`, extensions on `kubernetes`.
+- On docker/smol/kubernetes an http server's host joins the egress allowlist;
+  on docker apply with `lastlight server update`. On gondolin/none the MCP
+  client runs in the harness and nothing joins. A stdio server's command must
+  be in the sandbox image (use a sandbox profile).
 - An `oauth` server needs a one-time sign-in after deploy: dashboard Config →
   Connections → Connect, or `lastlight mcp login <server>` (`--paste` if the
   server only accepts localhost redirects; `lastlight mcp list` shows state).

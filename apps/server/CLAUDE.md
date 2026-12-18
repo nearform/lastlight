@@ -1536,11 +1536,16 @@ pi agent config (`pi:`, operator-only):
   `${VAR}` values come from the harness env, OAuth tokens from the provider
   installed with `setMcpTokenProvider` (`src/engine/mcp-token-provider.ts`; no
   provider or no token ⇒ the server is left out and recorded on the execution),
-  and extensions are staged into `.lastlight-pi/<step>/`. Delivered in-process
+  and extensions are copied into `.lastlight-pi/<step>/` on docker/smol (the
+  in-process backends load the overlay's own files — never a copy in the
+  checkout; a symlinked bundle root fails the turn). Delivered in-process
   as `run({ piConfig, piEnv })`, to containers as `AGENTIC_PI_PI_CONFIG` (no
-  secrets) + `credentialEnv` + `--extension`. MCP hosts join the egress
-  allowlist at boot (`setPiMcpHosts`); `/config` masks server env / headers /
-  `oauth.clientSecret`. Contract: `spec/02-configuration.md` → "The pi agent",
+  secrets) + `credentialEnv` (the model credential wins a name clash) +
+  `--extension`. On docker/smol/kubernetes MCP hosts join the egress allowlist
+  at boot (`setPiMcpHosts`; https on 443, no loopback); on gondolin/none the MCP
+  client is host-side and nothing joins. `/config` masks server env / headers /
+  `oauth.clientSecret`; the load refuses a literal credential, a bare `$NAME`,
+  a `${VAR}` naming a model / web-search key and pi's resource settings. Contract: `spec/02-configuration.md` → "The pi agent",
   `spec/09-sandbox.md` → "pi configuration".
 - **MCP OAuth** (`src/engine/mcp-oauth.ts` + `mcp-auth-store.ts`, routes in
   `src/admin/mcp-routes.ts`): the harness signs an `oauth` server in once
@@ -1558,7 +1563,9 @@ pi agent config (`pi:`, operator-only):
   `GET /oauth/mcp/callback` (state-checked, never echoes a code or token). The
   redirect base is `PUBLIC_URL` (or `https://$DOMAIN`), else the admin
   request's origin. A loopback server URL (`localhost` / `127.0.0.1` /
-  `[::1]`) is accepted and joins no egress allowlist. The signed-in account is
+  `[::1]`) is accepted on gondolin/none only and joins no egress allowlist.
+  A turn signs in with the url + `oauth` block frozen at dispatch, and drops a
+  server the live config no longer has at that url. The signed-in account is
   the identity every run using the server acts as: use a service account.
   Contract: `spec/03-integrations.md` → "MCP OAuth".
 

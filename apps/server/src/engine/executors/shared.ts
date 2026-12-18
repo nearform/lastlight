@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { resolve, basename, join } from "path";
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "fs";
+import { resolve, basename, join, sep } from "path";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "fs";
 import type { RunResult, ThinkingLevel } from "agentic-pi";
 import {
   type ExecutorConfig,
@@ -99,6 +99,56 @@ export function resetPrNotesJournal(repoDir: string): void {
 }
 
 /**
+ * A bundle directory the harness refuses to stage into: a component of its
+ * path under the workspace root is a symlink or not a directory. The root
+ * sits in (or is) a checkout the agent and the PR's author can write, so a
+ * committed `.lastlight-skills` symlink — or one an earlier turn planted —
+ * would otherwise point the harness's `rmSync` and copy at a host path
+ * outside the workspace. The turn fails with this message.
+ */
+export class UnsafeBundlePathError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsafeBundlePathError";
+  }
+}
+
+/**
+ * `<root>/<segments…>`, checked component by component with `lstat` (never
+ * following a link): each that exists must be a real directory. After the
+ * caller creates it, {@link assertBundleUnderRoot} re-checks by realpath.
+ */
+function safeBundleDir(root: string, ...segments: string[]): string {
+  let dir = root;
+  for (const segment of segments) {
+    dir = join(dir, segment);
+    let st;
+    try {
+      st = lstatSync(dir);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw err;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new UnsafeBundlePathError(
+        `Refusing to stage into ${dir}: it is ${st.isSymbolicLink() ? "a symlink" : "not a directory"} ` +
+          `(the checkout or an earlier turn put it there), and staging through it would write outside the workspace.`,
+      );
+    }
+  }
+  return dir;
+}
+
+/** The created bundle dir must resolve under the root (a link swapped in between the check and the mkdir). */
+function assertBundleUnderRoot(root: string, dir: string): void {
+  const realRoot = realpathSync(root);
+  const real = realpathSync(dir);
+  if (real !== realRoot && !real.startsWith(realRoot + sep)) {
+    throw new UnsafeBundlePathError(`Refusing to stage into ${dir}: it resolves to ${real}, outside the workspace.`);
+  }
+}
+
+/**
  * Stage this phase's declared skills into a per-phase bundle directory at
  * `<workspaceRoot>/.lastlight-skills/<phaseKey>/<basename>/` and return the
  * staged skill dirs, so the caller can point pi at them explicitly (via
@@ -126,12 +176,13 @@ export function stageSkillBundle(
   skillPaths: string[] | undefined,
   mode: "symlink" | "copy",
 ): string[] | undefined {
-  const bundleDir = join(workspaceRoot, SKILL_BUNDLE_ROOT, phaseKey);
+  const bundleDir = safeBundleDir(workspaceRoot, SKILL_BUNDLE_ROOT, phaseKey);
   if (existsSync(bundleDir)) {
     rmSync(bundleDir, { recursive: true, force: true });
   }
   if (!skillPaths?.length) return undefined;
   mkdirSync(bundleDir, { recursive: true });
+  assertBundleUnderRoot(workspaceRoot, bundleDir);
   const staged: string[] = [];
   for (const hostPath of skillPaths) {
     const dest = join(bundleDir, basename(hostPath));
@@ -152,8 +203,11 @@ export const PI_EXTENSION_BUNDLE_ROOT = ".lastlight-pi";
  * Stage this turn's pi extensions (the overlay's `pi/extensions/<name>.ts` files
  * or `<name>/` directories) into `<workspaceRoot>/.lastlight-pi/<stepKey>/` and
  * return the staged paths — the extension counterpart of
- * {@link stageSkillBundle}, keyed and cleared per step the same way, and with
- * the same `mode` choice per backend. Each entry keeps its basename, so a
+ * {@link stageSkillBundle}, keyed and cleared per step the same way. Used by
+ * the CONTAINER backends only (docker / smol copy into the bind-mounted
+ * workspace): the in-process backends load extensions in the harness process,
+ * so they pass the overlay's own files instead of a copy in the checkout. Each
+ * entry keeps its basename, so a
  * directory extension keeps its `index.ts` and siblings. Re-staged every turn:
  * whatever a previous turn's agent wrote over a staged copy is replaced.
  */
@@ -163,10 +217,11 @@ export function stagePiExtensionBundle(
   hostPaths: string[] | undefined,
   mode: "symlink" | "copy",
 ): string[] | undefined {
-  const bundleDir = join(workspaceRoot, PI_EXTENSION_BUNDLE_ROOT, stepKey);
+  const bundleDir = safeBundleDir(workspaceRoot, PI_EXTENSION_BUNDLE_ROOT, stepKey);
   if (existsSync(bundleDir)) rmSync(bundleDir, { recursive: true, force: true });
   if (!hostPaths?.length) return undefined;
   mkdirSync(bundleDir, { recursive: true });
+  assertBundleUnderRoot(workspaceRoot, bundleDir);
   return hostPaths.map((hostPath) => {
     const dest = join(bundleDir, basename(hostPath));
     if (mode === "symlink") symlinkSync(hostPath, dest);

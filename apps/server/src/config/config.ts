@@ -25,6 +25,8 @@ import {
 } from "lastlight-shared/database-url";
 import {
   OAUTH_PROVIDERS,
+  defaultProviderEnvKey,
+  providerByPrefix,
   providerOverridesFromEnv,
   type ProviderOverride,
   type ProviderOverrides,
@@ -1454,7 +1456,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
   // The MCP servers' hosts join the allowlist the same way — globally, since
   // the docker firewall is generated at boot — and every `${VAR}` they
   // reference is masked from boot, like a provider key.
-  setPiMcpHosts(piMcpEgressHosts(fileCfg.pi));
+  setPiMcpHosts(piMcpEgressHosts(fileCfg.pi, fileCfg.sandbox.backend));
   registerSecretsFromEnv(process.env, piEnvVarNames(fileCfg.pi));
   const unsetPiVars = unsetPiEnvVars(fileCfg.pi, process.env);
   if (unsetPiVars.length > 0 && opts.requireSecrets !== false) {
@@ -1794,7 +1796,9 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   };
   const sandboxProfiles = parseSandboxProfiles(sandboxRaw);
   assertSandboxProfilesSupported(sandboxProfiles, backend);
-  const pi = parsePiConfig(raw.pi, piFiles);
+  // A `${VAR}` may not name a model credential: the built-ins are known to
+  // the parse; a custom provider's key (or a moved built-in's) only here.
+  const pi = parsePiConfig(raw.pi, piFiles, { reservedEnvVars: providerEnvKeys(providers) });
   assertPiSupported(pi, backend);
   const gate: GateConfig = {
     timeoutSeconds: requiredSeconds(gateRaw.timeoutSeconds, "gate.timeoutSeconds"),
@@ -2570,6 +2574,16 @@ function buildAssetsLocation(raw: unknown, path: string): BuildAssetsLocation {
  * override (issue #373). Shape-only: URL/api validation happens in
  * `resolveProviderRegistry` so the CLI's offline validator and the server agree.
  */
+/** The env keys the `providers:` block adds or moves: each override's `envKey`, and a custom prefix's default. */
+function providerEnvKeys(providers: ProviderOverrides): string[] {
+  const out: string[] = [];
+  for (const [prefix, o] of Object.entries(providers)) {
+    if (o.envKey) out.push(o.envKey);
+    else if (!providerByPrefix(prefix)) out.push(defaultProviderEnvKey(prefix));
+  }
+  return out;
+}
+
 function normalizeProviderOverrides(raw: unknown): ProviderOverrides {
   if (!isPlainObject(raw)) return {};
   const out: Record<string, ProviderOverride> = {};

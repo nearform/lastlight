@@ -2,8 +2,10 @@ import {
   isEmptyPiRun,
   mcpTokenEnvName,
   resolvePiForWorkflow,
+  templateVarRefs,
   type PiConfig,
   type PiMcpOAuthConfig,
+  type PiMcpServerConfig,
   type PiRunConfig,
 } from "lastlight-shared/pi-config";
 import type { ExtensionStatusMap } from "lastlight-workflow-engine";
@@ -16,15 +18,16 @@ import type { McpTokenProvider } from "../mcp-token-provider.js";
  * Dispatch freezes the workflow's {@link FrozenPiConfig} into the run's vars
  * (harness-owned `piConfig`); each turn {@link preparePiTurn} resolves the
  * `${VAR}` values from the harness env, asks the OAuth seam for each OAuth
- * server's token, stages the extensions, and returns the three things the
- * orchestrator delivers:
+ * server's token (with the url + oauth block frozen at dispatch), stages the
+ * extensions, and returns the three things the orchestrator delivers:
  *
  * - `run` — the PiRunConfig, NO secrets (containers: `AGENTIC_PI_PI_CONFIG`;
  *   in-process: `RunAgentOpts.piConfig`);
  * - `env` — the secret values (containers: `credentialEnv`; in-process:
  *   `RunAgentOpts.piEnv`), every one registered with the redactor;
  * - `extensionPaths` — sandbox-visible staged paths (containers: `--extension`;
- *   in-process: `run.extensionPaths`).
+ *   in-process: `run.extensionPaths`, the overlay's own files — never a copy in
+ *   the checkout, since the harness process loads them).
  */
 
 /**
@@ -39,13 +42,24 @@ export interface FrozenPiConfig {
   run: PiRunConfig;
   envVars: string[];
   oauthServers: string[];
+  /**
+   * Each OAuth server's client settings as dispatch saw them (no secret —
+   * `clientSecret` is a `${VAR}`). Absent on a run frozen before this was
+   * recorded: the live block is used then, once its url still matches.
+   */
+  oauth?: Record<string, PiMcpOAuthConfig>;
 }
 
 /** The workflow's frozen pi config, or undefined when it gives a turn nothing (no var is written). */
 export function frozenPiConfigFor(pi: PiConfig, workflowName: string): FrozenPiConfig | undefined {
   const resolved = resolvePiForWorkflow(pi, workflowName);
   if (isEmptyPiRun(resolved)) return undefined;
-  return { run: resolved.run, envVars: resolved.envVars, oauthServers: resolved.oauthServers };
+  return {
+    run: resolved.run,
+    envVars: resolved.envVars,
+    oauthServers: resolved.oauthServers,
+    ...(resolved.oauthServers.length > 0 ? { oauth: resolved.oauth } : {}),
+  };
 }
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
@@ -56,7 +70,13 @@ const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every
 export function readFrozenPiConfig(raw: unknown): FrozenPiConfig | undefined {
   if (!isPlainObject(raw) || !isPlainObject(raw.run)) return undefined;
   if (!isStringArray(raw.envVars) || !isStringArray(raw.oauthServers)) return undefined;
-  return { run: raw.run as PiRunConfig, envVars: raw.envVars, oauthServers: raw.oauthServers };
+  if (raw.oauth !== undefined && !isPlainObject(raw.oauth)) return undefined;
+  return {
+    run: raw.run as PiRunConfig,
+    envVars: raw.envVars,
+    oauthServers: raw.oauthServers,
+    ...(raw.oauth !== undefined ? { oauth: raw.oauth as Record<string, PiMcpOAuthConfig> } : {}),
+  };
 }
 
 /** A server or extension the harness left out of the turn, and why. */
@@ -81,8 +101,14 @@ export interface PreparePiTurnDeps {
   env: NodeJS.ProcessEnv;
   /** The installed OAuth token provider (`getMcpTokenProvider()`); none ⇒ every OAuth server dropped. */
   tokenProvider: McpTokenProvider | undefined;
-  /** The LIVE oauth block of a server (the frozen run config has it stripped). */
-  oauthConfigFor: (server: string) => PiMcpOAuthConfig | undefined;
+  /**
+   * The server of that name in the LIVE config. An OAuth server is signed in
+   * with its FROZEN url + oauth block, but only while the live config still
+   * has an OAuth server of that name at that url — one the operator removed or
+   * repointed since dispatch is left out, so a parked run can't keep using a
+   * sign-in the operator withdrew.
+   */
+  liveServer: (server: string) => PiMcpServerConfig | undefined;
   /** Seconds a token must stay valid for: the turn's timeout plus a margin. */
   minValiditySeconds: number;
   /** Host path of extension `name` in the overlay, or undefined. */
@@ -91,56 +117,90 @@ export interface PreparePiTurnDeps {
   stageExtensions: (hostPaths: string[]) => string[] | undefined;
 }
 
+/**
+ * A value no credential channel can carry: docker `exec -e` / smol
+ * `--secret-env` refuse it (`credentialSpawnEnv` throws), which would fail
+ * every turn rather than the one server that names it.
+ */
+const UNCARRIABLE_RE = /[\n\r\0]/;
+
+/** The `${VAR}`s a run server's env / headers name. */
+function serverVarRefs(server: Record<string, unknown>): string[] {
+  const values = [server.env, server.headers].flatMap((m) =>
+    isPlainObject(m) ? Object.values(m).filter((v): v is string => typeof v === "string") : [],
+  );
+  return values.flatMap(templateVarRefs);
+}
+
 /** Resolve one turn's pi config. Never throws for a missing token or file: it drops and reports. */
 export async function preparePiTurn(frozen: FrozenPiConfig, deps: PreparePiTurnDeps): Promise<PiTurn> {
   const { extensionPaths: extensionNames, ...rest } = frozen.run;
   const run: PiRunConfig = { ...rest };
   const env: Record<string, string> = {};
   const dropped: PiTurnDrop[] = [];
+  const servers: Record<string, Record<string, unknown>> = { ...(run.mcpServers ?? {}) };
+  const drop = (name: string, reason: string) => {
+    if (!(name in servers)) return;
+    delete servers[name];
+    dropped.push({ kind: "mcp", name, reason });
+  };
 
   // Static `${VAR}` secrets. An unset one is left unresolved: agentic-pi marks
-  // that server failed, and the run goes on.
+  // that server failed, and the run goes on. One holding a newline, CR or NUL
+  // is never handed over, and every server naming it is left out.
   for (const name of frozen.envVars) {
     const value = deps.env[name];
-    if (typeof value === "string" && value.length > 0) {
-      registerSecret(value, { pinned: true });
-      env[name] = value;
+    if (typeof value !== "string" || value.length === 0) continue;
+    registerSecret(value, { pinned: true });
+    if (UNCARRIABLE_RE.test(value)) {
+      for (const [server, cfg] of Object.entries(servers)) {
+        if (serverVarRefs(cfg).includes(name)) {
+          drop(server, `env: \${${name}} holds a newline, carriage return or NUL, which no credential channel carries`);
+        }
+      }
+      continue;
     }
+    env[name] = value;
   }
 
   // OAuth servers: a current access token each, or the server is left out.
-  if (frozen.oauthServers.length > 0 && run.mcpServers) {
-    const servers = { ...run.mcpServers };
-    for (const name of frozen.oauthServers) {
-      const server = servers[name];
-      if (!server) continue;
-      const url = typeof server.url === "string" ? server.url : "";
-      let token: string | undefined;
-      let reason = "oauth: not signed in";
-      if (!deps.tokenProvider) {
-        reason = "oauth: no MCP sign-in provider is installed";
-      } else {
-        try {
-          token = await deps.tokenProvider(name, { url, oauth: deps.oauthConfigFor(name) ?? {} }, {
-            minValiditySeconds: deps.minValiditySeconds,
-          });
-        } catch (err) {
-          reason = `oauth: ${redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 200)}`;
-        }
-      }
-      if (token) {
-        registerSecret(token);
-        env[mcpTokenEnvName(name)] = token;
-      } else {
-        delete servers[name];
-        dropped.push({ kind: "mcp", name, reason });
+  for (const name of frozen.oauthServers) {
+    const server = servers[name];
+    if (!server) continue;
+    const url = typeof server.url === "string" ? server.url : "";
+    const live = deps.liveServer(name);
+    if (!live || live.enabled === false || live.oauth === undefined || live.url !== url) {
+      drop(name, "oauth: the server is no longer configured with this url; the run keeps no sign-in the operator withdrew");
+      continue;
+    }
+    const oauth = frozen.oauth?.[name] ?? live.oauth;
+    let token: string | undefined;
+    let reason = "oauth: not signed in";
+    if (!deps.tokenProvider) {
+      reason = "oauth: no MCP sign-in provider is installed";
+    } else {
+      try {
+        token = await deps.tokenProvider(name, { url, oauth }, { minValiditySeconds: deps.minValiditySeconds });
+      } catch (err) {
+        reason = `oauth: ${redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 200)}`;
       }
     }
-    if (Object.keys(servers).length > 0) run.mcpServers = servers;
-    else delete run.mcpServers;
+    if (token && UNCARRIABLE_RE.test(token)) {
+      registerSecret(token);
+      token = undefined;
+      reason = "oauth: the access token holds a newline, carriage return or NUL, which no credential channel carries";
+    }
+    if (token) {
+      registerSecret(token);
+      env[mcpTokenEnvName(name)] = token;
+    } else {
+      drop(name, reason);
+    }
   }
+  if (Object.keys(servers).length > 0) run.mcpServers = servers;
+  else delete run.mcpServers;
 
-  // Extensions: the overlay's file for each name, staged into the workspace.
+  // Extensions: the overlay's file for each name, staged per backend.
   const hostPaths: string[] = [];
   for (const name of extensionNames ?? []) {
     const file = deps.extensionFile(name);

@@ -711,8 +711,12 @@ agent turn through `piTurnFor` / `piDelivery` in the orchestrator
 (`src/engine/executors/pi-turn.ts`):
 
 1. each `${VAR}` the workflow's servers reference is read from the harness env
-   and `registerSecret`ed;
-2. each OAuth server gets a current access token from the installed
+   and `registerSecret`ed; one holding a newline, CR or NUL (which docker
+   `exec -e` / smol `--secret-env` refuse — every turn would fail) is withheld
+   and every server naming it is left out, recorded like a dropped OAuth server;
+2. each OAuth server still configured in the live config at the frozen url
+   (else it is left out and recorded) gets a current access token, asked for
+   with the url and `oauth` block frozen at dispatch, from the installed
    `McpTokenProvider` (`setMcpTokenProvider`, `src/engine/mcp-token-provider.ts`),
    asked to keep it valid for the turn's timeout plus 300 s, delivered as
    `LASTLIGHT_MCP_TOKEN_<NAME>`. No provider, no token or a throw ⇒ the server
@@ -726,25 +730,33 @@ agent turn through `piTurnFor` / `piDelivery` in the orchestrator
    credential channel below like any `${VAR}`, and the refresh token and
    client secret stay in the harness process. A token is not refreshed
    mid-turn; a turn longer than its own timeout plus the margin would see a 401;
-3. extensions are staged like skills, into `.lastlight-pi/<step>/` — docker and
-   smol copy under the workspace root (mapped to the in-guest path), `none`
-   symlinks at the workspace root, gondolin copies under the mounted cwd and
-   adds `/.lastlight-pi/` to the checkout's `.git/info/exclude`. A file removed
-   from the overlay since boot is dropped, not a failed copy.
+3. extensions: docker and smol copy them into `.lastlight-pi/<step>/` under the
+   workspace root (mapped to the in-guest path). `none` and gondolin stage
+   nothing — pi loads extensions in the HARNESS process on both (gondolin's VM
+   runs only the tools), so they get the overlay's own paths: a copy in or
+   beside the checkout would resolve bare imports from a `node_modules` the PR
+   can plant, and import siblings the agent can rewrite. A file removed from the
+   overlay since boot is dropped, not a failed copy. Staging (this bundle and
+   the skill bundle) `lstat`s each component under the workspace root and
+   re-checks the created directory by realpath: a `.lastlight-pi` /
+   `.lastlight-skills` (or step directory) that is a symlink or not a directory
+   fails the turn (`UnsafeBundlePathError`) instead of letting the harness's
+   `rmSync` / copy land outside the workspace.
 
 | Backend | PiRunConfig (no secrets) | Secret values | Extensions |
 |---|---|---|---|
-| `none` / `gondolin` | `run({ piConfig })` | `run({ piEnv })` — never `process.env` | `piConfig.extensionPaths` |
-| `docker` / `smol` | `AGENTIC_PI_PI_CONFIG` in `sandboxEnv` (an `exec -e` argv value) | `credentialEnv` (docker bare `-e NAME`, smol `--secret-env`) | `--extension <path>`, asserted under the workspace like `--skill` |
+| `none` / `gondolin` | `run({ piConfig })` | `run({ piEnv })` — never `process.env` | `piConfig.extensionPaths` (the overlay's files) |
+| `docker` / `smol` | `AGENTIC_PI_PI_CONFIG` in `sandboxEnv` (an `exec -e` argv value) | `credentialEnv` (docker bare `-e NAME`, smol `--secret-env`), the model credential winning a name clash | `--extension <path>`, asserted under the workspace like `--skill` |
 | `kubernetes` | `AGENTIC_PI_PI_CONFIG`, in the pod's creds Secret | `credentialEnv`, in the same per-pod Secret | refused at boot (and by the adapter) |
 
 The config JSON holds only `${VAR}` references, which is why it may ride the
 argv; the values reach only the one agent process, as model credentials do
 (see "Invariant: a model credential reaches only the turn that uses it").
 Commands never get them. A stdio MCP server is refused on the in-process
-backends at boot: it would be a process on the harness host. An MCP server's
-host is on the strict allowlist (see "Egress firewall"); an http server on a
-private address is refused at load (a loopback one is accepted and allowlisted nowhere — see "MCP server hosts").
+backends at boot: it would be a process on the harness host. On the container
+backends an MCP server's host is on the strict allowlist (see "Egress
+firewall"); an http server on a private address is refused at load, and so is
+a loopback one there (see "MCP server hosts").
 
 **Recorded on the run.** agentic-pi emits `extension_status` records with
 `extension: "mcp"` (`servers: [{ name, state, tools, error? }]`) and
@@ -1105,16 +1117,23 @@ explicit trust decision, not a convenience setting.
 
 ### MCP server hosts (`pi.mcp.servers`)
 
-The host of every enabled HTTP MCP server in the operator's `pi:` block (and of
-its `oauth.authServerMetadataUrl`) joins the allowlist the same way: validated
-by `parseOperatorAllowHosts` at load (the same refusals, naming the server's
-key), installed once with `setPiMcpHosts`, appended by `defaultAllowlist()`
-after the operator hosts and never dropped by `dockerSandboxAllowlist()`.
-Globally, not per workflow, because docker's firewall is generated at boot.
-A **loopback** URL (`localhost`, `127.0.0.1`, `[::1]`) is the one IP literal
-accepted: it is a server on the harness host, reachable only from the
-in-process backends, and joins no allowlist (`isLoopbackHost`,
-`src/config/pi-overlay.ts`). Every other IP literal is still refused.
+The host of every enabled HTTP MCP server in the operator's `pi:` block is
+validated by `parseOperatorAllowHosts` at load (the same refusals, naming the
+server's key). On `docker` / `smol` / `kubernetes`, where the MCP client runs in
+the sandbox, it joins the allowlist the same way as an operator host: installed
+once with `setPiMcpHosts`, appended by `defaultAllowlist()` after the operator
+hosts and never dropped by `dockerSandboxAllowlist()`. Globally, not per
+workflow, because docker's firewall is generated at boot. The URL must be
+`https:` on port 443 there (the firewall tunnels TLS on 443 only). On `gondolin`
+/ `none` nothing joins: pi's MCP client runs in the harness process, so the VM
+never dials the server (`piMcpEgressHosts`, `src/config/pi-overlay.ts`). An
+`oauth.authServerMetadataUrl` host never joins on any backend: only the harness
+talks to the auth server. A **loopback** URL (`localhost`, `127.0.0.1`,
+`[::1]`) is accepted only on the in-process backends — a server on the harness
+host — and joins no allowlist; on the container backends it is refused, since
+there it would be the sandbox's own localhost, shared with the repo's services
+(`isLoopbackHost`, `lastlight-shared/pi-config`). Every other IP literal is
+refused.
 
 ### gondolin enforcement
 
