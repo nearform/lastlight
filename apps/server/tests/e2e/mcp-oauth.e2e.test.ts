@@ -23,10 +23,11 @@ import { join } from "node:path";
 import { clearScripts, registerScript, type ScriptedTurnContext } from "agentic-pi/testing";
 import { startHarness, type Harness } from "./harness.js";
 import { startFakeMcp, type FakeMcp } from "./fake-mcp.js";
+import type { WorkflowRun } from "#src/state/db.js";
 
 const DOCS_TOKEN = "e2e-docs-static-token-0123456789";
 
-const finished = (workflow: string, n: number) => (runs: Array<{ workflowName: string; status: string }>) => {
+const finished = (workflow: string, n: number) => (runs: WorkflowRun[]): WorkflowRun | undefined => {
   const done = runs.filter((r) => r.workflowName === workflow && ["succeeded", "failed"].includes(r.status));
   return done.length >= n ? done[n - 1] : undefined;
 };

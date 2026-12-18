@@ -1182,6 +1182,11 @@ data/
                             renamed). Pure cache — safe to delete; refilled by
                             the next conditional fetch. Holds untrusted bytes
                             from managed repos, so nothing in it is executed.
+  mcp-auth.json             MCP OAuth tokens + client registrations, keyed
+                            "<server>|<url>" (mode 0600, atomic writes;
+                            src/engine/mcp-auth-store.ts). Holds refresh
+                            tokens — never mounted into a sandbox (no part of
+                            this directory is).
   logs/                     Structured harness logs.
   proxy/                    Generated egress firewall configs (docker
                             backend): nginx-strict.conf, nginx-open.conf,
