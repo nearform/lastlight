@@ -1092,7 +1092,7 @@ async function reqBlob(path: string, init?: RequestInit): Promise<Blob> {
  * server's `binaryMimeForArtifact` image extensions.
  */
 export function isImageArtifact(name: string): boolean {
-  return /\.(png|jpe?g|gif|webp|svg)$/i.test(name);
+  return /\.(png|jpe?g|gif|webp)$/i.test(name);
 }
 
 /**

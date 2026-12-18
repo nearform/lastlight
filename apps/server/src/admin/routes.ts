@@ -261,8 +261,9 @@ export function binaryMimeForArtifact(name: string): string | null {
       return "image/gif";
     case ".webp":
       return "image/webp";
-    case ".svg":
-      return "image/svg+xml";
+    // No ".svg": an SVG is active content, so it is deliberately left off this
+    // list. The public route 404s it and the authenticated route serves it as
+    // text/plain.
     case ".mp4":
       return "video/mp4";
     case ".webm":
@@ -273,22 +274,47 @@ export function binaryMimeForArtifact(name: string): string | null {
 }
 
 /**
+ * Reduce an artifact filename to `[A-Za-z0-9._-]` for a `Content-Disposition`
+ * header, so nothing from the name can break out of the quoted value.
+ */
+export function safeArtifactFilename(name: string): string {
+  const base = name.slice(name.lastIndexOf("/") + 1);
+  const safe = base.replace(/[^A-Za-z0-9._-]/g, "_");
+  return safe.length > 0 ? safe : "artifact";
+}
+
+/**
+ * Headers every artifact response carries, on every status: no MIME sniffing,
+ * a CSP that disables script and sandboxes the document if it is opened
+ * directly, and an inline disposition with a sanitised filename.
+ */
+export function artifactSecurityHeaders(name: string): Record<string, string> {
+  return {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Content-Disposition": `inline; filename="${safeArtifactFilename(name)}"`,
+  };
+}
+
+/**
  * Build an HTTP response for a binary artifact buffer, honoring a `Range`
  * request so <video> elements can seek/stream (GitHub's inline player and
  * browsers send `Range: bytes=…`; without 206 support, seeking — and some
  * players — break). Artifacts are small (≤ a few MB), so we slice the in-memory
  * buffer rather than streaming from disk. Returns 206 for a satisfiable range,
  * 416 for an unsatisfiable one, else 200 with the full body. `Accept-Ranges:
- * bytes` is always advertised.
+ * bytes` is always advertised, along with `artifactSecurityHeaders`.
  */
 export function rangeResponse(
   rangeHeader: string | undefined,
   buf: Buffer,
   mime: string,
   cacheControl: string,
+  filename: string,
 ): Response {
   const total = buf.length;
   const baseHeaders: Record<string, string> = {
+    ...artifactSecurityHeaders(filename),
     "Content-Type": mime,
     "Accept-Ranges": "bytes",
     "Cache-Control": cacheControl,
@@ -3059,11 +3085,14 @@ export function createAdminRoutes(
       if (binMime) {
         const buf = buildAssetStore.readBuffer({ owner, repo, issueKey: key }, doc);
         if (buf === undefined) return c.json({ error: `doc not found: ${doc}` }, 404);
-        return rangeResponse(c.req.header("range"), buf, binMime, "no-store");
+        return rangeResponse(c.req.header("range"), buf, binMime, "no-store", doc);
       }
       const content = buildAssetStore.read({ owner, repo, issueKey: key }, doc);
       if (content === undefined) return c.json({ error: `doc not found: ${doc}` }, 404);
-      return c.text(content, 200, { "Content-Type": "text/plain; charset=utf-8" });
+      return c.text(content, 200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        ...artifactSecurityHeaders(doc),
+      });
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
