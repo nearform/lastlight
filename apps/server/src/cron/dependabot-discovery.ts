@@ -47,6 +47,8 @@
  * while the webhook cleared it on success. Now there is one answer.
  */
 
+import { DEFAULT_DEPENDENCY_BOT_LOGINS, isDependencyBotLogin } from "lastlight-shared/config-types";
+
 /**
  * Last Light dependency-PR lifecycle labels. THE single source of truth for
  * these strings. The dependabot PROMPTS hardcode the same strings (markdown
@@ -178,25 +180,24 @@ export interface DependencyPr {
   reason?: RedReason;
 }
 
-/** Bot logins that open dependency-update PRs. */
-const DEPENDENCY_BOT_LOGINS = new Set(["dependabot[bot]", "renovate[bot]"]);
-
-/** Titles a dependency bot uses, for the rare case its login is proxied/squashed. */
-const DEPENDENCY_TITLE_RE =
-  /^(bump |chore\(deps\b|build\(deps\b|deps(-dev)?:|update .*\brequirement\b)/i;
-
 /**
- * Is this open PR a (non-draft) dependency-update PR? Author is the primary
- * signal; the title pattern is a fallback for proxied bot accounts.
+ * Is this open PR a (non-draft) dependency-update PR? Decided on the PR's
+ * GitHub-assigned author (`user.login`) ALONE, against the operator's
+ * `dependencies.botLogins` (case-insensitive).
+ *
+ * The title used to be a fallback ("Bump …", "chore(deps): …") for proxied bot
+ * accounts. It no longer admits anything: any contributor chooses their own
+ * title, so it put a human's PR onto the dependency routes — the sweeps and the
+ * merge route that may enable auto-merge. A proxied or self-hosted bot account
+ * is the operator's to add to `dependencies.botLogins`. `title` stays in the
+ * parameter so the callers' PR shapes pass straight through.
  */
-export function isDependencyPr(pr: {
-  authorLogin: string;
-  title: string;
-  draft: boolean;
-}): boolean {
+export function isDependencyPr(
+  pr: { authorLogin: string; title?: string; draft: boolean },
+  botLogins: readonly string[] = DEFAULT_DEPENDENCY_BOT_LOGINS,
+): boolean {
   if (pr.draft) return false;
-  if (DEPENDENCY_BOT_LOGINS.has(pr.authorLogin.toLowerCase())) return true;
-  return DEPENDENCY_TITLE_RE.test(pr.title);
+  return isDependencyBotLogin(pr.authorLogin, botLogins);
 }
 
 export interface DiscoverOptions {
@@ -240,6 +241,11 @@ export interface DiscoverOptions {
    * red one because it is not `failing` either.
    */
   botName?: string;
+  /**
+   * `dependencies.botLogins` — the PR authors whose PRs are dependency PRs
+   * (see {@link isDependencyPr}). Defaults to the shipped list.
+   */
+  botLogins?: readonly string[];
 }
 
 const DEFAULT_MAX_PER_REPO = 25;
@@ -292,6 +298,7 @@ async function listDependencyCandidates(
   gh: PrDiscoveryClient,
   maxPerRepo: number,
   log?: (msg: string) => void,
+  botLogins: readonly string[] = DEFAULT_DEPENDENCY_BOT_LOGINS,
 ): Promise<Candidate[]> {
   const [owner, repo] = full.split("/");
   if (!owner || !repo) {
@@ -308,7 +315,7 @@ async function listDependencyCandidates(
   }
 
   return open
-    .filter(isDependencyPr)
+    .filter((p) => isDependencyPr(p, botLogins))
     .sort((a, b) => a.number - b.number) // oldest first (the sweep's fairness order)
     .slice(0, maxPerRepo)
     .map((p) => ({
@@ -376,7 +383,7 @@ export async function discoverGreenDependencyPrs(
   const out: DependencyPr[] = [];
 
   for (const full of repos) {
-    for (const c of await listDependencyCandidates(full, gh, maxPerRepo, opts.log)) {
+    for (const c of await listDependencyCandidates(full, gh, maxPerRepo, opts.log, opts.botLogins)) {
       let state: string | undefined;
       try {
         state = await resolveMergeableState(gh, c.owner, c.repo, c.number, opts);
@@ -442,7 +449,7 @@ export async function discoverRedDependencyPrs(
   const out: DependencyPr[] = [];
 
   for (const full of repos) {
-    for (const c of await listDependencyCandidates(full, gh, maxPerRepo, opts.log)) {
+    for (const c of await listDependencyCandidates(full, gh, maxPerRepo, opts.log, opts.botLogins)) {
       let conclusion: Awaited<ReturnType<PrDiscoveryClient["getChecksConclusion"]>>;
       let mergeableState: string | undefined;
       try {

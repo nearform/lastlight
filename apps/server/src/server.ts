@@ -1478,9 +1478,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         ...opts,
         requireSettledChecks: config.dependencies.requireSettledChecks,
         botName: config.botName,
+        botLogins: config.dependencies.botLogins,
       }),
     "red-dependency-prs": (repos, gh, opts) =>
-      discoverRedDependencyPrs(repos, gh, { ...opts, botName: config.botName }),
+      discoverRedDependencyPrs(repos, gh, {
+        ...opts,
+        botName: config.botName,
+        botLogins: config.dependencies.botLogins,
+      }),
     // The pr-review cron: find open PRs awaiting review and fan out one single-PR
     // pr-review run each. Replaces the old `mode: scan` review run, which ran the
     // whole listing/reviewing inside the sandbox with a static token it couldn't

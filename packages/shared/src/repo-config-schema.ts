@@ -940,7 +940,8 @@ function sanitizeAutonomy(raw: unknown, policy: RepoConfigPolicy, warn: Warn): R
 // A handful of leaves are operator-only rather than clamped — they control spend
 // (`fix.escalateModelAfterAttempt`), a resource ceiling (`gate.maxTimeoutSeconds`,
 // `gate.phaseTimeoutSeconds`) or an escape hatch that a `max()` clamp would weld shut for CI-less repos
-// (`dependencies.minSettledChecks`). Those are reported as `key-not-allowed`,
+// (`dependencies.minSettledChecks`), or decide who the merge route acts for at all
+// (`dependencies.botLogins`). Those are reported as `key-not-allowed`,
 // the same code an operator narrowing `allowKeys` produces, because from the
 // repo's point of view it is the same answer: this key is not yours to set.
 
@@ -1195,10 +1196,15 @@ function sanitizeDependencies(
         break;
       }
       case "minSettledChecks":
-        // Operator-only (09 locked decision 18). §6.2 originally proposed
-        // `max(repo, operator)`, but that direction welds the escape hatch shut:
-        // a repo with no CI at all could only ever RAISE the number of settled
-        // checks an auto-merge needs, never lower it to 0.
+      // Operator-only (09 locked decision 18). §6.2 originally proposed
+      // `max(repo, operator)`, but that direction welds the escape hatch shut:
+      // a repo with no CI at all could only ever RAISE the number of settled
+      // checks an auto-merge needs, never lower it to 0.
+      case "botLogins":
+        // Operator-only: the list of PR authors the merge route acts for. There
+        // is no conservative direction a repo could be trusted with — adding a
+        // login admits that account's PRs to auto-merge, so the repo being
+        // merged into must never be the one that names who may be merged.
         warn(
           "key-not-allowed",
           path,
@@ -1789,6 +1795,8 @@ function shapeDependencies(raw: unknown): DependenciesConfig {
     requireSettledChecks: typeof node.requireSettledChecks === "boolean" ? node.requireSettledChecks : d.requireSettledChecks,
     minSettledChecks: num(node.minSettledChecks, d.minSettledChecks),
     auditComment: typeof node.auditComment === "boolean" ? node.auditComment : d.auditComment,
+    // Operator-only (dropped from a repo layer above), projected like the rest.
+    botLogins: Array.isArray(node.botLogins) ? stringList(node.botLogins).filter((l) => l.trim() !== "") : d.botLogins,
   };
 }
 

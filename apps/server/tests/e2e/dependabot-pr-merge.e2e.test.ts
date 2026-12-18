@@ -59,6 +59,10 @@ for (const twin of twins("dependabot-pr-merge", definition)) {
               body: "Bumps lodash.",
               base_ref: "main",
               head_ref: "dependabot/npm_and_yarn/lodash-4.17.21",
+              // A same-repo branch, as Dependabot's always is. The fake omits
+              // `head.repo` unless seeded, which reads as a deleted fork — and
+              // the merge gate refuses fork PRs.
+              head_repo: "acme/widgets",
               base_commit: "0".repeat(40),
               head_commit: HEAD_SHA,
               user: "dependabot[bot]",

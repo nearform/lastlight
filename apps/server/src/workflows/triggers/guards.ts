@@ -8,7 +8,7 @@
  * Never import `workflows/catalog.ts` or the classifier here (see `./guard.ts`).
  */
 
-import { getBotLogin, getBotName, isAutonomousRepo, stageWorkflow } from "../../config/config.js";
+import { getBotLogin, getBotName, getDependencyBotLogins, isAutonomousRepo, stageWorkflow } from "../../config/config.js";
 import { isManagedRepo } from "../../managed-repos.js";
 import { isDependencyPr } from "../../cron/dependabot-discovery.js";
 import type { EventEnvelope } from "../../connectors/types.js";
@@ -102,12 +102,13 @@ export const notDependencyPr: Guard = defineGuard("notDependencyPr", ({ event, c
 // ── `@bot retry` ──────────────────────────────────────────────────────────
 
 /**
- * Is a COMMENT's PR a dependency-update PR? The cheap author/title predicate:
- * a comment envelope carries the PR's author and title and nothing else (the
- * connector computes `isDependencyPr` only on the check-suite routes).
+ * Is a COMMENT's PR a dependency-update PR? The cheap author predicate: a
+ * comment envelope carries the PR's author (`issueAuthor`, GitHub's
+ * `issue.user.login`), checked against `dependencies.botLogins` (the connector
+ * computes `isDependencyPr` only on the check-suite routes).
  */
 function commentOnDependencyPr(event: EventEnvelope): boolean {
-  return isDependencyPr({ authorLogin: event.issueAuthor ?? "", title: event.title ?? "", draft: false });
+  return isDependencyPr({ authorLogin: event.issueAuthor ?? "", draft: false }, getDependencyBotLogins());
 }
 
 /** The recorded "go again" (`_retry`), consumed by the dispatcher's `resolvePrState`. */

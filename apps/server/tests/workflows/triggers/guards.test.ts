@@ -228,7 +228,8 @@ describe("retry guards", () => {
   describe("retryDependency", () =>
     table(retryDependency, [
       ["a dependency PR (by author)", { event: dep, command: bare }, { run: true, context: { _retry: { via: "comment", by: "maint" } } }],
-      ["a dependency PR (by title)", { event: { issueAuthor: "bob", title: "chore(deps): bump y from 1 to 2" }, command: noted }, { run: true, context: { _retry: { via: "comment", by: "maint", note: "flaky test fixed" } } }],
+      ["a dependency PR (author case-insensitive)", { event: { issueAuthor: "Renovate[bot]", title: "Update y" }, command: noted }, { run: true, context: { _retry: { via: "comment", by: "maint", note: "flaky test fixed" } } }],
+      ["a human PR with a dependency title", { event: { issueAuthor: "bob", title: "chore(deps): bump y from 1 to 2" }, command: noted }, { run: false, reason: "not a dependency-update PR" }],
       ["a human PR", { event: human, command: bare }, { run: false, reason: "not a dependency-update PR" }],
     ]));
   describe("retryNonDependency", () =>

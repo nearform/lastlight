@@ -120,6 +120,8 @@ function prGithubStub(
     checksState?: 'passing' | 'failing' | 'pending' | 'none';
     baseChecksState?: 'passing' | 'failing' | 'pending' | 'none';
     headAuthor?: string;
+    /** The PR author's GitHub login (`user.login`). Absent → no `user` at all. */
+    author?: string;
     botReview?: { state: string } | null;
     /** The bot's newest review at ANY SHA — the generated-only gate's baseline. */
     lastBotReview?: { state: string; sha: string } | null;
@@ -140,6 +142,7 @@ function prGithubStub(
         repo: pr.headRepo === undefined ? { full_name: 'cliftonc/lastlight' } : pr.headRepo && { full_name: pr.headRepo },
       },
       base: { ref: pr.baseRef ?? 'main', repo: { full_name: 'cliftonc/lastlight' } },
+      ...(pr.author ? { user: { login: pr.author } } : {}),
     }),
     getChecksSummary: vi.fn().mockResolvedValue({
       state: pr.checksState ?? 'failing',
@@ -1675,6 +1678,19 @@ describe('prPolicyConfig — one config for both gates', () => {
     // A leaf the layer does not carry still comes from the operator.
     expect(prPolicyConfig(layer).dependencies).toEqual(defaultDependenciesConfig());
   });
+  it("pins dependencies.botLogins to the operator's list, whatever the layer carries", () => {
+    setRuntimeConfig({
+      botName: 'last-light',
+      botLogin: 'last-light[bot]',
+      fix: defaultFixConfig(),
+      dependencies: { ...defaultDependenciesConfig(), botLogins: ['acme-renovate[bot]'] },
+      review: defaultReviewConfig(),
+    } as any);
+
+    const layer = { dependencies: { ...defaultDependenciesConfig(), minSettledChecks: 1, botLogins: ['mallory'] } };
+    expect(prPolicyConfig(layer).dependencies.botLogins).toEqual(['acme-renovate[bot]']);
+    expect(prPolicyConfig().dependencies.botLogins).toEqual(['acme-renovate[bot]']);
+  });
 });
 
 describe('dispatch — generic messaging dispatch', () => {
@@ -2237,7 +2253,7 @@ describe('dispatch — the dependency-merge disposition', () => {
     // it worked only on a PR we had never touched, and read as our own label
     // everywhere else. Nothing reads it now; the HOLD label below is the block.
     const envelope = makeEnvelope({ type: 'pr.checks_passed', prNumber: 190 });
-    const github = prGithubStub({ labels: ['requires-human'], checksState: 'passing' });
+    const github = prGithubStub({ author: 'dependabot[bot]', labels: ['requires-human'], checksState: 'passing' });
     const deps = makeDeps(checksRoute(), { github });
 
     const outcome = await dispatch(envelope, deps);
@@ -2249,7 +2265,7 @@ describe('dispatch — the dependency-merge disposition', () => {
     // No label, no comment, no run row, no reply — a cron/webhook tick that
     // finds the hold says nothing at all (locked decision 3).
     const envelope = makeEnvelope({ type: 'pr.checks_passed', prNumber: 190 });
-    const github = prGithubStub({ labels: [HOLD_LABEL], checksState: 'passing' });
+    const github = prGithubStub({ author: 'dependabot[bot]', labels: [HOLD_LABEL], checksState: 'passing' });
     const deps = makeDeps(checksRoute(), { github });
 
     const outcome = await dispatch(envelope, deps);
@@ -2268,7 +2284,7 @@ describe('dispatch — the dependency-merge disposition', () => {
     // worse than refusing it. The reply belongs to the ROUTE that has a human on
     // the other end, which is why the cron tick above stays quiet.
     const envelope = makeEnvelope({ type: 'comment.created', prNumber: 190, body: '@last-light merge this' });
-    const github = prGithubStub({ labels: [HOLD_LABEL], checksState: 'passing' });
+    const github = prGithubStub({ author: 'dependabot[bot]', labels: [HOLD_LABEL], checksState: 'passing' });
     const deps = makeDeps(checksRoute(), { github });
 
     const outcome = await dispatch(envelope, deps);
@@ -2281,7 +2297,7 @@ describe('dispatch — the dependency-merge disposition', () => {
 
   it('skips when this workflow already assessed the current head SHA', async () => {
     const envelope = makeEnvelope({ type: 'pr.checks_passed', prNumber: 190 });
-    const github = prGithubStub({ headSha: 'sha-current', checksState: 'passing' });
+    const github = prGithubStub({ author: 'dependabot[bot]', headSha: 'sha-current', checksState: 'passing' });
     const db = mockDb({
       latestSucceededForTriggers: vi.fn().mockReturnValue({
         'dependabot-pr-merge': { id: 'r1', context: { prState: { headSha: 'sha-current' } } },
@@ -2299,7 +2315,7 @@ describe('dispatch — the dependency-merge disposition', () => {
     // The upgrade path: rows written before `context.prState` existed carried
     // `context.headSha` alone. Ignoring them would re-assess every open PR once.
     const envelope = makeEnvelope({ type: 'pr.checks_passed', prNumber: 190 });
-    const github = prGithubStub({ headSha: 'sha-current', checksState: 'passing' });
+    const github = prGithubStub({ author: 'dependabot[bot]', headSha: 'sha-current', checksState: 'passing' });
     const db = mockDb({
       latestSucceededForTriggers: vi.fn().mockReturnValue({
         'dependabot-pr-merge': { id: 'r1', context: { headSha: 'sha-current' } },
@@ -2312,7 +2328,7 @@ describe('dispatch — the dependency-merge disposition', () => {
 
   it('skips while CI is still running — the cheapest possible wait', async () => {
     const envelope = makeEnvelope({ type: 'pr.checks_passed', prNumber: 190 });
-    const github = prGithubStub({ checksState: 'pending' });
+    const github = prGithubStub({ author: 'dependabot[bot]', checksState: 'pending' });
     const deps = makeDeps(checksRoute(), { github });
 
     const outcome = await dispatch(envelope, deps);
@@ -2324,7 +2340,7 @@ describe('dispatch — the dependency-merge disposition', () => {
 
   it('runs once for a genuinely new head SHA', async () => {
     const envelope = makeEnvelope({ type: 'pr.checks_passed', prNumber: 190 });
-    const github = prGithubStub({ headSha: 'sha-new', checksState: 'passing' });
+    const github = prGithubStub({ author: 'dependabot[bot]', headSha: 'sha-new', checksState: 'passing' });
     const db = mockDb({
       latestSucceededForTriggers: vi.fn().mockReturnValue({
         'dependabot-pr-merge': { id: 'r1', context: { prState: { headSha: 'sha-old' } } },
@@ -2340,13 +2356,48 @@ describe('dispatch — the dependency-merge disposition', () => {
 
   it('does NOT gate a human @bot comment request — an explicit ask is an override', async () => {
     const envelope = makeEnvelope({ type: 'comment.created', prNumber: 190 });
-    const github = prGithubStub({ labels: ['requires-human'], checksState: 'passing' });
+    const github = prGithubStub({ author: 'dependabot[bot]', labels: ['requires-human'], checksState: 'passing' });
     const deps = makeDeps(checksRoute(), { github });
 
     const outcome = await dispatch(envelope, deps);
 
     expect(outcome.kind).toBe('dispatched');
     expect(deps.dispatchWorkflow).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a human-authored PR even on an explicit ask, silently', async () => {
+    // The merge route acts only for `dependencies.botLogins`. A "Bump …" title
+    // and a `dependabot/` branch are the PR opener's to choose, so neither is
+    // provenance; and the workflow assesses dependency bumps, nothing else.
+    const envelope = makeEnvelope({ type: 'comment.created', prNumber: 190 });
+    const github = prGithubStub({
+      author: 'mallory',
+      headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
+      checksState: 'passing',
+    });
+    const deps = makeDeps(checksRoute(), { github });
+
+    const outcome = await dispatch(envelope, deps); // comment.created = an explicit ask
+
+    expect(outcome.kind).toBe('skipped');
+    expect((outcome as any).reason).toContain('not-a-dependency-bot');
+    expect(deps.dispatchWorkflow).not.toHaveBeenCalled();
+    expect(github.postComment).not.toHaveBeenCalled();
+    expect(github.addLabels).not.toHaveBeenCalled();
+    expect(envelope.reply).not.toHaveBeenCalled();
+  });
+
+  it('refuses a fork PR opened under a bot login', async () => {
+    const envelope = makeEnvelope({ type: 'pr.checks_passed', prNumber: 190 });
+    const github = prGithubStub({ author: 'dependabot[bot]', headRepo: 'mallory/lastlight', checksState: 'passing' });
+    const deps = makeDeps(checksRoute(), { github });
+
+    const outcome = await dispatch(envelope, deps);
+
+    expect(outcome.kind).toBe('skipped');
+    expect((outcome as any).reason).toContain('fork-pr');
+    expect(deps.dispatchWorkflow).not.toHaveBeenCalled();
+    expect(github.postComment).not.toHaveBeenCalled();
   });
 });
 

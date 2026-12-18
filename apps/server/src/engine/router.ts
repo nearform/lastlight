@@ -2,7 +2,7 @@ import type { EventEnvelope } from "../connectors/types.js";
 import { classifyComment, classifyCommentAddsInfo, classifyIssueIntent } from "./screen/classifier.js";
 import { screenForInjection, flagPrefix } from "./screen/screen.js";
 import { listWorkflows } from "../workflows/catalog.js";
-import { getBotName, getHoldLabel } from "../config/config.js";
+import { getBotName, getDependencyBotLogins, getHoldLabel } from "../config/config.js";
 import { jiraThreadRootOf } from "../notify/run-subject.js";
 import type { StateDb } from "../state/db.js";
 import type { GitHubClient } from "./github/github.js";
@@ -195,11 +195,10 @@ async function dependencyPrSignals(
 ): Promise<{ prAuthor?: string; checksState?: string }> {
   if (!github || !envelope.prNumber || !envelope.repo) return {};
   if (
-    !isDependencyPr({
-      authorLogin: envelope.issueAuthor ?? "",
-      title: envelope.title ?? "",
-      draft: false,
-    })
+    !isDependencyPr(
+      { authorLogin: envelope.issueAuthor ?? "", draft: false },
+      getDependencyBotLogins(),
+    )
   ) {
     return {};
   }

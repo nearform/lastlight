@@ -132,7 +132,11 @@ describe("the fix / dependencies / review defaults", () => {
 
   it("ship the decided values (a change here is a behaviour change for every deployment)", () => {
     expect(defaultFixConfig()).toMatchObject({ maxAttempts: 3, maxCostUsd: 5.0, maxFlakyDeferrals: 2 });
-    expect(defaultDependenciesConfig()).toMatchObject({ autoMergeMaxImpact: "medium", minSettledChecks: 1 });
+    expect(defaultDependenciesConfig()).toMatchObject({
+      autoMergeMaxImpact: "medium",
+      minSettledChecks: 1,
+      botLogins: ["dependabot[bot]", "renovate[bot]"],
+    });
     expect(defaultReviewConfig()).toMatchObject({ trigger: "after-checks", skipDraft: true });
     // 09 locked decision 14 deleted `review.afterChecks`; it must not come back.
     expect(defaultReviewConfig()).not.toHaveProperty("afterChecks");
