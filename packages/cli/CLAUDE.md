@@ -87,8 +87,9 @@ startup path.
 ```bash
 lastlight login [url]                  # browser-handoff auth, save token (~/.lastlight)
 lastlight login <url> --password       # headless fallback (POST /admin/api/login)
-lastlight use [server]                 # list the servers signed in to (* = current), or switch:
-                                       # a URL, its host, or a unique part of the host (`use drizby`)
+lastlight use [server]                 # switch: a URL, its host, or a unique part of the host (`use drizby`).
+                                       # With none named: pick from a list on a terminal (several servers);
+                                       # piped, --json or one server: list them (* = current)
 lastlight logout [server]              # forget one server's token (default: the current one)
 lastlight status                       # instance URL, server health, token validity
 lastlight chat [message]               # chat with the bot (REPL if no message; POST /api/chat)
