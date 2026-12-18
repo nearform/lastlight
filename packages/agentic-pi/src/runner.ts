@@ -58,7 +58,7 @@ import { GUEST_WORKSPACE } from "./sandbox/gondolin.js";
 import { buildSandbox, type ImageDescriptor, type SandboxResult } from "./sandbox/index.js";
 import { ensureImage, ImageLoaderError } from "./sandbox/images/loader.js";
 import { createTelemetry, resolveTelemetryConfig } from "./telemetry/index.js";
-import { prepareMcp } from "./extensions/mcp/index.js";
+import { mcpSecretNames, prepareMcp } from "./extensions/mcp/index.js";
 
 /**
  * How long a run waits for its MCP servers before the prompt, so the status
@@ -66,6 +66,9 @@ import { prepareMcp } from "./extensions/mcp/index.js";
  * instead, but then the record could only ever say "connecting".
  */
 const MCP_CONNECT_WAIT_MS = 30_000;
+
+/** How long the run waits for extensions (MCP servers closing) on session_shutdown. */
+const SHUTDOWN_WAIT_MS = 4_000;
 
 export interface RunOnceDeps {
   /** Sink for all JSONL records. Required. */
@@ -78,6 +81,14 @@ export interface RunOnceDeps {
    * when the prompt would start ⇒ the prompt is never sent.
    */
   signal?: AbortSignal;
+  /**
+   * `process.env` belongs to this run alone — the CLI, one process per turn.
+   * Once the MCP servers' `${VAR}`s are resolved, every MCP secret name is
+   * deleted from it, so nothing the model can run (its shell, a codemode
+   * worker, the gondolin guest) inherits one. Never set by `run()`: other runs
+   * in the process share `process.env`, and their secrets come in `piEnv`.
+   */
+  ownsProcessEnv?: boolean;
 }
 
 export type RunOnceExitCode = 0 | 1 | 2;
@@ -230,8 +241,11 @@ async function runOnceIn(
       warn(`Could not mint a GitHub installation token for sandbox env: ${(err as Error).message}`);
     }
   }
+  // MCP secrets are for the MCP transports in this process, never the model's
+  // shell: kept out of the guest even when a caller lists them here.
+  const mcpSecrets = mcpSecretNames(config.piConfig?.mcpServers, config.piEnv, process.env, config.sandboxEnv);
   if (config.sandboxEnv) {
-    Object.assign(sandboxEnv, config.sandboxEnv);
+    for (const [k, v] of Object.entries(config.sandboxEnv)) if (!mcpSecrets.has(k)) sandboxEnv[k] = v;
   }
 
   // Resolve --sandbox-image to an absolute path + descriptor. Default
@@ -345,6 +359,17 @@ async function runOnceIn(
           autoEnableCodemode: piConfig?.codemode?.enabled !== false,
         })
       : undefined;
+  // prepareMcp has copied out every value the transports need. pi's bash tool
+  // spawns with {...process.env} (and gondolin's forwards that env into the
+  // guest), so on the CLI the names go now, before anything the model drives
+  // exists. The model provider's credential stays: pi reads it per request.
+  if (deps.ownsProcessEnv && mcpSecrets.size > 0) {
+    const providerSource = await modelRuntime
+      .checkAuth(model.provider)
+      .then((a) => a?.source)
+      .catch(() => undefined);
+    for (const name of mcpSecrets) if (name !== providerSource) delete process.env[name];
+  }
   // codemode / tool_search are loaded (inactive) whenever MCP servers are, so
   // pi can activate them for codemode / deferred servers — their tools are
   // unreachable otherwise. An explicit `false` keeps them out entirely.
@@ -584,10 +609,23 @@ async function runOnceIn(
     bound = false;
     // dispose() does not emit session_shutdown, and that is the only thing
     // that closes MCP connections — a stdio server would outlive the run.
+    // Bounded: a server that will not close must not hold the run open (a
+    // stdio close is ~2.5 s at worst: stdin grace, SIGTERM, then SIGKILL).
+    let timer: NodeJS.Timeout | undefined;
     try {
-      await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+      await Promise.race([
+        session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }),
+        new Promise<void>((done) => {
+          timer = setTimeout(() => {
+            warn(`extension shutdown did not finish within ${SHUTDOWN_WAIT_MS} ms`);
+            done();
+          }, SHUTDOWN_WAIT_MS);
+        }),
+      ]);
     } catch (err) {
       warn(`extension shutdown failed: ${(err as Error).message}`);
+    } finally {
+      clearTimeout(timer);
     }
   };
 

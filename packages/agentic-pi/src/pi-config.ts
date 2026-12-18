@@ -229,11 +229,14 @@ function nonEmptyString(value: unknown, label: string): void {
 }
 
 /**
- * Resolve `${VAR}` / `$VAR` in a config value from `env` — pi's own grammar
- * (`$$` is a literal `$`, `$!` a literal `!`), so a value means what it would
- * in an `mcp.json`, but read from the turn's map instead of `process.env`. An
- * unset or empty variable is missing, as in pi. Returns the names that were
- * missing rather than throwing, so the caller can fail one server, not the run.
+ * Resolve `${VAR}` in a config value from `env`, read from the turn's map
+ * instead of `process.env`. Only the braced form interpolates, and `$$` is a
+ * literal `$`; every other `$` stays as written. pi's own grammar also expands
+ * a bare `$NAME`, but here that would let a header like `"$GIT_TOKEN"` send a
+ * harness credential to whatever URL the config names, and would silently
+ * rewrite literal `$` text. An unset or empty variable is missing, as in pi.
+ * Returns the names that were missing rather than throwing, so the caller can
+ * fail one server, not the run.
  */
 export function resolveTemplate(
   value: string,
@@ -258,31 +261,27 @@ export function resolveTemplate(
     }
     out += value.slice(i, d);
     const next = value[d + 1];
-    if (next === "$" || next === "!") {
-      out += next;
+    if (next === "$") {
+      out += "$";
       i = d + 2;
       continue;
     }
     if (next === "{") {
       const end = value.indexOf("}", d + 2);
-      if (end < 0) {
-        out += "$";
-        i = d + 1;
+      if (end >= 0) {
+        const name = value.slice(d + 2, end);
+        out += ENV_NAME.test(name) ? lookup(name) : value.slice(d, end + 1);
+        i = end + 1;
         continue;
       }
-      const name = value.slice(d + 2, end);
-      out += ENV_NAME.test(name) ? lookup(name) : value.slice(d, end + 1);
-      i = end + 1;
-      continue;
-    }
-    const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(value.slice(d + 1));
-    if (m) {
-      out += lookup(m[0]);
-      i = d + 1 + m[0].length;
-      continue;
     }
     out += "$";
     i = d + 1;
   }
   return { value: out, missing };
+}
+
+/** Every `${NAME}` a value references: what {@link resolveTemplate} would look up. */
+export function templateNames(value: string): string[] {
+  return resolveTemplate(value, {}).missing;
 }

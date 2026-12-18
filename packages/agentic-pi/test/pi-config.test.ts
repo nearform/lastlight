@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 
 import { parseArgs } from "../src/args.js";
-import { PI_CONFIG_ENV, parsePiRunConfig, resolveTemplate, validatePiRunConfig } from "../src/pi-config.js";
+import { PI_CONFIG_ENV, parsePiRunConfig, resolveTemplate, templateNames, validatePiRunConfig } from "../src/pi-config.js";
 import { run } from "../src/index.js";
 
 const BASE = ["--model", "openai/gpt-5.4-nano"];
@@ -107,6 +107,13 @@ describe("validatePiRunConfig", () => {
     assert.deepEqual(parsePiRunConfig(JSON.stringify(cfg), "cfg"), cfg);
   });
 
+  test("accepts every pi exposure, codemode-deferred included, per server and per tool", () => {
+    for (const exposure of ["codemode", "codemode-deferred", "deferred", "direct", "hidden"]) {
+      const cfg = { mcpServers: { s: { command: "x", exposure, toolExposure: { "a_*": exposure } } } };
+      assert.deepEqual(validatePiRunConfig(cfg, "cfg"), cfg);
+    }
+  });
+
   test("run() validates piConfig before doing anything", async () => {
     await assert.rejects(
       run({ model: "scripted/never", prompt: "x", piConfig: { mcpServers: { s: { url: "https://h", oauth: {} } } } }),
@@ -115,11 +122,22 @@ describe("validatePiRunConfig", () => {
   });
 });
 
-describe("resolveTemplate (pi's grammar, a given map)", () => {
-  test("${VAR} and $VAR, $$ and $! escapes", () => {
+describe("resolveTemplate (braced only, a given map)", () => {
+  test("${VAR} resolves; $$ is a literal $", () => {
     assert.deepEqual(resolveTemplate("Bearer ${T}", { T: "abc" }), { value: "Bearer abc", missing: [] });
-    assert.deepEqual(resolveTemplate("$A-$B", { A: "1", B: "2" }), { value: "1-2", missing: [] });
-    assert.deepEqual(resolveTemplate("$$5 $!", {}), { value: "$5 !", missing: [] });
+    assert.deepEqual(resolveTemplate("${A}-${B}", { A: "1", B: "2" }), { value: "1-2", missing: [] });
+    assert.deepEqual(resolveTemplate("$$5 $${T}", { T: "abc" }), { value: "$5 ${T}", missing: [] });
+  });
+
+  test("a bare $NAME is literal text, never a lookup", () => {
+    // A header of "$GIT_TOKEN" must not send the harness's token anywhere.
+    assert.deepEqual(resolveTemplate("$GIT_TOKEN", { GIT_TOKEN: "ghs_secret" }), { value: "$GIT_TOKEN", missing: [] });
+    assert.deepEqual(resolveTemplate("pa$word $! $ ${", { word: "x" }), { value: "pa$word $! $ ${", missing: [] });
+    assert.deepEqual(resolveTemplate("${not a name}", {}), { value: "${not a name}", missing: [] });
+  });
+
+  test("templateNames lists the braced references only", () => {
+    assert.deepEqual(templateNames("Bearer ${T} $U ${T} $${V}"), ["T"]);
   });
 
   test("unset and empty are both missing, each named once", () => {

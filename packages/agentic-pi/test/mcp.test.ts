@@ -191,6 +191,132 @@ describe("MCP servers from the pi config", () => {
     }
   });
 
+  test("a stdio server sees its own env and a minimal base, not this process's or another server's", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-mcp-"));
+    const UNRELATED = "AGENTIC_PI_TEST_UNRELATED_SECRET";
+    assert.equal(process.env[UNRELATED], undefined);
+    process.env[UNRELATED] = "unrelated-value";
+    try {
+      let seen = "";
+      registerScript("mcp-stdio-env", [
+        {
+          toolCalls: [
+            {
+              name: "codemode",
+              args: {
+                code: [
+                  "const out = [];",
+                  'for (const name of ["A_ONLY", "B_ONLY", "AGENTIC_PI_TEST_UNRELATED_SECRET", "PATH"]) {',
+                  "  const r = await tools.mcp__a__env({ name });",
+                  '  out.push(name + "=" + (r.content[0].text === "<unset>" ? "<unset>" : r.content[0].text.length > 0 ? r.content[0].text.slice(0, 20) : ""));',
+                  "}",
+                  'return "[" + out.join(";") + "]";',
+                ].join("\n"),
+              },
+            },
+          ],
+        },
+        {
+          text: "done",
+          expect: (ctx) => {
+            seen = text(ctx);
+          },
+        },
+      ]);
+      const result = await run(
+        options(cwd, "mcp-stdio-env", {
+          piConfig: {
+            codemode: { enabled: true },
+            mcpServers: {
+              a: { command: process.execPath, args: [FAKE_STDIO], env: { A_ONLY: "${A_SECRET}" } },
+              b: { command: process.execPath, args: [FAKE_STDIO], env: { B_ONLY: "${B_SECRET}" } },
+            },
+          },
+          piEnv: { A_SECRET: "a-value", B_SECRET: "b-value" },
+        }),
+      );
+      assert.equal(result.ok, true);
+      assert.match(seen, /A_ONLY=a-value;/);
+      assert.match(seen, /B_ONLY=<unset>;/, "another server's variable");
+      assert.match(seen, new RegExp(`${UNRELATED}=<unset>;`), "an unrelated variable of this process");
+      assert.match(seen, /PATH=[^<\]]/, "the base env (PATH) is still passed");
+    } finally {
+      delete process.env[UNRELATED];
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("run() never removes MCP secret names from process.env (other runs share it)", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-mcp-"));
+    const REF = "AGENTIC_PI_TEST_SHARED_REF";
+    const TOKEN = "LASTLIGHT_MCP_TOKEN_AGENTIC_PI_TEST";
+    process.env[REF] = "host-value";
+    process.env[TOKEN] = "host-token";
+    try {
+      registerScript("mcp-env-untouched", [{ text: "ok" }]);
+      const result = await run(
+        options(cwd, "mcp-env-untouched", {
+          piConfig: {
+            mcpServers: {
+              fake: { command: process.execPath, args: [FAKE_STDIO], env: { V: `\${${REF}}`, T: `\${${TOKEN}}` } },
+            },
+          },
+          piEnv: { [REF]: "turn-value", [TOKEN]: "turn-token" },
+        }),
+      );
+      assert.equal(result.ok, true);
+      assert.equal(process.env[REF], "host-value");
+      assert.equal(process.env[TOKEN], "host-token");
+    } finally {
+      delete process.env[REF];
+      delete process.env[TOKEN];
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("an aborted run() still stops a stdio server that ignores stdin closing", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-mcp-"));
+    const pidFile = join(cwd, "server.pid");
+    let pid = 0;
+    try {
+      const handle = registerScript("mcp-abort", [
+        { toolCalls: [{ name: "bash", args: { command: "sleep 30" } }] },
+        { text: "must never be reached" },
+      ]);
+      const controller = new AbortController();
+      // Abort once the model's `sleep 30` is under way (event-based, not a timer).
+      const abortInTool = (async () => {
+        while (handle.calls.length === 0) await new Promise((r) => setTimeout(r, 10));
+        await new Promise((r) => setTimeout(r, 200));
+        controller.abort();
+      })();
+      const result = await run(
+        options(cwd, "mcp-abort", {
+          signal: controller.signal,
+          piConfig: {
+            mcpServers: {
+              stubborn: {
+                command: process.execPath,
+                args: [FAKE_STDIO],
+                env: { FAKE_MCP_PID_FILE: pidFile, FAKE_MCP_IGNORE_STDIN_END: "1" },
+              },
+            },
+          },
+          piEnv: {},
+        }),
+      );
+      await abortInTool;
+      assert.equal(handle.calls.length, 1);
+      assert.equal(result.agentEnded, true);
+      pid = Number(readFileSync(pidFile, "utf8"));
+      assert.ok(pid > 0);
+      assert.equal(await waitForExit(pid), true, "the stdio server outlived the aborted run");
+    } finally {
+      if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL");
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   test("HTTP server with direct exposure: header resolved from piEnv, tool called directly", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-mcp-"));
     const http = await fakeHttpServer();

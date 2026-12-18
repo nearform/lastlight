@@ -30,7 +30,7 @@ import {
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
-import { resolveTemplate } from "../../pi-config.js";
+import { resolveTemplate, templateNames } from "../../pi-config.js";
 
 export type McpServerState = "connected" | "failed" | "connecting";
 
@@ -147,7 +147,10 @@ export function prepareMcp(options: McpSetupOptions): McpSetup {
             command: expandHome(config.command as string),
             args: (config.args as string[] | undefined)?.map(expandHome),
             cwd: resolve(cwd, expandHome((config.cwd as string | undefined) ?? ".")),
-            env: values.env ?? {},
+            // pi-mcp would otherwise spawn with {...process.env, ...env}: every
+            // provider key, token and other server's secret in this process.
+            env: { ...stdioBaseEnv(process.env), ...(values.env ?? {}) },
+            inheritEnv: false,
             stderr: "pipe",
           });
     return observe(transport, {
@@ -287,6 +290,89 @@ function observe(transport: McpTransport, on: { connected(tools: number): void }
     onClose: (l: Parameters<McpTransport["onClose"]>[0]) => transport.onClose(l),
     ...(transport.setProtocolVersion ? { setProtocolVersion: (v: string) => transport.setProtocolVersion!(v) } : {}),
   });
+}
+
+/** The env vars a harness hands a turn's MCP OAuth bearer tokens in (`LASTLIGHT_MCP_TOKEN_<NAME>`). */
+export const MCP_TOKEN_ENV_PREFIX = "LASTLIGHT_MCP_TOKEN_";
+
+/**
+ * Names of the env vars that hold MCP secrets for this run: every `${VAR}` the
+ * servers' `env` / `headers` reference, plus every `LASTLIGHT_MCP_TOKEN_*` in
+ * any of `envs`. None of them may reach the model's shell.
+ */
+export function mcpSecretNames(
+  servers: Record<string, Record<string, unknown>> | undefined,
+  ...envs: Array<Readonly<Record<string, string | undefined>> | undefined>
+): Set<string> {
+  const names = new Set<string>();
+  for (const config of Object.values(servers ?? {})) {
+    for (const rec of [config.env, config.headers]) {
+      if (!rec || typeof rec !== "object") continue;
+      for (const v of Object.values(rec as Record<string, unknown>)) {
+        if (typeof v === "string") for (const n of templateNames(v)) names.add(n);
+      }
+    }
+  }
+  for (const env of envs) {
+    for (const k of Object.keys(env ?? {})) if (k.startsWith(MCP_TOKEN_ENV_PREFIX)) names.add(k);
+  }
+  return names;
+}
+
+/**
+ * What a stdio server inherits from this process: enough for a `node`, `npx`,
+ * `uvx` or `python` launcher to find itself and run, nothing that authorizes
+ * anything. Anything else a server needs goes in its own `env`.
+ *  - PATH, HOME, USER, LOGNAME, SHELL, TERM: the MCP SDK's default inherited set
+ *    (`getDefaultEnvironment`); launchers resolve binaries and caches from them.
+ *  - TMPDIR / TMP / TEMP: npx and uvx unpack packages there.
+ *  - LANG, LC_ALL, LC_CTYPE, TZ: text decoding and time; they grant nothing.
+ *  - SSL_CERT_FILE, SSL_CERT_DIR, NODE_EXTRA_CA_CERTS: a private CA bundle's
+ *    path (public data), without which HTTPS behind such a CA fails.
+ *  - The Windows names: the SDK's Windows set plus what `npx.cmd` needs to start.
+ * Proxy variables are left out on purpose: they often carry credentials. Pass
+ * them through a server's `env` when it needs them.
+ */
+const STDIO_BASE_ENV = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TERM",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "USERPROFILE",
+  "USERNAME",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "SYSTEMDRIVE",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "PATHEXT",
+  "PROGRAMFILES",
+  "PROCESSOR_ARCHITECTURE",
+]);
+
+export function stdioBaseEnv(from: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(from)) {
+    // Upper-cased: Windows names are case-insensitive (`Path`). A value
+    // starting "()" is an exported bash function, which the SDK skips too.
+    if (STDIO_BASE_ENV.has(k.toUpperCase()) && typeof v === "string" && !v.startsWith("()")) out[k] = v;
+  }
+  return out;
 }
 
 function expandHome(p: string): string {

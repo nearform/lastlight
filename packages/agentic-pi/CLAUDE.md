@@ -103,7 +103,7 @@ src/
                           PiRunConfig shape (settings, codemode, toolSearch,
                           mcpServers, extensionPaths), its validator (hard
                           errors; `!command`, oauth/auth, sse refused) and the
-                          `${VAR}` resolver (pi's grammar, a given map).
+                          `${VAR}` resolver (braced only, a given map).
                           Dependency-free so core can import the env name.
   runner.ts               Drives Pi: createAgentSession → bindExtensions (only
                           with a pi config: emits session_start, which connects
