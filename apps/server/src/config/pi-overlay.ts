@@ -93,14 +93,26 @@ export function assertPiSupported(pi: PiConfig, backend: SandboxBackend): void {
   }
 }
 
+/** `localhost`, `127.0.0.1` (any `127.x`) and `[::1]`, as a URL's hostname spells them. */
+export function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
 /**
  * The egress hosts the MCP servers need, validated like
  * `sandbox.egress.allowHosts` (no IPs, no internal or metadata names), each
  * error naming the server's key.
+ *
+ * A LOOPBACK URL (`localhost`, `127.0.0.1`, `[::1]`) is accepted and joins no
+ * allowlist: it is a server on the harness host itself (a local dev server, the
+ * e2e fakes), reachable from the in-process backends and never through the
+ * egress firewall. Every other IP literal is still refused.
  */
 export function piMcpEgressHosts(pi: PiConfig): string[] {
   const out: string[] = [];
   for (const { host, path } of piMcpHosts(pi)) {
+    if (isLoopbackHost(host)) continue;
     for (const h of parseOperatorAllowHosts([host], path)) if (!out.includes(h)) out.push(h);
   }
   return out;

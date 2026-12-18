@@ -132,8 +132,11 @@ export function authMiddleware(enabled: boolean, secret: string) {
     // Let login + the liveness check + OAuth routes through. The liveness
     // check is matched exactly: a suffix match also opened every other route
     // ending in /health (e.g. /admin/api/jira/health) to anyone.
+    // `/login` is matched as the password-login route itself (at the API root,
+    // mounted or not), never as a suffix: `/admin/api/mcp/<server>/login` —
+    // an admin-only MCP sign-in — ends in `/login` too.
     if (
-      path.endsWith("/login") ||
+      /^(\/admin\/api)?\/login$/.test(path) ||
       path.endsWith("/token/refresh") ||
       path === "/admin/api/health" ||
       path.endsWith("/auth-required") ||

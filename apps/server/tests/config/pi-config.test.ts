@@ -302,9 +302,30 @@ describe("loadConfig — pi from the overlay", () => {
     expect(defaultAllowlist()).not.toContain("mcp.example.com");
   });
 
-  it("refuses a server host the allowlist would never take (an IP, localhost)", () => {
-    write("config.yaml", "pi:\n  mcp:\n    servers:\n      local: { url: 'http://127.0.0.1:9000/mcp' }\n");
-    expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.local\.url.*is an IP address/);
+  it("refuses a server host the allowlist would never take (a non-loopback IP, a metadata name)", () => {
+    write("config.yaml", "pi:\n  mcp:\n    servers:\n      lan: { url: 'http://10.0.0.5:9000/mcp' }\n");
+    expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.lan\.url.*is an IP address/);
+    resetRuntimeConfigForTests();
+    write("config.yaml", "pi:\n  mcp:\n    servers:\n      v6: { url: 'http://[fd00::1]:9000/mcp' }\n");
+    expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.v6\.url.*is an IP address/);
+    resetRuntimeConfigForTests();
+    write("config.yaml", "pi:\n  mcp:\n    servers:\n      meta: { url: 'http://metadata.google.internal/mcp' }\n");
+    expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.meta\.url.*internal or cloud-metadata/);
+  });
+
+  it("accepts a loopback server (localhost, 127.0.0.1, [::1]) and adds it to no allowlist", () => {
+    write(
+      "config.yaml",
+      "pi:\n  mcp:\n    servers:\n" +
+        "      a: { url: 'http://127.0.0.1:9000/mcp' }\n" +
+        "      b: { url: 'http://localhost:9001/mcp', oauth: { authServerMetadataUrl: 'http://127.0.0.1:9002/meta' } }\n" +
+        "      c: { url: 'http://[::1]:9003/mcp' }\n",
+    );
+    loadConfig();
+    expect(Object.keys(getPiConfig().mcp.servers)).toEqual(["a", "b", "c"]);
+    for (const list of [defaultAllowlist(), dockerSandboxAllowlist()]) {
+      for (const host of ["127.0.0.1", "localhost", "[::1]", "::1"]) expect(list).not.toContain(host);
+    }
   });
 
   it("masks every env / headers value and oauth.clientSecret in /config", () => {

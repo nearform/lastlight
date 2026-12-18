@@ -1201,7 +1201,7 @@ run's map. Missing names are *implicitly disabled* — there is no
 |---|---|---|
 | `ADMIN_PASSWORD` | enable password login | empty |
 | `ADMIN_SECRET` | HMAC secret for session cookies | `lastlight-dev-secret` |
-| `PUBLIC_URL` | absolute base URL for outbound links | derived from `DOMAIN` or unset |
+| `PUBLIC_URL` | absolute base URL for outbound links, and the base of the MCP OAuth redirect URI (`<PUBLIC_URL>/oauth/mcp/callback`) | derived from `DOMAIN` or unset (the MCP sign-in then uses the admin request's origin) |
 | `DOMAIN` | TLS domain, used to derive `PUBLIC_URL` as `https://<DOMAIN>` | unset |
 
 `ADMIN_SECRET`'s default is unsafe in production — it must be replaced.
@@ -1644,13 +1644,37 @@ provider installed through `setMcpTokenProvider`
 (`src/engine/mcp-token-provider.ts`); with none installed, or no token, the
 server is left out of the turn and the turn's execution records why (below).
 
+The `oauth` block holds the harness-side OAuth client settings, all optional:
+
+| Key | Meaning |
+|---|---|
+| `clientId` | a pre-registered client id; unset = dynamic client registration |
+| `clientSecret` | `"${VAR}"`, resolved from the harness env host-side only (sign-in and refresh); never handed to a turn |
+| `scope` | scopes to request (space-separated); unset = what the server advertises |
+| `authServerMetadataUrl` | the authorization server's metadata document, for a server that advertises a wrong one or none |
+| `clientName` | `client_name` for dynamic registration; default `Last Light` |
+
+The provider is `McpOAuthService` (`src/engine/mcp-oauth.ts`), installed at boot
+by `startServer` only when an enabled server sets `oauth`. An operator signs a
+server in once — Config → Connections, or `lastlight mcp login <server>` — and
+the tokens live in `$STATE_DIR/mcp-auth.json` (mode 0600, keyed
+`"<name>|<url>"`). The sign-in's redirect URI is
+`<PUBLIC_URL>/oauth/mcp/callback`; with `PUBLIC_URL` (or `DOMAIN`) unset it is
+the origin the admin request arrived on (its `Host`, with `X-Forwarded-Proto`
+honoured), so set `PUBLIC_URL` on any deployment behind a proxy that rewrites
+the host. A server whose authorization server only accepts loopback redirect
+URIs signs in with `lastlight mcp login <server> --paste` (redirect
+`http://127.0.0.1/callback`, the address bar pasted back). Full flow:
+`03-integrations.md` → "MCP OAuth".
+
 **Refused at load** (`Invalid config: pi.…`, exit 78 — so `server update`'s
 overlay check refuses it too): an unknown key at any level; `!command`
 interpolation anywhere; `type: sse`; a server with both or neither of `command`
 / `url`; `oauth` on a stdio server; `oauth` together with an `Authorization`
 header; an extension with no file; a `pi.workflows.<name>` server or extension
-name not defined globally; a server host the egress allowlist would refuse (an
-IP, `localhost`, a metadata name); a **stdio** server on `gondolin` / `none`
+name not defined globally; a server host the egress allowlist would refuse (a
+non-loopback IP, a metadata name — a loopback URL, `localhost` / `127.0.0.1` /
+`[::1]`, is accepted and joins no allowlist); a **stdio** server on `gondolin` / `none`
 (it would start on the harness host); **extensions** on `kubernetes` (the pod
 can't receive the files yet). A `pi.workflows.<name>` that names no registered
 workflow is refused by the boot checks (`runBootChecks`), which know the

@@ -205,6 +205,26 @@ pi:
 - **Dashboard:** a Connections pane under Config, with state, expiry and a
   Connect / Reconnect button.
 
+**Built** (`feat/pi-mcp-oauth`), as above, with these decisions:
+
+- **Public URL:** the existing `PUBLIC_URL` (else `https://$DOMAIN`) is the
+  redirect base; with neither set, the admin request's own origin (`Host`,
+  `X-Forwarded-Proto` honoured). No new config key.
+- **Paste path:** `POST …/login` with `{ paste: true }` uses the loopback
+  redirect `http://127.0.0.1/callback`; `login/complete` takes the URL the
+  browser landed on.
+- **`login` answers `{ signedIn: true }`** when `startMcpSignIn` refreshed a
+  stored grant (no browser step), else `{ signedIn: false, authorizationUrl,
+  redirectUrl }`.
+- **Refresh** uses `refreshAuthorization` with the stored discovery and client
+  (pi-mcp's `refreshStoredTokens` is not exported). `invalid_grant` clears the
+  dead tokens. Errors carry the OAuth error code only.
+- **`authMiddleware`** let every path ending `/login` through unauthenticated;
+  it now matches the password-login route exactly, so `/admin/api/mcp/:server/login`
+  is admin-only.
+- **Loopback MCP URLs** are accepted and join no egress allowlist (other IP
+  literals still refused).
+
 ## Verification
 
 - `pnpm check` and `pnpm --filter lastlight-core test:e2e`.

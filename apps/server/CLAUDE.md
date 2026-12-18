@@ -1182,6 +1182,11 @@ data/
                             renamed). Pure cache — safe to delete; refilled by
                             the next conditional fetch. Holds untrusted bytes
                             from managed repos, so nothing in it is executed.
+  mcp-auth.json             MCP OAuth tokens + client registrations, keyed
+                            "<server>|<url>" (mode 0600, atomic writes;
+                            src/engine/mcp-auth-store.ts). Holds refresh
+                            tokens — never mounted into a sandbox (no part of
+                            this directory is).
   logs/                     Structured harness logs.
   proxy/                    Generated egress firewall configs (docker
                             backend): nginx-strict.conf, nginx-open.conf,
@@ -1537,6 +1542,23 @@ pi agent config (`pi:`, operator-only):
   allowlist at boot (`setPiMcpHosts`); `/config` masks server env / headers /
   `oauth.clientSecret`. Contract: `spec/02-configuration.md` → "The pi agent",
   `spec/09-sandbox.md` → "pi configuration".
+- **MCP OAuth** (`src/engine/mcp-oauth.ts` + `mcp-auth-store.ts`, routes in
+  `src/admin/mcp-routes.ts`): the harness signs an `oauth` server in once
+  (dashboard Config → Connections, or `lastlight mcp login <server> [--paste]`),
+  keeps the tokens in `$STATE_DIR/mcp-auth.json` (0600, atomic, keyed
+  `"<name>|<url>"`) and refreshes before a turn whose timeout + 300 s would
+  outlive the token (per-server lock). Built on pi-mcp's public
+  `@earendil-works/pi-mcp/oauth` (a direct dependency pinned to the version
+  pi-coding-agent uses). `startServer` installs the provider only when a server
+  uses OAuth. Routes: `GET /admin/api/mcp`, `POST /admin/api/mcp/:server/login`
+  (`{ paste? }` → `{ signedIn }` or `{ authorizationUrl, redirectUrl }`),
+  `POST …/login/complete` (`{ redirectUrl }`), `DELETE …/login`, and the PUBLIC
+  `GET /oauth/mcp/callback` (state-checked, never echoes a code or token). The
+  redirect base is `PUBLIC_URL` (or `https://$DOMAIN`), else the admin
+  request's origin. A loopback server URL (`localhost` / `127.0.0.1` /
+  `[::1]`) is accepted and joins no egress allowlist. The signed-in account is
+  the identity every run using the server acts as: use a service account.
+  Contract: `spec/03-integrations.md` → "MCP OAuth".
 
 Sandbox dependency services (`docs/plans/sandbox-services`):
 

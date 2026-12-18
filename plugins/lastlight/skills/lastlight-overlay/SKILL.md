@@ -109,11 +109,19 @@ pi:
   (`{ "mcpServers": {…} }`) are bases; config.yaml wins (servers by name).
 - Refused at boot: unknown keys, `type: sse`, `oauth` on stdio, `oauth` plus an
   `Authorization` header, a missing extension file, an unknown workflow or
-  server name, a server URL on an IP/localhost, stdio servers on the
-  `gondolin`/`none` backends, extensions on `kubernetes`.
+  server name, a server URL on a non-loopback IP or metadata name (a loopback
+  `localhost` / `127.0.0.1` URL is allowed and joins no allowlist), stdio
+  servers on the `gondolin`/`none` backends, extensions on `kubernetes`.
 - An http server's host joins the egress allowlist; on docker apply with
   `lastlight server update`. A stdio server's command must be in the sandbox
   image (use a sandbox profile).
+- An `oauth` server needs a one-time sign-in after deploy: dashboard Config →
+  Connections → Connect, or `lastlight mcp login <server>` (`--paste` if the
+  server only accepts localhost redirects; `lastlight mcp list` shows state).
+  Until then turns run without it. The callback is
+  `<PUBLIC_URL>/oauth/mcp/callback`, so `PUBLIC_URL` (or `DOMAIN`) must be the
+  address the browser reaches. `oauth.clientSecret` is a `${VAR}` too. Every run
+  acts as whoever signed in: advise a service account, never a person's own.
 - Docs: https://lastlight.dev/docs/pi-config
 
 ## 3. Fork built-ins to customize them

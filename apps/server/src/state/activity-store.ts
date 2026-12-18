@@ -109,6 +109,19 @@ export const ACTIVITY_ACTIONS = [
    * there was no row.
    */
   "harness-settings.reset",
+  /**
+   * MCP OAuth sign-in (Config → Connections, `lastlight mcp`;
+   * src/admin/mcp-routes.ts). `targetType: "mcp-server"`, `targetId` is the
+   * server's name. `mcp.login` is the ask (`detail.paste`, and
+   * `detail.signedIn` when a stored refresh token signed it in with no browser
+   * step); `mcp.login.complete` the code exchange (`detail.via`: `callback` —
+   * the public redirect, which carries no session and so no actor login — or
+   * `paste`); `mcp.logout` the tokens removed (`detail.removed`). A failure is
+   * `outcome: "error"`. Never a token.
+   */
+  "mcp.login",
+  "mcp.login.complete",
+  "mcp.logout",
 ] as const;
 
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
