@@ -27,11 +27,18 @@ after(() => rmSync(work, { recursive: true, force: true }));
 interface Cli {
   child: ReturnType<typeof spawn>;
   stdout(): string;
+  stderr(): string;
   records(): Array<Record<string, any>>;
   exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 }
 
-function startCli(key: string, turns: unknown[], piConfig: unknown, env: Record<string, string>): Cli {
+function startCli(
+  key: string,
+  turns: unknown[],
+  piConfig: unknown,
+  env: Record<string, string>,
+  opts: { args?: string[]; stdin?: string } = {},
+): Cli {
   const dir = mkdtempSync(join(work, `${key}-`));
   const scriptFile = join(dir, "script.json");
   writeFileSync(scriptFile, JSON.stringify({ [key]: turns }));
@@ -55,6 +62,7 @@ function startCli(key: string, turns: unknown[], piConfig: unknown, env: Record<
       "0",
       "--pi-config",
       JSON.stringify(piConfig),
+      ...(opts.args ?? []),
     ],
     {
       cwd: PKG,
@@ -63,15 +71,17 @@ function startCli(key: string, turns: unknown[], piConfig: unknown, env: Record<
     },
   );
   let out = "";
+  let err = "";
   child.stdout!.on("data", (c) => (out += c));
-  child.stderr!.resume();
-  child.stdin!.end("go\n");
+  child.stderr!.on("data", (c) => (err += c));
+  child.stdin!.end(opts.stdin ?? "go\n");
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) =>
     child.on("exit", (code, signal) => r({ code, signal })),
   );
   return {
     child,
     stdout: () => out,
+    stderr: () => err,
     records: () =>
       out
         .split("\n")
@@ -140,6 +150,119 @@ describe("CLI: MCP secrets in the process env", () => {
     assert.ok(!shell.includes("LASTLIGHT_MCP_TOKEN_"), "an MCP token's name");
 
     assert.match(toolOutput(records, "mcp__fake__env"), new RegExp(SECRET), "the MCP server still received it");
+  });
+});
+
+/**
+ * What the model's shell can read of the agentic-pi process's INITIAL
+ * environment — `/proc/<pid>/environ` on Linux, `ps -E` on macOS. A scrub of
+ * `process.env` never changes it, which is why secrets now arrive on stdin.
+ */
+const PARENT_ENVIRON =
+  'if [ -r /proc/$PPID/environ ]; then tr "\\0" "\\n" < /proc/$PPID/environ; else ps -E -ww -o command= -p $PPID; fi';
+
+function frame(env: Record<string, unknown>): string {
+  return `${JSON.stringify({ env })}\n`;
+}
+
+describe("CLI: --stdin-secrets", () => {
+  test("the server gets the frame's secret; neither the shell's env nor the process environ holds it; the prompt is the rest", async () => {
+    const SECRET = "framed-secret-value-for-the-mcp-server";
+    const TOKEN = "framed-oauth-token-value";
+    const PROMPT = '{"looks":"like json"}\nsecond line\n';
+    const cli = startCli(
+      "cli-frame",
+      [
+        { toolCalls: [{ name: "bash", args: { command: `env; echo ---ENVIRON---; ${PARENT_ENVIRON}` } }] },
+        { toolCalls: [{ name: "mcp__fake__env", args: { name: "SECRET" } }] },
+        { toolCalls: [{ name: "mcp__fake__env", args: { name: "TOKEN" } }] },
+        { text: "done" },
+      ],
+      {
+        mcpServers: {
+          fake: {
+            command: process.execPath,
+            args: [FAKE_STDIO],
+            env: { SECRET: "${SECRET_X}", TOKEN: "${LASTLIGHT_MCP_TOKEN_FAKE}" },
+            exposure: "direct",
+          },
+        },
+      },
+      { CANARY_IN_SPAWN_ENV: "visible-canary" },
+      {
+        args: ["--stdin-secrets"],
+        stdin: frame({ SECRET_X: SECRET, LASTLIGHT_MCP_TOKEN_FAKE: TOKEN }) + PROMPT,
+      },
+    );
+    const { code } = await cli.exited;
+    assert.equal(code, 0, cli.stdout() + cli.stderr());
+    const records = cli.records();
+
+    const shell = toolOutput(records, "bash");
+    assert.match(shell, /---ENVIRON---/, "precondition: the shell ran");
+    const environ = shell.slice(shell.indexOf("---ENVIRON---"));
+    assert.match(environ, /CANARY_IN_SPAWN_ENV=visible-canary/, "precondition: the process environ is readable");
+    for (const v of [SECRET, TOKEN]) assert.ok(!shell.includes(v), `a framed value reached the shell: ${v}`);
+
+    const calls = records.filter((r) => r.type === "tool_execution_end" && r.toolName === "mcp__fake__env");
+    assert.match(JSON.stringify(calls[0]?.result), new RegExp(SECRET), "the MCP server received the secret");
+    assert.match(JSON.stringify(calls[1]?.result), new RegExp(TOKEN), "a LASTLIGHT_MCP_TOKEN_* resolves from the frame");
+
+    const user = records.find((r) => r.type === "message_start" && r.message?.role === "user");
+    assert.deepEqual(user?.message.content, [{ type: "text", text: PROMPT }]);
+
+    // The MCP tool results (and the transcript echoing them) are where the
+    // values legitimately appear; no status event or warning carries one.
+    const statusRecords = records.filter((r) => /_status$|fatal_error/.test(String(r.type)));
+    for (const v of [SECRET, TOKEN]) {
+      assert.ok(!JSON.stringify(statusRecords).includes(v), "a framed value in a status event");
+      assert.ok(!cli.stderr().includes(v), "a framed value in a warning");
+    }
+  });
+
+  test("a ${VAR} missing from the frame is unset — never read from the process env", async () => {
+    const cli = startCli(
+      "cli-frame-nofallback",
+      [{ text: "done" }],
+      { mcpServers: { fake: { command: process.execPath, args: [FAKE_STDIO], env: { S: "${ONLY_IN_ENV}" } } } },
+      { ONLY_IN_ENV: "from-the-process-env" },
+      { args: ["--stdin-secrets"], stdin: `${frame({})}go\n` },
+    );
+    const { code } = await cli.exited;
+    assert.equal(code, 0, cli.stdout() + cli.stderr());
+    const status = cli.records().find((r) => r.type === "extension_status" && r.extension === "mcp");
+    assert.deepEqual(
+      status?.servers.map((s: Record<string, unknown>) => [s.name, s.state, s.error]),
+      [["fake", "failed", "unset variable(s): ONLY_IN_ENV"]],
+    );
+  });
+
+  for (const [label, stdin] of [
+    ["not JSON", "{not json leaked-value-1\ngo\n"],
+    ["not an object", '["leaked-value-2"]\ngo\n'],
+    ["env not an object", '{"env":"leaked-value-3"}\ngo\n'],
+    ["a non-string value", '{"env":{"A":"leaked-value-4","B":5}}\ngo\n'],
+    ["no newline", '{"env":{"A":"leaked-value-5"}}'],
+  ] as const) {
+    test(`a bad frame (${label}) is fatal and never echoed`, async () => {
+      const cli = startCli("cli-frame-bad", [{ text: "never" }], {}, {}, { args: ["--stdin-secrets"], stdin });
+      const { code } = await cli.exited;
+      assert.equal(code, 2);
+      const records = cli.records();
+      assert.equal(records.length, 1, cli.stdout());
+      assert.equal(records[0].type, "fatal_error");
+      assert.equal(records[0].error.name, "StdinSecretsError");
+      assert.ok(!/leaked-value/.test(cli.stdout() + cli.stderr()), cli.stdout() + cli.stderr());
+    });
+  }
+
+  test("without the flag a JSON first line is part of the prompt", async () => {
+    const stdin = `${frame({ A: "x" })}go\n`;
+    const cli = startCli("cli-noframe", [{ text: "done" }], {}, {}, { stdin });
+    const { code } = await cli.exited;
+    assert.equal(code, 0, cli.stdout() + cli.stderr());
+    const user = cli.records().find((r) => r.type === "message_start" && r.message?.role === "user");
+    assert.deepEqual(user?.message.content, [{ type: "text", text: stdin }]);
   });
 });
 

@@ -57,7 +57,9 @@ src/
   index.ts                Public library API: run, RunResult, sinks, types.
   run.ts                  Programmatic entry: run() — builds CollectorSink, returns RunResult.
   args.ts                 Flag parser. Source of truth for the CLI surface.
-  stdin.ts                Stdin slurp.
+  stdin.ts                Stdin slurp + splitSecretsFrame() — the --stdin-secrets
+                          first-line `{"env":{…}}` frame (MCP secrets kept out of
+                          /proc/<pid>/environ); errors never quote the input.
   emitter.ts              Sink abstraction (Stdout/Collector/Tee) + Emitter.
                           The runner emits through this; CLI and run() wire different sinks.
   models.ts               "provider/id" → getModel(provider, id) from pi-ai, plus
@@ -150,6 +152,8 @@ src/
     index.ts              buildSandbox(backend) dispatcher. Returns ok|err.
     preflight.ts          QEMU + accelerator detection. Returns structured result.
     gondolin.ts           VM.create lifecycle + tool overrides for read/write/edit/bash.
+                          A guest bash call gets the configured sandbox env + pi's
+                          PI_* session vars only (guestExecEnv) — never the host env.
   telemetry/
     index.ts              createTelemetry(deps) → TelemetryHandle. No-op + no SDK
                           import when disabled; dynamic-imports sdk.ts when enabled.

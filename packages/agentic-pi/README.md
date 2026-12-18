@@ -329,6 +329,10 @@ used.
 **Passing env into the VM.** Use `--sandbox-env KEY=VAL` on the CLI
 (repeatable), or `sandboxEnv: { KEY: "VAL" }` on the programmatic API.
 The agent's `bash` calls see these as ordinary environment variables.
+They are **all** the guest gets from the host: none of the agentic-pi
+process's own environment (provider keys, whatever the host process holds)
+crosses into the VM. The only other variables are pi's per-call `PI_*`
+session vars (`PI_SESSION_ID`, `PI_MODEL`, …).
 
 When `--profile <github>` is also active and the GitHub extension is
 configured, agentic-pi automatically mints a short-lived installation
@@ -639,9 +643,10 @@ checkout. The config is JSON, passed as `--pi-config <json>`, the
   `cwd`) or streamable HTTP (`url`, `headers`), plus `enabled`, `timeout`,
   `protocol`, `description`, `exposure`, `toolExposure` (see pi's `docs/mcp.md`).
   Tools are named `mcp__<server>__<tool>`. `env` and `headers` values may
-  reference `${VAR}`: on the CLI it resolves from the process env; with `run()`
-  from **`piEnv`** when given (and then never from `process.env`, so concurrent
-  runs in one process can't see each other's secrets). Only the braced form
+  reference `${VAR}`: on the CLI it resolves from the process env, or — with
+  **`--stdin-secrets`** — only from the secrets frame on stdin (below); with
+  `run()` from **`piEnv`** when given (and then never from `process.env`, so
+  concurrent runs in one process can't see each other's secrets). Only the braced form
   interpolates — a bare `$NAME` stays literal text, and `$$` is a literal `$`.
   An unset variable fails that server, not the run. On the CLI, once the
   servers' values are resolved, every variable the config references and every
@@ -655,6 +660,27 @@ checkout. The config is JSON, passed as `--pi-config <json>`, the
   header), the `sse` transport, unknown keys. A stdio server under
   `--sandbox gondolin` is refused (state `failed`): it would run on the host,
   outside the VM. pi's own OAuth token store is never used.
+- **Secrets on stdin (`--stdin-secrets`)** — the CLI route for a caller that
+  runs agentic-pi in a container. Env handed to `docker exec -e` stays
+  readable for the whole run in `/proc/<pid>/environ` of the agentic-pi
+  process (and its parent shell), and the model's shell and `read` tool run as
+  the same UID, so removing names from `process.env` does not hide it. With
+  the flag, the **first line of stdin** is a JSON object, UTF-8, ended by `\n`:
+
+  ```
+  {"env":{"DOCS_KEY":"…","LASTLIGHT_MCP_TOKEN_SENTRY":"…"}}
+  <the prompt: every byte after that first newline, unchanged>
+  ```
+
+  `env` must be an object of string → string. That map is then the **only**
+  source for `${VAR}` in `env` / `headers` (`LASTLIGHT_MCP_TOKEN_*` bearer
+  tokens included) — a name not in it is unset, with no fallback to the process
+  env — and it is never written into `process.env`, so nothing the model runs
+  can read it. A missing newline, invalid JSON, or a non-object / non-string
+  value is a hard error: a `fatal_error` record (`error.name`
+  `StdinSecretsError`, never quoting the input) and exit code 2. Without the
+  flag, stdin is the prompt, byte for byte, as before. The process-env removal
+  above still runs as defence in depth for anything that did arrive as env.
 - **`extensionPaths`** — pi extension files or directories to load (`--extension
   <path>`, repeatable, appends). They run in the agentic-pi process; a load
   failure is a warning.
@@ -760,6 +786,7 @@ GITHUB_TOKEN=ghp_…
 | `--providers <json>` | Point providers at a different endpoint — a self-hosted or corporate LLM gateway rather than the vendor. `{"anthropic":{"baseUrl":"https://gw.internal/anthropic"}}` is enough for a provider pi knows (models, auth and request shape are inherited); one it doesn't also needs `"api"` (`openai-completions` \| `anthropic-messages`) and `"apiKeyEnv"`, and its model is registered on the fly with zero cost rates, since a gateway publishes no price list. `"headers"` adds literal request headers for that provider (a gateway's routing or retention flag, never a credential); a value starting with `!` or containing `$` is refused, since pi would run or expand it, as are `authorization` / `x-api-key` (the key travels through `apiKeyEnv`), malformed names, control characters and characters above U+00FF. `"messageThreads": true` keeps Anthropic message threads on for an Anthropic-dialect model behind an endpoint that passes the request body through untouched (pi otherwise enables them only for `api.anthropic.com`). `run({ providers })` applies the same checks. Env fallback: `AGENTIC_PI_PROVIDERS` — the route into a run executing inside a container. |
 | `--command-policy <json>` | Allow, log or block classes of bash command: `{"install":"block","test":"log"}`. Classes: `install` (npm/pnpm/yarn/bun, pip/uv/poetry, bundle/gem, cargo, go, composer, dotnet, maven/gradle, system package managers), `install-scratch` (an install whose directory — a `cd` before it, `--prefix`/`-C`/`--dir`, or `-g` — is outside the cwd; falls back to `install`'s mode), `test` (test runners plus `npm test` / `run test|lint|typecheck` scripts), and `host` (a command reaching outside the workspace: `find`/`ls`/`du`/`tree`/`grep -r`/`rg` rooted at `/`, `~` or an outside absolute path; a read of `~/.nvm`, `~/.npm`, `~/.cache`, `~/.yarn`, `~/.pnpm-store`, a global `node_modules` or `/opt`; `PATH=`/`NODE_PATH=` naming an outside dir; `node -e` requiring an outside absolute path — measured against the cwd's parent, or the guest mount under gondolin; `/tmp` is never `host`). `log` runs the command and emits a `command_policy` event; `block` refuses it, the model gets the reason as the tool result, and the event is emitted too. `"reason"` replaces the default block text. Matching is per segment (split on `&&`, `;`, `\|`, newlines) after stripping `cd`, env assignments, `env`, `timeout`, `time`, `nice`, `sudo`. A pattern guard, not a security boundary. Programmatic: `commandPolicy`. Env fallback: `AGENTIC_PI_COMMAND_POLICY`. Default: unset (everything runs, no events). |
 | `--pi-config <json>` | pi settings, codemode, tool_search, MCP servers and extension paths (section 12). Malformed JSON or an invalid config is a hard error. Programmatic: `piConfig` (+ `piEnv`, the map `${VAR}` resolves from). Env fallback: `AGENTIC_PI_PI_CONFIG` (the flag wins, wholesale). |
+| `--stdin-secrets` | The first stdin line is a secrets frame, `{"env":{"NAME":"value",…}}` ended by `\n`; the prompt is everything after it. `${VAR}` in MCP `env` / `headers` then resolves from that map only (never the process env), and the values never enter `process.env`. A malformed frame is a `fatal_error` + exit 2. CLI-only (the library takes `piEnv`). Default: off — stdin is entirely the prompt. See section 12. |
 | `--extension <path>` | Load a pi extension file or directory. Repeatable; appended to the pi config's `extensionPaths`. |
 
 Reads the prompt from stdin. Emits JSONL on stdout. Exits 0 on `agent_end`,
