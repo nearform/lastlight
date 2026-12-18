@@ -243,6 +243,24 @@ export function listServers(): { current?: string; servers: Array<{ url: string;
   };
 }
 
+/**
+ * The choices `lastlight use` offers when run with no server on a terminal:
+ * every remembered server, the current one first-selected and marked. Pure, so
+ * the picker's contents are testable without a TTY.
+ */
+export function serverPickerOptions(
+  servers: Array<{ url: string; savedAt: string; current: boolean }>,
+  describeAge: (iso: string) => string,
+): { initialValue: string | undefined; options: Array<{ value: string; label: string; hint?: string }> } {
+  return {
+    initialValue: servers.find((s) => s.current)?.url,
+    options: servers.map((s) => {
+      const hint = [s.current ? "current" : "", s.savedAt ? `saved ${describeAge(s.savedAt)}` : ""].filter(Boolean).join(" · ");
+      return { value: s.url, label: s.url, ...(hint ? { hint } : {}) };
+    }),
+  };
+}
+
 /** Make a remembered server current. Throws when `input` names none. */
 export function useServer(input: string): string {
   const stored = readStored();
