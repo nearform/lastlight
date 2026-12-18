@@ -16,6 +16,7 @@ describe("e2e: pi config frozen at dispatch", () => {
 
   beforeAll(async () => {
     h = await startHarness({
+      scenario: "pi-config",
       models: { health: "pi-health" },
       config: {
         pi: {
