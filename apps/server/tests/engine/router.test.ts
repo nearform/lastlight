@@ -2053,7 +2053,7 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     );
   });
 
-  it.each(['build', 'triage', 'review', 'approve', 'reset'])(
+  it.each(['triage', 'review', 'approve', 'reset'])(
     'refuses %s with one comment saying it is not available from Jira yet',
     async (intent) => {
       mockClassifyComment.mockResolvedValue({ intent });
@@ -2166,6 +2166,27 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     const result = await routeEvent(jiraEnvelope({ body: 'looks good to me' }), makeDeps());
     expect(result).toEqual({ action: 'ignore', reason: "comment doesn't mention the bot" });
   });
+  it('starts a build from a mention, keyed to the ticket, with the ticket as its body (#501, phase 3)', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'build' });
+    const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(null) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };
+    const result = await routeEvent(jiraEnvelope({}), deps);
+    // No issue number, so the dispatcher's generic path, not handleBuild.
+    expect(result).toEqual({ action: 'handler', handler: 'build', context: replyContext });
+    expect(deps.db!.runs.activeForTrigger).toHaveBeenCalledWith(['build'], 'jira:acme.atlassian.net:KAN-1');
+  });
+
+  it('points at the build already in progress on the ticket rather than starting a second', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'build' });
+    const active = { id: 'run-b', context: { jira: { threadRootId: '310' } } };
+    const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(active) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };
+    const result = await routeEvent(jiraEnvelope({}), deps);
+    expect(result).toEqual({
+      action: 'reply',
+      message:
+        "A build is already in progress on this ticket: follow it in [its thread](https://acme.atlassian.net/browse/KAN-1?focusedCommentId=310). I can start another once it's done.",
+    });
+  });
+
   it('starts explore from a mention, with the ticket as its body and the mention as what was asked (#501, 2b)', async () => {
     mockClassifyComment.mockResolvedValue({ intent: 'explore' });
     const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(null) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };

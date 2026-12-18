@@ -58,6 +58,7 @@ import {
   type PhaseMessages,
   type PhaseTurn,
   autonomyStage,
+  oneBuildPerTicket,
   slackRepoTarget,
 } from "lastlight-core/workflows";
 
@@ -455,6 +456,9 @@ export const definition = defineWorkflow({
     { intent: "build", in: ["issue"] },
     // No repo named: the classifier over-fired on an imperative verb; chat answers.
     { intent: "build", in: ["slack"], guard: slackRepoTarget({ noRepo: "skip" }) },
+    // From a Jira mention (#501, phase 3): one build per ticket at a time. The
+    // ticket follows it (`engine/jira/sync.ts`).
+    { intent: "build", in: ["jira"], guard: oneBuildPerTicket },
   ],
   assets: {
     prompts: [

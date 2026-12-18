@@ -3,7 +3,10 @@
  * Jira transport call (#501): `myself`, one ticket's fields, and its comments
  * (list newest-first, read one, create, edit, delete). Every edit is kept with
  * whether it asked Jira to email watchers (`notifyUsers`), so a test can tell
- * the checklist's silent edits from its final one. A body Jira would refuse
+ * the checklist's silent edits from its final one. Tickets move through a
+ * board's workflow (To Do → In Progress → In Review → Done, each status
+ * offering the next) by transition id, and take remote links, upserted by
+ * `globalId` as Jira does (plan §8). A body Jira would refuse
  * gets Jira's answer (400 INVALID_INPUT) rather than being stored: a code mark
  * beside anything but a link, which made a live run's question unpostable. The server reaches it through
  * `JIRA_SITE_URL`, the same seam a real site uses, so nothing in core knows it
@@ -43,6 +46,10 @@ export interface JiraTicketTranscript {
     /** The thread's root comment, as its index in `comments` (ids are counters, not behaviour). */
     inThread?: number;
   }>;
+  /** The statuses the ticket was moved to, in order; absent when it never moved. */
+  movedTo?: string[];
+  /** Its remote links, as `globalId → title` (url normalised); absent when it has none. */
+  links?: Record<string, string>;
 }
 
 export interface FakeJiraCall {
@@ -72,6 +79,10 @@ export interface FakeJira {
    * thread: what the run posted where, for a recorded history.
    */
   transcript: () => JiraTicketTranscript[];
+  /** The ticket's current status. */
+  statusOf: (key: string) => string;
+  /** The ticket's remote links, by `globalId`. */
+  remoteLinks: (key: string) => Record<string, { url: string; title: string }>;
   /** Answer every request with a 401, as Jira does for a revoked token. */
   rejectToken: (on: boolean) => void;
   close: () => Promise<void>;
@@ -87,6 +98,15 @@ export async function startFakeJira(opts: {
   let nextId = 20000;
   let clock = Date.parse("2026-12-01T10:00:00.000Z");
   let rejecting = false;
+  // The board's workflow: each status offers a move to the next.
+  const BOARD = ["To Do", "In Progress", "In Review", "Done"];
+  const statuses = new Map(opts.tickets.map((t) => [t.key, t.status ?? "To Do"]));
+  const moves = new Map<string, string[]>();
+  const links = new Map<string, Map<string, { url: string; title: string }>>();
+  const offered = (key: string) => {
+    const next = BOARD[BOARD.indexOf(statuses.get(key)!) + 1];
+    return next ? [{ id: String(11 + BOARD.indexOf(next) * 10), name: `Move to ${next}`, to: { name: next } }] : [];
+  };
 
   const newComment = (key: string, authorAccountId: string, body: AdfDoc, parentId?: string): FakeJiraComment => {
     const c: FakeJiraComment = {
@@ -156,6 +176,30 @@ export async function startFakeJira(opts: {
       return send(res, 200, { accountId: opts.botAccountId, displayName: "Last Light", accountType: "app" });
     }
 
+    const sub = /^\/rest\/api\/3\/issue\/([^/]+)\/(transitions|remotelink)$/.exec(path);
+    if (sub) {
+      const key = tickets.get(sub[1]!)?.key;
+      if (!key) return send(res, 404, { errorMessages: ["Issue does not exist"] });
+      if (sub[2] === "transitions" && method === "GET") return send(res, 200, { transitions: offered(key) });
+      if (sub[2] === "transitions" && method === "POST") {
+        const id = ((await readBody(req)) as { transition?: { id?: string } }).transition?.id;
+        const move = offered(key).find((o) => o.id === id);
+        if (!move) return send(res, 400, { errorMessages: [`Transition id '${id}' is not valid for this issue.`] });
+        statuses.set(key, move.to.name);
+        moves.set(key, [...(moves.get(key) ?? []), move.to.name]);
+        return send(res, 204);
+      }
+      if (sub[2] === "remotelink" && method === "POST") {
+        const { globalId, object } = (await readBody(req)) as { globalId: string; object: { url: string; title: string } };
+        const mine = links.get(key) ?? new Map();
+        const created = !mine.has(globalId);
+        mine.set(globalId, { url: object.url, title: object.title });
+        links.set(key, mine);
+        return send(res, created ? 201 : 200, { id: mine.size, self: `remotelink/${mine.size}` });
+      }
+      return send(res, 405, { errorMessages: [`${method} ${path} not faked`] });
+    }
+
     const m = /^\/rest\/api\/3\/issue\/([^/]+)(\/comment(?:\/([^/]+))?)?$/.exec(path);
     const ticket = m ? tickets.get(m[1]!) : undefined;
     if (!m || !ticket) return send(res, 404, { errorMessages: ["Issue does not exist"] });
@@ -170,7 +214,7 @@ export async function startFakeJira(opts: {
           description: ticket.description ? markdownToAdf(ticket.description) : null,
           labels: ticket.labels ?? [],
           components: (ticket.components ?? []).map((name) => ({ name })),
-          status: { name: ticket.status ?? "To Do" },
+          status: { name: statuses.get(key)! },
         },
       });
     }
@@ -253,10 +297,14 @@ export async function startFakeJira(opts: {
           .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>")
           .replaceAll(`127.0.0.1:${port}`, "<jira>");
       return [...comments.entries()]
-        .filter(([, list]) => list.length > 0)
+        .filter(([key, list]) => list.length > 0 || moves.has(key) || links.has(key))
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([key, list]) => ({
           key,
+          ...(moves.has(key) ? { movedTo: moves.get(key) } : {}),
+          ...(links.has(key)
+            ? { links: Object.fromEntries([...links.get(key)!].map(([id, l]) => [norm(id), norm(l.title)])) }
+            : {}),
           comments: list.map((c) => {
             const root = c.parentId ? list.findIndex((p) => p.id === c.parentId) : -1;
             return {
@@ -267,6 +315,8 @@ export async function startFakeJira(opts: {
           }),
         }));
     },
+    statusOf: (key) => statuses.get(key) ?? "",
+    remoteLinks: (key) => Object.fromEntries(links.get(key) ?? []),
     rejectToken: (on) => {
       rejecting = on;
     },
