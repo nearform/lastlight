@@ -171,13 +171,23 @@ export const GATE_BLOCKED: BlockedRule = {
 export const ARCHITECT_MESSAGES: PhaseMessages = {
   onSuccess: "Plan ready — [architect-plan.md]({{artifactUrl architect-plan.md}})",
 };
+/**
+ * How to answer an approval gate: the dashboard link when the server has a
+ * `publicUrl` to build it from (the `{{approvalUrl}}` helper renders empty
+ * without one; the gate's id is always there), and the comment commands
+ * either way.
+ */
+const APPROVAL_HOW =
+  "{{#if publicUrl}}**Review & decide:** {{approvalUrl}}\n" +
+  "**Or comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`\n{{/if}}" +
+  "{{#if !publicUrl}}**To decide, comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`\n{{/if}}";
+
 /** The YAML `approval_gate_message` (rendered with `{{approvalUrl}}` once the gate row exists). */
 export const ARCHITECT_GATE_MESSAGE =
   "**Architect analysis complete** — approval required before implementation.\n\n" +
   "- Branch: `{{branch}}`\n" +
   "- Plan: {{#if externalizeArtifacts}}[architect-plan.md]({{artifactUrl architect-plan.md}}){{/if}}{{#if !externalizeArtifacts}}`{{issueDir}}/architect-plan.md`{{/if}}\n\n" +
-  "**Review & decide:** {{approvalUrl}}\n" +
-  "**Or comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`\n";
+  APPROVAL_HOW;
 
 export const EXECUTOR_MESSAGES: PhaseMessages = {
   onStart: "implementing the architect's plan…",
@@ -201,8 +211,7 @@ export const REVIEW_MESSAGES = {
 export const REVIEW_GATE_MESSAGE =
   "**Review: REQUEST_CHANGES** — approval required before fix loop.\n\n" +
   "- Verdict: {{#if externalizeArtifacts}}[reviewer-verdict.md]({{artifactUrl reviewer-verdict.md}}){{/if}}{{#if !externalizeArtifacts}}`{{issueDir}}/reviewer-verdict.md`{{/if}}\n\n" +
-  "**Review & decide:** {{approvalUrl}}\n" +
-  "**Or comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`\n";
+  APPROVAL_HOW;
 
 export const PR_MESSAGES: PhaseMessages = { onStart: "packaging changes for review…" };
 
