@@ -12,7 +12,7 @@
  * The store is a superset-compatible `auth.json` — the same JSON shape pi-ai's
  * own `npx @earendil-works/pi-ai login` writes — so either tool can produce it.
  */
-import { spawn } from "node:child_process";
+import { openBrowser } from "./open-browser.js";
 import { createInterface } from "node:readline";
 import chalk from "chalk";
 import {
@@ -31,18 +31,6 @@ interface OAuthCliOpts {
   /** State dir override (--state-dir) used to locate auth.json. */
   stateDir?: string;
   json?: boolean;
-}
-
-function openBrowser(url: string): void {
-  const platform = process.platform;
-  const cmd = platform === "darwin" ? "open" : platform === "win32" ? "start" : "xdg-open";
-  const args = platform === "win32" ? ["", url] : [url];
-  try {
-    const child = spawn(cmd, args, { stdio: "ignore", detached: true, shell: platform === "win32" });
-    child.unref();
-  } catch {
-    /* best-effort — the URL is printed too */
-  }
 }
 
 function ask(rl: ReturnType<typeof createInterface>, question: string): Promise<string> {
