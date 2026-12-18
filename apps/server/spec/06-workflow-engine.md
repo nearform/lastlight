@@ -598,8 +598,9 @@ approval map, composed once by `composeRunApproval`
 are positive enable: a gate name absent from the map does not pause.
 
 **Resolution.** A human answers by GitHub comment (`@<bot> approve` /
-`reject <reason>`), Slack (`/approve`, `/reject`, or a thread reply for a
-reply gate, through the router's reply-gate short-circuit), or the dashboard
+`reject <reason>`), Slack (a typed `approve` / `reject` in the run's thread or the
+Approve / Reject buttons — both gated by `SLACK_ALLOWED_USERS` — or a thread
+reply for a reply gate, through the router's reply-gate short-circuit), or the dashboard
 — including the **focused approval view** at `/admin/?approval=<id>`, which
 `{{approvalUrl}}` deep-links (`GET /admin/api/approvals/:id` enriches the
 approval with the artifact; server storage mode embeds the artifact editor,

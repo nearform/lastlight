@@ -142,7 +142,9 @@ src/
                         enforced at ingress (webhook connector, router) AND at
                         the dispatchWorkflow choke point, so direct CLI/API
                         triggers (/api/run, /api/build) can't act on an
-                        unmanaged repo either.
+                        unmanaged repo either. isInstallationScopedRepoList /
+                        isManagedAccount answer whether an account-wide read
+                        (a chat search by org:/user:) stays inside the list.
   session-log.ts        SessionLog + projectSlugForCwd.
   (The `lastlight` CLI moved out to packages/cli/ — see packages/cli/CLAUDE.md.
    Its shared overlay/config helpers — overlay-assets.ts, overlay-bootstrap.ts,
@@ -318,7 +320,14 @@ src/
                         permission downscoping and a per-token repo allowlist.
       github.ts         Harness-side Octokit client (post comments, create
                         issues, react to comments). Not used by agents.
-      github-tools.ts   In-process GitHub tools for the chat path.
+      github-tools.ts   In-process GitHub tools for the chat path. Read
+                        only managed repos (under App and PAT auth alike):
+                        owner/repo tools refuse anything else, and a search
+                        must carry managed `repo:` qualifiers — `org:` /
+                        `user:` / `owner:` only while the managed list is the
+                        installation's own grant, and only for an account
+                        that owns a managed repo. Unscoped or non-lowercase
+                        qualifiers are refused.
       github-app-client.ts  GitHub App Octokit factory (JWT + token auth).
       profiles.ts       ExecutorConfig / ExecutionResult / GitSandboxAccess
                         types + GITHUB_PERMISSION_PROFILES + loadAgentContext.
@@ -397,9 +406,21 @@ src/
                         `src/cron/fanout.ts`, which fans a cron out over
                         repos.
   sandbox/              Isolation backends for agent runs. One container/VM/
-                        worktree per task, hardened path checks (gitdir mounts
-                        validated against sandbox root, taskId traversal
-                        rejected).
+                        workspace per task, hardened path checks (taskId
+                        traversal rejected; a docker sandbox mounts only its
+                        own workspace and the caches, nothing derived from
+                        inside the workspace).
+    host-git.ts         hostGit / hostGitAsync — THE way the harness runs git
+                        on the host (hooks + fsmonitor off, ext:: off, no
+                        credential helpers / submodule recursion / signing,
+                        system + global config ignored, minimal env).
+                        sanitizeAgentGitDir rebuilds a reused checkout's
+                        .git/config from a template, empties .git/hooks and
+                        drops .git/info/attributes; a tampered layout (a .git
+                        file or symlink, symlinked config/objects/refs,
+                        commondir, alternates) is refused and re-cloned.
+                        tests/sandbox/host-git-guard.test.ts fails on any
+                        direct git exec outside it and git-auth.ts.
     sandbox.ts          The **Sandbox port** + `sandboxFor` factory + the four
                         adapters: `DockerSandbox`, `SmolSandbox`,
                         `InProcessSandbox` (`mode: gondolin | none`),
@@ -440,8 +461,6 @@ src/
                         sandbox → otel-collector (internal IP) → real
                         backend, so the strict allowlist needs no collector
                         hosts or non-443 port handling.
-  worktree/             Small helper for per-task git worktree setup inside
-                        the sandbox. Implementation detail of `sandbox/`.
   admin/                Admin dashboard API (Hono) + SessionReader /
                         ChatSessionReader / auth / Slack OAuth login.
                         Both readers are DB-backed: SessionReader lists from
@@ -922,11 +941,12 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     review modes are equally *safe* but not equally *expensive* — `eager`
     buys a full agent review per push on the operator's budget — and the
     audit comment is the record of a major this deployment auto-merged,
-    whose only silenceable party is the one being audited.) Four leaves are
+    whose only silenceable party is the one being audited.) Five leaves are
     **operator-only** and answer `key-not-allowed` instead:
     `fix.escalateModelAfterAttempt` (spend),
     `dependencies.minSettledChecks` — where a `max(repo, operator)` clamp would
-    weld the escape hatch shut for a repo with no CI at all — and
+    weld the escape hatch shut for a repo with no CI at all —
+    `dependencies.botLogins` (the PR authors the merge route acts for), and
     `review.analysis` (the review evidence pipeline: spend, with no
     more-conservative direction to clamp towards) and `review.triage` (the
     depth pass, #378 — spend in BOTH directions: on buys a cheap pass on the
@@ -943,6 +963,13 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     run only as prompt text and the impact tier is the agent's self-report, so
     it is policy the agent is asked to honour rather than a code-enforced
     ceiling (`spec/02-configuration.md` → "Where `dependencies` is enforced").
+    A PR is a dependency PR only by its GitHub-assigned author, against
+    `dependencies.botLogins` (default `dependabot[bot]`, `renovate[bot]`;
+    case-insensitive; setting it replaces the list; `[]` disables dependency
+    auto-merge) — never by title. The sweeps, the `@bot retry` guards and the
+    router read that list, and `resolveMergeDisposition` silently skips a
+    non-bot author or a fork PR right after the degraded-read / hold / run-lock
+    checks, whatever an explicit request says.
     **`review` is live as well**: `resolveReviewTrigger` is the one
     implementation of `review.trigger` on every route, and
     `src/cron/review-discovery.ts` is back to being a pure candidate finder.
@@ -1047,8 +1074,9 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   lifting the gates on the agent reviewing it.
   When hit, the run persists with `status: paused`, a row in
   `workflow_approvals`, and the user can resolve it via GitHub comment
-  (`@last-light approve` / `reject`), Slack slash command (`/approve`,
-  `/reject`), or the dashboard. All three call `DurableResponder.decide`
+  (`@last-light approve` / `reject`), Slack (a typed `approve` / `reject` in
+  the run's thread, or the Approve / Reject buttons — both gated by
+  `SLACK_ALLOWED_USERS`), or the dashboard. All of them call `DurableResponder.decide`
   (`src/workflows/durable/bridge.ts`), which records the decision and
   re-queues the run; admission wakes it when a slot is free.
 - **Feedback signals** (`src/engine/feedback/`, `src/state/feedback-store.ts`,
@@ -1259,6 +1287,9 @@ RUN_SANDBOX_IT=1 npx vitest run tests/sandbox/base-freshness.integration.test.ts
 # Local dev with a real sandbox backend (gondolin by default; docker/none opt-in)
 ./scripts/dev-local.sh                 # sets up $STATE_DIR + secrets,
                                         # then starts the harness in watch mode
+                                        # (sets LASTLIGHT_AUTH_DISABLED=true when
+                                        # no login method is configured — so
+                                        # `pnpm dev` does; `start` / Docker don't)
 
 # Develop against the Postgres runtime instead of the SQLite file. The compose
 # `postgres` profile is inert unless named, and binds 127.0.0.1:55432 — a high
@@ -1283,7 +1314,9 @@ documented `LASTLIGHT_SANDBOX=none` override silently did nothing.
 Required:
 
 - `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`
-- `WEBHOOK_SECRET` — must match the GitHub App webhook secret
+- `WEBHOOK_SECRET` — must match the GitHub App webhook secret. Required
+  whenever a GitHub App is configured: an empty or placeholder value refuses
+  boot (exit 78)
 - **`GITHUB_APP_INSTALLATION_ID` is OPTIONAL** (legacy seed). A GitHub App is
   installed per **account**, each with its own installation id, and a token
   minted against the wrong one is rejected (`422 … not accessible to the parent
@@ -1418,7 +1451,10 @@ Runtime:
   it stays the in-repo `.lastlight/<key>/`, kept out of git by the prompt-level
   commit gate (`{{#if !externalizeArtifacts}}`) + `.git/info/exclude`.
   `{{artifactUrl}}` links resolve to the dashboard's Artifacts view; the admin
-  API serves them read-only at `/admin/api/artifacts`. Equivalent config:
+  API serves them read-only at `/admin/api/artifacts`. Every artifact response
+  carries `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and
+  an inline `Content-Disposition`; `.svg` is not served as an image (text/plain
+  on the authenticated route, 404 on the public media route). Equivalent config:
   `buildAssets.location`.
 - `BUILD_ASSETS_DIR` — server-mode build-asset store root
   (default `$STATE_DIR/build-assets`; layout
@@ -1619,6 +1655,21 @@ Sandbox workspace provisioning (issue #107):
   `remote.origin.fetch` (`git remote set-branches --add`), since `--depth`
   implies `--single-branch` and the agent's own `git fetch origin <base>` would
   otherwise move `FETCH_HEAD` and nothing else.
+- **Host-side git isolation** — every harness-side git command on a workspace
+  goes through `hostGit` / `hostGitAsync` (`src/sandbox/host-git.ts`): hooks and
+  fsmonitor disabled, system/global config ignored (global =
+  `LASTLIGHT_HOST_GIT_CONFIG_GLOBAL` when an operator or test sets it, else
+  `/dev/null`), and a minimal environment. Before host git touches a checkout an
+  agent has had — the cross-run refresh, the same-run base refresh, a
+  checkpoint, and `post-review` reading it — `sanitizeAgentGitDir` rebuilds
+  `.git/config` from a template (core format/filemode keys, the object format
+  and partial-clone keys, an origin pinned to `https://github.com/<owner>/<repo>.git`
+  with plain `refs/heads` refspecs and `--no-tags`, and clone-style branch
+  tracking), empties `.git/hooks` and drops `.git/info/attributes`. Any other
+  repo-local git config an agent set does not carry over to the next run. A
+  tampered layout (`.git` as a file or symlink, symlinked config/objects/refs,
+  `commondir`, object alternates) is refused: provisioning re-clones,
+  checkpointing fails, and `post-review` does not use the checkout.
 - **Per-PR workspace reuse** — `pr-review` / `pr-fix` workspaces are keyed
   by (repo, PR) and reused across runs. A `<workDir>/.lastlight-run` marker
   records the owning run: same run → preserve the checkout for the next
@@ -1697,11 +1748,24 @@ Web search (optional, opt-in per agent step):
 
 Admin dashboard:
 
-- `ADMIN_PASSWORD` — enables password login. Auth is required when a password
-  **or** a working OAuth provider (Slack / GitHub) is configured; the dashboard
-  is only fully open when *no* login method is set. Clearing the password while
-  OAuth is configured keeps auth on (OAuth-only).
-- `ADMIN_SECRET` — HMAC secret for session tokens
+- `ADMIN_PASSWORD` — enables password login. Auth is on when a password
+  **or** a working OAuth provider (Slack / GitHub) is configured. Clearing the
+  password while OAuth is configured keeps auth on (OAuth-only). With **no**
+  login method the admin API and `/api/*` refuse every request (401; `/login`
+  and `/token/refresh` 503) unless `LASTLIGHT_AUTH_DISABLED=true`.
+- `LASTLIGHT_AUTH_DISABLED` — `true` runs the admin API and `/api/*` open when
+  no login method is configured. Local dev only; boot warns, and it is ignored
+  once a login method is set. `scripts/dev-local.sh` sets it automatically when
+  no login method is configured (that covers `pnpm dev` / `dev:server`, which run
+  it); `pnpm start` and the Docker image do not.
+  `GET /admin/api/auth-required` reports `mode` (`on` / `refuse` /
+  `disabled`) and, under `refuse`, `error`; `lastlight status` prints it.
+- `ADMIN_SECRET` — HMAC key for session tokens. Optional: unset or empty, it is
+  generated once into `$STATE_DIR/admin-secret` (mode 0600) and reused. If set
+  it must be ≥ 16 characters and not a known placeholder, else boot exits 78.
+  Changing it (or deleting the generated file) signs every session out.
+- Body limits: artifact `PUT` 10 MiB; the rest of the admin API and `/api/*`
+  25 MiB.
 - **GitHub App org permission `Members: read`** (setup step, issue #169) —
   required for **per-repo dashboard visibility**: with it (plus the `team` /
   `membership` / `organization` webhook subscriptions and
@@ -1741,7 +1805,9 @@ Slack (optional):
   (overlay `config.yaml`). If none of the three resolves, that repo gets no
   digest — which is what keeps a fresh install quiet. Resolution lives in
   `src/notify/repo-channel.ts`.
-- `SLACK_ALLOWED_USERS` — comma-separated user ids allowlist
+- `SLACK_ALLOWED_USERS` — comma-separated user ids allowlist; gates messages
+  **and** approval button clicks (a refused clicker gets an ephemeral notice and
+  the buttons stay). Empty = everyone.
 - `SLACK_OAUTH_CLIENT_ID`, `SLACK_OAUTH_CLIENT_SECRET`,
   `SLACK_OAUTH_REDIRECT_URI` — enables "Login with Slack" on the dashboard
   (OIDC via arctic, uses `openid.connect.userInfo`; requests the `email` scope
@@ -1770,6 +1836,20 @@ Slack (optional):
 > Confirm UID/ownership/perms and service start by running the real images
 > (e.g. a throwaway container reproducing the entrypoint chain), since unit
 > tests pass green while the container reality differs.
+
+Deploy defaults worth knowing:
+
+- **Docker socket access** — the entrypoint never changes the bind-mounted
+  socket's mode or owner. It adds `lastlight` to the group that owns the socket
+  (creating `dockersock` for a GID the image does not know, using `root` for
+  GID 0) and logs a `WARNING` when the socket is not group read/write — fix that
+  on the host.
+- **`DOMAIN`** — production needs the real public hostname; empty or unset
+  falls back to `localhost` with Caddy's internal CA (local use only).
+- **Caddy** sends `Strict-Transport-Security` and
+  `X-Content-Type-Options: nosniff` and strips `Server`. The harness adds
+  `nosniff`, `X-Frame-Options: DENY`, `frame-ancestors 'none'` and
+  `Referrer-Policy: same-origin` to every `/admin/*` response.
 
 Production runs on a single host (the production server — connection details
 are kept out of this file; see local agent memory) as a **Docker Compose**

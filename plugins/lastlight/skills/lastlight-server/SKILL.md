@@ -111,8 +111,12 @@ TTY wizard). From the working directory:
 
 1. `mkdir -p instance/secrets && chmod 700 instance/secrets`
 2. Copy the user's PEM to `instance/secrets/app.pem` and `chmod 600` it.
-3. Generate two random secrets: `openssl rand -hex 32` for `WEBHOOK_SECRET` and
-   again for `ADMIN_SECRET`.
+3. Generate `WEBHOOK_SECRET` with `openssl rand -hex 32` (required — the server
+   refuses to boot without it), and pick an `ADMIN_PASSWORD` (or configure
+   Slack / GitHub OAuth): with no login method the dashboard and API refuse
+   every request. `ADMIN_SECRET` is optional — leave it unset and the server
+   generates one (or use `openssl rand -hex 32`). `DOMAIN` must be the real
+   public hostname.
 4. Write `instance/secrets/.env` (`chmod 600`) and `instance/config.yaml`
    following **`references/env-schema.md`** — it has the exact keys, value
    formats, and ready-to-fill templates for both files.
@@ -145,7 +149,7 @@ Tell the user to:
 - Paste the generated `WEBHOOK_SECRET` and the webhook URL
   (`https://<domain>/webhook`) into their **GitHub App** settings, and confirm a
   test delivery succeeds.
-- Visit `https://<domain>/admin` (password is `ADMIN_PASSWORD` if they set one).
+- Visit `https://<domain>/admin` and log in with `ADMIN_PASSWORD` (or the configured OAuth provider).
 - Make later config edits in the overlay, then `lastlight server restart agent`
   (no rebuild). See the **lastlight-overlay** skill for forking workflows/assets.
 

@@ -139,7 +139,7 @@ self-hosted harness**.
   and what it can write. With a SaaS agent you trust the vendor's boundary.
 - **First-class human approval gates.** Runs pause after the architect plan (and
   optionally after review) and resume via a GitHub comment (`@last-light
-  approve`), a Slack slash command (`/approve`), or the dashboard — gates are
+  approve`), a typed `approve` or a button in Slack, or the dashboard — gates are
   data in config, not a fixed product flow.
 - **Standing event+cron service.** It reacts to webhooks in real time *and* runs
   scheduled weekly health/security sweeps, with no human invocation. Factory's

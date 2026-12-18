@@ -102,8 +102,8 @@ A durable run gives its concurrency slot back whenever it waits:
   (e.g. build's `approvalGates`), resolved at dispatch by `composeRunApproval`
   (`run-approval.ts`): operator `approval:` → repo `approval:`, then for an
   autonomous run the stage's gates → repo `autonomy.gates`.
-- **Resolving one.** GitHub `@bot approve|reject` (dispatcher), Slack
-  `/approve` `/reject`, and the dashboard (`POST /admin/api/approvals/:id/respond`)
+- **Resolving one.** GitHub `@bot approve|reject` (dispatcher), Slack (a
+  typed `approve` / `reject` in the thread, or the buttons), and the dashboard (`POST /admin/api/approvals/:id/respond`)
   all call `DurableResponder.decide` (`boot.ts` → `DurableBridge.decide`): the
   decision is recorded and the paused row re-queued with priority, the wake
   carrying the decision, in one transaction. A decision never wakes the engine
