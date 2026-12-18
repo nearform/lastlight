@@ -50,14 +50,38 @@ function toGuestPath(localCwd: string, localPath: string): string {
   return path.posix.join(GUEST_WORKSPACE, posixRel);
 }
 
-function sanitizeEnv(env?: NodeJS.ProcessEnv): Record<string, string> | undefined {
-  if (!env) return undefined;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env)) {
+/**
+ * The session vars pi's bash tool sets per call (see resolveSpawnContext in
+ * pi-coding-agent's bash.ts). The only part of pi's shell env the guest gets.
+ */
+const PI_SESSION_ENV_KEYS = [
+  "PI_SESSION_ID",
+  "PI_SESSION_FILE",
+  "PI_PROVIDER",
+  "PI_MODEL",
+  "PI_REASONING_LEVEL",
+] as const;
+
+/**
+ * The env one guest `bash` call runs with: the VM's configured sandbox env
+ * plus pi's PI_* session vars — never the rest of what pi hands us. Pi builds
+ * that from `getShellEnv()`, i.e. the whole host process.env, which in-process
+ * is the harness's own env (provider keys, admin/webhook secrets, MCP values).
+ */
+export function guestExecEnv(
+  sandboxEnv: Record<string, string> | undefined,
+  piEnv: NodeJS.ProcessEnv | undefined,
+): Record<string, string> {
+  const out: Record<string, string> = { ...sandboxEnv };
+  for (const k of PI_SESSION_ENV_KEYS) {
+    const v = piEnv?.[k];
     if (typeof v === "string") out[k] = v;
   }
   return out;
 }
+
+/** The slice of VM that the bash ops drive — a seam for tests (no QEMU). */
+export type GondolinExec = Pick<VM, "exec">;
 
 function createGondolinReadOps(vm: VM, localCwd: string): ReadOperations {
   return {
@@ -114,7 +138,11 @@ function createGondolinEditOps(vm: VM, localCwd: string): EditOperations {
   return { readFile: r.readFile, access: r.access, writeFile: w.writeFile };
 }
 
-function createGondolinBashOps(vm: VM, localCwd: string): BashOperations {
+export function createGondolinBashOps(
+  vm: GondolinExec,
+  localCwd: string,
+  sandboxEnv?: Record<string, string>,
+): BashOperations {
   return {
     exec: async (command, cwd, { onData, signal, timeout, env }) => {
       const guestCwd = toGuestPath(localCwd, cwd);
@@ -133,7 +161,7 @@ function createGondolinBashOps(vm: VM, localCwd: string): BashOperations {
         const proc = vm.exec(["/bin/sh", "-lc", command], {
           cwd: guestCwd,
           signal: ac.signal,
-          env: sanitizeEnv(env),
+          env: guestExecEnv(sandboxEnv, env),
           stdout: "pipe",
           stderr: "pipe",
         });
@@ -343,7 +371,7 @@ export async function buildGondolinSandbox(
     createReadTool(cwd, { operations: createGondolinReadOps(vm, cwd) }),
     createWriteTool(cwd, { operations: createGondolinWriteOps(vm, cwd) }),
     createEditTool(cwd, { operations: createGondolinEditOps(vm, cwd) }),
-    createBashTool(cwd, { operations: createGondolinBashOps(vm, cwd) }),
+    createBashTool(cwd, { operations: createGondolinBashOps(vm, cwd, env) }),
   ];
 
   let closed = false;
