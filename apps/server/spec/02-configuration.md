@@ -1593,9 +1593,9 @@ key is operator-only and strictly parsed.
 
 ```yaml
 pi:
-  codemode: { enabled: false, mode: on, inlineBudget: 0, models: true }
+  codemode: { enabled: true, mode: on, inlineBudget: 0, models: true }   # unset = off; an explicit false is passed on
   toolSearch: false
-  settings: {}                     # any pi setting, passed through
+  settings: {}                     # pi settings, passed through (not packages / extensions / skills / prompts / themes)
   mcp:
     servers:
       docs:                        # [A-Za-z0-9_-]+
@@ -1608,7 +1608,7 @@ pi:
       sentry:
         url: https://mcp.sentry.dev/mcp
         oauth: {}                  # clientId / clientSecret: "${VAR}" / scope / authServerMetadataUrl / clientName
-        exposure: codemode         # codemode | deferred | direct | hidden; toolExposure: { "<pattern>": … }
+        exposure: codemode         # codemode | codemode-deferred | deferred | direct | hidden; toolExposure: { "<pattern>": … }
   extensions: [my-tools]           # instance/pi/extensions/my-tools.ts or my-tools/index.ts
   workflows:
     pr-review:                     # must be a registered workflow
@@ -1627,14 +1627,29 @@ only — never through the asset layers, so a repo's `.lastlight/` can't supply
 one.
 
 **Secrets never sit in config.** A server's `env` and `headers` values (and
-`oauth.clientSecret`) reference `${VAR}`s, set in `instance/secrets/.env`. Each
-turn resolves them from the harness env and hands them over through the
-per-turn credential channel; every referenced value is registered with the
-redactor at boot. `/config` masks every `env` / `headers` value and
-`oauth.clientSecret` under `pi.mcp` (`redactPublic`), in case a literal was
-pasted. A variable named `LASTLIGHT_*`, `GITHUB_*`, `GIT_*` or `AGENTIC_PI_*` is
-refused: those are the harness's own. An unset variable warns at boot; the turn
-then marks that server failed and runs on.
+`oauth.clientSecret`) reference `${VAR}`s, set in `instance/secrets/.env`. The
+grammar is agentic-pi's: `${NAME}` is a reference and `$$` a literal `$`; a bare
+`$NAME` is refused (agentic-pi would pass it through as text). Each turn
+resolves them from the harness env and hands them over through the per-turn
+credential channel; every referenced value is registered with the redactor at
+boot. `/config` masks every `env` / `headers` value and `oauth.clientSecret`
+under `pi.mcp` (`redactPublic`). A variable named `LASTLIGHT_*`, `GITHUB_*`,
+`GIT_*` or `AGENTIC_PI_*` is refused (the harness's own), and so is one naming a
+**model or web-search credential** — every registry `envKey` (a `providers:`
+override's or custom provider's included), the OAuth `sandboxEnvVar`s
+(`ANTHROPIC_OAUTH_TOKEN`, `COPILOT_GITHUB_TOKEN`) and
+`TAVILY_` / `BRAVE_SEARCH_` / `EXA_API_KEY`: it would hand the key to the MCP
+server and ride the channel the turn's model credential rides (the delivery
+also lets the model credential win the merge). A credential written in
+literally is refused too: a credential-looking header (`Authorization`,
+`Proxy-Authorization`, `*cookie*`, `*-token` / `*-key` / `*-secret` /
+`*-password`) or env var (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*PASSWORD*`) whose
+value has no `${VAR}`, a URL with `user:password@` or a credential-looking query
+parameter (`token`, `key`, `api_key`, `secret`, `sig`, …), and an
+`oauth.clientSecret` that is not exactly one `${VAR}` (the oauth block is frozen
+into the run). An unset variable warns at boot; the turn then marks that server
+failed and runs on. A value holding a newline, CR or NUL (which no credential
+channel carries) leaves out every server naming it, recorded on the turn.
 
 **OAuth servers.** The harness owns sign-in, the token store and refresh. A
 turn receives a current access token as
@@ -1669,14 +1684,23 @@ URIs signs in with `lastlight mcp login <server> --paste` (redirect
 
 **Refused at load** (`Invalid config: pi.…`, exit 78 — so `server update`'s
 overlay check refuses it too): an unknown key at any level; `!command`
-interpolation anywhere; `type: sse`; a server with both or neither of `command`
-/ `url`; `oauth` on a stdio server; `oauth` together with an `Authorization`
-header; an extension with no file; a `pi.workflows.<name>` server or extension
-name not defined globally; a server host the egress allowlist would refuse (a
-non-loopback IP, a metadata name — a loopback URL, `localhost` / `127.0.0.1` /
-`[::1]`, is accepted and joins no allowlist); a **stdio** server on `gondolin` / `none`
-(it would start on the harness host); **extensions** on `kubernetes` (the pod
-can't receive the files yet). A `pi.workflows.<name>` that names no registered
+interpolation anywhere; the secret refusals above; `type: sse`; a server with
+both or neither of `command` / `url`; `oauth` on a stdio server; `oauth`
+together with an `Authorization` header; two server names one token variable
+would carry (`foo-bar` / `foo_bar`, or differing only in case); a server URL
+(or `oauth.authServerMetadataUrl`) that is not `https:` — plain `http:` only on
+a loopback host; the resource-loading pi settings (`packages`, `extensions`,
+`skills`, `prompts`, `themes` — pi 1.10 `docs/settings.md` → "Resources") in
+`pi.settings`, `pi/settings.json` or a workflow's `settings`, since they would
+load what the harness never staged; an extension with no file; a
+`pi.workflows.<name>` server or extension name not defined globally; a server
+host the egress allowlist would refuse (a non-loopback IP, a metadata name); a
+**stdio** server on `gondolin` / `none` (it would start on the harness host); a
+**loopback** server URL (`localhost` / `127.0.0.1` / `[::1]`) on `docker` /
+`smol` / `kubernetes`, where localhost is the sandbox's own and shared with the
+repo's services; a **non-443 port** on those backends (the egress firewall
+tunnels TLS on 443 only); **extensions** on `kubernetes` (the pod can't receive
+the files yet). A `pi.workflows.<name>` that names no registered
 workflow is refused by the boot checks (`runBootChecks`), which know the
 catalog.
 
@@ -1686,12 +1710,22 @@ catalog.
 deep-merges, disabled servers drop out — and dispatch freezes the result into
 the run's vars as the harness-owned `piConfig` (`HARNESS_OWNED_VARS`, so
 `/api/run` can't set it), exactly like `sandboxProfile`. A parked run keeps
-the config it started with. A workflow the block gives nothing gets no var.
+the config it started with — including each OAuth server's url and `oauth`
+block, which the turn signs in with. An OAuth server the live config no longer
+has (by name and url) is left out of the turn, recorded, so a parked run keeps
+no sign-in the operator withdrew. An explicit `codemode.enabled: false` is
+frozen as `{ enabled: false }` (it keeps a trusted checkout's own settings
+from turning codemode on); unset freezes nothing. A workflow the block gives
+nothing gets no var.
 
-**Egress.** Every enabled HTTP server's host (and its OAuth metadata host) is
-validated like `sandbox.egress.allowHosts` and joins the allowlist **globally**
-at boot (`setPiMcpHosts`): docker's strict firewall is generated then. Apply a
-change on docker with `lastlight server update`.
+**Egress.** Every enabled HTTP server's host is validated like
+`sandbox.egress.allowHosts`. On `docker` / `smol` / `kubernetes`, where the MCP
+client runs in the sandbox, it joins the allowlist **globally** at boot
+(`setPiMcpHosts`): docker's strict firewall is generated then. On `gondolin` /
+`none` it joins nothing: pi's MCP client runs in the harness process, not the
+VM. An `oauth.authServerMetadataUrl` host never joins — the harness, not the
+sandbox, talks to the auth server. Apply a change on docker with
+`lastlight server update`.
 
 Delivery per backend, the extension staging and the recorded server status:
 `09-sandbox.md` → "pi configuration (codemode, MCP, extensions)".

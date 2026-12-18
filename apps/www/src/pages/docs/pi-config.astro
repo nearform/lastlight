@@ -22,9 +22,9 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	<h2>The block</h2>
 
 	<CodeBlock lang="yaml" code={`pi:
-  codemode: { enabled: false, mode: on }   # mode: on (beside the tools) | only
+  codemode: { enabled: true, mode: on }    # mode: on (beside the tools) | only; unset = off
   toolSearch: false                        # load tools on demand
-  settings: {}                             # any pi setting, passed through
+  settings: {}                             # pi settings, passed through
   mcp:
     servers:
       docs:                                # a local program (stdio)
@@ -37,7 +37,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
       sentry:                              # a remote server, OAuth
         url: https://mcp.sentry.dev/mcp
         oauth: {}
-        exposure: codemode                 # codemode | deferred | direct | hidden
+        exposure: codemode                 # codemode | codemode-deferred | deferred | direct | hidden
   extensions: [my-tools]                   # pi/extensions/my-tools.ts
   workflows:
     pr-review:
@@ -60,6 +60,25 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		in logs and transcripts. The dashboard's config view masks every server
 		<code>env</code> and <code>headers</code> value. pi's <code>!command</code>
 		form is refused.
+	</p>
+	<p>
+		The boot also refuses:
+	</p>
+	<ul>
+		<li>a bare <code>$NAME</code>: write <code>{'${NAME}'}</code>, or <code>$$</code> for a literal <code>$</code>;</li>
+		<li>a <code>{'${VAR}'}</code> naming a model or web-search key (<code>ANTHROPIC_API_KEY</code>,
+			a <code>providers:</code> key, <code>TAVILY_API_KEY</code>, …): give the server a key of its own;</li>
+		<li>a credential written in literally: an <code>Authorization</code>, cookie or
+			<code>*-token</code> / <code>*-key</code> header, or a <code>*_KEY</code> / <code>*_TOKEN</code> /
+			<code>*_SECRET</code> / <code>*PASSWORD*</code> env value, without a <code>{'${VAR}'}</code>;
+			a URL with <code>user:password@</code> or a token-like query parameter; an
+			<code>oauth.clientSecret</code> that isn't exactly one <code>{'${VAR}'}</code>.</li>
+	</ul>
+	<p>
+		<code>settings</code> can't set pi's resource lists (<code>packages</code>,
+		<code>extensions</code>, <code>skills</code>, <code>prompts</code>,
+		<code>themes</code>): use <code>pi.extensions</code> and the overlay's
+		<code>skills/</code>. Remote servers need <code>https:</code>.
 	</p>
 
 	<h2>OAuth servers</h2>
@@ -127,18 +146,26 @@ instance/pi/extensions/
 		runs. Its <code>mcp.servers</code> and <code>extensions</code> are subsets of
 		the names defined above and replace the global lists (<code>[]</code> means
 		none). Its other keys merge over the global block. A run keeps the config it
-		started with, even if it waits for approval across a redeploy.
+		started with, even if it waits for approval across a redeploy; an OAuth server
+		you remove or move to another URL meanwhile is left out of its later turns.
 	</p>
 
 	<h2>Backends and the firewall</h2>
 
 	<p>
-		The host of every remote MCP server joins the sandbox's egress allowlist. On
-		docker, apply a change with <code>lastlight server update</code>, which
-		recreates the firewall. A host that is an IP address or a private name is
+		On <code>docker</code>, <code>smol</code> and <code>kubernetes</code> the
+		agent's MCP client runs in the sandbox, so the host of every remote MCP server
+		joins the sandbox's egress allowlist, and it must serve <code>https</code> on
+		port 443 (the firewall tunnels nothing else). On docker, apply a change with
+		<code>lastlight server update</code>, which recreates the firewall. On
+		<code>gondolin</code> and <code>none</code> the MCP client runs in the harness,
+		so nothing is added. A host that is an IP address or a private name is
 		refused, except a loopback address (<code>localhost</code>,
-		<code>127.0.0.1</code>, <code>[::1]</code>): a server on the harness host
-		itself, which the in-process backends can reach and which joins no allowlist.
+		<code>127.0.0.1</code>, <code>[::1]</code>) on <code>gondolin</code> /
+		<code>none</code>: a server on the harness host itself. On the container
+		backends a loopback URL is refused, because there it is the sandbox's own
+		localhost. An OAuth server's authorization server is reached by the harness
+		only and never joins an allowlist.
 	</p>
 
 	<table>
@@ -148,7 +175,7 @@ instance/pi/extensions/
 		<tbody>
 			<tr><td><code>docker</code>, <code>smol</code></td><td>yes</td><td>yes, inside the sandbox</td><td>yes</td></tr>
 			<tr><td><code>kubernetes</code></td><td>yes</td><td>yes, inside the pod</td><td>not yet (refused at boot)</td></tr>
-			<tr><td><code>gondolin</code>, <code>none</code></td><td>yes</td><td>refused: they would run on the host</td><td>yes</td></tr>
+			<tr><td><code>gondolin</code>, <code>none</code></td><td>yes</td><td>refused: they would run on the host</td><td>yes, loaded from the overlay</td></tr>
 		</tbody>
 	</table>
 

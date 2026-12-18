@@ -167,14 +167,17 @@ pi:
      `piEnv`.
   4. `piConfig` JSON goes in `sandboxEnv.AGENTIC_PI_PI_CONFIG` (containers) or
      `RunAgentOpts.piConfig` (in-process).
-  5. Extensions are staged like skills (`.lastlight-pi/<step>/`) and passed as
-     `--extension` paths.
+  5. Extensions are copied into `.lastlight-pi/<step>/` on docker/smol and
+     passed as `--extension` paths; the in-process backends get the overlay's
+     own paths (pi loads them in the harness process, so never a copy in the
+     checkout).
 - **The OAuth hook seam:** core exposes `setMcpTokenProvider(fn)` (default:
   none, so OAuth servers are skipped with a warning). The OAuth module
   installs it at boot.
-- **Egress:** the hosts of HTTP servers and OAuth endpoints, validated with
-  `parseOperatorAllowHosts`, are added through `setPiMcpHosts()` and appended in
-  `defaultAllowlist()`.
+- **Egress:** the hosts of HTTP servers (not their OAuth endpoints, which only
+  the harness reaches), validated with `parseOperatorAllowHosts`, are added
+  through `setPiMcpHosts()` and appended in `defaultAllowlist()` — on the
+  container backends only; on gondolin/none the MCP client is in the harness.
 - **Redaction:** `redactPublic` masks every `env` / `headers` / `oauth.clientSecret`
   value under `pi.mcp`.
 
