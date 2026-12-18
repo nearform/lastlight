@@ -107,6 +107,13 @@ describe("validatePiRunConfig", () => {
     assert.deepEqual(parsePiRunConfig(JSON.stringify(cfg), "cfg"), cfg);
   });
 
+  test("accepts every pi exposure, codemode-deferred included, per server and per tool", () => {
+    for (const exposure of ["codemode", "codemode-deferred", "deferred", "direct", "hidden"]) {
+      const cfg = { mcpServers: { s: { command: "x", exposure, toolExposure: { "a_*": exposure } } } };
+      assert.deepEqual(validatePiRunConfig(cfg, "cfg"), cfg);
+    }
+  });
+
   test("run() validates piConfig before doing anything", async () => {
     await assert.rejects(
       run({ model: "scripted/never", prompt: "x", piConfig: { mcpServers: { s: { url: "https://h", oauth: {} } } } }),
