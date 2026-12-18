@@ -37,7 +37,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -316,16 +316,37 @@ const ENV_KEYS = [
  */
 const FACTS_BIN = join(HERE, "..", "..", "..", "..", "packages", "code-facts", "dist", "cli.js");
 
+/** A cron's declared `name:` (what `disabled.crons` matches), else its file name. */
+function cronName(file: string, text: string): string {
+  return /^name:\s*["']?([^"'\s#]+)/m.exec(text)?.[1] ?? file.replace(/\.yaml$/, "");
+}
+
 /**
- * Every built-in cron (`apps/server/crons/<name>.yaml`, named after its file),
- * read off disk so a new one is covered without touching this list. They tick
+ * Every built-in cron (`apps/server/crons/*.yaml`, by its declared name), read
+ * off disk so a new one is covered without touching this list. They tick
  * on the wall clock: `check-prs-awaiting-review` fires at :00 and :30 and
  * dispatched a real `pr-review` into whatever scenario happened to straddle
  * the half hour (the pr-fix e2e failed on CI exactly so).
  */
-const BUILTIN_CRONS = readdirSync(join(HERE, "..", "..", "crons"))
+const CRONS_DIR = join(HERE, "..", "..", "crons");
+const BUILTIN_CRONS = readdirSync(CRONS_DIR)
   .filter((f) => f.endsWith(".yaml"))
-  .map((f) => f.slice(0, -".yaml".length));
+  .map((f) => cronName(f, readFileSync(join(CRONS_DIR, f), "utf8")));
+
+/**
+ * `cfg` with every cron — built-in, and any `crons/*.yaml` the test's overlay
+ * adds — in `disabled.crons`, UNIONED with whatever the test set there: the
+ * config merge replaces arrays, so a test's own `disabled.crons` must not
+ * re-enable the wall-clock ticks.
+ */
+function withCronsDisabled(cfg: Record<string, unknown>, overlayFiles: Record<string, unknown> | undefined): Record<string, unknown> {
+  const overlayCrons = Object.entries(overlayFiles ?? {})
+    .filter(([p]) => /^crons\/[^/]+\.yaml$/.test(p))
+    .map(([p, text]) => cronName(p.slice("crons/".length), typeof text === "string" ? text : ""));
+  const disabled = isPlainObject(cfg.disabled) ? (cfg.disabled as Record<string, unknown>) : {};
+  const own = Array.isArray(disabled.crons) ? (disabled.crons as unknown[]).filter((c): c is string => typeof c === "string") : [];
+  return { ...cfg, disabled: { ...disabled, crons: [...new Set([...own, ...BUILTIN_CRONS, ...overlayCrons])] } };
+}
 
 /** Every model key a packaged workflow or helper resolves, so nothing falls through to a real provider. */
 const DEFAULT_MODEL_KEYS = [
@@ -446,16 +467,10 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
       },
     },
     // Nothing in a test should tick on its own: no sandbox sweep, and no cron
-    // (built-in or overlay-added), dropped at load so none is ever scheduled.
+    // (built-in or overlay-added) — `withCronsDisabled` adds them to
+    // `disabled.crons` on every config the harness writes, dropped at load so
+    // none is ever scheduled.
     cleanup: { sandbox: { enabled: false } },
-    disabled: {
-      crons: [
-        ...BUILTIN_CRONS,
-        ...Object.keys(opts.overlayFiles ?? {})
-          .filter((p) => /^crons\/[^/]+\.yaml$/.test(p))
-          .map((p) => p.slice("crons/".length, -".yaml".length)),
-      ],
-    },
     ...(opts.jira
       ? {
           jira: {
@@ -468,7 +483,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
         }
       : {}),
   };
-  writeFileSync(join(overlayDir, "config.yaml"), toYaml(deepMerge(baseConfig, opts.config ?? {})));
+  writeFileSync(join(overlayDir, "config.yaml"), toYaml(withCronsDisabled(deepMerge(baseConfig, opts.config ?? {}), opts.overlayFiles)));
   for (const [path, content] of Object.entries(opts.overlayFiles ?? {})) {
     mkdirSync(dirname(join(overlayDir, path)), { recursive: true });
     writeFileSync(join(overlayDir, path), content);
@@ -797,7 +812,10 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
       // A config edit made while the server was down (deep-merged over the
       // scenario's own overlay), read by the next boot.
       if (o?.config) {
-        writeFileSync(join(overlayDir, "config.yaml"), toYaml(deepMerge(deepMerge(baseConfig, opts.config ?? {}), o.config)));
+        writeFileSync(
+          join(overlayDir, "config.yaml"),
+          toYaml(withCronsDisabled(deepMerge(deepMerge(baseConfig, opts.config ?? {}), o.config), opts.overlayFiles)),
+        );
       }
       adminToken = undefined;
       server = await boot();
