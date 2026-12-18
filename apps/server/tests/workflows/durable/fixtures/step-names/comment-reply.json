@@ -73,6 +73,18 @@
       "notify:notify:post-reply"
     ]
   ],
+  "issue-comment port: the bot's handle > gives the agent this deployment's handle on a Jira ticket": [
+    [
+      "agent:respond",
+      "notify:notify:post-reply"
+    ]
+  ],
+  "issue-comment port: the bot's handle > gives the agent this deployment's handle on an issue": [
+    [
+      "agent:respond",
+      "notify:notify:post-reply"
+    ]
+  ],
   "pr-comment port > an empty reply gets the failure note, not silence (#501 1c-0a)": [
     [
       "agent:respond",

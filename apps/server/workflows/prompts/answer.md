@@ -16,6 +16,7 @@ and how your answer is delivered.
 {{/if}}
 
 Target repo: **{{owner}}/{{repo}}**
+botMention (this deployment's handle): `{{botMention}}`
 {{#if issueNumber}}Originating GitHub issue: **#{{issueNumber}}**{{/if}}
 
 ## Workspace

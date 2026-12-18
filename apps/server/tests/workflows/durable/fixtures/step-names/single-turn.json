@@ -97,6 +97,11 @@
       "agent:feedback"
     ]
   ],
+  "security-feedback port: the bot's handle > gives the agent this deployment's handle, which its skill writes into commands": [
+    [
+      "agent:feedback"
+    ]
+  ],
   "security-review port > fails on a failed turn, with its error": [
     [
       "agent:scan"
@@ -142,6 +147,11 @@
     ]
   ],
   "security-review port > runs one turn on its skill with its token and succeeds with it": [
+    [
+      "agent:scan"
+    ]
+  ],
+  "security-review port: the bot's handle > gives the agent this deployment's handle, which its skill writes into commands": [
     [
       "agent:scan"
     ]

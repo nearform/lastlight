@@ -89,3 +89,14 @@ describe.each(PORTS)("$name port", ({ name, port, phase, access }) => {
   });
 
 });
+
+describe.each([
+  { name: "security-review", port: securityReview, phase: "scan" },
+  { name: "security-feedback", port: securityFeedback, phase: "feedback" },
+] as const)("$name port: the bot's handle", ({ port, phase }) => {
+  it("gives the agent this deployment's handle, which its skill writes into commands", async () => {
+    const t = workflowTest(port.definition, { vars: { ...vars, botMention: "@nearform-lastlight" }, agents: { [phase]: "done" } });
+    await t.run();
+    expect(t.calls[0].text).toContain("botMention: @nearform-lastlight");
+  });
+});

@@ -7,6 +7,8 @@ tags: [github, issues, questions]
 
 # Issue Answer
 
+`botMention` (the prompt gives it) is this deployment's handle; use it in every command you suggest (written `<botMention>` below), never a hardcoded name.
+
 A user asked a **question** — they want information, an explanation, or a
 comparison, not a code change. The router already decided this is a question;
 your job is to **answer it well and stop**. Do not re-triage it into a work item.
@@ -42,7 +44,7 @@ This skill answers; it never queues work. Per invocation:
 If, while reading, you conclude the request is actually a bug or feature request
 (not a pure question), do **not** answer it as one. Make your final message a
 short note saying it looks like work rather than a question and asking a
-maintainer to `@last-light build` (or `explore`) it — let triage own work items.
+maintainer to `<botMention> build` (or `explore`) it — let triage own work items.
 
 ## Procedure
 

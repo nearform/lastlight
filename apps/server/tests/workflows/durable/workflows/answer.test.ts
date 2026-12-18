@@ -72,6 +72,12 @@ describe("answer port: run", () => {
     expect(await accessOf({ ...slackVars, triggerId: "jira:acme.atlassian.net:KAN-4", jira: { key: "KAN-4", url: "https://acme.atlassian.net/browse/KAN-4" } })).toBe("read");
   });
 
+  it("names this deployment's handle in the prompt, for the skill's suggested commands", async () => {
+    const t = workflowTest(definition, { vars: { ...issueVars, botMention: "@nearform-lastlight" }, agents: { answer: ANSWER }, prompts });
+    await t.run();
+    expect(t.calls[0].text).toContain("botMention (this deployment's handle): `@nearform-lastlight`");
+  });
+
   it("a Slack question (no issue) renders the thread delivery and no label step", async () => {
     const t = workflowTest(definition, { vars: slackVars, agents: { answer: ANSWER }, prompts });
     await t.run();

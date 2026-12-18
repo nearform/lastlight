@@ -38,7 +38,7 @@ export function configLayer(cfg: DurableConfigView): Partial<SecurityFeedbackOpt
 export async function run(ctx: WorkflowContext<SecurityFeedbackOptions>, opts: SecurityFeedbackOptions = ctx.options): Promise<WorkflowOutcome> {
   const feedback = await ctx.agent("feedback", {
     skills: ["security-feedback"],
-    context: ["owner", "repo", "issueNumber", "sender", "contextSnapshot"],
+    context: ["owner", "repo", "issueNumber", "sender", "botMention", "contextSnapshot"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
     access: "repo-write",

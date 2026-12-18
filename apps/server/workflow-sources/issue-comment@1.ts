@@ -55,8 +55,8 @@ export async function run(ctx: WorkflowContext<IssueCommentOptions>, opts: Issue
   const respond = await ctx.agent("respond", {
     skills: ["issue-comment"],
     context: isJiraRun(ctx.vars)
-      ? ["owner", "repo", "jira", "contextSnapshot"]
-      : ["owner", "repo", "issueNumber", "issueLabels", "contextSnapshot"],
+      ? ["owner", "repo", "jira", "botMention", "contextSnapshot"]
+      : ["owner", "repo", "issueNumber", "issueLabels", "botMention", "contextSnapshot"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
     access: githubAccess(ctx, "issues-write"),
