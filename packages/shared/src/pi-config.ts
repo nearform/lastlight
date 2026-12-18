@@ -7,7 +7,7 @@
  *   trustProject: false            # the checkout's own .pi/ (below)
  *   codemode: { enabled: false, mode: on, inlineBudget: 0, models: true }
  *   toolSearch: false
- *   settings: {}                   # any pi setting, passed through
+ *   settings: {}                   # pi settings, passed through (not the resource-loading ones)
  *   mcp:
  *     servers:
  *       docs: { command: docs-mcp, args: [--stdio], env: { DOCS_KEY: "${DOCS_KEY}" } }
@@ -28,7 +28,10 @@
  * **Secrets never sit in config.** A value in a server's `env` / `headers` /
  * `oauth.clientSecret` may reference `${VAR}`, which the harness resolves per
  * turn from its own env (`instance/secrets/.env`) and hands the turn through
- * the credential channel. pi's `!command` interpolation is refused.
+ * the credential channel. pi's `!command` interpolation is refused, as is a
+ * bare `$NAME` (agentic-pi resolves only `${NAME}`; `$$` is a literal `$`), a
+ * `${VAR}` naming a model / web-search credential, and a credential-looking
+ * header, env value or URL parameter written in literally.
  *
  * `trustProject` decides whether a run loads the CHECKOUT's own pi config —
  * `.pi/settings.json`, `.pi/extensions/*.ts`, `.pi/mcp.json`, `.pi/SYSTEM.md`,
@@ -45,6 +48,8 @@
  * layer.
  */
 
+import { OAUTH_PROVIDERS, PROVIDER_ENV_KEYS } from "./providers.js";
+
 /** `false`, `true`, or the repos (`owner/repo`, or `owner/*`) whose checkouts are trusted. */
 export type PiTrustProject = boolean | string[];
 
@@ -57,7 +62,7 @@ export interface PiCodemodeConfig {
   models?: boolean;
 }
 
-export type PiMcpExposure = "codemode" | "deferred" | "direct" | "hidden";
+export type PiMcpExposure = "codemode" | "codemode-deferred" | "deferred" | "direct" | "hidden";
 
 /** The harness-side OAuth client settings of an HTTP server. The harness signs in; a turn only ever sees an access token. */
 export interface PiMcpOAuthConfig {
@@ -102,7 +107,8 @@ export interface PiWorkflowConfig {
 
 export interface PiConfig {
   trustProject: PiTrustProject;
-  codemode: PiCodemodeConfig;
+  /** `enabled` unset = the operator said nothing; an explicit `false` reaches the turn (it keeps codemode out). */
+  codemode: Partial<PiCodemodeConfig>;
   toolSearch: boolean;
   settings: Record<string, unknown>;
   mcp: { servers: Record<string, PiMcpServerConfig> };
@@ -133,8 +139,23 @@ export interface ResolvedPiConfig {
   envVars: string[];
   /** Servers whose bearer token the harness supplies per turn (`LASTLIGHT_MCP_TOKEN_<NAME>`). */
   oauthServers: string[];
-  /** Hosts the run's HTTP servers (and their OAuth metadata) live on. Not validated here. */
+  /**
+   * Each OAuth server's client settings, frozen with the run so the turn signs
+   * in with what dispatch saw. Holds no secret: `clientSecret` is a `${VAR}`.
+   */
+  oauth: Record<string, PiMcpOAuthConfig>;
+  /** Hosts the run's HTTP servers live on (the sandbox talks to them; the auth server is the harness's). Not validated here. */
   hosts: string[];
+}
+
+/** Options for {@link parsePiConfig} that come from the rest of the config. */
+export interface PiParseOptions {
+  /**
+   * Env names a `${VAR}` may not reference beyond the built-in provider,
+   * OAuth and web-search credentials — the deployment's custom provider keys
+   * (`providers.<prefix>.envKey`), which only the rest of the config knows.
+   */
+  reservedEnvVars?: Iterable<string>;
 }
 
 /** The overlay's `pi/` files, as core read them. */
@@ -147,9 +168,33 @@ export interface PiConfigFiles {
   extensionNames?: Iterable<string>;
 }
 
+/**
+ * Credential env vars a `${VAR}` may not name: every model credential the
+ * registry knows (API keys and the OAuth tokens the sandbox reads) and the
+ * web-search keys. A server's env / headers ride the same per-turn channel as
+ * the turn's model credential, so naming one would either override it (a
+ * gateway placeholder replaced by the real key) or hand it to an MCP server.
+ */
+export const PI_CREDENTIAL_ENV_VARS: readonly string[] = [
+  ...PROVIDER_ENV_KEYS,
+  ...OAUTH_PROVIDERS.flatMap((p) => (p.sandboxEnvVar ? [p.sandboxEnvVar] : [])),
+  "TAVILY_API_KEY",
+  "BRAVE_SEARCH_API_KEY",
+  "EXA_API_KEY",
+];
+
+/**
+ * pi settings that load resources (pi 1.10 `docs/settings.md` → "Resources":
+ * `packages`, `extensions`, `skills`, `prompts`, `themes`). Refused in
+ * `pi.settings` / `pi/settings.json`: they would load code and prompts the
+ * harness never staged, past the kubernetes refusal and `pi.extensions`'
+ * overlay-file check. Extensions go in `pi.extensions`; skills in the overlay's
+ * `skills/`.
+ */
+export const PI_RESOURCE_SETTINGS: readonly string[] = ["packages", "extensions", "skills", "prompts", "themes"];
+
 const REPO_PATTERN_RE = /^[A-Za-z0-9_.-]+\/(?:\*|[A-Za-z0-9_.-]+)$/;
 const NAME_RE = /^[A-Za-z0-9_-]+$/;
-const VAR_REF_RE = /\$\{([^}]*)\}/g;
 const VAR_NAME_RE = /^[A-Z_][A-Z0-9_]*$/;
 /** Env prefixes a `${VAR}` may not name: the harness's own credentials and channels. */
 const RESERVED_VAR_PREFIXES = ["LASTLIGHT_", "GITHUB_", "GIT_", "AGENTIC_PI_"];
@@ -164,12 +209,20 @@ const SERVER_KEYS = new Set([
   "description", "exposure", "toolExposure", "timeout", "enabled", "protocol",
 ]);
 const OAUTH_KEYS = new Set(["clientId", "clientSecret", "scope", "authServerMetadataUrl", "clientName"]);
-const EXPOSURES = new Set<PiMcpExposure>(["codemode", "deferred", "direct", "hidden"]);
+const EXPOSURES = new Set<PiMcpExposure>(["codemode", "codemode-deferred", "deferred", "direct", "hidden"]);
+/** A header whose value is a credential (and so must be a `${VAR}`). */
+const CREDENTIAL_HEADER_RE = /^(?:proxy-)?authorization$|cookie|(?:^|[-_])(?:token|key|secret|password|api-?key)$/i;
+/** An env var whose value is a credential. */
+const CREDENTIAL_ENV_RE = /(?:^|_)(?:KEY|TOKEN|SECRET)$|PASSWORD/i;
+/** A URL query parameter that carries a credential, by any part of its name. */
+const CREDENTIAL_PARAM_PARTS = new Set([
+  "token", "key", "apikey", "secret", "password", "passwd", "pwd", "auth", "sig", "signature", "credential", "credentials", "session",
+]);
 
 export function defaultPiConfig(): PiConfig {
   return {
     trustProject: false,
-    codemode: { enabled: false },
+    codemode: {},
     toolSearch: false,
     settings: {},
     mcp: { servers: {} },
@@ -213,7 +266,7 @@ export function deepMergePi(base: Record<string, unknown>, over: Record<string, 
  * workflow) or the backend (stdio servers in-process, extensions on
  * kubernetes) belong to core.
  */
-export function parsePiConfig(raw: unknown, files: PiConfigFiles = {}): PiConfig {
+export function parsePiConfig(raw: unknown, files: PiConfigFiles = {}, opts: PiParseOptions = {}): PiConfig {
   if (raw !== undefined && raw !== null && !isPlainObject(raw)) {
     throw new Error(`Invalid config: pi must be a mapping (got ${JSON.stringify(raw)}).`);
   }
@@ -222,10 +275,13 @@ export function parsePiConfig(raw: unknown, files: PiConfigFiles = {}): PiConfig
 
   const settingsBase = parseFileSettings(files.settings);
   const settingsOver = parseSettings(block.settings, "pi.settings");
+  assertNoResourceSettings(settingsBase, "pi/settings.json");
+  assertNoResourceSettings(settingsOver, "pi.settings");
   const settings = deepMergePi(settingsBase, settingsOver);
   assertNoCommand(settings, "pi.settings");
 
-  const servers = parseServers(files, block.mcp);
+  const reserved = new Set([...PI_CREDENTIAL_ENV_VARS, ...(opts.reservedEnvVars ?? [])]);
+  const servers = parseServers(files, block.mcp, reserved);
   const available = new Set(files.extensionNames ?? []);
   const extensions = parseNameList(block.extensions, "pi.extensions");
   for (const [i, name] of extensions.entries()) {
@@ -247,7 +303,7 @@ export function parsePiConfig(raw: unknown, files: PiConfigFiles = {}): PiConfig
 
   return {
     trustProject: parseTrustProject(block.trustProject),
-    codemode: { enabled: false, ...parseCodemode(block.codemode, "pi.codemode") },
+    codemode: parseCodemode(block.codemode, "pi.codemode"),
     toolSearch: parseBool(block.toolSearch, "pi.toolSearch") ?? false,
     settings,
     mcp: { servers },
@@ -314,6 +370,19 @@ function parseFileSettings(raw: unknown): Record<string, unknown> {
   return raw;
 }
 
+/** Refuse the resource-loading settings ({@link PI_RESOURCE_SETTINGS}). */
+function assertNoResourceSettings(settings: Record<string, unknown>, path: string): void {
+  for (const key of PI_RESOURCE_SETTINGS) {
+    if (key in settings) {
+      throw invalid(
+        `${path}.${key}`,
+        "loads pi resources the harness does not stage (pi's settings.md → Resources: " +
+          `${PI_RESOURCE_SETTINGS.join(", ")}): name extensions in pi.extensions, ship skills in the overlay's skills/.`,
+      );
+    }
+  }
+}
+
 /** Refuse pi's `!command` interpolation anywhere in a value tree. */
 function assertNoCommand(value: unknown, path: string): void {
   if (typeof value === "string") {
@@ -339,7 +408,7 @@ function parseNameList(raw: unknown, path: string): string[] {
   return out;
 }
 
-function parseServers(files: PiConfigFiles, mcpRaw: unknown): Record<string, PiMcpServerConfig> {
+function parseServers(files: PiConfigFiles, mcpRaw: unknown, reserved: ReadonlySet<string>): Record<string, PiMcpServerConfig> {
   const fileServers: Record<string, unknown> = {};
   if (files.mcp !== undefined) {
     if (!isPlainObject(files.mcp)) throw invalid("pi/mcp.json", 'must hold a JSON object { "mcpServers": { … } }.');
@@ -359,12 +428,21 @@ function parseServers(files: PiConfigFiles, mcpRaw: unknown): Record<string, PiM
     Object.assign(yamlServers, s ?? {});
   }
   const out: Record<string, PiMcpServerConfig> = {};
+  // Two names one token env var would carry (`foo-bar` / `foo_bar`, case):
+  // one server's bearer token would reach the other.
+  const tokenVars = new Map<string, string>();
   // Merged by NAME, a config.yaml entry replacing the file's whole: a server
   // half from each would be a transport nobody wrote.
   for (const [name, raw] of Object.entries({ ...fileServers, ...yamlServers })) {
     const path = name in yamlServers ? `pi.mcp.servers.${name}` : `pi/mcp.json mcpServers.${name}`;
     if (!NAME_RE.test(name)) throw invalid(path, 'must be named with letters, digits, "_" or "-".');
-    out[name] = parseServer(raw, path);
+    const tokenVar = mcpTokenEnvName(name);
+    const clash = tokenVars.get(tokenVar);
+    if (clash !== undefined) {
+      throw invalid(path, `collides with server "${clash}": both would carry their token in ${tokenVar}. Rename one.`);
+    }
+    tokenVars.set(tokenVar, name);
+    out[name] = parseServer(raw, path, reserved);
   }
   return out;
 }
@@ -377,18 +455,105 @@ function stringMap(raw: unknown, path: string): Record<string, string> {
   return raw as Record<string, string>;
 }
 
-/** Check every `${VAR}` reference in a value names an env var a turn may carry. */
-function assertVarRefs(value: string, path: string): void {
-  for (const m of value.matchAll(VAR_REF_RE)) {
-    const name = m[1] ?? "";
+/**
+ * The references in a value, in agentic-pi's grammar: `${NAME}` is a
+ * variable, `$$` a literal `$`. A bare `$NAME` is listed separately — it is
+ * NOT a reference (agentic-pi passes it through as text), so the parse refuses
+ * it rather than let an operator who meant a secret ship the literal.
+ */
+function scanTemplate(value: string): { vars: string[]; bare: string[]; unclosed: boolean } {
+  const vars: string[] = [];
+  const bare: string[] = [];
+  let unclosed = false;
+  let i = 0;
+  while (i < value.length) {
+    const d = value.indexOf("$", i);
+    if (d < 0) break;
+    const next = value[d + 1];
+    if (next === "$") {
+      i = d + 2;
+      continue;
+    }
+    if (next === "{") {
+      const end = value.indexOf("}", d + 2);
+      if (end < 0) {
+        unclosed = true;
+        break;
+      }
+      vars.push(value.slice(d + 2, end));
+      i = end + 1;
+      continue;
+    }
+    const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(value.slice(d + 1));
+    if (m) bare.push(m[0]);
+    i = d + 1 + (m ? m[0].length : 0);
+  }
+  return { vars, bare, unclosed };
+}
+
+/** Every `${VAR}` a value references (agentic-pi's grammar; `$$` is a literal `$`). */
+export function templateVarRefs(value: string): string[] {
+  return scanTemplate(value).vars;
+}
+
+/** Check every `${VAR}` reference in a value names an env var a turn may carry, and that no `$NAME` is bare. */
+function assertVarRefs(value: string, path: string, reserved: ReadonlySet<string>): string[] {
+  const { vars, bare, unclosed } = scanTemplate(value);
+  if (unclosed) throw invalid(path, "has an unclosed ${: write ${NAME}, or $$ for a literal $.");
+  if (bare.length > 0) {
+    throw invalid(
+      path,
+      `uses $${bare[0]}, which is not a reference (it would reach the server as that literal text): ` +
+        `write \${${bare[0]}}, or $$ for a literal $.`,
+    );
+  }
+  for (const name of vars) {
     if (!VAR_NAME_RE.test(name)) throw invalid(path, `references \${${name}}: a variable name is UPPER_SNAKE_CASE.`);
     if (RESERVED_VAR_PREFIXES.some((p) => name.startsWith(p))) {
       throw invalid(path, `references \${${name}}: ${RESERVED_VAR_PREFIXES.join(", ")}… are the harness's own variables.`);
     }
+    if (reserved.has(name)) {
+      throw invalid(
+        path,
+        `references \${${name}}, a model or web-search credential: it would reach this MCP server and could replace ` +
+          "the turn's own model credential. Give the server a key of its own.",
+      );
+    }
   }
+  return vars;
 }
 
-function parseServer(raw: unknown, path: string): PiMcpServerConfig {
+/** Refuse a credential-looking value pasted in literally: config is committed, secrets live in instance/secrets/.env. */
+function assertNotLiteralCredential(value: string, vars: string[], path: string): void {
+  if (vars.length > 0 || value.trim() === "") return;
+  throw invalid(
+    path,
+    "looks like a credential written into config: put the value in instance/secrets/.env and reference it as ${NAME}.",
+  );
+}
+
+/** `localhost`, `127.0.0.1` (any `127.x`) and `[::1]`, as a URL's hostname spells them. */
+export function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+/** Parse an http(s) URL, `https:` required except on a loopback host. */
+function parseHttpsUrl(raw: string, path: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw invalid(path, `is not a URL (got ${JSON.stringify(raw)}).`);
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw invalid(path, "must be an http(s) URL.");
+  if (url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
+    throw invalid(path, "must be https: (plain http is accepted only for a loopback host).");
+  }
+  return url;
+}
+
+function parseServer(raw: unknown, path: string, reserved: ReadonlySet<string>): PiMcpServerConfig {
   if (!isPlainObject(raw)) throw invalid(path, "must be a mapping (command … for stdio, url … for http).");
   assertKnownKeys(raw, SERVER_KEYS, path);
   assertNoCommand(raw, path);
@@ -415,23 +580,35 @@ function parseServer(raw: unknown, path: string): PiMcpServerConfig {
     }
     if (s.cwd !== undefined && typeof s.cwd !== "string") throw invalid(`${path}.cwd`, "must be a string.");
     if (s.env !== undefined) {
-      for (const [k, v] of Object.entries(stringMap(s.env, `${path}.env`))) assertVarRefs(v, `${path}.env.${k}`);
+      for (const [k, v] of Object.entries(stringMap(s.env, `${path}.env`))) {
+        const vars = assertVarRefs(v, `${path}.env.${k}`, reserved);
+        if (CREDENTIAL_ENV_RE.test(k)) assertNotLiteralCredential(v, vars, `${path}.env.${k}`);
+      }
     }
   } else {
     if (typeof s.url !== "string") throw invalid(`${path}.url`, "must be a URL string.");
-    let url: URL;
-    try {
-      url = new URL(s.url);
-    } catch {
-      throw invalid(`${path}.url`, `is not a URL (got ${JSON.stringify(s.url)}).`);
+    const url = parseHttpsUrl(s.url, `${path}.url`);
+    if (url.username || url.password) {
+      throw invalid(`${path}.url`, "carries credentials (user:password@): send them as a header holding ${NAME} instead.");
     }
-    if (url.protocol !== "https:" && url.protocol !== "http:") throw invalid(`${path}.url`, "must be an http(s) URL.");
+    for (const param of url.searchParams.keys()) {
+      if (param.toLowerCase().split(/[-_.]/).some((part) => CREDENTIAL_PARAM_PARTS.has(part))) {
+        throw invalid(
+          `${path}.url`,
+          `carries a credential-looking query parameter "${param}": send it as a header holding \${NAME} instead ` +
+            "(a URL is shown in /config and logs; a header value is masked and resolved per turn).",
+        );
+      }
+    }
     if (s.type !== undefined && s.type === "stdio") throw invalid(`${path}.type`, "must be http for a server with a url.");
     for (const k of ["command", "args", "env", "cwd"] as const) {
       if (s[k] !== undefined) throw invalid(`${path}.${k}`, "is for stdio servers only.");
     }
     if (s.headers !== undefined) {
-      for (const [k, v] of Object.entries(stringMap(s.headers, `${path}.headers`))) assertVarRefs(v, `${path}.headers.${k}`);
+      for (const [k, v] of Object.entries(stringMap(s.headers, `${path}.headers`))) {
+        const vars = assertVarRefs(v, `${path}.headers.${k}`, reserved);
+        if (CREDENTIAL_HEADER_RE.test(k)) assertNotLiteralCredential(v, vars, `${path}.headers.${k}`);
+      }
     }
     if (s.oauth !== undefined && s.oauth !== null) {
       if (!isPlainObject(s.oauth)) throw invalid(`${path}.oauth`, "must be a mapping (or {} for dynamic client registration).");
@@ -440,13 +617,15 @@ function parseServer(raw: unknown, path: string): PiMcpServerConfig {
         if (typeof v !== "string") throw invalid(`${path}.oauth.${k}`, "must be a string.");
       }
       const oauth = s.oauth as PiMcpOAuthConfig;
-      if (oauth.clientSecret !== undefined) assertVarRefs(oauth.clientSecret, `${path}.oauth.clientSecret`);
-      if (oauth.authServerMetadataUrl !== undefined) {
-        try {
-          new URL(oauth.authServerMetadataUrl);
-        } catch {
-          throw invalid(`${path}.oauth.authServerMetadataUrl`, "is not a URL.");
+      if (oauth.clientSecret !== undefined) {
+        // Frozen into the run with the rest of the oauth block, so only a reference may sit here.
+        const vars = assertVarRefs(oauth.clientSecret, `${path}.oauth.clientSecret`, reserved);
+        if (vars.length !== 1 || oauth.clientSecret !== `\${${vars[0]}}`) {
+          throw invalid(`${path}.oauth.clientSecret`, "must be exactly one ${NAME} reference: put the secret in instance/secrets/.env.");
         }
+      }
+      if (oauth.authServerMetadataUrl !== undefined) {
+        parseHttpsUrl(oauth.authServerMetadataUrl, `${path}.oauth.authServerMetadataUrl`);
       }
       if (Object.keys(s.headers ?? {}).some((h) => h.toLowerCase() === "authorization")) {
         throw invalid(path, "sets both oauth and an Authorization header: the harness supplies the bearer token of an oauth server.");
@@ -487,6 +666,7 @@ function parseWorkflow(
   if (toolSearch !== undefined) out.toolSearch = toolSearch;
   if (raw.settings !== undefined && raw.settings !== null) {
     out.settings = parseSettings(raw.settings, `${path}.settings`);
+    assertNoResourceSettings(out.settings, `${path}.settings`);
     assertNoCommand(out.settings, `${path}.settings`);
   }
   if (raw.mcp !== undefined && raw.mcp !== null) {
@@ -508,10 +688,7 @@ function parseWorkflow(
   return out;
 }
 
-/** Every `${VAR}` named in a value. */
-function varRefs(value: string): string[] {
-  return [...value.matchAll(VAR_REF_RE)].map((m) => m[1] ?? "");
-}
+const varRefs = templateVarRefs;
 
 /** A server as a turn receives it: `oauth` stripped, an oauth server's bearer header a token placeholder. */
 export function toRunServer(name: string, server: PiMcpServerConfig): Record<string, unknown> {
@@ -521,18 +698,17 @@ export function toRunServer(name: string, server: PiMcpServerConfig): Record<str
 }
 
 /**
- * Hosts every enabled HTTP server (and its OAuth metadata) lives on — the
- * egress allowlist's additions, installed at boot for every workflow since the
- * docker firewall is generated then. Raw hostnames; core validates them.
+ * Hosts every enabled HTTP server lives on — the egress allowlist's additions,
+ * installed at boot for every workflow since the docker firewall is generated
+ * then. Only the servers' own URLs: an `oauth.authServerMetadataUrl` (and the
+ * auth server behind it) is the HARNESS's to reach, never the sandbox's. Raw
+ * hostnames; core validates them.
  */
 export function piMcpHosts(pi: PiConfig): { host: string; path: string }[] {
   const out: { host: string; path: string }[] = [];
   for (const [name, s] of Object.entries(pi.mcp.servers)) {
     if (s.enabled === false || !s.url) continue;
     out.push({ host: new URL(s.url).hostname, path: `pi.mcp.servers.${name}.url` });
-    if (s.oauth?.authServerMetadataUrl) {
-      out.push({ host: new URL(s.oauth.authServerMetadataUrl).hostname, path: `pi.mcp.servers.${name}.oauth.authServerMetadataUrl` });
-    }
   }
   return out;
 }
@@ -563,8 +739,11 @@ export function resolvePiForWorkflow(pi: PiConfig, workflowName: string): Resolv
   const settings = deepMergePi(pi.settings, wf.settings ?? {});
   if (Object.keys(settings).length > 0) run.settings = settings;
 
-  const codemode = { ...pi.codemode, ...(wf.codemode ?? {}) } as PiCodemodeConfig;
-  if (codemode.enabled) run.codemode = codemode;
+  // An explicit `enabled: false` is passed on as `{ enabled: false }` — it
+  // keeps codemode out even where a trusted checkout's own settings turn it on.
+  const codemode = { ...pi.codemode, ...(wf.codemode ?? {}) };
+  if (codemode.enabled === true) run.codemode = codemode as PiCodemodeConfig;
+  else if (codemode.enabled === false) run.codemode = { enabled: false };
 
   const toolSearch = wf.toolSearch ?? pi.toolSearch;
   if (toolSearch) run.toolSearch = true;
@@ -574,6 +753,7 @@ export function resolvePiForWorkflow(pi: PiConfig, workflowName: string): Resolv
   );
   const envVars = new Set<string>();
   const oauthServers: string[] = [];
+  const oauth: Record<string, PiMcpOAuthConfig> = {};
   const hosts = new Set<string>();
   if (serverNames.length > 0) {
     run.mcpServers = {};
@@ -583,16 +763,18 @@ export function resolvePiForWorkflow(pi: PiConfig, workflowName: string): Resolv
       for (const v of [...Object.values(s.env ?? {}), ...Object.values(s.headers ?? {})]) {
         for (const n of varRefs(v)) envVars.add(n);
       }
-      if (s.oauth !== undefined) oauthServers.push(name);
+      if (s.oauth !== undefined) {
+        oauthServers.push(name);
+        oauth[name] = { ...s.oauth };
+      }
       if (s.url) hosts.add(new URL(s.url).hostname);
-      if (s.oauth?.authServerMetadataUrl) hosts.add(new URL(s.oauth.authServerMetadataUrl).hostname);
     }
   }
 
   const extensions = wf.extensions ?? pi.extensions;
   if (extensions.length > 0) run.extensionPaths = [...extensions];
 
-  return { run, envVars: [...envVars], oauthServers, hosts: [...hosts] };
+  return { run, envVars: [...envVars], oauthServers, oauth, hosts: [...hosts] };
 }
 
 /** Whether a resolved config gives the turn anything at all. */

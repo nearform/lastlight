@@ -7,7 +7,7 @@
  * the real orchestrator against a FakeSandbox that records what it was given.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -75,7 +75,10 @@ describe("the frozen pi config reaches the agent turn", () => {
     rmSync(overlay, { recursive: true, force: true });
   });
 
-  async function turn(backend: SandboxBackend, opts: { events?: SandboxEvent[]; frozen?: unknown } = {}) {
+  async function turn(
+    backend: SandboxBackend,
+    opts: { events?: SandboxEvent[]; frozen?: unknown; credentialsFor?: (model: string) => Promise<Record<string, string>> } = {},
+  ) {
     const fake = new FakeSandbox({ events: opts.events ?? end });
     const piConfig = "frozen" in opts ? opts.frozen : frozenPiConfigFor(getPiConfig(), "pr-review");
     const result = await runSandboxedAgent("do it", {
@@ -92,6 +95,7 @@ describe("the frozen pi config reaches the agent turn", () => {
       env: {},
       sandboxFactory: fake.asFactory(),
       afterProvision: async () => {},
+      ...(opts.credentialsFor ? { credentialsFor: opts.credentialsFor } : {}),
     });
     // The workspace is removed on dispose; what was staged is checked through the record.
     const stagedOnDisk = fake.stagedPiExtensions ?? [];
@@ -161,7 +165,104 @@ describe("the frozen pi config reaches the agent turn", () => {
     expect(redactSecrets(`${DOCS_SECRET} ${TOKEN}`)).not.toMatch(/docs-secret|oauth-access/);
   });
 
-  it("asks the provider for each OAuth server with its live client settings and a validity floor", async () => {
+  it("lets the turn's model credential win over a server's env of the same name", async () => {
+    // The load refuses such a ${VAR}; a run frozen before that (or a bypass)
+    // must still never replace the model key or a gateway placeholder.
+    vi.stubEnv("ANTHROPIC_API_KEY", "harness-env-real-key-0003");
+    const frozen = {
+      run: { mcpServers: { docs: { url: "https://docs.example.com/mcp", headers: { "X-Key": "${ANTHROPIC_API_KEY}" } } } },
+      envVars: ["ANTHROPIC_API_KEY"],
+      oauthServers: [],
+    };
+    const { opts } = await turn("docker", { frozen, credentialsFor: async () => ({ ANTHROPIC_API_KEY: "gateway-placeholder" }) });
+    expect(opts.credentialEnv!.ANTHROPIC_API_KEY).toBe("gateway-placeholder");
+  });
+
+  it("drops just the server whose secret holds a newline, CR or NUL — the turn still runs", async () => {
+    setMcpTokenProvider(async () => TOKEN);
+    vi.stubEnv("DOCS_KEY", "line-one\nline-two");
+    const { opts, result } = await turn("docker");
+    expect(Object.keys(JSON.parse(opts.sandboxEnv.AGENTIC_PI_PI_CONFIG!).mcpServers)).toEqual(["sentry"]);
+    expect(opts.credentialEnv).toEqual({ LASTLIGHT_MCP_TOKEN_SENTRY: TOKEN });
+    expect(result.extensions?.mcp?.servers).toEqual([
+      { name: "docs", state: "skipped", tools: 0, error: expect.stringMatching(/\$\{DOCS_KEY\} holds a newline, carriage return or NUL/) },
+    ]);
+  });
+
+  it("drops an OAuth server whose access token holds a control character", async () => {
+    setMcpTokenProvider(async () => "tok\r\nInjected: header");
+    const { opts, result } = await turn("docker");
+    expect(Object.keys(JSON.parse(opts.sandboxEnv.AGENTIC_PI_PI_CONFIG!).mcpServers)).toEqual(["docs"]);
+    expect(opts.credentialEnv).toEqual({ DOCS_KEY: DOCS_SECRET });
+    expect(result.extensions?.mcp?.servers?.[0]).toMatchObject({ name: "sentry", error: expect.stringMatching(/access token holds a newline/) });
+  });
+
+  it("signs in with the url + oauth block frozen at dispatch, not the live one", async () => {
+    const frozen = frozenPiConfigFor(getPiConfig(), "pr-review");
+    // The operator edits the client settings while the run is parked.
+    writeFileSync(join(overlay, "config.yaml"), CONFIG.replace("oauth: { scope: read }", "oauth: { scope: admin }"));
+    resetRuntimeConfigForTests();
+    loadConfig();
+    const calls: Parameters<McpTokenProvider>[] = [];
+    setMcpTokenProvider(async (...args) => {
+      calls.push(args);
+      return TOKEN;
+    });
+    await turn("docker", { frozen });
+    expect(calls[0]![1]).toEqual({ url: "https://mcp.sentry.dev/mcp", oauth: { scope: "read" } });
+  });
+
+  it("drops an OAuth server the live config no longer has at that url", async () => {
+    const frozen = frozenPiConfigFor(getPiConfig(), "pr-review");
+    writeFileSync(join(overlay, "config.yaml"), CONFIG.replace("https://mcp.sentry.dev/mcp", "https://other.sentry.dev/mcp"));
+    resetRuntimeConfigForTests();
+    loadConfig();
+    const calls: unknown[] = [];
+    setMcpTokenProvider(async (...args) => {
+      calls.push(args);
+      return TOKEN;
+    });
+    const { opts, result } = await turn("docker", { frozen });
+    expect(calls).toEqual([]);
+    expect(Object.keys(JSON.parse(opts.sandboxEnv.AGENTIC_PI_PI_CONFIG!).mcpServers)).toEqual(["docs"]);
+    expect(result.extensions?.mcp?.servers?.[0]).toMatchObject({ name: "sentry", error: expect.stringMatching(/no longer configured with this url/) });
+
+    // Removed outright: the same.
+    writeFileSync(join(overlay, "config.yaml"), CONFIG.replace(/\s+sentry: \{[^\n]*\n/, "\n"));
+    resetRuntimeConfigForTests();
+    loadConfig();
+    const r = await turn("docker", { frozen });
+    expect(r.result.extensions?.mcp?.servers?.[0]).toMatchObject({ name: "sentry", state: "skipped" });
+    expect(calls).toEqual([]);
+  });
+
+  it("fails the turn when a skill bundle root is a symlink, writing nothing through it", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "ll-pi-outside-"));
+    try {
+      const fake = new FakeSandbox({ events: end });
+      const skill = join(stateDir, "skills-src", "s");
+      mkdirSync(skill, { recursive: true });
+      writeFileSync(join(skill, "SKILL.md"), "---\nname: s\n---\n");
+      const result = await runSandboxedAgent("do it", {
+        config: { sandbox: "none", stateDir, telemetry: { phaseName: "review" }, skillPaths: [skill] },
+        taskId: "t-pi",
+        stateDir,
+        backend: "none",
+        env: {},
+        sandboxFactory: fake.asFactory(),
+        // A checkout that commits `.lastlight-skills` as a link to a host path.
+        afterProvision: async ({ hostAgentCwd }) => symlinkSync(outside, join(hostAgentCwd, ".lastlight-skills")),
+      });
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/Refusing to stage into .*\.lastlight-skills: it is a symlink/);
+      expect(fake.receivedAgentOpts).toBeUndefined();
+      expect(existsSync(join(outside, "review"))).toBe(false);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("asks the provider for each OAuth server with its frozen client settings and a validity floor", async () => {
     const calls: Parameters<McpTokenProvider>[] = [];
     setMcpTokenProvider(async (...args) => {
       calls.push(args);

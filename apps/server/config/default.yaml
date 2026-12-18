@@ -191,22 +191,29 @@ pi:
   #
   # codemode: the model writes a JavaScript script (run in QuickJS) that calls
   # the other tools. Off by default. mode: on (beside the normal tools) | only.
-  codemode:
-    enabled: false
+  # Unset leaves it off; an explicit `enabled: false` also keeps it off where a
+  # trusted checkout's own .pi/settings.json turns it on.
+  codemode: {}
+    # enabled: true
     # mode: on
     # inlineBudget: 0
     # models: true
   # Tool search: tools load on demand instead of all being listed up front.
   toolSearch: false
-  # Any pi setting, passed through to every turn. Base: instance/pi/settings.json
-  # (deep-merged; this block wins).
+  # Any pi setting, passed through to every turn, except the resource-loading
+  # ones (packages, extensions, skills, prompts, themes — refused at boot). Base:
+  # instance/pi/settings.json (deep-merged; this block wins).
   settings: {}
   # MCP servers. Base: instance/pi/mcp.json ({ "mcpServers": { … } }), merged by
   # name — an entry here replaces the file's whole. Secrets are NEVER written
   # here: reference them as ${VAR} (set in instance/secrets/.env); each turn
-  # gets the values through its credential channel. `!command` is refused.
-  # An http server's host joins the sandbox egress allowlist. stdio servers are
-  # refused on the gondolin / none backends (they would run on the host).
+  # gets the values through its credential channel. `!command`, a bare $NAME
+  # (write ${NAME}; $$ is a literal $) and a ${VAR} naming a model or
+  # web-search key are refused. http servers need https (plain http only on a
+  # loopback host, and loopback only on gondolin / none); on docker / smol /
+  # kubernetes the host joins the sandbox egress allowlist and must be on 443.
+  # stdio servers are refused on the gondolin / none backends (they would run
+  # on the host).
   mcp:
     servers: {}
     # docs:                                 # stdio
@@ -219,7 +226,7 @@ pi:
     # sentry:                               # http, OAuth (the harness signs in;
     #   url: https://mcp.sentry.dev/mcp     #  a turn only sees the access token)
     #   oauth: {}
-    #   exposure: codemode                  # codemode | deferred | direct | hidden
+    #   exposure: codemode                  # codemode | codemode-deferred | deferred | direct | hidden
   # pi extensions (custom tools): instance/pi/extensions/<name>.ts or
   # <name>/index.ts. Refused on the kubernetes backend for now.
   extensions: []

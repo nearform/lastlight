@@ -22,7 +22,7 @@ import {
   loadConfig,
   resetRuntimeConfigForTests,
 } from "#src/config/config.js";
-import { assertPiSupported } from "#src/config/pi-overlay.js";
+import { assertPiSupported, piMcpEgressHosts } from "#src/config/pi-overlay.js";
 import { defaultAllowlist, dockerSandboxAllowlist } from "#src/sandbox/egress-allowlist.js";
 import { redactSecrets, resetSecretsForTest } from "#src/security/secret-redaction.js";
 import {
@@ -38,7 +38,7 @@ describe("parsePiConfig — the full block", () => {
     const pi = parsePiConfig(undefined);
     expect(pi).toEqual({
       trustProject: false,
-      codemode: { enabled: false },
+      codemode: {},
       toolSearch: false,
       settings: {},
       mcp: { servers: {} },
@@ -100,12 +100,70 @@ describe("parsePiConfig — the full block", () => {
     ["a mcp.json key other than mcpServers", {}, /pi\/mcp\.json servers is not a known key/, { mcp: { servers: {} } }],
     ["a settings.json that isn't an object", {}, /pi\/settings\.json must hold a JSON object/, { settings: [1] }],
     ["a mcp.json server that is invalid", {}, /pi\/mcp\.json mcpServers\.a\.type sse/, { mcp: { mcpServers: { a: { type: "sse", url: "https://x.example.com" } } } }],
+    // A `${VAR}` naming a model / web-search credential: it would reach the
+    // MCP server, and ride the channel the turn's model credential rides.
+    ["a provider API key", { mcp: { servers: { a: { command: "x", env: { K: "${ANTHROPIC_API_KEY}" } } } } }, /pi\.mcp\.servers\.a\.env\.K references \$\{ANTHROPIC_API_KEY\}, a model or web-search credential/],
+    ["an OAuth model token", { mcp: { servers: { a: { url: "https://x.example.com", headers: { "X-T": "${ANTHROPIC_OAUTH_TOKEN}" } } } } }, /references \$\{ANTHROPIC_OAUTH_TOKEN\}, a model/],
+    ["a web-search key", { mcp: { servers: { a: { command: "x", env: { K: "${TAVILY_API_KEY}" } } } } }, /references \$\{TAVILY_API_KEY\}/],
+    // agentic-pi resolves only ${NAME}: a bare $NAME would reach the server as text.
+    ["a bare $NAME in env", { mcp: { servers: { a: { command: "x", env: { K: "$DOCS_KEY" } } } } }, /pi\.mcp\.servers\.a\.env\.K uses \$DOCS_KEY, which is not a reference.*write \$\{DOCS_KEY\}, or \$\$ for a literal \$/],
+    ["a bare $NAME in a header", { mcp: { servers: { a: { url: "https://x.example.com", headers: { "X-K": "key $DOCS_KEY" } } } } }, /headers\.X-K uses \$DOCS_KEY/],
+    ["an unclosed ${", { mcp: { servers: { a: { command: "x", env: { K: "${DOCS_KEY" } } } } }, /env\.K has an unclosed \$\{/],
+    // Server names that share a token env var.
+    ["two names one token var carries (- vs _)", { mcp: { servers: { "foo-bar": { url: "https://a.example.com" }, foo_bar: { url: "https://b.example.com" } } } }, /pi\.mcp\.servers\.foo_bar collides with server "foo-bar": both would carry their token in LASTLIGHT_MCP_TOKEN_FOO_BAR/],
+    ["two names one token var carries (case)", { mcp: { servers: { docs: { url: "https://a.example.com" }, DOCS: { url: "https://b.example.com" } } } }, /pi\.mcp\.servers\.DOCS collides with server "docs"/],
+    // https, except a loopback host.
+    ["a plain-http server", { mcp: { servers: { a: { url: "http://mcp.example.com/mcp" } } } }, /pi\.mcp\.servers\.a\.url must be https:/],
+    ["a plain-http auth server", { mcp: { servers: { a: { url: "https://mcp.example.com/mcp", oauth: { authServerMetadataUrl: "http://auth.example.com/x" } } } } }, /oauth\.authServerMetadataUrl must be https:/],
+    // Resource-loading pi settings bypass staging and the kubernetes refusal.
+    ["settings.extensions", { settings: { extensions: ["/tmp/x.ts"] } }, /pi\.settings\.extensions loads pi resources the harness does not stage/],
+    ["settings.packages", { settings: { packages: ["npm:evil"] } }, /pi\.settings\.packages loads pi resources/],
+    ["a workflow's settings.prompts", { workflows: { w: { settings: { prompts: ["/p"] } } } }, /pi\.workflows\.w\.settings\.prompts loads pi resources/],
+    ["settings.json skills", {}, /pi\/settings\.json\.skills loads pi resources/, { settings: { skills: ["/s"] } }],
+    ["settings.json themes", {}, /pi\/settings\.json\.themes loads pi resources/, { settings: { themes: ["/t"] } }],
+    // A credential pasted in literally.
+    ["a literal Authorization header", { mcp: { servers: { a: { url: "https://x.example.com", headers: { Authorization: "Bearer abc123" } } } } }, /headers\.Authorization looks like a credential written into config.*instance\/secrets\/\.env.*\$\{NAME\}/],
+    ["a literal *-key header", { mcp: { servers: { a: { url: "https://x.example.com", headers: { "X-Api-Key": "abc123" } } } } }, /headers\.X-Api-Key looks like a credential/],
+    ["a literal cookie header", { mcp: { servers: { a: { url: "https://x.example.com", headers: { Cookie: "session=abc" } } } } }, /headers\.Cookie looks like a credential/],
+    ["a literal *_TOKEN env", { mcp: { servers: { a: { command: "x", env: { DOCS_TOKEN: "abc123" } } } } }, /env\.DOCS_TOKEN looks like a credential/],
+    ["a literal PASSWORD env", { mcp: { servers: { a: { command: "x", env: { DB_PASSWORD: "hunter2" } } } } }, /env\.DB_PASSWORD looks like a credential/],
+    ["a url with userinfo", { mcp: { servers: { a: { url: "https://u:p@x.example.com/mcp" } } } }, /pi\.mcp\.servers\.a\.url carries credentials/],
+    ["a url with a token query parameter", { mcp: { servers: { a: { url: "https://x.example.com/mcp?api_key=abc" } } } }, /url carries a credential-looking query parameter "api_key"/],
+    ["a literal clientSecret", { mcp: { servers: { a: { url: "https://x.example.com", oauth: { clientSecret: "abc123" } } } } }, /oauth\.clientSecret must be exactly one \$\{NAME\} reference/],
+    ["a clientSecret with text around the reference", { mcp: { servers: { a: { url: "https://x.example.com", oauth: { clientSecret: "x${S}" } } } } }, /oauth\.clientSecret must be exactly one/],
   ];
   for (const [label, raw, message, files] of bad) {
     it(`refuses ${label}`, () => {
       expect(() => parsePiConfig(raw, files)).toThrow(message);
     });
   }
+});
+
+describe("parsePiConfig — what it still accepts", () => {
+  it("takes $$ as a literal $, plain headers, a credential behind ${VAR}, loopback http and codemode-deferred", () => {
+    const pi = parsePiConfig({
+      mcp: {
+        servers: {
+          a: { command: "x", env: { PRICE: "$$5", DOCS_TOKEN: "${DOCS_TOKEN}", EMPTY_KEY: "" } },
+          b: {
+            url: "https://x.example.com/mcp?region=eu",
+            headers: { Accept: "application/json", Authorization: "Bearer ${B_TOKEN}" },
+            exposure: "codemode-deferred",
+            toolExposure: { "*": "codemode-deferred" },
+          },
+          c: { url: "http://127.0.0.1:9000/mcp", oauth: { clientSecret: "${C_SECRET}", authServerMetadataUrl: "http://localhost:9001/m" } },
+        },
+      },
+    });
+    expect(Object.keys(pi.mcp.servers)).toEqual(["a", "b", "c"]);
+    expect(resolvePiForWorkflow(pi, "w").envVars.sort()).toEqual(["B_TOKEN", "DOCS_TOKEN"]);
+  });
+
+  it("refuses the extra reserved names core passes (a custom provider's key)", () => {
+    const raw = { mcp: { servers: { a: { command: "x", env: { K: "${ACME_KEY}" } } } } };
+    expect(() => parsePiConfig(raw)).not.toThrow();
+    expect(() => parsePiConfig(raw, {}, { reservedEnvVars: ["ACME_KEY"] })).toThrow(/references \$\{ACME_KEY\}, a model/);
+  });
 });
 
 describe("parsePiConfig — the overlay's pi/ files are the base", () => {
@@ -162,11 +220,22 @@ describe("resolvePiForWorkflow", () => {
     const r = resolvePiForWorkflow(pi, "build");
     expect(Object.keys(r.run.mcpServers!)).toEqual(["docs", "example", "sentry"]);
     expect(r.run.extensionPaths).toEqual(["tools", "more"]);
-    expect(r.run.codemode).toBeUndefined(); // off globally
+    // Off explicitly globally: passed on, so it keeps codemode out of the turn.
+    expect(r.run.codemode).toEqual({ enabled: false });
     expect(r.run.settings).toEqual({ a: { b: 1 } });
     expect(r.envVars.sort()).toEqual(["DOCS_KEY", "EXAMPLE_KEY"]);
     expect(r.oauthServers).toEqual(["sentry"]);
-    expect(r.hosts.sort()).toEqual(["auth.sentry.dev", "mcp.example.com", "mcp.sentry.dev"]);
+    expect(r.oauth).toEqual({ sentry: { authServerMetadataUrl: "https://auth.sentry.dev/.well-known" } });
+    // The servers' own hosts only: the auth server is the harness's to reach.
+    expect(r.hosts.sort()).toEqual(["mcp.example.com", "mcp.sentry.dev"]);
+  });
+
+  it("passes an explicit codemode false on, and nothing when codemode is unset", () => {
+    expect(resolvePiForWorkflow(parsePiConfig({}), "w").run.codemode).toBeUndefined();
+    expect(resolvePiForWorkflow(parsePiConfig({ codemode: { enabled: false } }), "w").run.codemode).toEqual({ enabled: false });
+    const on = parsePiConfig({ codemode: { enabled: true, mode: "only" }, workflows: { w: { codemode: { enabled: false } } } });
+    expect(resolvePiForWorkflow(on, "w").run.codemode).toEqual({ enabled: false });
+    expect(resolvePiForWorkflow(on, "other").run.codemode).toEqual({ enabled: true, mode: "only" });
   });
 
   it("replaces the server and extension sets with the workflow's, and deep-merges the rest", () => {
@@ -221,6 +290,35 @@ describe("assertPiSupported — per backend", () => {
   it("ignores a disabled stdio server", () => {
     const off = parsePiConfig({ mcp: { servers: { docs: { command: "docs-mcp", enabled: false } } } });
     expect(() => assertPiSupported(off, "none")).not.toThrow();
+  });
+
+  it("refuses a loopback server on the container backends, where localhost is the sandbox's own", () => {
+    const loop = parsePiConfig({ mcp: { servers: { local: { url: "http://localhost:9000/mcp" } } } });
+    for (const b of ["docker", "smol", "kubernetes"] as const) {
+      expect(() => assertPiSupported(loop, b)).toThrow(/pi\.mcp\.servers\.local\.url is a loopback URL, which on the \w+ backend is the sandbox's own localhost/);
+    }
+    for (const b of ["gondolin", "none"] as const) expect(() => assertPiSupported(loop, b)).not.toThrow();
+  });
+
+  it("refuses a non-443 port on the container backends (the firewall tunnels TLS on 443 only)", () => {
+    const port = parsePiConfig({ mcp: { servers: { p: { url: "https://mcp.example.com:8443/mcp" } } } });
+    for (const b of ["docker", "smol", "kubernetes"] as const) {
+      expect(() => assertPiSupported(port, b)).toThrow(/pi\.mcp\.servers\.p\.url uses port 8443.*443 only/);
+    }
+    expect(() => assertPiSupported(port, "none")).not.toThrow();
+    const explicit = parsePiConfig({ mcp: { servers: { p: { url: "https://mcp.example.com:443/mcp" } } } });
+    expect(() => assertPiSupported(explicit, "docker")).not.toThrow();
+  });
+
+  it("opens the sandbox allowlist to MCP hosts only where the sandbox runs the MCP client", () => {
+    const pi = parsePiConfig({
+      mcp: { servers: { s: { url: "https://mcp.sentry.dev/mcp", oauth: { authServerMetadataUrl: "https://auth.sentry.dev/x" } } } },
+    });
+    for (const b of ["docker", "smol", "kubernetes"] as const) expect(piMcpEgressHosts(pi, b)).toEqual(["mcp.sentry.dev"]);
+    for (const b of ["gondolin", "none"] as const) expect(piMcpEgressHosts(pi, b)).toEqual([]);
+    // Still validated in-process.
+    const ip = parsePiConfig({ mcp: { servers: { lan: { url: "https://10.0.0.5/mcp" } } } });
+    expect(() => piMcpEgressHosts(ip, "none")).toThrow(/is an IP address/);
   });
 
   it("refuses extensions on kubernetes", () => {
@@ -283,10 +381,10 @@ describe("loadConfig — pi from the overlay", () => {
     expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.docs is a stdio server, which the gondolin backend/);
   });
 
-  it("adds every enabled HTTP server's host to the egress allowlist, on every backend", () => {
+  it("adds every enabled HTTP server's host to the egress allowlist on a container backend", () => {
     write(
       "config.yaml",
-      "pi:\n  mcp:\n    servers:\n" +
+      "sandbox:\n  backend: docker\npi:\n  mcp:\n    servers:\n" +
         "      example: { url: 'https://mcp.example.com/mcp' }\n" +
         "      sentry: { url: 'https://mcp.sentry.dev/mcp', oauth: { authServerMetadataUrl: 'https://auth.sentry.dev/x' } }\n" +
         "      off: { url: 'https://off.example.org/mcp', enabled: false }\n",
@@ -295,21 +393,36 @@ describe("loadConfig — pi from the overlay", () => {
     for (const list of [defaultAllowlist(), dockerSandboxAllowlist()]) {
       expect(list).toContain("mcp.example.com");
       expect(list).toContain("mcp.sentry.dev");
-      expect(list).toContain("auth.sentry.dev");
+      expect(list).not.toContain("auth.sentry.dev");
       expect(list).not.toContain("off.example.org");
     }
     resetRuntimeConfigForTests();
     expect(defaultAllowlist()).not.toContain("mcp.example.com");
   });
 
+  it("adds none on the in-process default backend (the MCP client runs in the harness, not the VM)", () => {
+    write("config.yaml", "pi:\n  mcp:\n    servers:\n      example: { url: 'https://mcp.example.com/mcp' }\n");
+    loadConfig();
+    expect(defaultAllowlist()).not.toContain("mcp.example.com");
+  });
+
+  it("refuses a ${VAR} naming a custom provider's key", () => {
+    write(
+      "config.yaml",
+      "providers:\n  acme:\n    baseUrl: https://llm.corp.example/v1\n" +
+        "pi:\n  mcp:\n    servers:\n      a: { url: 'https://mcp.example.com/mcp', headers: { X-K: '${ACME_API_KEY}' } }\n",
+    );
+    expect(() => loadConfig()).toThrow(/references \$\{ACME_API_KEY\}, a model or web-search credential/);
+  });
+
   it("refuses a server host the allowlist would never take (a non-loopback IP, a metadata name)", () => {
-    write("config.yaml", "pi:\n  mcp:\n    servers:\n      lan: { url: 'http://10.0.0.5:9000/mcp' }\n");
+    write("config.yaml", "pi:\n  mcp:\n    servers:\n      lan: { url: 'https://10.0.0.5:9000/mcp' }\n");
     expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.lan\.url.*is an IP address/);
     resetRuntimeConfigForTests();
-    write("config.yaml", "pi:\n  mcp:\n    servers:\n      v6: { url: 'http://[fd00::1]:9000/mcp' }\n");
+    write("config.yaml", "pi:\n  mcp:\n    servers:\n      v6: { url: 'https://[fd00::1]:9000/mcp' }\n");
     expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.v6\.url.*is an IP address/);
     resetRuntimeConfigForTests();
-    write("config.yaml", "pi:\n  mcp:\n    servers:\n      meta: { url: 'http://metadata.google.internal/mcp' }\n");
+    write("config.yaml", "pi:\n  mcp:\n    servers:\n      meta: { url: 'https://metadata.google.internal/mcp' }\n");
     expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.meta\.url.*internal or cloud-metadata/);
   });
 
@@ -332,18 +445,18 @@ describe("loadConfig — pi from the overlay", () => {
     write(
       "config.yaml",
       "sandbox:\n  backend: docker\npi:\n  mcp:\n    servers:\n" +
-        "      docs: { command: docs-mcp, env: { DOCS_KEY: 'literal-pasted-key-123' } }\n" +
-        "      example: { url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer pasted-token-456' } }\n" +
+        "      docs: { command: docs-mcp, env: { DOCS_MODE: 'literal-pasted-value-123' } }\n" +
+        "      example: { url: 'https://mcp.example.com/mcp', headers: { X-Tenant: 'pasted-value-456' } }\n" +
         "      sentry: { url: 'https://mcp.sentry.dev/mcp', oauth: { clientId: abc, clientSecret: '${SENTRY_SECRET}' } }\n",
     );
     loadConfig();
     const shown = JSON.stringify(getPublicConfig());
-    expect(shown).not.toContain("literal-pasted-key-123");
-    expect(shown).not.toContain("pasted-token-456");
+    expect(shown).not.toContain("literal-pasted-value-123");
+    expect(shown).not.toContain("pasted-value-456");
     expect(shown).not.toContain("SENTRY_SECRET");
     const servers = (getPublicConfig().merged as { pi: { mcp: { servers: Record<string, Record<string, unknown>> } } }).pi.mcp.servers;
-    expect(servers.docs!.env).toEqual({ DOCS_KEY: "[redacted]" });
-    expect(servers.example!.headers).toEqual({ Authorization: "[redacted]" });
+    expect(servers.docs!.env).toEqual({ DOCS_MODE: "[redacted]" });
+    expect(servers.example!.headers).toEqual({ "X-Tenant": "[redacted]" });
     expect(servers.sentry!.oauth).toEqual({ clientId: "abc", clientSecret: "[redacted]" });
     expect(servers.example!.url).toBe("https://mcp.example.com/mcp"); // routing stays legible
   });

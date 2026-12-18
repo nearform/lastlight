@@ -21,7 +21,6 @@ import { logger } from "../logging/logger.js";
 import type { PiRunConfig } from "lastlight-shared/pi-config";
 import {
   DOCKER_WORKSPACE_DIR,
-  PI_EXTENSION_BUNDLE_ROOT,
   SKILL_BUNDLE_ROOT,
   stagePiExtensionBundle,
   stageSkillBundle,
@@ -69,10 +68,12 @@ export interface Sandbox {
   stageSkills(phaseKey: string, skillPaths: string[] | undefined): string[] | undefined;
   /**
    * Stage this turn's pi extensions (host paths of the overlay's
-   * `pi/extensions/` entries) into `.lastlight-pi/<stepKey>/` and return the
-   * sandbox-visible paths — the same per-backend placement as
-   * {@link stageSkills}. Returns undefined when there are none. kubernetes
-   * throws for any (the boot already refuses extensions there).
+   * `pi/extensions/` entries) and return the paths agentic-pi loads them
+   * from: the container backends copy them into `.lastlight-pi/<stepKey>/`
+   * in the workspace; the in-process backends return the overlay's own paths
+   * (pi loads them in the harness process, never from the checkout). Returns
+   * undefined when there are none. kubernetes throws for any (the boot already
+   * refuses extensions there).
    */
   stagePiExtensions(stepKey: string, hostPaths: string[] | undefined): string[] | undefined;
   /**
@@ -740,15 +741,15 @@ class InProcessSandbox implements Sandbox {
     return staged; // paths inside cwd → agentic-pi maps them into the guest's /workspace
   }
 
-  stagePiExtensions(stepKey: string, hostPaths: string[] | undefined): string[] | undefined {
-    // Same placement as the skill bundle, for the same reasons: none symlinks
-    // at the workspace root; gondolin copies under the mounted cwd and keeps
-    // the copy out of git.
-    const gondolin = this.mode === "gondolin";
-    const root = gondolin ? this.agentCwd : this.hostWorkspaceDir;
-    const staged = stagePiExtensionBundle(root, stepKey, hostPaths, gondolin ? "copy" : "symlink");
-    if (staged && gondolin) excludeFromGit(this.agentCwd, PI_EXTENSION_BUNDLE_ROOT);
-    return staged;
+  stagePiExtensions(_stepKey: string, hostPaths: string[] | undefined): string[] | undefined {
+    // Nothing is staged: the overlay's own files are handed over as they are.
+    // pi loads extensions in the HARNESS process on both in-process backends
+    // (gondolin's VM runs only the tools), so a copy in the workspace would be
+    // code the checkout controls around it — a planted `node_modules` a bare
+    // import resolves to, or a lazily-imported sibling the agent rewrites —
+    // executed beside the harness's credentials. The overlay is operator-owned
+    // and mounted read-only.
+    return hostPaths?.length ? [...hostPaths] : undefined;
   }
 
   sandboxPathFor(relPath: string): string {

@@ -90,6 +90,7 @@ import {
   skillBundleKey,
   snapshotArtifacts,
   stageArtifactsIn,
+  UnsafeBundlePathError,
 } from "./shared.js";
 
 const log = logger("executor");
@@ -386,7 +387,7 @@ const MCP_TOKEN_VALIDITY_MARGIN_SECONDS = 300;
 /**
  * Resolve this turn's pi configuration (the workflow's, frozen at dispatch as
  * `config.piConfig`): `${VAR}` values, OAuth tokens through the seam
- * (`setMcpTokenProvider`), and the extensions staged into the workspace. A
+ * (`setMcpTokenProvider`), and the extensions staged per backend. A
  * server or extension that can't be had is left out and logged; the turn's
  * execution row records it (`withDroppedServers`). Undefined when the workflow
  * has no pi configuration.
@@ -402,9 +403,9 @@ async function piTurnFor(
   const turn = await preparePiTurn(frozen, {
     env: process.env,
     tokenProvider: getMcpTokenProvider(),
-    // The frozen run config has `oauth` stripped; the provider needs the
-    // server's live client settings to sign in / refresh.
-    oauthConfigFor: (name) => getPiConfig().mcp.servers[name]?.oauth,
+    // Only to check the server is still configured (name + url); the sign-in
+    // itself uses the url + oauth block frozen at dispatch.
+    liveServer: (name) => getPiConfig().mcp.servers[name],
     minValiditySeconds: timeoutSeconds + MCP_TOKEN_VALIDITY_MARGIN_SECONDS,
     // Read from the overlay at boot; a file removed since is dropped, not a failed copy.
     extensionFile: (name) => {
@@ -454,7 +455,9 @@ function piDelivery(
     };
   }
   return {
-    credentialEnv: Object.keys(turn.env).length ? { ...(credentialEnv ?? {}), ...turn.env } : credentialEnv,
+    // The model credential wins: a server's `${VAR}` naming it is refused at
+    // load, and this keeps a gateway placeholder from ever being replaced.
+    credentialEnv: Object.keys(turn.env).length ? { ...turn.env, ...(credentialEnv ?? {}) } : credentialEnv,
     sandboxEnv: hasPiRun(turn.run) ? { [PI_CONFIG_ENV]: JSON.stringify(turn.run) } : {},
     opts: turn.extensionPaths.length ? { piExtensionPaths: turn.extensionPaths } : {},
   };
@@ -554,6 +557,12 @@ export async function runAgentIn(
     try {
       skillDirs = sandbox.stageSkills(skillBundleKey(config), config.skillPaths);
     } catch (err: unknown) {
+      // A bundle root the checkout (or an earlier turn) made a symlink fails
+      // the turn: staging through it would write outside the workspace.
+      if (err instanceof UnsafeBundlePathError) {
+        log.error("Refused to stage skills", { taskId: ctx.taskId, err });
+        return { success: false, output: "", turns: 0, durationMs: Date.now() - startTime, stopReason: "error_fatal", error: err.message };
+      }
       log.warn("Could not stage skills", { err });
     }
 
