@@ -231,8 +231,10 @@ pi:
   # <name>/index.ts. Refused on the kubernetes backend for now.
   extensions: []
   # Per-workflow overrides; the name must be a registered workflow.
-  # mcp.servers / extensions are SUBSETS of the names above ([] = none) and
-  # replace the global sets; every other key deep-merges over the block above.
+  # MCP servers are OPT-IN: a workflow gets only the servers its own
+  # mcp.servers lists, none by default (a server holds a credential the agent
+  # can act with; the boot warns about one no workflow lists). extensions
+  # replaces the global set ([] = none); every other key deep-merges.
   workflows: {}
     # pr-review:
     #   codemode: { enabled: true }

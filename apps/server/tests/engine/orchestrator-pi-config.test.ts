@@ -50,6 +50,9 @@ pi:
       docs: { url: 'https://docs.example.com/mcp', headers: { X-Key: '\${DOCS_KEY}' } }
       sentry: { url: 'https://mcp.sentry.dev/mcp', oauth: { scope: read } }
   extensions: [tools]
+  workflows:
+    pr-review: { mcp: { servers: [docs, sentry] } }
+    build: { mcp: { servers: [docs, sentry] } }
 `;
 
 describe("the frozen pi config reaches the agent turn", () => {
@@ -233,7 +236,8 @@ describe("the frozen pi config reaches the agent turn", () => {
     expect(result.extensions?.mcp?.servers?.[0]).toMatchObject({ name: "sentry", error: expect.stringMatching(/no longer configured with this url/) });
 
     // Removed outright: the same.
-    writeFileSync(join(overlay, "config.yaml"), CONFIG.replace(/\s+sentry: \{[^\n]*\n/, "\n"));
+    // (and from the workflows that listed it, which the boot would refuse otherwise)
+    writeFileSync(join(overlay, "config.yaml"), CONFIG.replace(/\s+sentry: \{[^\n]*\n/, "\n").replaceAll("[docs, sentry]", "[docs]"));
     resetRuntimeConfigForTests();
     loadConfig();
     const r = await turn("docker", { frozen });

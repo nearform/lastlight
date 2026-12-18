@@ -17,7 +17,7 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { loadConfig, resetRuntimeConfigForTests } from "#src/config/config.js";
-import { stdioServersGivenSecrets } from "#src/config/pi-overlay.js";
+import { stdioServersGivenSecrets, unlistedPiServers } from "#src/config/pi-overlay.js";
 import { parsePiConfig } from "lastlight-shared/pi-config";
 
 const servers = {
@@ -84,5 +84,17 @@ describe("loadConfig warns at boot", () => {
     );
     loadConfig();
     expect(stdioWarnings()).toHaveLength(0);
+  });
+});
+
+describe("unlistedPiServers", () => {
+  it("names the enabled servers no workflow lists (servers are opt-in per workflow)", () => {
+    const pi = parsePiConfig({ ...servers, workflows: { explore: { mcp: { servers: ["remote"] } } } });
+    expect(unlistedPiServers(pi)).toEqual(["docs", "plain"]);
+  });
+
+  it("is empty when every enabled server is listed somewhere", () => {
+    const pi = parsePiConfig({ ...servers, workflows: { a: { mcp: { servers: ["docs", "plain"] } }, b: { mcp: { servers: ["remote"] } } } });
+    expect(unlistedPiServers(pi)).toEqual([]);
   });
 });

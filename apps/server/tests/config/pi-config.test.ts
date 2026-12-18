@@ -164,7 +164,8 @@ describe("parsePiConfig — what it still accepts", () => {
       },
     });
     expect(Object.keys(pi.mcp.servers)).toEqual(["a", "b", "c"]);
-    expect(resolvePiForWorkflow(pi, "w").envVars.sort()).toEqual(["B_TOKEN", "DOCS_TOKEN"]);
+    const listed = { ...pi, workflows: { w: { mcp: { servers: ["a", "b", "c"] } } } };
+    expect(resolvePiForWorkflow(listed, "w").envVars.sort()).toEqual(["B_TOKEN", "DOCS_TOKEN"]);
   });
 
   it("refuses the extra reserved names core passes (a custom provider's key)", () => {
@@ -224,13 +225,22 @@ describe("resolvePiForWorkflow", () => {
     { extensionNames: ["tools", "more"] },
   );
 
-  it("gives a workflow without overrides every enabled server and extension", () => {
+  it("gives a workflow without overrides NO server (opt-in), but every extension and the global settings", () => {
     const r = resolvePiForWorkflow(pi, "build");
-    expect(Object.keys(r.run.mcpServers!)).toEqual(["docs", "example", "sentry"]);
+    expect(r.run.mcpServers).toBeUndefined();
+    expect(r.envVars).toEqual([]);
+    expect(r.oauthServers).toEqual([]);
+    expect(r.hosts).toEqual([]);
     expect(r.run.extensionPaths).toEqual(["tools", "more"]);
     // Off explicitly globally: passed on, so it keeps codemode out of the turn.
     expect(r.run.codemode).toEqual({ enabled: false });
     expect(r.run.settings).toEqual({ retry: { maxRetries: 1 } });
+  });
+
+  it("gives a workflow exactly the enabled servers it lists, with their vars, OAuth and hosts", () => {
+    const all = { ...pi, workflows: { build: { mcp: { servers: ["docs", "example", "sentry", "off"] } } } };
+    const r = resolvePiForWorkflow(all, "build");
+    expect(Object.keys(r.run.mcpServers!)).toEqual(["docs", "example", "sentry"]);
     expect(r.envVars.sort()).toEqual(["DOCS_KEY", "EXAMPLE_KEY"]);
     expect(r.oauthServers).toEqual(["sentry"]);
     expect(r.oauth).toEqual({ sentry: { authServerMetadataUrl: "https://auth.sentry.dev/.well-known" } });
@@ -273,7 +283,8 @@ describe("resolvePiForWorkflow", () => {
   });
 
   it("holds no secret: values stay ${VAR} references", () => {
-    expect(JSON.stringify(resolvePiForWorkflow(pi, "build"))).toContain("${DOCS_KEY}");
+    const listed = { ...pi, workflows: { build: { mcp: { servers: ["docs"] } } } };
+    expect(JSON.stringify(resolvePiForWorkflow(listed, "build"))).toContain("${DOCS_KEY}");
   });
 });
 
