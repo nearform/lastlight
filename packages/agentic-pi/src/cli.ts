@@ -45,6 +45,7 @@ async function main(): Promise<number> {
   const code = await runOnce(config, prompt, {
     sink,
     onWarn: (msg: string) => process.stderr.write(`agentic-pi: ${msg}\n`),
+    ownsProcessEnv: true,
   });
   // process.exit() below drops anything still queued on a piped stdout, and
   // the run's last records (agent_end, usage_snapshot) are written after the

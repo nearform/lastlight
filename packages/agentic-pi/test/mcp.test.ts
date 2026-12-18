@@ -246,6 +246,34 @@ describe("MCP servers from the pi config", () => {
     }
   });
 
+  test("run() never removes MCP secret names from process.env (other runs share it)", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-mcp-"));
+    const REF = "AGENTIC_PI_TEST_SHARED_REF";
+    const TOKEN = "LASTLIGHT_MCP_TOKEN_AGENTIC_PI_TEST";
+    process.env[REF] = "host-value";
+    process.env[TOKEN] = "host-token";
+    try {
+      registerScript("mcp-env-untouched", [{ text: "ok" }]);
+      const result = await run(
+        options(cwd, "mcp-env-untouched", {
+          piConfig: {
+            mcpServers: {
+              fake: { command: process.execPath, args: [FAKE_STDIO], env: { V: `\${${REF}}`, T: `\${${TOKEN}}` } },
+            },
+          },
+          piEnv: { [REF]: "turn-value", [TOKEN]: "turn-token" },
+        }),
+      );
+      assert.equal(result.ok, true);
+      assert.equal(process.env[REF], "host-value");
+      assert.equal(process.env[TOKEN], "host-token");
+    } finally {
+      delete process.env[REF];
+      delete process.env[TOKEN];
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   test("HTTP server with direct exposure: header resolved from piEnv, tool called directly", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-mcp-"));
     const http = await fakeHttpServer();

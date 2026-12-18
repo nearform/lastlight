@@ -30,7 +30,7 @@ import {
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
-import { resolveTemplate } from "../../pi-config.js";
+import { resolveTemplate, templateNames } from "../../pi-config.js";
 
 export type McpServerState = "connected" | "failed" | "connecting";
 
@@ -290,6 +290,33 @@ function observe(transport: McpTransport, on: { connected(tools: number): void }
     onClose: (l: Parameters<McpTransport["onClose"]>[0]) => transport.onClose(l),
     ...(transport.setProtocolVersion ? { setProtocolVersion: (v: string) => transport.setProtocolVersion!(v) } : {}),
   });
+}
+
+/** The env vars a harness hands a turn's MCP OAuth bearer tokens in (`LASTLIGHT_MCP_TOKEN_<NAME>`). */
+export const MCP_TOKEN_ENV_PREFIX = "LASTLIGHT_MCP_TOKEN_";
+
+/**
+ * Names of the env vars that hold MCP secrets for this run: every `${VAR}` the
+ * servers' `env` / `headers` reference, plus every `LASTLIGHT_MCP_TOKEN_*` in
+ * any of `envs`. None of them may reach the model's shell.
+ */
+export function mcpSecretNames(
+  servers: Record<string, Record<string, unknown>> | undefined,
+  ...envs: Array<Readonly<Record<string, string | undefined>> | undefined>
+): Set<string> {
+  const names = new Set<string>();
+  for (const config of Object.values(servers ?? {})) {
+    for (const rec of [config.env, config.headers]) {
+      if (!rec || typeof rec !== "object") continue;
+      for (const v of Object.values(rec as Record<string, unknown>)) {
+        if (typeof v === "string") for (const n of templateNames(v)) names.add(n);
+      }
+    }
+  }
+  for (const env of envs) {
+    for (const k of Object.keys(env ?? {})) if (k.startsWith(MCP_TOKEN_ENV_PREFIX)) names.add(k);
+  }
+  return names;
 }
 
 /**
