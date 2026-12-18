@@ -27,7 +27,12 @@ import type {
   UserMessage,
 } from "@earendil-works/pi-ai";
 import type { SessionManager } from "../../connectors/messaging/session-manager.js";
-import { buildChatGitHubTools, type ChatGitHubAuth, type ChatGitHubToolset } from "../github/github-tools.js";
+import {
+  buildChatGitHubTools,
+  type ChatGitHubAuth,
+  type ChatGitHubToolset,
+  type ChatRepoScope,
+} from "../github/github-tools.js";
 import {
   OAUTH_ONLY_PROVIDERS,
   oauthProviderIdForModel,
@@ -39,6 +44,9 @@ import { logger } from "../../logging/logger.js";
 const log = logger("chat");
 
 const MAX_TOOL_ROUNDS = 8;
+
+/** The fail-closed scope for a caller that passes GitHub auth but no scope. */
+const NO_REPOS: ChatRepoScope = { isManagedRepo: () => false, isManagedAccount: () => false };
 
 /**
  * Exponential backoff schedule (ms) for transient chat-model failures —
@@ -150,6 +158,11 @@ export interface ChatRunnerConfig {
   /** Optional GitHub App credentials. When set, read-only github tools are registered. */
   github?: ChatGitHubAuth;
   /**
+   * Which repositories those tools may read (the managed-repo allowlist).
+   * Without it, `github` registers tools that refuse every repository.
+   */
+  githubScope?: ChatRepoScope;
+  /**
    * Optional extra tools (e.g. `read_skill`) registered in addition to
    * the github toolset. Both tool lists are concatenated; per-call
    * dispatch tries github first, then this set.
@@ -214,7 +227,7 @@ export class ChatRunner {
     this.sessionManager = sessionManager;
     this.oauthProviderId = oauthProviderIdForModel(cfg.model);
     if (cfg.github) {
-      this.tools = buildChatGitHubTools(cfg.github);
+      this.tools = buildChatGitHubTools(cfg.github, cfg.githubScope ?? NO_REPOS);
     }
     this.extraTools = cfg.extraTools;
     const merged: Tool[] = [

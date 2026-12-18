@@ -73,6 +73,7 @@ import { GitHubClient } from "./engine/github/github.js";
 import {
   setInstallationRepos,
   isManagedRepo,
+  isManagedAccount,
   unmanagedReposInContext,
   refreshRepoApproval,
   overriddenYamlApprovalKeys,
@@ -544,6 +545,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         );
       },
       github: chatGithubAuth,
+      // The chat tools read only managed repos, like every other entry point.
+      // Thunks over managed-repos.ts, so dashboard approvals and installation
+      // webhooks apply to the next tool call without a restart.
+      githubScope: {
+        isManagedRepo: (fullName) => isManagedRepo(fullName),
+        isManagedAccount: (account) => isManagedAccount(account),
+      },
       extraTools: chatSkills.skills.length > 0
         ? { tools: [readSkill.tool], execute: readSkill.execute }
         : undefined,
