@@ -38,6 +38,8 @@ export interface RunAgentScriptInput {
   /** Append `--web-search-provider "$5"` — only takes effect when
    *  `webSearch` is also true; the provider string itself is bound to `$5`. */
   readonly webSearchProvider: boolean;
+  /** Append `--trust-project` (the orchestrator's decision; see `RunAgentOpts.trustProject`). */
+  readonly trustProject?: boolean;
   /** Append the best-effort `.lastlight/` tar+curl upload block (see below).
    *  The artifact bearer token travels via env (`LASTLIGHT_ARTIFACT_TOKEN`,
    *  in the pod's creds Secret), never as an argv value. */
@@ -67,6 +69,9 @@ function agentRunFlags(input: RunAgentScriptInput): string {
     // than cosmetic: Pi's own discovery otherwise adds every skill present in
     // the image or the pod's home. Explicit `--skill` dirs still load.
     "--no-skills",
+    // A fresh pi agent dir per turn: same reasoning as docker.ts.
+    "--fresh-agent-dir",
+    input.trustProject === true ? "--trust-project" : "",
   ]
     .filter(Boolean)
     .join(" ");

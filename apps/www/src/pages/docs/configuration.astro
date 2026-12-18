@@ -1136,6 +1136,30 @@ dependencies:
 		reference, the backends that support them, and how to bring your own image.
 	</p>
 
+	<h2 id="pi-trust-project">Repo pi config — <code>pi.trustProject</code></h2>
+
+	<p>
+		The agent that runs every step is <a href="https://github.com/earendil-works/pi">pi</a>.
+		A repository can carry its own pi config in a <code>.pi/</code> directory:
+		<code>settings.json</code>, <code>extensions/*.ts</code> (custom tools),
+		<code>mcp.json</code>, <code>SYSTEM.md</code> and project skills. Last Light
+		ignores it by default, because that config is code and prompt, and the
+		checkout an agent works in is often a pull request's branch. Trusting it
+		means trusting everyone who can push a branch.
+	</p>
+
+	<p>
+		If your repositories are private and everyone who contributes to them is
+		your own, you can turn it on, for every managed repo or for a list. A fork
+		PR's branch is never trusted, whatever the setting. Only the operator can set
+		this; a repo's <code>.lastlight/</code> can't.
+	</p>
+
+	<CodeBlock lang="yaml" code={`pi:
+  trustProject: false        # the default
+  # trustProject: true       # every managed repo
+  # trustProject: [acme/api, acme/*]`} />
+
 	<h2>Build assets</h2>
 
 	<p>

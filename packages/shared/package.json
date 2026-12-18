@@ -55,6 +55,10 @@
       "types": "./dist/sandbox-profiles.d.ts",
       "import": "./dist/sandbox-profiles.js"
     },
+    "./pi-config": {
+      "types": "./dist/pi-config.d.ts",
+      "import": "./dist/pi-config.js"
+    },
     "./overlay-workflow-files": {
       "types": "./dist/overlay-workflow-files.d.ts",
       "import": "./dist/overlay-workflow-files.js"

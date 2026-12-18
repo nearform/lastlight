@@ -680,6 +680,16 @@ export function sanitizeRepoConfigLayer(
           `Ignored "workflows" in .lastlight/${REPO_CONFIG_FILE}: per-workflow options are set in the operator's config.yaml only.`,
         );
         break;
+      case "pi":
+        // The pi agent's config — above all `trustProject`, whether the
+        // checkout's own `.pi/` loads — is operator-only even when an operator
+        // allow-lists the key: a repo may never vouch for itself.
+        warn(
+          "key-not-allowed",
+          key,
+          `Ignored "pi" in .lastlight/${REPO_CONFIG_FILE}: pi configuration is set in the operator's config.yaml only.`,
+        );
+        break;
       case "models":
         assignIfAny(layer, "models", sanitizeModels(value, policy, warn));
         break;

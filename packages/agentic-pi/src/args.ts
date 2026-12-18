@@ -144,6 +144,20 @@ export interface RunConfig {
    */
   noSkills?: boolean;
   /**
+   * Load the cwd's project config (`.pi/settings.json`, `.pi/extensions`,
+   * `.pi/mcp.json`, `.pi/SYSTEM.md`, project skills). Off by default: the cwd
+   * is usually a checkout of someone else's branch, and that config is code
+   * and prompt. Set via `--trust-project`.
+   */
+  trustProject?: boolean;
+  /**
+   * Run with a new, empty agent dir instead of `~/.pi/agent` /
+   * `$PI_CODING_AGENT_DIR`, removed when the run ends. For callers that run
+   * many agents in one place (a reused container, a shared host), where an
+   * earlier run could have written there. Set via `--fresh-agent-dir`.
+   */
+  freshAgentDir?: boolean;
+  /**
    * Max auto-retry attempts for transient model errors (429 rate limit, 503
    * overloaded, 5xx, network/timeout). Set via `--max-retries`. Default:
    * agentic-pi's bumped default (see retry.ts), unless the operator set
@@ -266,6 +280,12 @@ Flags:
                               are discovered automatically without this flag.
   --no-skills                Disable Pi's default skill discovery. Explicit
                               --skill paths still load.
+  --trust-project            Load the cwd's project config (.pi/settings.json,
+                              .pi/extensions, .pi/mcp.json, .pi/SYSTEM.md,
+                              project skills). Off by default: it is code and
+                              prompt from whoever wrote the checkout.
+  --fresh-agent-dir          Use a new, empty agent dir for this run instead of
+                              ~/.pi/agent ($PI_CODING_AGENT_DIR), removed after.
   --max-retries <n>          Max auto-retry attempts for transient model errors
                               (429 rate limit, 503 overloaded, 5xx, network).
                               Exponential backoff. 0 disables. Default tuned for
@@ -459,6 +479,12 @@ export function parseArgs(argv: string[]): RunConfig {
       }
       case "--no-skills":
         config.noSkills = true;
+        break;
+      case "--trust-project":
+        config.trustProject = true;
+        break;
+      case "--fresh-agent-dir":
+        config.freshAgentDir = true;
         break;
       case "--max-retries": {
         const v = next();

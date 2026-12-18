@@ -40,6 +40,7 @@ import {
   parseSandboxProfiles,
   type SandboxProfilesConfig,
 } from "lastlight-shared/sandbox-profiles";
+import { defaultPiConfig, parsePiConfig, type PiConfig } from "lastlight-shared/pi-config";
 import type { UsageGateConfig } from "../engine/usage-gate.js";
 import {
   assertWebhookSecrets,
@@ -422,6 +423,13 @@ export interface LastLightConfig {
    * none; `loadConfig` always sets it.
    */
   sandboxProfiles?: SandboxProfilesConfig;
+  /**
+   * The operator's `pi:` block (`lastlight-shared/pi-config`): today only
+   * `trustProject`, whether a run's checkout may supply its own pi config.
+   * Optional so a hand-built config (tests) needs none; `loadConfig` always
+   * sets it.
+   */
+  pi?: PiConfig;
   /**
    * Retry/escalation budgets for the PR_FIX_SHAPED workflows (issue #251) and
    * the major-bump auto-merge policy (issue #252). Both blocks resolve through
@@ -1029,6 +1037,11 @@ export function getSandboxProfiles(): SandboxProfilesConfig {
   return getRuntimeConfig()?.sandboxProfiles ?? emptySandboxProfiles();
 }
 
+/** The operator's `pi:` block; the shipped default (nothing trusted) when unset. */
+export function getPiConfig(): PiConfig {
+  return getRuntimeConfig()?.pi ?? defaultPiConfig();
+}
+
 /** The operator's `gate:` block — boot config, else the packaged one. */
 export function getGateConfig(): GateConfig {
   return currentConfig?.gate ?? defaultGateConfig();
@@ -1581,6 +1594,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     sandboxTimeouts: fileCfg.sandboxTimeouts,
     sandboxEgress: fileCfg.sandboxEgress,
     sandboxProfiles: fileCfg.sandboxProfiles,
+    pi: fileCfg.pi,
     fix: fileCfg.fix,
     dependencies: fileCfg.dependencies,
     concurrency: fileCfg.concurrency,
@@ -1630,6 +1644,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   sandboxTimeouts: SandboxTimeoutsConfig;
   sandboxEgress: { allowHosts: string[] };
   sandboxProfiles: SandboxProfilesConfig;
+  pi: PiConfig;
   fix: FixConfig;
   dependencies: DependenciesConfig;
   otel: OtelConfig;
@@ -1716,6 +1731,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   };
   const sandboxProfiles = parseSandboxProfiles(sandboxRaw);
   assertSandboxProfilesSupported(sandboxProfiles, backend);
+  const pi = parsePiConfig(raw.pi);
   const gate: GateConfig = {
     timeoutSeconds: requiredSeconds(gateRaw.timeoutSeconds, "gate.timeoutSeconds"),
     maxTimeoutSeconds: requiredSeconds(gateRaw.maxTimeoutSeconds, "gate.maxTimeoutSeconds"),
@@ -2180,6 +2196,7 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
     sandboxTimeouts,
     sandboxEgress,
     sandboxProfiles,
+    pi,
     fix,
     dependencies,
     otel: normalizeOtelFileConfig(otelRaw),

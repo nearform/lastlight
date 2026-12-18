@@ -409,6 +409,8 @@ export class DockerSandbox {
        * Charset/prefix-asserted before shell interpolation.
        */
       skillDirs?: string[];
+      /** Pass `--trust-project` (the orchestrator's decision; see `RunAgentOpts.trustProject`). */
+      trustProject?: boolean;
       /** Called for each newline-terminated stdout line as it arrives. */
       onLine?: (line: string) => void;
       /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
@@ -478,6 +480,13 @@ export class DockerSandbox {
     // (Measured: 69/69 agent sessions of one eval arm carried the operator's
     // personal `~/.agents/skills` catalogue into a declared-`[survey-pass]` pass.)
     extraArgs.push("--no-skills");
+    // pi's agent dir (~/.pi/agent) is the container's own, and a previous
+    // phase's bash in a reused container could have written extensions or a
+    // SYSTEM.md there. A fresh one per turn holds nothing anyone planted.
+    // (The checkout's own `.pi/` is already refused: agentic-pi leaves the
+    // project untrusted unless told to trust it, and nothing here does.)
+    extraArgs.push("--fresh-agent-dir");
+    if (opts?.trustProject === true) extraArgs.push("--trust-project");
     if (!/^[A-Za-z0-9/_.-]+$/.test(model)) {
       throw new Error(`Refusing to pass model "${model}" — bad charset`);
     }

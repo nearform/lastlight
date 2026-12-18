@@ -159,6 +159,20 @@ export interface RunOptions {
    * Default: discovery enabled (Pi's default).
    */
   noSkills?: boolean;
+  /**
+   * Load the cwd's project config (`.pi/settings.json`, `.pi/extensions`,
+   * `.pi/mcp.json`, `.pi/SYSTEM.md`, project skills). Default: off — the cwd
+   * is usually a checkout of someone else's branch, and that config is code
+   * and prompt.
+   */
+  trustProject?: boolean;
+  /**
+   * Run with a new, empty agent dir instead of `~/.pi/agent` /
+   * `$PI_CODING_AGENT_DIR`, removed when the run ends. For callers that run
+   * many agents in one process or container, where an earlier run (or the
+   * host's own pi config) must not leak in.
+   */
+  freshAgentDir?: boolean;
 
   /**
    * Max auto-retry attempts for transient model errors (429 rate limit, 503
@@ -416,6 +430,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
     fileSearchMode: options.fileSearchMode,
     skillPaths: options.skillPaths,
     noSkills: options.noSkills,
+    trustProject: options.trustProject,
+    freshAgentDir: options.freshAgentDir,
     maxRetries: options.maxRetries,
     retryBaseDelayMs: options.retryBaseDelayMs,
     maxSteps: options.maxSteps,

@@ -5,10 +5,12 @@ import { randomUUID } from "crypto";
 import {
   getBotName,
   getGateConfig,
+  getPiConfig,
   getRuntimeConfig,
   getSandboxTimeouts,
   type SandboxBackend,
 } from "../../config/config.js";
+import { isProjectTrusted } from "lastlight-shared/pi-config";
 import {
   agentGitIdentityEnv,
   sandboxFor,
@@ -358,6 +360,16 @@ function deliverAgentContext(sandbox: Sandbox, ctx: SandboxRunContext, prov: Pro
 }
 
 /**
+ * Whether this turn's checkout may supply its own pi config (`.pi/`): the
+ * operator's `pi.trustProject` for the checked-out repo, and never a fork PR's
+ * head (`headFetchRef` is set exactly for forks, as `repoCacheFor` relies on).
+ * No checkout, nothing to trust.
+ */
+export function projectTrustFor(prePopulate: PrePopulateSpec | undefined): boolean {
+  return isProjectTrusted(getPiConfig().trustProject, prePopulate, Boolean(prePopulate?.headFetchRef));
+}
+
+/**
  * Host path the server-mode artifact seam stages into / harvests from.
  *
  * Relocated runs (server mode + pre-cloned + docker/none/smol) put the docs at
@@ -604,6 +616,7 @@ export async function runAgentIn(
           skillDirs,
           webSearch: config.webSearch === true,
           webSearchProvider: config.webSearchProvider,
+          trustProject: projectTrustFor(ctx.prePopulate),
           githubApiBaseUrl: config.githubApiBaseUrl,
           providers: providerEndpointOverrides(),
           timeoutSeconds: ctx.agentTimeoutSeconds ?? getSandboxTimeouts().agentTimeoutSeconds,

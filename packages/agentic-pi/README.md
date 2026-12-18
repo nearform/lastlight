@@ -667,6 +667,8 @@ GITHUB_TOKEN=ghp_…
 | `--file-search-mode <m>` | FFF mode: `override` (default) \| `tools-only` \| `tools-and-ui`. Overridden by the `PI_FFF_MODE` env var. See section 9. |
 | `--skill <path>` | Load Agent Skills from `<path>` (a skills dir or a single skill). Repeatable; additive even with `--no-skills`. Maps e.g. `~/.claude/skills` into the agent. Default-location skills load without this. See section 11. |
 | `--no-skills` | Disable Pi's default skill discovery. Explicit `--skill` paths still load. |
+| `--trust-project` | Load the cwd's project config: `.pi/settings.json`, `.pi/extensions`, `.pi/mcp.json`, `.pi/SYSTEM.md` / `APPEND_SYSTEM.md` and project skills. **Off by default**: the cwd is usually a checkout of someone else's branch, and that config is code and prompt. Library: `trustProject: true`. |
+| `--fresh-agent-dir` | Run with a new, empty agent dir instead of `~/.pi/agent` (`$PI_CODING_AGENT_DIR`), removed when the run ends. For callers that run many agents in one container or process. Library: `freshAgentDir: true`. |
 | `--max-retries <n>` | Max auto-retry attempts for transient model errors (429/503/5xx/network). Exponential backoff; `0` disables. Default tuned for per-minute rate-limit windows (e.g. Fireworks TPM). Overrides `retry.maxRetries` in settings.json. See section 5. |
 | `--retry-base-delay-ms <n>` | Backoff base in ms: `delay = base·2^(attempt-1)`. Overrides `retry.baseDelayMs` in settings.json. |
 | `--web-search-max-calls <n>` | Cap combined `web_search` + `web_fetch` calls per run. Default: 30. |
@@ -1029,3 +1031,10 @@ override remain in effect: AGENTS.md auto-discovery, ~/.pi/agent skills /
 extensions / prompts / themes, the same model registry, the same auth
 storage. If you `pi /login` and authenticate via subscription, agentic-pi
 will pick that up too.
+
+One default we do override: **the cwd's project config is untrusted.** Pi's
+SDK trusts the project unless told otherwise, so a checkout's
+`.pi/extensions/*.ts` would run in this process and its `.pi/SYSTEM.md` would
+replace the system prompt. agentic-pi loads none of the project's `.pi/` config
+unless you pass `--trust-project` (`trustProject: true`). Context files
+(`AGENTS.md`, `CLAUDE.md`) still load.
