@@ -789,18 +789,16 @@ class InProcessSandbox implements Sandbox {
     // dispatcher on import, which would break the harness's own fetch. The
     // dynamic import keeps the harness clean unless an in-process run happens.
     const { run: agenticRun }: { run: typeof agenticRunType } = await import("agentic-pi");
-    // INTEGRATION CAST (pi codemode/MCP): agentic-pi's `run()` gains
-    // `piConfig` / `piEnv` in the parallel agentic-pi change; until its types
-    // land here they are passed through this local widening. Remove the cast
-    // (and `PiRunOptions`) once `RunOptions` declares them.
-    type PiRunOptions = Parameters<typeof agenticRunType>[0] & {
-      piConfig?: PiRunConfig;
-      piEnv?: Record<string, string>;
-    };
-    const piOptions: Pick<PiRunOptions, "piConfig" | "piEnv"> = {
-      ...(opts.piConfig ? { piConfig: opts.piConfig } : {}),
-      ...(opts.piEnv && Object.keys(opts.piEnv).length > 0 ? { piEnv: opts.piEnv } : {}),
-    };
+    // With a pi config, `piEnv` is ALWAYS passed — `{}` when the turn has no
+    // secrets — because agentic-pi falls back to `process.env` for `${VAR}`
+    // when it is unset, and the harness's env (every provider key) is shared
+    // by every in-process run.
+    const piOptions = opts.piConfig
+      ? {
+          piConfig: opts.piConfig as Parameters<typeof agenticRunType>[0]["piConfig"],
+          piEnv: opts.piEnv ?? {},
+        }
+      : {};
     const result = await agenticRun({
       ...piOptions,
       model: opts.model,

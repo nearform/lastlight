@@ -77,6 +77,15 @@ describe("in-process adapter — piConfig / piEnv reach agentic-pi's run()", () 
     expect(process.env.DOCS_KEY).toBeUndefined();
   });
 
+  // agentic-pi resolves `${VAR}` from process.env when `piEnv` is unset — the
+  // harness's env, every provider key in it, shared by every in-process run.
+  it("passes an empty piEnv with a pi config that has no secrets, never leaving it unset", async () => {
+    const sandbox = sandboxFor("none", { taskId: "pi-task", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: tmp("ll-pi-state-") });
+    const prov = await sandbox.provision();
+    await sandbox.runAgent("pi-task", "go", { ...base, agentCwd: prov.agentCwd, piConfig: { toolSearch: true } }, () => {});
+    expect(runCalls[0]!.piEnv).toEqual({});
+  });
+
   it("passes neither when the turn has none", async () => {
     const sandbox = sandboxFor("none", { taskId: "pi-task", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: tmp("ll-pi-state-") });
     const prov = await sandbox.provision();

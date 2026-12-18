@@ -29,10 +29,9 @@ import type { McpTokenProvider } from "../mcp-token-provider.js";
 
 /**
  * The env var a container's agentic-pi reads its PiRunConfig JSON from
- * (agentic-pi's CLI contract; `--pi-config <json>` wins over it). Spelled here
- * until agentic-pi exports the constant, as `COMMAND_POLICY_ENV` is.
+ * (agentic-pi's CLI contract; `--pi-config <json>` wins over it).
  */
-export const PI_CONFIG_ENV = "AGENTIC_PI_PI_CONFIG";
+export { PI_CONFIG_ENV } from "agentic-pi/dist/pi-config.js";
 
 /** What dispatch freezes: {@link resolvePiForWorkflow}'s answer less the hosts (installed at boot). */
 export interface FrozenPiConfig {
