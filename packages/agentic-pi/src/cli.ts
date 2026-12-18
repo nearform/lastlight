@@ -9,7 +9,7 @@
 
 import { constants as osConstants } from "node:os";
 
-import { readStdin } from "./stdin.js";
+import { readStdin, splitSecretsFrame } from "./stdin.js";
 import { parseArgs, printHelp, type RunConfig } from "./args.js";
 import { runOnce } from "./runner.js";
 import { StdoutSink } from "./emitter.js";
@@ -37,13 +37,26 @@ async function main(): Promise<number> {
     return 2;
   }
 
-  const prompt = await readStdin();
+  const sink = new StdoutSink();
+  let prompt = await readStdin();
+  if (config.stdinSecrets) {
+    try {
+      const frame = splitSecretsFrame(prompt);
+      config.piEnv = frame.env;
+      prompt = frame.prompt;
+    } catch (err) {
+      const { name, message } = err as Error;
+      sink.write({ type: "fatal_error", error: { name, message } });
+      process.stderr.write(`agentic-pi: ${message}\n`);
+      await sink.flush();
+      return 2;
+    }
+  }
   if (!prompt.trim()) {
     process.stderr.write("agentic-pi: empty prompt on stdin\n");
     return 2;
   }
 
-  const sink = new StdoutSink();
   const stop = stopOnSignal();
   const code = await runOnce(config, prompt, {
     sink,

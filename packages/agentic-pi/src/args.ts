@@ -239,6 +239,13 @@ export interface RunConfig {
    * Unset = `process.env` (the CLI's per-process env).
    */
   piEnv?: Record<string, string>;
+  /**
+   * CLI-only (`--stdin-secrets`): the first stdin line is a secrets frame,
+   * `{"env":{"NAME":"value",…}}`, and the prompt is everything after it. The
+   * CLI parses the frame into `piEnv`, so it is the ONLY source `${VAR}`
+   * resolves from — no fallback to `process.env`. See `splitSecretsFrame`.
+   */
+  stdinSecrets?: boolean;
 }
 
 export function printHelp(): void {
@@ -355,6 +362,11 @@ Flags:
                               "headers":{"Authorization":"Bearer \${DOCS_TOKEN}"}}}}.
                               \${VAR} resolves from the environment; "!command"
                               values are refused. Env fallback: AGENTIC_PI_PI_CONFIG.
+  --stdin-secrets            The first stdin line is a secrets frame,
+                              {"env":{"NAME":"value",…}}, and the prompt is the
+                              rest. \${VAR} in MCP env/headers then resolves from
+                              that map ONLY (never the environment). A malformed
+                              frame is fatal.
   --extension <path>         Load a pi extension file or directory. Repeatable;
                               appended to the pi config's extensionPaths.
   --dangerously-skip-permissions   Accepted for compat; Pi has no permission prompts anyway
@@ -511,6 +523,9 @@ export function parseArgs(argv: string[]): RunConfig {
         break;
       case "--fresh-agent-dir":
         config.freshAgentDir = true;
+        break;
+      case "--stdin-secrets":
+        config.stdinSecrets = true;
         break;
       case "--max-retries": {
         const v = next();

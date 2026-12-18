@@ -37,6 +37,11 @@ describe("parseArgs", () => {
     );
   });
 
+  test("--stdin-secrets is off unless passed", () => {
+    assert.equal(parseArgs(["--model", "openai/gpt-4"]).stdinSecrets, undefined);
+    assert.equal(parseArgs(["--model", "openai/gpt-4", "--stdin-secrets"]).stdinSecrets, true);
+  });
+
   test("--thinking accepts valid levels", () => {
     for (const level of ["off", "minimal", "low", "medium", "high", "xhigh"]) {
       const cfg = parseArgs(["--model", "openai/gpt-4", "--thinking", level]);
