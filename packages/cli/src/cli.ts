@@ -7,7 +7,7 @@
  * itself; it POSTs triggers and reads the instance's admin API over HTTP.
  *
  *   lastlight login [url]            Authenticate (browser) + save the token
- *   lastlight use [server]           List the servers signed in to, or switch
+ *   lastlight use [server]           Switch servers; with none named, pick from a list
  *   lastlight <github-url|ref>       Triage that issue (default — cheap)
  *   lastlight build <ref>            Run the FULL build cycle
  *   lastlight workflow list          Inspect recent workflow runs
@@ -34,6 +34,7 @@ import {
   saveConfig,
   loadConfig,
   listServers,
+  serverPickerOptions,
   useServer,
   forgetServer,
   matchServer,
@@ -556,7 +557,7 @@ HELP_TOPICS.login = `
 ${chalk.bold("Servers")} — the CLI remembers every instance you log in to; one is current.
   lastlight login [url]             Sign in (browser) and make it current. Other servers are kept.
   lastlight login <url> --password  Headless: sign in with the admin password
-  lastlight use                     List the servers you're signed in to (* = current)
+  lastlight use                     Pick the server to use from a list (or list them, * = current)
   lastlight use <server>            Switch: a URL, its host, or any part of the host only one has
                                     (e.g. lastlight use drizby)
   lastlight logout [server]         Forget a server's token (default: the current one)
@@ -572,7 +573,7 @@ ${chalk.bold("Last Light CLI")} ${chalk.dim("v" + cliVersion())}
 
 ${chalk.bold("Auth")}
   lastlight login [url] / logout / status      Authenticate, forget, or inspect the instance
-  lastlight use [server]                        List the servers you're signed in to, or switch
+  lastlight use [server]                        Switch servers; with none named, pick from a list on a terminal (else list them)
 
 ${chalk.bold("Chat")}
   lastlight chat [message]                      Chat with the bot (REPL if no message)
@@ -729,9 +730,13 @@ function overrideNote(): string | null {
   return null;
 }
 
-/** `lastlight use [server]` — list the servers signed in to, or switch the current one. */
-function cmdUse(): void {
-  const name = positionals[1];
+/**
+ * `lastlight use [server]` — switch the current server. With none named: on a
+ * terminal, signed in to more than one, pick from a list; otherwise (piped,
+ * `--json`, or just one server) list them.
+ */
+async function cmdUse(): Promise<void> {
+  let name = positionals[1];
   if (name === undefined) {
     const { current, servers } = listServers();
     if (JSON_OUT) {
@@ -742,6 +747,18 @@ function cmdUse(): void {
       console.log("Not signed in to any server — run: lastlight login <url>");
       return;
     }
+    if (servers.length > 1 && process.stdout.isTTY && process.stdin.isTTY) {
+      const { initialValue, options } = serverPickerOptions(servers, age);
+      const choice = await p.select({ message: "Use which server?", options, ...(initialValue ? { initialValue } : {}) });
+      if (p.isCancel(choice)) {
+        p.cancel("Unchanged.");
+        return;
+      }
+      name = choice as string;
+    }
+  }
+  if (name === undefined) {
+    const { current, servers } = listServers();
     const width = Math.max(...servers.map((s) => s.url.length));
     for (const s of servers) {
       const line = `${s.current ? "*" : " "} ${s.url.padEnd(width)}  ${chalk.dim(s.savedAt ? `saved ${age(s.savedAt)}` : "")}`;

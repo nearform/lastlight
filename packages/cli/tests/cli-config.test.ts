@@ -9,6 +9,7 @@ import {
   listServers,
   useServer,
   matchServer,
+  serverPickerOptions,
   resolveTarget,
   saveServerHome,
   resolveServerHome,
@@ -192,5 +193,35 @@ describe("cli-config: several servers", () => {
   it("matchServer leaves an unknown URL as given, and rejects a non-URL", () => {
     expect(matchServer([labs], "ll.example.com")).toEqual({ url: "https://ll.example.com", remembered: false });
     expect(() => matchServer([labs], "ftp://x")).toThrow(/not a server URL/);
+  });
+});
+
+describe("serverPickerOptions (lastlight use, no server named, on a terminal)", () => {
+  const ago = (iso: string) => `age-of-${iso}`;
+
+  it("offers every server, the current one preselected and marked", () => {
+    const { initialValue, options } = serverPickerOptions(
+      [
+        { url: "https://lastlight.labs.example.com", savedAt: "t1", current: true },
+        { url: "https://lastlight.drizby.com", savedAt: "t2", current: false },
+      ],
+      ago,
+    );
+    expect(initialValue).toBe("https://lastlight.labs.example.com");
+    expect(options).toEqual([
+      { value: "https://lastlight.labs.example.com", label: "https://lastlight.labs.example.com", hint: "current · saved age-of-t1" },
+      { value: "https://lastlight.drizby.com", label: "https://lastlight.drizby.com", hint: "saved age-of-t2" },
+    ]);
+  });
+
+  it("preselects nothing when none is current, and omits an empty hint", () => {
+    const { initialValue, options } = serverPickerOptions([{ url: "https://a.example.com", savedAt: "", current: false }], ago);
+    expect(initialValue).toBeUndefined();
+    expect(options).toEqual([{ value: "https://a.example.com", label: "https://a.example.com" }]);
+  });
+
+  it("each value is the URL itself, which useServer accepts", () => {
+    const { options } = serverPickerOptions([{ url: "https://a.example.com", savedAt: "x", current: false }], ago);
+    expect(options[0]!.value).toBe("https://a.example.com");
   });
 });
