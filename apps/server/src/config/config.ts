@@ -6,7 +6,9 @@ import {
   normalizeAllowlistHost,
   parseOperatorAllowHosts,
   resetOperatorAllowHosts,
+  resetPiMcpHosts,
   setOperatorAllowHosts,
+  setPiMcpHosts,
 } from "../sandbox/egress-allowlist.js";
 import { HOLD_LABEL } from "../cron/dependabot-discovery.js";
 import { resolveConfigLayers } from "./config-resolve.js";
@@ -40,7 +42,8 @@ import {
   parseSandboxProfiles,
   type SandboxProfilesConfig,
 } from "lastlight-shared/sandbox-profiles";
-import { defaultPiConfig, parsePiConfig, type PiConfig } from "lastlight-shared/pi-config";
+import { defaultPiConfig, parsePiConfig, piEnvVarNames, type PiConfig, type PiConfigFiles } from "lastlight-shared/pi-config";
+import { assertPiSupported, piMcpEgressHosts, readPiOverlayFiles, unsetPiEnvVars } from "./pi-overlay.js";
 import type { UsageGateConfig } from "../engine/usage-gate.js";
 import {
   assertWebhookSecrets,
@@ -424,12 +427,20 @@ export interface LastLightConfig {
    */
   sandboxProfiles?: SandboxProfilesConfig;
   /**
-   * The operator's `pi:` block (`lastlight-shared/pi-config`): today only
-   * `trustProject`, whether a run's checkout may supply its own pi config.
+   * The operator's `pi:` block (`lastlight-shared/pi-config`), laid over the
+   * overlay's `pi/settings.json` and `pi/mcp.json`: `trustProject`, codemode,
+   * tool search, pi settings, MCP servers, extensions and the per-workflow
+   * overrides. Resolved per workflow and frozen at dispatch (`piConfig`).
    * Optional so a hand-built config (tests) needs none; `loadConfig` always
    * sets it.
    */
   pi?: PiConfig;
+  /**
+   * The overlay's pi extensions: name → absolute host path
+   * (`<overlay>/pi/extensions/<name>.ts`, or the `<name>/` directory holding
+   * `index.ts`). Staged into the workspace per turn.
+   */
+  piExtensionFiles?: Record<string, string>;
   /**
    * Retry/escalation budgets for the PR_FIX_SHAPED workflows (issue #251) and
    * the major-bump auto-merge policy (issue #252). Both blocks resolve through
@@ -722,6 +733,7 @@ export function resetRuntimeConfigForTests(): void {
   currentPublicConfig = undefined;
   autonomyReposOverride = null;
   resetOperatorAllowHosts();
+  resetPiMcpHosts();
 }
 
 export function getPublicConfig(): PublicConfigBundle {
@@ -1037,9 +1049,14 @@ export function getSandboxProfiles(): SandboxProfilesConfig {
   return getRuntimeConfig()?.sandboxProfiles ?? emptySandboxProfiles();
 }
 
-/** The operator's `pi:` block; the shipped default (nothing trusted) when unset. */
+/** The operator's `pi:` block; the shipped default (nothing trusted, nothing configured) when unset. */
 export function getPiConfig(): PiConfig {
   return getRuntimeConfig()?.pi ?? defaultPiConfig();
+}
+
+/** The host path of the overlay's pi extension `name`, or undefined when the overlay ships none by that name. */
+export function getPiExtensionFile(name: string): string | undefined {
+  return getRuntimeConfig()?.piExtensionFiles?.[name];
 }
 
 /** The operator's `gate:` block — boot config, else the packaged one. */
@@ -1269,6 +1286,32 @@ function withUsageSourceKind(autonomy: Record<string, unknown>): Record<string, 
 }
 
 /**
+ * `pi.mcp.servers.*` with every `env` / `headers` value and `oauth.clientSecret`
+ * masked. They should hold `${VAR}` references, but a pasted literal token
+ * would otherwise show: `Authorization` / `DOCS_KEY` are not names
+ * {@link SENSITIVE_KEY_RE} can be relied on to catch.
+ */
+function withPiMcpSecretsMasked(pi: Record<string, unknown>): Record<string, unknown> {
+  const mcp = pi.mcp;
+  if (!isPlainObject(mcp) || !isPlainObject(mcp.servers)) return pi;
+  const maskAll = (m: unknown) =>
+    isPlainObject(m) ? Object.fromEntries(Object.keys(m).map((k) => [k, "[redacted]"])) : m;
+  const servers: Record<string, unknown> = {};
+  for (const [name, server] of Object.entries(mcp.servers)) {
+    if (!isPlainObject(server)) {
+      servers[name] = server;
+      continue;
+    }
+    const out: Record<string, unknown> = { ...server };
+    if ("env" in out) out.env = maskAll(out.env);
+    if ("headers" in out) out.headers = maskAll(out.headers);
+    if (isPlainObject(out.oauth) && "clientSecret" in out.oauth) out.oauth = { ...out.oauth, clientSecret: "[redacted]" };
+    servers[name] = out;
+  }
+  return { ...pi, mcp: { ...mcp, servers } };
+}
+
+/**
  * Recursively redact secret-looking keys from a public (non-secret) config tree.
  * Exported alongside {@link SENSITIVE_KEY_RE} for the admin routes — same rule,
  * same walk, one definition.
@@ -1293,6 +1336,10 @@ export function redactPublic<T>(value: T): T {
       }
       if (k === "autonomy" && isPlainObject(v)) {
         out[k] = redactPublic(withUsageSourceKind(v));
+        continue;
+      }
+      if (k === "pi" && isPlainObject(v)) {
+        out[k] = redactPublic(withPiMcpSecretsMasked(v));
         continue;
       }
       out[k] = SENSITIVE_KEY_RE.test(k) && !tokenCount ? "[redacted]" : redactPublic(v);
@@ -1353,6 +1400,10 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     }
     overlayRaw = readYamlFile(join(overlayDir, "config.yaml"), false);
   }
+  // The overlay's `pi/` files (operator-only; never a repo asset layer): the
+  // bases `pi.settings` / `pi.mcp.servers` are laid over, and the extensions
+  // `pi.extensions` may name.
+  const piOverlay = readPiOverlayFiles(overlayDir);
   refuseRetiredRoutes(overlayRaw, overlayDir);
   applyDeprecatedGateAlias(overlayRaw, "overlay");
   applySiteConcurrencyAlias(overlayRaw, "overlay");
@@ -1369,7 +1420,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     overlay: overlayRaw,
     env: envLayer,
   });
-  const fileCfg = normalizeFileConfig(mergedRaw);
+  const fileCfg = normalizeFileConfig(mergedRaw, piOverlay.files);
   assertReviewAnalysisSupported(fileCfg.review.analysis.enabled, fileCfg.sandbox.backend);
 
   const stateDir = resolve(stringEnv("STATE_DIR", "./data"));
@@ -1400,6 +1451,17 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
   // here like the provider registry above, so `defaultAllowlist()` — and with
   // it every sandbox backend — includes them.
   setOperatorAllowHosts(fileCfg.sandboxEgress.allowHosts);
+  // The MCP servers' hosts join the allowlist the same way — globally, since
+  // the docker firewall is generated at boot — and every `${VAR}` they
+  // reference is masked from boot, like a provider key.
+  setPiMcpHosts(piMcpEgressHosts(fileCfg.pi));
+  registerSecretsFromEnv(process.env, piEnvVarNames(fileCfg.pi));
+  const unsetPiVars = unsetPiEnvVars(fileCfg.pi, process.env);
+  if (unsetPiVars.length > 0 && opts.requireSecrets !== false) {
+    log.warn("pi.mcp references env vars that are not set; the servers using them will fail to connect", {
+      vars: unsetPiVars,
+    });
+  }
   const variants = fileCfg.variants;
   const sandbox = fileCfg.sandbox.backend;
   assertSandboxGatewaySupported(fileCfg.providers, sandbox);
@@ -1595,6 +1657,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     sandboxEgress: fileCfg.sandboxEgress,
     sandboxProfiles: fileCfg.sandboxProfiles,
     pi: fileCfg.pi,
+    piExtensionFiles: piOverlay.extensionFiles,
     fix: fileCfg.fix,
     dependencies: fileCfg.dependencies,
     concurrency: fileCfg.concurrency,
@@ -1618,7 +1681,7 @@ function stringEnv(name: string, fallback: string): string {
 
 type NormalizedFileConfig = ReturnType<typeof normalizeFileConfig>;
 
-function normalizeFileConfig(raw: Record<string, unknown>): {
+function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFiles = {}): {
   managedRepos: string[];
   requireRepoApproval: boolean;
   botName: string;
@@ -1731,7 +1794,8 @@ function normalizeFileConfig(raw: Record<string, unknown>): {
   };
   const sandboxProfiles = parseSandboxProfiles(sandboxRaw);
   assertSandboxProfilesSupported(sandboxProfiles, backend);
-  const pi = parsePiConfig(raw.pi);
+  const pi = parsePiConfig(raw.pi, piFiles);
+  assertPiSupported(pi, backend);
   const gate: GateConfig = {
     timeoutSeconds: requiredSeconds(gateRaw.timeoutSeconds, "gate.timeoutSeconds"),
     maxTimeoutSeconds: requiredSeconds(gateRaw.maxTimeoutSeconds, "gate.maxTimeoutSeconds"),

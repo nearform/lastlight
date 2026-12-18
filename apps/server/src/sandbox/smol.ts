@@ -255,6 +255,8 @@ export class SmolSandbox {
       skillDirs?: string[];
       /** Pass `--trust-project` (the orchestrator's decision; see `RunAgentOpts.trustProject`). */
       trustProject?: boolean;
+      /** Staged pi extensions under SMOL_WORKSPACE_DIR, each `--extension <path>` (`RunAgentOpts.piExtensionPaths`). */
+      extensionPaths?: string[];
       onLine?: (line: string) => void;
       /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
       signal?: AbortSignal;
@@ -310,6 +312,12 @@ export class SmolSandbox {
     // A fresh pi agent dir per turn: same reasoning as docker.ts.
     piArgs.push("--fresh-agent-dir");
     if (opts?.trustProject === true) piArgs.push("--trust-project");
+    for (const path of opts?.extensionPaths ?? []) {
+      if (!path.startsWith(`${SMOL_WORKSPACE_DIR}/`) || path.includes("..") || !PATH_RE.test(path)) {
+        throw new Error(`Refusing to pass extension "${path}" — must live under ${SMOL_WORKSPACE_DIR}`);
+      }
+      piArgs.push("--extension", path);
+    }
     if (!PATH_RE.test(model)) {
       throw new Error(`Refusing to pass model "${model}" — bad charset`);
     }

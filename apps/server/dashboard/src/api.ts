@@ -592,7 +592,15 @@ export interface WorkflowRunExecution {
    */
   extensions?: Record<
     string,
-    { status: string; mode?: string; provider?: string; toolCount?: number; reason?: string }
+    {
+      status: string;
+      mode?: string;
+      provider?: string;
+      toolCount?: number;
+      reason?: string;
+      /** mcp only: each MCP server the turn had, or was left without (state "skipped"). */
+      servers?: { name: string; state: string; tools?: number; error?: string }[];
+    }
   >;
   /**
    * agentic-pi skill-loading status for this phase — the skill-loading

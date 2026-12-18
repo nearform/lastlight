@@ -147,6 +147,31 @@ export function resetOperatorAllowHosts(): void {
   operatorHosts = [];
 }
 
+/**
+ * Hosts of the operator's MCP servers (`pi.mcp.servers.<name>.url` and its
+ * `oauth.authServerMetadataUrl`), validated by {@link parseOperatorAllowHosts}
+ * and installed ONCE by `loadConfig()`, like {@link operatorHosts}. Global
+ * rather than per workflow: the docker firewall is generated at boot. Treated
+ * as operator hosts everywhere — appended in {@link defaultAllowlist}, never
+ * stripped by {@link dockerSandboxAllowlist}.
+ */
+let piMcpHostList: readonly string[] = [];
+
+/** The MCP servers' hosts, normalised, in config order. */
+export function piMcpHosts(): readonly string[] {
+  return piMcpHostList;
+}
+
+/** Install the MCP servers' hosts. Called by `loadConfig()`; exported for tests. */
+export function setPiMcpHosts(hosts: readonly string[]): void {
+  piMcpHostList = [...hosts];
+}
+
+/** Clear the MCP servers' hosts (test teardown). */
+export function resetPiMcpHosts(): void {
+  piMcpHostList = [];
+}
+
 /** Names that never belong on an allowlist, whatever {@link normalizeAllowlistHost} says. */
 const OPERATOR_DENIED_HOSTS = new Set(["localhost", "metadata.google.internal", "169.254.169.254"]);
 
@@ -201,11 +226,11 @@ export function parseOperatorAllowHosts(raw: unknown, path = "sandbox.egress.all
 /**
  * Combined allowlist used by every backend when a phase has not opted into
  * unrestricted egress. Order is stable (github → providers → registries →
- * operator hosts) so generated firewall configs don't churn; de-duplicated, so
+ * operator hosts → MCP server hosts) so generated firewall configs don't churn; de-duplicated, so
  * an operator host that repeats a built-in keeps its built-in position.
  */
 export function defaultAllowlist(): readonly string[] {
-  return [...new Set([...GITHUB_HOSTS, ...providerHosts(), ...PACKAGE_REGISTRY_HOSTS, ...operatorHosts])];
+  return [...new Set([...GITHUB_HOSTS, ...providerHosts(), ...PACKAGE_REGISTRY_HOSTS, ...operatorHosts, ...piMcpHostList])];
 }
 
 /**
@@ -221,7 +246,7 @@ export function dockerSandboxAllowlist(): readonly string[] {
   if (gatewayOnly.size === 0) return defaultAllowlist();
   // An operator host is never stripped: listing it in `sandbox.egress.allowHosts`
   // is an explicit decision that the sandbox may reach it directly.
-  const operator = new Set(operatorHosts);
+  const operator = new Set([...operatorHosts, ...piMcpHostList]);
   return defaultAllowlist().filter((h) => !gatewayOnly.has(h) || operator.has(h));
 }
 

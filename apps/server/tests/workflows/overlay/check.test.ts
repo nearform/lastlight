@@ -223,6 +223,11 @@ const BROKEN: Record<string, { files: Record<string, string>; file: string; mess
     file: "workflows",
     message: /Autonomy stage "design" dispatches workflow "designer", which does not react to its label/,
   },
+  "a pi.workflows block naming no registered workflow": {
+    files: { "config.yaml": "pi:\n  workflows:\n    no-such-flow:\n      toolSearch: true\n" },
+    file: "config.yaml",
+    message: /pi\.workflows\.no-such-flow \(config\.yaml\): no workflow named "no-such-flow"/,
+  },
   "the shipped build stage with build disabled": {
     files: { "config.yaml": "disabled:\n  workflows: [build]\n" },
     file: "workflows",

@@ -703,6 +703,53 @@ control) and core's `tests/sandbox/fresh-agent-dir.test.ts`,
 `tests/config/pi-trust-project.test.ts` and
 `tests/engine/orchestrator-project-trust.test.ts`.
 
+### pi configuration (codemode, MCP, extensions)
+
+The operator's `pi:` block (`02-configuration.md` → "The pi agent"), resolved
+per workflow and frozen at dispatch as `ExecutorConfig.piConfig`, reaches each
+agent turn through `piTurnFor` / `piDelivery` in the orchestrator
+(`src/engine/executors/pi-turn.ts`):
+
+1. each `${VAR}` the workflow's servers reference is read from the harness env
+   and `registerSecret`ed;
+2. each OAuth server gets a current access token from the installed
+   `McpTokenProvider` (`setMcpTokenProvider`, `src/engine/mcp-token-provider.ts`),
+   asked to keep it valid for the turn's timeout plus 300 s, delivered as
+   `LASTLIGHT_MCP_TOKEN_<NAME>`. No provider, no token or a throw ⇒ the server
+   is left out of the turn, logged, and recorded on the execution;
+3. extensions are staged like skills, into `.lastlight-pi/<step>/` — docker and
+   smol copy under the workspace root (mapped to the in-guest path), `none`
+   symlinks at the workspace root, gondolin copies under the mounted cwd and
+   adds `/.lastlight-pi/` to the checkout's `.git/info/exclude`. A file removed
+   from the overlay since boot is dropped, not a failed copy.
+
+| Backend | PiRunConfig (no secrets) | Secret values | Extensions |
+|---|---|---|---|
+| `none` / `gondolin` | `run({ piConfig })` | `run({ piEnv })` — never `process.env` | `piConfig.extensionPaths` |
+| `docker` / `smol` | `AGENTIC_PI_PI_CONFIG` in `sandboxEnv` (an `exec -e` argv value) | `credentialEnv` (docker bare `-e NAME`, smol `--secret-env`) | `--extension <path>`, asserted under the workspace like `--skill` |
+| `kubernetes` | `AGENTIC_PI_PI_CONFIG`, in the pod's creds Secret | `credentialEnv`, in the same per-pod Secret | refused at boot (and by the adapter) |
+
+The config JSON holds only `${VAR}` references, which is why it may ride the
+argv; the values reach only the one agent process, as model credentials do
+(see "Invariant: a model credential reaches only the turn that uses it").
+Commands never get them. A stdio MCP server is refused on the in-process
+backends at boot: it would be a process on the harness host. An MCP server's
+host is on the strict allowlist (see "Egress firewall"); an http server on a
+private address is refused at load.
+
+**Recorded on the run.** agentic-pi emits `extension_status` records with
+`extension: "mcp"` (`servers: [{ name, state, tools, error? }]`) and
+`"codemode"`. The accumulator keeps them in the execution's
+`extension_status` JSON (servers bounded to 50, errors to 200 chars, never the
+server's config), and the orchestrator adds each server it left out
+(`state: "skipped"`, the reason as `error`) — creating the `mcp` entry when
+agentic-pi reported none. The dashboard's phase panel shows them.
+
+Pinned by `tests/config/pi-config.test.ts`,
+`tests/engine/orchestrator-pi-config.test.ts`,
+`tests/sandbox/pi-extensions.test.ts`, `tests/sandbox/docker.test.ts` and
+`tests/e2e/pi-config.e2e.test.ts`.
+
 **Gate timeout.** Core always passes the run's resolved `gate.timeoutSeconds`
 to agentic-pi (`agentic-pi run --gate-timeout <seconds>` on the container
 backends, the equivalent run option in-process). agentic-pi has no default: with
@@ -1046,6 +1093,15 @@ Rules, all enforced at boot (an `Invalid config:` error, exit 78):
 
 Every added host is somewhere the agent can send data; the list is an
 explicit trust decision, not a convenience setting.
+
+### MCP server hosts (`pi.mcp.servers`)
+
+The host of every enabled HTTP MCP server in the operator's `pi:` block (and of
+its `oauth.authServerMetadataUrl`) joins the allowlist the same way: validated
+by `parseOperatorAllowHosts` at load (the same refusals, naming the server's
+key), installed once with `setPiMcpHosts`, appended by `defaultAllowlist()`
+after the operator hosts and never dropped by `dockerSandboxAllowlist()`.
+Globally, not per workflow, because docker's firewall is generated at boot.
 
 ### gondolin enforcement
 

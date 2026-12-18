@@ -18,9 +18,12 @@ import { KubernetesSandbox } from "./k8s/kubernetes-sandbox.js";
 import type { ResourceUsage } from "./resource-usage.js";
 import type { GitAccessProfile } from "../engine/github/profiles.js";
 import { logger } from "../logging/logger.js";
+import type { PiRunConfig } from "lastlight-shared/pi-config";
 import {
   DOCKER_WORKSPACE_DIR,
+  PI_EXTENSION_BUNDLE_ROOT,
   SKILL_BUNDLE_ROOT,
+  stagePiExtensionBundle,
   stageSkillBundle,
   excludeFromGit,
   githubAuthEnvFrom,
@@ -64,6 +67,14 @@ export interface Sandbox {
    * exclusion are adapter-local. Returns undefined when the phase has none.
    */
   stageSkills(phaseKey: string, skillPaths: string[] | undefined): string[] | undefined;
+  /**
+   * Stage this turn's pi extensions (host paths of the overlay's
+   * `pi/extensions/` entries) into `.lastlight-pi/<stepKey>/` and return the
+   * sandbox-visible paths — the same per-backend placement as
+   * {@link stageSkills}. Returns undefined when there are none. kubernetes
+   * throws for any (the boot already refuses extensions there).
+   */
+  stagePiExtensions(stepKey: string, hostPaths: string[] | undefined): string[] | undefined;
   /**
    * Map a workspace-relative path (written to `hostWorkspaceDir`) to the
    * absolute path the sandboxed process sees. Used for staged `type: script`
@@ -223,6 +234,27 @@ export interface RunAgentOpts {
    * default. Each adapter forwards it as-is and decides nothing itself.
    */
   trustProject?: boolean;
+  /**
+   * The turn's pi configuration (codemode, tool search, settings, MCP servers,
+   * extension paths) — **in-process adapter only**, passed to agentic-pi's
+   * `run({ piConfig })`. Holds no secret. The container backends get the same
+   * JSON (less the extension paths) as `AGENTIC_PI_PI_CONFIG` in
+   * {@link sandboxEnv}, set by the orchestrator.
+   */
+  piConfig?: PiRunConfig;
+  /**
+   * The values `${VAR}` in {@link piConfig} resolves from (MCP secrets, OAuth
+   * access tokens) — **in-process adapter only** (`run({ piEnv })`), so the
+   * in-process agent never reads them off the shared `process.env`. The
+   * container backends get them in {@link credentialEnv}.
+   */
+  piEnv?: Record<string, string>;
+  /**
+   * Staged pi extension paths (sandbox-visible, under the workspace) — the
+   * **container backends'** repeated `--extension <path>`. In-process, the
+   * paths travel in {@link piConfig}.extensionPaths instead.
+   */
+  piExtensionPaths?: string[];
   /** Test/eval escape hatch — only honoured by the in-process adapter. */
   githubApiBaseUrl?: string;
   /**
@@ -465,6 +497,14 @@ class DockerSandbox implements Sandbox {
     return staged.map((d) => `${DOCKER_WORKSPACE_DIR}/${relative(this.sbx!.workDir, d)}`);
   }
 
+  stagePiExtensions(stepKey: string, hostPaths: string[] | undefined): string[] | undefined {
+    if (!this.sbx) throw new Error("DockerSandbox.stagePiExtensions before provision");
+    // Copied under the bind-mounted workspace, like the skill bundle.
+    const staged = stagePiExtensionBundle(this.sbx.workDir, stepKey, hostPaths, "copy");
+    if (!staged) return undefined;
+    return staged.map((d) => `${DOCKER_WORKSPACE_DIR}/${relative(this.sbx!.workDir, d)}`);
+  }
+
   sandboxPathFor(relPath: string): string {
     return `${DOCKER_WORKSPACE_DIR}/${relPath}`;
   }
@@ -487,6 +527,7 @@ class DockerSandbox implements Sandbox {
       webSearch: opts.webSearch,
       webSearchProvider: opts.webSearchProvider,
       trustProject: opts.trustProject,
+      extensionPaths: opts.piExtensionPaths,
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),
@@ -579,6 +620,12 @@ class SmolSandbox implements Sandbox {
     return staged.map((d) => `${SMOL_WORKSPACE_DIR}/${relative(this.hostWorkspaceDir, d)}`);
   }
 
+  stagePiExtensions(stepKey: string, hostPaths: string[] | undefined): string[] | undefined {
+    const staged = stagePiExtensionBundle(this.hostWorkspaceDir, stepKey, hostPaths, "copy");
+    if (!staged) return undefined;
+    return staged.map((d) => `${SMOL_WORKSPACE_DIR}/${relative(this.hostWorkspaceDir, d)}`);
+  }
+
   sandboxPathFor(relPath: string): string {
     return `${SMOL_WORKSPACE_DIR}/${relPath}`;
   }
@@ -601,6 +648,7 @@ class SmolSandbox implements Sandbox {
       webSearch: opts.webSearch,
       webSearchProvider: opts.webSearchProvider,
       trustProject: opts.trustProject,
+      extensionPaths: opts.piExtensionPaths,
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),
@@ -692,6 +740,17 @@ class InProcessSandbox implements Sandbox {
     return staged; // paths inside cwd → agentic-pi maps them into the guest's /workspace
   }
 
+  stagePiExtensions(stepKey: string, hostPaths: string[] | undefined): string[] | undefined {
+    // Same placement as the skill bundle, for the same reasons: none symlinks
+    // at the workspace root; gondolin copies under the mounted cwd and keeps
+    // the copy out of git.
+    const gondolin = this.mode === "gondolin";
+    const root = gondolin ? this.agentCwd : this.hostWorkspaceDir;
+    const staged = stagePiExtensionBundle(root, stepKey, hostPaths, gondolin ? "copy" : "symlink");
+    if (staged && gondolin) excludeFromGit(this.agentCwd, PI_EXTENSION_BUNDLE_ROOT);
+    return staged;
+  }
+
   sandboxPathFor(relPath: string): string {
     return join(this.hostWorkspaceDir, relPath);
   }
@@ -730,7 +789,20 @@ class InProcessSandbox implements Sandbox {
     // dispatcher on import, which would break the harness's own fetch. The
     // dynamic import keeps the harness clean unless an in-process run happens.
     const { run: agenticRun }: { run: typeof agenticRunType } = await import("agentic-pi");
+    // INTEGRATION CAST (pi codemode/MCP): agentic-pi's `run()` gains
+    // `piConfig` / `piEnv` in the parallel agentic-pi change; until its types
+    // land here they are passed through this local widening. Remove the cast
+    // (and `PiRunOptions`) once `RunOptions` declares them.
+    type PiRunOptions = Parameters<typeof agenticRunType>[0] & {
+      piConfig?: PiRunConfig;
+      piEnv?: Record<string, string>;
+    };
+    const piOptions: Pick<PiRunOptions, "piConfig" | "piEnv"> = {
+      ...(opts.piConfig ? { piConfig: opts.piConfig } : {}),
+      ...(opts.piEnv && Object.keys(opts.piEnv).length > 0 ? { piEnv: opts.piEnv } : {}),
+    };
     const result = await agenticRun({
+      ...piOptions,
       model: opts.model,
       prompt,
       thinking: opts.thinking,
@@ -975,6 +1047,7 @@ export class FakeSandbox implements Sandbox {
   /** Captured from the factory opts — see {@link FakeSandbox.provision}. */
   repoSubdir?: string;
   stagedSkillDirs?: string[];
+  stagedPiExtensions?: string[];
   receivedAgentOpts?: RunAgentOpts;
   receivedCommandOpts?: RunCommandOpts;
   receivedCommand?: string;
@@ -1019,6 +1092,11 @@ export class FakeSandbox implements Sandbox {
   stageSkills(phaseKey: string, skillPaths: string[] | undefined): string[] | undefined {
     this.stagedSkillDirs = stageSkillBundle(this.hostWorkspaceDir, phaseKey, skillPaths, "symlink");
     return this.stagedSkillDirs;
+  }
+
+  stagePiExtensions(stepKey: string, hostPaths: string[] | undefined): string[] | undefined {
+    this.stagedPiExtensions = stagePiExtensionBundle(this.hostWorkspaceDir, stepKey, hostPaths, "symlink");
+    return this.stagedPiExtensions;
   }
 
   sandboxPathFor(relPath: string): string {

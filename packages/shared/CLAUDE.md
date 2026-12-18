@@ -112,6 +112,16 @@ pi-config.ts          The operator's `pi:` block (config of the pi agent every
                       key) and isProjectTrusted — whether a run's checkout may
                       supply its own `.pi/` config (`pi.trustProject`: false by
                       default, true, or a repo list; never a fork PR's head).
+                      Also the rest of the block: codemode, toolSearch,
+                      settings, mcp.servers (stdio/http, `${VAR}` secrets, OAuth),
+                      extensions and per-workflow overrides — parsed over the
+                      overlay's pi/settings.json + pi/mcp.json (core reads the
+                      files and passes them in), with every refusal that needs
+                      no backend or catalog; resolvePiForWorkflow (the per-
+                      workflow run config core freezes at dispatch),
+                      mcpTokenEnvName, toRunServer (oauth → a bearer-token
+                      placeholder) and assertPiWorkflowsRegistered (run by
+                      core's boot checks).
                       Operator-only: repo-config-schema.ts refuses a repo's `pi`
                       key even when allow-listed. Here so the CLI can validate an
                       overlay offline.

@@ -127,6 +127,15 @@ export interface ExecutorConfig {
    */
   sandboxProfile?: { name: string; image: string };
   /**
+   * The workflow's pi configuration (codemode, tool search, pi settings, MCP
+   * servers, extension names), resolved from the operator's `pi:` block and
+   * frozen at dispatch as the harness-owned var `piConfig`. Opaque to the
+   * engine: core's `ResolvedPiConfig` (`lastlight-shared/pi-config`), read and
+   * delivered per turn by core's sandbox orchestrator. Holds no secret — only
+   * `${VAR}` references. Absent = the turn gets no pi configuration.
+   */
+  piConfig?: unknown;
+  /**
    * Where build handoff docs live for this run:
    *   - "repo" (default): the agent writes/commits `.lastlight/<issueKey>/`
    *     into the target repo branch; the stage-in/harvest seam is skipped.
@@ -268,6 +277,12 @@ export interface ExtensionStatus {
   toolCount?: number;
   /** Why it was skipped (e.g. "no-credentials", "resolve-failed"). */
   reason?: string;
+  /**
+   * mcp only: each MCP server the turn was given and how it ended up — as
+   * agentic-pi reported it, plus any the harness left out (an OAuth server
+   * with no token: `state: "skipped"`). Bounded (names, counts, a short error).
+   */
+  servers?: { name: string; state: string; tools?: number; error?: string }[];
 }
 
 export type ExtensionStatusMap = Record<string, ExtensionStatus>;

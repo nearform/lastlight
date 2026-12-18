@@ -251,6 +251,18 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
     return [...new Set(names)].map((n) => `${SKILLS_MOUNT_DIR}/${n}`);
   }
 
+  /**
+   * Extensions can't reach a pod yet (the skill-bundle tar doesn't carry
+   * them), and the boot refuses `pi.extensions` on this backend — so any here
+   * is a bug, said loudly rather than run without.
+   */
+  stagePiExtensions(_stepKey: string, hostPaths: string[] | undefined): string[] | undefined {
+    if (hostPaths?.length) {
+      throw new Error("pi extensions are not supported on the kubernetes backend (refused at boot; see pi.extensions)");
+    }
+    return undefined;
+  }
+
   /** Hosts the strict policy allows — the shared allowlist plus OTEL collector
    *  hosts when sandbox OTEL forwarding is on (mirrors `egressPolicyFor`). */
   private strictHosts(): string[] {
@@ -318,6 +330,9 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
     // `buildRunAgentScript` only ever sees booleans deciding whether a flag
     // appears, never the values.
     this.assertValidRunAgentOpts(opts);
+    if (opts.piExtensionPaths?.length) {
+      throw new Error("pi extensions are not supported on the kubernetes backend (refused at boot; see pi.extensions)");
+    }
 
     const script = buildRunAgentScript({
       profile: Boolean(opts.profile),

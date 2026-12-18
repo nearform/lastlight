@@ -1513,6 +1513,31 @@ Sandbox profiles (issue #179):
   `src/workflows/durable/repo-assets.ts`); before, they were validated and
   recorded but never handed to the sandbox.
 
+pi agent config (`pi:`, operator-only):
+
+- `pi.trustProject` decides whether a run's checkout may load its own `.pi/`
+  (off; never a fork PR). The rest is what the operator gives every turn:
+  `codemode`, `toolSearch`, `settings` (any pi setting), `mcp.servers` (stdio
+  or Streamable HTTP, static `${VAR}` secrets or harness-owned OAuth),
+  `extensions` (files in `instance/pi/extensions/`) and `workflows.<name>`
+  overrides (`mcp.servers` / `extensions` are subsets that replace the global
+  sets; the rest deep-merges). `instance/pi/settings.json` and
+  `instance/pi/mcp.json` are the bases config.yaml is laid over. Parse +
+  per-workflow resolution: `packages/shared/src/pi-config.ts`; overlay files +
+  backend refusals (stdio on gondolin/none, extensions on kubernetes):
+  `src/config/pi-overlay.ts`; the catalog check is in `runBootChecks`.
+- Frozen at dispatch as the harness-owned var `piConfig` →
+  `ExecutorConfig.piConfig`. Per turn (`src/engine/executors/pi-turn.ts`) the
+  `${VAR}` values come from the harness env, OAuth tokens from the provider
+  installed with `setMcpTokenProvider` (`src/engine/mcp-token-provider.ts`; no
+  provider or no token ⇒ the server is left out and recorded on the execution),
+  and extensions are staged into `.lastlight-pi/<step>/`. Delivered in-process
+  as `run({ piConfig, piEnv })`, to containers as `AGENTIC_PI_PI_CONFIG` (no
+  secrets) + `credentialEnv` + `--extension`. MCP hosts join the egress
+  allowlist at boot (`setPiMcpHosts`); `/config` masks server env / headers /
+  `oauth.clientSecret`. Contract: `spec/02-configuration.md` → "The pi agent",
+  `spec/09-sandbox.md` → "pi configuration".
+
 Sandbox dependency services (`docs/plans/sandbox-services`):
 
 - A managed repo may declare `services:` in `.lastlight/lastlight.yml` — a test
