@@ -241,7 +241,7 @@ describe("the frozen pi config reaches the agent turn", () => {
     expect(calls).toEqual([]);
   });
 
-  it("fails the turn when a skill bundle root is a symlink, writing nothing through it", async () => {
+  it("replaces a skill bundle root committed as a symlink and runs the turn, writing nothing through it", async () => {
     const outside = mkdtempSync(join(tmpdir(), "ll-pi-outside-"));
     try {
       const fake = new FakeSandbox({ events: end });
@@ -258,9 +258,8 @@ describe("the frozen pi config reaches the agent turn", () => {
         // A checkout that commits `.lastlight-skills` as a link to a host path.
         afterProvision: async ({ hostAgentCwd }) => symlinkSync(outside, join(hostAgentCwd, ".lastlight-skills")),
       });
-      expect(result.success).toBe(false);
-      expect(result.error).toMatch(/Refusing to stage into .*\.lastlight-skills: it is a symlink/);
-      expect(fake.receivedAgentOpts).toBeUndefined();
+      expect(result.success, result.error).toBe(true);
+      expect(fake.receivedAgentOpts?.skillDirs).toHaveLength(1);
       expect(existsSync(join(outside, "review"))).toBe(false);
     } finally {
       rmSync(outside, { recursive: true, force: true });

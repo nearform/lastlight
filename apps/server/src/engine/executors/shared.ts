@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { resolve, basename, join, sep } from "path";
-import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "fs";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, type Stats } from "fs";
 import type { RunResult, ThinkingLevel } from "agentic-pi";
 import {
   type ExecutorConfig,
@@ -99,12 +99,12 @@ export function resetPrNotesJournal(repoDir: string): void {
 }
 
 /**
- * A bundle directory the harness refuses to stage into: a component of its
- * path under the workspace root is a symlink or not a directory. The root
- * sits in (or is) a checkout the agent and the PR's author can write, so a
- * committed `.lastlight-skills` symlink — or one an earlier turn planted —
- * would otherwise point the harness's `rmSync` and copy at a host path
- * outside the workspace. The turn fails with this message.
+ * A bundle directory the harness could not make safe to stage into: after it
+ * replaced whatever sat at the bundle path, the directory still resolved
+ * outside the workspace (something swapped a link in between). The root sits
+ * in (or is) a checkout the agent and the PR's author can write, so staging
+ * there would point the harness's `rmSync` and copy at a host path. The turn
+ * fails with this message.
  */
 export class UnsafeBundlePathError extends Error {
   constructor(message: string) {
@@ -113,39 +113,84 @@ export class UnsafeBundlePathError extends Error {
   }
 }
 
-/**
- * `<root>/<segments…>`, checked component by component with `lstat` (never
- * following a link): each that exists must be a real directory. After the
- * caller creates it, {@link assertBundleUnderRoot} re-checks by realpath.
- */
-function safeBundleDir(root: string, ...segments: string[]): string {
-  let dir = root;
-  for (const segment of segments) {
-    dir = join(dir, segment);
-    let st;
-    try {
-      st = lstatSync(dir);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw err;
-    }
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new UnsafeBundlePathError(
-        `Refusing to stage into ${dir}: it is ${st.isSymbolicLink() ? "a symlink" : "not a directory"} ` +
-          `(the checkout or an earlier turn put it there), and staging through it would write outside the workspace.`,
-      );
-    }
+/** `lstat` that answers undefined for a missing path; never follows a link. */
+function lstatOrUndefined(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
   }
-  return dir;
 }
 
-/** The created bundle dir must resolve under the root (a link swapped in between the check and the mkdir). */
+/**
+ * Remove what sits at a path the harness owns: a real directory recursively
+ * (`rmSync` never follows a link inside it), anything else — a symlink, a
+ * file — with `unlink`, which removes the link itself and never its target.
+ */
+function removeOwned(path: string, st: Stats): void {
+  if (st.isDirectory() && !st.isSymbolicLink()) rmSync(path, { recursive: true, force: true });
+  else unlinkSync(path);
+}
+
+/**
+ * Make `path` a real directory the harness owns. A symlink or a file there
+ * (committed in the checkout, or planted by an earlier turn) is unlinked —
+ * never followed — and replaced, with a warning; a directory is kept. Throws
+ * only when the path still isn't a real directory after that.
+ */
+function ensureOwnedDir(path: string, clear: boolean): void {
+  const st = lstatOrUndefined(path);
+  if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+    log.warn("Replacing a non-directory at a staging path", { path, kind: st.isSymbolicLink() ? "symlink" : "file" });
+    unlinkSync(path);
+  } else if (st && clear) {
+    removeOwned(path, st);
+  }
+  try {
+    mkdirSync(path);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  const after = lstatSync(path);
+  if (after.isSymbolicLink() || !after.isDirectory()) {
+    throw new UnsafeBundlePathError(`Refusing to stage into ${path}: it is still not a directory after it was replaced.`);
+  }
+}
+
+/** The bundle dir must resolve under the root (a link swapped in between the checks and the copy). */
 function assertBundleUnderRoot(root: string, dir: string): void {
   const realRoot = realpathSync(root);
   const real = realpathSync(dir);
   if (real !== realRoot && !real.startsWith(realRoot + sep)) {
     throw new UnsafeBundlePathError(`Refusing to stage into ${dir}: it resolves to ${real}, outside the workspace.`);
   }
+}
+
+/**
+ * `<root>/<bundleRoot>/<key>`, the step's bundle directory, cleared of any
+ * previous turn's bundle. Both components are the harness's, so whatever a
+ * checkout or an earlier turn put at either one is replaced, never followed.
+ * With `create`, the directory is (re)made and re-checked by realpath; without
+ * it (a step staging nothing) only a previous bundle under a real
+ * `<bundleRoot>` is removed and nothing in the checkout is touched — a link or
+ * file there holds nothing of ours.
+ */
+function prepareBundleDir(root: string, bundleRoot: string, key: string, create: boolean): string {
+  const top = join(root, bundleRoot);
+  const dir = join(top, key);
+  if (!create) {
+    const topSt = lstatOrUndefined(top);
+    if (topSt?.isDirectory() && !topSt.isSymbolicLink()) {
+      const st = lstatOrUndefined(dir);
+      if (st) removeOwned(dir, st);
+    }
+    return dir;
+  }
+  ensureOwnedDir(top, false);
+  ensureOwnedDir(dir, true);
+  assertBundleUnderRoot(root, dir);
+  return dir;
 }
 
 /**
@@ -176,13 +221,8 @@ export function stageSkillBundle(
   skillPaths: string[] | undefined,
   mode: "symlink" | "copy",
 ): string[] | undefined {
-  const bundleDir = safeBundleDir(workspaceRoot, SKILL_BUNDLE_ROOT, phaseKey);
-  if (existsSync(bundleDir)) {
-    rmSync(bundleDir, { recursive: true, force: true });
-  }
+  const bundleDir = prepareBundleDir(workspaceRoot, SKILL_BUNDLE_ROOT, phaseKey, Boolean(skillPaths?.length));
   if (!skillPaths?.length) return undefined;
-  mkdirSync(bundleDir, { recursive: true });
-  assertBundleUnderRoot(workspaceRoot, bundleDir);
   const staged: string[] = [];
   for (const hostPath of skillPaths) {
     const dest = join(bundleDir, basename(hostPath));
@@ -217,11 +257,8 @@ export function stagePiExtensionBundle(
   hostPaths: string[] | undefined,
   mode: "symlink" | "copy",
 ): string[] | undefined {
-  const bundleDir = safeBundleDir(workspaceRoot, PI_EXTENSION_BUNDLE_ROOT, stepKey);
-  if (existsSync(bundleDir)) rmSync(bundleDir, { recursive: true, force: true });
+  const bundleDir = prepareBundleDir(workspaceRoot, PI_EXTENSION_BUNDLE_ROOT, stepKey, Boolean(hostPaths?.length));
   if (!hostPaths?.length) return undefined;
-  mkdirSync(bundleDir, { recursive: true });
-  assertBundleUnderRoot(workspaceRoot, bundleDir);
   return hostPaths.map((hostPath) => {
     const dest = join(bundleDir, basename(hostPath));
     if (mode === "symlink") symlinkSync(hostPath, dest);
