@@ -198,7 +198,8 @@ pi:
   - Each action writes `activity_log`.
 - **`mcpAccessToken(server, cfg, { minValiditySeconds })`** refreshes under a
   per-server lock when the token expires within `minValiditySeconds` (the
-  step's timeout plus a margin), persists, `registerSecret`s the access token
+  step's timeout plus a margin, capped at half the token's lifetime so a
+  short-lived token isn't refreshed every turn), persists, `registerSecret`s the access token
   (ephemeral), and returns it.
 - **CLI:** `lastlight mcp list | login <server> [--paste] | logout <server>`,
   as a thin admin-API client.

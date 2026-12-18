@@ -1546,8 +1546,10 @@ pi agent config (`pi:`, operator-only):
   `src/admin/mcp-routes.ts`): the harness signs an `oauth` server in once
   (dashboard Config → Connections, or `lastlight mcp login <server> [--paste]`),
   keeps the tokens in `$STATE_DIR/mcp-auth.json` (0600, atomic, keyed
-  `"<name>|<url>"`) and refreshes before a turn whose timeout + 300 s would
-  outlive the token (per-server lock). Built on pi-mcp's public
+  `"<name>|<url>"`) and refreshes before a turn when the token has less left
+  than the turn's timeout + 300 s — capped at half the token's lifetime, so a
+  short-lived token isn't refreshed on every turn. Every read-modify-write of a
+  server's entry (refresh, sign-in, logout) runs under that server's lock. Built on pi-mcp's public
   `@earendil-works/pi-mcp/oauth` (a direct dependency pinned to the version
   pi-coding-agent uses). `startServer` installs the provider only when a server
   uses OAuth. Routes: `GET /admin/api/mcp`, `POST /admin/api/mcp/:server/login`
