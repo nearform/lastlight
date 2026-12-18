@@ -574,7 +574,7 @@ describe("DockerSandbox — abort signal (#435)", () => {
 
   function expectTermExec(): void {
     expect(mockSpawn).toHaveBeenCalledTimes(2);
-    const [cmd, args] = mockSpawn.mock.calls[1] as [string, string[]];
+    const [cmd, args] = mockSpawn.mock.calls[1] as unknown as [string, string[]];
     expect(cmd).toBe("docker");
     expect(args.slice(0, 5)).toEqual(["exec", "--user", "agent", "test-container", "sh"]);
     expect(args.at(-1)).toBe(TERMINATE_AGENT_SCRIPT);
