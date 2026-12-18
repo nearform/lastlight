@@ -312,12 +312,16 @@ async function runOnceIn(
     ...settingsManager.getGlobalSettings().retry,
     ...settingsManager.getProjectSettings().retry,
   };
-  settingsManager.applyOverrides({
-    retry: resolveRetrySettings(
-      { maxRetries: config.maxRetries, baseDelayMs: config.retryBaseDelayMs },
-      fileRetry,
-    ),
-  });
+  const retry = resolveRetrySettings(
+    { maxRetries: config.maxRetries, baseDelayMs: config.retryBaseDelayMs },
+    fileRetry,
+  );
+  // The resource loader's reload() re-reads settings from disk, dropping every
+  // applyOverrides() made before it — and the loader shares this manager (so
+  // project trust holds for both). So the overrides go on now, for anything
+  // the loader reads, and again right after the reload, for the session.
+  const applyRunOverrides = () => settingsManager.applyOverrides({ retry });
+  applyRunOverrides();
 
   const warmingVeto = cacheWarmingVeto(settingsManager.getGlobalSettings().cacheWarming);
   // Tool calls only happen inside session.prompt(), after the emitter below
@@ -346,6 +350,7 @@ async function runOnceIn(
     noSkills: skills.noSkills,
   });
   await resourceLoader.reload();
+  applyRunOverrides();
 
   // A load failure (e.g. missing native binary for this platform) is
   // collected, not thrown — downgrade to a skip and warn so the run
