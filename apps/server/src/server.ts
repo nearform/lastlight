@@ -125,6 +125,7 @@ import type { WorkflowDefinition } from "lastlight-workflow-engine/durable";
 import type { EventEnvelope } from "./connectors/types.js";
 import { JiraWebhookConnector } from "./connectors/jira/connector.js";
 import { JiraClient } from "./engine/jira/client.js";
+import { JiraSync, type PullRequestEvent } from "./engine/jira/sync.js";
 import { logger } from "./logging/logger.js";
 import { createStorageGuard } from "./state/storage-guard.js";
 import { indexTranscripts } from "./admin/transcript-index.js";
@@ -1195,6 +1196,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // App). It registers /webhooks/github onto the shared app; it no longer owns
   // the HTTP listener.
   let githubConnector: GitHubWebhookConnector | null = null;
+  // Built with the Jira client below; the GitHub connector's PR hook reads it per event.
+  let jiraSync: JiraSync | null = null;
   if (config.webhookSecret && config.githubApp) {
     githubConnector = new GitHubWebhookConnector({
       port: config.port,
@@ -1252,6 +1255,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       // human labelling an issue on github.com moved nothing for up to the full
       // TTL. Synchronous by contract, like the hooks around it.
       onBoardChanged: (repo) => invalidateBoard(repo),
+      // Read when a PR event arrives: the Jira client is built further down.
+      onPullRequestLifecycle: (event) => jiraSync?.onPullRequest(event as PullRequestEvent),
       // Team/org membership changed — forget the affected slice of the
       // dashboard visibility cache (issue #169). Deleting rows is the whole
       // response: the cache is filled on demand per logged-in user, so the next
@@ -1357,6 +1362,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     jiraHealth = new JiraHealth();
     const health = jiraHealth;
     jiraClient = new JiraClient(config.jira, { onAuthError: () => health.tokenRejected() });
+    // A build's ticket follows it: its statuses and links (#501 plan §8).
+    jiraSync = new JiraSync({
+      client: jiraClient,
+      site: new URL(config.jira.siteUrl).host,
+      transitions: config.jira.transitions,
+      db,
+      ...(config.publicUrl ? { publicUrl: config.publicUrl } : {}),
+    });
     registry.register(
       new JiraWebhookConnector({
         jira: config.jira,
@@ -1502,6 +1515,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // see boot.ts for the order the rest of boot keeps.
   durable = bootDurable({
         db,
+        ...(jiraSync ? { ticketSync: jiraSync } : {}),
         config: config.durable,
         executorConfig,
         blobs: blobStore,

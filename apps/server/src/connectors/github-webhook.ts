@@ -107,6 +107,14 @@ export interface GitHubWebhookConfig {
    * side-effect, not a handler.
    */
   onBoardChanged?: (repo: string) => void;
+  /**
+   * A pull request in a managed repo was opened or closed (#501 plan §8: a
+   * Jira ticket follows the PR its build opened). Called ahead of the
+   * ignored-actions and bot filters, since `closed` never reaches them and
+   * every PR Last Light opens is bot-authored; fire and forget, the delivery
+   * goes on exactly as before.
+   */
+  onPullRequestLifecycle?: (event: { action: string } & Record<string, unknown>) => Promise<void> | void;
 }
 
 /**
@@ -271,6 +279,20 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
           // A cache that refuses to clear must not cost us the delivery.
           log.debug("Board invalidation hook failed", { repoFullName, err });
         }
+      }
+
+      // The PR a Jira ticket follows. NOTE AND CONTINUE, as the board hook
+      // above: no `return`, and a hook that fails must not cost the delivery.
+      if (
+        eventType === "pull_request" &&
+        (action === "opened" || action === "closed") &&
+        repoFullName &&
+        isManagedRepo(repoFullName) &&
+        this.config.onPullRequestLifecycle
+      ) {
+        Promise.resolve()
+          .then(() => this.config.onPullRequestLifecycle!({ ...payload, action }))
+          .catch((err: unknown) => log.warn("Pull-request lifecycle hook failed", { repoFullName, err }));
       }
 
       // Filter out ignored actions
