@@ -25,16 +25,13 @@
  * Wiring (when a checkpoint is taken, the rebuild before a step): `workspace.ts`.
  */
 
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync, readdirSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
-import { promisify } from "node:util";
+import { hostGitAsync, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
 import type { BlobStore } from "../../storage/blob-store.js";
 import { RunBlobs } from "../../storage/namespaces.js";
-
-const exec = promisify(execFile);
 
 export const CHECKPOINT_REF = "refs/lastlight/checkpoint";
 export const MANIFEST_PATH = join(".git", "lastlight-manifest.json");
@@ -82,13 +79,9 @@ const IDENTITY = {
   GIT_COMMITTER_EMAIL: "checkpoint@lastlight.invalid",
 };
 
-async function git(dir: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
+async function git(dir: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   try {
-    const { stdout } = await exec("git", args, {
-      cwd: dir,
-      env: { ...process.env, ...IDENTITY, GIT_TERMINAL_PROMPT: "0", ...env },
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    const stdout = await hostGitAsync(dir, args, { extraEnv: { ...IDENTITY, ...env } });
     return stdout.trim();
   } catch (err) {
     const e = err as { stderr?: string; message: string };
@@ -97,6 +90,17 @@ async function git(dir: string, args: string[], env: NodeJS.ProcessEnv = {}): Pr
 }
 
 const tryGit = (dir: string, args: string[]) => git(dir, args).then((s) => s, () => null);
+
+/**
+ * The agent has had this checkout, and `add -A` / `checkout` / `read-tree -u`
+ * run whatever filter driver its `.git/config` names. Rewrite that config from
+ * the harness template first (`sandbox/host-git.ts`); a git directory that
+ * cannot be made safe is refused rather than used.
+ */
+function sanitize(dir: string, allowFileOrigin = false): void {
+  const res = sanitizeAgentGitDir(dir, { origin: "if-present", allowFileOrigin });
+  if (!res.ok) throw new CheckpointError(`refusing to use the git directory in ${dir}: ${res.reason}`);
+}
 
 // ── Manifest ─────────────────────────────────────────────────────────────────
 
@@ -154,6 +158,7 @@ function readArtifacts(dir: string): Record<string, Buffer> {
  * the branch and the working tree exactly as they were.
  */
 export async function takeCheckpoint(dir: string, req: { id: string; baseCommit: string }): Promise<Checkpoint> {
+  sanitize(dir);
   const head = await git(dir, ["rev-parse", "HEAD"]);
   const branch = await tryGit(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const tmp = mkdtempSync(join(tmpdir(), "ll-checkpoint-"));
@@ -184,8 +189,15 @@ export async function takeCheckpoint(dir: string, req: { id: string; baseCommit:
  * Apply `cp` to a fresh checkout at `dir` that has (or can fetch) the base
  * commit, then write the manifest. Overwrites the working tree.
  */
-export async function restoreCheckpoint(dir: string, runId: string, cp: Checkpoint): Promise<void> {
+export async function restoreCheckpoint(
+  dir: string,
+  runId: string,
+  cp: Checkpoint,
+  /** Test seam: keep a local `file:///` origin (see `SanitizeOptions.allowFileOrigin`). */
+  opts: { allowFileOrigin?: boolean } = {},
+): Promise<void> {
   const { meta } = cp;
+  sanitize(dir, opts.allowFileOrigin);
   if ((await tryGit(dir, ["cat-file", "-e", `${meta.baseCommit}^{commit}`])) === null) {
     // A shallow clone of a branch that has since moved may not reach the base.
     await git(dir, ["fetch", "--quiet", "--depth=1", "origin", meta.baseCommit]).catch((err: unknown) => {

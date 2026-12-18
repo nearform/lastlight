@@ -23,7 +23,6 @@
  * this is a no-op, logged once per run.
  */
 
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -40,7 +39,7 @@ import {
   workspaceIsCurrent,
   writeManifest,
 } from "./checkpoint.js";
-
+import { hostGit } from "../../sandbox/host-git.js";
 
 const LATEST = "checkpoints/LATEST";
 
@@ -95,7 +94,7 @@ export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPo
       }
       // First provision of this run (or another run's leftover checkout, which
       // the pre-clone has already reset): the base is what was cloned.
-      const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf-8" }).trim();
+      const head = hostGit(dir, ["rev-parse", "HEAD"]).trim();
       writeManifest(dir, { runId: o.runId, baseCommit: head, checkpoint: null });
     }),
 

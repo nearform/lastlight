@@ -30,8 +30,9 @@ export function sandboxRoot(stateDir: string, sandboxDir?: string): string {
   return resolve(sandboxDir || join(stateDir, "sandboxes"));
 }
 
+/** Strictly below `parent`: a taskId resolving to the root itself would reap every workspace. */
 function isWithinDir(parent: string, child: string): boolean {
-  return child === parent || child.startsWith(`${parent}${sep}`);
+  return child !== parent && child.startsWith(`${parent}${sep}`);
 }
 
 /**

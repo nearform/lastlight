@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
 import {
+  lstatSync,
   readdirSync,
   readFileSync,
   statSync,
@@ -53,6 +53,7 @@ import {
   type ReviewLedger,
 } from "../../engine/review-ledger.js";
 import { resolveHostRepoDir } from "./host-repo-dir.js";
+import { hostGit, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
 
 const log = logger("post-review");
 import type { ExecutorConfig } from "lastlight-workflow-engine";
@@ -735,7 +736,9 @@ export class GitHubPostReviewHandler {
     // returns a SHA on host-checkout backends (docker/none/gondolin) and
     // undefined on k8s, where the workspace lives in a sandbox PVC and only the
     // harvested `.lastlight/` reaches the harness.
-    const localHeadSha = this.gitHeadSha(hostRepoDir);
+    const localHeadSha = this.localGitUsable(hostRepoDir, owner, repo, baseRef)
+      ? this.gitHeadSha(hostRepoDir)
+      : undefined;
     // The checkout must BE the PR. A pull request always has at least one
     // commit beyond its base, so a HEAD with none is the base branch — the
     // pre-clone's missing-branch fallback, which is what reviewed `main` for
@@ -1418,15 +1421,42 @@ export class GitHubPostReviewHandler {
     return resolveReviewGitHubClient(this.run.config);
   }
 
+  /**
+   * The review agent has had this checkout, so its `.git/` is rewritten from
+   * the harness template before any host git reads it (`sandbox/host-git.ts`).
+   * False when the git directory cannot be trusted: the post then proceeds as
+   * it does with no local checkout (k8s), from the GitHub API.
+   */
+  private localGitUsable(repoDir: string, owner: string, repo: string, baseRef: string | undefined): boolean {
+    try {
+      lstatSync(join(repoDir, ".git"));
+    } catch {
+      return true; // no checkout: the rev-parse probe below says so
+    }
+    try {
+      // Against real GitHub, origin is pinned to the run's repository. Against
+      // a mock GitHub API (the eval harness and tests), the seeded checkout's
+      // origin is a local mirror, so a plain `file:///` origin is kept as found.
+      const mockGitHub = !!this.run.config.githubApiBaseUrl;
+      const res = sanitizeAgentGitDir(repoDir, {
+        ...(mockGitHub ? { allowFileOrigin: true } : { owner, repo }),
+        baseBranch: baseRef,
+        origin: "if-present",
+      });
+      if (res.ok) return true;
+      log.warn("Not using the local checkout: its git directory cannot be trusted", { repoDir, reason: res.reason });
+    } catch (err) {
+      log.warn("Not using the local checkout: could not sanitize its git directory", { repoDir, err });
+    }
+    return false;
+  }
+
   private gitHeadSha(repoDir: string): string | undefined {
     try {
       // Also the "is there a local checkout?" probe (undefined on k8s), so it
       // runs on every run — silence stderr ("fatal: not a git repository") that
-      // execFileSync otherwise inherits to the console.
-      return execFileSync("git", ["-C", repoDir, "rev-parse", "HEAD"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }).trim();
+      // would otherwise reach the console.
+      return hostGit(repoDir, ["rev-parse", "HEAD"], { stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch {
       return undefined;
     }
@@ -1435,10 +1465,10 @@ export class GitHubPostReviewHandler {
   /** Commits on HEAD not on `origin/<baseRef>`, or undefined if git can't say. */
   private gitCommitsAhead(repoDir: string, baseRef: string): number | undefined {
     try {
-      const out = execFileSync(
-        "git",
-        ["-C", repoDir, "rev-list", "--count", `origin/${baseRef}..HEAD`],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+      const out = hostGit(
+        repoDir,
+        ["rev-list", "--count", `origin/${baseRef}..HEAD`],
+        { stdio: ["ignore", "pipe", "ignore"] },
       ).trim();
       const n = Number(out);
       return Number.isInteger(n) ? n : undefined;
@@ -1449,14 +1479,10 @@ export class GitHubPostReviewHandler {
 
   /** Compute the base…head diff locally and parse it into per-file hunks. */
   private gitDiffFiles(repoDir: string, baseRef: string): DiffFile[] | null {
-    const git = (...args: string[]): string =>
-      execFileSync("git", ["-C", repoDir, ...args], {
-        encoding: "utf8",
-        maxBuffer: 64 * 1024 * 1024,
-      });
+    const git = (...args: string[]): string => hostGit(repoDir, args);
     const tryGit = (...args: string[]): void => {
       try {
-        execFileSync("git", ["-C", repoDir, ...args], { stdio: "ignore" });
+        hostGit(repoDir, args, { stdio: "ignore" });
       } catch {
         /* offline / already complete / already present — best-effort */
       }
@@ -1466,7 +1492,7 @@ export class GitHubPostReviewHandler {
     // so it's the ideal anchor set — but it needs the merge-base present locally,
     // which a shallow `--depth 1 --single-branch` pr-review clone doesn't have.
     const threeDot = () =>
-      parseDiffFiles(git("diff", `origin/${baseRef}...HEAD`));
+      parseDiffFiles(git("diff", "--no-ext-diff", "--no-textconv", `origin/${baseRef}...HEAD`));
     // Two-dot compares the two end trees directly — no history walk — so it works
     // on ANY clone depth (down to depth 1). It's a *superset* of the three-dot
     // diff (it also shows changes the base picked up since the PR forked), which
@@ -1474,7 +1500,7 @@ export class GitHubPostReviewHandler {
     // PR's own changed lines (⊆ three-dot ⊆ two-dot), and any stray off-diff
     // anchor is caught by the body-only POST retry.
     const twoDot = () =>
-      parseDiffFiles(git("diff", `origin/${baseRef}`, "HEAD"));
+      parseDiffFiles(git("diff", "--no-ext-diff", "--no-textconv", `origin/${baseRef}`, "HEAD"));
 
     // Materialize origin/<base> as a real remote-tracking ref (a single-branch
     // clone's refspec only covers the PR branch, so a bare `fetch origin <base>`

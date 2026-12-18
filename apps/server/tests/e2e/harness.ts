@@ -14,7 +14,8 @@
  *    `startServer`'s `testing.githubApiBaseUrl` seam. The GitHub App path is
  *    real: a throwaway RSA key signs the App JWT, installation discovery and the
  *    token exchange hit the fake.
- *  - **git remotes** → a local bare repo. A private `GIT_CONFIG_GLOBAL` rewrites
+ *  - **git remotes** → a local bare repo. A private `GIT_CONFIG_GLOBAL` (and,
+ *    for the harness's own host git, `LASTLIGHT_HOST_GIT_CONFIG_GLOBAL`) rewrites
  *    `https://github.com/` to `file://<root>/remotes/`, so the sandbox's
  *    pre-clone and fetches work unchanged and offline. The same repo backs
  *    FakeGitHub's git data, so `github_publish` commits land in it.
@@ -294,6 +295,7 @@ const ENV_KEYS = [
   "APPROVAL_GATES",
   "E2E_HELPER_LLM_KEY",
   "GIT_CONFIG_GLOBAL",
+  "LASTLIGHT_HOST_GIT_CONFIG_GLOBAL",
   "GIT_CONFIG_NOSYSTEM",
   "GIT_TERMINAL_PROMPT",
   "ANTHROPIC_API_KEY",
@@ -400,6 +402,9 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     ].join("\n"),
   );
   process.env.GIT_CONFIG_GLOBAL = gitconfig;
+  // The harness's own host git (pre-clone, checkpoints, post-review) never
+  // reads GIT_CONFIG_GLOBAL — only this operator-set file (src/sandbox/host-git.ts).
+  process.env.LASTLIGHT_HOST_GIT_CONFIG_GLOBAL = gitconfig;
   process.env.GIT_CONFIG_NOSYSTEM = "1";
   process.env.GIT_TERMINAL_PROMPT = "0";
   const git = (args: string[], cwd?: string): string =>
@@ -523,7 +528,10 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
       : {}),
     ...(opts.env ?? {}),
   };
-  for (const k of ENV_KEYS) if (!(k in env) && !k.startsWith("GIT_")) delete process.env[k];
+  // The git keys were set above, for the remote rewrite; everything else starts clean.
+  for (const k of ENV_KEYS) {
+    if (!(k in env) && !k.startsWith("GIT_") && k !== "LASTLIGHT_HOST_GIT_CONFIG_GLOBAL") delete process.env[k];
+  }
   Object.assign(process.env, env);
 
   const boot = async (): Promise<ServerHandle> => {

@@ -1,9 +1,10 @@
 import { execFileSync } from "child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
-import { isAbsolute, join, relative, resolve, sep } from "path";
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { DockerSandbox, type WorkspaceMount } from "./docker.js";
 import { SANDBOX_IMAGE, isSandboxAvailable } from "./images.js";
 import { githubBasicAuthB64, githubExtraheaderArgs } from "./git-http-auth.js";
+import { hostGit, sanitizeAgentGitDir } from "./host-git.js";
 import { resetPrNotesJournal, resetVerifyScript } from "../engine/executors/shared.js";
 import { logger } from "../logging/logger.js";
 import { isRunLive } from "../workflows/live-runs.js";
@@ -75,8 +76,13 @@ export function repoCacheFor(
   return { owner: pre.owner, repo: pre.repo };
 }
 
+/**
+ * Strictly below `parent`. A taskId that resolves to the sandboxes root itself
+ * (`""`, `"."`) is refused like one that escapes it: the workspace is mounted
+ * into the sandbox, and the root holds every other run's workspace.
+ */
 function isWithinDir(parent: string, child: string): boolean {
-  return child === parent || child.startsWith(`${parent}${sep}`);
+  return child !== parent && child.startsWith(`${parent}${sep}`);
 }
 
 /**
@@ -365,12 +371,19 @@ export function prePopulateWorkspace(
       ? s.replaceAll(pre.token, "[REDACTED-TOKEN]").replaceAll(b64, "[REDACTED-AUTH]")
       : "";
   // Repo dir might already exist — from a later phase of the same run, or a
-  // *different* run reusing a stable per-target workspace (issue #107).
-  if (existsSync(join(repoDir, ".git"))) {
+  // *different* run reusing a stable per-target workspace (issue #107). `lstat`,
+  // not `existsSync`: a dangling `.git` symlink is still something an agent left.
+  if (lexists(join(repoDir, ".git"))) {
     const lastRun = readMarker(markerPath);
     // Same run (or a caller that doesn't track runs): preserve the workspace
     // exactly — earlier phases may have written uncommitted scratch here.
     if (!pre.runId || lastRun === pre.runId) {
+      // The base refresh below is credentialed host git on a tree the agent
+      // has had, so its `.git/` is made safe first (`host-git.ts`). A `.git`
+      // that cannot be made safe is discarded and re-cloned.
+      if (needsBaseRefresh(pre) && !sanitizeOrDiscard(repoDir, pre)) {
+        return cloneFresh(workDir, repoDir, url, authArgs, pre, markerPath, scrub);
+      }
       // Preserve the checkout — but NOT the base ref. `origin/<base>` was
       // fetched when this run's FIRST phase provisioned, and the fix phase
       // merges it minutes later; on a repo taking several dependency bumps a
@@ -413,6 +426,8 @@ export function prePopulateWorkspace(
         });
       }
       // fall through to the recreate-from-base clone below.
+    } else if (!sanitizeOrDiscard(repoDir, pre)) {
+      // fall through to a fresh clone into the emptied directory.
     } else {
       // Different run reusing this PR's workspace — refresh in place.
       refreshExistingClone(repoDir, markerPath, pre);
@@ -428,6 +443,62 @@ export function prePopulateWorkspace(
       return;
     }
   }
+  cloneFresh(workDir, repoDir, url, authArgs, pre, markerPath, scrub);
+}
+
+/** A base-branch fetch applies to this provisioning (see `ensureBaseAvailable`). */
+function needsBaseRefresh(pre: PrePopulate): boolean {
+  return !!pre.baseBranch && pre.baseBranch !== pre.branch && !pre.recreateFromBase;
+}
+
+function lexists(p: string): boolean {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Make a reused checkout's `.git/` safe for host git, or — when it cannot be
+ * trusted at all — replace the checkout with an empty directory so the caller
+ * clones afresh. Returns whether the checkout was kept.
+ */
+function sanitizeOrDiscard(repoDir: string, pre: PrePopulate): boolean {
+  let reason: string;
+  try {
+    const res = sanitizeAgentGitDir(repoDir, {
+      owner: pre.owner,
+      repo: pre.repo,
+      baseBranch: needsBaseRefresh(pre) ? pre.baseBranch : undefined,
+    });
+    if (res.ok) return true;
+    reason = res.reason;
+  } catch (err) {
+    reason = err instanceof Error ? err.message : String(err);
+  }
+  log.warn("Reused workspace's git directory cannot be trusted — discarding it and re-cloning", {
+    repoDir,
+    reason,
+  });
+  discardCheckout(repoDir);
+  return false;
+}
+
+/** The fresh-clone half of {@link prePopulateWorkspace}. */
+function cloneFresh(
+  workDir: string,
+  repoDir: string,
+  url: string,
+  authArgs: string[],
+  pre: PrePopulate,
+  markerPath: string,
+  scrub: (s: unknown) => string,
+): void {
+  // Clones run from the sandboxes root, which no sandbox mounts, so git never
+  // discovers a repository an agent planted in the workspace root.
+  const cloneCwd = dirname(workDir);
   const start = Date.now();
   const depth = pre.shallow ? "1" : "50";
   const shallowArgs = pre.shallow ? ["--single-branch"] : [];
@@ -435,18 +506,18 @@ export function prePopulateWorkspace(
   // default branch — never `clone --branch <feature>`, which would resurrect a
   // stale *pushed* feature branch from an earlier incomplete run (#153).
   if (pre.recreateFromBase) {
-    cloneDefaultAndCreateBranch(repoDir, url, authArgs, depth, shallowArgs, pre, markerPath, start, scrub);
+    cloneDefaultAndCreateBranch(cloneCwd, repoDir, url, authArgs, depth, shallowArgs, pre, markerPath, start, scrub);
     return;
   }
   if (pre.headFetchRef) {
-    cloneFromFetchRef(repoDir, url, authArgs, depth, shallowArgs, pre, markerPath, start, scrub);
+    cloneFromFetchRef(cloneCwd, repoDir, url, authArgs, depth, shallowArgs, pre, markerPath, start, scrub);
     return;
   }
   try {
-    execFileSync(
-      "git",
+    hostGit(
+      cloneCwd,
       [...authArgs, "clone", "--branch", pre.branch, "--depth", depth, ...shallowArgs, url, repoDir],
-      { stdio: "pipe", timeout: 120_000 },
+      { timeout: 120_000 },
     );
     normalizeOrigin(repoDir, pre);
     ensureBaseAvailable(repoDir, pre, authArgs, url, scrub);
@@ -466,7 +537,7 @@ export function prePopulateWorkspace(
       // and push it later. The remote doesn't have it yet at pre-clone time —
       // clone the default branch, then create the target branch locally so
       // the agent enters a workspace already on the right branch.
-      cloneDefaultAndCreateBranch(repoDir, url, authArgs, depth, shallowArgs, pre, markerPath, start, scrub);
+      cloneDefaultAndCreateBranch(cloneCwd, repoDir, url, authArgs, depth, shallowArgs, pre, markerPath, start, scrub);
       return;
     }
     // Don't kill the run on a failed pre-clone — fall through to an empty
@@ -511,6 +582,7 @@ function discardCheckout(repoDir: string): void {
  * PR's name — that fallback is what reviewed `main` for every fork PR.
  */
 function cloneFromFetchRef(
+  cloneCwd: string,
   repoDir: string,
   url: string,
   authArgs: string[],
@@ -522,21 +594,9 @@ function cloneFromFetchRef(
   scrub: (s: unknown) => string,
 ): void {
   try {
-    execFileSync(
-      "git",
-      [...authArgs, "clone", "--depth", depth, ...shallowArgs, url, repoDir],
-      { stdio: "pipe", timeout: 120_000 },
-    );
-    execFileSync(
-      "git",
-      ["-C", repoDir, ...authArgs, "fetch", "--depth", depth, url, pre.headFetchRef!],
-      { stdio: "pipe", timeout: 120_000 },
-    );
-    execFileSync(
-      "git",
-      ["-C", repoDir, "checkout", "-B", pre.branch, "FETCH_HEAD"],
-      { stdio: "pipe", timeout: 30_000 },
-    );
+    hostGit(cloneCwd, [...authArgs, "clone", "--depth", depth, ...shallowArgs, url, repoDir], { timeout: 120_000 });
+    hostGit(repoDir, [...authArgs, "fetch", "--depth", depth, url, pre.headFetchRef!], { timeout: 120_000 });
+    hostGit(repoDir, ["checkout", "-B", pre.branch, "FETCH_HEAD"], { timeout: 30_000 });
     normalizeOrigin(repoDir, pre);
     ensureBaseAvailable(repoDir, pre, authArgs, url, scrub);
     writeMarker(markerPath, pre.runId);
@@ -575,6 +635,7 @@ function cloneFromFetchRef(
  * clone fallback.
  */
 function cloneDefaultAndCreateBranch(
+  cloneCwd: string,
   repoDir: string,
   url: string,
   authArgs: string[],
@@ -586,16 +647,8 @@ function cloneDefaultAndCreateBranch(
   scrub: (s: unknown) => string,
 ): void {
   try {
-    execFileSync(
-      "git",
-      [...authArgs, "clone", "--depth", depth, ...shallowArgs, url, repoDir],
-      { stdio: "pipe", timeout: 120_000 },
-    );
-    execFileSync(
-      "git",
-      ["-C", repoDir, "checkout", "-B", pre.branch],
-      { stdio: "pipe", timeout: 30_000 },
-    );
+    hostGit(cloneCwd, [...authArgs, "clone", "--depth", depth, ...shallowArgs, url, repoDir], { timeout: 120_000 });
+    hostGit(repoDir, ["checkout", "-B", pre.branch], { timeout: 30_000 });
     normalizeOrigin(repoDir, pre);
     writeMarker(markerPath, pre.runId);
     resetVerifyScript(repoDir);
@@ -646,11 +699,11 @@ function ensureBaseAvailable(
   url: string,
   scrub: (s: unknown) => string,
 ): void {
-  const base = pre.baseBranch;
-  if (!base || base === pre.branch || pre.recreateFromBase) return;
+  if (!needsBaseRefresh(pre)) return;
+  const base = pre.baseBranch!;
   const dest = `+refs/heads/${base}:refs/remotes/origin/${base}`;
   const run = (args: string[], timeout = 120_000): void => {
-    execFileSync("git", ["-C", repoDir, ...args], { stdio: "pipe", timeout });
+    hostGit(repoDir, args, { timeout });
   };
   const hasMergeBase = (): boolean => {
     try {
@@ -678,11 +731,11 @@ function ensureBaseAvailable(
   // defence, not the mechanism.
   const configuredRefspecs = (): string[] => {
     try {
-      return String(execFileSync(
-        "git",
-        ["-C", repoDir, "config", "--get-all", "remote.origin.fetch"],
+      return hostGit(
+        repoDir,
+        ["config", "--get-all", "remote.origin.fetch"],
         { stdio: ["ignore", "pipe", "ignore"], timeout: 15_000 },
-      )).split("\n").map((l) => l.trim()).filter(Boolean);
+      ).split("\n").map((l) => l.trim()).filter(Boolean);
     } catch {
       return [];
     }
@@ -746,11 +799,7 @@ function normalizeOrigin(
 ): void {
   const url = `https://github.com/${pre.owner}/${pre.repo}.git`;
   try {
-    execFileSync(
-      "git",
-      ["-C", repoDir, "remote", "set-url", "origin", url],
-      { stdio: "pipe", timeout: 15_000 },
-    );
+    hostGit(repoDir, ["remote", "set-url", "origin", url], { timeout: 15_000 });
   } catch (err) {
     log.warn("Could not normalize origin — continuing (auth rides the GIT_CONFIG_* extraheader, not origin.url)", {
       repoDir,
@@ -787,29 +836,13 @@ function refreshExistingClone(
     // Fetch the branch from the plain URL directly (auth via the one-shot `-c`
     // extraheader) so we don't depend on the stored remote — and never persist
     // any credential into .git/config.
-    execFileSync(
-      "git",
-      ["-C", repoDir, ...authArgs, "fetch", ...depth, url, pre.headFetchRef ?? pre.branch],
-      { stdio: "pipe", timeout: 120_000 },
-    );
-    execFileSync(
-      "git",
-      ["-C", repoDir, "checkout", "-B", pre.branch, "FETCH_HEAD"],
-      { stdio: "pipe", timeout: 30_000 },
-    );
-    execFileSync(
-      "git",
-      ["-C", repoDir, "reset", "--hard", "FETCH_HEAD"],
-      { stdio: "pipe", timeout: 30_000 },
-    );
+    hostGit(repoDir, [...authArgs, "fetch", ...depth, url, pre.headFetchRef ?? pre.branch], { timeout: 120_000 });
+    hostGit(repoDir, ["checkout", "-B", pre.branch, "FETCH_HEAD"], { timeout: 30_000 });
+    hostGit(repoDir, ["reset", "--hard", "FETCH_HEAD"], { timeout: 30_000 });
     // -x removes ignored files (stale dist/, .turbo, coverage, …); -e keeps the
     // dependency trees warm so install is incremental. `node_modules` with no
     // leading slash matches at any depth (monorepos / workspaces).
-    execFileSync(
-      "git",
-      ["-C", repoDir, "clean", "-fdx", "-e", "node_modules"],
-      { stdio: "pipe", timeout: 60_000 },
-    );
+    hostGit(repoDir, ["clean", "-fdx", "-e", "node_modules"], { timeout: 60_000 });
     normalizeOrigin(repoDir, pre);
     ensureBaseAvailable(repoDir, pre, authArgs, url, scrub);
     writeMarker(markerPath, pre.runId);

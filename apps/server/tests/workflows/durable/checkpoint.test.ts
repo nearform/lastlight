@@ -5,7 +5,7 @@
  * read back exactly the same.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -145,9 +145,46 @@ describe("workspace checkpoints", () => {
 
     const rebuilt = freshClone("rebuilt");
     expect(() => git(rebuilt, "cat-file", "-e", `${base}^{commit}`)).toThrow();
-    await restoreCheckpoint(rebuilt, "wr-1", cp);
+    // This origin is a local `file:///` mirror, which host git keeps only when asked.
+    await restoreCheckpoint(rebuilt, "wr-1", cp, { allowFileOrigin: true });
     expect(git(rebuilt, "rev-parse", "HEAD")).toBe(base);
     expect(readFileSync(join(rebuilt, "a.txt"), "utf-8")).toBe("parked edit\n");
+  });
+
+  it("never runs a filter driver, hook or fsmonitor the agent planted in the checkout", async () => {
+    const work = freshClone("work");
+    const base = git(work, "rev-parse", "HEAD");
+    const markers = join(root, "markers");
+    mkdirSync(markers, { recursive: true });
+    const script = (name: string) => {
+      const p = join(root, `${name}.sh`);
+      writeFileSync(p, `#!/bin/sh\ntouch "${join(markers, name)}"\ncat\n`, { mode: 0o755 });
+      return p;
+    };
+    git(work, "config", "filter.evil.clean", script("clean"));
+    git(work, "config", "filter.evil.smudge", script("smudge"));
+    git(work, "config", "core.fsmonitor", script("fsmonitor"));
+    write(join(work, ".git", "info", "attributes"), "* filter=evil\n");
+    write(join(work, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch "${join(markers, "hook")}"\n`);
+    execFileSync("chmod", ["+x", join(work, ".git", "hooks", "post-checkout")]);
+    write(join(work, "a.txt"), "edit\n");
+
+    const cp = await takeCheckpoint(work, { id: "c1", baseCommit: base });
+    await restoreCheckpoint(work, "wr-1", cp);
+
+    expect(readdirSync(markers)).toEqual([]);
+    // The planted keys are gone from the config.
+    expect(readFileSync(join(work, ".git", "config"), "utf-8")).not.toMatch(/filter|fsmonitor/);
+    expect(readFileSync(join(work, "a.txt"), "utf-8")).toBe("edit\n");
+  });
+
+  it("refuses a checkout whose .git is a pointer file", async () => {
+    const work = freshClone("work");
+    const base = git(work, "rev-parse", "HEAD");
+    const moved = join(root, "moved-gitdir");
+    renameSync(join(work, ".git"), moved);
+    writeFileSync(join(work, ".git"), `gitdir: ${moved}\n`);
+    await expect(takeCheckpoint(work, { id: "c1", baseCommit: base })).rejects.toBeInstanceOf(CheckpointError);
   });
 });
 
