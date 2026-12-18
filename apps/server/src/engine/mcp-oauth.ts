@@ -199,9 +199,15 @@ export class McpOAuthService {
    * needed refresh fails.
    */
   async accessToken(name: string, cfg: McpOAuthServer, opts: { minValiditySeconds: number }): Promise<string | undefined> {
+    // A token with no known expiry (the sign-in answer had no `expires_in`)
+    // is refreshed once when it can be — the refresh gives it one (see
+    // refresh()) — rather than trusted forever and left to fail when it does
+    // expire. With no refresh token there is nothing better to do than use it.
     const fresh = (s: McpOAuthState | undefined): boolean =>
       Boolean(s?.tokens?.access_token) &&
-      (s!.tokensExpireAt === undefined || s!.tokensExpireAt - this.now() > requiredValidityMs(s!, opts.minValiditySeconds));
+      (s!.tokensExpireAt === undefined
+        ? !s!.tokens!.refresh_token
+        : s!.tokensExpireAt - this.now() > requiredValidityMs(s!, opts.minValiditySeconds));
 
     let state = this.store.get(name, cfg.url);
     if (!state?.tokens?.access_token) return undefined;
@@ -483,6 +489,10 @@ export class McpOAuthService {
       // carries it over; kept here too so a dependency change can't sign the
       // server out at the next expiry.
       if (!merged.refresh_token) merged.refresh_token = refreshToken;
+      // `expires_in` is optional in OAuth. Without one the token still
+      // expires — just unannounced — so assume the previous token's lifetime,
+      // else an hour, and refresh on that schedule rather than never.
+      if (merged.expires_in === undefined) merged.expires_in = state.tokens?.expires_in ?? ASSUMED_TOKEN_LIFETIME_SECONDS;
       // A refresh keeps the granted scope; a response naming none means that one.
       if (merged.scope === undefined && state.tokens?.scope !== undefined) merged.scope = state.tokens.scope;
       const latest = this.store.get(name, url);
@@ -491,8 +501,7 @@ export class McpOAuthService {
         return latest;
       }
       const next: McpOAuthState = { ...latest, tokens: merged };
-      if (merged.expires_in === undefined) delete next.tokensExpireAt;
-      else next.tokensExpireAt = this.now() + merged.expires_in * 1000;
+      next.tokensExpireAt = this.now() + merged.expires_in! * 1000;
       this.store.put(name, url, next);
       registerSecret(merged.access_token);
       if (merged.refresh_token) registerSecret(merged.refresh_token);
@@ -548,6 +557,9 @@ export class McpOAuthService {
     }
   }
 }
+
+/** The lifetime assumed for an access token whose grant named none (`expires_in` is optional in OAuth). */
+const ASSUMED_TOKEN_LIFETIME_SECONDS = 3600;
 
 /**
  * How long (ms) an access token must still be valid to be used without a

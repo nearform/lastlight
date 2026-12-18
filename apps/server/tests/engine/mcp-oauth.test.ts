@@ -519,6 +519,28 @@ describe("McpOAuthService — the per-turn token provider", () => {
     expect(fake.tokenGrants.filter((g) => g === "refresh_token")).toHaveLength(2);
   });
 
+  it("a token response without expires_in still gets an expiry, so the token is refreshed in time", async () => {
+    await fake.close();
+    fake = await startFakeMcp({ name: "tracker", oauth: true, omitExpiresIn: true });
+    servers.tracker = { url: fake.url, oauth: {} };
+    const svc = service();
+    await signIn(svc);
+    const cfg = { url: fake.url, oauth: {} };
+    // Signed in with no expiry known: the first turn refreshes once to learn
+    // one, and the refreshed token gets an assumed lifetime, not "forever".
+    expect(await svc.accessToken("tracker", cfg, { minValiditySeconds: 60 })).toBeDefined();
+    expect(fake.tokenGrants.filter((g) => g === "refresh_token")).toHaveLength(1);
+    const stored = JSON.parse(readFileSync(storePath(), "utf8"))[mcpAuthKey("tracker", fake.url)];
+    expect(typeof stored.tokensExpireAt).toBe("number");
+    // The next turn reuses it…
+    expect(await svc.accessToken("tracker", cfg, { minValiditySeconds: 60 })).toBeDefined();
+    expect(fake.tokenGrants.filter((g) => g === "refresh_token")).toHaveLength(1);
+    // …until it nears that assumed expiry, when it is refreshed again.
+    setExpiry(Date.now() + 1_000);
+    expect(await svc.accessToken("tracker", cfg, { minValiditySeconds: 60 })).toBeDefined();
+    expect(fake.tokenGrants.filter((g) => g === "refresh_token")).toHaveLength(2);
+  });
+
   it("throws on a failed refresh with no secret in the message, and the server reads as signed out", async () => {
     const svc = service();
     await signIn(svc);

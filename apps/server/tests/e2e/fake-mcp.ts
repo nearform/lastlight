@@ -34,6 +34,8 @@ export interface FakeMcpOptions {
    * some providers do.
    */
   rotateRefreshTokens?: boolean;
+  /** Answer token requests without `expires_in` (OAuth makes it optional). */
+  omitExpiresIn?: boolean;
 }
 
 export interface FakeMcpCall {
@@ -113,7 +115,13 @@ export async function startFakeMcp(opts: FakeMcpOptions): Promise<FakeMcp> {
     access.set(accessToken, { clientId, expiresAt: Date.now() + ttl * 1000, revoked: false });
     refresh.set(refreshToken, clientId);
     fake.accessTokens.push(accessToken);
-    return { access_token: accessToken, token_type: "Bearer", expires_in: ttl, refresh_token: refreshToken, scope: "tools" };
+    return {
+      access_token: accessToken,
+      token_type: "Bearer",
+      ...(opts.omitExpiresIn ? {} : { expires_in: ttl }),
+      refresh_token: refreshToken,
+      scope: "tools",
+    };
   };
 
   const authorized = (header: string | undefined): boolean => {
