@@ -132,6 +132,17 @@ describe("runAssetsFor + createWorkflowServices", () => {
     expect(stock.baseConfig({ vars: {}, options: {} }).sandboxProfile).toBeUndefined();
   });
 
+  it("the pi config frozen into the vars at dispatch reaches every step's config", async () => {
+    await createRow("wr-pi");
+    const runAssets = await runAssetsFor({ runId: "wr-pi", globalAssets, store: db });
+    const piConfig = { run: { toolSearch: true }, envVars: [], oauthServers: [] };
+    const svc = createWorkflowServices({ def, config: { sandbox: "docker" }, ...runAssets, store: db }, { runId: "wr-pi", vars: { piConfig } });
+    expect(svc.baseConfig({ vars: {}, options: {} }).piConfig).toEqual(piConfig);
+
+    const none = createWorkflowServices({ def, config: { sandbox: "docker" }, ...runAssets, store: db }, { runId: "wr-pi", vars: {} });
+    expect(none.baseConfig({ vars: {}, options: {} }).piConfig).toBeUndefined();
+  });
+
   it("a repo layer: the repo's prompt is snapshotted, its skill resolves, its agent context is additive only", async () => {
     await createRow("wr-1", record("t1"));
     const blobs = new MemoryBlobStore();

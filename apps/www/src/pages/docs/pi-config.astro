@@ -1,0 +1,212 @@
+---
+import CodeBlock from '../../components/CodeBlock.astro';
+import DocsLayout from '../../layouts/DocsLayout.astro';
+---
+<DocsLayout
+	slug="pi-config"
+	description="Give Last Light's agents MCP servers (with static secrets or OAuth), codemode, tool search and your own pi extensions, from the deployment overlay and per workflow."
+>
+	<p>
+		Every agent step runs <a href="https://github.com/earendil-works/pi">pi</a>.
+		The <code>pi:</code> block in your overlay's <code>config.yaml</code> decides
+		what else that agent gets: MCP servers, <strong>codemode</strong> (the model
+		writes a short JavaScript program that calls the other tools), tool search,
+		pi settings that tune the agent, and your own extensions. Everything is off until you set it.
+	</p>
+	<p>
+		Only the operator can set this. A repository's <code>.lastlight/</code> can't,
+		and the checkout's own <code>.pi/</code> stays ignored unless you turn on
+		<a href="/docs/configuration#pi-trust-project"><code>pi.trustProject</code></a>.
+	</p>
+
+	<h2>The block</h2>
+
+	<CodeBlock lang="yaml" code={`pi:
+  codemode: { enabled: true, mode: on }    # mode: on (beside the tools) | only; unset = off
+  toolSearch: false                        # load tools on demand
+  settings: {}                             # pi settings: retry, compaction, timeouts, … (allowlist below)
+  mcp:
+    servers:
+      docs:                                # a local program (stdio)
+        command: docs-mcp
+        args: [--stdio]
+        env: { DOCS_KEY: "\${DOCS_KEY}" }
+      example:                             # a remote server, static token
+        url: https://mcp.example.com/mcp
+        headers: { Authorization: "Bearer \${EXAMPLE_TOKEN}" }
+      sentry:                              # a remote server, OAuth
+        url: https://mcp.sentry.dev/mcp
+        oauth: {}
+        exposure: codemode                 # codemode | codemode-deferred | deferred | direct | hidden
+  extensions: [my-tools]                   # pi/extensions/my-tools.ts
+  workflows:
+    pr-review:
+      codemode: { enabled: true }
+      mcp: { servers: [sentry] }           # this workflow gets only sentry`} />
+
+	<p>
+		A mistyped key, an unknown server name or a missing extension file stops the
+		boot with an error naming it, and <code>lastlight server update</code>'s
+		overlay check refuses the commit before anything restarts.
+	</p>
+
+	<h2>Secrets</h2>
+
+	<p>
+		Never put a secret in <code>config.yaml</code>: it is committed to your
+		overlay repo. Reference it as <code>{'${VAR}'}</code> and set the value in
+		<code>instance/secrets/.env</code>. Each agent turn gets only the values it
+		needs, and Last Light masks them in logs and transcripts. On the container
+		backends (docker, smol, kubernetes) they reach the agent on its standard
+		input, never as environment variables, so the model's shell can't read them
+		from the process environment. The dashboard's config view masks every server
+		<code>env</code> and <code>headers</code> value. pi's <code>!command</code>
+		form is refused.
+	</p>
+	<p>
+		<strong>A local (stdio) server's secrets are visible to the agent.</strong>
+		A stdio server runs inside the sandbox as the same user as the agent, and
+		the values in its <code>env</code> become its environment, which the
+		agent's shell can read. Give a stdio server only what you'd be comfortable
+		letting the agent see, and use a remote (http) server, with a header token
+		or OAuth, for credentials that matter: those stay inside the agent process.
+	</p>
+	<p>
+		The boot also refuses:
+	</p>
+	<ul>
+		<li>a bare <code>$NAME</code>: write <code>{'${NAME}'}</code>, or <code>$$</code> for a literal <code>$</code>;</li>
+		<li>a <code>{'${VAR}'}</code> naming a model or web-search key (<code>ANTHROPIC_API_KEY</code>,
+			a <code>providers:</code> key, <code>TAVILY_API_KEY</code>, …): give the server a key of its own;</li>
+		<li>a credential written in literally: an <code>Authorization</code>, cookie or
+			<code>*-token</code> / <code>*-key</code> header, or a <code>*_KEY</code> / <code>*_TOKEN</code> /
+			<code>*_SECRET</code> / <code>*PASSWORD*</code> env value, without a <code>{'${VAR}'}</code>;
+			a URL with <code>user:password@</code> or a token-like query parameter; an
+			<code>oauth.clientSecret</code> that isn't exactly one <code>{'${VAR}'}</code>.</li>
+	</ul>
+	<p>
+		<code>settings</code> takes only the pi settings that tune how the agent
+		behaves: <code>retry</code>, <code>compaction</code>, <code>branchSummary</code>,
+		<code>thinkingBudgets</code>, <code>codemode</code>, <code>transport</code>,
+		<code>httpIdleTimeoutMs</code>, <code>websocketConnectTimeoutMs</code>,
+		<code>steeringMode</code>, <code>followUpMode</code> and <code>images</code>.
+		Any other key fails the boot: resource lists (use <code>pi.extensions</code>
+		and the overlay's <code>skills/</code>), shell and npm commands, a proxy, a
+		session directory, and the model and tools, which Last Light picks per turn.
+		Remote servers need <code>https:</code>.
+	</p>
+
+	<h2>OAuth servers</h2>
+
+	<p>
+		For a server with <code>oauth:</code>, Last Light signs in, keeps the tokens on
+		the host and refreshes them. An agent turn only ever receives a current access
+		token, as its bearer header; the refresh token never enters a sandbox. Until
+		the server is signed in, turns run without it, and the step's details in the
+		dashboard say why. <code>oauth</code> takes <code>clientId</code>,
+		<code>clientSecret</code> (a <code>{'${VAR}'}</code>), <code>scope</code>,
+		<code>authServerMetadataUrl</code> and <code>clientName</code>; leave it empty
+		(<code>{}</code>) for a server that registers clients itself.
+	</p>
+
+	<h3>Signing a server in</h3>
+
+	<p>
+		Sign each OAuth server in once, from the dashboard (Config → Connections →
+		Connect) or the CLI. Either one opens the server's sign-in page; when you
+		approve, the browser comes back to your instance at
+		<code>/oauth/mcp/callback</code> and Last Light stores the tokens. The
+		callback address is built from <code>PUBLIC_URL</code>, so set it (or
+		<code>DOMAIN</code>) to the address the browser reaches the instance on.
+	</p>
+
+	<CodeBlock lang="bash" code={`lastlight mcp list                  # every server, its sign-in state and token expiry
+lastlight mcp login sentry          # prints and opens the sign-in URL, waits for it to finish
+lastlight mcp login sentry --paste  # for a server that only accepts localhost redirects
+lastlight mcp logout sentry         # forget the tokens`} />
+
+	<p>
+		Use <code>--paste</code> when the server refuses any redirect but
+		<code>localhost</code>: the browser ends on a page that fails to load, and you
+		paste its address back into the terminal.
+	</p>
+
+	<p>
+		<strong>Whose identity the agent uses.</strong> Every run of every workflow
+		that lists the server acts as the account that signed in, whoever triggered
+		the run. Sign in with a service account that can reach only what the agent
+		should, not with your own account. Tokens stay on the host, in
+		<code>mcp-auth.json</code> in the state directory, readable only by the
+		harness, and are refreshed before a turn that would outlive them.
+	</p>
+
+	<h2>Files instead of YAML</h2>
+
+	<p>
+		You can keep the same config as files in the overlay. <code>config.yaml</code>
+		is laid over them:
+	</p>
+
+	<CodeBlock lang="text" code={`instance/pi/settings.json      pi settings; pi.settings deep-merges over it
+instance/pi/mcp.json           { "mcpServers": { ... } }; a pi.mcp.servers entry
+                               of the same name replaces the file's
+instance/pi/extensions/
+  my-tools.ts                  an extension pi.extensions can name
+  big-tools/index.ts           or a directory with an index.ts`} />
+
+	<h2>Per workflow</h2>
+
+	<p>
+		<code>pi.workflows.&lt;name&gt;</code> must name a workflow your deployment
+		runs. Its <code>mcp.servers</code> and <code>extensions</code> are subsets of
+		the names defined above and replace the global lists (<code>[]</code> means
+		none). Its other keys merge over the global block. A run keeps the config it
+		started with, even if it waits for approval across a redeploy; an OAuth server
+		you remove or move to another URL meanwhile is left out of its later turns.
+	</p>
+
+	<h2>Backends and the firewall</h2>
+
+	<p>
+		On <code>docker</code>, <code>smol</code> and <code>kubernetes</code> the
+		agent's MCP client runs in the sandbox, so the host of every remote MCP server
+		joins the sandbox's egress allowlist, and it must serve <code>https</code> on
+		port 443 (the firewall tunnels nothing else). On docker, apply a change with
+		<code>lastlight server update</code>, which recreates the firewall. On
+		<code>gondolin</code> and <code>none</code> the MCP client runs in the harness,
+		so nothing is added. A host that is an IP address or a private name is
+		refused, except a loopback address (<code>localhost</code>,
+		<code>127.0.0.1</code>, <code>[::1]</code>) on <code>gondolin</code> /
+		<code>none</code>: a server on the harness host itself. On the container
+		backends a loopback URL is refused, because there it is the sandbox's own
+		localhost. An OAuth server's authorization server is reached by the harness
+		only and never joins an allowlist.
+	</p>
+
+	<table>
+		<thead>
+			<tr><th>Backend</th><th>Remote (http) servers</th><th>Local (stdio) servers</th><th>Extensions</th></tr>
+		</thead>
+		<tbody>
+			<tr><td><code>docker</code>, <code>smol</code></td><td>yes</td><td>yes, inside the sandbox</td><td>yes</td></tr>
+			<tr><td><code>kubernetes</code></td><td>yes</td><td>yes, inside the pod</td><td>not yet (refused at boot)</td></tr>
+			<tr><td><code>gondolin</code>, <code>none</code></td><td>yes</td><td>refused: they would run on the host</td><td>yes, loaded from the overlay</td></tr>
+		</tbody>
+	</table>
+
+	<p>
+		A local server's command has to exist in the sandbox image. Add it with a
+		<a href="/docs/sandbox-profiles">sandbox profile</a>.
+	</p>
+
+	<div class="docs-next">
+		<a href="/docs/sandbox-profiles">
+			<span class="label">← Previous</span>
+			<span class="title">Sandbox profiles</span>
+		</a>
+		<a href="/docs/observability" class="next">
+			<span class="label">Next →</span>
+			<span class="title">Observability</span>
+		</a>
+	</div>
+</DocsLayout>

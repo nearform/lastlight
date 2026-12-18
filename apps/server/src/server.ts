@@ -14,6 +14,7 @@ import {
   getAutonomyConfig,
   getSandboxTimeouts,
   getSandboxProfiles,
+  getPiConfig,
 } from "./config/config.js";
 import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./storage/blob-config.js";
 import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
@@ -47,6 +48,10 @@ import type { KnownBlock } from "@slack/web-api";
 import { discoverPrsAwaitingReview } from "./cron/review-discovery.js";
 import { discoverIssuesReadyForAgent } from "./cron/issue-discovery.js";
 import { mountAdmin } from "./admin/index.js";
+import { mcpCallbackHandler } from "./admin/mcp-routes.js";
+import { McpAuthStore } from "./engine/mcp-auth-store.js";
+import { MCP_CALLBACK_PATH, McpOAuthService } from "./engine/mcp-oauth.js";
+import { getMcpTokenProvider, setMcpTokenProvider } from "./engine/mcp-token-provider.js";
 import { cleanupOrphanedSandboxes } from "./sandbox/index.js";
 import { mountSkillBundle } from "./sandbox/k8s/skill-bundle-route.js";
 import { skillBundleRegistry } from "./sandbox/k8s/skill-bundle.js";
@@ -72,6 +77,7 @@ import {
 } from "./managed-repos.js";
 import { resolveRepoRunConfig, repoConfigRunRecord } from "./workflows/repo-run-config.js";
 import { resolveSandboxProfile } from "lastlight-shared/sandbox-profiles";
+import { frozenPiConfigFor } from "./engine/executors/pi-turn.js";
 import { resolveAutonomyMerge } from "./workflows/run-approval.js";
 import { escalateFixModel, isFlakyPromoted } from "./workflows/fix-policy.js";
 import { isBotOwnedBranch } from "agentic-pi/dist/bot-branches.js";
@@ -133,12 +139,16 @@ import { JiraHealth } from "./engine/jira/health.js";
  * run's sandbox starts from (issue #179) — resolved here from operator config
  * alone, so an `/api/run` context carrying one would otherwise run any image
  * whenever no profile resolved (a resolved one overwrote it; none did not).
+ * `piConfig` is the workflow's pi configuration (MCP servers, extensions,
+ * codemode), resolved from the operator's `pi:` block alone — a caller that
+ * could set it would hand the agent any MCP server or extension.
  */
 export const HARNESS_OWNED_VARS: ReadonlySet<string> = new Set([
   "_prState",
   "_queuedBehind",
   "sandboxProfile",
   "sandboxProfileWarning",
+  "piConfig",
 ]);
 
 /**
@@ -910,6 +920,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         repoConfig?.sandbox,
       );
       if (sandboxProfileWarning) log.warn(sandboxProfileWarning, { workflowName, repo: repoStr });
+      // The workflow's pi configuration (codemode, MCP servers, extensions),
+      // from the operator's `pi:` block: frozen into the vars so a parked run
+      // keeps what it started with (the executor reads it, `runPiConfig`).
+      const piConfig = frozenPiConfigFor(getPiConfig(), workflowName);
       const runScope = {
         branch: issue.branch,
         ...(issue.prePopulateBranch ? { prePopulateBranch: issue.prePopulateBranch } : {}),
@@ -925,6 +939,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         // caller-supplied `sandboxProfile` can survive even if the
         // HARNESS_OWNED_VARS filter above were bypassed.
         sandboxProfile: sandboxProfile ? { name: sandboxProfile.name, image: sandboxProfile.image } : undefined,
+        // Same rule: the harness's resolution, or `undefined` (dropped).
+        piConfig,
         // A dependency-update bot owns the branch: `dependabot-ci-fix` drives
         // the bot instead of pushing, and its messages say so (#442).
         botOwnedBranch: isBotOwnedBranch(issue.branch),
@@ -1151,6 +1167,19 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       : // Unauthenticated route: the reason (an fs error with paths) stays in the server log.
         c.json({ status: "degraded", since: state.since }, 503);
   });
+  // MCP OAuth (the operator's `pi.mcp.servers.<name>.oauth`): the harness signs
+  // in, stores and refreshes tokens; a turn gets only a current access token.
+  // The token provider is installed only when a server uses OAuth; the service
+  // itself always exists, so Config → Connections lists every server. The
+  // callback is PUBLIC — the authorization server sends a browser with no
+  // admin session back here — and is checked against the sign-in's `state`.
+  const mcpOAuth = new McpOAuthService({
+    store: McpAuthStore.inStateDir(config.stateDir),
+    servers: () => getPiConfig().mcp.servers,
+    ...(config.publicUrl ? { publicUrl: config.publicUrl } : {}),
+  });
+  if (mcpOAuth.hasOAuthServers()) setMcpTokenProvider(mcpOAuth.tokenProvider);
+  app.get(MCP_CALLBACK_PATH, mcpCallbackHandler(db, mcpOAuth));
   mountSkillBundle(app, skillBundleRegistry);
   mountAgentContext(app, agentContextRegistry);
   mountArtifactUpload(app, artifactStore);
@@ -1518,6 +1547,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   {
     const adminLog = logger("admin");
     mountAdmin(app, db, {
+      mcpOAuth,
       jiraHealth: jiraHealth ?? undefined,
       ...(durable ? { durable: durable.responder } : {}),
       ...(durable ? { durableGraphs: durableGraphSource(durable, overlayGraphSource) } : {}),
@@ -1995,6 +2025,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // Only clear the store if it is still ours (another server in this process
     // may have installed its own since).
     if (getInstalledBlobStore() === blobStore) installBlobStore(undefined);
+    if (getMcpTokenProvider() === mcpOAuth.tokenProvider) setMcpTokenProvider(undefined);
     if (!telemetryShutdownStarted) {
       telemetryShutdownStarted = true;
       await shutdownTelemetry();

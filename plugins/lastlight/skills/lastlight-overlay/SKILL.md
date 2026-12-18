@@ -82,6 +82,56 @@ Two halves — the **credential** (env) and the **model choice** (config):
    you deliberately pin it. `variants:` sets reasoning effort per task the same
    way. See `references/overlay-layout.md`.
 
+### pi agent: MCP servers, codemode, extensions
+
+The `pi:` block gives every agent turn (or one workflow's) MCP servers,
+codemode, tool search, pi settings and custom pi extensions. All off by default;
+operator-only (a repo's `.lastlight/` can't set it).
+
+```yaml
+pi:
+  codemode: { enabled: false }
+  toolSearch: false
+  mcp:
+    servers:
+      docs: { command: docs-mcp, args: [--stdio], env: { DOCS_KEY: "${DOCS_KEY}" } }   # stdio
+      example: { url: https://mcp.example.com/mcp, headers: { Authorization: "Bearer ${EXAMPLE_TOKEN}" } }
+      sentry: { url: https://mcp.sentry.dev/mcp, oauth: {} }   # harness signs in; turns get only the token
+  extensions: [my-tools]          # instance/pi/extensions/my-tools.ts (or my-tools/index.ts)
+  workflows:
+    pr-review: { codemode: { enabled: true }, mcp: { servers: [sentry] } }   # subsets; [] = none
+```
+
+- Secrets: always `${VAR}` (never bare `$VAR`; `$$` is a literal `$`), with
+  the value in `instance/secrets/.env`. A literal in a credential-looking
+  header / env var / URL is refused, as is `!command`. `LASTLIGHT_*` /
+  `GITHUB_*` / `GIT_*` names are reserved, and so is any model or web-search
+  key (`ANTHROPIC_API_KEY`, a `providers:` key, `TAVILY_API_KEY`, …): give the
+  server its own.
+- Files: `instance/pi/settings.json` and `instance/pi/mcp.json`
+  (`{ "mcpServers": {…} }`) are bases; config.yaml wins (servers by name).
+- Refused at boot: unknown keys, `type: sse`, `oauth` on stdio, `oauth` plus an
+  `Authorization` header, a missing extension file, an unknown workflow or
+  server name, two server names differing only by `-`/`_` or case, a non-https
+  server URL (http only on loopback), a URL on a non-loopback IP or metadata
+  name, any `settings` key outside the allowlist (`retry`, `compaction`,
+  `branchSummary`, `thinkingBudgets`, `codemode`, `transport`,
+  `httpIdleTimeoutMs`, `websocketConnectTimeoutMs`, `steeringMode`,
+  `followUpMode`, `images`), stdio servers on `gondolin`/`none`, loopback URLs or a non-443 port
+  on `docker`/`smol`/`kubernetes`, extensions on `kubernetes`.
+- On docker/smol/kubernetes an http server's host joins the egress allowlist;
+  on docker apply with `lastlight server update`. On gondolin/none the MCP
+  client runs in the harness and nothing joins. A stdio server's command must
+  be in the sandbox image (use a sandbox profile).
+- An `oauth` server needs a one-time sign-in after deploy: dashboard Config →
+  Connections → Connect, or `lastlight mcp login <server>` (`--paste` if the
+  server only accepts localhost redirects; `lastlight mcp list` shows state).
+  Until then turns run without it. The callback is
+  `<PUBLIC_URL>/oauth/mcp/callback`, so `PUBLIC_URL` (or `DOMAIN`) must be the
+  address the browser reaches. `oauth.clientSecret` is a `${VAR}` too. Every run
+  acts as whoever signed in: advise a service account, never a person's own.
+- Docs: https://lastlight.dev/docs/pi-config
+
 ## 3. Fork built-ins to customize them
 
 Use `lastlight fork`: it copies a built-in workflow's TypeScript, or a prompt,

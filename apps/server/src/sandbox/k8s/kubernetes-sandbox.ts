@@ -11,6 +11,7 @@ import type {
   SandboxEvent,
 } from "../sandbox.js";
 import { parseLine } from "../sandbox.js";
+import { agentStdin } from "../stdin-secrets.js";
 import type { SandboxBackend } from "../../config/config.js";
 import { artifactStore, type ArtifactStore } from "../artifact-store.js";
 import { loadAgentContext } from "../../workflows/loader.js";
@@ -251,6 +252,18 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
     return [...new Set(names)].map((n) => `${SKILLS_MOUNT_DIR}/${n}`);
   }
 
+  /**
+   * Extensions can't reach a pod yet (the skill-bundle tar doesn't carry
+   * them), and the boot refuses `pi.extensions` on this backend — so any here
+   * is a bug, said loudly rather than run without.
+   */
+  stagePiExtensions(_stepKey: string, hostPaths: string[] | undefined): string[] | undefined {
+    if (hostPaths?.length) {
+      throw new Error("pi extensions are not supported on the kubernetes backend (refused at boot; see pi.extensions)");
+    }
+    return undefined;
+  }
+
   /** Hosts the strict policy allows — the shared allowlist plus OTEL collector
    *  hosts when sandbox OTEL forwarding is on (mirrors `egressPolicyFor`). */
   private strictHosts(): string[] {
@@ -318,6 +331,9 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
     // `buildRunAgentScript` only ever sees booleans deciding whether a flag
     // appears, never the values.
     this.assertValidRunAgentOpts(opts);
+    if (opts.piExtensionPaths?.length) {
+      throw new Error("pi extensions are not supported on the kubernetes backend (refused at boot; see pi.extensions)");
+    }
 
     const script = buildRunAgentScript({
       profile: Boolean(opts.profile),
@@ -326,6 +342,7 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       webSearch: opts.webSearch === true,
       webSearchProvider: opts.webSearch === true && Boolean(opts.webSearchProvider),
       trustProject: opts.trustProject === true,
+      stdinSecrets: opts.piSecrets !== undefined,
       artifactUpload: Boolean(this.artifactToken),
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
     });
@@ -352,7 +369,11 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       env: { ...this.opts.env, ...opts.sandboxEnv, ...(opts.credentialEnv ?? {}) },
       cwd: opts.agentCwd,
       onLine: parseLine(onEvent),
-      promptText: prompt,
+      // The pi secrets ride the prompt Secret as its first line (the stdin
+      // frame), never the creds Secret: that one is `envFrom`'d into every
+      // container's env (init containers included), the prompt file only into
+      // the agent container.
+      promptText: agentStdin(prompt, opts.piSecrets),
       timeoutSeconds: opts.timeoutSeconds,
     }));
     return undefined; // orchestrator reconstructs the result from the streamed events

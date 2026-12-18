@@ -1,5 +1,6 @@
 import { PROMPT_FILE } from "./pod.js";
 import { CGROUP_USAGE_SCRIPT } from "../resource-usage.js";
+import { STDIN_SECRETS_FLAG } from "../stdin-secrets.js";
 
 /**
  * Which optional `agentic-pi run` flags to emit, and whether the best-effort
@@ -40,6 +41,11 @@ export interface RunAgentScriptInput {
   readonly webSearchProvider: boolean;
   /** Append `--trust-project` (the orchestrator's decision; see `RunAgentOpts.trustProject`). */
   readonly trustProject?: boolean;
+  /**
+   * Append `--stdin-secrets`: the prompt file opens with the pi secrets frame
+   * (`sandbox/stdin-secrets.ts`). Set exactly when the turn has a pi config.
+   */
+  readonly stdinSecrets?: boolean;
   /** Append the best-effort `.lastlight/` tar+curl upload block (see below).
    *  The artifact bearer token travels via env (`LASTLIGHT_ARTIFACT_TOKEN`,
    *  in the pod's creds Secret), never as an argv value. */
@@ -72,6 +78,7 @@ function agentRunFlags(input: RunAgentScriptInput): string {
     // A fresh pi agent dir per turn: same reasoning as docker.ts.
     "--fresh-agent-dir",
     input.trustProject === true ? "--trust-project" : "",
+    input.stdinSecrets === true ? STDIN_SECRETS_FLAG : "",
   ]
     .filter(Boolean)
     .join(" ");

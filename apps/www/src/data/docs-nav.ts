@@ -65,6 +65,7 @@ export const docsNav: DocsNavSection[] = [
 			{ slug: 'configuration', label: 'Configuration' },
 			{ slug: 'repo-config', label: 'Per-repo config' },
 			{ slug: 'sandbox-profiles', label: 'Sandbox profiles' },
+			{ slug: 'pi-config', label: 'MCP, codemode & custom tools' },
 			{ slug: 'agent-friendly-repos', label: 'Making your repo agent-friendly' },
 			{ slug: 'observability', label: 'Observability' },
 			{ slug: 'feedback-signals', label: 'Feedback signals' },

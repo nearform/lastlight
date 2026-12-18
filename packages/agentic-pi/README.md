@@ -40,7 +40,7 @@ single line you parse.
 
 ### 3. GitHub repo operations as first-class native tools
 
-Pi explicitly does not support MCP. agentic-pi ships a native Pi extension
+GitHub is not reached through MCP. agentic-pi ships a native Pi extension
 exposing **36 GitHub tools** ported from lastlight's `mcp-github-app`:
 clone/publish, issues, PRs, reviews, labels, CI reads, search. Tool names are
 prefixed with `github_`.
@@ -329,6 +329,10 @@ used.
 **Passing env into the VM.** Use `--sandbox-env KEY=VAL` on the CLI
 (repeatable), or `sandboxEnv: { KEY: "VAL" }` on the programmatic API.
 The agent's `bash` calls see these as ordinary environment variables.
+They are **all** the guest gets from the host: none of the agentic-pi
+process's own environment (provider keys, whatever the host process holds)
+crosses into the VM. The only other variables are pi's per-call `PI_*`
+session vars (`PI_SESSION_ID`, `PI_MODEL`, …).
 
 When `--profile <github>` is also active and the GitHub extension is
 configured, agentic-pi automatically mints a short-lived installation
@@ -600,6 +604,113 @@ fixtures stay byte-identical. Programmatic callers read the same data from
 > **Security:** a skill can instruct the model to take any action and may bundle code
 > the model runs. Only map skill directories you trust.
 
+### 12. codemode, MCP servers and extensions — from the caller only
+
+pi 1.10 can give the model **codemode** (a `codemode` tool that runs a JavaScript
+script, in QuickJS, calling the other tools), **tool_search**, **MCP servers**
+and **extensions** (TypeScript files registering tools). pi's SDK loads none of
+them on its own, and agentic-pi loads them only from the caller's **pi config**
+— never from an `mcp.json` or `.pi/extensions/` in the agent dir or the
+checkout. The config is JSON, passed as `--pi-config <json>`, the
+`AGENTIC_PI_PI_CONFIG` env var (the route into a container), or
+`run({ piConfig })`:
+
+```json
+{
+  "settings": { "compaction": { "enabled": false } },
+  "codemode": { "enabled": true, "mode": "on", "inlineBudget": 0, "models": true },
+  "toolSearch": false,
+  "mcpServers": {
+    "docs": { "command": "docs-mcp", "args": ["--stdio"], "env": { "DOCS_KEY": "${DOCS_KEY}" } },
+    "sentry": {
+      "url": "https://mcp.sentry.dev/mcp",
+      "headers": { "Authorization": "Bearer ${SENTRY_TOKEN}" },
+      "exposure": "direct"
+    }
+  },
+  "extensionPaths": ["/staged/my-tools.ts"]
+}
+```
+
+- **`settings`** — any pi setting, applied over the run's settings (after
+  agentic-pi's retry defaults, so a `retry` here wins).
+- **`codemode`** — off unless `enabled: true`, which declares the `codemode`
+  tool from the first prompt. When MCP servers are configured, codemode and
+  tool_search are also *loaded* (inactive) so pi can switch them on for servers
+  whose tools are only reachable that way (the default `codemode` exposure, and
+  `deferred`); `enabled: false` / `toolSearch: false` keep them out entirely.
+- **`mcpServers`** — pi's own server shape: stdio (`command`, `args`, `env`,
+  `cwd`) or streamable HTTP (`url`, `headers`), plus `enabled`, `timeout`,
+  `protocol`, `description`, `exposure`, `toolExposure` (see pi's `docs/mcp.md`).
+  Tools are named `mcp__<server>__<tool>`. `env` and `headers` values may
+  reference `${VAR}`: on the CLI it resolves from the process env, or — with
+  **`--stdin-secrets`** — only from the secrets frame on stdin (below); with
+  `run()` from **`piEnv`** when given (and then never from `process.env`, so
+  concurrent runs in one process can't see each other's secrets). Only the braced form
+  interpolates — a bare `$NAME` stays literal text, and `$$` is a literal `$`.
+  An unset variable fails that server, not the run. On the CLI, once the
+  servers' values are resolved, every variable the config references and every
+  `LASTLIGHT_MCP_TOKEN_*` is removed from the process env (the model's shell,
+  codemode workers and the sandbox VM never see them); the model provider's own
+  credential variable is kept. `run()` never changes `process.env`, and drops
+  the same names from `sandboxEnv`. A stdio server gets only its own `env` plus
+  a small base (`PATH`, `HOME`, `TMPDIR`, locale, …), never the rest of the
+  agentic-pi environment. Refused outright (a hard config error): `!command`
+  values, `oauth` / `auth` keys (the caller owns sign-in and sends a bearer
+  header), the `sse` transport, unknown keys. A stdio server under
+  `--sandbox gondolin` is refused (state `failed`): it would run on the host,
+  outside the VM. pi's own OAuth token store is never used.
+- **Secrets on stdin (`--stdin-secrets`)** — the CLI route for a caller that
+  runs agentic-pi in a container. Env handed to `docker exec -e` stays
+  readable for the whole run in `/proc/<pid>/environ` of the agentic-pi
+  process (and its parent shell), and the model's shell and `read` tool run as
+  the same UID, so removing names from `process.env` does not hide it. With
+  the flag, the **first line of stdin** is a JSON object, UTF-8, ended by `\n`:
+
+  ```
+  {"env":{"DOCS_KEY":"…","LASTLIGHT_MCP_TOKEN_SENTRY":"…"}}
+  <the prompt: every byte after that first newline, unchanged>
+  ```
+
+  `env` must be an object of string → string. That map is then the **only**
+  source for `${VAR}` in `env` / `headers` (`LASTLIGHT_MCP_TOKEN_*` bearer
+  tokens included) — a name not in it is unset, with no fallback to the process
+  env — and it is never written into `process.env`, so it is not in this
+  process's environment. **A stdio server is the exception:** the values its
+  `env` references become that child's environment, which any process with the
+  same UID — the model's shell included — can read at `/proc/<pid>/environ`.
+  Prefer an HTTP server (headers / bearer token) for a credential. A missing newline, invalid JSON, or a non-object / non-string
+  value is a hard error: a `fatal_error` record (`error.name`
+  `StdinSecretsError`, never quoting the input) and exit code 2. Without the
+  flag, stdin is the prompt, byte for byte, as before. The process-env removal
+  above still runs as defence in depth for anything that did arrive as env.
+- **`extensionPaths`** — pi extension files or directories to load (`--extension
+  <path>`, repeatable, appends). They run in the agentic-pi process; a load
+  failure is a warning.
+
+The run waits up to 30 s for its MCP servers before sending the prompt, then
+reports them, and closes them (stdio servers are stopped) when it ends — also
+when `run()` is aborted, and when the CLI gets `SIGTERM` / `SIGINT` (it aborts
+the run, closes the servers within a bounded wait, then exits `128 + signal`). Calls a
+codemode script makes carry `parentToolCallId` and do not count towards
+`toolErrors` — the script may have caught the failure; its own result counts.
+
+```jsonl
+{"type":"extension_status","extension":"codemode","status":"configured","activation":"default","mode":"on","models":true,"toolSearch":"skipped",…}
+{"type":"extension_status","extension":"mcp","status":"configured","servers":[{"name":"docs","state":"connected","tools":4},{"name":"sentry","state":"failed","tools":0,"error":"unset variable(s): SENTRY_TOKEN"}],…}
+```
+
+Both records are emitted only when configured, so a default run's stream is
+unchanged. `state` is `connected` | `failed` | `connecting` (still connecting
+when the wait ran out); a disabled server is not listed. `mcp.status` is
+`skipped` (reason `no-usable-servers`) when every server was refused before it
+could connect. `codemode.activation` is `default` (enabled) or `mcp` (pi turns
+it on when a codemode-exposure server connects). Mirrored in `result.codemode` /
+`result.mcp`.
+
+> **Security:** an MCP server or extension is code that runs with whatever the
+> caller gives it. Configure only ones you trust; the checkout can add none.
+
 ## When to use this
 
 - You have an orchestrator that calls a coding agent once per workflow
@@ -612,12 +723,8 @@ fixtures stay byte-identical. Programmatic callers read the same data from
 
 - You want a chat UI or a long-running agent. Use [`pi`](https://github.com/earendil-works/pi)
   directly — its interactive and RPC modes are excellent.
-- You want generic MCP support. Pi has none by design and agentic-pi inherits
-  that decision; only the GitHub tool surface is built-in.
-- You want a different tool surface (Linear, GitLab, internal APIs). Fork the
-  `extensions/github/` directory as a template. agentic-pi bundles specific Pi
-  extensions (GitHub, web search, FFF file search) but does not (yet) load
-  arbitrary operator-supplied extensions as a runtime plugin system.
+- You want MCP servers or extensions picked up from a repository's own config.
+  agentic-pi loads them only from the caller's pi config (section 12).
 
 ## Usage
 
@@ -681,6 +788,9 @@ GITHUB_TOKEN=ghp_…
 | `--otel-endpoint <url>` | Override `OTEL_EXPORTER_OTLP_ENDPOINT` base URL. |
 | `--providers <json>` | Point providers at a different endpoint — a self-hosted or corporate LLM gateway rather than the vendor. `{"anthropic":{"baseUrl":"https://gw.internal/anthropic"}}` is enough for a provider pi knows (models, auth and request shape are inherited); one it doesn't also needs `"api"` (`openai-completions` \| `anthropic-messages`) and `"apiKeyEnv"`, and its model is registered on the fly with zero cost rates, since a gateway publishes no price list. `"headers"` adds literal request headers for that provider (a gateway's routing or retention flag, never a credential); a value starting with `!` or containing `$` is refused, since pi would run or expand it, as are `authorization` / `x-api-key` (the key travels through `apiKeyEnv`), malformed names, control characters and characters above U+00FF. `"messageThreads": true` keeps Anthropic message threads on for an Anthropic-dialect model behind an endpoint that passes the request body through untouched (pi otherwise enables them only for `api.anthropic.com`). `run({ providers })` applies the same checks. Env fallback: `AGENTIC_PI_PROVIDERS` — the route into a run executing inside a container. |
 | `--command-policy <json>` | Allow, log or block classes of bash command: `{"install":"block","test":"log"}`. Classes: `install` (npm/pnpm/yarn/bun, pip/uv/poetry, bundle/gem, cargo, go, composer, dotnet, maven/gradle, system package managers), `install-scratch` (an install whose directory — a `cd` before it, `--prefix`/`-C`/`--dir`, or `-g` — is outside the cwd; falls back to `install`'s mode), `test` (test runners plus `npm test` / `run test|lint|typecheck` scripts), and `host` (a command reaching outside the workspace: `find`/`ls`/`du`/`tree`/`grep -r`/`rg` rooted at `/`, `~` or an outside absolute path; a read of `~/.nvm`, `~/.npm`, `~/.cache`, `~/.yarn`, `~/.pnpm-store`, a global `node_modules` or `/opt`; `PATH=`/`NODE_PATH=` naming an outside dir; `node -e` requiring an outside absolute path — measured against the cwd's parent, or the guest mount under gondolin; `/tmp` is never `host`). `log` runs the command and emits a `command_policy` event; `block` refuses it, the model gets the reason as the tool result, and the event is emitted too. `"reason"` replaces the default block text. Matching is per segment (split on `&&`, `;`, `\|`, newlines) after stripping `cd`, env assignments, `env`, `timeout`, `time`, `nice`, `sudo`. A pattern guard, not a security boundary. Programmatic: `commandPolicy`. Env fallback: `AGENTIC_PI_COMMAND_POLICY`. Default: unset (everything runs, no events). |
+| `--pi-config <json>` | pi settings, codemode, tool_search, MCP servers and extension paths (section 12). Malformed JSON or an invalid config is a hard error. Programmatic: `piConfig` (+ `piEnv`, the map `${VAR}` resolves from). Env fallback: `AGENTIC_PI_PI_CONFIG` (the flag wins, wholesale). |
+| `--stdin-secrets` | The first stdin line is a secrets frame, `{"env":{"NAME":"value",…}}` ended by `\n`; the prompt is everything after it. `${VAR}` in MCP `env` / `headers` then resolves from that map only (never the process env), and the values never enter `process.env`. A malformed frame is a `fatal_error` + exit 2. CLI-only (the library takes `piEnv`). Default: off — stdin is entirely the prompt. See section 12. |
+| `--extension <path>` | Load a pi extension file or directory. Repeatable; appended to the pi config's `extensionPaths`. |
 
 Reads the prompt from stdin. Emits JSONL on stdout. Exits 0 on `agent_end`,
 1 on fatal error.
@@ -825,6 +935,8 @@ console.log(result.records.length);      // full event log
 | `webSearch` | `{status, reason, provider, toolCount, maxCalls}` \| `undefined` | Mirror of the web-search `extension_status` event. |
 | `fileSearch` | `{status, reason, mode, toolCount}` \| `undefined` | Mirror of the FFF file-search `extension_status` event. |
 | `skills` | `{status, discovered, skills: {name, source, modelInvocable}[], mappedPaths, noSkills}` \| `undefined` | Mirror of the `skills_status` event. Absent when none configured/discovered (section 11). |
+| `codemode` | `{status, reason, activation, mode, inlineBudget, models, toolSearch}` \| `undefined` | Mirror of the codemode `extension_status` event. Absent unless the pi config names codemode / toolSearch or has MCP servers (section 12). |
+| `mcp` | `{status, reason, servers: {name, state, tools, error}[]}` \| `undefined` | Mirror of the mcp `extension_status` event. Absent unless the pi config has MCP servers. |
 | `records` | `EmitterRecord[]` | Every JSONL record in order. Same shape that the CLI writes. |
 | `warnings` | `string[]` | Warnings that would have gone to stderr in CLI mode. |
 
@@ -859,6 +971,9 @@ console.log(result.records.length);      // full event log
   ]);
   ```
 
+- The same goes for MCP secrets: pass **`piEnv`** (even `{}`) with a
+  `piConfig` that has MCP servers, so `${VAR}` resolves from that map and never
+  from `process.env`.
 - `cwd` is per-call; you can run multiple agents in parallel against
   different working directories from the same orchestrator process.
 - Sessions are created fresh each call. Pass `noSession: true` if you

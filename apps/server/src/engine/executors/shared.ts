@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { resolve, basename, join } from "path";
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "fs";
+import { resolve, basename, join, sep } from "path";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, type Stats } from "fs";
 import type { RunResult, ThinkingLevel } from "agentic-pi";
 import {
   type ExecutorConfig,
@@ -99,6 +99,101 @@ export function resetPrNotesJournal(repoDir: string): void {
 }
 
 /**
+ * A bundle directory the harness could not make safe to stage into: after it
+ * replaced whatever sat at the bundle path, the directory still resolved
+ * outside the workspace (something swapped a link in between). The root sits
+ * in (or is) a checkout the agent and the PR's author can write, so staging
+ * there would point the harness's `rmSync` and copy at a host path. The turn
+ * fails with this message.
+ */
+export class UnsafeBundlePathError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsafeBundlePathError";
+  }
+}
+
+/** `lstat` that answers undefined for a missing path; never follows a link. */
+function lstatOrUndefined(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+}
+
+/**
+ * Remove what sits at a path the harness owns: a real directory recursively
+ * (`rmSync` never follows a link inside it), anything else — a symlink, a
+ * file — with `unlink`, which removes the link itself and never its target.
+ */
+function removeOwned(path: string, st: Stats): void {
+  if (st.isDirectory() && !st.isSymbolicLink()) rmSync(path, { recursive: true, force: true });
+  else unlinkSync(path);
+}
+
+/**
+ * Make `path` a real directory the harness owns. A symlink or a file there
+ * (committed in the checkout, or planted by an earlier turn) is unlinked —
+ * never followed — and replaced, with a warning; a directory is kept. Throws
+ * only when the path still isn't a real directory after that.
+ */
+function ensureOwnedDir(path: string, clear: boolean): void {
+  const st = lstatOrUndefined(path);
+  if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+    log.warn("Replacing a non-directory at a staging path", { path, kind: st.isSymbolicLink() ? "symlink" : "file" });
+    unlinkSync(path);
+  } else if (st && clear) {
+    removeOwned(path, st);
+  }
+  try {
+    mkdirSync(path);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  const after = lstatSync(path);
+  if (after.isSymbolicLink() || !after.isDirectory()) {
+    throw new UnsafeBundlePathError(`Refusing to stage into ${path}: it is still not a directory after it was replaced.`);
+  }
+}
+
+/** The bundle dir must resolve under the root (a link swapped in between the checks and the copy). */
+function assertBundleUnderRoot(root: string, dir: string): void {
+  const realRoot = realpathSync(root);
+  const real = realpathSync(dir);
+  if (real !== realRoot && !real.startsWith(realRoot + sep)) {
+    throw new UnsafeBundlePathError(`Refusing to stage into ${dir}: it resolves to ${real}, outside the workspace.`);
+  }
+}
+
+/**
+ * `<root>/<bundleRoot>/<key>`, the step's bundle directory, cleared of any
+ * previous turn's bundle. Both components are the harness's, so whatever a
+ * checkout or an earlier turn put at either one is replaced, never followed.
+ * With `create`, the directory is (re)made and re-checked by realpath; without
+ * it (a step staging nothing) only a previous bundle under a real
+ * `<bundleRoot>` is removed and nothing in the checkout is touched — a link or
+ * file there holds nothing of ours.
+ */
+function prepareBundleDir(root: string, bundleRoot: string, key: string, create: boolean): string {
+  const top = join(root, bundleRoot);
+  const dir = join(top, key);
+  if (!create) {
+    const topSt = lstatOrUndefined(top);
+    if (topSt?.isDirectory() && !topSt.isSymbolicLink()) {
+      const st = lstatOrUndefined(dir);
+      if (st) removeOwned(dir, st);
+    }
+    return dir;
+  }
+  ensureOwnedDir(top, false);
+  ensureOwnedDir(dir, true);
+  assertBundleUnderRoot(root, dir);
+  return dir;
+}
+
+/**
  * Stage this phase's declared skills into a per-phase bundle directory at
  * `<workspaceRoot>/.lastlight-skills/<phaseKey>/<basename>/` and return the
  * staged skill dirs, so the caller can point pi at them explicitly (via
@@ -126,12 +221,8 @@ export function stageSkillBundle(
   skillPaths: string[] | undefined,
   mode: "symlink" | "copy",
 ): string[] | undefined {
-  const bundleDir = join(workspaceRoot, SKILL_BUNDLE_ROOT, phaseKey);
-  if (existsSync(bundleDir)) {
-    rmSync(bundleDir, { recursive: true, force: true });
-  }
+  const bundleDir = prepareBundleDir(workspaceRoot, SKILL_BUNDLE_ROOT, phaseKey, Boolean(skillPaths?.length));
   if (!skillPaths?.length) return undefined;
-  mkdirSync(bundleDir, { recursive: true });
   const staged: string[] = [];
   for (const hostPath of skillPaths) {
     const dest = join(bundleDir, basename(hostPath));
@@ -143,6 +234,37 @@ export function stageSkillBundle(
     staged.push(dest);
   }
   return staged;
+}
+
+/** Workspace-relative root of the per-step pi extension bundles (`.lastlight-pi/<step>/`). */
+export const PI_EXTENSION_BUNDLE_ROOT = ".lastlight-pi";
+
+/**
+ * Stage this turn's pi extensions (the overlay's `pi/extensions/<name>.ts` files
+ * or `<name>/` directories) into `<workspaceRoot>/.lastlight-pi/<stepKey>/` and
+ * return the staged paths — the extension counterpart of
+ * {@link stageSkillBundle}, keyed and cleared per step the same way. Used by
+ * the CONTAINER backends only (docker / smol copy into the bind-mounted
+ * workspace): the in-process backends load extensions in the harness process,
+ * so they pass the overlay's own files instead of a copy in the checkout. Each
+ * entry keeps its basename, so a
+ * directory extension keeps its `index.ts` and siblings. Re-staged every turn:
+ * whatever a previous turn's agent wrote over a staged copy is replaced.
+ */
+export function stagePiExtensionBundle(
+  workspaceRoot: string,
+  stepKey: string,
+  hostPaths: string[] | undefined,
+  mode: "symlink" | "copy",
+): string[] | undefined {
+  const bundleDir = prepareBundleDir(workspaceRoot, PI_EXTENSION_BUNDLE_ROOT, stepKey, Boolean(hostPaths?.length));
+  if (!hostPaths?.length) return undefined;
+  return hostPaths.map((hostPath) => {
+    const dest = join(bundleDir, basename(hostPath));
+    if (mode === "symlink") symlinkSync(hostPath, dest);
+    else cpSync(hostPath, dest, { recursive: true, dereference: true });
+    return dest;
+  });
 }
 
 /**
@@ -503,6 +625,7 @@ export class RunResultAccumulator {
           ...(typeof v.provider === "string" ? { provider: v.provider } : {}),
           ...(typeof v.toolCount === "number" ? { toolCount: v.toolCount } : {}),
           ...(typeof v.reason === "string" ? { reason: v.reason } : {}),
+          ...(Array.isArray(v.servers) ? { servers: mcpServerStatuses(v.servers) } : {}),
         };
       }
     }
@@ -613,6 +736,25 @@ export function detectAccountError(opts: {
     .join("\n")
     .toLowerCase();
   return ACCOUNT_ERROR_MARKERS.some((m) => combined.includes(m));
+}
+
+/** Most MCP servers one turn's status records; an execution row stays small. */
+const MAX_MCP_SERVER_STATUSES = 50;
+
+/**
+ * agentic-pi's `mcp` extension_status `servers[]`, bounded for the execution
+ * row: name, state, tool count and a short error — never the server's config.
+ */
+function mcpServerStatuses(raw: unknown[]): { name: string; state: string; tools?: number; error?: string }[] {
+  return raw
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && typeof (x as { name?: unknown }).name === "string")
+    .slice(0, MAX_MCP_SERVER_STATUSES)
+    .map((x) => ({
+      name: String(x.name).slice(0, 100),
+      state: typeof x.state === "string" ? x.state.slice(0, 40) : "unknown",
+      ...(typeof x.tools === "number" ? { tools: x.tools } : {}),
+      ...(typeof x.error === "string" ? { error: x.error.slice(0, 200) } : {}),
+    }));
 }
 
 export function finalizeFromRunResult(

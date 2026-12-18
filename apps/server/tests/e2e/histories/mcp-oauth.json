@@ -1,0 +1,80 @@
+{
+  "scenario": "mcp-oauth",
+  "runs": [
+    {
+      "workflow": "repo-health",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "repo-health:report",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "report",
+          "success": true
+        }
+      ],
+      "approvals": []
+    },
+    {
+      "workflow": "repo-health",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "repo-health:report",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "report",
+          "success": true
+        }
+      ],
+      "approvals": []
+    },
+    {
+      "workflow": "repo-health",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "repo-health:report",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "report",
+          "success": true
+        }
+      ],
+      "approvals": []
+    },
+    {
+      "workflow": "security-review",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "security-review:scan",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "scan",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues"
+  ]
+}

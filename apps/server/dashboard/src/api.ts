@@ -592,7 +592,15 @@ export interface WorkflowRunExecution {
    */
   extensions?: Record<
     string,
-    { status: string; mode?: string; provider?: string; toolCount?: number; reason?: string }
+    {
+      status: string;
+      mode?: string;
+      provider?: string;
+      toolCount?: number;
+      reason?: string;
+      /** mcp only: each MCP server the turn had, or was left without (state "skipped"). */
+      servers?: { name: string; state: string; tools?: number; error?: string }[];
+    }
   >;
   /**
    * agentic-pi skill-loading status for this phase — the skill-loading
@@ -975,6 +983,29 @@ export interface UsageView {
   waiting: Array<{ repo: string; issueNumber: number; since: string }>;
   recentHolds: Array<{ id: string; createdAt: string; targetId: string | null; detail: Record<string, unknown> | null }>;
 }
+
+/**
+ * One configured MCP server (`GET /mcp`, Config → Connections). Hand-mirrors
+ * core's `McpServerStatus` (src/engine/mcp-oauth.ts), pinned by
+ * tests/admin/dashboard-mcp-mirror.test.ts. Never carries a secret value.
+ */
+export interface McpServerStatus {
+  name: string;
+  transport: "stdio" | "http";
+  url?: string;
+  auth: "oauth" | "env" | "none";
+  enabled: boolean;
+  signedIn?: boolean;
+  expiresAt?: string;
+  refreshable?: boolean;
+  signInPending?: boolean;
+  lastError?: string;
+}
+
+/** `POST /mcp/:server/login`: signed in at once (a stored refresh token), or the browser step. */
+export type McpLoginStart =
+  | { signedIn: true }
+  | { signedIn: false; authorizationUrl: string; redirectUrl: string };
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = auth.getToken();
@@ -1600,6 +1631,15 @@ export const api = {
   config: () => req<ConfigBundle>("/config"),
   overrides: () => req<OverridesBundle>("/overrides"),
   managedRepos: () => req<ManagedRepos>("/managed-repos"),
+  mcpServers: () => req<{ servers: McpServerStatus[] }>("/mcp"),
+  mcpLogin: (server: string) =>
+    reqAction<McpLoginStart>(`/mcp/${encodeURIComponent(server)}/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }),
+  mcpLogout: (server: string) =>
+    reqAction<{ removed: boolean }>(`/mcp/${encodeURIComponent(server)}/login`, { method: "DELETE" }),
   approveManagedRepos: (repos: string[]) =>
     reqAction<ManagedRepos>("/managed-repos/approve", {
       method: "POST",

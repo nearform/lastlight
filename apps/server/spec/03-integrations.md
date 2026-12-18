@@ -677,6 +677,67 @@ It **dispatches** when the card lands on a stage's `enter` or `running` column, 
 
 The freshest the board gets is a function of the TTL, and the highest-value lever on that is not a shorter TTL but `invalidateBoard(repo)` — exported for a later slice to wire to the `issue.labeled` webhook, so a human moving a card sees it move.
 
+### MCP OAuth
+
+An MCP server in the operator's `pi.mcp.servers` with an `oauth` block
+(`02-configuration.md` → "The pi agent") is signed in by the **harness**, once,
+and every turn that uses it receives only a current access token. The harness
+owns sign-in, the token store and refresh (`src/engine/mcp-oauth.ts`, built on
+pi-mcp's public `@earendil-works/pi-mcp/oauth`: `startMcpSignIn` /
+`completeMcpSignIn` for the two halves, `refreshAuthorization` for refresh). A
+refresh token and the client secret never leave the harness process.
+
+| Route | Auth | Answer |
+|---|---|---|
+| `GET /admin/api/mcp` | admin | `{ servers: [{ name, transport, url?, auth: "oauth"\|"env"\|"none", enabled, signedIn?, expiresAt?, refreshable?, signInPending?, lastError? }] }` — every configured server, never a secret value |
+| `POST /admin/api/mcp/:server/login` | admin | body `{ paste?: boolean }` → `{ signedIn: true }` (a stored refresh token still works: no browser step) or `{ signedIn: false, authorizationUrl, redirectUrl }` |
+| `POST /admin/api/mcp/:server/login/complete` | admin | body `{ redirectUrl }` → `{ signedIn: true }` — the paste path |
+| `DELETE /admin/api/mcp/:server/login` | admin | `{ removed: boolean }` — forgets the server's tokens and client registration |
+| `GET /oauth/mcp/callback` | **public** | a small HTML page, `cache-control: no-store` |
+
+An unknown server is **404**, a server without `oauth` **400**, a failure
+talking to the authorization server **502** (its OAuth error code only, never a
+response body). Each admin action writes `activity_log` (`mcp.login`,
+`mcp.login.complete`, `mcp.logout`; target `mcp-server:<name>`; a refusal or
+failure as `outcome: "error"`).
+
+**The flow.** `login` discovers the authorization server (RFC 9728 protected
+resource metadata, then RFC 8414 metadata, or `oauth.authServerMetadataUrl`),
+registers a client dynamically as `client_name: "Last Light"` (or
+`oauth.clientName`) unless `oauth.clientId` names one, and answers the
+authorization URL. The redirect URI is `<PUBLIC_URL>/oauth/mcp/callback`, else
+the admin request's own origin. The pending sign-in — its `state`, PKCE verifier
+and redirect URI — is held in memory for ten minutes, keyed by `state`. The
+callback completes only a `state` this process issued and has not used, then
+forgets it, so a replayed or forged callback is a 400. `--paste` / `{ paste:
+true }` uses the loopback redirect `http://127.0.0.1/callback` instead, for an
+authorization server that accepts only loopback redirects: nothing listens
+there, the browser shows an error page, and the operator pastes its address into
+`lastlight mcp login --paste`, which posts it to `login/complete` (checked
+against the pending sign-in's path and `state`, for that server only).
+
+**The store.** `$STATE_DIR/mcp-auth.json`, mode 0600, written atomically (temp
+file + rename), keyed `"<name>|<url>"` so repointing a server at another URL
+strands the old tokens rather than sending them to the new server. Each entry is
+pi-mcp's `McpOAuthState` (client information, tokens, `tokensExpireAt`,
+discovery).
+
+**Per turn.** The provider (installed with `setMcpTokenProvider` at boot, only
+when a server uses OAuth) returns the stored access token while it outlives the
+turn's timeout plus 300 s; otherwise it refreshes first, under a per-server
+in-process lock (concurrent turns refresh once — the second finds the fresh
+token), persists the new tokens, and registers the access token with the
+redactor. Not signed in ⇒ no token, and the server is left out of the turn with
+`oauth: not signed in` on the execution. A failed refresh throws a message with
+no secret in it (`token refresh failed: the authorization server answered
+invalid_grant`), which the turn records the same way; `invalid_grant` also
+clears the dead tokens, so the server reads as signed out. Delivery to the turn
+is `09-sandbox.md` → "pi configuration".
+
+**Identity.** The signed-in account is the identity EVERY run of every workflow
+that lists the server acts as, for whoever triggered it. Sign in with a service
+account scoped to what the agent should reach, never a person's own account.
+
 ## 6. Outgoing webhooks
 
 Operator-configured endpoints (`webhooks:`, see `02-configuration.md`) receive
@@ -780,6 +841,8 @@ Routing: an endpoint gets an event when the event is in its `events` and its
 | Cron fan-out | `src/cron/fanout.ts` |
 | Admin routes (including approval/cron mutations) | `src/admin/routes.ts` |
 | Per-repo dashboard visibility resolver (issue #169) | `src/engine/github/team-visibility.ts` |
+| MCP OAuth — sign-in, token store, refresh | `src/engine/mcp-oauth.ts`, `src/engine/mcp-auth-store.ts` |
+| MCP OAuth — admin routes + the public callback | `src/admin/mcp-routes.ts` |
 | Pipeline board — the pure projection onto columns | `src/admin/board.ts` |
 | Pipeline board — the per-owner GitHub batch, TTL, single-flight and backoff | `src/admin/board-cache.ts` |
 

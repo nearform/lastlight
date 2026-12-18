@@ -105,6 +105,16 @@ export function runSandboxProfileConfig(vars: Record<string, Json>): Pick<Execut
     : {};
 }
 
+/**
+ * The workflow's pi configuration dispatch froze into the run's vars
+ * (`piConfig`, harness-owned), as the executor reads it. Absent ⇒ none; the
+ * orchestrator re-validates the shape (`readFrozenPiConfig`) per turn.
+ */
+export function runPiConfig(vars: Record<string, Json>): Pick<ExecutorConfig, "piConfig"> {
+  const p = vars.piConfig;
+  return p && typeof p === "object" && !Array.isArray(p) ? { piConfig: p } : {};
+}
+
 export interface WorkflowServicesDeps {
   def: WorkflowDefinition;
   /** The deployment's executor config: backend, state dir, sessions dir, OTel, … */
@@ -401,6 +411,7 @@ export function createWorkflowServices(
       ...(deps.agentContext !== undefined ? { agentContext: deps.agentContext } : {}),
       ...deps.repoExecutorConfig,
       ...runSandboxProfileConfig(run.vars),
+      ...runPiConfig(run.vars),
       telemetry: { ...deps.config.telemetry, workflowName: def.name },
     }),
   };

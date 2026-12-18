@@ -28,8 +28,8 @@ import { defaultRepoConfigPolicy, sanitizeRepoConfigLayer } from "lastlight-shar
  */
 describe("parsePiConfig", () => {
   it("defaults to trusting nothing", () => {
-    expect(parsePiConfig(undefined)).toEqual({ trustProject: false });
-    expect(parsePiConfig({})).toEqual({ trustProject: false });
+    expect(parsePiConfig(undefined).trustProject).toBe(false);
+    expect(parsePiConfig({}).trustProject).toBe(false);
   });
 
   it("takes true, false, or a list of repos (lower-cased)", () => {

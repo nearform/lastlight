@@ -85,7 +85,8 @@ is cancelled or the step times out.
 
 | Backend | What an abort does |
 |---|---|
-| `docker`, `smol` | Kills the `exec` client. As with a timeout, a process it started inside the container runs until the container is disposed (the end of the bracket, or the session's close). |
+| `docker` | Sends `SIGTERM` to `agentic-pi run` inside the container (a best-effort `docker exec`, bounded at 5 s), so it can stop its stdio MCP servers, then kills the `exec` client — the same on a timeout. Killing the client alone signals nothing in the container. |
+| `smol` | Kills the `exec` client. As with a timeout, a process it started inside the VM runs until the machine is disposed (the end of the bracket, or the session's close). |
 | `kubernetes` | Deletes the turn's pod (the pod is the turn). An aborted command skips the exit-status poll. |
 | `gondolin`, `none` | Aborts the agentic-pi session (`run({ signal })`). The running tool call is killed and no further model turn starts. A host command's process group is killed. |
 
@@ -320,8 +321,10 @@ Pod (`RunSecrets.create`, `run-secrets.ts`) and consumed via `envFrom:
 [{ secretRef }]` on both the agent container and every init container — never
 inline pod-spec env, which is `kubectl get pod -o yaml`-visible (issue #223).
 A `runAgent` call also creates a second **prompt Secret** holding the prompt
-text, mounted read-only as a file at `/lastlight/prompt` and piped into
-`agentic-pi run`'s stdin — never a CLI arg (`ps`-visible) or inline env.
+text (led by the pi secrets frame when the turn has a pi config — see "pi
+configuration"), mounted read-only as a file at `/lastlight/prompt` in the
+agent container only and piped into `agentic-pi run`'s stdin — never a CLI arg
+(`ps`-visible) or inline env.
 
 - **Cascade GC.** Once the Pod exists, `RunSecrets.patchOwnerRefs` patches
   each Secret's `ownerReferences` to the Pod's uid, so deleting the Pod
@@ -703,6 +706,92 @@ control) and core's `tests/sandbox/fresh-agent-dir.test.ts`,
 `tests/config/pi-trust-project.test.ts` and
 `tests/engine/orchestrator-project-trust.test.ts`.
 
+### pi configuration (codemode, MCP, extensions)
+
+The operator's `pi:` block (`02-configuration.md` → "The pi agent"), resolved
+per workflow and frozen at dispatch as `ExecutorConfig.piConfig`, reaches each
+agent turn through `piTurnFor` / `piDelivery` in the orchestrator
+(`src/engine/executors/pi-turn.ts`):
+
+1. each `${VAR}` the workflow's servers reference is read from the harness env
+   and `registerSecret`ed; one holding a newline, CR or NUL (which docker
+   `exec -e` / smol `--secret-env` refuse — every turn would fail) is withheld
+   and every server naming it is left out, recorded like a dropped OAuth server;
+2. each OAuth server still configured in the live config at the frozen url
+   (else it is left out and recorded) gets a current access token, asked for
+   with the url and `oauth` block frozen at dispatch, from the installed
+   `McpTokenProvider` (`setMcpTokenProvider`, `src/engine/mcp-token-provider.ts`),
+   asked to keep it valid for the turn's timeout plus 300 s, delivered as
+   `LASTLIGHT_MCP_TOKEN_<NAME>`. No provider, no token or a throw ⇒ the server
+   is left out of the turn, logged, and recorded on the execution. The
+   provider is the harness's MCP OAuth service (`src/engine/mcp-oauth.ts`,
+   `03-integrations.md` → "MCP OAuth"): it refreshes a token that would expire
+   inside that window first, under a per-server lock, and registers the access
+   token with the redactor (ephemeral). The token is the ONLY OAuth value a
+   turn ever receives — the frozen config carries the `${LASTLIGHT_MCP_TOKEN_<NAME>}`
+   reference in the server's `Authorization` header, the value travels on the
+   credential channel below like any `${VAR}`, and the refresh token and
+   client secret stay in the harness process. A token is not refreshed
+   mid-turn; a turn longer than its own timeout plus the margin would see a 401;
+3. extensions: docker and smol copy them into `.lastlight-pi/<step>/` under the
+   workspace root (mapped to the in-guest path). `none` and gondolin stage
+   nothing — pi loads extensions in the HARNESS process on both (gondolin's VM
+   runs only the tools), so they get the overlay's own paths: a copy in or
+   beside the checkout would resolve bare imports from a `node_modules` the PR
+   can plant, and import siblings the agent can rewrite. A file removed from the
+   overlay since boot is dropped, not a failed copy. Staging (this bundle and
+   the skill bundle) `lstat`s both harness-owned components under the
+   workspace root: a `.lastlight-pi` / `.lastlight-skills` (or step directory)
+   that is a symlink or a file is unlinked — never followed — and recreated as a
+   directory, which is then re-checked by realpath, so the harness's `rmSync` /
+   copy never lands outside the workspace and a checkout committing one still
+   runs. Only a failed re-check fails the turn (`UnsafeBundlePathError`). A step
+   staging nothing touches neither.
+
+| Backend | PiRunConfig (no secrets) | Secret values | Extensions |
+|---|---|---|---|
+| `none` / `gondolin` | `run({ piConfig })` | `run({ piEnv })` — never `process.env` | `piConfig.extensionPaths` (the overlay's files) |
+| `docker` / `smol` | `AGENTIC_PI_PI_CONFIG` in `sandboxEnv` (an `exec -e` argv value) | `piSecrets`: the first line of `agentic-pi run`'s stdin (`--stdin-secrets`) | `--extension <path>`, asserted under the workspace like `--skill` |
+| `kubernetes` | `AGENTIC_PI_PI_CONFIG`, in the pod's creds Secret | `piSecrets`: the first line of the prompt Secret's file, piped to stdin (`--stdin-secrets`) | refused at boot (and by the adapter) |
+
+The config JSON holds only `${VAR}` references, which is why it may ride the
+argv. **The values never travel as the agent's env on the container
+backends**: a process's env is readable at `/proc/<pid>/environ` by the
+model's same-UID shell. **Exception — a stdio server's own `env`:** a stdio MCP
+server is a child process in the sandbox, running as the agent's UID, and the
+values its `env` references become its environment, so the model's shell CAN
+read them (`/proc/<server-pid>/environ`; verified against the real image).
+Treat a secret given to a stdio server as visible to the agent; prefer an HTTP
+server (header or OAuth) for a credential, whose value stays inside the
+agentic-pi process. This is allowed (it is common, and the operator's call), and
+the boot logs a warning naming each such server (`stdioServersGivenSecrets`,
+`src/config/pi-overlay.ts`). With a pi config, the driver passes `--stdin-secrets` and writes one
+line of JSON, `{"env":{"NAME":"value",…}}\n` (`src/sandbox/stdin-secrets.ts`;
+an empty `env` when there are none), before the prompt; agentic-pi keeps the
+values in memory for `${VAR}` resolution. A turn without a pi config gets
+neither flag nor frame. The model credential stays in `credentialEnv`, and a
+name it carries is left out of the frame (it wins a clash). On kubernetes the
+frame rides the prompt Secret, which only the agent container mounts, never
+the creds Secret every container's env gets; the mounted file stays readable
+by the agent's UID for the pod's life. Commands never get the values. A stdio MCP server is refused on the in-process
+backends at boot: it would be a process on the harness host. On the container
+backends an MCP server's host is on the strict allowlist (see "Egress
+firewall"); an http server on a private address is refused at load, and so is
+a loopback one there (see "MCP server hosts").
+
+**Recorded on the run.** agentic-pi emits `extension_status` records with
+`extension: "mcp"` (`servers: [{ name, state, tools, error? }]`) and
+`"codemode"`. The accumulator keeps them in the execution's
+`extension_status` JSON (servers bounded to 50, errors to 200 chars, never the
+server's config), and the orchestrator adds each server it left out
+(`state: "skipped"`, the reason as `error`) — creating the `mcp` entry when
+agentic-pi reported none. The dashboard's phase panel shows them.
+
+Pinned by `tests/config/pi-config.test.ts`,
+`tests/engine/orchestrator-pi-config.test.ts`,
+`tests/sandbox/pi-extensions.test.ts`, `tests/sandbox/docker.test.ts` and
+`tests/e2e/pi-config.e2e.test.ts`; the OAuth half by `tests/engine/mcp-oauth.test.ts`, `tests/admin/mcp-routes.test.ts` and `tests/e2e/mcp-oauth.e2e.test.ts` (sign-in through the public callback, a turn reaching a fake OAuth MCP server with the bearer token, refresh before the next turn, per-workflow scoping).
+
 **Gate timeout.** Core always passes the run's resolved `gate.timeoutSeconds`
 to agentic-pi (`agentic-pi run --gate-timeout <seconds>` on the container
 backends, the equivalent run option in-process). agentic-pi has no default: with
@@ -1046,6 +1135,26 @@ Rules, all enforced at boot (an `Invalid config:` error, exit 78):
 
 Every added host is somewhere the agent can send data; the list is an
 explicit trust decision, not a convenience setting.
+
+### MCP server hosts (`pi.mcp.servers`)
+
+The host of every enabled HTTP MCP server in the operator's `pi:` block is
+validated by `parseOperatorAllowHosts` at load (the same refusals, naming the
+server's key). On `docker` / `smol` / `kubernetes`, where the MCP client runs in
+the sandbox, it joins the allowlist the same way as an operator host: installed
+once with `setPiMcpHosts`, appended by `defaultAllowlist()` after the operator
+hosts and never dropped by `dockerSandboxAllowlist()`. Globally, not per
+workflow, because docker's firewall is generated at boot. The URL must be
+`https:` on port 443 there (the firewall tunnels TLS on 443 only). On `gondolin`
+/ `none` nothing joins: pi's MCP client runs in the harness process, so the VM
+never dials the server (`piMcpEgressHosts`, `src/config/pi-overlay.ts`). An
+`oauth.authServerMetadataUrl` host never joins on any backend: only the harness
+talks to the auth server. A **loopback** URL (`localhost`, `127.0.0.1`,
+`[::1]`) is accepted only on the in-process backends — a server on the harness
+host — and joins no allowlist; on the container backends it is refused, since
+there it would be the sandbox's own localhost, shared with the repo's services
+(`isLoopbackHost`, `lastlight-shared/pi-config`). Every other IP literal is
+refused.
 
 ### gondolin enforcement
 
