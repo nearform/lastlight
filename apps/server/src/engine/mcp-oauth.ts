@@ -199,7 +199,7 @@ export class McpOAuthService {
   async accessToken(name: string, cfg: McpOAuthServer, opts: { minValiditySeconds: number }): Promise<string | undefined> {
     const fresh = (s: McpOAuthState | undefined): boolean =>
       Boolean(s?.tokens?.access_token) &&
-      (s!.tokensExpireAt === undefined || s!.tokensExpireAt - this.now() > opts.minValiditySeconds * 1000);
+      (s!.tokensExpireAt === undefined || s!.tokensExpireAt - this.now() > requiredValidityMs(s!, opts.minValiditySeconds));
 
     let state = this.store.get(name, cfg.url);
     if (!state?.tokens?.access_token) return undefined;
@@ -214,6 +214,8 @@ export class McpOAuthService {
       if (!state?.tokens?.access_token) return undefined;
       if (!fresh(state)) {
         log.warn("MCP access token is valid for less than the turn may run", { server: name });
+      } else if (state.tokensExpireAt !== undefined && state.tokensExpireAt - this.now() < opts.minValiditySeconds * 1000) {
+        log.debug("MCP access token lives shorter than the turn may run; a long turn may outlast it", { server: name });
       }
     }
     const token = state.tokens!.access_token;
@@ -225,7 +227,9 @@ export class McpOAuthService {
    * Start a sign-in. A stored refresh token is tried first (no browser); else
    * the answer carries the authorization URL to open. `paste` uses the
    * loopback redirect URI ({@link MCP_LOOPBACK_REDIRECT}) instead of the
-   * public callback.
+   * public callback. Runs under the server's lock, so its writes (a refreshed
+   * grant, the new sign-in's `oauthState` / `codeVerifier`) never interleave
+   * with a turn's refresh.
    */
   async startLogin(name: string, o: { baseUrl: string; paste?: boolean }): Promise<McpLoginStart> {
     const { url, oauth } = this.oauthServer(name);
@@ -234,7 +238,7 @@ export class McpOAuthService {
     const redirectUrl = o.paste ? MCP_LOOPBACK_REDIRECT : `${base}${MCP_CALLBACK_PATH}`;
     let start;
     try {
-      start = await startMcpSignIn(this.signInOptions(name, url, oauth, redirectUrl));
+      start = await this.withLock(mcpAuthKey(name, url), () => startMcpSignIn(this.signInOptions(name, url, oauth, redirectUrl)));
     } catch (err) {
       throw this.failure(name, "sign-in could not start", err);
     }
@@ -295,12 +299,16 @@ export class McpOAuthService {
     await this.finish(pending, response);
   }
 
-  /** Forget `name`'s tokens and client registration. Returns whether anything was stored. */
-  logout(name: string): boolean {
+  /**
+   * Forget `name`'s tokens and client registration. Returns whether anything
+   * was stored. Waits for the server's lock, so a refresh already in flight
+   * finishes first and cannot write the tokens back afterwards.
+   */
+  async logout(name: string): Promise<boolean> {
     const { url } = this.oauthServer(name);
     for (const [state, p] of this.pending) if (p.server === name) this.pending.delete(state);
     this.lastErrors.delete(name);
-    return this.store.delete(name, url);
+    return this.withLock(mcpAuthKey(name, url), async () => this.store.delete(name, url));
   }
 
   // ── internals ──────────────────────────────────────────────────────────────
@@ -328,11 +336,15 @@ export class McpOAuthService {
       throw new McpOAuthRequestError(400, `MCP server "${pending.server}" moved to another URL since the sign-in started. Start it again.`);
     }
     try {
-      await completeMcpSignIn({
-        ...this.signInOptions(pending.server, current.url, current.oauth, pending.redirectUrl),
-        authorization: pending.authorization,
-        response,
-      });
+      // Under the server's lock: the new grant is saved after any refresh of
+      // the old one has written, never before it (the refresh would overwrite it).
+      await this.withLock(mcpAuthKey(pending.server, current.url), () =>
+        completeMcpSignIn({
+          ...this.signInOptions(pending.server, current.url, current.oauth, pending.redirectUrl),
+          authorization: pending.authorization,
+          response,
+        }),
+      );
     } catch (err) {
       throw this.failure(pending.server, "sign-in failed", err);
     }
@@ -359,12 +371,17 @@ export class McpOAuthService {
     };
   }
 
-  /** pi-mcp's per-server state store, over ours, with our lock as its refresh lock. */
+  /**
+   * pi-mcp's per-server state store, over ours. Only a sign-in uses it, and a
+   * sign-in holds the server's lock for its whole run, so that lock is already
+   * pi-mcp's refresh lock: `withRefreshLock` runs `fn` directly (taking the
+   * non-reentrant lock again would deadlock).
+   */
   private serverStore(name: string, url: string): McpOAuthServerStore {
     return {
       load: () => this.store.get(name, url),
       save: (state) => this.store.put(name, url, state),
-      withRefreshLock: (fn) => this.withLock(mcpAuthKey(name, url), fn),
+      withRefreshLock: (fn) => fn(),
     };
   }
 
@@ -387,8 +404,14 @@ export class McpOAuthService {
     return value;
   }
 
-  /** Refresh `state`'s tokens and persist them. Call under the server's lock. */
-  private async refresh(name: string, url: string, oauth: PiMcpOAuthConfig, state: McpOAuthState): Promise<McpOAuthState> {
+  /**
+   * Refresh `state`'s tokens and persist them. Call under the server's lock.
+   * The write merges into the store as it is AFTER the round trip, and only
+   * while the store still holds the refresh token this refresh spent: if the
+   * grant changed meanwhile (signed out, signed in again, restored by hand),
+   * that newer state stands and is returned instead.
+   */
+  private async refresh(name: string, url: string, oauth: PiMcpOAuthConfig, state: McpOAuthState): Promise<McpOAuthState | undefined> {
     const refreshToken = state.tokens?.refresh_token;
     if (!refreshToken) {
       const why = "the access token expired and no refresh token is stored; sign in again";
@@ -422,7 +445,12 @@ export class McpOAuthService {
       const merged: OAuthTokens = { ...tokens };
       // A refresh keeps the granted scope; a response naming none means that one.
       if (merged.scope === undefined && state.tokens?.scope !== undefined) merged.scope = state.tokens.scope;
-      const next: McpOAuthState = { ...state, tokens: merged };
+      const latest = this.store.get(name, url);
+      if (latest?.tokens?.refresh_token !== refreshToken) {
+        log.info("MCP sign-in changed during a token refresh; keeping the newer state", { server: name });
+        return latest;
+      }
+      const next: McpOAuthState = { ...latest, tokens: merged };
       if (merged.expires_in === undefined) delete next.tokensExpireAt;
       else next.tokensExpireAt = this.now() + merged.expires_in * 1000;
       this.store.put(name, url, next);
@@ -435,10 +463,13 @@ export class McpOAuthService {
       if (err instanceof OAuthError && err.code === "invalid_grant") {
         // The grant is gone (revoked, or the refresh token expired): the stored
         // tokens are dead, so the server reads as signed out.
-        const cleared: McpOAuthState = { ...state };
-        delete cleared.tokens;
-        delete cleared.tokensExpireAt;
-        this.store.put(name, url, cleared);
+        const latest = this.store.get(name, url);
+        if (latest?.tokens?.refresh_token === refreshToken) {
+          const cleared: McpOAuthState = { ...latest };
+          delete cleared.tokens;
+          delete cleared.tokensExpireAt;
+          this.store.put(name, url, cleared);
+        }
       }
       const why = `token refresh failed: ${describeError(err)}`;
       this.lastErrors.set(name, why);
@@ -476,6 +507,20 @@ export class McpOAuthService {
       if (this.locks.get(key) === tail) this.locks.delete(key);
     }
   }
+}
+
+/**
+ * How long (ms) an access token must still be valid to be used without a
+ * refresh: `minValiditySeconds` (the turn's timeout plus a margin), capped at
+ * half the token's own lifetime when that is shorter. Uncapped, a token that
+ * lives 10 minutes against a ~35-minute turn budget is refreshed on every
+ * turn, and every turn queued on the lock refreshes it again.
+ */
+export function requiredValidityMs(state: McpOAuthState, minValiditySeconds: number): number {
+  const want = minValiditySeconds * 1000;
+  const lifetimeSeconds = state.tokens?.expires_in;
+  if (typeof lifetimeSeconds !== "number" || !(lifetimeSeconds > 0)) return want;
+  return Math.min(want, (lifetimeSeconds * 1000) / 2);
 }
 
 /** A failure, as words safe to show and store: the OAuth error code, never a response body or token. */

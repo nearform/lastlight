@@ -26,7 +26,7 @@ import readline from "node:readline";
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { openBrowser } from "./open-browser.js";
 import * as p from "@clack/prompts";
 import chalk from "chalk";
 import {
@@ -609,18 +609,6 @@ ${chalk.dim("Target resolves from --url/--token, then LASTLIGHT_URL/LASTLIGHT_TO
 `;
 
 // ── browser-handoff login ────────────────────────────────────────────────────
-
-function openBrowser(url: string): void {
-  const platform = process.platform;
-  const cmd = platform === "darwin" ? "open" : platform === "win32" ? "start" : "xdg-open";
-  const args = platform === "win32" ? ["", url] : [url];
-  try {
-    const child = spawn(cmd, args, { stdio: "ignore", detached: true, shell: platform === "win32" });
-    child.unref();
-  } catch {
-    /* best-effort — we also print the URL */
-  }
-}
 
 async function cmdLogin(): Promise<void> {
   const saved = loadConfig();

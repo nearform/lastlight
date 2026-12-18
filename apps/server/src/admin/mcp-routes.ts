@@ -103,7 +103,7 @@ export function registerMcpAdminRoutes(app: Hono, db: StateDb, service: McpOAuth
     const server = c.req.param("server");
     let removed: boolean;
     try {
-      removed = service.logout(server);
+      removed = await service.logout(server);
     } catch (err) {
       return errorResponse(c, err);
     }

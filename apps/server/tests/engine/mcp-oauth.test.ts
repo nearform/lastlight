@@ -14,6 +14,7 @@ vi.mock("#src/logging/logger.js", () => {
   return { logger: () => noopLogger };
 });
 
+import type { McpOAuthState } from "@earendil-works/pi-mcp/oauth";
 import type { PiMcpServerConfig } from "lastlight-shared/pi-config";
 import { McpAuthStore, mcpAuthKey } from "#src/engine/mcp-auth-store.js";
 import {
@@ -21,6 +22,7 @@ import {
   McpOAuthRequestError,
   McpOAuthService,
   type McpOAuthServiceOptions,
+  requiredValidityMs,
 } from "#src/engine/mcp-oauth.js";
 import { redactSecrets, resetSecretsForTest } from "#src/security/secret-redaction.js";
 import { startFakeMcp, type FakeMcp } from "../e2e/fake-mcp.js";
@@ -72,9 +74,42 @@ async function signIn(svc: McpOAuthService, name = "tracker"): Promise<void> {
 
 /** Make the stored access token expire at `at` (ms). */
 function setExpiry(at: number): void {
+  editEntry((e) => (e.tokensExpireAt = at));
+}
+
+/** Edit the tracker's stored entry in place, as another writer would. */
+function editEntry(edit: (entry: McpOAuthState & { tokens: Record<string, unknown> }) => void): void {
   const map = JSON.parse(readFileSync(storePath(), "utf8"));
-  map[mcpAuthKey("tracker", fake.url)].tokensExpireAt = at;
+  edit(map[mcpAuthKey("tracker", fake.url)]);
   writeFileSync(storePath(), JSON.stringify(map));
+}
+
+/**
+ * A fetch for the service's own refreshes that holds every token request
+ * until `release()`: `first` resolves once one is waiting, so a test can act
+ * while a refresh is provably in flight.
+ */
+function tokenGate(): { fetch: typeof fetch; first: Promise<void>; release: () => void; requests: () => number } {
+  let release!: () => void;
+  const released = new Promise<void>((r) => (release = r));
+  let sawFirst!: () => void;
+  const first = new Promise<void>((r) => (sawFirst = r));
+  let requests = 0;
+  const gated: typeof fetch = async (input, init) => {
+    if (String(input).endsWith("/token")) {
+      requests++;
+      sawFirst();
+      await released;
+    }
+    return fetch(input, init);
+  };
+  return { fetch: gated, first, release, requests: () => requests };
+}
+
+/** The access token the fake issued for its last authorization_code grant (a sign-in, not a refresh). */
+function lastSignInToken(): string | undefined {
+  const i = fake.tokenGrants.lastIndexOf("authorization_code");
+  return i === -1 ? undefined : fake.accessTokens[i];
 }
 
 describe("McpAuthStore", () => {
@@ -163,7 +198,7 @@ describe("McpOAuthService — sign-in", () => {
     await expect(svc.startLogin("nope", { baseUrl: "x" })).rejects.toMatchObject({ status: 404 });
     await expect(svc.startLogin("docs", { baseUrl: "x" })).rejects.toMatchObject({ status: 400 });
     await expect(svc.startLogin("local", { baseUrl: "x" })).rejects.toMatchObject({ status: 400 });
-    expect(() => svc.logout("nope")).toThrow(McpOAuthRequestError);
+    await expect(svc.logout("nope")).rejects.toBeInstanceOf(McpOAuthRequestError);
   });
 
   it("refuses a callback whose state it never issued, and one that already completed", async () => {
@@ -222,7 +257,7 @@ describe("McpOAuthService — sign-in", () => {
   it("logout forgets the server's tokens", async () => {
     const svc = service();
     await signIn(svc);
-    expect(svc.logout("tracker")).toBe(true);
+    expect(await svc.logout("tracker")).toBe(true);
     expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
     expect(await svc.accessToken("tracker", { url: fake.url, oauth: {} }, { minValiditySeconds: 60 })).toBeUndefined();
   });
@@ -270,30 +305,123 @@ describe("McpOAuthService — the per-turn token provider", () => {
   });
 
   it("concurrent turns refresh ONCE (the per-server lock)", async () => {
-    let release!: () => void;
-    const released = new Promise<void>((r) => (release = r));
-    let sawFirst!: () => void;
-    const firstTokenRequest = new Promise<void>((r) => (sawFirst = r));
-    let tokenRequests = 0;
-    const gatedFetch: typeof fetch = async (input, init) => {
-      if (String(input).endsWith("/token")) {
-        tokenRequests++;
-        sawFirst();
-        await released;
-      }
-      return fetch(input, init);
-    };
-    const svc = service({ fetch: gatedFetch });
+    const gate = tokenGate();
+    const svc = service({ fetch: gate.fetch });
     await signIn(svc);
     setExpiry(Date.now() - 1000);
     const a = svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 });
     const b = svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 });
-    await firstTokenRequest; // one refresh is in flight; the other turn has read the stale token
-    release();
+    await gate.first; // one refresh is in flight; the other turn has read the stale token
+    gate.release();
     const [ta, tb] = await Promise.all([a, b]);
-    expect(tokenRequests).toBe(1);
+    expect(gate.requests()).toBe(1);
     expect(ta).toBe(tb);
     expect(ta).toBe(fake.accessTokens.at(-1));
+  });
+
+  it("a token that lives shorter than the turn budget is not refreshed every turn, and N waiters refresh it once", async () => {
+    fake.setTokenTtl(600); // ten minutes, against a ~35-minute turn budget
+    const svc = service();
+    await signIn(svc);
+    const budget = { minValiditySeconds: 2100 };
+    // Just issued: used as is.
+    expect(await svc.accessToken("tracker", cfg(), budget)).toBe(fake.accessTokens.at(-1));
+    expect(fake.tokenGrants).toEqual(["authorization_code"]);
+    // Past half its life: ONE refresh, which every queued caller then reuses.
+    setExpiry(Date.now() + 200_000);
+    const tokens = await Promise.all(Array.from({ length: 5 }, () => svc.accessToken("tracker", cfg(), budget)));
+    expect(fake.tokenGrants).toEqual(["authorization_code", "refresh_token"]);
+    expect(new Set(tokens)).toEqual(new Set([fake.accessTokens.at(-1)]));
+    // and the next turn too
+    expect(await svc.accessToken("tracker", cfg(), budget)).toBe(fake.accessTokens.at(-1));
+    expect(fake.tokenGrants).toHaveLength(2);
+  });
+
+  it("requiredValidityMs caps the turn budget at half a shorter token lifetime", () => {
+    const st = (expires_in?: number): McpOAuthState => ({
+      serverUrl: "u",
+      tokens: { access_token: "a", token_type: "Bearer", ...(expires_in === undefined ? {} : { expires_in }) },
+    });
+    expect(requiredValidityMs(st(600), 2100)).toBe(300_000);
+    expect(requiredValidityMs(st(86_400), 2100)).toBe(2_100_000);
+    expect(requiredValidityMs(st(), 2100)).toBe(2_100_000);
+    expect(requiredValidityMs(st(0), 2100)).toBe(2_100_000);
+  });
+
+  it("a logout during an in-flight refresh stays logged out (the refresh cannot write the tokens back)", async () => {
+    const gate = tokenGate();
+    const svc = service({ fetch: gate.fetch });
+    await signIn(svc);
+    setExpiry(Date.now() - 1000);
+    const turn = svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 });
+    await gate.first; // the refresh has spent the refresh token and is waiting on the answer
+    const out = svc.logout("tracker");
+    gate.release();
+    await turn;
+    expect(await out).toBe(true);
+    expect(McpAuthStore.inStateDir(dir).get("tracker", fake.url)).toBeUndefined();
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+    expect(await svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 })).toBeUndefined();
+  });
+
+  it("two refreshes racing (a turn's and a login's) keep the newest rotated refresh token", async () => {
+    const gate = tokenGate(); // gates the turn's refresh only; the login's goes straight out
+    const svc = service({ fetch: gate.fetch });
+    await signIn(svc);
+    setExpiry(Date.now() - 1000);
+    const turn = svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 });
+    await gate.first;
+    const login = svc.startLogin("tracker", { baseUrl: "x" });
+    gate.release();
+    await turn;
+    await expect(login).resolves.toEqual({ signedIn: true });
+    expect(fake.tokenGrants).toEqual(["authorization_code", "refresh_token", "refresh_token"]);
+    const stored = McpAuthStore.inStateDir(dir).get("tracker", fake.url)!;
+    expect(stored.tokens?.access_token).toBe(fake.accessTokens.at(-1));
+    // The stored refresh token is the live one: the rotating fake refuses any other.
+    setExpiry(Date.now() - 1000);
+    expect(await svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 })).toBe(fake.accessTokens.at(-1));
+    expect(fake.tokenGrants).toHaveLength(4);
+  });
+
+  it("a sign-in completing during a refresh keeps the sign-in (the refresh of the old grant cannot overwrite it)", async () => {
+    const gate = tokenGate();
+    const svc = service({ fetch: gate.fetch });
+    await signIn(svc);
+    // A second sign-in's browser step (with no refresh token stored, login goes to the browser) …
+    let oldRefresh = "";
+    editEntry((e) => {
+      oldRefresh = e.tokens.refresh_token as string;
+      delete e.tokens.refresh_token;
+    });
+    const start = await svc.startLogin("tracker", { baseUrl: "x" });
+    if (start.signedIn) throw new Error("expected a browser step");
+    const back = await authorize(start.authorizationUrl);
+    // … while the old grant, expired, is what a turn refreshes.
+    editEntry((e) => {
+      e.tokens.refresh_token = oldRefresh;
+      e.tokensExpireAt = Date.now() - 1000;
+    });
+    const turn = svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 });
+    await gate.first; // the refresh is in flight
+    // Let the refresh answer once the sign-in has either finished or is queued on the server's lock.
+    const internals = svc as unknown as { withLock: (k: string, fn: () => Promise<unknown>) => Promise<unknown> };
+    const withLock = internals.withLock.bind(svc);
+    const lockWanted = new Promise<void>((resolve) => {
+      internals.withLock = (k, fn) => {
+        resolve();
+        return withLock(k, fn);
+      };
+    });
+    const done = svc.completeFromCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! });
+    await Promise.race([done.then(() => {}, () => {}), lockWanted]);
+    gate.release();
+    await turn;
+    await expect(done).resolves.toEqual({ server: "tracker" });
+    const signedInWith = lastSignInToken();
+    expect(fake.tokenGrants.filter((g) => g === "authorization_code")).toHaveLength(2);
+    expect(McpAuthStore.inStateDir(dir).get("tracker", fake.url)?.tokens?.access_token).toBe(signedInWith);
+    expect(await svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 })).toBe(signedInWith);
   });
 
   it("throws on a failed refresh with no secret in the message, and the server reads as signed out", async () => {
