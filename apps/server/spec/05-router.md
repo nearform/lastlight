@@ -57,7 +57,7 @@ A **guard** (`defineGuard`, `src/workflows/triggers/`) narrows a matcher with
 policy the event alone cannot express — `issueIsQuestion` / `issueIsWork`,
 `autonomyStage`, `reviewRequestLabel`, `requestedFromBot`, `dependencyPr` /
 `notDependencyPr`, the retry pair, `reporterRetriage`, `securityScanSummary`,
-the Slack repo-target guards, `oneExplorationPerTicket` (Jira) — and returns run (with extra context), skip with
+the Slack repo-target guards, `oneExplorationPerTicket` and `oneBuildPerTicket` (Jira: one active run of the workflow per ticket) — and returns run (with extra context), skip with
 a reason, or a reply. Guards share one memoised `EventFacts` per event, so a
 classifier call is made at most once whatever number of guards ask. A guard
 that **throws** skips its own candidate only (logged at warn with the
