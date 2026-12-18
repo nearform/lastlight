@@ -184,9 +184,10 @@ describe("buildEnvContent", () => {
     expect(content).toContain("ADMIN_PASSWORD=s3cr3t");
   });
 
-  it("omits ADMIN_PASSWORD when not provided", () => {
+  it("omits ADMIN_PASSWORD when not provided, leaving a commented slot to fill in", () => {
     const content = buildEnvContent(baseConfig);
     expect(content).not.toMatch(/^ADMIN_PASSWORD=/m);
+    expect(content).toMatch(/^# ADMIN_PASSWORD=$/m);
   });
 
   it("includes Slack tokens when provided", () => {
