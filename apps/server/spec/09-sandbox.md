@@ -85,7 +85,8 @@ is cancelled or the step times out.
 
 | Backend | What an abort does |
 |---|---|
-| `docker`, `smol` | Kills the `exec` client. As with a timeout, a process it started inside the container runs until the container is disposed (the end of the bracket, or the session's close). |
+| `docker` | Sends `SIGTERM` to `agentic-pi run` inside the container (a best-effort `docker exec`, bounded at 5 s), so it can stop its stdio MCP servers, then kills the `exec` client — the same on a timeout. Killing the client alone signals nothing in the container. |
+| `smol` | Kills the `exec` client. As with a timeout, a process it started inside the VM runs until the machine is disposed (the end of the bracket, or the session's close). |
 | `kubernetes` | Deletes the turn's pod (the pod is the turn). An aborted command skips the exit-status poll. |
 | `gondolin`, `none` | Aborts the agentic-pi session (`run({ signal })`). The running tool call is killed and no further model turn starts. A host command's process group is killed. |
 
@@ -320,8 +321,10 @@ Pod (`RunSecrets.create`, `run-secrets.ts`) and consumed via `envFrom:
 [{ secretRef }]` on both the agent container and every init container — never
 inline pod-spec env, which is `kubectl get pod -o yaml`-visible (issue #223).
 A `runAgent` call also creates a second **prompt Secret** holding the prompt
-text, mounted read-only as a file at `/lastlight/prompt` and piped into
-`agentic-pi run`'s stdin — never a CLI arg (`ps`-visible) or inline env.
+text (led by the pi secrets frame when the turn has a pi config — see "pi
+configuration"), mounted read-only as a file at `/lastlight/prompt` in the
+agent container only and piped into `agentic-pi run`'s stdin — never a CLI arg
+(`ps`-visible) or inline env.
 
 - **Cascade GC.** Once the Pod exists, `RunSecrets.patchOwnerRefs` patches
   each Secret's `ownerReferences` to the Pod's uid, so deleting the Pod
@@ -737,22 +740,32 @@ agent turn through `piTurnFor` / `piDelivery` in the orchestrator
    beside the checkout would resolve bare imports from a `node_modules` the PR
    can plant, and import siblings the agent can rewrite. A file removed from the
    overlay since boot is dropped, not a failed copy. Staging (this bundle and
-   the skill bundle) `lstat`s each component under the workspace root and
-   re-checks the created directory by realpath: a `.lastlight-pi` /
-   `.lastlight-skills` (or step directory) that is a symlink or not a directory
-   fails the turn (`UnsafeBundlePathError`) instead of letting the harness's
-   `rmSync` / copy land outside the workspace.
+   the skill bundle) `lstat`s both harness-owned components under the
+   workspace root: a `.lastlight-pi` / `.lastlight-skills` (or step directory)
+   that is a symlink or a file is unlinked — never followed — and recreated as a
+   directory, which is then re-checked by realpath, so the harness's `rmSync` /
+   copy never lands outside the workspace and a checkout committing one still
+   runs. Only a failed re-check fails the turn (`UnsafeBundlePathError`). A step
+   staging nothing touches neither.
 
 | Backend | PiRunConfig (no secrets) | Secret values | Extensions |
 |---|---|---|---|
 | `none` / `gondolin` | `run({ piConfig })` | `run({ piEnv })` — never `process.env` | `piConfig.extensionPaths` (the overlay's files) |
-| `docker` / `smol` | `AGENTIC_PI_PI_CONFIG` in `sandboxEnv` (an `exec -e` argv value) | `credentialEnv` (docker bare `-e NAME`, smol `--secret-env`), the model credential winning a name clash | `--extension <path>`, asserted under the workspace like `--skill` |
-| `kubernetes` | `AGENTIC_PI_PI_CONFIG`, in the pod's creds Secret | `credentialEnv`, in the same per-pod Secret | refused at boot (and by the adapter) |
+| `docker` / `smol` | `AGENTIC_PI_PI_CONFIG` in `sandboxEnv` (an `exec -e` argv value) | `piSecrets`: the first line of `agentic-pi run`'s stdin (`--stdin-secrets`) | `--extension <path>`, asserted under the workspace like `--skill` |
+| `kubernetes` | `AGENTIC_PI_PI_CONFIG`, in the pod's creds Secret | `piSecrets`: the first line of the prompt Secret's file, piped to stdin (`--stdin-secrets`) | refused at boot (and by the adapter) |
 
 The config JSON holds only `${VAR}` references, which is why it may ride the
-argv; the values reach only the one agent process, as model credentials do
-(see "Invariant: a model credential reaches only the turn that uses it").
-Commands never get them. A stdio MCP server is refused on the in-process
+argv. **The values never travel as env on the container backends**: a
+process's env is readable at `/proc/<pid>/environ` by the model's same-UID
+shell. With a pi config, the driver passes `--stdin-secrets` and writes one
+line of JSON, `{"env":{"NAME":"value",…}}\n` (`src/sandbox/stdin-secrets.ts`;
+an empty `env` when there are none), before the prompt; agentic-pi keeps the
+values in memory for `${VAR}` resolution. A turn without a pi config gets
+neither flag nor frame. The model credential stays in `credentialEnv`, and a
+name it carries is left out of the frame (it wins a clash). On kubernetes the
+frame rides the prompt Secret, which only the agent container mounts, never
+the creds Secret every container's env gets; the mounted file stays readable
+by the agent's UID for the pod's life. Commands never get the values. A stdio MCP server is refused on the in-process
 backends at boot: it would be a process on the harness host. On the container
 backends an MCP server's host is on the strict allowlist (see "Egress
 firewall"); an http server on a private address is refused at load, and so is

@@ -11,7 +11,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		The <code>pi:</code> block in your overlay's <code>config.yaml</code> decides
 		what else that agent gets: MCP servers, <strong>codemode</strong> (the model
 		writes a short JavaScript program that calls the other tools), tool search,
-		any pi setting, and your own extensions. Everything is off until you set it.
+		pi settings that tune the agent, and your own extensions. Everything is off until you set it.
 	</p>
 	<p>
 		Only the operator can set this. A repository's <code>.lastlight/</code> can't,
@@ -24,7 +24,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	<CodeBlock lang="yaml" code={`pi:
   codemode: { enabled: true, mode: on }    # mode: on (beside the tools) | only; unset = off
   toolSearch: false                        # load tools on demand
-  settings: {}                             # pi settings, passed through
+  settings: {}                             # pi settings: retry, compaction, timeouts, … (allowlist below)
   mcp:
     servers:
       docs:                                # a local program (stdio)
@@ -55,9 +55,11 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	<p>
 		Never put a secret in <code>config.yaml</code>: it is committed to your
 		overlay repo. Reference it as <code>{'${VAR}'}</code> and set the value in
-		<code>instance/secrets/.env</code>. Each agent turn gets the values it needs
-		through the same per-turn channel as its model key, and Last Light masks them
-		in logs and transcripts. The dashboard's config view masks every server
+		<code>instance/secrets/.env</code>. Each agent turn gets only the values it
+		needs, and Last Light masks them in logs and transcripts. On the container
+		backends (docker, smol, kubernetes) they reach the agent on its standard
+		input, never as environment variables, so the model's shell can't read them
+		from the process environment. The dashboard's config view masks every server
 		<code>env</code> and <code>headers</code> value. pi's <code>!command</code>
 		form is refused.
 	</p>
@@ -75,10 +77,15 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 			<code>oauth.clientSecret</code> that isn't exactly one <code>{'${VAR}'}</code>.</li>
 	</ul>
 	<p>
-		<code>settings</code> can't set pi's resource lists (<code>packages</code>,
-		<code>extensions</code>, <code>skills</code>, <code>prompts</code>,
-		<code>themes</code>): use <code>pi.extensions</code> and the overlay's
-		<code>skills/</code>. Remote servers need <code>https:</code>.
+		<code>settings</code> takes only the pi settings that tune how the agent
+		behaves: <code>retry</code>, <code>compaction</code>, <code>branchSummary</code>,
+		<code>thinkingBudgets</code>, <code>codemode</code>, <code>transport</code>,
+		<code>httpIdleTimeoutMs</code>, <code>websocketConnectTimeoutMs</code>,
+		<code>steeringMode</code>, <code>followUpMode</code> and <code>images</code>.
+		Any other key fails the boot: resource lists (use <code>pi.extensions</code>
+		and the overlay's <code>skills/</code>), shell and npm commands, a proxy, a
+		session directory, and the model and tools, which Last Light picks per turn.
+		Remote servers need <code>https:</code>.
 	</p>
 
 	<h2>OAuth servers</h2>

@@ -1522,7 +1522,8 @@ pi agent config (`pi:`, operator-only):
 
 - `pi.trustProject` decides whether a run's checkout may load its own `.pi/`
   (off; never a fork PR). The rest is what the operator gives every turn:
-  `codemode`, `toolSearch`, `settings` (any pi setting), `mcp.servers` (stdio
+  `codemode`, `toolSearch`, `settings` (an allowlist of pi settings that only
+  tune the agent — `PI_ALLOWED_SETTINGS`), `mcp.servers` (stdio
   or Streamable HTTP, static `${VAR}` secrets or harness-owned OAuth),
   `extensions` (files in `instance/pi/extensions/`) and `workflows.<name>`
   overrides (`mcp.servers` / `extensions` are subsets that replace the global
@@ -1538,14 +1539,16 @@ pi agent config (`pi:`, operator-only):
   provider or no token ⇒ the server is left out and recorded on the execution),
   and extensions are copied into `.lastlight-pi/<step>/` on docker/smol (the
   in-process backends load the overlay's own files — never a copy in the
-  checkout; a symlinked bundle root fails the turn). Delivered in-process
-  as `run({ piConfig, piEnv })`, to containers as `AGENTIC_PI_PI_CONFIG` (no
-  secrets) + `credentialEnv` (the model credential wins a name clash) +
-  `--extension`. On docker/smol/kubernetes MCP hosts join the egress allowlist
+  checkout; a symlink or file at a bundle path is unlinked and replaced, never
+  followed). Delivered in-process as `run({ piConfig, piEnv })`, to containers
+  as `AGENTIC_PI_PI_CONFIG` (no secrets) + `--extension` + the secret values as
+  the first stdin line (`--stdin-secrets`, `{"env":{…}}`; never env, which
+  `/proc/<pid>/environ` exposes to the model's shell; the model credential stays
+  in `credentialEnv` and wins a name clash). On docker/smol/kubernetes MCP hosts join the egress allowlist
   at boot (`setPiMcpHosts`; https on 443, no loopback); on gondolin/none the MCP
   client is host-side and nothing joins. `/config` masks server env / headers /
   `oauth.clientSecret`; the load refuses a literal credential, a bare `$NAME`,
-  a `${VAR}` naming a model / web-search key and pi's resource settings. Contract: `spec/02-configuration.md` → "The pi agent",
+  a `${VAR}` naming a model / web-search key and any pi setting off the allowlist. Contract: `spec/02-configuration.md` → "The pi agent",
   `spec/09-sandbox.md` → "pi configuration".
 - **MCP OAuth** (`src/engine/mcp-oauth.ts` + `mcp-auth-store.ts`, routes in
   `src/admin/mcp-routes.ts`): the harness signs an `oauth` server in once

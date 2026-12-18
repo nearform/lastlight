@@ -114,8 +114,10 @@ pi:
   `Authorization` header, a missing extension file, an unknown workflow or
   server name, two server names differing only by `-`/`_` or case, a non-https
   server URL (http only on loopback), a URL on a non-loopback IP or metadata
-  name, `settings` keys `packages` / `extensions` / `skills` / `prompts` /
-  `themes`, stdio servers on `gondolin`/`none`, loopback URLs or a non-443 port
+  name, any `settings` key outside the allowlist (`retry`, `compaction`,
+  `branchSummary`, `thinkingBudgets`, `codemode`, `transport`,
+  `httpIdleTimeoutMs`, `websocketConnectTimeoutMs`, `steeringMode`,
+  `followUpMode`, `images`), stdio servers on `gondolin`/`none`, loopback URLs or a non-443 port
   on `docker`/`smol`/`kubernetes`, extensions on `kubernetes`.
 - On docker/smol/kubernetes an http server's host joins the egress allowlist;
   on docker apply with `lastlight server update`. On gondolin/none the MCP
