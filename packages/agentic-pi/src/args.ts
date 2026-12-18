@@ -7,7 +7,9 @@
  */
 
 import { COMMAND_POLICY_ENV, type CommandPolicy, parseCommandPolicy } from "./command-policy.js";
+import { resolve as resolvePath } from "node:path";
 import type { GitHubAuthEnv } from "./extensions/github/auth.js";
+import { PI_CONFIG_ENV, type PiRunConfig, parsePiRunConfig } from "./pi-config.js";
 import {
   parseProviderOverrides,
   PROVIDER_OVERRIDES_ENV,
@@ -222,6 +224,21 @@ export interface RunConfig {
    * every provider keeps its built-in endpoint.
    */
   providers?: ProviderEndpointOverrides;
+  /**
+   * pi settings, codemode, tool_search, MCP servers and extension files, as the
+   * harness configured them (see pi-config.ts). Set via `--pi-config <json>` or
+   * the `AGENTIC_PI_PI_CONFIG` env var; `--extension <path>` appends to
+   * `extensionPaths`. MCP servers come ONLY from here — never from an
+   * `mcp.json` in the agent dir or the checkout.
+   */
+  piConfig?: PiRunConfig;
+  /**
+   * The map `${VAR}` in MCP `env` / `headers` resolves from, **replacing**
+   * `process.env`. Library-only, like `githubAuthEnv`: a host running several
+   * agents in one process must not hand per-turn secrets over the global env.
+   * Unset = `process.env` (the CLI's per-process env).
+   */
+  piEnv?: Record<string, string>;
 }
 
 export function printHelp(): void {
@@ -332,6 +349,14 @@ Flags:
                               "apiKeyEnv":"ACME_API_KEY"}}. api/apiKeyEnv are only
                               needed for a provider pi has no built-in entry for.
                               Env fallback: AGENTIC_PI_PROVIDERS.
+  --pi-config <json>         pi settings, codemode, tool_search, MCP servers and
+                              extension paths, as {"codemode":{"enabled":true},
+                              "mcpServers":{"docs":{"url":"https://…/mcp",
+                              "headers":{"Authorization":"Bearer \${DOCS_TOKEN}"}}}}.
+                              \${VAR} resolves from the environment; "!command"
+                              values are refused. Env fallback: AGENTIC_PI_PI_CONFIG.
+  --extension <path>         Load a pi extension file or directory. Repeatable;
+                              appended to the pi config's extensionPaths.
   --dangerously-skip-permissions   Accepted for compat; Pi has no permission prompts anyway
 
 Reads the prompt from stdin. Emits Pi-native JSONL events on stdout, terminating
@@ -351,6 +376,7 @@ export function parseArgs(argv: string[]): RunConfig {
     fileSearch: true,
   };
 
+  const extensionFlags: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = (): string => {
@@ -556,6 +582,15 @@ export function parseArgs(argv: string[]): RunConfig {
       case "--providers":
         config.providers = parseProviderOverrides(next(), "--providers");
         break;
+      case "--pi-config":
+        config.piConfig = parsePiRunConfig(next(), "--pi-config");
+        break;
+      case "--extension": {
+        const v = next().trim();
+        if (!v) throw new Error("--extension requires a non-empty path");
+        extensionFlags.push(resolvePath(v));
+        break;
+      }
       case "--command-policy":
         config.commandPolicy = parseCommandPolicy(next(), "--command-policy");
         break;
@@ -580,6 +615,18 @@ export function parseArgs(argv: string[]): RunConfig {
   const policyEnv = process.env[COMMAND_POLICY_ENV];
   if (!config.commandPolicy && policyEnv) {
     config.commandPolicy = parseCommandPolicy(policyEnv, COMMAND_POLICY_ENV);
+  }
+
+  // The flag wins over the env, wholesale (no merge), like --providers.
+  const piConfigEnv = process.env[PI_CONFIG_ENV];
+  if (!config.piConfig && piConfigEnv) {
+    config.piConfig = parsePiRunConfig(piConfigEnv, PI_CONFIG_ENV);
+  }
+  if (extensionFlags.length > 0) {
+    config.piConfig = {
+      ...(config.piConfig ?? {}),
+      extensionPaths: [...(config.piConfig?.extensionPaths ?? []), ...extensionFlags],
+    };
   }
 
   if (!config.model) {

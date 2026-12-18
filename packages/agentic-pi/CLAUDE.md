@@ -99,7 +99,19 @@ src/
                           bash tool (host built-in and gondolin alike) and emits
                           a `command_policy` event per logged/blocked match.
                           Registers nothing without a policy.
-  runner.ts               Drives Pi: createAgentSession → subscribe → prompt → agent_end.
+  pi-config.ts            --pi-config / piConfig / AGENTIC_PI_PI_CONFIG: the
+                          PiRunConfig shape (settings, codemode, toolSearch,
+                          mcpServers, extensionPaths), its validator (hard
+                          errors; `!command`, oauth/auth, sse refused) and the
+                          `${VAR}` resolver (pi's grammar, a given map).
+                          Dependency-free so core can import the env name.
+  runner.ts               Drives Pi: createAgentSession → bindExtensions (only
+                          with a pi config: emits session_start, which connects
+                          MCP) → subscribe → prompt → agent_end → session_shutdown
+                          (closes MCP servers) → dispose. Run overrides
+                          (retry, pi settings, +codemode) are applied before AND
+                          after resourceLoader.reload(), which re-reads settings
+                          from disk and drops earlier overrides.
                           Sink-agnostic — takes an EmitterSink + onWarn callback as deps.
   testing/                TEST-ONLY, the `agentic-pi/testing` subpath export.
     scripted-provider.ts  Scripted pi-ai provider (`scripted/<key>`): replays
@@ -127,6 +139,13 @@ src/
                           buildSkillsStatusEvent() synthesizes a gated `skills_status`
                           JSONL event (Pi emits none) — suppressed on a default run
                           with zero skills so fixtures stay byte-identical.
+  extensions/mcp/
+    index.ts              prepareMcp(): resolves each server's ${VAR}s from the
+                          turn's map, refuses stdio under gondolin, builds pi's
+                          MCP extension (no file config, our own transports) +
+                          a registrar, and derives per-server status (pi exposes
+                          none) from the transport's tools/list answer, pending
+                          namespace rejections and pi's notify() report.
   sandbox/
     index.ts              buildSandbox(backend) dispatcher. Returns ok|err.
     preflight.ts          QEMU + accelerator detection. Returns structured result.
@@ -141,6 +160,8 @@ src/
     semconv.ts            Centralized gen_ai.* / agentic_pi.* attribute + metric names.
 
 test/fixtures/            Golden JSONL streams from real runs. Treat as contract evidence.
+test/mcp/                 fake-stdio-server.mjs — a hand-rolled MCP server (stdio
+                          JSON-RPC) for test/mcp.test.ts; the HTTP one is in-test.
 docker/                   Reserved for future container image work. Currently empty.
 
 README.md                 User docs.
@@ -150,10 +171,16 @@ SPIKE-gondolin.md         Spike write-up: why sandbox is native-only.
 
 ## Hard rules — non-negotiable
 
-1. **No `mcp-github-app` re-introduction.** Pi has no MCP support and we
-   deliberately don't add it. GitHub tools are native Pi tools registered
-   via `defineTool()`. If you find yourself reaching for `@modelcontextprotocol/sdk`,
-   stop and check with the user first.
+1. **MCP only from harness-supplied config (`PiRunConfig`), never from
+   project or agent-dir files.** Servers reach pi solely through
+   `pi.registerMcpServer()` from `extensions/mcp/`; the MCP extension's
+   `loadConfig` returns no servers, so no `mcp.json` is ever read, and pi's
+   own OAuth store is never used (the harness sends a bearer header). The same
+   holds for extensions: only `extensionPaths`, never discovered ones beyond
+   what `trustProject` / a non-fresh agent dir already allow. GitHub tools stay
+   native Pi tools registered via `defineTool()` — no `mcp-github-app`
+   re-introduction, and no `@modelcontextprotocol/sdk` (pi ships its own MCP
+   client, `@earendil-works/pi-mcp`, pinned to the pi version).
 
 2. **Don't touch the JSONL event shape without a fixture update.**
    `test/fixtures/*.jsonl` are contract evidence. If you change emit

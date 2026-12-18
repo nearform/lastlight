@@ -16,6 +16,8 @@ import type { RunConfig } from "./args.js";
 import { type ProviderEndpointOverrides, validateProviderOverrides } from "./providers.js";
 import { type CommandPolicy, validateCommandPolicy } from "./command-policy.js";
 import type { GitHubAuthEnv } from "./extensions/github/auth.js";
+import type { McpServerStatus } from "./extensions/mcp/index.js";
+import { type PiRunConfig, validatePiRunConfig } from "./pi-config.js";
 
 /**
  * Pi thinking level. Matches Pi's `thinkingLevel` enum. Kept as a local
@@ -247,6 +249,25 @@ export interface RunOptions {
    */
   providers?: ProviderEndpointOverrides;
 
+  // ── pi configuration ────────────────────────────────────────────
+  /**
+   * pi settings, codemode, tool_search, MCP servers and extension files (see
+   * {@link PiRunConfig}). Validated here, so a malformed config throws. MCP
+   * servers reach a run ONLY through this — no `mcp.json` is ever read. An
+   * `extension_status` record for `codemode` / `mcp` is emitted when they are
+   * configured, mirrored in `result.codemode` / `result.mcp`.
+   * CLI equivalent: `--pi-config <json>` / `AGENTIC_PI_PI_CONFIG`, `--extension`.
+   */
+  piConfig?: PiRunConfig;
+  /**
+   * The map `${VAR}` in `piConfig.mcpServers[*].env` / `.headers` resolves
+   * from, **replacing** `process.env` — pass it (even `{}`) whenever more than
+   * one `run()` can be in flight in one process, for the same reason as
+   * `githubAuthEnv` (lastlight #215). Unset = `process.env`. A variable that is
+   * unset fails that server, not the run.
+   */
+  piEnv?: Record<string, string>;
+
   // ── Observability hooks ─────────────────────────────────────────
   /**
    * Called for every emitted JSONL record in order. Same shape that the
@@ -380,6 +401,29 @@ export interface RunResult {
     message?: string;
     includeContent?: boolean;
   };
+  /**
+   * Mirror of the codemode `extension_status` line. Present only when the pi
+   * config names codemode / toolSearch, or MCP servers loaded them.
+   */
+  codemode?: {
+    status: "configured" | "skipped";
+    reason?: "disabled";
+    /** "default": active from the first prompt; "mcp": activated when a codemode-exposure server connects. */
+    activation?: "default" | "mcp";
+    mode?: "on" | "only";
+    inlineBudget?: number;
+    models?: boolean;
+    toolSearch: "configured" | "skipped";
+  };
+  /**
+   * Mirror of the mcp `extension_status` line: each enabled server's state when
+   * the prompt was sent. Present only when the pi config has MCP servers.
+   */
+  mcp?: {
+    status: "configured" | "skipped";
+    reason?: "no-usable-servers";
+    servers: McpServerStatus[];
+  };
 
   /** Every JSONL record the run emitted, in order. */
   records: EmitterRecord[];
@@ -446,6 +490,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
     providers: options.providers
       ? validateProviderOverrides(options.providers, "providers")
       : undefined,
+    piConfig: options.piConfig ? validatePiRunConfig(options.piConfig, "piConfig") : undefined,
+    piEnv: options.piEnv,
   };
 
   const collector = new CollectorSink(options.onEvent);
@@ -535,6 +581,23 @@ export function buildResult(
             message: r.message as string | undefined,
             includeContent: r.includeContent as boolean | undefined,
           };
+        } else if (r.extension === "codemode") {
+          const c = r as unknown as NonNullable<RunResult["codemode"]>;
+          result.codemode = {
+            status: c.status,
+            reason: c.reason,
+            activation: c.activation,
+            mode: c.mode,
+            inlineBudget: c.inlineBudget,
+            models: c.models,
+            toolSearch: c.toolSearch,
+          };
+        } else if (r.extension === "mcp") {
+          result.mcp = {
+            status: r.status as "configured" | "skipped",
+            reason: r.reason as "no-usable-servers" | undefined,
+            servers: (r.servers as McpServerStatus[]) ?? [],
+          };
         }
         break;
 
@@ -568,6 +631,9 @@ export function buildResult(
       }
 
       case "tool_execution_end":
+        // A call made from a codemode script (parentToolCallId) is the
+        // script's business — it may catch the failure. Its own result counts.
+        if (r.parentToolCallId) break;
         result.lastToolErrored = r.isError === true;
         if (r.isError === true) result.toolErrors = true;
         break;
