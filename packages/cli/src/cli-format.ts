@@ -152,3 +152,39 @@ export function renderServerHealth(h: ServerHealth): string {
   if (h.kind === "unreachable") return chalk.red("unreachable");
   return chalk.yellow(`degraded: state storage not writable${h.since ? ` (since ${age(h.since)})` : ""}, no new work starts`);
 }
+
+/**
+ * What `/admin/api/auth-required` said, for `lastlight status`. Newer servers
+ * report `mode`: `on` (a login method is set), `refuse` (none is set, so the
+ * API answers every request with an error) or `disabled`
+ * (`LASTLIGHT_AUTH_DISABLED=true`, the API is open). An older server sends only
+ * `required`, which then decides between `on` and `disabled`.
+ */
+export type AuthStatus =
+  | { mode: "on"; methods: string[] }
+  | { mode: "refuse"; error?: string }
+  | { mode: "disabled" };
+
+export function authStatus(body: unknown): AuthStatus | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as { required?: unknown; mode?: unknown; error?: unknown; password?: unknown; slackOAuth?: unknown; githubOAuth?: unknown };
+  const mode = b.mode === "on" || b.mode === "refuse" || b.mode === "disabled"
+    ? b.mode
+    : b.required === true ? "on" : "disabled";
+  if (mode === "refuse") return typeof b.error === "string" ? { mode, error: b.error } : { mode };
+  if (mode === "disabled") return { mode };
+  const oauth = [b.slackOAuth === true ? "slack" : null, b.githubOAuth === true ? "github" : null].filter((m): m is string => m !== null);
+  // Older servers send no `password` flag; with no OAuth either, a password is
+  // the only login that could make auth required.
+  const password = b.password === true || (b.password === undefined && oauth.length === 0);
+  return { mode, methods: [...(password ? ["password"] : []), ...oauth] };
+}
+
+export function renderAuthStatus(a: AuthStatus): string {
+  if (a.mode === "on") return `${chalk.green("on")} ${chalk.dim(`(${a.methods.join(", ") || "login required"})`)}`;
+  if (a.mode === "refuse") {
+    return chalk.red("refusing all requests — no login method set") +
+      chalk.dim(" (set ADMIN_PASSWORD or Slack/GitHub OAuth on the server)");
+  }
+  return chalk.yellow("disabled — API open to anyone who can reach it (LASTLIGHT_AUTH_DISABLED=true)");
+}

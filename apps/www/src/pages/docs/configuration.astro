@@ -167,7 +167,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 				<td><code>WEBHOOK_SECRET</code></td>
 				<td>Yes</td>
 				<td>—</td>
-				<td>Matches the webhook secret configured in your GitHub App. Used to verify webhook signatures.</td>
+				<td>Matches the webhook secret configured in your GitHub App. Used to verify webhook signatures. Required whenever a GitHub App is configured: the server refuses to start (exit 78) if it is empty or a placeholder value. Generate one with <code>openssl rand -hex 32</code> and paste the same value into the App's settings.</td>
 			</tr>
 			<tr>
 				<td><code>BOT_LOGIN</code></td>
@@ -738,7 +738,8 @@ dependencies:
   autoMergeMaxImpact: medium   # none | low | medium | high — ceiling for a MAJOR bump
   requireSettledChecks: true   # no merge decision until the head SHA's checks settle
   minSettledChecks: 1          # …and there must be at least this many
-  auditComment: true           # post the evidence comment when auto-merging a major`} />
+  auditComment: true           # post the evidence comment when auto-merging a major
+  botLogins: ["dependabot[bot]", "renovate[bot]"]  # PR authors treated as dependency bots`} />
 
 	<div class="docs-callout">
 		<div class="docs-callout-body">
@@ -1051,6 +1052,18 @@ dependencies:
 	</p>
 
 	<p>
+		<code>botLogins</code> decides which pull requests are dependency PRs at all:
+		the PR's GitHub-assigned author must be in the list (matched
+		case-insensitively). The title, branch name and commit author are not
+		consulted. The dependency sweeps only pick up PRs by these authors, and the
+		merge workflow skips, before any agent runs, a PR by anyone else and any PR
+		from a fork — even when a maintainer asks for it explicitly. Setting the key
+		<strong>replaces</strong> the list, so keep the two defaults when you add,
+		say, a self-hosted Renovate account; <code>[]</code> turns dependency
+		auto-merge off everywhere. It is operator-only.
+	</p>
+
+	<p>
 		Know which half of that block is enforced where.
 		<code>requireSettledChecks</code> and <code>minSettledChecks</code> are
 		<strong>enforced in code</strong>: the merge verdict is computed from the
@@ -1071,7 +1084,7 @@ dependencies:
 		<code>.lastlight/</code> can only ever make itself <em>more</em>
 		conservative than you are. See
 		<a href="/docs/repo-config#policy">Per-repo config</a> for the per-key
-		clamps and the three keys a repo can't touch at all.
+		clamps and the keys a repo can't touch at all.
 	</p>
 
 	<h2 id="sandbox-egress">Sandbox egress allowlist — <code>sandbox.egress.allowHosts</code></h2>
@@ -1224,18 +1237,33 @@ dependencies:
 		<tbody>
 			<tr>
 				<td><code>ADMIN_PASSWORD</code></td>
-				<td>No</td>
+				<td>One login method</td>
 				<td>—</td>
-				<td>If set, the dashboard requires password login.</td>
+				<td>Enables password login. You need at least one login method — this, or Slack or GitHub OAuth.</td>
 			</tr>
 			<tr>
 				<td><code>ADMIN_SECRET</code></td>
 				<td>No</td>
-				<td>random</td>
-				<td>HMAC secret used to sign session tokens. Set this to a stable value in production so sessions survive restarts.</td>
+				<td>generated</td>
+				<td>HMAC key that signs session tokens. When unset, one is generated on first boot, saved to <code>$STATE_DIR/admin-secret</code> (mode 0600) and reused, so sessions survive restarts. If you set it, use at least 16 random characters (<code>openssl rand -hex 32</code>); a shorter or placeholder value stops the server from starting. Changing it, or deleting the generated file, signs everyone out.</td>
+			</tr>
+			<tr>
+				<td><code>LASTLIGHT_AUTH_DISABLED</code></td>
+				<td>No</td>
+				<td>—</td>
+				<td>Local development only. <code>true</code> runs the dashboard API and <code>/api/*</code> open when no login method is configured; the server logs a warning. Ignored once a login method is set.</td>
 			</tr>
 		</tbody>
 	</table>
+
+	<p>
+		With <strong>no</strong> login method configured, the dashboard's API and the
+		<code>/api/*</code> trigger routes refuse every request, and the login screen says
+		which settings to add. Local dev (<code>npm run dev</code>, which runs
+		<code>scripts/dev-local.sh</code>) sets <code>LASTLIGHT_AUTH_DISABLED=true</code> for you
+		when nothing is configured; <code>npm start</code> and the Docker image do not. <code>lastlight status</code> prints the server's auth
+		mode: <code>on</code>, <code>refuse</code> or <code>disabled</code>.
+	</p>
 
 	<h2>Slack (optional)</h2>
 
@@ -1280,7 +1308,7 @@ dependencies:
 				<td><code>SLACK_ALLOWED_USERS</code></td>
 				<td>No</td>
 				<td>—</td>
-				<td>Comma-separated Slack user IDs allowed to interact with the bot.</td>
+				<td>Comma-separated Slack user IDs allowed to interact with the bot — both messages and approval button clicks. Empty allows everyone.</td>
 			</tr>
 			<tr>
 				<td><code>SLACK_DELIVERY_CHANNEL</code></td>

@@ -148,7 +148,9 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
 - **No other part of the data volume.** The workspace is the volume's
   `sandboxes/<taskId>/` subpath, and that is all of it the sandbox sees: the
   agent runs as the harness's own UID (10001), so file modes could not keep
-  the state DB, `auth.json`, `proxy/` or other runs' transcripts out.
+  the state DB, `auth.json`, `proxy/` or other runs' transcripts out. No mount
+  is derived from anything inside the workspace — a `.git` file's `gitdir:`
+  pointer included — so the workspace and the caches below are the only mounts.
 - `/cache` — the shared package-manager download cache.
 - `/repo-cache` — the target repo's OWN toolchain download cache, a named
   volume per repo (`repoCacheVolume`: `lastlight_repo-cache-<slug>-<hash>`,
@@ -1626,6 +1628,36 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    every path. Pre-clone errors are scrubbed (token **and** its base64)
    before logging (`sandbox/index.ts`).
 
+   **Host-side git.** Every git command the harness runs on a workspace goes
+   through `hostGit` / `hostGitAsync` (`src/sandbox/host-git.ts`): a fixed `-c`
+   prefix (hooks and fsmonitor off, `ext::` off, `file://` only when
+   user-initiated, no credential helpers, no submodule recursion, no signing,
+   explicit bare repositories only) and a minimal environment (`PATH`, `HOME`,
+   proxy and CA variables, plus caller extras) with system config off and global
+   config set to `/dev/null` — or to the file `LASTLIGHT_HOST_GIT_CONFIG_GLOBAL`
+   names, an operator/test setting. Clones run from the sandboxes root, not the
+   workspace. `tests/sandbox/host-git-guard.test.ts` fails on any direct git
+   exec outside that module and `engine/github/git-auth.ts`.
+
+   Before host git touches a checkout an agent has already had — the
+   different-run refresh, the same-run base refresh, a checkpoint, and
+   `post-review` reading the checkout — `sanitizeAgentGitDir` rebuilds
+   `.git/config` from a harness template, empties `.git/hooks/` and removes
+   `.git/info/attributes`. The template keeps only: the core format keys
+   (`repositoryformatversion`, `filemode`, `bare = false`, `logallrefupdates`,
+   and `ignorecase` / `precomposeunicode` / `symlinks` when present); the object
+   format and partial-clone extensions with origin's `promisor` /
+   `partialclonefilter`; `remote.origin.url` (pinned to
+   `https://github.com/<owner>/<repo>.git` when the repository is known);
+   `remote.origin.fetch` refspecs of the plain
+   `+refs/heads/<b>:refs/remotes/origin/<b>` shape plus the base;
+   `tagopt = --no-tags`; and clone-style `branch.<b>.remote` / `.merge`
+   tracking. Any other repo-local config an agent set does not carry over to the
+   next run. A git directory that cannot be trusted — `.git` as a file or
+   symlink, a symlinked `config` / `objects` / `refs`, a `commondir`, or object
+   alternates — is refused: provisioning discards the checkout and re-clones, a
+   checkpoint fails, and `post-review` does not use the local checkout.
+
    For a PR-diff workflow every path also runs `ensureBaseAvailable` — the fresh
    clone, the different-run refresh **and** the same-run preserve — so
    `origin/<base>` is current as of *this* phase rather than as of the run's
@@ -1745,6 +1777,9 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
 - **No secret reaches the sandbox by file.** It mounts its own workspace
   and the package cache, never the rest of the data volume; the App PEM is
   never forwarded at all.
+- **A checkout's `.git/` is untrusted input to the harness.** Host git runs
+  through `hostGit` only, and a reused checkout's git directory is rebuilt from
+  a template (or the checkout re-cloned) before host git acts on it.
 - **A turn gets its own model's credential; web-search keys are gated.**
   The agent always needs to reason, but only with the model it is
   running; it only sometimes needs the public web.
@@ -1766,6 +1801,7 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
 | Docker container driver (wrapped by the DockerSandbox adapter) | `src/sandbox/docker.ts` |
 | smol micro-VM driver (wrapped by the SmolSandbox adapter, experimental) | `src/sandbox/smol.ts` |
 | Sandbox dispatch + orphan cleanup | `src/sandbox/index.ts` |
+| Host-side git (`hostGit`, `sanitizeAgentGitDir`) | `src/sandbox/host-git.ts` |
 | Workspace reaping (safe remove + live-container guard) | `src/sandbox/reap.ts` |
 | Backstop TTL/LRU sweep (hourly direct cron) | `src/cron/sandbox-sweep.ts` |
 | Sandbox image names + availability probe | `src/sandbox/images.ts` (`SANDBOX_IMAGE`, `SANDBOX_IMAGE_QA`, `qaImageAvailable`) |

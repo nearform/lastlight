@@ -70,6 +70,7 @@ beforeEach(async () => {
     sessionsDir: "/tmp/sessions",
     adminPassword: "", // no password + no OAuth → auth open, no token plumbing
     adminSecret: "test-secret",
+    authDisabled: true,
   } as AdminConfig);
 });
 

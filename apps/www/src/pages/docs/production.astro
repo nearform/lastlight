@@ -108,9 +108,10 @@ printf 'managedRepos:\\n  - your-org/repo-one\\n' > instance/config.yaml`} />
 	<p>Edit <code>instance/secrets/.env</code> and fill in at minimum:</p>
 
 	<ul>
-		<li><code>GITHUB_APP_ID</code>, <code>GITHUB_APP_PRIVATE_KEY_PATH</code> (use <code>./app.pem</code> — the entrypoint symlinks it)</li>
-		<li><code>WEBHOOK_SECRET</code></li>
-		<li><code>DOMAIN</code> — your public hostname, used by Caddy for automatic TLS</li>
+		<li><code>GITHUB_APP_ID</code>, <code>GITHUB_APP_PRIVATE_KEY_PATH</code> (use <code>./app.pem</code> — the entrypoint copies it)</li>
+		<li><code>WEBHOOK_SECRET</code> — required; the server refuses to start with it empty or a placeholder. Generate with <code>openssl rand -hex 32</code> and paste the same value into the App</li>
+		<li><code>DOMAIN</code> — your real public hostname, used by Caddy for automatic TLS. Left empty it falls back to <code>localhost</code> with a self-signed certificate</li>
+		<li>A login method — <code>ADMIN_PASSWORD</code>, or Slack / GitHub OAuth. With none, the dashboard and API refuse every request. <code>ADMIN_SECRET</code> is optional: left unset, a key is generated into the data volume</li>
 		<li><code>OPENAI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, and/or <code>OPENROUTER_API_KEY</code> — must match whichever provider <code>LASTLIGHT_MODEL</code> resolves to (default <code>anthropic/claude-sonnet-5-5</code>). One OpenRouter key covers most providers if you want a single billing surface.</li>
 	</ul>
 

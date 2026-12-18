@@ -8,9 +8,15 @@ Secrets stay env-only and out of git. The container entrypoint copies
 
 ## `instance/secrets/.env`  (mode 0600)
 
-Write exactly these keys. `WEBHOOK_SECRET` and `ADMIN_SECRET` are random 32-byte
-hex (`openssl rand -hex 32`). Include only the ONE provider key that matches the
-model.
+Write exactly these keys. `WEBHOOK_SECRET` is random 32-byte hex
+(`openssl rand -hex 32` — substitute the real output, never the `<…>` text) and
+is **required**: the server refuses to boot with it empty or a placeholder.
+`ADMIN_SECRET` is optional — leave it unset to have one generated into
+`$STATE_DIR/admin-secret`, or set at least 16 random characters. Set a login
+method (`ADMIN_PASSWORD`, or Slack / GitHub OAuth): with none, the dashboard and
+API refuse every request (`LASTLIGHT_AUTH_DISABLED=true` opens them, for local
+development only). `DOMAIN` must be the real public hostname. Include only the
+ONE provider key that matches the model.
 
 ```dotenv
 # ── Last Light — Environment Variables ─────────────────────
@@ -20,15 +26,17 @@ LASTLIGHT_OVERLAY_DIR=/app/instance
 
 # ── GitHub App (required) ────────────────────────────────
 GITHUB_APP_ID=123456
-# PEM lives at instance/secrets/app.pem; the entrypoint symlinks it to /app/app.pem.
+# PEM lives at instance/secrets/app.pem; the entrypoint copies it to /app/app.pem.
 GITHUB_APP_PRIVATE_KEY_PATH=./app.pem
 # Optional — installations are auto-discovered and resolved per repository owner.
 # GITHUB_APP_INSTALLATION_ID=789012
 
-# ── Webhook (required) — must match the GitHub App's webhook secret ──
+# ── Webhook (required) — must match the GitHub App's webhook secret;
+#    empty or a placeholder refuses boot ──
 WEBHOOK_SECRET=<openssl rand -hex 32>
 
-# ── Domain (used by Caddy for TLS) ───────────────────────
+# ── Domain (used by Caddy for TLS) — the real public hostname.
+#    Empty falls back to localhost (self-signed, local use only) ──
 DOMAIN=lastlight.example.com
 
 # ── Model + provider API key ─────────────────────────────
@@ -49,9 +57,12 @@ ANTHROPIC_API_KEY=sk-ant-...
 #    Together, Z.AI, Kimi, MiniMax — see src/providers.ts for the full list.
 
 # ── Admin dashboard ──────────────────────────────────────
-ADMIN_SECRET=<openssl rand -hex 32>
-# Optional — protects /admin with a password (>=8 chars):
-# ADMIN_PASSWORD=...
+# A login method is required: this, or Slack / GitHub OAuth. With none, the
+# dashboard and API refuse every request.
+ADMIN_PASSWORD=...
+# Optional — auto-generated into $STATE_DIR/admin-secret when unset. If set,
+# at least 16 random chars; changing it signs everyone out.
+# ADMIN_SECRET=<openssl rand -hex 32>
 
 # ── Slack (optional) ─────────────────────────────────────
 # SLACK_BOT_TOKEN=xoxb-...

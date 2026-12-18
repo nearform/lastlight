@@ -9,6 +9,14 @@ import { BuildAssetStore } from "../state/build-assets.js";
 
 export { type AdminConfig } from "./routes.js";
 
+/** Security headers added to every `/admin/*` response that lacks them. */
+export const ADMIN_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "frame-ancestors 'none'",
+  "Referrer-Policy": "same-origin",
+};
+
 /**
  * Mount admin routes and dashboard static files onto the given Hono app.
  * This mounts directly so paths like /admin/assets/* resolve correctly.
@@ -23,6 +31,18 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
   // that thread's agent_session_id rather than scanning every file in -app.
   const chatSessions = new ChatSessionReader(db, sessionLog);
   const apiRoutes = createAdminRoutes(db, sessions, chatSessions, config);
+
+  // Baseline response headers for everything under /admin (dashboard HTML,
+  // static assets, API). Registered first so it wraps every handler below; a
+  // header a handler already set (the artifact routes' sandbox CSP) is kept.
+  // There is no script-src CSP yet: the dashboard's index.html carries an
+  // inline theme script, which would need a build-time hash first.
+  app.use("/admin/*", async (c, next) => {
+    await next();
+    for (const [name, value] of Object.entries(ADMIN_SECURITY_HEADERS)) {
+      if (!c.res.headers.has(name)) c.res.headers.set(name, value);
+    }
+  });
 
   // PUBLIC, unauthenticated, MEDIA-ONLY artifact route — registered on the
   // PARENT app BEFORE the `/admin/api` sub-app so it never enters that sub-app's
@@ -47,7 +67,7 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
     try {
       const buf = publicArtifactStore.readBuffer({ owner, repo, issueKey: key }, doc);
       if (buf === undefined) return c.json({ error: `not found: ${doc}` }, 404);
-      return rangeResponse(c.req.header("range"), buf, mime, "public, max-age=300");
+      return rangeResponse(c.req.header("range"), buf, mime, "public, max-age=300", doc);
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }

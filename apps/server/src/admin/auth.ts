@@ -36,6 +36,9 @@ export function createToken(
  * that's the caller's job (strict for auth, lenient for refresh).
  */
 function verifySignature(token: string, secret: string): TokenPayload | null {
+  // An empty key signs nothing anyone couldn't sign; boot never resolves one,
+  // and this keeps a mis-wired caller from accepting such a token.
+  if (!secret) return null;
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [payloadB64, sig] = parts as [string, string];
@@ -119,34 +122,82 @@ export function authIsEnabled(opts: {
 }
 
 /**
- * Gate the admin API. `enabled` should be true when ANY login method is
- * configured — an admin password OR a working OAuth provider. Gating only on
- * the password (the old behaviour) left the dashboard fully open whenever the
- * password was cleared, even with Slack/GitHub OAuth set up.
+ * How the admin API and `/api/*` gate a request, resolved ONCE at boot:
+ *
+ * - `"on"` — a login method is configured; every non-public route needs a token.
+ * - `"disabled"` — no login method, and the operator opted into an open API with
+ *   `LASTLIGHT_AUTH_DISABLED=true` (local development only).
+ * - `"refuse"` — no login method and no opt-in: fail closed. The public routes
+ *   still answer (so the dashboard can explain itself); everything else is 401.
  */
-export function authMiddleware(enabled: boolean, secret: string) {
+export type AuthMode = "on" | "disabled" | "refuse";
+
+/** The error every refused request carries — names the settings that fix it. */
+export const NO_LOGIN_METHOD_ERROR =
+  "no login method configured — set ADMIN_PASSWORD or OAuth, or LASTLIGHT_AUTH_DISABLED=true";
+
+/** Whether the env opts into an open API (`LASTLIGHT_AUTH_DISABLED=true`). */
+export function authDisabledFromEnv(env: NodeJS.ProcessEnv): boolean {
+  const v = env.LASTLIGHT_AUTH_DISABLED?.trim().toLowerCase();
+  return v === "true" || v === "1";
+}
+
+/**
+ * The one resolution of {@link AuthMode}. A configured login method always
+ * wins: the opt-out can open an instance that has no way to log in, never one
+ * that does.
+ */
+export function resolveAuthMode(opts: Parameters<typeof authIsEnabled>[0] & { authDisabled?: boolean }): AuthMode {
+  if (authIsEnabled(opts)) return "on";
+  return opts.authDisabled ? "disabled" : "refuse";
+}
+
+/**
+ * The routes that answer without a token — EXACT full paths, never suffixes: a
+ * suffix match also opens every route whose last segment is caller-controlled
+ * (`…/:doc` named `auth-required`). Each appears mounted (`/admin/api/…`) and
+ * bare (the sub-app on its own, as the route tests build it). The liveness
+ * check is the mounted form only, as before.
+ */
+const PUBLIC_ROUTE_SUFFIXES = [
+  "/token/refresh",
+  "/auth-required",
+  "/oauth/slack/authorize",
+  "/oauth/slack/callback",
+  "/oauth/github/authorize",
+  "/oauth/github/callback",
+] as const;
+export const PUBLIC_ADMIN_PATHS: ReadonlySet<string> = new Set([
+  "/admin/api/health",
+  ...PUBLIC_ROUTE_SUFFIXES,
+  ...PUBLIC_ROUTE_SUFFIXES.map((p) => `/admin/api${p}`),
+]);
+
+/**
+ * `/login` is matched as the password-login route itself (at the API root,
+ * mounted or not), never as a suffix: `/admin/api/mcp/<server>/login` — an
+ * admin-only MCP sign-in — ends in `/login` too.
+ */
+const LOGIN_PATH_RE = /^(\/admin\/api)?\/login$/;
+
+/** Whether `path` (a URL pathname) is a route that answers without a token. */
+export function isPublicAdminPath(path: string): boolean {
+  return LOGIN_PATH_RE.test(path) || PUBLIC_ADMIN_PATHS.has(path);
+}
+
+/**
+ * Gate the admin API (and `/api/*`) by the boot-resolved {@link AuthMode}.
+ * Public routes always pass; their handlers know the mode (`/login` answers 503
+ * under `"refuse"`, and mints an open token only under `"disabled"`).
+ */
+export function authMiddleware(mode: AuthMode, secret: string) {
   return async (c: Context, next: Next) => {
-    if (!enabled) return next();
+    if (mode === "disabled") return next();
 
     const path = new URL(c.req.url).pathname;
-    // Let login + the liveness check + OAuth routes through. The liveness
-    // check is matched exactly: a suffix match also opened every other route
-    // ending in /health (e.g. /admin/api/jira/health) to anyone.
-    // `/login` is matched as the password-login route itself (at the API root,
-    // mounted or not), never as a suffix: `/admin/api/mcp/<server>/login` —
-    // an admin-only MCP sign-in — ends in `/login` too.
-    if (
-      /^(\/admin\/api)?\/login$/.test(path) ||
-      path.endsWith("/token/refresh") ||
-      path === "/admin/api/health" ||
-      path.endsWith("/auth-required") ||
-      path.endsWith("/oauth/slack/authorize") ||
-      path.endsWith("/oauth/slack/callback") ||
-      path.endsWith("/oauth/github/authorize") ||
-      path.endsWith("/oauth/github/callback")
-    ) {
-      return next();
-    }
+    if (isPublicAdminPath(path)) return next();
+
+    if (mode === "refuse") return c.json({ error: NO_LOGIN_METHOD_ERROR }, 401);
 
     const header = c.req.header("Authorization");
     let token = header?.startsWith("Bearer ") ? header.slice(7) : undefined;

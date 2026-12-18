@@ -25,16 +25,103 @@ export type ChatGitHubAuth =
   | { token: string; baseUrl?: string };
 
 /**
- * The account a search is authorized against, read out of the query's own
- * scoping qualifier. An installation token can only see its own account, so a
- * cross-account search is not a thing an App can do — the qualifier the agent
- * already writes (`repo:owner/name`, `org:x`, `user:x`) is exactly the signal
- * needed to pick the installation.
+ * Which repositories the chat tools may read. Both predicates are consulted on
+ * every call, never captured, because the managed list changes at runtime
+ * (dashboard approval, installation webhooks). `src/server.ts` wires them to
+ * `src/managed-repos.ts`, the same list every other entry point enforces.
  */
-export function ownerFromSearchQuery(q: string): string | undefined {
-  const match = /(?:^|\s)(?:repo:([^/\s]+)\/\S+|org:(\S+)|user:(\S+))/.exec(q);
-  return match ? (match[1] ?? match[2] ?? match[3]) : undefined;
+export interface ChatRepoScope {
+  /** `owner/name` is in the effective managed-repo list. */
+  isManagedRepo(fullName: string): boolean;
+  /**
+   * An account-wide read of `account` (a search scoped by `org:`/`user:`)
+   * stays inside the managed list — true only when that list is the App
+   * installation's own grant, not a narrower list the operator chose.
+   */
+  isManagedAccount(account: string): boolean;
 }
+
+/** The scoping qualifiers a GitHub search can carry. `owner:` is the newer alias of `user:`/`org:`. */
+const SCOPE_KEYS = new Set(["repo", "org", "user", "owner"]);
+
+/** What a search query is scoped to, read from its positive scoping qualifiers. */
+export interface SearchScope {
+  /** `repo:` values, `owner/name`. */
+  repos: string[];
+  /** `org:` / `user:` / `owner:` values. */
+  accounts: string[];
+  /** Qualifiers that could not be read safely; any entry refuses the query. */
+  problems: string[];
+}
+
+/** Split a query on whitespace outside double quotes (a quoted phrase is one token). */
+function tokenizeQuery(q: string): string[] {
+  const tokens: string[] = [];
+  let cur = "";
+  let quoted = false;
+  for (const ch of q) {
+    if (ch === '"') quoted = !quoted;
+    if (!quoted && /\s/.test(ch)) {
+      if (cur) tokens.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+/**
+ * Read every scoping qualifier (`repo:`, `org:`, `user:`, `owner:`) out of a
+ * search query. Values may be quoted. A negated qualifier (`-repo:x`, `NOT
+ * repo:x`) only excludes results, so it scopes nothing and is skipped; a
+ * quoted phrase is search text, not a qualifier. A qualifier key in any case
+ * but lowercase is reported as a problem rather than guessed at: if GitHub
+ * read it as plain text, counting it as scope would leave the search unscoped.
+ */
+export function parseSearchScope(q: string): SearchScope {
+  const scope: SearchScope = { repos: [], accounts: [], problems: [] };
+  const tokens = tokenizeQuery(q);
+  for (const [i, raw] of tokens.entries()) {
+    let t = raw;
+    let negated = tokens[i - 1] === "NOT";
+    if (t.startsWith("-")) {
+      negated = true;
+      t = t.slice(1);
+    }
+    t = t.replace(/^\(+/, "").replace(/\)+$/, "");
+    if (t.startsWith('"')) continue; // a quoted phrase
+    const m = /^([A-Za-z]+):(.*)$/s.exec(t);
+    if (!m) continue;
+    const key = m[1]!;
+    if (!SCOPE_KEYS.has(key.toLowerCase())) continue;
+    if (negated) continue;
+    if (key !== key.toLowerCase()) {
+      scope.problems.push(`write the \`${key}:\` qualifier in lowercase`);
+      continue;
+    }
+    const value = m[2]!.replace(/^"(.*)"$/s, "$1").trim();
+    if (key === "repo") {
+      if (!/^[^/\s"]+\/[^/\s"]+$/.test(value)) {
+        scope.problems.push(`\`repo:${value}\` is not of the form \`repo:owner/name\``);
+        continue;
+      }
+      scope.repos.push(value);
+    } else {
+      if (!value || /[\s/"]/.test(value)) {
+        scope.problems.push(`\`${key}:${value}\` is not an account name`);
+        continue;
+      }
+      scope.accounts.push(value);
+    }
+  }
+  return scope;
+}
+
+const NOT_MANAGED_HINT =
+  "Last Light's chat tools only read repositories in this deployment's managed-repo allowlist " +
+  "(managedRepos / the dashboard's approved repos).";
 
 export interface ChatGitHubToolset {
   tools: Tool[];
@@ -62,7 +149,7 @@ function tool<P extends TSchema>(
   };
 }
 
-export function buildChatGitHubTools(auth: ChatGitHubAuth): ChatGitHubToolset {
+export function buildChatGitHubTools(auth: ChatGitHubAuth, scope: ChatRepoScope): ChatGitHubToolset {
   const staticOctokit = "token" in auth ? githubTokenClient(auth.token, auth.baseUrl) : undefined;
   const byInstallation = new Map<string, Octokit>();
 
@@ -87,17 +174,47 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth): ChatGitHubToolset {
     return kit;
   };
 
-  /** Same, for a search query whose account comes from its scoping qualifier. */
-  const octokitForQuery = async (q: string): Promise<Octokit> => {
-    if (staticOctokit) return staticOctokit;
-    const owner = ownerFromSearchQuery(q);
-    if (!owner) {
-      throw new Error(
-        "Scope the search to an account with a `repo:owner/name`, `org:name` or " +
-          "`user:name` qualifier — a GitHub App can only search accounts it is installed on.",
-      );
+  /**
+   * The Octokit for one repository, once it is confirmed managed. Every
+   * owner/repo tool goes through here, under App and PAT auth alike: the
+   * allowlist is the boundary, not what the credential happens to reach.
+   */
+  const octokitForRepo = async (owner: string, repo: string): Promise<Octokit> => {
+    const fullName = `${owner}/${repo}`;
+    if (!owner || !repo || !scope.isManagedRepo(fullName)) {
+      throw new Error(`${fullName} is not a managed repository. ${NOT_MANAGED_HINT}`);
     }
     return octokitFor(owner);
+  };
+
+  /**
+   * The Octokit for a search, once every positive scoping qualifier is inside
+   * the allowlist: each `repo:` managed, and an `org:`/`user:` only where the
+   * managed list is the installation's whole grant. An unscoped query is
+   * refused — it would search everything the credential can see.
+   */
+  const octokitForQuery = async (q: string): Promise<Octokit> => {
+    const { repos, accounts, problems } = parseSearchScope(q);
+    if (problems.length > 0) {
+      throw new Error(`Search refused: ${problems.join("; ")}.`);
+    }
+    if (repos.length === 0 && accounts.length === 0) {
+      throw new Error(
+        "Scope the search with a `repo:owner/name` qualifier for a managed repository. " + NOT_MANAGED_HINT,
+      );
+    }
+    const unmanaged = repos.filter((r) => !scope.isManagedRepo(r));
+    if (unmanaged.length > 0) {
+      throw new Error(`Search refused: ${unmanaged.join(", ")} is not a managed repository. ${NOT_MANAGED_HINT}`);
+    }
+    const outside = accounts.filter((a) => !scope.isManagedAccount(a));
+    if (outside.length > 0) {
+      throw new Error(
+        `Search refused: an account-wide search of ${outside.join(", ")} would reach beyond the managed ` +
+          "repositories; scope it with `repo:owner/name` instead. " + NOT_MANAGED_HINT,
+      );
+    }
+    return octokitFor(repos[0]?.split("/")[0] ?? accounts[0]!);
   };
 
   const entries: ToolEntry[] = [
@@ -109,7 +226,7 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth): ChatGitHubToolset {
         repo: Type.String(),
       }),
       async ({ owner, repo }) => {
-        const octokit = await octokitFor(owner);
+        const octokit = await octokitForRepo(owner, repo);
         const { data } = await octokit.rest.repos.get({ owner, repo });
         return {
           full_name: data.full_name,
@@ -131,7 +248,7 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth): ChatGitHubToolset {
         issue_number: Type.Number(),
       }),
       async ({ owner, repo, issue_number }) => {
-        const octokit = await octokitFor(owner);
+        const octokit = await octokitForRepo(owner, repo);
         const { data } = await octokit.rest.issues.get({ owner, repo, issue_number });
         return {
           number: data.number,
@@ -157,7 +274,7 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth): ChatGitHubToolset {
         per_page: Type.Optional(Type.Number()),
       }),
       async ({ owner, repo, issue_number, per_page }) => {
-        const octokit = await octokitFor(owner);
+        const octokit = await octokitForRepo(owner, repo);
         const { data } = await octokit.rest.issues.listComments({
           owner,
           repo,
@@ -186,7 +303,7 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth): ChatGitHubToolset {
         per_page: Type.Optional(Type.Number()),
       }),
       async ({ owner, repo, state, labels, per_page }) => {
-        const octokit = await octokitFor(owner);
+        const octokit = await octokitForRepo(owner, repo);
         const { data } = await octokit.rest.issues.listForRepo({
           owner,
           repo,
@@ -216,7 +333,7 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth): ChatGitHubToolset {
         pull_number: Type.Number(),
       }),
       async ({ owner, repo, pull_number }) => {
-        const octokit = await octokitFor(owner);
+        const octokit = await octokitForRepo(owner, repo);
         const { data } = await octokit.rest.pulls.get({ owner, repo, pull_number });
         return {
           number: data.number,
@@ -242,7 +359,7 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth): ChatGitHubToolset {
         pull_number: Type.Number(),
       }),
       async ({ owner, repo, pull_number }) => {
-        const octokit = await octokitFor(owner);
+        const octokit = await octokitForRepo(owner, repo);
         const { data } = await octokit.rest.pulls.get({
           owner,
           repo,
@@ -265,7 +382,7 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth): ChatGitHubToolset {
         per_page: Type.Optional(Type.Number()),
       }),
       async ({ owner, repo, state, per_page }) => {
-        const octokit = await octokitFor(owner);
+        const octokit = await octokitForRepo(owner, repo);
         const { data } = await octokit.rest.pulls.list({
           owner,
           repo,
@@ -295,7 +412,7 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth): ChatGitHubToolset {
         ref: Type.Optional(Type.String()),
       }),
       async ({ owner, repo, path, ref }) => {
-        const octokit = await octokitFor(owner);
+        const octokit = await octokitForRepo(owner, repo);
         const { data } = await octokit.rest.repos.getContent({ owner, repo, path, ref });
         if (Array.isArray(data)) {
           return data.map((d) => ({ name: d.name, type: d.type, size: d.size, path: d.path }));
@@ -319,7 +436,7 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth): ChatGitHubToolset {
         per_page: Type.Optional(Type.Number()),
       }),
       async ({ owner, repo, sha, path, per_page }) => {
-        const octokit = await octokitFor(owner);
+        const octokit = await octokitForRepo(owner, repo);
         const { data } = await octokit.rest.repos.listCommits({
           owner,
           repo,

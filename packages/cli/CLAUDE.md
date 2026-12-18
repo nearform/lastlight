@@ -91,7 +91,9 @@ lastlight use [server]                 # switch: a URL, its host, or a unique pa
                                        # With none named: pick from a list on a terminal (several servers);
                                        # piped, --json or one server: list them (* = current)
 lastlight logout [server]              # forget one server's token (default: the current one)
-lastlight status                       # instance URL, server health, token validity
+lastlight status                       # instance URL, server health, token validity, auth mode
+                                       # (on + methods | refuse — no login method set | disabled —
+                                       # LASTLIGHT_AUTH_DISABLED; older servers: on/disabled)
 lastlight chat [message]               # chat with the bot (REPL if no message; POST /api/chat)
 # Triggers (POST /api/run, /api/build):
 lastlight <github-url>                 # default: triage the issue (cheap)
@@ -182,7 +184,10 @@ lastlight server setup                 # scaffold/adopt the working dir (clone c
                                         # overlay-bootstrap). Prompts, in order: GitHub tier →
                                         # App/PAT → domain → managed repos → STATE DATABASE
                                         # (SQLite default | external Postgres) → model+key →
-                                        # admin password → Slack
+                                        # admin password (default yes — with no login method the
+                                        # server refuses every admin/API request; skipping needs a
+                                        # second confirm and leaves a commented ADMIN_PASSWORD slot)
+                                        # → Slack
 lastlight server build                 # build the docker images FROM SOURCE (agent + sandbox-base
                                         # + sandbox + sandbox-qa) without starting anything — the
                                         # local-build escape hatch (server update pulls prebuilt)

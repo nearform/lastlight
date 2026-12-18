@@ -182,7 +182,9 @@ export function dependencyImpactRank(impact: DependencyImpact): number {
  * `requireSettledChecks` + `auditComment` (both add-only `true`).
  * `minSettledChecks` is **operator-only**: the §6.2 `max(repo, operator)` clamp
  * would weld the escape hatch shut for a repo with no CI at all (09 locked
- * decision 18).
+ * decision 18). `botLogins` is **operator-only** too: it decides which PR
+ * authors the merge route will act for at all, so a repository that could
+ * extend it could admit its own contributors' PRs to auto-merge.
  */
 export interface DependenciesConfig {
   /** Ceiling for auto-merging a MAJOR bump. `none` = never auto-merge a major. */
@@ -193,6 +195,23 @@ export interface DependenciesConfig {
   minSettledChecks: number;
   /** Post the evidence comment when auto-merging a major. */
   auditComment: boolean;
+  /**
+   * The GitHub logins (`user.login`, the GitHub-assigned PR author) whose PRs
+   * count as dependency-update PRs. Matched case-insensitively. The merge
+   * route refuses every PR whose author is not in this list, whatever its
+   * title or branch says.
+   */
+  botLogins: string[];
+}
+
+/** The shipped `dependencies.botLogins`. */
+export const DEFAULT_DEPENDENCY_BOT_LOGINS: readonly string[] = ["dependabot[bot]", "renovate[bot]"];
+
+/** Is `login` one of `botLogins`? Case-insensitive; an empty login never matches. */
+export function isDependencyBotLogin(login: string, botLogins: readonly string[]): boolean {
+  if (!login) return false;
+  const wanted = login.toLowerCase();
+  return botLogins.some((b) => b.toLowerCase() === wanted);
 }
 
 /** The shipped `dependencies:` block. Mirrors `dependencies:` in `config/default.yaml`. */
@@ -202,6 +221,7 @@ export function defaultDependenciesConfig(): DependenciesConfig {
     requireSettledChecks: true,
     minSettledChecks: 1,
     auditComment: true,
+    botLogins: [...DEFAULT_DEPENDENCY_BOT_LOGINS],
   };
 }
 

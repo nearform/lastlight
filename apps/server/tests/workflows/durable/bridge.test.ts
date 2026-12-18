@@ -308,6 +308,7 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
       sessionsDir: "/tmp/sessions",
       adminPassword: "",
       adminSecret: "s",
+      authDisabled: true,
       durableGraphs: {
         engine: DURABLE_ENGINE,
         definitions: () => [gated, socratic],

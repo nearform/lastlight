@@ -105,6 +105,18 @@ export LASTLIGHT_SANDBOX
 # Mirrors STATE_DIR for the docker-mode bind mount.
 export SANDBOX_DATA_VOLUME="$STATE_DIR_LOCAL/sandbox-data"
 
+# With no login method configured the harness refuses every admin/API request
+# (fail closed). Local development opts into the open API instead — but only
+# when nothing is configured, and only if the caller hasn't chosen already.
+_has_login=""
+[ -n "${ADMIN_PASSWORD:-}" ] && _has_login=1
+[ -n "${SLACK_OAUTH_CLIENT_ID:-}" ] && [ -n "${SLACK_OAUTH_CLIENT_SECRET:-}" ] && _has_login=1
+[ -n "${GITHUB_OAUTH_CLIENT_ID:-}" ] && [ -n "${GITHUB_OAUTH_CLIENT_SECRET:-}" ] && [ -n "${GITHUB_ALLOWED_ORG:-}" ] && _has_login=1
+if [ -z "$_has_login" ] && [ -z "${LASTLIGHT_AUTH_DISABLED:-}" ]; then
+  export LASTLIGHT_AUTH_DISABLED=true
+  echo "[dev-local] No ADMIN_PASSWORD or OAuth set — LASTLIGHT_AUTH_DISABLED=true (dashboard + API open; local only)"
+fi
+
 echo "[dev-local] STATE_DIR=$STATE_DIR"
 echo "[dev-local] LASTLIGHT_SESSIONS_DIR=$LASTLIGHT_SESSIONS_DIR"
 echo "[dev-local] LASTLIGHT_SANDBOX=$LASTLIGHT_SANDBOX"

@@ -43,14 +43,28 @@ import {
   cleanupOrphanedSandboxes,
 } from "#src/sandbox/index.js";
 import { markRunLive, __resetLiveRunsForTest } from "#src/workflows/live-runs.js";
+import { HOST_GIT_SAFE_ARGS } from "#src/sandbox/host-git.js";
 
 const mockExec = vi.mocked(execFileSync);
 
 const TOKEN = "ghs_secret123ABC_xyz";
 
-/** Flatten every execFileSync invocation's argv (args[1]) for assertions. */
+/**
+ * Every execFileSync invocation's argv (args[1]), minus the safe prefix
+ * `hostGit` puts on every host git call (asserted separately below).
+ */
 function calledArgs(): string[][] {
-  return mockExec.mock.calls.map((c) => (c[1] as string[]) ?? []);
+  return mockExec.mock.calls.map((c) => {
+    const argv = (c[1] as string[]) ?? [];
+    const n = HOST_GIT_SAFE_ARGS.length;
+    return argv.slice(0, n).join("\0") === HOST_GIT_SAFE_ARGS.join("\0") ? argv.slice(n) : argv;
+  });
+}
+
+/** The working directory of the call whose (unprefixed) argv matches. */
+function cwdOf(match: (argv: string[]) => boolean): string | undefined {
+  const i = calledArgs().findIndex(match);
+  return i < 0 ? undefined : ((mockExec.mock.calls[i][2] as { cwd?: string }) ?? {}).cwd;
 }
 
 /**
@@ -114,10 +128,32 @@ describe("prePopulateWorkspace token-leak protection", () => {
       owner: "cliftonc", repo: "lastlight", branch: "opencode-fork", token: TOKEN,
     });
     const setUrl = calledArgs().find((a) => a.includes("set-url"))!;
-    expect(setUrl).toEqual([
-      "-C", "/tmp/work/lastlight", "remote", "set-url", "origin",
-      "https://github.com/cliftonc/lastlight.git",
-    ]);
+    expect(setUrl).toEqual(["remote", "set-url", "origin", "https://github.com/cliftonc/lastlight.git"]);
+    expect(cwdOf((a) => a.includes("set-url"))).toBe("/tmp/work/lastlight");
+  });
+
+  it("runs every host git call through the safe prefix with a minimal environment", () => {
+    mockExec.mockReturnValue(Buffer.from(""));
+    process.env.LL_TEST_HARNESS_SECRET = "must-not-reach-git";
+    try {
+      prePopulateWorkspace("/tmp/work", {
+        owner: "cliftonc", repo: "lastlight", branch: "opencode-fork", baseBranch: "main", token: TOKEN,
+      });
+    } finally {
+      delete process.env.LL_TEST_HARNESS_SECRET;
+    }
+    expect(mockExec.mock.calls.length).toBeGreaterThan(0);
+    for (const [cmd, argv, opts] of mockExec.mock.calls) {
+      expect(cmd).toBe("git");
+      expect((argv as string[]).slice(0, HOST_GIT_SAFE_ARGS.length)).toEqual([...HOST_GIT_SAFE_ARGS]);
+      const env = (opts as { env: NodeJS.ProcessEnv }).env;
+      expect(env.LL_TEST_HARNESS_SECRET).toBeUndefined();
+      expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
+      expect(env.GIT_TERMINAL_PROMPT).toBe("0");
+      expect(env.GIT_ASKPASS).toBe("");
+    }
+    // The clone never runs inside the (agent-writable) workspace.
+    expect(cwdOf((a) => a.includes("clone"))).toBe("/tmp");
   });
 
   it("does not leak the token into the success log line", () => {
@@ -431,7 +467,8 @@ describe("prePopulateWorkspace same-run base refresh (stuck-PR recovery)", () =>
     // the whole safety argument for doing this on the preserve path.
     expect(gitVerbs()).toEqual(["config", "remote", "fetch", "fetch", "merge-base"]);
     const setBranches = calledArgs().find((a) => a.includes("set-branches"))!;
-    expect(setBranches).toEqual(["-C", join(workDir, REPO), "remote", "set-branches", "--add", "origin", "main"]);
+    expect(setBranches).toEqual(["remote", "set-branches", "--add", "origin", "main"]);
+    expect(cwdOf((a) => a.includes("set-branches"))).toBe(join(workDir, REPO));
   });
 
   it("stays a pure no-op on a same-run revisit when base equals the head branch", () => {
@@ -489,7 +526,8 @@ describe("prePopulateWorkspace recreate-from-base (build, issue #153)", () => {
     const clone = findClone();
     expect(clone).not.toContain("--branch");
     const checkout = calledArgs().find((a) => a.includes("checkout"))!;
-    expect(checkout).toEqual(["-C", join(workDir, REPO), "checkout", "-B", FEATURE]);
+    expect(checkout).toEqual(["checkout", "-B", FEATURE]);
+    expect(cwdOf((a) => a.includes("checkout"))).toBe(join(workDir, REPO));
     // Marker advanced to the new run.
     expect(readFileSync(join(workDir, ".lastlight-run"), "utf-8")).toBe("new-run");
   });

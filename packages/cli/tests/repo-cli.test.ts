@@ -159,6 +159,17 @@ describe("repo-cli", () => {
     expect(text).toContain("models.screener");
   });
 
+  it("refuses dependencies.botLogins offline — it is operator-only", async () => {
+    layerFile(repo, "lastlight.yml", "dependencies:\n  botLogins: [mallory]\n");
+
+    const code = await repoCommand(["config", "validate"], { dir: repo, json: true });
+    expect(code).toBe(1);
+    const report = JSON.parse(output());
+    expect(report.warnings).toEqual([
+      expect.objectContaining({ code: "key-not-allowed", path: "dependencies.botLogins" }),
+    ]);
+  });
+
   it("reports invalid YAML and drops the whole file", async () => {
     layerFile(repo, "lastlight.yml", "models: [unclosed");
     const code = await repoCommand(["config", "validate"], { dir: repo });

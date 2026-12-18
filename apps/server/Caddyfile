@@ -1,3 +1,16 @@
+# DOMAIN comes from instance/secrets/.env. Unset OR empty falls back to
+# `localhost` (Caddy's internal CA) — local use only: an internet-facing host
+# must set its real public hostname.
 {$DOMAIN:localhost} {
+	# Every site here is HTTPS (Caddy redirects :80 to it), so HSTS is always
+	# safe to send. `defer` applies these after the harness responds, so a
+	# header the harness also sets is replaced rather than duplicated, and the
+	# Server header is dropped whoever added it.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+		defer
+	}
 	reverse_proxy agent:8644
 }

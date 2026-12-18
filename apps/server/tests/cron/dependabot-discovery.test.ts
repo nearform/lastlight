@@ -39,10 +39,18 @@ describe("isDependencyPr", () => {
     expect(isDependencyPr({ authorLogin: "Dependabot[bot]", title: "whatever", draft: false })).toBe(true);
   });
 
-  it("keeps a proxied bot by dependency-style title", () => {
-    expect(isDependencyPr({ authorLogin: "ci-bot", title: "chore(deps): bump lodash", draft: false })).toBe(true);
-    expect(isDependencyPr({ authorLogin: "ci-bot", title: "build(deps-dev): bump vite", draft: false })).toBe(true);
-    expect(isDependencyPr({ authorLogin: "ci-bot", title: "Update axios requirement to ^1.7", draft: false })).toBe(true);
+  it("ignores a dependency-style title from any other author", () => {
+    // Anyone chooses their own title, so a title admits nothing. A proxied or
+    // self-hosted bot is the operator's to add to `dependencies.botLogins`.
+    expect(isDependencyPr({ authorLogin: "ci-bot", title: "chore(deps): bump lodash", draft: false })).toBe(false);
+    expect(isDependencyPr({ authorLogin: "alice", title: "Bump lodash from 4.17.20 to 4.17.21", draft: false })).toBe(false);
+    expect(isDependencyPr({ authorLogin: "ci-bot", title: "Update axios requirement to ^1.7", draft: false })).toBe(false);
+  });
+
+  it("admits an operator-configured login, case-insensitively, in place of the defaults", () => {
+    const logins = ["ACME-Renovate[bot]"];
+    expect(isDependencyPr({ authorLogin: "acme-renovate[bot]", title: "x", draft: false }, logins)).toBe(true);
+    expect(isDependencyPr({ authorLogin: "dependabot[bot]", title: "Bump x", draft: false }, logins)).toBe(false);
   });
 
   it("rejects human PRs and drafts", () => {
@@ -87,6 +95,29 @@ describe("discoverGreenDependencyPrs", () => {
     expect(prs).toEqual([
       { repo: "cliftonc/a", prNumber: 2, title: "Bump a" },
       { repo: "cliftonc/a", prNumber: 5, title: "Bump b" },
+    ]);
+  });
+
+  it("ignores a human PR whose title looks like a bump, and honours opts.botLogins", async () => {
+    const gh = fakeGh(
+      {
+        "cliftonc/a": [
+          { number: 2, title: "Bump lodash from 4.17.20 to 4.17.21", draft: false, authorLogin: "mallory" },
+          { number: 3, title: "Bump a", draft: false, authorLogin: "dependabot[bot]" },
+          { number: 4, title: "chore(deps): update b", draft: false, authorLogin: "acme-renovate[bot]" },
+        ],
+      },
+      { "cliftonc/a#2": "clean", "cliftonc/a#3": "clean", "cliftonc/a#4": "clean" },
+    );
+
+    expect(await discoverGreenDependencyPrs(["cliftonc/a"], gh)).toEqual([
+      { repo: "cliftonc/a", prNumber: 3, title: "Bump a" },
+    ]);
+    expect(
+      await discoverGreenDependencyPrs(["cliftonc/a"], gh, { botLogins: ["dependabot[bot]", "acme-renovate[bot]"] }),
+    ).toEqual([
+      { repo: "cliftonc/a", prNumber: 3, title: "Bump a" },
+      { repo: "cliftonc/a", prNumber: 4, title: "chore(deps): update b" },
     ]);
   });
 

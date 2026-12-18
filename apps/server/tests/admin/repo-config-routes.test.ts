@@ -40,6 +40,7 @@ function makeConfig(overrides: Partial<AdminConfig> = {}): AdminConfig {
     // Empty password ⇒ auth off, so these tests don't have to mint tokens.
     adminPassword: "",
     adminSecret: "test-secret",
+    authDisabled: true,
     ...overrides,
   };
 }

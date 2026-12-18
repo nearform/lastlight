@@ -677,6 +677,27 @@ describe("resolveRepoConfig — dependencies policy is clamped one way", () => {
     expect(codes(raise.warnings)).toEqual(["key-not-allowed"]);
     expect(codes(lower.warnings)).toEqual(["key-not-allowed"]);
   });
+
+  it("refuses botLogins — the repo being merged into never names who may be merged", () => {
+    const r = resolveRepoConfig(
+      policyBase(),
+      policyBlocks(),
+      layerWith({ dependencies: { botLogins: ["dependabot[bot]", "mallory"] } }),
+    );
+
+    expect(r.merged.dependencies.botLogins).toEqual(["dependabot[bot]", "renovate[bot]"]);
+    expect(codes(r.warnings)).toEqual(["key-not-allowed"]);
+    expect(r.warnings[0]?.path).toBe("dependencies.botLogins");
+  });
+
+  it("carries the operator's botLogins through the merge unchanged", () => {
+    const r = resolveRepoConfig(
+      policyBase({ dependencies: { ...defaultDependenciesConfig(), botLogins: ["acme-renovate[bot]"] } }),
+      policyBlocks(),
+      layerWith({ dependencies: { botLogins: ["mallory"] } }),
+    );
+    expect(r.merged.dependencies.botLogins).toEqual(["acme-renovate[bot]"]);
+  });
 });
 
 describe("resolveRepoConfig — review policy", () => {

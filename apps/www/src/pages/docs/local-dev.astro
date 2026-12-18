@@ -33,7 +33,7 @@ npm install`} />
 
 	<CodeBlock lang="bash" code={`GITHUB_APP_ID=123456
 GITHUB_APP_PRIVATE_KEY_PATH=./your-app.private-key.pem
-WEBHOOK_SECRET=your-webhook-secret`} />
+WEBHOOK_SECRET=your-webhook-secret   # required with an App; same value as the App's webhook settings`} />
 
 	<p>
 		Drop the <code>.pem</code> file into the project root (or wherever
@@ -95,6 +95,7 @@ npm run dev:dashboard`} />
 			Sets safe defaults: <code>LASTLIGHT_LOCAL_DEV=1</code>,
 			<code>STATE_DIR=./data</code>, <code>LASTLIGHT_SESSIONS_DIR=./data/agent-sessions</code>.
 		</li>
+		<li>When no login method is configured (no <code>ADMIN_PASSWORD</code>, no Slack or GitHub OAuth), sets <code>LASTLIGHT_AUTH_DISABLED=true</code> so the dashboard and API are open locally. Without it they would refuse every request.</li>
 		<li>Launches the harness with <code>tsx watch src/index.ts</code>.</li>
 	</ul>
 
@@ -203,7 +204,8 @@ lastlight stats --daily 14                      # cost / token rollups`} />
 
 	<p>
 		If you set <code>ADMIN_PASSWORD</code> in <code>.env</code>, the dashboard will
-		prompt for it. Otherwise it's open.
+		prompt for it. Otherwise <code>dev-local.sh</code> runs it open
+		(<code>LASTLIGHT_AUTH_DISABLED=true</code>) — fine on a laptop, never on a reachable host.
 	</p>
 
 	<h2>Optional: receive real webhooks</h2>

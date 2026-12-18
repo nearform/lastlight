@@ -81,6 +81,8 @@ describe.skipIf(!RUN)("base freshness across phases of one run (integration)", (
       `[url "file://${origin}"]\n\tinsteadOf = https://github.com/${OWNER}/${REPO}.git\n`,
     );
     process.env.GIT_CONFIG_GLOBAL = gitconfig;
+    // Host git ignores GIT_CONFIG_GLOBAL; this is its (operator/test) global config.
+    process.env.LASTLIGHT_HOST_GIT_CONFIG_GLOBAL = gitconfig;
 
     execFileSync("git", ["clone", "-q", origin, seed], { stdio: "pipe" });
     writeFileSync(join(seed, "README.md"), "widget\n");
@@ -100,6 +102,7 @@ describe.skipIf(!RUN)("base freshness across phases of one run (integration)", (
   afterAll(() => {
     if (savedGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
     else process.env.GIT_CONFIG_GLOBAL = savedGlobal;
+    delete process.env.LASTLIGHT_HOST_GIT_CONFIG_GLOBAL;
     if (root) rmSync(root, { recursive: true, force: true });
   });
 

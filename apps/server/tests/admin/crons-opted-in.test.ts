@@ -113,6 +113,7 @@ function makeApp(over: Partial<AdminConfig> = {}, db: StateDb = fakeDb({ "repo-h
     sessionsDir: "/tmp/sessions",
     adminPassword: "",
     adminSecret: "test-secret",
+    authDisabled: true,
     cronScheduler: schedulerWith(new Date("2099-01-01T09:00:00.000Z")),
     ...over,
   } as AdminConfig);

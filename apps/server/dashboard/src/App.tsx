@@ -524,6 +524,7 @@ export default function App() {
   const [githubOAuth, setGithubOAuth] = useState(false);
   const [passwordLogin, setPasswordLogin] = useState(true);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [noLoginMethod, setNoLoginMethod] = useState<string | null>(null);
   const [cliLogin, setCliLogin] = useState<CliLogin | null>(() => readCliLogin());
   // Focused approval deep link (?approval=<id>). Tracked here so it survives
   // login and re-reads on pushState/popstate navigation.
@@ -573,8 +574,15 @@ export default function App() {
           window.history.replaceState(null, "", newUrl);
         }
 
-        const { required, password: passwordEnabled, slackOAuth: oauthEnabled, githubOAuth: githubOauthEnabled } = await api.authRequired();
+        const { required, password: passwordEnabled, slackOAuth: oauthEnabled, githubOAuth: githubOauthEnabled, mode, error: authError } = await api.authRequired();
         if (cancelled) return;
+        // The server has no login method: there is nothing to sign in with, so
+        // show what to configure instead of an empty login card.
+        if (mode === "refuse") {
+          setNoLoginMethod(authError ?? "No login method is configured on this server.");
+          setAuthState("required");
+          return;
+        }
         if (!cancelled) setSlackOAuth(oauthEnabled);
         if (!cancelled) setGithubOAuth(githubOauthEnabled);
         if (!cancelled) setPasswordLogin(passwordEnabled);
@@ -628,6 +636,7 @@ export default function App() {
         githubOAuth={githubOAuth}
         passwordLogin={passwordLogin}
         initialErrorCode={loginError}
+        noLoginMethod={noLoginMethod}
       />
     );
   }

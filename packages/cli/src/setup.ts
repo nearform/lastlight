@@ -171,7 +171,7 @@ export function buildEnvContent(config: SetupConfig): string {
     lines.push(
       "# ── GitHub App (required) ────────────────────────────────",
       `GITHUB_APP_ID=${config.GITHUB_APP_ID}`,
-      // PEM lives at instance/secrets/app.pem; the entrypoint symlinks it to /app/app.pem.
+      // PEM lives at instance/secrets/app.pem; the entrypoint copies it to /app/app.pem.
       `GITHUB_APP_PRIVATE_KEY_PATH=./app.pem`,
       // Optional. Installations are discovered from the App JWT and resolved
       // per repository owner, so an App installed on several accounts needs
@@ -238,6 +238,12 @@ export function buildEnvContent(config: SetupConfig): string {
 
   if (config.ADMIN_PASSWORD) {
     lines.push(`ADMIN_PASSWORD=${config.ADMIN_PASSWORD}`);
+  } else {
+    lines.push(
+      "# No login method is set, so the dashboard and API refuse every request.",
+      "# Set ADMIN_PASSWORD (or Slack/GitHub OAuth) and restart the agent.",
+      "# ADMIN_PASSWORD=",
+    );
   }
 
   if (config.SLACK_BOT_TOKEN) {
@@ -278,7 +284,9 @@ export function buildOverlayConfig(config: SetupConfig): string {
     "managedRepos:",
   ];
   if (config.managedRepos.length === 0) {
-    lines.push("  []  # add owner/repo entries — the bot ignores repos not listed here");
+    lines.push("  []  # add owner/repo entries to restrict the bot to exactly those repos");
+    lines.push("# Left empty, the repositories the GitHub App is installed on are the");
+    lines.push("# allowlist — so choose \"Only select repositories\" when installing the App.");
   } else {
     for (const repo of config.managedRepos) lines.push(`  - ${repo}`);
   }
@@ -1064,13 +1072,28 @@ async function collectGatewayProvider(): Promise<{
 async function collectAdminPassword(): Promise<string | undefined> {
   p.log.step(gold("Admin Dashboard"));
 
+  // The server refuses every admin and /api request while no login method is
+  // configured, and this wizard sets up no OAuth — so a password is the only
+  // login it can give the dashboard, and skipping it needs a second yes.
   const wantPassword = required(
     await p.confirm({
       message: "Set an admin dashboard password?",
-      initialValue: false,
+      initialValue: true,
     }),
   );
-  if (!wantPassword) return undefined;
+  if (!wantPassword) {
+    p.log.warn(
+      "With no login method, the dashboard and API refuse every request until you set\n" +
+        `${teal("ADMIN_PASSWORD")} or Slack/GitHub OAuth in ${teal("instance/secrets/.env")} and restart the agent.`,
+    );
+    const skip = required(
+      await p.confirm({
+        message: "Continue without a password?",
+        initialValue: false,
+      }),
+    );
+    if (skip) return undefined;
+  }
 
   const password = required(
     await p.password({

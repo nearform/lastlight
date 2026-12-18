@@ -68,6 +68,16 @@ describe("reapSandboxWorkspace", () => {
     expect(res.reason).toBe("escape");
   });
 
+  it("refuses a taskId that resolves to the sandboxes root itself", () => {
+    const { stateDir, sandboxDir } = makeState();
+    const other = seedWorkspace(sandboxDir, "acme-3-pr-review");
+    for (const taskId of ["", ".", "x/.."]) {
+      const res = reapSandboxWorkspace({ taskId, stateDir, isLive: never });
+      expect(res).toMatchObject({ removed: false, reason: "escape" });
+    }
+    expect(existsSync(other)).toBe(true);
+  });
+
   it("is a no-op success when the dir is already gone", () => {
     const { stateDir } = makeState();
     const res = reapSandboxWorkspace({ taskId: "never-created", stateDir, isLive: never });

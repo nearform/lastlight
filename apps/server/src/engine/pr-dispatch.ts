@@ -26,6 +26,7 @@ import type { GitHubClient } from "./github/github.js";
 import {
   getRuntimeConfig,
   getBotName,
+  getDependencyBotLogins,
   getHoldLabel,
   defaultFixConfig,
   defaultDependenciesConfig,
@@ -144,9 +145,14 @@ export function reviewRouteFromContext(
  */
 export function prPolicyConfig(layer?: Partial<PrPolicyConfig>): PrPolicyConfig {
   const rt = getRuntimeConfig();
+  const dependencies = layer?.dependencies ?? rt?.dependencies ?? defaultDependenciesConfig();
   return {
     fix: layer?.fix ?? rt?.fix ?? defaultFixConfig(),
-    dependencies: layer?.dependencies ?? rt?.dependencies ?? defaultDependenciesConfig(),
+    // `botLogins` is pinned to the OPERATOR's list whatever the layer carries.
+    // The repo layer already refuses the key (`key-not-allowed`), so the two
+    // agree today; pinning it here keeps the merge route's provenance gate
+    // independent of any future change to how the layer is merged.
+    dependencies: { ...dependencies, botLogins: [...getDependencyBotLogins()] },
     review: layer?.review ?? rt?.review ?? defaultReviewConfig(),
     // The HOLD label. Read off the OPERATOR's config only — never the `layer` —
     // because it is not in `repoConfig.allowKeys` and there is no direction to

@@ -43,7 +43,7 @@ import {
   tokenIsExpired,
   DEFAULT_URL,
 } from "./cli-config.js";
-import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, type ServerHealth } from "./cli-format.js";
+import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, authStatus, renderAuthStatus, type ServerHealth } from "./cli-format.js";
 import { renderTimeline, renderMessage, renderRaw } from "./cli-timeline.js";
 
 // ── arg parsing ────────────────────────────────────────────────────────────
@@ -856,11 +856,8 @@ async function cmdStatus(): Promise<void> {
   if (servers.length > 1) {
     console.log(`${chalk.bold("Servers")}    ${servers.length} signed in ${chalk.dim("— list or switch: lastlight use")}`);
   }
-  if (authMethods && typeof authMethods === "object") {
-    const m = authMethods as { required?: boolean; slackOAuth?: boolean; githubOAuth?: boolean };
-    const methods = [m.required ? "password" : null, m.slackOAuth ? "slack" : null, m.githubOAuth ? "github" : null].filter(Boolean);
-    console.log(`${chalk.bold("Auth")}       ${m.required ? methods.join(", ") : chalk.dim("disabled")}`);
-  }
+  const auth = authStatus(authMethods);
+  if (auth) console.log(`${chalk.bold("Auth")}       ${renderAuthStatus(auth)}`);
 }
 
 // ── debug: workflows ──────────────────────────────────────────────────────────

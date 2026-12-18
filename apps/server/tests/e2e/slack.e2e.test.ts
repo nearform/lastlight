@@ -21,6 +21,11 @@
  *  - `slack-build-approve-text` / `slack-build-reject-text`: the same run,
  *    resolved by typing `approve` (a plain thread reply) or `@bot reject
  *    <reason>` in the thread.
+ *  - `slack-build-allowlist`: the same run under `SLACK_ALLOWED_USERS`. A
+ *    signed Approve click from a user outside the list resolves nothing (the
+ *    run stays parked, the buttons stay, the clicker gets an ephemeral
+ *    notice); the allowlisted user's click on the same button then resolves
+ *    it. The empty-allowlist case is `slack-build` above, unchanged.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
@@ -33,7 +38,8 @@ import { SLACK_CHANNEL } from "./fake-slack.js";
 import { twins, type Twin } from "./twins.js";
 
 const USER = "U0ALICE";
-const USERS = { [USER]: "alice" };
+const OUTSIDER = "U0MALLORY";
+const USERS = { [USER]: "alice", [OUTSIDER]: "mallory" };
 const usage = { input: 1000, output: 50 };
 
 /** The classifier's verdict for every Slack message; the screener says clean. */
@@ -256,9 +262,13 @@ function classifySlackBuild(req: { system: string; user: string }): string {
 }
 
 /** A `build` twin harness: the build fixtures, `post_architect` gated, Slack on. */
-async function startSlackBuild(twin: Twin): Promise<{ h: Harness; scripts: ScriptHandle[] }> {
+async function startSlackBuild(
+  twin: Twin,
+  env?: Record<string, string>,
+): Promise<{ h: Harness; scripts: ScriptHandle[] }> {
   const h = await startHarness({
     ...twin.options,
+    ...(env ? { env } : {}),
     slack: { users: USERS },
     files: FILES,
     github: { issues: [BUILD_ISSUE], existingLabels: LABELS },
@@ -435,6 +445,51 @@ for (const twin of twins("slack-build-reject-text", build)) {
       await until(h, "the closing line in the thread", () => bot().at(-1) === "*build* failed: Rejected: the plan is too broad.");
       const history = await h.recordHistory();
       expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "rejected" }]);
+    }, 600_000);
+  });
+}
+
+for (const twin of twins("slack-build-allowlist", build)) {
+  describe(`e2e: build started from Slack, approval click under an allowlist (${twin.engine})`, () => {
+    let h: Harness;
+    let scripts: ScriptHandle[] = [];
+
+    beforeAll(async () => {
+      ({ h, scripts } = await startSlackBuild(twin, { SLACK_ALLOWED_USERS: USER }));
+    });
+
+    afterAll(async () => {
+      clearScripts();
+      await h?.stop();
+    });
+
+    it("a click from outside SLACK_ALLOWED_USERS resolves nothing; the allowlisted user's click resolves the gate", async () => {
+      const { root, bot, note, parked } = await slackBuildToGate(h, twin.engine);
+
+      // An outsider clicks Approve: a validly signed click, refused.
+      const refused = await h.deliverSlackInteraction(h.slack!.clickPayload({ ts: note.ts, actionId: "approval_approve", user: OUTSIDER }));
+      expect(refused).toBe(200);
+      // The ephemeral notice is the last thing the refusal path does, so once
+      // it has landed the click has been fully handled.
+      await until(h, "the not-authorized ephemeral", () => h.slack!.ephemerals.length > 0);
+      expect(h.slack!.ephemerals.map((e) => [e.channel, e.threadTs, e.user])).toEqual([[SLACK_CHANNEL, root, OUTSIDER]]);
+      expect((await h.db.runs.getRun(parked.id))?.status).toBe("paused");
+      expect((await h.db.approvals.listForWorkflow(parked.id)).map((a) => [a.gate, a.status])).toEqual([["post_architect", "pending"]]);
+      // The buttons are untouched, and nothing was said in the thread.
+      expect(note.edits).toHaveLength(0);
+      expect(note.blocks?.some((b) => (b as { type?: string }).type === "actions")).toBe(true);
+      expect(bot().some((t) => /Approved by|Resuming/.test(t))).toBe(false);
+
+      // The allowlisted user clicks the same button (same trigger id, so the
+      // refused click must not have been recorded as seen): it resolves.
+      const accepted = await h.deliverSlackInteraction(h.slack!.clickPayload({ ts: note.ts, actionId: "approval_approve", user: USER }));
+      expect(accepted).toBe(200);
+      await expectBuildFinishes(h, twin.engine, scripts, parked.id, bot);
+      expect(note.text).toBe("✅ Approved by alice");
+      expect(h.slack!.ephemerals).toHaveLength(1);
+
+      const history = await h.recordHistory();
+      expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "approved" }]);
     }, 600_000);
   });
 }

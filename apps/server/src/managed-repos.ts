@@ -219,6 +219,31 @@ export function getManagedRepos(): string[] {
   return effectiveRepos(getRepoApprovalState().state, getInstallationRepos());
 }
 
+/**
+ * Whether the effective managed list is the App installation's own grant — no
+ * approved/explicit list and approval not required — rather than a narrower
+ * list the operator chose. Under installation scope "the whole account" and
+ * "every managed repo in it" are the same set, so an account-wide read (a
+ * search scoped by `org:`/`user:`) stays inside the allowlist; under an
+ * explicit list it would not. Read live: the dashboard can change it.
+ */
+export function isInstallationScopedRepoList(): boolean {
+  const { state } = getRepoApprovalState();
+  return !state.requireApproval && state.approved.length === 0;
+}
+
+/**
+ * Whether an account-wide read of `account` stays inside the managed list:
+ * only under installation scope ({@link isInstallationScopedRepoList}), and only
+ * for an account that owns at least one managed repo (one the App is actually
+ * installed on). Case-insensitive, as GitHub treats logins.
+ */
+export function isManagedAccount(account: string | undefined | null): boolean {
+  if (!account || !isInstallationScopedRepoList()) return false;
+  const owner = account.toLowerCase();
+  return getManagedRepos().some((r) => r.split("/")[0]?.toLowerCase() === owner);
+}
+
 /** Repo names compare case-insensitively, as GitHub treats them. */
 export function sameRepo(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();

@@ -202,6 +202,7 @@ export type { DisabledConfig } from "lastlight-shared/config-types";
 // in-file use and re-exported so `../config/config.js` stays the one import
 // surface for the runtime config shape.
 import {
+  DEFAULT_DEPENDENCY_BOT_LOGINS,
   DIAGNOSIS_CLASSES,
   coerceProbeMode,
   coerceReviewRiskRules,
@@ -1207,6 +1208,16 @@ function applySiteConcurrencyAlias(layer: Record<string, unknown> | null, label:
  * Nothing else may branch on it — a hold that some routes honour and others do
  * not is worse than no hold at all.
  */
+/**
+ * The OPERATOR's `dependencies.botLogins` — the PR authors whose PRs count as
+ * dependency-update PRs — with the shipped list when config isn't loaded yet.
+ * Operator-only: a repo's `.lastlight/` layer cannot set it, so this is the
+ * whole answer for every repo.
+ */
+export function getDependencyBotLogins(): readonly string[] {
+  return currentConfig?.dependencies?.botLogins ?? DEFAULT_DEPENDENCY_BOT_LOGINS;
+}
+
 export function getHoldLabel(): string {
   return currentConfig?.holdLabel || HOLD_LABEL;
 }
@@ -1907,6 +1918,9 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
       typeof dependenciesRaw.auditComment === "boolean"
         ? dependenciesRaw.auditComment
         : dependenciesDefaults.auditComment,
+    // An explicit `[]` stays empty: no PR author qualifies, so the dependency
+    // routes act on nothing. Absent / not a list → the shipped bot logins.
+    botLogins: nonEmptyStringList(dependenciesRaw.botLogins) ?? dependenciesDefaults.botLogins,
   };
 
   const reviewDefaults = defaultReviewPolicy();
