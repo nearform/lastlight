@@ -238,7 +238,26 @@ export class McpOAuthService {
     const redirectUrl = o.paste ? MCP_LOOPBACK_REDIRECT : `${base}${MCP_CALLBACK_PATH}`;
     let start;
     try {
-      start = await this.withLock(mcpAuthKey(name, url), () => startMcpSignIn(this.signInOptions(name, url, oauth, redirectUrl)));
+      // The pending sign-in is recorded INSIDE the lock, as logout clears
+      // pending sign-ins inside it: whichever runs second wins, so a logout
+      // that arrives while this sign-in is starting leaves nothing that can
+      // complete and sign the server back in.
+      start = await this.withLock(mcpAuthKey(name, url), async () => {
+        const s = await startMcpSignIn(this.signInOptions(name, url, oauth, redirectUrl));
+        if (s.kind === "redirect") {
+          // The store's pending state now belongs to this sign-in; an older
+          // one for the same server can no longer complete.
+          for (const [state, p] of this.pending) if (p.server === name) this.pending.delete(state);
+          this.pending.set(s.state, {
+            server: name,
+            url,
+            redirectUrl,
+            authorization: s,
+            expiresAt: this.now() + this.pendingTtlMs,
+          });
+        }
+        return s;
+      });
     } catch (err) {
       throw this.failure(name, "sign-in could not start", err);
     }
@@ -246,16 +265,6 @@ export class McpOAuthService {
       this.lastErrors.delete(name);
       return { signedIn: true };
     }
-    // The store's pending state now belongs to this sign-in; an older one for
-    // the same server can no longer complete.
-    for (const [state, p] of this.pending) if (p.server === name) this.pending.delete(state);
-    this.pending.set(start.state, {
-      server: name,
-      url,
-      redirectUrl,
-      authorization: start,
-      expiresAt: this.now() + this.pendingTtlMs,
-    });
     return { signedIn: false, authorizationUrl: start.authorizationUrl, redirectUrl: start.redirectUrl };
   }
 
@@ -289,13 +298,17 @@ export class McpOAuthService {
     if (!pending || pending.server !== name) {
       throw new McpOAuthRequestError(400, `No sign-in to "${name}" is waiting for that redirect. Start it again.`);
     }
+    // Once a redirect for this sign-in is presented, the sign-in is spent —
+    // completed or refused — as on the public callback.
+    this.pending.delete(state!);
     let response: McpAuthorizationResponse;
     try {
       response = responseFromRedirectUrl(input, pending.authorization);
     } catch (err) {
+      const why = `the sign-in was not completed (${safeMessage(err)})`;
+      this.lastErrors.set(name, why);
       throw new McpOAuthRequestError(400, `That redirect URL does not complete the sign-in (${safeMessage(err)}).`);
     }
-    this.pending.delete(state!);
     await this.finish(pending, response);
   }
 
@@ -306,9 +319,14 @@ export class McpOAuthService {
    */
   async logout(name: string): Promise<boolean> {
     const { url } = this.oauthServer(name);
-    for (const [state, p] of this.pending) if (p.server === name) this.pending.delete(state);
-    this.lastErrors.delete(name);
-    return this.withLock(mcpAuthKey(name, url), async () => this.store.delete(name, url));
+    return this.withLock(mcpAuthKey(name, url), async () => {
+      // Inside the lock: a sign-in starting concurrently records its pending
+      // state under the same lock, so it is either cleared here or started
+      // after this logout — never left to complete it.
+      for (const [state, p] of this.pending) if (p.server === name) this.pending.delete(state);
+      this.lastErrors.delete(name);
+      return this.store.delete(name, url);
+    });
   }
 
   // ── internals ──────────────────────────────────────────────────────────────

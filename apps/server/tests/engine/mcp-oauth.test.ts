@@ -247,6 +247,54 @@ describe("McpOAuthService — sign-in", () => {
     expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(true);
   });
 
+  it("records a refused paste as the server's last error and discards that sign-in", async () => {
+    const svc = service();
+    const start = await svc.startLogin("tracker", { baseUrl: "x", paste: true });
+    if (start.signedIn) throw new Error("expected a browser step");
+    const state = new URL(start.authorizationUrl).searchParams.get("state")!;
+    const refused = `${MCP_LOOPBACK_REDIRECT}?error=access_denied&state=${state}`;
+    await expect(svc.completeFromRedirectUrl("tracker", refused)).rejects.toMatchObject({ status: 400 });
+    expect(svc.list().find((s) => s.name === "tracker")?.lastError).toMatch(/access_denied/);
+    // The same sign-in can no longer complete: it was discarded, not left to its TTL.
+    const back = await authorize(start.authorizationUrl);
+    await expect(svc.completeFromRedirectUrl("tracker", back.href)).rejects.toMatchObject({ status: 400 });
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+  });
+
+  it("a logout during an in-flight sign-in start leaves no sign-in that can complete", async () => {
+    const svc = service();
+    // Hold the sign-in INSIDE the server's lock, so the logout provably
+    // arrives while the sign-in is starting (as a turn's refresh test does).
+    const internals = svc as unknown as { withLock: (k: string, fn: () => Promise<unknown>) => Promise<unknown> };
+    const withLock = internals.withLock.bind(svc);
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    let started!: () => void;
+    const inFlight = new Promise<void>((r) => (started = r));
+    let first = true;
+    internals.withLock = (k, fn) => {
+      if (!first) return withLock(k, fn);
+      first = false;
+      return withLock(k, async () => {
+        started();
+        await released;
+        return fn();
+      });
+    };
+    const login = svc.startLogin("tracker", { baseUrl: "x" });
+    await inFlight;
+    const logout = svc.logout("tracker");
+    release();
+    const start = await login;
+    await logout;
+    if (start.signedIn) throw new Error("expected a browser step");
+    const back = await authorize(start.authorizationUrl);
+    await expect(
+      svc.completeFromCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+  });
+
   it("a second login with a stored refresh token signs in with no browser step", async () => {
     const svc = service();
     await signIn(svc);
