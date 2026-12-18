@@ -763,7 +763,9 @@ values its `env` references become its environment, so the model's shell CAN
 read them (`/proc/<server-pid>/environ`; verified against the real image).
 Treat a secret given to a stdio server as visible to the agent; prefer an HTTP
 server (header or OAuth) for a credential, whose value stays inside the
-agentic-pi process. With a pi config, the driver passes `--stdin-secrets` and writes one
+agentic-pi process. This is allowed (it is common, and the operator's call), and
+the boot logs a warning naming each such server (`stdioServersGivenSecrets`,
+`src/config/pi-overlay.ts`). With a pi config, the driver passes `--stdin-secrets` and writes one
 line of JSON, `{"env":{"NAME":"value",…}}\n` (`src/sandbox/stdin-secrets.ts`;
 an empty `env` when there are none), before the prompt; agentic-pi keeps the
 values in memory for `${VAR}` resolution. A turn without a pi config gets

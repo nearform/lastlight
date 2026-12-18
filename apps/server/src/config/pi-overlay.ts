@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 import type { SandboxBackend } from "lastlight-workflow-engine";
-import { isLoopbackHost, piEnvVarNames, piMcpHosts, type PiConfig, type PiConfigFiles } from "lastlight-shared/pi-config";
+import { isLoopbackHost, piEnvVarNames, piMcpHosts, templateVarRefs, type PiConfig, type PiConfigFiles } from "lastlight-shared/pi-config";
 import { parseOperatorAllowHosts } from "../sandbox/egress-allowlist.js";
 
 /**
@@ -147,6 +147,22 @@ export function piMcpEgressHosts(pi: PiConfig, backend: SandboxBackend): string[
 }
 
 /** The `${VAR}` names the MCP servers reference that the harness env doesn't set. */
+/**
+ * The enabled stdio servers that are given secrets (a `${VAR}` in their `env`)
+ * on a backend where they run inside the sandbox. Such a server is a child
+ * process running as the agent's own UID, so its environment — the secret
+ * included — is readable by the model's shell at `/proc/<pid>/environ`.
+ * Allowed (it is common, and the operator's call) but warned about at boot.
+ * In-process backends refuse stdio servers outright, so they never appear.
+ */
+export function stdioServersGivenSecrets(pi: PiConfig, backend: SandboxBackend): string[] {
+  if (isInProcess(backend)) return [];
+  return Object.entries(pi.mcp.servers)
+    .filter(([, s]) => s.enabled !== false && s.command && Object.values(s.env ?? {}).some((v) => templateVarRefs(v).length > 0))
+    .map(([name]) => name)
+    .sort();
+}
+
 export function unsetPiEnvVars(pi: PiConfig, env: NodeJS.ProcessEnv): string[] {
   return piEnvVarNames(pi).filter((n) => !env[n]);
 }
