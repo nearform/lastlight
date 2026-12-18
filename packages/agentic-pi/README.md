@@ -675,8 +675,11 @@ checkout. The config is JSON, passed as `--pi-config <json>`, the
   `env` must be an object of string → string. That map is then the **only**
   source for `${VAR}` in `env` / `headers` (`LASTLIGHT_MCP_TOKEN_*` bearer
   tokens included) — a name not in it is unset, with no fallback to the process
-  env — and it is never written into `process.env`, so nothing the model runs
-  can read it. A missing newline, invalid JSON, or a non-object / non-string
+  env — and it is never written into `process.env`, so it is not in this
+  process's environment. **A stdio server is the exception:** the values its
+  `env` references become that child's environment, which any process with the
+  same UID — the model's shell included — can read at `/proc/<pid>/environ`.
+  Prefer an HTTP server (headers / bearer token) for a credential. A missing newline, invalid JSON, or a non-object / non-string
   value is a hard error: a `fatal_error` record (`error.name`
   `StdinSecretsError`, never quoting the input) and exit code 2. Without the
   flag, stdin is the prompt, byte for byte, as before. The process-env removal

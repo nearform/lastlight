@@ -755,9 +755,15 @@ agent turn through `piTurnFor` / `piDelivery` in the orchestrator
 | `kubernetes` | `AGENTIC_PI_PI_CONFIG`, in the pod's creds Secret | `piSecrets`: the first line of the prompt Secret's file, piped to stdin (`--stdin-secrets`) | refused at boot (and by the adapter) |
 
 The config JSON holds only `${VAR}` references, which is why it may ride the
-argv. **The values never travel as env on the container backends**: a
-process's env is readable at `/proc/<pid>/environ` by the model's same-UID
-shell. With a pi config, the driver passes `--stdin-secrets` and writes one
+argv. **The values never travel as the agent's env on the container
+backends**: a process's env is readable at `/proc/<pid>/environ` by the
+model's same-UID shell. **Exception — a stdio server's own `env`:** a stdio MCP
+server is a child process in the sandbox, running as the agent's UID, and the
+values its `env` references become its environment, so the model's shell CAN
+read them (`/proc/<server-pid>/environ`; verified against the real image).
+Treat a secret given to a stdio server as visible to the agent; prefer an HTTP
+server (header or OAuth) for a credential, whose value stays inside the
+agentic-pi process. With a pi config, the driver passes `--stdin-secrets` and writes one
 line of JSON, `{"env":{"NAME":"value",…}}\n` (`src/sandbox/stdin-secrets.ts`;
 an empty `env` when there are none), before the prompt; agentic-pi keeps the
 values in memory for `${VAR}` resolution. A turn without a pi config gets

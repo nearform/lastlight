@@ -64,6 +64,14 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		form is refused.
 	</p>
 	<p>
+		<strong>A local (stdio) server's secrets are visible to the agent.</strong>
+		A stdio server runs inside the sandbox as the same user as the agent, and
+		the values in its <code>env</code> become its environment, which the
+		agent's shell can read. Give a stdio server only what you'd be comfortable
+		letting the agent see, and use a remote (http) server, with a header token
+		or OAuth, for credentials that matter: those stay inside the agent process.
+	</p>
+	<p>
 		The boot also refuses:
 	</p>
 	<ul>
