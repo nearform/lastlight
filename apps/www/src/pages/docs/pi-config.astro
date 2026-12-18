@@ -1,0 +1,137 @@
+---
+import CodeBlock from '../../components/CodeBlock.astro';
+import DocsLayout from '../../layouts/DocsLayout.astro';
+---
+<DocsLayout
+	slug="pi-config"
+	description="Give Last Light's agents MCP servers (with static secrets or OAuth), codemode, tool search and your own pi extensions, from the deployment overlay and per workflow."
+>
+	<p>
+		Every agent step runs <a href="https://github.com/earendil-works/pi">pi</a>.
+		The <code>pi:</code> block in your overlay's <code>config.yaml</code> decides
+		what else that agent gets: MCP servers, <strong>codemode</strong> (the model
+		writes a short JavaScript program that calls the other tools), tool search,
+		any pi setting, and your own extensions. Everything is off until you set it.
+	</p>
+	<p>
+		Only the operator can set this. A repository's <code>.lastlight/</code> can't,
+		and the checkout's own <code>.pi/</code> stays ignored unless you turn on
+		<a href="/docs/configuration#pi-trust-project"><code>pi.trustProject</code></a>.
+	</p>
+
+	<h2>The block</h2>
+
+	<CodeBlock lang="yaml" code={`pi:
+  codemode: { enabled: false, mode: on }   # mode: on (beside the tools) | only
+  toolSearch: false                        # load tools on demand
+  settings: {}                             # any pi setting, passed through
+  mcp:
+    servers:
+      docs:                                # a local program (stdio)
+        command: docs-mcp
+        args: [--stdio]
+        env: { DOCS_KEY: "\${DOCS_KEY}" }
+      example:                             # a remote server, static token
+        url: https://mcp.example.com/mcp
+        headers: { Authorization: "Bearer \${EXAMPLE_TOKEN}" }
+      sentry:                              # a remote server, OAuth
+        url: https://mcp.sentry.dev/mcp
+        oauth: {}
+        exposure: codemode                 # codemode | deferred | direct | hidden
+  extensions: [my-tools]                   # pi/extensions/my-tools.ts
+  workflows:
+    pr-review:
+      codemode: { enabled: true }
+      mcp: { servers: [sentry] }           # this workflow gets only sentry`} />
+
+	<p>
+		A mistyped key, an unknown server name or a missing extension file stops the
+		boot with an error naming it, and <code>lastlight server update</code>'s
+		overlay check refuses the commit before anything restarts.
+	</p>
+
+	<h2>Secrets</h2>
+
+	<p>
+		Never put a secret in <code>config.yaml</code>: it is committed to your
+		overlay repo. Reference it as <code>{'${VAR}'}</code> and set the value in
+		<code>instance/secrets/.env</code>. Each agent turn gets the values it needs
+		through the same per-turn channel as its model key, and Last Light masks them
+		in logs and transcripts. The dashboard's config view masks every server
+		<code>env</code> and <code>headers</code> value. pi's <code>!command</code>
+		form is refused.
+	</p>
+
+	<h2>OAuth servers</h2>
+
+	<p>
+		For a server with <code>oauth:</code>, Last Light signs in, keeps the tokens on
+		the host and refreshes them. An agent turn only ever receives a current access
+		token, as its bearer header; the refresh token never enters a sandbox. Until
+		the server is signed in, turns run without it, and the step's details in the
+		dashboard say why. <code>oauth</code> takes <code>clientId</code>,
+		<code>clientSecret</code> (a <code>{'${VAR}'}</code>), <code>scope</code>,
+		<code>authServerMetadataUrl</code> and <code>clientName</code>; leave it empty
+		(<code>{}</code>) for a server that registers clients itself.
+	</p>
+
+	<h2>Files instead of YAML</h2>
+
+	<p>
+		You can keep the same config as files in the overlay. <code>config.yaml</code>
+		is laid over them:
+	</p>
+
+	<CodeBlock lang="text" code={`instance/pi/settings.json      pi settings; pi.settings deep-merges over it
+instance/pi/mcp.json           { "mcpServers": { ... } }; a pi.mcp.servers entry
+                               of the same name replaces the file's
+instance/pi/extensions/
+  my-tools.ts                  an extension pi.extensions can name
+  big-tools/index.ts           or a directory with an index.ts`} />
+
+	<h2>Per workflow</h2>
+
+	<p>
+		<code>pi.workflows.&lt;name&gt;</code> must name a workflow your deployment
+		runs. Its <code>mcp.servers</code> and <code>extensions</code> are subsets of
+		the names defined above and replace the global lists (<code>[]</code> means
+		none). Its other keys merge over the global block. A run keeps the config it
+		started with, even if it waits for approval across a redeploy.
+	</p>
+
+	<h2>Backends and the firewall</h2>
+
+	<p>
+		The host of every remote MCP server joins the sandbox's egress allowlist. On
+		docker, apply a change with <code>lastlight server update</code>, which
+		recreates the firewall. A host that is an IP address or a private name is
+		refused.
+	</p>
+
+	<table>
+		<thead>
+			<tr><th>Backend</th><th>Remote (http) servers</th><th>Local (stdio) servers</th><th>Extensions</th></tr>
+		</thead>
+		<tbody>
+			<tr><td><code>docker</code>, <code>smol</code></td><td>yes</td><td>yes, inside the sandbox</td><td>yes</td></tr>
+			<tr><td><code>kubernetes</code></td><td>yes</td><td>yes, inside the pod</td><td>not yet (refused at boot)</td></tr>
+			<tr><td><code>gondolin</code>, <code>none</code></td><td>yes</td><td>refused: they would run on the host</td><td>yes</td></tr>
+		</tbody>
+	</table>
+
+	<p>
+		A local server's command has to exist in the sandbox image. Add it with a
+		<a href="/docs/sandbox-profiles">sandbox profile</a>.
+	</p>
+
+	<div class="docs-next">
+		<a href="/docs/sandbox-profiles">
+			<span class="label">← Previous</span>
+			<span class="title">Sandbox profiles</span>
+		</a>
+		<a href="/docs/observability" class="next">
+			<span class="label">Next →</span>
+			<span class="title">Observability</span>
+		</a>
+	</div>
+</DocsLayout>

@@ -82,6 +82,40 @@ Two halves — the **credential** (env) and the **model choice** (config):
    you deliberately pin it. `variants:` sets reasoning effort per task the same
    way. See `references/overlay-layout.md`.
 
+### pi agent: MCP servers, codemode, extensions
+
+The `pi:` block gives every agent turn (or one workflow's) MCP servers,
+codemode, tool search, pi settings and custom pi extensions. All off by default;
+operator-only (a repo's `.lastlight/` can't set it).
+
+```yaml
+pi:
+  codemode: { enabled: false }
+  toolSearch: false
+  mcp:
+    servers:
+      docs: { command: docs-mcp, args: [--stdio], env: { DOCS_KEY: "${DOCS_KEY}" } }   # stdio
+      example: { url: https://mcp.example.com/mcp, headers: { Authorization: "Bearer ${EXAMPLE_TOKEN}" } }
+      sentry: { url: https://mcp.sentry.dev/mcp, oauth: {} }   # harness signs in; turns get only the token
+  extensions: [my-tools]          # instance/pi/extensions/my-tools.ts (or my-tools/index.ts)
+  workflows:
+    pr-review: { codemode: { enabled: true }, mcp: { servers: [sentry] } }   # subsets; [] = none
+```
+
+- Secrets: always `${VAR}`, with the value in `instance/secrets/.env`. Never a
+  literal; `!command` is refused. `LASTLIGHT_*` / `GITHUB_*` / `GIT_*` names are
+  reserved.
+- Files: `instance/pi/settings.json` and `instance/pi/mcp.json`
+  (`{ "mcpServers": {…} }`) are bases; config.yaml wins (servers by name).
+- Refused at boot: unknown keys, `type: sse`, `oauth` on stdio, `oauth` plus an
+  `Authorization` header, a missing extension file, an unknown workflow or
+  server name, a server URL on an IP/localhost, stdio servers on the
+  `gondolin`/`none` backends, extensions on `kubernetes`.
+- An http server's host joins the egress allowlist; on docker apply with
+  `lastlight server update`. A stdio server's command must be in the sandbox
+  image (use a sandbox profile).
+- Docs: https://lastlight.dev/docs/pi-config
+
 ## 3. Fork built-ins to customize them
 
 Use `lastlight fork`: it copies a built-in workflow's TypeScript, or a prompt,
