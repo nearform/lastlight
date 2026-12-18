@@ -99,7 +99,7 @@ pi:
       sentry: { url: https://mcp.sentry.dev/mcp, oauth: {} }   # harness signs in; turns get only the token
   extensions: [my-tools]          # instance/pi/extensions/my-tools.ts (or my-tools/index.ts)
   workflows:
-    pr-review: { codemode: { enabled: true }, mcp: { servers: [sentry] } }   # subsets; [] = none
+    pr-review: { codemode: { enabled: true }, mcp: { servers: [sentry] } }   # MCP servers are opt-in: a workflow gets only those it lists
 ```
 
 - Secrets: always `${VAR}` (never bare `$VAR`; `$$` is a literal `$`), with

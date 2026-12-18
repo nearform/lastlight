@@ -163,6 +163,19 @@ export function stdioServersGivenSecrets(pi: PiConfig, backend: SandboxBackend):
     .sort();
 }
 
+/**
+ * The enabled MCP servers no `pi.workflows.<name>.mcp.servers` lists. Servers
+ * are opt-in per workflow, so such a server reaches no agent turn — almost
+ * certainly a missing `workflows` entry. Warned about at boot.
+ */
+export function unlistedPiServers(pi: PiConfig): string[] {
+  const listed = new Set(Object.values(pi.workflows).flatMap((w) => w.mcp?.servers ?? []));
+  return Object.entries(pi.mcp.servers)
+    .filter(([name, s]) => s.enabled !== false && !listed.has(name))
+    .map(([name]) => name)
+    .sort();
+}
+
 export function unsetPiEnvVars(pi: PiConfig, env: NodeJS.ProcessEnv): string[] {
   return piEnvVarNames(pi).filter((n) => !env[n]);
 }

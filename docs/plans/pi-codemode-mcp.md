@@ -154,8 +154,9 @@ pi:
   - extensions on `kubernetes` (until the skill-bundle tar carries them).
 - **Resolution per workflow** (pure, in shared):
   `resolvePiForWorkflow(pi, workflowName) → { run: PiRunConfig (no secrets, extension NAMES), envVars: string[], oauthServers: string[], hosts: string[] }`.
-  The workflow's `mcp.servers` / `extensions` replace the global sets; the
-  other keys deep-merge.
+  MCP servers are opt-in: a workflow gets only the servers its `mcp.servers`
+  lists (changed after v0.54.0 — the first cut defaulted to every server).
+  `extensions` replaces the global set; the other keys deep-merge.
 - **Frozen at dispatch**, like `sandboxProfile`, as the harness-owned var
   `piConfig` (added to `HARNESS_OWNED_VARS`, so `/api/run` can't set it).
 - **Per turn, in the orchestrator:**

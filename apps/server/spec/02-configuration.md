@@ -1613,7 +1613,7 @@ pi:
   workflows:
     pr-review:                     # must be a registered workflow
       codemode: { enabled: true }  # deep-merged over the global block
-      mcp: { servers: [sentry] }   # a SUBSET of server names; [] = none
+      mcp: { servers: [sentry] }   # the servers this workflow gets (opt-in; none unless listed)
       extensions: []               # a subset of extension names
 ```
 
@@ -1711,8 +1711,12 @@ workflow is refused by the boot checks (`runBootChecks`), which know the
 catalog.
 
 **Per workflow, frozen at dispatch.** `resolvePiForWorkflow(pi, workflow)`
-(pure, in shared) lays `pi.workflows.<name>` over the global block —
-`mcp.servers` and `extensions` replace the global sets, every other key
+(pure, in shared) lays `pi.workflows.<name>` over the global block. **MCP
+servers are opt-in**: a workflow gets exactly the enabled servers its own
+`mcp.servers` lists, none by default — a server holds a credential the agent
+can act with, so "every workflow" would hand it to steps that never asked (a
+fork PR's review included); the boot warns about a server no workflow lists
+(`unlistedPiServers`). `extensions` replaces the global set, every other key
 deep-merges, disabled servers drop out — and dispatch freezes the result into
 the run's vars as the harness-owned `piConfig` (`HARNESS_OWNED_VARS`, so
 `/api/run` can't set it), exactly like `sandboxProfile`. A parked run keeps
