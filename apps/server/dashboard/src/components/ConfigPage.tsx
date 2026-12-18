@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, type ConfigBundle, type OverridesBundle, type OverlayAsset, type ManagedRepos } from "../api";
 import { RepoApprovalPanel } from "./RepoApprovalPanel";
+import { McpConnectionsPane } from "./McpConnectionsPane";
 
-type Pane = "default" | "overlay" | "merged" | "sources" | "overrides" | "repos";
+type Pane = "default" | "overlay" | "merged" | "sources" | "overrides" | "repos" | "connections";
 
 const PANE_LABELS: Record<Pane, string> = {
   default: "Default",
@@ -11,6 +12,7 @@ const PANE_LABELS: Record<Pane, string> = {
   sources: "Sources",
   overrides: "Overrides",
   repos: "Managed repos",
+  connections: "Connections",
 };
 
 /** The one JSON renderer for every config view — shared with the per-repo pane. */
@@ -200,7 +202,7 @@ export function ConfigPage() {
     return () => { cancelled = true; };
   }, []);
 
-  const value = config && pane !== "overrides" && pane !== "repos" ? config[pane] : null;
+  const value = config && pane !== "overrides" && pane !== "repos" && pane !== "connections" ? config[pane] : null;
 
   return (
     <div className="flex flex-col flex-1 overflow-hidden bg-base-100">
@@ -212,11 +214,13 @@ export function ConfigPage() {
           Overrides pane lists assets the deployment overlay forks; the Managed repos pane
           shows which repos events are gated to, where that list comes from, and every
           account the GitHub App is installed on, and is the one place here you can change
-          something live: which repos are approved, and whether approval is required.
+          something live: which repos are approved, and whether approval is required. The
+          Connections pane lists the MCP servers turns may use and signs the instance in to
+          the OAuth ones.
         </p>
       </div>
       <div className="flex flex-wrap gap-1 shrink-0 border-b border-hairline bg-base-200/60 px-4 py-2">
-        {(["default", "overlay", "merged", "sources", "overrides", "repos"] as const).map((id) => (
+        {(["default", "overlay", "merged", "sources", "overrides", "repos", "connections"] as const).map((id) => (
           <button
             key={id}
             onClick={() => setPane(id)}
@@ -233,6 +237,8 @@ export function ConfigPage() {
           <OverridesPane data={overrides} />
         ) : pane === "repos" ? (
           <ManagedReposPane data={repos} onChange={setRepos} />
+        ) : pane === "connections" ? (
+          <McpConnectionsPane />
         ) : !config ? (
           <div className="text-sm text-muted">Loading configuration…</div>
         ) : value === null ? (

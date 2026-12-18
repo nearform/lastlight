@@ -61,6 +61,7 @@ workflow-graph-cli.ts  `lastlight workflow graph` — extract the overlay workfl
                   included), so without a checkout a helper's own steps are
                   opaque. `server update` always has one (the server home).
 pr-cli.ts         `lastlight pr retry` — the admin-API client for the PR retry surface.
+mcp-cli.ts        `lastlight mcp list|login|logout` — the admin-API client for MCP OAuth sign-in.
 repo-cli.ts       `lastlight repo` — a managed repo's own `.lastlight/` config layer
                   (fork prompts/skills into it, validate it offline, show the server's
                   effective view). Reuses fork-cli's copy + core-root helpers.
@@ -113,6 +114,11 @@ lastlight cron list                    # scheduled jobs: schedule, next/last run
 lastlight cron trigger <name>          # run a cron now (fire-and-forget; useful for testing)
 lastlight cron enable|disable <name>   # toggle a cron on/off (idempotent)
 lastlight stats [--daily n | --hourly n]
+lastlight mcp list                     # the instance's MCP servers: kind, auth, sign-in state, token expiry
+lastlight mcp login <server>           # sign the instance in to an OAuth MCP server: prints + opens the
+                                       # authorization URL, then polls GET /admin/api/mcp until signed in
+lastlight mcp login <server> --paste   # loopback-only authorization servers: paste the URL the browser lands on
+lastlight mcp logout <server>          # forget the instance's tokens for that server
 lastlight setup                        # first-run wizard (asks: client | server)
 ```
 

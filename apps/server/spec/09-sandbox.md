@@ -716,7 +716,16 @@ agent turn through `piTurnFor` / `piDelivery` in the orchestrator
    `McpTokenProvider` (`setMcpTokenProvider`, `src/engine/mcp-token-provider.ts`),
    asked to keep it valid for the turn's timeout plus 300 s, delivered as
    `LASTLIGHT_MCP_TOKEN_<NAME>`. No provider, no token or a throw ⇒ the server
-   is left out of the turn, logged, and recorded on the execution;
+   is left out of the turn, logged, and recorded on the execution. The
+   provider is the harness's MCP OAuth service (`src/engine/mcp-oauth.ts`,
+   `03-integrations.md` → "MCP OAuth"): it refreshes a token that would expire
+   inside that window first, under a per-server lock, and registers the access
+   token with the redactor (ephemeral). The token is the ONLY OAuth value a
+   turn ever receives — the frozen config carries the `${LASTLIGHT_MCP_TOKEN_<NAME>}`
+   reference in the server's `Authorization` header, the value travels on the
+   credential channel below like any `${VAR}`, and the refresh token and
+   client secret stay in the harness process. A token is not refreshed
+   mid-turn; a turn longer than its own timeout plus the margin would see a 401;
 3. extensions are staged like skills, into `.lastlight-pi/<step>/` — docker and
    smol copy under the workspace root (mapped to the in-guest path), `none`
    symlinks at the workspace root, gondolin copies under the mounted cwd and
@@ -735,7 +744,7 @@ argv; the values reach only the one agent process, as model credentials do
 Commands never get them. A stdio MCP server is refused on the in-process
 backends at boot: it would be a process on the harness host. An MCP server's
 host is on the strict allowlist (see "Egress firewall"); an http server on a
-private address is refused at load.
+private address is refused at load (a loopback one is accepted and allowlisted nowhere — see "MCP server hosts").
 
 **Recorded on the run.** agentic-pi emits `extension_status` records with
 `extension: "mcp"` (`servers: [{ name, state, tools, error? }]`) and
@@ -748,7 +757,7 @@ agentic-pi reported none. The dashboard's phase panel shows them.
 Pinned by `tests/config/pi-config.test.ts`,
 `tests/engine/orchestrator-pi-config.test.ts`,
 `tests/sandbox/pi-extensions.test.ts`, `tests/sandbox/docker.test.ts` and
-`tests/e2e/pi-config.e2e.test.ts`.
+`tests/e2e/pi-config.e2e.test.ts`; the OAuth half by `tests/engine/mcp-oauth.test.ts`, `tests/admin/mcp-routes.test.ts` and `tests/e2e/mcp-oauth.e2e.test.ts` (sign-in through the public callback, a turn reaching a fake OAuth MCP server with the bearer token, refresh before the next turn, per-workflow scoping).
 
 **Gate timeout.** Core always passes the run's resolved `gate.timeoutSeconds`
 to agentic-pi (`agentic-pi run --gate-timeout <seconds>` on the container
@@ -1102,6 +1111,10 @@ by `parseOperatorAllowHosts` at load (the same refusals, naming the server's
 key), installed once with `setPiMcpHosts`, appended by `defaultAllowlist()`
 after the operator hosts and never dropped by `dockerSandboxAllowlist()`.
 Globally, not per workflow, because docker's firewall is generated at boot.
+A **loopback** URL (`localhost`, `127.0.0.1`, `[::1]`) is the one IP literal
+accepted: it is a server on the harness host, reachable only from the
+in-process backends, and joins no allowlist (`isLoopbackHost`,
+`src/config/pi-overlay.ts`). Every other IP literal is still refused.
 
 ### gondolin enforcement
 

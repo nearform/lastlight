@@ -1,0 +1,330 @@
+/**
+ * MCP OAuth, harness-side (src/engine/mcp-oauth.ts + mcp-auth-store.ts): the
+ * token store, sign-in through pi-mcp against a fake authorization server
+ * (tests/e2e/fake-mcp.ts), the per-turn token provider's refresh and its lock,
+ * and the failure paths — none of which may put a secret in a message.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+vi.mock("#src/logging/logger.js", () => {
+  const noopLogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => noopLogger };
+  return { logger: () => noopLogger };
+});
+
+import type { PiMcpServerConfig } from "lastlight-shared/pi-config";
+import { McpAuthStore, mcpAuthKey } from "#src/engine/mcp-auth-store.js";
+import {
+  MCP_LOOPBACK_REDIRECT,
+  McpOAuthRequestError,
+  McpOAuthService,
+  type McpOAuthServiceOptions,
+} from "#src/engine/mcp-oauth.js";
+import { redactSecrets, resetSecretsForTest } from "#src/security/secret-redaction.js";
+import { startFakeMcp, type FakeMcp } from "../e2e/fake-mcp.js";
+
+let dir: string;
+let fake: FakeMcp;
+let servers: Record<string, PiMcpServerConfig>;
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "mcp-oauth-"));
+  fake = await startFakeMcp({ name: "tracker", oauth: true });
+  servers = {
+    tracker: { url: fake.url, oauth: {} },
+    docs: { url: "https://docs.example.com/mcp", headers: { Authorization: "Bearer ${DOCS}" } },
+    local: { command: "local-mcp" },
+  };
+});
+
+afterEach(async () => {
+  await fake.close();
+  rmSync(dir, { recursive: true, force: true });
+  resetSecretsForTest();
+});
+
+const storePath = () => join(dir, "mcp-auth.json");
+
+function service(extra: Partial<McpOAuthServiceOptions> = {}): McpOAuthService {
+  return new McpOAuthService({
+    store: McpAuthStore.inStateDir(dir),
+    servers: () => servers,
+    publicUrl: "https://lastlight.example.com",
+    ...extra,
+  });
+}
+
+/** Drive the browser step: the authorize redirect, without following it. */
+async function authorize(authorizationUrl: string): Promise<URL> {
+  const res = await fetch(authorizationUrl, { redirect: "manual" });
+  expect(res.status).toBe(302);
+  return new URL(res.headers.get("location")!);
+}
+
+async function signIn(svc: McpOAuthService, name = "tracker"): Promise<void> {
+  const start = await svc.startLogin(name, { baseUrl: "http://ignored" });
+  if (start.signedIn) throw new Error("expected a browser step");
+  const back = await authorize(start.authorizationUrl);
+  await svc.completeFromCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! });
+}
+
+/** Make the stored access token expire at `at` (ms). */
+function setExpiry(at: number): void {
+  const map = JSON.parse(readFileSync(storePath(), "utf8"));
+  map[mcpAuthKey("tracker", fake.url)].tokensExpireAt = at;
+  writeFileSync(storePath(), JSON.stringify(map));
+}
+
+describe("McpAuthStore", () => {
+  it("keys entries by name AND url, so a repointed server gets none of the old tokens", () => {
+    const store = McpAuthStore.inStateDir(dir);
+    store.put("a", "https://one.example/mcp", { serverUrl: "https://one.example/mcp", tokens: { access_token: "t1", token_type: "Bearer" } });
+    expect(Object.keys(store.load())).toEqual(["a|https://one.example/mcp"]);
+    expect(store.get("a", "https://one.example/mcp")?.tokens?.access_token).toBe("t1");
+    expect(store.get("a", "https://two.example/mcp")).toBeUndefined();
+    expect(store.get("b", "https://one.example/mcp")).toBeUndefined();
+  });
+
+  it("writes mode 0600, even over a wider file", () => {
+    writeFileSync(storePath(), "{}", { mode: 0o644 });
+    McpAuthStore.inStateDir(dir).put("a", "u", { serverUrl: "u" });
+    expect(statSync(storePath()).mode & 0o777).toBe(0o600);
+  });
+
+  it("replaces the file atomically (rename over it) and leaves no temp file", () => {
+    const store = McpAuthStore.inStateDir(dir);
+    store.put("a", "u", { serverUrl: "u" });
+    const before = statSync(storePath()).ino;
+    store.put("b", "u", { serverUrl: "u" });
+    expect(statSync(storePath()).ino).not.toBe(before);
+    expect(readdirSync(dir)).toEqual(["mcp-auth.json"]);
+    expect(Object.keys(store.load())).toEqual(["a|u", "b|u"]);
+  });
+
+  it("reads a missing or corrupt file as empty, and delete reports whether there was an entry", () => {
+    const store = McpAuthStore.inStateDir(dir);
+    expect(store.load()).toEqual({});
+    writeFileSync(storePath(), "{ nope");
+    expect(store.load()).toEqual({});
+    store.put("a", "u", { serverUrl: "u" });
+    expect(store.delete("a", "u")).toBe(true);
+    expect(store.delete("a", "u")).toBe(false);
+  });
+});
+
+describe("McpOAuthService — sign-in", () => {
+  it("signs in through the public callback: dynamic registration as Last Light, tokens stored", async () => {
+    const svc = service();
+    const start = await svc.startLogin("tracker", { baseUrl: "http://ignored" });
+    expect(start.signedIn).toBe(false);
+    if (start.signedIn) return;
+    expect(start.redirectUrl).toBe("https://lastlight.example.com/oauth/mcp/callback");
+    expect(svc.list().find((s) => s.name === "tracker")?.signInPending).toBe(true);
+    const back = await authorize(start.authorizationUrl);
+    expect(back.origin + back.pathname).toBe("https://lastlight.example.com/oauth/mcp/callback");
+    await expect(
+      svc.completeFromCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! }),
+    ).resolves.toEqual({ server: "tracker" });
+
+    expect(fake.registrations).toEqual([{ clientName: "Last Light", redirectUris: ["https://lastlight.example.com/oauth/mcp/callback"] }]);
+    expect(fake.tokenGrants).toEqual(["authorization_code"]);
+    const status = svc.list().find((s) => s.name === "tracker")!;
+    expect(status).toMatchObject({ auth: "oauth", signedIn: true, refreshable: true, signInPending: false });
+    expect(Date.parse(status.expiresAt!)).toBeGreaterThan(Date.now());
+    expect(statSync(storePath()).mode & 0o777).toBe(0o600);
+  });
+
+  it("uses oauth.clientName for the registration when set", async () => {
+    servers.tracker = { url: fake.url, oauth: { clientName: "Acme Bot" } };
+    await signIn(service());
+    expect(fake.registrations[0]!.clientName).toBe("Acme Bot");
+  });
+
+  it("falls back to the admin request's origin when no public URL is configured", async () => {
+    const start = await service({ publicUrl: undefined }).startLogin("tracker", { baseUrl: "https://admin.example.org/" });
+    expect(start.signedIn ? "" : start.redirectUrl).toBe("https://admin.example.org/oauth/mcp/callback");
+  });
+
+  it("lists every server — non-OAuth ones by kind, never a header value", () => {
+    const list = service().list();
+    expect(list.map((s) => [s.name, s.transport, s.auth])).toEqual([
+      ["docs", "http", "env"],
+      ["local", "stdio", "none"],
+      ["tracker", "http", "oauth"],
+    ]);
+    expect(list.find((s) => s.name === "tracker")).toMatchObject({ signedIn: false });
+    expect(JSON.stringify(list)).not.toContain("${DOCS}");
+  });
+
+  it("refuses an unknown server (404) and a server without OAuth (400)", async () => {
+    const svc = service();
+    await expect(svc.startLogin("nope", { baseUrl: "x" })).rejects.toMatchObject({ status: 404 });
+    await expect(svc.startLogin("docs", { baseUrl: "x" })).rejects.toMatchObject({ status: 400 });
+    await expect(svc.startLogin("local", { baseUrl: "x" })).rejects.toMatchObject({ status: 400 });
+    expect(() => svc.logout("nope")).toThrow(McpOAuthRequestError);
+  });
+
+  it("refuses a callback whose state it never issued, and one that already completed", async () => {
+    const svc = service();
+    await expect(svc.completeFromCallback({ code: "c", state: "forged" })).rejects.toMatchObject({ status: 400 });
+    const start = await svc.startLogin("tracker", { baseUrl: "x" });
+    if (start.signedIn) throw new Error("expected a browser step");
+    const back = await authorize(start.authorizationUrl);
+    const q = { code: back.searchParams.get("code")!, state: back.searchParams.get("state")! };
+    await svc.completeFromCallback(q);
+    await expect(svc.completeFromCallback(q)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("expires a sign-in whose browser step never came back", async () => {
+    let now = Date.now();
+    const svc = service({ now: () => now, pendingTtlMs: 1000 });
+    const start = await svc.startLogin("tracker", { baseUrl: "x" });
+    if (start.signedIn) throw new Error("expected a browser step");
+    const back = await authorize(start.authorizationUrl);
+    now += 1001;
+    await expect(
+      svc.completeFromCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! }),
+    ).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/expired/) });
+  });
+
+  it("records an authorization refusal as the server's last error", async () => {
+    const svc = service();
+    const start = await svc.startLogin("tracker", { baseUrl: "x" });
+    if (start.signedIn) throw new Error("expected a browser step");
+    await expect(svc.completeFromCallback({ state: new URL(start.authorizationUrl).searchParams.get("state")!, error: "access_denied" }))
+      .rejects.toMatchObject({ status: 400 });
+    expect(svc.list().find((s) => s.name === "tracker")?.lastError).toMatch(/access_denied/);
+  });
+
+  it("completes a paste sign-in from the loopback redirect URL, for that server only", async () => {
+    servers.other = { url: fake.url.replace("/mcp", "/mcp2"), oauth: {} };
+    const svc = service();
+    const start = await svc.startLogin("tracker", { baseUrl: "x", paste: true });
+    if (start.signedIn) throw new Error("expected a browser step");
+    expect(start.redirectUrl).toBe(MCP_LOOPBACK_REDIRECT);
+    const back = await authorize(start.authorizationUrl);
+    expect(back.origin).toBe("http://127.0.0.1");
+    await expect(svc.completeFromRedirectUrl("other", back.href)).rejects.toMatchObject({ status: 400 });
+    await expect(svc.completeFromRedirectUrl("tracker", "not a url")).rejects.toMatchObject({ status: 400 });
+    await svc.completeFromRedirectUrl("tracker", back.href);
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(true);
+  });
+
+  it("a second login with a stored refresh token signs in with no browser step", async () => {
+    const svc = service();
+    await signIn(svc);
+    await expect(svc.startLogin("tracker", { baseUrl: "x" })).resolves.toEqual({ signedIn: true });
+    expect(fake.tokenGrants).toEqual(["authorization_code", "refresh_token"]);
+  });
+
+  it("logout forgets the server's tokens", async () => {
+    const svc = service();
+    await signIn(svc);
+    expect(svc.logout("tracker")).toBe(true);
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+    expect(await svc.accessToken("tracker", { url: fake.url, oauth: {} }, { minValiditySeconds: 60 })).toBeUndefined();
+  });
+
+  it("refuses a sign-in whose ${VAR} client secret the harness env doesn't set, naming the var only", async () => {
+    servers.tracker = { url: fake.url, oauth: { clientId: "pre", clientSecret: "${TRACKER_SECRET}" } };
+    await expect(service({ env: {} }).startLogin("tracker", { baseUrl: "x" })).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining("${TRACKER_SECRET}"),
+    });
+  });
+});
+
+describe("McpOAuthService — the per-turn token provider", () => {
+  const cfg = () => ({ url: fake.url, oauth: {} });
+
+  it("returns undefined when the server is not signed in", async () => {
+    expect(await service().accessToken("tracker", cfg(), { minValiditySeconds: 60 })).toBeUndefined();
+  });
+
+  it("returns the stored token while it outlives the turn, and registers it with the redactor", async () => {
+    const svc = service();
+    await signIn(svc);
+    const token = await svc.accessToken("tracker", cfg(), { minValiditySeconds: 600 });
+    expect(token).toBe(fake.accessTokens.at(-1));
+    expect(fake.tokenGrants).toEqual(["authorization_code"]);
+    expect(redactSecrets(`header Bearer ${token}`)).not.toContain(token!);
+  });
+
+  it("refreshes — and persists — a token that would expire inside the turn", async () => {
+    const svc = service();
+    await signIn(svc);
+    const first = fake.accessTokens.at(-1);
+    setExpiry(Date.now() + 120_000); // two minutes left; the turn may run ten
+    const token = await svc.accessToken("tracker", cfg(), { minValiditySeconds: 600 });
+    expect(fake.tokenGrants).toEqual(["authorization_code", "refresh_token"]);
+    expect(token).toBe(fake.accessTokens.at(-1));
+    expect(token).not.toBe(first);
+    const stored = McpAuthStore.inStateDir(dir).get("tracker", fake.url)!;
+    expect(stored.tokens?.access_token).toBe(token);
+    expect(stored.tokensExpireAt!).toBeGreaterThan(Date.now() + 600_000);
+    // the next turn reuses it
+    expect(await svc.accessToken("tracker", cfg(), { minValiditySeconds: 600 })).toBe(token);
+    expect(fake.tokenGrants).toHaveLength(2);
+  });
+
+  it("concurrent turns refresh ONCE (the per-server lock)", async () => {
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    let sawFirst!: () => void;
+    const firstTokenRequest = new Promise<void>((r) => (sawFirst = r));
+    let tokenRequests = 0;
+    const gatedFetch: typeof fetch = async (input, init) => {
+      if (String(input).endsWith("/token")) {
+        tokenRequests++;
+        sawFirst();
+        await released;
+      }
+      return fetch(input, init);
+    };
+    const svc = service({ fetch: gatedFetch });
+    await signIn(svc);
+    setExpiry(Date.now() - 1000);
+    const a = svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 });
+    const b = svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 });
+    await firstTokenRequest; // one refresh is in flight; the other turn has read the stale token
+    release();
+    const [ta, tb] = await Promise.all([a, b]);
+    expect(tokenRequests).toBe(1);
+    expect(ta).toBe(tb);
+    expect(ta).toBe(fake.accessTokens.at(-1));
+  });
+
+  it("throws on a failed refresh with no secret in the message, and the server reads as signed out", async () => {
+    const svc = service();
+    await signIn(svc);
+    const map = JSON.parse(readFileSync(storePath(), "utf8"));
+    const entry = map[mcpAuthKey("tracker", fake.url)];
+    const access = entry.tokens.access_token as string;
+    entry.tokens.refresh_token = "revoked-refresh-token-value-0123456789";
+    entry.tokensExpireAt = Date.now() - 1000;
+    writeFileSync(storePath(), JSON.stringify(map));
+
+    const err = await svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    const msg = (err as Error).message;
+    expect(msg).toMatch(/tracker.*token refresh failed.*invalid_grant/);
+    expect(msg).not.toContain("revoked-refresh-token-value");
+    expect(msg).not.toContain(access);
+    const status = service().list().find((s) => s.name === "tracker")!;
+    expect(status.signedIn).toBe(false);
+    expect(svc.list().find((s) => s.name === "tracker")?.lastError).toMatch(/invalid_grant/);
+    expect(existsSync(storePath())).toBe(true);
+  });
+
+  it("throws when the token expired and no refresh token is stored", async () => {
+    const svc = service();
+    await signIn(svc);
+    const map = JSON.parse(readFileSync(storePath(), "utf8"));
+    delete map[mcpAuthKey("tracker", fake.url)].tokens.refresh_token;
+    map[mcpAuthKey("tracker", fake.url)].tokensExpireAt = Date.now() - 1;
+    writeFileSync(storePath(), JSON.stringify(map));
+    await expect(svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 })).rejects.toThrow(/sign in again/);
+  });
+});

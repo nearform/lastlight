@@ -94,6 +94,8 @@ import {
 } from "../engine/github/installations.js";
 import { TeamVisibilityResolver } from "../engine/github/team-visibility.js";
 import type { JiraHealth } from "../engine/jira/health.js";
+import type { McpOAuthService } from "../engine/mcp-oauth.js";
+import { registerMcpAdminRoutes } from "./mcp-routes.js";
 
 /**
  * Most repos a `?repos=` scope may name (issue #169). Past this the client is
@@ -319,6 +321,11 @@ export function rangeResponse(
 }
 
 export interface AdminConfig {
+  /**
+   * MCP OAuth (Config → Connections, `lastlight mcp`): the sign-in service
+   * behind `/mcp`. Absent: `/mcp` lists nothing and the sign-in routes 503.
+   */
+  mcpOAuth?: McpOAuthService;
   /** Jira's credential-failure counts (#501 §11); absent when Jira isn't enabled. */
   jiraHealth?: JiraHealth;
   stateDir: string;
@@ -829,6 +836,8 @@ export function createAdminRoutes(
 
   // Auth middleware
   app.use("/*", authMiddleware(authEnabled, config.adminSecret));
+
+  registerMcpAdminRoutes(app, db, config.mcpOAuth);
 
   app.get("/config", (c) => c.json(config.publicConfig || { default: {}, overlay: null, merged: {}, sources: {} }));
 

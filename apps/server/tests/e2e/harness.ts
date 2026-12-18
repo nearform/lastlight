@@ -177,6 +177,8 @@ export interface Harness {
   issueGates: Array<{ decision: "dispatch" | "skip"; reason?: string }>;
   /** Every connector event's dispatch outcome, in order (`testing.onDispatched`). */
   dispatches: Array<{ source: string; type: string; kind: string; reason?: string }>;
+  /** The live server's origin, `http://127.0.0.1:<port>`. */
+  baseUrl: () => string;
   /** The live server (replaced by {@link Harness.restartServer}). */
   readonly server: ServerHandle;
   readonly db: StateDb;
@@ -218,6 +220,8 @@ export interface Harness {
 export interface AdminClient {
   /** An authenticated `GET /admin/api<path>`. */
   get: (path: string) => Promise<unknown>;
+  /** An authenticated `<method> /admin/api<path>` with a JSON body. Throws on a non-2xx. */
+  send: (method: "POST" | "DELETE", path: string, body?: unknown) => Promise<unknown>;
   /** `POST /api/run` (the CLI's `lastlight run`), authenticated like the dashboard. */
   run: (workflow: string, context: Record<string, unknown>) => Promise<unknown>;
   approvals: () => Promise<Array<{ id: string; gate: string; status: string; workflowRunId: string }>>;
@@ -300,6 +304,7 @@ const ENV_KEYS = [
   "JIRA_CLOUD_ID",
   "JIRA_EMAIL",
   "JIRA_API_TOKEN",
+  "E2E_MCP_DOCS_TOKEN",
   "JIRA_WEBHOOK_SECRET",
 ] as const;
 
@@ -628,6 +633,8 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
   };
   const admin: AdminClient = {
     get: (path) => adminFetch(path),
+    send: (method, path, body) =>
+      adminFetch(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }),
     run: async (workflow, context) => {
       await adminFetch("/approvals"); // logs in
       const res = await fetch(`${base()}/api/run`, {
@@ -747,6 +754,7 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
     deliverSlackEvent,
     deliverSlackInteraction,
     helperLlmCalls,
+    baseUrl: base,
     prDispatches,
     issueGates,
     dispatches,

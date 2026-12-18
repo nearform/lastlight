@@ -66,6 +66,8 @@ const BOOLEAN_FLAGS = new Set([
   // `skills install` — skip the claude marketplace path, copy skill dirs directly
   // (and `--local`, shared with `update`, forces the bundled marketplace source)
   "no-marketplace",
+  // `mcp login` — complete the sign-in from a pasted redirect URL
+  "paste",
 ]);
 
 interface ParsedArgs {
@@ -251,14 +253,23 @@ async function apiPost(path: string, body: unknown): Promise<any> {
  * still dies, because that is about the caller's session, not the request.
  */
 async function apiPostStatus(path: string, body: unknown): Promise<{ status: number; data: any }> {
+  return apiRequestStatus("POST", path, body);
+}
+
+/** {@link apiPostStatus} for any method (`lastlight mcp logout` DELETEs). */
+async function apiRequestStatus(
+  method: "POST" | "DELETE",
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; data: any }> {
   await ensureFreshToken();
   const t = target();
   let res: Response;
   try {
     res = await fetch(`${t.url}${path}`, {
-      method: "POST",
+      method,
       headers: authHeaders(t.token),
-      body: JSON.stringify(body),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   } catch (e) {
     return die(`Cannot reach ${t.url} — is the server running? (${(e as Error).message})`);
@@ -349,6 +360,7 @@ ${chalk.bold("Activity")} (the audit stream — who did what, when)
          autonomy.skip   ${chalk.dim("(not a person's action \u2014 a build the harness refused on a budget)")}
          managed-repos.approve|remove|require-approval   ${chalk.dim("(Config \u2192 Managed repos)")}
          harness-settings.reset   ${chalk.dim("(a dashboard setting handed back to the config file)")}
+         mcp.login|login.complete|logout   ${chalk.dim("(an MCP server signed in or out \u2014 Config \u2192 Connections, lastlight mcp)")}
   ${chalk.dim("A row with no actor is a password session — authenticated, but carrying no login.")}`,
 
   logs: `
@@ -372,6 +384,16 @@ ${chalk.bold("Cron")} (list + trigger scheduled jobs on the instance — handy f
   lastlight cron enable <name>       Enable a disabled cron
   lastlight cron disable <name>      Disable a cron
                                      ${chalk.dim("[--json on any]. Omit <name> for an interactive picker.")}`,
+
+  mcp: `
+${chalk.bold("MCP")} (the instance's MCP servers and their OAuth sign-in)
+  lastlight mcp list                 Every configured server: where, how it authenticates, sign-in state, token expiry
+  lastlight mcp login <server>       Sign the instance in to an OAuth server: prints + opens the authorization URL,
+                                     then waits for the browser to come back to the instance
+  lastlight mcp login <server> --paste
+                                     For a server that only takes loopback redirects: paste the URL the browser lands on
+  lastlight mcp logout <server>      Forget the instance's tokens for that server
+                                     ${chalk.dim("Sign in with a service account: every run that uses the server acts as that identity.")}`,
 
   pr: `
 ${chalk.bold("PR")} (act on a pull request the instance stopped on)
@@ -564,7 +586,7 @@ ${chalk.bold("Trigger")} (run work on a repo)
   lastlight pr retry <owner/repo#N> [reason]    Have another go at a PR the bot stopped on
 
 ${chalk.bold("Debug")} (read the running instance)   ${chalk.dim("→ lastlight <cmd> help")}
-  workflow · session · logs · approvals · stats · cron · activity
+  workflow · session · logs · approvals · stats · cron · activity · mcp
 
 ${chalk.bold("Server")} (host-local docker stack)   ${chalk.dim("→ lastlight server help")}
   setup · build · list · logs · start · stop · restart · update · status
@@ -1614,6 +1636,26 @@ async function cmdActivity(): Promise<void> {
   if (code !== 0) process.exit(code);
 }
 
+async function cmdMcp(): Promise<void> {
+  const { mcpCommand } = await import("./mcp-cli.js");
+  const argv = [...positionals.slice(1), ...(flags.paste === true ? ["--paste"] : [])];
+  const code = await mcpCommand(argv, {
+    json: JSON_OUT,
+    apiGet,
+    apiRequest: apiRequestStatus,
+    openBrowser: JSON_OUT ? undefined : openBrowser,
+    prompt: (question) =>
+      new Promise((resolve) => {
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        rl.question(question, (answer) => {
+          rl.close();
+          resolve(answer);
+        });
+      }),
+  }).catch((err: unknown) => die(err instanceof Error ? err.message : String(err)));
+  if (code !== 0) process.exit(code);
+}
+
 async function cmdPr(): Promise<void> {
   const { prCommand } = await import("./pr-cli.js");
   const code = await prCommand(positionals.slice(1), {
@@ -1758,6 +1800,7 @@ async function main() {
     case "crons": return cmdCron();
     case "fork": return cmdFork();
     case "pr": return cmdPr();
+    case "mcp": return cmdMcp();
     case "repo": return cmdRepo();
     case "skills": return cmdSkills();
     case "facts": return cmdFacts();

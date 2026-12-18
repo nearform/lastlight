@@ -75,6 +75,37 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		(<code>{}</code>) for a server that registers clients itself.
 	</p>
 
+	<h3>Signing a server in</h3>
+
+	<p>
+		Sign each OAuth server in once, from the dashboard (Config → Connections →
+		Connect) or the CLI. Either one opens the server's sign-in page; when you
+		approve, the browser comes back to your instance at
+		<code>/oauth/mcp/callback</code> and Last Light stores the tokens. The
+		callback address is built from <code>PUBLIC_URL</code>, so set it (or
+		<code>DOMAIN</code>) to the address the browser reaches the instance on.
+	</p>
+
+	<CodeBlock lang="bash" code={`lastlight mcp list                  # every server, its sign-in state and token expiry
+lastlight mcp login sentry          # prints and opens the sign-in URL, waits for it to finish
+lastlight mcp login sentry --paste  # for a server that only accepts localhost redirects
+lastlight mcp logout sentry         # forget the tokens`} />
+
+	<p>
+		Use <code>--paste</code> when the server refuses any redirect but
+		<code>localhost</code>: the browser ends on a page that fails to load, and you
+		paste its address back into the terminal.
+	</p>
+
+	<p>
+		<strong>Whose identity the agent uses.</strong> Every run of every workflow
+		that lists the server acts as the account that signed in, whoever triggered
+		the run. Sign in with a service account that can reach only what the agent
+		should, not with your own account. Tokens stay on the host, in
+		<code>mcp-auth.json</code> in the state directory, readable only by the
+		harness, and are refreshed before a turn that would outlive them.
+	</p>
+
 	<h2>Files instead of YAML</h2>
 
 	<p>
@@ -105,7 +136,9 @@ instance/pi/extensions/
 		The host of every remote MCP server joins the sandbox's egress allowlist. On
 		docker, apply a change with <code>lastlight server update</code>, which
 		recreates the firewall. A host that is an IP address or a private name is
-		refused.
+		refused, except a loopback address (<code>localhost</code>,
+		<code>127.0.0.1</code>, <code>[::1]</code>): a server on the harness host
+		itself, which the in-process backends can reach and which joins no allowlist.
 	</p>
 
 	<table>

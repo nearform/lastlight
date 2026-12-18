@@ -106,6 +106,20 @@ lastlight pr retry owner/repo#42 the arm64 runner was flaky`} />
 		recorded, and the next event honours it.
 	</p>
 
+	<h3>Signing in to MCP servers</h3>
+
+	<p>
+		An MCP server that uses OAuth needs the instance signed in to it once. The
+		instance keeps and refreshes the tokens; the CLI only starts the sign-in and
+		waits for your browser to finish it. Sign in with a service account: every
+		run that uses the server acts as that account.
+	</p>
+
+	<CodeBlock lang="bash" code={`lastlight mcp list                  # every configured server, its auth and sign-in state
+lastlight mcp login sentry          # open the sign-in page, wait until the instance is signed in
+lastlight mcp login sentry --paste  # localhost-only servers: paste the URL the browser lands on
+lastlight mcp logout sentry         # forget the instance's tokens`} />
+
 	<h2>Debugging a running instance</h2>
 
 	<p>
