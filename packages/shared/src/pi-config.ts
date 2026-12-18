@@ -7,7 +7,7 @@
  *   trustProject: false            # the checkout's own .pi/ (below)
  *   codemode: { enabled: false, mode: on, inlineBudget: 0, models: true }
  *   toolSearch: false
- *   settings: {}                   # pi settings, passed through (not the resource-loading ones)
+ *   settings: {}                   # pi settings, allowlisted (PI_ALLOWED_SETTINGS)
  *   mcp:
  *     servers:
  *       docs: { command: docs-mcp, args: [--stdio], env: { DOCS_KEY: "${DOCS_KEY}" } }
@@ -184,14 +184,40 @@ export const PI_CREDENTIAL_ENV_VARS: readonly string[] = [
 ];
 
 /**
- * pi settings that load resources (pi 1.10 `docs/settings.md` → "Resources":
- * `packages`, `extensions`, `skills`, `prompts`, `themes`). Refused in
- * `pi.settings` / `pi/settings.json`: they would load code and prompts the
- * harness never staged, past the kubernetes refusal and `pi.extensions`'
- * overlay-file check. Extensions go in `pi.extensions`; skills in the overlay's
- * `skills/`.
+ * The pi settings (top-level keys of pi 1.10 `docs/settings.md`) an operator
+ * may set in `pi.settings`, `pi/settings.json` and `pi.workflows.<name>.settings`
+ * — the ones that only tune how the agent behaves. Everything else is refused
+ * at load, naming the path: a denylist let through settings that run commands
+ * (`shellPath`, `shellCommandPrefix`, `npmCommand`, `selfUpdateCommand`,
+ * `externalEditor`), redirect traffic or files (`httpProxy`, `sessionDir`),
+ * load resources the harness never staged (`packages`, `extensions`, `skills`,
+ * `prompts`, `themes` — extensions go in `pi.extensions`, skills in the
+ * overlay's `skills/`), or override what the harness decides per turn (model,
+ * thinking level, `defaultTools`, project trust). Nested keys under an allowed
+ * key are pi's own (`retry.provider.timeoutMs`, …) and pass as-is.
  */
-export const PI_RESOURCE_SETTINGS: readonly string[] = ["packages", "extensions", "skills", "prompts", "themes"];
+export const PI_ALLOWED_SETTINGS: Readonly<Record<string, string>> = {
+  // Agent- and provider-level retry of transient failures (counts, delays, timeouts).
+  retry: "retry of transient model failures",
+  // When the context is summarised and how much recent history it keeps.
+  compaction: "automatic context compaction thresholds",
+  // Token reserve for summarising branch history.
+  branchSummary: "branch-summary token reserve",
+  // Token budget per thinking level; the level itself stays the harness's choice.
+  thinkingBudgets: "token budget per thinking level",
+  // How the codemode tool presents tools (`mode`, `inlineBudget`); on/off is `pi.codemode`.
+  codemode: "how the codemode tool presents tools",
+  // Wire transport for providers that support several; the endpoint is unchanged.
+  transport: "provider transport (sse / websocket)",
+  // Network timeouts for provider calls.
+  httpIdleTimeoutMs: "HTTP idle timeout for provider calls",
+  websocketConnectTimeoutMs: "WebSocket connect timeout for provider calls",
+  // How queued steering / follow-up messages reach the model.
+  steeringMode: "delivery of queued steering messages",
+  followUpMode: "delivery of queued follow-up messages",
+  // Whether images are resized or kept from the model.
+  images: "image resizing / blocking before a model call",
+};
 
 const REPO_PATTERN_RE = /^[A-Za-z0-9_.-]+\/(?:\*|[A-Za-z0-9_.-]+)$/;
 const NAME_RE = /^[A-Za-z0-9_-]+$/;
@@ -275,8 +301,8 @@ export function parsePiConfig(raw: unknown, files: PiConfigFiles = {}, opts: PiP
 
   const settingsBase = parseFileSettings(files.settings);
   const settingsOver = parseSettings(block.settings, "pi.settings");
-  assertNoResourceSettings(settingsBase, "pi/settings.json");
-  assertNoResourceSettings(settingsOver, "pi.settings");
+  assertAllowedSettings(settingsBase, "pi/settings.json");
+  assertAllowedSettings(settingsOver, "pi.settings");
   const settings = deepMergePi(settingsBase, settingsOver);
   assertNoCommand(settings, "pi.settings");
 
@@ -370,14 +396,14 @@ function parseFileSettings(raw: unknown): Record<string, unknown> {
   return raw;
 }
 
-/** Refuse the resource-loading settings ({@link PI_RESOURCE_SETTINGS}). */
-function assertNoResourceSettings(settings: Record<string, unknown>, path: string): void {
-  for (const key of PI_RESOURCE_SETTINGS) {
-    if (key in settings) {
+/** Refuse any setting not in {@link PI_ALLOWED_SETTINGS}. */
+function assertAllowedSettings(settings: Record<string, unknown>, path: string): void {
+  for (const key of Object.keys(settings)) {
+    if (!Object.hasOwn(PI_ALLOWED_SETTINGS, key)) {
       throw invalid(
         `${path}.${key}`,
-        "loads pi resources the harness does not stage (pi's settings.md → Resources: " +
-          `${PI_RESOURCE_SETTINGS.join(", ")}): name extensions in pi.extensions, ship skills in the overlay's skills/.`,
+        `is not a pi setting Last Light passes on (allowed: ${Object.keys(PI_ALLOWED_SETTINGS).join(", ")}). ` +
+          "Extensions go in pi.extensions, skills in the overlay's skills/; the model, thinking level, tools and shell are the harness's.",
       );
     }
   }
@@ -666,7 +692,7 @@ function parseWorkflow(
   if (toolSearch !== undefined) out.toolSearch = toolSearch;
   if (raw.settings !== undefined && raw.settings !== null) {
     out.settings = parseSettings(raw.settings, `${path}.settings`);
-    assertNoResourceSettings(out.settings, `${path}.settings`);
+    assertAllowedSettings(out.settings, `${path}.settings`);
     assertNoCommand(out.settings, `${path}.settings`);
   }
   if (raw.mcp !== undefined && raw.mcp !== null) {

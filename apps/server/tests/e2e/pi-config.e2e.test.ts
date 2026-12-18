@@ -21,7 +21,7 @@ describe("e2e: pi config frozen at dispatch", () => {
       config: {
         pi: {
           toolSearch: true,
-          settings: { quietStartup: true },
+          settings: { retry: { maxRetries: 2 } },
           workflows: { "repo-health": { codemode: { enabled: true, mode: "on" } } },
         },
       },
@@ -46,7 +46,7 @@ describe("e2e: pi config frozen at dispatch", () => {
     expect(run.status, JSON.stringify(run.context)).toBe("succeeded");
     const vars = (run.context as { durable?: { vars?: Record<string, unknown> } }).durable?.vars;
     expect(vars?.piConfig).toEqual({
-      run: { settings: { quietStartup: true }, codemode: { enabled: true, mode: "on" }, toolSearch: true },
+      run: { settings: { retry: { maxRetries: 2 } }, codemode: { enabled: true, mode: "on" }, toolSearch: true },
       envVars: [],
       oauthServers: [],
     });
