@@ -86,7 +86,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",
     "@aws-sdk/lib-storage": "^3.1189.0",
-    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.10.0",
     "@hono/node-server": "^2.1.11",
     "@kubernetes/client-node": "2.0.2",
     "@libsql/client": "^0.18.0",
