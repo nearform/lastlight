@@ -163,6 +163,47 @@ describe("preparePrDispatch: the checkout", () => {
     expect(r.decision === "run" && r.checkout).toEqual({ prePopulateBranch: "from-discovery" });
   });
 
+  // A fork's `headFetchRef` is also the signal everything fork-sensitive keys
+  // on (no per-repo cache volume, never `pi.trustProject`), so a re-dispatch
+  // — a retry spreads the stored context, `prePopulateBranch` included — must
+  // not lose it on the early return.
+  // (A fix-shaped run on a fork is refused by the gate before this, so the
+  // case that reaches here is a review — an explicit one, as a retry is.)
+  it("a fork keeps its headFetchRef when the context names the branch", async () => {
+    const review = { prScoped: true, prFixShaped: false, prepopulatePrHeadRef: true };
+    const r = await preparePrDispatch(
+      request({
+        workflowName: "pr-review",
+        policy: review,
+        context: { repo: "acme/widget", prNumber: 7, prePopulateBranch: "given", _explicitRequest: true },
+      }),
+      await deps(liveState({ isFork: true })),
+    );
+    expect(r.decision === "run" && r.checkout).toEqual({ prePopulateBranch: "given", headFetchRef: "refs/pull/7/head" });
+  });
+
+  it("a re-dispatch with no snapshot keeps the stored headFetchRef — this PR's own ref only", async () => {
+    let r = await preparePrDispatch(
+      request({
+        workflowName: "pr-fix",
+        policy: fixShaped,
+        context: { repo: "acme/widget", prNumber: 7, prePopulateBranch: "given", headFetchRef: "refs/pull/7/head" },
+      }),
+      await deps(null),
+    );
+    expect(r.decision === "run" && r.checkout).toEqual({ prePopulateBranch: "given", headFetchRef: "refs/pull/7/head" });
+    await db!.close();
+    r = await preparePrDispatch(
+      request({
+        workflowName: "pr-fix",
+        policy: fixShaped,
+        context: { repo: "acme/widget", prNumber: 7, prePopulateBranch: "given", headFetchRef: "refs/heads/other" },
+      }),
+      await deps(null),
+    );
+    expect(r.decision === "run" && r.checkout).toEqual({ prePopulateBranch: "given" });
+  });
+
   it("a head-ref-pinned workflow with no snapshot reads the PR: head, fork ref, base", async () => {
     const getPullRequest = vi.fn(async () => ({ head: { ref: "feature/x", repo: { full_name: "someone/widget" } }, base: { ref: "release" } }));
     const r = await preparePrDispatch(
