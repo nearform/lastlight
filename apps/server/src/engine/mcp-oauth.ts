@@ -118,6 +118,8 @@ interface PendingSignIn {
   redirectUrl: string;
   authorization: McpSignInRedirect;
   expiresAt: number;
+  /** The server's sign-out generation when this sign-in started; a logout since then voids it. */
+  generation: number;
 }
 
 export interface McpOAuthServiceOptions {
@@ -224,6 +226,13 @@ export class McpOAuthService {
   }
 
   /**
+   * Bumped by every logout. A sign-in records it when it starts and must still
+   * see it when it completes: a callback that arrives while a logout is under
+   * way (or queued behind one) cannot sign the server back in.
+   */
+  private readonly generations = new Map<string, number>();
+
+  /**
    * Start a sign-in. A stored refresh token is tried first (no browser); else
    * the answer carries the authorization URL to open. `paste` uses the
    * loopback redirect URI ({@link MCP_LOOPBACK_REDIRECT}) instead of the
@@ -254,6 +263,7 @@ export class McpOAuthService {
             redirectUrl,
             authorization: s,
             expiresAt: this.now() + this.pendingTtlMs,
+            generation: this.generations.get(name) ?? 0,
           });
         }
         return s;
@@ -324,6 +334,7 @@ export class McpOAuthService {
       // state under the same lock, so it is either cleared here or started
       // after this logout — never left to complete it.
       for (const [state, p] of this.pending) if (p.server === name) this.pending.delete(state);
+      this.generations.set(name, (this.generations.get(name) ?? 0) + 1);
       this.lastErrors.delete(name);
       return this.store.delete(name, url);
     });
@@ -356,14 +367,20 @@ export class McpOAuthService {
     try {
       // Under the server's lock: the new grant is saved after any refresh of
       // the old one has written, never before it (the refresh would overwrite it).
-      await this.withLock(mcpAuthKey(pending.server, current.url), () =>
-        completeMcpSignIn({
+      await this.withLock(mcpAuthKey(pending.server, current.url), () => {
+        // Checked under the lock logout takes: a logout since this sign-in
+        // started wins, even one the callback was queued behind.
+        if ((this.generations.get(pending.server) ?? 0) !== pending.generation) {
+          throw new McpOAuthRequestError(400, `MCP server "${pending.server}" was signed out since this sign-in started. Start it again.`);
+        }
+        return completeMcpSignIn({
           ...this.signInOptions(pending.server, current.url, current.oauth, pending.redirectUrl),
           authorization: pending.authorization,
           response,
-        }),
-      );
+        });
+      });
     } catch (err) {
+      if (err instanceof McpOAuthRequestError) throw err;
       throw this.failure(pending.server, "sign-in failed", err);
     }
     this.lastErrors.delete(pending.server);
@@ -461,6 +478,11 @@ export class McpOAuthService {
         signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
       });
       const merged: OAuthTokens = { ...tokens };
+      // A refresh may answer without a new refresh token (OAuth allows it):
+      // the one just used stays valid. pi-mcp's refreshAuthorization already
+      // carries it over; kept here too so a dependency change can't sign the
+      // server out at the next expiry.
+      if (!merged.refresh_token) merged.refresh_token = refreshToken;
       // A refresh keeps the granted scope; a response naming none means that one.
       if (merged.scope === undefined && state.tokens?.scope !== undefined) merged.scope = state.tokens.scope;
       const latest = this.store.get(name, url);

@@ -28,6 +28,12 @@ export interface FakeMcpOptions {
   oauth?: boolean;
   /** Lifetime of an issued access token, seconds. Default one day. */
   tokenTtlSeconds?: number;
+  /**
+   * Rotate refresh tokens (default). `false`: a refresh answers with no
+   * `refresh_token` and the old one stays valid — allowed by OAuth, and what
+   * some providers do.
+   */
+  rotateRefreshTokens?: boolean;
 }
 
 export interface FakeMcpCall {
@@ -227,8 +233,13 @@ export async function startFakeMcp(opts: FakeMcpOptions): Promise<FakeMcp> {
           json(res, 400, { error: "invalid_grant", error_description: "unknown refresh token" });
           return true;
         }
-        refresh.delete(old); // rotating
         fake.tokenGrants.push("refresh_token");
+        if (opts.rotateRefreshTokens === false) {
+          const { refresh_token: _unused, ...withoutRefresh } = issue(clientId);
+          json(res, 200, withoutRefresh);
+          return true;
+        }
+        refresh.delete(old); // rotating
         json(res, 200, issue(clientId));
         return true;
       }

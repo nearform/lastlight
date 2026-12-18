@@ -295,6 +295,38 @@ describe("McpOAuthService — sign-in", () => {
     expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
   });
 
+  it("a callback queued behind a logout cannot sign the server back in", async () => {
+    const svc = service();
+    const start = await svc.startLogin("tracker", { baseUrl: "x" });
+    if (start.signedIn) throw new Error("expected a browser step");
+    const back = await authorize(start.authorizationUrl);
+    // Hold the logout inside the server's lock, so the callback provably
+    // arrives (and queues behind it) before the logout has signed out.
+    const internals = svc as unknown as { withLock: (k: string, fn: () => Promise<unknown>) => Promise<unknown> };
+    const withLock = internals.withLock.bind(svc);
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    let held!: () => void;
+    const holding = new Promise<void>((r) => (held = r));
+    let first = true;
+    internals.withLock = (k, fn) => {
+      if (!first) return withLock(k, fn);
+      first = false;
+      return withLock(k, async () => {
+        held();
+        await released;
+        return fn();
+      });
+    };
+    const logout = svc.logout("tracker");
+    await holding;
+    const callback = svc.completeFromCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! });
+    release();
+    await logout;
+    await expect(callback).rejects.toMatchObject({ status: 400 });
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+  });
+
   it("a second login with a stored refresh token signs in with no browser step", async () => {
     const svc = service();
     await signIn(svc);
@@ -470,6 +502,21 @@ describe("McpOAuthService — the per-turn token provider", () => {
     expect(fake.tokenGrants.filter((g) => g === "authorization_code")).toHaveLength(2);
     expect(McpAuthStore.inStateDir(dir).get("tracker", fake.url)?.tokens?.access_token).toBe(signedInWith);
     expect(await svc.accessToken("tracker", cfg(), { minValiditySeconds: 60 })).toBe(signedInWith);
+  });
+
+  it("keeps the stored refresh token when a refresh answers without a new one", async () => {
+    await fake.close();
+    fake = await startFakeMcp({ name: "tracker", oauth: true, rotateRefreshTokens: false });
+    servers.tracker = { url: fake.url, oauth: {} };
+    const svc = service();
+    await signIn(svc);
+    const turn = (minValiditySeconds: number) => svc.tokenProvider("tracker", servers.tracker as never, { minValiditySeconds });
+    // Two refreshes in a row: the second can only succeed if the first kept the refresh token.
+    setExpiry(Date.now() + 1_000);
+    expect(await turn(600)).toBeDefined();
+    setExpiry(Date.now() + 1_000);
+    expect(await turn(600)).toBeDefined();
+    expect(fake.tokenGrants.filter((g) => g === "refresh_token")).toHaveLength(2);
   });
 
   it("throws on a failed refresh with no secret in the message, and the server reads as signed out", async () => {
