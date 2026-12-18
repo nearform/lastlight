@@ -1552,7 +1552,8 @@ pi agent config (`pi:`, operator-only):
   `spec/09-sandbox.md` → "pi configuration".
 - **MCP OAuth** (`src/engine/mcp-oauth.ts` + `mcp-auth-store.ts`, routes in
   `src/admin/mcp-routes.ts`): the harness signs an `oauth` server in once
-  (dashboard Config → Connections, or `lastlight mcp login <server> [--paste]`),
+  (dashboard Config → Connections, or `lastlight mcp login <server>`, whose
+  default catches the redirect on a 127.0.0.1 listener; `--paste` / `--public`),
   keeps the tokens in `$STATE_DIR/mcp-auth.json` (0600, atomic, keyed
   `"<name>|<url>"`) and refreshes before a turn when the token has less left
   than the turn's timeout + 300 s — capped at half the token's lifetime, so a
@@ -1561,8 +1562,10 @@ pi agent config (`pi:`, operator-only):
   `@earendil-works/pi-mcp/oauth` (a direct dependency pinned to the version
   pi-coding-agent uses). `startServer` installs the provider only when a server
   uses OAuth. Routes: `GET /admin/api/mcp`, `POST /admin/api/mcp/:server/login`
-  (`{ paste? }` → `{ signedIn }` or `{ authorizationUrl, redirectUrl }`),
-  `POST …/login/complete` (`{ redirectUrl }`), `DELETE …/login`, and the PUBLIC
+  (`{ paste?, loopbackPort? }` → `{ signedIn }` or `{ authorizationUrl, redirectUrl }`;
+  `loopbackPort` (1024–65535, else 400) redirects to `http://127.0.0.1:<port>/callback`,
+  the CLI's own listener — the only redirect some providers, e.g. Fling, accept),
+  `POST …/login/complete` (`{ redirectUrl }`, the loopback / paste completion), `DELETE …/login`, and the PUBLIC
   `GET /oauth/mcp/callback` (state-checked, never echoes a code or token). The
   redirect base is `PUBLIC_URL` (or `https://$DOMAIN`), else the admin
   request's origin. A loopback server URL (`localhost` / `127.0.0.1` /

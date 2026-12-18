@@ -178,6 +178,95 @@ describe("MCP admin routes", () => {
     for (const t of fake.accessTokens) for (const b of bodies) expect(b).not.toContain(t);
   });
 
+  it("a loopbackPort login redirects to the CLI's listener and completes from the port-ful URL", async () => {
+    const start = await send("POST", "/admin/api/mcp/tracker/login", { body: { loopbackPort: 53682 } });
+    expect(start.status).toBe(200);
+    expect(start.body.redirectUrl).toBe("http://127.0.0.1:53682/callback");
+    const back = await authorize(start.body.authorizationUrl);
+    expect(back.origin + back.pathname).toBe("http://127.0.0.1:53682/callback");
+    const done = await send("POST", "/admin/api/mcp/tracker/login/complete", { body: { redirectUrl: back.href } });
+    expect(done.status).toBe(200);
+    expect(done.body).toEqual({ signedIn: true });
+    expect((await actions()).map((a) => a[0])).toEqual(["mcp.login", "mcp.login.complete"]);
+    for (const t of fake.accessTokens) for (const b of bodies) expect(b).not.toContain(t);
+  });
+
+  it("400s a bad loopbackPort before starting anything", async () => {
+    for (const loopbackPort of [0, 443, 65536, 8080.5, "8080", null, true]) {
+      const res = await send("POST", "/admin/api/mcp/tracker/login", { body: { loopbackPort } });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/loopbackPort/);
+    }
+    expect(fake.registrations).toEqual([]);
+    expect((await send("GET", "/admin/api/mcp")).body.servers.find((s: { name: string }) => s.name === "tracker").signInPending).toBe(false);
+  });
+
+  describe("`lastlight mcp login` (the CLI's loopback listener) against these routes", () => {
+    /**
+     * The CLI's own module, driving the real routes, the real service and the
+     * fake authorization server; the test plays the browser (follows the
+     * authorize redirect to the CLI's listener). Imported by path, not by
+     * package: core has no dependency on the CLI, and the CLI none on core.
+     */
+    type McpCommand = (argv: string[], opts: Record<string, unknown>) => Promise<number>;
+    const cliModule = join(import.meta.dirname, "../../../../packages/cli/src/mcp-cli.ts");
+    const mcpCommand = async (): Promise<McpCommand> => ((await import(cliModule)) as { mcpCommand: McpCommand }).mcpCommand;
+
+    function cliOpts(browse: (authorizationUrl: string) => Promise<Response>) {
+      let page: Promise<Response> | undefined;
+      return {
+        page: () => page!,
+        opts: {
+          apiGet: async (path: string) => (await send("GET", path)).body,
+          apiRequest: async (method: string, path: string, body?: unknown) => {
+            const res = await send(method, path, { body });
+            return { status: res.status, data: res.body };
+          },
+          openBrowser: (url: string) => {
+            page = browse(url);
+          },
+        },
+      };
+    }
+
+    beforeEach(() => {
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("signs the instance in: the browser lands on the CLI's listener, which completes the sign-in", async () => {
+      const cli = cliOpts(async (url) => fetch((await authorize(url)).href));
+      expect(await (await mcpCommand())(["login", "tracker"], cli.opts)).toBe(0);
+
+      const page = await cli.page();
+      expect(page.status).toBe(200);
+      expect(await page.text()).toMatch(/You can close this tab/);
+      expect(fake.registrations).toHaveLength(1);
+      expect(fake.registrations[0]!.redirectUris[0]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+      const list = await send("GET", "/admin/api/mcp");
+      expect(list.body.servers.find((s: { name: string }) => s.name === "tracker")).toMatchObject({ signedIn: true, signInPending: false });
+      expect((await actions()).map((a) => a[0])).toEqual(["mcp.login", "mcp.login.complete"]);
+      for (const t of fake.accessTokens) for (const b of bodies) expect(b).not.toContain(t);
+    });
+
+    it("an access_denied redirect is completed server-side, so the instance records it", async () => {
+      const cli = cliOpts(async (url) => {
+        const back = await authorize(url);
+        return fetch(`${back.origin}${back.pathname}?error=access_denied&state=${back.searchParams.get("state")}`);
+      });
+      expect(await (await mcpCommand())(["login", "tracker"], cli.opts)).toBe(1);
+
+      expect((await cli.page()).status).toBe(400);
+      const list = await send("GET", "/admin/api/mcp");
+      expect(list.body.servers.find((s: { name: string }) => s.name === "tracker")).toMatchObject({
+        signedIn: false,
+        signInPending: false,
+        lastError: expect.stringMatching(/access_denied/),
+      });
+    });
+  });
+
   it("without the service, lists nothing and refuses sign-in", async () => {
     const bare = createAdminRoutes(db, emptySessions, emptySessions, {
       stateDir: dir,
