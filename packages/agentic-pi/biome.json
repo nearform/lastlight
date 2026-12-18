@@ -34,7 +34,7 @@
   },
   "overrides": [
     {
-      "includes": ["test/mcp.test.ts", "test/pi-config.test.ts"],
+      "includes": ["test/mcp.test.ts", "test/mcp-cli.test.ts", "test/pi-config.test.ts"],
       "linter": {
         "rules": {
           "suspicious": {

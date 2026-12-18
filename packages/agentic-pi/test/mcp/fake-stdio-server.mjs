@@ -45,5 +45,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       );
   }
 });
-// stdin closing is pi's first stop signal; exit on it like a real server.
-process.stdin.on("end", () => process.exit(0));
+// stdin closing is pi's first stop signal; exit on it like a real server —
+// unless told to behave like one that doesn't (a wrapper that outlives its
+// pipes), which then only stops when it is signalled.
+if (process.env.FAKE_MCP_IGNORE_STDIN_END) {
+  process.stdin.on("end", () => undefined);
+  setInterval(() => undefined, 60_000);
+} else {
+  process.stdin.on("end", () => process.exit(0));
+}

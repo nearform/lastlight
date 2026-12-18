@@ -142,3 +142,50 @@ describe("CLI: MCP secrets in the process env", () => {
     assert.match(toolOutput(records, "mcp__fake__env"), new RegExp(SECRET), "the MCP server still received it");
   });
 });
+
+describe("CLI: SIGTERM", () => {
+  test("a killed turn stops its stdio MCP servers before the process exits", async () => {
+    const dir = mkdtempSync(join(work, "sigterm-"));
+    const pidFile = join(dir, "server.pid");
+    const cli = startCli(
+      "cli-sigterm",
+      [{ toolCalls: [{ name: "bash", args: { command: "sleep 30" } }] }, { text: "never" }],
+      {
+        mcpServers: {
+          // Ignores stdin closing, as a wrapper can: only a signal stops it.
+          stubborn: {
+            command: process.execPath,
+            args: [FAKE_STDIO],
+            env: { FAKE_MCP_PID_FILE: pidFile, FAKE_MCP_IGNORE_STDIN_END: "1" },
+          },
+        },
+      },
+      {},
+    );
+    let pid = 0;
+    try {
+      assert.ok(
+        await until(() => cli.stdout().includes('"tool_execution_start"'), 30_000),
+        `the bash call never started: ${cli.stdout()}`,
+      );
+      assert.ok(existsSync(pidFile), "precondition: the server started");
+      pid = Number(readFileSync(pidFile, "utf8"));
+      assert.ok(alive(pid), "precondition: the server is running");
+
+      const started = Date.now();
+      cli.child.kill("SIGTERM");
+      const { code, signal } = await cli.exited;
+      assert.ok(Date.now() - started < 15_000, `took ${Date.now() - started} ms`);
+      assert.equal(await until(() => !alive(pid), 15_000), true, "the stdio server outlived the turn");
+      assert.equal(signal, null, "the CLI handled SIGTERM rather than dying by it");
+      assert.equal(code, 143);
+      assert.ok(
+        cli.records().some((r) => r.type === "agent_end"),
+        "the run still ended with an agent_end record",
+      );
+    } finally {
+      if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL");
+      if (cli.child.exitCode === null) cli.child.kill("SIGKILL");
+    }
+  });
+});

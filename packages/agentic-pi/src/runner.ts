@@ -67,6 +67,9 @@ import { mcpSecretNames, prepareMcp } from "./extensions/mcp/index.js";
  */
 const MCP_CONNECT_WAIT_MS = 30_000;
 
+/** How long the run waits for extensions (MCP servers closing) on session_shutdown. */
+const SHUTDOWN_WAIT_MS = 4_000;
+
 export interface RunOnceDeps {
   /** Sink for all JSONL records. Required. */
   sink: EmitterSink;
@@ -606,10 +609,23 @@ async function runOnceIn(
     bound = false;
     // dispose() does not emit session_shutdown, and that is the only thing
     // that closes MCP connections — a stdio server would outlive the run.
+    // Bounded: a server that will not close must not hold the run open (a
+    // stdio close is ~2.5 s at worst: stdin grace, SIGTERM, then SIGKILL).
+    let timer: NodeJS.Timeout | undefined;
     try {
-      await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+      await Promise.race([
+        session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }),
+        new Promise<void>((done) => {
+          timer = setTimeout(() => {
+            warn(`extension shutdown did not finish within ${SHUTDOWN_WAIT_MS} ms`);
+            done();
+          }, SHUTDOWN_WAIT_MS);
+        }),
+      ]);
     } catch (err) {
       warn(`extension shutdown failed: ${(err as Error).message}`);
+    } finally {
+      clearTimeout(timer);
     }
   };
 

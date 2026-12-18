@@ -641,8 +641,16 @@ checkout. The config is JSON, passed as `--pi-config <json>`, the
   Tools are named `mcp__<server>__<tool>`. `env` and `headers` values may
   reference `${VAR}`: on the CLI it resolves from the process env; with `run()`
   from **`piEnv`** when given (and then never from `process.env`, so concurrent
-  runs in one process can't see each other's secrets). An unset variable fails
-  that server, not the run. Refused outright (a hard config error): `!command`
+  runs in one process can't see each other's secrets). Only the braced form
+  interpolates — a bare `$NAME` stays literal text, and `$$` is a literal `$`.
+  An unset variable fails that server, not the run. On the CLI, once the
+  servers' values are resolved, every variable the config references and every
+  `LASTLIGHT_MCP_TOKEN_*` is removed from the process env (the model's shell,
+  codemode workers and the sandbox VM never see them); the model provider's own
+  credential variable is kept. `run()` never changes `process.env`, and drops
+  the same names from `sandboxEnv`. A stdio server gets only its own `env` plus
+  a small base (`PATH`, `HOME`, `TMPDIR`, locale, …), never the rest of the
+  agentic-pi environment. Refused outright (a hard config error): `!command`
   values, `oauth` / `auth` keys (the caller owns sign-in and sends a bearer
   header), the `sse` transport, unknown keys. A stdio server under
   `--sandbox gondolin` is refused (state `failed`): it would run on the host,
@@ -652,7 +660,9 @@ checkout. The config is JSON, passed as `--pi-config <json>`, the
   failure is a warning.
 
 The run waits up to 30 s for its MCP servers before sending the prompt, then
-reports them, and closes them (stdio servers are stopped) when it ends. Calls a
+reports them, and closes them (stdio servers are stopped) when it ends — also
+when `run()` is aborted, and when the CLI gets `SIGTERM` / `SIGINT` (it aborts
+the run, closes the servers within a bounded wait, then exits `128 + signal`). Calls a
 codemode script makes carry `parentToolCallId` and do not count towards
 `toolErrors` — the script may have caught the failure; its own result counts.
 

@@ -274,6 +274,49 @@ describe("MCP servers from the pi config", () => {
     }
   });
 
+  test("an aborted run() still stops a stdio server that ignores stdin closing", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-mcp-"));
+    const pidFile = join(cwd, "server.pid");
+    let pid = 0;
+    try {
+      const handle = registerScript("mcp-abort", [
+        { toolCalls: [{ name: "bash", args: { command: "sleep 30" } }] },
+        { text: "must never be reached" },
+      ]);
+      const controller = new AbortController();
+      // Abort once the model's `sleep 30` is under way (event-based, not a timer).
+      const abortInTool = (async () => {
+        while (handle.calls.length === 0) await new Promise((r) => setTimeout(r, 10));
+        await new Promise((r) => setTimeout(r, 200));
+        controller.abort();
+      })();
+      const result = await run(
+        options(cwd, "mcp-abort", {
+          signal: controller.signal,
+          piConfig: {
+            mcpServers: {
+              stubborn: {
+                command: process.execPath,
+                args: [FAKE_STDIO],
+                env: { FAKE_MCP_PID_FILE: pidFile, FAKE_MCP_IGNORE_STDIN_END: "1" },
+              },
+            },
+          },
+          piEnv: {},
+        }),
+      );
+      await abortInTool;
+      assert.equal(handle.calls.length, 1);
+      assert.equal(result.agentEnded, true);
+      pid = Number(readFileSync(pidFile, "utf8"));
+      assert.ok(pid > 0);
+      assert.equal(await waitForExit(pid), true, "the stdio server outlived the aborted run");
+    } finally {
+      if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL");
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   test("HTTP server with direct exposure: header resolved from piEnv, tool called directly", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-mcp-"));
     const http = await fakeHttpServer();
