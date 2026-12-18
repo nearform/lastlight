@@ -3,7 +3,8 @@
  * agent turn: `${VAR}` values and OAuth tokens resolved per turn, extensions
  * staged into the workspace, all routed per backend — in-process as `run()`
  * options (`piConfig` / `piEnv`), containers as `AGENTIC_PI_PI_CONFIG` (no
- * secrets) + `credentialEnv` (the secrets) + `--extension` paths. Driven through
+ * secrets) + `piSecrets` (the secrets, for the stdin frame — never
+ * `credentialEnv`) + `--extension` paths. Driven through
  * the real orchestrator against a FakeSandbox that records what it was given.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -115,10 +116,11 @@ describe("the frozen pi config reaches the agent turn", () => {
     expect(opts.piEnv).toEqual({ DOCS_KEY: DOCS_SECRET, LASTLIGHT_MCP_TOKEN_SENTRY: TOKEN });
     expect(opts.sandboxEnv).not.toHaveProperty("AGENTIC_PI_PI_CONFIG");
     expect(opts.credentialEnv).toBeUndefined();
+    expect(opts.piSecrets).toBeUndefined();
     expect(opts.piExtensionPaths).toBeUndefined();
   });
 
-  it("containers: AGENTIC_PI_PI_CONFIG without secrets, the secrets in credentialEnv, extensions as paths", async () => {
+  it("containers: AGENTIC_PI_PI_CONFIG without secrets, the secrets in piSecrets (stdin) only, extensions as paths", async () => {
     setMcpTokenProvider(async () => TOKEN);
     const { opts, stagedOnDisk } = await turn("docker");
     const json = opts.sandboxEnv.AGENTIC_PI_PI_CONFIG!;
@@ -129,7 +131,9 @@ describe("the frozen pi config reaches the agent turn", () => {
         sentry: { url: "https://mcp.sentry.dev/mcp", headers: { Authorization: "Bearer ${LASTLIGHT_MCP_TOKEN_SENTRY}" } },
       },
     });
-    expect(opts.credentialEnv).toEqual({ DOCS_KEY: DOCS_SECRET, LASTLIGHT_MCP_TOKEN_SENTRY: TOKEN });
+    expect(opts.piSecrets).toEqual({ DOCS_KEY: DOCS_SECRET, LASTLIGHT_MCP_TOKEN_SENTRY: TOKEN });
+    // Not in the env channel any more: /proc/<pid>/environ is readable by the model's shell.
+    expect(opts.credentialEnv).toBeUndefined();
     expect(opts.piExtensionPaths).toEqual(stagedOnDisk);
     expect(opts.piConfig).toBeUndefined();
     expect(opts.piEnv).toBeUndefined();
@@ -175,7 +179,8 @@ describe("the frozen pi config reaches the agent turn", () => {
       oauthServers: [],
     };
     const { opts } = await turn("docker", { frozen, credentialsFor: async () => ({ ANTHROPIC_API_KEY: "gateway-placeholder" }) });
-    expect(opts.credentialEnv!.ANTHROPIC_API_KEY).toBe("gateway-placeholder");
+    expect(opts.credentialEnv).toEqual({ ANTHROPIC_API_KEY: "gateway-placeholder" });
+    expect(opts.piSecrets).toEqual({});
   });
 
   it("drops just the server whose secret holds a newline, CR or NUL — the turn still runs", async () => {
@@ -183,7 +188,7 @@ describe("the frozen pi config reaches the agent turn", () => {
     vi.stubEnv("DOCS_KEY", "line-one\nline-two");
     const { opts, result } = await turn("docker");
     expect(Object.keys(JSON.parse(opts.sandboxEnv.AGENTIC_PI_PI_CONFIG!).mcpServers)).toEqual(["sentry"]);
-    expect(opts.credentialEnv).toEqual({ LASTLIGHT_MCP_TOKEN_SENTRY: TOKEN });
+    expect(opts.piSecrets).toEqual({ LASTLIGHT_MCP_TOKEN_SENTRY: TOKEN });
     expect(result.extensions?.mcp?.servers).toEqual([
       { name: "docs", state: "skipped", tools: 0, error: expect.stringMatching(/\$\{DOCS_KEY\} holds a newline, carriage return or NUL/) },
     ]);
@@ -193,7 +198,7 @@ describe("the frozen pi config reaches the agent turn", () => {
     setMcpTokenProvider(async () => "tok\r\nInjected: header");
     const { opts, result } = await turn("docker");
     expect(Object.keys(JSON.parse(opts.sandboxEnv.AGENTIC_PI_PI_CONFIG!).mcpServers)).toEqual(["docs"]);
-    expect(opts.credentialEnv).toEqual({ DOCS_KEY: DOCS_SECRET });
+    expect(opts.piSecrets).toEqual({ DOCS_KEY: DOCS_SECRET });
     expect(result.extensions?.mcp?.servers?.[0]).toMatchObject({ name: "sentry", error: expect.stringMatching(/access token holds a newline/) });
   });
 
@@ -236,7 +241,7 @@ describe("the frozen pi config reaches the agent turn", () => {
     expect(calls).toEqual([]);
   });
 
-  it("fails the turn when a skill bundle root is a symlink, writing nothing through it", async () => {
+  it("replaces a skill bundle root committed as a symlink and runs the turn, writing nothing through it", async () => {
     const outside = mkdtempSync(join(tmpdir(), "ll-pi-outside-"));
     try {
       const fake = new FakeSandbox({ events: end });
@@ -253,9 +258,8 @@ describe("the frozen pi config reaches the agent turn", () => {
         // A checkout that commits `.lastlight-skills` as a link to a host path.
         afterProvision: async ({ hostAgentCwd }) => symlinkSync(outside, join(hostAgentCwd, ".lastlight-skills")),
       });
-      expect(result.success).toBe(false);
-      expect(result.error).toMatch(/Refusing to stage into .*\.lastlight-skills: it is a symlink/);
-      expect(fake.receivedAgentOpts).toBeUndefined();
+      expect(result.success, result.error).toBe(true);
+      expect(fake.receivedAgentOpts?.skillDirs).toHaveLength(1);
       expect(existsSync(join(outside, "review"))).toBe(false);
     } finally {
       rmSync(outside, { recursive: true, force: true });
@@ -279,7 +283,7 @@ describe("the frozen pi config reaches the agent turn", () => {
   it("leaves an OAuth server out with a warning on the turn when no provider is installed", async () => {
     const { opts, result } = await turn("docker");
     expect(Object.keys(JSON.parse(opts.sandboxEnv.AGENTIC_PI_PI_CONFIG!).mcpServers)).toEqual(["docs"]);
-    expect(opts.credentialEnv).toEqual({ DOCS_KEY: DOCS_SECRET });
+    expect(opts.piSecrets).toEqual({ DOCS_KEY: DOCS_SECRET });
     expect(result.extensions?.mcp?.servers).toEqual([
       { name: "sentry", state: "skipped", tools: 0, error: "oauth: no MCP sign-in provider is installed" },
     ]);
@@ -327,6 +331,7 @@ describe("the frozen pi config reaches the agent turn", () => {
       expect(opts.piEnv).toBeUndefined();
       expect(opts.piExtensionPaths).toBeUndefined();
       expect(opts.credentialEnv).toBeUndefined();
+      expect(opts.piSecrets).toBeUndefined();
       expect(fake.stagedPiExtensions).toBeUndefined();
     }
   });

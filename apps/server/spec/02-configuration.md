@@ -1595,7 +1595,7 @@ key is operator-only and strictly parsed.
 pi:
   codemode: { enabled: true, mode: on, inlineBudget: 0, models: true }   # unset = off; an explicit false is passed on
   toolSearch: false
-  settings: {}                     # pi settings, passed through (not packages / extensions / skills / prompts / themes)
+  settings: {}                     # pi settings, allowlisted: retry, compaction, branchSummary, thinkingBudgets, codemode, transport, httpIdleTimeoutMs, websocketConnectTimeoutMs, steeringMode, followUpMode, images
   mcp:
     servers:
       docs:                        # [A-Za-z0-9_-]+
@@ -1689,10 +1689,16 @@ both or neither of `command` / `url`; `oauth` on a stdio server; `oauth`
 together with an `Authorization` header; two server names one token variable
 would carry (`foo-bar` / `foo_bar`, or differing only in case); a server URL
 (or `oauth.authServerMetadataUrl`) that is not `https:` — plain `http:` only on
-a loopback host; the resource-loading pi settings (`packages`, `extensions`,
-`skills`, `prompts`, `themes` — pi 1.10 `docs/settings.md` → "Resources") in
-`pi.settings`, `pi/settings.json` or a workflow's `settings`, since they would
-load what the harness never staged; an extension with no file; a
+a loopback host; any pi setting outside the allowlist (`PI_ALLOWED_SETTINGS`
+in `packages/shared/src/pi-config.ts`: `retry`, `compaction`, `branchSummary`,
+`thinkingBudgets`, `codemode`, `transport`, `httpIdleTimeoutMs`,
+`websocketConnectTimeoutMs`, `steeringMode`, `followUpMode`, `images` — the
+ones that only tune the agent) in `pi.settings`, `pi/settings.json` or a
+workflow's `settings`: the rest would load resources the harness never staged
+(`packages`, `extensions`, `skills`, …), run commands (`shellPath`,
+`shellCommandPrefix`, `npmCommand`, `selfUpdateCommand`, `externalEditor`),
+redirect traffic or files (`httpProxy`, `sessionDir`), or override the
+harness's per-turn choices (model, thinking level, `defaultTools`); an extension with no file; a
 `pi.workflows.<name>` server or extension name not defined globally; a server
 host the egress allowlist would refuse (a non-loopback IP, a metadata name); a
 **stdio** server on `gondolin` / `none` (it would start on the harness host); a

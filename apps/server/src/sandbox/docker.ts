@@ -14,6 +14,7 @@ import {
   SERVICE_LABEL_SELECTOR,
 } from "./service-containers-docker.js";
 import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
+import { STDIN_SECRETS_FLAG, agentStdin } from "./stdin-secrets.js";
 
 const execFileAsync = promisify(execFileCb);
 const log = logger("sandbox");
@@ -417,6 +418,12 @@ export class DockerSandbox {
        * <path>`; charset/prefix-asserted like `skillDirs`.
        */
       extensionPaths?: string[];
+      /**
+       * The turn's pi secrets (`RunAgentOpts.piSecrets`). When set, agentic-pi
+       * gets `--stdin-secrets` and its stdin opens with the one-line frame
+       * (`sandbox/stdin-secrets.ts`) before the prompt — never env or argv.
+       */
+      stdinSecrets?: Record<string, string>;
       /** Called for each newline-terminated stdout line as it arrives. */
       onLine?: (line: string) => void;
       /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
@@ -501,6 +508,9 @@ export class DockerSandbox {
       }
       extraArgs.push("--extension", path);
     }
+    if (opts.stdinSecrets !== undefined) extraArgs.push(STDIN_SECRETS_FLAG);
+    // Built before the spawn so a bad name fails the turn with nothing started.
+    const stdin = agentStdin(prompt, opts.stdinSecrets);
     if (!/^[A-Za-z0-9/_.-]+$/.test(model)) {
       throw new Error(`Refusing to pass model "${model}" — bad charset`);
     }
@@ -554,19 +564,33 @@ export class DockerSandbox {
     const STDERR_TAIL_BYTES = 8 * 1024;
     return await new Promise<void>((resolvePromise, reject) => {
       const child = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: credential.env });
-      child.stdin.write(prompt);
+      child.stdin.write(stdin);
       child.stdin.end();
       let stderrTail = "";
       let buf = "";
+      // Set once a timeout or abort starts stopping the run: the agent may exit
+      // on the TERM below first, and that exit must not settle the promise.
+      let stopping = false;
 
+      // Killing the local `docker exec` client sends nothing into the
+      // container, so agentic-pi and its stdio MCP children would run on until
+      // the container is removed. TERM it in-container first (best-effort,
+      // bounded) so it can shut its MCP children down, then kill the client.
+      const stop = (err: Error) => {
+        if (stopping) return;
+        stopping = true;
+        clearTimeout(timer);
+        detachAbort();
+        void terminateAgentInContainer(info.containerName).then(() => {
+          child.kill("SIGKILL");
+          reject(err);
+        });
+      };
       const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        reject(new Error(`Sandbox agent timed out after ${timeout}s`));
+        stop(new Error(`Sandbox agent timed out after ${timeout}s`));
       }, timeout * 1000);
       const detachAbort = whenAborted(opts.signal, () => {
-        clearTimeout(timer);
-        child.kill("SIGKILL");
-        reject(new SandboxAbortedError("sandbox agent", opts.signal?.reason));
+        stop(new SandboxAbortedError("sandbox agent", opts.signal?.reason));
       });
 
       child.stdout.setEncoding("utf-8");
@@ -594,12 +618,14 @@ export class DockerSandbox {
       });
 
       child.on("error", (err) => {
+        if (stopping) return;
         clearTimeout(timer);
         detachAbort();
         reject(new Error(`Sandbox agent spawn failed: ${err.message}`));
       });
 
       child.on("close", (code) => {
+        if (stopping) return;
         clearTimeout(timer);
         detachAbort();
         // Flush any trailing partial line
@@ -1019,6 +1045,49 @@ function requirePositiveSeconds(value: number | undefined, name: string): number
     throw new Error(`Refusing to run: ${name} must be a positive number of seconds (got ${String(value)})`);
   }
   return value;
+}
+
+/** How long the in-container TERM exec may take before the kill goes ahead anyway. */
+export const TERMINATE_AGENT_TIMEOUT_MS = 5_000;
+
+/**
+ * SIGTERM every `agentic-pi run` in the container. Plain `sh` over `/proc`
+ * (the slim image has no procps, so no `pkill`), skipping this shell itself,
+ * whose own command line holds the pattern. Run as `agent`, which owns them.
+ */
+export const TERMINATE_AGENT_SCRIPT =
+  'for p in /proc/[0-9]*; do pid=${p#/proc/}; [ "$pid" = "$$" ] && continue; ' +
+  'case "$(tr "\\000" " " < "$p/cmdline" 2>/dev/null)" in *"agentic-pi run "*) kill -TERM "$pid" 2>/dev/null;; esac; done; true';
+
+/**
+ * Best-effort: TERM the agent inside the container. Never rejects and never
+ * takes longer than {@link TERMINATE_AGENT_TIMEOUT_MS}, so a failure here can
+ * never hold up killing the run.
+ */
+function terminateAgentInContainer(containerName: string): Promise<void> {
+  return new Promise<void>((resolveTerm) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveTerm();
+    };
+    let term: ReturnType<typeof spawn> | undefined;
+    const timer = setTimeout(() => {
+      try { term?.kill("SIGKILL"); } catch { /* already gone */ }
+      done();
+    }, TERMINATE_AGENT_TIMEOUT_MS);
+    try {
+      term = spawn("docker", ["exec", "--user", "agent", containerName, "sh", "-c", TERMINATE_AGENT_SCRIPT], {
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+      term.on("error", done);
+      term.on("close", done);
+    } catch {
+      done();
+    }
+  });
 }
 
 /**

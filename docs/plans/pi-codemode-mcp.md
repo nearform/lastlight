@@ -29,7 +29,9 @@ Already done on this branch:
    no servers, so no `mcp.json` on disk is read.
 3. **Secrets never sit in config.** Values are `${VAR}` references to
    `instance/secrets/.env`. They reach a turn through the per-turn credential
-   channel (`credentialEnv` on containers, a typed run option in-process) and
+   channel (on containers the first stdin line, `--stdin-secrets` — never env,
+   which `/proc/<pid>/environ` exposes to the model's shell; a typed run option
+   in-process) and
    are registered with the redactor. `!command` interpolation is refused at
    boot.
 4. **The harness owns OAuth.** Login, the token store and refresh all live
@@ -74,8 +76,8 @@ export interface PiRunConfig {
   - `AGENTIC_PI_PI_CONFIG` env var (JSON PiRunConfig), plus `--pi-config <json>`
     (the flag wins).
   - `--extension <path>`, repeatable, appended to `extensionPaths`.
-  - On the CLI path, `${VAR}` resolves from `process.env`. That is the
-    per-turn process env, which carries the credentialEnv.
+  - On the CLI path, `${VAR}` resolves from the `--stdin-secrets` frame
+    (`{"env":{…}}`, the first stdin line, before the prompt).
 - **Validation:** a bad PiRunConfig is a hard error, as `--providers` is. A
   `${VAR}` that isn't set marks that server failed; it does not fail the run.
   `!command` values are refused.
@@ -163,8 +165,8 @@ pi:
      `mcpAccessToken(server, cfg)`, delivered as `LASTLIGHT_MCP_TOKEN_<NAME>`
      (name upper-cased, `-` → `_`). No token means the server is left out of
      the turn and a warning goes on the run.
-  3. Values go in `credentialEnv` (containers) or the in-process option
-     `piEnv`.
+  3. Values go in the stdin frame (containers, `RunAgentOpts.piSecrets`) or
+     the in-process option `piEnv`.
   4. `piConfig` JSON goes in `sandboxEnv.AGENTIC_PI_PI_CONFIG` (containers) or
      `RunAgentOpts.piConfig` (in-process).
   5. Extensions are copied into `.lastlight-pi/<step>/` on docker/smol and

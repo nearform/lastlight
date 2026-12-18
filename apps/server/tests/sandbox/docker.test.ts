@@ -38,7 +38,7 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { spawn, execFile, execFileSync } from "child_process";
-import { DockerSandbox, repoCacheVolume } from "#src/sandbox/docker.js";
+import { DockerSandbox, repoCacheVolume, TERMINATE_AGENT_SCRIPT, TERMINATE_AGENT_TIMEOUT_MS } from "#src/sandbox/docker.js";
 import { repoCacheFor } from "#src/sandbox/index.js";
 
 const mockSpawn = vi.mocked(spawn);
@@ -195,12 +195,11 @@ describe("DockerSandbox.runAgent — prompt via stdin, not shell arg", () => {
     expect(mockSpawn).not.toHaveBeenCalled();
   });
 
-  it("passes each staged pi extension as --extension, and the pi config + secrets off the shell command", async () => {
+  it("passes each staged pi extension as --extension, and the pi config off the shell command", async () => {
     const runPromise = manager.runAgent("task-001", "test prompt", {
       ...RUN,
       extensionPaths: ["/home/agent/workspace/.lastlight-pi/review/one.ts", "/home/agent/workspace/.lastlight-pi/review/two"],
       sandboxEnv: { AGENTIC_PI_PI_CONFIG: JSON.stringify({ toolSearch: true, mcpServers: { d: { headers: { K: "${DOCS_KEY}" } } } }) },
-      credentialEnv: { DOCS_KEY: "docs-secret-value-xyz" },
     });
     process.nextTick(() => fakeChild.emit("close", 0));
     await runPromise;
@@ -210,12 +209,57 @@ describe("DockerSandbox.runAgent — prompt via stdin, not shell arg", () => {
     expect(shCmd).toContain(
       "--extension /home/agent/workspace/.lastlight-pi/review/one.ts --extension /home/agent/workspace/.lastlight-pi/review/two",
     );
-    // The (secret-free) config is a `-e` value; the secret's VALUE is never on argv.
+    // The (secret-free) config is a `-e` value.
     expect(dockerArgs).toContain(`AGENTIC_PI_PI_CONFIG=${JSON.stringify({ toolSearch: true, mcpServers: { d: { headers: { K: "${DOCS_KEY}" } } } })}`);
-    expect(dockerArgs.join(" ")).not.toContain("docs-secret-value-xyz");
-    expect(dockerArgs).toContain("DOCS_KEY");
-    const spawnEnv = (mockSpawn.mock.calls[0][2] as { env: Record<string, string> }).env;
-    expect(spawnEnv.DOCS_KEY).toBe("docs-secret-value-xyz");
+  });
+
+  it("sends the pi secrets as the first stdin line with --stdin-secrets — never as -e, argv or the exec's env", async () => {
+    const secrets = { DOCS_KEY: "docs-secret-value-xyz", LASTLIGHT_MCP_TOKEN_SENTRY: "oauth-tok\nwith-newline" };
+    const runPromise = manager.runAgent("task-001", "test prompt", {
+      ...RUN,
+      credentialEnv: { ANTHROPIC_API_KEY: "model-key" },
+      stdinSecrets: secrets,
+    });
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await runPromise;
+
+    const [, dockerArgs, spawnOpts] = mockSpawn.mock.calls[0] as [string, string[], { env?: Record<string, string> }];
+    expect(dockerArgs.at(-1)).toContain("--stdin-secrets");
+    const written = fakeChild.stdin.write.mock.calls.map((c) => c[0] as string).join("");
+    const nl = written.indexOf("\n");
+    expect(JSON.parse(written.slice(0, nl))).toEqual({ env: secrets });
+    expect(written.slice(nl + 1)).toBe("test prompt");
+    for (const name of Object.keys(secrets)) expect(dockerArgs).not.toContain(name);
+    const argv = dockerArgs.join(" ");
+    expect(argv).not.toContain("docs-secret-value-xyz");
+    expect(argv).not.toContain("oauth-tok");
+    expect(spawnOpts.env?.DOCS_KEY).toBeUndefined();
+    expect(spawnOpts.env?.LASTLIGHT_MCP_TOKEN_SENTRY).toBeUndefined();
+    // The model credential keeps its own channel.
+    expect(dockerArgs).toContain("ANTHROPIC_API_KEY");
+    expect(spawnOpts.env?.ANTHROPIC_API_KEY).toBe("model-key");
+  });
+
+  it("sends the flag and an empty frame for a pi config with no secrets, and neither without one", async () => {
+    let p = manager.runAgent("task-001", "test prompt", { ...RUN, stdinSecrets: {} });
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await p;
+    expect((mockSpawn.mock.calls[0][1] as string[]).at(-1)).toContain("--stdin-secrets");
+    expect(fakeChild.stdin.write).toHaveBeenCalledWith('{"env":{}}\ntest prompt');
+
+    vi.clearAllMocks();
+    p = manager.runAgent("task-001", "test prompt", RUN);
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await p;
+    expect((mockSpawn.mock.calls[0][1] as string[]).at(-1)).not.toContain("--stdin-secrets");
+    expect(fakeChild.stdin.write).toHaveBeenCalledWith("test prompt");
+  });
+
+  it("refuses a pi secret whose name is not an env var name, without starting anything", async () => {
+    await expect(
+      manager.runAgent("task-001", "test prompt", { ...RUN, stdinSecrets: { "BAD NAME": "v" } }),
+    ).rejects.toThrow(/Refusing pi secret "BAD NAME"/);
+    expect(mockSpawn).not.toHaveBeenCalled();
   });
 
   it("refuses an extension path outside the workspace or with shell characters", async () => {
@@ -515,12 +559,104 @@ describe("DockerSandbox — abort signal (#435)", () => {
     });
   });
 
-  it("kills the agent's exec and rejects with SandboxAbortedError when the signal aborts", async () => {
+  /** Each spawn gets its own child: [0] the agent's exec, [1] the in-container TERM exec. */
+  function spawnChildren(term: (child: ReturnType<typeof makeFakeChild>) => void) {
+    const children: ReturnType<typeof makeFakeChild>[] = [];
+    mockSpawn.mockImplementation(() => {
+      const c = makeFakeChild();
+      children.push(c);
+      if (children.length === 2) term(c);
+      return c as unknown as ReturnType<typeof spawn>;
+    });
+    return children;
+  }
+  const termExited = (c: ReturnType<typeof makeFakeChild>) => process.nextTick(() => c.emit("close", 0));
+
+  function expectTermExec(): void {
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    const [cmd, args] = mockSpawn.mock.calls[1] as unknown as [string, string[]];
+    expect(cmd).toBe("docker");
+    expect(args.slice(0, 5)).toEqual(["exec", "--user", "agent", "test-container", "sh"]);
+    expect(args.at(-1)).toBe(TERMINATE_AGENT_SCRIPT);
+  }
+
+  it("TERMs agentic-pi in the container, then kills the exec, when the signal aborts", async () => {
+    const children = spawnChildren(termExited);
     const controller = new AbortController();
     const p = manager.runAgent("task-001", "go", { ...RUN, signal: controller.signal });
     controller.abort(new Error("run cancelled"));
     await expect(p).rejects.toThrow(/sandbox agent aborted: run cancelled/);
-    expect(fakeChild.kill).toHaveBeenCalledWith("SIGKILL");
+    expectTermExec();
+    expect(children[0].kill).toHaveBeenCalledWith("SIGKILL");
+  });
+
+  it("TERMs agentic-pi in the container, then kills the exec, on timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const children = spawnChildren(termExited);
+      const p = manager.runAgent("task-001", "go", { ...RUN, timeoutSeconds: 1 });
+      const settled = expect(p).rejects.toThrow(/timed out after 1s/);
+      await vi.advanceTimersByTimeAsync(1000);
+      await settled;
+      expectTermExec();
+      expect(children[0].kill).toHaveBeenCalledWith("SIGKILL");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still kills the exec when the TERM exec fails to spawn, errors, or hangs", async () => {
+    // Throws synchronously.
+    let calls = 0;
+    const agent = makeFakeChild();
+    mockSpawn.mockImplementation(() => {
+      calls++;
+      if (calls === 2) throw new Error("docker gone");
+      return agent as unknown as ReturnType<typeof spawn>;
+    });
+    let controller = new AbortController();
+    let p = manager.runAgent("task-001", "go", { ...RUN, signal: controller.signal });
+    controller.abort();
+    await expect(p).rejects.toThrow(/aborted/);
+    expect(agent.kill).toHaveBeenCalledWith("SIGKILL");
+
+    // Emits an error.
+    vi.clearAllMocks();
+    let children = spawnChildren((c) => process.nextTick(() => c.emit("error", new Error("ENOENT"))));
+    controller = new AbortController();
+    p = manager.runAgent("task-001", "go", { ...RUN, signal: controller.signal });
+    controller.abort();
+    await expect(p).rejects.toThrow(/aborted/);
+    expect(children[0].kill).toHaveBeenCalledWith("SIGKILL");
+
+    // Never exits: bounded by its own timeout, then the kill goes ahead.
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    try {
+      children = spawnChildren(() => {});
+      controller = new AbortController();
+      p = manager.runAgent("task-001", "go", { ...RUN, signal: controller.signal });
+      const settled = expect(p).rejects.toThrow(/aborted/);
+      controller.abort();
+      expect(children[0].kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(TERMINATE_AGENT_TIMEOUT_MS);
+      await settled;
+      expect(children[1].kill).toHaveBeenCalledWith("SIGKILL");
+      expect(children[0].kill).toHaveBeenCalledWith("SIGKILL");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports the timeout, not the exit code, when the agent exits on the TERM", async () => {
+    const children = spawnChildren((c) => process.nextTick(() => {
+      children[0].emit("close", 143);
+      c.emit("close", 0);
+    }));
+    const controller = new AbortController();
+    const p = manager.runAgent("task-001", "go", { ...RUN, signal: controller.signal });
+    controller.abort(new Error("run cancelled"));
+    await expect(p).rejects.toThrow(/sandbox agent aborted: run cancelled/);
   });
 
   it("never spawns an agent whose signal has already aborted", async () => {

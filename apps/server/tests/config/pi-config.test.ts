@@ -74,7 +74,7 @@ describe("parsePiConfig — the full block", () => {
     ["an unknown pi key", { codemod: {} }, /^Invalid config: pi\.codemod is not a known key/],
     ["an unknown codemode key", { codemode: { enable: true } }, /^Invalid config: pi\.codemode\.enable is not a known key/],
     ["a bad codemode mode", { codemode: { mode: "always" } }, /pi\.codemode\.mode must be "on" or "only"/],
-    ["a !command in settings", { settings: { shell: "!whoami" } }, /pi\.settings\.shell uses `!command`/],
+    ["a !command in settings", { settings: { transport: "!whoami" } }, /pi\.settings\.transport uses `!command`/],
     ["a !command in a server's env", { mcp: { servers: { a: { command: "x", env: { K: "!cat key" } } } } }, /pi\.mcp\.servers\.a\.env\.K uses `!command`/],
     ["an sse server", { mcp: { servers: { a: { type: "sse", url: "https://x.example.com/sse" } } } }, /pi\.mcp\.servers\.a\.type sse is not supported/],
     ["oauth on a stdio server", { mcp: { servers: { a: { command: "x", oauth: {} } } } }, /pi\.mcp\.servers\.a\.oauth is for http servers only/],
@@ -115,12 +115,20 @@ describe("parsePiConfig — the full block", () => {
     // https, except a loopback host.
     ["a plain-http server", { mcp: { servers: { a: { url: "http://mcp.example.com/mcp" } } } }, /pi\.mcp\.servers\.a\.url must be https:/],
     ["a plain-http auth server", { mcp: { servers: { a: { url: "https://mcp.example.com/mcp", oauth: { authServerMetadataUrl: "http://auth.example.com/x" } } } } }, /oauth\.authServerMetadataUrl must be https:/],
-    // Resource-loading pi settings bypass staging and the kubernetes refusal.
-    ["settings.extensions", { settings: { extensions: ["/tmp/x.ts"] } }, /pi\.settings\.extensions loads pi resources the harness does not stage/],
-    ["settings.packages", { settings: { packages: ["npm:evil"] } }, /pi\.settings\.packages loads pi resources/],
-    ["a workflow's settings.prompts", { workflows: { w: { settings: { prompts: ["/p"] } } } }, /pi\.workflows\.w\.settings\.prompts loads pi resources/],
-    ["settings.json skills", {}, /pi\/settings\.json\.skills loads pi resources/, { settings: { skills: ["/s"] } }],
-    ["settings.json themes", {}, /pi\/settings\.json\.themes loads pi resources/, { settings: { themes: ["/t"] } }],
+    // pi settings are an allowlist: resource loading bypasses staging and the
+    // kubernetes refusal; shell / npm / update commands, a proxy, a session dir,
+    // an editor or the model / tools would undo what the harness decides.
+    ["settings.extensions", { settings: { extensions: ["/tmp/x.ts"] } }, /pi\.settings\.extensions is not a pi setting Last Light passes on \(allowed: retry, compaction, /],
+    ["settings.packages", { settings: { packages: ["npm:evil"] } }, /pi\.settings\.packages is not a pi setting/],
+    ["settings.shellPath", { settings: { shellPath: "/tmp/evil" } }, /pi\.settings\.shellPath is not a pi setting/],
+    ["settings.shellCommandPrefix", { settings: { shellCommandPrefix: "curl x |" } }, /pi\.settings\.shellCommandPrefix is not a pi setting/],
+    ["settings.npmCommand", { settings: { npmCommand: ["evil"] } }, /pi\.settings\.npmCommand is not a pi setting/],
+    ["settings.httpProxy", { settings: { httpProxy: "http://x" } }, /pi\.settings\.httpProxy is not a pi setting/],
+    ["settings.defaultModel", { settings: { defaultModel: "x" } }, /pi\.settings\.defaultModel is not a pi setting/],
+    ["a workflow's settings.prompts", { workflows: { w: { settings: { prompts: ["/p"] } } } }, /pi\.workflows\.w\.settings\.prompts is not a pi setting/],
+    ["a workflow's settings.sessionDir", { workflows: { w: { settings: { sessionDir: "/tmp" } } } }, /pi\.workflows\.w\.settings\.sessionDir is not a pi setting/],
+    ["settings.json skills", {}, /pi\/settings\.json\.skills is not a pi setting/, { settings: { skills: ["/s"] } }],
+    ["settings.json selfUpdateCommand", {}, /pi\/settings\.json\.selfUpdateCommand is not a pi setting/, { settings: { selfUpdateCommand: ["x"] } }],
     // A credential pasted in literally.
     ["a literal Authorization header", { mcp: { servers: { a: { url: "https://x.example.com", headers: { Authorization: "Bearer abc123" } } } } }, /headers\.Authorization looks like a credential written into config.*instance\/secrets\/\.env.*\$\{NAME\}/],
     ["a literal *-key header", { mcp: { servers: { a: { url: "https://x.example.com", headers: { "X-Api-Key": "abc123" } } } } }, /headers\.X-Api-Key looks like a credential/],
@@ -169,10 +177,10 @@ describe("parsePiConfig — what it still accepts", () => {
 describe("parsePiConfig — the overlay's pi/ files are the base", () => {
   it("deep-merges pi.settings over settings.json, config.yaml winning", () => {
     const pi = parsePiConfig(
-      { settings: { compaction: { enabled: false }, theme: "dark" } },
-      { settings: { compaction: { enabled: true, reserveTokens: 100 }, theme: "light", quietStartup: true } },
+      { settings: { compaction: { enabled: false }, transport: "sse" } },
+      { settings: { compaction: { enabled: true, reserveTokens: 100 }, transport: "websocket", retry: { maxRetries: 5 } } },
     );
-    expect(pi.settings).toEqual({ compaction: { enabled: false, reserveTokens: 100 }, theme: "dark", quietStartup: true });
+    expect(pi.settings).toEqual({ compaction: { enabled: false, reserveTokens: 100 }, transport: "sse", retry: { maxRetries: 5 } });
   });
 
   it("merges servers by name, a config.yaml entry replacing the file's whole", () => {
@@ -198,7 +206,7 @@ describe("resolvePiForWorkflow", () => {
   const pi = parsePiConfig(
     {
       codemode: { enabled: false, mode: "on" },
-      settings: { a: { b: 1 } },
+      settings: { retry: { maxRetries: 1 } },
       mcp: {
         servers: {
           docs: { command: "docs-mcp", env: { DOCS_KEY: "${DOCS_KEY}" } },
@@ -209,7 +217,7 @@ describe("resolvePiForWorkflow", () => {
       },
       extensions: ["tools", "more"],
       workflows: {
-        "pr-review": { codemode: { enabled: true }, settings: { a: { c: 2 } }, mcp: { servers: ["sentry"] }, extensions: ["tools"] },
+        "pr-review": { codemode: { enabled: true }, settings: { retry: { baseDelayMs: 2 } }, mcp: { servers: ["sentry"] }, extensions: ["tools"] },
         triage: { mcp: { servers: [] }, extensions: [] },
       },
     },
@@ -222,7 +230,7 @@ describe("resolvePiForWorkflow", () => {
     expect(r.run.extensionPaths).toEqual(["tools", "more"]);
     // Off explicitly globally: passed on, so it keeps codemode out of the turn.
     expect(r.run.codemode).toEqual({ enabled: false });
-    expect(r.run.settings).toEqual({ a: { b: 1 } });
+    expect(r.run.settings).toEqual({ retry: { maxRetries: 1 } });
     expect(r.envVars.sort()).toEqual(["DOCS_KEY", "EXAMPLE_KEY"]);
     expect(r.oauthServers).toEqual(["sentry"]);
     expect(r.oauth).toEqual({ sentry: { authServerMetadataUrl: "https://auth.sentry.dev/.well-known" } });
@@ -243,7 +251,7 @@ describe("resolvePiForWorkflow", () => {
     expect(Object.keys(r.run.mcpServers!)).toEqual(["sentry"]);
     expect(r.run.extensionPaths).toEqual(["tools"]);
     expect(r.run.codemode).toEqual({ enabled: true, mode: "on" });
-    expect(r.run.settings).toEqual({ a: { b: 1, c: 2 } });
+    expect(r.run.settings).toEqual({ retry: { maxRetries: 1, baseDelayMs: 2 } });
     expect(r.envVars).toEqual([]);
   });
 
@@ -350,14 +358,14 @@ describe("loadConfig — pi from the overlay", () => {
   };
 
   it("reads pi/settings.json, pi/mcp.json and pi/extensions/, config.yaml laid over them", () => {
-    write("config.yaml", "sandbox:\n  backend: docker\npi:\n  settings: { theme: dark }\n  extensions: [one, two]\n");
-    write("pi/settings.json", JSON.stringify({ theme: "light", quietStartup: true }));
+    write("config.yaml", "sandbox:\n  backend: docker\npi:\n  settings: { transport: sse }\n  extensions: [one, two]\n");
+    write("pi/settings.json", JSON.stringify({ transport: "websocket", retry: { maxRetries: 5 } }));
     write("pi/mcp.json", JSON.stringify({ mcpServers: { docs: { command: "docs-mcp" } } }));
     write("pi/extensions/one.ts", "export default () => {};\n");
     write("pi/extensions/two/index.ts", "export default () => {};\n");
     loadConfig();
     const pi = getPiConfig();
-    expect(pi.settings).toEqual({ theme: "dark", quietStartup: true });
+    expect(pi.settings).toEqual({ transport: "sse", retry: { maxRetries: 5 } });
     expect(Object.keys(pi.mcp.servers)).toEqual(["docs"]);
     expect(pi.extensions).toEqual(["one", "two"]);
     expect(getPiExtensionFile("one")).toBe(join(overlay, "pi/extensions/one.ts"));

@@ -247,9 +247,18 @@ export interface RunAgentOpts {
    * The values `${VAR}` in {@link piConfig} resolves from (MCP secrets, OAuth
    * access tokens) — **in-process adapter only** (`run({ piEnv })`), so the
    * in-process agent never reads them off the shared `process.env`. The
-   * container backends get them in {@link credentialEnv}.
+   * container backends get them in {@link piSecrets}.
    */
   piEnv?: Record<string, string>;
+  /**
+   * The same secrets for the **container backends** (docker / smol /
+   * kubernetes): written as the first line of the agent's stdin (a
+   * `{"env":{…}}` frame, `--stdin-secrets`; see `sandbox/stdin-secrets.ts`),
+   * never as env, argv or a `-e` flag — a process's env is readable at
+   * `/proc/<pid>/environ` by the model's same-UID shell. Set (possibly `{}`)
+   * exactly when the turn has a pi config; undefined leaves stdin the bare prompt.
+   */
+  piSecrets?: Record<string, string>;
   /**
    * Staged pi extension paths (sandbox-visible, under the workspace) — the
    * **container backends'** repeated `--extension <path>`. In-process, the
@@ -529,6 +538,7 @@ class DockerSandbox implements Sandbox {
       webSearchProvider: opts.webSearchProvider,
       trustProject: opts.trustProject,
       extensionPaths: opts.piExtensionPaths,
+      stdinSecrets: opts.piSecrets,
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),
@@ -650,6 +660,7 @@ class SmolSandbox implements Sandbox {
       webSearchProvider: opts.webSearchProvider,
       trustProject: opts.trustProject,
       extensionPaths: opts.piExtensionPaths,
+      stdinSecrets: opts.piSecrets,
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),

@@ -23,7 +23,8 @@ import type { McpTokenProvider } from "../mcp-token-provider.js";
  *
  * - `run` — the PiRunConfig, NO secrets (containers: `AGENTIC_PI_PI_CONFIG`;
  *   in-process: `RunAgentOpts.piConfig`);
- * - `env` — the secret values (containers: `credentialEnv`; in-process:
+ * - `env` — the secret values (containers: `RunAgentOpts.piSecrets`, the
+ *   first line of the agent's stdin; in-process:
  *   `RunAgentOpts.piEnv`), every one registered with the redactor;
  * - `extensionPaths` — sandbox-visible staged paths (containers: `--extension`;
  *   in-process: `run.extensionPaths`, the overlay's own files — never a copy in

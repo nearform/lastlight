@@ -10,7 +10,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { basename, join } from "path";
 
 const runCalls: Record<string, unknown>[] = [];
 vi.mock("agentic-pi", () => ({
@@ -113,45 +113,72 @@ describe("in-process adapter — piConfig / piEnv reach agentic-pi's run()", () 
   });
 });
 
-describe("staging never follows a symlinked bundle root", () => {
+describe("staging replaces a symlink or file at a bundle path, never following it", () => {
   // A checkout (or an earlier turn's agent) can make `.lastlight-skills` /
-  // `.lastlight-pi` — or the step's own directory — a symlink to a host path.
-  // The harness's rmSync + copy would then land outside the workspace.
+  // `.lastlight-pi` — or the step's own directory — a symlink to a host path,
+  // or commit a file there. Following it would land the harness's rmSync + copy
+  // outside the workspace; refusing it failed every turn on that checkout. The
+  // harness owns both paths, so it unlinks what is there and stages anyway.
   const stagers = [
     ["skills", ".lastlight-skills", (ws: string, src: string) => stageSkillBundle(ws, "review", [src], "copy")],
     ["pi extensions", ".lastlight-pi", (ws: string, src: string) => stagePiExtensionBundle(ws, "review", [src], "copy")],
   ] as const;
 
+  /** The staged bundle is a real directory under the workspace holding the source. */
+  function expectStaged(ws: string, root: string, staged: string[] | undefined, src: string): void {
+    expect(staged).toEqual([join(ws, root, "review", basename(src))]);
+    expect(lstatSync(join(ws, root)).isDirectory()).toBe(true);
+    expect(lstatSync(join(ws, root)).isSymbolicLink()).toBe(false);
+    expect(lstatSync(join(ws, root, "review")).isSymbolicLink()).toBe(false);
+    expect(existsSync(join(staged![0]!, "index.ts"))).toBe(true);
+  }
+
   for (const [label, root, stage] of stagers) {
-    it(`${label}: refuses a symlinked ${root}, leaving its target untouched`, () => {
+    it(`${label}: replaces a symlinked ${root}, leaving its target untouched`, () => {
       const ws = tmp("ll-bundle-ws-");
       const outside = tmp("ll-bundle-outside-");
       mkdirSync(join(outside, "review"));
       writeFileSync(join(outside, "review", "precious.txt"), "keep me");
       symlinkSync(outside, join(ws, root));
       const { dir } = extensions();
-      expect(() => stage(ws, dir)).toThrow(UnsafeBundlePathError);
-      expect(() => stage(ws, dir)).toThrow(new RegExp(`Refusing to stage into .*${root.replace(".", "\\.")}: it is a symlink`));
+      expectStaged(ws, root, stage(ws, dir), dir);
       expect(readFileSync(join(outside, "review", "precious.txt"), "utf8")).toBe("keep me");
       expect(readdirSync(outside)).toEqual(["review"]);
+      expect(readdirSync(join(outside, "review"))).toEqual(["precious.txt"]);
     });
 
-    it(`${label}: refuses a symlinked step directory under a real ${root}`, () => {
+    it(`${label}: replaces a symlinked step directory under a real ${root}`, () => {
       const ws = tmp("ll-bundle-ws-");
       const outside = tmp("ll-bundle-outside-");
       writeFileSync(join(outside, "precious.txt"), "keep me");
       mkdirSync(join(ws, root));
       symlinkSync(outside, join(ws, root, "review"));
       const { dir } = extensions();
-      expect(() => stage(ws, dir)).toThrow(UnsafeBundlePathError);
-      expect(readFileSync(join(outside, "precious.txt"), "utf8")).toBe("keep me");
+      expectStaged(ws, root, stage(ws, dir), dir);
+      expect(readdirSync(outside)).toEqual(["precious.txt"]);
     });
 
-    it(`${label}: refuses a ${root} that is a file`, () => {
+    it(`${label}: replaces a ${root} (or step directory) that is a file`, () => {
       const ws = tmp("ll-bundle-ws-");
       writeFileSync(join(ws, root), "x");
       const { dir } = extensions();
-      expect(() => stage(ws, dir)).toThrow(/not a directory/);
+      expectStaged(ws, root, stage(ws, dir), dir);
+
+      const ws2 = tmp("ll-bundle-ws-");
+      mkdirSync(join(ws2, root));
+      writeFileSync(join(ws2, root, "review"), "x");
+      expectStaged(ws2, root, stage(ws2, dir), dir);
+    });
+
+    it(`${label}: a step staging nothing leaves a symlinked or file ${root} alone`, () => {
+      const ws = tmp("ll-bundle-ws-");
+      const outside = tmp("ll-bundle-outside-");
+      mkdirSync(join(outside, "review"));
+      symlinkSync(outside, join(ws, root));
+      const none = label === "skills" ? stageSkillBundle(ws, "review", [], "copy") : stagePiExtensionBundle(ws, "review", [], "copy");
+      expect(none).toBeUndefined();
+      expect(lstatSync(join(ws, root)).isSymbolicLink()).toBe(true);
+      expect(existsSync(join(outside, "review"))).toBe(true);
     });
   }
 });
@@ -175,7 +202,26 @@ describe("container backends — extensions as --extension, path-asserted", () =
     const k8s = SRC("k8s/kubernetes-sandbox.ts");
     expect(k8s).toMatch(/stagePiExtensions\([^)]*\)[^{]*\{\s*if \(hostPaths\?\.length\) \{\s*throw new Error/);
     expect(k8s).toMatch(/if \(opts\.piExtensionPaths\?\.length\) \{\s*throw new Error/);
-    // Its pi config + secrets ride the creds Secret with the rest of the env.
+    // Its (secret-free) pi config rides the creds Secret with the rest of the env;
+    // the pi secrets lead the prompt instead (kubernetes-sandbox.test.ts).
     expect(k8s).toContain("env: { ...this.opts.env, ...opts.sandboxEnv, ...(opts.credentialEnv ?? {}) },");
   });
+});
+
+describe("container adapters hand the driver the pi secrets for the stdin frame", () => {
+  const base = { model: "m", sandboxEnv: {}, agentCwd: "/w", timeoutSeconds: 60, gateTimeoutSeconds: 60 };
+  const secrets = { DOCS_KEY: "v-secret-123" };
+
+  for (const backend of ["docker", "smol"] as const) {
+    it(`${backend}: piSecrets → the driver's stdinSecrets, nothing added to credentialEnv`, async () => {
+      const sandbox = sandboxFor(backend, { taskId: "t", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: tmp("ll-pi-state-") });
+      const runAgent = vi.fn(async () => {});
+      if (backend === "docker") (sandbox as unknown as { sbx: unknown }).sbx = { sandbox: { runAgent }, workDir: "/w", cleanup: async () => {} };
+      else (sandbox as unknown as { driver: unknown }).driver = { runAgent };
+      await sandbox.runAgent("t", "go", { ...base, piSecrets: secrets }, () => {});
+      const driverOpts = (runAgent.mock.calls[0] as unknown as [string, string, Record<string, unknown>])[2];
+      expect(driverOpts.stdinSecrets).toEqual(secrets);
+      expect(driverOpts.credentialEnv).toBeUndefined();
+    });
+  }
 });
