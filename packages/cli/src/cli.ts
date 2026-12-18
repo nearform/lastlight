@@ -66,8 +66,9 @@ const BOOLEAN_FLAGS = new Set([
   // `skills install` — skip the claude marketplace path, copy skill dirs directly
   // (and `--local`, shared with `update`, forces the bundled marketplace source)
   "no-marketplace",
-  // `mcp login` — complete the sign-in from a pasted redirect URL
-  "paste",
+  // `mcp login` — complete the sign-in from a pasted redirect URL, or
+  // through the instance's public callback instead of the CLI's loopback listener
+  "paste", "public",
 ]);
 
 interface ParsedArgs {
@@ -389,9 +390,13 @@ ${chalk.bold("Cron")} (list + trigger scheduled jobs on the instance — handy f
 ${chalk.bold("MCP")} (the instance's MCP servers and their OAuth sign-in)
   lastlight mcp list                 Every configured server: where, how it authenticates, sign-in state, token expiry
   lastlight mcp login <server>       Sign the instance in to an OAuth server: prints + opens the authorization URL,
-                                     then waits for the browser to come back to the instance
+                                     catches the browser's redirect on a local 127.0.0.1 listener (any free port)
+                                     and hands it to the instance. The browser must run on this machine.
   lastlight mcp login <server> --paste
-                                     For a server that only takes loopback redirects: paste the URL the browser lands on
+                                     The browser is on another machine (a remote shell): paste the URL it lands on
+  lastlight mcp login <server> --public
+                                     Redirect to the instance's own public callback (<PUBLIC_URL>/oauth/mcp/callback)
+                                     for a provider that needs it; the CLI waits for the instance to report back
   lastlight mcp logout <server>      Forget the instance's tokens for that server
                                      ${chalk.dim("Sign in with a service account: every run that uses the server acts as that identity.")}`,
 
@@ -1626,7 +1631,11 @@ async function cmdActivity(): Promise<void> {
 
 async function cmdMcp(): Promise<void> {
   const { mcpCommand } = await import("./mcp-cli.js");
-  const argv = [...positionals.slice(1), ...(flags.paste === true ? ["--paste"] : [])];
+  const argv = [
+    ...positionals.slice(1),
+    ...(flags.paste === true ? ["--paste"] : []),
+    ...(flags.public === true ? ["--public"] : []),
+  ];
   const code = await mcpCommand(argv, {
     json: JSON_OUT,
     apiGet,

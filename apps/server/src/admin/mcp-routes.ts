@@ -1,7 +1,13 @@
 import type { Context, Hono } from "hono";
 import { recordActivity } from "../activity.js";
 import type { StateDb } from "../state/db.js";
-import { McpOAuthRequestError, type McpOAuthService } from "../engine/mcp-oauth.js";
+import {
+  isMcpLoopbackPort,
+  MCP_LOOPBACK_PORT_MAX,
+  MCP_LOOPBACK_PORT_MIN,
+  McpOAuthRequestError,
+  type McpOAuthService,
+} from "../engine/mcp-oauth.js";
 import { recordActivityFor } from "./activity.js";
 
 /**
@@ -10,8 +16,11 @@ import { recordActivityFor } from "./activity.js";
  * Admin (under `/admin/api`, behind the auth middleware):
  *
  * - `GET    /mcp`                       every configured server; OAuth ones with their sign-in state
- * - `POST   /mcp/:server/login`         `{ paste?: boolean }` → `{ signedIn: true }` or `{ signedIn: false, authorizationUrl, redirectUrl }`
- * - `POST   /mcp/:server/login/complete` `{ redirectUrl }` → `{ signedIn: true }` (the paste path)
+ * - `POST   /mcp/:server/login`         `{ paste?: boolean, loopbackPort?: number }` → `{ signedIn: true }` or `{ signedIn: false, authorizationUrl, redirectUrl }`.
+ *   The redirect: `loopbackPort` (an integer 1024–65535, else 400) → `http://127.0.0.1:<port>/callback`,
+ *   the CLI's own listener; `paste` → the port-less `http://127.0.0.1/callback`; neither → the public
+ *   callback. Both loopback forms complete through `/login/complete`.
+ * - `POST   /mcp/:server/login/complete` `{ redirectUrl }` → `{ signedIn: true }` (the loopback / paste path)
  * - `DELETE /mcp/:server/login`         → `{ removed: boolean }`
  *
  * Public: `GET /oauth/mcp/callback` ({@link mcpCallbackHandler}), where the
@@ -43,15 +52,24 @@ export function registerMcpAdminRoutes(app: Hono, db: StateDb, service: McpOAuth
   app.post("/mcp/:server/login", async (c) => {
     if (!service) return c.json({ error: "MCP sign-in is not available on this instance." }, 503);
     const server = c.req.param("server");
-    const body = (await c.req.json().catch(() => ({}))) as { paste?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { paste?: unknown; loopbackPort?: unknown };
     const paste = body.paste === true;
+    if (body.loopbackPort !== undefined && !isMcpLoopbackPort(body.loopbackPort)) {
+      return c.json({ error: `loopbackPort must be an integer from ${MCP_LOOPBACK_PORT_MIN} to ${MCP_LOOPBACK_PORT_MAX}.` }, 400);
+    }
+    const loopbackPort = body.loopbackPort as number | undefined;
+    const loopback = loopbackPort !== undefined;
     try {
-      const out = await service.startLogin(server, { baseUrl: requestOrigin(c), paste });
+      const out = await service.startLogin(server, {
+        baseUrl: requestOrigin(c),
+        paste,
+        ...(loopbackPort !== undefined ? { loopbackPort } : {}),
+      });
       await recordActivityFor(c, db, {
         action: "mcp.login",
         targetType: TARGET_TYPE,
         targetId: server,
-        detail: { paste, signedIn: out.signedIn },
+        detail: { paste, loopback, signedIn: out.signedIn },
       });
       return c.json(out);
     } catch (err) {
@@ -61,7 +79,7 @@ export function registerMcpAdminRoutes(app: Hono, db: StateDb, service: McpOAuth
           targetType: TARGET_TYPE,
           targetId: server,
           outcome: "error",
-          detail: { paste },
+          detail: { paste, loopback },
         });
       }
       return errorResponse(c, err);

@@ -690,8 +690,8 @@ refresh token and the client secret never leave the harness process.
 | Route | Auth | Answer |
 |---|---|---|
 | `GET /admin/api/mcp` | admin | `{ servers: [{ name, transport, url?, auth: "oauth"\|"env"\|"none", enabled, signedIn?, expiresAt?, refreshable?, signInPending?, lastError? }] }` — every configured server, never a secret value |
-| `POST /admin/api/mcp/:server/login` | admin | body `{ paste?: boolean }` → `{ signedIn: true }` (a stored refresh token still works: no browser step) or `{ signedIn: false, authorizationUrl, redirectUrl }` |
-| `POST /admin/api/mcp/:server/login/complete` | admin | body `{ redirectUrl }` → `{ signedIn: true }` — the paste path |
+| `POST /admin/api/mcp/:server/login` | admin | body `{ paste?: boolean, loopbackPort?: number }` → `{ signedIn: true }` (a stored refresh token still works: no browser step) or `{ signedIn: false, authorizationUrl, redirectUrl }`; a `loopbackPort` that is not an integer 1024–65535 is **400** |
+| `POST /admin/api/mcp/:server/login/complete` | admin | body `{ redirectUrl }` → `{ signedIn: true }` — the loopback and paste paths |
 | `DELETE /admin/api/mcp/:server/login` | admin | `{ removed: boolean }` — forgets the server's tokens and client registration |
 | `GET /oauth/mcp/callback` | **public** | a small HTML page, `cache-control: no-store` |
 
@@ -709,12 +709,34 @@ authorization URL. The redirect URI is `<PUBLIC_URL>/oauth/mcp/callback`, else
 the admin request's own origin. The pending sign-in — its `state`, PKCE verifier
 and redirect URI — is held in memory for ten minutes, keyed by `state`. The
 callback completes only a `state` this process issued and has not used, then
-forgets it, so a replayed or forged callback is a 400. `--paste` / `{ paste:
-true }` uses the loopback redirect `http://127.0.0.1/callback` instead, for an
-authorization server that accepts only loopback redirects: nothing listens
-there, the browser shows an error page, and the operator pastes its address into
-`lastlight mcp login --paste`, which posts it to `login/complete` (checked
-against the pending sign-in's path and `state`, for that server only).
+forgets it, so a replayed or forged callback is a 400.
+
+Two loopback redirects replace the public callback, both completed by posting
+the URL the browser landed on to `login/complete` (checked against the pending
+sign-in's redirect URI — origin, port included, and path — and its `state`, for
+that server only):
+
+- `{ loopbackPort: <port> }` → `http://127.0.0.1:<port>/callback`. This is
+  `lastlight mcp login`'s default: the CLI listens on `127.0.0.1` on a port the
+  OS assigns, catches the browser's first GET to `/callback` (any other path is
+  404, a later callback refused), answers it with a `no-store` page that never
+  echoes the code, and posts the full URL. A loopback redirect on any port is
+  the RFC 8252 norm for native clients, and some authorization servers (Fling)
+  accept nothing else in dynamic client registration — the public-callback flow
+  fails there. An `error=` redirect is posted too, so the refusal is recorded as
+  the server's `lastError` and the pending sign-in is spent. The CLI gives up
+  after five minutes, and closes its listener on every path.
+- `{ paste: true }` → the port-less `http://127.0.0.1/callback`, for a browser
+  on another machine than the CLI (`lastlight mcp login --paste`): nothing
+  listens there, the browser shows an error page, and the operator pastes its
+  address into the CLI. `--public` keeps the public callback.
+
+A dynamically registered client is registered for exactly one redirect URI, so
+switching routes (public, paste, a loopback port) re-registers: pi-mcp's
+`startMcpSignIn` keeps a stored client only while its `redirect_uris` list the
+redirect asked for, and otherwise drops it with its tokens and registers a new
+one. Each loopback sign-in usually gets a new port, so each registers a client.
+A sign-in whose refresh token still works never reaches that point.
 
 **The store.** `$STATE_DIR/mcp-auth.json`, mode 0600, written atomically (temp
 file + rename), keyed `"<name>|<url>"` so repointing a server at another URL

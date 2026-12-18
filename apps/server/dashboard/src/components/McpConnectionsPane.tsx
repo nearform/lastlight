@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type McpServerStatus } from "../api";
+import { mcpLoginHint } from "../lib/mcp-login-hint";
 
 /**
  * Config → Connections: the MCP servers the operator's `pi.mcp.servers`
@@ -7,7 +8,10 @@ import { api, type McpServerStatus } from "../api";
  *
  * Connect / Reconnect asks the server to start a sign-in and opens the
  * authorization URL in a new tab; the authorization server sends that tab back
- * to the instance's public callback, which completes it. The pane polls while a
+ * to the instance's public callback, which completes it. A provider that
+ * refuses a non-loopback redirect (Fling) fails here; the failure then points
+ * at `lastlight mcp login <server>`, whose loopback listener it accepts
+ * (`lib/mcp-login-hint.ts`). The pane polls while a
  * sign-in is pending, so it flips to "signed in" on its own. Disconnect forgets
  * the instance's tokens. Outcomes render inline, as everywhere in this
  * dashboard (no toast).
@@ -74,7 +78,9 @@ export function McpConnectionsPane() {
       }
     } catch (err) {
       tab?.close();
-      say(name, err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      const hint = mcpLoginHint(name, message);
+      say(name, hint ? `${message} ${hint}` : message);
     } finally {
       setBusy(null);
       load();
