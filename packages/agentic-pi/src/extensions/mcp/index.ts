@@ -147,7 +147,10 @@ export function prepareMcp(options: McpSetupOptions): McpSetup {
             command: expandHome(config.command as string),
             args: (config.args as string[] | undefined)?.map(expandHome),
             cwd: resolve(cwd, expandHome((config.cwd as string | undefined) ?? ".")),
-            env: values.env ?? {},
+            // pi-mcp would otherwise spawn with {...process.env, ...env}: every
+            // provider key, token and other server's secret in this process.
+            env: { ...stdioBaseEnv(process.env), ...(values.env ?? {}) },
+            inheritEnv: false,
             stderr: "pipe",
           });
     return observe(transport, {
@@ -287,6 +290,62 @@ function observe(transport: McpTransport, on: { connected(tools: number): void }
     onClose: (l: Parameters<McpTransport["onClose"]>[0]) => transport.onClose(l),
     ...(transport.setProtocolVersion ? { setProtocolVersion: (v: string) => transport.setProtocolVersion!(v) } : {}),
   });
+}
+
+/**
+ * What a stdio server inherits from this process: enough for a `node`, `npx`,
+ * `uvx` or `python` launcher to find itself and run, nothing that authorizes
+ * anything. Anything else a server needs goes in its own `env`.
+ *  - PATH, HOME, USER, LOGNAME, SHELL, TERM: the MCP SDK's default inherited set
+ *    (`getDefaultEnvironment`); launchers resolve binaries and caches from them.
+ *  - TMPDIR / TMP / TEMP: npx and uvx unpack packages there.
+ *  - LANG, LC_ALL, LC_CTYPE, TZ: text decoding and time; they grant nothing.
+ *  - SSL_CERT_FILE, SSL_CERT_DIR, NODE_EXTRA_CA_CERTS: a private CA bundle's
+ *    path (public data), without which HTTPS behind such a CA fails.
+ *  - The Windows names: the SDK's Windows set plus what `npx.cmd` needs to start.
+ * Proxy variables are left out on purpose: they often carry credentials. Pass
+ * them through a server's `env` when it needs them.
+ */
+const STDIO_BASE_ENV = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TERM",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "USERPROFILE",
+  "USERNAME",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "SYSTEMDRIVE",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "PATHEXT",
+  "PROGRAMFILES",
+  "PROCESSOR_ARCHITECTURE",
+]);
+
+export function stdioBaseEnv(from: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(from)) {
+    // Upper-cased: Windows names are case-insensitive (`Path`). A value
+    // starting "()" is an exported bash function, which the SDK skips too.
+    if (STDIO_BASE_ENV.has(k.toUpperCase()) && typeof v === "string" && !v.startsWith("()")) out[k] = v;
+  }
+  return out;
 }
 
 function expandHome(p: string): string {

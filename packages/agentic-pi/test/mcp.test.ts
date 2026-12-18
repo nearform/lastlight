@@ -191,6 +191,61 @@ describe("MCP servers from the pi config", () => {
     }
   });
 
+  test("a stdio server sees its own env and a minimal base, not this process's or another server's", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-mcp-"));
+    const UNRELATED = "AGENTIC_PI_TEST_UNRELATED_SECRET";
+    assert.equal(process.env[UNRELATED], undefined);
+    process.env[UNRELATED] = "unrelated-value";
+    try {
+      let seen = "";
+      registerScript("mcp-stdio-env", [
+        {
+          toolCalls: [
+            {
+              name: "codemode",
+              args: {
+                code: [
+                  "const out = [];",
+                  'for (const name of ["A_ONLY", "B_ONLY", "AGENTIC_PI_TEST_UNRELATED_SECRET", "PATH"]) {',
+                  "  const r = await tools.mcp__a__env({ name });",
+                  '  out.push(name + "=" + (r.content[0].text === "<unset>" ? "<unset>" : r.content[0].text.length > 0 ? r.content[0].text.slice(0, 20) : ""));',
+                  "}",
+                  'return "[" + out.join(";") + "]";',
+                ].join("\n"),
+              },
+            },
+          ],
+        },
+        {
+          text: "done",
+          expect: (ctx) => {
+            seen = text(ctx);
+          },
+        },
+      ]);
+      const result = await run(
+        options(cwd, "mcp-stdio-env", {
+          piConfig: {
+            codemode: { enabled: true },
+            mcpServers: {
+              a: { command: process.execPath, args: [FAKE_STDIO], env: { A_ONLY: "${A_SECRET}" } },
+              b: { command: process.execPath, args: [FAKE_STDIO], env: { B_ONLY: "${B_SECRET}" } },
+            },
+          },
+          piEnv: { A_SECRET: "a-value", B_SECRET: "b-value" },
+        }),
+      );
+      assert.equal(result.ok, true);
+      assert.match(seen, /A_ONLY=a-value;/);
+      assert.match(seen, /B_ONLY=<unset>;/, "another server's variable");
+      assert.match(seen, new RegExp(`${UNRELATED}=<unset>;`), "an unrelated variable of this process");
+      assert.match(seen, /PATH=[^<\]]/, "the base env (PATH) is still passed");
+    } finally {
+      delete process.env[UNRELATED];
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   test("HTTP server with direct exposure: header resolved from piEnv, tool called directly", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "agentic-pi-mcp-"));
     const http = await fakeHttpServer();
