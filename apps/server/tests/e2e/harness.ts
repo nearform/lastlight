@@ -37,7 +37,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -316,6 +316,17 @@ const ENV_KEYS = [
  */
 const FACTS_BIN = join(HERE, "..", "..", "..", "..", "packages", "code-facts", "dist", "cli.js");
 
+/**
+ * Every built-in cron (`apps/server/crons/<name>.yaml`, named after its file),
+ * read off disk so a new one is covered without touching this list. They tick
+ * on the wall clock: `check-prs-awaiting-review` fires at :00 and :30 and
+ * dispatched a real `pr-review` into whatever scenario happened to straddle
+ * the half hour (the pr-fix e2e failed on CI exactly so).
+ */
+const BUILTIN_CRONS = readdirSync(join(HERE, "..", "..", "crons"))
+  .filter((f) => f.endsWith(".yaml"))
+  .map((f) => f.slice(0, -".yaml".length));
+
 /** Every model key a packaged workflow or helper resolves, so nothing falls through to a real provider. */
 const DEFAULT_MODEL_KEYS = [
   "triage",
@@ -434,8 +445,17 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
         fastModel: "classifier",
       },
     },
-    // Nothing in a test should tick on its own.
+    // Nothing in a test should tick on its own: no sandbox sweep, and no cron
+    // (built-in or overlay-added), dropped at load so none is ever scheduled.
     cleanup: { sandbox: { enabled: false } },
+    disabled: {
+      crons: [
+        ...BUILTIN_CRONS,
+        ...Object.keys(opts.overlayFiles ?? {})
+          .filter((p) => /^crons\/[^/]+\.yaml$/.test(p))
+          .map((p) => p.slice("crons/".length, -".yaml".length)),
+      ],
+    },
     ...(opts.jira
       ? {
           jira: {
