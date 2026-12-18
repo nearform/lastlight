@@ -612,6 +612,40 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
       expect(terminal).toEqual(["succeeded"]);
     });
 
+    it("settled() waits for a run's finish work, even when asked the instant its row turns terminal", async () => {
+      // The row flips terminal before the finish hook (the checklist's final
+      // edit, the completion ping) runs, with awaits in between. A caller that
+      // sees the terminal row and asks settled() must still get the hook's
+      // work: ask from inside finishRun, right after the flip lands.
+      let finished = false;
+      bridge.onFinish = async () => {
+        await sleep(20);
+        finished = true;
+      };
+      const realFinish = db.runs.finishRun.bind(db.runs);
+      let settledAtFlip: Promise<boolean> | undefined;
+      db.runs.finishRun = async (...args: Parameters<typeof realFinish>) => {
+        const flipped = await realFinish(...args);
+        if (flipped && args[0] === "wr-22") settledAtFlip = bridge.settled().then(() => finished);
+        return flipped;
+      };
+      try {
+        await enqueue("wr-22");
+        await drive(async () => !!(await pendingApproval("wr-22")) && (await status("wr-22")) === "paused", "the gate");
+        // Finished by the reconciler sweep — a path no tracked promise wraps,
+        // so only the bridge's own marker keeps settled() waiting.
+        dropSettle = true;
+        await bridge.decide((await pendingApproval("wr-22"))!.id, true, "bob");
+        const engineRunId = (await db.runs.getRun("wr-22"))!.durableRunId!;
+        await drive(async () => (await engine.snapshot(engineRunId))?.status === "completed", "the engine run to complete");
+        await bridge.sweep();
+        expect(settledAtFlip).toBeDefined();
+        expect(await settledAtFlip).toBe(true);
+      } finally {
+        db.runs.finishRun = realFinish;
+      }
+    });
+
     it("rejects a gate left pending past gateTimeoutHours, through the decision path", async () => {
       await enqueue("wr-9");
       await drive(async () => !!(await pendingApproval("wr-9")) && (await status("wr-9")) === "paused", "the gate");

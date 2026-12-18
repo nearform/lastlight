@@ -392,6 +392,29 @@ export class DurableBridge {
     const cancelEcho = current?.status === "cancelled" && rowStatus === "cancelled";
     const alreadyFinished = current?.status === "succeeded" || current?.status === "failed" || current?.status === "cancelled";
     if (alreadyFinished && !cancelEcho) return;
+    // Pending BEFORE the row turns terminal, released only once the finish
+    // hook is itself tracked: `settled()` must never see a terminal row while
+    // its finish work (the checklist's final edit, the completion ping) is
+    // still untracked — the flip and the hook are separated by awaits.
+    let releaseFinishing!: () => void;
+    this.track(new Promise<void>((resolve) => (releaseFinishing = resolve)));
+    try {
+      await this.finishTerminal(runId, rowStatus, outcome, message, terminalMarker, cancelEcho);
+    } finally {
+      releaseFinishing();
+    }
+    this.track(this.kick());
+  }
+
+  /** The flip and the finish hook of {@link finish} (see there). */
+  private async finishTerminal(
+    runId: string,
+    rowStatus: "succeeded" | "failed" | "cancelled",
+    outcome: WorkflowOutcome | null | undefined,
+    message: string | undefined,
+    terminalMarker: { phase: string; summary?: string } | undefined,
+    cancelEcho: boolean,
+  ): Promise<void> {
     const flipped =
       !cancelEcho &&
       (await this.db.runs.finishRun(runId, rowStatus, message ? { error: message } : terminalMarker ? { terminalMarker } : {}));
@@ -419,7 +442,6 @@ export class DurableBridge {
         })(),
       );
     }
-    this.track(this.kick());
   }
 
   // ── Sweeps (admission's periodic sweep calls `sweep`) ──────────────────────

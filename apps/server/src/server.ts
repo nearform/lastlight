@@ -256,6 +256,13 @@ export interface ServerHandle {
   /** The port the HTTP listener bound. */
   port: number;
   close: () => Promise<void>;
+  /**
+   * Resolves once every durable run's finish work has run — the checklist's
+   * final edit, the completion ping, the chat closing line. A row flips to its
+   * terminal status BEFORE that work (`DurableBridge.finish`), so anything that
+   * reads what a finished run posted waits on this, not on the row.
+   */
+  settled: () => Promise<void>;
 }
 
 /**
@@ -2033,7 +2040,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     await db.close();
   };
 
-  return { app, db, config, port, close };
+  return { app, db, config, port, close, settled: async () => durable?.bridge.settled() };
 }
 
 /**
