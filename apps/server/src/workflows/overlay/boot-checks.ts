@@ -39,6 +39,7 @@ import { validateWorkflowCatalog } from "../catalog-validate.js";
 import { installOverlayWorkflows, registeredWorkflows } from "../durable/registry.js";
 import { configureWorkflowAssets, validateAssets } from "../loader.js";
 import { validateWorkflowOptionBlocks } from "../workflow-options.js";
+import { assertPiWorkflowsRegistered } from "lastlight-shared/pi-config";
 import { loadOverlayWorkflows, type OverlayWorkflow } from "./load.js";
 
 /**
@@ -104,5 +105,8 @@ export async function runBootChecks(
   setWorkflowCatalog(registered);
   validateWorkflowCatalog(opts.log ?? noopLogger);
   validateWorkflowOptionBlocks(config.workflows, registered);
+  // `pi.workflows.<name>` (the per-workflow pi overrides) must name a
+  // registered workflow, like `workflows.<name>` above.
+  if (config.pi) assertPiWorkflowsRegistered(config.pi, registered.map((d) => d.name));
   return { config, overlay };
 }

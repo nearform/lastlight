@@ -411,6 +411,12 @@ export class DockerSandbox {
       skillDirs?: string[];
       /** Pass `--trust-project` (the orchestrator's decision; see `RunAgentOpts.trustProject`). */
       trustProject?: boolean;
+      /**
+       * Staged pi extensions (`RunAgentOpts.piExtensionPaths`), absolute
+       * in-container paths under WORKSPACE_DIR. Each becomes `--extension
+       * <path>`; charset/prefix-asserted like `skillDirs`.
+       */
+      extensionPaths?: string[];
       /** Called for each newline-terminated stdout line as it arrives. */
       onLine?: (line: string) => void;
       /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
@@ -487,6 +493,14 @@ export class DockerSandbox {
     // project untrusted unless told to trust it, and nothing here does.)
     extraArgs.push("--fresh-agent-dir");
     if (opts?.trustProject === true) extraArgs.push("--trust-project");
+    // The operator's pi extensions, staged under the workspace like the skill
+    // bundles and asserted the same way before they reach `sh -c`.
+    for (const path of opts?.extensionPaths ?? []) {
+      if (!path.startsWith(`${WORKSPACE_DIR}/`) || path.includes("..") || !/^[A-Za-z0-9/_.-]+$/.test(path)) {
+        throw new Error(`Refusing to pass extension "${path}" — must live under ${WORKSPACE_DIR}`);
+      }
+      extraArgs.push("--extension", path);
+    }
     if (!/^[A-Za-z0-9/_.-]+$/.test(model)) {
       throw new Error(`Refusing to pass model "${model}" — bad charset`);
     }

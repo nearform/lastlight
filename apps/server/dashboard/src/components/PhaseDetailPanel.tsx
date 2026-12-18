@@ -94,6 +94,7 @@ function fmtExtension(v: {
   provider?: string;
   toolCount?: number;
   reason?: string;
+  servers?: { name: string; state: string; tools?: number; error?: string }[];
 }): string {
   const parts: string[] = [v.status];
   if (v.mode) parts.push(v.mode);
@@ -102,6 +103,10 @@ function fmtExtension(v: {
     parts.push(`${v.toolCount} tool${v.toolCount === 1 ? "" : "s"}`);
   }
   if (v.status !== "configured" && v.reason) parts.push(v.reason);
+  // MCP: one entry per server — its state, and why when it isn't connected.
+  for (const s of v.servers ?? []) {
+    parts.push(`${s.name}: ${s.state}${s.state !== "connected" && s.error ? ` (${s.error})` : ""}`);
+  }
   return parts.join(" · ");
 }
 

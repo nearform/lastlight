@@ -6,11 +6,21 @@ import {
   getBotName,
   getGateConfig,
   getPiConfig,
+  getPiExtensionFile,
   getRuntimeConfig,
   getSandboxTimeouts,
   type SandboxBackend,
 } from "../../config/config.js";
 import { isProjectTrusted } from "lastlight-shared/pi-config";
+import { getMcpTokenProvider } from "../mcp-token-provider.js";
+import {
+  PI_CONFIG_ENV,
+  hasPiRun,
+  preparePiTurn,
+  readFrozenPiConfig,
+  withDroppedServers,
+  type PiTurn,
+} from "./pi-turn.js";
 import {
   agentGitIdentityEnv,
   sandboxFor,
@@ -20,6 +30,7 @@ import {
   type Sandbox,
   type SandboxEvent,
   type SandboxFactory,
+  type RunAgentOpts,
 } from "../../sandbox/sandbox.js";
 import { SANDBOX_IMAGE_QA } from "../../sandbox/index.js";
 import { SandboxAbortedError } from "../../sandbox/abort.js";
@@ -369,6 +380,86 @@ export function projectTrustFor(prePopulate: PrePopulateSpec | undefined): boole
   return isProjectTrusted(getPiConfig().trustProject, prePopulate, Boolean(prePopulate?.headFetchRef));
 }
 
+/** How much longer than the turn's own timeout an MCP OAuth token must stay valid. */
+const MCP_TOKEN_VALIDITY_MARGIN_SECONDS = 300;
+
+/**
+ * Resolve this turn's pi configuration (the workflow's, frozen at dispatch as
+ * `config.piConfig`): `${VAR}` values, OAuth tokens through the seam
+ * (`setMcpTokenProvider`), and the extensions staged into the workspace. A
+ * server or extension that can't be had is left out and logged; the turn's
+ * execution row records it (`withDroppedServers`). Undefined when the workflow
+ * has no pi configuration.
+ */
+async function piTurnFor(
+  sandbox: Sandbox,
+  config: ExecutorConfig,
+  timeoutSeconds: number,
+  taskId: string,
+): Promise<PiTurn | undefined> {
+  const frozen = readFrozenPiConfig(config.piConfig);
+  if (!frozen) return undefined;
+  const turn = await preparePiTurn(frozen, {
+    env: process.env,
+    tokenProvider: getMcpTokenProvider(),
+    // The frozen run config has `oauth` stripped; the provider needs the
+    // server's live client settings to sign in / refresh.
+    oauthConfigFor: (name) => getPiConfig().mcp.servers[name]?.oauth,
+    minValiditySeconds: timeoutSeconds + MCP_TOKEN_VALIDITY_MARGIN_SECONDS,
+    // Read from the overlay at boot; a file removed since is dropped, not a failed copy.
+    extensionFile: (name) => {
+      const file = getPiExtensionFile(name);
+      return file && existsSync(file) ? file : undefined;
+    },
+    stageExtensions: (paths) => sandbox.stagePiExtensions(skillBundleKey(config), paths),
+  });
+  for (const d of turn.dropped) {
+    log.warn("pi: left out of this turn", {
+      taskId,
+      phase: config.telemetry?.phaseName,
+      kind: d.kind,
+      name: d.name,
+      reason: d.reason,
+    });
+  }
+  return turn;
+}
+
+/**
+ * The turn's pi config, routed per backend: the in-process adapter takes it as
+ * `run()` options (`piConfig` + `piEnv`, never `process.env`); a container's
+ * agentic-pi reads the JSON from `AGENTIC_PI_PI_CONFIG` (no secrets — it goes
+ * on the `docker exec` argv), the secret values from its credential channel and
+ * the extensions as `--extension` flags.
+ */
+function piDelivery(
+  turn: PiTurn | undefined,
+  backend: SandboxBackend,
+  credentialEnv: Record<string, string> | undefined,
+): {
+  credentialEnv: Record<string, string> | undefined;
+  sandboxEnv: Record<string, string>;
+  opts: Pick<RunAgentOpts, "piConfig" | "piEnv" | "piExtensionPaths">;
+} {
+  if (!turn) return { credentialEnv, sandboxEnv: {}, opts: {} };
+  if (backend === "none" || backend === "gondolin") {
+    const piConfig = { ...turn.run, ...(turn.extensionPaths.length ? { extensionPaths: turn.extensionPaths } : {}) };
+    return {
+      credentialEnv,
+      sandboxEnv: {},
+      opts: {
+        ...(hasPiRun(piConfig) ? { piConfig } : {}),
+        ...(Object.keys(turn.env).length ? { piEnv: turn.env } : {}),
+      },
+    };
+  }
+  return {
+    credentialEnv: Object.keys(turn.env).length ? { ...(credentialEnv ?? {}), ...turn.env } : credentialEnv,
+    sandboxEnv: hasPiRun(turn.run) ? { [PI_CONFIG_ENV]: JSON.stringify(turn.run) } : {},
+    opts: turn.extensionPaths.length ? { piExtensionPaths: turn.extensionPaths } : {},
+  };
+}
+
 /**
  * Host path the server-mode artifact seam stages into / harvests from.
  *
@@ -529,6 +620,7 @@ export async function runAgentIn(
     }
 
     let returned;
+    let piTurn: PiTurn | undefined;
     try {
       // The turn's model credential (#540): for a claude-code phase, its Claude token.
       const credentialEnv = await ctx.credentialsFor?.(model);
@@ -597,6 +689,9 @@ export async function runAgentIn(
         onEvent({ type: "agent_end" });
       } else {
         await syncOntoClaudeNotes(sandbox, prov, ctx);
+        const timeoutSeconds = ctx.agentTimeoutSeconds ?? getSandboxTimeouts().agentTimeoutSeconds;
+        piTurn = await piTurnFor(sandbox, config, timeoutSeconds, ctx.taskId);
+        const pi = piDelivery(piTurn, ctx.backend, credentialEnv);
         returned = await sandbox.runAgent(
         ctx.taskId,
         prompt,
@@ -605,13 +700,16 @@ export async function runAgentIn(
           thinking,
           profile,
           authFile,
-          ...(credentialEnv && Object.keys(credentialEnv).length > 0 ? { credentialEnv } : {}),
+          ...(pi.credentialEnv && Object.keys(pi.credentialEnv).length > 0 ? { credentialEnv: pi.credentialEnv } : {}),
           sandboxEnv: {
             ...agentGitIdentityEnv(getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`, ctx.env.GIT_TOKEN),
             // The container backends reach agentic-pi only through its env;
             // the in-process adapter takes `commandPolicy` below instead.
             ...(config.commandPolicy ? { [COMMAND_POLICY_ENV]: JSON.stringify(config.commandPolicy) } : {}),
+            // Likewise the pi config (no secrets; see `piDelivery`).
+            ...pi.sandboxEnv,
           },
+          ...pi.opts,
           agentCwd: prov.agentCwd,
           skillDirs,
           webSearch: config.webSearch === true,
@@ -619,7 +717,7 @@ export async function runAgentIn(
           trustProject: projectTrustFor(ctx.prePopulate),
           githubApiBaseUrl: config.githubApiBaseUrl,
           providers: providerEndpointOverrides(),
-          timeoutSeconds: ctx.agentTimeoutSeconds ?? getSandboxTimeouts().agentTimeoutSeconds,
+          timeoutSeconds,
           gateTimeoutSeconds: gateTimeoutFor(config),
           commandPolicy: config.commandPolicy,
           signal: ctx.signal,
@@ -681,7 +779,9 @@ export async function runAgentIn(
       prompt,
       shim,
       startTime,
-      acc.extensions(),
+      // Which MCP servers the turn had (agentic-pi's `mcp` status) plus any the
+      // harness left out, and why.
+      withDroppedServers(acc.extensions(), piTurn?.dropped ?? []),
       acc.skills(),
       acc.toolError(),
       acc.endedOnToolCall(),

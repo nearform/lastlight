@@ -1,0 +1,128 @@
+/**
+ * How each backend takes a turn's pi config: the in-process adapter hands
+ * agentic-pi's `run()` the `piConfig` / `piEnv` options; extensions are staged
+ * like skills (`.lastlight-pi/<step>/`) with each backend's placement; the
+ * container drivers pass them as `--extension` (path-asserted like `--skill`);
+ * kubernetes refuses them. The docker driver's argv is in `docker.test.ts`.
+ */
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+const runCalls: Record<string, unknown>[] = [];
+vi.mock("agentic-pi", () => ({
+  run: async (opts: Record<string, unknown>) => {
+    runCalls.push(opts);
+    return { exitCode: 0, ok: true, agentEnded: true, toolErrors: 0, lastToolErrored: false, finalText: "ok", messages: [], records: [], warnings: [] };
+  },
+}));
+
+import { sandboxFor } from "#src/sandbox/sandbox.js";
+import { stagePiExtensionBundle } from "#src/engine/executors/shared.js";
+
+const dirs: string[] = [];
+const tmp = (p: string) => {
+  const d = mkdtempSync(join(tmpdir(), p));
+  dirs.push(d);
+  return d;
+};
+afterEach(() => {
+  runCalls.length = 0;
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function extensions(): { file: string; dir: string } {
+  const root = tmp("ll-ext-src-");
+  const file = join(root, "one.ts");
+  writeFileSync(file, "export default () => {};\n");
+  const dir = join(root, "two");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "index.ts"), "export default () => {};\n");
+  writeFileSync(join(dir, "helper.ts"), "export const x = 1;\n");
+  return { file, dir };
+}
+
+describe("stagePiExtensionBundle", () => {
+  it("copies files and directories into .lastlight-pi/<step>/, keeping basenames", () => {
+    const ws = tmp("ll-ext-ws-");
+    const { file, dir } = extensions();
+    const staged = stagePiExtensionBundle(ws, "review", [file, dir], "copy")!;
+    expect(staged).toEqual([join(ws, ".lastlight-pi/review/one.ts"), join(ws, ".lastlight-pi/review/two")]);
+    expect(readFileSync(join(staged[1]!, "helper.ts"), "utf8")).toContain("x = 1");
+    expect(lstatSync(staged[0]!).isSymbolicLink()).toBe(false);
+  });
+
+  it("symlinks in symlink mode, and clears the step's bundle each turn", () => {
+    const ws = tmp("ll-ext-ws-");
+    const { file } = extensions();
+    stagePiExtensionBundle(ws, "review", [file], "symlink");
+    expect(lstatSync(join(ws, ".lastlight-pi/review/one.ts")).isSymbolicLink()).toBe(true);
+    expect(stagePiExtensionBundle(ws, "review", [], "symlink")).toBeUndefined();
+    expect(existsSync(join(ws, ".lastlight-pi/review"))).toBe(false);
+  });
+});
+
+describe("in-process adapter — piConfig / piEnv reach agentic-pi's run()", () => {
+  const base = { model: "scripted/x", sandboxEnv: {}, timeoutSeconds: 60, gateTimeoutSeconds: 60 };
+
+  it("passes them as run() options, never through process.env", async () => {
+    const sandbox = sandboxFor("none", { taskId: "pi-task", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: tmp("ll-pi-state-") });
+    const prov = await sandbox.provision();
+    const piConfig = { toolSearch: true, mcpServers: { docs: { url: "https://docs.example.com", headers: { K: "${DOCS_KEY}" } } } };
+    await sandbox.runAgent("pi-task", "go", { ...base, agentCwd: prov.agentCwd, piConfig, piEnv: { DOCS_KEY: "v-secret-123" } }, () => {});
+    expect(runCalls[0]!.piConfig).toEqual(piConfig);
+    expect(runCalls[0]!.piEnv).toEqual({ DOCS_KEY: "v-secret-123" });
+    expect(JSON.stringify(runCalls[0]!.sandboxEnv)).not.toContain("v-secret-123");
+    expect(process.env.DOCS_KEY).toBeUndefined();
+  });
+
+  it("passes neither when the turn has none", async () => {
+    const sandbox = sandboxFor("none", { taskId: "pi-task", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: tmp("ll-pi-state-") });
+    const prov = await sandbox.provision();
+    await sandbox.runAgent("pi-task", "go", { ...base, agentCwd: prov.agentCwd }, () => {});
+    expect(runCalls[0]).not.toHaveProperty("piConfig");
+    expect(runCalls[0]).not.toHaveProperty("piEnv");
+  });
+
+  it("none symlinks at the workspace root; gondolin copies under the mounted cwd and keeps it out of git", async () => {
+    const { file } = extensions();
+    const none = sandboxFor("none", { taskId: "pi-a", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: tmp("ll-pi-state-") });
+    const p1 = await none.provision();
+    const [n] = none.stagePiExtensions("review", [file])!;
+    expect(n).toBe(join(p1.hostWorkspaceDir, ".lastlight-pi/review/one.ts"));
+    expect(lstatSync(n!).isSymbolicLink()).toBe(true);
+
+    const gondolin = sandboxFor("gondolin", { taskId: "pi-b", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: tmp("ll-pi-state-") });
+    const p2 = await gondolin.provision();
+    mkdirSync(join(p2.agentCwd, ".git"), { recursive: true });
+    const [g] = gondolin.stagePiExtensions("review", [file])!;
+    expect(g).toBe(join(p2.agentCwd, ".lastlight-pi/review/one.ts"));
+    expect(lstatSync(g!).isSymbolicLink()).toBe(false);
+    expect(readFileSync(join(p2.agentCwd, ".git/info/exclude"), "utf8")).toContain("/.lastlight-pi/");
+  });
+});
+
+const SRC = (rel: string) => readFileSync(join(import.meta.dirname, "../../src/sandbox", rel), "utf8");
+
+describe("container backends — extensions as --extension, path-asserted", () => {
+  it("smol passes each staged path as --extension, only under its workspace", () => {
+    const smol = SRC("smol.ts");
+    expect(smol).toContain('piArgs.push("--extension", path)');
+    expect(smol).toMatch(/!path\.startsWith\(`\$\{SMOL_WORKSPACE_DIR\}\/`\) \|\| path\.includes\("\.\."\) \|\| !PATH_RE\.test\(path\)/);
+  });
+
+  it("both container adapters hand the driver the staged paths and stage under the workspace by copy", () => {
+    const sandbox = SRC("sandbox.ts");
+    expect(sandbox.match(/extensionPaths: opts\.piExtensionPaths,/g)).toHaveLength(2);
+    expect(sandbox.match(/stagePiExtensionBundle\([^)]*"copy"\)/g)?.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("kubernetes refuses extensions (the boot already does) rather than running without them", () => {
+    const k8s = SRC("k8s/kubernetes-sandbox.ts");
+    expect(k8s).toMatch(/stagePiExtensions\([^)]*\)[^{]*\{\s*if \(hostPaths\?\.length\) \{\s*throw new Error/);
+    expect(k8s).toMatch(/if \(opts\.piExtensionPaths\?\.length\) \{\s*throw new Error/);
+    // Its pi config + secrets ride the creds Secret with the rest of the env.
+    expect(k8s).toContain("env: { ...this.opts.env, ...opts.sandboxEnv, ...(opts.credentialEnv ?? {}) },");
+  });
+});

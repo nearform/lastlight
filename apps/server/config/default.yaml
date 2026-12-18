@@ -186,6 +186,50 @@ pi:
   # managed repo; a list (`[acme/api, acme/*]`) trusts those. A fork PR's head
   # is never trusted, whatever this says. Operator-only.
   trustProject: false
+  # Everything below is operator-only too (a repo's .lastlight/ can never set
+  # `pi`), and every key is refused at boot when it is mistyped.
+  #
+  # codemode: the model writes a JavaScript script (run in QuickJS) that calls
+  # the other tools. Off by default. mode: on (beside the normal tools) | only.
+  codemode:
+    enabled: false
+    # mode: on
+    # inlineBudget: 0
+    # models: true
+  # Tool search: tools load on demand instead of all being listed up front.
+  toolSearch: false
+  # Any pi setting, passed through to every turn. Base: instance/pi/settings.json
+  # (deep-merged; this block wins).
+  settings: {}
+  # MCP servers. Base: instance/pi/mcp.json ({ "mcpServers": { … } }), merged by
+  # name — an entry here replaces the file's whole. Secrets are NEVER written
+  # here: reference them as ${VAR} (set in instance/secrets/.env); each turn
+  # gets the values through its credential channel. `!command` is refused.
+  # An http server's host joins the sandbox egress allowlist. stdio servers are
+  # refused on the gondolin / none backends (they would run on the host).
+  mcp:
+    servers: {}
+    # docs:                                 # stdio
+    #   command: docs-mcp
+    #   args: [--stdio]
+    #   env: { DOCS_KEY: "${DOCS_KEY}" }
+    # example:                              # http, static token
+    #   url: https://mcp.example.com/mcp
+    #   headers: { Authorization: "Bearer ${EXAMPLE_TOKEN}" }
+    # sentry:                               # http, OAuth (the harness signs in;
+    #   url: https://mcp.sentry.dev/mcp     #  a turn only sees the access token)
+    #   oauth: {}
+    #   exposure: codemode                  # codemode | deferred | direct | hidden
+  # pi extensions (custom tools): instance/pi/extensions/<name>.ts or
+  # <name>/index.ts. Refused on the kubernetes backend for now.
+  extensions: []
+  # Per-workflow overrides; the name must be a registered workflow.
+  # mcp.servers / extensions are SUBSETS of the names above ([] = none) and
+  # replace the global sets; every other key deep-merges over the block above.
+  workflows: {}
+    # pr-review:
+    #   codemode: { enabled: true }
+    #   mcp: { servers: [sentry] }
 
 # The build/test GATE budget (issue #385) — one number for "a single full
 # build/test gate command" (install excluded), shared by the fix loops'

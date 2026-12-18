@@ -14,6 +14,7 @@ import {
   getAutonomyConfig,
   getSandboxTimeouts,
   getSandboxProfiles,
+  getPiConfig,
 } from "./config/config.js";
 import { createBlobStore, getInstalledBlobStore, installBlobStore } from "./storage/blob-config.js";
 import { moveLegacyUnitSurveyCache } from "./storage/legacy-cache-migration.js";
@@ -72,6 +73,7 @@ import {
 } from "./managed-repos.js";
 import { resolveRepoRunConfig, repoConfigRunRecord } from "./workflows/repo-run-config.js";
 import { resolveSandboxProfile } from "lastlight-shared/sandbox-profiles";
+import { frozenPiConfigFor } from "./engine/executors/pi-turn.js";
 import { resolveAutonomyMerge } from "./workflows/run-approval.js";
 import { escalateFixModel, isFlakyPromoted } from "./workflows/fix-policy.js";
 import { isBotOwnedBranch } from "agentic-pi/dist/bot-branches.js";
@@ -133,12 +135,16 @@ import { JiraHealth } from "./engine/jira/health.js";
  * run's sandbox starts from (issue #179) — resolved here from operator config
  * alone, so an `/api/run` context carrying one would otherwise run any image
  * whenever no profile resolved (a resolved one overwrote it; none did not).
+ * `piConfig` is the workflow's pi configuration (MCP servers, extensions,
+ * codemode), resolved from the operator's `pi:` block alone — a caller that
+ * could set it would hand the agent any MCP server or extension.
  */
 export const HARNESS_OWNED_VARS: ReadonlySet<string> = new Set([
   "_prState",
   "_queuedBehind",
   "sandboxProfile",
   "sandboxProfileWarning",
+  "piConfig",
 ]);
 
 /**
@@ -910,6 +916,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         repoConfig?.sandbox,
       );
       if (sandboxProfileWarning) log.warn(sandboxProfileWarning, { workflowName, repo: repoStr });
+      // The workflow's pi configuration (codemode, MCP servers, extensions),
+      // from the operator's `pi:` block: frozen into the vars so a parked run
+      // keeps what it started with (the executor reads it, `runPiConfig`).
+      const piConfig = frozenPiConfigFor(getPiConfig(), workflowName);
       const runScope = {
         branch: issue.branch,
         ...(issue.prePopulateBranch ? { prePopulateBranch: issue.prePopulateBranch } : {}),
@@ -925,6 +935,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         // caller-supplied `sandboxProfile` can survive even if the
         // HARNESS_OWNED_VARS filter above were bypassed.
         sandboxProfile: sandboxProfile ? { name: sandboxProfile.name, image: sandboxProfile.image } : undefined,
+        // Same rule: the harness's resolution, or `undefined` (dropped).
+        piConfig,
         // A dependency-update bot owns the branch: `dependabot-ci-fix` drives
         // the bot instead of pushing, and its messages say so (#442).
         botOwnedBranch: isBotOwnedBranch(issue.branch),

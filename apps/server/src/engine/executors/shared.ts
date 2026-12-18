@@ -145,6 +145,36 @@ export function stageSkillBundle(
   return staged;
 }
 
+/** Workspace-relative root of the per-step pi extension bundles (`.lastlight-pi/<step>/`). */
+export const PI_EXTENSION_BUNDLE_ROOT = ".lastlight-pi";
+
+/**
+ * Stage this turn's pi extensions (the overlay's `pi/extensions/<name>.ts` files
+ * or `<name>/` directories) into `<workspaceRoot>/.lastlight-pi/<stepKey>/` and
+ * return the staged paths — the extension counterpart of
+ * {@link stageSkillBundle}, keyed and cleared per step the same way, and with
+ * the same `mode` choice per backend. Each entry keeps its basename, so a
+ * directory extension keeps its `index.ts` and siblings. Re-staged every turn:
+ * whatever a previous turn's agent wrote over a staged copy is replaced.
+ */
+export function stagePiExtensionBundle(
+  workspaceRoot: string,
+  stepKey: string,
+  hostPaths: string[] | undefined,
+  mode: "symlink" | "copy",
+): string[] | undefined {
+  const bundleDir = join(workspaceRoot, PI_EXTENSION_BUNDLE_ROOT, stepKey);
+  if (existsSync(bundleDir)) rmSync(bundleDir, { recursive: true, force: true });
+  if (!hostPaths?.length) return undefined;
+  mkdirSync(bundleDir, { recursive: true });
+  return hostPaths.map((hostPath) => {
+    const dest = join(bundleDir, basename(hostPath));
+    if (mode === "symlink") symlinkSync(hostPath, dest);
+    else cpSync(hostPath, dest, { recursive: true, dereference: true });
+    return dest;
+  });
+}
+
 /**
  * Sanitized per-phase key for the skill bundle directory. Phase name first
  * (unique even for loop iterations like `reviewer_fix_1`), then workflow name,
@@ -503,6 +533,7 @@ export class RunResultAccumulator {
           ...(typeof v.provider === "string" ? { provider: v.provider } : {}),
           ...(typeof v.toolCount === "number" ? { toolCount: v.toolCount } : {}),
           ...(typeof v.reason === "string" ? { reason: v.reason } : {}),
+          ...(Array.isArray(v.servers) ? { servers: mcpServerStatuses(v.servers) } : {}),
         };
       }
     }
@@ -613,6 +644,25 @@ export function detectAccountError(opts: {
     .join("\n")
     .toLowerCase();
   return ACCOUNT_ERROR_MARKERS.some((m) => combined.includes(m));
+}
+
+/** Most MCP servers one turn's status records; an execution row stays small. */
+const MAX_MCP_SERVER_STATUSES = 50;
+
+/**
+ * agentic-pi's `mcp` extension_status `servers[]`, bounded for the execution
+ * row: name, state, tool count and a short error — never the server's config.
+ */
+function mcpServerStatuses(raw: unknown[]): { name: string; state: string; tools?: number; error?: string }[] {
+  return raw
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && typeof (x as { name?: unknown }).name === "string")
+    .slice(0, MAX_MCP_SERVER_STATUSES)
+    .map((x) => ({
+      name: String(x.name).slice(0, 100),
+      state: typeof x.state === "string" ? x.state.slice(0, 40) : "unknown",
+      ...(typeof x.tools === "number" ? { tools: x.tools } : {}),
+      ...(typeof x.error === "string" ? { error: x.error.slice(0, 200) } : {}),
+    }));
 }
 
 export function finalizeFromRunResult(

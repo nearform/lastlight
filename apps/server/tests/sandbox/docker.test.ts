@@ -195,6 +195,38 @@ describe("DockerSandbox.runAgent — prompt via stdin, not shell arg", () => {
     expect(mockSpawn).not.toHaveBeenCalled();
   });
 
+  it("passes each staged pi extension as --extension, and the pi config + secrets off the shell command", async () => {
+    const runPromise = manager.runAgent("task-001", "test prompt", {
+      ...RUN,
+      extensionPaths: ["/home/agent/workspace/.lastlight-pi/review/one.ts", "/home/agent/workspace/.lastlight-pi/review/two"],
+      sandboxEnv: { AGENTIC_PI_PI_CONFIG: JSON.stringify({ toolSearch: true, mcpServers: { d: { headers: { K: "${DOCS_KEY}" } } } }) },
+      credentialEnv: { DOCS_KEY: "docs-secret-value-xyz" },
+    });
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await runPromise;
+
+    const dockerArgs = mockSpawn.mock.calls[0][1] as string[];
+    const shCmd = dockerArgs.at(-1)!;
+    expect(shCmd).toContain(
+      "--extension /home/agent/workspace/.lastlight-pi/review/one.ts --extension /home/agent/workspace/.lastlight-pi/review/two",
+    );
+    // The (secret-free) config is a `-e` value; the secret's VALUE is never on argv.
+    expect(dockerArgs).toContain(`AGENTIC_PI_PI_CONFIG=${JSON.stringify({ toolSearch: true, mcpServers: { d: { headers: { K: "${DOCS_KEY}" } } } })}`);
+    expect(dockerArgs.join(" ")).not.toContain("docs-secret-value-xyz");
+    expect(dockerArgs).toContain("DOCS_KEY");
+    const spawnEnv = (mockSpawn.mock.calls[0][2] as { env: Record<string, string> }).env;
+    expect(spawnEnv.DOCS_KEY).toBe("docs-secret-value-xyz");
+  });
+
+  it("refuses an extension path outside the workspace or with shell characters", async () => {
+    for (const bad of ["/etc/passwd", "/home/agent/workspace/../x.ts", "/home/agent/workspace/a;rm -rf.ts"]) {
+      await expect(
+        manager.runAgent("task-001", "test prompt", { ...RUN, extensionPaths: [bad] }),
+      ).rejects.toThrow(/Refusing to pass extension/);
+    }
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
   it("rejects when profile is not one of the closed set", async () => {
     // The `as any` simulates a value that reached here already erased to
     // `string` (e.g. an untyped caller) — the runtime guard is the last
