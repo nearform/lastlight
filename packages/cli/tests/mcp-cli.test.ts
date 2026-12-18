@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mcpCommand, parseMcpArgs, type McpOpts, type McpServerRow } from "../src/mcp-cli.js";
+import { request } from "node:http";
+import { EventEmitter } from "node:events";
+import { listenForLoopbackRedirect, mcpCommand, responseFlushed, parseMcpArgs, type McpOpts, type McpServerRow } from "../src/mcp-cli.js";
 
 /**
  * `lastlight mcp` — the client half of MCP OAuth sign-in. The server owns the
@@ -303,5 +305,52 @@ describe("mcpCommand login — the loopback listener (default)", () => {
     expect(await mcpCommand(["login", "tracker"], o)).toBe(0);
     expect(polls).toBe(2);
     expect(logs.join("\n")).toMatch(/does not support a loopback sign-in/);
+  });
+});
+
+describe("listenForLoopbackRedirect", () => {
+  it("closes promptly when the browser dropped its connection while the sign-in completed", async () => {
+    const listener = await listenForLoopbackRedirect();
+    // The browser's redirect arrives and is held open…
+    const browser = request(`${listener.redirectUrl}?code=c&state=s`);
+    browser.on("error", () => {});
+    browser.end();
+    expect(await listener.next(5_000)).toContain("code=c");
+    // …then the browser goes away before it is answered (tab closed).
+    browser.destroy();
+    // Let the listener see the socket close, so its `close` has already fired.
+    await new Promise((r) => setTimeout(r, 200));
+    // The flow answers the browser once the sign-in completed, then cleans up.
+    listener.answer(true, "Signed in.");
+    const started = Date.now();
+    await listener.close();
+    // Without the fix this waited forever for a `close` that had already fired.
+    expect(Date.now() - started).toBeLessThan(1_500);
+  });
+});
+
+describe("responseFlushed", () => {
+  const fake = (state: { writableFinished: boolean; destroyed: boolean; closed: boolean }) =>
+    Object.assign(new EventEmitter(), state) as unknown as Parameters<typeof responseFlushed>[0];
+
+  it("resolves at once when the browser already dropped the connection mid-flush (close fired, finish never will)", async () => {
+    // The race: the answer is still flushing when the socket closes, so
+    // `close` has fired before cleanup starts waiting for it.
+    await expect(responseFlushed(fake({ writableFinished: false, destroyed: true, closed: true }), 60_000)).resolves.toBeUndefined();
+  });
+
+  it("waits for finish (or close) on a live response", async () => {
+    const res = fake({ writableFinished: false, destroyed: false, closed: false });
+    let settled = false;
+    const p = responseFlushed(res, 60_000).then(() => (settled = true));
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    (res as unknown as EventEmitter).emit("finish");
+    await p;
+    expect(settled).toBe(true);
+  });
+
+  it("never waits past its cap", async () => {
+    await expect(responseFlushed(fake({ writableFinished: false, destroyed: false, closed: false }), 20)).resolves.toBeUndefined();
   });
 });

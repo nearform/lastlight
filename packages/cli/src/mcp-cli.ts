@@ -180,7 +180,7 @@ export async function listenForLoopbackRedirect(): Promise<LoopbackListener> {
         if (held) {
           // A held browser request still gets an answer, flushed before its socket goes.
           if (!held.headersSent) send(held, 500, "Sign-in interrupted", "Check the terminal.");
-          if (!held.writableFinished) await new Promise<void>((r) => held.once("close", r).once("finish", r));
+          await responseFlushed(held);
         }
         await new Promise<void>((resolve) => {
           server.close(() => resolve());
@@ -190,6 +190,27 @@ export async function listenForLoopbackRedirect(): Promise<LoopbackListener> {
       return closed;
     },
   };
+}
+
+/**
+ * Resolves once an answered browser response has flushed — or at once if the
+ * browser already dropped the connection (its `close` fired and won't fire
+ * again: waiting on it hung cleanup after a completed sign-in), and never
+ * later than `capMs`.
+ */
+export function responseFlushed(
+  res: Pick<ServerResponse, "writableFinished" | "destroyed" | "closed" | "once">,
+  capMs = 2_000,
+): Promise<void> {
+  if (res.writableFinished || res.destroyed || res.closed) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(cap);
+      resolve();
+    };
+    const cap = setTimeout(done, capMs);
+    res.once("close", done).once("finish", done);
+  });
 }
 
 function state(s: McpServerRow): string {
