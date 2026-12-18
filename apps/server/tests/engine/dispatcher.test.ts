@@ -403,6 +403,22 @@ describe('dispatch — approval-response handler', () => {
     return { db, decide, durable: { engine: 'durable', decide } as any };
   }
 
+  it("resolves a Jira ticket's gate by its trigger id, and logs the decision as made from Jira by its approver (#501, phase 3)", async () => {
+    const envelope = makeEnvelope({ type: 'ticket.comment', source: 'jira', issueNumber: undefined });
+    const { db, decide, durable } = durableGate('j', { requeued: true, resumed: true });
+    const record = vi.fn().mockResolvedValue(undefined);
+    (db as any).activity = { record };
+
+    await dispatch(
+      envelope,
+      makeDeps(approvalRoute({ decision: 'approved', repo: 'acme/widget', sender: 'Ada', triggerId: 'jira:acme.atlassian.net:KAN-7' }), { db: db as any, durable }),
+    );
+
+    expect(db.approvals.getPendingByTrigger).toHaveBeenCalledWith('jira:acme.atlassian.net:KAN-7');
+    expect(decide).toHaveBeenCalledWith('appr-j', true, 'Ada', undefined);
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ actorLogin: 'Ada', actorType: 'jira', action: 'approval.approve' }));
+  });
+
   it('approves a durable run: its engine decides, and the reply says it is resuming', async () => {
     const envelope = makeEnvelope({ type: 'comment.created' });
     const { db, decide, durable } = durableGate('1', { requeued: true, resumed: true });

@@ -1979,6 +1979,43 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     commentBody: '@last-light why is login slow?',
   };
 
+  describe('approve / reject, typed commands (#501, phase 3)', () => {
+    it.each([
+      ['@last-light approve', 'approved', undefined],
+      ['@last-light reject the plan skips the cache', 'rejected', 'the plan skips the cache'],
+      ['@last-light reject', 'rejected', undefined],
+      ['Read it twice. @last-light approve', 'approved', undefined],
+    ])('takes "%s" as the gate decision, keyed to the ticket, without classifying it', async (body, decision, reason) => {
+      mockClassifyComment.mockClear();
+      const result = await routeEvent(jiraEnvelope({ body }), makeDeps());
+      expect(result).toEqual({
+        action: 'handler',
+        handler: 'approval-response',
+        context: {
+          repo: 'cliftonc/drizzle-cube',
+          sender: 'Ada',
+          source: 'jira',
+          triggerId: 'jira:acme.atlassian.net:KAN-1',
+          decision,
+          reason,
+        },
+      });
+      expect(mockClassifyComment).not.toHaveBeenCalled();
+    });
+
+    it("never takes a comment's meaning as a decision: \"looks good, go ahead\" is classified like any mention", async () => {
+      mockClassifyComment.mockResolvedValue({ intent: 'chat' });
+      const result = await routeEvent(jiraEnvelope({ body: '@last-light looks good, go ahead' }), makeDeps());
+      expect(result).toMatchObject({ action: 'handler', handler: 'issue-comment' });
+    });
+
+    it('is no decision without the mention right before the verb', async () => {
+      mockClassifyComment.mockResolvedValue({ intent: 'chat' });
+      const result = await routeEvent(jiraEnvelope({ body: '@last-light I approve of this direction' }), makeDeps());
+      expect(result).toMatchObject({ action: 'handler', handler: 'issue-comment' });
+    });
+  });
+
   it.each(['chat', 'question', 'status'])(
     'gives a %s comment one reply from the shared reply process, keyed to the ticket and its mapped repo',
     async (intent) => {
