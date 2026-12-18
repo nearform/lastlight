@@ -158,9 +158,12 @@ instance/pi/extensions/
 
 	<p>
 		<code>pi.workflows.&lt;name&gt;</code> must name a workflow your deployment
-		runs. Its <code>mcp.servers</code> and <code>extensions</code> are subsets of
-		the names defined above and replace the global lists (<code>[]</code> means
-		none). Its other keys merge over the global block. A run keeps the config it
+		runs. <strong>MCP servers are opt-in per workflow:</strong> a server defined
+		above reaches only the workflows that list it in their <code>mcp.servers</code>,
+		because it holds a credential the agent can act with. The boot warns about a
+		server no workflow lists. A workflow's <code>extensions</code> list replaces the
+		global one (<code>[]</code> means none), and its other keys merge over the global
+		block. A run keeps the config it
 		started with, even if it waits for approval across a redeploy; an OAuth server
 		you remove or move to another URL meanwhile is left out of its later turns.
 	</p>

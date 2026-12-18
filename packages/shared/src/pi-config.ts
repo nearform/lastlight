@@ -96,7 +96,7 @@ export interface PiMcpServerConfig {
   protocol?: string;
 }
 
-/** A `pi.workflows.<name>` override. `mcp.servers` / `extensions` are SUBSETS by name that replace the global sets. */
+/** A `pi.workflows.<name>` override. `mcp.servers` names the servers this workflow gets (opt-in: none unless listed); `extensions` replaces the global set. */
 export interface PiWorkflowConfig {
   codemode?: Partial<PiCodemodeConfig>;
   toolSearch?: boolean;
@@ -753,8 +753,9 @@ export function piEnvVarNames(pi: PiConfig): string[] {
 
 /**
  * A workflow's pi config: the global block with `pi.workflows.<name>` laid over
- * it — `mcp.servers` and `extensions` REPLACE the global sets, every other key
- * deep-merges. Disabled servers are left out. Returns only what is set, so a
+ * it. MCP servers are opt-in — the workflow gets exactly the ones its
+ * `mcp.servers` lists, none by default; `extensions` REPLACES the global set;
+ * every other key deep-merges. Disabled servers are left out. Returns only what is set, so a
  * deployment with no pi config resolves to an empty `run` (nothing reaches the
  * turn and existing fixtures don't change).
  */
@@ -774,7 +775,12 @@ export function resolvePiForWorkflow(pi: PiConfig, workflowName: string): Resolv
   const toolSearch = wf.toolSearch ?? pi.toolSearch;
   if (toolSearch) run.toolSearch = true;
 
-  const serverNames = (wf.mcp?.servers ?? Object.keys(pi.mcp.servers)).filter(
+  // MCP servers are OPT-IN per workflow: a server reaches only the workflows
+  // that list it in `pi.workflows.<name>.mcp.servers`. A server holds a
+  // credential and can act as that account, so a default of "every
+  // workflow" would hand it to steps that never asked — a pr-review of a fork
+  // PR included, where a prompt injection could drive it.
+  const serverNames = (wf.mcp?.servers ?? []).filter(
     (n) => pi.mcp.servers[n] && pi.mcp.servers[n]!.enabled !== false,
   );
   const envVars = new Set<string>();

@@ -45,7 +45,7 @@ import {
   type SandboxProfilesConfig,
 } from "lastlight-shared/sandbox-profiles";
 import { defaultPiConfig, parsePiConfig, piEnvVarNames, type PiConfig, type PiConfigFiles } from "lastlight-shared/pi-config";
-import { assertPiSupported, piMcpEgressHosts, readPiOverlayFiles, stdioServersGivenSecrets, unsetPiEnvVars } from "./pi-overlay.js";
+import { assertPiSupported, piMcpEgressHosts, readPiOverlayFiles, stdioServersGivenSecrets, unlistedPiServers, unsetPiEnvVars } from "./pi-overlay.js";
 import type { UsageGateConfig } from "../engine/usage-gate.js";
 import {
   assertWebhookSecrets,
@@ -1463,6 +1463,14 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     log.warn("pi.mcp references env vars that are not set; the servers using them will fail to connect", {
       vars: unsetPiVars,
     });
+  }
+  const unlisted = unlistedPiServers(fileCfg.pi);
+  if (unlisted.length > 0) {
+    log.warn(
+      "pi.mcp servers that no workflow lists reach no agent turn: MCP servers are opt-in per workflow " +
+        "(pi.workflows.<name>.mcp.servers)",
+      { servers: unlisted },
+    );
   }
   const stdioWithSecrets = stdioServersGivenSecrets(fileCfg.pi, fileCfg.sandbox.backend);
   if (stdioWithSecrets.length > 0) {
