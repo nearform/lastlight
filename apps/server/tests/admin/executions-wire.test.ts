@@ -34,6 +34,7 @@ const config: AdminConfig = {
   sessionsDir: "/tmp/sessions",
   adminPassword: "",
   adminSecret: "test-secret",
+  authDisabled: true,
 };
 
 interface WireExecution {

@@ -68,6 +68,7 @@ beforeEach(async () => {
       stateDir: dir,
       sessionsDir: join(dir, "sessions"),
       adminSecret: SECRET,
+      authDisabled: true,
       adminPassword: "hunter2",
       mcpOAuth: service,
     } as AdminConfig),
@@ -272,6 +273,7 @@ describe("MCP admin routes", () => {
       stateDir: dir,
       sessionsDir: dir,
       adminSecret: SECRET,
+      authDisabled: true,
       adminPassword: "hunter2",
     } as AdminConfig);
     const get = await bare.fetch(new Request("http://x/mcp", { headers: { Authorization: `Bearer ${TOKEN}` } }));

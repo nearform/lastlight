@@ -39,6 +39,7 @@ function makeConfig(): AdminConfig {
     sessionsDir: "/tmp/sessions",
     adminPassword: "", // no password + no OAuth → auth open, so no token plumbing
     adminSecret: "test-secret",
+    authDisabled: true,
   } as AdminConfig;
 }
 

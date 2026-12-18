@@ -612,6 +612,9 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
   }
 
   private verifySignature(body: string, signature: string): boolean {
+    // An empty key makes the HMAC computable by anyone, so it verifies nothing.
+    // Boot refuses an App without a WEBHOOK_SECRET; this is the backstop.
+    if (!this.config.webhookSecret) return false;
     const expected = "sha256=" + createHmac("sha256", this.config.webhookSecret)
       .update(body)
       .digest("hex");

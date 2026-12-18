@@ -54,6 +54,7 @@ function makeApp(over: Partial<AdminConfig> = {}) {
     sessionsDir: "/tmp/sessions",
     adminPassword: "",
     adminSecret: SECRET,
+    authDisabled: true,
     ...over,
   } as AdminConfig);
 }

@@ -31,7 +31,8 @@ import {
   getContainerLogs,
   streamContainerLogs,
 } from "./docker.js";
-import { authMiddleware, createToken, verifyTokenForRefresh, decodeToken, actorFromContext, actorTypeFromContext } from "./auth.js";
+import { authMiddleware, createToken, verifyTokenForRefresh, decodeToken, actorFromContext, actorTypeFromContext, resolveAuthMode, NO_LOGIN_METHOD_ERROR } from "./auth.js";
+import { bodyLimit } from "hono/body-limit";
 import { Cron } from "croner";
 import type { CronScheduler } from "../cron/scheduler.js";
 import {
@@ -320,6 +321,11 @@ export function rangeResponse(
   });
 }
 
+/** Ceiling on any admin API request body (bytes). */
+export const ADMIN_API_MAX_BODY_BYTES = 25 * 1024 * 1024;
+/** Ceiling on one build-asset document written through the admin API (bytes). */
+export const ARTIFACT_MAX_BODY_BYTES = 10 * 1024 * 1024;
+
 export interface AdminConfig {
   /**
    * MCP OAuth (Config → Connections, `lastlight mcp`): the sign-in service
@@ -345,6 +351,12 @@ export interface AdminConfig {
   buildAssets?: BuildAssetsLocation;
   adminPassword: string;
   adminSecret: string;
+  /**
+   * `LASTLIGHT_AUTH_DISABLED=true`: with NO login method configured, run the
+   * API open instead of refusing every request. Ignored when a login method is
+   * configured. Local development (and route tests) only.
+   */
+  authDisabled?: boolean;
   publicConfig?: PublicConfigBundle;
   /** Built-in asset root (the lastlight checkout). Used to compute which
    *  overlay assets shadow a default vs add a new one (Config → Overrides). */
@@ -829,13 +841,24 @@ export function createAdminRoutes(
     github: config.github ?? null,
   });
 
-  // Auth is required when ANY login method is configured — a password OR a
-  // working OAuth provider. Gating on the password alone left the dashboard
-  // fully open whenever ADMIN_PASSWORD was cleared, even with OAuth set up.
-  const authEnabled = Boolean(config.adminPassword) || slackOAuthEnabled || githubOAuthEnabled;
+  // The mode the whole API is gated by (see `AuthMode`): "on" when ANY login
+  // method is configured — a password OR a working OAuth provider — "disabled"
+  // only with the explicit opt-out, otherwise "refuse" (fail closed).
+  const authMode = resolveAuthMode({
+    adminPassword: config.adminPassword,
+    slackOAuthClientId: config.slackOAuthClientId,
+    slackOAuthClientSecret: config.slackOAuthClientSecret,
+    githubOAuthClientId: config.githubOAuthClientId,
+    githubOAuthClientSecret: config.githubOAuthClientSecret,
+    githubAllowedOrg: config.githubAllowedOrg,
+    authDisabled: config.authDisabled,
+  });
 
   // Auth middleware
-  app.use("/*", authMiddleware(authEnabled, config.adminSecret));
+  app.use("/*", authMiddleware(authMode, config.adminSecret));
+  // A ceiling on every request body the admin API reads; routes that take a
+  // document set a tighter one of their own.
+  app.use("/*", bodyLimit({ maxSize: ADMIN_API_MAX_BODY_BYTES, onError: (c) => c.json({ error: "request body too large" }, 413) }));
 
   registerMcpAdminRoutes(app, db, config.mcpOAuth);
 
@@ -1318,7 +1341,11 @@ export function createAdminRoutes(
   // Auth endpoints
   app.get("/auth-required", (c) => {
     return c.json({
-      required: authEnabled,
+      // "refuse" counts as required: nothing is reachable without a login, and
+      // `mode` + `error` tell the dashboard there is no login to offer.
+      required: authMode !== "disabled",
+      mode: authMode,
+      ...(authMode === "refuse" ? { error: NO_LOGIN_METHOD_ERROR } : {}),
       password: Boolean(config.adminPassword),
       slackOAuth: slackOAuthEnabled,
       githubOAuth: githubOAuthEnabled,
@@ -1326,14 +1353,13 @@ export function createAdminRoutes(
   });
 
   app.post("/login", async (c) => {
+    if (authMode === "refuse") return c.json({ error: NO_LOGIN_METHOD_ERROR }, 503);
+    // The open-access token exists only under the explicit opt-out.
+    if (authMode === "disabled") return c.json({ token: createToken(config.adminSecret), authDisabled: true });
     if (!config.adminPassword) {
-      // No password set. If OAuth is the active gate, password login is simply
-      // unavailable — never hand out a token here, or anyone could bypass OAuth.
-      // Only mint the open-access token when NO auth method is configured.
-      if (authEnabled) {
-        return c.json({ error: "password login is not configured; use OAuth" }, 400);
-      }
-      return c.json({ token: createToken(config.adminSecret), authDisabled: true });
+      // OAuth is the active gate, so password login is simply unavailable —
+      // never hand out a token here, or anyone could bypass OAuth.
+      return c.json({ error: "password login is not configured; use OAuth" }, 400);
     }
     const body = await c.req.json<{ password?: string }>();
     if (typeof body.password !== "string") {
@@ -1364,8 +1390,9 @@ export function createAdminRoutes(
   // signature + grace here via verifyTokenForRefresh. The login `method` is
   // carried across so refreshed tokens keep their provenance.
   app.post("/token/refresh", (c) => {
-    if (!authEnabled) {
-      // No auth configured — hand back the same open-access token login issues.
+    if (authMode === "refuse") return c.json({ error: NO_LOGIN_METHOD_ERROR }, 503);
+    if (authMode === "disabled") {
+      // The explicit opt-out — hand back the same open-access token login issues.
       return c.json({ token: createToken(config.adminSecret), authDisabled: true });
     }
     const header = c.req.header("Authorization");
@@ -3057,7 +3084,11 @@ export function createAdminRoutes(
 
   // Overwrite one doc with the raw markdown request body. The store creates
   // the run dir on demand and rejects path traversal on every segment.
-  app.put("/artifacts/:owner/:repo/:key/:doc", async (c) => {
+  const artifactBodyLimit = bodyLimit({
+    maxSize: ARTIFACT_MAX_BODY_BYTES,
+    onError: (c) => c.json({ error: "artifact too large" }, 413),
+  });
+  app.put("/artifacts/:owner/:repo/:key/:doc", artifactBodyLimit, async (c) => {
     if (!buildAssetStore) return c.json({ error: "build-assets store not configured" }, 404);
     const { owner, repo, key, doc } = c.req.param();
     try {

@@ -63,7 +63,10 @@ import { writeEgressFirewallConfigs, writeOtelCollectorConfig } from "./sandbox/
 import { gatewayHostsStillAllowed, operatorAllowHosts } from "./sandbox/egress-allowlist.js";
 import { writeModelGatewayConfig } from "./sandbox/model-gateway.js";
 import { initTelemetry, shutdownTelemetry } from "./telemetry/index.js";
-import { authMiddleware, authIsEnabled, actorFromContext } from "./admin/auth.js";
+import { authMiddleware, authDisabledFromEnv, resolveAuthMode, actorFromContext } from "./admin/auth.js";
+import { resolveAdminSecret, SecretConfigError, webhookSecretProblem } from "./admin/admin-secret.js";
+import { ADMIN_API_MAX_BODY_BYTES } from "./admin/routes.js";
+import { bodyLimit } from "hono/body-limit";
 import { recordActivity } from "./activity.js";
 import { readPackageVersion } from "./admin/version.js";
 import { GitHubClient } from "./engine/github/github.js";
@@ -187,9 +190,11 @@ function validateConfig(config: ReturnType<typeof loadConfig>): void {
     }
   }
 
-  if (!config.webhookSecret && config.githubApp) {
-    log.warn("WEBHOOK_SECRET is not set — webhook signature verification is disabled.");
-  }
+  const webhookProblem = webhookSecretProblem({
+    githubAppConfigured: Boolean(config.githubApp),
+    webhookSecret: config.webhookSecret,
+  });
+  if (webhookProblem) fatal(webhookProblem);
 }
 
 /**
@@ -296,6 +301,38 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     process.exit(78); // EX_CONFIG — sysexits.h convention
   }
   validateConfig(config);
+  // The admin session-signing key and the auth mode, each resolved ONCE and
+  // handed to both the admin API and `/api/*` so the two can never disagree.
+  let adminSecret: string;
+  try {
+    adminSecret = resolveAdminSecret({ env: process.env, stateDir: config.stateDir, log: startupLog });
+  } catch (err: unknown) {
+    if (!(err instanceof SecretConfigError)) throw err;
+    startupLog.fatal(err.message);
+    startupLog.fatal("Fix your .env and restart.");
+    process.exit(78); // EX_CONFIG — sysexits.h convention
+  }
+  const loginMethods = {
+    adminPassword: process.env.ADMIN_PASSWORD ?? "",
+    slackOAuthClientId: process.env.SLACK_OAUTH_CLIENT_ID,
+    slackOAuthClientSecret: process.env.SLACK_OAUTH_CLIENT_SECRET,
+    githubOAuthClientId: process.env.GITHUB_OAUTH_CLIENT_ID,
+    githubOAuthClientSecret: process.env.GITHUB_OAUTH_CLIENT_SECRET,
+    githubAllowedOrg: process.env.GITHUB_ALLOWED_ORG,
+  };
+  const authDisabled = authDisabledFromEnv(process.env);
+  const authMode = resolveAuthMode({ ...loginMethods, authDisabled });
+  if (authMode === "disabled") {
+    startupLog.warn(
+      "LASTLIGHT_AUTH_DISABLED=true and no login method is configured — the admin API and /api/* are OPEN to anyone who can reach this server. Local development only.",
+    );
+  } else if (authMode === "refuse") {
+    startupLog.warn(
+      "No login method is configured (ADMIN_PASSWORD or Slack/GitHub OAuth) — the admin API and /api/* refuse every request until one is set.",
+    );
+  } else if (authDisabled) {
+    startupLog.warn("LASTLIGHT_AUTH_DISABLED is ignored: a login method is configured, so auth stays on.");
+  }
   if (claudeCodeConfigured(config.models)) warnClaudeCodeLocalOnly((m) => startupLog.warn(m));
   // The durable-workflow BlobStore (#435 decision 17): installed before
   // anything can ask for it. Building it never loads the S3 SDK.
@@ -1587,8 +1624,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       sessionsDir: config.sessionsDir,
       buildAssetsDir: config.buildAssetsDir,
       buildAssets: config.buildAssets,
-      adminPassword: process.env.ADMIN_PASSWORD ?? "",
-      adminSecret: process.env.ADMIN_SECRET ?? "lastlight-dev-secret",
+      adminPassword: loginMethods.adminPassword,
+      adminSecret,
+      authDisabled,
       publicConfig: config.publicConfig,
       builtInRoot: config.builtInRoot,
       overlayDir: config.overlayDir,
@@ -1624,23 +1662,13 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     adminLog.info("Dashboard mounted at /admin");
   }
 
-  // Protect API endpoints with auth when any login method is configured
-  // (password OR OAuth) — same gate as the dashboard, via the shared helper.
-  const adminPassword = process.env.ADMIN_PASSWORD ?? "";
-  const adminSecret = process.env.ADMIN_SECRET ?? "lastlight-dev-secret";
-  const apiAuthEnabled = authIsEnabled({
-    adminPassword,
-    slackOAuthClientId: process.env.SLACK_OAUTH_CLIENT_ID,
-    slackOAuthClientSecret: process.env.SLACK_OAUTH_CLIENT_SECRET,
-    githubOAuthClientId: process.env.GITHUB_OAUTH_CLIENT_ID,
-    githubOAuthClientSecret: process.env.GITHUB_OAUTH_CLIENT_SECRET,
-    githubAllowedOrg: process.env.GITHUB_ALLOWED_ORG,
-  });
+  // `/api/*` always carries the middleware: the boot-resolved mode decides
+  // whether it checks a token (on), refuses (no login method), or is open
+  // (the explicit LASTLIGHT_AUTH_DISABLED opt-out).
   const apiLog = logger("api");
-  if (apiAuthEnabled) {
-    app.use("/api/*", authMiddleware(apiAuthEnabled, adminSecret));
-    apiLog.info("API endpoints protected with auth");
-  }
+  app.use("/api/*", authMiddleware(authMode, adminSecret));
+  app.use("/api/*", bodyLimit({ maxSize: ADMIN_API_MAX_BODY_BYTES, onError: (c) => c.json({ error: "request body too large" }, 413) }));
+  apiLog.info("API endpoints gated", { authMode });
 
   // API endpoint for CLI triggers
   app.post("/api/run", async (c) => {

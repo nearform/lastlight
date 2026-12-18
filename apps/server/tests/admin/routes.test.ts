@@ -143,6 +143,7 @@ function makeConfig(overrides: Partial<AdminConfig> = {}): AdminConfig {
     sessionsDir: "/tmp/sessions",
     adminPassword: "test-password",
     adminSecret: "test-secret",
+    authDisabled: true,
     ...overrides,
   };
 }

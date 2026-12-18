@@ -78,6 +78,33 @@ async function postPullRequest(
   return { status: res.status, json: await res.json() };
 }
 
+describe("GitHubWebhookConnector — signature", () => {
+  const deliver = (conn: GitHubWebhookConnector, body: string, signature: string) =>
+    conn.honoApp.request("/webhooks/github", {
+      method: "POST",
+      headers: {
+        "x-hub-signature-256": signature,
+        "x-github-event": "ping",
+        "x-github-delivery": "sig-test",
+        "content-type": "application/json",
+      },
+      body,
+    });
+
+  it("with an empty secret, rejects even a delivery signed with the empty key", async () => {
+    const conn = new GitHubWebhookConnector({ port: 0, webhookSecret: "", botLogin: BOT_LOGIN });
+    const body = JSON.stringify({ zen: "hi" });
+    const emptyKeySig = "sha256=" + createHmac("sha256", "").update(body).digest("hex");
+    expect((await deliver(conn, body, emptyKeySig)).status).toBe(401);
+  });
+
+  it("rejects a signature made with another key", async () => {
+    const body = JSON.stringify({ zen: "hi" });
+    const wrong = "sha256=" + createHmac("sha256", "not-the-secret").update(body).digest("hex");
+    expect((await deliver(connector(), body, wrong)).status).toBe(401);
+  });
+});
+
 describe("GitHubWebhookConnector — self-review guard", () => {
   beforeEach(() => {
     setRuntimeConfig({ managedRepos: [REPO] } as unknown as LastLightConfig);

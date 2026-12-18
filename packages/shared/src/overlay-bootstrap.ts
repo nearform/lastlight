@@ -141,7 +141,7 @@ export const OVERLAY_ENV_EXAMPLE = [
   "# OPENROUTER_API_KEY=",
   "",
   "# ── Admin dashboard ──────────────────────────────────────",
-  "ADMIN_SECRET=",
+  "# ADMIN_SECRET=   # optional — auto-generated into $STATE_DIR/admin-secret when unset",
   "# ADMIN_PASSWORD=",
   "",
   "# ── Slack (optional) ─────────────────────────────────────",

@@ -97,6 +97,7 @@ function makeApp(over: Partial<AdminConfig> = {}) {
     // auth test below turns it on explicitly, which is the case that matters.
     adminPassword: "",
     adminSecret: SECRET,
+    authDisabled: true,
     dispatchWorkflow,
     ...over,
   } as AdminConfig);

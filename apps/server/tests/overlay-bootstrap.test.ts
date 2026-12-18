@@ -81,6 +81,9 @@ describe("overlay templates", () => {
     ]) {
       expect(OVERLAY_ENV_EXAMPLE).toContain(key);
     }
+    // The admin session key is left unset (generated on first boot), never an
+    // empty assignment — an empty value would be read as "set".
+    expect(OVERLAY_ENV_EXAMPLE).not.toMatch(/^ADMIN_SECRET=/m);
     // Provider keys are commented placeholders, not filled in.
     expect(OVERLAY_ENV_EXAMPLE).toContain("# ANTHROPIC_API_KEY=");
     expect(OVERLAY_ENV_EXAMPLE).not.toMatch(/sk-ant-\w/);

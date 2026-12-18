@@ -144,6 +144,7 @@ function makeApp(over: Partial<AdminConfig>, db: StateDb = fakeDb()) {
     sessionsDir: "/tmp/sessions",
     adminPassword: "",
     adminSecret: "test-secret",
+    authDisabled: true,
     ...over,
   } as AdminConfig);
 }

@@ -68,6 +68,7 @@ function makeApp() {
     sessionsDir: "/tmp/sessions",
     adminPassword: "",
     adminSecret: "test-secret",
+    authDisabled: true,
   } as AdminConfig);
 }
 

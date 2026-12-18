@@ -11,6 +11,9 @@ interface Props {
    *  the OAuth buttons are shown — no dead password box for an OAuth-only gate. */
   passwordLogin?: boolean;
   initialErrorCode?: string | null;
+  /** Set when the server has no login method configured: the message naming
+   *  what to configure. Replaces the sign-in controls, since none can work. */
+  noLoginMethod?: string | null;
 }
 
 // Maps short error codes from the /oauth/*/callback redirect into readable
@@ -33,7 +36,7 @@ function oauthErrorMessage(code: string): string {
   }
 }
 
-export function Login({ onAuthed, slackOAuth, githubOAuth, passwordLogin = true, initialErrorCode }: Props) {
+export function Login({ onAuthed, slackOAuth, githubOAuth, passwordLogin = true, initialErrorCode, noLoginMethod }: Props) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(
     initialErrorCode ? oauthErrorMessage(initialErrorCode) : null,
@@ -80,13 +83,21 @@ export function Login({ onAuthed, slackOAuth, githubOAuth, passwordLogin = true,
             <ThemeToggle />
           </div>
 
-          {error && (
+          {noLoginMethod && (
+            <div role="alert" className="alert alert-warning alert-soft text-xs py-2 px-3">
+              <span>
+                Sign-in is unavailable: {noLoginMethod}. Set it in the server's environment and restart.
+              </span>
+            </div>
+          )}
+
+          {!noLoginMethod && error && (
             <div role="alert" className="alert alert-error alert-soft text-xs py-2 px-3">
               <span>{error}</span>
             </div>
           )}
 
-          {slackOAuth && (
+          {!noLoginMethod && slackOAuth && (
             <button
               type="button"
               className="btn btn-outline btn-sm w-full"
@@ -97,7 +108,7 @@ export function Login({ onAuthed, slackOAuth, githubOAuth, passwordLogin = true,
             </button>
           )}
 
-          {githubOAuth && (
+          {!noLoginMethod && githubOAuth && (
             <button
               type="button"
               className="btn btn-outline btn-sm w-full"
@@ -108,11 +119,11 @@ export function Login({ onAuthed, slackOAuth, githubOAuth, passwordLogin = true,
             </button>
           )}
 
-          {passwordLogin && (slackOAuth || githubOAuth) && (
+          {!noLoginMethod && passwordLogin && (slackOAuth || githubOAuth) && (
             <div className="divider text-xs text-faint my-0">or</div>
           )}
 
-          {passwordLogin && (
+          {!noLoginMethod && passwordLogin && (
             <form onSubmit={submit} className="flex flex-col gap-4">
               <input
                 type="password"
