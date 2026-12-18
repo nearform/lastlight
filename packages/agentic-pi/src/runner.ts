@@ -19,12 +19,19 @@ import {
   SettingsManager,
   createAgentSession,
   createBashToolDefinition,
+  createCodemodeExtension,
+  createToolSearchExtension,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import type { AgentSessionEvent, RetrySettings } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentSessionEvent,
+  ExtensionFactory,
+  ExtensionUIContext,
+  RetrySettings,
+} from "@earendil-works/pi-coding-agent";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { RunConfig } from "./args.js";
 import { Emitter, type EmitterRecord, type EmitterSink } from "./emitter.js";
@@ -51,6 +58,14 @@ import { GUEST_WORKSPACE } from "./sandbox/gondolin.js";
 import { buildSandbox, type ImageDescriptor, type SandboxResult } from "./sandbox/index.js";
 import { ensureImage, ImageLoaderError } from "./sandbox/images/loader.js";
 import { createTelemetry, resolveTelemetryConfig } from "./telemetry/index.js";
+import { prepareMcp } from "./extensions/mcp/index.js";
+
+/**
+ * How long a run waits for its MCP servers before the prompt, so the status
+ * record says how each one ended up. pi would let the first codemode call wait
+ * instead, but then the record could only ever say "connecting".
+ */
+const MCP_CONNECT_WAIT_MS = 30_000;
 
 export interface RunOnceDeps {
   /** Sink for all JSONL records. Required. */
@@ -316,12 +331,64 @@ async function runOnceIn(
     { maxRetries: config.maxRetries, baseDelayMs: config.retryBaseDelayMs },
     fileRetry,
   );
-  // The resource loader's reload() re-reads settings from disk, dropping every
-  // applyOverrides() made before it — and the loader shares this manager (so
-  // project trust holds for both). So the overrides go on now, for anything
-  // the loader reads, and again right after the reload, for the session.
-  const applyRunOverrides = () => settingsManager.applyOverrides({ retry });
+
+  const piConfig = config.piConfig;
+  const mcpServers = piConfig?.mcpServers ?? {};
+  const mcp =
+    Object.keys(mcpServers).length > 0
+      ? prepareMcp({
+          servers: mcpServers,
+          // The in-process host passes the turn's map; the CLI's own env IS the turn's.
+          env: config.piEnv ?? process.env,
+          sandbox: config.sandbox,
+          logPath: join(agentDir, "mcp.log"),
+          autoEnableCodemode: piConfig?.codemode?.enabled !== false,
+        })
+      : undefined;
+  // codemode / tool_search are loaded (inactive) whenever MCP servers are, so
+  // pi can activate them for codemode / deferred servers — their tools are
+  // unreachable otherwise. An explicit `false` keeps them out entirely.
+  const codemodeEnabled = piConfig?.codemode?.enabled === true;
+  const loadCodemode = codemodeEnabled || (mcp?.registered === true && piConfig?.codemode?.enabled !== false);
+  const toolSearchEnabled = piConfig?.toolSearch === true;
+  const loadToolSearch = toolSearchEnabled || (mcp?.registered === true && piConfig?.toolSearch !== false);
+  const piFactories: ExtensionFactory[] = [];
+  if (loadCodemode) {
+    piFactories.push(
+      createCodemodeExtension({
+        mode: piConfig?.codemode?.mode,
+        inlineBudget: piConfig?.codemode?.inlineBudget,
+        models: piConfig?.codemode?.models,
+      }),
+    );
+  }
+  if (loadToolSearch) piFactories.push(createToolSearchExtension());
+  if (mcp) piFactories.push(...mcp.factories);
+  // Both register inactive. `defaultTools` with `+name` adds them to whatever
+  // the selection is; it is ignored when built-ins are off (noTools) or an
+  // explicit tool list is given, so those cases name them in `tools` instead.
+  const activate = [codemodeEnabled ? "codemode" : undefined, toolSearchEnabled ? "tool_search" : undefined].filter(
+    (t): t is string => t !== undefined,
+  );
+  let sessionTools = config.tools;
+  let activateByDefault = false;
+  if (activate.length > 0) {
+    if (sessionTools) sessionTools = [...sessionTools, ...activate.filter((t) => !sessionTools!.includes(t))];
+    else if (noToolsMode) sessionTools = activate.map((t) => `+${t}`);
+    else activateByDefault = true;
+  }
+  // The resource loader's reload() re-reads settings from disk, which drops
+  // every applyOverrides() made before it — so these go on before the reload
+  // (for what the loader itself reads) AND again after it (for the session).
+  // Order: our retry defaults, then the harness's pi settings (an operator's
+  // `retry` there wins), then the codemode / tool_search activation.
+  const applyRunOverrides = () => {
+    settingsManager.applyOverrides({ retry });
+    if (piConfig?.settings) settingsManager.applyOverrides(piConfig.settings as never);
+    if (activateByDefault) settingsManager.applyOverrides({ defaultTools: activate.map((t) => `+${t}`) });
+  };
   applyRunOverrides();
+  const extensionPaths = (piConfig?.extensionPaths ?? []).map((p) => resolve(p));
 
   const warmingVeto = cacheWarmingVeto(settingsManager.getGlobalSettings().cacheWarming);
   // Tool calls only happen inside session.prompt(), after the emitter below
@@ -341,8 +408,8 @@ async function runOnceIn(
     cwd: config.cwd,
     agentDir,
     settingsManager,
-    additionalExtensionPaths: fileSearch.packageDir ? [fileSearch.packageDir] : [],
-    extensionFactories: [warmingVeto, policyGate].filter((f) => f !== undefined),
+    additionalExtensionPaths: [...(fileSearch.packageDir ? [fileSearch.packageDir] : []), ...extensionPaths],
+    extensionFactories: [warmingVeto, policyGate, ...piFactories].filter((f) => f !== undefined),
     // Operator-mapped skill folders (e.g. --skill ~/.claude/skills). Additive
     // even when noSkills is true (Pi semantics): --skill X --no-skills loads
     // exactly X and nothing from default discovery.
@@ -367,6 +434,11 @@ async function runOnceIn(
       warn(`file-search extension disabled (resolve-failed): ${loadError.error}`);
     }
   }
+  // An extension the harness staged but pi could not load leaves its tools
+  // out of the run; loud, but not fatal, like pi-fff above.
+  for (const e of resourceLoader.getExtensions().errors) {
+    if (extensionPaths.some((p) => e.path.startsWith(p))) warn(`extension failed to load (${e.path}): ${e.error}`);
+  }
 
   const { session } = await createAgentSession({
     cwd: config.cwd,
@@ -377,7 +449,7 @@ async function runOnceIn(
     settingsManager,
     modelRuntime,
     resourceLoader,
-    tools: config.tools,
+    tools: sessionTools,
     noTools: noToolsMode,
     customTools: [
       // Gate-timeout wraps the gondolin bash, or — when Pi's host built-ins are
@@ -483,6 +555,42 @@ async function runOnceIn(
     });
   }
 
+  // Gated like skills: only a run whose pi config names codemode/tool_search,
+  // or whose MCP servers loaded them, gets a record, so fixtures stay valid.
+  if (piConfig?.codemode !== undefined || piConfig?.toolSearch !== undefined || loadCodemode || loadToolSearch) {
+    emitter.event({
+      type: "extension_status",
+      extension: "codemode",
+      status: loadCodemode ? "configured" : "skipped",
+      reason: loadCodemode ? undefined : "disabled",
+      // "default": active from the first prompt; "mcp": pi activates it when
+      // a codemode-exposure server connects.
+      activation: codemodeEnabled ? "default" : loadCodemode ? "mcp" : undefined,
+      mode: loadCodemode ? (piConfig?.codemode?.mode ?? "on") : undefined,
+      inlineBudget: loadCodemode ? piConfig?.codemode?.inlineBudget : undefined,
+      models: loadCodemode ? (piConfig?.codemode?.models ?? true) : undefined,
+      toolSearch: loadToolSearch ? "configured" : "skipped",
+    });
+  }
+
+  // session_start is what makes pi's MCP extension connect, and what pi
+  // extensions expect before the first prompt; createAgentSession never emits
+  // it. Only runs that carry a pi config are bound, so a default run's
+  // extensions see exactly what they always did.
+  const bindExtensions = config.piConfig !== undefined;
+  let bound = false;
+  const shutdownExtensions = async () => {
+    if (!bound) return;
+    bound = false;
+    // dispose() does not emit session_shutdown, and that is the only thing
+    // that closes MCP connections — a stdio server would outlive the run.
+    try {
+      await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    } catch (err) {
+      warn(`extension shutdown failed: ${(err as Error).message}`);
+    }
+  };
+
   let sawError = false;
   // Only a terminal agent_end (willRetry === false) counts as the run finishing.
   // Pi emits an agent_end per internal run, and intermediate ones before an
@@ -518,7 +626,9 @@ async function runOnceIn(
       telemetry.onEvent(event);
       emitter.event(event as unknown as Record<string, unknown> & { type: string });
 
-      if (event.type === "tool_execution_end" && event.isError) {
+      // A call a codemode script made (parentToolCallId) failed INSIDE the
+      // script, which may have caught it; only the script's own result counts.
+      if (event.type === "tool_execution_end" && event.isError && !event.parentToolCallId) {
         sawError = true;
       }
       if (event.type === "agent_end") {
@@ -575,6 +685,23 @@ async function runOnceIn(
   try {
     if (deps.signal?.aborted) throw new Error("run aborted before the prompt was sent");
     deps.signal?.addEventListener("abort", onAbort, { once: true });
+    if (bindExtensions) {
+      bound = true;
+      await session.bindExtensions({
+        uiContext: headlessUi((message, type) => {
+          // pi reports MCP failures only as notifications.
+          mcp?.onNotify(message);
+          if (type === "warning" || type === "error") warn(`pi: ${message}`);
+        }),
+        mode: "print",
+        onError: (e) => warn(`extension error (${e.extensionPath}, ${e.event}): ${e.error}`),
+      });
+    }
+    if (mcp) {
+      await mcp.settled(MCP_CONNECT_WAIT_MS, deps.signal);
+      emitter.event(mcp.statusEvent() as unknown as EmitterRecord);
+    }
+    if (deps.signal?.aborted) throw new Error("run aborted before the prompt was sent");
     await session.prompt(prompt, { expandPromptTemplates: false });
   } catch (err) {
     emitter.event({
@@ -586,6 +713,7 @@ async function runOnceIn(
     deps.signal?.removeEventListener("abort", onAbort);
     telemetry.recordFatal(err as Error);
     await telemetry.shutdown();
+    await shutdownExtensions();
     session.dispose();
     await sandbox.close();
     return 1;
@@ -645,11 +773,29 @@ async function runOnceIn(
   unsubscribeBackpressure();
   deps.signal?.removeEventListener("abort", onAbort);
   await telemetry.shutdown();
+  await shutdownExtensions();
   session.dispose();
   await sandbox.close();
 
   if (sawError && !terminalAgentEndSeen) return 1;
   return 0;
+}
+
+/**
+ * A UI context for a run with no UI: every dialog answers "nothing", every
+ * widget call is dropped, and notifications go to `notify`. pi's own no-op
+ * context is not exported, and it would swallow the notifications too.
+ */
+function headlessUi(notify: (message: string, type?: "info" | "warning" | "error") => void): ExtensionUIContext {
+  const target: Record<PropertyKey, unknown> = { notify };
+  return new Proxy(target, {
+    get(t, prop) {
+      if (prop in t) return t[prop];
+      // Not a thenable: something awaiting the context must not hang on it.
+      if (prop === "then") return undefined;
+      return () => undefined;
+    },
+  }) as unknown as ExtensionUIContext;
 }
 
 function buildSessionManager(config: RunConfig): SessionManager {

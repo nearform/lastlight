@@ -41,6 +41,9 @@ export type { ProviderEndpointOverride, ProviderEndpointOverrides } from "./prov
 export { COMMAND_POLICY_ENV, classifyCommand, parseCommandPolicy } from "./command-policy.js";
 export type { ClassifyOptions, CommandClass, CommandPolicy, CommandPolicyMode } from "./command-policy.js";
 export type { CommandPolicyEvent } from "./command-policy-gate.js";
+export { PI_CONFIG_ENV, parsePiRunConfig, validatePiRunConfig } from "./pi-config.js";
+export type { CodemodeMode, McpExposure, PiRunConfig } from "./pi-config.js";
+export type { McpServerState, McpServerStatus, McpStatusEvent } from "./extensions/mcp/index.js";
 
 export {
   Emitter,

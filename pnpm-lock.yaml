@@ -419,6 +419,9 @@ importers:
       '@earendil-works/pi-coding-agent':
         specifier: ^1.10.0
         version: 1.10.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(ws@8.23.2)(zod@4.6.7)
+      '@earendil-works/pi-mcp':
+        specifier: 1.10.0
+        version: 1.10.0
       '@ff-labs/pi-fff':
         specifier: ^0.11.0
         version: 0.11.0(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(ws@8.23.2)(zod@4.6.7))(@earendil-works/pi-tui@1.10.0)(@sinclair/typebox@0.34.52)
