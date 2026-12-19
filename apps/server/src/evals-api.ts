@@ -23,6 +23,9 @@
 export { configureWorkflowAssets } from "lastlight-shared/workflow-loader";
 export type { WorkflowAssetConfig } from "lastlight-shared/workflow-loader";
 export type { ExecutorConfig } from "./engine/github/profiles.js";
+// The agent context (persona + hard rules) a run composes off those layers, for
+// a harness that runs agentic-pi itself and must pass it as `run({ agentContext })`.
+export { agentContextFor, loadAgentContext } from "./engine/github/profiles.js";
 
 // ── the durable engine (#435 Phase 3) ───────────────────────────────────────
 // The same built-in workflows production registers, run to completion in
