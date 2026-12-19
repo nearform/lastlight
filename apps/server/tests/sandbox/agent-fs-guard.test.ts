@@ -54,9 +54,6 @@ const EXCEPTIONS: Record<string, { args: string; why: string }[]> = {
     { args: "hostPath, dest, { recursive: true, dereference: true }", why: "copies a trusted host skill/extension into a bundle dir agent-fs just replaced and re-made" },
     { args: "dir, { recursive: true, force: true }", why: "removes the harness's own mkdtemp scratch dir" },
   ],
-  "engine/executors/orchestrator.ts": [
-    { args: 'join(prov.hostWorkspaceDir, "AGENTS.md"), md', why: "AGENTS.md delivery: replaced by stdin delivery in a later change" },
-  ],
   "workflows/durable/checkpoint.ts": [
     { args: "file", why: "the bundle file in the harness's own mkdtemp scratch dir" },
     { args: "tmp, { recursive: true, force: true }", why: "removes the harness's own mkdtemp scratch dir" },

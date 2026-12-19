@@ -6,7 +6,7 @@ import { join, resolve } from "path";
 import { randomUUID } from "crypto";
 import { logger } from "../logging/logger.js";
 import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
-import { STDIN_SECRETS_FLAG, agentStdin } from "./stdin-secrets.js";
+import { STDIN_SECRETS_FLAG, agentStdin, hasStdinFrame, type StdinAgentContext } from "./stdin-secrets.js";
 
 const execFileAsync = promisify(execFileCb);
 const log = logger("smol");
@@ -260,6 +260,8 @@ export class SmolSandbox {
       extensionPaths?: string[];
       /** The turn's pi secrets: `--stdin-secrets` + the stdin frame, never env or argv (`RunAgentOpts.piSecrets`). */
       stdinSecrets?: Record<string, string>;
+      /** The run's agent context, in the same stdin frame (`RunAgentOpts.agentContext`). */
+      agentContext?: StdinAgentContext;
       onLine?: (line: string) => void;
       /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
       signal?: AbortSignal;
@@ -321,8 +323,9 @@ export class SmolSandbox {
       }
       piArgs.push("--extension", path);
     }
-    if (opts.stdinSecrets !== undefined) piArgs.push(STDIN_SECRETS_FLAG);
-    const stdin = agentStdin(prompt, opts.stdinSecrets);
+    const frame = { secrets: opts.stdinSecrets, agentContext: opts.agentContext };
+    if (hasStdinFrame(frame)) piArgs.push(STDIN_SECRETS_FLAG);
+    const stdin = agentStdin(prompt, frame);
     if (!PATH_RE.test(model)) {
       throw new Error(`Refusing to pass model "${model}" — bad charset`);
     }

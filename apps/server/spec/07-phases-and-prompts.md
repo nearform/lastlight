@@ -143,8 +143,8 @@ a prompt string" (`packages/workflow-engine/src/durable/context.ts`):
 6. The executor stages the resolved skills into
    `<workspaceRoot>/.lastlight-skills/<step>/<name>/` (symlink in `none`,
    recursive copy in docker/gondolin — gondolin mounts only cwd, so there
-   the bundle sits under the repo and is excluded from git), delivers
-   `AGENTS.md` (the run's composed agent context), and runs the
+   the bundle sits under the repo and is excluded from git), hands the
+   run's composed agent context to the agent as text, and runs the
    [Sandbox](/spec/09-sandbox) with cwd = the pre-cloned repo (the workspace
    root if not pre-cloned).
 7. The result is recorded; `parse`, if set, reads the recorded output for

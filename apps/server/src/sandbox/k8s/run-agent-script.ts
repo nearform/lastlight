@@ -42,8 +42,9 @@ export interface RunAgentScriptInput {
   /** Append `--trust-project` (the orchestrator's decision; see `RunAgentOpts.trustProject`). */
   readonly trustProject?: boolean;
   /**
-   * Append `--stdin-secrets`: the prompt file opens with the pi secrets frame
-   * (`sandbox/stdin-secrets.ts`). Set exactly when the turn has a pi config.
+   * Append `--stdin-secrets`: the prompt file opens with the frame
+   * (`sandbox/stdin-secrets.ts`) — the pi secrets and/or the agent context.
+   * Set exactly when the turn has either.
    */
   readonly stdinSecrets?: boolean;
   /** Append the best-effort `.lastlight/` tar+curl upload block (see below).
@@ -92,9 +93,9 @@ function agentRunFlags(input: RunAgentScriptInput): string {
  *    mounted Secret file — never a CLI arg or inline env) with whichever
  *    flags {@link agentRunFlags} decided. Its real exit code is captured
  *    (`rc=$?`) rather than left to a bare `exec`, so step 2 can run
- *    afterwards without masking it. (The resolved agent-context reaches the
- *    workspace root as `AGENTS.md` via the agent-context initContainer —
- *    `init-agent-context.ts`, nearform#240 — not this script.)
+ *    afterwards without masking it. (The run's agent context reaches
+ *    agentic-pi in the prompt file's first line, the stdin frame — never a
+ *    workspace `AGENTS.md`.)
  * 2. When `artifactUpload` is set: a best-effort tar+upload of `.lastlight/`
  *    (`|| true` — a hiccup here must never turn a successful agent run into
  *    a reported failure) to the harness's `/internal/sandbox-artifacts`

@@ -254,9 +254,10 @@ for a one-shot run. To opt in, set `cacheWarming` in `~/.pi/agent/settings.json`
   lives outside the container).
 - **Built-in tools** (read, write, edit, bash, grep, find, ls) are enabled
   by default. Add `--no-builtin-tools` if you want a GitHub-only agent.
-- **`AGENTS.md`** in the working directory is auto-loaded as the agent's
-  system prompt — same convention Pi uses. Drop your workflow's
-  `AGENTS.md` into the mounted workspace and the agent picks it up.
+- **`AGENTS.md`** in the working directory (and its ancestors) is auto-loaded
+  into the agent's system prompt — same convention Pi uses. A caller's own
+  persona can instead be passed as text (`agentContext`, see section 12), so
+  nothing has to be written into the mounted workspace.
 
 ### 7. Optional micro-VM sandboxing via `--sandbox gondolin`
 
@@ -684,6 +685,16 @@ checkout. The config is JSON, passed as `--pi-config <json>`, the
   `StdinSecretsError`, never quoting the input) and exit code 2. Without the
   flag, stdin is the prompt, byte for byte, as before. The process-env removal
   above still runs as defence in depth for anything that did arrive as env.
+
+  The same line may carry the caller's **agent context** (its persona + rules)
+  as `"agentContext":{"path":"/abs/AGENTS.md","content":"…"}`, and either key may
+  be absent (`env` absent ⇒ `${VAR}` resolves from the process env as without
+  the flag). The text joins pi's context files exactly where the walk up from
+  `cwd` would have found a file at `path` (default: `AGENTS.md` in the cwd's
+  parent), replacing anything the walk found in that directory; the checkout's
+  own `AGENTS.md` / `CLAUDE.md` still load. That lets a caller give the agent
+  its persona without writing a file into a workspace the agent can modify. The
+  library takes the same thing as `run({ agentContext })`.
 - **`extensionPaths`** — pi extension files or directories to load (`--extension
   <path>`, repeatable, appends). They run in the agentic-pi process; a load
   failure is a warning.
@@ -789,7 +800,7 @@ GITHUB_TOKEN=ghp_…
 | `--providers <json>` | Point providers at a different endpoint — a self-hosted or corporate LLM gateway rather than the vendor. `{"anthropic":{"baseUrl":"https://gw.internal/anthropic"}}` is enough for a provider pi knows (models, auth and request shape are inherited); one it doesn't also needs `"api"` (`openai-completions` \| `anthropic-messages`) and `"apiKeyEnv"`, and its model is registered on the fly with zero cost rates, since a gateway publishes no price list. `"headers"` adds literal request headers for that provider (a gateway's routing or retention flag, never a credential); a value starting with `!` or containing `$` is refused, since pi would run or expand it, as are `authorization` / `x-api-key` (the key travels through `apiKeyEnv`), malformed names, control characters and characters above U+00FF. `"messageThreads": true` keeps Anthropic message threads on for an Anthropic-dialect model behind an endpoint that passes the request body through untouched (pi otherwise enables them only for `api.anthropic.com`). `run({ providers })` applies the same checks. Env fallback: `AGENTIC_PI_PROVIDERS` — the route into a run executing inside a container. |
 | `--command-policy <json>` | Allow, log or block classes of bash command: `{"install":"block","test":"log"}`. Classes: `install` (npm/pnpm/yarn/bun, pip/uv/poetry, bundle/gem, cargo, go, composer, dotnet, maven/gradle, system package managers), `install-scratch` (an install whose directory — a `cd` before it, `--prefix`/`-C`/`--dir`, or `-g` — is outside the cwd; falls back to `install`'s mode), `test` (test runners plus `npm test` / `run test|lint|typecheck` scripts), and `host` (a command reaching outside the workspace: `find`/`ls`/`du`/`tree`/`grep -r`/`rg` rooted at `/`, `~` or an outside absolute path; a read of `~/.nvm`, `~/.npm`, `~/.cache`, `~/.yarn`, `~/.pnpm-store`, a global `node_modules` or `/opt`; `PATH=`/`NODE_PATH=` naming an outside dir; `node -e` requiring an outside absolute path — measured against the cwd's parent, or the guest mount under gondolin; `/tmp` is never `host`). `log` runs the command and emits a `command_policy` event; `block` refuses it, the model gets the reason as the tool result, and the event is emitted too. `"reason"` replaces the default block text. Matching is per segment (split on `&&`, `;`, `\|`, newlines) after stripping `cd`, env assignments, `env`, `timeout`, `time`, `nice`, `sudo`. A pattern guard, not a security boundary. Programmatic: `commandPolicy`. Env fallback: `AGENTIC_PI_COMMAND_POLICY`. Default: unset (everything runs, no events). |
 | `--pi-config <json>` | pi settings, codemode, tool_search, MCP servers and extension paths (section 12). Malformed JSON or an invalid config is a hard error. Programmatic: `piConfig` (+ `piEnv`, the map `${VAR}` resolves from). Env fallback: `AGENTIC_PI_PI_CONFIG` (the flag wins, wholesale). |
-| `--stdin-secrets` | The first stdin line is a secrets frame, `{"env":{"NAME":"value",…}}` ended by `\n`; the prompt is everything after it. `${VAR}` in MCP `env` / `headers` then resolves from that map only (never the process env), and the values never enter `process.env`. A malformed frame is a `fatal_error` + exit 2. CLI-only (the library takes `piEnv`). Default: off — stdin is entirely the prompt. See section 12. |
+| `--stdin-secrets` | The first stdin line is a frame, `{"env":{"NAME":"value",…},"agentContext":{"path":…,"content":…}}` (both keys optional) ended by `\n`; the prompt is everything after it. With `env`, `${VAR}` in MCP `env` / `headers` resolves from that map only (never the process env), and the values never enter `process.env`; `agentContext` joins the context files (section 12). A malformed frame is a `fatal_error` + exit 2. CLI-only (the library takes `piEnv`). Default: off — stdin is entirely the prompt. See section 12. |
 | `--extension <path>` | Load a pi extension file or directory. Repeatable; appended to the pi config's `extensionPaths`. |
 
 Reads the prompt from stdin. Emits JSONL on stdout. Exits 0 on `agent_end`,

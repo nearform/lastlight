@@ -13,7 +13,7 @@ import {
   SERVICE_LABEL_SELECTOR,
 } from "./service-containers-docker.js";
 import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
-import { STDIN_SECRETS_FLAG, agentStdin } from "./stdin-secrets.js";
+import { STDIN_SECRETS_FLAG, agentStdin, hasStdinFrame, type StdinAgentContext } from "./stdin-secrets.js";
 
 const execFileAsync = promisify(execFileCb);
 const log = logger("sandbox");
@@ -415,6 +415,11 @@ export class DockerSandbox {
        * (`sandbox/stdin-secrets.ts`) before the prompt — never env or argv.
        */
       stdinSecrets?: Record<string, string>;
+      /**
+       * The run's agent context (`RunAgentOpts.agentContext`): rides the same
+       * stdin frame, so nothing is written into the workspace for it.
+       */
+      agentContext?: StdinAgentContext;
       /** Called for each newline-terminated stdout line as it arrives. */
       onLine?: (line: string) => void;
       /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
@@ -499,9 +504,10 @@ export class DockerSandbox {
       }
       extraArgs.push("--extension", path);
     }
-    if (opts.stdinSecrets !== undefined) extraArgs.push(STDIN_SECRETS_FLAG);
+    const frame = { secrets: opts.stdinSecrets, agentContext: opts.agentContext };
+    if (hasStdinFrame(frame)) extraArgs.push(STDIN_SECRETS_FLAG);
     // Built before the spawn so a bad name fails the turn with nothing started.
-    const stdin = agentStdin(prompt, opts.stdinSecrets);
+    const stdin = agentStdin(prompt, frame);
     if (!/^[A-Za-z0-9/_.-]+$/.test(model)) {
       throw new Error(`Refusing to pass model "${model}" — bad charset`);
     }

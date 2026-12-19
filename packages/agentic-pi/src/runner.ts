@@ -33,6 +33,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { withAgentContext } from "./agent-context.js";
 import type { RunConfig } from "./args.js";
 import { Emitter, type EmitterRecord, type EmitterSink } from "./emitter.js";
 import { surfaceTerminalError, tailAssistantError } from "./terminal-error.js";
@@ -440,6 +441,15 @@ async function runOnceIn(
     // exactly X and nothing from default discovery.
     additionalSkillPaths: skills.additionalSkillPaths,
     noSkills: skills.noSkills,
+    // The host's persona travels as text, never as a file the host writes into
+    // the (agent-writable) workspace; it takes the place such a file had.
+    ...(config.agentContext?.content
+      ? {
+          agentsFilesOverride: (base: { agentsFiles: Array<{ path: string; content: string }> }) => ({
+            agentsFiles: withAgentContext(base.agentsFiles, config.agentContext, config.cwd, agentDir),
+          }),
+        }
+      : {}),
   });
   await resourceLoader.reload();
   applyRunOverrides();

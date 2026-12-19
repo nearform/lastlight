@@ -692,12 +692,14 @@ skills/                 Skill directories — each contains SKILL.md
                         whose SKILL.md frontmatter sets `chat: true`
                         (src/engine/chat/chat-skills.ts), so an overlay
                         can add one or override a built-in.
-agent-context/          *.md files concatenated and prepended as AGENTS.md
-                        for every agent session — the bot's "personality"
-                        plus hard rules. Sandbox entrypoint cats these into
-                        $WORKSPACE/AGENTS.md; the chat-server supervisor
-                        writes the same content + a chat-persona suffix
-                        into its own AGENTS.md.
+agent-context/          *.md files concatenated into the agent context for
+                        every agent session — the bot's "personality" plus
+                        hard rules. Handed to agentic-pi as TEXT (run()
+                        option in process, the stdin frame on containers),
+                        never written into the workspace; agentic-pi places
+                        it where a workspace-root AGENTS.md would sit in pi's
+                        context files. Chat injects the same content + a
+                        chat-persona suffix into its system prompt.
 
 plugins/                Claude Code plugin (distinct from the internal
                         skills/ above). plugins/lastlight/ bundles
@@ -998,8 +1000,7 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     module global. Assets go through a **per-run `AssetResolver`**
     (`createAssetResolver` in `packages/shared/src/workflow-loader.ts`); the
     composed agent context travels as `ExecutorConfig.agentContext` and is used
-    verbatim by both delivery paths (workspace write, or the k8s
-    `AgentContextSink`).
+    verbatim, handed to the agent as text on every backend.
   - **Every execution restores** the run's persisted `context.repoConfig`
     record (at its dispatch tree sha, `src/workflows/durable/repo-assets.ts`)
     instead of re-resolving, so an edit made while a run was parked can't
@@ -1584,7 +1585,8 @@ pi agent config (`pi:`, operator-only):
   checkout; a symlink or file at a bundle path is unlinked and replaced, never
   followed). Delivered in-process as `run({ piConfig, piEnv })`, to containers
   as `AGENTIC_PI_PI_CONFIG` (no secrets) + `--extension` + the secret values as
-  the first stdin line (`--stdin-secrets`, `{"env":{…}}`; never env, which
+  the first stdin line (`--stdin-secrets`, `{"env":{…}}` — the same frame
+  carries the run's agent context, `"agentContext"`; never env, which
   `/proc/<pid>/environ` exposes to the model's shell; the model credential stays
   in `credentialEnv` and wins a name clash). On docker/smol/kubernetes MCP hosts join the egress allowlist
   at boot (`setPiMcpHosts`; https on 443, no loopback); on gondolin/none the MCP

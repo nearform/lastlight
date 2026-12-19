@@ -55,8 +55,6 @@ import { getMcpTokenProvider, setMcpTokenProvider } from "./engine/mcp-token-pro
 import { cleanupOrphanedSandboxes } from "./sandbox/index.js";
 import { mountSkillBundle } from "./sandbox/k8s/skill-bundle-route.js";
 import { skillBundleRegistry } from "./sandbox/k8s/skill-bundle.js";
-import { mountAgentContext } from "./sandbox/k8s/agent-context-route.js";
-import { agentContextRegistry } from "./sandbox/k8s/agent-context-registry.js";
 import { mountArtifactUpload } from "./sandbox/k8s/artifact-upload-route.js";
 import { artifactStore } from "./sandbox/artifact-store.js";
 import { writeEgressFirewallConfigs, writeOtelCollectorConfig } from "./sandbox/egress-firewall-config.js";
@@ -1233,7 +1231,6 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   if (mcpOAuth.hasOAuthServers()) setMcpTokenProvider(mcpOAuth.tokenProvider);
   app.get(MCP_CALLBACK_PATH, mcpCallbackHandler(db, mcpOAuth));
   mountSkillBundle(app, skillBundleRegistry);
-  mountAgentContext(app, agentContextRegistry);
   mountArtifactUpload(app, artifactStore);
 
   // GitHub webhook connector (optional — requires both webhook secret and GitHub

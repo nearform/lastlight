@@ -255,6 +255,21 @@ describe("DockerSandbox.runAgent — prompt via stdin, not shell arg", () => {
     expect(fakeChild.stdin.write).toHaveBeenCalledWith("test prompt");
   });
 
+  it("sends the agent context in the frame with the flag — with or without pi secrets", async () => {
+    const agentContext = { path: "/home/agent/workspace/AGENTS.md", content: "PERSONA\nRULES" };
+    let p = manager.runAgent("task-001", "test prompt", { ...RUN, agentContext });
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await p;
+    expect((mockSpawn.mock.calls[0][1] as string[]).at(-1)).toContain("--stdin-secrets");
+    expect(fakeChild.stdin.write).toHaveBeenCalledWith(`${JSON.stringify({ agentContext })}\ntest prompt`);
+
+    vi.clearAllMocks();
+    p = manager.runAgent("task-001", "test prompt", { ...RUN, agentContext, stdinSecrets: { K: "v" } });
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await p;
+    expect(fakeChild.stdin.write).toHaveBeenCalledWith(`${JSON.stringify({ env: { K: "v" }, agentContext })}\ntest prompt`);
+  });
+
   it("refuses a pi secret whose name is not an env var name, without starting anything", async () => {
     await expect(
       manager.runAgent("task-001", "test prompt", { ...RUN, stdinSecrets: { "BAD NAME": "v" } }),

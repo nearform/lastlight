@@ -269,6 +269,15 @@ export interface RunAgentOpts {
    */
   piSecrets?: Record<string, string>;
   /**
+   * The run's agent context (the bot's persona + hard rules) and the sandbox
+   * path it notionally lives at (`sandboxPathFor("AGENTS.md")`, the workspace
+   * root). Handed to agentic-pi as text — `run({ agentContext })` in process,
+   * the stdin frame on the container backends — and never written into the
+   * agent-writable workspace. agentic-pi places it where pi's context-file walk
+   * would have found that file. Unset ⇒ none.
+   */
+  agentContext?: { path: string; content: string };
+  /**
    * Staged pi extension paths (sandbox-visible, under the workspace) — the
    * **container backends'** repeated `--extension <path>`. In-process, the
    * paths travel in {@link piConfig}.extensionPaths instead.
@@ -554,6 +563,7 @@ class DockerSandbox implements Sandbox {
       trustProject: opts.trustProject,
       extensionPaths: opts.piExtensionPaths,
       stdinSecrets: opts.piSecrets,
+      agentContext: opts.agentContext,
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),
@@ -686,6 +696,7 @@ class SmolSandbox implements Sandbox {
       trustProject: opts.trustProject,
       extensionPaths: opts.piExtensionPaths,
       stdinSecrets: opts.piSecrets,
+      agentContext: opts.agentContext,
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),
@@ -843,6 +854,9 @@ class InProcessSandbox implements Sandbox {
       : {};
     const result = await agenticRun({
       ...piOptions,
+      // The persona as text: pi places it where its context-file walk would
+      // have found `<workspace>/AGENTS.md`.
+      ...(opts.agentContext ? { agentContext: opts.agentContext } : {}),
       model: opts.model,
       prompt,
       thinking: opts.thinking,

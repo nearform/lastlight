@@ -243,7 +243,7 @@ Three layers:
 
 - `loadAgentContext()` (`src/engine/github/profiles.ts`) concatenates all
   `.md` files under `agent-context/` in alphabetical order, joined
-  with `\n\n---\n\n` (see [Skills §AGENTS.md](/spec/08-skills)). Boot-stable,
+  with `\n\n---\n\n` (see [Skills §Agent context delivery](/spec/08-skills)). Boot-stable,
   so it is read once and closed over.
 - `chatSystemSuffix()` (`src/engine/chat/chat-prompt.ts`) adds the chat-specific
   constraints — read-only tools, no write actions, hand off to the

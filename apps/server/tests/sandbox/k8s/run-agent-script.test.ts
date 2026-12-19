@@ -15,8 +15,7 @@ const base = {
 };
 
 describe("buildRunAgentScript", () => {
-  it("never copies AGENTS.md itself — the agent-context init-fetch channel " +
-    "(init-agent-context.ts, nearform#240) writes it into the workspace root", () => {
+  it("never writes AGENTS.md — the agent context travels in the stdin frame", () => {
     const script = buildRunAgentScript(base);
     expect(script).not.toContain("AGENTS.md");
     expect(script).not.toContain("/lastlight/AGENTS.md");

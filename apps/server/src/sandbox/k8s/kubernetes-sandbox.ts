@@ -11,10 +11,9 @@ import type {
   SandboxEvent,
 } from "../sandbox.js";
 import { parseLine } from "../sandbox.js";
-import { agentStdin } from "../stdin-secrets.js";
+import { agentStdin, hasStdinFrame } from "../stdin-secrets.js";
 import type { SandboxBackend } from "../../config/config.js";
 import { artifactStore, type ArtifactStore } from "../artifact-store.js";
-import { loadAgentContext } from "../../workflows/loader.js";
 import { makeK8sApis, type K8sApis } from "./client.js";
 import { buildPodManifest, WORKSPACE_DIR } from "./pod.js";
 import { buildServiceContainers } from "./service-containers.js";
@@ -32,8 +31,6 @@ import {
 } from "./pod-lifecycle.js";
 import { buildCloneInitContainer } from "./init-clone.js";
 import { buildSkillsInitContainer } from "./init-skills.js";
-import { buildAgentContextInitContainer } from "./init-agent-context.js";
-import { agentContextRegistry, type AgentContextRegistry } from "./agent-context-registry.js";
 import { defaultAllowlist, mergeAllowlist } from "../egress-allowlist.js";
 import { egressModeFor, type HarnessSelector } from "./egress-policy.js";
 import { EgressEnsurer, egressEnsurer } from "./egress-ensurer.js";
@@ -47,7 +44,7 @@ import { QuotaExceededError, isQuotaExceeded, quotaMessage } from "./quota.js";
 import { WorkspaceProvisioner, type Provisioned } from "./workspace-provisioner.js";
 import { RunSecrets, type RunSecretsResult } from "./run-secrets.js";
 import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "../abort.js";
-import { AGENTIC_PROFILES, type AgentContextSink } from "../../engine/github/profiles.js";
+import { AGENTIC_PROFILES } from "../../engine/github/profiles.js";
 
 /** Valid `--thinking` reasoning-effort levels. Mirrors the docker backend's
  *  guard (`docker.ts`) — a shared-set consolidation (the same move F8 made
@@ -86,8 +83,6 @@ export interface K8sAdapterConfig {
   apis?: K8sApis;
   /** Injectable registry for tests; defaults to the module singleton skillBundleRegistry. */
   skillRegistry?: SkillBundleRegistry;
-  /** Injectable registry for tests; defaults to the module singleton agentContextRegistry. */
-  agentContextRegistry?: AgentContextRegistry;
   /** Injectable artifact store (tests only). Defaults to the module-wide
    *  `artifactStore` singleton (`../artifact-store.js`) — the same instance
    *  the `/internal/sandbox-artifacts` route resolves tokens against, so a
@@ -116,21 +111,13 @@ export interface K8sAdapterConfig {
  * {@link RunHandles} out explicitly for `runCommand`'s result poll and for
  * `dispose` to reap, rather than stashing loose `activePod`/`activeCredsSecret`
  * mutable fields mid-call. The only other fields that outlive a call are the
- * skill/agent-context/artifact tokens, kept solely so `dispose` can evict them.
+ * skill/artifact tokens, kept solely so `dispose` can evict them.
  *
  * `runAgent` delivers the prompt via a per-run prompt Secret mounted into the
- * pod and piped to the agent's stdin; the resolved agent-context (persona/hard
- * rules) is delivered over its own HTTP init-fetch channel (nearform#240),
- * mirroring skills: `runAgent` registers the resolved text with the (injectable)
- * agent-context registry, carries the fetch token into the creds Secret, and
- * adds an agent-context initContainer that pulls it from the harness's
- * `/internal/agent-context` route and writes it to `<WORKSPACE_DIR>/AGENTS.md`.
- * The text is handed in by the orchestrator through {@link setAgentContext} — the
- * same composition the host-shared backends write to disk, so a run's repo layer
- * (issue #180) reaches both — and only falls back to the module-level loader when
- * no caller offered one.
- * A dedicated route (not the skills bundle) because agent-context is
- * per-run-constant and a no-skills phase must still receive `AGENTS.md`.
+ * pod and piped to the agent's stdin; the run's agent context (persona/hard
+ * rules, `RunAgentOpts.agentContext`) rides the first line of that same file,
+ * the stdin frame every container backend uses (`sandbox/stdin-secrets.ts`), so
+ * nothing writes it into the workspace volume.
  * `stageSkills` tars the resolved skill dirs and registers the bundle with the
  * (injectable) skill registry; `runPod` then carries the fetch token into the
  * creds Secret and adds a skills initContainer that pulls it from the harness's
@@ -141,7 +128,7 @@ export interface K8sAdapterConfig {
  * so an upload hiccup never masks the agent's real exit code — `dispose` evicts
  * the token afterward.
  */
-export class KubernetesSandbox implements Sandbox, AgentContextSink {
+export class KubernetesSandbox implements Sandbox {
   readonly backend: SandboxBackend = "kubernetes";
   private readonly apis: K8sApis;
   private readonly ns: string;
@@ -152,7 +139,6 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
   private readonly harnessPodLabels: Record<string, string>;
   private readonly forwarderImage: string;
   private readonly skillRegistry: SkillBundleRegistry;
-  private readonly agentContextRegistry: AgentContextRegistry;
   private readonly artifactStore: ArtifactStore;
   private readonly egressEnsurer: EgressEnsurer;
   private readonly provisioner: WorkspaceProvisioner;
@@ -170,22 +156,11 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
    *  any — `runPod` carries it into the creds Secret + skills-init; `dispose`
    *  evicts it from the registry. */
   private skillToken?: string;
-  /** Fetch token for the resolved agent-context registered by the last
-   *  `runAgent()` call, if any — `runPod` carries it into the creds Secret +
-   *  agent-context-init; `dispose` evicts it from the registry. Never minted
-   *  for `runCommand` (no agent, no AGENTS.md), nor when the context is empty. */
-  private agentContextToken?: string;
   /** Artifact-upload token minted by the last `runAgent()` call, if any —
    *  `runPod` carries it into the creds Secret; the in-pod script reads it back
    *  via env to authenticate the `.lastlight/` upload; `dispose` evicts it from
    *  the store. Never minted for `runCommand` (nothing to upload). */
   private artifactToken?: string;
-  /** The agent context the orchestrator resolved for THIS run (issue #180) —
-   *  set through {@link setAgentContext} before `runAgent`. Per-instance, and a
-   *  sandbox instance is per-run, so it can't leak between runs. Undefined when
-   *  the caller never offered one; `runAgent` then falls back to the
-   *  module-level loader exactly as it did before the seam existed. */
-  private agentContext?: string;
 
   constructor(
     private readonly opts: SandboxFactoryOpts,
@@ -200,7 +175,6 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
     this.harnessPodLabels = cfg.harnessPodLabels;
     this.forwarderImage = cfg.forwarderImage ?? "alpine/socat:latest";
     this.skillRegistry = cfg.skillRegistry ?? skillBundleRegistry;
-    this.agentContextRegistry = cfg.agentContextRegistry ?? agentContextRegistry;
     this.artifactStore = cfg.artifactStore ?? artifactStore;
     this.egressEnsurer = cfg.egressEnsurer ?? egressEnsurer;
     this.provisioner = new WorkspaceProvisioner(this.apis.core, {
@@ -210,23 +184,6 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       taskId: opts.taskId,
     });
     this.runSecrets = new RunSecrets(this.apis.core, cfg.namespace);
-  }
-
-  /**
-   * {@link AgentContextSink} — take the run's already-composed agent context
-   * (persona + hard rules) from the orchestrator.
-   *
-   * The kubernetes backend is the one adapter that can't be served by the
-   * orchestrator's plain workspace write (its `hostWorkspaceDir` is an in-pod
-   * path), so it receives the SAME text through this seam and serves it over the
-   * init-fetch channel below. Security-relevant: the value is used verbatim.
-   * Re-composing it here would drop the target repo's additive
-   * `agent-context/*.md` — and, worse, a naive re-compose that *did* include the
-   * repo layer would bypass the additive-only filter the orchestrator's value has
-   * already been through.
-   */
-  setAgentContext(text: string): void {
-    this.agentContext = text;
   }
 
   async provision(pre?: PrePopulateSpec): Promise<ProvisionResult> {
@@ -309,19 +266,10 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
   ): Promise<RunResult | undefined> {
     // The prompt reaches the container via a mounted Secret file (see
     // `RunSecrets`), piped to stdin by the generated script — never as a CLI
-    // arg (`ps`-visible) or inline env. AGENTS.md (nearform#240): the harness
-    // has no host-shared workspace to write it into on k8s (`writeAgentsMd` is
-    // skipped for this backend — see orchestrator.ts), so the resolved
-    // agent-context is served over a dedicated authenticated HTTP init-fetch
-    // channel (mirroring skills): register the text, mint a token, and an
-    // agent-context initContainer pulls it into `<WORKSPACE_DIR>/AGENTS.md`
-    // before the agent runs. Empty context ⇒ no token, no init container.
+    // arg (`ps`-visible) or inline env. The run's agent context rides the
+    // same file's first line (the stdin frame), never a workspace file.
     this.artifactToken = this.artifactStore.register(this.opts.taskId);
-    // The run's own context when the orchestrator supplied one (it carries the
-    // target repo's additive agent-context; see `setAgentContext`), else the
-    // operator-only module-level composition — the pre-issue-#180 behaviour.
-    const agentContext = this.agentContext ?? loadAgentContext();
-    if (agentContext) this.agentContextToken = this.agentContextRegistry.register(agentContext);
+    const frame = { secrets: opts.piSecrets, agentContext: opts.agentContext };
 
     // Untrusted / free-form values (model, harness endpoint, profile, thinking
     // level, web-search provider) never get spliced into the script TEXT — each
@@ -342,7 +290,7 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       webSearch: opts.webSearch === true,
       webSearchProvider: opts.webSearch === true && Boolean(opts.webSearchProvider),
       trustProject: opts.trustProject === true,
-      stdinSecrets: opts.piSecrets !== undefined,
+      stdinSecrets: hasStdinFrame(frame),
       artifactUpload: Boolean(this.artifactToken),
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
     });
@@ -369,11 +317,11 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       env: { ...this.opts.env, ...opts.sandboxEnv, ...(opts.credentialEnv ?? {}) },
       cwd: opts.agentCwd,
       onLine: parseLine(onEvent),
-      // The pi secrets ride the prompt Secret as its first line (the stdin
-      // frame), never the creds Secret: that one is `envFrom`'d into every
-      // container's env (init containers included), the prompt file only into
-      // the agent container.
-      promptText: agentStdin(prompt, opts.piSecrets),
+      // The pi secrets (and the agent context) ride the prompt Secret as its
+      // first line (the stdin frame), never the creds Secret: that one is
+      // `envFrom`'d into every container's env (init containers included), the
+      // prompt file only into the agent container.
+      promptText: agentStdin(prompt, frame),
       timeoutSeconds: opts.timeoutSeconds,
     }));
     return undefined; // orchestrator reconstructs the result from the streamed events
@@ -493,7 +441,6 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
       podLabel,
       env,
       skillToken: this.skillToken,
-      agentContextToken: this.agentContextToken,
       artifactToken: this.artifactToken,
       promptText,
     });
@@ -591,9 +538,7 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
   /** The init containers this run needs: the minimal clone (locked decision #2)
    *  only when the run has a PVC workspace AND a pre-clone descriptor (an
    *  ephemeral emptyDir run has nothing to clone into), the skills-init whenever
-   *  `stageSkills` staged a bundle, and the agent-context-init whenever
-   *  `runAgent` registered a non-empty context (fetches `AGENTS.md` into the
-   *  workspace root). All coexist, and `buildPodManifest` attaches the creds
+   *  `stageSkills` staged a bundle. Both coexist, and `buildPodManifest` attaches the creds
    *  Secret's `envFrom` to each. */
   private buildInitContainers(): V1Container[] {
     const initContainers: V1Container[] = [];
@@ -616,14 +561,6 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
     if (this.skillToken) {
       initContainers.push(
         buildSkillsInitContainer(this.image, {
-          endpoint: this.harnessEndpoint,
-          runAsUser: this.runAsUser,
-        }),
-      );
-    }
-    if (this.agentContextToken) {
-      initContainers.push(
-        buildAgentContextInitContainer(this.image, {
           endpoint: this.harnessEndpoint,
           runAsUser: this.runAsUser,
         }),
@@ -686,10 +623,6 @@ export class KubernetesSandbox implements Sandbox, AgentContextSink {
     if (this.skillToken) {
       this.skillRegistry.evict(this.skillToken);
       this.skillToken = undefined;
-    }
-    if (this.agentContextToken) {
-      this.agentContextRegistry.evict(this.agentContextToken);
-      this.agentContextToken = undefined;
     }
     if (this.artifactToken) {
       this.artifactStore.evict(this.artifactToken);

@@ -23,7 +23,6 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { KubernetesSandbox } from "#src/sandbox/k8s/kubernetes-sandbox.js";
-import { configureWorkflowAssets } from "#src/workflows/loader.js";
 import {
   STRICT_POLICY_NAME,
   OPEN_POLICY_NAME,
@@ -32,7 +31,6 @@ import {
 import { EgressEnsurer } from "#src/sandbox/k8s/egress-ensurer.js";
 import { resetOperatorAllowHosts, setOperatorAllowHosts } from "#src/sandbox/egress-allowlist.js";
 import { SkillBundleRegistry } from "#src/sandbox/k8s/skill-bundle.js";
-import { AgentContextRegistry } from "#src/sandbox/k8s/agent-context-registry.js";
 import { createArtifactStore, artifactStore as sharedArtifactStore } from "#src/sandbox/artifact-store.js";
 import { LocalArtifactBackend } from "#src/sandbox/artifact-backend.js";
 
@@ -931,151 +929,49 @@ describe("KubernetesSandbox PVC workspace (pre-clone)", () => {
   });
 });
 
-describe("KubernetesSandbox (agent-context delivery — HTTP init-fetch, nearform#240)", () => {
+describe("KubernetesSandbox (agent-context delivery — the stdin frame)", () => {
   const pre = { owner: "acme", repo: "web", branch: "feature/x", token: "ghs_x" };
-  let ctxRoot: string;
 
-  afterEach(() => {
-    configureWorkflowAssets();
-    if (ctxRoot) rmSync(ctxRoot, { recursive: true, force: true });
-  });
-
-  it("registers the context, wires the init + creds token, keeps the prompt Secret " +
-    "clean, and evicts on dispose", async () => {
-    ctxRoot = mkdtempSync(join(tmpdir(), "ll-agent-ctx-"));
-    mkdirSync(join(ctxRoot, "agent-context"), { recursive: true });
-    writeFileSync(join(ctxRoot, "agent-context", "persona.md"), "BE HELPFUL");
-    configureWorkflowAssets({ builtInRoot: ctxRoot });
-
+  async function runWith(extra: Record<string, unknown>) {
     const { apis, created, secretsCreated } = fakeApis();
-    const agentContextRegistry = new AgentContextRegistry();
     const sbx = new KubernetesSandbox(
-      {
-        taskId: "t1",
-        egress: { unrestricted: false, hosts: [] },
-        env: {},
-        stateDir: "/tmp",
-        timeoutSeconds: 60,
-      } as any,
-      cfg(apis, { agentContextRegistry }),
+      { taskId: "t1", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: "/tmp", timeoutSeconds: 60 } as any,
+      cfg(apis),
     );
     await sbx.provision(pre as any);
     await sbx.runAgent(
       "t1",
       "hello",
-      { model: "openai/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace/web" } as any,
+      { model: "openai/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace/web", ...extra } as any,
       () => {},
     );
-
-    // The resolved text is served over the route, gated by a per-run token that
-    // rides the creds Secret — NOT stuffed into the prompt Secret as an `agents`
-    // key any more.
-    const creds = secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds"));
-    const token = creds.stringData.LASTLIGHT_AGENT_CONTEXT_TOKEN;
-    expect(token).toBeTruthy();
-    expect(agentContextRegistry.get(token)).toBe("BE HELPFUL");
-
-    const promptSecret = secretsCreated.find((s: any) => s.metadata.name.endsWith("-prompt"));
-    expect(promptSecret.stringData.agents).toBeUndefined();
-
-    const pod = created[0];
-    const promptVol = pod.spec.volumes.find((v: any) => v.name === "prompt");
-    expect(promptVol.secret.items).toEqual([{ key: "prompt", path: "prompt" }]);
-
-    // The agent-context init fetches the route and writes AGENTS.md into the
-    // workspace ROOT (never cwd-relative — a pre-cloned run's cwd is
-    // `WORKSPACE_DIR/<repo>`, so a cwd-relative write would land inside the repo
-    // tree and a repo-write phase would commit the bot's AGENTS.md).
-    const initCtx = pod.spec.initContainers.find((c: any) => c.name === "agent-context");
-    expect(initCtx).toBeDefined();
-    const initScript: string = initCtx.command[2];
-    expect(initScript).toContain("/internal/agent-context");
-    expect(initScript).toContain("Authorization: Bearer $LASTLIGHT_AGENT_CONTEXT_TOKEN");
-    expect(initScript).toContain("-o /home/agent/workspace/AGENTS.md");
-    // creds Secret's envFrom is attached so the token env resolves.
-    expect(initCtx.envFrom).toContainEqual({ secretRef: { name: creds.metadata.name } });
-
-    // The runAgent script no longer copies AGENTS.md itself.
-    const script: string = pod.spec.containers[0].command[2];
-    expect(script).not.toContain("AGENTS.md");
-
     await sbx.dispose();
-    expect(agentContextRegistry.get(token)).toBeUndefined();
-  });
-
-  it("adds no agent-context init/token when the resolved context is empty", async () => {
-    ctxRoot = mkdtempSync(join(tmpdir(), "ll-agent-ctx-empty-"));
-    configureWorkflowAssets({ builtInRoot: ctxRoot }); // no agent-context/ subdir at all
-
-    const { apis, created, secretsCreated } = fakeApis();
-    const agentContextRegistry = new AgentContextRegistry();
-    const sbx = new KubernetesSandbox(
-      {
-        taskId: "t1",
-        egress: { unrestricted: false, hosts: [] },
-        env: {},
-        stateDir: "/tmp",
-        timeoutSeconds: 60,
-      } as any,
-      cfg(apis, { agentContextRegistry }),
-    );
-    await sbx.provision(pre as any);
-    await sbx.runAgent(
-      "t1",
-      "hello",
-      { model: "openai/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace/web" } as any,
-      () => {},
-    );
-
-    const creds = secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds"));
-    expect(creds.stringData.LASTLIGHT_AGENT_CONTEXT_TOKEN).toBeUndefined();
     const pod = created[0];
-    expect((pod.spec.initContainers ?? []).some((c: any) => c.name === "agent-context")).toBe(false);
-    const promptSecret = secretsCreated.find((s: any) => s.metadata.name.endsWith("-prompt"));
-    expect(promptSecret.stringData.agents).toBeUndefined();
-    const promptVol = pod.spec.volumes.find((v: any) => v.name === "prompt");
-    expect(promptVol.secret.items).toEqual([{ key: "prompt", path: "prompt" }]);
+    return {
+      pod,
+      prompt: secretsCreated.find((s: any) => s.metadata.name.endsWith("-prompt")).stringData.prompt as string,
+      creds: secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds")).stringData as Record<string, string>,
+      script: pod.spec.containers[0].command[2] as string,
+    };
+  }
+
+  it("carries the run's agent context in the prompt file's frame — no init container, no token, no workspace file", async () => {
+    const agentContext = { path: "/home/agent/workspace/AGENTS.md", content: "OPERATOR SECURITY RULES\n\n---\n\nREPO CONVENTIONS" };
+    const { pod, prompt, creds, script } = await runWith({ agentContext });
+
+    const nl = prompt.indexOf("\n");
+    expect(JSON.parse(prompt.slice(0, nl))).toEqual({ agentContext });
+    expect(prompt.slice(nl + 1)).toBe("hello");
+    expect(script).toContain("--stdin-secrets");
+    expect(script).not.toContain("AGENTS.md");
+    expect(Object.keys(creds).some((k) => k.includes("AGENT_CONTEXT"))).toBe(false);
+    expect((pod.spec.initContainers ?? []).map((c: any) => c.name)).toEqual(["clone"]);
   });
 
-  /**
-   * The kubernetes half of issue #180: a run whose target repo contributed
-   * `agent-context/*.md` must serve the SAME composed text the host-shared
-   * backends write to disk. The orchestrator hands it over through
-   * `setAgentContext`; the adapter must use it verbatim rather than re-composing
-   * from the module-level layers, which know nothing about a per-run repo layer.
-   */
-  it("serves the agent context the orchestrator resolved for the run, not the module-level one", async () => {
-    ctxRoot = mkdtempSync(join(tmpdir(), "ll-agent-ctx-run-"));
-    mkdirSync(join(ctxRoot, "agent-context"), { recursive: true });
-    writeFileSync(join(ctxRoot, "agent-context", "security.md"), "OPERATOR SECURITY RULES");
-    configureWorkflowAssets({ builtInRoot: ctxRoot });
-
-    const { apis, secretsCreated } = fakeApis();
-    const agentContextRegistry = new AgentContextRegistry();
-    const sbx = new KubernetesSandbox(
-      {
-        taskId: "t1",
-        egress: { unrestricted: false, hosts: [] },
-        env: {},
-        stateDir: "/tmp",
-        timeoutSeconds: 60,
-      } as any,
-      cfg(apis, { agentContextRegistry }),
-    );
-    // What a per-run resolver produces for a repo that ADDED a file: the
-    // operator's rules plus the repo's own, never the repo replacing them.
-    sbx.setAgentContext("OPERATOR SECURITY RULES\n\n---\n\nREPO CONVENTIONS");
-    await sbx.provision(pre as any);
-    await sbx.runAgent(
-      "t1",
-      "hello",
-      { model: "openai/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace/web" } as any,
-      () => {},
-    );
-
-    const creds = secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds"));
-    const token = creds.stringData.LASTLIGHT_AGENT_CONTEXT_TOKEN;
-    expect(agentContextRegistry.get(token)).toBe("OPERATOR SECURITY RULES\n\n---\n\nREPO CONVENTIONS");
+  it("frames the agent context beside the pi secrets in one line", async () => {
+    const agentContext = { path: "/home/agent/workspace/AGENTS.md", content: "RULES" };
+    const { prompt } = await runWith({ agentContext, piSecrets: { DOCS_KEY: "v" } });
+    expect(JSON.parse(prompt.slice(0, prompt.indexOf("\n")))).toEqual({ env: { DOCS_KEY: "v" }, agentContext });
   });
 });
 

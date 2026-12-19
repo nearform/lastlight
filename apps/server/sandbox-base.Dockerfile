@@ -3,10 +3,10 @@
 # This image holds everything STABLE and SLOW: the Debian toolchain, fnm +
 # multiple Node versions, semgrep/gitleaks, uv, and the pinned `agent` user.
 # Both leaf images build FROM it and add only their thin, frequently-changing
-# tail (agentic-pi + agent-context + entrypoint):
+# tail (agentic-pi + entrypoint):
 #
 #   sandbox-base  (this file)         node24 + fnm + semgrep/gitleaks + uv
-#     ├── sandbox.Dockerfile          FROM base + agentic-pi + agent-context
+#     ├── sandbox.Dockerfile          FROM base + agentic-pi
 #     └── sandbox-qa.Dockerfile       FROM base + Chromium/Playwright + tail
 #
 # The split exists for build-cache reasons: sandbox-qa bakes a ~300 MB Chromium.
@@ -149,9 +149,9 @@ RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | env UV_INSTALL_
 # `lastlight` user (see Dockerfile: `useradd -u 10001 lastlight`). The
 # entrypoint chowns the bind-mounted workspace to `agent`; per-PR workspaces
 # are persistent and reused across runs (issue #107), so the harness re-stages
-# AGENTS.md + skills into them on the next run. If `agent` lands on the default
+# skills into them on the next run. If `agent` lands on the default
 # uid (1001) those files become unwritable by the harness (10001) on reuse —
-# EACCES, and the review silently runs with no skill/AGENTS.md. Sharing the uid
+# EACCES, and the review silently runs with no skill. Sharing the uid
 # keeps the reused workspace mutually writable by both the agent (in-container)
 # and the harness (host). Also self-heals dirs left at 1001 by older images:
 # the entrypoint's `chown -R agent:agent` re-owns them to 10001 on next reuse.

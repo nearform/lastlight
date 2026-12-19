@@ -1,7 +1,7 @@
 ---
 title: "Skills"
 order: 8
-description: "The SKILL.md format, skill staging into the agent workspace, the catalogue of skills referenced by workflows and chat, and the agent-context/ persona layer that becomes AGENTS.md at session start."
+description: "The SKILL.md format, skill staging into the agent workspace, the catalogue of skills referenced by workflows and chat, and the agent-context/ persona layer injected into the agent's context files at session start."
 ---
 
 ## Purpose
@@ -15,9 +15,10 @@ skill or a single rule can be reused across many workflows.
   workflow's agent step (`ctx.agent(name, { skills: [...] })`). Each skill is
   a directory under `skills/<name>/` containing a `SKILL.md` plus
   optional helper files.
-- **Agent context** (`AGENTS.md`) is the persona + operational rules
-  layer concatenated from `agent-context/*.md` at session start. Every
-  agent — sandboxed or chat — reads it.
+- **Agent context** is the persona + operational rules layer concatenated
+  from `agent-context/*.md` at session start and handed to the agent as text
+  (it sits where a workspace-root `AGENTS.md` would in pi's context files).
+  Every agent — sandboxed or chat — reads it.
 
 ## How skills reach the agent
 
@@ -215,7 +216,7 @@ then maps it to the agent explicitly via pi's `--skill` (docker) /
 
 ```
 <workspaceRoot>/              ← host workDir (bind-mounted whole on docker)
-├── AGENTS.md                  ← persona + rules (see below)
+│                                (no AGENTS.md: the persona travels as text — see below)
 ├── .lastlight-skills/         ← sibling of the repo, never in its git tree
 │   └── <phase>/               ← e.g. reviewer, architect (per-phase bundle)
 │       ├── pr-review/         ← staged from <repo>/skills/pr-review/
@@ -412,29 +413,40 @@ file whose basename an operator-owned layer already provides, recording an
 against that repo. A repo can still **add** context under any other filename.
 See [Configuration](/spec/02-configuration).
 
-## AGENTS.md materialization
+## Agent context delivery
 
 ### Sandbox
 
 The runner composes the run's context **once**, off that run's asset resolver,
 and threads it as `ExecutorConfig.agentContext`. The orchestrator's
-`deliverAgentContext` (`src/engine/executors/orchestrator.ts`) then picks the
-delivery, reading the value through `agentContextFor(config)` —
-`config.agentContext ?? loadAgentContext(...)`, so a run with no repo layer is
-byte-identical to the pre-#180 behaviour:
+`agentContextOpt` (`src/engine/executors/orchestrator.ts`) reads it through
+`agentContextFor(config)` — `config.agentContext ?? loadAgentContext(...)`, so a
+run with no repo layer is byte-identical to the pre-#180 behaviour — and hands
+it to the agent turn as **text**, `RunAgentOpts.agentContext =
+{ path: sandbox.sandboxPathFor("AGENTS.md"), content }`. The same delivery on
+every backend:
 
-- **host-shared backends** (docker / gondolin / none / smol) — written to
-  `<hostWorkspaceDir>/AGENTS.md`. An empty context writes no file.
-- **kubernetes** — `hostWorkspaceDir` is an in-pod path, so the text goes to the
-  adapter through the `AgentContextSink` capability
-  (`provideAgentContext(sandbox, md)` → `KubernetesSandbox.setAgentContext`) and
-  is served over its own per-run init-fetch channel. See
-  [Sandbox](/spec/09-sandbox).
+- **in-process** (gondolin / none) — `run({ agentContext })`.
+- **container** (docker / smol / kubernetes) — the first line of the agent's
+  stdin, the frame agentic-pi reads with `--stdin-secrets`
+  (`{"env":{…},"agentContext":{"path":…,"content":…}}`, `env` only with a pi
+  config; `src/sandbox/stdin-secrets.ts`). On kubernetes that line leads the
+  prompt Secret's file.
 
-Best-effort on both paths: a failure degrades the agent's context, it never
-fails the phase. The value is used **verbatim** downstream — re-composing it
-anywhere else would drop the repo layer, or include it without the
-additive-only filter.
+Nothing is written into the workspace: its root is writable by the agent and
+reused across phases, and a host write there would follow a link left in its
+place. agentic-pi (`withAgentContext`, `packages/agentic-pi/src/agent-context.ts`)
+places the text in pi's context-file list exactly where the walk up from `cwd`
+would have found a file at `path` — after the agent dir's file and any ancestor
+above the workspace root, **before** the repo's own `AGENTS.md`/`CLAUDE.md` —
+and drops any file the walk found in that directory (a stale or planted
+`<workspace>/AGENTS.md`), as the old written file shadowed it. The system
+prompt is byte-identical to the old file delivery. An empty context is no
+context. The repo's own context files still load through pi's normal walk.
+
+Best-effort: a failure degrades the agent's context, it never fails the phase.
+The value is used **verbatim** downstream — re-composing it anywhere else would
+drop the repo layer, or include it without the additive-only filter.
 
 `loadAgentContext(_dir?)` (`src/engine/github/profiles.ts`) is the
 operator-only composition; its directory argument is accepted for call-site
@@ -452,10 +464,8 @@ The same helper, injected directly into the chat system prompt rather than
 dropped on disk, with the chat-specific suffix and the skill catalogue XML
 appended. Chat is not repo-scoped, so it carries **no** repo layer.
 
-The docker sandbox image's entrypoint still ships a
-`cat /app/agent-context/*.md` fallback, but it is guarded by
-`[ ! -f "$WORKSPACE/AGENTS.md" ]` and the orchestrator's write overwrites the
-same path — so it only ever applies when the composition was empty.
+The sandbox images carry no baked agent context and their entrypoint writes
+nothing for it.
 
 ## Skills vs prompts vs full workflows
 
@@ -475,9 +485,9 @@ state belongs in `workflows/prompts/`.
 
 ## Invariants
 
-- **One canonical `AGENTS.md`** is materialised per session. Mutating
-  it after startup will not propagate — pi-coding-agent reads it once
-  at session start.
+- **One agent context per turn**, handed over as text at session start
+  and never written into the workspace — pi-coding-agent reads its context
+  files once, at session construction.
 - **Skill names are flat and alphanumeric.** `[a-zA-Z0-9_-]+` only.
   No slashes, no nesting via the loader.
 - **Frontmatter is mandatory.** Skills without `name` + `description`
@@ -493,8 +503,8 @@ state belongs in `workflows/prompts/`.
   next to a SKILL.md are visible at
   `.lastlight-skills/<phase>/<name>/...` and runnable / readable by the
   agent's bash and read tools.
-- **Agent context is *append-only* per session.** The sandbox writes
-  `AGENTS.md` at startup and never modifies it. Chat injects it once
+- **Agent context is *append-only* per session.** A sandbox turn gets
+  it once, at session start. Chat injects it once
   into the system prompt. Drift between sessions only happens if
   `agent-context/*.md` itself changes on disk.
 
@@ -510,8 +520,8 @@ state belongs in `workflows/prompts/`.
 | Chat catalogue wiring | `src/server.ts` (ChatRunner boot) |
 | Skills | `skills/<name>/SKILL.md` |
 | Agent context layer | `agent-context/{rules,security,soul}.md` |
-| In-process `loadAgentContext()` / per-run `agentContextFor()` / `AgentContextSink` | `src/engine/github/profiles.ts` |
-| AGENTS.md delivery (workspace write vs k8s sink) | `src/engine/executors/orchestrator.ts` (`deliverAgentContext`) |
+| In-process `loadAgentContext()` / per-run `agentContextFor()` | `src/engine/github/profiles.ts` |
+| Agent context delivery (text, every backend) | `src/engine/executors/orchestrator.ts` (`agentContextOpt`), `src/sandbox/stdin-secrets.ts` (the frame), `packages/agentic-pi/src/agent-context.ts` (`withAgentContext`) |
 
 ## Rebuild notes
 

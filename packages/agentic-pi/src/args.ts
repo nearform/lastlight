@@ -6,6 +6,7 @@
  * shape — see the plan doc for why.
  */
 
+import type { AgentContext } from "./agent-context.js";
 import { COMMAND_POLICY_ENV, type CommandPolicy, parseCommandPolicy } from "./command-policy.js";
 import { resolve as resolvePath } from "node:path";
 import type { GitHubAuthEnv } from "./extensions/github/auth.js";
@@ -246,6 +247,13 @@ export interface RunConfig {
    * resolves from — no fallback to `process.env`. See `splitSecretsFrame`.
    */
   stdinSecrets?: boolean;
+  /**
+   * The host's agent context (persona + rules), placed in pi's context-file
+   * list as if it were a file at `path` (see `agent-context.ts`). The CLI takes
+   * it from the `--stdin-secrets` frame's `agentContext`; the library from
+   * `run({ agentContext })`. Unset or empty ⇒ nothing is injected.
+   */
+  agentContext?: AgentContext;
 }
 
 export function printHelp(): void {
@@ -362,11 +370,13 @@ Flags:
                               "headers":{"Authorization":"Bearer \${DOCS_TOKEN}"}}}}.
                               \${VAR} resolves from the environment; "!command"
                               values are refused. Env fallback: AGENTIC_PI_PI_CONFIG.
-  --stdin-secrets            The first stdin line is a secrets frame,
-                              {"env":{"NAME":"value",…}}, and the prompt is the
-                              rest. \${VAR} in MCP env/headers then resolves from
-                              that map ONLY (never the environment). A malformed
-                              frame is fatal.
+  --stdin-secrets            The first stdin line is a frame,
+                              {"env":{"NAME":"value",…},"agentContext":{"path":"…",
+                              "content":"…"}} (both keys optional), and the prompt
+                              is the rest. \${VAR} in MCP env/headers then resolves
+                              from env ONLY (never the environment) when it is
+                              given; agentContext joins the context files at path.
+                              A malformed frame is fatal.
   --extension <path>         Load a pi extension file or directory. Repeatable;
                               appended to the pi config's extensionPaths.
   --dangerously-skip-permissions   Accepted for compat; Pi has no permission prompts anyway

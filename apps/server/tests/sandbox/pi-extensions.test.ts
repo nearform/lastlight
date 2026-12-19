@@ -96,6 +96,16 @@ describe("in-process adapter — piConfig / piEnv reach agentic-pi's run()", () 
     expect(runCalls[0]).not.toHaveProperty("piEnv");
   });
 
+  it("passes the agent context as a run() option, and none when the turn has none", async () => {
+    const sandbox = sandboxFor("none", { taskId: "pi-task", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: tmp("ll-pi-state-") });
+    const prov = await sandbox.provision();
+    const agentContext = { path: join(prov.hostWorkspaceDir, "AGENTS.md"), content: "PERSONA" };
+    await sandbox.runAgent("pi-task", "go", { ...base, agentCwd: prov.agentCwd, agentContext }, () => {});
+    await sandbox.runAgent("pi-task", "go", { ...base, agentCwd: prov.agentCwd }, () => {});
+    expect(runCalls[0]!.agentContext).toEqual(agentContext);
+    expect(runCalls[1]).not.toHaveProperty("agentContext");
+  });
+
   // pi loads an extension in the HARNESS process on both in-process backends.
   // A copy in the checkout would resolve its bare imports from a node_modules
   // the PR can plant, and import siblings the agent can rewrite.
@@ -218,9 +228,11 @@ describe("container adapters hand the driver the pi secrets for the stdin frame"
       const runAgent = vi.fn(async () => {});
       if (backend === "docker") (sandbox as unknown as { sbx: unknown }).sbx = { sandbox: { runAgent }, workDir: "/w", cleanup: async () => {} };
       else (sandbox as unknown as { driver: unknown }).driver = { runAgent };
-      await sandbox.runAgent("t", "go", { ...base, piSecrets: secrets }, () => {});
+      const agentContext = { path: "/w/AGENTS.md", content: "PERSONA" };
+      await sandbox.runAgent("t", "go", { ...base, piSecrets: secrets, agentContext }, () => {});
       const driverOpts = (runAgent.mock.calls[0] as unknown as [string, string, Record<string, unknown>])[2];
       expect(driverOpts.stdinSecrets).toEqual(secrets);
+      expect(driverOpts.agentContext).toEqual(agentContext);
       expect(driverOpts.credentialEnv).toBeUndefined();
     });
   }

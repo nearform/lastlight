@@ -61,7 +61,7 @@ re-exported through `src/engine/github/profiles.ts`) carries:
 | `webSearch?` | Enable agentic-pi's web tools for this phase |
 | `webSearchProvider?` | Force a specific provider (Tavily / Brave / Exa) |
 | `agentContextDir?` | Legacy — a single `agent-context/` directory. Accepted for call-site compatibility and ignored by `loadAgentContext`, which resolves layer-wise |
-| `agentContext?` | **The run's already-composed `AGENTS.md` body.** Set by the runner when a repo layer applies; used verbatim by every delivery path (issue #180 — see "Agent context" below) |
+| `agentContext?` | **The run's already-composed agent context (persona + rules).** Set by the runner when a repo layer applies; used verbatim, handed to the agent as text on every backend (issue #180 — see "Agent context" below) |
 
 `ExecutionResult` (`profiles.ts`) returns `success`, `output`,
 `turns`, `error`, `durationMs`, `sessionId`, `costUsd`, token counts,
@@ -310,8 +310,8 @@ template string as `sh -c <cmd>`, and a script file's text as the `sh -c` body
 built-in workflow uses) is **rejected up front** on this backend (`runSandboxedCommand`, `engine/executors/orchestrator.ts`):
 the harness stages a script by writing its bytes into the run's host-shared
 workspace, which every other backend bind-mounts into the guest — k8s has no
-host-shared workspace (skills and `AGENTS.md` reach the pod over the HTTP
-init-fetch channels below), and no channel yet stages the script into the pod,
+host-shared workspace (skills reach the pod over the HTTP init-fetch channel
+below, the agent context in the prompt file's stdin frame), and no channel yet stages the script into the pod,
 so the step fails fast with an actionable error rather than letting the Pod hit
 `No such file or directory` at runtime. Delivering script bytes into the pod
 (mirroring the skill bundle) is a tracked follow-up.
@@ -501,7 +501,7 @@ workspace-specific cleanup path.
 
 #### Harness↔pod HTTP channels
 
-A sandbox Pod can't see the harness's filesystem, so three things ride the
+A sandbox Pod can't see the harness's filesystem, so two things ride the
 same pattern: a per-run bearer token minted by the harness, carried into the
 Pod's creds Secret, and redeemed against an `/internal/*` route on the
 harness's own Hono app.
@@ -509,7 +509,6 @@ harness's own Hono app.
 | Channel | Route | Direction | Token env var | In-pod consumer |
 |---|---|---|---|---|
 | Skill bundle | `GET /internal/skill-bundle` | harness → pod | `LASTLIGHT_SKILL_TOKEN` | `skills` initContainer (`init-skills.ts`) |
-| Agent context (`AGENTS.md`) | `GET /internal/agent-context` | harness → pod | `LASTLIGHT_AGENT_CONTEXT_TOKEN` | `agent-context` initContainer (`init-agent-context.ts`) |
 | Build artifacts | `POST /internal/sandbox-artifacts` | pod → harness | `LASTLIGHT_ARTIFACT_TOKEN` | tail of the generated run script (`run-agent-script.ts`) |
 
 - **Skill bundle.** `stageSkills()` tars the phase's resolved skill dirs (core
@@ -518,41 +517,10 @@ harness's own Hono app.
   TTL-backstopped) `skillBundleRegistry` (`skill-bundle.ts`). The `skills`
   initContainer `curl`s the route with the token and unpacks into a shared
   `skills` emptyDir (`/lastlight-skills`) the agent reads via `--skill <dir>`.
-- **Agent context.** This is the Task 14b addition (nearform#240) that
-  replaced an earlier prompt-Secret ride-along: k8s has no host-shared
-  workspace to write `AGENTS.md` into directly the way docker's entrypoint
-  does (`cat /app/agent-context/*.md > $WORKSPACE/AGENTS.md`). The text is
-  **not** re-composed here — it is handed to the adapter by the orchestrator
-  through the `AgentContextSink` capability (`setAgentContext(text)`, declared in
-  `src/engine/github/profiles.ts` beside the loader rather than on the `Sandbox`
-  port, because exactly one backend needs it). `runAgent` registers whatever was
-  handed over with `agentContextRegistry` (`agent-context-registry.ts`) — a
-  dedicated registry, not a reuse of the skills one, because agent-context is
-  **per-run-constant and must reach a no-skills phase too** — and the
-  `agent-context` initContainer fetches it and writes it to
-  `<WORKSPACE_DIR>/AGENTS.md` (the workspace root, never a cwd-relative path,
-  so a repo-write phase's `git add -A` can't accidentally commit the bot's own
-  persona file). Only when no caller offered a value does it fall back to the
-  module-level `loadAgentContext()` — the pre-issue-#180 behaviour. An empty
-  context registers no token and adds no initContainer.
-
-  **Why the sink exists.** Agent context is resolved *layer-wise*, and a run may
-  carry a layer the module-level loader has never heard of: the target repo's
-  own `.lastlight/agent-context/*.md` (issue #180, see
-  [Configuration](/spec/02-configuration)). The runner composes the text **once**,
-  off that run's `AssetResolver` — built with `agentContextAdditiveOnly: true`,
-  which is what drops a repo file whose basename an operator-owned layer already
-  provides — and threads it as `ExecutorConfig.agentContext`. The orchestrator's
-  `deliverAgentContext` then picks the delivery for the backend:
-  `provideAgentContext(sandbox, text)` for kubernetes, a plain
-  `writeFileSync(<hostWorkspaceDir>/AGENTS.md)` for every host-shared backend
-  (docker / gondolin / none / smol), whose `hostWorkspaceDir` is a real host path.
-  **Security-relevant:** the value is used verbatim on both paths. Re-composing
-  it in an adapter would either drop the repo layer or — worse — include it
-  without the additive-only filter, letting a managed repo neuter the operator's
-  `security.md` / `rules.md` by committing a file of the same name. The
-  per-instance field is per-run state (the orchestrator constructs one adapter
-  per run), so it cannot leak between concurrent runs.
+- **Agent context** does not use a channel of its own (an
+  `/internal/agent-context` route and init container did, until the delivery
+  moved to text): it is the first line of the prompt Secret's file, the same
+  stdin frame every container backend uses — see "Agent context" below.
 - **Build artifacts.** `runAgent` also mints an artifact-upload token from the
   (injectable) `artifactStore` up front; the generated run script's tail
   (present only when the run has a token) best-effort tars `.lastlight/` and
@@ -701,8 +669,9 @@ on gondolin/none it is the harness host's own, shared by every run. Model auth
 is unaffected (the container backends use env credentials, the in-process ones
 `authFile`). Context files are a different mechanism and still load:
 `AGENTS.md` / `CLAUDE.md` are found by walking up from the cwd whatever the
-trust setting — which is how the harness's own `AGENTS.md` at the workspace
-root reaches the agent, and why a repo's own `AGENTS.md` is read too.
+trust setting — which is why a repo's own `AGENTS.md` is read, and where
+agentic-pi slots the harness's agent context (handed over as text, at the
+workspace root's position; see "Agent context").
 Pinned by agentic-pi's `test/project-trust.test.ts` (each case with a positive
 control) and core's `tests/sandbox/fresh-agent-dir.test.ts`,
 `tests/config/pi-trust-project.test.ts` and
@@ -793,6 +762,38 @@ Pinned by `tests/config/pi-config.test.ts`,
 `tests/engine/orchestrator-pi-config.test.ts`,
 `tests/sandbox/pi-extensions.test.ts`, `tests/sandbox/docker.test.ts` and
 `tests/e2e/pi-config.e2e.test.ts`; the OAuth half by `tests/engine/mcp-oauth.test.ts`, `tests/admin/mcp-routes.test.ts` and `tests/e2e/mcp-oauth.e2e.test.ts` (sign-in through the public callback, a turn reaching a fake OAuth MCP server with the bearer token, refresh before the next turn, per-workflow scoping).
+
+### Agent context
+
+The bot's persona + hard rules reach the agent as **text**, never as a file the
+harness writes into the workspace. The runner composes them once per run, off
+that run's `AssetResolver` — built with `agentContextAdditiveOnly: true`, which
+drops a repo `.lastlight/agent-context/*.md` whose basename an operator-owned
+layer already provides — and threads the result as `ExecutorConfig.agentContext`
+(issue #180). The orchestrator (`agentContextOpt`) reads it through
+`agentContextFor` (the module-level `loadAgentContext()` when no repo layer
+applied) and sets `RunAgentOpts.agentContext = { path, content }`, `path` being
+`sandboxPathFor("AGENTS.md")` — the workspace root as the agent sees it.
+
+| Backend | How it travels |
+|---|---|
+| `gondolin` / `none` | `run({ agentContext })` |
+| `docker` / `smol` | the stdin frame: `--stdin-secrets` and `{"agentContext":{"path":…,"content":…}}` as the first line (beside `env` when the turn has a pi config) |
+| `kubernetes` | the same frame, as the first line of the prompt Secret's file |
+
+agentic-pi places the text in pi's context-file list where the walk up from
+`cwd` would have found a file at `path` — before the checkout's own
+`AGENTS.md`/`CLAUDE.md`, which still load — and drops anything the walk found
+in that directory, so a stale or planted `<workspace>/AGENTS.md` neither
+duplicates nor overrides it. The system prompt is byte-identical to the old
+written file. **Security-relevant:** the value is used verbatim on every path;
+re-composing it in an adapter would drop the repo layer or include it without
+the additive-only filter. And the workspace root is agent-writable and reused
+across phases, so a host write there would follow whatever link an earlier
+phase left in its place — which is why there is none. An empty context sends
+nothing. Pinned by `tests/engine/agent-context-delivery.test.ts`,
+`tests/sandbox/agent-context-visibility.test.ts` and agentic-pi's
+`test/context-file-walk.test.ts`.
 
 **Gate timeout.** Core always passes the run's resolved `gate.timeoutSeconds`
 to agentic-pi (`agentic-pi run --gate-timeout <seconds>` on the container
@@ -1597,18 +1598,17 @@ so a missing login is warned about rather than silently degrading.
 
 `deploy/sandbox-entrypoint.sh`, executed as root before privilege drop:
 
-1. **Fix workspace ownership** — `chown -R agent:agent "$WORKSPACE"`.
-2. **Write AGENTS.md, if absent** — `cat /app/agent-context/*.md >
-   "$WORKSPACE/AGENTS.md"`, guarded by `[ ! -f "$WORKSPACE/AGENTS.md" ]`. This is
-   the **image-baked fallback**, not the normal path. The orchestrator writes the
-   run's own composed context into the same host-shared path
-   (`deliverAgentContext`, unconditionally overwriting) — and that is the only
-   version that can include the target repo's additive `agent-context/*.md`, see
-   "Agent context" above. An empty composition writes no file, which is exactly
-   when this fallback matters.
-3. **Signal readiness** — `touch "$WORKSPACE/.ready"`. The harness
-   waits up to 15 s for this file before sending the first command.
-4. **Drop privileges** — `exec gosu agent "$@"`.
+1. **Fix workspace ownership** — `chown -R agent:agent "$WORKSPACE"` (which
+   changes links themselves, never their targets).
+2. **Signal readiness** — `rm -rf -- "$WORKSPACE/.ready"`, then the `agent`
+   user creates it with noclobber (`gosu agent sh -c 'set -C; : > "$1"'`). The
+   workspace is agent-writable and reused, so whatever an earlier phase left at
+   `.ready` is removed unfollowed and root never opens a path inside it. The
+   harness waits up to 15 s for this file before sending the first command.
+3. **Drop privileges** — `exec gosu agent "$@"`.
+
+The entrypoint writes no `AGENTS.md` and the image bakes no agent context: the
+harness hands it to agentic-pi on stdin (see "Agent context").
 
 The entrypoint no longer configures git identity or credentials: the bot
 identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
@@ -1831,6 +1831,8 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
   dashboard, not the proxy-egress network directly.
 - **Allowlist is a single source of truth.** Both backends read the
   same constant. A change to allowed hosts is one file edit.
+- **The harness writes no agent context into the workspace.** It travels
+  as text (`run()` option or the stdin frame) on every backend.
 - **No secret reaches the sandbox by file.** It mounts its own workspace
   and the package cache, never the rest of the data volume; the App PEM is
   never forwarded at all.
