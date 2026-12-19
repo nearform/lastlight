@@ -13,6 +13,7 @@ import {
   owRetryPolicy,
 } from "#src/workflows/durable/engine/index.js";
 import { LEGS } from "./support/legs.js";
+import { REDACTED, registerSecret } from "#src/security/secret-redaction.js";
 
 const DB_CASE_TIMEOUT_MS = 30_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -359,6 +360,54 @@ for (const leg of LEGS) {
         } finally {
           await a.stop();
           await b.stop();
+        }
+      },
+      DB_CASE_TIMEOUT_MS,
+    );
+  });
+}
+
+for (const leg of LEGS) {
+  describe(`persisted errors on ${leg.name}`, () => {
+    it(
+      "masks a registered secret in a failed step's error and the run's error",
+      async () => {
+        const secret = "ghs_persistedErrorSecretValue123";
+        registerSecret(secret);
+        const db = await leg.open();
+        const engine = new OpenWorkflowEngine(db, { leaseDurationMs: 2_000, cancelPollMs: 50 });
+        engine.register("leaky", "1", async (step) =>
+          step.run(
+            "bash-phase",
+            async () => {
+              // The shape of a command failure carrying its stderr tail.
+              throw new Error(`command failed (exit 1): fatal: could not read from https://x-access-token:${secret}@github.com/o/r`);
+            },
+            { kind: "step" },
+          ),
+        );
+        engine.register("leaky-string", "1", async () => {
+          throw `stderr: ${secret}`;
+        });
+        try {
+          const stepRun = await engine.start("leaky", null);
+          const stepSnap = await settle(engine, stepRun);
+          const thrownRun = await engine.start("leaky-string", null);
+          const thrownSnap = await settle(engine, thrownRun);
+          const persisted = JSON.stringify([
+            stepSnap,
+            thrownSnap,
+            await engine.listSteps(stepRun),
+          ]);
+          expect(stepSnap.status).toBe("failed");
+          expect(thrownSnap.status).toBe("failed");
+          expect(persisted).not.toContain(secret);
+          expect(stepSnap.error).toContain(REDACTED);
+          expect(thrownSnap.error).toContain(REDACTED);
+          const attempts = await engine.listSteps(stepRun);
+          expect(JSON.stringify(attempts.map((a) => a.error))).toContain(REDACTED);
+        } finally {
+          await engine.stop();
         }
       },
       DB_CASE_TIMEOUT_MS,
