@@ -8,6 +8,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const calls: { method: string; args: Record<string, unknown> }[] = [];
+/** What the fake search endpoints answer with (reset before each test). */
+const searchData: { issues: unknown[]; code: unknown[] } = { issues: [], code: [] };
 
 /** A stand-in Octokit: records each REST call and answers with a minimal shape. */
 function fakeOctokit() {
@@ -32,8 +34,14 @@ function fakeOctokit() {
         list: rec("pulls.list", []),
       },
       search: {
-        issuesAndPullRequests: rec("search.issues", { total_count: 0, items: [] }),
-        code: rec("search.code", { total_count: 0, items: [] }),
+        issuesAndPullRequests: async (args: Record<string, unknown>) => {
+          calls.push({ method: "search.issues", args });
+          return { data: { total_count: searchData.issues.length, items: searchData.issues } };
+        },
+        code: async (args: Record<string, unknown>) => {
+          calls.push({ method: "search.code", args });
+          return { data: { total_count: searchData.code.length, items: searchData.code } };
+        },
       },
     },
   };
@@ -71,6 +79,8 @@ async function run(name: string, args: Record<string, string | number>) {
 
 beforeEach(() => {
   calls.length = 0;
+  searchData.issues = [];
+  searchData.code = [];
   installationGrant();
 });
 
@@ -149,6 +159,12 @@ describe("chat GitHub tools: search scope", () => {
     { name: "an upper-case key beside a managed repo:", list: "explicit", q: "repo:acme/widgets Repo:acme/secret", ok: false },
     { name: "a parenthesised repo:", list: "explicit", q: "(repo:acme/widgets OR repo:acme/secret)", ok: false },
     { name: "a malformed repo: value", list: "explicit", q: "repo:acme", ok: false },
+    { name: "OR beside a managed repo:", list: "explicit", q: "repo:acme/widgets OR is:issue", ok: false },
+    { name: "AND beside a managed repo:", list: "explicit", q: "repo:acme/widgets AND author:x", ok: false },
+    { name: "two managed repo: qualifiers", list: "explicit", q: "repo:acme/widgets repo:acme/widgets", ok: false },
+    { name: "a repo: and an org: under installation scope", list: "installation", q: "repo:acme/widgets org:acme", ok: false },
+    { name: "a parenthesis glued to a term", list: "explicit", q: "repo:acme/widgets (crash", ok: false },
+    { name: "OR inside a quoted phrase is text", list: "explicit", q: 'repo:acme/widgets "this OR that"', ok: true },
   ];
 
   for (const tool of ["github_search_issues", "github_search_code"]) {
@@ -159,6 +175,35 @@ describe("chat GitHub tools: search scope", () => {
       expect(calls).toHaveLength(ok ? 1 : 0);
     });
   }
+
+  it("drops every result outside the managed list, whatever the query let through", async () => {
+    explicitList(["acme/widgets"]);
+    searchData.issues = [
+      { number: 1, title: "ours", state: "open", html_url: "h1", repository_url: "https://api.github.com/repos/acme/widgets" },
+      { number: 2, title: "theirs", state: "open", html_url: "h2", repository_url: "https://api.github.com/repos/acme/secret" },
+      { number: 3, title: "no repo", state: "open", html_url: "h3" },
+    ];
+    searchData.code = [
+      { path: "a.ts", repository: { full_name: "ACME/Widgets" }, html_url: "c1" },
+      { path: "b.ts", repository: { full_name: "other/repo" }, html_url: "c2" },
+    ];
+    const issues = await run("github_search_issues", { q: "repo:acme/widgets crash" });
+    expect(issues.body).toEqual({
+      items: [{ number: 1, title: "ours", state: "open", html_url: "h1", repository_url: "https://api.github.com/repos/acme/widgets" }],
+      dropped_outside_allowlist: 2,
+    });
+    const code = await run("github_search_code", { q: "repo:acme/widgets crash" });
+    expect(code.body).toEqual({ items: [{ path: "a.ts", repository: "ACME/Widgets", html_url: "c1" }], dropped_outside_allowlist: 1 });
+  });
+
+  it("keeps GitHub's total when every result is managed", async () => {
+    explicitList(["acme/widgets"]);
+    searchData.code = [{ path: "a.ts", repository: { full_name: "acme/widgets" }, html_url: "c1" }];
+    expect((await run("github_search_code", { q: "repo:acme/widgets x" })).body).toEqual({
+      total_count: 1,
+      items: [{ path: "a.ts", repository: "acme/widgets", html_url: "c1" }],
+    });
+  });
 
   it("refuses org: once requireRepoApproval is on, even with nothing approved", async () => {
     managed.setStoredRepoApproval({ requireApproval: true, approved: [] });
@@ -171,8 +216,10 @@ describe("parseSearchScope", () => {
     expect(parseSearchScope('repo:a/b -repo:c/d NOT org:x "user:y" org:"z" is:open')).toEqual({
       repos: ["a/b"],
       accounts: ["z"],
-      problems: [],
+      // Two positive scoping qualifiers: GitHub would search both.
+      problems: ["name exactly one `repo:` (or `org:`/`user:`/`owner:`) qualifier"],
     });
+    expect(parseSearchScope('repo:a/b -repo:c/d NOT org:x "user:y" is:open').problems).toEqual([]);
   });
 });
 

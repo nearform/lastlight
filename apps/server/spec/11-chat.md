@@ -185,7 +185,13 @@ every repository.
   owns at least one managed repo (`isManagedAccount`). A query with no scoping
   qualifier is refused, as is a qualifier key not written in lowercase or a
   malformed value. Negated qualifiers (`-repo:x`, `NOT repo:x`) exclude results
-  and scope nothing.
+  and scope nothing. A query must name exactly one positive scoping qualifier
+  (GitHub reads two as an OR), and a query with an unquoted `OR` / `AND` or a
+  parenthesis is refused.
+- Every search result is checked as well: an item whose repository
+  (`repository_url` for issues, `repository.full_name` for code) is not managed
+  is dropped, and the answer then carries `dropped_outside_allowlist` instead
+  of GitHub's `total_count`.
 
 ### Skills (`read_skill`)
 
