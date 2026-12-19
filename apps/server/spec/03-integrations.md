@@ -75,13 +75,15 @@ in the App's webhook settings.
 
 The route reads the body under a byte cap (`WEBHOOK_MAX_BODY_BYTES`, default
 GitHub's 25 MB payload limit) and answers `413` past it, before the body is
-buffered whole or hashed. After the signature check, an `X-GitHub-Delivery` id
-handled in the last 24 hours is acknowledged with `200` (`duplicate: true`) and
-dropped, logged at info. The ids are kept in memory (at most 10,000, oldest
-evicted first), so a restart clears them. A delivery the route did not handle (a
-non-2xx answer or a thrown error) is forgotten again, so redelivering it from
-GitHub still works. The id is a header, not part of the signed body: this stops
-a plain resend of a captured delivery, not one sent under a new id.
+buffered whole or hashed. After the signature check, a delivery handled in the
+last 24 hours is acknowledged with `200` (`duplicate: true`) and dropped, logged
+at info. "Handled" is keyed two ways: by its `X-GitHub-Delivery` id and by the
+sha256 of its raw body. The id is a header outside the signature, so the body
+hash is what catches a captured delivery re-sent under a new id; GitHub's own
+"Redeliver" re-sends the same id and body and is dropped too. The keys are kept
+in memory (at most 20,000, oldest evicted first), so a restart clears them. A
+delivery the route did not handle (a non-2xx answer or a thrown error) is
+forgotten under both keys, so redelivering it from GitHub still works.
 
 The dependency discriminator on `pr.checks_failed` / `pr.checks_passed` (head
 commit author name or head branch prefix) is a **routing hint** only — it picks

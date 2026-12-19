@@ -54,10 +54,18 @@ export class ReplayCache {
 
   /** Record `key`; true when it was already recorded and hasn't expired. */
   checkAndMark(key: string): boolean {
+    return this.checkAndMarkAny([key]);
+  }
+
+  /**
+   * True when ANY of `keys` was recorded and hasn't expired (nothing is
+   * recorded then); otherwise records every one of them and returns false.
+   */
+  checkAndMarkAny(keys: readonly string[]): boolean {
     const t = this.now();
     this.expire(t);
-    if (this.seen.has(key)) return true;
-    this.seen.set(key, t);
+    if (keys.some((key) => this.seen.has(key))) return true;
+    for (const key of keys) this.seen.set(key, t);
     while (this.seen.size > this.maxEntries) {
       const oldest = this.seen.keys().next().value as string;
       this.seen.delete(oldest);

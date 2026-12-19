@@ -1,6 +1,6 @@
 import { EventEmitter } from "events";
 import { Hono, type Context } from "hono";
-import { createHmac, timingSafeEqual } from "crypto";
+import { createHash, createHmac, timingSafeEqual } from "crypto";
 import type { Connector, EventEnvelope, EventType } from "./types.js";
 import {
   isManagedRepo,
@@ -20,9 +20,12 @@ import {
 
 const log = logger("github");
 
-/** How long a delivery id is remembered, and how many are kept at most. */
+/**
+ * How long a delivery is remembered, and how many keys are kept at most (each
+ * delivery records two: its id and the hash of its body).
+ */
 const DELIVERY_TTL_MS = 24 * 60 * 60 * 1000;
-const DELIVERY_CACHE_MAX = 10_000;
+const DELIVERY_CACHE_MAX = 20_000;
 
 export interface GitHubWebhookConfig {
   /**
@@ -203,7 +206,10 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
   readonly name = "github";
   private app: Hono;
   private config: GitHubWebhookConfig;
-  /** `X-GitHub-Delivery` ids handled in the last 24 h (in memory; a restart clears it). */
+  /**
+   * Deliveries handled in the last 24 h, keyed by `X-GitHub-Delivery` id AND by
+   * the sha256 of the signed body (in memory; a restart clears it).
+   */
   private deliveries: ReplayCache;
 
   constructor(config: GitHubWebhookConfig) {
@@ -240,20 +246,28 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       const headerDeliveryId = c.req.header("x-github-delivery");
       const deliveryId = headerDeliveryId || crypto.randomUUID();
 
-      // A delivery id handled in the last 24 h is a replay or a redelivery of
-      // work already done: acknowledge it and do nothing. A delivery that
-      // wasn't handled (a non-2xx answer, or a throw) is forgotten again, so
-      // redelivering it from GitHub still works.
-      if (headerDeliveryId && this.deliveries.checkAndMark(headerDeliveryId)) {
+      // A delivery handled in the last 24 h is a replay or a redelivery of
+      // work already done: acknowledge it and do nothing. Two keys: the
+      // delivery id, and the hash of the body — the id is not covered by the
+      // signature, so a copy of the signed bytes under a fresh id is the same
+      // delivery. A delivery that wasn't handled (a non-2xx answer, or a
+      // throw) is forgotten under both keys, so redelivering it from GitHub
+      // still works.
+      const replayKeys = [`body:${createHash("sha256").update(body).digest("hex")}`];
+      if (headerDeliveryId) replayKeys.push(`id:${headerDeliveryId}`);
+      if (this.deliveries.checkAndMarkAny(replayKeys)) {
         log.info("Dropped a repeated GitHub delivery", { deliveryId, eventType });
         return c.json({ duplicate: true, id: deliveryId }, 200);
       }
+      const forget = () => {
+        for (const key of replayKeys) this.deliveries.forget(key);
+      };
       try {
         const res = await this.handleVerifiedDelivery(c, body, eventType, deliveryId);
-        if (headerDeliveryId && res.status >= 300) this.deliveries.forget(headerDeliveryId);
+        if (res.status >= 300) forget();
         return res;
       } catch (err) {
-        if (headerDeliveryId) this.deliveries.forget(headerDeliveryId);
+        forget();
         throw err;
       }
     });

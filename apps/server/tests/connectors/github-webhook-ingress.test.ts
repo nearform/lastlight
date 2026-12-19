@@ -109,6 +109,42 @@ describe("GitHub webhook ingress — repeated delivery ids", () => {
     expect((await s.post(prBody, "bad")).status).toBe(202);
   });
 
+  it("drops a repeat of a handled body under a fresh delivery id", async () => {
+    const s = setup();
+    expect((await s.post(prBody, "first")).status).toBe(202);
+    const again = await s.post(prBody, "fresh-id");
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ duplicate: true });
+    // And with no delivery id at all.
+    expect((await s.post(prBody)).status).toBe(200);
+    await s.flush();
+    expect(s.emitted).toHaveLength(1);
+  });
+
+  it("handles a different body under a fresh id", async () => {
+    const s = setup();
+    expect((await s.post(prBody, "one")).status).toBe(202);
+    const other = prBody.replace('"number":7', '"number":8');
+    expect((await s.post(other, "two")).status).toBe(202);
+    await s.flush();
+    expect(s.emitted).toHaveLength(2);
+  });
+
+  it("handles the body again once 24 hours have passed", async () => {
+    const s = setup();
+    await s.post(prBody, "one");
+    s.advance(24 * 60 * 60 * 1000);
+    expect((await s.post(prBody, "two")).status).toBe(202);
+  });
+
+  it("forgets both the id and the body of a delivery it didn't handle", async () => {
+    const s = setup();
+    // An event whose normalisation answers 4xx is not handled: neither key is kept.
+    expect((await s.post("not json", "bad")).status).toBe(400);
+    expect((await s.post("not json", "bad-2")).status).toBe(400);
+    expect((await s.post("not json", "bad")).status).toBe(400);
+  });
+
   it("never records the id of a delivery whose signature fails", async () => {
     const s = setup();
     // A forged copy carrying an id must not burn that id for the real delivery.
