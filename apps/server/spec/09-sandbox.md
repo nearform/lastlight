@@ -1508,7 +1508,15 @@ second line, the run records the bot's reviews when it starts
 (`review-guard:baseline`) and, before `post-review` plans or after a failed
 review phase, `post-review:guard` dismisses any bot review submitted since
 (`handlers/review-guard.ts`), logs it as an error and fails the run without
-posting.
+posting. A review another run posted is left alone: every review the harness
+posts is recorded in the state DB (`handlers/review-record.ts`, `activity_log`
+rows `review.intent` before the POST and `review.post` with the review id
+after), and the guard dismisses only reviews in neither. It lists the reviews
+before it reads the record, so a review another run has posted but not yet
+recorded is always covered by that run's open intent (same PR and head SHA, a
+run still in flight); the guard then throws `ReviewGuardPendingError` and its
+step retry reads again, rather than accepting it unrecorded. More unrecorded
+reviews on a commit than open intents there, and none on it is accepted.
 
 **Which profile a workflow gets is the workflow's own metadata** — its
 definition's `policy.gitAccess`, read through the catalog by

@@ -49,6 +49,7 @@ import {
 } from "../../engine/review-ledger.js";
 import { resolveHostRepoDir } from "./host-repo-dir.js";
 import { hostGit, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
+import type { ReviewRecorder } from "./review-record.js";
 
 const log = logger("post-review");
 
@@ -597,14 +598,14 @@ export type ReviewPublishResult =
  * ours. Null = post (no head to key on, or nothing new there); a failed
  * read is null too — the same fail-open direction the plan's own check takes.
  */
-async function alreadyPosted(plan: ReviewPostPlan, github: GitHubClient): Promise<string | null> {
+async function alreadyPosted(plan: ReviewPostPlan, github: GitHubClient): Promise<{ reason: string; id: number | null } | null> {
   if (!plan.headSha) return null;
   const atHead = await github
     .getBotReviewHistory(plan.owner, plan.repo, plan.prNumber, plan.headSha, getRuntimeConfig()?.botLogin)
     .then((h) => h.atHead)
     .catch(() => null);
   const post = resolveReviewPost({ atHead, atDispatch: plan.atDispatch, explicitRequest: plan.explicitRequest });
-  return post.decision === "skip" ? post.reason : null;
+  return post.decision === "skip" ? { reason: post.reason, id: typeof atHead?.id === "number" ? atHead.id : null } : null;
 }
 
 /**
@@ -620,16 +621,32 @@ async function alreadyPosted(plan: ReviewPostPlan, github: GitHubClient): Promis
  * Otherwise the inline review, then on a rejection the body-only fallback;
  * both rejected fails the phase.
  */
-export async function publishReviewPost(plan: ReviewPostPlan, github: GitHubClient): Promise<ReviewPublishResult> {
+export async function publishReviewPost(
+  plan: ReviewPostPlan,
+  github: GitHubClient,
+  record?: ReviewRecorder,
+): Promise<ReviewPublishResult> {
   const { owner, repo, prNumber } = plan;
   const commitId = plan.headSha ?? undefined;
+  // Every review the harness posts is recorded (`review-record.ts`), so the
+  // review guard of another run on this PR leaves it alone. A failed write
+  // throws before or after the POST and the step retries; the retry finds the
+  // review already on the head and records its id there.
+  const recordPosted = async (id: number | null | undefined): Promise<void> => {
+    if (!record) return;
+    if (typeof id === "number") await record.posted(id, plan.headSha);
+    else log.warn("GitHub returned no id for the posted review; it is not recorded", { repo: `${owner}/${repo}`, prNumber });
+  };
   const landed = await alreadyPosted(plan, github);
   if (landed) {
-    log.info("Not posting a review — this run's review is already on the head", { repo: `${owner}/${repo}`, prNumber, reason: landed });
-    return { success: true, summary: `${landed} — ${plan.headSha!.slice(0, 7)}`, posted: "already" };
+    log.info("Not posting a review — this run's review is already on the head", { repo: `${owner}/${repo}`, prNumber, reason: landed.reason });
+    await recordPosted(landed.id);
+    return { success: true, summary: `${landed.reason} — ${plan.headSha!.slice(0, 7)}`, posted: "already" };
   }
+  await record?.intent(plan.headSha);
   try {
-    await github.createPullRequestReview(owner, repo, prNumber, { ...plan.review, commitId });
+    const posted = await github.createPullRequestReview(owner, repo, prNumber, { ...plan.review, commitId });
+    await recordPosted(posted?.id);
     return { success: true, summary: plan.summary, posted: "inline" };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -637,17 +654,21 @@ export async function publishReviewPost(plan: ReviewPostPlan, github: GitHubClie
     // the review): ask before posting a second copy.
     const after = await alreadyPosted(plan, github);
     if (after) {
-      log.warn("Inline review POST errored but the review landed; not posting the body-only copy", { err, reason: after });
+      log.warn("Inline review POST errored but the review landed; not posting the body-only copy", { err, reason: after.reason });
+      await recordPosted(after.id);
       return { success: true, summary: plan.summary, posted: "inline" };
     }
     log.warn("Inline review POST failed; retrying body-only", { err });
+    let posted: { id: number | null } | undefined;
     try {
-      await github.createPullRequestReview(owner, repo, prNumber, { ...plan.bodyOnly, commitId });
-      return { success: true, summary: plan.bodyOnlySummary, posted: "body-only" };
+      posted = await github.createPullRequestReview(owner, repo, prNumber, { ...plan.bodyOnly, commitId });
     } catch (err2) {
       const msg2 = err2 instanceof Error ? err2.message : String(err2);
+      await record?.failed(plan.headSha);
       return { success: false, error: `post-review: GitHub rejected the review (inline: ${msg}; body-only: ${msg2})` };
     }
+    await recordPosted(posted?.id);
+    return { success: true, summary: plan.bodyOnlySummary, posted: "body-only" };
   }
 }
 
@@ -1692,13 +1713,13 @@ export class GitHubPostReviewHandler {
  */
 export function reviewPoster(run: PostReviewRunScope): {
   plan(): Promise<ReviewPlan>;
-  publish(plan: ReviewPostPlan): Promise<ReviewPublishResult>;
+  publish(plan: ReviewPostPlan, record?: ReviewRecorder): Promise<ReviewPublishResult>;
   ledger(ledger: ReviewLedger | null, hostRepoDir: string | undefined): Promise<void>;
 } {
   const handler = new GitHubPostReviewHandler(run);
   return {
     plan: () => handler.plan(),
-    publish: (plan) => publishReviewPost(plan, resolveReviewGitHubClient(run.config)),
+    publish: (plan, record) => publishReviewPost(plan, resolveReviewGitHubClient(run.config), record),
     ledger: (ledger, hostRepoDir) => recordReviewLedger(run, ledger, hostRepoDir),
   };
 }

@@ -127,6 +127,18 @@ export const ACTIVITY_ACTIONS = [
    * `lastlight auth revoke-all`): the session epoch was replaced.
    */
   "auth.revoke-all",
+  /**
+   * The harness's record of the formal pull-request reviews it posts
+   * (`workflows/handlers/review-record.ts`), written by the publish step with
+   * `actorType: "system"`, `targetType: "pr"`, `targetId: owner/repo#N`.
+   * `review.intent` is written BEFORE the POST (`detail.runId`,
+   * `detail.headSha`); `review.post` after it — `outcome: "ok"` with
+   * `detail.reviewId`, or `"error"` when GitHub rejected it. The review guard
+   * of every run reads them to tell a review the harness posted, or is
+   * posting, from one it did not.
+   */
+  "review.intent",
+  "review.post",
 ] as const;
 
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];

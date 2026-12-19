@@ -47,6 +47,8 @@ import { harvestFixMarkers } from "../../engine/fix-harvest.js";
 import { PR_HARVEST_HOOK } from "./lib/fix-loop.js";
 import { resolveReviewGitHubClient, reviewPoster, type PostReviewRunScope, type ReviewPostPlan } from "../handlers/post-review.js";
 import { dismissUnpostedReviews, reviewGuardBaseline, type ReviewGuardTarget } from "../handlers/review-guard.js";
+import { readReviewRecord, reviewRecorder, type ReviewRecordStore } from "../handlers/review-record.js";
+import type { StateDb } from "../../state/db.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import {
   REVIEW_FANOUT_PLAN_EFFECT,
@@ -142,8 +144,10 @@ export interface WorkflowServicesDeps {
   /**
    * The state store: the `executions` projection (one row per turn or command
    * a step ran, `projection.ts`) and a session's usage row. Absent ⇒ neither.
+   * With `activity`, the record of the reviews the harness posts
+   * (`handlers/review-record.ts`) that the review guard reads.
    */
-  store?: ProjectionStore;
+  store?: ProjectionStore & Partial<Pick<StateDb, "activity">>;
   /** Test seam: replaces the executor (both agent turns and commands). */
   agent?: AgentPort;
   /** Test seam: a FakeSandbox factory for the executor and the sessions. */
@@ -200,7 +204,7 @@ export function observedPort<P extends Pick<AgentPort, "runAgent" | "runCommand"
 export function reviewEffects(
   deps: {
     config: ExecutorConfig;
-    store?: ProjectionStore;
+    store?: ProjectionStore & Partial<Pick<StateDb, "activity">>;
     def?: Pick<WorkflowDefinition, "name" | "assets">;
     assets?: AssetLoader;
     prompts?: PromptSnapshots;
@@ -227,6 +231,10 @@ export function reviewEffects(
       botLogin: getRuntimeConfig()?.botLogin ?? "last-light[bot]",
     };
   };
+  // The state DB's record of the reviews the harness posts, shared by every
+  // run (`handlers/review-record.ts`). Absent without a store.
+  const recordStore: ReviewRecordStore | undefined =
+    deps.store?.activity ? { activity: deps.store.activity, runs: deps.store.runs } : undefined;
   return {
     // The review guard (`handlers/review-guard.ts`): only post-review posts.
     [REVIEW_GUARD_BASELINE_EFFECT]: async () => {
@@ -238,12 +246,18 @@ export function reviewEffects(
       const target = guardTarget();
       if (!target) return { rogue: [], dismissed: [] } as unknown as Json;
       const a = args as unknown as ReviewGuardArgs;
-      return (await dismissUnpostedReviews(resolveReviewGitHubClient(deps.config), target, a.baseline, a.after)) as unknown as Json;
+      const readRecord = recordStore ? () => readReviewRecord(recordStore, target, run.runId) : undefined;
+      return (await dismissUnpostedReviews(resolveReviewGitHubClient(deps.config), target, a.baseline, a.after, readRecord)) as unknown as Json;
     },
     [REVIEW_PLAN_EFFECT]: async ({ args }) =>
       (await reviewPoster(scope(args as unknown as ReviewPlanArgs)).plan()) as unknown as Json,
-    [REVIEW_PUBLISH_EFFECT]: async ({ args }) =>
-      (await reviewPoster(scope()).publish(args as unknown as ReviewPostPlan)) as unknown as Json,
+    [REVIEW_PUBLISH_EFFECT]: async ({ args }) => {
+      const plan = args as unknown as ReviewPostPlan;
+      const record = recordStore
+        ? reviewRecorder(recordStore, { owner: plan.owner, repo: plan.repo, prNumber: plan.prNumber }, run.runId)
+        : undefined;
+      return (await reviewPoster(scope()).publish(plan, record)) as unknown as Json;
+    },
     [REVIEW_LEDGER_EFFECT]: async ({ args }) => {
       const { ledger, hostRepoDir } = args as unknown as ReviewLedgerArgs;
       await reviewPoster(scope()).ledger(ledger, hostRepoDir ?? undefined);

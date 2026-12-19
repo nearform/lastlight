@@ -2042,7 +2042,7 @@ export class GitHubClient {
     headSha: string,
     botLogin = "last-light[bot]",
   ): Promise<{
-    atHead: { state: string; body: string | null; submittedAt: string | null } | null;
+    atHead: { id: number | null; state: string; body: string | null; submittedAt: string | null } | null;
     latest: { state: string; sha: string; body: string | null; submittedAt: string | null } | null;
     /**
      * Humans whose standing verdict is CHANGES_REQUESTED — their latest
@@ -2070,7 +2070,7 @@ export class GitHubClient {
     // recent one tied to this SHA. `commit_id` on a review is the head sha at
     // the time the review was submitted, which is exactly the discriminator
     // we want — re-pushes invalidate stale reviews here naturally.
-    let atHead: { state: string; body: string | null; submittedAt: string | null } | null = null;
+    let atHead: { id: number | null; state: string; body: string | null; submittedAt: string | null } | null = null;
     let latest: { state: string; sha: string; body: string | null; submittedAt: string | null } | null = null;
     for (let i = reviews.length - 1; i >= 0; i--) {
       const r = reviews[i]!;
@@ -2084,7 +2084,7 @@ export class GitHubClient {
         };
       }
       if (!atHead && r.commit_id === headSha) {
-        atHead = { state: r.state, body: r.body ?? null, submittedAt: r.submitted_at ?? null };
+        atHead = { id: Number.isSafeInteger(Number(r.id)) ? Number(r.id) : null, state: r.state, body: r.body ?? null, submittedAt: r.submitted_at ?? null };
       }
       if (atHead && latest) break;
     }
@@ -2421,16 +2421,18 @@ export class GitHubClient {
    * review to the reviewed head SHA. This is the single harness-side write for
    * PR reviews — the reviewer agent never submits; it writes findings and the
    * `post-review` action calls this. Throws on a non-2xx so the action can fail
-   * the phase visibly (or retry body-only).
+   * the phase visibly (or retry body-only). Returns the review's id, which
+   * the harness records (`handlers/review-record.ts`) so the review guard of a
+   * concurrent run can tell it from one the harness did not post.
    */
   async createPullRequestReview(
     owner: string,
     repo: string,
     pullNumber: number,
     review: { body: string; event: ReviewEvent; comments?: InlineComment[]; commitId?: string },
-  ): Promise<void> {
+  ): Promise<{ id: number | null }> {
     const kit = await this.kit(owner);
-    await kit.rest.pulls.createReview({
+    const res = await kit.rest.pulls.createReview({
       owner,
       repo,
       pull_number: pullNumber,
@@ -2439,6 +2441,8 @@ export class GitHubClient {
       ...(review.comments && review.comments.length ? { comments: review.comments } : {}),
       ...(review.commitId ? { commit_id: review.commitId } : {}),
     });
+    const id = Number(res?.data?.id);
+    return { id: Number.isSafeInteger(id) && id > 0 ? id : null };
   }
 
   /**

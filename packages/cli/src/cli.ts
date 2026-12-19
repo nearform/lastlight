@@ -350,6 +350,7 @@ ${chalk.bold("Activity")} (the audit stream — who did what, when)
          harness-settings.reset   ${chalk.dim("(a dashboard setting handed back to the config file)")}
          mcp.login|login.complete|logout   ${chalk.dim("(an MCP server signed in or out \u2014 Config \u2192 Connections, lastlight mcp)")}
          auth.revoke-all   ${chalk.dim("(every admin session signed out \u2014 lastlight auth revoke-all)")}
+         review.intent|post   ${chalk.dim("(not a person's action \u2014 the harness about to post, and posting, a formal PR review)")}
   ${chalk.dim("A row with no actor is a password session — authenticated, but carrying no login.")}`,
 
   logs: `
