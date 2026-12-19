@@ -1250,12 +1250,16 @@ lastlight-facts units-ingest --dir .lastlight/pr-review          # → hypothese
   this repo's `cef8b22a`: 51 units / 457k chars → 24 / 307k (one test file had
   gone from 7 module units + 3 one-line helper units to 1). Lockfiles,
   binaries, minified bundles and files over `MAX_SCANNED_FILE_BYTES` are listed
-  in `skipped[]` (the last one also in `degraded[]`, since its lines are then
-  in no unit). A changed **source** file (an analysable extension or a
-  language descriptor) skipped as binary or minified — both decided on content
-  the PR author writes — also lands in `degraded[]`, as does any changed file
-  with head lines that ended up in no unit: `coverage: "full"` means every
-  changed source file in git's changed list has a unit.
+  in `skipped[]`. Every changed file of ANY language (a shell script, a CI
+  workflow, a Dockerfile, Rust…) skipped as unreadable, binary, minified or
+  oversized — decided on content the PR author writes — also lands in
+  `uncovered[]` and `degraded[]`, as does any changed file with head lines that
+  ended up in no unit and any file with changed lines dropped over the unit
+  ceiling: `coverage: "full"` means every changed file in git's changed list
+  (lockfiles and unchanged renames aside) has a unit. `sites --finalize` never
+  APPROVEs while `uncovered[]` is non-empty, `units.json` is missing or
+  unreadable, or it is empty without `nothing to survey`
+  (`unitsCoverageGap`).
 - **Obligations attach by anchor**: the unit whose extent holds the symbol's
   `declaredAt` (a contract delta resolves to its symbol first), else its
   `introducedAt` line, else the first unit overlapping the symbol's changed

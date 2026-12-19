@@ -62,7 +62,7 @@ import { descriptorForPath, TSJS_FAMILY } from "./langs/register.js";
 import { noopLogger, type LoggerPort } from "./log.js";
 import { baseUnitKey, classifyDelta, contentShaOf, lineHashesOf, numberKeys, readPriorReview, UnitDeltaSchema, type UnitDelta } from "./review-delta.js";
 import { readRiskRules, RiskTierSchema, unitRisk, type RiskRule, type RiskTier } from "./risk.js";
-import { astGrepLangFor, hasAnalysableExtension, languageIdOf, looksMinified, MAX_SCANNED_FILE_BYTES } from "./project.js";
+import { astGrepLangFor, languageIdOf, looksMinified, MAX_SCANNED_FILE_BYTES } from "./project.js";
 import { AllDocumentSchema, DegradedEntrySchema, type AllDocument, type DegradedEntry, type SymbolFact } from "./schema.js";
 import type { Obligation, ObligationsDocument } from "./seed.js";
 import { splitPatches } from "./stage-diff.js";
@@ -277,6 +277,15 @@ export const FullUnitsDocumentSchema = z.object({
   /** Changed files no unit covers, and why — deliberate skips, not failures. */
   skipped: z.array(z.object({ file: z.string(), reason: z.string() })),
   /**
+   * Changed files with changed head lines that no unit covers — a coverage
+   * GAP, whatever the language: read as binary or minified, over the size
+   * cap, unreadable at head, dropped over the unit ceiling, or simply left out
+   * of every unit. Each is also a `degraded[]` reason. `sites --finalize`
+   * never approves while this is non-empty. Optional only so a document
+   * written before the field existed still parses.
+   */
+  uncovered: z.array(z.object({ file: z.string(), reason: z.string() })).optional(),
+  /**
    * The spec obligations the requests carry, as printed — so ingest resolves an
    * `S-n` against exactly what the model was asked, as it reads line tags back
    * out of `request`. Absent on a document written before spec obligations
@@ -312,6 +321,7 @@ export const FallbackUnitsDocumentSchema = z.object({
   degraded: z.array(DegradedEntrySchema),
   responseSchema: z.record(z.string(), z.unknown()).nullable(),
   skipped: z.array(z.object({ file: z.string(), reason: z.string() })).optional(),
+  uncovered: z.array(z.object({ file: z.string(), reason: z.string() })).optional(),
   specObligations: z.array(UnitSpecObligationSchema).optional(),
   units: z.array(UnitSchema).max(0),
 });
@@ -1284,6 +1294,7 @@ export function emptyUnitsDocument(reason: string, shas: { baseSha?: string; hea
     degraded: [{ extractor: "units", reason }],
     responseSchema: unitResponseJsonSchema(),
     skipped: [],
+    uncovered: [],
     units: [],
   };
 }
@@ -1442,12 +1453,15 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
   const head = new HeadReader(repo, headSha);
 
   const skipped: UnitsDocument["skipped"] = [];
-  // A changed SOURCE file skipped on its content — which the PR author controls
-  // — is a coverage gap, never a quiet skip: its changed lines are in no unit.
+  // A changed file skipped on its content — which the PR author controls — is
+  // a coverage gap, never a quiet skip, in ANY language: a shell script, a CI
+  // workflow or a Dockerfile kept out of the survey is as unreviewed as a
+  // TypeScript file. Its changed lines are in no unit, so it is named in
+  // `uncovered` (which holds back an approval) and in `degraded[]`.
+  const uncoveredFiles: { file: string; reason: string }[] = [];
   const uncovered = (path: string, why: string): void => {
-    if (hasAnalysableExtension(path) || descriptorForPath(path) !== null) {
-      note(`${path} changed but no unit covers it: ${why} — its changed lines were NOT surveyed`);
-    }
+    if (!uncoveredFiles.some((u) => u.file === path)) uncoveredFiles.push({ file: path, reason: why });
+    note(`${path} changed but no unit covers it: ${why} — its changed lines were NOT surveyed`);
   };
   const deleted: string[] = [];
   const contexts: FileCtx[] = [];
@@ -1466,7 +1480,7 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     const text = showFile(repo, headSha, path);
     if (text === null) {
       skipped.push({ file: path, reason: "not readable at head" });
-      note(`${path} changed but could not be read at ${headSha.slice(0, 8)} — no unit covers it`);
+      uncovered(path, `it could not be read at ${headSha.slice(0, 8)}`);
       continue;
     }
     if (text.includes("\0")) {
@@ -1476,7 +1490,7 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     }
     if (Buffer.byteLength(text, "utf8") > MAX_SCANNED_FILE_BYTES) {
       skipped.push({ file: path, reason: `larger than ${MAX_SCANNED_FILE_BYTES} bytes` });
-      note(`${path} is larger than ${MAX_SCANNED_FILE_BYTES} bytes and was not surveyed — its changed lines are in no unit`);
+      uncovered(path, `it is larger than ${MAX_SCANNED_FILE_BYTES} bytes`);
       continue;
     }
     if (looksMinified(text)) {
@@ -1551,6 +1565,12 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     note(
       `${dropped.length} unit(s) over the ceiling of ${maxUnits} were not surveyed — the lowest-priority ones (no obligation, fewest changed lines), in ${[...new Set(dropped.map((d) => d.ctx!.path))].slice(0, 10).join(", ")}${dropped.length > 10 ? ", …" : ""}. Their obligations moved to the pr unit`,
     );
+    // Changed lines over the ceiling are lines nobody surveyed: a gap.
+    for (const path of new Set(dropped.map((d) => d.ctx!.path))) {
+      if (!uncoveredFiles.some((u) => u.file === path)) {
+        uncoveredFiles.push({ file: path, reason: `changed lines over the unit ceiling of ${maxUnits}` });
+      }
+    }
     drafts = drafts.filter((d) => keep.has(d));
   }
 
@@ -1821,6 +1841,7 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     degraded,
     responseSchema: unitResponseJsonSchema(),
     skipped,
+    uncovered: uncoveredFiles,
     ...(spec.obligations !== null ? { specObligations: spec.obligations } : {}),
     ...(prior ? { prior: { head: prior.head, units: prior.units.length } } : {}),
     units,

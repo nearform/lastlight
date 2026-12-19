@@ -54,6 +54,12 @@ function workspace(): { repo: string; dir: string } {
   };
   for (const [family, list] of Object.entries(rows))
     writeFileSync(join(dir, "hypotheses", `${family}.jsonl`), `${list.map((r) => JSON.stringify(r)).join("\n")}\n`);
+  // A units document with no coverage gap; the convergence tests below
+  // replace it with units of their own.
+  writeFileSync(
+    join(dir, "units.json"),
+    JSON.stringify({ units: [], degraded: [{ extractor: "units", reason: "nothing to survey: fixture" }], skipped: [], uncovered: [] }),
+  );
   return { repo, dir };
 }
 
@@ -417,6 +423,48 @@ describe("sites --check-select and --finalize", () => {
     const s = finalizeSiteFindings({ dir: silent.dir, repo: silent.repo });
     expect(s.event).toBe("COMMENT");
     expect(s.notes.join("\n")).toMatch(/site-002 \(missing\)/);
+  });
+
+  it("never approves over a units coverage gap, or without a units document", () => {
+    const answered = (): { repo: string; dir: string } => {
+      const ws = workspace();
+      writeSitePlan(ws.dir);
+      writeFindings(ws.dir, "site-001", [provenNone(ws.dir, "site-001")]);
+      writeFindings(ws.dir, "site-002", [provenNone(ws.dir, "site-002")]);
+      writeSiteMerge(ws.dir, ws.repo);
+      return ws;
+    };
+    // The baseline: every area answered, no gap.
+    const clean = answered();
+    expect(finalizeSiteFindings({ dir: clean.dir, repo: clean.repo }).event).toBe("APPROVE");
+
+    // A changed file no unit covers.
+    const gap = answered();
+    writeFileSync(
+      join(gap.dir, "units.json"),
+      JSON.stringify({
+        units: [{ kind: "module", file: "src/a.ts", key: "src/a.ts::module", lines: [1, 20], touched: 2, risk: "medium", id: "u1" }],
+        degraded: [{ extractor: "units", reason: "deploy.sh changed but no unit covers it" }],
+        skipped: [{ file: "deploy.sh", reason: "minified / bundled" }],
+        uncovered: [{ file: "deploy.sh", reason: "minified / bundled" }],
+      }),
+    );
+    const g = finalizeSiteFindings({ dir: gap.dir, repo: gap.repo });
+    expect(g.event).toBe("COMMENT");
+    expect(g.notes.join("\n")).toContain("deploy.sh");
+
+    // No units document at all.
+    const none = answered();
+    rmSync(join(none.dir, "units.json"));
+    expect(finalizeSiteFindings({ dir: none.dir, repo: none.repo }).event).toBe("COMMENT");
+
+    // An empty document that is not "nothing to survey" (the phase died).
+    const died = answered();
+    writeFileSync(
+      join(died.dir, "units.json"),
+      JSON.stringify({ units: [], coverage: "none", degraded: [{ extractor: "units", reason: "process exited 137" }] }),
+    );
+    expect(finalizeSiteFindings({ dir: died.dir, repo: died.repo }).event).toBe("COMMENT");
   });
 
   it("does not let a dead pair slot hold back an approval its primary earned", () => {

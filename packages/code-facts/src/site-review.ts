@@ -49,6 +49,7 @@ import {
   type ReviewCoverage,
 } from "./review-coverage.js";
 import { anchorDelta, readPriorReview } from "./review-delta.js";
+import { NOTHING_TO_SURVEY } from "./units.js";
 import { clusterSites, renderSiteBrief, type Site, type SiteVoters, type VoterUnit } from "./site-cluster.js";
 
 // ── layout ──────────────────────────────────────────────────────────────────
@@ -1019,6 +1020,37 @@ export function readCoverageUnits(dir: string): CoverageUnitInput[] {
   }
 }
 
+/**
+ * Why `units.json` does not show every changed file in a unit, or `null` when
+ * it does. Read loosely, like {@link readCoverageUnits}, but fail-closed: an
+ * absent or unreadable document, an empty one that is not "nothing to
+ * survey" (the phase died or had no input), and any `uncovered` file are all
+ * gaps. An approval says the change was reviewed, and a gap means part of it
+ * was not.
+ */
+export function unitsCoverageGap(dir: string): string | null {
+  const file = join(dir, "units.json");
+  if (!existsSync(file)) return "units.json is missing, so which changed files were surveyed is unknown";
+  let doc: { units?: unknown; degraded?: unknown; uncovered?: unknown };
+  try {
+    doc = JSON.parse(readFileSync(file, "utf8")) as typeof doc;
+  } catch {
+    return "units.json is not readable, so which changed files were surveyed is unknown";
+  }
+  if (!doc || typeof doc !== "object" || !Array.isArray(doc.units)) return "units.json holds no units list";
+  if (Array.isArray(doc.uncovered) && doc.uncovered.length > 0) {
+    const files = doc.uncovered.map((u) => String((u as { file?: unknown })?.file ?? "?"));
+    return `changed file(s) no unit covers: ${files.slice(0, 10).join(", ")}${files.length > 10 ? ", …" : ""}`;
+  }
+  if (doc.units.length === 0) {
+    const reasons = Array.isArray(doc.degraded) ? doc.degraded.map((d) => String((d as { reason?: unknown })?.reason ?? "")) : [];
+    if (!reasons.some((r) => r.startsWith(NOTHING_TO_SURVEY))) {
+      return `the units phase surveyed nothing: ${reasons.at(-1) || "no reason recorded"}`;
+    }
+  }
+  return null;
+}
+
 function readIngestStatuses(dir: string): { unitId: string; status: string }[] | null {
   const file = join(dir, "units", "ingest.json");
   if (!existsSync(file)) return null;
@@ -1159,6 +1191,10 @@ export function finalizeSiteFindings(opts: { dir: string; repo: string }): Final
   const unanswered = merge.slots.filter(
     (s) => !pairSlots.has(s.siteId) && !(s.outcome === "findings" || (s.outcome === "none" && s.gateSatisfied)),
   );
+  // …and every changed file must be in some unit: a file the units phase
+  // skipped (binary, minified, oversized — content the PR author controls) or
+  // left out reached no site, so "nothing found" says nothing about it.
+  const coverageGap = posted > 0 ? null : unitsCoverageGap(dir);
   const approvalHeld =
     posted > 0
       ? null
@@ -1166,7 +1202,7 @@ export function finalizeSiteFindings(opts: { dir: string; repo: string }): Final
         ? `${convergedMustFix} must-fix finding(s) withheld on unchanged code`
         : unanswered.length
           ? `area(s) not investigated: ${unanswered.map((s) => `${s.siteId} (${s.outcome})`).join(", ")}`
-          : null;
+          : coverageGap;
   const event = posted === 0 && approvalHeld === null ? "APPROVE" : "COMMENT";
   if (approvalHeld) notes.push(`not approving: ${approvalHeld}`);
   const doc = {
