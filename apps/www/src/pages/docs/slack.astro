@@ -214,6 +214,19 @@ Last Light
     channel: C01ENGINEERING`} />
 
 	<p>
+		The repo only gets that channel if you allow it. List the channels repos may
+		pick in your overlay's <code>config.yaml</code>, under the repo, its owner,
+		or <code>"*"</code> for every repo (a repo may always pick its own
+		<code>repoChannels</code> entry below). Any other channel is ignored with a
+		warning, and the repo is routed as if it had said nothing:
+	</p>
+
+	<CodeBlock lang="yaml" code={`slack:
+  allowedRepoChannels:
+    acme: [C01ENGINEERING, C02PLATFORM]
+    acme/widgets: [C03WIDGETS]`} />
+
+	<p>
 		<strong>2. You route it.</strong> Map repos to channels in your overlay's
 		<code>config.yaml</code>:
 	</p>

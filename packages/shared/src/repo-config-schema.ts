@@ -1566,10 +1566,11 @@ function serviceDeclaration(value: Record<string, unknown>): Record<string, unkn
  * `notifications:` — the only repo-settable block with NO clamp direction.
  *
  * Every other block here answers "is the repo asking to be looser than the
- * operator?". A Slack channel has no such ordering: it is routing, and the
- * repo's answer simply wins. What bounds it instead is the layer's trust rule
- * (default branch only, never a PR head) plus Slack itself — the bot can only
- * post where it has been invited. So the validation here is purely about
+ * operator?". A Slack channel has no such ordering: it is routing. What bounds
+ * it instead is the layer's trust rule (default branch only, never a PR head)
+ * plus the operator's allowlist, applied where the channel is resolved
+ * (core's `notify/repo-channel.ts`: the repo's `slack.repoChannels` entry or a
+ * `slack.allowedRepoChannels` listing). So the validation here is purely about
  * SHAPE: reject anything that isn't a plausible channel reference, so a typo
  * surfaces as a warning on the run row rather than as a silent `channel_not_found`
  * once a week.

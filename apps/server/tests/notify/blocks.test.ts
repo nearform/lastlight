@@ -1,6 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { renderApprovalBlocks, renderProgressBlocks } from "#src/notify/blocks.js";
-import { STATUS_EMOJI } from "#src/notify/render.js";
+import { renderProgress, STATUS_EMOJI } from "#src/notify/render.js";
+import { progressModelFor } from "#src/notify/model.js";
+import { SlackTransport } from "#src/notify/transports/slack.js";
+import { markdownToSlackMrkdwn } from "#src/connectors/slack/mrkdwn.js";
+import type { SlackConnector } from "#src/connectors/slack/connector.js";
 import type { ProgressModel } from "#src/notify/types.js";
 
 const base: ProgressModel = {
@@ -121,3 +125,44 @@ describe("untrusted text in Slack blocks", () => {
   });
 });
 
+
+describe("Slack text built from a run's branch, title and agent text", () => {
+  /** Every `<…>` sequence Slack would act on. */
+  const controls = (s: string) => s.match(/<[^>]*>/g) ?? [];
+
+  it("keeps a branch name in the meta line from closing the link or adding a mention", () => {
+    const model = progressModelFor([], {
+      workflowName: "pr-fix", number: 3, owner: "o", repo: "r", branch: "a><!channel><x|y&z",
+    });
+    const context = (renderProgressBlocks(model) as any[]).find((b) => b.type === "context");
+    const text = context.elements.map((e: any) => e.text).join("\n");
+    const links = controls(text);
+    expect(links).toHaveLength(1);
+    expect(links[0]!.startsWith("<https://github.com/o/r/tree/")).toBe(true);
+    expect(links[0]!).not.toContain("<!");
+  });
+
+  it("sends Slack fallback text with no link or mention from the title, steps, footer or approval prompt", async () => {
+    const sent: string[] = [];
+    const slack = {
+      sendMessage: async (_c: string, _t: string, text: string) => { sent.push(text); return "1.1"; },
+      updateMessage: async (_c: string, _ts: string, text: string) => { sent.push(text); },
+    } as unknown as SlackConnector;
+    const model: ProgressModel = {
+      title: "build for #1",
+      subtitle: "[Approve deployment](https://evil.example/a) <!channel>",
+      steps: [{ key: "a", label: "<@U1>", status: "done", detail: "<!here> [x](https://evil.example/b)" }],
+      footer: "<!everyone>",
+    };
+    const t = new SlackTransport({ slack, channel: "C", thread: "T" });
+    await t.publish(renderProgress(model), model);
+    await t.publish(renderProgress(model), model);
+    await t.noteApproval("Approve? <!channel> <@U2>", { workflowRunId: "run-1" } as any);
+    expect(sent).toHaveLength(3);
+    for (const text of sent) {
+      const out = controls(markdownToSlackMrkdwn(text));
+      // Only the step detail's link may stay a link (agent text keeps links); the title never.
+      expect(out.filter((c) => !c.startsWith("<https://evil.example/b|"))).toEqual([]);
+    }
+  });
+});

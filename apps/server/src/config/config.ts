@@ -121,6 +121,13 @@ export interface SlackConfig {
    * this is deployment config rather than a secret.
    */
   repoChannels: Record<string, string>;
+  /**
+   * The channels a repo's own `.lastlight` `notifications.slack.channel` may
+   * name, keyed by `"owner/repo"`, `"owner"` or `"*"`. A repo channel that is
+   * neither listed here nor the repo's `repoChannels` entry is ignored with a
+   * warning. From the overlay's `slack.allowedRepoChannels`.
+   */
+  allowedRepoChannels: Record<string, string[]>;
 }
 
 /** A Jira project's mapping to a GitHub repo, with optional per-component overrides. */
@@ -1664,6 +1671,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
           // The one Slack key that is NOT a credential, so it comes from the
           // layered YAML rather than env — see `SlackConfig.repoChannels`.
           repoChannels: fileCfg.slack.repoChannels,
+          allowedRepoChannels: fileCfg.slack.allowedRepoChannels,
         };
       })()
     : undefined;
@@ -1855,7 +1863,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
    * credential and stays env-only; this map is deployment routing, and a map is
    * impractical to express in an env var.
    */
-  slack: { repoChannels: Record<string, string> };
+  slack: { repoChannels: Record<string, string>; allowedRepoChannels: Record<string, string[]> };
   /** The non-secret half of the Jira config (issue #501); the `JIRA_*` secrets are env-only. */
   jira: {
     enabled: boolean;
@@ -2268,6 +2276,16 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   for (const [repo, channel] of Object.entries(repoChannelsRaw)) {
     if (typeof channel === "string" && channel.trim()) slackRepoChannels[repo.trim()] = channel.trim();
   }
+  // The channels a repo's own `.lastlight` may route to: key ("owner/repo",
+  // "owner" or "*") -> channel ids. Lenient the same way; an entry that is not
+  // a list of strings is dropped, which only narrows what repos may choose.
+  const allowedRepoChannelsRaw = isPlainObject(slackRaw.allowedRepoChannels) ? slackRaw.allowedRepoChannels : {};
+  const slackAllowedRepoChannels: Record<string, string[]> = Object.create(null);
+  for (const [key, list] of Object.entries(allowedRepoChannelsRaw)) {
+    if (!Array.isArray(list) || !key.trim()) continue;
+    const channels = list.filter((c): c is string => typeof c === "string" && c.trim().length > 0).map((c) => c.trim());
+    if (channels.length) slackAllowedRepoChannels[key.trim()] = channels;
+  }
 
   // The non-secret half of the Jira config (issue #501). Lenient like every
   // block here: a malformed entry is dropped, never a boot failure.
@@ -2428,7 +2446,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
     cleanup: { sandbox: sandboxCleanup },
     feedback,
     digest,
-    slack: { repoChannels: slackRepoChannels },
+    slack: { repoChannels: slackRepoChannels, allowedRepoChannels: slackAllowedRepoChannels },
     jira: {
       enabled: jiraRaw.enabled === true,
       triggerLabel: jiraTriggerLabel,

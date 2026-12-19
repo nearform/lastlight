@@ -500,18 +500,22 @@ deployment that has configured nothing.
 
 `resolveRepoChannel` (`src/notify/repo-channel.ts`), most specific first:
 
-1. the repo's own `.lastlight/lastlight.yml` → `notifications.slack.channel`
+1. the repo's own `.lastlight/lastlight.yml` → `notifications.slack.channel`,
+   when the operator allows that channel for the repo (below)
 2. the operator's `slack.repoChannels["owner/repo"]` (overlay `config.yaml`)
 3. the global `slack.deliveryChannel` (`SLACK_DELIVERY_CHANNEL`)
 
 and a fourth outcome that is **not** a fallback: nothing, meaning that repo gets
 no digest.
 
-A repo naming its own channel is safe without a clamp because of two facts that
-are not about bounds: the repo layer is **always read from the default branch**,
-never a PR head, so a pull request cannot redirect the bot's output; and Slack
-will not deliver to a channel the bot has not been invited to. The operator's
-kill switch is the generic one — drop `notifications` from
+A repo may only name a channel the operator allows for it: its own
+`slack.repoChannels` entry, or one listed in `slack.allowedRepoChannels` under
+`"owner/repo"`, `"owner"` or `"*"` (overlay `config.yaml`, empty by default).
+Any other channel is ignored with a warning and resolution continues at step 2,
+so a tenant cannot route its digest into another tenant's channel even when the
+bot is a member of both. The repo layer is also **always read from the default
+branch**, never a PR head, so a pull request cannot redirect the bot's output.
+The operator's kill switch is the generic one — drop `notifications` from
 `repoConfig.allowKeys`.
 
 `channel: null` committed by a repo means "send me nothing" and beats the

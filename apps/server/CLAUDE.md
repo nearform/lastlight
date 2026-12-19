@@ -1893,7 +1893,9 @@ Slack (optional):
 - `SLACK_APP_TOKEN` (xapp-…) — app-level token; required only for `socket` mode.
 - `SLACK_DELIVERY_CHANNEL` — **last-resort** channel for the weekly repo digest.
   Consulted only after the repo's own `notifications.slack.channel`
-  (`.lastlight/lastlight.yml`) and the operator's `slack.repoChannels` map
+  (`.lastlight/lastlight.yml`; used only when the overlay's
+  `slack.allowedRepoChannels` allows it for the repo, or it is the repo's
+  `slack.repoChannels` entry) and the operator's `slack.repoChannels` map
   (overlay `config.yaml`). If none of the three resolves, that repo gets no
   digest — which is what keeps a fresh install quiet. Resolution lives in
   `src/notify/repo-channel.ts`.

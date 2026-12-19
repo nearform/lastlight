@@ -532,10 +532,10 @@ repoConfig:
   # `autonomy.gates` is the ONE repo-settable autonomy key — see `autonomy:`.
   # `notifications` is the other exception — it is ROUTING (which Slack
   # channel this repo's digest goes to), and a channel has no more/less
-  # conservative direction, so the repo's value simply wins. What bounds it is
-  # the default-branch trust rule above plus Slack itself: the bot can only post
-  # where it has been invited. Drop `notifications` from this list to take
-  # channel choice back.
+  # conservative direction. What bounds it is the default-branch trust rule
+  # above plus the operator allowlist `slack.allowedRepoChannels` (a repo may
+  # only name a channel listed there for it, or its own `slack.repoChannels`
+  # entry). Drop `notifications` from this list to take channel choice back.
   # `services` is a third shape again: a CAPABILITY GRANT. A repo declaring a test
   # postgres is not asking to be looser than an operator value, it is making a request
   # measured against `allowedImages` below. Drop it from this list to refuse the whole
@@ -1198,6 +1198,16 @@ slack:
   #
   # Channel ids are not secrets, so they show up unredacted on /admin/api/config.
   repoChannels: {}
+  # The channels a repo's own `.lastlight/lastlight.yml`
+  # `notifications.slack.channel` may name, keyed by "owner/repo", "owner" or
+  # "*" (every repo). A repo may always name its own repoChannels entry above;
+  # any other channel it names is ignored with a warning and the repo is routed
+  # as if it had said nothing. Empty means repos cannot pick their own channel.
+  #
+  #   allowedRepoChannels:
+  #     nearform: [C01ENGINEERING, C02RELEASES]
+  #     nearform/lastlight: [C03LASTLIGHT]
+  allowedRepoChannels: {}
 
 # Jira Cloud connector (issue #501). INERT by default: with `enabled: false`
 # no `/webhooks/jira` route is mounted and no Jira API call is made. Turn it on

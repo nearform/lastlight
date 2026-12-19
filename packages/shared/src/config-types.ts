@@ -814,12 +814,14 @@ export interface ReviewTriageConfig {
  * Where a repo's outbound notifications go — today, the weekly Slack digest.
  *
  * Unlike `fix` / `dependencies` / `review`, this is **routing, not policy**:
- * there is no "more conservative" direction for a channel name, so the repo
- * layer's usual one-way clamp does not apply and a repo's value simply wins.
- * What makes that safe is the layer's trust rule, not a bound: `.lastlight/` is
- * always read from the repo's DEFAULT BRANCH, never a PR head, so a pull
- * request cannot redirect the bot's output. The operator's kill switch is the
- * generic one — drop `notifications` from `repoConfig.allowKeys`.
+ * there is no "more conservative" direction for a channel name, so the bound
+ * is an operator allowlist instead: a repo's channel is used only when it is
+ * the operator's own `slack.repoChannels` entry for the repo or is listed in
+ * `slack.allowedRepoChannels` under the repo, its owner or `*`; any other is
+ * ignored with a warning. `.lastlight/` is also always read from the repo's
+ * DEFAULT BRANCH, never a PR head, so a pull request cannot redirect the bot's
+ * output. The operator's kill switch is the generic one — drop
+ * `notifications` from `repoConfig.allowKeys`.
  *
  * A channel the bot isn't a member of simply fails the post (Slack answers
  * `not_in_channel`), which is logged and skipped. There is no way to make the

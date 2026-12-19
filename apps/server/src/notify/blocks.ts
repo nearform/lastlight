@@ -12,7 +12,9 @@
  */
 import type { KnownBlock } from "@slack/web-api";
 import { markdownToSlackMrkdwn } from "../connectors/slack/mrkdwn.js";
-import { escapeSlack } from "./digest-blocks.js";
+import { slackSafe } from "./slack-safe.js";
+
+export { slackSafe } from "./slack-safe.js";
 import { STATUS_EMOJI } from "./render.js";
 import type { ProgressModel, ProgressStep } from "./types.js";
 
@@ -43,26 +45,33 @@ function context(elements: string[]): KnownBlock {
 }
 
 /**
- * Text that did not come from the harness (an issue title, an agent's step
- * detail or footer, a rendered approval prompt) made safe for mrkdwn BEFORE
- * any markdown is converted: control characters dropped, `&` `<` `>` escaped
- * so no `<!channel>`, `<@U…>` or `<url|label>` survives. `noLinks` also
- * breaks the markdown link opener `](`, so the conversion cannot build a
- * `<url|label>` out of it: for text where no link belongs (an issue title).
+ * The model with every text field made {@link slackSafe}: the title, the
+ * meta lines (a branch name is the PR author's choice), the step labels and
+ * details, the footer, and the subtitle (an issue title) with links broken
+ * too. Both Slack surfaces render from this one copy, the blocks and the
+ * fallback `text` the transport sends beside them, so neither carries
+ * a mention or a title link the other drops.
  */
-export function slackSafe(text: string, opts: { noLinks?: boolean } = {}): string {
-  const out = escapeSlack(
-    // eslint-disable-next-line no-control-regex
-    text.replace(/[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/g, ""),
-  );
-  return opts.noLinks ? out.replace(/\]\(/g, "]\u200b(") : out;
+export function slackSafeModel(model: ProgressModel): ProgressModel {
+  return {
+    ...model,
+    title: slackSafe(model.title),
+    subtitle: model.subtitle === undefined ? undefined : slackSafe(model.subtitle, { noLinks: true }),
+    meta: model.meta?.map((m) => slackSafe(m)),
+    steps: model.steps.map((s) => ({
+      ...s,
+      label: slackSafe(s.label),
+      detail: s.detail === undefined ? undefined : slackSafe(s.detail),
+    })),
+    footer: model.footer === undefined ? undefined : slackSafe(model.footer),
+  };
 }
 
-/** One checklist line, e.g. "✅ *Architect* — done", matching render.ts content. */
+/** One checklist line, e.g. "✅ *Architect* — done", matching render.ts content. Fields already safe. */
 function stepLine(step: ProgressStep): string {
   const emoji = STATUS_EMOJI[step.status] ?? STATUS_EMOJI.pending;
-  const detail = step.detail ? ` — ${slackSafe(step.detail)}` : "";
-  return markdownToSlackMrkdwn(`${emoji} **${slackSafe(step.label)}**${detail}`);
+  const detail = step.detail ? ` — ${step.detail}` : "";
+  return markdownToSlackMrkdwn(`${emoji} **${step.label}**${detail}`);
 }
 
 /** Batch checklist lines into section-sized chunks (Slack's 3000-char limit). */
@@ -83,11 +92,13 @@ function batchSteps(lines: string[]): string[] {
 }
 
 /** Render a {@link ProgressModel} to Block Kit blocks (≤ {@link MAX_BLOCKS}). */
-export function renderProgressBlocks(model: ProgressModel): KnownBlock[] {
-  const blocks: KnownBlock[] = [headerBlock(`🤖 ${model.title}`)];
+export function renderProgressBlocks(raw: ProgressModel): KnownBlock[] {
+  // The header is plain_text, which Slack never parses: it takes the raw title.
+  const blocks: KnownBlock[] = [headerBlock(`🤖 ${raw.title}`)];
+  const model = slackSafeModel(raw);
 
   if (model.subtitle?.trim()) {
-    blocks.push(section(markdownToSlackMrkdwn(`**${slackSafe(model.subtitle, { noLinks: true })}**`)));
+    blocks.push(section(markdownToSlackMrkdwn(`**${model.subtitle}**`)));
   }
 
   const meta = (model.meta ?? [])
@@ -116,7 +127,7 @@ export function renderProgressBlocks(model: ProgressModel): KnownBlock[] {
     blocks.push(section(`… _and ${foldedSteps} more steps_`));
   }
 
-  if (model.footer?.trim()) blocks.push(context([markdownToSlackMrkdwn(slackSafe(model.footer))]));
+  if (model.footer?.trim()) blocks.push(context([markdownToSlackMrkdwn(model.footer)]));
 
   return blocks;
 }

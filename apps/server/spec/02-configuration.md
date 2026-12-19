@@ -125,6 +125,7 @@ interface SlackConfig {
   allowedUsers: string[];
   deliveryChannel?: string;                // last-resort channel (SLACK_DELIVERY_CHANNEL)
   repoChannels: Record<string, string>;    // "owner/repo" -> channel id (overlay `slack.repoChannels`)
+  allowedRepoChannels: Record<string, string[]>; // "owner/repo" | "owner" | "*" -> channels a repo's own config may name
 }
 
 interface JiraConfig {                      // the Jira connector (#501); present only when enabled + JIRA_* set
@@ -567,15 +568,18 @@ the check gets it.
 
 `notifications.slack.channel` is where this repo's weekly digest goes. It is the
 one repo-settable key with **no clamp direction**: a channel has no "more
-conservative" value, so the one-way rule the policy blocks share does not apply
-and the repo's answer simply wins.
+conservative" value, so the one-way rule the policy blocks share does not apply.
 
-What bounds it instead is not a bound at all, and that is the point:
+What bounds it instead is an **operator allowlist**:
 
+- a repo's channel is used only when it is the operator's own
+  `slack.repoChannels` entry for that repo, or is listed in the overlay's
+  `slack.allowedRepoChannels` under the repo (`owner/repo`), its owner
+  (`owner`) or `*`. Any other channel is ignored with a warning and the repo is
+  routed as if it had said nothing, so one tenant cannot post into another
+  tenant's channel even when the bot sits in both;
 - the layer is **always read from the repo's default branch**, never a PR head,
-  so a pull request cannot redirect the output of the agent reviewing it;
-- Slack will not deliver to a channel the bot has not been invited to. A hostile
-  `.lastlight/` achieves `channel_not_found`, which is logged and skipped.
+  so a pull request cannot redirect the output of the agent reviewing it.
 
 Validation is therefore about SHAPE only — a channel id (`C…`/`G…`/`D…`), a
 `#channel-name`, or `null`, at most 80 characters. Anything else is dropped with

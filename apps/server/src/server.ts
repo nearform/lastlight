@@ -1504,7 +1504,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             github,
             configClient: github,
             routing: config.slack
-              ? { repoChannels: config.slack.repoChannels, deliveryChannel: config.slack.deliveryChannel }
+              ? {
+                  repoChannels: config.slack.repoChannels,
+                  deliveryChannel: config.slack.deliveryChannel,
+                  allowedRepoChannels: config.slack.allowedRepoChannels,
+                }
               : undefined,
             config: config.digest,
             escalationLabel: REQUIRES_HUMAN_LABEL,

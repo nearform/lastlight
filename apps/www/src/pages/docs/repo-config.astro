@@ -244,20 +244,22 @@ notifications:
 
 	<p>
 		This is the one repo-settable key with no <em>more conservative</em>
-		direction — a channel name simply isn't a budget — so unlike the policy
-		blocks below, the repo's answer wins outright. Two things make that safe,
-		and neither is a bound:
+		direction — a channel name simply isn't a budget — so instead of a clamp
+		it has an operator allowlist:
 	</p>
 
 	<ul>
 		<li>
+			The channel is used only if the operator allows it for this repo: the
+			repo's own <code>slack.repoChannels</code> entry, or a channel listed in
+			<code>slack.allowedRepoChannels</code> under the repo, its owner or
+			<code>"*"</code>. Any other channel is ignored with a warning, and the
+			digest goes where the operator's own routing sends it.
+		</li>
+		<li>
 			The <code>.lastlight/</code> layer is <strong>always read from the repo's
 			default branch</strong>, never a pull request head. A PR cannot redirect
 			the output of the agent reviewing it.
-		</li>
-		<li>
-			Slack won't deliver to a channel the bot hasn't been invited to. The worst
-			a bad value achieves is a logged <code>channel_not_found</code>.
 		</li>
 	</ul>
 
