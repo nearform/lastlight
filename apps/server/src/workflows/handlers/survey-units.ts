@@ -357,11 +357,32 @@ export function readUnitsDocument(path: string, rel?: string): UnitsDocument {
 // `tests/workflows/survey-units.test.ts` carries a VERBATIM copy of the case
 // tables in `packages/code-facts/tests/unit-reply.test.ts`.
 
+/**
+ * Most characters of a model reply the reply rule reads; the rest is ignored.
+ * A unit reply is a few KB of JSON. Mirrored by the other copy of this rule.
+ */
+export const MAX_UNIT_REPLY_CHARS = 256 * 1024;
+/**
+ * The brace scans over one text share one budget of this many characters per
+ * character of the text. Each unclosed or non-JSON `{` re-scans from the next
+ * brace, so without it a run of `{` costs the square of its length; an ordinary
+ * reply scans each character about once. Mirrored by the other copy.
+ */
+export const UNIT_REPLY_SCAN_FACTOR = 8;
+let unitReplyScannedForTests = 0;
+/** Test seam: characters the reply rule's brace scans have read since the last reset. */
+export function replyScanWorkForTests(reset = false): number {
+  const n = unitReplyScannedForTests;
+  if (reset) unitReplyScannedForTests = 0;
+  return n;
+}
+
 /** Index just past the `{…}` opening at `start` (string-aware), or -1 if the text ends first. */
-function objectEnd(text: string, start: number): number {
+function objectEnd(text: string, start: number, budget: { left: number }): number {
   let depth = 0;
   let inString = false;
-  for (let i = start; i < text.length; i += 1) {
+  const stop = Math.min(text.length, start + budget.left);
+  for (let i = start; i < stop; i += 1) {
     const ch = text[i];
     if (inString) {
       if (ch === "\\") i += 1;
@@ -370,9 +391,13 @@ function objectEnd(text: string, start: number): number {
     else if (ch === "{") depth += 1;
     else if (ch === "}") {
       depth -= 1;
-      if (depth === 0) return i + 1;
+      if (depth === 0) {
+        budget.left -= i + 1 - start;
+        return i + 1;
+      }
     }
   }
+  budget.left -= stop - start;
   return -1;
 }
 
@@ -403,10 +428,12 @@ function parseReplyJson(text: string): unknown {
 function objectSpans(text: string): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
   let pos = 0;
+  const total = UNIT_REPLY_SCAN_FACTOR * text.length;
+  const budget = { left: total };
   while (pos < text.length) {
     const start = text.indexOf("{", pos);
     if (start === -1) break;
-    const end = objectEnd(text, start);
+    const end = objectEnd(text, start, budget);
     if (end !== -1) {
       try {
         const value = parseReplyJson(text.slice(start, end));
@@ -421,6 +448,7 @@ function objectSpans(text: string): Record<string, unknown>[] {
     }
     pos = start + 1;
   }
+  unitReplyScannedForTests += total - budget.left;
   return out;
 }
 
@@ -445,7 +473,8 @@ function fencedBodies(text: string): string[] {
  *   4. Otherwise `null`. An object naming ANOTHER unit is never this unit's.
  */
 export function findUnitObject(raw: string, unitId: string): Record<string, unknown> | null {
-  const candidates = [raw, ...fencedBodies(raw)].flatMap(objectSpans);
+  const text = raw.length > MAX_UNIT_REPLY_CHARS ? raw.slice(0, MAX_UNIT_REPLY_CHARS) : raw;
+  const candidates = [text, ...fencedBodies(text)].flatMap(objectSpans);
   const direct = candidates.find((c) => c.unitId === unitId);
   if (direct) return direct;
   for (const c of candidates) {

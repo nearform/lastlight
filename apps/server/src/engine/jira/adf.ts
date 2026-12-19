@@ -140,10 +140,15 @@ function applyMarks(text: string, marks?: AdfMark[]): string {
  * harness's own notes use `_…_` (the reply gate's "Just reply to this thread").
  */
 export function markdownToAdf(markdown: string): AdfDoc {
-  return { type: "doc", version: 1, content: blocksFromMarkdown(markdown) };
+  const text =
+    markdown.length > MAX_ADF_MARKDOWN_CHARS ? `${markdown.slice(0, MAX_ADF_MARKDOWN_CHARS)}\n\n…(truncated)` : markdown;
+  return { type: "doc", version: 1, content: blocksFromMarkdown(text) };
 }
 
-function blocksFromMarkdown(markdown: string): AdfNode[] {
+/** Deepest `>` nesting parsed as its own quote; deeper prefixes are read as text of the innermost. */
+const MAX_QUOTE_DEPTH = 8;
+
+function blocksFromMarkdown(markdown: string, quoteDepth = 0): AdfNode[] {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const blocks: AdfNode[] = [];
   let i = 0;
@@ -182,8 +187,14 @@ function blocksFromMarkdown(markdown: string): AdfNode[] {
     // markdown in its own right.
     if (line.startsWith(">")) {
       const quoted: string[] = [];
-      while (i < lines.length && lines[i].startsWith(">")) quoted.push(lines[i++].replace(/^> ?/, ""));
-      blocks.push({ type: "blockquote", content: quoteContent(blocksFromMarkdown(quoted.join("\n"))) });
+      // Past MAX_QUOTE_DEPTH every remaining `>` prefix is stripped at once, so
+      // a line of thousands of `>` is one pass, not one re-parse per level.
+      const strip = quoteDepth + 1 >= MAX_QUOTE_DEPTH ? /^(?:> ?)+/ : /^> ?/;
+      while (i < lines.length && lines[i].startsWith(">")) quoted.push(lines[i++].replace(strip, ""));
+      blocks.push({
+        type: "blockquote",
+        content: quoteContent(blocksFromMarkdown(quoted.join("\n"), quoteDepth + 1)),
+      });
       continue;
     }
 
@@ -237,60 +248,108 @@ function listItem(text: string): AdfNode {
 }
 
 const INLINE_PATTERNS: Array<{ re: RegExp; kind: "code" | "link" | "strong" | "em" }> = [
-  { re: /`([^`]+)`/, kind: "code" },
-  { re: /\[([^\]]+)\]\(([^)]+)\)/, kind: "link" },
-  { re: /\*\*([^*]+)\*\*/, kind: "strong" },
-  { re: /\*([^*]+)\*/, kind: "em" },
-  { re: /(?<![\p{L}\p{N}_])_(?=\S)([^_\n]*?\S)_(?![\p{L}\p{N}_])/u, kind: "em" },
+  { re: /`([^`]+)`/g, kind: "code" },
+  // A link's text holds no bracket and its URL no bracket, parenthesis or
+  // space, so each character is read by at most one candidate opener and the
+  // search stays linear on a run of `[` or `](`.
+  { re: /\[([^[\]]+)\]\(([^()[\]\s]+)\)/g, kind: "link" },
+  { re: /\*\*([^*]+)\*\*/g, kind: "strong" },
+  { re: /\*([^*]+)\*/g, kind: "em" },
+  { re: /(?<![\p{L}\p{N}_])_(?=\S)([^_\n]*?\S)_(?![\p{L}\p{N}_])/gu, kind: "em" },
 ];
 
-function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
-  if (text === "") return [];
-  let best: { index: number; match: RegExpMatchArray; kind: string } | null = null;
-  // A code span binds tighter than emphasis (CommonMark): a bold or italic
-  // marker inside one is literal, so `_Run \`foo_\` now_` keeps its code span.
-  const codeSpans = [...text.matchAll(/`[^`]+`/g)].map((c) => [c.index!, c.index! + c[0].length] as const);
-  const inCode = (i: number) => codeSpans.some(([s, e]) => i >= s && i < e);
-  for (const { re, kind } of INLINE_PATTERNS) {
-    const m = kind === "strong" || kind === "em" ? firstOutsideCode(text, re, inCode) : text.match(re);
-    if (m && m.index !== undefined && (best === null || m.index < best.index)) {
-      best = { index: m.index, match: m, kind };
-    }
-  }
-  if (!best) return [textNode(text, marks)];
+/**
+ * Most characters of markdown converted to ADF. Jira refuses a comment over
+ * 32,767 characters anyway; the cap keeps the conversion's work bounded
+ * whatever the agent wrote, and longer text is cut with a marker.
+ */
+export const MAX_ADF_MARKDOWN_CHARS = 32_000;
 
-  const nodes: AdfNode[] = [];
-  const before = text.slice(0, best.index);
-  if (before) nodes.push(textNode(before, marks));
-
-  const m = best.match;
-  if (best.kind === "code") {
-    // ADF lets `code` combine only with `link`: Jira refuses the whole comment
-    // (400 INVALID_INPUT) for a code span inside bold or italic, so it keeps
-    // only a link it sits in.
-    nodes.push(textNode(m[1], [...marks.filter((mk) => mk.type === "link"), { type: "code" }]));
-  } else if (best.kind === "link") {
-    // Only a web link becomes a link mark; any other scheme (`javascript:`,
-    // `data:`, a relative path) keeps its markdown as plain text.
-    if (isWebHref(m[2])) nodes.push(...parseInline(m[1], [...marks, { type: "link", attrs: { href: m[2] } }]));
-    else nodes.push(textNode(m[0], marks));
-  } else {
-    nodes.push(...parseInline(m[1], [...marks, { type: best.kind }]));
-  }
-  nodes.push(...parseInline(text.slice(best.index + m[0].length), marks));
-  return nodes;
+let inlineMatchesForTests = 0;
+/** Test seam: how many inline-pattern matches the parser has examined since the last reset. */
+export function inlineMatchesExaminedForTests(reset = false): number {
+  const n = inlineMatchesForTests;
+  if (reset) inlineMatchesForTests = 0;
+  return n;
 }
 
-/** The first match of an emphasis pattern whose opening and closing markers both sit outside code spans. */
-function firstOutsideCode(text: string, re: RegExp, inCode: (i: number) => boolean): RegExpMatchArray | null {
-  const all = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
-  for (const m of text.matchAll(all)) {
-    const opens = m.index!;
-    // The closing marker is what follows the content (`*`, `**` or `_`).
-    const closes = opens + m[0].indexOf(m[1]!) + m[1]!.length;
-    if (!inCode(opens) && !inCode(closes)) return m;
+/**
+ * Inline markdown → ADF text nodes, in one left-to-right pass over `text`.
+ *
+ * The code spans are found once for the whole text (a sorted list, searched by
+ * bisection), and each pattern's next match is searched from the current
+ * position and reused until the position passes it, so every pattern reads
+ * the text about once however many spans or markers it holds.
+ */
+function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
+  if (text === "") return [];
+  const nodes: AdfNode[] = [];
+  // A code span binds tighter than emphasis (CommonMark): a bold or italic
+  // marker inside one is literal, so `_Run \`foo_\` now_` keeps its code span.
+  const codeStarts: number[] = [];
+  const codeEnds: number[] = [];
+  for (const c of text.matchAll(/`[^`]+`/g)) {
+    codeStarts.push(c.index);
+    codeEnds.push(c.index + c[0].length);
   }
-  return null;
+  const inCode = (i: number): boolean => {
+    let lo = 0;
+    let hi = codeStarts.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (codeStarts[mid] > i) hi = mid - 1;
+      else if (codeEnds[mid] <= i) lo = mid + 1;
+      else return true;
+    }
+    return false;
+  };
+
+  /** Each pattern's next usable match at or after the last search position; null = none left. */
+  const next: Array<RegExpExecArray | null | undefined> = INLINE_PATTERNS.map(() => undefined);
+  const search = (k: number, from: number): RegExpExecArray | null => {
+    const cached = next[k];
+    if (cached === null) return null;
+    if (cached !== undefined && cached.index >= from) return cached;
+    const { re, kind } = INLINE_PATTERNS[k];
+    const all = new RegExp(re.source, re.flags);
+    all.lastIndex = from;
+    for (let m = all.exec(text); m !== null; m = all.exec(text)) {
+      inlineMatchesForTests++;
+      if (kind === "code" || kind === "link") return (next[k] = m);
+      // The closing marker is what follows the content (`*`, `**` or `_`).
+      const closes = m.index + m[0].indexOf(m[1]) + m[1].length;
+      if (!inCode(m.index) && !inCode(closes)) return (next[k] = m);
+    }
+    return (next[k] = null);
+  };
+
+  let pos = 0;
+  while (pos < text.length) {
+    let best: { match: RegExpExecArray; kind: string } | null = null;
+    INLINE_PATTERNS.forEach(({ kind }, k) => {
+      const m = search(k, pos);
+      if (m && (best === null || m.index < best.match.index)) best = { match: m, kind };
+    });
+    if (!best) break;
+    const { match: m, kind } = best as { match: RegExpExecArray; kind: string };
+    if (m.index > pos) nodes.push(textNode(text.slice(pos, m.index), marks));
+    if (kind === "code") {
+      // ADF lets `code` combine only with `link`: Jira refuses the whole comment
+      // (400 INVALID_INPUT) for a code span inside bold or italic, so it keeps
+      // only a link it sits in.
+      nodes.push(textNode(m[1], [...marks.filter((mk) => mk.type === "link"), { type: "code" }]));
+    } else if (kind === "link") {
+      // Only a web link becomes a link mark; any other scheme (`javascript:`,
+      // `data:`, a relative path) keeps its markdown as plain text.
+      if (isWebHref(m[2])) nodes.push(...parseInline(m[1], [...marks, { type: "link", attrs: { href: m[2] } }]));
+      else nodes.push(textNode(m[0], marks));
+    } else {
+      nodes.push(...parseInline(m[1], [...marks, { type: kind }]));
+    }
+    pos = m.index + m[0].length;
+  }
+  if (pos < text.length) nodes.push(textNode(text.slice(pos), marks));
+  return nodes;
 }
 
 /** An absolute `http:` / `https:` URL. */

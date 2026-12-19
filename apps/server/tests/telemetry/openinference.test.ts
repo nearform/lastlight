@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { trace, type Span } from "@opentelemetry/api";
-import { AgentSpanTree } from "#src/telemetry/pi-events.js";
+import { AgentSpanTree, MAX_OPEN_TOOL_SPANS } from "#src/telemetry/pi-events.js";
 import {
   LlmResponse,
   OI,
@@ -228,6 +228,23 @@ describe("AgentSpanTree", () => {
     expect(tool.parent).toBe(root);
     expect(tool.attributes[OI.TOOL_IS_ERROR]).toBe(true);
     expect(tool.status?.code).toBe(2); // SpanStatusCode.ERROR
+  });
+
+  it("holds at most MAX_OPEN_TOOL_SPANS unmatched tool spans, ending the oldest first", () => {
+    const { spans, root } = installFakeTracer();
+    const tree = new AgentSpanTree({ parent: root as unknown as Span, includeContent: false, model: "anthropic/x" });
+    const n = MAX_OPEN_TOOL_SPANS + 50;
+    for (let i = 0; i < n; i++) tree.feed({ type: "tool_execution_start", toolCallId: `c${i}`, toolName: "bash" });
+    expect(tree.openToolSpans).toBe(MAX_OPEN_TOOL_SPANS);
+    // The 50 oldest were ended (evicted), the newest are still open.
+    expect(spans.slice(0, 50).every((s) => s.ended)).toBe(true);
+    expect(spans[n - 1].ended).toBe(false);
+    // A repeated id ends the span it replaces instead of leaking it.
+    tree.feed({ type: "tool_execution_start", toolCallId: `c${n - 1}`, toolName: "bash" });
+    expect(spans[n - 1].ended).toBe(true);
+    expect(tree.openToolSpans).toBe(MAX_OPEN_TOOL_SPANS);
+    tree.end();
+    expect(spans.every((s) => s.ended)).toBe(true);
   });
 
   it("is a no-op when there is no parent span (telemetry disabled)", () => {

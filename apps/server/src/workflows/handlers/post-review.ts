@@ -61,6 +61,13 @@ const log = logger("post-review");
 const PR_REVIEW_REL = ".lastlight/pr-review";
 /** Most bytes of one pipeline document (findings.json, units.json, a hypotheses file) read into the harness. */
 const REVIEW_DOC_MAX_BYTES = 32 * 1024 * 1024;
+/**
+ * Most `hypotheses/*.jsonl` files (one per survey family; a review has a
+ * handful) and most bytes across them that one review reads. A file left out
+ * credits no clean discharge, which leaves its findings on the confidence path.
+ */
+const HYPOTHESIS_MAX_FILES = 64;
+const HYPOTHESIS_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 import type { ExecutorConfig } from "lastlight-workflow-engine";
 import type { TemplateContext } from "lastlight-workflow-engine";
 import type { WorkflowStateStore } from "lastlight-workflow-engine";
@@ -380,9 +387,12 @@ function isCleanDischarge(row: unknown): boolean {
  * models pretty-print their rows; a line reader dropped them). A torn final
  * line on a killed run is normal and consumes no ordinal. Keep the two in step.
  */
-export function parseJsonlRows(text: string): unknown[] {
+export function parseJsonlRows(text: string, stats?: { scanned: number }): unknown[] {
   const rows: unknown[] = [];
   let pos = 0;
+  // One budget for every recovery scan, as code-facts' JSONL_RECOVERY_SCAN_FACTOR.
+  const total = JSONL_RECOVERY_SCAN_FACTOR * text.length;
+  const budget = { left: total };
   while (pos < text.length) {
     const newline = text.indexOf("\n", pos);
     const lineEnd = newline === -1 ? text.length : newline;
@@ -400,7 +410,7 @@ export function parseJsonlRows(text: string): unknown[] {
       /* not a row on its own — try it as the start of a span */
     }
     const start = pos + raw.length - raw.trimStart().length;
-    const end = text[start] === "{" || text[start] === "[" ? closingIndex(text, start) : -1;
+    const end = text[start] === "{" || text[start] === "[" ? closingIndex(text, start, budget) : -1;
     if (end !== -1) {
       try {
         rows.push(JSON.parse(text.slice(start, end)) as unknown);
@@ -412,14 +422,26 @@ export function parseJsonlRows(text: string): unknown[] {
     }
     pos = lineEnd + 1; // unreadable: consumes no ordinal, and never the next line
   }
+  if (stats) stats.scanned = total - budget.left;
   return rows;
 }
 
-/** Where the value opening at `start` closes, or -1 if the text ends first. */
-function closingIndex(text: string, start: number): number {
+/**
+ * Characters the recovery scans of one file may read in total, per character
+ * of the file. Each failed line re-scans from its own opener, so without it a
+ * file of unclosed `{` lines costs the square of its length.
+ */
+const JSONL_RECOVERY_SCAN_FACTOR = 8;
+
+/**
+ * Where the value opening at `start` closes, or -1 if the text ends first or
+ * `budget.left` runs out; every character read is taken off `budget.left`.
+ */
+function closingIndex(text: string, start: number, budget: { left: number }): number {
   let depth = 0;
   let inString = false;
-  for (let i = start; i < text.length; i += 1) {
+  const stop = Math.min(text.length, start + budget.left);
+  for (let i = start; i < stop; i += 1) {
     const ch = text[i];
     if (inString) {
       if (ch === "\\") i += 1;
@@ -428,9 +450,13 @@ function closingIndex(text: string, start: number): number {
     else if (ch === "{" || ch === "[") depth += 1;
     else if (ch === "}" || ch === "]") {
       depth -= 1;
-      if (depth === 0) return i + 1;
+      if (depth === 0) {
+        budget.left -= i + 1 - start;
+        return i + 1;
+      }
     }
   }
+  budget.left -= stop - start;
   return -1;
 }
 
@@ -467,7 +493,7 @@ export function readCleanDischarges(
   try {
     const names = listAgentDir(root, hypotheses);
     if (names === undefined) return undefined;
-    files = names.filter((f) => f.endsWith(".jsonl"));
+    files = names.filter((f) => f.endsWith(".jsonl")).sort().slice(0, HYPOTHESIS_MAX_FILES);
   } catch {
     // No `hypotheses/` directory — the surveys never ran. Not an empty set:
     // "nobody looked" and "looked, found none clean" are different facts.
@@ -479,12 +505,17 @@ export function readCleanDischarges(
   /** A model-declared id → every canonical id claiming it. */
   const claims = new Map<string, string[]>();
 
+  let bytesLeft = HYPOTHESIS_MAX_TOTAL_BYTES;
   for (const file of files) {
+    if (bytesLeft <= 0) break; // the files past the budget credit nothing
     const family = basename(file, ".jsonl");
     let rows: unknown[];
     try {
-      const text = readAgentText(root, `${hypotheses}/${file}`, { maxBytes: REVIEW_DOC_MAX_BYTES });
+      const text = readAgentText(root, `${hypotheses}/${file}`, {
+        maxBytes: Math.min(REVIEW_DOC_MAX_BYTES, bytesLeft),
+      });
       if (text === undefined) continue;
+      bytesLeft -= Buffer.byteLength(text);
       rows = parseJsonlRows(text);
     } catch {
       continue; // unreadable file — the other families still count

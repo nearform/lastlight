@@ -1,7 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { adfToMarkdown, markdownToAdf, type AdfDoc } from "#src/engine/jira/adf.js";
+import {
+  adfToMarkdown,
+  inlineMatchesExaminedForTests,
+  markdownToAdf,
+  MAX_ADF_MARKDOWN_CHARS,
+  type AdfDoc,
+} from "#src/engine/jira/adf.js";
 
 // Real ADF captured from the nearform-test board (bodies only, mention values
 // anonymized). See scratchpad/jira-notes.md for the capture provenance.
@@ -263,3 +269,34 @@ describe("markdownToAdf link schemes", () => {
   );
 });
 
+
+describe("markdownToAdf: bounded work", () => {
+  it("examines each inline match about once, however many code spans hold markers", () => {
+    const spans = 2_000;
+    inlineMatchesExaminedForTests(true);
+    const doc = markdownToAdf("`*a*` `_b_` ".repeat(spans));
+    const para = doc.content[0];
+    expect(para.content!.filter((n) => n.marks?.some((m) => m.type === "code"))).toHaveLength(2 * spans);
+    // Old parser: every level re-tested every emphasis match, about spans² of them.
+    expect(inlineMatchesExaminedForTests()).toBeLessThan(20 * spans);
+  });
+
+  it("parses a run of link openers without a link", () => {
+    inlineMatchesExaminedForTests(true);
+    const doc = markdownToAdf("[a](".repeat(5_000));
+    expect(doc.content[0].content).toEqual([{ type: "text", text: "[a](".repeat(5_000) }]);
+  });
+
+  it("cuts markdown longer than the cap", () => {
+    const doc = markdownToAdf("x".repeat(MAX_ADF_MARKDOWN_CHARS + 10_000));
+    const text = JSON.stringify(doc);
+    expect(text.length).toBeLessThan(MAX_ADF_MARKDOWN_CHARS + 1_000);
+    expect(text).toContain("truncated");
+  });
+
+  it("reads deep `>` nesting as one quote level past the depth cap", () => {
+    const doc = markdownToAdf(`${">".repeat(10_000)} deep`);
+    expect(doc.content[0].type).toBe("blockquote");
+    expect(JSON.stringify(doc)).toContain("deep");
+  });
+});

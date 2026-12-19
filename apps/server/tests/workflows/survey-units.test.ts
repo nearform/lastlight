@@ -10,6 +10,9 @@ import { defaultReviewPolicy } from "lastlight-shared/config-types";
 import {
   SURVEY_UNIT_TOOL,
   findUnitObject,
+  MAX_UNIT_REPLY_CHARS,
+  replyScanWorkForTests,
+  UNIT_REPLY_SCAN_FACTOR,
   isUsableUnitReply,
   surveyUnitsBody,
   runUnitSurvey,
@@ -1014,5 +1017,33 @@ describe("runUnitSurvey — the runner the handler wraps, callable on its own", 
     expect(readdirSync(responsesDir).sort()).toEqual(["u-001.json", "u-002.json"]);
     expect(existsSync(join(root, "unit-survey-cache"))).toBe(false);
     expect(existsSync(join(root, "blobs"))).toBe(false);
+  });
+});
+
+describe("findUnitObject: bounded scan work", () => {
+  // Mirrored in the other copy of the reply rule's tests.
+  it("scans a run of unclosed braces a bounded number of times the capped reply", () => {
+    replyScanWorkForTests(true);
+    const raw = "{".repeat(200_000);
+    expect(findUnitObject(raw, "u-1")).toBeNull();
+    expect(replyScanWorkForTests()).toBeLessThanOrEqual(UNIT_REPLY_SCAN_FACTOR * raw.length);
+  });
+
+  it("scans nested non-JSON spans a bounded number of times", () => {
+    replyScanWorkForTests(true);
+    const raw = `${"{x".repeat(50_000)}${"}".repeat(50_000)}`;
+    expect(findUnitObject(raw, "u-1")).toBeNull();
+    expect(replyScanWorkForTests()).toBeLessThanOrEqual(UNIT_REPLY_SCAN_FACTOR * raw.length);
+  });
+
+  it("reads only the first MAX_UNIT_REPLY_CHARS of a reply", () => {
+    const reply = JSON.stringify({ unitId: "u-1", answers: [], defects: [] });
+    expect(findUnitObject(`${reply}${" ".repeat(MAX_UNIT_REPLY_CHARS)}`, "u-1")).not.toBeNull();
+    expect(findUnitObject(`${" ".repeat(MAX_UNIT_REPLY_CHARS)}${reply}`, "u-1")).toBeNull();
+  });
+
+  it("still finds the reply after a stray unclosed brace in prose", () => {
+    const reply = JSON.stringify({ unitId: "u-1", answers: [], defects: [] });
+    expect(findUnitObject(`I think { this is odd.\n${reply}`, "u-1")).toEqual({ unitId: "u-1", answers: [], defects: [] });
   });
 });
