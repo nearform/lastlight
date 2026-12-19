@@ -11,6 +11,11 @@
  * (`apps/server/src/sandbox/host-git.ts`). agentic-pi cannot import core, so
  * the list is duplicated; `apps/server/tests/sandbox/agentic-pi-git-args.test.ts`
  * fails when the two drift apart.
+ *
+ * The flags cannot reach keys with agent-chosen names (`filter.<x>.clean`,
+ * `remote.<x>.uploadpack`, `include.path`, `url.<x>.insteadOf`), so the
+ * publish path never runs git with the checkout's git directory as its
+ * repository at all: see `host-repo.ts`.
  */
 
 import { execFileSync } from "node:child_process";
@@ -19,8 +24,11 @@ import { execFileSync } from "node:child_process";
 export const GIT_SAFE_ARGS: readonly string[] = [
   "-c", "core.hooksPath=/dev/null",
   "-c", "core.fsmonitor=false",
+  "-c", "protocol.allow=never",
+  "-c", "protocol.https.allow=always",
   "-c", "protocol.ext.allow=never",
   "-c", "protocol.file.allow=user",
+  "-c", "core.attributesFile=/dev/null",
   // An empty value resets the helper list, so a repository-level helper is never run.
   "-c", "credential.helper=",
   "-c", "core.askPass=",
@@ -82,6 +90,8 @@ export interface GitOptions {
   extraEnv?: Record<string, string>;
   timeout?: number;
   maxBuffer?: number;
+  /** Written to the child's stdin. */
+  input?: string | Buffer;
 }
 
 /** Run `git <args>` with {@link GIT_SAFE_ARGS} and {@link gitChildEnv}. Returns stdout. Throws like `execFileSync`. */
@@ -90,6 +100,7 @@ export function safeGit(args: string[], opts: GitOptions = {}): Buffer {
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
     env: gitChildEnv(opts.extraEnv),
     stdio: "pipe",
+    ...(opts.input !== undefined ? { input: opts.input } : {}),
     ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
     maxBuffer: opts.maxBuffer ?? 256 * 1024 * 1024,
   });

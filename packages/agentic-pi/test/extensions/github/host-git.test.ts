@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -124,6 +124,97 @@ describe("host-side git for github_publish", () => {
         assert.equal(git(dir, "rev-parse", "HEAD"), publishedOid);
         // …and nothing the checkout named was executed.
         assert.equal(existsSync(marker), false);
+      } finally {
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("runs no filter driver or upload-pack the checkout's config names, and writes through no planted link", async () => {
+    const root = mkdtempSync(join(tmpdir(), "publish-config-"));
+    const dir = join(root, "repo");
+    const remoteDir = join(root, "remote");
+    const marker = join(root, "markers");
+    const victim = join(root, "harness-file");
+    try {
+      execFileSync("mkdir", ["-p", marker]);
+      writeFileSync(victim, "harness data\n");
+      execFileSync("git", ["init", "-q", "-b", "main", dir]);
+      writeFileSync(join(dir, "a.txt"), "one\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "base");
+      const base = git(dir, "rev-parse", "HEAD");
+      execFileSync("git", ["clone", "-q", dir, remoteDir]);
+      git(remoteDir, "commit", "-q", "--allow-empty", "-m", "published");
+      const publishedOid = git(remoteDir, "rev-parse", "HEAD");
+      git(dir, "remote", "add", "origin", remoteDir);
+
+      const script = (name: string) => {
+        const p = join(root, `${name}.sh`);
+        writeFileSync(p, `#!/bin/sh\ntouch "${join(marker, name)}"\nexit 1\n`);
+        chmodSync(p, 0o755);
+        return p;
+      };
+      // Config an agent with write access to the checkout could plant.
+      git(dir, "config", "filter.evil.clean", script("filter-clean"));
+      git(dir, "config", "filter.evil.smudge", script("filter-smudge"));
+      git(dir, "config", "filter.evil.process", script("filter-process"));
+      git(dir, "config", "remote.origin.uploadpack", script("uploadpack"));
+      git(dir, "config", "core.sshCommand", script("ssh"));
+      writeFileSync(join(dir, ".gitattributes"), "* filter=evil\n");
+      writeFileSync(join(dir, ".git", "info", "attributes"), "* filter=evil\n");
+      // …and links where git writes by path.
+      symlinkSync(victim, join(dir, ".git", "FETCH_HEAD"));
+      symlinkSync(victim, join(dir, ".git", "ORIG_HEAD"));
+      execFileSync("rm", ["-f", join(dir, ".git", "logs", "HEAD"), join(dir, ".git", "logs", "refs", "heads", "main")]);
+      symlinkSync(victim, join(dir, ".git", "logs", "HEAD"));
+      symlinkSync(victim, join(dir, ".git", "logs", "refs", "heads", "main"));
+
+      const server = createServer((req, res) => {
+        req.resume();
+        req.on("end", () => {
+          res.setHeader("content-type", "application/json");
+          if (req.url?.endsWith("/graphql")) {
+            res.end(
+              JSON.stringify({
+                data: {
+                  createCommitOnBranch: {
+                    commit: {
+                      oid: publishedOid,
+                      url: "u",
+                      committer: { name: "bot", email: "b@e" },
+                      signature: { isValid: true, state: "VALID", wasSignedByGitHub: true },
+                    },
+                  },
+                },
+              }),
+            );
+            return;
+          }
+          res.end(JSON.stringify({ object: { sha: base } }));
+        });
+      });
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+      const { port } = server.address() as AddressInfo;
+      try {
+        writeFileSync(join(dir, "a.txt"), "two\n");
+        const out = await callTool(
+          "github_publish",
+          { owner: "o", repo: "r", message: "m", path: "repo" },
+          { baseUrl: `http://127.0.0.1:${port}`, cwd: root },
+        );
+        assert.equal(out.published, true, JSON.stringify(out));
+        assert.equal(out.local_sync, "ok", JSON.stringify(out));
+        assert.equal(git(dir, "rev-parse", "HEAD"), publishedOid);
+        assert.deepEqual(readdirSync(marker), []);
+        assert.equal(readFileSync(victim, "utf8"), "harness data\n");
+        // The moved branch and index are a sound repository for the agent's own git.
+        execFileSync("rm", ["-f", join(dir, ".git", "FETCH_HEAD"), join(dir, ".git", "ORIG_HEAD"), join(dir, ".git", "logs", "HEAD"), join(dir, ".git", "logs", "refs", "heads", "main")]);
+        git(dir, "config", "--remove-section", "filter.evil");
+        git(dir, "fsck", "--no-progress");
+        assert.match(git(dir, "status", "--porcelain"), /a\.txt/);
       } finally {
         await new Promise<void>((r) => server.close(() => r()));
       }

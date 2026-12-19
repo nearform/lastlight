@@ -27,6 +27,7 @@ import {
 import { gitAuthEnv } from "./credentials.js";
 export { MERGE_TARGETS_ENV, parseMergeTargets } from "./merge-targets.js";
 import { safeGit } from "./host-git.js";
+import { openHostRepo, type HostRepo } from "./host-repo.js";
 import { resolveWithin } from "./paths.js";
 import { botKindForBranch, isBotOwnedBranch, type BotKind } from "../../bot-branches.js";
 import {
@@ -195,19 +196,21 @@ if (kind === "renovate") {
  * checkout's own branch onto someone else's commit (measured in review).
  */
 async function syncLocalToPublished(
-  cwd: string,
+  repo: HostRepo,
   target: string,
   oid: string,
   auth: GitHubAuth,
 ): Promise<string> {
   try {
-    const current = currentBranch(cwd);
+    const current = currentBranch(repo);
     if (current !== target) {
       return `skipped: published to ${target}, checked out on ${current}`;
     }
     const token = await auth.getToken();
-    safeGit(["fetch", "origin", target], { cwd, timeout: 120_000, extraEnv: gitAuthEnv(token) });
-    safeGit(["reset", "--mixed", oid], { cwd });
+    // Fetched into the shadow repository, then moved in without running git
+    // in the checkout (`host-repo.ts`): what `git reset --mixed <oid>` did.
+    repo.git(["fetch", "origin", target], { timeout: 120_000, extraEnv: gitAuthEnv(token) });
+    repo.moveBranchTo(oid);
     return "ok";
   } catch (err) {
     return `skipped: ${firstLineOfFailure(err)}`;
@@ -218,14 +221,14 @@ async function syncLocalToPublished(
  * afterwards and report the missing object themselves, so a failure here is
  * never the error the agent reads. */
 async function fetchIntoClone(
-  cwd: string,
+  repo: HostRepo,
   auth: GitHubAuth,
   ref: string,
   flags: string[] = [],
 ): Promise<void> {
   const token = await auth.getToken();
   try {
-    safeGit(["fetch", ...flags, "origin", ref], { cwd, timeout: 120_000, extraEnv: gitAuthEnv(token) });
+    repo.git(["fetch", ...flags, "origin", ref], { timeout: 120_000, extraEnv: gitAuthEnv(token) });
   } catch {
     // the caller reports the object it still cannot find
   }
@@ -242,9 +245,9 @@ async function fetchIntoClone(
  * that commit added as a deletion. Fails closed — a git error reads as "not an
  * ancestor" and the caller refuses.
  */
-function descendsFrom(cwd: string, oid: string): boolean {
+function descendsFrom(repo: HostRepo, oid: string): boolean {
   try {
-    safeGit(["merge-base", "--is-ancestor", oid, "HEAD"], { cwd });
+    repo.git(["merge-base", "--is-ancestor", oid, "HEAD"]);
     return true;
   } catch {
     return false;
@@ -253,10 +256,10 @@ function descendsFrom(cwd: string, oid: string): boolean {
 
 /** The newest commit both HEAD and `oid` contain, or null if they share none
  * (or the local history is too shallow to tell). */
-function mergeBaseWith(cwd: string, oid: string): string | null {
+function mergeBaseWith(repo: HostRepo, oid: string): string | null {
   try {
     return (
-      safeGit(["merge-base", "HEAD", oid], { cwd })
+      repo.git(["merge-base", "HEAD", oid])
         .toString("utf8")
         .trim() || null
     );
@@ -270,16 +273,16 @@ function mergeBaseWith(cwd: string, oid: string): string | null {
  * is on the remote (a merge-base is an ancestor of `baseTip`), which is what
  * `createRef` needs, and both are in HEAD's history, which is what keeps the
  * change set from turning the base branch's newer files into deletions. */
-function branchPointFor(cwd: string, baseTip: string): string | null {
-  if (!hasLocalCommit(cwd, baseTip)) return null;
-  if (descendsFrom(cwd, baseTip)) return baseTip;
-  return mergeBaseWith(cwd, baseTip);
+function branchPointFor(repo: HostRepo, baseTip: string): string | null {
+  if (!hasLocalCommit(repo, baseTip)) return null;
+  if (descendsFrom(repo, baseTip)) return baseTip;
+  return mergeBaseWith(repo, baseTip);
 }
 
 interface DiffBaseRequest {
   gh: GitHubClient;
   auth: GitHubAuth;
-  cwd: string;
+  local: HostRepo;
   owner: string;
   repo: string;
   target: string;
@@ -302,20 +305,20 @@ interface DiffBase {
  * refusal check has run.
  */
 async function resolveDiffBase(req: DiffBaseRequest): Promise<DiffBase> {
-  const { gh, auth, cwd, owner, repo, target, baseBranch } = req;
+  const { gh, auth, local, owner, repo, target, baseBranch } = req;
   const existingTip = await gh.getBranchTip(owner, repo, target);
   if (existingTip !== null) {
     // The diff needs the remote tip in the local object store. A shallow clone
     // may not have it; fetching by sha is cheap and precise.
-    if (!hasLocalCommit(cwd, existingTip)) {
-      await fetchIntoClone(cwd, auth, existingTip, ["--depth=1"]);
+    if (!hasLocalCommit(local, existingTip)) {
+      await fetchIntoClone(local, auth, existingTip, ["--depth=1"]);
     }
-    if (!hasLocalCommit(cwd, existingTip)) {
+    if (!hasLocalCommit(local, existingTip)) {
       throw new Error(
         `the remote tip of ${target} (${existingTip}) is not in this clone and could not be fetched — someone else has pushed. Re-run the phase against the current branch; do NOT git push.`,
       );
     }
-    if (!descendsFrom(cwd, existingTip)) {
+    if (!descendsFrom(local, existingTip)) {
       throw new Error(
         `refusing to publish — the tip of ${target} on GitHub (${existingTip}) is not in this checkout's history. The change set is the working tree measured against that tip, so publishing now would record every file that commit added as a DELETION. Nothing was published. Find out whose commit it is before recovering — \`github_list_commits\` with sha: "${target}" shows it — because the two cases differ. If an earlier publish in this phase landed it and this checkout could not be moved onto it, run \`git fetch origin ${target} && git reset --mixed origin/${target}\`: that moves the branch pointer and leaves every file exactly as it is. If somebody else pushed it, run \`git fetch origin ${target} && git add -A && git commit -m wip && git merge origin/${target}\` — commit first or the merge aborts on your uncommitted changes, and the local commit costs nothing because a publish folds local commits in. Then re-check your work and publish again; do NOT git push.`,
       );
@@ -330,13 +333,13 @@ async function resolveDiffBase(req: DiffBaseRequest): Promise<DiffBase> {
       `base branch ${base} does not exist in ${owner}/${repo} either — cannot create ${target}`,
     );
   }
-  let from = branchPointFor(cwd, baseTip);
+  let from = branchPointFor(local, baseTip);
   if (from === null) {
     // Fetch the base by NAME rather than by sha: a `--depth=1` fetch of a sha
     // lands a parentless commit, and the merge-base above needs the history
     // that connects it to this checkout.
-    await fetchIntoClone(cwd, auth, base);
-    from = branchPointFor(cwd, baseTip);
+    await fetchIntoClone(local, auth, base);
+    from = branchPointFor(local, baseTip);
   }
   if (from === null) {
     throw new Error(
@@ -595,95 +598,102 @@ export function buildGitHubTools(
             `refusing to publish — the working tree at ${cwd} is a checkout of ${origin.owner}/${origin.repo}, not ${owner}/${repo}. Nothing was published. Pass \`path\` pointing at the ${owner}/${repo} checkout.`,
           );
         }
-        const target = branch || currentBranch(cwd);
-        if (isBotOwnedBranch(target)) {
-          throw botBranchRefusalError(target, botKindForBranch(target)!);
-        }
-        const { tip, createFrom } = await resolveDiffBase({
-          gh,
-          auth,
-          cwd,
-          owner,
-          repo,
-          target,
-          ...(base_branch ? { baseBranch: base_branch } : {}),
-        });
-
-        const changes = diffWorktreeAgainst(cwd, tip, {
-          ...(exclude && { exclude }),
-          ...(include && { include }),
-        });
-        if (changes.unsupported.length > 0) {
-          const listed = changes.unsupported.map((u) => `${u.path}: ${u.reason}`).join("; ");
-          throw new Error(
-            `refusing to publish — ${changes.unsupported.length} change(s) need a file mode the signed-commit API cannot set: ${listed}. Nothing was published. Do NOT fall back to git push (it would produce an unsigned commit). Most of these have a way out you can take yourself: a NEW file cannot be published executable, so make it non-executable (\`chmod 644 <file>\`) and invoke it through its interpreter instead (\`bash scripts/verify.sh\`, \`python scripts/x.py\`), updating whatever calls it, then publish again. Flag it for a human only if that is not possible — a symlink, a submodule pointer, or a mode change some other file depends on.`,
-          );
-        }
-        if (changes.additions.length === 0 && changes.deletions.length === 0) {
-          return {
-            published: false,
-            // An empty `include` makes no path eligible, so the change set is
-            // empty however much the tree differs. Callers are told to trust
-            // this string, so it must not blame the tree for a caller error.
-            reason:
-              include?.length === 0
-                ? "nothing to publish — `include` was an empty list, so no path was eligible. The working tree may well differ from the branch. Pass the pathspecs you meant to publish, or omit `include` to publish the whole tree."
-                : "nothing to publish — the working tree matches the branch. If an earlier publish in this phase failed after the request went out (a lost response, or a STALE_DATA rejection on the retry), its commit may already be on the branch and be the reason there is nothing left: check `github_list_commits` for it before reporting that nothing changed.",
-          };
-        }
-
-        // Every refusal above has already run — nothing past this point may
-        // fail for a reason unrelated to GitHub itself, so it's safe to write.
-        if (createFrom !== null) {
-          await gh.createBranchAt(owner, repo, target, createFrom);
-        }
-
-        const [headline, ...rest] = message.split("\n");
-        const body = rest.join("\n").trim();
-        let commit: SignedCommit;
+        // Host git on this checkout runs against a shadow repository and never
+        // reads the checkout's own git config (host-repo.ts).
+        const local = openHostRepo(cwd);
         try {
-          commit = await gh.publishSignedCommit({
+          const target = branch || currentBranch(local);
+          if (isBotOwnedBranch(target)) {
+            throw botBranchRefusalError(target, botKindForBranch(target)!);
+          }
+          const { tip, createFrom } = await resolveDiffBase({
+            gh,
+            auth,
+            local,
             owner,
             repo,
-            branch: target,
-            expectedHeadOid: tip,
-            headline: (headline ?? "").trim() || message.trim(),
-            ...(body ? { body } : {}),
-            additions: changes.additions,
-            deletions: changes.deletions,
+            target,
+            ...(base_branch ? { baseBranch: base_branch } : {}),
           });
-        } catch (err) {
-          // A generic GraphQL error here reads to the agent as "the branch is
-          // broken" — for STALE_DATA it is neither broken nor safe to retry
-          // automatically here: the change set above was computed as worktree
-          // vs. tip, so re-diffing against a tip that genuinely moved would
-          // render another party's additions as deletions (see
-          // docs/plans/signed-commit-publish/00-findings.md #4). Name the case
-          // so the agent re-runs the whole tool call instead of looping on a
-          // misdiagnosis.
-          if (isStaleDataError(err)) {
+
+          const changes = diffWorktreeAgainst(local, tip, {
+            ...(exclude && { exclude }),
+            ...(include && { include }),
+          });
+          if (changes.unsupported.length > 0) {
+            const listed = changes.unsupported.map((u) => `${u.path}: ${u.reason}`).join("; ");
             throw new Error(
-              `publish rejected: the branch tip moved between reading it and writing (STALE_DATA). This can happen even with nothing else pushing, from lag between GitHub's REST read path and its GraphQL write path — it is not a sign the branch is broken. Re-run this tool call; do not retry in a loop and do not fall back to git push.`,
+              `refusing to publish — ${changes.unsupported.length} change(s) need a file mode the signed-commit API cannot set: ${listed}. Nothing was published. Do NOT fall back to git push (it would produce an unsigned commit). Most of these have a way out you can take yourself: a NEW file cannot be published executable, so make it non-executable (\`chmod 644 <file>\`) and invoke it through its interpreter instead (\`bash scripts/verify.sh\`, \`python scripts/x.py\`), updating whatever calls it, then publish again. Flag it for a human only if that is not possible — a symlink, a submodule pointer, or a mode change some other file depends on.`,
             );
           }
-          throw err;
+          if (changes.additions.length === 0 && changes.deletions.length === 0) {
+            return {
+              published: false,
+              // An empty `include` makes no path eligible, so the change set is
+              // empty however much the tree differs. Callers are told to trust
+              // this string, so it must not blame the tree for a caller error.
+              reason:
+                include?.length === 0
+                  ? "nothing to publish — `include` was an empty list, so no path was eligible. The working tree may well differ from the branch. Pass the pathspecs you meant to publish, or omit `include` to publish the whole tree."
+                  : "nothing to publish — the working tree matches the branch. If an earlier publish in this phase failed after the request went out (a lost response, or a STALE_DATA rejection on the retry), its commit may already be on the branch and be the reason there is nothing left: check `github_list_commits` for it before reporting that nothing changed.",
+            };
+          }
+
+          // Every refusal above has already run — nothing past this point may
+          // fail for a reason unrelated to GitHub itself, so it's safe to write.
+          if (createFrom !== null) {
+            await gh.createBranchAt(owner, repo, target, createFrom);
+          }
+
+          const [headline, ...rest] = message.split("\n");
+          const body = rest.join("\n").trim();
+          let commit: SignedCommit;
+          try {
+            commit = await gh.publishSignedCommit({
+              owner,
+              repo,
+              branch: target,
+              expectedHeadOid: tip,
+              headline: (headline ?? "").trim() || message.trim(),
+              ...(body ? { body } : {}),
+              additions: changes.additions,
+              deletions: changes.deletions,
+            });
+          } catch (err) {
+            // A generic GraphQL error here reads to the agent as "the branch is
+            // broken" — for STALE_DATA it is neither broken nor safe to retry
+            // automatically here: the change set above was computed as worktree
+            // vs. tip, so re-diffing against a tip that genuinely moved would
+            // render another party's additions as deletions (see
+            // docs/plans/signed-commit-publish/00-findings.md #4). Name the case
+            // so the agent re-runs the whole tool call instead of looping on a
+            // misdiagnosis.
+            if (isStaleDataError(err)) {
+              throw new Error(
+                `publish rejected: the branch tip moved between reading it and writing (STALE_DATA). This can happen even with nothing else pushing, from lag between GitHub's REST read path and its GraphQL write path — it is not a sign the branch is broken. Re-run this tool call; do not retry in a loop and do not fall back to git push.`,
+              );
+            }
+            throw err;
+          }
+
+          const signature = assertSigned(commit);
+          const localSync = await syncLocalToPublished(local, target, commit.oid, auth);
+
+          return {
+            published: true,
+            commit: commit.oid,
+            url: commit.url,
+            branch: target,
+            verified: signature.wasSignedByGitHub && signature.isValid,
+            committer: commit.committer,
+            added: changes.additions.filter((a) => a.status === "A").map((a) => a.path),
+            modified: changes.additions.filter((a) => a.status === "M").map((a) => a.path),
+            deleted: changes.deletions.map((d) => d.path),
+            local_sync: localSync,
+          };
+        } finally {
+          local.close();
         }
-
-        const signature = assertSigned(commit);
-        const localSync = await syncLocalToPublished(cwd, target, commit.oid, auth);
-
-        return {
-          published: true,
-          commit: commit.oid,
-          url: commit.url,
-          branch: target,
-          verified: signature.wasSignedByGitHub && signature.isValid,
-          committer: commit.committer,
-          added: changes.additions.filter((a) => a.status === "A").map((a) => a.path),
-          modified: changes.additions.filter((a) => a.status === "M").map((a) => a.path),
-          deleted: changes.deletions.map((d) => d.path),
-          local_sync: localSync,
-        };
       },
     ),
 

@@ -133,9 +133,17 @@ Six things worth knowing:
 - **It stays inside the workspace and trusts nothing in `.git/`.** A `path`
   (here and on `github_clone_repo`) that resolves outside the run's working
   directory (or `LASTLIGHT_WORKSPACE`), symlinks included, is refused. Its git
-  commands run with hooks, fsmonitor, `ext::` transports and credential
-  helpers switched off on the command line and a short environment allowlist,
-  not the process environment. A change-set path that is not a plain
+  commands run with hooks, fsmonitor, transports other than https and local
+  paths, and credential helpers switched off on the command line and a short
+  environment allowlist, not the process environment. They never read the
+  checkout's own `.git/config` (where a filter driver, `uploadpack` or
+  `include.path` could name a command): each runs against a throwaway shadow
+  git directory with the checkout as its work tree and the checkout's objects
+  as a read-only alternate, and its `origin` is the checkout's only when that
+  is a GitHub URL (fetched over https) or a plain local path. The local sync
+  after a publish moves the branch ref and index by renaming new files into
+  place. A `.git` that is a file or symlink (a linked worktree), or holds a
+  symlink under `refs/` or `objects/`, is refused. A change-set path that is not a plain
   repository-relative path is refused before any request.
 - **There's a size ceiling.** GitHub caps the whole request at 45 MB — the sum
   of every addition in one publish, not a per-file limit. Ordinary publishes
