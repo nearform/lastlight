@@ -228,6 +228,34 @@ export function safeAuthorizationUrl(raw: string): string | null {
   return null;
 }
 
+/**
+ * Whether `raw` is a callback `lastlight login` could have sent: exactly
+ * `http://127.0.0.1:<port>/callback` or `http://localhost:<port>/callback`,
+ * with no credentials, query or fragment. The login handoff redirects only to
+ * such a URL, so the dashboard can't be used to send a login code anywhere
+ * else (another host, a path or query chosen by whoever crafted the link).
+ */
+export function isCliLoopbackCallback(raw: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  return (
+    u.protocol === "http:" &&
+    (u.hostname === "127.0.0.1" || u.hostname === "localhost") &&
+    u.port !== "" &&
+    u.pathname === "/callback" &&
+    u.username === "" &&
+    u.password === "" &&
+    u.search === "" &&
+    u.hash === "" &&
+    // `new URL` drops an empty `?` / `#`; refuse them in the raw string too.
+    !/[?#]/.test(raw)
+  );
+}
+
 /** The CLI loopback callback for a login handoff: a one-time code and the CLI's state, never a token. */
 export function cliCallbackUrl(callback: string, code: string, state: string): string {
   const url = new URL(callback);

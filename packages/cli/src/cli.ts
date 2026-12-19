@@ -20,7 +20,6 @@
  * `~/.lastlight/config.json` (which remembers every server `login` signed in
  * to; `use` switches) → `http://localhost:8644`.
  */
-import http from "node:http";
 import crypto from "node:crypto";
 import readline from "node:readline";
 import path from "node:path";
@@ -43,7 +42,7 @@ import {
   DEFAULT_URL,
 } from "./cli-config.js";
 import { refreshSavedToken } from "./token-refresh.js";
-import { exchangeLoginCode } from "./login-handoff.js";
+import { exchangeLoginCode, listenForLoginCode } from "./login-handoff.js";
 import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, authStatus, renderAuthStatus, type ServerHealth } from "./cli-format.js";
 import { renderTimeline, renderMessage, renderRaw } from "./cli-timeline.js";
 
@@ -655,44 +654,24 @@ async function cmdLogin(): Promise<void> {
   // one-time code to /callback once the user authenticates (any method). The
   // code is redeemed with `state` (it was bound to it) for the token by POST,
   // so the token itself never rides a URL.
+  // A callback with a missing or wrong `state` (any web page can GET
+  // 127.0.0.1) is answered 400 and ignored, up to a cap; see listenForLoginCode.
   const state = crypto.randomBytes(16).toString("hex");
-  const code = await new Promise<string>((resolve, reject) => {
-    const server = http.createServer((req, res) => {
-      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-      if (reqUrl.pathname !== "/callback") {
-        res.writeHead(404).end();
-        return;
-      }
-      const gotState = reqUrl.searchParams.get("state");
-      const gotCode = reqUrl.searchParams.get("code");
-      // `Connection: close` so the browser's keep-alive socket doesn't keep
-      // Node's event loop alive after server.close() — otherwise login hangs.
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
-      if (gotState !== state || !gotCode) {
-        res.end("<html><body><h2>Login failed</h2><p>Invalid state — you can close this tab.</p></body></html>");
-        server.close();
-        reject(new Error("state mismatch or missing login code"));
-        return;
-      }
-      res.end("<html><body><h2>✓ Logged in</h2><p>You can close this tab and return to the terminal.</p></body></html>");
-      server.close();
-      resolve(gotCode);
-    });
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      const callback = `http://127.0.0.1:${port}/callback`;
-      const loginUrl = `${url}/admin/?cli_callback=${encodeURIComponent(callback)}&cli_state=${state}`;
-      console.log(`Opening browser to authenticate…`);
-      console.log(chalk.dim(`  If it doesn't open, visit:\n  ${loginUrl}`));
-      openBrowser(loginUrl);
-    });
-    setTimeout(() => {
-      server.close();
-      reject(new Error("timed out waiting for browser login (2 min)"));
-    }, 120_000).unref();
-  });
+  let code: string;
+  {
+    const listener = await listenForLoginCode(state, { timeoutMs: 120_000 });
+    const loginUrl = `${url}/admin/?cli_callback=${encodeURIComponent(listener.callbackUrl)}&cli_state=${state}`;
+    console.log(`Opening browser to authenticate…`);
+    console.log(chalk.dim(`  If it doesn't open, visit:\n  ${loginUrl}`));
+    openBrowser(loginUrl);
+    try {
+      code = await listener.code;
+    } catch (err) {
+      await listener.close();
+      die(`Login failed: ${(err as Error).message}`);
+    }
+    await listener.close();
+  }
 
   let token: string;
   try {

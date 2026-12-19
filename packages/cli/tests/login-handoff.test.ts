@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { exchangeLoginCode } from "../src/login-handoff.js";
+import { exchangeLoginCode, listenForLoginCode, sameState } from "../src/login-handoff.js";
 import { followSSE } from "../src/cli-format.js";
 
 describe("exchangeLoginCode", () => {
@@ -22,6 +22,54 @@ describe("exchangeLoginCode", () => {
   it("throws when the server refuses the code", async () => {
     const fetchImpl = (async () => new Response("{}", { status: 400 })) as unknown as typeof fetch;
     await expect(exchangeLoginCode("https://ll.example", "c", "s", fetchImpl)).rejects.toThrow(/refused the login code/);
+  });
+});
+
+describe("sameState", () => {
+  it("matches only the identical string", () => {
+    expect(sameState("abc123", "abc123")).toBe(true);
+    expect(sameState("abc124", "abc123")).toBe(false);
+    expect(sameState("abc", "abc123")).toBe(false);
+    expect(sameState("", "abc123")).toBe(false);
+    expect(sameState(null, "abc123")).toBe(false);
+    expect(sameState(undefined, "abc123")).toBe(false);
+  });
+});
+
+describe("listenForLoginCode", () => {
+  it("binds to 127.0.0.1 and ignores a callback with the wrong state, then takes the right one", async () => {
+    const listener = await listenForLoginCode("s-good", { timeoutMs: 60_000 });
+    try {
+      expect(listener.callbackUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+      let settled = false;
+      void listener.code.then(() => (settled = true), () => (settled = true));
+      const stray = await fetch(`${listener.callbackUrl}?code=planted&state=s-bad`);
+      expect(stray.status).toBe(400);
+      const noState = await fetch(`${listener.callbackUrl}?code=planted`);
+      expect(noState.status).toBe(400);
+      expect(settled).toBe(false);
+      const real = await fetch(`${listener.callbackUrl}?code=real-code&state=s-good`);
+      expect(real.status).toBe(200);
+      expect(await real.text()).not.toContain("real-code");
+      expect(await listener.code).toBe("real-code");
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it("gives up after too many callbacks with the wrong state", async () => {
+    const listener = await listenForLoginCode("s-good", { timeoutMs: 60_000, maxStray: 2 });
+    const outcome = listener.code.then(
+      () => "resolved",
+      (err: Error) => err.message,
+    );
+    try {
+      await fetch(`${listener.callbackUrl}?code=a&state=x`);
+      await fetch(`${listener.callbackUrl}?code=b&state=y`);
+      expect(await outcome).toMatch(/wrong state/);
+    } finally {
+      await listener.close();
+    }
   });
 });
 

@@ -726,9 +726,12 @@ that server only):
 
 - `{ loopbackPort: <port> }` → `http://127.0.0.1:<port>/callback`. This is
   `lastlight mcp login`'s default: the CLI listens on `127.0.0.1` on a port the
-  OS assigns, catches the browser's first GET to `/callback` (any other path is
-  404, a later callback refused), answers it with a `no-store` page that never
-  echoes the code, and posts the full URL. A loopback redirect on any port is
+  OS assigns, catches the browser's first GET to `/callback` whose `state`
+  equals the one in the authorization URL (constant-time compare; a callback
+  with a missing or wrong `state` is answered 400 and ignored, and the CLI gives
+  up after 20 of them; any other path is 404, a later callback refused),
+  answers it with a `no-store` page that never echoes the code, and posts the
+  full URL. An authorization URL without a `state` is refused. A loopback redirect on any port is
   the RFC 8252 norm for native clients, and some authorization servers (Fling)
   accept nothing else in dynamic client registration — the public-callback flow
   fails there. An `error=` redirect is posted too, so the refusal is recorded as

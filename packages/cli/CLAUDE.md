@@ -126,7 +126,8 @@ lastlight mcp list                     # the instance's MCP servers: kind, auth,
 lastlight mcp login <server>           # sign the instance in to an OAuth MCP server: listens on 127.0.0.1
                                        # (ephemeral port), POSTs login { loopbackPort }, prints + opens the
                                        # authorization URL, catches the browser's GET /callback, posts that URL
-                                       # to …/login/complete. 5-min timeout; listener closed on every path
+                                       # to …/login/complete (only a callback with the URL's state). 5-min
+                                       # timeout; listener closed on every path
 lastlight mcp login <server> --paste   # browser on another machine: plain loopback redirect, paste the URL
 lastlight mcp login <server> --public  # the instance's own public callback; polls GET /admin/api/mcp
 lastlight mcp logout <server>          # forget the instance's tokens for that server
@@ -144,6 +145,13 @@ membership or a revoke-all. A refused renewal of an expired token exits with a
 **No token in a URL.** `lastlight login`'s loopback listener receives
 `?code=&state=` from the dashboard, never a token, and redeems the one-time code
 at `POST /admin/api/auth/exchange { code, nonce: state }` (`login-handoff.ts`).
+The listener (`listenForLoginCode`) binds `127.0.0.1` and takes only a callback
+whose `state` matches (`sameState`, constant-time); a missing or wrong one is
+answered 400 and ignored, up to `MAX_STRAY_CALLBACKS` (20). `mcp login`'s
+listener (`listenForLoopbackRedirect`) does the same with the `state` from the
+authorization URL (`expectState`), and refuses an authorization URL without one.
+`setup` writes `instance/secrets/` 0700 and its files 0600 from creation
+(`ensureSecretsDir`, `writeSecretFile`: O_NOFOLLOW, fchmod before writing).
 `followSSE` (`cli-format.ts`) sends the token as an `Authorization` header; the
 server no longer accepts `?token=`. `tests/login-handoff.test.ts`.
 

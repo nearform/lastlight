@@ -14,12 +14,16 @@ import {
   writeFileSync,
   mkdirSync,
   chmodSync,
-  copyFileSync,
+  openSync,
+  fchmodSync,
+  ftruncateSync,
+  closeSync,
+  constants as fsConstants,
   symlinkSync,
   lstatSync,
   unlinkSync,
 } from "node:fs";
-import { resolve, join } from "node:path";
+import { resolve, join, dirname } from "node:path";
 import { Socket } from "node:net";
 import { execSync } from "node:child_process";
 import * as p from "@clack/prompts";
@@ -1177,12 +1181,47 @@ async function collectSlack(): Promise<{
   };
 }
 
+/**
+ * Create the secrets directory 0700 (its parents keep the default mode, as the
+ * rest of the overlay is not secret), or tighten an existing one to 0700.
+ */
+export function ensureSecretsDir(dir: string): void {
+  mkdirSync(dirname(dir), { recursive: true });
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  chmodSync(dir, 0o700);
+}
+
+/**
+ * Write a secret file that is 0600 before any content reaches it: a new file
+ * is created 0600 (the umask can only remove bits), an existing one is
+ * tightened through its descriptor before it is truncated and rewritten. A
+ * symlink at the path is refused rather than followed.
+ */
+export function writeSecretFile(path: string, content: string | Buffer): void {
+  const fd = openSync(
+    path,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    fchmodSync(fd, 0o600);
+    ftruncateSync(fd, 0);
+    writeFileSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function writeConfig(config: SetupConfig): void {
   p.log.step(gold("Writing config"));
 
   const secretsDir = join("instance", "secrets");
   try {
-    mkdirSync(secretsDir, { recursive: true });
+    ensureSecretsDir(secretsDir);
   } catch (err: unknown) {
     const e = err as NodeJS.ErrnoException;
     if (e.code === "EACCES") {
@@ -1196,13 +1235,10 @@ function writeConfig(config: SetupConfig): void {
   // Only `app` mode has a PEM to copy.
   const hasPem = !!config.pemSourcePath;
   if (config.pemSourcePath) {
-    copyFileSync(config.pemSourcePath, join(secretsDir, "app.pem"));
-    chmodSync(join(secretsDir, "app.pem"), 0o600);
+    writeSecretFile(join(secretsDir, "app.pem"), readFileSync(config.pemSourcePath));
   }
 
-  const envContent = buildEnvContent(config);
-  writeFileSync(join(secretsDir, ".env"), envContent, { encoding: "utf8" });
-  chmodSync(join(secretsDir, ".env"), 0o600);
+  writeSecretFile(join(secretsDir, ".env"), buildEnvContent(config));
 
   // Overlay config + .gitignore so instance/ can become a private repo.
   writeFileSync(join("instance", "config.yaml"), buildOverlayConfig(config), { encoding: "utf8" });

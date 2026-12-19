@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, lazy, Suspense } from "react";
 import { api, auth, onUnauthorized, UnauthorizedError } from "./api";
-import { redeemLoginCode, refreshSession, startOAuthUrl, startSessionKeeper, type RefreshDeps } from "./lib/session-auth";
+import { isCliLoopbackCallback, redeemLoginCode, refreshSession, startOAuthUrl, startSessionKeeper, type RefreshDeps } from "./lib/session-auth";
 
 /** The live dashboard's session-refresh wiring (localStorage token, real clock). */
 const sessionRefreshDeps: RefreshDeps = {
@@ -494,29 +494,19 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
 
 // ── CLI login handoff ────────────────────────────────────────────────────────
 // `lastlight login` opens this dashboard with a loopback `cli_callback` so we
-// can hand a token back to the local CLI once the user authenticates. We only
-// ever redirect to loopback hosts (127.0.0.1 / localhost / [::1]) so the
-// dashboard can't be abused as an open token-exfiltration redirector.
+// can hand a one-time login code back to the local CLI once the user
+// authenticates. We only ever redirect to `http://127.0.0.1:<port>/callback`
+// or `http://localhost:<port>/callback` (isCliLoopbackCallback), so the
+// dashboard can't be abused as an open redirector for login codes.
 const CLI_LOGIN_KEY = "cli_login";
 interface CliLogin { callback: string; state: string; }
-
-function isLoopbackCallback(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== "http:") return false;
-    const h = u.hostname;
-    return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
-  } catch {
-    return false;
-  }
-}
 
 function readCliLogin(): CliLogin | null {
   try {
     const raw = sessionStorage.getItem(CLI_LOGIN_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CliLogin;
-    if (parsed.callback && parsed.state && isLoopbackCallback(parsed.callback)) return parsed;
+    if (parsed.callback && parsed.state && isCliLoopbackCallback(parsed.callback)) return parsed;
   } catch {
     /* ignore */
   }
@@ -565,7 +555,7 @@ export default function App() {
         const cliCallback = params.get("cli_callback");
         const cliState = params.get("cli_state");
         let strippedCli = false;
-        if (cliCallback && cliState && isLoopbackCallback(cliCallback)) {
+        if (cliCallback && cliState && isCliLoopbackCallback(cliCallback)) {
           const entry: CliLogin = { callback: cliCallback, state: cliState };
           sessionStorage.setItem(CLI_LOGIN_KEY, JSON.stringify(entry));
           if (!cancelled) setCliLogin(entry);

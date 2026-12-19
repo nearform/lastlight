@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { writeFileSync, mkdirSync, mkdtempSync, lstatSync, readlinkSync, existsSync, readFileSync } from "node:fs";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { writeFileSync, mkdirSync, mkdtempSync, lstatSync, readlinkSync, existsSync, readFileSync, statSync, chmodSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -13,8 +13,42 @@ import {
   parseManagedRepos,
   ensureOverrideSymlink,
   CADDY_DISABLED_OVERRIDE,
+  ensureSecretsDir,
+  writeSecretFile,
 } from "../src/setup.js";
 import type { SetupConfig } from "../src/setup.js";
+
+/**
+ * Every write of content (through node:fs, as setup.ts makes it) is recorded
+ * with the target's permission bits right after it lands. The secret-file
+ * tests read this to prove the content was never on disk under a looser mode,
+ * whatever the final chmod leaves behind.
+ */
+const fsWrites = vi.hoisted(() => [] as Array<{ target: string; mode: number }>);
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const record = (target: unknown) => {
+    const st = typeof target === "number" ? fs.fstatSync(target) : fs.statSync(String(target));
+    fsWrites.push({ target: typeof target === "number" ? `fd:${target}` : String(target), mode: st.mode & 0o777 });
+  };
+  const wrapped = {
+    ...fs,
+    writeFileSync: ((target: any, ...rest: any[]) => {
+      (fs.writeFileSync as any)(target, ...rest);
+      record(target);
+    }) as typeof fs.writeFileSync,
+    writeSync: ((fd: number, ...rest: any[]) => {
+      const n = (fs.writeSync as any)(fd, ...rest);
+      record(fd);
+      return n;
+    }) as typeof fs.writeSync,
+    copyFileSync: ((src: any, dest: any, mode?: number) => {
+      fs.copyFileSync(src, dest, mode);
+      record(dest);
+    }) as typeof fs.copyFileSync,
+  };
+  return { ...wrapped, default: wrapped };
+});
 
 // ── Validation helpers ──────────────────────────────────────────────────────
 
@@ -416,5 +450,59 @@ describe("adminPasswordError", () => {
     expect(adminPasswordError("a".repeat(15))).toEqual(expect.any(String));
     expect(adminPasswordError("")).toEqual(expect.any(String));
     expect(adminPasswordError("a".repeat(16))).toBeUndefined();
+  });
+});
+
+describe("secret files", () => {
+  let dir: string;
+  let oldUmask: number;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ll-secrets-"));
+    // A permissive umask, so a file created with the default mode would show it.
+    oldUmask = process.umask(0);
+    fsWrites.length = 0;
+  });
+  afterEach(() => {
+    process.umask(oldUmask);
+  });
+
+  it("creates the secrets directory 0700 (its parent keeps the default) and tightens an existing one", () => {
+    const secrets = join(dir, "instance", "secrets");
+    ensureSecretsDir(secrets);
+    expect(statSync(secrets).mode & 0o777).toBe(0o700);
+    expect(statSync(join(dir, "instance")).mode & 0o777).toBe(0o777);
+
+    chmodSync(secrets, 0o755);
+    ensureSecretsDir(secrets);
+    expect(statSync(secrets).mode & 0o777).toBe(0o700);
+  });
+
+  it("writes a new secret file 0600 from creation: the content is never on disk under a looser mode", () => {
+    const file = join(dir, ".env");
+    writeSecretFile(file, "ADMIN_SECRET=x\n");
+    expect(readFileSync(file, "utf8")).toBe("ADMIN_SECRET=x\n");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(fsWrites.length).toBeGreaterThan(0);
+    for (const w of fsWrites) expect(w.mode).toBe(0o600);
+  });
+
+  it("tightens an existing looser file before writing the new content into it", () => {
+    const file = join(dir, "app.pem");
+    writeFileSync(file, "old");
+    chmodSync(file, 0o644);
+    fsWrites.length = 0;
+    writeSecretFile(file, Buffer.from("-----BEGIN KEY-----\n"));
+    expect(readFileSync(file, "utf8")).toBe("-----BEGIN KEY-----\n");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(fsWrites.length).toBeGreaterThan(0);
+    for (const w of fsWrites) expect(w.mode).toBe(0o600);
+  });
+
+  it("refuses to write through a symlink", () => {
+    const target = join(dir, "elsewhere");
+    writeFileSync(target, "keep");
+    symlinkSync(target, join(dir, ".env"));
+    expect(() => writeSecretFile(join(dir, ".env"), "SECRET=1")).toThrow();
+    expect(readFileSync(target, "utf8")).toBe("keep");
   });
 });

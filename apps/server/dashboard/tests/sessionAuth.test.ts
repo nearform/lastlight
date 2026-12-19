@@ -9,6 +9,7 @@ import {
   REFRESH_CHECK_INTERVAL_MS,
   REFRESH_WHEN_UNDER_SECONDS,
   cliCallbackUrl,
+  isCliLoopbackCallback,
   redeemLoginCode,
   refreshSession,
   safeAuthorizationUrl,
@@ -196,5 +197,24 @@ describe("MCP authorization URLs", () => {
     ["not a url", null],
   ])("%s → %s", (raw, want) => {
     expect(safeAuthorizationUrl(raw)).toBe(want);
+  });
+});
+
+describe("isCliLoopbackCallback", () => {
+  it.each([
+    ["http://127.0.0.1:5555/callback", true],
+    ["http://localhost:5555/callback", true],
+    ["http://127.0.0.1/callback", false],
+    ["http://127.0.0.1:5555/other", false],
+    ["http://127.0.0.1:5555/callback?next=x", false],
+    ["http://127.0.0.1:5555/callback#x", false],
+    ["http://user:pw@127.0.0.1:5555/callback", false],
+    ["http://[::1]:5555/callback", false],
+    ["https://127.0.0.1:5555/callback", false],
+    ["http://127.0.0.1.evil.example:5555/callback", false],
+    ["http://evil.example/callback", false],
+    ["not a url", false],
+  ])("%s → %s", (raw, want) => {
+    expect(isCliLoopbackCallback(raw)).toBe(want);
   });
 });

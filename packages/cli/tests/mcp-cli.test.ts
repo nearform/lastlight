@@ -222,6 +222,45 @@ describe("mcpCommand login — the loopback listener (default)", () => {
     expect(await listening(port)).toBe(false);
   });
 
+  it("ignores a callback whose state is not the authorization URL's, and completes the real one", async () => {
+    let stray: Response | undefined;
+    let browser: Promise<Response> | undefined;
+    const api = loopbackApi(() => ({ status: 200, data: { signedIn: true } }));
+    const o = opts({
+      apiRequest: api.apiRequest,
+      openBrowser: () => {
+        browser = (async () => {
+          stray = await fetch(`http://127.0.0.1:${api.port()}/callback?code=planted&state=other`);
+          return fetch(`http://127.0.0.1:${api.port()}/callback?code=real&state=s1`);
+        })();
+      },
+    });
+
+    expect(await mcpCommand(["login", "tracker"], o)).toBe(0);
+
+    expect(stray!.status).toBe(400);
+    expect((await browser!).status).toBe(200);
+    expect(api.calls.slice(1)).toEqual([
+      ["POST", "/admin/api/mcp/tracker/login/complete", { redirectUrl: `http://127.0.0.1:${api.port()}/callback?code=real&state=s1` }],
+    ]);
+  });
+
+  it("refuses to wait on the loopback when the authorization URL carries no state", async () => {
+    let port = 0;
+    const o = opts({
+      apiRequest: vi.fn(async (_m: string, _p: string, body?: any) => {
+        port = body.loopbackPort;
+        return {
+          status: 200,
+          data: { signedIn: false, authorizationUrl: "https://a/x", redirectUrl: `http://127.0.0.1:${port}/callback` },
+        };
+      }) as McpOpts["apiRequest"],
+    });
+    expect(await mcpCommand(["login", "tracker"], o)).toBe(1);
+    expect(errs.join("\n")).toMatch(/no state/);
+    expect(await listening(port)).toBe(false);
+  });
+
   it("an error= redirect (access_denied) still completes server-side, so it is recorded, and is reported", async () => {
     let browser: Promise<Response> | undefined;
     const api = loopbackApi(() => ({ status: 400, data: { error: "That redirect URL does not complete the sign-in (access_denied)." } }));
@@ -311,6 +350,7 @@ describe("mcpCommand login — the loopback listener (default)", () => {
 describe("listenForLoopbackRedirect", () => {
   it("closes promptly when the browser dropped its connection while the sign-in completed", async () => {
     const listener = await listenForLoopbackRedirect();
+    listener.expectState("s");
     // The browser's redirect arrives and is held open…
     const browser = request(`${listener.redirectUrl}?code=c&state=s`);
     browser.on("error", () => {});
@@ -326,6 +366,39 @@ describe("listenForLoopbackRedirect", () => {
     await listener.close();
     // Without the fix this waited forever for a `close` that had already fired.
     expect(Date.now() - started).toBeLessThan(1_500);
+  });
+});
+
+describe("listenForLoopbackRedirect — state check", () => {
+  it("answers 400 to a callback before the state is known or with another state, and takes the matching one", async () => {
+    const listener = await listenForLoopbackRedirect();
+    try {
+      expect(listener.redirectUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+      expect((await fetch(`${listener.redirectUrl}?code=a&state=s1`)).status).toBe(400);
+      listener.expectState("s1");
+      expect((await fetch(`${listener.redirectUrl}?code=b&state=s2`)).status).toBe(400);
+      expect((await fetch(`${listener.redirectUrl}?code=c`)).status).toBe(400);
+      const browser = fetch(`${listener.redirectUrl}?code=d&state=s1`);
+      expect(await listener.next(60_000)).toBe(`${listener.redirectUrl}?code=d&state=s1`);
+      listener.answer(true, "Signed in.");
+      expect((await browser).status).toBe(200);
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it("stops waiting after too many callbacks with the wrong state", async () => {
+    const listener = await listenForLoopbackRedirect({ maxStray: 2 });
+    try {
+      listener.expectState("s1");
+      const waiting = listener.next(60_000);
+      await fetch(`${listener.redirectUrl}?code=a&state=x`);
+      await fetch(`${listener.redirectUrl}?code=b&state=y`);
+      expect(await waiting).toBeUndefined();
+      expect(listener.strayCallbacks).toBe(2);
+    } finally {
+      await listener.close();
+    }
   });
 });
 

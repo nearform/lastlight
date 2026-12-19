@@ -1297,7 +1297,12 @@ where a header cannot be sent:
 OAuth `authorize` answers `400` without a well-formed `nonce`, and the callback
 fails (`oauth_state`) when its nonce cookie is missing. The OAuth callbacks
 redirect to `/admin/?login_code=…`; `lastlight login`'s loopback listener gets
-`?code=&state=` and redeems the code itself. The CLI's `followSSE` sends its
+`?code=&state=` and redeems the code itself. The dashboard hands a code only to
+a `cli_callback` of exactly `http://127.0.0.1:<port>/callback` or
+`http://localhost:<port>/callback` (no credentials, query or fragment), after the
+user clicks Authorize. The listener binds `127.0.0.1`, checks `state` in
+constant time, and answers a callback with a missing or wrong `state` 400 and
+ignores it (it gives up after 20). The CLI's `followSSE` sends its
 token as a header.
 
 The dashboard renews its token in the background (`POST /token/refresh`) once

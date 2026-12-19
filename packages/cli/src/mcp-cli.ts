@@ -26,6 +26,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import chalk from "chalk";
 import { table } from "./cli-format.js";
+import { MAX_STRAY_CALLBACKS, sameState } from "./login-handoff.js";
 
 export interface McpServerRow {
   name: string;
@@ -97,8 +98,17 @@ export interface LoopbackListener {
   /** The redirect URI to ask the instance for: `http://127.0.0.1:<port>/callback`. */
   redirectUrl: string;
   /**
-   * The full URL of the first GET to `/callback`, or undefined after
-   * `timeoutMs`. The browser's request is held open until `answer` is called.
+   * The `state` of the sign-in (from the authorization URL). Until it is set
+   * every callback is refused; after, only one carrying it is taken.
+   */
+  expectState(state: string): void;
+  /** How many callbacks were refused for a missing or wrong `state`. */
+  readonly strayCallbacks: number;
+  /**
+   * The full URL of the first GET to `/callback` with the expected `state`, or
+   * undefined after `timeoutMs` or once {@link MAX_STRAY_CALLBACKS} (or
+   * `maxStray`) callbacks were refused. The browser's request is held open
+   * until `answer` is called.
    */
   next(timeoutMs: number): Promise<string | undefined>;
   /** Answer the held browser request with a small page (never echoing the code). */
@@ -129,17 +139,30 @@ function send(res: ServerResponse, status: number, title: string, message: strin
 
 /**
  * Listen on `127.0.0.1`, on a port the OS assigns, for the authorization
- * server's redirect. Only the first GET to `/callback` counts; any other path
- * is 404 and a later callback is refused, so a stray or replayed request can't
- * replace the one being completed.
+ * server's redirect. Only the first GET to `/callback` whose `state` matches
+ * {@link LoopbackListener.expectState} counts (compared in constant time); one
+ * with a missing or wrong state is answered 400 and ignored, since any web
+ * page in the browser can send GETs to 127.0.0.1. Any other path is 404 and a
+ * later callback is refused, so a stray or replayed request can't replace the
+ * one being completed.
  */
-export async function listenForLoopbackRedirect(): Promise<LoopbackListener> {
+export async function listenForLoopbackRedirect(opts: { maxStray?: number } = {}): Promise<LoopbackListener> {
+  const maxStray = opts.maxStray ?? MAX_STRAY_CALLBACKS;
+  let expected: string | undefined;
+  let stray = 0;
   let first: { url: string; res: ServerResponse } | undefined;
-  let deliver: ((url: string) => void) | undefined;
+  let deliver: ((url: string | undefined) => void) | undefined;
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
-    if (req.method !== "GET" || path !== "/callback") return send(res, 404, "Not found", "Nothing here.");
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (req.method !== "GET" || reqUrl.pathname !== "/callback") return send(res, 404, "Not found", "Nothing here.");
     if (first) return send(res, 409, "Already handled", "This sign-in already received its redirect. Check the terminal.");
+    if (stray >= maxStray) return send(res, 409, "Already handled", "This sign-in gave up. Check the terminal.");
+    if (expected === undefined || !sameState(reqUrl.searchParams.get("state"), expected)) {
+      stray++;
+      send(res, 400, "Not this sign-in", "This request does not belong to the sign-in in progress. You can close this tab.");
+      if (stray >= maxStray) deliver?.(undefined);
+      return;
+    }
     first = { url: `http://127.0.0.1:${port}${req.url}`, res };
     deliver?.(first.url);
   });
@@ -155,8 +178,15 @@ export async function listenForLoopbackRedirect(): Promise<LoopbackListener> {
   return {
     port,
     redirectUrl: `http://127.0.0.1:${port}/callback`,
+    expectState(state) {
+      expected = state;
+    },
+    get strayCallbacks() {
+      return stray;
+    },
     next(timeoutMs) {
       if (first) return Promise.resolve(first.url);
+      if (stray >= maxStray) return Promise.resolve(undefined);
       return new Promise((resolve) => {
         const timer = setTimeout(() => {
           deliver = undefined;
@@ -297,6 +327,20 @@ async function loginVia(server: string, route: LoginRoute, listener: LoopbackLis
     console.log(chalk.dim("The instance does not support a loopback sign-in; it will receive the redirect itself."));
     route = "public";
   }
+  if (route === "loopback") {
+    // The listener takes only the redirect carrying this sign-in's `state`.
+    let state: string | null = null;
+    try {
+      state = new URL(url).searchParams.get("state");
+    } catch {
+      /* refused below */
+    }
+    if (!state) {
+      console.error(chalk.red(`The authorization URL for ${server} has no state to check the redirect against; try lastlight mcp login ${server} --paste.`));
+      return 1;
+    }
+    listener!.expectState(state);
+  }
   console.log(`Open this URL to sign the instance in to ${chalk.bold(server)}:\n\n  ${url}\n`);
   console.log(chalk.dim("Sign in with a service account: every run that uses this server acts as whoever signs in here."));
   opts.openBrowser?.(url);
@@ -329,6 +373,10 @@ async function completeFromLoopback(server: string, listener: LoopbackListener, 
   const waitMs = opts.loopbackWaitMs ?? LOOPBACK_WAIT_MS;
   console.log(chalk.dim(`Waiting for the browser on ${listener.redirectUrl} (the browser must run on this machine; else use --paste)…`));
   const redirectUrl = await listener.next(waitMs);
+  if (!redirectUrl && listener.strayCallbacks > 0 && listener.strayCallbacks >= MAX_STRAY_CALLBACKS) {
+    console.error(chalk.red(`Gave up after ${listener.strayCallbacks} redirects that did not belong to this sign-in. Run lastlight mcp login ${server} again.`));
+    return 1;
+  }
   if (!redirectUrl) {
     console.error(
       chalk.red(`Timed out after ${Math.round(waitMs / 1000)}s waiting for the browser. Run lastlight mcp login ${server} again (or --paste if the browser is on another machine).`),
