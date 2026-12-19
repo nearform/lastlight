@@ -1498,10 +1498,17 @@ type (an issue checks `issues`, a PR checks `pull_requests`), and `write` is
 the coarsest grain it offers. Without it a `pr-comment` / `verify` / `qa-test`
 / `demo` run 403s with "Resource not accessible by integration" the moment it
 tries to post (issue #239). The two profiles stay distinct in the **tool set**
-agentic-pi registers: only `review-write`+ gets
-`github_create_pull_request` / `github_create_pull_request_review`. That
-registration gate — not the token scope — is what stops a comment workflow
-submitting a formal review.
+agentic-pi registers: only `review-write`+ gets `github_create_pull_request`.
+**No profile registers a review-submitting tool**: the harness's
+`post-review` is the only thing that posts a formal review, after the floors
+and downgrades that decide whether an APPROVE may stand. `pr-review`'s own
+agent and bash steps run `read` (its `policy.gitAccess` stays `review-write`,
+the scope of the run; `review-write` remains a valid name for overlays). As a
+second line, the run records the bot's reviews when it starts
+(`review-guard:baseline`) and, before `post-review` plans or after a failed
+review phase, `post-review:guard` dismisses any bot review submitted since
+(`handlers/review-guard.ts`), logs it as an error and fails the run without
+posting.
 
 **Which profile a workflow gets is the workflow's own metadata** — its
 definition's `policy.gitAccess`, read through the catalog by

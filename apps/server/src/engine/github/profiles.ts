@@ -73,9 +73,11 @@ export const GITHUB_PERMISSION_PROFILES: Record<GitAccessProfile, GitHubTokenPer
   // Same token scope as `issues-write` since #239 — GitHub has no finer grain
   // than `pull_requests: write` for "comment on a PR" vs "submit a review".
   // The two profiles stay distinct because the *tool set* differs:
-  // `REVIEW_WRITE_TOOLS` adds `github_create_pull_request` +
-  // `github_create_pull_request_review`, which the comment workflows must not
-  // be able to call.
+  // `REVIEW_WRITE_TOOLS` adds `github_create_pull_request`. No profile
+  // registers a review-submitting tool: the harness's `post-review` is the only
+  // thing that posts a formal review, and pr-review's agent phases run `read`.
+  // This profile is the scope of the token the harness itself holds for the
+  // run, and stays a valid name for overlays.
   "review-write": {
     contents: "read",
     issues: "write",

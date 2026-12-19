@@ -89,13 +89,33 @@ describe("folding a review into the ledger", () => {
       path: "src/a.ts",
       isResolved,
       isOutdated: false,
+      resolvedBy: "maintainer",
       comments: [{ author, isBot: author === "last-light", body }],
     });
-    const resolved = fold({ prior: first, head: "h2", threads: [thread("last-light", "**Inverted guard** — …", true)] });
+    const trustedResolvers = new Set(["maintainer"]);
+    const resolved = fold({ prior: first, head: "h2", threads: [thread("last-light", "**Inverted guard** — …", true)], trustedResolvers });
     expect(resolved.findings[0]).toMatchObject({ status: "resolved", closedAt: "h2" });
     // A human's thread with the same words resolves nothing.
-    const notOurs = fold({ prior: first, head: "h2", threads: [thread("alice", "Inverted guard", true)] });
+    const notOurs = fold({ prior: first, head: "h2", threads: [thread("alice", "Inverted guard", true)], trustedResolvers });
     expect(notOurs.findings[0]!.status).toBe("open");
+  });
+
+  it("a thread resolved by anyone not in the trusted set (the PR author, an unknown resolver) keeps the finding open", () => {
+    const first = fold({ dispositions: [row("inline", "src/a.ts", "a()", "Inverted guard")] });
+    const thread = (resolvedBy: string | null) => ({
+      path: "src/a.ts",
+      isResolved: true,
+      isOutdated: false,
+      resolvedBy,
+      comments: [{ author: "last-light", isBot: true, body: "**Inverted guard** — …" }],
+    });
+    const trustedResolvers = new Set(["maintainer"]);
+    expect(fold({ prior: first, head: "h2", threads: [thread("contributor")], trustedResolvers }).findings[0]!.status).toBe("open");
+    expect(fold({ prior: first, head: "h2", threads: [thread(null)], trustedResolvers }).findings[0]!.status).toBe("open");
+    // No trusted set at all: no thread resolution counts.
+    expect(fold({ prior: first, head: "h2", threads: [thread("maintainer")] }).findings[0]!.status).toBe("open");
+    // The bot's own later review still closes it when the quoted code is gone.
+    expect(fold({ prior: first, head: "h2", threads: [thread("contributor")], trustedResolvers, excerptPresent: () => false }).findings[0]!.status).toBe("addressed");
   });
 
   it("on a truncated thread read, still closes a finding whose resolved thread is in the page it holds", () => {
@@ -104,11 +124,13 @@ describe("folding a review into the ledger", () => {
       prior: first,
       head: "h2",
       threadsTruncated: true,
+      trustedResolvers: new Set(["maintainer"]),
       threads: [
         {
           path: "src/a.ts",
           isResolved: true,
           isOutdated: false,
+          resolvedBy: "maintainer",
           comments: [{ author: "last-light", isBot: true, body: "**Inverted guard** — …" }],
         },
       ],

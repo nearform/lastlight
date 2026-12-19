@@ -40,8 +40,14 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
-			<strong>Permission profile:</strong> <code>review-write</code> — can read
-			the repo and post review comments, but cannot push code.
+			<strong>Permission profile:</strong> <code>review-write</code> for the run,
+			but every agent step runs with a <code>read</code> token: only the harness
+			posts the review. A formal review the bot did not post through the harness
+			is dismissed, and the run fails without posting. On a pull request from a
+			fork the reviewer may not install dependencies (that would run the PR
+			author's install scripts). A finding stays open until its quoted code
+			changes or a maintainer with write access, other than the PR's author,
+			resolves its thread.
 		</div>
 	</div>
 

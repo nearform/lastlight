@@ -399,8 +399,11 @@ reviewer_fix_2              …
 approval:post_reviewer:1    the optional gate before each fix (approvalGate)
 ```
 
-The verdict is the first line matching `^\s*VERDICT:\s*(APPROVED|REQUEST_CHANGES)`
-(`parseReviewerVerdict`, `packages/workflow-engine/src/core/verdict.ts`).
+The verdict is the LAST line that is exactly `VERDICT: APPROVED` or
+`VERDICT: REQUEST_CHANGES` (surrounding whitespace and case aside), skipping
+fenced code blocks and `>` quotes (`parseReviewerVerdict`,
+`packages/workflow-engine/src/core/verdict.ts`), so an echoed or superseded
+marker is never the verdict.
 Every review sets `verdictFallback`, so a soft turn with no marker recovers
 its verdict from `reviewer-verdict.md`. With `step` the loop drives the
 checklist, inserting one row per fix and re-review.
@@ -1337,7 +1340,12 @@ commandPolicy: { install: "block", "install-scratch": "block", test: "block", ho
 pr-review's `site-review` lanes and `select` block `install`, `test` and
 `host` (`site-review`'s `install-scratch` follows the run's probe mode,
 `block` when probes are off); `review` blocks `test` always and `install`
-when `review.analysis.enabled` (`reviewCommandPolicy`).
+when `review.analysis.enabled` (`reviewCommandPolicy`). For a PR whose head
+is not a branch of the base repository (`sameRepoHead`: the dispatch
+snapshot's `prState.isFork` is `false` and no `headFetchRef`; a fork or a
+missing snapshot is not), `review`'s `install` and the lanes'
+`install-scratch` are `block` whatever the config says: installing a fork's
+dependencies runs its lifecycle scripts.
 
 ## Graphs on the dashboard
 
@@ -1397,8 +1405,9 @@ loader's source hash, which the scorecard records per case.
   step's output off disk.
 - **Approval gates are positive enable**, and a run's map is composed once at
   dispatch.
-- **The verdict marker is exact.** `^\s*VERDICT:\s*(APPROVED|REQUEST_CHANGES)`
-  on the first matching line of reviewer output.
+- **The verdict marker is exact.** A line that is only
+  `VERDICT: APPROVED|REQUEST_CHANGES`; the last one outside code fences and
+  quotes wins.
 - **No credential is ever recorded.** Step outputs and errors pass redaction
   before the codec; options and vars name models, never keys.
 

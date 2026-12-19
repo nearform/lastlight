@@ -972,34 +972,6 @@ export function buildGitHubTools(
     ),
 
     tool(
-      "github_create_pull_request_review",
-      "Create a review on a pull request",
-      Type.Object({
-        owner: Type.String(),
-        repo: Type.String(),
-        pull_number: Type.Number(),
-        body: Type.String({ description: "Review summary" }),
-        event: Type.Union([
-          Type.Literal("APPROVE"),
-          Type.Literal("REQUEST_CHANGES"),
-          Type.Literal("COMMENT"),
-        ]),
-        comments: Type.Optional(
-          Type.Array(
-            Type.Object({
-              path: Type.String(),
-              position: Type.Optional(Type.Number()),
-              line: Type.Optional(Type.Number()),
-              body: Type.String(),
-            }),
-          ),
-        ),
-      }),
-      ({ owner, repo, pull_number, body, event, comments }) =>
-        gh.createPullRequestReview(owner, repo, pull_number, body, event, comments || []),
-    ),
-
-    tool(
       "github_merge_pull_request",
       "Merge a pull request",
       Type.Object({

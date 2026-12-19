@@ -315,8 +315,12 @@ export interface PrDiscussionRead {
     line: number | null;
     isResolved: boolean;
     isOutdated: boolean;
+    /** Who resolved the thread (GraphQL `resolvedBy`); null when unresolved or unknown. */
+    resolvedBy?: string | null;
     comments: { author: string; isBot: boolean; body: string }[];
   }[];
+  /** The PR's author's login; absent when GitHub did not say (a deleted account). */
+  prAuthor?: string;
   /**
    * The PR has more review threads than this read holds (the page cap ran
    * out). A caller asking "is anything still open?" must treat the unseen rest
@@ -2328,11 +2332,12 @@ export class GitHubClient {
       `query($owner: String!, $repo: String!, $number: Int!, $pageSize: Int!) {
          repository(owner: $owner, name: $repo) {
            pullRequest(number: $number) {
+             author { login }
              reviews(last: 30) { nodes { author { __typename login } state body submittedAt } }
              reviewThreads(first: $pageSize) {
                pageInfo { hasNextPage endCursor }
                nodes {
-                 path line isResolved isOutdated
+                 path line isResolved isOutdated resolvedBy { login }
                  comments(first: 5) { nodes { author { __typename login } body } }
                }
              }
@@ -2362,7 +2367,7 @@ export class GitHubClient {
                reviewThreads(first: $pageSize, after: $after) {
                  pageInfo { hasNextPage endCursor }
                  nodes {
-                   path line isResolved isOutdated
+                   path line isResolved isOutdated resolvedBy { login }
                    comments(first: 5) { nodes { author { __typename login } body } }
                  }
                }
@@ -2382,8 +2387,10 @@ export class GitHubClient {
         line: typeof t.line === "number" ? t.line : null,
         isResolved: t.isResolved === true,
         isOutdated: t.isOutdated === true,
+        resolvedBy: t.resolvedBy?.login ?? null,
         comments: nodes(t.comments).map((c) => ({ ...who(c.author), body: cut(c.body) })),
       })),
+      ...(pr?.author?.login ? { prAuthor: pr.author.login } : {}),
       threadsTruncated: page?.hasNextPage === true,
       comments: nodes(pr?.comments).map((c) => ({ ...who(c.author), body: cut(c.body), createdAt: c.createdAt ?? null })),
     };
@@ -2432,6 +2439,49 @@ export class GitHubClient {
       ...(review.comments && review.comments.length ? { comments: review.comments } : {}),
       ...(review.commitId ? { commit_id: review.commitId } : {}),
     });
+  }
+
+  /**
+   * Every formal review `botLogin` has submitted on a PR, oldest first: the
+   * review guard's read (`handlers/review-guard.ts`), which asks whether a
+   * review appeared that the harness did not post.
+   */
+  async listBotReviews(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    botLogin = "last-light[bot]",
+  ): Promise<Array<{ id: number; state: string; submittedAt: string | null; commitId: string | null }>> {
+    const kit = await this.kit(owner);
+    const reviews = await kit.paginate(kit.rest.pulls.listReviews, { owner, repo, pull_number: pullNumber, per_page: 100 });
+    return reviews
+      .filter((r) => r.user?.login === botLogin)
+      .map((r) => ({ id: Number(r.id), state: r.state, submittedAt: r.submitted_at ?? null, commitId: r.commit_id ?? null }));
+  }
+
+  /**
+   * Dismiss one review (`PUT …/reviews/{id}/dismissals`). GitHub dismisses
+   * only an APPROVED or CHANGES_REQUESTED review; throws on a non-2xx.
+   */
+  async dismissPullRequestReview(owner: string, repo: string, pullNumber: number, reviewId: number, message: string): Promise<void> {
+    const kit = await this.kit(owner);
+    await kit.rest.pulls.dismissReview({ owner, repo, pull_number: pullNumber, review_id: reviewId, message });
+  }
+
+  /**
+   * A user's permission on the repository (`GET …/collaborators/{user}/permission`):
+   * `admin` | `write` | `read` | `none` (GitHub folds `maintain` into `write`
+   * and `triage` into `read` here). Null when GitHub will not say (not a
+   * collaborator, or the read failed): the caller treats that as no write access.
+   */
+  async getCollaboratorPermission(owner: string, repo: string, username: string): Promise<string | null> {
+    try {
+      const kit = await this.kit(owner);
+      const res = await kit.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username });
+      return typeof res.data.permission === "string" ? res.data.permission : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -2974,6 +3024,7 @@ interface GraphQlAuthor {
 interface GraphQlPrDiscussion {
   repository?: {
     pullRequest?: {
+      author?: { login?: string | null } | null;
       reviews?: { nodes?: Array<{ author?: GraphQlAuthor | null; state?: string | null; body?: string | null; submittedAt?: string | null } | null> | null } | null;
       reviewThreads?: {
         pageInfo?: { hasNextPage?: boolean | null; endCursor?: string | null } | null;
@@ -2982,6 +3033,7 @@ interface GraphQlPrDiscussion {
           line?: number | null;
           isResolved?: boolean | null;
           isOutdated?: boolean | null;
+          resolvedBy?: { login?: string | null } | null;
           comments?: { nodes?: Array<{ author?: GraphQlAuthor | null; body?: string | null } | null> | null } | null;
         } | null> | null;
       } | null;

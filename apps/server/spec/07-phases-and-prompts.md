@@ -162,7 +162,7 @@ Every file in `workflows/prompts/`.
 | *(no prompt)* `guardrails_gate` | Harness-run bash step (`workflows/scripts/build/guardrails-gate.sh`), no LLM: runs `.git/lastlight-gate.sh` once under `timeout {{gate.timeoutSeconds}}`. Exit 0 → READY; non-zero → BLOCKED with the log tail; timeout → BLOCKED "full test suite did not finish within gate.timeoutSeconds — raise it". READY requires the FULL suite to pass; a subset run is never evidence. Phase budget `gate.phaseTimeoutSeconds`. | `READY` / `BLOCKED` | — |
 | `architect.md` | Read codebase + guardrails report → produce implementation plan with `file:line` evidence. Approval gate: `post_architect`. | None — deterministic structure | `{{issueDir}}/architect-plan.md`, `{{issueDir}}/status.md` |
 | `executor.md` | Implement per plan, TDD; targeted tests + typecheck/lint/build, then the full suite **once** at `gate.timeoutSeconds`, judged by exit code (a timeout is reported, not retried). Phase budget `gate.phaseTimeoutSeconds`. Commit. | None | `{{issueDir}}/executor-summary.md`, `{{issueDir}}/status.md` |
-| `reviewer.md` | Independent review against plan + diff. Approval gate: `post_reviewer` (on `REQUEST_CHANGES`). | First line `VERDICT: APPROVED` or `VERDICT: REQUEST_CHANGES` (parsed by `^\s*VERDICT:\s*…`) | `{{issueDir}}/reviewer-verdict.md`, `{{issueDir}}/status.md` |
+| `reviewer.md` | Independent review against plan + diff. Approval gate: `post_reviewer` (on `REQUEST_CHANGES`). | First line `VERDICT: APPROVED` or `VERDICT: REQUEST_CHANGES` (the last such line outside fences and quotes) | `{{issueDir}}/reviewer-verdict.md`, `{{issueDir}}/status.md` |
 | `fix.md` | Fix cycle `{{fixCycle}}` — address reviewer's flagged issues, run guardrails, commit. | None | Appends `## Fix Cycle {{fixCycle}}` to `executor-summary.md` |
 | `re-reviewer.md` | Re-review after fix cycle. | Same `VERDICT:` marker | Appends `## Re-review after Fix Cycle {{fixCycle}}` to `reviewer-verdict.md` |
 | `pr.md` | Open the PR. Uses `{{branchUrl}}` for links to planning docs. | None | GitHub PR; comment back on issue |
@@ -462,10 +462,10 @@ filesystem + `read` tool path.
 - **`fixCycle` is 0-indexed.** The first reviewer pass sees
   `fixCycle: undefined`; fix cycle 1 sees `fixCycle: 0`. Prompts that
   display `{{fixCycle}}` should be aware.
-- **The verdict marker is matched on the *first* matching line.** A
-  reviewer prompt that says "the previous verdict was APPROVED" early
-  in its output and `VERDICT: REQUEST_CHANGES` later will be misread.
-  Reviewer prompts are written to produce the marker first.
+- **The verdict marker is matched on the *last* marker line.** Only a
+  line that is exactly `VERDICT: …` counts, outside code fences and `>`
+  quotes, so a reviewer that echoes PR text or revises its verdict is
+  read by its final marker.
 - **`{{#if}}` blocks do not nest.** The regex is lazy to the *first*
   `{{/if}}` (`templates.ts:8`), so an inner conditional's closing tag
   terminates the outer block and the outer block's tail leaks into the

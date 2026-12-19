@@ -1,6 +1,7 @@
 {
   "pr-review port: run (analysis off) > `full` or no marker leaves the full review": [
     [
+      "step:review-guard:baseline",
       "agent:triage",
       "notify:notify:triage:success",
       "notify:notify:prepare:skipped",
@@ -19,12 +20,14 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
     ],
     [
+      "step:review-guard:baseline",
       "agent:triage",
       "notify:notify:triage:success",
       "notify:notify:prepare:skipped",
@@ -43,6 +46,7 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -51,6 +55,7 @@
   ],
   "pr-review port: run (analysis off) > a crash after the publish step recorded replays it, never re-posting": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -68,8 +73,10 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -87,6 +94,7 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -95,6 +103,7 @@
   ],
   "pr-review port: run (analysis off) > a failed plan or a rejected publish fails post-review and the run": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -112,10 +121,12 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "notify:notify:post-review:failure"
     ],
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -133,6 +144,7 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "notify:notify:post-review:failure"
@@ -140,6 +152,7 @@
   ],
   "pr-review port: run (analysis off) > a failed review posts nothing (post-review's none_failed)": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -155,12 +168,14 @@
       "notify:notify:probe-plan:skipped",
       "notify:notify:falsify:skipped",
       "agent:review",
+      "step:post-review:guard",
       "notify:notify:reconcile:skipped",
       "notify:notify:post-review:skipped"
     ]
   ],
   "pr-review port: run (analysis off) > a failed triage still reviews and posts, then fails the run (the YAML all_done chain, then anyFailed)": [
     [
+      "step:review-guard:baseline",
       "agent:triage",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -178,6 +193,7 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -186,6 +202,7 @@
   ],
   "pr-review port: run (analysis off) > a first review: triage and the pipeline skipped, review, then plan → publish → ledger": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -203,6 +220,84 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
+      "step:post-review:plan",
+      "step:post-review:publish",
+      "step:post-review:ledger",
+      "notify:notify:post-review:success"
+    ]
+  ],
+  "pr-review port: run (analysis off) > a fork PR's review may install nothing; a same-repo PR's may": [
+    [
+      "step:review-guard:baseline",
+      "notify:notify:triage:skipped",
+      "notify:notify:prepare:skipped",
+      "notify:notify:facts:skipped",
+      "notify:notify:seed:skipped",
+      "notify:notify:units:skipped",
+      "notify:notify:survey-units:skipped",
+      "notify:notify:units-ingest:skipped",
+      "notify:notify:site-plan:skipped",
+      "notify:notify:site-review:skipped",
+      "notify:notify:merge:skipped",
+      "notify:notify:select:skipped",
+      "notify:notify:site-finalize:skipped",
+      "notify:notify:probe-plan:skipped",
+      "notify:notify:falsify:skipped",
+      "agent:review",
+      "notify:notify:review:success",
+      "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
+      "step:post-review:plan",
+      "step:post-review:publish",
+      "step:post-review:ledger",
+      "notify:notify:post-review:success"
+    ],
+    [
+      "step:review-guard:baseline",
+      "notify:notify:triage:skipped",
+      "notify:notify:prepare:skipped",
+      "notify:notify:facts:skipped",
+      "notify:notify:seed:skipped",
+      "notify:notify:units:skipped",
+      "notify:notify:survey-units:skipped",
+      "notify:notify:units-ingest:skipped",
+      "notify:notify:site-plan:skipped",
+      "notify:notify:site-review:skipped",
+      "notify:notify:merge:skipped",
+      "notify:notify:select:skipped",
+      "notify:notify:site-finalize:skipped",
+      "notify:notify:probe-plan:skipped",
+      "notify:notify:falsify:skipped",
+      "agent:review",
+      "notify:notify:review:success",
+      "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
+      "step:post-review:plan",
+      "step:post-review:publish",
+      "step:post-review:ledger",
+      "notify:notify:post-review:success"
+    ],
+    [
+      "step:review-guard:baseline",
+      "notify:notify:triage:skipped",
+      "notify:notify:prepare:skipped",
+      "notify:notify:facts:skipped",
+      "notify:notify:seed:skipped",
+      "notify:notify:units:skipped",
+      "notify:notify:survey-units:skipped",
+      "notify:notify:units-ingest:skipped",
+      "notify:notify:site-plan:skipped",
+      "notify:notify:site-review:skipped",
+      "notify:notify:merge:skipped",
+      "notify:notify:select:skipped",
+      "notify:notify:site-finalize:skipped",
+      "notify:notify:probe-plan:skipped",
+      "notify:notify:falsify:skipped",
+      "agent:review",
+      "notify:notify:review:success",
+      "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -211,6 +306,7 @@
   ],
   "pr-review port: run (analysis off) > a plan that decides not to post (skip, repeat) records the ledger without publishing": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -228,6 +324,7 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
@@ -235,6 +332,7 @@
   ],
   "pr-review port: run (analysis off) > a re-review: triage runs on its model and timeout, and `light` renders the single-pass arm": [
     [
+      "step:review-guard:baseline",
       "agent:triage",
       "notify:notify:triage:success",
       "notify:notify:prepare:skipped",
@@ -253,6 +351,35 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
+      "step:post-review:plan",
+      "step:post-review:publish",
+      "step:post-review:ledger",
+      "notify:notify:post-review:success"
+    ]
+  ],
+  "pr-review port: run (analysis off) > no step runs with GitHub write access": [
+    [
+      "step:review-guard:baseline",
+      "agent:triage",
+      "notify:notify:triage:success",
+      "notify:notify:prepare:skipped",
+      "notify:notify:facts:skipped",
+      "notify:notify:seed:skipped",
+      "notify:notify:units:skipped",
+      "notify:notify:survey-units:skipped",
+      "notify:notify:units-ingest:skipped",
+      "notify:notify:site-plan:skipped",
+      "notify:notify:site-review:skipped",
+      "notify:notify:merge:skipped",
+      "notify:notify:select:skipped",
+      "notify:notify:site-finalize:skipped",
+      "notify:notify:probe-plan:skipped",
+      "notify:notify:falsify:skipped",
+      "agent:review",
+      "notify:notify:review:success",
+      "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -261,6 +388,7 @@
   ],
   "pr-review port: run (analysis off) > parks on a usage limit, resumes, and replays without re-running": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -279,6 +407,7 @@
       "gate:admit:review:usage-limit:1:park",
       "gate:admit:review:usage-limit:1:check",
       "wait:admit:review:usage-limit:1",
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -300,10 +429,12 @@
       "agent:review:resume:1",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success",
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -325,6 +456,7 @@
       "agent:review:resume:1",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -333,6 +465,7 @@
   ],
   "pr-review port: run (analysis off) > publish is idempotent: a crash after GitHub accepted the review, before the step recorded, posts once": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -350,8 +483,10 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -369,10 +504,12 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success",
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -390,6 +527,7 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -398,6 +536,7 @@
   ],
   "pr-review port: run (analysis off) > records only step names its committed graph has a node for (decision 10)": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -415,12 +554,14 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
     ],
     [
+      "step:review-guard:baseline",
       "agent:triage",
       "notify:notify:triage:success",
       "notify:notify:prepare:skipped",
@@ -439,12 +580,14 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
     ],
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -460,10 +603,12 @@
       "notify:notify:probe-plan:skipped",
       "notify:notify:falsify:skipped",
       "agent:review",
+      "step:post-review:guard",
       "notify:notify:reconcile:skipped",
       "notify:notify:post-review:skipped"
     ],
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -481,13 +626,38 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
     ]
   ],
-  "pr-review port: run (analysis off) > triage off, or a first review, skips it": [
+  "pr-review port: run (analysis off) > the review guard also runs when the review phase failed": [
     [
+      "step:review-guard:baseline",
+      "notify:notify:triage:skipped",
+      "notify:notify:prepare:skipped",
+      "notify:notify:facts:skipped",
+      "notify:notify:seed:skipped",
+      "notify:notify:units:skipped",
+      "notify:notify:survey-units:skipped",
+      "notify:notify:units-ingest:skipped",
+      "notify:notify:site-plan:skipped",
+      "notify:notify:site-review:skipped",
+      "notify:notify:merge:skipped",
+      "notify:notify:select:skipped",
+      "notify:notify:site-finalize:skipped",
+      "notify:notify:probe-plan:skipped",
+      "notify:notify:falsify:skipped",
+      "agent:review",
+      "step:post-review:guard",
+      "notify:notify:reconcile:skipped",
+      "notify:notify:post-review:skipped"
+    ]
+  ],
+  "pr-review port: run (analysis off) > the review guard: a bot review post-review did not post fails the run before it plans or posts": [
+    [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -505,12 +675,38 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
+      "notify:notify:post-review:failure"
+    ]
+  ],
+  "pr-review port: run (analysis off) > triage off, or a first review, skips it": [
+    [
+      "step:review-guard:baseline",
+      "notify:notify:triage:skipped",
+      "notify:notify:prepare:skipped",
+      "notify:notify:facts:skipped",
+      "notify:notify:seed:skipped",
+      "notify:notify:units:skipped",
+      "notify:notify:survey-units:skipped",
+      "notify:notify:units-ingest:skipped",
+      "notify:notify:site-plan:skipped",
+      "notify:notify:site-review:skipped",
+      "notify:notify:merge:skipped",
+      "notify:notify:select:skipped",
+      "notify:notify:site-finalize:skipped",
+      "notify:notify:probe-plan:skipped",
+      "notify:notify:falsify:skipped",
+      "agent:review",
+      "notify:notify:review:success",
+      "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
     ],
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "notify:notify:facts:skipped",
@@ -528,6 +724,7 @@
       "agent:review",
       "notify:notify:review:success",
       "notify:notify:reconcile:skipped",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -536,6 +733,7 @@
   ],
   "pr-review port: run (analysis on) > a bad or missing manifest fails the phase with no branch started; the run goes on, posts, then fails": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -555,12 +753,14 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
     ],
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -580,12 +780,14 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
     ],
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -605,6 +807,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -613,6 +816,7 @@
   ],
   "pr-review port: run (analysis on) > a crash mid-fan-out resumes without re-running a finished lane, and the session re-provisions": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -625,6 +829,7 @@
       "step:site-review:plan",
       "agent:site-review_branch_site-001",
       "agent:site-review_branch_site-002",
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -649,6 +854,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -657,6 +863,7 @@
   ],
   "pr-review port: run (analysis on) > a failed pipeline phase does not stop the run: it posts, then fails with the first": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -681,6 +888,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -689,6 +897,7 @@
   ],
   "pr-review port: run (analysis on) > a finished run replays without re-running a step or re-posting": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -713,10 +922,12 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success",
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -741,6 +952,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -749,6 +961,7 @@
   ],
   "pr-review port: run (analysis on) > a gate that ran and said no re-runs its branch once with the gate's output, then gates again": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -773,6 +986,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -781,6 +995,7 @@
   ],
   "pr-review port: run (analysis on) > a provider error (error_agent) is re-run once; a soft outcome once; never both": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -804,12 +1019,14 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
     ],
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -833,6 +1050,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -841,6 +1059,7 @@
   ],
   "pr-review port: run (analysis on) > a timed-out gate buys no regate": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -863,6 +1082,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -871,6 +1091,7 @@
   ],
   "pr-review port: run (analysis on) > a usage limit inside a lane parks the run; admitted, the lane resumes and the run finishes": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -886,6 +1107,7 @@
       "gate:admit:site-review_branch_site-002:usage-limit:1:park",
       "gate:admit:site-review_branch_site-002:usage-limit:1:check",
       "wait:admit:site-review_branch_site-002:usage-limit:1",
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -914,6 +1136,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -922,6 +1145,7 @@
   ],
   "pr-review port: run (analysis on) > each lane runs on its branch's model and policy, seeded with its own context file, LAST in the prompt": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -946,6 +1170,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -954,6 +1179,7 @@
   ],
   "pr-review port: run (analysis on) > gondolin runs the lanes one at a time": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -978,6 +1204,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -986,6 +1213,7 @@
   ],
   "pr-review port: run (analysis on) > one branch failed is tolerated; every branch failed fails the node": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -1010,12 +1238,14 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
     ],
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -1040,6 +1270,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -1048,6 +1279,7 @@
   ],
   "pr-review port: run (analysis on) > records only step names its committed graph has a node for (decision 10)": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -1072,12 +1304,14 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
     ],
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -1096,12 +1330,14 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
       "notify:notify:post-review:success"
     ],
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -1126,6 +1362,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -1134,6 +1371,7 @@
   ],
   "pr-review port: run (analysis on) > renders each phase's YAML command over the frozen vars, on its budget": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -1158,6 +1396,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -1166,6 +1405,7 @@
   ],
   "pr-review port: run (analysis on) > runs the pipeline in YAML order, skips triage and review, and posts": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -1190,6 +1430,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -1198,6 +1439,7 @@
   ],
   "pr-review port: run (analysis on) > skipSatisfiedBranches: a branch whose gate already closes starts no turn": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -1222,6 +1464,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -1230,6 +1473,7 @@
   ],
   "pr-review port: run (analysis on) > truncates past branches_from.max (16) and clamps lanes to the backend ceiling": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -1282,6 +1526,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",
@@ -1290,6 +1535,7 @@
   ],
   "pr-review port: run (analysis on) > zero items: the session opens, no branch runs, the phase succeeds": [
     [
+      "step:review-guard:baseline",
       "notify:notify:triage:skipped",
       "notify:notify:prepare:skipped",
       "bash:facts",
@@ -1308,6 +1554,7 @@
       "notify:notify:falsify:skipped",
       "notify:notify:review:skipped",
       "bash:reconcile",
+      "step:post-review:guard",
       "step:post-review:plan",
       "step:post-review:publish",
       "step:post-review:ledger",

@@ -140,7 +140,7 @@ export function isRereview(latest: { sha: string } | null, headSha: string | und
  * `must-fix` or `worth-mentioning` — the same bar `hasStillOpen` holds.
  */
 export async function openBotThreads(
-  github: Pick<GitHubClient, "getPullRequestDiscussion">,
+  github: Pick<GitHubClient, "getPullRequestDiscussion" | "getCollaboratorPermission">,
   owner: string,
   repo: string,
   prNumber: number,
@@ -150,15 +150,49 @@ export async function openBotThreads(
   const bot = botLogin.replace(/\[bot\]$/, "");
   try {
     const d = await github.getPullRequestDiscussion(owner, repo, prNumber);
+    const trusted = await trustedThreadResolvers(github, owner, repo, d);
     const open = d.threads.some((t) => {
       const first = t.comments[0];
-      return !t.isResolved && !t.isOutdated && !!first?.isBot && first.author === bot;
+      const closed = t.isResolved && !!t.resolvedBy && trusted.has(t.resolvedBy.toLowerCase());
+      return !closed && !t.isOutdated && !!first?.isBot && first.author === bot;
     });
     return open || d.threadsTruncated;
   } catch (err: unknown) {
     log.warn("Could not read review threads — not calling the re-review good to merge", { owner, repo, prNumber, err });
     return true;
   }
+}
+
+/** Repository permissions whose holder may close one of our findings by resolving its thread. */
+const RESOLVER_PERMISSIONS = new Set(["admin", "maintain", "write"]);
+
+/**
+ * Who, among the people who resolved a thread on this PR, may close one of
+ * our findings that way (lowercased logins): write access to the repository,
+ * and not the PR's author — GitHub lets an author resolve any thread on their
+ * own PR, so an author's resolution is not a maintainer's word. With the
+ * author unknown nobody qualifies; a permission read that fails counts as none.
+ */
+export async function trustedThreadResolvers(
+  github: Pick<GitHubClient, "getCollaboratorPermission">,
+  owner: string,
+  repo: string,
+  discussion: { prAuthor?: string; threads: ReadonlyArray<{ isResolved: boolean; resolvedBy?: string | null }> },
+): Promise<Set<string>> {
+  const trusted = new Set<string>();
+  const author = discussion.prAuthor?.toLowerCase();
+  if (!author) return trusted;
+  const resolvers = new Set(
+    discussion.threads
+      .filter((t) => t.isResolved && t.resolvedBy)
+      .map((t) => t.resolvedBy!.toLowerCase())
+      .filter((login) => login !== author),
+  );
+  for (const login of resolvers) {
+    const permission = await github.getCollaboratorPermission(owner, repo, login).catch(() => null);
+    if (permission && RESOLVER_PERMISSIONS.has(permission)) trusted.add(login);
+  }
+  return trusted;
 }
 
 /** The run-scratch key the coverage record rides under, beside the ledger (issue #429). */
@@ -1382,6 +1416,7 @@ export class GitHubPostReviewHandler {
       // Threads are read only when an earlier finding could be resolved by one.
       let threads: LedgerThread[] | null = null;
       let threadsTruncated = false;
+      let trustedResolvers = new Set<string>();
       if (input.prior?.findings.some((f) => f.status === "open")) {
         const d = await input.github
           .getPullRequestDiscussion(input.owner, input.repo, input.prNumber)
@@ -1389,6 +1424,7 @@ export class GitHubPostReviewHandler {
         if (d) {
           threads = d.threads;
           threadsTruncated = d.threadsTruncated;
+          trustedResolvers = await trustedThreadResolvers(input.github, input.owner, input.repo, d);
           if (d.threadsTruncated) {
             log.warn(
               "review thread read truncated — open findings whose threads were not in this page stay open",
@@ -1411,6 +1447,7 @@ export class GitHubPostReviewHandler {
         },
         threads,
         threadsTruncated,
+        trustedResolvers,
         bot: botLogin.replace(/\[bot\]$/, ""),
       });
     } catch (err) {

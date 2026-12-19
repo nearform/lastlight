@@ -33,7 +33,10 @@
  * - `withheld` — recorded, never posted (a nit, the attention boundary, the
  *   convergence gate) — kept so a later round cannot "discover" it;
  * - `addressed` — its quoted code is gone from the file at this head;
- * - `resolved` — a maintainer resolved our thread on it.
+ * - `resolved` — a maintainer resolved our thread on it: someone with write
+ *   access who is not the PR's author (GitHub lets an author resolve any
+ *   thread on their own PR). `post-review` decides who qualifies and passes
+ *   them as `trustedResolvers`; a thread anyone else resolved stays open.
  *
  * Closed entries (`addressed`, `resolved`) are kept for exactly the round that
  * closed them — the round whose summary says so — and dropped by the next
@@ -132,6 +135,8 @@ export interface LedgerThread {
   path: string;
   isResolved: boolean;
   isOutdated: boolean;
+  /** Who resolved it (GraphQL `resolvedBy`); null or absent = unknown, which never counts. */
+  resolvedBy?: string | null;
   comments: { author: string; isBot: boolean; body: string }[];
 }
 
@@ -243,7 +248,19 @@ export interface FoldInput {
   threadsTruncated?: boolean;
   /** GraphQL's name for the bot (no `[bot]` suffix). */
   bot: string;
+  /**
+   * Logins (lowercase) whose resolution of a thread closes its finding:
+   * write access, and not the PR's author. Absent or empty = no thread
+   * resolution counts.
+   */
+  trustedResolvers?: ReadonlySet<string>;
   now?: string;
+}
+
+/** Was this thread resolved by someone whose word closes a finding? */
+function resolvedByTrusted(thread: LedgerThread | undefined, trusted: ReadonlySet<string> | undefined): boolean {
+  if (!thread?.isResolved || !thread.resolvedBy || !trusted) return false;
+  return trusted.has(thread.resolvedBy.toLowerCase());
 }
 
 /** Fold one review into the ledger. Pure. */
@@ -257,7 +274,7 @@ export function foldReviewLedger(input: FoldInput): ReviewLedger {
     // (or `threads: null`) is not evidence the thread is unresolved — the
     // finding stays open, including when `threadsTruncated` is set.
     const thread = input.threads ? threadFor(f, input.threads, input.bot) : undefined;
-    if (f.status === "open" && thread?.isResolved) {
+    if (f.status === "open" && resolvedByTrusted(thread, input.trustedResolvers)) {
       f.status = "resolved";
       f.closedAt = head;
       continue;

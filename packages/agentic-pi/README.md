@@ -154,8 +154,8 @@ Six things worth knowing:
 | --- | --- | --- |
 | `read` | 21 | Repo/issue/PR/CI reads + search. No mutations. |
 | `issues-write` | 28 | Read + issue/comment/label mutations. |
-| `review-write` | 30 | Read + issues + PR review/comment + create PR. |
-| `repo-write` | 36 | Everything: clone, publish, branch, file edits, merge. |
+| `review-write` | 29 | Read + issues + PR comment + create PR. No formal reviews: the harness posts those. |
+| `repo-write` | 35 | Everything: clone, publish, branch, file edits, merge. |
 
 Tools outside the active profile are **never registered** — the LLM cannot see
 them in the system prompt and cannot call them. This is a stronger guarantee

@@ -1443,7 +1443,7 @@ describe("PR context — core's own projection, not a copy", () => {
     });
     try {
       const gh = resolveReviewGitHubClient({ githubApiBaseUrl: fake.url });
-      await expect(gh.getPullRequestDiscussion("acme", "widgets", 414)).resolves.toEqual({ reviews: [], threads: [], threadsTruncated: false, comments: [] });
+      await expect(gh.getPullRequestDiscussion("acme", "widgets", 414)).resolves.toEqual({ reviews: [], threads: [], threadsTruncated: false, comments: [], prAuthor: "contributor" });
     } finally {
       await fake.close();
     }

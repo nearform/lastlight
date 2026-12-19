@@ -21,10 +21,15 @@ import {
   configLayer,
   definition,
   REVIEW_COMMAND_POLICY,
+  reviewCommandPolicy,
+  sameRepoHead,
   SELECT_COMMAND_POLICY,
+  siteCommandPolicy,
 } from "#workflows/pr-review.js";
 import {
   REVIEW_FANOUT_PLAN_EFFECT,
+  REVIEW_GUARD_BASELINE_EFFECT,
+  REVIEW_GUARD_EFFECT,
   REVIEW_LEDGER_EFFECT,
   REVIEW_PLAN_EFFECT,
   REVIEW_PUBLISH_EFFECT,
@@ -48,6 +53,8 @@ const vars = {
   priorReviewSha: "0ld5ha",
   priorReviewState: "COMMENTED",
   explicitRequest: false,
+  // A same-repo PR: its head is a branch only a writer could push.
+  prState: { isFork: false },
 };
 const rereview = { ...vars, reviewIsRereview: "true" };
 const prompts = Object.fromEntries(
@@ -99,6 +106,9 @@ function effects(over: Partial<Record<string, AppEffect>> = {}) {
       over[REVIEW_SURVEY_EFFECT] ?? (async () => ({ success: true, output: "survey: 3 unit(s), 3 ok", costUsd: 0.02 })),
     ),
     [REVIEW_FANOUT_PLAN_EFFECT]: wrap(REVIEW_FANOUT_PLAN_EFFECT, over[REVIEW_FANOUT_PLAN_EFFECT] ?? (async () => null)),
+    // The review guard: not in `seen` (its own tests below read it).
+    [REVIEW_GUARD_BASELINE_EFFECT]: over[REVIEW_GUARD_BASELINE_EFFECT] ?? (async () => ({ ids: [1], since: "2026-12-19T00:00:00.000Z" })),
+    [REVIEW_GUARD_EFFECT]: over[REVIEW_GUARD_EFFECT] ?? (async () => ({ rogue: [], dismissed: [] })),
   };
   return { fx, seen };
 }
@@ -134,7 +144,8 @@ describe("pr-review port: run (analysis off)", () => {
     });
     const r = await t.run();
     expect(r.outcome).toEqual({ success: true, summary: POST_PLAN.summary });
-    expect(access).toEqual({ owner: "acme", repo: "widget", profile: "review-write" });
+    // Read-only: no step posts to GitHub; post-review does, with the harness's own client.
+    expect(access).toEqual({ owner: "acme", repo: "widget", profile: "read" });
     expect(t.calls.map((c) => c.step)).toEqual(["review"]);
     const [call] = t.calls;
     expect(call.config).toMatchObject({
@@ -305,6 +316,61 @@ describe("pr-review port: run (analysis off)", () => {
     expect((await t.admit("review:usage-limit:1")).outcome?.success).toBe(true);
     await t.restart();
     expect(t.calls).toHaveLength(2);
+  });
+
+  it("no step runs with GitHub write access", async () => {
+    const profiles: unknown[] = [];
+    const t = make({
+      vars: rereview,
+      options: triageOn,
+      agents: {
+        triage: (call) => (profiles.push(call.opts.githubAccess), "REVIEW_DEPTH: full"),
+        review: (call) => (profiles.push(call.opts.githubAccess), "ok"),
+      },
+    });
+    await t.run();
+    expect(profiles.map((p) => (p as { profile: string }).profile)).toEqual(["read", "read"]);
+    expect(definition.policy.gitAccess).toBe("review-write"); // the harness's own token scope
+  });
+
+  it("a fork PR's review may install nothing; a same-repo PR's may", async () => {
+    expect(reviewCommandPolicy(false, sameRepoHead(vars)).install).toBe("allow");
+    for (const fork of [
+      { ...vars, prState: { isFork: true } },
+      { ...vars, headFetchRef: "refs/pull/3/head" },
+      { ...vars, prState: undefined },
+    ] as Array<Record<string, Json>>) {
+      expect(sameRepoHead(fork)).toBe(false);
+      expect(reviewCommandPolicy(false, sameRepoHead(fork)).install).toBe("block");
+      const t = make({ vars: fork });
+      await t.run();
+      expect(t.calls.find((c) => c.step === "review")!.config.commandPolicy).toMatchObject({ install: "block" });
+    }
+    // The pipeline's site lanes: a scratch install follows the configured mode only for a same-repo head.
+    expect(siteCommandPolicy({ vars: { ...vars, probeScratchInstallPolicy: "log" } })["install-scratch"]).toBe("log");
+    expect(siteCommandPolicy({ vars: { ...vars, prState: { isFork: true }, probeScratchInstallPolicy: "log" } })["install-scratch"]).toBe("block");
+  });
+
+  it("the review guard: a bot review post-review did not post fails the run before it plans or posts", async () => {
+    const guardArgs: Json[] = [];
+    const { fx, seen } = effects({
+      [REVIEW_GUARD_EFFECT]: async (req) => (guardArgs.push(req.args), { rogue: [{ id: 7, state: "APPROVED" }], dismissed: [7] }),
+    });
+    const t = make({ fx });
+    const r = await t.run();
+    expect(r.outcome?.success).toBe(false);
+    expect(r.outcome?.summary).toMatch(/not posted by the review harness .*dismissed 1/);
+    expect(seen.map((s) => s.effect)).toEqual([]);
+    expect(guardArgs).toEqual([{ baseline: { ids: [1], since: "2026-12-19T00:00:00.000Z" }, after: "review" }]);
+  });
+
+  it("the review guard also runs when the review phase failed", async () => {
+    let guarded = 0;
+    const { fx } = effects({ [REVIEW_GUARD_EFFECT]: async () => (guarded++, { rogue: [{ id: 7, state: "APPROVED" }], dismissed: [7] }) });
+    const t = make({ fx, agents: { review: { success: false, output: "", error: "x" } } });
+    const r = await t.run();
+    expect(guarded).toBe(1);
+    expect(r.outcome?.summary).toMatch(/not posted by the review harness/);
   });
 
   it("records only step names its committed graph has a node for (decision 10)", async () => {

@@ -100,6 +100,8 @@ export type { FixLoopSpec, FixOptions } from "./durable/lib/fix-loop.js";
 // ── pr-review: post-review effects, triage, the evidence pipeline ───────────
 export {
   REVIEW_FANOUT_PLAN_EFFECT,
+  REVIEW_GUARD_BASELINE_EFFECT,
+  REVIEW_GUARD_EFFECT,
   REVIEW_LEDGER_EFFECT,
   REVIEW_PLAN_EFFECT,
   REVIEW_PUBLISH_EFFECT,
@@ -107,6 +109,9 @@ export {
 } from "./durable/lib/review-effects.js";
 export type {
   FanoutPlanArgs,
+  ReviewGuardArgs,
+  ReviewGuardBaseline,
+  ReviewGuardResult,
   PostReviewPolicy,
   ReviewLedgerArgs,
   ReviewPlan,

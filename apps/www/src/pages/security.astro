@@ -375,7 +375,7 @@ COMPOSE_PROFILES=model-gateway`} />
 				<tbody>
 					<tr><td><code>read</code></td><td>read</td><td>read</td><td>read</td><td>Triage, health reports, anything that only reads</td></tr>
 					<tr><td><code>issues-write</code></td><td>read</td><td>write</td><td>write</td><td>Comments and labels. Cannot open PRs or submit reviews</td></tr>
-					<tr><td><code>review-write</code></td><td>read</td><td>write</td><td>write</td><td>PR review. Also gets the tools to open PRs and submit reviews</td></tr>
+					<tr><td><code>review-write</code></td><td>read</td><td>write</td><td>write</td><td>PR review (the harness posts the review; the review agent's own steps run <code>read</code>). Gets the tool to open PRs; no profile can submit a review</td></tr>
 					<tr><td><code>repo-write</code></td><td class="hot-cell">write</td><td>write</td><td>write</td><td>Build, PR fix, security fix. The only profile that can publish a commit</td></tr>
 				</tbody>
 			</table>

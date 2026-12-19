@@ -45,15 +45,20 @@ import { isNotesDir } from "../../engine/claude-code/publish-notes.js";
 import { claudeCodePromptContext } from "../../engine/claude-code/model-ref.js";
 import { harvestFixMarkers } from "../../engine/fix-harvest.js";
 import { PR_HARVEST_HOOK } from "./lib/fix-loop.js";
-import { reviewPoster, type PostReviewRunScope, type ReviewPostPlan } from "../handlers/post-review.js";
+import { resolveReviewGitHubClient, reviewPoster, type PostReviewRunScope, type ReviewPostPlan } from "../handlers/post-review.js";
+import { dismissUnpostedReviews, reviewGuardBaseline, type ReviewGuardTarget } from "../handlers/review-guard.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import {
   REVIEW_FANOUT_PLAN_EFFECT,
   REVIEW_LEDGER_EFFECT,
+  REVIEW_GUARD_BASELINE_EFFECT,
+  REVIEW_GUARD_EFFECT,
   REVIEW_PLAN_EFFECT,
   REVIEW_PUBLISH_EFFECT,
   REVIEW_SURVEY_EFFECT,
   type FanoutPlanArgs,
   type ReviewLedgerArgs,
+  type ReviewGuardArgs,
   type ReviewPlanArgs,
   type ReviewSurveyArgs,
 } from "./lib/review-effects.js";
@@ -212,7 +217,29 @@ export function reviewEffects(
     ...(deps.store ? { store: deps.store as unknown as WorkflowStateStore, workflowId: run.runId } : {}),
     ...(args ? { reviewPolicy: args.policy, modelFor: () => args.summaryModel || undefined } : {}),
   });
+  const guardTarget = (): ReviewGuardTarget | null => {
+    const pr = typeof run.vars.prNumber === "number" ? run.vars.prNumber : typeof run.vars.issueNumber === "number" ? run.vars.issueNumber : 0;
+    if (!(pr > 0)) return null;
+    return {
+      owner: String(run.vars.owner ?? ""),
+      repo: String(run.vars.repo ?? ""),
+      prNumber: pr,
+      botLogin: getRuntimeConfig()?.botLogin ?? "last-light[bot]",
+    };
+  };
   return {
+    // The review guard (`handlers/review-guard.ts`): only post-review posts.
+    [REVIEW_GUARD_BASELINE_EFFECT]: async () => {
+      const target = guardTarget();
+      if (!target) return { ids: [], since: new Date().toISOString() } as unknown as Json;
+      return (await reviewGuardBaseline(resolveReviewGitHubClient(deps.config), target)) as unknown as Json;
+    },
+    [REVIEW_GUARD_EFFECT]: async ({ args }) => {
+      const target = guardTarget();
+      if (!target) return { rogue: [], dismissed: [] } as unknown as Json;
+      const a = args as unknown as ReviewGuardArgs;
+      return (await dismissUnpostedReviews(resolveReviewGitHubClient(deps.config), target, a.baseline, a.after)) as unknown as Json;
+    },
     [REVIEW_PLAN_EFFECT]: async ({ args }) =>
       (await reviewPoster(scope(args as unknown as ReviewPlanArgs)).plan()) as unknown as Json,
     [REVIEW_PUBLISH_EFFECT]: async ({ args }) =>
