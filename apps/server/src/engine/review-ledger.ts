@@ -130,9 +130,29 @@ export interface DispositionRow {
 /** One review thread, the fields `getPullRequestDiscussion` returns. */
 export interface LedgerThread {
   path: string;
+  line?: number | null;
+  originalLine?: number | null;
+  startLine?: number | null;
+  originalStartLine?: number | null;
+  diffSide?: string | null;
   isResolved: boolean;
   isOutdated: boolean;
-  comments: { author: string; isBot: boolean; body: string }[];
+  comments: { author: string; isBot: boolean; body: string; diffHunk?: string | null }[];
+}
+
+const FP_MARKER_RE = /^<!--\s*lastlight:fp\s+([0-9a-f]{16})\s*-->/i;
+
+/**
+ * Hidden marker embedded in inline review comments so `threadFor` can match a
+ * thread back to its ledger finding by fingerprint, never by title prose
+ * (issue #600).
+ */
+export function fpMarker(fp: string): string {
+  return `<!-- lastlight:fp ${fp} -->`;
+}
+
+function threadFingerprint(body: string): string | null {
+  return FP_MARKER_RE.exec(body)?.[1]?.toLowerCase() ?? null;
 }
 
 function normaliseCode(code: string): string {
@@ -149,9 +169,11 @@ function normaliseCode(code: string): string {
  * the one case where prose decides, and the weakest identity there is.
  */
 export function findingFingerprint(path: string, existingCode: string | undefined, title: string | undefined): string {
-  const code = existingCode ? normaliseCode(existingCode) : "";
-  const basis = code ? `code\0${code}` : `title\0${(title ?? "").trim().toLowerCase()}`;
-  return createHash("sha1").update(`${path}\0${basis}`).digest("hex").slice(0, 16);
+  const safePath = typeof path === "string" ? path : String(path ?? "");
+  const code = typeof existingCode === "string" && existingCode ? normaliseCode(existingCode) : "";
+  const safeTitle = typeof title === "string" ? title : title === undefined || title === null ? "" : String(title);
+  const basis = code ? `code\0${code}` : `title\0${safeTitle.trim().toLowerCase()}`;
+  return createHash("sha1").update(`${safePath}\0${basis}`).digest("hex").slice(0, 16);
 }
 
 const POSTED: ReadonlySet<LedgerTier> = new Set(["inline", "body"]);
@@ -208,13 +230,139 @@ export function coerceLedger(value: unknown): ReviewLedger | null {
   };
 }
 
-/** Is a bot thread about this ledger finding? Same file, and our first comment carries its title. */
-function threadFor(f: LedgerFinding, threads: readonly LedgerThread[], bot: string): LedgerThread | undefined {
-  if (!f.title) return undefined;
-  return threads.find((t) => {
+function diffHunkCode(diffHunk: string, diffSide?: string | null): string {
+  const dropPrefix = diffSide === "LEFT" ? "+" : "-";
+  const lines: string[] = [];
+  for (const line of diffHunk.split("\n")) {
+    if (line.startsWith("@@") || line.startsWith("\\")) continue;
+    if (line.startsWith(dropPrefix)) continue;
+    lines.push(line.slice(1));
+  }
+  return normaliseCode(lines.join("\n"));
+}
+
+function diffHunkMatchScore(diffHunk: string, excerpt: string, diffSide?: string | null): number {
+  if (!excerpt) return 0;
+  const lines = excerpt.split("\n");
+  const lastLine = lines[lines.length - 1] ?? "";
+  const scoreSide = (side?: string | null): number => {
+    const code = diffHunkCode(diffHunk, side);
+    if (!code) return 0;
+    if (code.includes(excerpt)) return code.endsWith(excerpt) ? 5 : 4;
+    if (lines.length > 1 && lastLine.length >= 12 && code.includes(lastLine)) {
+      return code.endsWith(lastLine) ? 5 : 4;
+    }
+    return 0;
+  };
+  if (diffSide === "LEFT" || diffSide === "RIGHT") return scoreSide(diffSide);
+  return Math.max(scoreSide("RIGHT"), scoreSide("LEFT"));
+}
+
+function lineMatchesThread(line: number | null, t: LedgerThread): boolean {
+  if (line === null) return false;
+  const inSpan = (start: number | null | undefined, end: number | null | undefined) =>
+    typeof end === "number" && (line === end || (typeof start === "number" && line >= start && line <= end));
+  return inSpan(t.startLine, t.line) || inSpan(t.originalStartLine, t.originalLine);
+}
+
+function scoreUnmarkedThread(f: LedgerFinding, t: LedgerThread): number {
+  const first = t.comments[0]!;
+  const titleMatch = Boolean(f.title && first.body.includes(f.title));
+  // Without an excerpt or a matching title, an unmarked thread at the same line
+  // could belong to an unrelated comment from an earlier round.
+  if (!f.excerpt && !titleMatch) return 0;
+  const lineMatch = f.tier === "inline" && lineMatchesThread(f.line, t);
+  const hasHunk = Boolean(first.diffHunk && f.excerpt);
+  const hunkScore =
+    f.tier === "inline" && first.diffHunk && f.excerpt && (f.excerpt.length >= 8 || lineMatch)
+      ? diffHunkMatchScore(first.diffHunk, f.excerpt, t.diffSide)
+      : 0;
+  // When a complete diffHunk and a code excerpt exist and disagree, do not match
+  // on line alone — another round's thread on older code can share a line number.
+  // A truncated hunk (missing leading `@@`) is incomplete rather than contradictory.
+  const completeHunk = Boolean(first.diffHunk && first.diffHunk.trimStart().startsWith("@@"));
+  const hunkContradicts = Boolean(hasHunk && completeHunk && hunkScore === 0);
+  const lineScore = lineMatch && !hunkContradicts ? 2 : 0;
+  return (titleMatch ? 4 : 0) + hunkScore + lineScore;
+}
+
+/**
+ * Match open ledger findings 1-to-1 against bot-authored review threads:
+ * 1. Exact `<!-- lastlight:fp -->` marker at the comment start (newest thread
+ *    first, so a later reposted finding is never closed by an older resolved
+ *    thread on the same code).
+ * 2. Unmarked threads (pre-fix comments or synthetic test fixtures) matched
+ *    1-to-1 by structural score (`diffHunk` excerpt, line/span, title), leaving
+ *    tied/ambiguous matches open rather than risking false closure.
+ */
+function matchThreads(
+  openFindings: readonly LedgerFinding[],
+  threads: readonly LedgerThread[],
+  bot: string,
+): Map<LedgerFinding, LedgerThread> {
+  const matched = new Map<LedgerFinding, LedgerThread>();
+  const botThreads = threads.filter((t) => {
     const first = t.comments[0];
-    return t.path === f.path && !!first?.isBot && first.author === bot && first.body.includes(f.title);
+    return !!first?.isBot && first.author === bot;
   });
+  if (!botThreads.length || !openFindings.length) return matched;
+
+  const claimed = new Set<LedgerThread>();
+
+  // Pass 1: exact leading fingerprint marker, preferring the newest thread.
+  for (const f of openFindings) {
+    for (let i = botThreads.length - 1; i >= 0; i--) {
+      const t = botThreads[i]!;
+      if (claimed.has(t) || t.path !== f.path) continue;
+      if (threadFingerprint(t.comments[0]!.body) === f.fp) {
+        matched.set(f, t);
+        claimed.add(t);
+        break;
+      }
+    }
+  }
+
+  // Pass 2: 1-to-1 ambiguity-safe matching on remaining unmarked threads.
+  const unmarked = botThreads.filter((t) => !claimed.has(t) && threadFingerprint(t.comments[0]!.body) === null);
+  const unmatched = openFindings.filter((f) => !matched.has(f));
+  if (!unmarked.length || !unmatched.length) return matched;
+
+  interface Candidate {
+    finding: LedgerFinding;
+    thread: LedgerThread;
+    score: number;
+  }
+  let pairs: Candidate[] = [];
+  for (const f of unmatched) {
+    for (const t of unmarked) {
+      if (t.path !== f.path) continue;
+      const score = scoreUnmarkedThread(f, t);
+      if (score > 0) pairs.push({ finding: f, thread: t, score });
+    }
+  }
+
+  while (pairs.length) {
+    let topScore = 0;
+    for (const p of pairs) if (p.score > topScore) topScore = p.score;
+    const topPairs = pairs.filter((p) => p.score === topScore);
+    const chosen: Candidate[] = [];
+    for (const p of topPairs) {
+      const sameFindingTie = topPairs.some((o) => o !== p && o.finding === p.finding);
+      const sameThreadTie = topPairs.some((o) => o !== p && o.thread === p.thread);
+      if (!sameFindingTie && !sameThreadTie) chosen.push(p);
+    }
+    if (!chosen.length) break;
+    const pairedFindings = new Set<LedgerFinding>();
+    const pairedThreads = new Set<LedgerThread>();
+    for (const p of chosen) {
+      matched.set(p.finding, p.thread);
+      pairedFindings.add(p.finding);
+      pairedThreads.add(p.thread);
+    }
+    pairs = pairs.filter((p) => !pairedFindings.has(p.finding) && !pairedThreads.has(p.thread));
+  }
+
+  return matched;
 }
 
 export interface FoldInput {
@@ -251,16 +399,21 @@ export function foldReviewLedger(input: FoldInput): ReviewLedger {
   const head = input.head;
   // Closed entries were reported by the round that closed them; they go now.
   const carried = (input.prior?.findings ?? []).filter((f) => f.status === "open" || f.status === "withheld").map((f) => ({ ...f }));
+  const threadMap = input.threads
+    ? matchThreads(carried.filter((f) => f.status === "open"), input.threads, input.bot)
+    : new Map<LedgerFinding, LedgerThread>();
 
   for (const f of carried) {
     // A truncated page is still a page: honour a match we have. No match
     // (or `threads: null`) is not evidence the thread is unresolved — the
     // finding stays open, including when `threadsTruncated` is set.
-    const thread = input.threads ? threadFor(f, input.threads, input.bot) : undefined;
-    if (f.status === "open" && thread?.isResolved) {
-      f.status = "resolved";
-      f.closedAt = head;
-      continue;
+    if (f.status === "open") {
+      const thread = threadMap.get(f);
+      if (thread?.isResolved) {
+        f.status = "resolved";
+        f.closedAt = head;
+        continue;
+      }
     }
     if (f.excerpt && input.excerptPresent(f.path, f.excerpt) === false) {
       f.status = "addressed";
@@ -277,11 +430,20 @@ export function foldReviewLedger(input: FoldInput): ReviewLedger {
     const known = byFp.get(fp);
     if (known && (known.status === "open" || known.status === "withheld")) {
       known.lastSeenAt = head;
-      // Withheld last time, posted now: it is open from here on.
+      // Withheld last time, posted now: it is open from here on, carrying
+      // the posted comment's title/location and this head as when it first
+      // reached the PR (never "Still open" on the review that posted it).
       if (known.status === "withheld" && POSTED.has(row.tier)) {
         known.status = "open";
         known.tier = row.tier;
         known.reason = row.reason;
+        if (typeof d.line === "number") known.line = d.line;
+        const excerpt = typeof d.existingCode === "string" ? normaliseCode(d.existingCode).slice(0, MAX_EXCERPT) : "";
+        if (excerpt) known.excerpt = excerpt;
+        if (typeof d.title === "string" && d.title) known.title = d.title.slice(0, MAX_TITLE);
+        if (typeof d.severity === "string") known.severity = d.severity;
+        if (typeof d.importance === "string") known.importance = d.importance;
+        known.foundAt = head;
       }
       continue;
     }

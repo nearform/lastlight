@@ -12,6 +12,7 @@ import {
   coerceLedger,
   findingFingerprint,
   foldReviewLedger,
+  fpMarker,
   MAX_LEDGER_FINDINGS,
   MAX_LEDGER_LINE_CHARS,
   priorReviewOf,
@@ -19,6 +20,7 @@ import {
   renderLedgerStatus,
   type DispositionRow,
   type FoldInput,
+  type LedgerThread,
   type ReviewLedger,
 } from "#src/engine/review-ledger.js";
 import { deriveReviewLedger, prStateForRun, type PrState } from "#src/engine/pr-state.js";
@@ -134,11 +136,396 @@ describe("folding a review into the ledger", () => {
     expect(folded.findings[0]!.status).toBe("open");
   });
 
-  it("re-finding the same code refreshes the entry; a withheld one that posts is open from then on", () => {
-    const first = fold({ dispositions: [row("internal", "src/a.ts", "a()", "Was withheld", {}, "body-budget")] });
-    const second = fold({ prior: first, head: "h2", dispositions: [row("body", "src/a.ts", "a()", "Now posted", {}, "overflow")] });
+  it("re-finding the same code refreshes the entry; a withheld one that posts refreshes title, location, and foundAt", () => {
+    const first = fold({
+      dispositions: [row("internal", "src/a.ts", "a()", "The phase-label removal in L0185-L0190…", { line: 185, severity: "Minor", importance: "nit" }, "body-budget")],
+    });
+    const second = fold({
+      prior: first,
+      head: "h2",
+      dispositions: [row("body", "src/a.ts", "a()", "Now posted", { line: 190, severity: "Important", importance: "worth-mentioning" }, "overflow")],
+    });
     expect(second.findings).toHaveLength(1);
-    expect(second.findings[0]).toMatchObject({ status: "open", tier: "body", reason: "overflow", foundAt: "h1", lastSeenAt: "h2", title: "Was withheld" });
+    expect(second.findings[0]).toMatchObject({
+      status: "open",
+      tier: "body",
+      reason: "overflow",
+      foundAt: "h2",
+      lastSeenAt: "h2",
+      title: "Now posted",
+      line: 190,
+      severity: "Important",
+      importance: "worth-mentioning",
+    });
+    // Never printed as "Still open" on the review that posted it for the first time.
+    expect(renderLedgerStatus(second)).toBe("");
+  });
+
+  it("matches a resolved thread by its fingerprint marker even when the ledger holds a different title and lines shifted", () => {
+    const code = "stale_labels=$(gh issue view \"$num\" --json labels)";
+    const first = fold({
+      head: "h1",
+      dispositions: [row("internal", ".github/workflows/sync.yml", code, "The phase-label removal in L0185-L0190…", { line: 185 })],
+    });
+    // Simulate a legacy/unrefreshed open entry carrying the old internal title,
+    // plus shifted lines on the PR thread.
+    const prior: ReviewLedger = {
+      ...first,
+      findings: first.findings.map((f) => ({ ...f, status: "open", tier: "inline" })),
+    };
+    const fp = prior.findings[0]!.fp;
+    const thread: LedgerThread = {
+      path: ".github/workflows/sync.yml",
+      line: 194,
+      originalLine: 190,
+      isResolved: true,
+      isOutdated: false,
+      comments: [
+        {
+          author: "last-light",
+          isBot: true,
+          body: `${fpMarker(fp)}\n**[Important] Phase parent issues can lose their own phase label and milestone**\n\nBody text.`,
+        },
+      ],
+    };
+    const resolved = fold({
+      prior,
+      head: "h2",
+      excerptPresent: () => true, // code shifted down, still present at head
+      threads: [thread],
+    });
+    expect(resolved.findings[0]).toMatchObject({ status: "resolved", closedAt: "h2" });
+    expect(renderLedgerStatus(resolved)).not.toContain("Still open");
+    expect(carriedOpen(resolved)).toEqual([]);
+  });
+
+  it("never matches a thread carrying a different finding's fingerprint marker, even if title or line matches", () => {
+    const first = fold({
+      dispositions: [row("inline", "src/a.ts", "a()", "Same title", { line: 10 })],
+    });
+    const otherFp = findingFingerprint("src/a.ts", "other()", "Same title");
+    const folded = fold({
+      prior: first,
+      head: "h2",
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 10,
+          isResolved: true,
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: `${fpMarker(otherFp)}\n**[Minor] Same title**` }],
+        },
+      ],
+    });
+    expect(folded.findings[0]!.status).toBe("open");
+  });
+
+  it("matches an unmarked resolved thread by diffHunk excerpt or original line span when the title differs", () => {
+    const code = "stale_labels=$(gh issue view \"$num\")";
+    const first = fold({
+      dispositions: [row("inline", "src/a.ts", code, "The phase-label removal in L0185-L0190…", { line: 185 })],
+    });
+    // 1. Matched via diffHunk when line shifted and title differs.
+    const byHunk = fold({
+      prior: first,
+      head: "h2",
+      excerptPresent: () => true,
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 194,
+          isResolved: true,
+          isOutdated: false,
+          comments: [
+            {
+              author: "last-light",
+              isBot: true,
+              body: "**[Important] Phase parent issues can lose their own phase label and milestone**",
+              diffHunk: "@@ -184,3 +184,4 @@\n # comment\n+stale_labels=$(gh issue view \"$num\")",
+            },
+          ],
+        },
+      ],
+    });
+    expect(byHunk.findings[0]).toMatchObject({ status: "resolved", closedAt: "h2" });
+
+    // 2. Matched via originalStartLine..originalLine span when diffHunk is absent and line shifted.
+    const byOriginalSpan = fold({
+      prior: first,
+      head: "h2",
+      excerptPresent: () => true,
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 194,
+          originalLine: 190,
+          originalStartLine: 185,
+          isResolved: true,
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: "**[Important] Completely different title**" }],
+        },
+      ],
+    });
+    expect(byOriginalSpan.findings[0]).toMatchObject({ status: "resolved", closedAt: "h2" });
+  });
+
+  it("does not close an entry whose quoted code merely shifted when its thread is NOT resolved", () => {
+    const code = "stale_labels=$(gh issue view \"$num\")";
+    const first = fold({
+      dispositions: [row("inline", "src/a.ts", code, "Phase parent issues", { line: 190 })],
+    });
+    const fp = first.findings[0]!.fp;
+    const stillOpen = fold({
+      prior: first,
+      head: "h2",
+      excerptPresent: () => true,
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 194,
+          originalLine: 190,
+          isResolved: false,
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: `${fpMarker(fp)}\n**[Important] Phase parent issues**` }],
+        },
+      ],
+    });
+    expect(stillOpen.findings[0]!.status).toBe("open");
+    expect(carriedOpen(stillOpen)).toHaveLength(1);
+    expect(renderLedgerStatus(stillOpen)).toBe("**Still open:** Phase parent issues (`src/a.ts`)");
+  });
+
+  it("does not close an unmarked finding at the same line when diffHunk holds different code, nor close a body finding via an inline thread", () => {
+    const first = fold({
+      dispositions: [
+        row("inline", "src/a.ts", "newCode()", "New inline bug", { line: 10 }),
+        row("body", "src/b.ts", "bodyCode()", "Body-only bug", { line: 10 }),
+      ],
+    });
+    const folded = fold({
+      prior: first,
+      head: "h2",
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 10,
+          originalLine: 10,
+          isResolved: true,
+          isOutdated: true,
+          comments: [
+            {
+              author: "last-light",
+              isBot: true,
+              body: "**[Minor] Older bug**",
+              diffHunk: "@@ -8,3 +8,3 @@\n-oldCode()\n+unrelatedCode()",
+            },
+          ],
+        },
+        {
+          path: "src/b.ts",
+          line: 10,
+          originalLine: 10,
+          isResolved: true,
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: "**[Minor] Some inline point in b**" }],
+        },
+      ],
+    });
+    expect(folded.findings.map((f) => [f.title, f.status])).toEqual([
+      ["New inline bug", "open"],
+      ["Body-only bug", "open"],
+    ]);
+  });
+
+  it("matches unmarked threads 1-to-1 and leaves ambiguous or older-resolved threads open", () => {
+    // 1. Two findings in one hunk, single resolved thread anchored at saveDraft():
+    //    only saveDraft() closes; checkLimits() stays open.
+    const sharedHunk = "@@ -10,4 +10,5 @@\n+checkLimits();\n const a = 1;\n+saveDraft();";
+    const twoInHunk = fold({
+      dispositions: [
+        row("inline", "src/a.ts", "checkLimits();", "Limits unchecked", { line: 11 }),
+        row("inline", "src/a.ts", "saveDraft();", "Draft unsaved", { line: 13 }),
+      ],
+    });
+    const oneClosed = fold({
+      prior: twoInHunk,
+      head: "h2",
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 13,
+          originalLine: 13,
+          isResolved: true,
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: "**[Important] Different title**", diffHunk: sharedHunk }],
+        },
+      ],
+    });
+    expect(oneClosed.findings.map((f) => [f.title, f.status])).toEqual([
+      ["Limits unchecked", "open"],
+      ["Draft unsaved", "resolved"],
+    ]);
+
+    // 2. Two findings in one hunk with equal ambiguous score against one unmarked thread: neither closes.
+    const ambiguous = fold({
+      prior: twoInHunk,
+      head: "h2",
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 99,
+          originalLine: 99,
+          isResolved: true,
+          isOutdated: false,
+          comments: [
+            {
+              author: "last-light",
+              isBot: true,
+              body: "**[Important] Different title**",
+              diffHunk: "@@ -10,5 +10,6 @@\n+checkLimits();\n+saveDraft();\n+tailLine();",
+            },
+          ],
+        },
+      ],
+    });
+    expect(ambiguous.findings.map((f) => f.status)).toEqual(["open", "open"]);
+
+    // 3. Old resolved thread + newer unresolved thread with the same fp marker:
+    //    newest thread wins, so the reposted finding stays open.
+    const reposted = fold({
+      dispositions: [row("inline", "src/a.ts", "saveDraft();", "Draft unsaved", { line: 13 })],
+    });
+    const fp = reposted.findings[0]!.fp;
+    const staysOpen = fold({
+      prior: reposted,
+      head: "h2",
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 13,
+          isResolved: true,
+          isOutdated: true,
+          comments: [{ author: "last-light", isBot: true, body: `${fpMarker(fp)}\n**[Important] Earlier title**` }],
+        },
+        {
+          path: "src/a.ts",
+          line: 13,
+          isResolved: false,
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: `${fpMarker(fp)}\n**[Important] Draft unsaved**` }],
+        },
+      ],
+    });
+    expect(staysOpen.findings[0]!.status).toBe("open");
+
+    // 4. Marker quoted mid-body is ignored; truncated diffHunk still allows line fallback.
+    const midBodyMarker = fold({
+      prior: reposted,
+      head: "h2",
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 99,
+          isResolved: true,
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: `Quoted example:\n${fpMarker(fp)}` }],
+        },
+      ],
+    });
+    expect(midBodyMarker.findings[0]!.status).toBe("open");
+
+    const truncatedHunk = fold({
+      prior: reposted,
+      head: "h2",
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 13,
+          originalLine: 13,
+          isResolved: true,
+          isOutdated: false,
+          comments: [
+            {
+              author: "last-light",
+              isBot: true,
+              body: "**[Important] Different title**",
+              diffHunk: " const truncatedTop = true;\n+otherLine();",
+            },
+          ],
+        },
+      ],
+    });
+    expect(truncatedHunk.findings[0]!.status).toBe("resolved");
+
+    // 5. An inline finding without an excerpt never closes on line alone when an
+    //    unmarked thread carries a different title.
+    const noExcerpt = fold({
+      dispositions: [row("inline", "src/a.ts", "", "Missing null check", { line: 13 })],
+    });
+    const noExcerptFolded = fold({
+      prior: noExcerpt,
+      head: "h2",
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 13,
+          originalLine: 13,
+          isResolved: true,
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: "**[Minor] Unrelated earlier note**" }],
+        },
+      ],
+    });
+    expect(noExcerptFolded.findings[0]!.status).toBe("open");
+  });
+
+  it("full #600 lifecycle: withheld internal title → promoted inline → shifted & resolved → no Still open", () => {
+    const code = "stale_labels=$(gh issue view \"$num\" --json labels -q '.labels[].name')";
+    const r1 = fold({
+      head: "4a7278e",
+      dispositions: [row("internal", ".github/workflows/sync.yml", code, "The phase-label removal in L0185-L0190…", { line: 185 }, "nit")],
+    });
+    expect(r1.findings[0]!.status).toBe("withheld");
+
+    const r2 = fold({
+      prior: r1,
+      head: "6509844",
+      dispositions: [row("inline", ".github/workflows/sync.yml", code, "Phase parent issues can lose their own phase label and milestone", { line: 190, severity: "Important" })],
+    });
+    expect(r2.findings[0]).toMatchObject({
+      status: "open",
+      tier: "inline",
+      title: "Phase parent issues can lose their own phase label and milestone",
+      line: 190,
+      foundAt: "6509844",
+    });
+    expect(renderLedgerStatus(r2)).toBe("");
+
+    const fp = r2.findings[0]!.fp;
+    const r3 = fold({
+      prior: r2,
+      head: "fecbf0e",
+      excerptPresent: () => true,
+      threads: [
+        {
+          path: ".github/workflows/sync.yml",
+          line: 194,
+          originalLine: 190,
+          isResolved: true,
+          isOutdated: false,
+          comments: [
+            {
+              author: "last-light",
+              isBot: true,
+              body: `${fpMarker(fp)}\n**[Important] Phase parent issues can lose their own phase label and milestone**\n\nExplanation.`,
+            },
+          ],
+        },
+      ],
+    });
+    expect(r3.findings[0]).toMatchObject({ status: "resolved", closedAt: "fecbf0e" });
+    expect(carriedOpen(r3)).toEqual([]);
+    expect(renderLedgerStatus(r3)).toBe("**Addressed since the last review:** Phase parent issues can lose their own phase label and milestone (`.github/workflows/sync.yml`)");
   });
 
   it("replaces the units with this review's, and carries them when it cut none", () => {

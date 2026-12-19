@@ -354,7 +354,8 @@ function reviewText(reviews: SubmittedReview[]): string {
     if (r.body?.trim()) parts.push(r.body.trim());
     for (const c of r.comments) {
       const loc = c.line ? `${c.path}:${c.line}` : c.path;
-      parts.push(`[inline ${loc}] ${c.body}`);
+      const body = c.body.replace(/^<!--\s*lastlight:fp\s+[0-9a-f]{16}\s*-->\n?/i, "");
+      parts.push(`[inline ${loc}] ${body}`);
     }
   }
   return parts.join("\n\n").slice(0, 24_000);

@@ -19,9 +19,13 @@ import { foldReviewLedger, carriedOpen, findingFingerprint, type LedgerFinding }
 interface FakeThread {
   path: string;
   line: number;
+  originalLine?: number | null;
+  startLine?: number | null;
+  originalStartLine?: number | null;
+  diffSide?: string | null;
   isResolved: boolean;
   isOutdated: boolean;
-  comments: { nodes: Array<{ author: { __typename: string; login: string }; body: string }> };
+  comments: { nodes: Array<{ author: { __typename: string; login: string }; body: string; diffHunk?: string | null }> };
 }
 
 const BOT = { __typename: "Bot", login: "nearform-lastlight" };
@@ -148,6 +152,50 @@ describe("GitHubClient.getPullRequestDiscussion — review thread paging", () =>
       isResolved: true,
       comments: [{ author: "nearform-lastlight", isBot: true, body: "**[Minor] finding 111**" }],
     });
+  });
+
+  it("maps originalLine, startLine, originalStartLine, diffSide, and diffHunk when present", async () => {
+    const t = thread(1, {
+      line: 194,
+      originalLine: 190,
+      startLine: 189,
+      originalStartLine: 185,
+      diffSide: "RIGHT",
+      isResolved: true,
+      comments: { nodes: [{ author: BOT, body: "**[Important] title**", diffHunk: "@@ -184,3 +184,4 @@\n+added()" }] },
+    });
+    const { octokit } = pagedOctokit([t]);
+    const d = await clientWith(octokit).getPullRequestDiscussion("o", "r", 1);
+    expect(d.threads[0]).toMatchObject({
+      path: "src/f1.ts",
+      line: 194,
+      originalLine: 190,
+      startLine: 189,
+      originalStartLine: 185,
+      diffSide: "RIGHT",
+      isResolved: true,
+      comments: [{ author: "nearform-lastlight", isBot: true, body: "**[Important] title**", diffHunk: "@@ -184,3 +184,4 @@\n+added()" }],
+    });
+  });
+
+  it("tail-slices oversized diffHunks cleanly on a newline boundary and skips reply diffHunks", async () => {
+    const padding = Array.from({ length: 160 }, (_, i) => ` line_${String(i).padStart(4, "0")}_xxxxxxxxxxxxxxxxxxxx`).join("\n");
+    const longHunk = `@@ -1,160 +1,161 @@\n${padding}\n+targetLine()`;
+    const t = thread(1, {
+      comments: {
+        nodes: [
+          { author: BOT, body: "**[Important] title**", diffHunk: longHunk },
+          { author: { __typename: "User", login: "alice" }, body: "reply", diffHunk: longHunk },
+        ],
+      },
+    });
+    const { octokit } = pagedOctokit([t]);
+    const d = await clientWith(octokit).getPullRequestDiscussion("o", "r", 1);
+    const hunk = d.threads[0]!.comments[0]!.diffHunk!;
+    expect(hunk.length).toBeLessThanOrEqual(4000);
+    expect(hunk.startsWith(" line_")).toBe(true);
+    expect(hunk.endsWith("+targetLine()")).toBe(true);
+    expect(d.threads[0]!.comments[1]!.diffHunk).toBeUndefined();
   });
 });
 
