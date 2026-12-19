@@ -933,7 +933,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       const taskId =
         typeof context.taskId === "string"
           ? context.taskId
-          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, target, runId: id });
+          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, owner, repo, target, runId: id });
       const issueTitle =
         typeof context.title === "string" ? context.title : typeof context.issueTitle === "string" ? context.issueTitle : "";
       // The issue side of the checkout (`engine/issue-dispatch.ts`): the run's

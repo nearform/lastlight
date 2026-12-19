@@ -396,7 +396,10 @@ descriptor (`WorkspaceProvisioner`, `workspace-provisioner.ts`):
 - **No pre-clone descriptor** → an ephemeral `emptyDir`, nothing touched
   cluster-side.
 - **A pre-clone descriptor** → a stable **per-(repo,PR) RWO PVC**, named
-  `ws-<owner>-<repo>-pr<N>` (sanitized, `pvcNameFor`), created once
+  `ws-<slug of taskId>-<sha1(taskId)[0..8]>` (`pvcNameFor`; the hash keeps
+  two workspace keys apart after the slug folds case and punctuation or
+  truncates to 63 chars; claims from before the hash are left to the idle
+  sweep), created once
   (404-then-create) and **reused by every later Pod for that PR** — RWO is
   safe because only one sandbox Pod per PR runs at a time. The agent's cwd
   becomes `<WORKSPACE_DIR>/<repo>`, the path the clone initContainer writes

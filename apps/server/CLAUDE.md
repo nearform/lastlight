@@ -1686,7 +1686,7 @@ Sandbox workspace provisioning (issue #107):
   phase; a different run reusing the dir → `git fetch` + `reset --hard` +
   `git clean -fdx -e node_modules` (deps stay warm). The whole fix family
   (the `policy.prFixShaped` workflows) shares ONE workspace per PR —
-  `${repo}-${prNumber}-fix`, not `…-${workflowName}` — because the PR-scoped
+  `${repoKey}-${prNumber}-fix` (`workspaceRepoKey(owner, repo)`), not `…-${workflowName}` — because the PR-scoped
   run lock admits only one of them at a time and routing between `pr-fix` and
   `dependabot-ci-fix` genuinely varies by how the event arrived. See the
   workflows guide's "taskId scoping" section.

@@ -155,7 +155,7 @@ PR-scoped dispatch gate.
 | `prScoped` | `false` | Puts the workflow inside the PR-scoped dispatch gate: the run lock shared with every other PR-scoped workflow, the per-head-SHA dedup, escalation, and the resolved `PrState` snapshot. See [Router → the PR-scoped dispatch gate](/spec/05-router#the-pr-scoped-dispatch-gate). |
 | `prepopulateSynthBranch` | `false` | Pre-clone into the sandbox even though the workflow synthesizes a `lastlight/N-slug` branch that is not on the remote, so server-mode artifacts written to `.lastlight/<key>/` land where they are harvested. |
 | `prepopulatePrHeadRef` | `false` | Against a real PR, pin the pre-clone to the PR's **actual** head ref. A fork PR's head is fetched by `refs/pull/<N>/head` (`headFetchRef`) with no fallback to the base branch: a failed fetch leaves no checkout rather than the wrong code. |
-| `prFixShaped` | `false` | Membership of the fix family: the shared `${repo}-${N}-fix` workspace, the `models["pr-fix-retry"]` escalation, the fix-marker harvest, and the admin PR-retry lookup. |
+| `prFixShaped` | `false` | Membership of the fix family: the shared `${repoKey}-${N}-fix` workspace, the `models["pr-fix-retry"]` escalation, the fix-marker harvest, and the admin PR-retry lookup. |
 | `enrichIssueThread` | `false` | Dispatch fetches the issue's real body and comment thread, screens them once, and hands them to the run as `combinedContext` (`src/engine/issue-dispatch.ts`). |
 
 `workflowTargetPolicy()` (`src/workflows/target-policy.ts`) and
@@ -1158,16 +1158,22 @@ The workspace key is derived from the definition's `policy` at dispatch
 vars:
 
 ```ts
-if (number !== undefined && policy.prFixShaped) return `${repo}-${number}-fix`;
-if (number !== undefined && policy.workspace !== "per-run") return `${repo}-${number}-${workflow}`;
-return `${repo || "slack"}-${number ?? "run"}-${workflow}-${runId.slice(0, 8)}`;
+// repoKey = workspaceRepoKey(owner, repo): `<owner>-<repo>` lowercased and
+// slugged, plus 10 hex chars of sha256("owner/repo") (the repoCacheVolume shape).
+if (number !== undefined && policy.prFixShaped) return `${repoKey}-${number}-fix`;
+if (number !== undefined && policy.workspace !== "per-run") return `${repoKey}-${number}-${workflow}`;
+return `${repoKey || "slack"}-${number ?? "run"}-${workflow}-${runId.slice(0, 8)}`;
 ```
+
+The owner is part of the key so same-named repositories under different owners
+never share a checkout. Workspaces created under the older owner-less
+`<repo>-…` key are not reused; the hourly sandbox sweep removes them by age.
 
 - **One workspace per run.** Every step, loop round and fan-out lane uses the
   same taskId, so files like `.lastlight/issue-42/architect-plan.md` survive
   between steps. Fan-out lanes share the one provisioned workspace; isolation
   between them is by disjoint output paths and a per-step skill bundle.
-- **The fix family shares one workspace per PR** (`${repo}-${N}-fix`): the
+- **The fix family shares one workspace per PR** (`${repoKey}-${N}-fix`): the
   PR-scoped run lock admits only one of them at a time, and routing between
   `pr-fix` and `dependabot-ci-fix` genuinely varies by how the event arrived.
 - **Per-target workspaces** drop the run suffix, so a re-run lands in the same

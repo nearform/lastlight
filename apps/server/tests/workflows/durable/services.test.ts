@@ -11,7 +11,7 @@ import type { ExecutionFinish, NewExecution } from "lastlight-workflow-engine";
 import { skillBundleKey } from "#src/engine/executors/shared.js";
 import { FakeSandbox } from "#src/sandbox/sandbox.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
-import { durableGitAccess, durableTaskId } from "#src/workflows/durable/git-access.js";
+import { durableGitAccess, durableTaskId, workspaceRepoKey } from "#src/workflows/durable/git-access.js";
 import { promptSnapshotKey, promptSnapshots, scriptSnapshotKey, scriptSnapshots } from "#src/workflows/durable/prompts.js";
 import { sandboxSessionPort } from "#src/workflows/durable/sessions.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
@@ -94,27 +94,55 @@ describe("durableGitAccess", () => {
 describe("durableTaskId — a Jira ticket (#501)", () => {
   const RUN = "0123abcd-0000-4000-8000-000000000000";
   const KAN7 = { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" } as const;
+  const KEY = workspaceRepoKey("acme", "widgets");
 
   it("a per-target workspace keys on the ticket, so a re-run lands on the same directory", () => {
     expect(
-      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", repo: "widgets", target: KAN7, runId: RUN }),
-    ).toBe("widgets-jira-kan-7-build");
+      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", owner: "acme", repo: "widgets", target: KAN7, runId: RUN }),
+    ).toBe(`${KEY}-jira-kan-7-build`);
   });
 
   it("a per-run workspace still gets its own directory, named after the ticket", () => {
-    expect(durableTaskId({ policy: { gitAccess: "issues-write", workspace: "per-run" }, workflow: "explore", repo: "widgets", target: KAN7, runId: RUN })).toBe(
-      "widgets-jira-kan-7-explore-0123abcd",
+    expect(durableTaskId({ policy: { gitAccess: "issues-write", workspace: "per-run" }, workflow: "explore", owner: "acme", repo: "widgets", target: KAN7, runId: RUN })).toBe(
+      `${KEY}-jira-kan-7-explore-0123abcd`,
     );
   });
 
   it("a GitHub number keeps its names: per target, and the fix family's shared workspace", () => {
     const issue = { kind: "github", number: 42 } as const;
-    expect(durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", repo: "widgets", target: issue, runId: RUN })).toBe(
-      "widgets-42-build",
+    expect(durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-recreate" }, workflow: "build", owner: "acme", repo: "widgets", target: issue, runId: RUN })).toBe(
+      `${KEY}-42-build`,
     );
     expect(
-      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-reuse", prFixShaped: true }, workflow: "pr-fix", repo: "widgets", target: issue, runId: RUN }),
-    ).toBe("widgets-42-fix");
+      durableTaskId({ policy: { gitAccess: "repo-write", workspace: "per-target-reuse", prFixShaped: true }, workflow: "pr-fix", owner: "acme", repo: "widgets", target: issue, runId: RUN }),
+    ).toBe(`${KEY}-42-fix`);
+  });
+});
+
+describe("durableTaskId — the workspace key names the owner as well as the repo", () => {
+  const RUN = "0123abcd-0000-4000-8000-000000000000";
+  const issue = { kind: "github", number: 7 } as const;
+  const shapes = [
+    { gitAccess: "repo-write", workspace: "per-target-reuse", prFixShaped: true },
+    { gitAccess: "repo-write", workspace: "per-target-reuse" },
+    { gitAccess: "issues-write", workspace: "per-run" },
+  ] as const;
+  const key = (owner: string, repo: string, policy: (typeof shapes)[number]) =>
+    durableTaskId({ policy, workflow: "pr-review", owner, repo, target: issue, runId: RUN });
+
+  it.each(shapes)("same-named repos under different owners never share a checkout (%o)", (policy) => {
+    expect(key("acme", "app", policy)).not.toBe(key("other-org", "app", policy));
+    // Slugging alone would fold these together (`a-b-c`); the hash keeps them apart.
+    expect(key("a-b", "c", policy)).not.toBe(key("a", "b-c", policy));
+  });
+
+  it("is stable for one repository, ignoring the case GitHub ignores", () => {
+    expect(key("Acme", "App", shapes[0])).toBe(key("acme", "app", shapes[0]));
+  });
+
+  it("stays one path segment of safe characters", () => {
+    expect(workspaceRepoKey("acme", "my.repo_x")).toMatch(/^[a-z0-9_.-]+$/);
+    expect(workspaceRepoKey("acme", "x".repeat(200)).length).toBeLessThanOrEqual(80);
   });
 });
 

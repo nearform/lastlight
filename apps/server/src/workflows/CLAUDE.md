@@ -204,14 +204,16 @@ row).
 
 The workspace key (`taskId`) is computed once at dispatch by `durableTaskId`
 (`durable/git-access.ts`) from the definition's `policy`, stored in the vars and
-on `context.taskId`:
+on `context.taskId`. `<repoKey>` is `workspaceRepoKey(owner, repo)`: the
+slugged, lowercased `<owner>-<repo>` plus a short hash, so same-named repos
+under different owners never share a checkout:
 
 | Policy | taskId | Behaviour on a different run |
 |---|---|---|
-| `prFixShaped` (`pr-fix`, `dependabot-ci-fix`) | `<repo>-<n>-fix` | the whole fix family shares ONE checkout per PR (the PR run lock admits one at a time) |
-| `workspace: per-target-reuse` (`pr-review`, `dependabot-pr-merge`) | `<repo>-<n>-<workflow>` | `git fetch` + `reset --hard` + `git clean -fdx -e node_modules` (deps stay warm, #107) |
-| `workspace: per-target-recreate` (`build`) | `<repo>-<n>-build` | delete the leftover checkout and re-clone from the default branch (#153) |
-| `workspace: per-run` (everything else) | `<repo\|slack>-<n\|run>-<workflow>-<runId[0..8]>` | own directory per run |
+| `prFixShaped` (`pr-fix`, `dependabot-ci-fix`) | `<repoKey>-<n>-fix` | the whole fix family shares ONE checkout per PR (the PR run lock admits one at a time) |
+| `workspace: per-target-reuse` (`pr-review`, `dependabot-pr-merge`) | `<repoKey>-<n>-<workflow>` | `git fetch` + `reset --hard` + `git clean -fdx -e node_modules` (deps stay warm, #107) |
+| `workspace: per-target-recreate` (`build`) | `<repoKey>-<n>-build` | delete the leftover checkout and re-clone from the default branch (#153) |
+| `workspace: per-run` (everything else) | `<repoKey\|slack>-<n\|run>-<workflow>-<runId[0..8]>` | own directory per run |
 
 Every step of a run shares that one workspace. The owning run is a marker
 the harness keeps outside it, at `<sandboxes>-harness/<taskId>/run`
