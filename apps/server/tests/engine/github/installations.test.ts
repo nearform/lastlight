@@ -201,6 +201,28 @@ describe("installationSettingsUrl", () => {
   });
 });
 
+describe("InstallationDirectory — account renames", () => {
+  it("a rename drops the old login's mapping, so a re-registered old login does not resolve to it", async () => {
+    respondWith([]);
+    const dir = directory();
+    dir.note("oldco", 7, "Organization");
+    dir.renameAccount(7, "newco");
+    expect(await dir.resolve("newco")).toBe("7");
+    expect(dir.list()[0]!.account).toBe("newco");
+    expect(await dir.resolve("oldco")).toBeUndefined();
+  });
+
+  it("a delivery naming the installation under another login re-keys it", async () => {
+    respondWith([]);
+    const dir = directory();
+    dir.note("oldco", 7);
+    // After a rename every delivery names the new login; nothing else told us.
+    dir.note("newco", 7);
+    expect(await dir.resolve("newco")).toBe("7");
+    expect(await dir.resolve("oldco")).toBeUndefined();
+  });
+});
+
 describe("InstallationDirectory.note", () => {
   it("answers from a webhook-learned mapping with no lookup at all", async () => {
     const dir = directory();

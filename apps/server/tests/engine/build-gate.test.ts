@@ -22,6 +22,7 @@ import { tmpdir } from "os";
 import { applyBuildDispatchGate, type BuildGateArgs } from "#src/engine/build-gate.js";
 import { issueTriggerId } from "#src/engine/build-decisions.js";
 import { loadConfig, resetRuntimeConfigForTests } from "#src/config/config.js";
+import { resetInstallationReposForTests, setInstallationRepos, setStoredRepoIdPins } from "#src/managed-repos.js";
 import {
   STAGE_READY_FOR_AGENT,
   STAGE_AGENT_BUILDING,
@@ -242,6 +243,20 @@ describe("applyBuildDispatchGate", () => {
     expect(result.decision).toBe("skip");
     expect(result.reason).toMatch(/^not-autonomous:/);
     expect(github.addLabels).not.toHaveBeenCalled();
+  });
+
+  it("skips an allow-listed name whose repository is not the one pinned to it", async () => {
+    const github = fakeGithub();
+    setInstallationRepos("1", [{ name: REPO, id: 999 }]);
+    setStoredRepoIdPins({ [REPO]: 42 });
+    try {
+      const result = await applyBuildDispatchGate(args(), { db, github });
+      expect(result.decision).toBe("skip");
+      expect(result.reason).toMatch(/^not-autonomous:/);
+      expect(github.addLabels).not.toHaveBeenCalled();
+    } finally {
+      resetInstallationReposForTests();
+    }
   });
 
   it("skips while a build run for the issue is live", async () => {

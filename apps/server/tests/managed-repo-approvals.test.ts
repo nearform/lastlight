@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
   approveRepos,
+  learnRepoIdPins,
   removeRepos,
   resetAutonomyRepos,
   resetRepoApproval,
@@ -17,6 +18,8 @@ import {
   REPO_APPROVAL_SETTING_KEY,
   setInstallationDiscoveryError,
   overriddenYamlApprovalKeys,
+  REPO_ID_PINS_SETTING_KEY,
+  isManagedRepo,
 } from "#src/managed-repos.js";
 import {
   defaultAutonomyConfig,
@@ -44,6 +47,26 @@ describe("managed-repo approvals", () => {
   afterEach(() => {
     resetRuntimeConfigForTests();
     resetInstallationReposForTests();
+  });
+
+  it("approving a repo pins its repository id; removing it drops the pin", async () => {
+    setInstallationRepos("1", [{ name: "a/one", id: 101 }, { name: "a/two", id: 102 }]);
+    yaml([], true);
+    await approveRepos(db, ["a/two"]);
+    expect((await db.getSetting(REPO_ID_PINS_SETTING_KEY))?.value).toEqual({ "a/two": 102 });
+    await removeRepos(db, ["a/two"], { whenEmpty: "require-approval" });
+    expect((await db.getSetting(REPO_ID_PINS_SETTING_KEY))?.value).toEqual({});
+  });
+
+  it("learns the pin of an approved or Builds name it has not pinned, then holds it", async () => {
+    setInstallationRepos("1", [{ name: "a/one", id: 101 }]);
+    yaml(["a/one"], true);
+    expect(await learnRepoIdPins(db)).toEqual(["a/one"]);
+    expect((await db.getSetting(REPO_ID_PINS_SETTING_KEY))?.value).toEqual({ "a/one": 101 });
+    // The name comes back as another repository: the pin holds, the name is not managed.
+    setInstallationRepos("1", [{ name: "a/one", id: 999 }]);
+    expect(await learnRepoIdPins(db)).toEqual([]);
+    expect(isManagedRepo("a/one")).toBe(false);
   });
 
   it("first approve seeds from YAML then adds", async () => {

@@ -77,9 +77,11 @@ import {
   isManagedAccount,
   unmanagedReposInContext,
   refreshRepoApproval,
+  refreshRepoIdPins,
   overriddenYamlApprovalKeys,
   setInstallationDiscoveryError,
 } from "./managed-repos.js";
+import { learnRepoIdPins } from "./managed-repo-approvals.js";
 import { resolveRepoRunConfig, repoConfigRunRecord } from "./workflows/repo-run-config.js";
 import { resolveSandboxProfile } from "lastlight-shared/sandbox-profiles";
 import { frozenPiConfigFor } from "./engine/executors/pi-turn.js";
@@ -512,6 +514,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // rule: a stored row from Config → Managed repos wins over `autonomy.repos`.
   await refreshRepoApproval(db);
   await refreshAutonomyRepos(db);
+  await refreshRepoIdPins(db);
   const overriddenApprovalKeys = overriddenYamlApprovalKeys();
   if (overriddenApprovalKeys) {
     configLog.warn(
@@ -532,6 +535,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     refreshAutonomyRepos(db).catch((err: unknown) =>
       configLog.warn("Autonomy repos refresh failed; keeping the last copy", { err }),
     );
+    // Pins of approved / Builds names to their repository ids: re-read, then
+    // pin any name the grant now shows that has none yet.
+    refreshRepoIdPins(db)
+      .then(() => learnRepoIdPins(db))
+      .catch((err: unknown) => configLog.warn("Repo id pin refresh failed; keeping the last copy", { err }));
   }, 60_000).unref();
 
   // Session manager for messaging connectors (shared across Slack, Discord, etc.)
@@ -700,6 +708,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         }
         setInstallationRepos(grant.installationId, grant.repos);
       }
+      await learnRepoIdPins(db).catch((err: unknown) =>
+        githubLog.warn("Could not pin repository ids for managed repo names", { err }),
+      );
       githubLog.info("Discovered App installations", {
         installations: grants.length,
         accounts: grants.map((g) => `${g.account}=${g.installationId}(${g.repos.length})`).join(","),

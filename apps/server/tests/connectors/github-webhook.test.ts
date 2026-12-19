@@ -28,6 +28,7 @@ import {
   getManagedRepos,
   isManagedRepo,
   setInstallationRepos,
+  setStoredRepoIdPins,
   resetInstallationReposForTests,
 } from "#src/managed-repos.js";
 
@@ -834,7 +835,7 @@ async function postIssueComment(
 /** POST a signed installation-family webhook (no `payload.repository`). */
 async function postInstallationEvent(
   conn: GitHubWebhookConnector,
-  event: "installation" | "installation_repositories",
+  event: "installation" | "installation_repositories" | "installation_target" | "repository",
   payload: Record<string, unknown>,
 ): Promise<{ status: number; json: any }> {
   const body = JSON.stringify(payload);
@@ -873,6 +874,60 @@ describe("GitHubWebhookConnector — installation repo sync", () => {
     expect(getInstallationRepos().sort()).toEqual(["acme/one", "acme/two"]);
     expect(isManagedRepo("acme/one")).toBe(true);
     expect(getManagedRepos()).toContain("acme/two");
+  });
+
+  it("renames an installation's repos when its account is renamed (installation_target)", async () => {
+    setInstallationRepos("1", [{ name: "oldco/one", id: 11 }, { name: "oldco/two", id: 12 }]);
+    const { json } = await postInstallationEvent(connector(), "installation_target", {
+      action: "renamed",
+      installation: { id: 1 },
+      account: { login: "newco", type: "Organization" },
+      changes: { login: { from: "oldco" } },
+      target_type: "Organization",
+    });
+    expect(json).toMatchObject({ accepted: true, kind: "installation-sync" });
+    expect(getInstallationRepos().sort()).toEqual(["newco/one", "newco/two"]);
+    expect(isManagedRepo("oldco/one")).toBe(false);
+  });
+
+  it("renames and drops a repo on repository renamed / deleted events", async () => {
+    setInstallationRepos("1", [{ name: "acme/one", id: 11 }, { name: "acme/two", id: 12 }]);
+    await postInstallationEvent(connector(), "repository", {
+      action: "renamed",
+      installation: { id: 1 },
+      repository: { id: 11, full_name: "acme/uno", name: "uno", owner: { login: "acme" } },
+      changes: { repository: { name: { from: "one" } } },
+    });
+    expect(getInstallationRepos().sort()).toEqual(["acme/two", "acme/uno"]);
+    await postInstallationEvent(connector(), "repository", {
+      action: "deleted",
+      installation: { id: 1 },
+      repository: { id: 12, full_name: "acme/two", name: "two", owner: { login: "acme" } },
+    });
+    expect(getInstallationRepos()).toEqual(["acme/uno"]);
+  });
+
+  it("drops a delivery for an approved name whose repository id is not the one approved", async () => {
+    setRuntimeConfig({ managedRepos: ["acme/one"], requireRepoApproval: true } as unknown as LastLightConfig);
+    setInstallationRepos("1", [{ name: "acme/one", id: 11 }]);
+    setStoredRepoIdPins({ "acme/one": 11 });
+    const deliver = async (id: number) => {
+      const body = JSON.stringify({
+        action: "opened",
+        installation: { id: 1 },
+        repository: { id, full_name: "acme/one", owner: { login: "acme" } },
+        sender: { login: "someone", type: "User" },
+        issue: { number: 1, title: "t", body: "b", user: { login: "someone" }, labels: [] },
+      });
+      const res = await connector().honoApp.request("/webhooks/github", {
+        method: "POST",
+        headers: { "x-hub-signature-256": sign(body), "x-github-event": "issues", "x-github-delivery": `d-${id}`, "content-type": "application/json" },
+        body,
+      });
+      return (await res.json()) as { filtered?: boolean; reason?: string };
+    };
+    expect((await deliver(99)).reason).toMatch(/not managed/);
+    expect((await deliver(11)).reason ?? "").not.toMatch(/not managed/);
   });
 
   it("adds and removes repos on installation_repositories events", async () => {

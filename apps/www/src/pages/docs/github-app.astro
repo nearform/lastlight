@@ -103,7 +103,14 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		<li><strong>Check run</strong> — enables the "Re-run" button on the review check to re-trigger a review</li>
 		<li><strong>Check suite</strong> — enables "Re-run all checks" to re-trigger a review</li>
 		<li><strong>Pull request review</strong> — the harness checks every formal review the bot's account submits and dismisses one it did not post</li>
+		<li><strong>Repository</strong> — keeps the managed repo list right when a repo is renamed or deleted, so the old name stops matching</li>
 	</ul>
+
+	<p>
+		Approved repos are tied to their GitHub repository ID, not only their name. If an approved repo
+		or its account is renamed or deleted and someone later creates a repo under the old name, Last
+		Light does not treat it as approved. Approve the repo again under its new name after a rename.
+	</p>
 
 	<h2>4. Install the app</h2>
 

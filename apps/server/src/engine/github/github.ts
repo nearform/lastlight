@@ -798,12 +798,14 @@ export class GitHubClient {
    * strategy's bound installation, as it used to) because the App may be
    * installed on several accounts and each grant is separate.
    */
-  async listInstallationRepos(installationId: string): Promise<string[]> {
+  async listInstallationRepos(installationId: string): Promise<Array<{ name: string; id: number }>> {
     const kit = this.staticOctokit ?? this.octokitForInstallation(installationId);
     const repos = await kit.paginate(kit.rest.apps.listReposAccessibleToInstallation, {
       per_page: 100,
     });
-    return repos.map((r) => r.full_name);
+    // The repository id rides along: approved names are pinned to it
+    // (`managed-repos.ts`, `repoIdConflict`).
+    return repos.map((r) => ({ name: r.full_name, id: Number(r.id) }));
   }
 
   /**
@@ -814,12 +816,12 @@ export class GitHubClient {
    * rate-limited) still yields the others.
    */
   async listAllInstallationRepos(): Promise<
-    Array<{ installationId: string; account: string; repos: string[]; error?: string }>
+    Array<{ installationId: string; account: string; repos: Array<{ name: string; id: number }>; error?: string }>
   > {
     const directory = getInstallationDirectory();
     if (!directory) return [];
     const installations = await directory.refresh();
-    const out: Array<{ installationId: string; account: string; repos: string[]; error?: string }> = [];
+    const out: Array<{ installationId: string; account: string; repos: Array<{ name: string; id: number }>; error?: string }> = [];
     for (const installation of installations) {
       try {
         out.push({

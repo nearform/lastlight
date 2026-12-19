@@ -128,6 +128,11 @@ export class InstallationDirectory {
       // Fill in a type we didn't have — a record seeded by an earlier event
       // that carried no `account.type` can't be linked until we learn it.
       if (!known.accountType && accountType) known.accountType = accountType;
+      // A delivery names the installation's account as it is NOW (its
+      // `installation.account`, or the owner of one of its repos). Another
+      // login than the one recorded means the account was renamed: re-key, so
+      // the old login, which anyone may register, no longer resolves here.
+      if (known.account.toLowerCase() !== key) this.renameAccount(value, owner);
     } else {
       this.byId.set(value, {
         id: value,
@@ -140,6 +145,24 @@ export class InstallationDirectory {
     if (this.byOwner.get(key) === value) return;
     this.byOwner.set(key, value);
     log.info("Learned installation from event", { owner, installationId: value });
+  }
+
+  /**
+   * The installation's account was renamed (`installation_target` → `renamed`,
+   * or a delivery naming it under a new login): it resolves under `login` only.
+   */
+  renameAccount(id: string | number, login: string): void {
+    const value = String(id);
+    if (!login) return;
+    const record = this.byId.get(value);
+    const from = record?.account;
+    if (record) record.account = login;
+    for (const [owner, installationId] of this.byOwner) {
+      if (installationId === value) this.byOwner.delete(owner);
+    }
+    if (!record?.suspended) this.byOwner.set(login.toLowerCase(), value);
+    this.negative.delete(login.toLowerCase());
+    log.info("Installation account renamed", { installationId: value, from, to: login });
   }
 
   /** Drop an installation entirely (the App was uninstalled from that account). */
@@ -224,7 +247,11 @@ export class InstallationDirectory {
     const key = owner.toLowerCase();
 
     const cached = this.byOwner.get(key);
-    if (cached) return cached;
+    // Trusted only while the installation's recorded account is still this
+    // login; a stale entry (the account renamed since) falls through to a refresh.
+    const cachedAccount = cached ? this.byId.get(cached)?.account : undefined;
+    if (cached && (cachedAccount === undefined || cachedAccount.toLowerCase() === key)) return cached;
+    if (cached) this.byOwner.delete(key);
 
     const deniedAt = this.negative.get(key);
     if (deniedAt !== undefined && Date.now() - deniedAt < NEGATIVE_TTL_MS) {

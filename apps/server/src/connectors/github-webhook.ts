@@ -8,6 +8,8 @@ import {
   addInstallationRepos,
   removeInstallation,
   removeInstallationRepos,
+  renameInstallationAccount,
+  renameInstallationRepo,
 } from "../managed-repos.js";
 import { getInstallationDirectory } from "../engine/github/installations.js";
 import { logger } from "../logging/logger.js";
@@ -318,6 +320,14 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
         return c.json({ accepted: true, kind: "installation-sync" }, 200);
       }
 
+      // Renames move names the grant, the managed list and the owner →
+      // installation directory are keyed on; the old name is free for anyone
+      // to register. Nothing routes these to a workflow.
+      if (eventType === "installation_target" || (eventType === "repository" && (action === "renamed" || action === "deleted"))) {
+        this.handleRenameEvent(eventType, action, payload);
+        return c.json({ accepted: true, kind: "installation-sync" }, 200);
+      }
+
       // Team/org membership changes invalidate the dashboard visibility cache
       // (issue #169). Handled here for the same reason as the block above:
       // these are org-wide events with no `payload.repository`, and several of
@@ -461,7 +471,7 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       // Filter out repos not in the managed allowlist. The GitHub App may be
       // installed on additional repos but we only operate on those we explicitly
       // manage. See src/managed-repos.ts.
-      if (!isManagedRepo(repoFullName)) {
+      if (!isManagedRepo(repoFullName, payload.repository?.id)) {
         log.info("Filtered webhook for unmanaged repo", { repoFullName });
         return c.json({ filtered: true, reason: `repo not managed: ${repoFullName}` }, 200);
       }
@@ -496,8 +506,12 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
     action: string | undefined,
     payload: any,
   ): void {
-    const names = (repos: any): string[] =>
-      Array.isArray(repos) ? repos.map((r: any) => r?.full_name).filter(Boolean) : [];
+    const names = (repos: any): Array<{ name: string; id?: number }> =>
+      Array.isArray(repos)
+        ? repos
+            .filter((r: any) => typeof r?.full_name === "string" && r.full_name)
+            .map((r: any) => (typeof r.id === "number" ? { name: r.full_name, id: r.id } : { name: r.full_name }))
+        : [];
     const installationId = payload.installation?.id;
     const account = payload.installation?.account?.login;
     if (installationId === undefined || installationId === null) {
@@ -510,11 +524,11 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       if (action === "added") {
         const added = names(payload.repositories_added);
         addInstallationRepos(id, added);
-        log.info("Installation repos added", { installationId: id, account, repos: added });
+        log.info("Installation repos added", { installationId: id, account, repos: added.map((r) => r.name) });
       } else if (action === "removed") {
         const removed = names(payload.repositories_removed);
         removeInstallationRepos(id, removed);
-        log.info("Installation repos removed", { installationId: id, account, repos: removed });
+        log.info("Installation repos removed", { installationId: id, account, repos: removed.map((r) => r.name) });
       }
       return;
     }
@@ -548,6 +562,48 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
         account,
       });
     }
+  }
+
+  /**
+   * Apply an account rename (`installation_target` → `renamed`) or a repo
+   * rename / deletion (`repository` → `renamed` / `deleted`) to the
+   * installation directory and the installation's repo set, so the old name
+   * resolves to nothing. Approved names are not rewritten: a renamed repo is
+   * approved again under its new name, and its pinned repository id keeps a
+   * newcomer under the old name from inheriting the approval.
+   */
+  private handleRenameEvent(eventType: string, action: string | undefined, payload: any): void {
+    const installationId = payload.installation?.id;
+    if (installationId === undefined || installationId === null) {
+      log.warn("Rename event without an installation id — ignored", { eventType, action });
+      return;
+    }
+    const id = String(installationId);
+    if (eventType === "installation_target") {
+      if (action !== "renamed") return;
+      const to = typeof payload.account?.login === "string" ? payload.account.login : "";
+      const from = typeof payload.changes?.login?.from === "string" ? payload.changes.login.from : "";
+      if (!to) return;
+      getInstallationDirectory()?.renameAccount(id, to);
+      if (from) renameInstallationAccount(id, from, to);
+      log.warn("App installation account renamed; approved repo names under the old login no longer match", { installationId: id, from, to });
+      return;
+    }
+    const repo = payload.repository;
+    const fullName = typeof repo?.full_name === "string" ? repo.full_name : "";
+    if (!fullName) return;
+    const repoId = typeof repo?.id === "number" ? repo.id : undefined;
+    if (action === "deleted") {
+      removeInstallationRepos(id, [fullName]);
+      log.info("Installation repo deleted", { installationId: id, repo: fullName });
+      return;
+    }
+    const fromName = payload.changes?.repository?.name?.from;
+    const owner = repo?.owner?.login ?? fullName.split("/")[0];
+    if (typeof fromName !== "string" || !fromName || !owner) return;
+    const from = `${owner}/${fromName}`;
+    renameInstallationRepo(id, from, { name: fullName, id: repoId });
+    log.warn("Installation repo renamed; an approval under the old name no longer matches", { installationId: id, from, to: fullName });
   }
 
   /**

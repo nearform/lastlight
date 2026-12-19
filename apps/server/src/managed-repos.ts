@@ -23,8 +23,24 @@ export const MANAGED_REPOS = DEFAULT_MANAGED_REPOS;
  * single flat set those two would reset and clear the WHOLE list, so installing
  * the App on a second org silently unmanaged every repo in the first.
  */
-const installationRepos = new Map<string, Set<string>>();
+const installationRepos = new Map<string, Map<string, GrantedRepo>>();
 let installationReposRefreshedAt: string | null = null;
+
+/** One repo of an installation's grant: GitHub's spelling, and its repository id when known. */
+interface GrantedRepo {
+  name: string;
+  id?: number;
+}
+
+/** A repo as the grant feeds name it: a `full_name`, or one with its repository id. */
+export type GrantRepo = string | { name: string; id?: number | null };
+
+function granted(r: GrantRepo): GrantedRepo {
+  if (typeof r === "string") return { name: r };
+  return typeof r.id === "number" && Number.isFinite(r.id) ? { name: r.name, id: r.id } : { name: r.name };
+}
+
+const repoKey = (name: string): string => name.toLowerCase();
 
 function touch(): void {
   installationReposRefreshedAt = new Date().toISOString();
@@ -49,26 +65,55 @@ export function getInstallationDiscoveryFailures(): string[] {
 }
 
 /** Replace ONE installation's repo set (boot fetch, initial install). */
-export function setInstallationRepos(installationId: string, repos: string[]): void {
-  installationRepos.set(String(installationId), new Set(repos));
+export function setInstallationRepos(installationId: string, repos: GrantRepo[]): void {
+  installationRepos.set(String(installationId), new Map(repos.map((r) => [repoKey(granted(r).name), granted(r)])));
   discoveryFailures.delete(String(installationId));
   touch();
 }
 
 /** Add repos to one installation's set (installation_repositories → added). */
-export function addInstallationRepos(installationId: string, repos: string[]): void {
+export function addInstallationRepos(installationId: string, repos: GrantRepo[]): void {
   const key = String(installationId);
-  const next = installationRepos.get(key) ?? new Set<string>();
-  for (const r of repos) next.add(r);
+  const next = installationRepos.get(key) ?? new Map<string, GrantedRepo>();
+  for (const r of repos) next.set(repoKey(granted(r).name), granted(r));
   installationRepos.set(key, next);
   touch();
 }
 
 /** Remove repos from one installation's set (installation_repositories → removed). */
-export function removeInstallationRepos(installationId: string, repos: string[]): void {
+export function removeInstallationRepos(installationId: string, repos: GrantRepo[]): void {
   const set = installationRepos.get(String(installationId));
   if (!set) return;
-  for (const r of repos) set.delete(r);
+  for (const r of repos) set.delete(repoKey(granted(r).name));
+  touch();
+}
+
+/** One repo of an installation was renamed (`repository` → `renamed`). */
+export function renameInstallationRepo(installationId: string, from: string, to: GrantRepo): void {
+  const set = installationRepos.get(String(installationId));
+  if (!set) return;
+  const before = set.get(repoKey(from));
+  set.delete(repoKey(from));
+  const after = granted(to);
+  set.set(repoKey(after.name), after.id === undefined && before?.id !== undefined ? { ...after, id: before.id } : after);
+  touch();
+}
+
+/**
+ * The installation's account was renamed (`installation_target` → `renamed`):
+ * its repos' names move to the new login, so the old login — which someone
+ * else may register — names nothing in the grant.
+ */
+export function renameInstallationAccount(installationId: string, from: string, to: string): void {
+  const set = installationRepos.get(String(installationId));
+  if (!set || !from || !to) return;
+  const prefix = `${from.toLowerCase()}/`;
+  for (const [key, repo] of [...set]) {
+    if (!key.startsWith(prefix)) continue;
+    set.delete(key);
+    const name = `${to}/${repo.name.slice(prefix.length)}`;
+    set.set(repoKey(name), { ...repo, name });
+  }
   touch();
 }
 
@@ -81,16 +126,37 @@ export function removeInstallation(installationId: string): void {
 
 /** Union of every installation's repos (empty before the first discovery). */
 export function getInstallationRepos(): string[] {
-  const all = new Set<string>();
-  for (const set of installationRepos.values()) for (const r of set) all.add(r);
-  return [...all];
+  const all = new Map<string, string>();
+  for (const set of installationRepos.values()) for (const [key, r] of set) if (!all.has(key)) all.set(key, r.name);
+  return [...all.values()];
+}
+
+/**
+ * The grant's entry for `repo`: `found: false` when no installation lists it,
+ * else its repository id when the feed named one.
+ */
+function grantEntry(repo: string): { found: boolean; id?: number } {
+  const key = repoKey(repo);
+  let found = false;
+  for (const set of installationRepos.values()) {
+    const r = set.get(key);
+    if (!r) continue;
+    found = true;
+    if (r.id !== undefined) return { found, id: r.id };
+  }
+  return { found };
+}
+
+/** The repository id the live grant lists for `repo`, when known. */
+export function grantRepoId(repo: string): number | undefined {
+  return grantEntry(repo).id;
 }
 
 /** Per-installation breakdown, for the admin/ops surface. */
 export function getInstallationRepoBreakdown(): Array<{ installationId: string; repos: string[] }> {
   return [...installationRepos].map(([installationId, repos]) => ({
     installationId,
-    repos: [...repos],
+    repos: [...repos.values()].map((r) => r.name),
   }));
 }
 
@@ -104,7 +170,67 @@ export function resetInstallationReposForTests(): void {
   installationRepos.clear();
   discoveryFailures.clear();
   storedRepoApproval = null;
+  repoIdPins.clear();
   installationReposRefreshedAt = null;
+}
+
+/**
+ * Repository ids pinned to approved / Builds repo names (`harness_settings` row
+ * {@link REPO_ID_PINS_SETTING_KEY}, lowercased name → id). The approved and
+ * autonomy lists name repos, and a name can be reused: an account or repo is
+ * renamed or deleted, someone registers the old name, creates the repo and
+ * installs the App. A pinned name is managed only while the grant (or the
+ * delivery) shows THAT repository under it. Pinned on approval, and learned for
+ * names approved elsewhere (YAML, older rows) the first time the grant shows
+ * them (`learnRepoIdPins`); a pin is dropped only when its name is un-approved.
+ */
+export const REPO_ID_PINS_SETTING_KEY = "managed-repo-ids";
+const repoIdPins = new Map<string, number>();
+
+/** Parse the stored pins row: well-formed entries only. */
+export function normalizeRepoIdPins(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (k && typeof v === "number" && Number.isInteger(v) && v > 0) out[repoKey(k)] = v;
+  }
+  return out;
+}
+
+/** Cache setter for the pins row (just written, or re-read). */
+export function setStoredRepoIdPins(pins: Record<string, number>): void {
+  repoIdPins.clear();
+  for (const [k, v] of Object.entries(normalizeRepoIdPins(pins))) repoIdPins.set(k, v);
+}
+
+/** The pins in effect (lowercased name → repository id). */
+export function getRepoIdPins(): Record<string, number> {
+  return Object.fromEntries(repoIdPins);
+}
+
+/** Re-read the pins row into memory (boot, and the same timer as the approval row). */
+export async function refreshRepoIdPins(
+  db: { getSetting<T>(key: string): Promise<{ value: T } | null> },
+): Promise<void> {
+  const row = await db.getSetting<unknown>(REPO_ID_PINS_SETTING_KEY);
+  setStoredRepoIdPins(row ? normalizeRepoIdPins(row.value) : {});
+}
+
+/**
+ * Whether `repo`'s pinned repository id disagrees with what GitHub shows under
+ * that name now: the id a delivery carries (`observedId`), else the live
+ * grant's. A pinned name the settled grant no longer lists at all counts too
+ * (it was renamed, deleted or removed; whatever comes back under the name is
+ * judged when it does). No pin, or a grant not loaded yet, is no conflict.
+ */
+export function repoIdConflict(repo: string, observedId?: number | string | null): boolean {
+  const pin = repoIdPins.get(repoKey(repo));
+  if (pin === undefined) return false;
+  if (observedId !== undefined && observedId !== null && observedId !== "") return Number(observedId) !== pin;
+  if (installationReposRefreshedAt === null) return false;
+  const live = grantEntry(repo);
+  if (live.found) return live.id !== undefined && live.id !== pin;
+  return discoveryFailures.size === 0;
 }
 
 /**
@@ -261,9 +387,16 @@ export function isManagedRepoListSettled(): boolean {
   return installationReposRefreshedAt !== null && discoveryFailures.size === 0;
 }
 
-export function isManagedRepo(repo: string | undefined | null): boolean {
+/**
+ * Whether `repo` is managed. Under an explicit (approved) list the name must
+ * also still be the repository it was approved as ({@link repoIdConflict});
+ * `repoId` is the id a delivery carries, checked against the pin directly.
+ */
+export function isManagedRepo(repo: string | undefined | null, repoId?: number | string | null): boolean {
   if (!repo) return false;
-  return getManagedRepos().some((r) => sameRepo(r, repo));
+  if (!getManagedRepos().some((r) => sameRepo(r, repo))) return false;
+  if (isInstallationScopedRepoList()) return true;
+  return !repoIdConflict(repo, repoId);
 }
 
 /**
@@ -302,5 +435,6 @@ export function getAccessibleManagedRepos(): string[] {
   const installed = getInstallationRepos();
   if (installed.length === 0) return configured;
   const accessible = new Set(installed.map((r) => r.toLowerCase()));
-  return configured.filter((r) => accessible.has(r.toLowerCase()));
+  const scoped = isInstallationScopedRepoList();
+  return configured.filter((r) => accessible.has(r.toLowerCase()) && (scoped || !repoIdConflict(r)));
 }
