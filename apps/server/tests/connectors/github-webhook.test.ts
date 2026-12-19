@@ -1248,6 +1248,18 @@ describe("GitHubWebhookConnector — issue stage labels", () => {
     expect(emitted?.type).toBe("issue.labeled");
     expect(emitted.addedLabel).toBe("ready-for-agent");
     expect(emitted.issueNumber).toBe(9);
+    // The envelope says who sent it, so the router's bot-label-write filter
+    // and the build gate's already-built guard see the bot's own write.
+    expect(emitted.senderIsBot).toBe(true);
+  });
+
+  it("marks a bot by its login alone, and a human as not a bot", async () => {
+    const byLogin = await postIssues(connector(), { action: "labeled", sender: { login: BOT_LOGIN, type: "User" }, label: { name: "x" } });
+    expect(byLogin.emitted.senderIsBot).toBe(true);
+    const other = await postIssues(connector(), { action: "labeled", sender: { login: "renovate[bot]", type: "User" }, label: { name: "x" } });
+    expect(other.emitted.senderIsBot).toBe(true);
+    const human = await postIssues(connector(), { action: "labeled", sender: { login: "alice", type: "User" }, label: { name: "x" } });
+    expect(human.emitted.senderIsBot).toBe(false);
   });
 
   it("normalizes a HUMAN-sent issues.labeled the same way", async () => {

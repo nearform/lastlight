@@ -293,12 +293,7 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       // (`check_run.completed`, no event type at all here) — nothing the
       // agent acts on. Comment/issue paths still keep the strict filter
       // to avoid the bot replying to its own comments.
-      const senderLogin = payload.sender?.login || "";
-      const senderType = payload.sender?.type || "";
-      const isBotSender =
-        senderType === "Bot" ||
-        senderLogin === this.config.botLogin ||
-        senderLogin.endsWith("[bot]");
+      const isBotSender = isBotSenderOf(payload, this.config.botLogin);
       const isPrAttention =
         eventType === "pull_request" &&
         (action === "opened" ||
@@ -957,7 +952,11 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       requestedReviewer,
       sender,
       issueAuthor,
-      senderIsBot: false, // already filtered bots above
+      // A bot sender reaches here only through the exemptions above (its own
+      // stage labels, PR pushes, check suites). Carried through so the
+      // router's bot-label-write filter and the build gate's already-built
+      // guard see it for what it is.
+      senderIsBot: isBotSenderOf(payload, this.config.botLogin),
       body,
       title,
       labels,
@@ -979,4 +978,14 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
   async stop(): Promise<void> {
     // No-op: no server owned here to close.
   }
+}
+
+/**
+ * Whether a delivery's sender is a bot: GitHub's `sender.type`, this App's own
+ * login, or any `[bot]` login. The one classification both the connector's
+ * bot filter and the envelope's `senderIsBot` use.
+ */
+export function isBotSenderOf(payload: { sender?: { login?: string; type?: string } | null }, botLogin: string): boolean {
+  const login = payload.sender?.login || "";
+  return payload.sender?.type === "Bot" || login === botLogin || login.endsWith("[bot]");
 }
