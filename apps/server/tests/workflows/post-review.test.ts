@@ -227,6 +227,9 @@ describe("post-review action (runPostReview)", () => {
       taskId,
       issueDir: ".lastlight/issue-42",
       bootstrapLabel: "x",
+      // Every PR dispatch carries the head it was dispatched for
+      // (`renderContext`); with no local checkout it pins the review.
+      headSha: HEAD_SHA,
       ...ctxOverrides,
     };
     const run: PostReviewRunScope = {
@@ -458,6 +461,49 @@ describe("post-review action (runPostReview)", () => {
       const { executor } = makeExecutor(taskId);
       expect((await executor.execute()).status).toBe("succeeded");
       expect(reviews).toHaveLength(1);
+    });
+
+    // No local checkout (k8s, or a `.git` the harness refuses): the review is
+    // pinned to the head the run was dispatched for, never the PR head read
+    // at post time.
+    describe("no local checkout — the dispatched head pins the review", () => {
+      const REVIEWED = "1111111111111111111111111111111111111111";
+
+      it("posts at the dispatched head, not the live one, when only generated files moved", async () => {
+        withReviewConfig({ trigger: "after-checks" });
+        setCompareFiles(["pnpm-lock.yaml"]);
+        const taskId = "widget-42-k8s-pinned";
+        seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
+
+        const { executor } = makeExecutor(taskId, { headSha: REVIEWED });
+        expect((await executor.execute()).status).toBe("succeeded");
+        expect(reviews).toHaveLength(1);
+        expect((reviews[0]!.body as { commit_id?: string }).commit_id).toBe(REVIEWED);
+        expect(comparedBaseheads).toEqual([`${REVIEWED}...${HEAD_SHA}`]);
+      });
+
+      it("drops the post when a material change landed after dispatch", async () => {
+        withReviewConfig({ trigger: "after-checks" });
+        setCompareFiles(["src/auth.ts"]);
+        const taskId = "widget-42-k8s-moved";
+        seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
+
+        const { executor } = makeExecutor(taskId, { headSha: REVIEWED });
+        const outcome = await executor.execute();
+        expect(reviews).toHaveLength(0);
+        expect(outcome.results[0]!.output).toMatch(/^stale:/);
+      });
+
+      it("fails without posting when there is no dispatched head either", async () => {
+        withReviewConfig({ trigger: "after-checks" });
+        const taskId = "widget-42-k8s-unpinned";
+        seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
+
+        const { executor } = makeExecutor(taskId, { headSha: undefined });
+        const outcome = await executor.execute();
+        expect(outcome.status).toBe("failed");
+        expect(reviews).toHaveLength(0);
+      });
     });
 
     it("POSTS under on-request — nothing re-dispatches, so the human who asked would get nothing", async () => {

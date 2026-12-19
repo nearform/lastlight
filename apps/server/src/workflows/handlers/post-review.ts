@@ -836,14 +836,18 @@ export class GitHubPostReviewHandler {
         );
       }
     }
-    // No local checkout (k8s) — fetch the head SHA from the GitHub API so the
-    // idempotency check below and inline comments (which require a commit id)
-    // both work.
-    let headSha = localHeadSha;
-    if (!headSha)
-      headSha = await github
-        .getPullRequestHeadSha(owner, repo, prNumber)
-        .catch(() => undefined);
+    // The review is pinned to the commit that was reviewed: the checkout's
+    // HEAD where the harness has one, else (k8s, or a checkout whose `.git`
+    // the harness refuses) the head this run was dispatched for. Never the
+    // PR head read now — a push during the run would then carry this review
+    // onto code it never read. The stale check below compares the pinned SHA
+    // with the live head. No pinned SHA, no post.
+    const headSha = localHeadSha ?? dispatchedHeadSha;
+    if (!headSha) {
+      return planFail(
+        "post-review: no reviewed commit to pin the review to (no readable checkout and no dispatched head SHA); not posting",
+      );
+    }
 
     // One pass over our review history answers both questions asked below: is
     // there already a review on THIS head (idempotency), and what did we last
