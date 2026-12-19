@@ -694,8 +694,11 @@ it would make it read as having served the ask it was written to defer.
   produced — posted or withheld — keyed by a fingerprint of its file and
   quoted code. Statuses come only from structured signals: `addressed` when
   the quoted code is gone at the new head, `resolved` when a maintainer
-  resolved our thread (matched by file and our own first comment's title,
-  never a reply). Closed entries survive exactly the round that closed them;
+  resolved our thread (matched 1-to-1 by our leading `<!-- lastlight:fp ... -->`
+  comment marker preferring the newest thread, else for unmarked threads by
+  file plus non-ambiguous `diffHunk` excerpt, line/span for `inline` entries,
+  or title — never a reply). Closed entries survive exactly the round that
+  closed them;
   open and withheld ones are never aged out (a hard cap drops withheld first
   and sets `truncated`). It is not marked stale by a push: a moved head means
   "re-check each entry", which the next fold does. It is projected three

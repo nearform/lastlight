@@ -313,9 +313,13 @@ export interface PrDiscussionRead {
   threads: {
     path: string;
     line: number | null;
+    originalLine?: number | null;
+    startLine?: number | null;
+    originalStartLine?: number | null;
+    diffSide?: string | null;
     isResolved: boolean;
     isOutdated: boolean;
-    comments: { author: string; isBot: boolean; body: string }[];
+    comments: { author: string; isBot: boolean; body: string; diffHunk?: string | null }[];
   }[];
   /**
    * The PR has more review threads than this read holds (the page cap ran
@@ -2235,13 +2239,13 @@ export class GitHubClient {
          repository(owner: $owner, name: $repo) {
            pullRequest(number: $number) {
              reviews(last: 30) { nodes { author { __typename login } state body submittedAt } }
-             reviewThreads(first: $pageSize) {
-               pageInfo { hasNextPage endCursor }
-               nodes {
-                 path line isResolved isOutdated
-                 comments(first: 5) { nodes { author { __typename login } body } }
-               }
-             }
+            reviewThreads(first: $pageSize) {
+              pageInfo { hasNextPage endCursor }
+              nodes {
+                path line originalLine startLine originalStartLine diffSide isResolved isOutdated
+                comments(first: 5) { nodes { author { __typename login } body diffHunk } }
+              }
+            }
              comments(last: 30) { nodes { author { __typename login } body createdAt } }
            }
          }
@@ -2251,6 +2255,12 @@ export class GitHubClient {
     const pr = res.repository?.pullRequest;
     const who = (a: GraphQlAuthor | null | undefined) => ({ author: a?.login ?? "ghost", isBot: a?.__typename === "Bot" });
     const cut = (b: string | null | undefined) => (b ?? "").slice(0, maxBody);
+    const sliceHunkTail = (hunk: string, max = 2000): string => {
+      if (hunk.length <= max) return hunk;
+      const tail = hunk.slice(-max);
+      const nl = tail.indexOf("\n");
+      return nl !== -1 ? tail.slice(nl + 1) : tail;
+    };
     const nodes = <T>(c: { nodes?: Array<T | null> | null } | null | undefined): T[] =>
       (c?.nodes ?? []).filter((n): n is T => !!n);
 
@@ -2265,13 +2275,13 @@ export class GitHubClient {
         `query($owner: String!, $repo: String!, $number: Int!, $after: String!, $pageSize: Int!) {
            repository(owner: $owner, name: $repo) {
              pullRequest(number: $number) {
-               reviewThreads(first: $pageSize, after: $after) {
-                 pageInfo { hasNextPage endCursor }
-                 nodes {
-                   path line isResolved isOutdated
-                   comments(first: 5) { nodes { author { __typename login } body } }
-                 }
-               }
+              reviewThreads(first: $pageSize, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  path line originalLine startLine originalStartLine diffSide isResolved isOutdated
+                  comments(first: 5) { nodes { author { __typename login } body diffHunk } }
+                }
+              }
              }
            }
          }`,
@@ -2286,9 +2296,17 @@ export class GitHubClient {
       threads: threadNodes.map((t) => ({
         path: t.path ?? "",
         line: typeof t.line === "number" ? t.line : null,
+        ...(typeof t.originalLine === "number" ? { originalLine: t.originalLine } : {}),
+        ...(typeof t.startLine === "number" ? { startLine: t.startLine } : {}),
+        ...(typeof t.originalStartLine === "number" ? { originalStartLine: t.originalStartLine } : {}),
+        ...(typeof t.diffSide === "string" ? { diffSide: t.diffSide } : {}),
         isResolved: t.isResolved === true,
         isOutdated: t.isOutdated === true,
-        comments: nodes(t.comments).map((c) => ({ ...who(c.author), body: cut(c.body) })),
+        comments: nodes(t.comments).map((c) => ({
+          ...who(c.author),
+          body: cut(c.body),
+          ...(typeof c.diffHunk === "string" && c.diffHunk ? { diffHunk: sliceHunkTail(c.diffHunk) } : {}),
+        })),
       })),
       threadsTruncated: page?.hasNextPage === true,
       comments: nodes(pr?.comments).map((c) => ({ ...who(c.author), body: cut(c.body), createdAt: c.createdAt ?? null })),
@@ -2878,9 +2896,13 @@ interface GraphQlPrDiscussion {
         nodes?: Array<{
           path?: string | null;
           line?: number | null;
+          originalLine?: number | null;
+          startLine?: number | null;
+          originalStartLine?: number | null;
+          diffSide?: string | null;
           isResolved?: boolean | null;
           isOutdated?: boolean | null;
-          comments?: { nodes?: Array<{ author?: GraphQlAuthor | null; body?: string | null } | null> | null } | null;
+          comments?: { nodes?: Array<{ author?: GraphQlAuthor | null; body?: string | null; diffHunk?: string | null } | null> | null } | null;
         } | null> | null;
       } | null;
       comments?: { nodes?: Array<{ author?: GraphQlAuthor | null; body?: string | null; createdAt?: string | null } | null> | null } | null;

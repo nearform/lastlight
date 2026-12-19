@@ -9,6 +9,7 @@ import {
   worstAxis,
   type ReviewFinding,
 } from "#src/engine/github/review-poster.js";
+import { findingFingerprint, fpMarker } from "#src/engine/review-ledger.js";
 
 const DIFF = [
   "diff --git a/src/foo.ts b/src/foo.ts",
@@ -181,6 +182,7 @@ describe("buildReview", () => {
     expect(review.demotedCount).toBe(1);
     expect(review.comments[0]!.path).toBe("src/foo.ts");
     expect(review.comments[0]!.line).toBe(11);
+    expect(review.comments[0]!.body.startsWith(fpMarker(findingFingerprint("src/foo.ts", undefined, "Null deref")))).toBe(true);
     expect(review.comments[0]!.body).toContain("```suggestion");
     expect(review.body).toContain("Looks good overall.");
     expect(review.body).toContain("### Additional findings");
@@ -203,6 +205,17 @@ describe("buildReview", () => {
     expect(review.event).toBe("APPROVE");
     expect(review.comments).toHaveLength(0);
     expect(review.body).toBe("LGTM");
+  });
+
+  it("does not throw when a finding has a non-string title and no existingCode", () => {
+    const doc = {
+      findings: [
+        { path: "src/foo.ts", line: 11, side: "RIGHT" as const, title: 42 as unknown as string, body: "b" },
+      ],
+    };
+    const review = buildReview(doc, parseDiff(DIFF));
+    expect(review.inlineCount).toBe(1);
+    expect(review.comments[0]!.body).toContain(fpMarker(findingFingerprint("src/foo.ts", undefined, "42")));
   });
 });
 
