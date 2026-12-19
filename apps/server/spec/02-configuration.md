@@ -834,7 +834,8 @@ providers:
 
 With `sandboxGateway: true`, a docker run gets the placeholder
 `lastlight-model-gateway` in `COMMANDCODE_API_KEY` and calls the provider at
-`http://172.30.0.40/commandcode`, the **model gateway** sidecar. The gateway
+`http://172.30.1.40/commandcode` (`172.30.2.40` for an `unrestrictedEgress`
+step, whose sandbox is on the open network), the **model gateway** sidecar. The gateway
 holds the real key in a mode-0600 nginx config the harness writes at boot
 (`$STATE_DIR/proxy/model-gateway.conf`, removed again when no provider uses the
 gateway). It drops the credential the sandbox sent, adds the real key and a
@@ -1078,7 +1079,10 @@ against that repo (see the per-repository layer above). Thinking values are pi-a
 | `MAX_TURNS` | agent loop budget per session | `200` (config `sandbox.maxTurns`) |
 | `SANDBOX_MEMORY_LIMIT` | docker only — per-sandbox `--memory`/`--memory-swap`. Raised from `2g` because a type-aware `lastlight facts` pass peaks at 2.4–3.0 GB on a bare tree and 3.5–4.4 GB on an installed one; an OOM there exits 134 with no envelope, which a review cron then re-dispatches every 30 min. Lower it on a small host — the cost is n × this per concurrent sandbox. | `8g` |
 | `SANDBOX_DATA_VOLUME` | docker only — named volume or bind-mount path | `lastlight_agent-data` |
-| `LASTLIGHT_SANDBOX_NETWORK` | docker only | `lastlight_sandbox-egress` |
+| `SANDBOX_PIDS_LIMIT` | docker only — per-sandbox `--pids-limit` (a positive integer; anything else warns and uses the default) | `4096` |
+| `LASTLIGHT_SANDBOX_NETWORK_STRICT` / `LASTLIGHT_SANDBOX_NETWORK_OPEN` | docker only — the networks strict and `unrestrictedEgress` sandboxes join; `default` = docker's default bridge (harness outside compose) | `lastlight_sandbox-strict` / `lastlight_sandbox-open` |
+| `LASTLIGHT_SANDBOX_NETWORK` | docker only — **deprecated**: sets the strict network only (warns once); `default` applies to both | unset |
+| `LASTLIGHT_DNS_STRICT` / `LASTLIGHT_DNS_OPEN` | docker only — the coredns IP passed as `--dns` | `172.30.1.10` / `172.30.2.11` |
 | `LASTLIGHT_HOST_GIT_CONFIG_GLOBAL` | operator/test only — a git config file that the harness's host-side git reads as its global config (e.g. to map GitHub URLs onto local mirrors). Never read from a checkout | unset (`/dev/null`) |
 | `SMOLVM_BIN` | smol only — `smolvm` CLI path | `smolvm` |
 | `SMOLVM_IMAGE` | smol only — OCI ref OR local `docker save` archive | `lastlight-sandbox:latest` |

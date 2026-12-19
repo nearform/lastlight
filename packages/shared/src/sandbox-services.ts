@@ -226,6 +226,14 @@ const RFC_1123_LABEL = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
  */
 const MAX_SERVICE_NAME = 53;
 
+/**
+ * Most port mappings one service may declare. Each remapped port starts its own
+ * forwarder container on the host (docker) or in the pod (kubernetes), so an
+ * unbounded list is an unbounded number of containers per phase. Real services
+ * expose one or two ports; a spec over the cap is rejected whole.
+ */
+export const MAX_SERVICE_PORTS = 8;
+
 /** True iff `name` is safe as a container-name component on BOTH backends. */
 export function isValidServiceName(name: string): boolean {
   return name.length > 0 && name.length <= MAX_SERVICE_NAME && RFC_1123_LABEL.test(name);
@@ -248,6 +256,7 @@ export function parseServiceSpec(name: string, raw: unknown): ServiceSpec | unde
 
   const rawPorts = r.ports === undefined ? [] : r.ports;
   if (!Array.isArray(rawPorts)) return undefined;
+  if (rawPorts.length > MAX_SERVICE_PORTS) return undefined;
   const ports: PortMapping[] = [];
   for (const p of rawPorts) {
     if (typeof p !== "string" && typeof p !== "number") return undefined;

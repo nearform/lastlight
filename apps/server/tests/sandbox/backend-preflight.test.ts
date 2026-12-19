@@ -106,3 +106,27 @@ describe("sandboxBackendPreflight — in-process backends", () => {
     expect(p.calls).toEqual([]);
   });
 });
+
+describe("sandboxBackendPreflight — a Docker socket the backend does not use", () => {
+  const withSocket = (over: Partial<SandboxHostProbes> = {}) => ({
+    ...probes({ inContainer: () => true, ...over }),
+    dockerSocketMounted: () => true,
+  });
+
+  it.each(["gondolin", "none"] as const)("%s in a container with the socket mounted warns about the socket", (backend) => {
+    const r = sandboxBackendPreflight(backend, {}, withSocket());
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.warning).toContain("/var/run/docker.sock");
+    expect(r.warning).toContain(`sandbox backend ${backend} does not use it`);
+  });
+
+  it.each(["gondolin", "none"] as const)("%s in a container without the socket says nothing about it", (backend) => {
+    const r = sandboxBackendPreflight(backend, {}, { ...probes({ inContainer: () => true }), dockerSocketMounted: () => false });
+    expect(r.ok && r.warning).not.toContain("docker.sock");
+  });
+
+  it("docker, which uses the socket, does not warn about it", () => {
+    expect(sandboxBackendPreflight("docker", {}, withSocket())).toEqual({ ok: true });
+  });
+});

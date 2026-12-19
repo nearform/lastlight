@@ -18,6 +18,9 @@ import {
   IMAGE_REGISTRY,
   PUBLISHED_IMAGES,
   SIDECARS,
+  SANDBOX_NETWORK_KEYS,
+  LEGACY_SANDBOX_NETWORK_KEY,
+  legacySandboxNetworkVerdict,
   sandboxNetworkVerdict,
   sidecarAddressMismatches,
   sidecarConfigArgv,
@@ -235,5 +238,35 @@ describe("sidecarConfigArgv", () => {
       "--profile", "model-gateway", "config", "--format", "json",
     ]);
     expect(sidecarConfigArgv(["model-gateway"])).toEqual(["--profile", "model-gateway", "config", "--format", "json"]);
+  });
+});
+
+describe("legacySandboxNetworkVerdict", () => {
+  it("does nothing when the pre-split network is gone", () => {
+    expect(legacySandboxNetworkVerdict(false, [], "lastlight")).toEqual({ kind: "absent" });
+  });
+
+  it("removes it when only the stack's own sidecars are attached", () => {
+    expect(
+      legacySandboxNetworkVerdict(true, [{ name: "lastlight-coredns-strict-1", project: "lastlight" }], "lastlight"),
+    ).toEqual({ kind: "remove" });
+  });
+
+  it("refuses while a sandbox still runs on it, since its sidecars are about to move", () => {
+    expect(
+      legacySandboxNetworkVerdict(
+        true,
+        [
+          { name: "lastlight-sandbox-task-1-abcd", project: "" },
+          { name: "lastlight-nginx-egress-open-1", project: "lastlight" },
+        ],
+        "lastlight",
+      ),
+    ).toEqual({ kind: "blocked", blockers: ["lastlight-sandbox-task-1-abcd"] });
+  });
+
+  it("names the two networks and the legacy one", () => {
+    expect(SANDBOX_NETWORK_KEYS).toEqual(["sandbox-strict", "sandbox-open"]);
+    expect(LEGACY_SANDBOX_NETWORK_KEY).toBe("sandbox-egress");
   });
 });

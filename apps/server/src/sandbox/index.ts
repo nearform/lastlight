@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, rmSync } from "fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { DockerSandbox, type WorkspaceMount } from "./docker.js";
 import { SANDBOX_IMAGE, isSandboxAvailable } from "./images.js";
+import type { SandboxEgressMode } from "./sandbox-networks.js";
 import { githubBasicAuthB64, githubExtraheaderArgs } from "./git-http-auth.js";
 import { hostGit, sanitizeAgentGitDir } from "./host-git.js";
 import { removeAgentPath } from "./agent-fs.js";
@@ -171,13 +172,11 @@ export async function createTaskSandbox(opts: {
     headFetchRef?: string;
   };
   /**
-   * IP of the coredns sidecar to use as the sandbox's DNS resolver.
-   * Selects the egress policy: `172.30.0.10` (coredns-strict) for the
-   * default allowlist, `172.30.0.11` (coredns-open) for phases that
-   * declared `unrestricted_egress: true`. Passed to `docker run` as
-   * `--dns <ip>`. See src/sandbox/egress-firewall-config.ts.
+   * The phase's egress mode: `strict` (the allowlist) by default, `open` for a
+   * phase that declared `unrestrictedEgress: true`. Picks the docker network
+   * the sandbox joins and its `--dns` resolver. See src/sandbox/sandbox-networks.ts.
    */
-  dnsIp?: string;
+  egressMode?: SandboxEgressMode;
   /**
    * Override the container image. Defaults to the lean `SANDBOX_IMAGE`; a
    * browser-QA phase passes `SANDBOX_IMAGE_QA`. The caller is responsible for
@@ -205,7 +204,7 @@ export async function createTaskSandbox(opts: {
     imageName: opts.imageName || SANDBOX_IMAGE,
     env: opts.env || {},
     memoryLimit: process.env.SANDBOX_MEMORY_LIMIT || undefined,
-    dnsIp: opts.dnsIp,
+    egressMode: opts.egressMode,
   });
 
   try {

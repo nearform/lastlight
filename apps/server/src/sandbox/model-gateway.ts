@@ -3,7 +3,7 @@
  *
  * A provider with `sandboxGateway: true` (built-in or custom) never hands its
  * key to a docker sandbox. The sandbox gets a placeholder key and a base URL on
- * the gateway sidecar (`model-gateway`, on the sandbox egress network); the
+ * the gateway sidecar (`model-gateway`, on both sandbox networks); the
  * gateway strips whatever credential the client sent, adds the real key and a
  * custom provider's literal headers, and forwards over HTTPS. The real key
  * lives only in the server's env and in the gateway's mode-0600 config.
@@ -23,16 +23,22 @@ import { join } from "node:path";
 import type { ProviderEndpoint } from "lastlight-shared/providers";
 import type { SandboxBackend } from "../config/config.js";
 import { providerRegistry, type WireEndpoint } from "../config/provider-registry.js";
+import { SANDBOX_NETWORKS, type SandboxEgressMode } from "./sandbox-networks.js";
 
-/** The gateway's fixed address on `SANDBOX_EGRESS_SUBNET` (172.30.0.0/24). */
-export const MODEL_GATEWAY_IP = "172.30.0.40";
+/**
+ * The gateway's fixed address on one sandbox network. It holds one on each
+ * (`sandbox-networks.ts`); a sandbox is told the one on its own network.
+ */
+export function modelGatewayIp(mode: SandboxEgressMode): string {
+  return SANDBOX_NETWORKS[mode].modelGatewayIp;
+}
 export const MODEL_GATEWAY_PORT = 80;
 /** What the sandbox holds instead of the key. The gateway overwrites it. */
 export const MODEL_GATEWAY_KEY_PLACEHOLDER = "lastlight-model-gateway";
 
 /** The in-sandbox base URL for a gateway provider: one path prefix per provider. */
-export function modelGatewayBaseUrl(prefix: string): string {
-  return `http://${MODEL_GATEWAY_IP}/${prefix}`;
+export function modelGatewayBaseUrl(prefix: string, mode: SandboxEgressMode): string {
+  return `http://${modelGatewayIp(mode)}/${prefix}`;
 }
 
 /** The providers this deployment routes through the gateway. */
@@ -47,12 +53,15 @@ export function gatewayEndpoints(): readonly ProviderEndpoint[] {
  * and smol/kubernetes refuse `sandboxGateway` at config load.
  *
  * The placeholder is set even when the key is absent from `env`, so pi always
- * has a key to send and the gateway always has one to replace.
+ * has a key to send and the gateway always has one to replace. `mode` is the
+ * phase's egress mode: it picks the network the sandbox joins, and so which of
+ * the gateway's two addresses the sandbox can reach.
  */
 export function applyModelGateway(
   env: Record<string, string>,
   wire: Record<string, WireEndpoint> | undefined,
   backend: SandboxBackend,
+  mode: SandboxEgressMode = "strict",
 ): { env: Record<string, string>; wire: Record<string, WireEndpoint> | undefined } {
   const gated = backend === "docker" ? gatewayEndpoints() : [];
   if (gated.length === 0) return { env, wire };
@@ -64,7 +73,7 @@ export function applyModelGateway(
     if (!current) continue;
     outWire[e.prefix] = {
       ...current,
-      baseUrl: modelGatewayBaseUrl(e.prefix),
+      baseUrl: modelGatewayBaseUrl(e.prefix, mode),
       // pi turns Anthropic message threads on only for a URL naming
       // api.anthropic.com, because some proxies drop the request's `thread`
       // field. The gateway forwards the body untouched, so keep them on where
@@ -262,7 +271,10 @@ http {
   resolver 127.0.0.11 valid=30s ipv6=off;
 
   server {
-    listen 80;
+    # Only the two sandbox-network addresses: nothing on proxy-egress (the
+    # firewalls' outbound network) can reach the keys.
+    listen ${modelGatewayIp("strict")}:${MODEL_GATEWAY_PORT};
+    listen ${modelGatewayIp("open")}:${MODEL_GATEWAY_PORT};
 
     # Agent runs send big contexts and stream long generations.
     client_max_body_size 64m;

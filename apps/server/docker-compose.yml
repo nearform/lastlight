@@ -33,7 +33,14 @@ services:
       # source and change via a normal rebuild.
       - ./instance:/app/instance:ro
       - agent-data:/app/data
-      - /var/run/docker.sock:/var/run/docker.sock   # spawn sandbox containers
+      # Spawn sandbox containers. Only the docker backend (the default) uses
+      # it; access to it is root on the host. With an in-process backend
+      # (LASTLIGHT_SANDBOX=gondolin / none, local dev and evals only) drop it
+      # with an override: `volumes: !reset` on the agent service, then list
+      # the two mounts above again. The entrypoint grants no access when
+      # LASTLIGHT_SANDBOX names another backend, and boot warns when it is
+      # mounted but unused.
+      - /var/run/docker.sock:/var/run/docker.sock
     # Env comes from the consolidated overlay (instance/secrets/.env). The
     # entrypoint also sources it inside the container; this env_file is the
     # belt-and-suspenders copy. required: false so a fresh checkout (no
@@ -149,8 +156,8 @@ services:
       egress-init:
         condition: service_completed_successfully
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.10
+      sandbox-strict:
+        ipv4_address: 172.30.1.10
 
   coredns-open:
     image: coredns/coredns:1.11.3
@@ -162,8 +169,8 @@ services:
       egress-init:
         condition: service_completed_successfully
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.11
+      sandbox-open:
+        ipv4_address: 172.30.2.11
 
   nginx-egress-strict:
     image: nginx:alpine
@@ -175,18 +182,18 @@ services:
     depends_on:
       egress-init:
         condition: service_completed_successfully
-    # Deliberately NOT on `internal`. Splitting ingress (sandbox-egress)
+    # Deliberately NOT on `internal`. Splitting ingress (sandbox-strict)
     # and egress (proxy-egress) onto separate networks that don't include
     # harness services keeps compose-internal hostnames unresolvable to
-    # the firewall — so an `unrestricted_egress` phase can't ask nginx to
-    # tunnel to `agent:8644` or similar.
+    # the firewall.
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.20
+      sandbox-strict:
+        ipv4_address: 172.30.1.20
       proxy-egress: {}
 
   nginx-egress-open:
-    image: nginx:alpine
+    # Pinned: the generated config loads the njs stream module this image ships.
+    image: nginx:1.31-alpine
     restart: unless-stopped
     command:
       ["nginx", "-c", "/app/data/proxy/nginx-open.conf", "-g", "daemon off;"]
@@ -195,13 +202,17 @@ services:
     depends_on:
       egress-init:
         condition: service_completed_successfully
+    # On sandbox-open ONLY: a strict sandbox has no route to it. It resolves
+    # each client SNI itself (DNS-over-HTTPS, from the njs guard written
+    # beside its config) and refuses any private or reserved destination.
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.21
+      sandbox-open:
+        ipv4_address: 172.30.2.21
       proxy-egress: {}
 
   # Model gateway: holds the keys of `sandboxGateway` providers so docker
-  # sandboxes never do. Sandboxes call it by IP on sandbox-egress with a
+  # sandboxes never do. Sandboxes call it by IP on their own sandbox network
+  # (it holds .40 on both and listens only there) with a
   # placeholder key; it swaps in the real key and forwards over HTTPS on
   # proxy-egress. Its config (mode 0600, written by the harness/egress-init)
   # holds the keys, so it mounts ONLY the proxy config directory — not the
@@ -228,12 +239,14 @@ services:
       egress-init:
         condition: service_completed_successfully
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.40
+      sandbox-strict:
+        ipv4_address: 172.30.1.40
+      sandbox-open:
+        ipv4_address: 172.30.2.40
       proxy-egress: {}
 
   # In-network OTEL collector. Sandboxes export telemetry here (by IP, on
-  # sandbox-egress) and it re-exports to the configured backend over
+  # their own sandbox network — it holds .30 on both) and it re-exports to the configured backend over
   # proxy-egress. This is why the strict SNI firewall doesn't need to know
   # about collector hosts or non-443 ports: the sandbox only ever dials this
   # fixed internal endpoint, and the backend hop runs from a trusted,
@@ -241,8 +254,7 @@ services:
   # auth headers live in the generated config (mode 0600 on the host volume)
   # and are never forwarded into a sandbox.
   #
-  # Dual-homed like the nginx firewalls — sandbox-egress (ingress) +
-  # proxy-egress (outbound). Deliberately NOT on `internal`, so it can't
+  # On both sandbox networks (ingress) + proxy-egress (outbound). Deliberately NOT on `internal`, so it can't
   # bridge a sandbox into harness services.
   otel-collector:
     image: otel/opentelemetry-collector:0.115.0
@@ -259,8 +271,10 @@ services:
       egress-init:
         condition: service_completed_successfully
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.30
+      sandbox-strict:
+        ipv4_address: 172.30.1.30
+      sandbox-open:
+        ipv4_address: 172.30.2.30
       proxy-egress: {}
 
   caddy:
@@ -349,19 +363,34 @@ volumes:
 
 networks:
   internal:
-  # Sandbox containers (created dynamically by src/sandbox/docker.ts) attach
-  # to this network only with `--dns 172.30.0.10` (or .11 for open mode).
-  # `internal: true` disables direct host egress, so the only path to the
-  # public internet is through the nginx firewalls, which receive sandbox
-  # traffic on this network. Static subnet so the coredns + nginx IPs
-  # baked into the generated configs are stable. Sandboxes get addresses only
-  # from ip_range (.128–.254), so none can take a sidecar's static IP (.10–.40).
-  sandbox-egress:
+  # Sandbox containers (created dynamically by src/sandbox/docker.ts) join ONE
+  # of these two, by the phase's egress mode: sandbox-strict (the default,
+  # `--dns 172.30.1.10`) or sandbox-open (`unrestrictedEgress` phases,
+  # `--dns 172.30.2.11`). Each holds only its own coredns + nginx pair, plus
+  # the collector and the model gateway, which sit on both. So a strict
+  # sandbox has no route to the open firewall. `internal: true` disables direct
+  # host egress, so the only path to the public internet is the firewall on
+  # the sandbox's network. Static subnets (src/sandbox/sandbox-networks.ts) so
+  # the IPs baked into the generated configs are stable. Sandboxes get
+  # addresses only from ip_range (.128–.254), so none can take a sidecar's
+  # static IP (.10–.40). These replace the single `sandbox-egress` network
+  # (172.30.0.0/24) of earlier releases; `lastlight server update` removes it.
+  #
+  # Accepted risk: sandboxes on one network can reach each other (docker's
+  # default inter-container traffic), including the dependency service
+  # containers (off by default) another run started in its own namespace.
+  sandbox-strict:
     internal: true
     ipam:
       config:
-        - subnet: 172.30.0.0/24
-          ip_range: 172.30.0.128/25
+        - subnet: 172.30.1.0/24
+          ip_range: 172.30.1.128/25
+  sandbox-open:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.2.0/24
+          ip_range: 172.30.2.128/25
   # Egress-only network for the nginx firewalls. Regular bridge (has a
   # default route to the host's network, so nginx can reach the public
   # internet). Critically: NO other compose services attach here. That way

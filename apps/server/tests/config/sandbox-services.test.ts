@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   ImageAllowlist,
+  MAX_SERVICE_PORTS,
   parseServiceSpec,
   PortMapping,
   ServiceSet,
@@ -77,6 +78,26 @@ describe("parseServiceSpec — name validation", () => {
 
   it("rejects an empty name", () => {
     expect(ok("")).toBe(false);
+  });
+});
+
+describe("parseServiceSpec — port mapping cap", () => {
+  // Each remapped port is one forwarder container, so the list length is a
+  // container count the repo would otherwise choose.
+  const ports = (n: number) => Array.from({ length: n }, (_, i) => `${20000 + i}:5432`);
+
+  it("accepts up to MAX_SERVICE_PORTS mappings", () => {
+    const spec = parseServiceSpec("db", { image: "postgres:16", ports: ports(MAX_SERVICE_PORTS) });
+    expect(spec?.ports).toHaveLength(MAX_SERVICE_PORTS);
+  });
+
+  it("rejects a service declaring more than MAX_SERVICE_PORTS mappings", () => {
+    expect(parseServiceSpec("db", { image: "postgres:16", ports: ports(MAX_SERVICE_PORTS + 1) })).toBeUndefined();
+    expect(parseServiceSpec("db", { image: "postgres:16", ports: ports(5000) })).toBeUndefined();
+  });
+
+  it("keeps the cap small", () => {
+    expect(MAX_SERVICE_PORTS).toBe(8);
   });
 });
 

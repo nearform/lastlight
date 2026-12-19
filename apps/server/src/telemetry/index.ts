@@ -8,7 +8,8 @@ import { PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } from "@opentelemetry/semantic-conventions";
 import type { OtelConfig } from "../config/config.js";
-import { OTEL_COLLECTOR_SANDBOX_ENDPOINT } from "../sandbox/egress-firewall-config.js";
+import { otelCollectorSandboxEndpoint } from "../sandbox/egress-firewall-config.js";
+import type { SandboxEgressMode } from "../sandbox/sandbox-networks.js";
 import { logger } from "../logging/logger.js";
 
 const log = logger("otel");
@@ -339,12 +340,15 @@ const OTEL_SANDBOX_LABEL_ENV = [
  * the container. The sandbox is pointed at the in-network collector by its
  * static IP — it never learns the real backend endpoint or its auth
  * headers (those stay host-side on the collector). Reached directly by IP
- * on `sandbox-egress`, so it traverses neither the SNI firewall nor DNS,
- * and works identically in strict and unrestricted-egress phases.
+ * on the sandbox's own network (`mode`: the collector holds an address on
+ * both), so it traverses neither the SNI firewall nor DNS.
  */
-export function getDockerSandboxOtelEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function getDockerSandboxOtelEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  mode: SandboxEgressMode = "strict",
+): Record<string, string> {
   const out: Record<string, string> = {
-    OTEL_EXPORTER_OTLP_ENDPOINT: OTEL_COLLECTOR_SANDBOX_ENDPOINT,
+    OTEL_EXPORTER_OTLP_ENDPOINT: otelCollectorSandboxEndpoint(mode),
     OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
   };
   for (const key of OTEL_SANDBOX_LABEL_ENV) {

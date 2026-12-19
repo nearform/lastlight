@@ -11,6 +11,7 @@ import {
 import { getRuntimeConfig, type SandboxBackend } from "../config/config.js";
 import type { PrePopulateSpec, SandboxFactory } from "../sandbox/sandbox.js";
 import { applyModelGateway } from "../sandbox/model-gateway.js";
+import { sandboxEgressMode } from "../sandbox/sandbox-networks.js";
 import { getDockerSandboxOtelEnv, getOtelEnvForSandbox, safeSpanAttributes, withSpan } from "../telemetry/index.js";
 import { OI, SpanKind, splitProviderModel } from "../telemetry/openinference.js";
 import { DEFAULT_MODEL } from "./executors/shared.js";
@@ -285,7 +286,10 @@ async function prepareRun(
   // for the gateway sidecar's here, and its key for a placeholder in
   // `credentialsFor`, so the real key never enters the sandbox. See
   // `sandbox/model-gateway.ts`.
-  const endpointOverrides = applyModelGateway({}, providerEndpointOverrides(), backend).wire;
+  // The phase's egress mode picks the docker network the sandbox joins, so it
+  // also picks which of the gateway's and collector's two addresses it can reach.
+  const netMode = sandboxEgressMode(!!config.unrestrictedEgress);
+  const endpointOverrides = applyModelGateway({}, providerEndpointOverrides(), backend, netMode).wire;
   if (endpointOverrides) ghEnv[PROVIDER_OVERRIDES_ENV] = JSON.stringify(endpointOverrides);
   const credentialsFor = (model: string) => resolveModelCredentials(model, backend, stateDir);
 
@@ -307,7 +311,7 @@ async function prepareRun(
   // and inherits the harness SDK; forwarding the host's OTEL_* here just
   // re-affirms that config for any child processes.
   if (config.otel?.enabled && config.otel.forwardToSandbox) {
-    Object.assign(ghEnv, backend === "docker" ? getDockerSandboxOtelEnv() : getOtelEnvForSandbox());
+    Object.assign(ghEnv, backend === "docker" ? getDockerSandboxOtelEnv(process.env, netMode) : getOtelEnvForSandbox());
   }
 
   const prePopulate =

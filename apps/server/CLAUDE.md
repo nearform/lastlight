@@ -467,7 +467,8 @@ src/
                         the nginx ssl_preread + coredns sinkhole configs
                         from it at boot.
     egress-firewall-config.ts
-                        Generates nginx-strict.conf / nginx-open.conf /
+                        Generates nginx-strict.conf / nginx-open.conf (+ its
+                        njs guard, egress-open-guard.js) /
                         Corefile.strict / Corefile.open + otel-collector.yaml
                         under $STATE_DIR/proxy/ at harness boot. The five
                         services in docker-compose.yml (coredns-strict,
@@ -1149,11 +1150,15 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   - **docker** (SNI-peeking firewall, inspired by Vercel Sandbox):
     The harness writes `nginx-strict.conf` / `nginx-open.conf` /
     `Corefile.strict` / `Corefile.open` to `$STATE_DIR/proxy/` at boot.
-    Four services in docker-compose.yml — `coredns-strict` (172.30.0.10),
-    `coredns-open` (172.30.0.11), `nginx-egress-strict` (172.30.0.20),
-    `nginx-egress-open` (172.30.0.21) — implement the firewall. Sandbox
-    containers spawn with `--dns <coredns-ip>` and **no proxy env vars
-    at all**. The sandbox dials real hostnames; coredns sinkholes
+    Four services in docker-compose.yml implement the firewall, split over
+    two `internal: true` networks: `sandbox-strict` (172.30.1.0/24:
+    `coredns-strict` .10, `nginx-egress-strict` .20) and `sandbox-open`
+    (172.30.2.0/24: `coredns-open` .11, `nginx-egress-open` .21). The
+    otel-collector (.30) and model-gateway (.40) hold an address on both.
+    A sandbox joins ONE network by its phase's egress mode
+    (`src/sandbox/sandbox-networks.ts`), so a strict sandbox cannot reach
+    the open firewall even by IP. Sandbox containers spawn with
+    `--dns <coredns-ip>` and **no proxy env vars at all**. The sandbox dials real hostnames; coredns sinkholes
     allowlisted ones to the nginx IP; nginx peeks the TLS SNI and
     tunnels to the real upstream via `proxy-egress`. This works for
     every SDK regardless of whether it honours `HTTP(S)_PROXY` (the
@@ -1163,26 +1168,34 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     the topology contract.
   - **Opting out**: an agent step (or `sandboxSession`) can pass
     `unrestrictedEgress: true` to bypass the allowlist for that step only. Gondolin then
-    receives `["*"]` (wildcard allow-all); docker routes through the
-    `coredns-open` + `nginx-egress-open` pair. Use sparingly — for
+    receives `["*"]` (wildcard allow-all); docker puts the sandbox on
+    `sandbox-open`, behind the `coredns-open` + `nginx-egress-open` pair. Use sparingly — for
     steps that need broad web access (e.g. explore's research steps
     searching third-party docs).
   - **SSRF floor**: `coredns-open` hard-NXDOMAINs the cloud-metadata
-    literals (`169.254.169.254`, `metadata.google.internal`) even in
-    unrestricted mode. Strict mode blocks all private destinations
-    inherently — anything not in the allowlist resolves to NXDOMAIN —
-    except a host the operator listed in `sandbox.egress.allowHosts`,
-    which is tunnelled to whatever it resolves to (that is the point of
-    listing an internal mirror).
-  - **Caveat (no TLS termination)**: we peek SNI without decrypting,
-    so a hostname like `evil.example.com` whose A record points at
-    `10.0.0.5` would not be caught by the strict filter — but it would
-    never resolve in the first place, since coredns-strict only knows
-    the allowlist hosts. In the open mode, the same hostname WOULD
-    resolve (to the nginx-open IP) and nginx would tunnel to the
-    attacker-controlled host. Closing that requires TLS termination
-    (e.g. Envoy + dynamic_forward_proxy with post-resolve IP checks),
-    which we haven't pulled in.
+    literals (`169.254.169.254`, `metadata.google.internal`), and
+    `nginx-egress-open` resolves every SNI itself — over DNS-over-HTTPS, in
+    an njs preread guard (`egress-open-guard.js`, rendered by
+    `renderEgressOpenGuardJs`) — and refuses any destination in a reserved
+    range (`src/sandbox/reserved-ranges.ts`: private, loopback, link-local,
+    CGNAT, …) or an IP-literal SNI in one, then connects to the IP it
+    checked. Strict mode blocks all private destinations inherently —
+    anything not in the allowlist resolves to NXDOMAIN — except a host the
+    operator listed in `sandbox.egress.allowHosts`, which is tunnelled to
+    whatever it resolves to (that is the point of listing an internal
+    mirror). The same reserved list is the k8s open policy's except-list.
+  - **Caveat (no TLS termination)**: the firewalls see the SNI, not the
+    HTTP `Host`, so an open-mode tunnel may carry any request — but only
+    ever to a public address on :443.
+  - **Accepted risk**: sandboxes on the same network can reach each other,
+    and a run's dependency service containers (off by default) are
+    reachable from other sandboxes on that network.
+  - **Hardening**: every sandbox runs with `--cap-drop ALL` plus the
+    entrypoint's `CHOWN DAC_OVERRIDE FOWNER SETGID SETUID`,
+    `--security-opt no-new-privileges` and `--pids-limit`
+    (`SANDBOX_PIDS_LIMIT`, default 4096); service containers and forwarders
+    get `no-new-privileges` and a pids cap (`docker.ts`,
+    `service-containers-docker.ts`).
 
 ## State directory
 
@@ -1491,13 +1504,17 @@ Runtime:
 
 Sandbox egress (docker backend only):
 
-- `LASTLIGHT_SANDBOX_NETWORK` — docker network sandbox containers attach
-  to (default: `lastlight_sandbox-egress`). Set to `default` to keep
-  containers on the default bridge — only useful when running the harness
-  outside docker-compose where the sandbox-egress network doesn't exist.
+- `LASTLIGHT_SANDBOX_NETWORK_STRICT` / `LASTLIGHT_SANDBOX_NETWORK_OPEN` —
+  docker networks strict and `unrestrictedEgress` sandboxes attach to
+  (defaults: `lastlight_sandbox-strict` / `lastlight_sandbox-open`). Set to
+  `default` to keep containers on the default bridge — only useful when
+  running the harness outside docker-compose where the networks don't exist.
+  The old single `LASTLIGHT_SANDBOX_NETWORK` is deprecated: it sets the
+  strict network only (warns once; `default` applies to both).
 - `LASTLIGHT_DNS_STRICT` / `LASTLIGHT_DNS_OPEN` — override the IP of the
-  coredns sidecar passed to `docker run --dns ...` (defaults: `172.30.0.10`
-  and `172.30.0.11`, matching the static IPs in docker-compose.yml).
+  coredns sidecar passed to `docker run --dns ...` (defaults: `172.30.1.10`
+  and `172.30.2.11`, matching the static IPs in docker-compose.yml).
+- `SANDBOX_PIDS_LIMIT` — per-sandbox `--pids-limit` (default 4096).
 - `LASTLIGHT_PKG_CACHE_VOLUME` — docker named volume mounted at `/cache` in
   every sandbox as the shared package-manager download cache (issue #107).
   Default `lastlight_pkg-cache` (declared in docker-compose.yml). The
@@ -1753,7 +1770,7 @@ OpenTelemetry (optional):
 - **Span tree + OpenInference (issue #224).** A run exports a nested span tree — `lastlight.workflow.run` (CHAIN) → `lastlight.workflow.phase` (CHAIN) → `lastlight.agent.execute` (AGENT) → a span per model turn (LLM) → a span per tool call (TOOL) — carrying OpenInference attributes (`openinference.span.kind`, `llm.model_name`/`llm.system`, `llm.token_count.*`, `llm.cost.total`, `tool.name`, `tool.is_error`). So an OpenInference-aware backend (e.g. Arize Phoenix) renders a proper agent tree with per-turn tokens + cost instead of a flat two-span shape. The OpenInference keys are set via `setSpanAttributes` (a direct `span.setAttribute` path) to bypass the `safeSpanAttributes` content scrubber, which would otherwise strip `token`/`prompt`/`content` keys; content values (`input.value`/`output.value`/tool args+results) stay gated behind `LASTLIGHT_OTEL_INCLUDE_CONTENT`. Constants live in `src/telemetry/openinference.ts`; the turn/tool tree is built by `AgentSpanTree` (`src/telemetry/pi-events.ts`) from the same pi event stream that still emits the flat `pi.*` span events as a fallback.
 - `LASTLIGHT_OTEL_METRICS_ENABLED=false` (default true; overlay `otel.metrics: false`) disables the OTLP **metrics** signal while keeping traces — for a traces-only backend that rejects metrics (Arize Phoenix 404s the metrics endpoint). The metric reader is then never started (`initTelemetry`), so `meter()` hands back a no-op and `recordExecutionMetrics`/… silently do nothing.
 - **Feedback signals on the trace (issue #255).** A 👍/👎 somebody leaves on the bot's output exports one more span, `lastlight.feedback.signal` (OpenInference `EVALUATOR`), carrying `feedback.{source,emoji,score,sentiment,anchor.kind,anchor.url}` plus `langfuse.score.user_feedback`. It is **parented on the original run's span**, rebuilt from `workflow_runs.trace_id`/`span_id` as a remote context (`src/telemetry/feedback.ts`) — because the reaction arrives long after that span closed, and starting a fresh span would produce a second, disconnected trace nobody can relate to the work. No recorded trace (telemetry was off during the run) → it exports as its own root span. Caveat: Langfuse does not yet map `langfuse.score.*` on OTLP ingest, so today those attributes ride along on a correctly-placed span rather than becoming a Score; Phoenix reads the `EVALUATOR` kind now. Metrics: `lastlight.feedback.signals` + `lastlight.feedback.score`.
-- `LASTLIGHT_OTEL_FORWARD_TO_SANDBOX=true` (default) enables sandbox telemetry. On the **docker** backend, sandboxes export OTLP to an in-network `otel-collector` compose service (static IP `172.30.0.30` on `sandbox-egress`, dual-homed onto `proxy-egress`), which re-exports to the real backend; the sandbox is given only that internal endpoint (`http://172.30.0.30:4318`), never the backend endpoint or `OTEL_EXPORTER_OTLP_HEADERS`. The collector config is generated from the harness OTEL_* env by `writeOtelCollectorConfig` (`src/sandbox/egress-firewall-config.ts`). This is why custom-port/plaintext collectors no longer need firewall changes — the backend hop runs on the collector's trusted outbound leg, not through `ssl_preread`. On **gondolin**/**none** (agentic-pi runs in-process), `OTEL_*` env is forwarded directly and `LASTLIGHT_OTEL_COLLECTOR_HOSTS` (+ parsed endpoint hosts) feed gondolin's egress allowlist.
+- `LASTLIGHT_OTEL_FORWARD_TO_SANDBOX=true` (default) enables sandbox telemetry. On the **docker** backend, sandboxes export OTLP to an in-network `otel-collector` compose service (static IP `.30` on both sandbox networks — `172.30.1.30` strict, `172.30.2.30` open — plus `proxy-egress`), which re-exports to the real backend; the sandbox is given only that internal endpoint on its own network (`http://172.30.1.30:4318` for a strict phase), never the backend endpoint or `OTEL_EXPORTER_OTLP_HEADERS`. The collector config is generated from the harness OTEL_* env by `writeOtelCollectorConfig` (`src/sandbox/egress-firewall-config.ts`). This is why custom-port/plaintext collectors no longer need firewall changes — the backend hop runs on the collector's trusted outbound leg, not through `ssl_preread`. On **gondolin**/**none** (agentic-pi runs in-process), `OTEL_*` env is forwarded directly and `LASTLIGHT_OTEL_COLLECTOR_HOSTS` (+ parsed endpoint hosts) feed gondolin's egress allowlist.
 
 Web search (optional, opt-in per agent step):
 
@@ -1887,7 +1904,11 @@ Slack (optional):
 
 Deploy defaults worth knowing:
 
-- **Docker socket access** — the entrypoint never changes the bind-mounted
+- **Docker socket access** — only the docker backend (the default) uses the
+  socket. When `LASTLIGHT_SANDBOX` names gondolin or none the entrypoint
+  grants no access to it, and boot warns when it is mounted but unused (drop
+  it with a compose override: `volumes: !reset` on the agent service, then
+  list the other mounts again). The entrypoint never changes the bind-mounted
   socket's mode or owner. It adds `lastlight` to the group that owns the socket
   (creating `dockersock` for a GID the image does not know, using `root` for
   GID 0) and logs a `WARNING` when the socket is not group read/write — fix that
@@ -2003,11 +2024,14 @@ sudo -u lastlight -i lastlight server update
 6. Force-**recreates** the egress sidecars (`coredns-strict`, `coredns-open`,
    `nginx-egress-strict`, `nginx-egress-open`, `otel-collector`) so they
    re-read any regenerated nginx/coredns/collector configs, then checks each is
-   on its static `sandbox-egress` IP and fails the command if one isn't.
+   on its static IP on every sandbox network it is pinned on and fails the
+   command if one isn't. It then removes the pre-split `sandbox-egress`
+   network if it is still there (and refuses up front while a sandbox is
+   still attached to it).
    Recreate, never `restart`: when compose recreates the network (an IPAM
    change, as v0.41.0's `ip_range` did) it reattaches the sidecars without
    their `ipv4_address`. A restart keeps the dynamic address, sandboxes' `--dns
-   172.30.0.10` then hangs, and every sandboxed model call times out while
+   172.30.1.10` then hangs, and every sandboxed model call times out while
    `/health` stays green (both prod hosts, two days).
 7. Health-checks `http://127.0.0.1:8644/health`, with live progress throughout.
 8. **Prunes superseded images.** Each pulled version leaves the previous

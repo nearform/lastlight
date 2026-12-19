@@ -33,7 +33,7 @@ const layers = [
 	},
 	{
 		title: 'Network egress is default-deny',
-		body: 'A sandbox can reach GitHub, your model provider and the package registries, and nothing else. Off-list names do not resolve. Cloud metadata endpoints are blocked even for steps that opt into open egress.',
+		body: 'A sandbox can reach GitHub, your model provider and the package registries, and nothing else. Off-list names do not resolve. Private, link-local and cloud metadata addresses stay blocked even for steps that opt into open egress.',
 		config: 'providers: · sandbox.egress.allowHosts · unrestrictedEgress',
 	},
 	{
@@ -167,7 +167,7 @@ const checklist = [
 
 				<!-- Sandbox network zone -->
 				<rect x="20" y="170" width="640" height="280" rx="12" class="d-zone" />
-				<text x="40" y="442" class="d-zone-label">sandbox-egress network · internal: true · no route out</text>
+				<text x="40" y="442" class="d-zone-label">sandbox-strict · sandbox-open networks · internal: true · no route out</text>
 
 				<!-- spawn arrow -->
 				<path d="M640,104 L640,138 L155,138 L155,226" class="d-line" marker-end="url(#arrow)" />
@@ -176,8 +176,8 @@ const checklist = [
 				<rect x="45" y="230" width="220" height="190" rx="8" class="d-box safe" />
 				<text x="155" y="262" class="d-title" text-anchor="middle">Sandbox</text>
 				<text x="155" y="290" class="d-sub" text-anchor="middle">agent + shell + tests</text>
-				<text x="155" y="310" class="d-sub" text-anchor="middle">non-root user</text>
-				<text x="155" y="330" class="d-sub" text-anchor="middle">memory cap · timeout</text>
+				<text x="155" y="310" class="d-sub" text-anchor="middle">non-root · no capabilities</text>
+				<text x="155" y="330" class="d-sub" text-anchor="middle">memory + process caps · timeout</text>
 				<text x="155" y="350" class="d-sub" text-anchor="middle">no proxy settings</text>
 				<text x="155" y="370" class="d-sub" text-anchor="middle">no model key in env</text>
 
@@ -263,7 +263,7 @@ const checklist = [
 				<span class="step-num">4</span>
 				<div>
 					<strong>There is no other way out</strong>
-					<p>The sandbox network is <code>internal</code>. A raw IP has no route, and the harness and dashboard are unreachable.</p>
+					<p>The sandbox network is <code>internal</code>. A raw IP has no route, and the harness and dashboard are unreachable. Strict and open steps run on separate networks, each with its own firewall, so a strict sandbox cannot reach the open firewall even by its address.</p>
 				</div>
 			</div>
 		</div>
@@ -291,7 +291,7 @@ const checklist = [
 			</div>
 			<div class="mode-card">
 				<h4>Open, per step</h4>
-				<p>An agent step that passes <code>unrestrictedEgress: true</code> can reach any public host. That is for research that has to read third-party docs. In the built-in workflows, only the research steps of <code>explore</code> and the <code>answer</code> workflow use it. The <code>explore</code> step that publishes to the repo stays strict.</p>
+				<p>An agent step that passes <code>unrestrictedEgress: true</code> runs on a separate network whose firewall tunnels to any public host, and to nothing else. That is for research that has to read third-party docs. In the built-in workflows, only the research steps of <code>explore</code> and the <code>answer</code> workflow use it. The <code>explore</code> step that publishes to the repo stays strict.</p>
 				<CodeBlock lang="ts" code={`await ctx.agent("research", {
   prompt: "prompts/research.md",
   unrestrictedEgress: true,
@@ -302,11 +302,15 @@ const checklist = [
 		<div class="callout-grid">
 			<div class="callout">
 				<h4>SSRF floor</h4>
-				<p>Even in open mode, the cloud metadata names <code>169.254.169.254</code> and <code>metadata.google.internal</code> never resolve. No workflow setting can remove this floor.</p>
+				<p>Even in open mode, the cloud metadata names <code>169.254.169.254</code> and <code>metadata.google.internal</code> never resolve, and the open firewall resolves each hostname itself and refuses any private, loopback, link-local, carrier-grade NAT (<code>100.64.0.0/10</code>) or other reserved address, including a public name that points at one. It connects only to the address it checked. No workflow setting can remove this floor.</p>
 			</div>
 			<div class="callout warn">
 				<h4>What it doesn't do</h4>
-				<p>The firewall reads the SNI but does not terminate TLS. In open mode, a public hostname that resolves to a private address would be tunnelled to it. Strict mode resolves only the names on the allowlist, so there it reaches a private address only through a host you added to <code>sandbox.egress.allowHosts</code>, such as an internal mirror. This is one more reason to keep the host off your internal network.</p>
+				<p>The firewall reads the SNI but does not terminate TLS, so it cannot see what a tunnel carries; in open mode that tunnel can go to any public address on port 443. Strict mode resolves only the names on the allowlist, so there it reaches a private address only through a host you added to <code>sandbox.egress.allowHosts</code>, such as an internal mirror. This is one more reason to keep the host off your internal network.</p>
+			</div>
+			<div class="callout warn">
+				<h4>Accepted risk: a shared network</h4>
+				<p>Concurrent docker sandboxes share a network; dependency service containers (off by default) are reachable from other sandboxes on the same host. A run's services are started in its own sandbox's network namespace, which keeps names and ports from colliding but does not hide them from a neighbouring sandbox. Services hold test data and stay off until you list images in <code>repoConfig.allowedImages</code>.</p>
 			</div>
 		</div>
 	</section>

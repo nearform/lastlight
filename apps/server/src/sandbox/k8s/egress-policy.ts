@@ -1,4 +1,5 @@
 import type { EgressPolicy } from "../sandbox.js";
+import { RESERVED_CIDRS_V4, RESERVED_CIDRS_V6 } from "../reserved-ranges.js";
 
 /** Pod/selector label choosing which egress policy applies. */
 export const EGRESS_POLICY_LABEL = "egress-policy";
@@ -25,21 +26,17 @@ export const CILIUM_VERSION = "v2";
 export const CILIUM_CNP_PLURAL = "ciliumnetworkpolicies";
 
 /**
- * Private / link-local / loopback ranges the OPEN policy excepts from its
- * broad `0.0.0.0/0` allow — the SSRF floor. RFC-1918 covers the cluster pod /
- * service CIDRs on the target cluster (all within 10/8), and 169.254.0.0/16
- * covers the cloud-metadata literal. Strict mode needs none of this: with only
- * DNS + toFQDNs rules, a strict pod can reach *only* an allowlisted FQDN's
- * resolved IP, so private space is unreachable by construction.
+ * Private, loopback, link-local, carrier-grade NAT and other reserved ranges
+ * the OPEN policy excepts from its broad `0.0.0.0/0` / `::/0` allow — the SSRF
+ * floor (`reserved-ranges.ts`, the one list every backend's deny list reads).
+ * RFC-1918 covers the cluster pod / service CIDRs on the target cluster, and
+ * 169.254.0.0/16 covers the cloud-metadata literal. Strict mode needs none of
+ * this: with only DNS + toFQDNs rules, a strict pod can reach *only* an
+ * allowlisted FQDN's resolved IP, so private space is unreachable by
+ * construction.
  */
-const PRIVATE_CIDRS_V4 = [
-  "10.0.0.0/8",
-  "172.16.0.0/12",
-  "192.168.0.0/16",
-  "169.254.0.0/16",
-  "127.0.0.0/8",
-];
-const PRIVATE_CIDRS_V6 = ["::1/128", "fc00::/7", "fe80::/10"];
+const PRIVATE_CIDRS_V4 = [...RESERVED_CIDRS_V4];
+const PRIVATE_CIDRS_V6 = [...RESERVED_CIDRS_V6];
 
 /** Selects the in-cluster DNS service so Cilium's DNS proxy sees the queries. */
 const KUBE_DNS_SELECTOR = {

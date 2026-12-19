@@ -20,14 +20,14 @@ afterEach(() => {
   resetProviderRegistry();
 });
 
-async function runOn(backend: "docker" | "none", model = "acme/some-model") {
+async function runOn(backend: "docker" | "none", model = "acme/some-model", unrestrictedEgress = false) {
   const stateDir = mkdtempSync(join(tmpdir(), "ll-exec-gw-"));
   const sessionsDir = join(stateDir, "agent-sessions");
   mkdirSync(join(sessionsDir, "projects"), { recursive: true });
   const fake = new FakeSandbox({ returnRunResult: { success: true } as any });
   await executeAgent(
     "noop",
-    { sandbox: backend, stateDir, sessionsDir, model },
+    { sandbox: backend, stateDir, sessionsDir, model, unrestrictedEgress },
     { sandboxFactory: fake.asFactory() },
   );
   return fake;
@@ -50,8 +50,16 @@ describe("executor: model gateway (docker)", () => {
     expect(fake.receivedAgentOpts?.credentialEnv).toEqual({ ACME_API_KEY: "lastlight-model-gateway" });
     expect(env.ACME_API_KEY).toBeUndefined();
     const wire = JSON.parse(env[PROVIDER_OVERRIDES_ENV]);
-    expect(wire.acme.baseUrl).toBe("http://172.30.0.40/acme");
+    expect(wire.acme.baseUrl).toBe("http://172.30.1.40/acme");
     expect(wire.acme.apiKeyEnv).toBe("ACME_API_KEY");
+    expectNoRealKey(fake);
+  });
+
+  it("an unrestricted-egress phase gets the gateway's address on the open network", async () => {
+    process.env.ACME_API_KEY = REAL_KEY;
+    installProviderOverrides({ acme: { baseUrl: "https://gw.example/v1", sandboxGateway: true } });
+    const fake = await runOn("docker", "acme/some-model", true);
+    expect(JSON.parse(fake.env![PROVIDER_OVERRIDES_ENV]).acme.baseUrl).toBe("http://172.30.2.40/acme");
     expectNoRealKey(fake);
   });
 
@@ -61,7 +69,7 @@ describe("executor: model gateway (docker)", () => {
     const fake = await runOn("docker", "anthropic/claude-sonnet-5-5");
     expect(fake.receivedAgentOpts?.credentialEnv).toEqual({ ANTHROPIC_API_KEY: "lastlight-model-gateway" });
     const wire = JSON.parse(fake.env![PROVIDER_OVERRIDES_ENV]);
-    expect(wire.anthropic.baseUrl).toBe("http://172.30.0.40/anthropic");
+    expect(wire.anthropic.baseUrl).toBe("http://172.30.1.40/anthropic");
     // No apiKeyEnv: pi reads ANTHROPIC_API_KEY itself, which holds the placeholder.
     expect(wire.anthropic).not.toHaveProperty("apiKeyEnv");
     // The gateway passes the body through, so Anthropic message threads stay on.
@@ -103,7 +111,7 @@ describe("executor: model gateway on the command and session paths (docker)", ()
   }
   function expectGated(env: Record<string, string>) {
     expect(env.ACME_API_KEY).toBeUndefined();
-    expect(JSON.parse(env[PROVIDER_OVERRIDES_ENV]).acme.baseUrl).toBe("http://172.30.0.40/acme");
+    expect(JSON.parse(env[PROVIDER_OVERRIDES_ENV]).acme.baseUrl).toBe("http://172.30.1.40/acme");
     for (const [k, v] of Object.entries(env)) expect(`${k}=${v}`).not.toContain(REAL_KEY);
   }
 

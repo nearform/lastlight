@@ -86,6 +86,12 @@ describe("renderOpenEgressPolicy", () => {
         "192.168.0.0/16",
         "169.254.0.0/16",
         "127.0.0.0/8",
+        // carrier-grade NAT and the other reserved ranges (reserved-ranges.ts)
+        "100.64.0.0/10",
+        "0.0.0.0/8",
+        "192.0.0.0/24",
+        "198.18.0.0/15",
+        "240.0.0.0/4",
       ]),
     );
     const v6 = cidr.toCIDRSet.find((c: any) => c.cidr === "::/0");

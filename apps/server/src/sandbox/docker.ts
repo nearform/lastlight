@@ -14,6 +14,7 @@ import {
 } from "./service-containers-docker.js";
 import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
 import { STDIN_SECRETS_FLAG, agentStdin, hasStdinFrame, type StdinAgentContext } from "./stdin-secrets.js";
+import { SANDBOX_NETWORKS, defaultSandboxNetworkName, type SandboxEgressMode } from "./sandbox-networks.js";
 
 const execFileAsync = promisify(execFileCb);
 const log = logger("sandbox");
@@ -70,25 +71,102 @@ export interface SandboxConfig {
    */
   memoryLimit?: string;
   /**
-   * Docker network to attach the sandbox container to. Defaults to
-   * `LASTLIGHT_SANDBOX_NETWORK` env var or `lastlight_sandbox-egress`
-   * (the `internal: true` network declared in docker-compose.yml). The
-   * sandbox can only reach the public internet through the nginx-egress
-   * firewall sidecars on this network.
+   * The phase's egress mode. Picks the docker network the container joins
+   * (`sandbox-strict` or `sandbox-open`, see `sandbox-networks.ts`) and the
+   * coredns sidecar on it that answers the container's DNS (`--dns`). A strict
+   * sandbox is not on the open network at all, so it cannot reach the open
+   * firewall whatever it dials. Default: strict.
+   *
+   * No proxy env vars are injected — the sandbox has no idea a firewall is
+   * in front of it. Works for every SDK regardless of whether it honours
+   * HTTP_PROXY / HTTPS_PROXY.
+   */
+  egressMode?: SandboxEgressMode;
+  /**
+   * Docker network override. Defaults to {@link sandboxNetworkFor} for
+   * `egressMode`.
    */
   network?: string;
   /**
-   * IP of the coredns sidecar this sandbox uses as its DNS resolver.
-   * `coredns-strict` (172.30.0.10) returns the strict-nginx IP for
-   * allowlisted hosts and NXDOMAIN for everything else; `coredns-open`
-   * (172.30.0.11) returns the open-nginx IP for any hostname (minus a
-   * small SSRF deny set). Passed to `docker run` as `--dns <ip>`.
-   *
-   * No env vars are injected — the sandbox has no idea a firewall is
-   * in front of it. Works for every SDK regardless of whether it
-   * honours HTTP_PROXY / HTTPS_PROXY.
+   * Override of the coredns IP passed as `--dns`. Defaults to
+   * `LASTLIGHT_DNS_STRICT` / `LASTLIGHT_DNS_OPEN`, else the mode's coredns
+   * sidecar address.
    */
   dnsIp?: string;
+  /**
+   * Per-sandbox process cap (`--pids-limit`). Default 4096; override with the
+   * `SANDBOX_PIDS_LIMIT` env var.
+   */
+  pidsLimit?: number;
+}
+
+/** Default `--pids-limit` for a sandbox container (a fork bomb stops here). */
+export const DEFAULT_SANDBOX_PIDS_LIMIT = 4096;
+/**
+ * The capabilities the sandbox entrypoint needs while it is still root: chown
+ * the workspace and caches to `agent` (CHOWN), create and remove entries in
+ * agent-owned directories (DAC_OVERRIDE, FOWNER), and drop to `agent` with gosu
+ * (SETUID, SETGID). Every other capability is dropped. Processes run as
+ * `agent` (the agent, `docker exec --user agent`) hold none of them.
+ */
+export const SANDBOX_CAP_ADD = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"] as const;
+
+/** `docker run` flags every sandbox container gets: no capabilities beyond the entrypoint's, no privilege gain, a process cap. */
+export function sandboxHardeningArgs(pidsLimit: number): string[] {
+  return [
+    "--cap-drop", "ALL",
+    ...SANDBOX_CAP_ADD.flatMap((cap) => ["--cap-add", cap]),
+    "--security-opt", "no-new-privileges",
+    "--pids-limit", String(pidsLimit),
+  ];
+}
+
+/** The `--pids-limit` for a sandbox: `SANDBOX_PIDS_LIMIT` when it is a positive integer, else the default. */
+export function resolveSandboxPidsLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.SANDBOX_PIDS_LIMIT?.trim();
+  if (raw) {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n > 0) return n;
+    log.warn("Ignoring SANDBOX_PIDS_LIMIT: not a positive integer", { value: raw, default: DEFAULT_SANDBOX_PIDS_LIMIT });
+  }
+  return DEFAULT_SANDBOX_PIDS_LIMIT;
+}
+
+let legacyNetworkWarned = false;
+
+/**
+ * The docker network a sandbox of `mode` joins.
+ *
+ * `LASTLIGHT_SANDBOX_NETWORK_STRICT` / `LASTLIGHT_SANDBOX_NETWORK_OPEN` name
+ * them; unset, the compose defaults (`lastlight_sandbox-strict`,
+ * `lastlight_sandbox-open`). The value `default` keeps the container on
+ * docker's default bridge, for a harness run outside docker-compose.
+ *
+ * The old single `LASTLIGHT_SANDBOX_NETWORK` still sets the STRICT network
+ * (with a deprecation warning). Its `default` value applies to both modes,
+ * since it means "no compose networks here".
+ */
+export function sandboxNetworkFor(mode: SandboxEgressMode, env: NodeJS.ProcessEnv = process.env): string {
+  const own = mode === "strict" ? env.LASTLIGHT_SANDBOX_NETWORK_STRICT : env.LASTLIGHT_SANDBOX_NETWORK_OPEN;
+  if (own) return own;
+  const legacy = env.LASTLIGHT_SANDBOX_NETWORK;
+  if (legacy) {
+    if (!legacyNetworkWarned) {
+      legacyNetworkWarned = true;
+      log.warn("LASTLIGHT_SANDBOX_NETWORK is deprecated; it now sets only the strict sandbox network", {
+        replacement: "LASTLIGHT_SANDBOX_NETWORK_STRICT / LASTLIGHT_SANDBOX_NETWORK_OPEN",
+        value: legacy,
+      });
+    }
+    if (mode === "strict" || legacy === "default") return legacy;
+  }
+  return defaultSandboxNetworkName(mode);
+}
+
+/** The coredns IP a sandbox of `mode` resolves through (`LASTLIGHT_DNS_*` override, else the sidecar). */
+export function sandboxDnsFor(mode: SandboxEgressMode, env: NodeJS.ProcessEnv = process.env): string {
+  const override = mode === "open" ? env.LASTLIGHT_DNS_OPEN : env.LASTLIGHT_DNS_STRICT;
+  return override || SANDBOX_NETWORKS[mode].corednsIp;
 }
 
 export interface SandboxInfo {
@@ -245,8 +323,8 @@ export class DockerSandbox {
     // reach paths outside its own workspace.
 
     // Env flags — passed to entrypoint for MCP config template expansion.
-    // No proxy env (HTTPS_PROXY etc.) is injected: the sandbox-egress
-    // network has no route to the public internet, and the coredns
+    // No proxy env (HTTPS_PROXY etc.) is injected: the sandbox networks
+    // have no route to the public internet, and the coredns
     // sidecar referenced by --dns below sinkholes allowlisted hosts to
     // the nginx-egress firewall IP. Clients dial real hostnames; the
     // network routes them transparently. See egress-firewall-config.ts.
@@ -258,32 +336,28 @@ export class DockerSandbox {
     // same value so swap can't be used to silently exceed the cap.
     const memoryLimit = this.config.memoryLimit || "8g";
 
-    // Network attachment. Default is the `internal: true` sandbox-egress
-    // network declared in docker-compose.yml, which has no host route —
-    // the only outbound path is through nginx-egress, reached via the
-    // DNS sinkhole. Override via LASTLIGHT_SANDBOX_NETWORK for setups
-    // (local dev, alt orchestration) where the harness was started
-    // outside docker-compose and the network hasn't been created.
-    const network =
-      this.config.network ||
-      process.env.LASTLIGHT_SANDBOX_NETWORK ||
-      "lastlight_sandbox-egress";
+    // Network attachment: one of the two `internal: true` networks declared
+    // in docker-compose.yml, picked by the phase's egress mode. Neither has a
+    // host route; the only outbound path is the firewall on that network,
+    // reached via its DNS sinkhole. A strict sandbox is not on the open
+    // network, so it cannot reach the open firewall by IP either.
+    const mode: SandboxEgressMode = this.config.egressMode ?? "strict";
+    const network = this.config.network || sandboxNetworkFor(mode);
     const networkArgs = network === "default" ? [] : ["--network", network];
 
-    // DNS resolver. Points at coredns-strict or coredns-open depending on
-    // the phase's egress policy. The whole filtering scheme hinges on
-    // this — every name lookup happens against our sinkhole, and
-    // allowlisted hosts get answered with the nginx-egress IP rather
-    // than the real one.
-    const dnsArgs = this.config.dnsIp ? ["--dns", this.config.dnsIp] : [];
+    // DNS resolver: the coredns sidecar on that network. Every name lookup
+    // happens against our sinkhole, and permitted hosts get answered with
+    // the firewall's IP rather than the real one.
+    const dnsArgs = ["--dns", this.config.dnsIp || sandboxDnsFor(mode)];
 
-    // The entrypoint runs as root to fix permissions, then drops to agent via gosu.
-    // No --user flag needed.
+    // The entrypoint runs as root to fix permissions, then drops to agent via
+    // gosu. No --user flag needed. It keeps only the capabilities that needs.
     const args = [
       "run", "-d",
       "--name", containerName,
       "--memory", memoryLimit,
       "--memory-swap", memoryLimit,
+      ...sandboxHardeningArgs(this.config.pidsLimit ?? resolveSandboxPidsLimit()),
       ...networkArgs,
       ...dnsArgs,
       ...envFlags,

@@ -41,7 +41,8 @@ describe("model gateway", () => {
   afterEach(() => resetProviderRegistry());
 
   it("exposes the gateway URL per provider prefix", () => {
-    expect(modelGatewayBaseUrl("acme")).toBe("http://172.30.0.40/acme");
+    expect(modelGatewayBaseUrl("acme", "strict")).toBe("http://172.30.1.40/acme");
+    expect(modelGatewayBaseUrl("acme", "open")).toBe("http://172.30.2.40/acme");
     expect(MODEL_GATEWAY_KEY_PLACEHOLDER).toBe("lastlight-model-gateway");
     expect(gatewayEndpoints().map((e) => e.prefix)).toEqual(["acme"]);
   });
@@ -50,7 +51,8 @@ describe("model gateway", () => {
     const { env, wire } = applyModelGateway({ ACME_API_KEY: REAL_KEY, GITHUB_TOKEN: "t" }, wireFor(), "docker");
     expect(env.ACME_API_KEY).toBe("lastlight-model-gateway");
     expect(env.GITHUB_TOKEN).toBe("t");
-    expect(wire!.acme.baseUrl).toBe("http://172.30.0.40/acme");
+    expect(wire!.acme.baseUrl).toBe("http://172.30.1.40/acme");
+    expect(applyModelGateway({}, wireFor(), "docker", "open").wire!.acme.baseUrl).toBe("http://172.30.2.40/acme");
     expect(wire!.acme.headers).toEqual({ "x-cmd-zdr": "1" });
     expect(JSON.stringify({ env, wire })).not.toContain(REAL_KEY);
   });
@@ -202,10 +204,10 @@ describe("model gateway nginx config", () => {
     expect(conf).toContain('proxy_ssl_name "gw.example";');
   });
 
-  it("listens on port 80 only", () => {
+  it("listens on port 80 of its two sandbox-network addresses only (not on proxy-egress)", () => {
     install();
     const listens = renderModelGatewayConf(env)!.match(/^\s*listen .*$/gm)!;
-    expect(listens.map((l) => l.trim())).toEqual(["listen 80;"]);
+    expect(listens.map((l) => l.trim())).toEqual(["listen 172.30.1.40:80;", "listen 172.30.2.40:80;"]);
   });
 
   it("throws, naming the env var, when the key is missing or empty", () => {

@@ -273,8 +273,10 @@ check below), converge the core checkout to that pin (`readCorePin`, else `main`
 **pull** the prebuilt GHCR images (`--local` builds from source in dependency
 waves: `sandbox-base` before `sandbox`/`sandbox-qa`), check the overlay's
 TypeScript workflows (below), `up -d --remove-orphans`,
-force-recreate the egress sidecars and check each is on its static
-`sandbox-egress` IP (a drifted one fails the command), health-check `:8644/health`, then prune
+force-recreate the egress sidecars and check each is on its static IP on
+each sandbox network (`sandbox-strict`, `sandbox-open`; a drifted one fails the
+command), remove the pre-split `sandbox-egress` network once nothing uses it (it
+refuses up front while a sandbox is still attached to it), health-check `:8644/health`, then prune
 superseded image versions (keeps the newest `KEEP_IMAGE_VERSIONS` = 2 per repo,
 or the overlay's `deploy.keepImageVersions`; a pinned deploy also drops a stale
 `:latest`).

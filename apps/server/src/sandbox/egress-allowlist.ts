@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 import { providerRegistry } from "../config/provider-registry.js";
+import { isReservedIp } from "./reserved-ranges.js";
 
 /**
  * Single source of truth for sandbox HTTP egress allowlists.
@@ -291,35 +292,14 @@ export const ALLOW_ALL_SENTINEL = "*";
 
 const INTERNAL_HOSTNAMES = new Set(["localhost", "metadata.google.internal"]);
 
+/**
+ * An IP literal the allowlist refuses: any reserved range (`reserved-ranges.ts`),
+ * plus a dotted-quad that isn't a valid address. Hostnames are not IPs: false.
+ */
 function isPrivateOrInternalIp(host: string): boolean {
   const ip = host.replace(/^\[|\]$/g, "");
-  const family = isIP(ip);
-  if (family === 4) {
-    const octets = ip.split(".").map((part) => Number(part));
-    if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
-    const [a, b] = octets;
-    return a === 0
-      || a === 10
-      || a === 127
-      || (a === 169 && b === 254)
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168);
-  }
-  if (family === 6) {
-    const lower = ip.toLowerCase();
-    const mappedIpv4 = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)?.[1];
-    if (mappedIpv4) return isPrivateOrInternalIp(mappedIpv4);
-    if (lower.startsWith("::ffff:")) return true;
-    return lower === "::"
-      || lower === "::1"
-      || lower.startsWith("fe8")
-      || lower.startsWith("fe9")
-      || lower.startsWith("fea")
-      || lower.startsWith("feb")
-      || lower.startsWith("fc")
-      || lower.startsWith("fd");
-  }
-  return false;
+  if (/^\d+(\.\d+){3}$/.test(ip) && isIP(ip) !== 4) return true;
+  return isReservedIp(ip);
 }
 
 export function normalizeAllowlistHost(host: string): string | null {

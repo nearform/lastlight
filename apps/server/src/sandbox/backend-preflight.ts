@@ -26,12 +26,17 @@ export interface SandboxHostProbes {
   imageExists(image: string): boolean;
   /** This process runs inside a container. */
   inContainer(): boolean;
+  /** The Docker socket is present at /var/run/docker.sock. Absent: treated as not mounted. */
+  dockerSocketMounted?(): boolean;
 }
+
+export const DOCKER_SOCKET_PATH = "/var/run/docker.sock";
 
 export const defaultSandboxHostProbes: SandboxHostProbes = {
   dockerReachable,
   imageExists: localImageExists,
   inContainer: () => existsSync("/.dockerenv"),
+  dockerSocketMounted: () => existsSync(DOCKER_SOCKET_PATH),
 };
 
 export type SandboxPreflight = { ok: true; warning?: string } | { ok: false; error: string };
@@ -66,15 +71,25 @@ export function sandboxBackendPreflight(
     return { ok: true };
   }
   if (backend === "gondolin" || backend === "none") {
-    if (env.NODE_ENV === "production" || probes.inContainer()) {
-      return {
-        ok: true,
-        warning:
-          `sandbox backend ${backend} runs agent tooling on the harness host; ` +
+    const warnings: string[] = [];
+    const inContainer = probes.inContainer();
+    if (env.NODE_ENV === "production" || inContainer) {
+      warnings.push(
+        `sandbox backend ${backend} runs agent tooling on the harness host; ` +
           "it is for local development and evals only; use docker in production",
-      };
+      );
     }
-    return { ok: true };
+    // Only the docker backend uses the socket. Mounted into a container whose
+    // backend runs commands in-process, it hands those commands the Docker
+    // daemon, which is root on the host.
+    if (inContainer && probes.dockerSocketMounted?.()) {
+      warnings.push(
+        `the Docker socket is mounted at ${DOCKER_SOCKET_PATH} but sandbox backend ${backend} does not use it; ` +
+          "anything that runs in this container can control the host's Docker daemon. Remove the mount " +
+          "(a compose override that resets the agent service's volumes, `volumes: !reset`, and lists the others again)",
+      );
+    }
+    return warnings.length ? { ok: true, warning: warnings.join("; ") } : { ok: true };
   }
   return { ok: true };
 }

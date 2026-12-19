@@ -191,9 +191,20 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   repo, so it would otherwise seed code into the base repo's later
   `repo-write` phases. Volumes are not reaped; `docker volume rm` one to reset
   a repo's cache.
-- Network: `lastlight_sandbox-egress` (internal — no host route).
-- DNS: `--dns 172.30.0.10` (strict) or `--dns 172.30.0.11` (open).
-- Memory: `--memory 2g --memory-swap 2g` by default.
+- Network: `lastlight_sandbox-strict`, or `lastlight_sandbox-open` for an
+  `unrestrictedEgress` phase (both internal — no host route; see
+  [docker enforcement](#docker-enforcement--sni-peek)).
+- DNS: `--dns 172.30.1.10` (strict) or `--dns 172.30.2.11` (open).
+- Memory: `--memory 8g --memory-swap 8g` by default (`SANDBOX_MEMORY_LIMIT`).
+- Hardening: `--cap-drop ALL` plus only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
+  `SETGID` and `SETUID` (the root entrypoint chowns the workspace and caches,
+  clears a `.ready` an earlier phase may have left in a sticky directory, then
+  drops to `agent` with gosu; `agent` processes hold no capability),
+  `--security-opt no-new-privileges` (gosu works under it: it calls
+  `setuid`/`setgid` as root rather than exec'ing a setuid binary), and
+  `--pids-limit 4096` (`SANDBOX_PIDS_LIMIT`). Dependency service containers
+  and forwarders get `no-new-privileges` and `--pids-limit 1024`; forwarders
+  also `--cap-drop ALL` and a 64 MB memory cap.
 - Timeout: the phase's `timeout_seconds`, else `sandbox.agentTimeoutSeconds`
   (1800 in `config/default.yaml`; no code default); runs longer are killed.
 - Image: the lean `lastlight-sandbox:latest` (`sandbox.Dockerfile`) by
@@ -389,13 +400,16 @@ intent-only `EgressPolicy.unrestricted`) — the label both policies'
   `*.`-prefixed `matchPattern` per host) on 443/TCP. Default-deny everything
   else.
 - **Open** = the same DNS rule plus a broad `0.0.0.0/0`/`::/0` allow on
-  80/443, **minus** an except-list of private/link-local/loopback CIDRs
-  (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`,
-  `127.0.0.0/8`, plus the IPv6 equivalents) — the private-CIDR SSRF floor.
+  80/443, **minus** an except-list of private, loopback, link-local,
+  carrier-grade NAT (`100.64.0.0/10`) and other reserved CIDRs (`0.0.0.0/8`,
+  `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4`, the documentation ranges,
+  multicast, and the IPv6 equivalents: ULA, link-local, NAT64, 6to4, …) — the
+  SSRF floor. The list is `src/sandbox/reserved-ranges.ts`, shared with the
+  docker open firewall and the `allowHosts` validation.
   Because Cilium's DNS proxy only ever permits connecting to an IP a Pod was
   *allowed to resolve*, a hostname whose A record points into private space
-  is unreachable even in open mode — closing the gap the docker backend's
-  SNI-peek firewall admits it cannot (see its Honest caveat above).
+  is unreachable even in open mode (the docker backend's open firewall gets the
+  same result by resolving the name itself and refusing reserved answers).
 - Both policies add a **`toEndpoints` identity rule** scoping sandbox→harness
   traffic to the harness Pod's namespace + labels on the harness port — an
   identity selector, not a CIDR hole — so a sandbox Pod (under either egress
@@ -992,7 +1006,15 @@ Port publishing cannot work inside a shared namespace: a mapping translates
 it. Docker rejects `-p` with a joined namespace outright; a k8s `containerPort` is
 documentation only. A remapped port is served by a small forwarder process in the
 namespace instead (`kubernetes.forwarderImage`, default `alpine/socat:latest` —
-operator config, never subject to `allowedImages`).
+operator config, never subject to `allowedImages`). A service may declare at most
+`MAX_SERVICE_PORTS` (8) mappings; a longer list is rejected like any other invalid
+spec, since every remapped port is one more forwarder container.
+
+**Reachability (docker, accepted risk).** A shared namespace prevents name and
+port collisions between runs, not reachability: the sandbox's namespace has an
+address on the shared sandbox network, so a service or forwarder bound to all
+interfaces can be reached from other sandboxes on the same host. Services are off
+by default (`allowedImages` is deny-all) and hold test data.
 
 ### Scope and failure
 
@@ -1200,15 +1222,32 @@ passes `["*"]`.
 
 ### docker enforcement — SNI peek
 
-Four firewall services on the `sandbox-egress` network (subnet
-`172.30.0.0/24`):
+Two `internal: true` networks, one per egress mode, each with its own firewall
+pair (`src/sandbox/sandbox-networks.ts` holds the address plan):
 
 ```
-coredns-strict       172.30.0.10   allowlist hosts → nginx-strict IP; everything else NXDOMAIN
-coredns-open         172.30.0.11   any host → nginx-open IP; SSRF hard-denies NXDOMAIN
-nginx-egress-strict  172.30.0.20   ssl_preread SNI; tunnel allowlist hosts to upstream
-nginx-egress-open    172.30.0.21   tunnel any SNI (DNS already gated)
+sandbox-strict  172.30.1.0/24   default phases
+  coredns-strict       172.30.1.10   allowlist hosts → nginx-strict IP; everything else NXDOMAIN
+  nginx-egress-strict  172.30.1.20   ssl_preread SNI; tunnel allowlist hosts to upstream
+  otel-collector       172.30.1.30
+  model-gateway        172.30.1.40
+
+sandbox-open    172.30.2.0/24   unrestrictedEgress phases
+  coredns-open         172.30.2.11   any host → nginx-open IP; SSRF hard-denies NXDOMAIN
+  nginx-egress-open    172.30.2.21   tunnel any SNI that resolves to a public address
+  otel-collector       172.30.2.30
+  model-gateway        172.30.2.40
 ```
+
+A sandbox joins exactly one network, picked by its phase's egress mode (the same
+setting that picks its `--dns`), and is told the collector's and the gateway's
+address on that network. The open firewall is not on the strict network, so a
+strict sandbox cannot reach it even by dialing its IP: the network, not only the
+DNS answer, keeps a strict sandbox on the allowlist. The collector and the
+gateway are the only services on both. `LASTLIGHT_SANDBOX_NETWORK_STRICT` /
+`LASTLIGHT_SANDBOX_NETWORK_OPEN` override the network names (`default` = docker's
+default bridge, for a harness outside compose); the old single
+`LASTLIGHT_SANDBOX_NETWORK` still sets the strict one, with a deprecation warning.
 
 The sandbox is given a coredns IP as its DNS resolver and *no proxy env*.
 It dials real hostnames; the spoofed DNS routes them to nginx; nginx
@@ -1217,19 +1256,33 @@ peeks the TLS ClientHello SNI and tunnels to the real upstream via the
 it honours `HTTP_PROXY` — the OpenAI and Anthropic SDKs don't, and
 that's why the earlier tinyproxy approach failed.
 
+The open firewall resolves the client's SNI itself, so coredns-open's answer is
+not what it connects to. Its config therefore loads an njs preread guard
+(`egress-open-guard.js`, written beside `nginx-open.conf`): it parses the SNI out
+of the ClientHello (nginx runs njs before `ssl_preread`), resolves it over
+DNS-over-HTTPS (`cloudflare-dns.com`, reached over `proxy-egress`), refuses the
+connection when there is no answer or ANY answer is in a reserved range
+(`src/sandbox/reserved-ranges.ts`: private, loopback, link-local, CGNAT,
+benchmarking, multicast, reserved), refuses an IP-literal SNI in one, and
+otherwise connects to the IP it checked — nginx never resolves the name again, so
+there is no rebinding window. Public DNS cannot see internal names (VPC private
+zones, compose service names), so those never resolve there either. A refused
+connection is reset and logged (`egress-open: refused <name> -> [<ips>]`).
+
 Configs are generated by `src/sandbox/egress-firewall-config.ts` at
 harness boot and bind-mounted read-only into the firewall containers.
 
 ### Model gateway — keys stay out of the sandbox
 
 ```
-model-gateway        172.30.0.40   :80, key-injecting nginx for `sandboxGateway` providers
+model-gateway        172.30.1.40 / 172.30.2.40   :80 on each, key-injecting nginx for `sandboxGateway` providers
 ```
 
 A provider with `sandboxGateway: true` ([Configuration](/spec/02-configuration)),
 built-in or custom, is reached through this sidecar instead of directly. The
 sandbox holds only the placeholder key `lastlight-model-gateway` and a base URL
-`http://172.30.0.40/<prefix>`; the gateway overwrites `Authorization` /
+`http://<gateway IP on its network>/<prefix>` (`172.30.1.40` strict, `172.30.2.40`
+open); the gateway overwrites `Authorization` /
 `x-api-key` with the real key, sets a custom provider's literal headers, and
 forwards the model-call paths over verified TLS on `proxy-egress` (everything
 else gets a 404). For a built-in, each request family (`anthropic-messages`,
@@ -1242,7 +1295,8 @@ Its config (`src/sandbox/model-gateway.ts`) holds the key: mode 0600 in
 `$STATE_DIR/proxy/`, written at harness boot and by `egress-init` on the docker
 backend only, removed when no provider uses the gateway. The compose service
 mounts only `agent-data`'s `proxy/` directory, read-only, and like the firewalls
-it is not on `internal`. Sandboxes never mount the data volume beyond their own
+it is not on `internal`. It listens only on its two sandbox-network addresses,
+not on `proxy-egress`. Sandboxes never mount the data volume beyond their own
 workspace, so the agent can neither read the key nor rewrite a config a sidecar
 loads.
 
@@ -1255,11 +1309,10 @@ A gateway provider's `baseUrl` must be `https://` and may not carry a query stri
 `user:password`: the gateway forwards origin and path only, so boot fails rather
 than dropping them silently.
 
-Sandboxes take their addresses from the network's `ip_range` (`172.30.0.128/25`),
-so none can be given a sidecar's static address (`.10`–`.40`). On an existing
-deployment, compose recreates `sandbox-egress` to apply this: it stops the
-services on the network, then removes it, which fails while a sandbox is still
-attached. `lastlight server update` checks this first: when the network's IPAM
+Sandboxes take their addresses from each network's `ip_range` (`.128/25`), so
+none can be given a sidecar's static address (`.10`–`.40`). When a network's IPAM
+settings change, compose recreates it: it stops the services on the network,
+then removes it, which fails while a sandbox is still attached. `lastlight server update` checks this first: when the network's IPAM
 settings differ from the compose file and a container compose doesn't manage is
 attached, it exits non-zero before pulling images or stopping anything, and
 names the containers. It checks again immediately before `compose up`, since a
@@ -1267,15 +1320,24 @@ run can spawn a sandbox while images are pulled or built; `lastlight server
 start` runs the same check. Let those runs finish (or `docker stop` them) and
 run the command again; it then recreates the network once.
 
+**The strict/open split.** Releases before it had one `sandbox-egress` network
+(`172.30.0.0/24`). The new subnets don't overlap it, so compose creates the two
+networks beside it and moves the sidecars onto them on `up`; compose never removes
+a network the file no longer declares. `server update` therefore refuses (before
+stopping anything) while a sandbox is still attached to `sandbox-egress` — moving
+the sidecars would cut it off mid-run — and removes that network after `up`
+(warning with the `docker network rm` command if it can't).
+
 Recreating the network detaches the sidecars, and compose reattaches the
 existing containers **without** their `ipv4_address` pin, so docker gives them
 dynamic addresses from the new `ip_range`. Sandboxes keep dialing
-`--dns 172.30.0.10`, every lookup hangs, and each model call ends in "Request
+`--dns 172.30.1.10`, every lookup hangs, and each model call ends in "Request
 timed out" while `/health` stays green. v0.41.0 shipped exactly this to both
 production hosts for two days. So `server update` force-*recreates* the five
 sidecars (`up -d --no-deps --force-recreate`, never `restart`, which keeps the
-drifted address) and then checks that each is on its compose `ipv4_address`,
-exiting non-zero and naming the sidecar when one isn't. `server start` runs the
+drifted address) and then checks that each is on its compose `ipv4_address` on
+every sandbox network it is pinned on, exiting non-zero and naming the sidecar
+and network when one isn't. `server start` runs the
 same check. By hand: `docker compose up -d --no-deps --force-recreate
 coredns-strict coredns-open nginx-egress-strict nginx-egress-open otel-collector`.
 
@@ -1289,32 +1351,32 @@ reach the host, without a key.
 
 ### Strict vs open
 
-`unrestrictedEgress: true` on an agent step opts into the `open` pair
-(`coredns-open` + `nginx-egress-open`). The step can reach hosts not
+`unrestrictedEgress: true` on an agent step puts its sandbox on `sandbox-open`,
+behind the `open` pair (`coredns-open` + `nginx-egress-open`). The step can reach hosts not
 on the allowlist — useful for explore-style phases that need to read
 arbitrary docs sites or hit a web-search API.
 
 ### SSRF floor
 
-Even in open mode, the cloud-metadata literals are hard-blocked:
+Even in open mode, no reserved address is reachable:
 
-- `169.254.169.254`
-- `metadata.google.internal`
-
-`coredns-open` returns NXDOMAIN for these regardless. This is the
-floor a misconfigured workflow cannot drop below.
+- `coredns-open` returns NXDOMAIN for the cloud-metadata names
+  (`169.254.169.254`, `metadata.google.internal`).
+- `nginx-egress-open` resolves every SNI itself over DNS-over-HTTPS and refuses
+  any destination in a reserved range (above), so a public name pointing at a
+  private IP, or an IP-literal SNI, gets a reset. This is the floor a
+  misconfigured workflow cannot drop below.
 
 ### Honest caveat
 
-TLS is not terminated. A hostname like `evil.example.com` whose A
-record points at a private IP wouldn't resolve at all in strict mode
-(coredns only knows allowlist hosts) — but in open mode it *would*
-resolve to the open-nginx IP, and nginx would tunnel to whatever it
-points at. Closing this requires real TLS termination (e.g.
-Envoy + `dynamic_forward_proxy` with post-resolve IP checks). We haven't
-pulled it in. The `nginx-egress-*` containers are not attached to any
-network reachable from the harness process or the admin dashboard, so
-the blast radius is contained to the sandbox network.
+TLS is not terminated, so the firewalls see the SNI, not the HTTP `Host`; an
+open-mode client may send any SNI and any request inside the tunnel, but the
+tunnel only ever reaches a public address on :443. The DNS-over-HTTPS lookup
+adds one HTTPS round trip per open-mode connection. In strict mode an operator's
+`sandbox.egress.allowHosts` entry is tunnelled to whatever it resolves to through
+docker's DNS (that is the point of listing an internal mirror). The
+`nginx-egress-*` containers are not attached to any network reachable from the
+harness process or the admin dashboard.
 
 ## Permissions and tokens
 
@@ -1854,10 +1916,13 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
 
 - **One container, one phase.** No sharing between phases or
   workflows. The container's blast radius is one phase's execution.
-- **No host network for the sandbox.** The `sandbox-egress` network is
-  declared `internal: true`. The sandbox can reach the egress firewall
-  and nothing else — not the harness HTTP server, not the admin
-  dashboard, not the proxy-egress network directly.
+- **No host network for the sandbox.** Both sandbox networks are
+  declared `internal: true`. A sandbox can reach its own network's egress
+  firewall, the collector and the model gateway — not the other mode's
+  firewall, not the harness HTTP server, not the admin dashboard, not the
+  proxy-egress network directly. (Other sandboxes on the same network, and
+  their dependency services, are reachable: an accepted risk, see
+  [Dependency services](#dependency-services).)
 - **Allowlist is a single source of truth.** Both backends read the
   same constant. A change to allowed hosts is one file edit.
 - **The harness writes no agent context into the workspace.** It travels

@@ -164,7 +164,7 @@ tools" (the agent isn't on the host). See [ADR-0001](docs/adr/0001-agent-in-sand
   already merged with OTEL collector hosts). The orchestrator decides *what is
   allowed*; each adapter translates it to its *mechanism* — docker `--dns`
   strict/open, smol `--allow-host`, in-process `allowedHttpHosts` / `["*"]`. The
-  `172.30.0.x` constants and the `"*"` sentinel live inside adapters. The
+  `172.30.x.x` constants and the `"*"` sentinel live inside adapters. The
   SSRF-metadata floor is adapter-local (docker `coredns-open` NXDOMAINs the
   metadata literals; smol does not — a documented gap). _Avoid_: a
   per-mechanism struct (`{ dnsIp?, allowHosts?, allowedHttpHosts? }`) — that is

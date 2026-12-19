@@ -16,6 +16,7 @@ import type { DockerSandbox as DockerDriver } from "./docker.js";
 import { SmolSandbox as SmolDriver, smolAvailable, SMOL_WORKSPACE_DIR } from "./smol.js";
 import { ALLOW_ALL_SENTINEL, gondolinHostPatterns } from "./egress-allowlist.js";
 import { getDockerSandboxOtelEnv, getOtelEnvForSandbox } from "../telemetry/index.js";
+import { sandboxEgressMode } from "./sandbox-networks.js";
 import { KubernetesSandbox } from "./k8s/kubernetes-sandbox.js";
 import type { ResourceUsage } from "./resource-usage.js";
 import type { GitAccessProfile } from "../engine/github/profiles.js";
@@ -119,7 +120,7 @@ export interface Sandbox {
  * The **intent-only** egress value object. The orchestrator decides *what is
  * allowed* once (hosts already merged with any OTEL collector hosts); each
  * adapter translates it to its *mechanism* — docker `--dns` strict/open, smol
- * `--allow-host`, in-process `allowedHttpHosts` / `["*"]`. The `172.30.0.x`
+ * `--allow-host`, in-process `allowedHttpHosts` / `["*"]`. The `172.30.x.x`
  * constants and the `"*"` sentinel live inside the adapters, never here.
  */
 export interface EgressPolicy {
@@ -469,12 +470,10 @@ class DockerSandbox implements Sandbox {
   }
 
   async provision(pre?: PrePopulateSpec): Promise<ProvisionResult> {
-    // Strict allowlist by default; an `unrestricted_egress` phase points at the
-    // open coredns sidecar instead. IPs match docker-compose.yml's static
-    // assignments (see src/sandbox/egress-firewall-config.ts).
-    const dnsIp = this.opts.egress.unrestricted
-      ? process.env.LASTLIGHT_DNS_OPEN || "172.30.0.11"
-      : process.env.LASTLIGHT_DNS_STRICT || "172.30.0.10";
+    // Strict allowlist by default; an `unrestricted_egress` phase joins the
+    // open network (its own coredns + nginx) instead. The driver turns the mode
+    // into the network and `--dns` (src/sandbox/sandbox-networks.ts).
+    const egressMode = sandboxEgressMode(this.opts.egress.unrestricted);
 
     // A host-built sandbox profile image (issue #179) can't be pulled, so a
     // missing one would surface as a docker pull error and then the generic
@@ -494,7 +493,7 @@ class DockerSandbox implements Sandbox {
       sandboxDir: this.opts.sandboxDir,
       env: this.opts.env,
       prePopulate: pre,
-      dnsIp,
+      egressMode,
       imageName: this.opts.imageName,
     });
     if (!sbx) {
@@ -598,7 +597,10 @@ class DockerSandbox implements Sandbox {
 
   /** Git identity + (inside-container) OTEL collector env. */
   private innerAgentEnv(base: Record<string, string>): Record<string, string> {
-    const otel = this.opts.otel?.enabled && this.opts.otel.forwardToSandbox ? getDockerSandboxOtelEnv() : {};
+    const otel =
+      this.opts.otel?.enabled && this.opts.otel.forwardToSandbox
+        ? getDockerSandboxOtelEnv(process.env, sandboxEgressMode(this.opts.egress.unrestricted))
+        : {};
     return { ...otel, ...base };
   }
 }

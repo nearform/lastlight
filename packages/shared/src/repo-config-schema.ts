@@ -62,7 +62,7 @@ import {
   type NotificationsConfig,
   type ReviewPolicy,
 } from "./config-types.js";
-import { ImageAllowlist, parseServiceSpec } from "./sandbox-services.js";
+import { ImageAllowlist, MAX_SERVICE_PORTS, parseServiceSpec } from "./sandbox-services.js";
 import { isProfileName } from "./sandbox-profiles.js";
 
 // ---------------------------------------------------------------------------
@@ -1524,7 +1524,7 @@ function sanitizeServices(
         `Ignored "${path}": the name must be lowercase alphanumeric with inner hyphens ` +
           `(no underscores — kubernetes rejects them as container names), and the service ` +
           `needs a literal "image" (no \${{ }} expressions), with optional string "env", ` +
-          `"ports" like "5433:5432", "healthCmd", "runAsUser".`,
+          `"ports" like "5433:5432" (at most ${MAX_SERVICE_PORTS}), "healthCmd", "runAsUser".`,
       );
       continue;
     }
