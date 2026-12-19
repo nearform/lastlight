@@ -39,8 +39,9 @@ const GUARDED: Record<string, Mode> = {
   "workflows/handlers/survey-units.ts": "strict",
   "workflows/handlers/verdict-reader.ts": "strict",
   "state/build-assets.ts": "strict",
-  // `.lastlight/` artifact walk only; the manifest and restore halves move onto agent-fs later.
-  "workflows/durable/checkpoint.ts": "mixed",
+  "workflows/durable/checkpoint.ts": "strict",
+  // Harness-owned state beside the sandboxes root; its legacy in-workspace reads go through agent-fs.
+  "sandbox/workspace-state.ts": "mixed",
 };
 
 /** Justified raw calls: file → argument substrings that identify the call, each with why. */
@@ -55,6 +56,10 @@ const EXCEPTIONS: Record<string, { args: string; why: string }[]> = {
   ],
   "engine/executors/orchestrator.ts": [
     { args: 'join(prov.hostWorkspaceDir, "AGENTS.md"), md', why: "AGENTS.md delivery: replaced by stdin delivery in a later change" },
+  ],
+  "workflows/durable/checkpoint.ts": [
+    { args: "file", why: "the bundle file in the harness's own mkdtemp scratch dir" },
+    { args: "tmp, { recursive: true, force: true }", why: "removes the harness's own mkdtemp scratch dir" },
   ],
   "sandbox/host-git.ts": [
     { args: "tmp, lines.join", why: "O_EXCL ('wx') temp file in a .git checked to be a plain dir, renamed over config" },

@@ -268,6 +268,9 @@ const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
  * `.git/shallow` is data, not config, and is left alone.
  */
 export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {}): SanitizeResult {
+  // The checkout itself first: a symlinked `<workspace>/<repo>` would aim every
+  // check below, and the host git after it, at whatever the link names.
+  if (!isPlainDir(repoDir)) return { ok: false, reason: "the checkout is not a plain directory" };
   const gitDir = join(repoDir, ".git");
   if (!isPlainDir(gitDir)) return { ok: false, reason: ".git is not a plain directory" };
   const configPath = join(gitDir, "config");

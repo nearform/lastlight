@@ -8,6 +8,8 @@ import type { OtelConfig, SandboxBackend } from "../config/config.js";
 import type { ServiceSet } from "lastlight-shared/sandbox-services";
 import { resolveKubernetesConfig } from "../config/config.js";
 import { createTaskSandbox, setupTaskWorktree, prePopulateWorkspace } from "./index.js";
+import { sandboxRoot } from "./reap.js";
+import { workspaceStateDir } from "./workspace-state.js";
 import { isHostBuiltProfileImage, localImageExists } from "./images.js";
 import { GITHUB_EXTRAHEADER_KEY, githubExtraheaderValue } from "./git-http-auth.js";
 import type { DockerSandbox as DockerDriver } from "./docker.js";
@@ -185,6 +187,13 @@ export interface ProvisionResult {
    * never as "the file is absent".
    */
   hostAgentCwd: string;
+  /**
+   * The harness-only state dir of this workspace (`workspace-state.ts`):
+   * beside the sandboxes root, mounted into no sandbox. Where the checkpoint
+   * manifests live. Absent when the workspace is not on this host
+   * (kubernetes), which turns checkpoints off.
+   */
+  hostStateDir?: string;
 }
 
 export type SandboxEvent = Record<string, unknown>;
@@ -445,6 +454,11 @@ class DockerSandbox implements Sandbox {
 
   constructor(private readonly opts: SandboxFactoryOpts) {}
 
+  /** This workspace's harness-only state dir, keyed by the taskId (see `workspace-state.ts`). */
+  private stateDir(): string {
+    return workspaceStateDir(sandboxRoot(this.opts.stateDir, this.opts.sandboxDir), this.opts.taskId);
+  }
+
   async provision(pre?: PrePopulateSpec): Promise<ProvisionResult> {
     // Strict allowlist by default; an `unrestricted_egress` phase points at the
     // open coredns sidecar instead. IPs match docker-compose.yml's static
@@ -495,6 +509,7 @@ class DockerSandbox implements Sandbox {
       hostWorkspaceDir: sbx.workDir,
       agentCwd: this.agentCwd,
       hostAgentCwd: pre ? join(sbx.workDir, pre.repo) : sbx.workDir,
+      hostStateDir: this.stateDir(),
     };
   }
 
@@ -593,6 +608,11 @@ class SmolSandbox implements Sandbox {
 
   constructor(private readonly opts: SandboxFactoryOpts) {}
 
+  /** This workspace's harness-only state dir, keyed by the taskId (see `workspace-state.ts`). */
+  private stateDir(): string {
+    return workspaceStateDir(sandboxRoot(this.opts.stateDir, this.opts.sandboxDir), this.opts.taskId);
+  }
+
   async provision(pre?: PrePopulateSpec): Promise<ProvisionResult> {
     if (!smolAvailable()) {
       throw new Error(
@@ -615,13 +635,18 @@ class SmolSandbox implements Sandbox {
     });
     const machine = await this.driver.create({ taskId: this.opts.taskId, worktreePath: workDir });
     const hostWs = machine.hostWorkspace;
-    if (pre) prePopulateWorkspace(hostWs, pre);
+    // The marker is keyed by the taskId (beside the sandboxes root), not by
+    // hostWs, which may be a share carved inside the mounted dir.
+    if (pre) {
+      prePopulateWorkspace(hostWs, pre, this.stateDir());
+    }
     this.hostWorkspaceDir = hostWs;
     this.agentCwd = pre ? `${SMOL_WORKSPACE_DIR}/${pre.repo}` : SMOL_WORKSPACE_DIR;
     return {
       hostWorkspaceDir: hostWs,
       agentCwd: this.agentCwd,
       hostAgentCwd: pre ? join(hostWs, pre.repo) : hostWs,
+      hostStateDir: this.stateDir(),
     };
   }
 
@@ -733,7 +758,12 @@ class InProcessSandbox implements Sandbox {
       this.agentCwd = workDir;
     }
     // In-process: the agent IS the harness process, so the two views coincide.
-    return { hostWorkspaceDir: workDir, agentCwd: this.agentCwd, hostAgentCwd: this.agentCwd };
+    return {
+      hostWorkspaceDir: workDir,
+      agentCwd: this.agentCwd,
+      hostAgentCwd: this.agentCwd,
+      hostStateDir: workspaceStateDir(sandboxRoot(this.opts.stateDir, this.opts.sandboxDir), this.opts.taskId),
+    };
   }
 
   stageSkills(phaseKey: string, skillPaths: string[] | undefined): string[] | undefined {
@@ -1096,7 +1126,9 @@ export class FakeSandbox implements Sandbox {
     const subdir = pre?.repo ?? this.repoSubdir;
     this.agentCwd = subdir ? join(dir, subdir) : dir;
     if (subdir) mkdirSync(this.agentCwd, { recursive: true });
-    return { hostWorkspaceDir: dir, agentCwd: this.agentCwd, hostAgentCwd: this.agentCwd };
+    // Harness state beside the workspace, never inside it (as the real backends).
+    const hostStateDir = mkdtempSync(join(tmpdir(), "fake-sbx-state-"));
+    return { hostWorkspaceDir: dir, agentCwd: this.agentCwd, hostAgentCwd: this.agentCwd, hostStateDir };
   }
 
   stageSkills(phaseKey: string, skillPaths: string[] | undefined): string[] | undefined {

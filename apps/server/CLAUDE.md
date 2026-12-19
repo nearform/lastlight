@@ -1677,8 +1677,10 @@ Sandbox workspace provisioning (issue #107):
   `commondir`, object alternates) is refused: provisioning re-clones,
   checkpointing fails, and `post-review` does not use the checkout.
 - **Per-PR workspace reuse** — `pr-review` / `pr-fix` workspaces are keyed
-  by (repo, PR) and reused across runs. A `<workDir>/.lastlight-run` marker
-  records the owning run: same run → preserve the checkout for the next
+  by (repo, PR) and reused across runs. A run marker the harness keeps
+  outside the workspace (`<sandboxes>-harness/<taskId>/run`,
+  `src/sandbox/workspace-state.ts`, never mounted into a sandbox) records
+  the owning run: same run → preserve the checkout for the next
   phase; a different run reusing the dir → `git fetch` + `reset --hard` +
   `git clean -fdx -e node_modules` (deps stay warm). The whole fix family
   (the `policy.prFixShaped` workflows) shares ONE workspace per PR —

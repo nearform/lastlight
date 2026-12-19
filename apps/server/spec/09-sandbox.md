@@ -1690,8 +1690,24 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    `survey-units`' units, ingest and response files, whose `responses/` is
    removed and re-made without following a link — a symlinked component
    degrades the phase); so do the fan-out `context_file` read, the reviewer
-   verdict fallback (head 256 KiB) and the checkpoint's `.lastlight/` walk (a
-   symlinked `.lastlight` holds nothing to checkpoint). The build-asset store
+   verdict fallback (head 256 KiB), the checkpoint's `.lastlight/` walk (a
+   symlinked `.lastlight` holds nothing to checkpoint) and its restore (a link
+   at a parent is replaced by a real directory, one at the leaf replaced, never
+   written through).
+
+   **Harness state stays out of the workspace.** What the harness records
+   about a workspace for itself — the run marker and the checkpoint manifests —
+   lives in `<sandboxes>-harness/<taskId>/` (`src/sandbox/workspace-state.ts`),
+   a sibling of the sandboxes root that no backend mounts (docker mounts only
+   the `sandboxes/<taskId>` subpath, smol shares the workspace, gondolin the
+   checkout), so it needs no defence against the agent. The pre-upgrade copies
+   (`<workDir>/.lastlight-run`, `.git/lastlight-manifest.json`) are read once
+   through `agent-fs` and deleted; nothing writes there any more. On
+   kubernetes the marker stays on the PVC, read by the clone init container
+   (the harness never opens it), and checkpoints are off. Before host git runs
+   in `<workDir>/<repo>`, provisioning requires it to be a real directory (a
+   link is removed and the repo re-cloned), and `sanitizeAgentGitDir` refuses a
+   checkout path that is not one. The build-asset store
    itself never stores or follows a link: harvests copy regular files only,
    `readBuffer` answers a symlinked or non-regular doc as missing, and `write`
    replaces a link at the name. `tests/sandbox/agent-fs-guard.test.ts` fails

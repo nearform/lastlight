@@ -3,6 +3,7 @@ import { rmSync } from "fs";
 import { join, resolve, sep } from "path";
 import { logger } from "../logging/logger.js";
 import { SERVICE_LABEL_SELECTOR } from "./service-containers-docker.js";
+import { workspaceStateDir } from "./workspace-state.js";
 
 const log = logger("reap");
 
@@ -127,6 +128,9 @@ export function reapSandboxWorkspace(opts: {
     // `DockerSandbox.destroy`. Kubernetes needs no equivalent (the pod is the boundary).
     reapServiceContainers(opts.taskId);
     rmSync(workDir, { recursive: true, force: true });
+    // The harness's own record of the workspace (run marker, checkpoint
+    // manifests) goes with it: it describes a checkout that no longer exists.
+    rmSync(workspaceStateDir(base, opts.taskId), { recursive: true, force: true });
     log.info("Removed workspace", { taskId: opts.taskId });
     return { removed: true };
   } catch (err) {

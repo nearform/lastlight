@@ -1,10 +1,17 @@
 import { execFileSync } from "child_process";
-import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { lstatSync, mkdirSync, rmSync } from "fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { DockerSandbox, type WorkspaceMount } from "./docker.js";
 import { SANDBOX_IMAGE, isSandboxAvailable } from "./images.js";
 import { githubBasicAuthB64, githubExtraheaderArgs } from "./git-http-auth.js";
 import { hostGit, sanitizeAgentGitDir } from "./host-git.js";
+import { removeAgentPath } from "./agent-fs.js";
+import {
+  clearCheckoutManifests,
+  readRunMarker,
+  workspaceStateDir,
+  writeRunMarker,
+} from "./workspace-state.js";
 import { resetPrNotesJournal, resetVerifyScript } from "../engine/executors/shared.js";
 import { logger } from "../logging/logger.js";
 import { isRunLive } from "../workflows/live-runs.js";
@@ -122,7 +129,7 @@ export function setupTaskWorktree(opts: {
   mkdirSync(workDir, { recursive: true });
 
   if (opts.prePopulate) {
-    prePopulateWorkspace(workDir, opts.prePopulate);
+    prePopulateWorkspace(workDir, opts.prePopulate, workspaceStateDir(sandboxBase, opts.taskId));
   }
   return workDir;
 }
@@ -191,7 +198,7 @@ export async function createTaskSandbox(opts: {
   mkdirSync(workDir, { recursive: true });
 
   if (opts.prePopulate) {
-    prePopulateWorkspace(workDir, opts.prePopulate);
+    prePopulateWorkspace(workDir, opts.prePopulate, workspaceStateDir(sandboxBase, opts.taskId));
   }
 
   const sandbox = new DockerSandbox({
@@ -277,9 +284,6 @@ export class WorkspaceBusyError extends Error {
   }
 }
 
-/** Marker file (at the workspace root, outside the repo so `git clean` can't
- * touch it) recording which run last provisioned this workspace. */
-const RUN_MARKER = ".lastlight-run";
 
 type PrePopulate = {
   owner: string;
@@ -316,6 +320,12 @@ type PrePopulate = {
  *   read-only workflows (`pre.shallow`), `--depth 50` otherwise. For
  *   `recreateFromBase` the branch is cut from the default branch directly
  *   (never `clone --branch <feature>`).
+ * The run marker is harness state kept OUTSIDE the workspace
+ * (`<sandboxes>-harness/<taskId>/run`, see `workspace-state.ts`), so nothing
+ * the agent writes can forge or redirect it. A pre-upgrade `.lastlight-run` in
+ * the workspace is read once (through agent-fs) and deleted. A `<repo>` that is
+ * not a real directory is removed and re-cloned before any host git runs.
+ *
  * - **Same run revisiting the workspace** (`.git` exists, run marker matches
  *   `pre.runId`): preserve — this is a later phase of the same run reading
  *   what an earlier phase wrote (architect's `plan.md`, the reviewer's
@@ -347,6 +357,12 @@ export { prePopulateWorkspace as __prePopulateWorkspaceForTest };
 export function prePopulateWorkspace(
   workDir: string,
   pre: PrePopulate,
+  /**
+   * The workspace's harness-only state dir (`workspace-state.ts`,
+   * `workspaceStateDir(<sandboxes root>, taskId)`): where the run marker
+   * lives. Never inside `workDir`.
+   */
+  harnessDir: string,
 ): void {
   // Auth is a github.com-scoped `http.extraheader` passed as a one-shot `-c`
   // flag (never embedded in the URL, never persisted). The token can now carry
@@ -362,7 +378,6 @@ export function prePopulateWorkspace(
   // clone, and leaves room for `.lastlight/issue-N/` scratch space at
   // the workspace root.
   const repoDir = join(workDir, pre.repo);
-  const markerPath = join(workDir, RUN_MARKER);
   // The raw token no longer appears anywhere in the URL, but the base64
   // credential rides the `-c` argv git echoes on error — redact it too.
   const b64 = githubBasicAuthB64(pre.token);
@@ -370,11 +385,18 @@ export function prePopulateWorkspace(
     typeof s === "string"
       ? s.replaceAll(pre.token, "[REDACTED-TOKEN]").replaceAll(b64, "[REDACTED-AUTH]")
       : "";
+  // The checkout must be a real directory in this workspace before any host git
+  // runs in it: a `<repo>` symlink would point that git (fetch, reset --hard,
+  // clean -fdx) at whatever it names, another workspace included. Anything else
+  // at that path is removed (the link itself, never its target) and re-cloned.
+  if (!checkoutDirIsPlain(workDir, pre.repo)) {
+    return cloneFresh(workDir, repoDir, url, authArgs, pre, harnessDir, scrub);
+  }
   // Repo dir might already exist — from a later phase of the same run, or a
   // *different* run reusing a stable per-target workspace (issue #107). `lstat`,
   // not `existsSync`: a dangling `.git` symlink is still something an agent left.
   if (lexists(join(repoDir, ".git"))) {
-    const lastRun = readMarker(markerPath);
+    const lastRun = readRunMarker(harnessDir, workDir);
     // Same run (or a caller that doesn't track runs): preserve the workspace
     // exactly — earlier phases may have written uncommitted scratch here.
     if (!pre.runId || lastRun === pre.runId) {
@@ -382,7 +404,7 @@ export function prePopulateWorkspace(
       // has had, so its `.git/` is made safe first (`host-git.ts`). A `.git`
       // that cannot be made safe is discarded and re-cloned.
       if (needsBaseRefresh(pre) && !sanitizeOrDiscard(repoDir, pre)) {
-        return cloneFresh(workDir, repoDir, url, authArgs, pre, markerPath, scrub);
+        return cloneFresh(workDir, repoDir, url, authArgs, pre, harnessDir, scrub);
       }
       // Preserve the checkout — but NOT the base ref. `origin/<base>` was
       // fetched when this run's FIRST phase provisioned, and the fix phase
@@ -430,7 +452,7 @@ export function prePopulateWorkspace(
       // fall through to a fresh clone into the emptied directory.
     } else {
       // Different run reusing this PR's workspace — refresh in place.
-      refreshExistingClone(repoDir, markerPath, pre);
+      refreshExistingClone(repoDir, harnessDir, pre);
       // A NEW run against a reused workspace is exactly the case the push gate
       // must not inherit: the fix family shares one workspace per PR, so a
       // `.git/lastlight-verify.sh` from a superseded diagnosis (possibly
@@ -443,12 +465,36 @@ export function prePopulateWorkspace(
       return;
     }
   }
-  cloneFresh(workDir, repoDir, url, authArgs, pre, markerPath, scrub);
+  cloneFresh(workDir, repoDir, url, authArgs, pre, harnessDir, scrub);
 }
 
 /** A base-branch fetch applies to this provisioning (see `ensureBaseAvailable`). */
 function needsBaseRefresh(pre: PrePopulate): boolean {
   return !!pre.baseBranch && pre.baseBranch !== pre.branch && !pre.recreateFromBase;
+}
+
+/**
+ * Whether `<workDir>/<repo>` is absent or a real directory. A symlink, file,
+ * FIFO or other entry there is removed (never followed) and false returned.
+ */
+function checkoutDirIsPlain(workDir: string, repo: string): boolean {
+  let st;
+  try {
+    st = lstatSync(join(workDir, repo));
+  } catch {
+    return true; // absent: the clone creates it
+  }
+  if (st.isDirectory() && !st.isSymbolicLink()) return true;
+  log.warn("Workspace checkout path is not a directory — removing it and re-cloning", {
+    repoDir: join(workDir, repo),
+    symlink: st.isSymbolicLink(),
+  });
+  try {
+    removeAgentPath(workDir, repo);
+  } catch (err) {
+    log.warn("Could not remove the checkout path", { repoDir: join(workDir, repo), err });
+  }
+  return false;
 }
 
 function lexists(p: string): boolean {
@@ -493,9 +539,11 @@ function cloneFresh(
   url: string,
   authArgs: string[],
   pre: PrePopulate,
-  markerPath: string,
+  harnessDir: string,
   scrub: (s: unknown) => string,
 ): void {
+  // Whatever checkout a manifest described is gone or about to be replaced.
+  clearCheckoutManifests(harnessDir);
   // Clones run from the sandboxes root, which no sandbox mounts, so git never
   // discovers a repository an agent planted in the workspace root.
   const cloneCwd = dirname(workDir);
@@ -506,11 +554,11 @@ function cloneFresh(
   // default branch — never `clone --branch <feature>`, which would resurrect a
   // stale *pushed* feature branch from an earlier incomplete run (#153).
   if (pre.recreateFromBase) {
-    cloneDefaultAndCreateBranch(cloneCwd, repoDir, url, authArgs, depth, shallowArgs, pre, markerPath, start, scrub);
+    cloneDefaultAndCreateBranch(cloneCwd, repoDir, url, authArgs, depth, shallowArgs, pre, harnessDir, start, scrub);
     return;
   }
   if (pre.headFetchRef) {
-    cloneFromFetchRef(cloneCwd, repoDir, url, authArgs, depth, shallowArgs, pre, markerPath, start, scrub);
+    cloneFromFetchRef(cloneCwd, repoDir, url, authArgs, depth, shallowArgs, pre, harnessDir, start, scrub);
     return;
   }
   try {
@@ -521,7 +569,7 @@ function cloneFresh(
     );
     normalizeOrigin(repoDir, pre);
     ensureBaseAvailable(repoDir, pre, authArgs, url, scrub);
-    writeMarker(markerPath, pre.runId);
+    writeRunMarker(harnessDir, pre.runId);
     // A no-op on a fresh clone — kept so "every path that starts a new run
     // resets the scratch files" holds without a reader having to work out
     // which paths can and cannot have inherited one.
@@ -537,7 +585,7 @@ function cloneFresh(
       // and push it later. The remote doesn't have it yet at pre-clone time —
       // clone the default branch, then create the target branch locally so
       // the agent enters a workspace already on the right branch.
-      cloneDefaultAndCreateBranch(cloneCwd, repoDir, url, authArgs, depth, shallowArgs, pre, markerPath, start, scrub);
+      cloneDefaultAndCreateBranch(cloneCwd, repoDir, url, authArgs, depth, shallowArgs, pre, harnessDir, start, scrub);
       return;
     }
     // Don't kill the run on a failed pre-clone — fall through to an empty
@@ -589,7 +637,7 @@ function cloneFromFetchRef(
   depth: string,
   shallowArgs: string[],
   pre: PrePopulate,
-  markerPath: string,
+  harnessDir: string,
   start: number,
   scrub: (s: unknown) => string,
 ): void {
@@ -599,7 +647,7 @@ function cloneFromFetchRef(
     hostGit(repoDir, ["checkout", "-B", pre.branch, "FETCH_HEAD"], { timeout: 30_000 });
     normalizeOrigin(repoDir, pre);
     ensureBaseAvailable(repoDir, pre, authArgs, url, scrub);
-    writeMarker(markerPath, pre.runId);
+    writeRunMarker(harnessDir, pre.runId);
     resetVerifyScript(repoDir);
     resetPrNotesJournal(repoDir);
     log.info("Pre-cloned head from fetch ref", {
@@ -642,7 +690,7 @@ function cloneDefaultAndCreateBranch(
   depth: string,
   shallowArgs: string[],
   pre: PrePopulate,
-  markerPath: string,
+  harnessDir: string,
   start: number,
   scrub: (s: unknown) => string,
 ): void {
@@ -650,7 +698,7 @@ function cloneDefaultAndCreateBranch(
     hostGit(cloneCwd, [...authArgs, "clone", "--depth", depth, ...shallowArgs, url, repoDir], { timeout: 120_000 });
     hostGit(repoDir, ["checkout", "-B", pre.branch], { timeout: 30_000 });
     normalizeOrigin(repoDir, pre);
-    writeMarker(markerPath, pre.runId);
+    writeRunMarker(harnessDir, pre.runId);
     resetVerifyScript(repoDir);
     resetPrNotesJournal(repoDir);
     const ms = Date.now() - start;
@@ -767,24 +815,6 @@ function ensureBaseAvailable(
   }
 }
 
-function readMarker(markerPath: string): string | null {
-  try {
-    return readFileSync(markerPath, "utf-8").trim() || null;
-  } catch {
-    return null;
-  }
-}
-
-function writeMarker(markerPath: string, runId: string | undefined): void {
-  if (!runId) return;
-  try {
-    writeFileSync(markerPath, runId);
-  } catch {
-    // Best-effort — a missing marker just means the next reuse refreshes
-    // (the safe direction), never a wrong-preserve.
-  }
-}
-
 /**
  * Point `origin` at the plain (credential-free) HTTPS URL. Runs on every clone
  * path so no token ever persists in `.git/config` — including workspaces cloned
@@ -820,7 +850,7 @@ function normalizeOrigin(
  */
 function refreshExistingClone(
   repoDir: string,
-  markerPath: string,
+  harnessDir: string,
   pre: PrePopulate,
 ): void {
   const b64 = githubBasicAuthB64(pre.token);
@@ -845,7 +875,7 @@ function refreshExistingClone(
     hostGit(repoDir, ["clean", "-fdx", "-e", "node_modules"], { timeout: 60_000 });
     normalizeOrigin(repoDir, pre);
     ensureBaseAvailable(repoDir, pre, authArgs, url, scrub);
-    writeMarker(markerPath, pre.runId);
+    writeRunMarker(harnessDir, pre.runId);
     const ms = Date.now() - start;
     log.info("Refreshed reused workspace (fetch+reset+clean, node_modules kept)", {
       repoDir,

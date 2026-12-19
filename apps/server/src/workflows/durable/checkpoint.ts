@@ -18,24 +18,38 @@
  * out into the working tree, then reset the index to the branch tip. The
  * edits come back uncommitted, as they were; deleted files stay deleted.
  *
- * **Manifest.** `.git/lastlight-manifest.json` records the run, the base
- * commit and the checkpoint the workspace reflects. It lives under `.git/`,
- * which git never walks, so it can never be committed (as `fix-scratch.ts`).
+ * **Manifest.** A small JSON file records the run, the base commit and the
+ * checkpoint a checkout reflects. It is harness state, kept in the
+ * workspace's harness-only dir (`sandbox/workspace-state.ts`), which no
+ * sandbox mounts, so the agent can neither forge it nor turn it into a link.
+ * A pre-upgrade copy at `.git/lastlight-manifest.json` is read once through
+ * agent-fs and deleted.
+ *
+ * Everything else here touches the agent's checkout only through
+ * `sandbox/agent-fs.ts` (reads and the restored `.lastlight/` writes) and
+ * `sandbox/host-git.ts` (git, after the `.git/` is sanitized).
  *
  * Wiring (when a checkpoint is taken, the rebuild before a step): `workspace.ts`.
  */
 
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync, lstatSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { join } from "node:path";
 import { hostGitAsync, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
-import { AgentFsError, readAgentFile, walkAgentFiles } from "../../sandbox/agent-fs.js";
+import {
+  AgentFsError,
+  ensureAgentDir,
+  isSafeRelPath,
+  readAgentFile,
+  walkAgentFiles,
+  writeAgentFile,
+} from "../../sandbox/agent-fs.js";
+import { readManifestText, writeManifestText } from "../../sandbox/workspace-state.js";
 import type { BlobStore } from "../../storage/blob-store.js";
 import { RunBlobs } from "../../storage/namespaces.js";
 
 export const CHECKPOINT_REF = "refs/lastlight/checkpoint";
-export const MANIFEST_PATH = join(".git", "lastlight-manifest.json");
 const ARTIFACT_DIR = ".lastlight";
 /** `.lastlight/` is build hand-off docs and screenshots, never a dependency tree. */
 const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
@@ -106,19 +120,38 @@ function sanitize(dir: string, allowFileOrigin = false): void {
 
 // ── Manifest ─────────────────────────────────────────────────────────────────
 
-export function readManifest(dir: string): WorkspaceManifest | null {
-  const p = join(dir, MANIFEST_PATH);
-  if (!existsSync(p)) return null;
+/**
+ * Which checkout a manifest was written for: the `.git` directory's inode and
+ * birth time. The manifest no longer lives inside the checkout, so a checkout
+ * deleted and re-cloned at the same path (by anything but the pre-clone and
+ * the reaper, which clear the manifests themselves) must not inherit it.
+ */
+function checkoutIdentity(dir: string): string | null {
   try {
-    const m = JSON.parse(readFileSync(p, "utf-8")) as WorkspaceManifest;
-    return typeof m.runId === "string" && typeof m.baseCommit === "string" ? m : null;
+    const st = lstatSync(join(dir, ".git"));
+    return `${st.ino}:${st.birthtimeMs}`;
   } catch {
     return null;
   }
 }
 
-export function writeManifest(dir: string, m: WorkspaceManifest): void {
-  writeFileSync(join(dir, MANIFEST_PATH), JSON.stringify(m));
+/** The manifest of the checkout at `dir`, kept in its workspace's harness-only `stateDir`. */
+export function readManifest(dir: string, stateDir: string): WorkspaceManifest | null {
+  const text = readManifestText(stateDir, dir);
+  if (text === undefined) return null;
+  try {
+    const { checkout, ...m } = JSON.parse(text) as WorkspaceManifest & { checkout?: string };
+    if (typeof m.runId !== "string" || typeof m.baseCommit !== "string") return null;
+    // A pre-upgrade manifest carries no identity: it lived inside this very `.git`.
+    if (checkout !== undefined && checkout !== checkoutIdentity(dir)) return null;
+    return m;
+  } catch {
+    return null;
+  }
+}
+
+export function writeManifest(dir: string, stateDir: string, m: WorkspaceManifest): void {
+  writeManifestText(stateDir, dir, JSON.stringify({ ...m, checkout: checkoutIdentity(dir) ?? undefined }));
 }
 
 /**
@@ -126,8 +159,8 @@ export function writeManifest(dir: string, m: WorkspaceManifest): void {
  * `latest`? Anything else (no checkout, no manifest, another run's, an older
  * checkpoint) means rebuild.
  */
-export function workspaceIsCurrent(dir: string, runId: string, latest: string | null): boolean {
-  const m = readManifest(dir);
+export function workspaceIsCurrent(dir: string, stateDir: string, runId: string, latest: string | null): boolean {
+  const m = readManifest(dir, stateDir);
   return !!m && m.runId === runId && m.checkpoint === latest;
 }
 
@@ -214,6 +247,8 @@ export async function takeCheckpoint(dir: string, req: { id: string; baseCommit:
  */
 export async function restoreCheckpoint(
   dir: string,
+  /** The workspace's harness-only state dir, where the manifest goes. */
+  stateDir: string,
   runId: string,
   cp: Checkpoint,
   /** Test seam: keep a local `file:///` origin (see `SanitizeOptions.allowFileOrigin`). */
@@ -248,14 +283,22 @@ export async function restoreCheckpoint(
   await git(dir, ["read-tree", "-u", "--reset", meta.snapshot]);
   await git(dir, ["reset", "--quiet"]);
 
-  const root = join(dir, ARTIFACT_DIR);
+  // `.lastlight/` may be git-ignored, so `clean` (no -x) left whatever the
+  // agent put there, links included. Each artifact goes through agent-fs: a
+  // symlink or file at any parent is unlinked and replaced by a real
+  // directory, a link at the leaf is replaced by rename, never written through.
   for (const [rel, body] of Object.entries(cp.artifacts)) {
-    const p = join(root, rel);
-    if (relative(root, p).startsWith("..")) throw new CheckpointError(`artifact path escapes ${ARTIFACT_DIR}/: ${rel}`);
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, body);
+    if (!isSafeRelPath(rel)) throw new CheckpointError(`artifact path escapes ${ARTIFACT_DIR}/: ${rel}`);
+    const segs = rel.split("/");
+    try {
+      ensureAgentDir(dir, [ARTIFACT_DIR, ...segs.slice(0, -1)].join("/"), { replace: true });
+      writeAgentFile(dir, `${ARTIFACT_DIR}/${rel}`, body);
+    } catch (err: unknown) {
+      if (err instanceof AgentFsError) throw new CheckpointError(`could not restore ${ARTIFACT_DIR}/${rel}: ${err.message}`);
+      throw err;
+    }
   }
-  writeManifest(dir, { runId, baseCommit: meta.baseCommit, checkpoint: meta.id });
+  writeManifest(dir, stateDir, { runId, baseCommit: meta.baseCommit, checkpoint: meta.id });
 }
 
 // ── Storage ──────────────────────────────────────────────────────────────────

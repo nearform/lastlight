@@ -5,7 +5,12 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { __prePopulateWorkspaceForTest as prePopulateWorkspace } from "#src/sandbox/index.js";
+import { __prePopulateWorkspaceForTest as prePopulateWorkspaceRaw } from "#src/sandbox/index.js";
+
+/** The workspace's harness-only state dir sits beside it, never inside it. */
+const harnessOf = (workDir: string): string => `${workDir}.harness`;
+const prePopulateWorkspace = (workDir: string, pre: Parameters<typeof prePopulateWorkspaceRaw>[1]): void =>
+  prePopulateWorkspaceRaw(workDir, pre, harnessOf(workDir));
 import { sanitizeAgentGitDir } from "#src/sandbox/host-git.js";
 
 /**
@@ -146,7 +151,7 @@ describe.runIf(gitAvailable)("host git on a reused workspace ignores what the ag
     expect(baitRequests).toEqual([]);
     // The refresh itself worked against the real origin.
     expect(git(repoDir, "rev-parse", "HEAD")).toBe(head);
-    expect(readFileSync(join(workDir, ".lastlight-run"), "utf-8")).toBe("run-2");
+    expect(readFileSync(join(harnessOf(workDir), "run"), "utf-8")).toBe("run-2");
     const config = readFileSync(join(repoDir, ".git", "config"), "utf-8");
     expect(config).not.toMatch(/insteadof|fsmonitor|credential|filter/i);
     expect(readdirSync(join(repoDir, ".git", "hooks"))).toEqual([]);

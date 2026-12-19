@@ -4,7 +4,7 @@
  * lifecycle a parked run goes through when its workspace is reaped.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -42,6 +42,9 @@ beforeEach(() => {
   git(root, "clone", "-q", "--bare", seed, origin);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+/** The workspace's harness-only state dir (`ProvisionResult.hostStateDir`). */
+const stateOf = () => join(root, "harness-state");
 
 /** What the executor's pre-clone leaves behind. */
 const preClone = (name: string) => {
@@ -97,8 +100,8 @@ describe("runWorkspace", () => {
 
     // First provision: the manifest is stamped with the base, no checkpoint yet.
     const work = preClone("work");
-    await ws.afterProvision({ hostAgentCwd: work, backend: "docker" });
-    expect(readManifest(work)).toMatchObject({ runId: "wr-1", checkpoint: null });
+    await ws.afterProvision({ hostAgentCwd: work, hostStateDir: stateOf(), backend: "docker" });
+    expect(readManifest(work, stateOf())).toMatchObject({ runId: "wr-1", checkpoint: null });
 
     // A step edits the checkout; the run checkpoints at its park point.
     writeFileSync(join(work, "a.txt"), "edited by the architect\n");
@@ -108,35 +111,48 @@ describe("runWorkspace", () => {
     expect(await ws.latest()).toBe(id);
 
     // Same workspace, next step: current, untouched.
-    await ws.afterProvision({ hostAgentCwd: work, backend: "docker" });
-    expect(readManifest(work)?.checkpoint).toBe(id);
+    await ws.afterProvision({ hostAgentCwd: work, hostStateDir: stateOf(), backend: "docker" });
+    expect(readManifest(work, stateOf())?.checkpoint).toBe(id);
 
     // Reaped while parked; the next step's pre-clone is fresh.
     rmSync(work, { recursive: true, force: true });
     const rebuilt = preClone("work");
     expect(readFileSync(join(rebuilt, "a.txt"), "utf-8")).toBe("a1\n");
-    await ws.afterProvision({ hostAgentCwd: rebuilt, backend: "docker" });
+    await ws.afterProvision({ hostAgentCwd: rebuilt, hostStateDir: stateOf(), backend: "docker" });
     expect(readFileSync(join(rebuilt, "a.txt"), "utf-8")).toBe("edited by the architect\n");
     expect(readFileSync(join(rebuilt, "plan.md"), "utf-8")).toBe("# plan\n");
-    expect(readManifest(rebuilt)).toMatchObject({ runId: "wr-1", checkpoint: id });
+    expect(readManifest(rebuilt, stateOf())).toMatchObject({ runId: "wr-1", checkpoint: id });
   });
 
   it("another run's leftover checkout is taken over, not restored into", async () => {
     const store = new MemoryBlobStore();
     const dir = preClone("work");
     const first = runWorkspace({ store, runId: "wr-old", log: noopLog });
-    await first.afterProvision({ hostAgentCwd: dir, backend: "docker" });
-    await runWorkspace({ store, runId: "wr-new", log: noopLog }).afterProvision({ hostAgentCwd: dir, backend: "docker" });
-    expect(readManifest(dir)).toMatchObject({ runId: "wr-new", checkpoint: null });
+    await first.afterProvision({ hostAgentCwd: dir, hostStateDir: stateOf(), backend: "docker" });
+    await runWorkspace({ store, runId: "wr-new", log: noopLog }).afterProvision({ hostAgentCwd: dir, hostStateDir: stateOf(), backend: "docker" });
+    expect(readManifest(dir, stateOf())).toMatchObject({ runId: "wr-new", checkpoint: null });
   });
 
   it("is a no-op on kubernetes and for a workspace with no checkout", async () => {
     const store = new MemoryBlobStore();
     const ws = runWorkspace({ store, runId: "wr-1", log: noopLog });
     const bare = mkdtempSync(join(root, "nogit-"));
-    await ws.afterProvision({ hostAgentCwd: bare, backend: "docker" });
+    await ws.afterProvision({ hostAgentCwd: bare, hostStateDir: stateOf(), backend: "docker" });
     await ws.afterProvision({ hostAgentCwd: "/pod/only/path", backend: "kubernetes" });
     expect(await ws.checkpoint()).toBeNull();
+    expect(await store.list("runs/wr-1/")).toEqual([]);
+  });
+
+  it("treats a checkout path the agent swapped for a link as no checkout: no git, no manifest, no checkpoint", async () => {
+    const store = new MemoryBlobStore();
+    const other = preClone("other-workspace");
+    const ws = runWorkspace({ store, runId: "wr-1", log: noopLog });
+    const linked = join(root, "linked");
+    symlinkSync(other, linked);
+    await ws.afterProvision({ hostAgentCwd: linked, hostStateDir: stateOf(), backend: "docker" });
+    expect(await ws.checkpoint(linked)).toBeNull();
+    expect(existsSync(join(other, ".git", "lastlight-manifest.json"))).toBe(false);
+    expect(existsSync(stateOf())).toBe(false);
     expect(await store.list("runs/wr-1/")).toEqual([]);
   });
 
@@ -156,7 +172,7 @@ describe("runWorkspace", () => {
     expect(await ws.latest()).toBeNull();
 
     const work = preClone("work");
-    await ws.afterProvision({ hostAgentCwd: work, backend: "docker" });
+    await ws.afterProvision({ hostAgentCwd: work, hostStateDir: stateOf(), backend: "docker" });
     writeFileSync(join(work, "plan.md"), "# plan\n");
     await step.waitForSignal("gate2", "sig", "1h");
     const first = await ws.latest();
@@ -168,7 +184,7 @@ describe("runWorkspace", () => {
     expect(await ws.latest()).toBe(first);
 
     // New work, then a sleep: a new one.
-    await ws.afterProvision({ hostAgentCwd: work, backend: "docker" });
+    await ws.afterProvision({ hostAgentCwd: work, hostStateDir: stateOf(), backend: "docker" });
     await step.sleep("nap2", "1s");
     expect(await ws.latest()).not.toBe(first);
     expect(parks).toEqual(["gate", "gate2", "nap", "nap2"]);
@@ -185,7 +201,7 @@ describe("runWorkspace", () => {
     };
     const step = parkCheckpoints(ws)(inner);
     const work = preClone("work");
-    await ws.afterProvision({ hostAgentCwd: work, backend: "docker" });
+    await ws.afterProvision({ hostAgentCwd: work, hostStateDir: stateOf(), backend: "docker" });
     // A non-gate step does not checkpoint.
     await step.run("x", async () => order.push("x"), { kind: "step" });
     expect(await ws.latest()).toBeNull();

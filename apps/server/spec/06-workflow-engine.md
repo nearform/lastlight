@@ -765,10 +765,19 @@ beside it. One is taken at the end of each `sandboxSession` and before each
 park when a step used the workspace since the last; `checkpoints/LATEST` is
 written last, so a crash mid-save leaves the previous one current. Before a
 step uses the workspace, the orchestrator's `afterProvision` hook compares
-the checkout's `.git/lastlight-manifest.json` with the run's latest
-checkpoint and, when they differ, rebuilds: fresh clone, apply the
-checkpoint (the edits come back uncommitted, as they were), write the
-manifest. A failed restore fails the step loudly; a failed checkpoint is
+the checkout's manifest with the run's latest checkpoint and, when they
+differ, rebuilds: fresh clone, apply the checkpoint (the edits come back
+uncommitted, as they were), write the manifest. The manifest is harness
+state, not a file in the checkout: it lives in the workspace's harness-only
+dir (`<sandboxes>-harness/<taskId>/manifests/`, `ProvisionResult.hostStateDir`,
+mounted into no sandbox) and records the checkout's `.git` identity (inode +
+birth time), so a checkout re-cloned at the same path never inherits it. A
+pre-upgrade `.git/lastlight-manifest.json` is read once through `agent-fs`
+and deleted. The restore writes the stored `.lastlight/` artifacts through
+`agent-fs` too: a symlink or file the agent left at a parent is replaced by a
+real directory and a link at the leaf is replaced, never written through.
+A checkout path that is not a real directory (a link the agent swapped in)
+counts as no checkout. A failed restore fails the step loudly; a failed checkpoint is
 logged and the run goes on. Host-readable backends only — a no-op on
 `kubernetes`.
 
@@ -1164,8 +1173,16 @@ return `${repo || "slack"}-${number ?? "run"}-${workflow}-${runId.slice(0, 8)}`;
 - **Per-target workspaces** drop the run suffix, so a re-run lands in the same
   directory: `per-target-reuse` refreshes it (`git fetch` + `reset --hard` +
   `git clean -fdx -e node_modules`), `per-target-recreate` deletes it and
-  re-clones from the default branch (issue #153). A `<workDir>/.lastlight-run`
-  marker tells a same-run re-provision (preserve) from a different run.
+  re-clones from the default branch (issue #153). A run marker tells a
+  same-run re-provision (preserve) from a different run. It is harness state
+  kept OUTSIDE the workspace, at `<sandboxes>-harness/<taskId>/run`
+  (`src/sandbox/workspace-state.ts`), beside the sandboxes root and mounted
+  into no sandbox; a pre-upgrade `<workDir>/.lastlight-run` is read once
+  (no link followed, no FIFO opened, size-capped) and deleted. The fresh-clone
+  path clears the workspace's checkpoint manifests, and the reaper removes the
+  whole dir with the workspace. A `<workDir>/<repo>` that is not a real
+  directory is removed (the link, never its target) and re-cloned before any
+  host git runs there.
 
 ## pr-review on the kernel
 
