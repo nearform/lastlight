@@ -57,6 +57,7 @@ function app(source: Partial<DurableGraphSource> = {}) {
     sessionsDir: "/tmp/sessions",
     adminPassword: "",
     adminSecret: "s",
+    authDisabled: true,
     durableGraphs,
   };
   return createAdminRoutes(db, noSessions, noSessions, config);

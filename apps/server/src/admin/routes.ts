@@ -31,7 +31,8 @@ import {
   getContainerLogs,
   streamContainerLogs,
 } from "./docker.js";
-import { authMiddleware, createToken, verifyTokenForRefresh, decodeToken, actorFromContext, actorTypeFromContext } from "./auth.js";
+import { authMiddleware, createToken, verifyTokenForRefresh, decodeToken, actorFromContext, actorTypeFromContext, resolveAuthMode, NO_LOGIN_METHOD_ERROR } from "./auth.js";
+import { bodyLimit } from "hono/body-limit";
 import { Cron } from "croner";
 import type { CronScheduler } from "../cron/scheduler.js";
 import {
@@ -260,8 +261,9 @@ export function binaryMimeForArtifact(name: string): string | null {
       return "image/gif";
     case ".webp":
       return "image/webp";
-    case ".svg":
-      return "image/svg+xml";
+    // No ".svg": an SVG is active content, so it is deliberately left off this
+    // list. The public route 404s it and the authenticated route serves it as
+    // text/plain.
     case ".mp4":
       return "video/mp4";
     case ".webm":
@@ -272,22 +274,47 @@ export function binaryMimeForArtifact(name: string): string | null {
 }
 
 /**
+ * Reduce an artifact filename to `[A-Za-z0-9._-]` for a `Content-Disposition`
+ * header, so nothing from the name can break out of the quoted value.
+ */
+export function safeArtifactFilename(name: string): string {
+  const base = name.slice(name.lastIndexOf("/") + 1);
+  const safe = base.replace(/[^A-Za-z0-9._-]/g, "_");
+  return safe.length > 0 ? safe : "artifact";
+}
+
+/**
+ * Headers every artifact response carries, on every status: no MIME sniffing,
+ * a CSP that disables script and sandboxes the document if it is opened
+ * directly, and an inline disposition with a sanitised filename.
+ */
+export function artifactSecurityHeaders(name: string): Record<string, string> {
+  return {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Content-Disposition": `inline; filename="${safeArtifactFilename(name)}"`,
+  };
+}
+
+/**
  * Build an HTTP response for a binary artifact buffer, honoring a `Range`
  * request so <video> elements can seek/stream (GitHub's inline player and
  * browsers send `Range: bytes=…`; without 206 support, seeking — and some
  * players — break). Artifacts are small (≤ a few MB), so we slice the in-memory
  * buffer rather than streaming from disk. Returns 206 for a satisfiable range,
  * 416 for an unsatisfiable one, else 200 with the full body. `Accept-Ranges:
- * bytes` is always advertised.
+ * bytes` is always advertised, along with `artifactSecurityHeaders`.
  */
 export function rangeResponse(
   rangeHeader: string | undefined,
   buf: Buffer,
   mime: string,
   cacheControl: string,
+  filename: string,
 ): Response {
   const total = buf.length;
   const baseHeaders: Record<string, string> = {
+    ...artifactSecurityHeaders(filename),
     "Content-Type": mime,
     "Accept-Ranges": "bytes",
     "Cache-Control": cacheControl,
@@ -320,6 +347,11 @@ export function rangeResponse(
   });
 }
 
+/** Ceiling on any admin API request body (bytes). */
+export const ADMIN_API_MAX_BODY_BYTES = 25 * 1024 * 1024;
+/** Ceiling on one build-asset document written through the admin API (bytes). */
+export const ARTIFACT_MAX_BODY_BYTES = 10 * 1024 * 1024;
+
 export interface AdminConfig {
   /**
    * MCP OAuth (Config → Connections, `lastlight mcp`): the sign-in service
@@ -345,6 +377,12 @@ export interface AdminConfig {
   buildAssets?: BuildAssetsLocation;
   adminPassword: string;
   adminSecret: string;
+  /**
+   * `LASTLIGHT_AUTH_DISABLED=true`: with NO login method configured, run the
+   * API open instead of refusing every request. Ignored when a login method is
+   * configured. Local development (and route tests) only.
+   */
+  authDisabled?: boolean;
   publicConfig?: PublicConfigBundle;
   /** Built-in asset root (the lastlight checkout). Used to compute which
    *  overlay assets shadow a default vs add a new one (Config → Overrides). */
@@ -829,13 +867,24 @@ export function createAdminRoutes(
     github: config.github ?? null,
   });
 
-  // Auth is required when ANY login method is configured — a password OR a
-  // working OAuth provider. Gating on the password alone left the dashboard
-  // fully open whenever ADMIN_PASSWORD was cleared, even with OAuth set up.
-  const authEnabled = Boolean(config.adminPassword) || slackOAuthEnabled || githubOAuthEnabled;
+  // The mode the whole API is gated by (see `AuthMode`): "on" when ANY login
+  // method is configured — a password OR a working OAuth provider — "disabled"
+  // only with the explicit opt-out, otherwise "refuse" (fail closed).
+  const authMode = resolveAuthMode({
+    adminPassword: config.adminPassword,
+    slackOAuthClientId: config.slackOAuthClientId,
+    slackOAuthClientSecret: config.slackOAuthClientSecret,
+    githubOAuthClientId: config.githubOAuthClientId,
+    githubOAuthClientSecret: config.githubOAuthClientSecret,
+    githubAllowedOrg: config.githubAllowedOrg,
+    authDisabled: config.authDisabled,
+  });
 
   // Auth middleware
-  app.use("/*", authMiddleware(authEnabled, config.adminSecret));
+  app.use("/*", authMiddleware(authMode, config.adminSecret));
+  // A ceiling on every request body the admin API reads; routes that take a
+  // document set a tighter one of their own.
+  app.use("/*", bodyLimit({ maxSize: ADMIN_API_MAX_BODY_BYTES, onError: (c) => c.json({ error: "request body too large" }, 413) }));
 
   registerMcpAdminRoutes(app, db, config.mcpOAuth);
 
@@ -1318,7 +1367,11 @@ export function createAdminRoutes(
   // Auth endpoints
   app.get("/auth-required", (c) => {
     return c.json({
-      required: authEnabled,
+      // "refuse" counts as required: nothing is reachable without a login, and
+      // `mode` + `error` tell the dashboard there is no login to offer.
+      required: authMode !== "disabled",
+      mode: authMode,
+      ...(authMode === "refuse" ? { error: NO_LOGIN_METHOD_ERROR } : {}),
       password: Boolean(config.adminPassword),
       slackOAuth: slackOAuthEnabled,
       githubOAuth: githubOAuthEnabled,
@@ -1326,14 +1379,13 @@ export function createAdminRoutes(
   });
 
   app.post("/login", async (c) => {
+    if (authMode === "refuse") return c.json({ error: NO_LOGIN_METHOD_ERROR }, 503);
+    // The open-access token exists only under the explicit opt-out.
+    if (authMode === "disabled") return c.json({ token: createToken(config.adminSecret), authDisabled: true });
     if (!config.adminPassword) {
-      // No password set. If OAuth is the active gate, password login is simply
-      // unavailable — never hand out a token here, or anyone could bypass OAuth.
-      // Only mint the open-access token when NO auth method is configured.
-      if (authEnabled) {
-        return c.json({ error: "password login is not configured; use OAuth" }, 400);
-      }
-      return c.json({ token: createToken(config.adminSecret), authDisabled: true });
+      // OAuth is the active gate, so password login is simply unavailable —
+      // never hand out a token here, or anyone could bypass OAuth.
+      return c.json({ error: "password login is not configured; use OAuth" }, 400);
     }
     const body = await c.req.json<{ password?: string }>();
     if (typeof body.password !== "string") {
@@ -1364,8 +1416,9 @@ export function createAdminRoutes(
   // signature + grace here via verifyTokenForRefresh. The login `method` is
   // carried across so refreshed tokens keep their provenance.
   app.post("/token/refresh", (c) => {
-    if (!authEnabled) {
-      // No auth configured — hand back the same open-access token login issues.
+    if (authMode === "refuse") return c.json({ error: NO_LOGIN_METHOD_ERROR }, 503);
+    if (authMode === "disabled") {
+      // The explicit opt-out — hand back the same open-access token login issues.
       return c.json({ token: createToken(config.adminSecret), authDisabled: true });
     }
     const header = c.req.header("Authorization");
@@ -3032,11 +3085,14 @@ export function createAdminRoutes(
       if (binMime) {
         const buf = buildAssetStore.readBuffer({ owner, repo, issueKey: key }, doc);
         if (buf === undefined) return c.json({ error: `doc not found: ${doc}` }, 404);
-        return rangeResponse(c.req.header("range"), buf, binMime, "no-store");
+        return rangeResponse(c.req.header("range"), buf, binMime, "no-store", doc);
       }
       const content = buildAssetStore.read({ owner, repo, issueKey: key }, doc);
       if (content === undefined) return c.json({ error: `doc not found: ${doc}` }, 404);
-      return c.text(content, 200, { "Content-Type": "text/plain; charset=utf-8" });
+      return c.text(content, 200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        ...artifactSecurityHeaders(doc),
+      });
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
@@ -3057,7 +3113,11 @@ export function createAdminRoutes(
 
   // Overwrite one doc with the raw markdown request body. The store creates
   // the run dir on demand and rejects path traversal on every segment.
-  app.put("/artifacts/:owner/:repo/:key/:doc", async (c) => {
+  const artifactBodyLimit = bodyLimit({
+    maxSize: ARTIFACT_MAX_BODY_BYTES,
+    onError: (c) => c.json({ error: "artifact too large" }, 413),
+  });
+  app.put("/artifacts/:owner/:repo/:key/:doc", artifactBodyLimit, async (c) => {
     if (!buildAssetStore) return c.json({ error: "build-assets store not configured" }, 404);
     const { owner, repo, key, doc } = c.req.param();
     try {

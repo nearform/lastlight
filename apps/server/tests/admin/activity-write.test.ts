@@ -71,6 +71,7 @@ function build(config: Partial<AdminConfig> = {}) {
     stateDir: "/tmp",
     sessionsDir: "/tmp/sessions",
     adminSecret: SECRET,
+    authDisabled: true,
     adminPassword: "hunter2",
     ...config,
   } as AdminConfig);

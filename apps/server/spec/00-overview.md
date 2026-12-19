@@ -103,7 +103,8 @@ The terms used across this spec, in dependency order.
 - **Approval gate** — a pause point (`ctx.approval`) a workflow reaches
   when the gate is enabled for the run. The run parks with `status: paused`
   and a row in `workflow_approvals`, holding no process. The user resolves
-  it via GitHub comment, Slack slash command, or the dashboard; the run
+  it via GitHub comment, Slack (a typed `approve` / `reject` in the thread, or
+  the Approve / Reject buttons), or the dashboard; the run
   re-queues and replays to the gate with the decision.
 - **Reply gate** — a softer pause used by the explore workflow's Socratic
   loop. The agent posts a question, the run pauses, the next maintainer

@@ -26,8 +26,10 @@ import type { McpOAuthServer, McpTokenProvider } from "./mcp-token-provider.js";
  *
  * The harness owns every step. An operator signs a server in once (dashboard
  * Config → Connections, or `lastlight mcp login <server>`), through the admin
- * API; the browser comes back to the PUBLIC `GET /oauth/mcp/callback`, which
- * completes the sign-in. Tokens live in `$STATE_DIR/mcp-auth.json`
+ * API. The browser comes back either to the PUBLIC `GET /oauth/mcp/callback`,
+ * which completes the sign-in, or (the CLI's default) to a loopback listener
+ * the CLI runs, `http://127.0.0.1:<port>/callback`, and the CLI posts the URL
+ * it caught to `/login/complete`. Tokens live in `$STATE_DIR/mcp-auth.json`
  * ({@link McpAuthStore}). Per turn, {@link McpOAuthService.accessToken} — the
  * provider installed at boot with `setMcpTokenProvider` — returns a current
  * access token, refreshing it first when it would expire inside the turn. A
@@ -56,6 +58,30 @@ export const MCP_CALLBACK_PATH = "/oauth/mcp/callback";
  * its address bar back to the CLI.
  */
 export const MCP_LOOPBACK_REDIRECT = "http://127.0.0.1/callback";
+
+/** The lowest and highest port a LOOPBACK sign-in may name (no privileged ports). */
+export const MCP_LOOPBACK_PORT_MIN = 1024;
+export const MCP_LOOPBACK_PORT_MAX = 65535;
+
+/** Whether `port` is a port a loopback sign-in may name: an integer in 1024–65535. */
+export function isMcpLoopbackPort(port: unknown): port is number {
+  return typeof port === "number" && Number.isInteger(port) && port >= MCP_LOOPBACK_PORT_MIN && port <= MCP_LOOPBACK_PORT_MAX;
+}
+
+/**
+ * The redirect URI of a LOOPBACK sign-in (`lastlight mcp login`, the CLI's
+ * default): `http://127.0.0.1:<port>/callback`, where the CLI listens on an
+ * ephemeral port of its own machine and catches the browser's redirect itself
+ * (RFC 8252 §7.3, the native-client norm, and the only kind of redirect some
+ * authorization servers accept in dynamic client registration). The CLI then
+ * posts the URL it caught to `/login/complete`, as the paste path does.
+ */
+export function mcpLoopbackRedirect(port: number): string {
+  if (!isMcpLoopbackPort(port)) {
+    throw new McpOAuthRequestError(400, `loopbackPort must be an integer from ${MCP_LOOPBACK_PORT_MIN} to ${MCP_LOOPBACK_PORT_MAX}.`);
+  }
+  return `http://127.0.0.1:${port}/callback`;
+}
 
 /** The OAuth `client_name` a dynamic client registration uses unless `oauth.clientName` names another. */
 export const MCP_CLIENT_NAME = "Last Light";
@@ -240,17 +266,29 @@ export class McpOAuthService {
 
   /**
    * Start a sign-in. A stored refresh token is tried first (no browser); else
-   * the answer carries the authorization URL to open. `paste` uses the
-   * loopback redirect URI ({@link MCP_LOOPBACK_REDIRECT}) instead of the
-   * public callback. Runs under the server's lock, so its writes (a refreshed
+   * the answer carries the authorization URL to open. The redirect URI is the
+   * public callback by default; `loopbackPort` makes it
+   * `http://127.0.0.1:<port>/callback` ({@link mcpLoopbackRedirect}, the CLI's
+   * own listener) and `paste` the port-less {@link MCP_LOOPBACK_REDIRECT}.
+   * Both loopback forms complete through {@link completeFromRedirectUrl},
+   * which checks the URL against this sign-in's redirect URI, port included.
+   * A stored client registered for another redirect URI is dropped (with its
+   * tokens) and a new one registered: pi-mcp's `startMcpSignIn` keeps a
+   * registered client only while its `redirect_uris` list the one asked for.
+   * Runs under the server's lock, so its writes (a refreshed
    * grant, the new sign-in's `oauthState` / `codeVerifier`) never interleave
    * with a turn's refresh.
    */
-  async startLogin(name: string, o: { baseUrl: string; paste?: boolean }): Promise<McpLoginStart> {
+  async startLogin(name: string, o: { baseUrl: string; paste?: boolean; loopbackPort?: number }): Promise<McpLoginStart> {
     const { url, oauth } = this.oauthServer(name);
     this.sweepPending();
     const base = (this.opts.publicUrl || o.baseUrl).replace(/\/+$/, "");
-    const redirectUrl = o.paste ? MCP_LOOPBACK_REDIRECT : `${base}${MCP_CALLBACK_PATH}`;
+    const redirectUrl =
+      o.loopbackPort !== undefined
+        ? mcpLoopbackRedirect(o.loopbackPort)
+        : o.paste
+          ? MCP_LOOPBACK_REDIRECT
+          : `${base}${MCP_CALLBACK_PATH}`;
     let start;
     try {
       // The pending sign-in is recorded INSIDE the lock, as logout clears
@@ -300,7 +338,10 @@ export class McpOAuthService {
     return { server: pending.server };
   }
 
-  /** The paste path: complete `name`'s sign-in from the redirect URL the browser landed on. */
+  /**
+   * The loopback / paste path: complete `name`'s sign-in from the redirect URL
+   * the browser landed on (caught by the CLI's loopback listener, or pasted).
+   */
   async completeFromRedirectUrl(name: string, input: string): Promise<void> {
     this.oauthServer(name);
     this.sweepPending();

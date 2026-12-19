@@ -132,6 +132,7 @@ for (const leg of LEGS) describe(`executions projection on ${leg.name}`, () => {
       sessionsDir: "/tmp/sessions",
       adminPassword: "",
       adminSecret: "test-secret",
+      authDisabled: true,
     });
     const res = await app.fetch(new Request("http://localhost/workflow-runs/wr-p1/executions"));
     expect(res.status).toBe(200);

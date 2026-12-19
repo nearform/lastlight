@@ -1080,11 +1080,20 @@ fix:
 #   auditComment          free — cosmetic
 # `minSettledChecks` is OPERATOR-ONLY: clamping it `max(repo, operator)` would
 # weld the escape hatch shut for a repo with no CI at all.
+#
+# `botLogins` is OPERATOR-ONLY too. It is the list of PR authors (the
+# GitHub-assigned `user.login`, matched case-insensitively) whose PRs count as
+# dependency updates. The green/red dependency sweeps only pick up PRs by these
+# authors, and the merge route refuses any other author — and any fork PR —
+# before an agent runs, whatever the PR's title or branch name says. Setting it
+# REPLACES the list, so keep the two defaults when adding e.g. a self-hosted
+# Renovate account. `[]` turns dependency auto-merge off everywhere.
 dependencies:
   autoMergeMaxImpact: medium   # none | low | medium | high — ceiling for auto-merging a MAJOR
   requireSettledChecks: true   # enforce settled-"passing" on ALL routes (webhook, cron, comment)
   minSettledChecks: 1          # an auto-merge decision needs >= N settled checks; 0 = legacy behaviour
   auditComment: true           # post the evidence comment when auto-merging a major
+  botLogins: ["dependabot[bot]", "renovate[bot]"]  # PR authors treated as dependency bots
 
 # Which crons participate (issue #180). The SAME block is valid here, in your
 # overlay's config.yaml, and in a managed repo's .lastlight/lastlight.yml — the

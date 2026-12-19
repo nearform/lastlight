@@ -41,6 +41,7 @@ describe("usage routes", () => {
       sessionsDir: "/tmp/sessions",
       adminPassword: "",
       adminSecret: "test-secret",
+      authDisabled: true,
     } as AdminConfig);
   }
   const get = async () => {

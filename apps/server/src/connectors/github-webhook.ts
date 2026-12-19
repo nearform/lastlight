@@ -612,6 +612,9 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
   }
 
   private verifySignature(body: string, signature: string): boolean {
+    // An empty key makes the HMAC computable by anyone, so it verifies nothing.
+    // Boot refuses an App without a WEBHOOK_SECRET; this is the backstop.
+    if (!this.config.webhookSecret) return false;
     const expected = "sha256=" + createHmac("sha256", this.config.webhookSecret)
       .update(body)
       .digest("hex");
@@ -836,6 +839,15 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
             // GATE: which red PRs may kick off the fix path at all. Commit
             // author OR branch prefix for the dependency case, so a
             // squashed/proxied bot commit still matches via its branch.
+            //
+            // A ROUTING HINT, not provenance. The commit author NAME and the
+            // head branch are both chosen by whoever pushes, and the payload
+            // carries no PR author, so this only picks which workflow to try.
+            // The authority is the dispatch gate in `engine/pr-decisions.ts`:
+            // `resolveMergeDisposition` refuses any PR whose GitHub-assigned
+            // author is not in `dependencies.botLogins` (and any fork PR), and
+            // `resolveFixDisposition` refuses fork PRs on the fix route. The
+            // same applies to `isOurOwnPush` below.
             const isDependency =
               /^(dependabot|renovate)\[bot\]$/.test(commitAuthor) ||
               /^(dependabot|renovate)\//.test(headBranch);

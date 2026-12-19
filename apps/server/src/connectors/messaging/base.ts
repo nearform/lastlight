@@ -72,6 +72,19 @@ export abstract class MessagingConnector extends EventEmitter implements Connect
   }
 
   /**
+   * Whether a platform user may talk to the bot or act on its prompts (the
+   * `allowedUsers` list, e.g. `SLACK_ALLOWED_USERS`). An empty list admits
+   * everyone. Every inbound surface that can start or steer work (messages,
+   * approval clicks) asks this one question, so the allowlist cannot be
+   * enforced on one path and missed on another.
+   */
+  protected isAllowedUser(platformUserId: string): boolean {
+    const allowed = this.config.allowedUsers;
+    if (allowed.length === 0) return true;
+    return !!platformUserId && allowed.includes(platformUserId);
+  }
+
+  /**
    * Process an incoming message from any platform.
    * Called by platform-specific event listeners.
    */
@@ -79,7 +92,7 @@ export abstract class MessagingConnector extends EventEmitter implements Connect
     const { platformUserId, platformUsername, channelId, threadId, messageId, text, isDM, isMention, raw } = params;
 
     // Allowlist check
-    if (this.config.allowedUsers.length > 0 && !this.config.allowedUsers.includes(platformUserId)) {
+    if (!this.isAllowedUser(platformUserId)) {
       log.info("Ignoring message from unauthorized user", {
         platform: this.name,
         platformUsername,

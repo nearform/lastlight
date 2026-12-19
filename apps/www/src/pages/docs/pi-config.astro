@@ -112,23 +112,42 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	<h3>Signing a server in</h3>
 
 	<p>
-		Sign each OAuth server in once, from the dashboard (Config → Connections →
-		Connect) or the CLI. Either one opens the server's sign-in page; when you
-		approve, the browser comes back to your instance at
-		<code>/oauth/mcp/callback</code> and Last Light stores the tokens. The
-		callback address is built from <code>PUBLIC_URL</code>, so set it (or
-		<code>DOMAIN</code>) to the address the browser reaches the instance on.
+		Sign each OAuth server in once, with the CLI or from the dashboard (Config →
+		Connections → Connect). Both open the server's sign-in page, and Last Light
+		stores the tokens once you approve. They differ in where the browser is sent
+		back to:
 	</p>
 
-	<CodeBlock lang="bash" code={`lastlight mcp list                  # every server, its sign-in state and token expiry
-lastlight mcp login sentry          # prints and opens the sign-in URL, waits for it to finish
-lastlight mcp login sentry --paste  # for a server that only accepts localhost redirects
-lastlight mcp logout sentry         # forget the tokens`} />
+	<ul>
+		<li>
+			<strong>The CLI (the default route).</strong> <code>lastlight mcp login</code>
+			listens on <code>127.0.0.1</code> on a free port, catches the browser's
+			redirect to <code>http://127.0.0.1:&lt;port&gt;/callback</code> itself and
+			hands it to the instance. This is how native apps sign in (RFC 8252), so
+			every provider accepts it. Some, such as Fling, accept nothing else: sign
+			those in with the CLI.
+		</li>
+		<li>
+			<strong>The dashboard</strong> sends the browser back to the instance at
+			<code>/oauth/mcp/callback</code>. That address is built from
+			<code>PUBLIC_URL</code>, so set it (or <code>DOMAIN</code>) to the address
+			the browser reaches the instance on. A provider that refuses a
+			non-loopback redirect fails here, and the dashboard points you at the CLI.
+		</li>
+	</ul>
+
+	<CodeBlock lang="bash" code={`lastlight mcp list                   # every server, its sign-in state and token expiry
+lastlight mcp login sentry           # opens the sign-in page, catches the redirect on 127.0.0.1
+lastlight mcp login sentry --paste   # the browser is on another machine: paste the URL it lands on
+lastlight mcp login sentry --public  # send the browser to the instance's own callback instead
+lastlight mcp logout sentry          # forget the tokens`} />
 
 	<p>
-		Use <code>--paste</code> when the server refuses any redirect but
-		<code>localhost</code>: the browser ends on a page that fails to load, and you
-		paste its address back into the terminal.
+		The browser has to run on the same machine as the CLI for the default route.
+		From a remote shell, use <code>--paste</code>: the browser ends on a page that
+		fails to load, and you paste its address back into the terminal. Use
+		<code>--public</code> for a provider that only accepts the instance's own
+		callback.
 	</p>
 
 	<p>

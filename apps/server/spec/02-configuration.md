@@ -278,6 +278,7 @@ interface DependenciesConfig {            // how far a MAJOR dependency bump may
   requireSettledChecks: boolean;          // `mayMerge` demands settled-"passing"
   minSettledChecks: number;               // ...and >= N settled checks; 0 = legacy
   auditComment: boolean;                  // post the evidence comment when auto-merging a major
+  botLogins: string[];                    // PR authors that count as dependency bots; operator-only
 }
 
 interface RepoConfigPolicy {              // lastlight-shared/repo-config-schema
@@ -463,6 +464,7 @@ warning; the run proceeds either way.
 | `dependencies.autoMergeMaxImpact` | yes | the **lower** tier on `none < low < medium < high` (a clamp on a *prompt-level* ceiling — see below) |
 | `dependencies.requireSettledChecks` | yes | add-only `true` — a repo may demand settled checks, never waive the operator's requirement |
 | `dependencies.minSettledChecks` | **no** | operator-only — see below |
+| `dependencies.botLogins` | **no** | operator-only — it decides which PR authors the merge route acts for at all, so it has no direction a repo could be trusted to move it in |
 | `dependencies.auditComment` | yes | add-only `true` — a repo may *ask* for the auto-merge audit record, never silence one the operator requires. It is not cosmetic: it is the record of a major version this deployment auto-merged into that repo, and the party it would silence is the party being audited |
 | `review.trigger` | yes | the **lower** tier on `on-request < after-checks < eager`. The three modes are equally *safe* and not equally *expensive*: `eager` buys a full agent review per push, on the operator's budget. Opting down is still entirely the repo's call |
 | `review.requestLabel` | yes | free, but validated as a label **name** (no `/`, no `..`) — same guard `disabled` applies to workflow names. Naming one only ever ADDS an explicit, human-initiated route; the operator's own label keeps working. Both are honoured at the `pr.labeled` router branch |
@@ -502,13 +504,25 @@ The block **ships inert**, and it is worth being precise about which key makes i
 
 **`autonomy.repos` can be overridden live from the dashboard.** Config → Managed repos has a per-repo *Builds* toggle on each approved repo. The first toggle copies the YAML list into a `harness_settings` row (`autonomy-repos`), and from then on that row is the allow-list the router, the dispatch gate and the board read, without a restart. Only a managed repo can be turned on, and it is stored as GitHub spells it (the App grant's spelling, else the managed list's). The check (`isAutonomousRepo`) compares names case-insensitively, as GitHub does, so the dashboard's Builds toggle and the gate agree on a YAML entry spelled in another case. Removing a repo from the approved list, turning `requireApproval` on, or a managed-repos Reset to config, whenever it means a repo stops being managed, also removes it from this list, so approving it again does not quietly turn its builds back on; that prune is written BEFORE the approval row (a failure in between leaves builds off, not on, and answers 500 that still logs the prune) and is logged as its own `managed-repos.autonomy` entry with `reason: "unmanaged"`. The reset prunes only a stored row: a YAML-only `autonomy.repos` is config and stays as written. The exception: a YAML `autonomy.repos` entry for a repo that is not managed yet gets builds as soon as that repo is approved, and the pane's Not approved list marks it so. Turning builds on is refused (409) while the bot follows the App grant (approval off, nothing approved), matching the pane, which shows the toggle only on approved repos. A no-op toggle writes nothing and logs nothing. Once the row exists the pane says so (`autonomyStored`), boot logs a `warn` while it overrides a non-empty YAML `autonomy.repos`, and `POST /admin/api/managed-repos/autonomy/reset` ("Reset Builds to config") deletes it through the same `resetHarnessSetting` as the managed-repos reset, logged as `harness-settings.reset` with `targetId: "autonomy-repos"`. When YAML lists repos the stored row has off, that reset would turn their builds on, so it answers 409 `would-enable-builds` with those `repos` unless sent `confirm: true`; the dialog names them and confirms. A malformed row fails closed: only its valid entries count, never the YAML list. Everything else under `autonomy:` stays YAML-only.
 
-The four operator-only leaves are reported as `key-not-allowed`, the same code
+The five operator-only leaves are reported as `key-not-allowed`, the same code
 an operator narrowing `allowKeys` produces, because from the repo's side it is
 the same answer: this key is not yours to set. `minSettledChecks` is the
 interesting one — the obvious clamp, `max(repo, operator)`, would weld the escape
 hatch shut for a repo with **no CI at all**, which could then only ever raise the
 number of settled checks an auto-merge needs and never lower it to `0`. That case
 belongs to the merge decision (a `checksState` of `none`), not to a config clamp.
+
+**`dependencies.botLogins` decides which PRs are dependency PRs.** It lists the
+GitHub-assigned PR authors (`user.login`, matched case-insensitively) whose PRs
+count as dependency updates; the shipped value is `["dependabot[bot]",
+"renovate[bot]"]`. A PR is classified by its author alone — never by its title,
+head branch or commit author. The green/red dependency sweeps only pick up PRs by
+these authors, the `@bot retry` guards and the router's dependency signal read
+the same list, and the merge route's dispatch gate (`resolveMergeDisposition`)
+skips any PR whose author is not in it, and any fork PR, before an agent runs —
+see [Router](/spec/05-router). Setting the key **replaces** the list, so keep the
+two defaults when adding, for example, a self-hosted Renovate account; `[]`
+turns dependency auto-merge off everywhere.
 
 **Where `dependencies` is enforced.** The block is enforced in two different
 ways and the difference matters when reading it as a safety property.
@@ -659,12 +673,16 @@ missing `GITHUB_APP_ID` is fine for a chat-only deployment.
 | `GITHUB_APP_INSTALLATION_ID` | nothing — **optional legacy seed**. Installations are discovered from the App JWT and resolved per repo owner (see "Multi-installation GitHub Apps" below); this is only the last-resort answer when that lookup itself fails. | — |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | GitHub integration | — (**required** once `GITHUB_APP_ID` is set; the deploy stack points it at `./app.pem`, which the entrypoint copies from `instance/secrets/`) |
 | `GITHUB_TOKEN` | PAT **fallback** — read-only GitHub in chat + CLI-driven read-only workflows without the App. Ignored whenever a GitHub App is configured (App always wins). | — |
-| `WEBHOOK_SECRET` | webhook signature verification | empty (verification **disabled**) |
+| `WEBHOOK_SECRET` | webhook signature verification — **required** whenever a GitHub App is configured; must equal the secret saved in the App's webhook settings | — (empty or a placeholder value with an App configured exits `78`) |
 | `GITHUB_APP_BOT_NAME` | bot slug — `@mention` handle + `botLogin` + git author (also overlay `botName`) | `last-light` |
 | `BOT_LOGIN` | self-event filtering (overrides the `<botName>[bot]` derivation) | `<botName>[bot]` |
 
 The PEM is validated at boot (`validateConfig()` in `src/server.ts`): it must exist and
-parse as PEM. Missing or malformed PEM exits `78` (`EX_CONFIG`).
+parse as PEM. Missing or malformed PEM exits `78` (`EX_CONFIG`). The same check
+refuses a configured App whose `WEBHOOK_SECRET` is empty or a known placeholder
+(`webhookSecretProblem`, `src/admin/admin-secret.ts`) — it cannot be generated,
+because it must match the value stored at GitHub. Signature verification rejects
+every delivery while the secret is empty.
 `resolveGithubAuth()` is the single place the App-vs-PAT precedence lives.
 
 ### Slack
@@ -675,7 +693,7 @@ parse as PEM. Missing or malformed PEM exits `78` (`EX_CONFIG`).
 | `SLACK_MODE` | receive transport: `webhook` or `socket` | auto: `webhook` if `SLACK_SIGNING_SECRET` set, else `socket` |
 | `SLACK_SIGNING_SECRET` | required for `webhook` mode (Events API signature) | — |
 | `SLACK_APP_TOKEN` | required for `socket` mode (Socket Mode) | — |
-| `SLACK_ALLOWED_USERS` | allowlist (comma-separated user IDs) | empty = all allowed |
+| `SLACK_ALLOWED_USERS` | allowlist (comma-separated user IDs) for messages **and** approval button clicks — a click from anyone else gets an ephemeral notice and the buttons stay in place | empty = all allowed |
 | `SLACK_DELIVERY_CHANNEL` / `SLACK_HOME_CHANNEL` | last-resort channel for the repo digest, after a repo's own `notifications.slack.channel` and the operator's `slack.repoChannels` map | none |
 | `SLACK_OAUTH_CLIENT_ID` / `SLACK_OAUTH_CLIENT_SECRET` / `SLACK_OAUTH_REDIRECT_URI` | "Login with Slack" for dashboard | none |
 | `SLACK_ALLOWED_WORKSPACE` | restrict OAuth to one team | none |
@@ -1061,6 +1079,7 @@ against that repo (see the per-repository layer above). Thinking values are pi-a
 | `SANDBOX_MEMORY_LIMIT` | docker only — per-sandbox `--memory`/`--memory-swap`. Raised from `2g` because a type-aware `lastlight facts` pass peaks at 2.4–3.0 GB on a bare tree and 3.5–4.4 GB on an installed one; an OOM there exits 134 with no envelope, which a review cron then re-dispatches every 30 min. Lower it on a small host — the cost is n × this per concurrent sandbox. | `8g` |
 | `SANDBOX_DATA_VOLUME` | docker only — named volume or bind-mount path | `lastlight_agent-data` |
 | `LASTLIGHT_SANDBOX_NETWORK` | docker only | `lastlight_sandbox-egress` |
+| `LASTLIGHT_HOST_GIT_CONFIG_GLOBAL` | operator/test only — a git config file that the harness's host-side git reads as its global config (e.g. to map GitHub URLs onto local mirrors). Never read from a checkout | unset (`/dev/null`) |
 | `SMOLVM_BIN` | smol only — `smolvm` CLI path | `smolvm` |
 | `SMOLVM_IMAGE` | smol only — OCI ref OR local `docker save` archive | `lastlight-sandbox:latest` |
 | `LASTLIGHT_K8S_NAMESPACE` / `K8S_SANDBOX_IMAGE` / `LASTLIGHT_K8S_STORAGE_CLASS` / `LASTLIGHT_K8S_WORKSPACE_SIZE` / `LASTLIGHT_K8S_RUN_AS_USER` / `LASTLIGHT_K8S_HARNESS_ENDPOINT` / `LASTLIGHT_K8S_HARNESS_NAMESPACE` / `LASTLIGHT_K8S_HARNESS_POD_LABELS` | kubernetes only — override the matching `sandbox.kubernetes.*` config key | see `K8S_DEFAULTS` in `src/config/config.ts` |
@@ -1200,21 +1219,55 @@ run's map. Missing names are *implicitly disabled* — there is no
 | Var | Purpose | Default |
 |---|---|---|
 | `ADMIN_PASSWORD` | enable password login | empty |
-| `ADMIN_SECRET` | HMAC secret for session cookies | `lastlight-dev-secret` |
+| `ADMIN_SECRET` | HMAC key that signs admin and `/api/*` session tokens | unset — generated and persisted to `$STATE_DIR/admin-secret` |
+| `LASTLIGHT_AUTH_DISABLED` | `true`/`1` runs the admin API and `/api/*` open when **no** login method is configured (local development only; boot warns). Ignored, with a warning, when a login method is set | unset |
 | `PUBLIC_URL` | absolute base URL for outbound links, and the base of the MCP OAuth redirect URI (`<PUBLIC_URL>/oauth/mcp/callback`) | derived from `DOMAIN` or unset (the MCP sign-in then uses the admin request's origin) |
 | `DOMAIN` | TLS domain, used to derive `PUBLIC_URL` as `https://<DOMAIN>` | unset |
 
-`ADMIN_SECRET`'s default is unsafe in production — it must be replaced.
+**`ADMIN_SECRET` is optional** and resolved once at boot (`resolveAdminSecret`,
+`src/admin/admin-secret.ts`). Unset or empty, the harness reads
+`$STATE_DIR/admin-secret`, or creates it with 32 random bytes (hex, written
+atomically at mode `0600`) and reuses it on every later boot, so sessions survive
+restarts. Set, it must be at least 16 characters and not a known placeholder
+value (`change-me…`, `<…>` template literals and similar); otherwise boot exits
+`78`. The key is registered for log redaction and shared by the admin API and
+`/api/*`. Tokens are stateless, so changing `ADMIN_SECRET` — or deleting the
+generated file — signs every session out.
 
-Auth (`authIsEnabled`, `src/admin/auth.ts`) is required when **any** login
-method is configured — `ADMIN_PASSWORD` **or** a working OAuth provider (Slack
-needs client id + secret; GitHub also needs `GITHUB_ALLOWED_ORG`). The same
-gate protects the dashboard and the `/api/*` trigger routes. The dashboard is
-only fully open when *no* method is set. `GET /auth-required` returns
-`{ required, password, slackOAuth, githubOAuth }` so the login screen shows the
-right methods (no dead password box for an OAuth-only gate); `POST /login`
-refuses password auth — never minting an open token — whenever auth is on but
-no password is set.
+**Auth mode** (`resolveAuthMode`, `src/admin/auth.ts`) is resolved once at boot
+and applied to both the dashboard's admin API and the `/api/*` trigger routes:
+
+| Mode | When | Behaviour |
+|---|---|---|
+| `on` | **any** login method is configured — `ADMIN_PASSWORD` **or** a working OAuth provider (Slack needs client id + secret; GitHub also needs `GITHUB_ALLOWED_ORG`) | every non-public route needs a valid token |
+| `refuse` | no login method, `LASTLIGHT_AUTH_DISABLED` unset | every non-public route answers `401` naming the settings to configure; `POST /login` and `POST /token/refresh` answer `503`; boot warns |
+| `disabled` | no login method and `LASTLIGHT_AUTH_DISABLED=true` | the API is open; boot warns. Local development only |
+
+A configured login method always wins: `LASTLIGHT_AUTH_DISABLED` cannot open an
+instance that has a way to log in. `scripts/dev-local.sh` (what `pnpm dev` and `dev:server`
+run) sets it automatically when no login method is configured and the caller
+has not set it; any other start (`pnpm start`, the Docker image) does not.
+
+The routes that answer without a token are an **exact** path list (mounted under
+`/admin/api` or bare): `/login`, `/token/refresh`, `/auth-required`, the four
+Slack/GitHub OAuth `authorize`/`callback` routes, and `/admin/api/health`.
+`GET /auth-required` returns `{ required, mode, error?, password, slackOAuth,
+githubOAuth }` — `mode` is `on` / `refuse` / `disabled`, and `error` is present
+under `refuse` — so the login screen shows the right methods (no dead password
+box for an OAuth-only gate) or explains that none is configured. `POST /login`
+refuses password auth — never minting an open token — whenever auth is on but no
+password is set; it mints an open-access token only under `disabled`.
+
+Request bodies are capped: an artifact `PUT` at 10 MiB, everything else under the
+admin API and `/api/*` at 25 MiB (`413` past the limit).
+
+Every `/admin/*` response (dashboard HTML, static assets and the API) carries
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy:
+same-origin`, unless the handler already set that header (the artifact routes
+set their own sandboxing CSP — see [Phases and prompts](/spec/07-phases-and-prompts)).
+The shipped `Caddyfile` additionally sends `Strict-Transport-Security` and
+`nosniff` on every site and strips the `Server` header.
 
 **The "my repos" filter** (`teamVisibility`, issue #169) offers each
 GitHub-authenticated admin a header toggle that narrows every list to the
@@ -1478,7 +1531,7 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 
 **`probes` is a second switch under the same block, and it is TRI-STATE** (`off` | `static` | `full`) — because it was conflating two decisions. One boolean gated `prepare` and `falsify` identically, so the only way to reach the executable oracle was to buy an install of the pull request author's dependencies into the workspace, and those are not the same purchase. `review-falsify.md` was already written for the zero-install world: it reads `.lastlight/pr-review/probes/env.json` as a fact, branches on `installed: false`, and records anything it cannot run as `unprobed` with a stated reason. Under **`static`** `prepare` still runs, with `--no-install`, so `env.json` exists and says `install: "skipped"` with `installed` still read off the filesystem; the phase costs a package-manager detection and one file write, which is why its budget is 60 s + 30 rather than the operator's install budget. The oracle's productive work there is a cost-ordered ladder in the prompt, every tier of which is zero-install: a differential `git` probe against `origin/<base>` and `HEAD`; an isolated pure function copied into `probes/<id>.mjs` and run under plain `node`; a binary that is already on disk; and a `lastlight-facts` re-query scoped to the claim — the tier that grounds a verdict in an artefact no earlier pass produced, which is where an oracle's value comes from. That ordering follows the measured literature rather than intuition: the large false-positive-elimination results come from pipelines that never compile the project at all (Tencent's industrial study, 94–98% eliminated by a scanner that "does not require code compilation", arXiv:2601.18844; LLM4PFA 72–96% at 3 of 45 true positives lost, arXiv:2506.10322, contrasting itself with IRIS precisely because IRIS needs a buildable repo). **A bare `true` coerces to `static`**, which is the one compatibility property of the change: no deployment or eval overlay gains an install by upgrading, and anything else — including the truthy strings — is `off`, the direction every switch in this block fails. **`full`** is what buys a review workspace with a `node_modules` in it. That one fact is what makes a `tsconfig` that `extends` a bare package specifier resolve — without it tsgo excludes the project, the case drops to tier 2 and the `contract` family emits nothing (measured over 50 real PRs: tier-1 cases 21 → 5) — and it is the only route to a coverage artifact, without which the `tests` family is *not measured* rather than clean — the absence that is why that family has no survey branch today. It also hands a later phase an installed tree to analyse. Two costs nothing meters: there is **no disk guard** anywhere — not in `prepare`, not in `prepareTree`, not in the workflow — and the warm-workspace refresh is deliberately `git clean -fdx -e node_modules`, so a `node_modules` PERSISTS across reviews by design. `full` is therefore a permanent per-target disk cost with nothing watching the volume. `falsifyTimeoutSeconds` (600) is the oracle's own whole-phase ceiling across every round, which it did not have while `probeRounds` was doing duty as a budget it cannot be: a round count bounds how many times a loop may go round, not what it may spend. `probeLifecycleScripts` is **off as a security default**: the install runs at a pull request head, so a `postinstall` there is code the PR author wrote executing on the operator's infrastructure, and nothing `probes` exists for needs it. `probeTypecheck` runs the repo's own `tsc --noEmit` for per-line diagnostics — *not* a CI re-run, since `checksState`/`ciSection` are already in the context. `probeCoverage` is the one step in the pipeline that runs a test suite, which is why it is its own switch and why it never guesses a command, only one the repo itself named. The last two keys are the **attention boundary** (WP6b), and they are the only ones that change what a human sees. `maxInlineComments` (10) is a budget, not a filter: everything past it is ranked by severity and rendered into the review body under *"Additional findings"* — still posted, still visible, never dropped. Ten comes from *"Does AI Code Review Lead to Code Changes?"* (22k+ real review comments), which found concise hunk-level actionable findings substantially likelier to cause a change; the wall that paper warns about is *twenty*, which is a muted bot rather than twice the signal of ten. It is a ceiling rather than a budget that bites — measured inline volume is 1–5 per PR, so it has never bound, and the overflow lands in the body either way, which is why moving it from 8 costs no recall. **The boundary no longer reads `confidence` at all.** Two keys once did — `thresholds`, a per-family bar of 0.30–0.60, and `internalFloor` (0.15) — and both were **removed in 2026-09**. `finding.confidence` measured AUROC **0.228 [0.171, 0.299]** over 516 findings from 20 preserved case-runs, labelled by the same MATCH judge a live run uses: a strong signal pointing the *wrong* way, because the model prices certainty about an observation and it is surest where nothing is wrong (withheld findings carried a higher median confidence, 0.99, than posted ones). The deletion cost no recall: across the preserved archive, of every gold finding not posted inline, 12 were demoted because the adjudicator itself wrote `body`, 6 were off-diff and 1 was withheld `adjudicated` — **zero** to `below-floor` or `below-threshold`. An overlay still pinning either key is accepted and ignored, with a warning naming them. The disposition of every finding is still written to `.lastlight/pr-review/disposition.json` — *"what did we know and not say?"* has to be answerable, or a withheld tier is a dark drop rather than an attention boundary. The boundary's one judgement rule left is **not a confidence rule at all**: a finding whose supporting hypotheses are **all clean discharges** is tiered `internal` — recorded, never posted. A clean discharge is a row the survey closed with `QUOTE` **and** a `failureScenario` present and explicitly `null`, i.e. *"I looked, I quote the line, and it is fine"*, so a finding built entirely out of them is an **anti-finding**: it cannot match a gold defect by construction, and wherever it is posted it is pure attention cost. No confidence bar could ever have reached it, because it is not an unconfident finding but a confident report of nothing — finding confidence is uniformly ≥ 0.7 (median 0.95–1.00), so the retired floor and family bars all passed it. Measured on one repeat: **30 posted findings became 13**, demoting 17 anti-findings that were all sitting in the review body at `confidence: 1.00`. Two sibling repeats were unchanged, because the adjudicator had already tiered those `internal` itself — which is precisely the run-to-run variance this rule removes *by construction* rather than by luck. **The strictness is load-bearing.** Requiring the key to be present *and* null, rather than merely absent, is what makes the rule a no-op under `obligationContract: minimal`, whose prescribed row shape has no such field; read loosely it would have demoted 28 findings across 4 of 16 minimal-era instances on the strength of a field nobody had asked for. `maxBodyComments` (`5`) is the body-side sibling of `maxInlineComments`, and it is the one budget that **does** filter: it caps the FINAL body list — applied after the inline overflow has landed there, so inline excess competes for body slots like everything else — ranked by the same severity rank, and the excess is tiered `internal` with the machine reason `body-budget` rather than rendered. `5` ships as a recall-preserving compromise, and the number it replaced is the reason it is not a measured optimum. `0` *was* measured rather than assumed: under the production Sonnet-adjudicator shape, no-overflow keeps 29/36 matched gold and lifts precision 0.263 → 0.492 / F1 0.362 → 0.479 on the Martian external set. But the same sweep showed that win is **adjudicator-shape-conditional** — under Haiku-everywhere the body tier carries most of the matched gold and cap 0 costs posted recall 0.42 → 0.12, while mid caps keep nearly all of it (skillspro cap 4: 0.300, cap 8: 0.380 against 0.420 unlimited; Martian cap 4: 0.548, cap 8: 0.581 against 0.581 unlimited, at slightly better precision). So the shipped value holds recall until the boundary is genuinely tuned. An explicit `null` restores the legacy unlimited funnel — a first-class value, not a fallback, and still what an eval overlay measuring a particular adjudicator shape should pin explicitly rather than inherit — and it is `null`, never a typo, that opens the funnel: garbage degrades to the shipped default. Because withholding must stay auditable, each entry in `disposition.json` carries a machine-readable reason — `adjudicated` (the document tiered it itself), `clean-discharge`, `prose-disposition` (no `tier` AND a disposition label in the finding's own prose — the adjudicator decided and wrote the decision where the boundary cannot read it; a conjunction because an absent tier alone means "no opinion" and a prose rule alone is what buried two confirmed defects in v2), or `body-budget` (past the body cap — nothing is deleted, the demotion is recorded). Both boundary budgets reach `post-review` on the **run context** (`specContext` projects `maxInlineComments` and `maxBodyComments` — `"null"` is the unlimited literal — whenever the pipeline is on; presence is tested on `maxInlineComments` for both), with `getRuntimeConfig()` only the fallback: the eval harness threads the arm's `review:` policy through the context and never populates the process-global config, so a boundary read only off the global silently applied the packaged defaults to every eval arm whatever the overlay pinned. Production is unchanged by construction — the context projects from the same runtime config the fallback reads. No env var. | **no** — operator-only; it is spend, with no more-conservative direction to clamp towards |
 | `fix.{maxAttempts,localIterations,escalateModelAfterAttempt,maxCostUsd,maxFlakyDeferrals,retryableClasses}` | `3` / `2` / `1` / `5.0` / `2` / `[reproducible, env-mismatch]` | Retry budgets shared by every PR_FIX_SHAPED workflow (`pr-fix`, `dependabot-ci-fix`). `maxAttempts` counts *across runs* for one PR; the cost ceiling is cumulative per PR and ships **on**. A diagnosis class outside `retryableClasses` escalates immediately rather than burning budget on a retry that can't help. `localIterations` and the gate budget reach the fix loop through the run's options: each fix port's `configLayer` reads them off the run's EFFECTIVE (already repo-clamped) blocks at dispatch, as the loop's `maxIterations` and the push gate's `timeoutSeconds` (issue #385: config load fails on a missing key, so the value is always the configured one). The until_bash budget moved to `gate.timeoutSeconds`; `fix.gateTimeoutSeconds` survives only as a deprecated overlay alias. See `06-workflow-engine.md` → "Retries and timeouts". | **yes**, clamped one-way (`escalateModelAfterAttempt` operator-only) |
-| `dependencies.{autoMergeMaxImpact,requireSettledChecks,minSettledChecks,auditComment}` | `medium` / `true` / `1` / `true` | How far up the impact scale a **major** dependency bump may auto-merge. Impact, not semver magnitude, is the gate: a `@types/*` major is not a framework rewrite. Enforced in two different ways — `requireSettledChecks` / `minSettledChecks` are code (`mayMerge`, decided before the run and handed to the prompt as a verdict), `autoMergeMaxImpact` is prompt-level (the tier is the agent's self-report; nothing parses it or compares it to the ceiling). See "Where `dependencies` is enforced" above. | **yes**, clamped one-way (`minSettledChecks` operator-only) |
+| `dependencies.{autoMergeMaxImpact,requireSettledChecks,minSettledChecks,auditComment,botLogins}` | `medium` / `true` / `1` / `true` / `["dependabot[bot]", "renovate[bot]"]` | How far up the impact scale a **major** dependency bump may auto-merge, and (`botLogins`) which PR authors count as dependency bots — see above. Impact, not semver magnitude, is the gate: a `@types/*` major is not a framework rewrite. Enforced in two different ways — `requireSettledChecks` / `minSettledChecks` are code (`mayMerge`, decided before the run and handed to the prompt as a verdict), `autoMergeMaxImpact` is prompt-level (the tier is the agent's self-report; nothing parses it or compares it to the ceiling). See "Where `dependencies` is enforced" above. | **yes**, clamped one-way (`minSettledChecks` and `botLogins` operator-only) |
 | `otel.*` | see Telemetry | Env-overridable per key; `collectorHosts` is *unioned* with env, not replaced. | no |
 | `cron.webhooksEnabledCondition` | `true` | Present in `default.yaml` but **inert** — `normalizeFileConfig` never reads a `cron:` block. The real condition is declared per cron YAML (`condition.unless: webhooksEnabled`) and applied by `getJobs`, with `webhooksEnabled` derived in `src/server.ts` as `webhookSecret && githubApp`. | no |
 
@@ -1775,8 +1828,9 @@ The PEM is read by the harness itself to mint installation tokens
 (`src/engine/github/git-auth.ts`). Sandboxes receive only the **minted,
 profile-scoped token** (`GITHUB_TOKEN` / `GIT_TOKEN`), never the PEM, the App
 id or the installation id, on any backend — an agent holding those could mint
-itself a token wider than its profile. Nothing secret is kept under
-`$STATE_DIR`; older images copied the PEM to `$STATE_DIR/secrets/app.pem`, and
+itself a token wider than its profile. The one secret kept under `$STATE_DIR`
+is the generated admin session key, `$STATE_DIR/admin-secret` (mode `0600`,
+only when `ADMIN_SECRET` is unset — see "Dashboard" above). Older images copied the PEM to `$STATE_DIR/secrets/app.pem`, and
 the entrypoint now deletes that copy on boot. If `GITHUB_APP_PRIVATE_KEY_PATH`
 still points at it, the entrypoint first repoints the path (for the harness it
 `exec`s; the host's `.env` is untouched) at the key in `/app` that is
@@ -1798,6 +1852,8 @@ The per-run credential map is never spliced into the harness's shared
 ```
 $STATE_DIR/
 ├── lastlight.db           SQLite state DB (absent on the Postgres runtime) — see §10
+├── admin-secret           generated session-signing key (mode 0600) when
+│                          ADMIN_SECRET is unset; delete it to sign everyone out
 ├── logs/                  structured harness logs
 ├── sandboxes/             cloned repos, one dir per taskId
 ├── agent-sessions/        JSONL envelopes, one file per agent session.
@@ -1842,13 +1898,13 @@ and on any other store leaves it unused.
 - **PEM never reaches a sandbox by default.** Only the `repo-write`
   profile gets it, and only via the shared secrets volume — never via
   env, args, or stdin.
-- **Empty `WEBHOOK_SECRET` is permitted but logs a warning.** In
-  production this is dangerous; in dev it's necessary for ngrok-style
-  setups. The choice is on the operator.
-- **Defaults are dev-safe, not prod-safe.** `ADMIN_SECRET` is the most
-  obvious example — its default explicitly contains `dev`. A production
-  config validator (out of scope for the harness) is the right place to
-  refuse boot on dev defaults.
+- **Shared secrets have no shipped default.** A configured GitHub App with an
+  empty or placeholder `WEBHOOK_SECRET` refuses to boot. `ADMIN_SECRET` is
+  generated per deployment when unset, and a short or placeholder value
+  refuses to boot. Both exit `78`.
+- **No login method means no access.** With neither `ADMIN_PASSWORD` nor an
+  OAuth provider configured, the admin API and `/api/*` refuse every request
+  unless the operator explicitly sets `LASTLIGHT_AUTH_DISABLED=true`.
 - **JSON config never fails-closed.** Both `LASTLIGHT_MODELS` and
   `LASTLIGHT_THINKINGS` log on parse error and use `{}`. The cost is a
   silent fall-back to the default model — acceptable because the

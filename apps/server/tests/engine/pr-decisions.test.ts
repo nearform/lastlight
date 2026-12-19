@@ -30,6 +30,7 @@ import {
 import {
   defaultDependenciesConfig,
   defaultFixConfig,
+  type DependenciesConfig,
 } from "lastlight-shared/config-types";
 // The COMPLETE review block (durations included) is derived from config/default.yaml by core (#385).
 import { defaultReviewConfig } from "#src/config/config.js";
@@ -43,7 +44,9 @@ function state(over: Partial<PrState> = {}): PrState {
     headAuthor: "octocat",
     headIsOurs: false,
     authorIsOurs: false,
-    authorLogin: "octocat",
+    // The PR this file's defaults describe is a Dependabot bump, so its
+    // GitHub-assigned author is the bot (the merge route's provenance gate).
+    authorLogin: "dependabot[bot]",
     headRef: "dependabot/npm/lodash-4.17.21",
     baseRef: "main",
     isDraft: false,
@@ -509,6 +512,86 @@ describe("resolveMergeDisposition", () => {
     const d = resolveMergeDisposition(state(over), deps, opts);
     expect(d.decision).toBe(expected);
     expect(d.reason).toMatch(reason);
+  });
+
+  describe("provenance — only a configured bot's own PR reaches the merge run", () => {
+    const green = { checksState: "passing" as const };
+    const provenance: Array<[string, Partial<PrState>, DependenciesConfig, "run" | "skip", RegExp]> = [
+      ["a dependabot PR runs", { ...green, authorLogin: "dependabot[bot]" }, defaultDependenciesConfig(), "run", /^checks passing$/],
+      ["a renovate PR runs", { ...green, authorLogin: "renovate[bot]" }, defaultDependenciesConfig(), "run", /^checks passing$/],
+      ["the login matches case-insensitively", { ...green, authorLogin: "DependaBot[BOT]" }, defaultDependenciesConfig(), "run", /^checks passing$/],
+      [
+        "a human's PR with a dependency title and branch skips",
+        {
+          ...green,
+          authorLogin: "mallory",
+          title: "Bump lodash from 4.17.20 to 4.17.21",
+          headRef: "dependabot/npm_and_yarn/lodash-4.17.21",
+          headAuthor: "dependabot[bot]",
+        },
+        defaultDependenciesConfig(),
+        "skip",
+        /^not-a-dependency-bot: auto-merge is reserved for dependabot\[bot\], renovate\[bot\]$/,
+      ],
+      ["an unknown author skips", { ...green, authorLogin: "" }, defaultDependenciesConfig(), "skip", /^not-a-dependency-bot:/],
+      [
+        "a bot-authored fork PR skips",
+        { ...green, authorLogin: "dependabot[bot]", isFork: true, headRepoFullName: "mallory/lastlight" },
+        defaultDependenciesConfig(),
+        "skip",
+        /^fork-pr:/,
+      ],
+      [
+        "an operator-added login runs",
+        { ...green, authorLogin: "acme-renovate[bot]" },
+        { ...defaultDependenciesConfig(), botLogins: ["dependabot[bot]", "ACME-Renovate[bot]"] },
+        "run",
+        /^checks passing$/,
+      ],
+      [
+        "a default login the operator removed skips",
+        { ...green, authorLogin: "renovate[bot]" },
+        { ...defaultDependenciesConfig(), botLogins: ["dependabot[bot]"] },
+        "skip",
+        /^not-a-dependency-bot: auto-merge is reserved for dependabot\[bot\]$/,
+      ],
+      [
+        "an empty list refuses everyone",
+        { ...green, authorLogin: "dependabot[bot]" },
+        { ...defaultDependenciesConfig(), botLogins: [] },
+        "skip",
+        /^not-a-dependency-bot:/,
+      ],
+    ];
+
+    it.each(provenance)("%s", (_name, over, cfg, expected, reason) => {
+      const d = resolveMergeDisposition(state(over), cfg, { dedupOnHeadSha: true });
+      expect(d.decision).toBe(expected);
+      expect(d.reason).toMatch(reason);
+      expect(d.inputs).toMatchObject({ authorLogin: over.authorLogin, isFork: over.isFork ?? false });
+      // Non-terminal and silent: no escalation, and no fork notice (that
+      // explains a fix we cannot push, which is not this decision).
+      expect(d.escalation).toBeUndefined();
+      expect(d.forkPr).toBeUndefined();
+    });
+
+    it("an explicit maintainer request does not override it", () => {
+      const d = resolveMergeDisposition(
+        state({ ...green, authorLogin: "mallory" }),
+        defaultDependenciesConfig(),
+        { explicitRequest: true },
+      );
+      expect(d.decision).toBe("skip");
+      expect(d.reason).toMatch(/^not-a-dependency-bot:/);
+    });
+
+    it("sits after the run lock, so a locked PR reports the lock", () => {
+      const d = resolveMergeDisposition(
+        state({ ...green, authorLogin: "mallory", runInFlight: { workflow: "pr-fix", runId: "r1" } }),
+        defaultDependenciesConfig(),
+      );
+      expect(d.runInFlight).toBeDefined();
+    });
   });
 
   it("our own escalation is still binding while the head has not moved", () => {

@@ -61,7 +61,9 @@ workflow-graph-cli.ts  `lastlight workflow graph` — extract the overlay workfl
                   included), so without a checkout a helper's own steps are
                   opaque. `server update` always has one (the server home).
 pr-cli.ts         `lastlight pr retry` — the admin-API client for the PR retry surface.
-mcp-cli.ts        `lastlight mcp list|login|logout` — the admin-API client for MCP OAuth sign-in.
+mcp-cli.ts        `lastlight mcp list|login|logout` — the admin-API client for MCP OAuth sign-in,
+                  plus the loopback listener `login` catches the browser's redirect on
+                  (`listenForLoopbackRedirect`; RFC 8252, the only redirect Fling accepts).
 repo-cli.ts       `lastlight repo` — a managed repo's own `.lastlight/` config layer
                   (fork prompts/skills into it, validate it offline, show the server's
                   effective view). Reuses fork-cli's copy + core-root helpers.
@@ -85,10 +87,13 @@ startup path.
 ```bash
 lastlight login [url]                  # browser-handoff auth, save token (~/.lastlight)
 lastlight login <url> --password       # headless fallback (POST /admin/api/login)
-lastlight use [server]                 # list the servers signed in to (* = current), or switch:
-                                       # a URL, its host, or a unique part of the host (`use drizby`)
+lastlight use [server]                 # switch: a URL, its host, or a unique part of the host (`use drizby`).
+                                       # With none named: pick from a list on a terminal (several servers);
+                                       # piped, --json or one server: list them (* = current)
 lastlight logout [server]              # forget one server's token (default: the current one)
-lastlight status                       # instance URL, server health, token validity
+lastlight status                       # instance URL, server health, token validity, auth mode
+                                       # (on + methods | refuse — no login method set | disabled —
+                                       # LASTLIGHT_AUTH_DISABLED; older servers: on/disabled)
 lastlight chat [message]               # chat with the bot (REPL if no message; POST /api/chat)
 # Triggers (POST /api/run, /api/build):
 lastlight <github-url>                 # default: triage the issue (cheap)
@@ -115,9 +120,12 @@ lastlight cron trigger <name>          # run a cron now (fire-and-forget; useful
 lastlight cron enable|disable <name>   # toggle a cron on/off (idempotent)
 lastlight stats [--daily n | --hourly n]
 lastlight mcp list                     # the instance's MCP servers: kind, auth, sign-in state, token expiry
-lastlight mcp login <server>           # sign the instance in to an OAuth MCP server: prints + opens the
-                                       # authorization URL, then polls GET /admin/api/mcp until signed in
-lastlight mcp login <server> --paste   # loopback-only authorization servers: paste the URL the browser lands on
+lastlight mcp login <server>           # sign the instance in to an OAuth MCP server: listens on 127.0.0.1
+                                       # (ephemeral port), POSTs login { loopbackPort }, prints + opens the
+                                       # authorization URL, catches the browser's GET /callback, posts that URL
+                                       # to …/login/complete. 5-min timeout; listener closed on every path
+lastlight mcp login <server> --paste   # browser on another machine: plain loopback redirect, paste the URL
+lastlight mcp login <server> --public  # the instance's own public callback; polls GET /admin/api/mcp
 lastlight mcp logout <server>          # forget the instance's tokens for that server
 lastlight setup                        # first-run wizard (asks: client | server)
 ```
@@ -176,7 +184,10 @@ lastlight server setup                 # scaffold/adopt the working dir (clone c
                                         # overlay-bootstrap). Prompts, in order: GitHub tier →
                                         # App/PAT → domain → managed repos → STATE DATABASE
                                         # (SQLite default | external Postgres) → model+key →
-                                        # admin password → Slack
+                                        # admin password (default yes — with no login method the
+                                        # server refuses every admin/API request; skipping needs a
+                                        # second confirm and leaves a commented ADMIN_PASSWORD slot)
+                                        # → Slack
 lastlight server build                 # build the docker images FROM SOURCE (agent + sandbox-base
                                         # + sandbox + sandbox-qa) without starting anything — the
                                         # local-build escape hatch (server update pulls prebuilt)

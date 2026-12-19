@@ -68,8 +68,16 @@ session management, allowlist enforcement, and message chunking.
 | **Filtered out** | `IGNORED_ACTIONS`: `edited`, `unlabeled`, `assigned`, `closed` (there are no "close types" — `issue.closed` / `pr.merged` are declared in `EventType` but **nothing emits them**, so a close produces no envelope at all; it is, however, intercepted *above* this filter for board invalidation, below), `pinned`, `transferred`, and friends. `labeled` left the set when `review.requestLabel` landed. Bot self-events are dropped unless the bot opened/synchronised a PR, it's a `check_suite.completed` (the failing-CI signal is always bot-sent), **or it's an `issues.labeled`** — see "The bot-sender filter's one issue-side hole" below; a PR **authored** by the bot is dropped from pr-review entirely (self-review guard). |
 | **Reply** | Posts a comment via `replyFn(owner, repo, issueNumber, msg)` (line 237). Returns `Promise<void>`; no useful return value. No-op if `replyFn` or issue context is missing. |
 
-If `WEBHOOK_SECRET` is empty (allowed but warned during boot), signature
-verification is disabled. Production deployments must set it.
+`WEBHOOK_SECRET` is required whenever a GitHub App is configured: boot exits `78`
+when it is empty or a known placeholder value, and signature verification
+rejects every delivery while the secret is empty. It must match the secret saved
+in the App's webhook settings.
+
+The dependency discriminator on `pr.checks_failed` / `pr.checks_passed` (head
+commit author name or head branch prefix) is a **routing hint** only — it picks
+which workflow to try. Whether a PR is a dependency PR is decided at the dispatch
+gate on the PR's GitHub-assigned author against `dependencies.botLogins` (see
+[Router](/spec/05-router)).
 
 ### The bot-sender filter's one issue-side hole
 
@@ -329,7 +337,7 @@ repo that made it a *required* check has an unmergeable PR forever. See
 | **Filtered out** | Bot messages and non-text subtypes (edits, deletes); every inbound is logged (`[slack] inbound msg …`) *before* filtering so drops are diagnosable. Channel messages that aren't mentions or thread replies. |
 | **Reply** | `reply(msg)` calls `sendMessage(channelId, threadId, chunk)` per chunk; long messages are chunked to respect Slack's ~3000-char limit. Replies post into the originating thread when one exists. Markdown is converted to Slack mrkdwn (`src/connectors/slack/mrkdwn.ts`): GFM tables render as aligned monospace code blocks (per-column width cap + total-width budget, with a `*label*: value` fallback for wide 2-column tables), since Slack mrkdwn has no table syntax. Markdown **images** (`![alt](url)`) are auto-promoted to Block Kit `image` blocks (`markdownToSlackBlocks`) — the mrkdwn path can only downgrade them to links — with a plain-text fallback if Slack rejects the blocks (e.g. an unreachable URL). |
 | **Progress** | Workflow progress renders as a Block Kit checklist (a `header` + `context` meta + `divider` + sectioned steps with per-status emoji, via `renderProgressBlocks`) edited in place through `chat.update`, with the rendered markdown kept as the `text:` notification/accessibility fallback. The GitHub transport consumes the same `ProgressModel` as markdown — one content source, two renderings (`src/notify/`). |
-| **Interactivity** | Approval gates post Approve/Reject buttons (Block Kit `actions`, `renderApprovalBlocks`). Slack POSTs a click to `POST /webhooks/slack/interactions` (signature-verified like events; deduped by `trigger_id`); it routes into the same `approval-response` resolution as the `/approve` slash command / `@last-light approve` comment, and the prompt message is rewritten to a button-free resolved state. A typed `approve` / `reject [reason]` in the thread resolves the same gate (the router passes the thread; the dispatcher finds the run reporting to it), but leaves the buttons in place — a later click answers "No pending approval found." The buttons reach a thread whenever the run names one: a Slack-triggered run, or a `build owner/repo#N` asked for from Slack (keyed on the issue, the thread its requester). `onApprovalAction` is wired in `src/server.ts`; socket mode uses Bolt `action` listeners. |
+| **Interactivity** | Approval gates post Approve/Reject buttons (Block Kit `actions`, `renderApprovalBlocks`). Slack POSTs a click to `POST /webhooks/slack/interactions` (signature-verified like events; deduped by `trigger_id`). A click passes the same `SLACK_ALLOWED_USERS` check as a message (`MessagingConnector.isAllowedUser`), before dedup and before the prompt is rewritten: a click from a user outside the allowlist gets an ephemeral "not authorized" notice and the buttons stay in place. An allowed click routes into the same `approval-response` resolution as a typed `approve` in the thread / an `@last-light approve` comment, and the prompt message is rewritten to a button-free resolved state. A typed `approve` / `reject [reason]` in the thread resolves the same gate (the router passes the thread; the dispatcher finds the run reporting to it), but leaves the buttons in place — a later click answers "No pending approval found." The buttons reach a thread whenever the run names one: a Slack-triggered run, or a `build owner/repo#N` asked for from Slack (keyed on the issue, the thread its requester). `onApprovalAction` is wired in `src/server.ts`; socket mode uses Bolt `action` listeners. |
 | **Feedback** | Emoji reactions on messages the bot posted become scored eval signals (issue #255). Requires the `reactions:read` bot scope + the `reaction_added` / `reaction_removed` subscriptions — **re-consent the app after adding them**, and until then Slack simply never delivers and the feature is dormant. `onReactionAction` is wired in `src/server.ts`; webhook mode routes through `dispatchSlackEvent`, socket mode registers Bolt `event` listeners, exactly as messages and mentions do. Attribution comes from an **anchor** recorded when we post: `SlackConnector.sendMessage` returns the message `ts` and every send site used to discard it, so each is now registered against the run (or chat session) that produced it. The alternative — resolving the thread at reaction time via `conversations.replies` — costs an API call per reaction and could only ever identify the *thread*, so a thread containing several runs could not say which one was being praised. The `SLACK_ALLOWED_USERS` allowlist is applied here too: a reaction handler is a second door into the same instance. (`src/engine/feedback/slack.ts`) |
 
 | **Transcript** | The connector builds the session and stops there — it records no conversation (that double-wrote every chat turn). The thread's transcript is written one layer up, by `ChatRunner` for chat turns and by `src/connectors/messaging/thread-transcript.ts` for every other messaging path, so a workflow-answered turn is still visible to the next chat turn in the same thread. See [Chat](/spec/11-chat#the-thread-transcript--chat-is-not-the-only-writer). |
@@ -625,7 +633,7 @@ and cron dispatches of a `pr-fix`-shaped workflow identical by construction.
 | **Auth** | Same as CLI — bearer token or session cookie verified by `authMiddleware()`. Login is via `ADMIN_PASSWORD` or one of the configured OAuth providers (Slack, GitHub). |
 | **Normalize** | None — dashboard actions dispatch workflows directly. Workflows triggered this way see `_triggerType: "admin"`. |
 | **Event types** | n/a |
-| **Resume** | When an operator approves a paused workflow, `/admin/approvals/:id/respond` calls `config.resumeWorkflow(workflowRun, "admin")` — the same callback the GitHub `@last-light approve` comment and Slack `/approve` slash command use. (`src/admin/routes.ts:813–831`, callback wired at `src/server.ts:453–476`) |
+| **Resume** | When an operator approves a paused workflow, `/admin/approvals/:id/respond` calls `config.resumeWorkflow(workflowRun, "admin")` — the same callback the GitHub `@last-light approve` comment, a typed `approve` in a Slack thread, and the Slack Approve button use. (`src/admin/routes.ts:813–831`, callback wired at `src/server.ts:453–476`) |
 | **Cron management** | Schedule overrides and enable/disable land in `cron_overrides`; the scheduler applies them on next tick without a process restart. **Disable re-registers rather than unregisters** — the job keeps ticking with `_cronGloballyEnabled: false` so a repo that opted into that cron from its `.lastlight/` is still honoured; usually the fan-out resolves to nobody and the tick costs nothing. "Run now" carries `_cronName` (so a repo's opt-out is respected however the tick was started) but deliberately *not* `_cronGloballyEnabled`, so the button still works on a globally-disabled cron. |
 | **Per-repo visibility** | `GET /admin/api/me/repos` → `{ repos, synced, reason, teams, syncedAt }` — the managed repos this session's GitHub login should see, resolved from their org team grants (issue #169) and cached in the state database. `repos: null` is the fail-open sentinel meaning **no filter**, returned for a password/Slack session, `allowedOrg: "*"`, `teamVisibility.enabled: false`, an over-budget resolution, or any GitHub error. `POST /admin/api/me/repos/resync` forces a re-resolution **for the caller only** — there is deliberately no `?login=` override, because the response names the org teams a person belongs to (secret ones included) and an authenticated dashboard session is not the same standing as "entitled to enumerate org membership". The SPA applies the answer as `?repos=` on the run lists and as a local filter on sessions, with a header toggle to turn it off — **the list endpoints still return global data when the param is omitted**, so this is declutter, not access control. That toggle renders whenever `teamVisibility.enabled` is on, and carries the `resync` call in its unresolved state: the endpoint existed from the start but no UI ever invoked it, so a freshly-granted team was unreachable until the TTL lapsed. See [Configuration](/spec/02-configuration). |
 | **PR retry** | `POST /admin/api/prs/:owner/:repo/:number/retry`, body `{ "reason"?: string }` — the third of the three surfaces that re-arm a pull request the harness escalated (see [Router](/spec/05-router#un-sticking-an-escalated-pr--the-three-retry-surfaces)). It is the only surface with no event of its own, so it resolves a `PrState` with `intervention: { via: "api", by: <session actor>, note: reason }`, crosses `applyPrDispatchGate` **itself**, and dispatches on `run` — the route that resolves is the route that gates. The workflow retried is the one that last worked the PR (`latestForTrigger` over the `prFixShaped` family), else the configured `github.pr_fix` route. |
@@ -690,8 +698,8 @@ refresh token and the client secret never leave the harness process.
 | Route | Auth | Answer |
 |---|---|---|
 | `GET /admin/api/mcp` | admin | `{ servers: [{ name, transport, url?, auth: "oauth"\|"env"\|"none", enabled, signedIn?, expiresAt?, refreshable?, signInPending?, lastError? }] }` — every configured server, never a secret value |
-| `POST /admin/api/mcp/:server/login` | admin | body `{ paste?: boolean }` → `{ signedIn: true }` (a stored refresh token still works: no browser step) or `{ signedIn: false, authorizationUrl, redirectUrl }` |
-| `POST /admin/api/mcp/:server/login/complete` | admin | body `{ redirectUrl }` → `{ signedIn: true }` — the paste path |
+| `POST /admin/api/mcp/:server/login` | admin | body `{ paste?: boolean, loopbackPort?: number }` → `{ signedIn: true }` (a stored refresh token still works: no browser step) or `{ signedIn: false, authorizationUrl, redirectUrl }`; a `loopbackPort` that is not an integer 1024–65535 is **400** |
+| `POST /admin/api/mcp/:server/login/complete` | admin | body `{ redirectUrl }` → `{ signedIn: true }` — the loopback and paste paths |
 | `DELETE /admin/api/mcp/:server/login` | admin | `{ removed: boolean }` — forgets the server's tokens and client registration |
 | `GET /oauth/mcp/callback` | **public** | a small HTML page, `cache-control: no-store` |
 
@@ -709,12 +717,34 @@ authorization URL. The redirect URI is `<PUBLIC_URL>/oauth/mcp/callback`, else
 the admin request's own origin. The pending sign-in — its `state`, PKCE verifier
 and redirect URI — is held in memory for ten minutes, keyed by `state`. The
 callback completes only a `state` this process issued and has not used, then
-forgets it, so a replayed or forged callback is a 400. `--paste` / `{ paste:
-true }` uses the loopback redirect `http://127.0.0.1/callback` instead, for an
-authorization server that accepts only loopback redirects: nothing listens
-there, the browser shows an error page, and the operator pastes its address into
-`lastlight mcp login --paste`, which posts it to `login/complete` (checked
-against the pending sign-in's path and `state`, for that server only).
+forgets it, so a replayed or forged callback is a 400.
+
+Two loopback redirects replace the public callback, both completed by posting
+the URL the browser landed on to `login/complete` (checked against the pending
+sign-in's redirect URI — origin, port included, and path — and its `state`, for
+that server only):
+
+- `{ loopbackPort: <port> }` → `http://127.0.0.1:<port>/callback`. This is
+  `lastlight mcp login`'s default: the CLI listens on `127.0.0.1` on a port the
+  OS assigns, catches the browser's first GET to `/callback` (any other path is
+  404, a later callback refused), answers it with a `no-store` page that never
+  echoes the code, and posts the full URL. A loopback redirect on any port is
+  the RFC 8252 norm for native clients, and some authorization servers (Fling)
+  accept nothing else in dynamic client registration — the public-callback flow
+  fails there. An `error=` redirect is posted too, so the refusal is recorded as
+  the server's `lastError` and the pending sign-in is spent. The CLI gives up
+  after five minutes, and closes its listener on every path.
+- `{ paste: true }` → the port-less `http://127.0.0.1/callback`, for a browser
+  on another machine than the CLI (`lastlight mcp login --paste`): nothing
+  listens there, the browser shows an error page, and the operator pastes its
+  address into the CLI. `--public` keeps the public callback.
+
+A dynamically registered client is registered for exactly one redirect URI, so
+switching routes (public, paste, a loopback port) re-registers: pi-mcp's
+`startMcpSignIn` keeps a stored client only while its `redirect_uris` list the
+redirect asked for, and otherwise drops it with its tokens and registers a new
+one. Each loopback sign-in usually gets a new port, so each registers a client.
+A sign-in whose refresh token still works never reaches that point.
 
 **The store.** `$STATE_DIR/mcp-auth.json`, mode 0600, written atomically (temp
 file + rename), keyed `"<name>|<url>"` so repointing a server at another URL

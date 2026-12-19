@@ -57,7 +57,6 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 				<li><code>chat:write</code></li>
 				<li><code>im:history</code>, <code>im:read</code>, <code>im:write</code></li>
 				<li><code>channels:history</code>, <code>groups:history</code></li>
-				<li><code>commands</code> (if you want <code>/approve</code>, <code>/reject</code> slash commands)</li>
 			</ul>
 		</li>
 		<li><strong>Install to Workspace</strong>. After install, copy the Bot User OAuth Token (<code>xoxb-...</code>) — that's <code>SLACK_BOT_TOKEN</code>.</li>
@@ -75,7 +74,10 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 			<code>app_mention</code>; Last Light answers it once.)
 		</li>
 		<li>
-			<strong>Slash Commands</strong> (optional) → create <code>/approve</code>, <code>/reject</code>, <code>/status</code>, <code>/reset</code> pointing at <code>https://your-host/...</code>.
+			<strong>Interactivity &amp; Shortcuts</strong> (optional) → enable, and set the <strong>Request URL</strong> to
+			<code>https://your-host/webhooks/slack/interactions</code>. This turns on the Approve / Reject
+			buttons on approval prompts. Without it, approve or reject a paused run by typing
+			<code>approve</code> or <code>reject [reason]</code> in its thread.
 		</li>
 	</ol>
 
@@ -97,6 +99,12 @@ SLACK_SIGNING_SECRET=...        # enables webhook mode (the default)`} />
 
 	<CodeBlock lang="bash" code={`SLACK_ALLOWED_USERS=U01ABC,U02DEF  # Comma-separated user IDs allowed to interact
 SLACK_DELIVERY_CHANNEL=C01XYZ      # Channel for cron health reports`} />
+
+	<p>
+		<code>SLACK_ALLOWED_USERS</code> covers both messages and approval button clicks. A click from
+		someone outside the list gets a private "not authorized" notice, and the buttons stay in place
+		for someone who is allowed to press them. Leave it empty to allow everyone in the workspace.
+	</p>
 
 	<p>
 		Restart the harness. You should see a <code>[slack] Connected</code> log line,

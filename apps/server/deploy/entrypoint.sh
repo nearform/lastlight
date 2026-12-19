@@ -118,9 +118,44 @@ case "${GITHUB_APP_PRIVATE_KEY_PATH:-}" in
     ;;
 esac
 
-# Fix Docker socket permissions — host GID may differ from container docker group
-if [ -S /var/run/docker.sock ]; then
-  chmod 666 /var/run/docker.sock
+# Docker socket access for the harness (LASTLIGHT_SANDBOX=docker). The socket
+# is bind-mounted from the host, so its mode and owner ARE the host's: never
+# chmod/chgrp it (a chmod 666 here made it world-writable on the host, giving
+# every local account root-equivalent Docker access). Instead give `lastlight`
+# membership of whatever group owns the socket. The host's docker GID rarely
+# matches the image's `docker` group, so look the GID up and, when no group in
+# the image has it, create `dockersock` with it. gosu reads /etc/group when it
+# drops privileges below, so the new membership takes effect for the harness.
+#
+# GID 0 (root-owned socket — Docker Desktop's VM, rootless Docker): join the
+# `root` group. In this image no file is reachable through root-group
+# permissions that isn't already world-accessible (only /tmp-style dirs and
+# dpkg/apt lock files), and the socket itself is already root-equivalent, so
+# this grants nothing beyond the Docker access the harness needs.
+DOCKER_SOCK=/var/run/docker.sock
+if [ -S "$DOCKER_SOCK" ]; then
+  sock_gid="$(stat -c %g "$DOCKER_SOCK")"
+  sock_group="$(getent group "$sock_gid" | cut -d: -f1 || true)"
+  if [ -z "$sock_group" ]; then
+    # A container restart keeps /etc/group, so `dockersock` may already exist
+    # with the GID of an earlier socket.
+    if getent group dockersock >/dev/null; then
+      groupmod -g "$sock_gid" dockersock
+    else
+      groupadd -g "$sock_gid" dockersock
+    fi
+    sock_group=dockersock
+  fi
+  usermod -aG "$sock_group" lastlight
+  if [ "$sock_gid" = "0" ]; then
+    echo "Docker socket is owned by GID 0; added lastlight to the root group for socket access"
+  else
+    echo "Docker socket access: lastlight joined group $sock_group (GID $sock_gid)"
+  fi
+  case "$(stat -c %A "$DOCKER_SOCK")" in
+    ????rw*) ;;
+    *) echo "WARNING: $DOCKER_SOCK is not group read/write ($(stat -c %A "$DOCKER_SOCK")); the docker sandbox backend will fail. Fix the socket's mode on the host — the container does not change it." >&2 ;;
+  esac
 fi
 
 echo "Starting Last Light (state: $STATE_DIR)..."

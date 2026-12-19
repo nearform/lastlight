@@ -33,6 +33,7 @@ import type { PrState } from "./pr-state.js";
 import { renderCiFailureReport } from "./github/github.js";
 import { isPrFixShaped, prFixShapedWorkflows } from "../workflows/target-policy.js";
 import { HOLD_LABEL } from "../cron/dependabot-discovery.js";
+import { DEFAULT_DEPENDENCY_BOT_LOGINS, isDependencyBotLogin } from "lastlight-shared/config-types";
 import { ATTEMPT_FREE_CLASSES } from "./fix-markers.js";
 import { renderPrNotes } from "./pr-notes.js";
 import { PR_NOTES_FILE_NAME, VERIFY_SCRIPT_NAME } from "./fix-scratch.js";
@@ -1370,6 +1371,9 @@ export function resolveMergeDisposition(
   cfg: DependenciesConfig,
   opts: FixDispositionOptions = {},
 ): Decision<FixDisposition> {
+  // A config built without the key (a hand-rolled test or harness config)
+  // gets the shipped list, never "anyone".
+  const botLogins = cfg.botLogins ?? DEFAULT_DEPENDENCY_BOT_LOGINS;
   const inputs = {
     checksState: state.checksState,
     settledCheckCount: state.settledCheckCount,
@@ -1378,6 +1382,9 @@ export function resolveMergeDisposition(
     escalatedAtSha: state.escalatedAtSha,
     runInFlight: state.runInFlight,
     explicitRequest: !!opts.explicitRequest,
+    authorLogin: state.authorLogin,
+    isFork: state.isFork,
+    botLogins,
   };
 
   // We could not read the PR at all — see `readDegradedDrop`. It matters most
@@ -1394,6 +1401,37 @@ export function resolveMergeDisposition(
   // route then acts on a tree that is still being rewritten.
   const locked = runLockDrop<FixDisposition>("skip", state, inputs);
   if (locked) return locked;
+
+  // PROVENANCE — this route exists for PRs a dependency bot opened, and that is
+  // decided here, in code, on the PR's GitHub-assigned author. Every signal
+  // that reached the route before this point (a "Bump …" title, a
+  // `dependabot/` branch, a commit author NAME, a classifier's reading of a
+  // comment) is chosen by whoever opens the PR, so none of them is evidence.
+  // `explicitRequest` does NOT override it: a maintainer who wants a human's PR
+  // merged merges it; this workflow assesses dependency bumps and nothing else.
+  //
+  // Silent on purpose, like the other non-terminal skips: no escalation case,
+  // and no `forkPr` flag either — the fork notice explains a FIX we cannot
+  // push, which is not what happened here, and a human's PR must not collect a
+  // comment every time a green check suite or the daily sweep passes over it.
+  if (!isDependencyBotLogin(state.authorLogin, botLogins)) {
+    return {
+      decision: "skip",
+      reason: `not-a-dependency-bot: auto-merge is reserved for ${botLogins.join(", ") || "(no logins configured)"}`,
+      inputs,
+    };
+  }
+  // A bot-authored PR whose head lives on another repository is not a PR the
+  // bot opened on this one — the head is somebody else's branch.
+  if (state.isFork) {
+    return {
+      decision: "skip",
+      reason:
+        `fork-pr: head ${state.headRepoFullName ?? "(deleted fork)"} is not on ${state.repo}, ` +
+        `and auto-merge is reserved for dependency PRs opened on the repository itself`,
+      inputs,
+    };
+  }
 
   // Still binding only while the head is the one we escalated at. NOTE the
   // missing `|| state.headIsOurs` that `resolveFixDisposition` carries: on the

@@ -7,7 +7,7 @@
  * itself; it POSTs triggers and reads the instance's admin API over HTTP.
  *
  *   lastlight login [url]            Authenticate (browser) + save the token
- *   lastlight use [server]           List the servers signed in to, or switch
+ *   lastlight use [server]           Switch servers; with none named, pick from a list
  *   lastlight <github-url|ref>       Triage that issue (default — cheap)
  *   lastlight build <ref>            Run the FULL build cycle
  *   lastlight workflow list          Inspect recent workflow runs
@@ -34,6 +34,7 @@ import {
   saveConfig,
   loadConfig,
   listServers,
+  serverPickerOptions,
   useServer,
   forgetServer,
   matchServer,
@@ -42,7 +43,7 @@ import {
   tokenIsExpired,
   DEFAULT_URL,
 } from "./cli-config.js";
-import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, type ServerHealth } from "./cli-format.js";
+import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, authStatus, renderAuthStatus, type ServerHealth } from "./cli-format.js";
 import { renderTimeline, renderMessage, renderRaw } from "./cli-timeline.js";
 
 // ── arg parsing ────────────────────────────────────────────────────────────
@@ -66,8 +67,9 @@ const BOOLEAN_FLAGS = new Set([
   // `skills install` — skip the claude marketplace path, copy skill dirs directly
   // (and `--local`, shared with `update`, forces the bundled marketplace source)
   "no-marketplace",
-  // `mcp login` — complete the sign-in from a pasted redirect URL
-  "paste",
+  // `mcp login` — complete the sign-in from a pasted redirect URL, or
+  // through the instance's public callback instead of the CLI's loopback listener
+  "paste", "public",
 ]);
 
 interface ParsedArgs {
@@ -389,9 +391,13 @@ ${chalk.bold("Cron")} (list + trigger scheduled jobs on the instance — handy f
 ${chalk.bold("MCP")} (the instance's MCP servers and their OAuth sign-in)
   lastlight mcp list                 Every configured server: where, how it authenticates, sign-in state, token expiry
   lastlight mcp login <server>       Sign the instance in to an OAuth server: prints + opens the authorization URL,
-                                     then waits for the browser to come back to the instance
+                                     catches the browser's redirect on a local 127.0.0.1 listener (any free port)
+                                     and hands it to the instance. The browser must run on this machine.
   lastlight mcp login <server> --paste
-                                     For a server that only takes loopback redirects: paste the URL the browser lands on
+                                     The browser is on another machine (a remote shell): paste the URL it lands on
+  lastlight mcp login <server> --public
+                                     Redirect to the instance's own public callback (<PUBLIC_URL>/oauth/mcp/callback)
+                                     for a provider that needs it; the CLI waits for the instance to report back
   lastlight mcp logout <server>      Forget the instance's tokens for that server
                                      ${chalk.dim("Sign in with a service account: every run that uses the server acts as that identity.")}`,
 
@@ -556,7 +562,7 @@ HELP_TOPICS.login = `
 ${chalk.bold("Servers")} — the CLI remembers every instance you log in to; one is current.
   lastlight login [url]             Sign in (browser) and make it current. Other servers are kept.
   lastlight login <url> --password  Headless: sign in with the admin password
-  lastlight use                     List the servers you're signed in to (* = current)
+  lastlight use                     Pick the server to use from a list (or list them, * = current)
   lastlight use <server>            Switch: a URL, its host, or any part of the host only one has
                                     (e.g. lastlight use drizby)
   lastlight logout [server]         Forget a server's token (default: the current one)
@@ -572,7 +578,7 @@ ${chalk.bold("Last Light CLI")} ${chalk.dim("v" + cliVersion())}
 
 ${chalk.bold("Auth")}
   lastlight login [url] / logout / status      Authenticate, forget, or inspect the instance
-  lastlight use [server]                        List the servers you're signed in to, or switch
+  lastlight use [server]                        Switch servers; with none named, pick from a list on a terminal (else list them)
 
 ${chalk.bold("Chat")}
   lastlight chat [message]                      Chat with the bot (REPL if no message)
@@ -729,9 +735,13 @@ function overrideNote(): string | null {
   return null;
 }
 
-/** `lastlight use [server]` — list the servers signed in to, or switch the current one. */
-function cmdUse(): void {
-  const name = positionals[1];
+/**
+ * `lastlight use [server]` — switch the current server. With none named: on a
+ * terminal, signed in to more than one, pick from a list; otherwise (piped,
+ * `--json`, or just one server) list them.
+ */
+async function cmdUse(): Promise<void> {
+  let name = positionals[1];
   if (name === undefined) {
     const { current, servers } = listServers();
     if (JSON_OUT) {
@@ -742,6 +752,18 @@ function cmdUse(): void {
       console.log("Not signed in to any server — run: lastlight login <url>");
       return;
     }
+    if (servers.length > 1 && process.stdout.isTTY && process.stdin.isTTY) {
+      const { initialValue, options } = serverPickerOptions(servers, age);
+      const choice = await p.select({ message: "Use which server?", options, ...(initialValue ? { initialValue } : {}) });
+      if (p.isCancel(choice)) {
+        p.cancel("Unchanged.");
+        return;
+      }
+      name = choice as string;
+    }
+  }
+  if (name === undefined) {
+    const { current, servers } = listServers();
     const width = Math.max(...servers.map((s) => s.url.length));
     for (const s of servers) {
       const line = `${s.current ? "*" : " "} ${s.url.padEnd(width)}  ${chalk.dim(s.savedAt ? `saved ${age(s.savedAt)}` : "")}`;
@@ -834,11 +856,8 @@ async function cmdStatus(): Promise<void> {
   if (servers.length > 1) {
     console.log(`${chalk.bold("Servers")}    ${servers.length} signed in ${chalk.dim("— list or switch: lastlight use")}`);
   }
-  if (authMethods && typeof authMethods === "object") {
-    const m = authMethods as { required?: boolean; slackOAuth?: boolean; githubOAuth?: boolean };
-    const methods = [m.required ? "password" : null, m.slackOAuth ? "slack" : null, m.githubOAuth ? "github" : null].filter(Boolean);
-    console.log(`${chalk.bold("Auth")}       ${m.required ? methods.join(", ") : chalk.dim("disabled")}`);
-  }
+  const auth = authStatus(authMethods);
+  if (auth) console.log(`${chalk.bold("Auth")}       ${renderAuthStatus(auth)}`);
 }
 
 // ── debug: workflows ──────────────────────────────────────────────────────────
@@ -1626,7 +1645,11 @@ async function cmdActivity(): Promise<void> {
 
 async function cmdMcp(): Promise<void> {
   const { mcpCommand } = await import("./mcp-cli.js");
-  const argv = [...positionals.slice(1), ...(flags.paste === true ? ["--paste"] : [])];
+  const argv = [
+    ...positionals.slice(1),
+    ...(flags.paste === true ? ["--paste"] : []),
+    ...(flags.public === true ? ["--public"] : []),
+  ];
   const code = await mcpCommand(argv, {
     json: JSON_OUT,
     apiGet,

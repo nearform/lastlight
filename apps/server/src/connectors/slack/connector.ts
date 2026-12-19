@@ -16,7 +16,7 @@ const log = logger("slack");
 /**
  * A resolved approval-button click, handed to the app for routing. `envelope`
  * carries a `reply()` that posts a confirmation into the button's thread, so
- * the same approval-resolution path used by `/approve` can run unchanged.
+ * the same approval-resolution path a typed `approve` uses can run unchanged.
  */
 /** Per-message overrides for {@link SlackConnector.sendMessage}. */
 export interface SendMessageOptions {
@@ -151,7 +151,7 @@ export class SlackConnector extends MessagingConnector {
   /**
    * Register the hook that routes an approval button click into the app's
    * dispatcher. Wired in `src/server.ts` (after the dispatch deps exist) to the
-   * same `approval-response` resolution path as the `/approve` slash command.
+   * same `approval-response` resolution path as a typed `approve` / `reject`.
    */
   onApprovalAction(handler: (action: SlackApprovalAction) => Promise<void>): void {
     this.approvalHandler = handler;
@@ -431,7 +431,7 @@ export class SlackConnector extends MessagingConnector {
   /**
    * Resolve an approval button click: rewrite the prompt message to a
    * button-free resolved state, then route the decision through the app's
-   * approval handler (the same path as the `/approve` slash command).
+   * approval handler (the same path as a typed `approve` / `reject`).
    */
   private async handleInteraction(payload: any): Promise<void> {
     if (!payload || payload.type !== "block_actions") return;
@@ -443,6 +443,20 @@ export class SlackConnector extends MessagingConnector {
     const messageTs = payload.message?.ts as string | undefined;
     const threadTs = payload.message?.thread_ts as string | undefined;
     const workflowRunId = typeof action?.value === "string" ? action.value : "";
+
+    // The allowlist (SLACK_ALLOWED_USERS) applies to a click exactly as it does
+    // to a typed `approve`. Checked before dedup and before the prompt is
+    // rewritten, so a refused click leaves the buttons in place for someone
+    // who is allowed to press them.
+    const clickerId = typeof payload.user?.id === "string" ? payload.user.id : "";
+    if (!this.isAllowedUser(clickerId)) {
+      log.info("Ignoring approval click from a user outside the allowlist", {
+        platformUserId: clickerId,
+        actionId,
+      });
+      await this.postNotAuthorized(channelId, clickerId, threadTs || messageTs);
+      return;
+    }
 
     // Dedup Slack retries of the same interaction (at-least-once, like events).
     const dedupKey = `interaction:${payload.trigger_id ?? `${channelId}:${messageTs}:${actionId}`}`;
@@ -471,6 +485,29 @@ export class SlackConnector extends MessagingConnector {
       timestamp: new Date(),
     };
     await this.approvalHandler({ decision, workflowRunId, sender, envelope });
+  }
+
+  /**
+   * Tell a refused clicker, privately, why nothing happened. Best-effort: an
+   * ephemeral needs the channel and the user, and a failure here (the bot not
+   * in the channel, a missing scope) must never surface as an error.
+   */
+  private async postNotAuthorized(
+    channelId: string | undefined,
+    userId: string,
+    threadTs: string | undefined,
+  ): Promise<void> {
+    if (!channelId || !userId) return;
+    try {
+      await this.web.chat.postEphemeral({
+        channel: channelId,
+        user: userId,
+        text: "You are not authorized to approve or reject Last Light runs.",
+        ...(threadTs ? { thread_ts: threadTs } : {}),
+      });
+    } catch (err: unknown) {
+      log.debug("Could not post the not-authorized notice", { err });
+    }
   }
 
   /** Rewrite an approval prompt to a resolved, button-free state. */

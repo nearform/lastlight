@@ -5,8 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
-import { mountAdmin } from "#src/admin/index.js";
+import { createAdminRoutes, safeArtifactFilename, type AdminConfig } from "#src/admin/routes.js";
+import { mountAdmin, ADMIN_SECURITY_HEADERS } from "#src/admin/index.js";
 import { createToken } from "#src/admin/auth.js";
 import { JiraHealth } from "#src/engine/jira/health.js";
 import { BuildAssetStore } from "#src/state/build-assets.js";
@@ -19,6 +19,15 @@ import {
   type LastLightConfig,
 } from "#src/config/config.js";
 import { RunId } from "#src/sandbox/k8s/run-id.js";
+
+// The dashboard bundle (dashboard/dist) is not built for unit tests, so the
+// static handler stands in: the SPA-fallback registrations (which pass `path`)
+// answer with an HTML shell, the asset handler falls through.
+vi.mock("@hono/node-server/serve-static", () => ({
+  serveStatic: (opts: { path?: string }) =>
+    async (c: import("hono").Context, next: () => Promise<void>) =>
+      opts.path ? c.html("<!doctype html><html><body>dashboard</body></html>") : next(),
+}));
 
 // Mock docker so tests don't need a running daemon
 vi.mock("#src/admin/docker.js", () => ({
@@ -143,6 +152,7 @@ function makeConfig(overrides: Partial<AdminConfig> = {}): AdminConfig {
     sessionsDir: "/tmp/sessions",
     adminPassword: "test-password",
     adminSecret: "test-secret",
+    authDisabled: true,
     ...overrides,
   };
 }
@@ -1818,6 +1828,112 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
   it("the auth-gated artifacts route still requires a token (contrast)", async () => {
     const res = await get(mount(dir), "/admin/api/artifacts/acme/widget/issue-1/plan.md");
     expect(res.status).toBe(401);
+  });
+
+  it("404s an .svg (not on the media list)", async () => {
+    new BuildAssetStore(dir).write({ owner: "acme", repo: "widget", issueKey: "issue-1" }, "logo.svg", "<svg/>");
+    const res = await get(mount(dir), "/admin/api/public/artifacts/acme/widget/issue-1/logo.svg");
+    expect(res.status).toBe(404);
+  });
+
+  it("carries the artifact security headers on 200, 206 and 416", async () => {
+    new BuildAssetStore(dir).write(
+      { owner: "acme", repo: "widget", issueKey: "issue-1" },
+      "demo.mp4",
+      "MP4-BYTES-0123456789",
+    );
+    const app = mount(dir);
+    const url = "http://localhost/admin/api/public/artifacts/acme/widget/issue-1/demo.mp4";
+    const full = await app.fetch(new Request(url));
+    const partial = await app.fetch(new Request(url, { headers: { Range: "bytes=0-3" } }));
+    const unsatisfiable = await app.fetch(new Request(url, { headers: { Range: "bytes=50-60" } }));
+    expect([full.status, partial.status, unsatisfiable.status]).toEqual([200, 206, 416]);
+    for (const res of [full, partial, unsatisfiable]) {
+      expectArtifactHeaders(res, "demo.mp4");
+    }
+  });
+});
+
+function expectArtifactHeaders(res: Response, filename: string): void {
+  expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  expect(res.headers.get("Content-Security-Policy")).toBe("default-src 'none'; sandbox");
+  expect(res.headers.get("Content-Disposition")).toBe(`inline; filename="${filename}"`);
+}
+
+describe("authenticated artifact route headers", () => {
+  let dir: string;
+  const scope = { owner: "acme", repo: "widget", issueKey: "issue-1" };
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "ll-auth-assets-")); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const app = () => createAdminRoutes(mockDb, mockSessions, mockSessions, makeConfig({ adminPassword: "", buildAssetsDir: dir }));
+
+  it("serves an .svg as text/plain with the security headers", async () => {
+    new BuildAssetStore(dir).write(scope, "logo.svg", "<svg><script>1</script></svg>");
+    const res = await request(app(), "/artifacts/acme/widget/issue-1/logo.svg");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
+    expectArtifactHeaders(res, "logo.svg");
+  });
+
+  it("puts the security headers on a text doc and on binary 200/206/416", async () => {
+    new BuildAssetStore(dir).write(scope, "plan.md", "# plan\n");
+    new BuildAssetStore(dir).write(scope, "shot.png", "PNG-BYTES");
+    const a = app();
+    const text = await request(a, "/artifacts/acme/widget/issue-1/plan.md");
+    expect(text.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
+    expectArtifactHeaders(text, "plan.md");
+    const full = await request(a, "/artifacts/acme/widget/issue-1/shot.png");
+    const partial = await request(a, "/artifacts/acme/widget/issue-1/shot.png", { headers: { Range: "bytes=0-2" } });
+    const unsatisfiable = await request(a, "/artifacts/acme/widget/issue-1/shot.png", { headers: { Range: "bytes=99-" } });
+    expect([full.status, partial.status, unsatisfiable.status]).toEqual([200, 206, 416]);
+    for (const res of [full, partial, unsatisfiable]) expectArtifactHeaders(res, "shot.png");
+  });
+});
+
+describe("safeArtifactFilename", () => {
+  it.each([
+    ["home.png", "home.png"],
+    ["my-demo_1.mp4", "my-demo_1.mp4"],
+    ['a"b.png', "a_b.png"],
+    ["sp ace\r\n.md", "sp_ace__.md"],
+    ["ünï.png", "_n_.png"],
+    ["dir/inner.png", "inner.png"],
+    ["", "artifact"],
+  ])("%j -> %j", (input, expected) => {
+    expect(safeArtifactFilename(input)).toBe(expected);
+  });
+
+  it("only ever emits [A-Za-z0-9._-]", () => {
+    expect(safeArtifactFilename("x;\u0000<>'\"\\%.svg")).toMatch(/^[A-Za-z0-9._-]+$/);
+  });
+});
+
+describe("/admin baseline security headers", () => {
+  const app = () => {
+    const a = new Hono();
+    mountAdmin(a, mockDb, makeConfig({ adminPassword: "secret" }));
+    return a;
+  };
+  const get = (a: Hono, path: string) => a.fetch(new Request(`http://localhost${path}`));
+
+  it.each(["/admin", "/admin/", "/admin/runs/123", "/admin/api/health", "/admin/api/stats"])(
+    "%s carries the frame, nosniff and referrer headers",
+    async (path) => {
+      const res = await get(app(), path);
+      for (const [name, value] of Object.entries(ADMIN_SECURITY_HEADERS)) {
+        expect(res.headers.get(name), name).toBe(value);
+      }
+    },
+  );
+
+  it("serves the dashboard HTML with them", async () => {
+    const res = await get(app(), "/admin");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toMatch(/text\/html/);
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(res.headers.get("Content-Security-Policy")).toBe("frame-ancestors 'none'");
   });
 });
 

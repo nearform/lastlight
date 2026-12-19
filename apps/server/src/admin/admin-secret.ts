@@ -1,0 +1,149 @@
+import { randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import type { LoggerPort } from "lastlight-workflow-engine";
+import { registerSecret } from "../security/secret-redaction.js";
+
+/**
+ * The admin session-signing key (`ADMIN_SECRET`) and the boot checks on the
+ * other shared secret, `WEBHOOK_SECRET`.
+ *
+ * The key signs every admin and `/api/*` bearer token, and there is no
+ * server-side session store, so it must never be a value anyone else knows.
+ * Unset, it is generated once and kept in `$STATE_DIR/admin-secret`; set, it
+ * must not be a known template value or shorter than {@link MIN_ADMIN_SECRET_LENGTH}.
+ */
+
+/** File under `$STATE_DIR` holding the generated key (mode 0600). */
+export const ADMIN_SECRET_FILE = "admin-secret";
+
+/**
+ * The shortest operator-supplied key accepted. A generated key is 64 hex chars;
+ * 16 keeps existing deployments and fixtures that already use a random value
+ * booting.
+ */
+export const MIN_ADMIN_SECRET_LENGTH = 16;
+
+/** A boot refusal for a secret: boot logs it and exits 78 (EX_CONFIG). */
+export class SecretConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SecretConfigError";
+  }
+}
+
+/**
+ * Whether `value` is one of the placeholders shipped in templates, docs or
+ * older code — values that are public, so they authenticate nothing.
+ */
+export function isPlaceholderSecret(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  if (v === "lastlight-dev-secret") return true;
+  if (v.startsWith("change-me") || v.startsWith("change_me") || v.startsWith("changeme")) return true;
+  // `<openssl rand -hex 32>` and any other `<fill me in>` template literal.
+  if (v.startsWith("<") && v.endsWith(">")) return true;
+  return false;
+}
+
+/** Why an operator-supplied admin key is refused, or null when it is acceptable. */
+export function weakAdminSecretReason(value: string): string | null {
+  if (isPlaceholderSecret(value)) return "it is a published placeholder value";
+  if (value.trim().length < MIN_ADMIN_SECRET_LENGTH) {
+    return `it is shorter than ${MIN_ADMIN_SECRET_LENGTH} characters`;
+  }
+  return null;
+}
+
+export interface ResolveAdminSecretOptions {
+  env: NodeJS.ProcessEnv;
+  stateDir: string;
+  log: LoggerPort;
+}
+
+/**
+ * Resolve the admin session-signing key, once per boot.
+ *
+ * - `ADMIN_SECRET` unset or empty: read `$STATE_DIR/admin-secret`, or create it
+ *   with 32 random bytes (hex), written atomically at mode 0600, so sessions
+ *   survive restarts.
+ * - `ADMIN_SECRET` set but weak: throw {@link SecretConfigError}.
+ *
+ * The value is registered for log redaction and never logged.
+ */
+export function resolveAdminSecret({ env, stateDir, log }: ResolveAdminSecretOptions): string {
+  const fromEnv = env.ADMIN_SECRET?.trim() ?? "";
+  if (fromEnv) {
+    const reason = weakAdminSecretReason(fromEnv);
+    if (reason) {
+      throw new SecretConfigError(
+        `ADMIN_SECRET is refused: ${reason}. Set it to a random value (e.g. \`openssl rand -hex 32\`), ` +
+          `or unset it to have one generated into $STATE_DIR/${ADMIN_SECRET_FILE}.`,
+      );
+    }
+    registerSecret(fromEnv, { pinned: true });
+    log.info("Admin session key loaded", { source: "env" });
+    return fromEnv;
+  }
+
+  const path = join(stateDir, ADMIN_SECRET_FILE);
+  const persisted = readPersisted(path);
+  if (persisted !== undefined) {
+    const reason = weakAdminSecretReason(persisted);
+    if (reason) {
+      throw new SecretConfigError(
+        `${path} is refused: ${reason}. Delete it to have a new key generated (this signs every session out).`,
+      );
+    }
+    registerSecret(persisted, { pinned: true });
+    log.info("Admin session key loaded", { source: "persisted", path });
+    return persisted;
+  }
+
+  const generated = randomBytes(32).toString("hex");
+  mkdirSync(stateDir, { recursive: true });
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, generated + "\n", { mode: 0o600, flag: "wx" });
+    renameSync(tmp, path);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+  registerSecret(generated, { pinned: true });
+  log.info("Admin session key loaded", { source: "generated", path });
+  return generated;
+}
+
+function readPersisted(path: string): string | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+  // Tighten a key file someone created by hand with a looser mode.
+  try {
+    if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
+  } catch {
+    /* best-effort */
+  }
+  return raw.trim();
+}
+
+/**
+ * Why the webhook secret is refused at boot, or null. A GitHub App's deliveries
+ * are verified with it, and it must match the value stored at GitHub, so it
+ * cannot be generated — an empty or placeholder value refuses the boot.
+ */
+export function webhookSecretProblem(opts: { githubAppConfigured: boolean; webhookSecret?: string }): string | null {
+  if (!opts.githubAppConfigured) return null;
+  const secret = opts.webhookSecret?.trim() ?? "";
+  if (!secret) {
+    return "WEBHOOK_SECRET is required when the GitHub App is configured — set it to the App's webhook secret.";
+  }
+  if (isPlaceholderSecret(secret)) {
+    return "WEBHOOK_SECRET is a placeholder value — set it to the App's webhook secret (e.g. `openssl rand -hex 32`, saved at GitHub too).";
+  }
+  return null;
+}

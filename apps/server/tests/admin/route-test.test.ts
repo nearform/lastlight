@@ -35,6 +35,7 @@ function makeConfig(overrides: Partial<AdminConfig> = {}): AdminConfig {
     sessionsDir: "/tmp/sessions",
     adminPassword: "", // no password + no OAuth → auth disabled (open)
     adminSecret: "test-secret",
+    authDisabled: true,
     retryWorkflow,
     triggerCron,
     ...overrides,

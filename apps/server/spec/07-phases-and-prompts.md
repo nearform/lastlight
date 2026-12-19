@@ -364,7 +364,11 @@ Artifacts view rather than a GitHub blob URL. The browser-QA prompts instead use
 `{{artifactBaseUrl}}` — the unauthenticated, image-only public base
 (`<publicUrl>/admin/api/public/artifacts/<owner>/<repo>/<issueKey>`, empty when
 no `PUBLIC_URL`) — to embed each screenshot inline (`![cap]({{artifactBaseUrl}}/<name>.png)`)
-so it renders directly in the GitHub comment. The store and the cross-phase
+so it renders directly in the GitHub comment. The public route serves raster
+images and videos only (`.svg` answers 404; the authenticated route serves it as
+`text/plain`), and every artifact response carries `X-Content-Type-Options:
+nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and an inline
+`Content-Disposition` with a sanitised filename. The store and the cross-phase
 handoff are otherwise unchanged — the branch is just no longer the carrier.
 
 **Single-comment delivery (the checklist + a final message).** A workflow

@@ -17,6 +17,11 @@
     "lastlight-evals#build": { "dependsOn": ["^build", "@lastlight/evals-dashboard#build"], "outputs": ["dist/**"] },
     "typecheck": { "dependsOn": ["^build"] },
     "test": { "dependsOn": ["^build"], "env": ["VITEST_MAX_WORKERS"] },
+    "lastlight-core#test": {
+      "dependsOn": ["^build"],
+      "env": ["VITEST_MAX_WORKERS"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/cli/src/mcp-cli.ts", "$TURBO_ROOT$/packages/cli/src/open-browser.ts"]
+    },
     "lastlight#test": {
       "dependsOn": ["^build", "lastlight#build"],
       "env": ["VITEST_MAX_WORKERS"],

@@ -102,7 +102,9 @@ const checklist = [
 	{
 		group: 'Dashboard and chat',
 		items: [
-			'Set ADMIN_PASSWORD and a stable ADMIN_SECRET, or configure Slack or GitHub OAuth login. With no login method set, the dashboard is open.',
+			'Set ADMIN_PASSWORD, or configure Slack or GitHub OAuth login. With no login method set, the dashboard and API refuse every request.',
+			'Leave ADMIN_SECRET unset to have a key generated and kept in the data volume, or set it to at least 16 random characters.',
+			'Set DOMAIN to the real public hostname. Left empty, Caddy falls back to localhost with a self-signed certificate.',
 			'With Slack login, set SLACK_ALLOWED_WORKSPACE to your team.',
 			'Set SLACK_ALLOWED_USERS. Slack messages do not go through the GitHub maintainer gate, and an empty list allows everyone in the workspace.',
 		],
@@ -440,14 +442,14 @@ COMPOSE_PROFILES=model-gateway`} />
 		<details class="faq-item">
 			<summary>What does the dashboard expose, and who can see it?</summary>
 			<div class="faq-answer">
-				<p>Run history, transcripts, configuration with secrets masked, and controls to cancel runs and resolve approvals. Login is required once a password or an OAuth provider is configured. With none of them, the dashboard is open, so set one before the host is reachable. Transcripts have known credential values masked, but they still contain your code, so treat dashboard access like repo access.</p>
+				<p>Run history, transcripts, configuration with secrets masked, and controls to cancel runs and resolve approvals. Login is required once a password or an OAuth provider is configured. With none of them, the dashboard and its API refuse every request until you add one; <code>LASTLIGHT_AUTH_DISABLED=true</code> opens them for local development only. Transcripts have known credential values masked, but they still contain your code, so treat dashboard access like repo access.</p>
 			</div>
 		</details>
 
 		<details class="faq-item">
 			<summary>Is Slack covered by the same gates as GitHub?</summary>
 			<div class="faq-answer">
-				<p>No. The maintainer gate reads GitHub's author association, which Slack messages don't carry. Anyone who can message the bot in your workspace can ask it to run workflows and resolve approvals, unless you set <code>SLACK_ALLOWED_USERS</code>. An empty list allows everyone. Set it before you invite the bot to shared channels.</p>
+				<p>No. The maintainer gate reads GitHub's author association, which Slack messages don't carry. Anyone who can message the bot in your workspace can ask it to run workflows and resolve approvals, unless you set <code>SLACK_ALLOWED_USERS</code>, which covers both messages and approval button clicks. An empty list allows everyone. Set it before you invite the bot to shared channels.</p>
 			</div>
 		</details>
 	</section>

@@ -41,6 +41,12 @@ export const docsNav: DocsNavSection[] = [
 			{ slug: 'workflows/durable-engine', label: 'The durable engine' },
 			{ slug: 'workflows/authoring', label: 'Fork or add a workflow' },
 			{ slug: 'workflows/fork-a-workflow', label: 'Fork a workflow, step by step' },
+			{ slug: 'workflows/community', label: 'Community workflows' },
+		],
+	},
+	{
+		title: 'Built-in workflows',
+		items: [
 			{ slug: 'workflows/build', label: 'Build' },
 			{ slug: 'workflows/explore', label: 'Explore' },
 			{ slug: 'workflows/issue-triage', label: 'Issue triage' },

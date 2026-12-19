@@ -1092,7 +1092,7 @@ async function reqBlob(path: string, init?: RequestInit): Promise<Blob> {
  * server's `binaryMimeForArtifact` image extensions.
  */
 export function isImageArtifact(name: string): boolean {
-  return /\.(png|jpe?g|gif|webp|svg)$/i.test(name);
+  return /\.(png|jpe?g|gif|webp)$/i.test(name);
 }
 
 /**
@@ -1317,7 +1317,16 @@ export interface BoardResponse {
 
 export const api = {
   authRequired: () =>
-    req<{ required: boolean; password: boolean; slackOAuth: boolean; githubOAuth: boolean }>("/auth-required"),
+    req<{
+      required: boolean;
+      password: boolean;
+      slackOAuth: boolean;
+      githubOAuth: boolean;
+      /** `refuse`: no login method is configured, so nothing can sign in (older servers omit it). */
+      mode?: "on" | "disabled" | "refuse";
+      /** Set with `mode: "refuse"` — names the settings that enable a login. */
+      error?: string;
+    }>("/auth-required"),
   login: (password: string) =>
     req<{ token: string }>("/login", {
       method: "POST",

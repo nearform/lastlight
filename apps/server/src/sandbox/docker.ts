@@ -1,7 +1,6 @@
 import { execFileSync, execFile as execFileCb, spawn } from "child_process";
 import { promisify } from "util";
-import { existsSync, readFileSync } from "fs";
-import { dirname, isAbsolute, join, relative, resolve } from "path";
+import { join, resolve } from "path";
 import { createHash, randomUUID } from "crypto";
 import { AGENTIC_PROFILES, type GitAccessProfile } from "../engine/github/profiles.js";
 import { logger } from "../logging/logger.js";
@@ -240,18 +239,10 @@ export class DockerSandbox {
       );
     }
 
-    // Resolve git mounts for worktrees (if .git is a file pointing elsewhere).
-    // In volume-subpath mode these are still emitted as bind mounts; the
-    // gitMounts path is only hit for git worktrees that live alongside the
-    // sandbox in the same data dir, so for the named-volume case the
-    // sources would also be invisible from the daemon's view. The codebase
-    // doesn't currently exercise that combination — pre-clones always
-    // produce a real .git directory inside worktreePath — so leaving the
-    // bind form here keeps the existing path mode working without adding
-    // dead complexity to the named-volume path. If we ever wire a real
-    // git worktree under volume mode this needs the same translation.
-    const gitMounts = this.resolveGitMounts(worktreePath).flatMap((m) => ["-v", m]);
-    dockerArgs.push(...gitMounts);
+    // The workspace (and the caches above) are the ONLY mounts. Nothing inside
+    // the workspace — a `.git` file's `gitdir:` pointer included — may add one:
+    // the agent writes that tree, so a mount derived from it would let one run
+    // reach paths outside its own workspace.
 
     // Env flags — passed to entrypoint for MCP config template expansion.
     // No proxy env (HTTPS_PROXY etc.) is injected: the sandbox-egress
@@ -985,37 +976,6 @@ export class DockerSandbox {
       await this.destroy(taskId);
     }
   }
-
-  private resolveGitMounts(worktreePath: string): string[] {
-    const gitPath = join(worktreePath, ".git");
-    if (!existsSync(gitPath)) return [];
-
-    try {
-      const content = readFileSync(gitPath, "utf-8").trim();
-      const match = content.match(/^gitdir:\s*(.+)$/);
-      if (match) {
-        // Resolve relative to the .git file location (not process cwd).
-        const gitdirPath = resolve(dirname(gitPath), match[1]);
-        const parentGitDir = resolve(gitdirPath, "..", "..");
-        const sandboxRoot = resolve(worktreePath, "..");
-        if (!isSubpath(sandboxRoot, parentGitDir)) {
-          log.warn("Blocking unsafe gitdir mount outside sandbox root", { parentGitDir });
-          return [];
-        }
-        if (!existsSync(parentGitDir)) {
-          log.warn("Skipping missing gitdir parent mount", { parentGitDir });
-          return [];
-        }
-        return [
-          `${gitPath}:${gitPath}`,
-          `${parentGitDir}:${parentGitDir}`,
-        ];
-      }
-    } catch { /* fall through */ }
-
-    // Normal repo clone with a real .git directory needs no extra mount.
-    return [];
-  }
 }
 
 function execCmd(cmd: string, args: string[], opts?: { timeout?: number }): string {
@@ -1028,11 +988,6 @@ function execCmd(cmd: string, args: string[], opts?: { timeout?: number }): stri
 
 function execSafe(cmd: string, args: string[]): void {
   try { execFileSync(cmd, args, { stdio: "ignore" }); } catch { /* ignore */ }
-}
-
-function isSubpath(parent: string, child: string): boolean {
-  const rel = relative(parent, child);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 /**

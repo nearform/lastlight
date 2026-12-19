@@ -45,6 +45,14 @@ export interface SlackMessage {
   reactions: string[];
 }
 
+/** A `chat.postEphemeral`: visible only to `user`, never stored as a thread message. */
+export interface SlackEphemeral {
+  channel: string;
+  threadTs?: string;
+  user: string;
+  text: string;
+}
+
 export interface SlackApiCall {
   method: string;
   args: Record<string, unknown>;
@@ -67,6 +75,8 @@ export interface SlackThreadTranscript {
     /** The `action_id`s of the message's `actions` blocks (approval buttons). */
     actions?: string[];
   }[];
+  /** Ephemeral notices posted into the thread (`chat.postEphemeral`): recipient and text. */
+  ephemeral?: { to: string; text: string }[];
   /**
    * The thread's recorded conversation (`messaging_messages`, what a later
    * chat turn rehydrates), when the caller resolves it: role and text.
@@ -82,6 +92,8 @@ export interface FakeSlack {
   unknownCalls: SlackApiCall[];
   /** Every message, in post order. */
   messages: SlackMessage[];
+  /** Every `chat.postEphemeral`, in post order (not part of {@link messages}). */
+  ephemerals: SlackEphemeral[];
   /** A thread's messages (its root first), in post order. */
   thread: (channel: string, threadTs: string) => SlackMessage[];
   /**
@@ -115,6 +127,7 @@ export async function startFakeSlack(opts: FakeSlackOptions = {}): Promise<FakeS
   const calls: SlackApiCall[] = [];
   const unknownCalls: SlackApiCall[] = [];
   const messages: SlackMessage[] = [];
+  const ephemerals: SlackEphemeral[] = [];
   // Slack `ts`s are `<epoch seconds>.<6 digits>`, unique per channel.
   let seq = 0;
   const nextTs = () => `1765700000.${String(++seq * 100).padStart(6, "0")}`;
@@ -145,6 +158,14 @@ export async function startFakeSlack(opts: FakeSlackOptions = {}): Promise<FakeS
         };
         messages.push(msg);
         return { ok: true, channel, ts, message: { type: "message", user: SLACK_BOT_USER, text: msg.text, ts, ...(threadTs ? { thread_ts: threadTs } : {}) } };
+      }
+      case "chat.postEphemeral": {
+        const channel = String(args.channel ?? "");
+        const user = String(args.user ?? "");
+        if (!channel || !user) return { ok: false, error: "invalid_arguments" };
+        const threadTs = typeof args.thread_ts === "string" && args.thread_ts ? args.thread_ts : undefined;
+        ephemerals.push({ channel, ...(threadTs ? { threadTs } : {}), user, text: String(args.text ?? "") });
+        return { ok: true, message_ts: nextTs() };
       }
       case "chat.update": {
         const channel = String(args.channel ?? "");
@@ -219,6 +240,7 @@ export async function startFakeSlack(opts: FakeSlackOptions = {}): Promise<FakeS
     for (const [i, root] of roots.entries()) {
       const [channel, rootTs] = root.split(":") as [string, string];
       const conv = conversation ? await conversation(channel, rootTs) : undefined;
+      const eph = ephemerals.filter((e) => e.channel === channel && e.threadTs === rootTs);
       out.push({
       thread: `thread ${i + 1}`,
       messages: messages
@@ -235,6 +257,7 @@ export async function startFakeSlack(opts: FakeSlackOptions = {}): Promise<FakeS
             ...(actions.length ? { actions } : {}),
           };
         }),
+      ...(eph.length ? { ephemeral: eph.map((e) => ({ to: `user:${opts.users?.[e.user] ?? e.user.toLowerCase()}`, text: norm(e.text) })) } : {}),
       ...(conv ? { conversation: conv.map((m) => `${m.role}: ${norm(m.content)}`) } : {}),
       });
     }
@@ -247,6 +270,7 @@ export async function startFakeSlack(opts: FakeSlackOptions = {}): Promise<FakeS
     calls,
     unknownCalls,
     messages,
+    ephemerals,
     thread,
     userMessage: ({ user, text, threadTs, mention, channel = SLACK_CHANNEL }) => {
       const ts = nextTs();

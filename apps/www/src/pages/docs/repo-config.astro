@@ -353,6 +353,10 @@ review:
 				<td><strong>nothing</strong> — operator-only. Clamping it upward would weld the escape hatch shut for a repo with no CI at all, which could then only ever <em>raise</em> the number of checks it must show; that case is settled on the facts of the PR instead.</td>
 			</tr>
 			<tr>
+				<td><code>dependencies.botLogins</code></td>
+				<td><strong>nothing</strong> — operator-only. It names the PR authors the merge workflow acts for, so the repository being merged into never gets to choose who may be auto-merged.</td>
+			</tr>
+			<tr>
 				<td><code>dependencies.auditComment</code></td>
 				<td>turn it <strong>on</strong>. It isn't cosmetic: it's the record of a major version we auto-merged into that repo, so the party it would silence is the party being audited. Asking for one you don't require is always fine.</td>
 			</tr>

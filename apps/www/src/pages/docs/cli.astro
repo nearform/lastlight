@@ -36,7 +36,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 lastlight login https://ll.example.com
 lastlight login https://ll.example.com --password   # headless fallback (no browser)
 lastlight logout                      # forget the saved instance + token
-lastlight status                      # instance URL, server health, token validity`} />
+lastlight status                      # instance URL, server health, token validity, auth mode`} />
 
 	<p>
 		<strong>Target resolution</strong> for every command, highest priority
@@ -110,15 +110,19 @@ lastlight pr retry owner/repo#42 the arm64 runner was flaky`} />
 
 	<p>
 		An MCP server that uses OAuth needs the instance signed in to it once. The
-		instance keeps and refreshes the tokens; the CLI only starts the sign-in and
-		waits for your browser to finish it. Sign in with a service account: every
-		run that uses the server acts as that account.
+		instance keeps and refreshes the tokens. The CLI starts the sign-in, opens
+		the sign-in page, catches the browser's redirect on a local
+		<code>127.0.0.1</code> listener and hands it to the instance. Providers that
+		refuse any redirect but a loopback one (Fling, for example) work only this
+		way. Sign in with a service account: every run that uses the server acts as
+		that account.
 	</p>
 
-	<CodeBlock lang="bash" code={`lastlight mcp list                  # every configured server, its auth and sign-in state
-lastlight mcp login sentry          # open the sign-in page, wait until the instance is signed in
-lastlight mcp login sentry --paste  # localhost-only servers: paste the URL the browser lands on
-lastlight mcp logout sentry         # forget the instance's tokens`} />
+	<CodeBlock lang="bash" code={`lastlight mcp list                   # every configured server, its auth and sign-in state
+lastlight mcp login sentry           # open the sign-in page, catch the redirect on 127.0.0.1
+lastlight mcp login sentry --paste   # browser on another machine: paste the URL it lands on
+lastlight mcp login sentry --public  # redirect to the instance's own public callback instead
+lastlight mcp logout sentry          # forget the instance's tokens`} />
 
 	<h2>Debugging a running instance</h2>
 

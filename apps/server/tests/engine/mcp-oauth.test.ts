@@ -247,6 +247,80 @@ describe("McpOAuthService — sign-in", () => {
     expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(true);
   });
 
+  it("a loopbackPort sign-in redirects to http://127.0.0.1:<port>/callback and completes from that URL only", async () => {
+    const svc = service();
+    const start = await svc.startLogin("tracker", { baseUrl: "x", loopbackPort: 49152 });
+    if (start.signedIn) throw new Error("expected a browser step");
+    expect(start.redirectUrl).toBe("http://127.0.0.1:49152/callback");
+    expect(fake.registrations).toEqual([{ clientName: "Last Light", redirectUris: ["http://127.0.0.1:49152/callback"] }]);
+    const back = await authorize(start.authorizationUrl);
+    expect(back.origin + back.pathname).toBe("http://127.0.0.1:49152/callback");
+    await svc.completeFromRedirectUrl("tracker", back.href);
+    expect(svc.list().find((s) => s.name === "tracker")).toMatchObject({ signedIn: true, signInPending: false });
+  });
+
+  it("refuses a loopback redirect on another port than the sign-in's", async () => {
+    const svc = service();
+    const start = await svc.startLogin("tracker", { baseUrl: "x", loopbackPort: 49152 });
+    if (start.signedIn) throw new Error("expected a browser step");
+    const back = await authorize(start.authorizationUrl);
+    back.port = "49153";
+    await expect(svc.completeFromRedirectUrl("tracker", back.href)).rejects.toMatchObject({ status: 400 });
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+  });
+
+  it("refuses a loopbackPort outside 1024–65535 or not an integer (400), registering nothing", async () => {
+    const svc = service();
+    for (const port of [0, 80, 1023, 65536, 8080.5, Number.NaN]) {
+      await expect(svc.startLogin("tracker", { baseUrl: "x", loopbackPort: port })).rejects.toMatchObject({ status: 400 });
+    }
+    expect(fake.registrations).toEqual([]);
+  });
+
+  it("switching between public, loopback-port and paste redirects re-registers a client for each, and keeps one that matches", async () => {
+    const svc = service();
+    /** Sign in through `opts`, completing the way that redirect completes. */
+    const signInVia = async (opts: { paste?: boolean; loopbackPort?: number }) => {
+      const start = await svc.startLogin("tracker", { baseUrl: "x", ...opts });
+      if (start.signedIn) throw new Error("expected a browser step");
+      const back = await authorize(start.authorizationUrl);
+      if (opts.paste || opts.loopbackPort !== undefined) await svc.completeFromRedirectUrl("tracker", back.href);
+      else await svc.completeFromCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! });
+      expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(true);
+    };
+    /** Drop the tokens but keep the registered client, so the next login needs the browser. */
+    const dropTokens = () =>
+      editEntry((e) => {
+        delete (e as Partial<typeof e>).tokens;
+        delete e.tokensExpireAt;
+      });
+    const registered = () => fake.registrations.map((r) => r.redirectUris[0]);
+
+    await signInVia({});
+    dropTokens();
+    await signInVia({ loopbackPort: 50001 });
+    expect(registered()).toEqual(["https://lastlight.example.com/oauth/mcp/callback", "http://127.0.0.1:50001/callback"]);
+
+    // The same redirect again: the stored client is kept, not re-registered.
+    dropTokens();
+    await signInVia({ loopbackPort: 50001 });
+    expect(registered()).toHaveLength(2);
+
+    dropTokens();
+    await signInVia({ loopbackPort: 50002 });
+    dropTokens();
+    await signInVia({ paste: true });
+    dropTokens();
+    await signInVia({});
+    expect(registered()).toEqual([
+      "https://lastlight.example.com/oauth/mcp/callback",
+      "http://127.0.0.1:50001/callback",
+      "http://127.0.0.1:50002/callback",
+      MCP_LOOPBACK_REDIRECT,
+      "https://lastlight.example.com/oauth/mcp/callback",
+    ]);
+  });
+
   it("records a refused paste as the server's last error and discards that sign-in", async () => {
     const svc = service();
     const start = await svc.startLogin("tracker", { baseUrl: "x", paste: true });
