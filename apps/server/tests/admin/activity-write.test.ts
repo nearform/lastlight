@@ -251,6 +251,9 @@ describe("activity log — the write side", () => {
     const NOT_LOGGED = new Map([
       ["POST /me/repos/resync", "a self-service cache refresh, not an action on the system"],
       ["POST /token/refresh", "a session slide on a timer, not an action; would drown the logins"],
+      ["POST /stream-ticket", "a one-time ticket to open an SSE stream; issued on every (re)connect"],
+      ["POST /auth/login-code", "hands the caller's own session to its CLI; the session's login is already logged"],
+      ["POST /auth/exchange", "redeems a login code minted by a logged sign-in or handoff"],
       ["POST /route-test", "a hermetic router dry-run with no side effects"],
     ]);
 

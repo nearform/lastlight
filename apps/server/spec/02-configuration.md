@@ -1283,6 +1283,29 @@ replaces the session epoch, signing every session out — the caller's included 
 and is recorded as `auth.revoke-all`. Tokens minted by older versions (30-day,
 raw-secret signature, no epoch) are refused: their holders sign in again once.
 
+**A token never rides a URL** (where proxy and access logs keep it).
+`authMiddleware` reads only the `Authorization: Bearer` header; `?token=` is not
+a credential anywhere. Two kinds of one-time code, random 32 bytes, held in the
+process (`src/admin/one-time-codes.ts`), single-use and good for 60 s, stand in
+where a header cannot be sent:
+
+| Code | Issued by | Redeemed by |
+|---|---|---|
+| Stream ticket | `POST /stream-ticket` (authenticated) → `{ ticket }` naming the caller's token | `?ticket=` on a `GET …/stream` (SSE; `EventSource` cannot set headers). The named token is then verified as usual, so a ticket dies with its session |
+| Login code | an OAuth callback (bound to the nonce the dashboard put in sessionStorage and on `authorize?nonce=`, carried across the round trip in the `lastlight_login_nonce` cookie), or `POST /auth/login-code { nonce }` (authenticated; the CLI handoff, nonce = the CLI's `state`) | `POST /auth/exchange { code, nonce }` (public) → `{ token }`; a wrong nonce burns the code, so a code planted in another browser by a crafted `/admin/?login_code=` link is refused there |
+
+OAuth `authorize` answers `400` without a well-formed `nonce`, and the callback
+fails (`oauth_state`) when its nonce cookie is missing. The OAuth callbacks
+redirect to `/admin/?login_code=…`; `lastlight login`'s loopback listener gets
+`?code=&state=` and redeems the code itself. The CLI's `followSSE` sends its
+token as a header.
+
+The dashboard renews its token in the background (`POST /token/refresh`) once
+under 6 h remain, checking every 10 minutes and when the tab regains focus. A
+refused renewal ends the session: a GitHub session goes straight back through
+GitHub OAuth (which returns at once for an already-authorised app); any other
+returns to the login screen.
+
 **Auth mode** (`resolveAuthMode`, `src/admin/auth.ts`) is resolved once at boot
 and applied to both the dashboard's admin API and the `/api/*` trigger routes:
 
@@ -1299,7 +1322,7 @@ has not set it; any other start (`pnpm start`, the Docker image) does not.
 
 The routes that answer without a token are an **exact** path list (mounted under
 `/admin/api` or bare): `/login`, `/token/refresh`, `/auth-required`, the four
-Slack/GitHub OAuth `authorize`/`callback` routes, and `/admin/api/health`
+Slack/GitHub OAuth `authorize`/`callback` routes, `/auth/exchange`, and `/admin/api/health`
 (which answers `{ status: "ok" }` and names no filesystem path).
 `GET /auth-required` returns `{ required, mode, error?, password, slackOAuth,
 githubOAuth }` — `mode` is `on` / `refuse` / `disabled`, and `error` is present

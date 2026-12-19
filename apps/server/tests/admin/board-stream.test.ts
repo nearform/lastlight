@@ -75,11 +75,16 @@ afterEach(() => {
 
 describe("GET /board/stream", () => {
   it("opens with a handshake frame carrying a revision and no repo names", async () => {
-    const app = makeApp();
-    const token = testToken(SECRET, "password");
-    const res = await app.fetch(
-      new Request(`http://localhost/board/stream?token=${encodeURIComponent(token)}`),
-    );
+    const app = makeApp({ adminPassword: "hunter2", authDisabled: false });
+    const { ticket } = (await (
+      await app.fetch(
+        new Request("http://localhost/stream-ticket", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${testToken(SECRET, "password")}` },
+        }),
+      )
+    ).json()) as { ticket: string };
+    const res = await app.fetch(new Request(`http://localhost/board/stream?ticket=${encodeURIComponent(ticket)}`));
 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/event-stream");

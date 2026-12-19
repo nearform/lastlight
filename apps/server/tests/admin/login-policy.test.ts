@@ -73,7 +73,7 @@ async function slackCallback(app: ReturnType<typeof createAdminRoutes>, userInfo
   try {
     return await app.fetch(
       new Request("http://localhost/oauth/slack/callback?code=abc&state=s1", {
-        headers: { Cookie: "slack_oauth_state=s1" },
+        headers: { Cookie: "slack_oauth_state=s1; lastlight_login_nonce=dashboard-nonce-0123456789" },
       }),
     );
   } finally {
@@ -81,8 +81,18 @@ async function slackCallback(app: ReturnType<typeof createAdminRoutes>, userInfo
   }
 }
 
-const tokenFrom = (res: Response) =>
-  decodeURIComponent(new URL(res.headers.get("location")!, "http://localhost").searchParams.get("token")!);
+/** Redeem the callback's `login_code` with the dashboard's nonce, as the dashboard does. */
+async function tokenFrom(app: ReturnType<typeof createAdminRoutes>, res: Response): Promise<string> {
+  const code = new URL(res.headers.get("location")!, "http://localhost").searchParams.get("login_code");
+  const exchanged = await app.fetch(
+    new Request("http://localhost/auth/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, nonce: "dashboard-nonce-0123456789" }),
+    }),
+  );
+  return ((await exchanged.json()) as { token: string }).token;
+}
 
 beforeEach(() => {
   errorSpy.mockClear();
@@ -102,10 +112,10 @@ describe("Slack sign-in needs an allowed workspace", () => {
   it("is enabled with an explicit `*`, accepting any workspace", async () => {
     const app = routes(fakeDb(), { ...SLACK, slackAllowedWorkspace: "*" });
     expect(errorSpy).not.toHaveBeenCalled();
-    expect((await app.fetch(new Request("http://localhost/oauth/slack/authorize"))).status).toBe(302);
+    expect((await app.fetch(new Request("http://localhost/oauth/slack/authorize?nonce=dashboard-nonce-0123456789"))).status).toBe(302);
     const res = await slackCallback(app, { "https://slack.com/team_id": "TANY", "https://slack.com/user_id": "U1" });
     expect(res.status).toBe(302);
-    expect(decodeToken(tokenFrom(res))?.method).toBe("slack");
+    expect(decodeToken(await tokenFrom(app, res))?.method).toBe("slack");
   });
 
   it("rejects a callback whose team_id is not the allowed workspace", async () => {
@@ -200,8 +210,8 @@ describe("password login backoff", () => {
     expect(blocked.status).toBe(429);
     expect(blocked.headers.get("Retry-After")).toBe("60");
 
-    expect((await app.fetch(new Request("http://localhost/oauth/slack/authorize"))).status).toBe(302);
-    expect((await app.fetch(new Request("http://localhost/oauth/github/authorize"))).status).toBe(302);
+    expect((await app.fetch(new Request("http://localhost/oauth/slack/authorize?nonce=dashboard-nonce-0123456789"))).status).toBe(302);
+    expect((await app.fetch(new Request("http://localhost/oauth/github/authorize?nonce=dashboard-nonce-0123456789"))).status).toBe(302);
     const slackToken = createToken(keys, "slack", undefined, { slackUserId: "U1", slackTeamId: "T1" });
     const refreshed = await app.fetch(
       new Request("http://localhost/token/refresh", { method: "POST", headers: { Authorization: `Bearer ${slackToken}` } }),

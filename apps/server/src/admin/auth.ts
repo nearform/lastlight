@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { Context, Next } from "hono";
 import type { TriggerActorType } from "../state/db.js";
+import type { OneTimeCodes } from "./one-time-codes.js";
 
 /** How a session signed in. A token carries it; it must be enabled NOW to count. */
 export type LoginMethod = "password" | "slack" | "github";
@@ -334,6 +335,7 @@ const PUBLIC_ROUTE_SUFFIXES = [
   "/oauth/slack/callback",
   "/oauth/github/authorize",
   "/oauth/github/callback",
+  "/auth/exchange",
 ] as const;
 export const PUBLIC_ADMIN_PATHS: ReadonlySet<string> = new Set([
   "/admin/api/health",
@@ -353,13 +355,18 @@ export function isPublicAdminPath(path: string): boolean {
   return LOGIN_PATH_RE.test(path) || PUBLIC_ADMIN_PATHS.has(path);
 }
 
+/** Whether `path` is an SSE stream route, the only kind a `?ticket=` opens. */
+export function isStreamPath(path: string): boolean {
+  return path.endsWith("/stream");
+}
+
 /**
  * Gate the admin API (and `/api/*`) by the boot-resolved {@link AuthMode}
  * (`keys.mode`). Public routes always pass; their handlers know the mode
  * (`/login` answers 503 under `"refuse"`, and mints an open token only under
  * `"disabled"`).
  */
-export function authMiddleware(keys: TokenKeys) {
+export function authMiddleware(keys: TokenKeys, opts: { streamTickets?: OneTimeCodes<string> } = {}) {
   const mode = keys.mode;
   return async (c: Context, next: Next) => {
     if (mode === "disabled") return next();
@@ -371,8 +378,14 @@ export function authMiddleware(keys: TokenKeys) {
 
     const header = c.req.header("Authorization");
     let token = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
-    // EventSource can't set headers — allow token via query param
-    if (!token) token = c.req.query("token") ?? undefined;
+    // EventSource can't set headers. A session token never rides a URL (it
+    // would land in proxy logs); a stream GET carries a one-time `?ticket=`
+    // from `POST /stream-ticket` instead, which names the session token it was
+    // issued for. The token is then verified as usual, so a ticket is worth
+    // nothing once its session is revoked.
+    if (!token && opts.streamTickets && c.req.method === "GET" && isStreamPath(path)) {
+      token = opts.streamTickets.take(c.req.query("ticket"));
+    }
 
     const payload = token ? verifyToken(token, keys) : null;
     if (!payload) {

@@ -364,7 +364,14 @@ Artifacts view rather than a GitHub blob URL. The browser-QA prompts instead use
 `{{artifactBaseUrl}}` — the unauthenticated, image-only public base
 (`<publicUrl>/admin/api/public/artifacts/<owner>/<repo>/<issueKey>`, empty when
 no `PUBLIC_URL`) — to embed each screenshot inline (`![cap]({{artifactBaseUrl}}/<name>.png)`)
-so it renders directly in the GitHub comment. The public route serves raster
+so it renders directly in the GitHub comment. The agent writes these URLs
+unsigned; the harness signs every one under the run's own base as it posts the
+message (`ctx.notify` → `bootDurable`'s `notify`, `signArtifactUrls` in
+`src/admin/artifact-url.ts`), appending `?sig=` — a base64url HMAC-SHA256 over
+the decoded `owner/repo/key/doc` with a key derived from `ADMIN_SECRET`
+(label `artifact-url:v1`). The public route answers `404` to a missing or wrong
+signature. Signed URLs do not expire, so old comments keep rendering; rotating
+`ADMIN_SECRET` revokes them all. The public route serves raster
 images and videos only (`.svg` answers 404; the authenticated route serves it as
 `text/plain`), and every artifact response carries `X-Content-Type-Options:
 nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and an inline

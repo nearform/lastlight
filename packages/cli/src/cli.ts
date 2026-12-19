@@ -43,6 +43,7 @@ import {
   DEFAULT_URL,
 } from "./cli-config.js";
 import { refreshSavedToken } from "./token-refresh.js";
+import { exchangeLoginCode } from "./login-handoff.js";
 import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, authStatus, renderAuthStatus, type ServerHealth } from "./cli-format.js";
 import { renderTimeline, renderMessage, renderRaw } from "./cli-timeline.js";
 
@@ -650,10 +651,12 @@ async function cmdLogin(): Promise<void> {
   }
 
   // Browser handoff: spin up a loopback listener, open the dashboard with a
-  // cli_callback pointing back here, and wait for the dashboard to redirect the
-  // token to /callback once the user authenticates (any method).
+  // cli_callback pointing back here, and wait for the dashboard to redirect a
+  // one-time code to /callback once the user authenticates (any method). The
+  // code is redeemed with `state` (it was bound to it) for the token by POST,
+  // so the token itself never rides a URL.
   const state = crypto.randomBytes(16).toString("hex");
-  const token = await new Promise<string>((resolve, reject) => {
+  const code = await new Promise<string>((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
       if (reqUrl.pathname !== "/callback") {
@@ -661,19 +664,19 @@ async function cmdLogin(): Promise<void> {
         return;
       }
       const gotState = reqUrl.searchParams.get("state");
-      const gotToken = reqUrl.searchParams.get("token");
+      const gotCode = reqUrl.searchParams.get("code");
       // `Connection: close` so the browser's keep-alive socket doesn't keep
       // Node's event loop alive after server.close() — otherwise login hangs.
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
-      if (gotState !== state || !gotToken) {
+      if (gotState !== state || !gotCode) {
         res.end("<html><body><h2>Login failed</h2><p>Invalid state — you can close this tab.</p></body></html>");
         server.close();
-        reject(new Error("state mismatch or missing token"));
+        reject(new Error("state mismatch or missing login code"));
         return;
       }
       res.end("<html><body><h2>✓ Logged in</h2><p>You can close this tab and return to the terminal.</p></body></html>");
       server.close();
-      resolve(gotToken);
+      resolve(gotCode);
     });
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => {
@@ -690,6 +693,13 @@ async function cmdLogin(): Promise<void> {
       reject(new Error("timed out waiting for browser login (2 min)"));
     }, 120_000).unref();
   });
+
+  let token: string;
+  try {
+    token = await exchangeLoginCode(url, code, state);
+  } catch (err) {
+    die((err as Error).message);
+  }
 
   // Defend against a stale dashboard handing back an already-dead token: refuse
   // to persist it rather than saving a credential that 401s on first use.

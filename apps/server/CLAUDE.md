@@ -1461,7 +1461,9 @@ Runtime:
   API serves them read-only at `/admin/api/artifacts`. Every artifact response
   carries `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and
   an inline `Content-Disposition`; `.svg` is not served as an image (text/plain
-  on the authenticated route, 404 on the public media route). Equivalent config:
+  on the authenticated route, 404 on the public media route). The public media
+  route needs a `?sig=` the harness adds when it posts a run's message
+  (`src/admin/artifact-url.ts`; HMAC from `ADMIN_SECRET`, no expiry). Equivalent config:
   `buildAssets.location`.
 - `BUILD_ASSETS_DIR` — server-mode build-asset store root
   (default `$STATE_DIR/build-assets`; layout
@@ -1789,7 +1791,12 @@ Admin dashboard:
   Password tokens are signed with a key bound to `ADMIN_PASSWORD`; a refresh
   re-checks GitHub org membership (the App's `GET /orgs/{org}/members/{user}`)
   or the Slack user (`users.info`, bot token), failing closed
-  (`src/admin/session-recheck.ts`).
+  (`src/admin/session-recheck.ts`). A token never rides a URL: SSE streams
+  open with a one-time `?ticket=` (`POST /stream-ticket`), and the OAuth return
+  and the CLI login handoff carry a one-time code redeemed at `POST
+  /auth/exchange` with the nonce it was bound to (`src/admin/one-time-codes.ts`).
+  The dashboard renews its token in the background once under 6 h remain
+  (`dashboard/src/lib/session-auth.ts`).
 - Body limits: artifact `PUT` 10 MiB; the rest of the admin API and `/api/*`
   25 MiB.
 - **GitHub App org permission `Members: read`** (setup step, issue #169) —

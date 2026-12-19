@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { auth, type Session } from "../api";
+import { openStreamUrl, type Session } from "../api";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting" | "closed";
 
@@ -27,13 +27,20 @@ export function useSessionStream(
     let es: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const connect = () => {
+    const connect = async () => {
       if (cancelled) return;
-      const token = auth.getToken();
       const qs = new URLSearchParams();
-      if (token) qs.set("token", token);
       qs.set("limit", String(limit));
-      const url = `${sourcePath}/stream?${qs}`;
+      let url: string;
+      try {
+        url = await openStreamUrl(`${sourcePath}/stream`, qs);
+      } catch {
+        if (cancelled) return;
+        setStatus("reconnecting");
+        reconnectTimer = setTimeout(connect, 2000);
+        return;
+      }
+      if (cancelled) return;
 
       es = new EventSource(url);
 
@@ -70,7 +77,7 @@ export function useSessionStream(
       };
     };
 
-    connect();
+    void connect();
 
     return () => {
       cancelled = true;

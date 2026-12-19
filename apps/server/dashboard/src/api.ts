@@ -1,6 +1,7 @@
 import type { ResumeOutcome } from "./lib/resume-outcome";
 import type { GraphDocument } from "openworkflow-graph/schema";
 import type { RunGraphAttempt } from "./lib/run-graph";
+import { streamUrl } from "./lib/session-auth";
 
 const TOKEN_KEY = "lastlight-token";
 const BASE = "/admin/api";
@@ -929,6 +930,15 @@ export const auth = {
   setToken: (t: string) => localStorage.setItem(TOKEN_KEY, t),
   clear: () => localStorage.removeItem(TOKEN_KEY),
 };
+
+/**
+ * The URL to open an SSE stream at: `path?params` plus a one-time `ticket`
+ * (never the session token; see lib/session-auth.ts). Throws when no ticket
+ * can be had, so the stream hook retries.
+ */
+export function openStreamUrl(path: string, params: URLSearchParams = new URLSearchParams()): Promise<string> {
+  return streamUrl(path, params, { getToken: auth.getToken, fetch: (input, init) => fetch(input, init) });
+}
 
 /**
  * Listeners notified whenever any API call returns 401 (e.g. an expired

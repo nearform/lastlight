@@ -21,7 +21,7 @@ Least trusted first.
 - P4 The sandboxed agent, assumed prompt-injected and hostile. Controls: everything it can write in its workspace (files, symlinks, `.git/`, harvested docs, review JSON, notes), its stdout/transcript, its tool-call arguments, network requests from the sandbox, the minted token it holds for the phase. Trusted for: nothing beyond its own workspace and its phase's token scope.
 - P5 Another tenant: runs of another installation or repo on the same host. Controls: everything P2/P4 control, within their own runs. Trusted for: nothing outside their own repos.
 - P6 Slack and Jira users. Controls: messages, slash/button actions, Jira ticket text. Trusted for: starting workflows and resolving approvals when allowed by `SLACK_ALLOWED_USERS` (Slack) or the Jira project mapping. Source: owner decision 2026-12.
-- P7 Logged-in dashboard user. Controls: admin API requests. Trusted for: viewing runs/transcripts, cancelling and retrying runs, resolving approvals, managing repo approval. Source: owner decision 2026-12.
+- P7 Logged-in dashboard user. Controls: admin API requests. Trusted for: viewing runs/transcripts, cancelling and retrying runs, resolving approvals, managing repo approval. Any logged-in dashboard user may see every managed repo's runs and transcripts; `teamVisibility` only filters list views and fails open by design. Source: owner decision 2026-12.
 - P8 Operator. Controls: `instance/` overlay (config.yaml, workflows, prompts, secrets), compose profiles, `sandbox.egress.allowHosts`, `unrestrictedEgress` in overlay workflows. Trusted for: everything on the host.
 - P9 Repo admins of managed repos. Controls: the default-branch `.lastlight/` layer within `repoConfig` bounds, App installation scope, branch protection. Trusted for: their own repos' config.
 
@@ -52,6 +52,8 @@ Least trusted first.
 - N5 Anything that requires the gondolin or none sandbox backend in a deployment, or the kubernetes backend without Cilium. Reason: dev-only backends, or documented as unfiltered on `/security`. Source: owner decision 2026-12.
 - N6 A repository's own `AGENTS.md`/`CLAUDE.md` being loaded as agent context. Reason: intended feature; the content is still untrusted and authority escalation through it stays under W6. Source: owner decision 2026-12.
 - N7 Denial of service that needs a logged-in dashboard user (P7) or the operator (P8), and missing hardening headers on internal-only endpoints. Reason: trusted principal. Source: owner decision 2026-12.
+- N8 A logged-in dashboard user seeing runs of repos outside their GitHub teams. Reason: team visibility is a view filter, not access control (issue #169). Source: owner decision 2026-12.
+- N9 Slack sign-in matched by workspace domain, where a renamed workspace's freed domain could be claimed by another workspace. Reason: accepted risk; operators may configure the team id instead. Source: owner decision 2026-12.
 
 ## Validation
 - V1 A finding names the least-trusted principal that sends the input (P1..P9), the entry point (route, webhook event, file in a PR head, agent tool call or workspace file), the path through the code to the operation, and the control that is missing. Source: owner decision 2026-12.
@@ -77,13 +79,14 @@ Least trusted first.
 ### S2 Admin API, dashboard and `/api/*` auth
 - paths: `apps/server/src/admin/**`, `apps/server/src/server.ts`, `apps/server/src/engine/mcp-oauth.ts`, `apps/server/src/engine/oauth.ts`, `apps/server/dashboard/src/**`
 - reached by: P1, P7, P8
-- input: bearer tokens (header or `?token=` for EventSource), login passwords, OAuth callback `code`/`state`, JSON bodies to control routes (cancel, retry, approvals, managed repos, workflow toggles, containers).
+- input: bearer tokens (header only; never a URL query), one-time SSE stream tickets (`?ticket=`), one-time login codes (OAuth return and CLI handoff), login passwords, OAuth callback `code`/`state`, JSON bodies to control routes (cancel, retry, approvals, managed repos, workflow toggles, containers).
 - invariants:
-  - I7 Every `/admin/api/*` and `/api/*` route runs `authMiddleware`; the unauthenticated set is an exact-path list (health, login, token refresh, OAuth authorize/callback), never a suffix match. Enforced: `apps/server/src/admin/auth.ts` `authMiddleware`, `isPublicAdminPath`.
+  - I7 Every `/admin/api/*` and `/api/*` route runs `authMiddleware`; the unauthenticated set is an exact-path list (health, login, token refresh, OAuth authorize/callback, login-code exchange), never a suffix match. Enforced: `apps/server/src/admin/auth.ts` `authMiddleware`, `isPublicAdminPath`.
   - I8 With no login method configured the API refuses every request; open access needs explicit `LASTLIGHT_AUTH_DISABLED`. Enforced: `apps/server/src/admin/auth.ts` `resolveAuthMode`.
   - I9 Session tokens are HMAC-signed with `ADMIN_SECRET`, compared in constant time and expire after `TOKEN_TTL_SECONDS`; refresh accepts only a validly signed, recently expired token. Enforced: `apps/server/src/admin/auth.ts` `verifySignature`, `verifyToken`, `verifyTokenForRefresh`.
   - I10 GitHub OAuth login checks the `state` cookie and confirms org membership via the GitHub API before minting a token. Enforced: `apps/server/src/admin/routes.ts` `/oauth/github/callback` handler.
   - I11 Password login compares with `timingSafeEqual`; request bodies are capped. Enforced: `apps/server/src/admin/routes.ts` `/login`, `bodyLimit` with `ADMIN_API_MAX_BODY_BYTES`.
+  - I43 A session token never travels in a URL: `authMiddleware` reads only the `Authorization` header, an SSE stream opens with a single-use 60 s ticket bound to the issuing session, and the OAuth return and CLI login handoff carry a single-use 60 s code redeemed by POST with the nonce it was bound to. Enforced: `apps/server/src/admin/auth.ts` `authMiddleware`, `apps/server/src/admin/one-time-codes.ts`, `apps/server/src/admin/routes.ts` `/stream-ticket`, `/auth/login-code`, `/auth/exchange`.
 - sinks: transcripts and logs (A6), run cancel/retry, approval resolution, managed-repo approval, container deletion via the Docker socket.
 
 ### S3 Public artifact and media route
@@ -92,6 +95,7 @@ Least trusted first.
 - input: `:owner/:repo/:key/:doc` URL segments, `Range` header; file contents and names the agent wrote under its handoff directory.
 - invariants:
   - I12 The unauthenticated route serves media MIME types only; text handoff docs stay behind auth. Enforced: `apps/server/src/admin/index.ts` `binaryMimeForArtifact`.
+  - I44 The unauthenticated route serves a file only with a valid `?sig=` (HMAC-SHA256 over the decoded owner/repo/key/doc, key derived from `ADMIN_SECRET`), else 404; the harness signs only URLs under the posting run's own `artifactBaseUrl`. Enforced: `apps/server/src/admin/artifact-url.ts`, `apps/server/src/admin/index.ts`, `apps/server/src/workflows/durable/boot.ts` `notify`.
   - I13 Every owner/repo/key/doc segment is validated against traversal before a path is built. Enforced: `apps/server/src/state/build-assets.ts` `assertSafeSegment`.
 - sinks: host file reads (`BuildAssetStore.readBuffer`), host copies (`stageInto`, `harvestFrom`, `harvestChangedFrom`).
 

@@ -92,17 +92,17 @@ export function execMark(success: boolean | undefined, stopReason?: string): str
  * Follow a server-sent-events endpoint, invoking `onEvent` for each `data:`
  * payload until the stream closes or the process is interrupted. Uses the
  * global `fetch` ReadableStream — no EventSource polyfill or extra dependency.
- * The token is passed as a `?token=` query param (the server's auth middleware
- * accepts it there for SSE, which can't set headers).
+ * The token goes in the `Authorization` header — never the URL, where a
+ * proxy's access log would keep it.
  */
 export async function followSSE(
   url: string,
   token: string,
   onEvent: (data: string) => void,
 ): Promise<void> {
-  const u = new URL(url);
-  if (token) u.searchParams.set("token", token);
-  const res = await fetch(u, { headers: { Accept: "text/event-stream" } });
+  const headers: Record<string, string> = { Accept: "text/event-stream" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(new URL(url), { headers });
   if (!res.ok || !res.body) {
     throw new Error(`stream failed: ${res.status} ${res.statusText}`);
   }

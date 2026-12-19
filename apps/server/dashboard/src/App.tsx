@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, lazy, Suspense } from "react";
 import { api, auth, onUnauthorized, UnauthorizedError } from "./api";
+import { redeemLoginCode, refreshSession, startOAuthUrl, startSessionKeeper, type RefreshDeps } from "./lib/session-auth";
+
+/** The live dashboard's session-refresh wiring (localStorage token, real clock). */
+const sessionRefreshDeps: RefreshDeps = {
+  getToken: auth.getToken,
+  setToken: auth.setToken,
+  fetch: (input, init) => fetch(input, init),
+  nowSeconds: () => Math.floor(Date.now() / 1000),
+};
 import { StatsHeader } from "./components/StatsHeader";
 import { SessionList } from "./components/SessionList";
 import { SessionFilters } from "./components/SessionFilters";
@@ -540,15 +549,19 @@ export default function App() {
     let cancelled = false;
     const check = async () => {
       try {
-        // Handle OAuth callback: if ?token= is in URL, store it and strip from history.
+        // OAuth return: `?login_code=` is a one-time code, redeemed with the
+        // nonce this tab stored before it left for the provider (a code from
+        // anyone else's sign-in is refused). A session token is never read from
+        // the URL; a stray `?token=` is only stripped.
         // If ?error= is present (set by the server on OAuth failure), capture it for
         // display on the login card and strip it from the URL.
         const params = new URLSearchParams(window.location.search);
-        const urlToken = params.get("token");
+        const loginCode = params.get("login_code");
+        const strayToken = params.has("token");
         const urlError = params.get("error");
         // CLI login handoff: stash a loopback callback so it survives the
-        // OAuth round-trip (which returns to /admin/?token=…, dropping query
-        // params we don't persist). Rejected unless the callback is loopback.
+        // OAuth round-trip (which returns to /admin/?login_code=…, dropping
+        // query params we don't persist). Rejected unless the callback is loopback.
         const cliCallback = params.get("cli_callback");
         const cliState = params.get("cli_state");
         let strippedCli = false;
@@ -560,18 +573,21 @@ export default function App() {
           params.delete("cli_state");
           strippedCli = true;
         }
-        if (urlToken) {
-          auth.setToken(urlToken);
-          params.delete("token");
-        }
+        params.delete("login_code");
+        params.delete("token");
         if (urlError && !cancelled) {
           setLoginError(urlError);
           params.delete("error");
         }
-        if (urlToken || urlError || strippedCli) {
+        if (loginCode || strayToken || urlError || strippedCli) {
           const newSearch = params.toString();
           const newUrl = window.location.pathname + (newSearch ? `?${newSearch}` : "") + window.location.hash;
           window.history.replaceState(null, "", newUrl);
+        }
+        if (loginCode) {
+          const token = await redeemLoginCode(loginCode, sessionStorage, (input, init) => fetch(input, init));
+          if (token) auth.setToken(token);
+          else if (!cancelled) setLoginError("oauth_state");
         }
 
         const { required, password: passwordEnabled, slackOAuth: oauthEnabled, githubOAuth: githubOauthEnabled, mode, error: authError } = await api.authRequired();
@@ -591,6 +607,13 @@ export default function App() {
           return;
         }
         if (auth.getToken()) {
+          // A session left open overnight: renew it before using it.
+          const renewed = await refreshSession(sessionRefreshDeps);
+          if (cancelled) return;
+          if (renewed.kind === "refused") {
+            endSession(renewed.method, githubOauthEnabled);
+            return;
+          }
           try {
             await api.health();
             if (!cancelled) setAuthState("ok");
@@ -612,6 +635,43 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  // Keep the session renewed in the background while signed in: every few
+  // minutes and on tab focus, once under 6 h of the 12 h token remain. A
+  // refused renewal (membership lost, 30-day ceiling, revoke-all) ends it.
+  useEffect(() => {
+    if (authState !== "ok") return;
+    return startSessionKeeper({
+      ...sessionRefreshDeps,
+      onRefused: (method) => endSession(method, githubOAuth),
+      setInterval: (fn, ms) => window.setInterval(fn, ms),
+      clearInterval: (handle) => window.clearInterval(handle as number),
+      onFocus: (fn) => {
+        const onVisible = () => {
+          if (!document.hidden) fn();
+        };
+        window.addEventListener("focus", fn);
+        document.addEventListener("visibilitychange", onVisible);
+        return () => {
+          window.removeEventListener("focus", fn);
+          document.removeEventListener("visibilitychange", onVisible);
+        };
+      },
+    });
+  }, [authState, githubOAuth]);
+
+  // A refused renewal: a GitHub session goes straight back through GitHub
+  // (which returns at once for an already-authorised app, so a member never
+  // sees the login card); any other session drops to the login screen.
+  const endSession = (method: string | undefined, githubAvailable: boolean) => {
+    auth.clear();
+    if (method === "github" && githubAvailable) {
+      window.location.href = startOAuthUrl("github", sessionStorage);
+      return;
+    }
+    setLoginError(null);
+    setAuthState("required");
+  };
 
   // If a token expires while the dashboard is mounted, any API call returns
   // 401; api.ts clears the token and notifies here so we drop straight to the

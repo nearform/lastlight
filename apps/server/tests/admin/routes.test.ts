@@ -10,6 +10,7 @@ import { mountAdmin, ADMIN_SECURITY_HEADERS } from "#src/admin/index.js";
 import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import { JiraHealth } from "#src/engine/jira/health.js";
 import { BuildAssetStore } from "#src/state/build-assets.js";
+import { artifactSig, artifactUrlKey } from "#src/admin/artifact-url.js";
 import { registerRunEngine, resetRunEnginesForTest, type StateDb } from "#src/state/db.js";
 import type { SessionReader } from "#src/admin/sessions.js";
 import { makeTestDb } from "../helpers/state-db.js";
@@ -157,6 +158,24 @@ function makeConfig(overrides: Partial<AdminConfig> = {}): AdminConfig {
   };
 }
 
+/** The dashboard's login nonce, and the cookie OAuth `authorize` sets from it. */
+const NONCE = "dashboard-nonce-0123456789";
+const NONCE_COOKIE = `lastlight_login_nonce=${NONCE}`;
+
+/** Redeem the `login_code` an OAuth callback redirected with, as the dashboard does. */
+async function exchangeLoginCode(app: ReturnType<typeof createAdminRoutes>, location: string, nonce: string): Promise<string> {
+  const code = new URL(location, "http://localhost").searchParams.get("login_code");
+  const res = await app.fetch(
+    new Request("http://localhost/auth/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, nonce }),
+    }),
+  );
+  if (res.status !== 200) throw new Error(`exchange failed: ${res.status}`);
+  return ((await res.json()) as { token: string }).token;
+}
+
 async function request(app: ReturnType<typeof createAdminRoutes>, path: string, opts: RequestInit = {}) {
   const req = new Request(`http://localhost${path}`, opts);
   return app.fetch(req);
@@ -197,7 +216,7 @@ describe("GET /auth-required", () => {
 describe("GET /oauth/slack/authorize", () => {
   it("returns 404 when Slack OAuth not configured", async () => {
     const app = createAdminRoutes(mockDb, mockSessions, mockSessions, makeConfig());
-    const res = await request(app, "/oauth/slack/authorize");
+    const res = await request(app, `/oauth/slack/authorize?nonce=${NONCE}`);
     expect(res.status).toBe(404);
   });
 
@@ -208,7 +227,7 @@ describe("GET /oauth/slack/authorize", () => {
       slackAllowedWorkspace: "*",
       slackOAuthRedirectUri: "http://localhost/callback",
     }));
-    const res = await request(app, "/oauth/slack/authorize");
+    const res = await request(app, `/oauth/slack/authorize?nonce=${NONCE}`);
     expect(res.status).toBe(302);
     const location = res.headers.get("location") ?? "";
     expect(location).toContain("slack.com");
@@ -253,7 +272,7 @@ describe("GET /oauth/slack/callback", () => {
     // Simulate request with matching state cookie
     const state = "teststate123";
     const req = new Request(`http://localhost/oauth/slack/callback?code=abc&state=${state}`, {
-      headers: { Cookie: `slack_oauth_state=${state}` },
+      headers: { Cookie: `slack_oauth_state=${state}; ${NONCE_COOKIE}` },
     });
     const res = await app.fetch(req);
     expect(res.status).toBe(403);
@@ -278,12 +297,12 @@ describe("GET /oauth/slack/callback", () => {
 
     const state = "teststate456";
     const req = new Request(`http://localhost/oauth/slack/callback?code=abc&state=${state}`, {
-      headers: { Cookie: `slack_oauth_state=${state}` },
+      headers: { Cookie: `slack_oauth_state=${state}; ${NONCE_COOKIE}` },
     });
     const res = await app.fetch(req);
     expect(res.status).toBe(302);
     const location = res.headers.get("location") ?? "";
-    expect(location).toContain("/admin/?token=");
+    expect(location).toContain("/admin/?login_code=");
 
     global.fetch = originalFetch;
   });
@@ -305,11 +324,11 @@ describe("GET /oauth/slack/callback", () => {
 
     const state = "teststate789";
     const req = new Request(`http://localhost/oauth/slack/callback?code=abc&state=${state}`, {
-      headers: { Cookie: `slack_oauth_state=${state}` },
+      headers: { Cookie: `slack_oauth_state=${state}; ${NONCE_COOKIE}` },
     });
     const res = await app.fetch(req);
     expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toContain("/admin/?token=");
+    expect(res.headers.get("location")).toContain("/admin/?login_code=");
 
     global.fetch = originalFetch;
   });
@@ -372,7 +391,7 @@ describe("GET /auth-required (GitHub OAuth)", () => {
 describe("GET /oauth/github/authorize", () => {
   it("returns 404 when GitHub OAuth not configured", async () => {
     const app = createAdminRoutes(mockDb, mockSessions, mockSessions, makeConfig());
-    const res = await request(app, "/oauth/github/authorize");
+    const res = await request(app, `/oauth/github/authorize?nonce=${NONCE}`);
     expect(res.status).toBe(404);
   });
 
@@ -381,7 +400,7 @@ describe("GET /oauth/github/authorize", () => {
       githubOAuthClientId: "GH_CLIENT",
       githubOAuthClientSecret: "GH_SECRET",
     }));
-    const res = await request(app, "/oauth/github/authorize");
+    const res = await request(app, `/oauth/github/authorize?nonce=${NONCE}`);
     expect(res.status).toBe(404);
   });
 
@@ -392,7 +411,7 @@ describe("GET /oauth/github/authorize", () => {
       githubOAuthRedirectUri: "http://localhost/callback",
       githubAllowedOrg: "acme",
     }));
-    const res = await request(app, "/oauth/github/authorize");
+    const res = await request(app, `/oauth/github/authorize?nonce=${NONCE}`);
     expect(res.status).toBe(302);
     const location = res.headers.get("location") ?? "";
     expect(location).toContain("github.com");
@@ -405,7 +424,7 @@ describe("GET /oauth/github/authorize", () => {
       githubOAuthRedirectUri: "http://localhost/callback",
       githubAllowedOrg: "acme",
     }));
-    const res = await request(app, "/oauth/github/authorize");
+    const res = await request(app, `/oauth/github/authorize?nonce=${NONCE}`);
     const setCookie = res.headers.get("set-cookie") ?? "";
     expect(setCookie).toContain("github_oauth_state=");
     expect(setCookie).toContain("HttpOnly");
@@ -480,7 +499,7 @@ describe("GET /oauth/github/callback", () => {
     }));
     const state = "teststate000";
     const req = new Request(`http://localhost/oauth/github/callback?state=${state}`, {
-      headers: { Cookie: `github_oauth_state=${state}` },
+      headers: { Cookie: `github_oauth_state=${state}; ${NONCE_COOKIE}` },
     });
     const res = await app.fetch(req);
     expect(res.status).toBe(302);
@@ -501,11 +520,11 @@ describe("GET /oauth/github/callback", () => {
 
     const state = "teststate111";
     const req = new Request(`http://localhost/oauth/github/callback?code=abc&state=${state}`, {
-      headers: { Cookie: `github_oauth_state=${state}` },
+      headers: { Cookie: `github_oauth_state=${state}; ${NONCE_COOKIE}` },
     });
     const res = await app.fetch(req);
     expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toContain("/admin/?token=");
+    expect(res.headers.get("location")).toContain("/admin/?login_code=");
     // Must not have called the /orgs/ membership endpoint under "*"
     const calls = fetchMock.mock.calls.map((c) => {
       const u = c[0];
@@ -529,11 +548,11 @@ describe("GET /oauth/github/callback", () => {
 
     const state = "teststate222";
     const req = new Request(`http://localhost/oauth/github/callback?code=abc&state=${state}`, {
-      headers: { Cookie: `github_oauth_state=${state}` },
+      headers: { Cookie: `github_oauth_state=${state}; ${NONCE_COOKIE}` },
     });
     const res = await app.fetch(req);
     expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toContain("/admin/?token=");
+    expect(res.headers.get("location")).toContain("/admin/?login_code=");
 
     global.fetch = originalFetch;
   });
@@ -552,7 +571,7 @@ describe("GET /oauth/github/callback", () => {
 
     const state = "teststate333";
     const req = new Request(`http://localhost/oauth/github/callback?code=abc&state=${state}`, {
-      headers: { Cookie: `github_oauth_state=${state}` },
+      headers: { Cookie: `github_oauth_state=${state}; ${NONCE_COOKIE}` },
     });
     const res = await app.fetch(req);
     expect(res.status).toBe(302);
@@ -576,7 +595,7 @@ describe("GET /oauth/github/callback", () => {
 
     const state = "teststate444";
     const req = new Request(`http://localhost/oauth/github/callback?code=abc&state=${state}`, {
-      headers: { Cookie: `github_oauth_state=${state}` },
+      headers: { Cookie: `github_oauth_state=${state}; ${NONCE_COOKIE}` },
     });
     const res = await app.fetch(req);
     expect(res.status).toBe(302);
@@ -634,8 +653,8 @@ describe("OAuth identity capture (issue #205)", () => {
     }) as unknown as typeof fetch;
   }
 
-  function tokenFromRedirect(location: string): string {
-    return decodeURIComponent(new URL(location, "http://localhost").searchParams.get("token")!);
+  async function tokenFromRedirect(app: ReturnType<typeof createAdminRoutes>, location: string): Promise<string> {
+    return exchangeLoginCode(app, location, NONCE);
   }
 
   let realDb: StateDb;
@@ -663,12 +682,12 @@ describe("OAuth identity capture (issue #205)", () => {
     const state = "s-gh-1";
     const res = await app.fetch(
       new Request(`http://localhost/oauth/github/callback?code=abc&state=${state}`, {
-        headers: { Cookie: `github_oauth_state=${state}` },
+        headers: { Cookie: `github_oauth_state=${state}; ${NONCE_COOKIE}` },
       }),
     );
     expect(res.status).toBe(302);
     const location = res.headers.get("location") ?? "";
-    expect(location).toContain("/admin/?token=");
+    expect(location).toContain("/admin/?login_code=");
 
     // A users row was created with the profile fields + the /user/emails fallback.
     const user = await realDb.users.findByGithubId(4242);
@@ -678,7 +697,7 @@ describe("OAuth identity capture (issue #205)", () => {
     expect(user?.email).toBe("primary@example.com"); // primary+verified from /user/emails
 
     // The token carries the verified login.
-    expect(decodeToken(tokenFromRedirect(location))?.login).toBe("octocat");
+    expect(decodeToken(await tokenFromRedirect(app, location))?.login).toBe("octocat");
 
     global.fetch = originalFetch;
   });
@@ -697,7 +716,7 @@ describe("OAuth identity capture (issue #205)", () => {
     const state = "s-gh-2";
     const res = await app.fetch(
       new Request(`http://localhost/oauth/github/callback?code=abc&state=${state}`, {
-        headers: { Cookie: `github_oauth_state=${state}` },
+        headers: { Cookie: `github_oauth_state=${state}; ${NONCE_COOKIE}` },
       }),
     );
     expect(res.status).toBe(302);
@@ -731,7 +750,7 @@ describe("OAuth identity capture (issue #205)", () => {
     const state = "s-slack-1";
     const res = await app.fetch(
       new Request(`http://localhost/oauth/slack/callback?code=abc&state=${state}`, {
-        headers: { Cookie: `slack_oauth_state=${state}` },
+        headers: { Cookie: `slack_oauth_state=${state}; ${NONCE_COOKIE}` },
       }),
     );
     expect(res.status).toBe(302);
@@ -741,7 +760,7 @@ describe("OAuth identity capture (issue #205)", () => {
     const slackRow = await realDb.users.findBySlackUserId("U777");
     expect(slackRow?.login).toBeUndefined();
     expect((await realDb.users.findByGithubId(99))?.slackUserId).toBeUndefined();
-    expect(decodeToken(tokenFromRedirect(location))?.login).toBeUndefined();
+    expect(decodeToken(await tokenFromRedirect(app, location))?.login).toBeUndefined();
 
     global.fetch = originalFetch;
   });
@@ -1775,6 +1794,14 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
     return app;
   };
   const get = (app: Hono, path: string) => app.fetch(new Request(`http://localhost${path}`));
+  // A URL as the harness posts it: signed over the decoded path segments.
+  const signed = (doc: string, key = "issue-1") =>
+    `/admin/api/public/artifacts/acme/widget/${key}/${doc}?sig=${artifactSig(artifactUrlKey("test-secret"), {
+      owner: "acme",
+      repo: "widget",
+      key,
+      doc: decodeURIComponent(doc),
+    })}`;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "ll-public-assets-"));
@@ -1783,8 +1810,22 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+  it("404s an unsigned, mis-signed or other-file-signed URL, the same as a missing file", async () => {
+    const app = mount(dir);
+    const base = "/admin/api/public/artifacts/acme/widget/issue-1/home.png";
+    const otherFileSig = signed("demo.png").split("?sig=")[1];
+    for (const path of [base, `${base}?sig=`, `${base}?sig=AAAA`, `${base}?sig=${otherFileSig}`]) {
+      const res = await get(app, path);
+      expect(res.status).toBe(404);
+      expect(await res.text()).not.toContain("PNG-BYTES");
+    }
+    // Signed with a different ADMIN_SECRET: rotating the secret revokes every URL.
+    const foreign = artifactSig(artifactUrlKey("another-secret"), { owner: "acme", repo: "widget", key: "issue-1", doc: "home.png" });
+    expect((await get(app, `${base}?sig=${foreign}`)).status).toBe(404);
+  });
+
   it("serves a PNG as image/png with NO auth token", async () => {
-    const res = await get(mount(dir), "/admin/api/public/artifacts/acme/widget/issue-1/home.png");
+    const res = await get(mount(dir), signed("home.png"));
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("image/png");
     expect(await res.text()).toBe("PNG-BYTES");
@@ -1797,7 +1838,7 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
       "MP4-BYTES-0123456789", // 20 bytes
     );
     const app = mount(dir);
-    const full = await get(app, "/admin/api/public/artifacts/acme/widget/issue-1/demo.mp4");
+    const full = await get(app, signed("demo.mp4"));
     expect(full.status).toBe(200);
     expect(full.headers.get("Content-Type")).toBe("video/mp4");
     expect(full.headers.get("Accept-Ranges")).toBe("bytes");
@@ -1805,7 +1846,7 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
     // A Range request (what a <video> element / GitHub player sends) must
     // return 206 Partial Content with a Content-Range so seeking works.
     const ranged = await app.fetch(
-      new Request("http://localhost/admin/api/public/artifacts/acme/widget/issue-1/demo.mp4", {
+      new Request(`http://localhost${signed("demo.mp4")}`, {
         headers: { Range: "bytes=0-3" },
       }),
     );
@@ -1815,17 +1856,17 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
   });
 
   it("404s on a non-media doc (media-only gate keeps text docs private)", async () => {
-    const res = await get(mount(dir), "/admin/api/public/artifacts/acme/widget/issue-1/plan.md");
+    const res = await get(mount(dir), signed("plan.md"));
     expect(res.status).toBe(404);
   });
 
   it("404s for a missing image", async () => {
-    const res = await get(mount(dir), "/admin/api/public/artifacts/acme/widget/issue-1/nope.png");
+    const res = await get(mount(dir), signed("nope.png"));
     expect(res.status).toBe(404);
   });
 
   it("404s when the build-assets store is not configured", async () => {
-    const res = await get(mount(undefined), "/admin/api/public/artifacts/acme/widget/issue-1/home.png");
+    const res = await get(mount(undefined), signed("home.png"));
     expect(res.status).toBe(404);
   });
 
@@ -1840,7 +1881,7 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
     const above = join(store.dirFor({ owner: "acme", repo: "widget", issueKey: "issue-1" }), "..", "shot.png");
     writeFileSync(above, "OUTSIDE-RUN");
     for (const doc of ["..%2fshot.png", "..%2F..%2Fwidget%2Fshot.png", "%2e%2e%2fshot.png"]) {
-      const res = await get(mount(dir), `/admin/api/public/artifacts/acme/widget/issue-1/${doc}`);
+      const res = await get(mount(dir), signed(doc));
       expect(res.status).not.toBe(200);
       expect(await res.text()).not.toContain("OUTSIDE-RUN");
     }
@@ -1852,7 +1893,7 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
       writeFileSync(join(outside, "secret"), "HOST-SECRET");
       const store = new BuildAssetStore(dir);
       symlinkSync(join(outside, "secret"), join(store.dirFor({ owner: "acme", repo: "widget", issueKey: "issue-1" }), "leak.png"));
-      const res = await get(mount(dir), "/admin/api/public/artifacts/acme/widget/issue-1/leak.png");
+      const res = await get(mount(dir), signed("leak.png"));
       expect(res.status).toBe(404);
       expect(await res.text()).not.toContain("HOST-SECRET");
     } finally {
@@ -1862,7 +1903,7 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
 
   it("404s an .svg (not on the media list)", async () => {
     new BuildAssetStore(dir).write({ owner: "acme", repo: "widget", issueKey: "issue-1" }, "logo.svg", "<svg/>");
-    const res = await get(mount(dir), "/admin/api/public/artifacts/acme/widget/issue-1/logo.svg");
+    const res = await get(mount(dir), signed("logo.svg"));
     expect(res.status).toBe(404);
   });
 
@@ -1873,7 +1914,7 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
       "MP4-BYTES-0123456789",
     );
     const app = mount(dir);
-    const url = "http://localhost/admin/api/public/artifacts/acme/widget/issue-1/demo.mp4";
+    const url = `http://localhost${signed("demo.mp4")}`;
     const full = await app.fetch(new Request(url));
     const partial = await app.fetch(new Request(url, { headers: { Range: "bytes=0-3" } }));
     const unsatisfiable = await app.fetch(new Request(url, { headers: { Range: "bytes=50-60" } }));

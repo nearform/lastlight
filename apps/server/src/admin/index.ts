@@ -6,6 +6,7 @@ import { ChatSessionReader } from "./chat-session-reader.js";
 import { createAdminRoutes, binaryMimeForArtifact, rangeResponse, type AdminConfig } from "./routes.js";
 import { SessionLog } from "../session-log.js";
 import { BuildAssetStore } from "../state/build-assets.js";
+import { artifactUrlKey, verifyArtifactSig } from "./artifact-url.js";
 
 export { type AdminConfig } from "./routes.js";
 
@@ -53,15 +54,18 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
   // (architect-plan.md, status.md, …) are NEVER exposed here — they stay behind
   // auth at `/admin/api/artifacts/*`. `BuildAssetStore`'s per-segment validation
   // blocks path traversal on every param.
-  // NOTE: this makes screenshots/videos of the served app publicly reachable by
-  // URL — acceptable for public repos; revisit (visibility check / signed token)
-  // before enabling for private repos.
+  // Every URL must carry `?sig=`, an HMAC over owner/repo/key/doc the harness
+  // adds when it posts a run's message (artifact-url.ts); a missing or wrong
+  // signature is a plain 404, so the route says nothing about what exists.
   const publicArtifactStore = config.buildAssetsDir
     ? new BuildAssetStore(config.buildAssetsDir)
     : null;
+  const urlKey = config.adminSecret ? artifactUrlKey(config.adminSecret) : null;
   app.get("/admin/api/public/artifacts/:owner/:repo/:key/:doc", (c) => {
-    if (!publicArtifactStore) return c.json({ error: "build-assets store not configured" }, 404);
     const { owner, repo, key, doc } = c.req.param();
+    if (!publicArtifactStore || !urlKey || !verifyArtifactSig(urlKey, { owner, repo, key, doc }, c.req.query("sig"))) {
+      return c.json({ error: "not found" }, 404);
+    }
     const mime = binaryMimeForArtifact(doc);
     if (!mime) return c.json({ error: `not found: ${doc}` }, 404); // media-only gate
     try {

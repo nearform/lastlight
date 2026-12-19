@@ -62,6 +62,7 @@ import { gatewayHostsStillAllowed, operatorAllowHosts } from "./sandbox/egress-a
 import { writeModelGatewayConfig } from "./sandbox/model-gateway.js";
 import { initTelemetry, shutdownTelemetry } from "./telemetry/index.js";
 import { authMiddleware, authDisabledFromEnv, tokenKeys, actorFromContext } from "./admin/auth.js";
+import { artifactUrlKey } from "./admin/artifact-url.js";
 import { adminPasswordProblem, openSessionEpoch, resolveAdminSecret, SecretConfigError, webhookSecretProblem } from "./admin/admin-secret.js";
 import { ADMIN_API_MAX_BODY_BYTES } from "./admin/routes.js";
 import { bodyLimit } from "hono/body-limit";
@@ -1571,6 +1572,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         // (#255). The bridge's own notices use the resume rules: none.
         transport: { github, slackConnector, db, sessionManager, jiraClient, feedbackEnabled: config.feedback.enabled },
         publicUrl: config.publicUrl,
+        artifactUrlKey: artifactUrlKey(adminSecret),
       });
   // A registered workflow with no committed graph still runs; the dashboard
   // shows an empty state for it. Say so once at boot rather than crash. An

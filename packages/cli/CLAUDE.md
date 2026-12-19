@@ -141,6 +141,12 @@ membership or a revoke-all. A refused renewal of an expired token exits with a
 `lastlight login <url>` hint; of a live one it warns and proceeds. A pasted
 `--token` / `LASTLIGHT_TOKEN` is never renewed (12 h). `tests/token-refresh.test.ts`.
 
+**No token in a URL.** `lastlight login`'s loopback listener receives
+`?code=&state=` from the dashboard, never a token, and redeems the one-time code
+at `POST /admin/api/auth/exchange { code, nonce: state }` (`login-handoff.ts`).
+`followSSE` (`cli-format.ts`) sends the token as an `Authorization` header; the
+server no longer accepts `?token=`. `tests/login-handoff.test.ts`.
+
 Per-command help: `lastlight <cmd> help` (e.g. `lastlight cron help`) — the
 top-level `lastlight` / `--help` is a compact index; detail lives under each
 command's help.

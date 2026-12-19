@@ -48,6 +48,7 @@ import { jiraEffects } from "./lib/jira.js";
 import { reapSucceededRunWorkspace } from "./reap.js";
 import { artifactStore } from "../../sandbox/artifact-store.js";
 import { closedTargetGuard, guardTarget } from "./target-guard.js";
+import { signArtifactUrls } from "../../admin/artifact-url.js";
 
 /** What the GitHub / Slack / dashboard approval responders call for a durable run. */
 export interface DurableResponder {
@@ -92,6 +93,8 @@ export interface DurableBootDeps {
   definitions: readonly WorkflowDefinition[];
   transport: TransportDeps;
   publicUrl?: string;
+  /** Signs the public artifact URLs a run's messages embed (`artifactUrlKey(ADMIN_SECRET)`); unset posts them as written. */
+  artifactUrlKey?: Buffer;
   /** Test seams, as for `createWorkflowServices`. */
   agent?: AgentPort;
   sandboxFactory?: SandboxFactory;
@@ -104,6 +107,13 @@ export interface DurableBootDeps {
   /** Engine timings (tests shorten them). */
   engine?: { leaseDurationMs?: number; cancelPollMs?: number };
   log?: LoggerPort;
+}
+
+/** The run's frozen `artifactBaseUrl` var, as dispatch stored it on the row. */
+function runArtifactBaseUrl(run: WorkflowRun): string | undefined {
+  const vars = (run.context as { durable?: { vars?: Record<string, unknown> } } | undefined)?.durable?.vars;
+  const base = vars?.artifactBaseUrl;
+  return typeof base === "string" && base ? base : undefined;
 }
 
 export function bootDurable(deps: DurableBootDeps): DurableBoot {
@@ -120,10 +130,16 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   // (see notify.ts): a plain post, or an update of the run's checklist when
   // its definition declares one (checklist.ts).
   const checklist = durableChecklist({ db, transport: deps.transport, publicUrl: deps.publicUrl, log });
-  const notify = async (runId: string, message: string, meta?: NotifyMeta): Promise<void> => {
+  const notify = async (runId: string, rendered: string, meta?: NotifyMeta): Promise<void> => {
     const run = await db.runs.getRun(runId);
     const def = run && runtime.definition(run.workflowName);
     if (!run || !def) return;
+    // The public media URLs a message embeds (an agent's report built on
+    // `{{artifactBaseUrl}}`) are served only signed: sign those under this
+    // run's own base as the message is posted (admin/artifact-url.ts).
+    const message = deps.artifactUrlKey
+      ? signArtifactUrls(rendered, runArtifactBaseUrl(run), deps.artifactUrlKey)
+      : rendered;
     await checklist.notify(run, def, message, meta);
     // A skipped step never ran: the ledger row the YAML scheduler writes beside
     // its `skipped` report (`recordSkippedPhase`), so the dashboard and stats
