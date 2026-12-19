@@ -47,9 +47,25 @@ jobs:
       contents: read
       id-token: write # OIDC trusted publishing + provenance — no NPM_TOKEN secret
     steps:
+      # The environment's deployment policy checks the run's own ref, not the
+      # `tag` input of a dispatch, so the input is held to the release-tag shape
+      # here and checked out as a tag (refs/tags/…), never a branch. It reaches
+      # the shell through env, never through `${{ }}` in the script.
+      - name: Resolve the release tag
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TAG" | grep -Eq '^agentic-pi-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "Not an agentic-pi release tag: $TAG" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -72,9 +88,11 @@ jobs:
       # The tag must match the package's own version, so a published
       # `agentic-pi@X.Y.Z` is exactly the code at tag `agentic-pi-vX.Y.Z`.
       - name: Verify tag matches package.json version
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          ref="${{ inputs.tag || github.ref_name }}"
+          ref="$TAG"
           tag_ver="${ref#agentic-pi-v}"
           pkg_ver="$(node -p "require('./packages/agentic-pi/package.json').version")"
           if [ "$tag_ver" != "$pkg_ver" ]; then
