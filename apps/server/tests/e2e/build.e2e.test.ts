@@ -9,9 +9,10 @@
  *   (REQUEST_CHANGES) → fix → re-review (APPROVED) → pr → PR in FakeGitHub.
  *
  * On the durable `build` port (the YAML twin went with #435 Phase 3). The
- * restart also edits the autonomy stage's gates (`post_reviewer` on): the
- * run's gates were frozen at dispatch, so it does not park again at the
- * review. While the run is parked, the label is re-delivered: the build gate
+ * restart also LOOSENS the autonomy stage's gates (`post_architect` off): a
+ * setting that only loosened leaves a parked run on what it stored, so it
+ * still waits for its approval and is admitted on resume (a TIGHTENED setting
+ * would cancel it: `tests/workflows/run-settings.test.ts`). While the run is parked, the label is re-delivered: the build gate
  * finds the live row and skips it as `run-in-flight`.
  *
  * A second scenario, `build-blocked`: guardrails says BLOCKED, the run stops
@@ -89,8 +90,9 @@ describe(`e2e: build (${twin.engine}: post_architect gate, restart, fix cycle)`,
     await h.waitForRun((runs) => (h.issueGates.length > gatesBefore ? runs[0] : undefined), { label: "the re-delivered label to cross the build gate" });
     expect(h.issueGates.at(-1)).toMatchObject({ decision: "skip", reason: expect.stringMatching(/^run-in-flight/) });
 
-    // Config now gates the reviewer too; the parked run's gates are frozen.
-    await h.restartServer({ config: { autonomy: { stages: { build: { gates: { post_reviewer: true } } } } } });
+    // Config now drops the architect gate: a loosening, so the parked run keeps
+    // its stored gates and is not cancelled when it resumes.
+    await h.restartServer({ config: { autonomy: { stages: { build: { gates: { post_architect: false } } } } } });
     // Boot recovery leaves a paused run paused.
     expect((await h.db.runs.getRun(parked.id))?.status).toBe("paused");
 

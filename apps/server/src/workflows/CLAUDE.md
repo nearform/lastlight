@@ -71,7 +71,10 @@ A name with no registered definition is refused at dispatch (a cron or
 of dispatch is **frozen into its input** (decision 20): the vars (template
 names, the PR projection, the checkout) and the resolved, validated options.
 Nothing is re-resolved on a later execution, so a run parked for days resumes
-with the config it started with.
+with the config it started with, with one exception: admission cancels a run
+whose repo settings became STRICTER since it was queued (`run-settings.ts`,
+"repo settings changed"), and restore re-clamps its repo-won policy leaves
+against the operator's current blocks.
 
 **Execution model.** Each execution replays `run(ctx)` from the top; a step
 already recorded returns its stored result without running again (outputs live
