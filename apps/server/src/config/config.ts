@@ -1684,7 +1684,12 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
         // Checked trimmed but used as given: an all-whitespace secret is a mistake,
         // and `sync` would set it on the webhook. A placeholder or short value is
         // refused like the other shared secrets: it authenticates nothing.
-        const secretProblem = jiraWebhookSecretProblem(webhookSecret);
+        // (Without secrets — the overlay's CI check — the value is a stub, so only
+        // its presence is checked.)
+        const secretProblem =
+          opts.requireSecrets === false
+            ? webhookSecret?.trim() ? null : "jira.enabled requires JIRA_WEBHOOK_SECRET"
+            : jiraWebhookSecretProblem(webhookSecret);
         if (secretProblem) throw new Error(secretProblem);
         // A url needs a name (what sync creates it as) — fail here rather than at
         // the first sync. No url at all is fine: no managed webhook.
