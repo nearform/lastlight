@@ -12,7 +12,7 @@
  * would let the claim be wrong while the test passed.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -21,7 +21,7 @@ import {
   type Fixture,
   type GitShapesFixture,
 } from "./helpers.js";
-import { changedPaths, diffHunks, git, repoSlug, showFile, withWorktree } from "../src/git.js";
+import { changedPaths, diffHunks, git, listFiles, repoSlug, showFile, withWorktree } from "../src/git.js";
 
 describe("changedPaths — the status codes a diff can carry", () => {
   let fixture: GitShapesFixture;
@@ -211,5 +211,27 @@ describe("withWorktree — the cleanup is in a `finally` for a reason", () => {
     expect(seen).toBe("export const GONE = true;\n");
     expect(existsSync(handed)).toBe(false);
     expect(worktreeLines()).toHaveLength(1);
+  });
+});
+
+describe("listFiles — the directory-walk fallback never follows a symlink", () => {
+  it("lists real files only: no symlinked file, no symlinked directory, no link loop", () => {
+    const base = mkdtempSync(join(tmpdir(), "code-facts-walk-"));
+    try {
+      const dir = join(base, "repo"); // not a git repository: the walk is the only answer
+      const outside = join(base, "outside");
+      mkdirSync(join(dir, "src"), { recursive: true });
+      mkdirSync(outside);
+      writeFileSync(join(dir, "src", "a.ts"), "export const a = 1;\n");
+      writeFileSync(join(outside, "secret.ts"), "export const s = 1;\n");
+      symlinkSync(join(outside, "secret.ts"), join(dir, "src", "leak.ts"));
+      symlinkSync(outside, join(dir, "linked"));
+      symlinkSync(dir, join(dir, "src", "loop"));
+      const listing = listFiles({ dir, ref: "no-such-ref", accept: () => true });
+      expect(listing.source).toBe("walk");
+      expect(listing.files.map((f) => f.path)).toEqual(["src/a.ts"]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

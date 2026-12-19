@@ -1188,7 +1188,12 @@ Post-review is three recorded steps, each an app effect over
   *unique* match elsewhere in the diff), demotes off-diff findings to the
   body, and ranks them. A checkout that is not the dispatched head and has no
   commits beyond `origin/<base>` fails the run instead of reviewing the base
-  branch (nearform/lastlight#451).
+  branch (nearform/lastlight#451). The output must be this run's: when the PR
+  head tracks anything under `.lastlight/pr-review/` (git `ls-tree` of the
+  dispatched head and HEAD, or the PR's own diff without a local checkout),
+  plan fails and nothing posts; when neither can answer, it fails too. The
+  `units` step also deletes any `findings.json` before the pipeline runs, so
+  a failed `site-finalize` leaves no document rather than an older one.
 - **Publish** posts one review through `GitHubClient`. It is idempotent: it
   must not re-post the review **this run** posted, which is not the same fact
   as "a review exists on the head SHA" — a maintainer's explicit

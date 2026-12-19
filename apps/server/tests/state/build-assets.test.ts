@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, utimesSync } from "fs";
+import { execFileSync } from "child_process";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, utimesSync, symlinkSync, lstatSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
   BuildAssetStore,
   buildAssetIssueKey,
+  snapshotFiles,
   type BuildAssetRef,
 } from "#src/state/build-assets.js";
 
@@ -126,6 +128,78 @@ describe("BuildAssetStore stageInto / harvestFrom", () => {
     expect(store.read(REF, "old.md")).toBeUndefined();
 
     rmSync(local, { recursive: true, force: true });
+  });
+});
+
+describe("BuildAssetStore never stores or follows a link", () => {
+  let host: string;
+  beforeEach(() => {
+    host = mkdtempSync(join(tmpdir(), "lastlight-host-"));
+    writeFileSync(join(host, "secret"), "host-secret");
+  });
+  afterEach(() => rmSync(host, { recursive: true, force: true }));
+
+  it("harvest copies regular files only: a symlink, symlinked dir or FIFO in the phase dir is not stored", () => {
+    const store = new BuildAssetStore(root);
+    const local = join(host, "ws");
+    mkdirSync(local);
+    writeFileSync(join(local, "plan.md"), "plan");
+    symlinkSync(join(host, "secret"), join(local, "shot.png"));
+    symlinkSync(host, join(local, "dir"));
+    execFileSync("mkfifo", [join(local, "pipe.md")]);
+    store.harvestFrom(REF, local);
+    expect(store.listFiles(REF)).toEqual(["plan.md"]);
+    expect(existsSync(join(store.dirFor(REF), "shot.png"))).toBe(false);
+    expect(existsSync(join(store.dirFor(REF), "dir"))).toBe(false);
+    expect(lstatSync(join(local, "pipe.md")).isFIFO()).toBe(true);
+  });
+
+  it("harvestChangedFrom and snapshotFiles never descend a symlinked dir or copy a link", () => {
+    const store = new BuildAssetStore(root);
+    const local = join(host, "ws");
+    mkdirSync(local);
+    writeFileSync(join(local, "a.md"), "a");
+    symlinkSync(join(host, "secret"), join(local, "leak.md"));
+    symlinkSync(host, join(local, "dir"));
+    expect([...snapshotFiles(local).keys()]).toEqual(["a.md"]);
+    store.harvestChangedFrom(REF, local, new Map());
+    expect(store.listFiles(REF)).toEqual(["a.md"]);
+    expect(existsSync(join(store.dirFor(REF), "dir"))).toBe(false);
+  });
+
+  it("readBuffer and read refuse a symlink or FIFO already in the store (answered as missing)", () => {
+    const store = new BuildAssetStore(root);
+    store.write(REF, "ok.md", "ok");
+    symlinkSync(join(host, "secret"), join(store.dirFor(REF), "shot.png"));
+    execFileSync("mkfifo", [join(store.dirFor(REF), "pipe.png")]);
+    expect(store.readBuffer(REF, "shot.png")).toBeUndefined();
+    expect(store.read(REF, "shot.png")).toBeUndefined();
+    expect(store.readBuffer(REF, "pipe.png")).toBeUndefined();
+    expect(lstatSync(join(store.dirFor(REF), "pipe.png")).isFIFO()).toBe(true);
+  });
+
+  it("readBuffer refuses a symlinked run dir", () => {
+    const store = new BuildAssetStore(root);
+    store.write({ ...REF, issueKey: "other" }, "x.md", "x");
+    writeFileSync(join(host, "shot.png"), "host-png");
+    symlinkSync(host, store.dirFor(REF));
+    expect(store.readBuffer(REF, "shot.png")).toBeUndefined();
+  });
+
+  it("write replaces a symlink in the store instead of writing through it", () => {
+    const store = new BuildAssetStore(root);
+    store.write(REF, "ok.md", "ok");
+    symlinkSync(join(host, "secret"), join(store.dirFor(REF), "architect-plan.md"));
+    store.write(REF, "architect-plan.md", "edited");
+    expect(readFileSync(join(host, "secret"), "utf8")).toBe("host-secret");
+    expect(store.read(REF, "architect-plan.md")).toBe("edited");
+  });
+
+  it("refuses a filename that arrives URL-decoded as a traversal (`..%2f` → `../`)", () => {
+    const store = new BuildAssetStore(root);
+    for (const name of [decodeURIComponent("..%2fsecret.png"), "..", "../", "a/../b.png", "..\\x.png"]) {
+      expect(() => store.readBuffer(REF, name)).toThrow(/Unsafe build-asset filename/);
+    }
   });
 });
 

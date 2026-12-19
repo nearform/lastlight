@@ -1681,8 +1681,21 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    server-mode build-asset stage-in and harvest (a symlinked `.lastlight` or
    `<issueKey>` is replaced on stage-in and never harvested from; the harvest
    copies regular files into a private scratch dir first, capped at 2,000 files
-   / 256 MiB). `tests/sandbox/agent-fs-guard.test.ts` fails on a raw `fs` call
-   on a workspace path in those files. A Claude Code phase's published note
+   / 256 MiB). Also on it: `listAgentDir` (a directory listing, every component
+   a real directory) and `walkAgentFiles` (an `lstat` walk of regular files —
+   Node's recursive `readdirSync` follows a symlinked directory). The
+   in-process pr-review handlers read and write `.lastlight/pr-review/` through
+   it (`post-review`'s findings, units, coverage and hypotheses reads, its
+   `disposition.json` write and the head-file reads that anchor a finding;
+   `survey-units`' units, ingest and response files, whose `responses/` is
+   removed and re-made without following a link — a symlinked component
+   degrades the phase); so do the fan-out `context_file` read, the reviewer
+   verdict fallback (head 256 KiB) and the checkpoint's `.lastlight/` walk (a
+   symlinked `.lastlight` holds nothing to checkpoint). The build-asset store
+   itself never stores or follows a link: harvests copy regular files only,
+   `readBuffer` answers a symlinked or non-regular doc as missing, and `write`
+   replaces a link at the name. `tests/sandbox/agent-fs-guard.test.ts` fails
+   on a raw `fs` call on a workspace path in those files. A Claude Code phase's published note
    paths are built from the walked names and must be plain paths under the
    run's notes dir; a name holding a backslash is refused.
 

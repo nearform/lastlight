@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve, basename, join } from "path";
-import { cpSync, lstatSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "fs";
+import { cpSync, lstatSync, mkdtempSync, rmSync, symlinkSync } from "fs";
 import type { RunResult, ThinkingLevel } from "agentic-pi";
 import {
   type ExecutorConfig,
@@ -21,6 +21,7 @@ import {
   readAgentFile,
   readAgentText,
   removeAgentPath,
+  walkAgentFiles,
   writeAgentFile,
 } from "../../sandbox/agent-fs.js";
 
@@ -388,25 +389,11 @@ function existingArtifactDir(art: ServerArtifacts): string | undefined {
 
 /**
  * `snapshotFiles` for a dir the agent wrote: relative path → ctime of every
- * regular file, walked with `lstat` so a symlinked subdirectory is never
- * descended (Node's recursive `readdir` follows one), capped at
- * {@link ARTIFACT_MAX_FILES} entries.
+ * regular file ({@link walkAgentFiles}: no symlinked subdirectory descended),
+ * capped at {@link ARTIFACT_MAX_FILES} entries.
  */
 function snapshotAgentFiles(dir: string): Map<string, number> {
-  const files = new Map<string, number>();
-  const walk = (abs: string, rel: string): void => {
-    for (const name of readdirSync(abs).sort()) {
-      const childRel = rel ? `${rel}/${name}` : name;
-      const st = lstatSync(join(abs, name));
-      if (st.isDirectory()) walk(join(abs, name), childRel);
-      else if (st.isFile()) {
-        if (files.size >= ARTIFACT_MAX_FILES) throw new Error(`refusing to read more than ${ARTIFACT_MAX_FILES} build assets`);
-        files.set(childRel, st.ctimeMs);
-      }
-    }
-  };
-  walk(dir, "");
-  return files;
+  return new Map([...walkAgentFiles(dir, { maxFiles: ARTIFACT_MAX_FILES })].map(([rel, st]) => [rel, st.ctimeMs]));
 }
 
 /** A fresh private directory the harvest copies the agent's docs into before the store sees them. */

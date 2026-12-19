@@ -1,11 +1,6 @@
-import {
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { basename, join, resolve, sep } from "node:path";
+import { lstatSync } from "node:fs";
+import { basename, join, posix } from "node:path";
+import { isSafeRelPath, listAgentDir, readAgentText, writeAgentFile } from "../../sandbox/agent-fs.js";
 import { GitHubClient } from "../../engine/github/github.js";
 import {
   anchorFindings,
@@ -56,6 +51,15 @@ import { resolveHostRepoDir } from "./host-repo-dir.js";
 import { hostGit, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
 
 const log = logger("post-review");
+
+/**
+ * The review pipeline's output dir, relative to the host checkout. The checkout
+ * is the PR's and the agent's, so every read, write and listing under it goes
+ * through `sandbox/agent-fs.ts`.
+ */
+const PR_REVIEW_REL = ".lastlight/pr-review";
+/** Most bytes of one pipeline document (findings.json, units.json, a hypotheses file) read into the harness. */
+const REVIEW_DOC_MAX_BYTES = 32 * 1024 * 1024;
 import type { ExecutorConfig } from "lastlight-workflow-engine";
 import type { TemplateContext } from "lastlight-workflow-engine";
 import type { WorkflowStateStore } from "lastlight-workflow-engine";
@@ -213,10 +217,12 @@ export function markAlreadyRaised(doc: ReviewFindingsDoc, ledger: ReviewLedger):
  * union of its units' line hashes — what the next review scopes and gates
  * against. `null` when there is no readable document.
  */
-export function readLedgerUnits(file: string): { units: LedgerUnit[]; lines: Record<string, string> } | null {
+export function readLedgerUnits(root: string, rel: string): { units: LedgerUnit[]; lines: Record<string, string> } | null {
   try {
+    const text = readAgentText(root, rel, { maxBytes: REVIEW_DOC_MAX_BYTES });
+    if (text === undefined) return null;
     const units = (
-      JSON.parse(readFileSync(file, "utf8")) as { units?: { key?: unknown; contentSha?: unknown; file?: unknown; lineHashes?: unknown }[] }
+      JSON.parse(text) as { units?: { key?: unknown; contentSha?: unknown; file?: unknown; lineHashes?: unknown }[] }
     ).units;
     if (!Array.isArray(units) || units.length === 0) return null;
     const seen = new Map<string, LedgerUnit>();
@@ -242,9 +248,11 @@ export function readLedgerUnits(file: string): { units: LedgerUnit[]; lines: Rec
  * `review-coverage.json`, compacted for the run row: the totals, the carried
  * count, the uninvestigated keys, and per unit only what the dashboard draws.
  */
-export function readCoverageSummary(file: string): Record<string, unknown> | null {
+export function readCoverageSummary(root: string, rel: string): Record<string, unknown> | null {
   try {
-    const c = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    const text = readAgentText(root, rel, { maxBytes: REVIEW_DOC_MAX_BYTES });
+    if (text === undefined) return null;
+    const c = JSON.parse(text) as Record<string, unknown>;
     if (c.version !== 1) return null;
     const units = Array.isArray(c.units) ? (c.units as Record<string, unknown>[]) : [];
     return {
@@ -416,13 +424,15 @@ function closingIndex(text: string, start: number): number {
  * drifted from the ledger's would mis-resolve every later citation in the file.
  */
 export function readCleanDischarges(
-  dir: string,
+  root: string,
+  relDir = "",
 ): ReadonlySet<string> | undefined {
+  const hypotheses = relDir ? `${relDir}/hypotheses` : "hypotheses";
   let files: string[];
   try {
-    files = readdirSync(join(dir, "hypotheses"))
-      .filter((f) => f.endsWith(".jsonl"))
-      .sort();
+    const names = listAgentDir(root, hypotheses);
+    if (names === undefined) return undefined;
+    files = names.filter((f) => f.endsWith(".jsonl"));
   } catch {
     // No `hypotheses/` directory — the surveys never ran. Not an empty set:
     // "nobody looked" and "looked, found none clean" are different facts.
@@ -438,7 +448,9 @@ export function readCleanDischarges(
     const family = basename(file, ".jsonl");
     let rows: unknown[];
     try {
-      rows = parseJsonlRows(readFileSync(join(dir, "hypotheses", file), "utf8"));
+      const text = readAgentText(root, `${hypotheses}/${file}`, { maxBytes: REVIEW_DOC_MAX_BYTES });
+      if (text === undefined) continue;
+      rows = parseJsonlRows(text);
     } catch {
       continue; // unreadable file — the other families still count
     }
@@ -619,7 +631,7 @@ export async function recordReviewLedger(
 ): Promise<void> {
   if (!ledger || !run.store || !run.workflowId || !hostRepoDir) return;
   try {
-    const coverage = readCoverageSummary(join(hostRepoDir, ".lastlight", "pr-review", "review-coverage.json"));
+    const coverage = readCoverageSummary(hostRepoDir, `${PR_REVIEW_REL}/review-coverage.json`);
     await run.store.runs.mergeScratch(run.workflowId, {
       [REVIEW_LEDGER_SCRATCH_KEY]: ledger,
       ...(coverage ? { [REVIEW_COVERAGE_SCRATCH_KEY]: coverage } : {}),
@@ -684,15 +696,14 @@ export class GitHubPostReviewHandler {
     // it at `.lastlight/pr-review/findings.json` relative to the repo cwd; the
     // workspace persists on the host between phases (see sandbox/index.ts).
     const hostRepoDir = this.resolveHostRepoDir(repo);
-    const findingsPath = join(
-      hostRepoDir,
-      ".lastlight",
-      "pr-review",
-      "findings.json",
-    );
+    const findingsPath = join(hostRepoDir, PR_REVIEW_REL, "findings.json");
     let doc: ReviewFindingsDoc;
     try {
-      doc = JSON.parse(readFileSync(findingsPath, "utf8")) as ReviewFindingsDoc;
+      // Through agent-fs: the checkout is the PR's and the agent's, so a
+      // symlink anywhere on the path or a FIFO is refused, never followed.
+      const text = readAgentText(hostRepoDir, `${PR_REVIEW_REL}/findings.json`, { maxBytes: REVIEW_DOC_MAX_BYTES });
+      if (text === undefined) throw new Error("no such file");
+      doc = JSON.parse(text) as ReviewFindingsDoc;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // A missing/unreadable file after a completed review means the review
@@ -721,10 +732,6 @@ export class GitHubPostReviewHandler {
       doc = { ...doc, verdict: undefined };
     }
 
-    if (doc.skip) {
-      return planDone(`skipped: ${doc.summary || "agent skipped review"}`);
-    }
-
     const github = this.buildReviewClient();
 
     // Head SHA + base ref come from the checkout / run context, never the agent.
@@ -739,6 +746,22 @@ export class GitHubPostReviewHandler {
     const localHeadSha = this.localGitUsable(hostRepoDir, owner, repo, baseRef)
       ? this.gitHeadSha(hostRepoDir)
       : undefined;
+    const dispatchedHeadSha = typeof ctx.headSha === "string" ? ctx.headSha : undefined;
+
+    // The review output must be this run's. A PR that commits files under
+    // `.lastlight/pr-review/` would otherwise have them read back as the
+    // review — a committed findings.json survives every phase that fails to
+    // overwrite it. Decided before anything in the document is acted on, a
+    // `skip` included.
+    let apiFiles: DiffFile[] | null | undefined;
+    const prFiles = async (): Promise<DiffFile[] | null> =>
+      apiFiles !== undefined ? apiFiles : (apiFiles = await this.apiDiffFiles(github, owner, repo, prNumber));
+    const committed = await this.committedReviewOutput(hostRepoDir, localHeadSha, dispatchedHeadSha, prFiles);
+    if (committed) return planFail(committed);
+
+    if (doc.skip) {
+      return planDone(`skipped: ${doc.summary || "agent skipped review"}`);
+    }
     // The checkout must BE the PR. A pull request always has at least one
     // commit beyond its base, so a HEAD with none is the base branch — the
     // pre-clone's missing-branch fallback, which is what reviewed `main` for
@@ -747,7 +770,6 @@ export class GitHubPostReviewHandler {
     // Fail the run instead. Skipped when HEAD is the head this run was
     // dispatched for (a PR merged mid-review is ahead of nothing, and correct),
     // and fails open when the count can't be read.
-    const dispatchedHeadSha = typeof ctx.headSha === "string" ? ctx.headSha : undefined;
     if (localHeadSha && baseRef && localHeadSha !== dispatchedHeadSha) {
       const ahead = this.gitCommitsAhead(hostRepoDir, baseRef);
       if (ahead === 0) {
@@ -832,7 +854,7 @@ export class GitHubPostReviewHandler {
     // No local checkout (or no base ref) — fall back to GitHub's own PR diff
     // (the same merge-base diff) so findings still anchor inline on k8s instead
     // of demoting to the body.
-    if (!files) files = await this.apiDiffFiles(github, owner, repo, prNumber);
+    if (!files) files = await prFiles();
     const commentable = files ? commentableOf(files) : null;
 
     // WP6a — derive each finding's anchor from its verbatim `existingCode`
@@ -939,7 +961,7 @@ export class GitHubPostReviewHandler {
     // deployment that never opted in does not even stat the directory — the
     // same inertness discipline the boundary itself keeps.
     const clean = boundary
-      ? readCleanDischarges(join(hostRepoDir, ".lastlight", "pr-review"))
+      ? readCleanDischarges(hostRepoDir, PR_REVIEW_REL)
       : undefined;
     // An INCOMPLETE document (the conservation floor wrote it because the
     // adjudicator never did) is not a review. Its own summary — which says the
@@ -1322,13 +1344,17 @@ export class GitHubPostReviewHandler {
   ): void {
     try {
       const rows = dispositionRows(tiered);
-      writeFileSync(
-        join(repoDir, ".lastlight", "pr-review", "disposition.json"),
+      // Replace-by-rename through agent-fs: a link planted at the name (or a
+      // symlinked parent) is never written through.
+      writeAgentFile(
+        repoDir,
+        `${PR_REVIEW_REL}/disposition.json`,
         JSON.stringify(
           { generatedAt: new Date().toISOString(), boundary, findings: rows },
           null,
           2,
         ),
+        { mkdirs: false },
       );
     } catch (err) {
       log.warn("Could not record the finding disposition", { err });
@@ -1371,7 +1397,7 @@ export class GitHubPostReviewHandler {
           }
         }
       }
-      const cut = readLedgerUnits(join(input.hostRepoDir, ".lastlight", "pr-review", "units.json"));
+      const cut = readLedgerUnits(input.hostRepoDir, `${PR_REVIEW_REL}/units.json`);
       return foldReviewLedger({
         prior: input.prior,
         head: input.headSha ?? null,
@@ -1398,19 +1424,17 @@ export class GitHubPostReviewHandler {
    * design: a miss just means the excerpt is not found there and the cascade
    * moves on to relocation.
    *
-   * **The path comes from a model**, so it is confined to the checkout the same
-   * way every other path in this handler is — `resolve` then a prefix check, not
-   * a `..` denylist. Size-capped because the excerpt scan is O(file) and a
-   * findings.json naming a vendored bundle should cost nothing.
+   * **The path comes from a model**, so it is normalised to a plain relative
+   * path (anything that climbs out, or is absolute, is a miss) and read
+   * through agent-fs: a symlink anywhere on it — a PR can commit one — is
+   * refused, never followed. Size-capped because the excerpt scan is O(file)
+   * and a findings.json naming a vendored bundle should cost nothing.
    */
   private readHeadFile(repoDir: string, relPath: string): string | null {
     try {
-      const root = resolve(repoDir);
-      const full = resolve(root, relPath);
-      if (full !== root && !full.startsWith(root + sep)) return null;
-      const st = statSync(full);
-      if (!st.isFile() || st.size > 2 * 1024 * 1024) return null;
-      return readFileSync(full, "utf8");
+      const rel = posix.normalize(relPath.replace(/\\/g, "/")).replace(/^(\.\/)+/, "");
+      if (!isSafeRelPath(rel)) return null;
+      return readAgentText(repoDir, rel, { maxBytes: 2 * 1024 * 1024 }) ?? null;
     } catch {
       return null;
     }
@@ -1568,6 +1592,47 @@ export class GitHubPostReviewHandler {
    *  same merge-base…head diff the local three-dot path targets, so the anchor
    *  set is identical. Best-effort: any failure returns null and every finding
    *  demotes to the body (the review still posts). */
+  /**
+   * Why this run's review output cannot be trusted as this run's, or null.
+   * With a local checkout, git answers: does the PR head (the dispatched SHA
+   * and the checkout's HEAD both) track anything under `.lastlight/pr-review/`?
+   * Without one (k8s), the PR's own diff answers: does it touch that dir?
+   * When neither can say, the review is refused rather than guessed at.
+   */
+  private async committedReviewOutput(
+    repoDir: string,
+    localHeadSha: string | undefined,
+    dispatchedHeadSha: string | undefined,
+    prFiles: () => Promise<DiffFile[] | null>,
+  ): Promise<string | null> {
+    const prefix = `${PR_REVIEW_REL}/`;
+    const refuse = (paths: string[]): string =>
+      `post-review: the pull request commits files under ${prefix} (${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""}), ` +
+      `the directory this run writes its review into — not posting a review that may not be this run's`;
+    if (localHeadSha) {
+      const tracked = new Set<string>();
+      let answered = false;
+      for (const sha of new Set([dispatchedHeadSha, localHeadSha].filter((x): x is string => !!x))) {
+        try {
+          const out = hostGit(repoDir, ["ls-tree", "-r", "--name-only", sha, "--", PR_REVIEW_REL], {
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+          answered = true;
+          for (const line of out.split("\n")) if (line.trim()) tracked.add(line.trim());
+        } catch {
+          /* the dispatched SHA may not be in a shallow clone; HEAD still answers */
+        }
+      }
+      if (answered) return tracked.size ? refuse([...tracked]) : null;
+    }
+    const files = await prFiles();
+    if (!files) {
+      return `post-review: could not read the pull request's file list to confirm ${prefix} holds only this run's output — not posting`;
+    }
+    const touched = files.map((f) => f.path).filter((p) => p.startsWith(prefix) || p === PR_REVIEW_REL);
+    return touched.length ? refuse(touched) : null;
+  }
+
   private async apiDiffFiles(
     github: GitHubClient,
     owner: string,

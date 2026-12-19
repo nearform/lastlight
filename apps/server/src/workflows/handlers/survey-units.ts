@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import type { Context, ThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExecutionResult, ExecutorConfig } from "lastlight-workflow-engine";
@@ -15,6 +15,7 @@ import type { BlobStore } from "../../storage/blob-store.js";
 import { CacheBlobs } from "../../storage/namespaces.js";
 import { CHAT_PROJECT_SLUG, projectSlugForCwd, transcriptRelativePath } from "../../session-log.js";
 import { HOST_READABLE_WORKSPACE, resolveHostRepoDir } from "./host-repo-dir.js";
+import { ensureAgentDir, readAgentText, removeAgentPath, writeAgentFile } from "../../sandbox/agent-fs.js";
 
 const log = logger("survey-units");
 
@@ -59,10 +60,13 @@ const log = logger("survey-units");
  */
 
 /** Relative to the checkout — the same root every deterministic phase wrote in. */
-const PR_REVIEW_DIR = join(".lastlight", "pr-review");
+// `/`-joined: these are agent-fs relative paths under the host checkout.
+const PR_REVIEW_DIR = ".lastlight/pr-review";
 const UNITS_FILE = "units.json";
-const RESPONSES_DIR = join("units", "responses");
-const INGEST_FILE = join("units", "ingest.json");
+const RESPONSES_DIR = "units/responses";
+const INGEST_FILE = "units/ingest.json";
+/** Most bytes of one pipeline document (`units.json`, `ingest.json`, a response) read into the harness. */
+const REVIEW_DOC_MAX_BYTES = 32 * 1024 * 1024;
 
 /** The tool name the transcript records each unit call under. */
 export const SURVEY_UNIT_TOOL = "survey_unit";
@@ -305,10 +309,18 @@ function sha256(text: string): string {
  * included), so a missing or malformed one is a broken contract, never an
  * empty survey — the caller degrades on it rather than failing the phase.
  */
-export function readUnitsDocument(path: string): UnitsDocument {
+export function readUnitsDocument(path: string, rel?: string): UnitsDocument {
+  // `(root, rel)`: the handler's form — every component under the checkout is
+  // checked. `(path)` alone (the evals replay) still reads the leaf through
+  // agent-fs, so a link or FIFO there is refused.
+  const root = rel === undefined ? dirname(path) : path;
+  const leaf = rel ?? basename(path);
+  if (rel !== undefined) path = join(path, rel);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
+    const text = readAgentText(root, leaf, { maxBytes: REVIEW_DOC_MAX_BYTES });
+    if (text === undefined) throw new Error("no such file");
+    parsed = JSON.parse(text);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(
@@ -461,12 +473,17 @@ export function usableUnitReply(raw: string, unitId: string): boolean {
   return isUsableUnitReply(findUnitObject(raw, unitId), unitId);
 }
 
-/** Write a file whole or not at all — a concurrent reader never sees half of it. */
-function writeAtomic(path: string, body: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  writeFileSync(tmp, body);
-  renameSync(tmp, path);
+/**
+ * Write `<dir>/<name>` whole or not at all — a concurrent reader never sees
+ * half of it. Through agent-fs: `dir` must not be a symlink, and whatever sits
+ * at the name (a planted link included) is replaced by rename, never written
+ * through.
+ */
+function writeAtomic(dir: string, name: string, body: string): void {
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  // A directory at the name is a failed write, not something to delete.
+  if (lstatSync(join(dir, name), { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${join(dir, name)} is a directory`);
+  writeAgentFile(dir, name, body, { mkdirs: false });
 }
 
 // ── The response cache ───────────────────────────────────────────────────────
@@ -538,11 +555,13 @@ const EVICT_STATUSES = new Set(["invalid", "partial"]);
  * Best-effort and logged: any unreadable piece means nothing to evict, which
  * costs at worst one replay of a reply ingest will record as unanswered again.
  */
-function previousBadRequests(prDir: string, phase: string): Set<string> {
+function previousBadRequests(hostRepoDir: string, phase: string): Set<string> {
   const out = new Set<string>();
   let report: unknown;
   try {
-    report = JSON.parse(readFileSync(join(prDir, INGEST_FILE), "utf8"));
+    const text = readAgentText(hostRepoDir, `${PR_REVIEW_DIR}/${INGEST_FILE}`, { maxBytes: REVIEW_DOC_MAX_BYTES });
+    if (text === undefined) return out;
+    report = JSON.parse(text);
   } catch {
     return out; // no previous ingest — the normal first run
   }
@@ -551,7 +570,9 @@ function previousBadRequests(prDir: string, phase: string): Set<string> {
     if (!isPlainObject(u) || typeof u.unitId !== "string" || !EVICT_STATUSES.has(String(u.status))) continue;
     if (!SAFE_UNIT_ID.test(u.unitId)) continue;
     try {
-      const rec = JSON.parse(readFileSync(join(prDir, RESPONSES_DIR, `${u.unitId}.json`), "utf8")) as unknown;
+      const text = readAgentText(hostRepoDir, `${PR_REVIEW_DIR}/${RESPONSES_DIR}/${u.unitId}.json`, { maxBytes: REVIEW_DOC_MAX_BYTES });
+      if (text === undefined) throw new Error("no response record");
+      const rec = JSON.parse(text) as unknown;
       if (isPlainObject(rec) && typeof rec.requestSha256 === "string") out.add(rec.requestSha256);
     } catch (err) {
       log.warn("unit survey: ingest rejected a reply whose response record is unreadable — cannot evict it", {
@@ -875,7 +896,7 @@ export async function runUnitSurvey(opts: RunUnitSurveyOptions): Promise<UnitSur
       o = { record: failedRecord(unit, plan, error, 0), calls: 0 };
     }
     try {
-      writeAtomic(join(opts.responsesDir, `${unit.id}.json`), `${JSON.stringify(o.record, null, 2)}\n`);
+      writeAtomic(opts.responsesDir, `${unit.id}.json`, `${JSON.stringify(o.record, null, 2)}\n`);
     } catch (err) {
       const error = `could not write the response file: ${err instanceof Error ? err.message : String(err)}`;
       log.error("unit survey: response file not written", { unitId: unit.id, err });
@@ -1180,10 +1201,12 @@ export async function surveyUnitsBody(
     // last head's responses, and any unit id this document no longer lists
     // would be ingested as if it had been asked. Cleared on EVERY path below,
     // degraded ones included — a stale response is worse than none.
-    evict = previousBadRequests(prDir, phase.name);
-    const responsesDir = join(prDir, RESPONSES_DIR);
-    rmSync(responsesDir, { recursive: true, force: true });
-    mkdirSync(responsesDir, { recursive: true });
+    // Through agent-fs: the checkout is the PR's (and the agent's), so a
+    // symlinked `.lastlight`, `pr-review`, `units` or `responses` is refused
+    // here — never deleted through or written into — and the phase degrades.
+    evict = previousBadRequests(hostRepoDir, phase.name);
+    removeAgentPath(hostRepoDir, `${PR_REVIEW_DIR}/${RESPONSES_DIR}`);
+    ensureAgentDir(hostRepoDir, `${PR_REVIEW_DIR}/${RESPONSES_DIR}`);
   } catch (err) {
     return degrade(`could not prepare ${join(prDir, RESPONSES_DIR)}: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -1205,7 +1228,7 @@ export async function surveyUnitsBody(
     return degrade(err instanceof Error ? err.message : String(err));
   }
   try {
-    doc = readUnitsDocument(join(prDir, UNITS_FILE));
+    doc = readUnitsDocument(hostRepoDir, `${PR_REVIEW_DIR}/${UNITS_FILE}`);
   } catch (err) {
     return degrade(err instanceof Error ? err.message : String(err), systemPrompt);
   }

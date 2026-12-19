@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -263,6 +263,32 @@ async function transcript(row: { sessionId?: string; transcriptPath?: string }) 
 function cacheDirFor(stateDir: string, owner: string, repo: string): string {
   return join(stateDir, "blobs", "cache", "unit-survey", ...unitCacheScope(owner, repo).split("/"));
 }
+
+describe("survey-units — a symlink in the checkout is never deleted through or written into", () => {
+  it("degrades when `units` is a symlink out of the checkout, leaving its target untouched", async () => {
+    writeUnits([unit("u-001")]);
+    const outside = join(root, "host");
+    mkdirSync(join(outside, "responses"), { recursive: true });
+    writeFileSync(join(outside, "responses", "keep.txt"), "host file");
+    symlinkSync(outside, join(prDir, "units"));
+    const call = new FakeCall();
+    const { outcome } = await runSurvey(call);
+    expect(outcome.status).toBe("succeeded");
+    expect(outcome.results[0].output).toMatch(/SURVEY DEGRADED/);
+    expect(call.requests).toHaveLength(0);
+    expect(readdirSync(join(outside, "responses"))).toEqual(["keep.txt"]);
+  });
+
+  it("degrades when units.json is a symlink (never read through)", async () => {
+    const outside = join(root, "host-units.json");
+    writeFileSync(outside, JSON.stringify({ version: 1, coverage: "full", degraded: [], units: [unit("u-001")] }));
+    symlinkSync(outside, join(prDir, "units.json"));
+    const call = new FakeCall();
+    const { outcome } = await runSurvey(call);
+    expect(outcome.results[0].output).toMatch(/SURVEY DEGRADED/);
+    expect(call.requests).toHaveLength(0);
+  });
+});
 
 describe("survey-units — the file contract", () => {
   it("writes one response per unit, exactly per the contract", async () => {

@@ -22,9 +22,11 @@ import {
   copyAgentTree,
   ensureAgentDir,
   isSafeRelPath,
+  listAgentDir,
   readAgentFile,
   readAgentText,
   removeAgentPath,
+  walkAgentFiles,
   writeAgentFile,
 } from "../../src/sandbox/agent-fs.js";
 
@@ -316,6 +318,47 @@ describe("copyAgentTree", () => {
     for (let i = 0; i < 3; i++) writeFileSync(join(src, `f${i}`), "12345");
     expect(() => copyAgentTree(src, join(base, "d1"), { maxFiles: 2, maxBytes: 1024 })).toThrow(/more than 2 files/);
     expect(() => copyAgentTree(src, join(base, "d2"), { maxFiles: 10, maxBytes: 12 })).toThrow(/more than 12 bytes/);
+  });
+});
+
+describe("listAgentDir", () => {
+  it("lists a real directory and answers undefined for a missing one", () => {
+    mkdirSync(join(root, "a/b"), { recursive: true });
+    writeFileSync(join(root, "a/b/y"), "");
+    writeFileSync(join(root, "a/b/x"), "");
+    expect(listAgentDir(root, "a/b")).toEqual(["x", "y"]);
+    expect(listAgentDir(root, "")).toEqual(["a"]);
+    expect(listAgentDir(root, "a/nope")).toBeUndefined();
+  });
+
+  it("refuses a symlinked directory or parent instead of listing through it", () => {
+    mkdirSync(join(root, "a"));
+    symlinkSync(outside, join(root, "a/link"));
+    symlinkSync(outside, join(root, "top"));
+    expect(() => listAgentDir(root, "a/link")).toThrow(AgentFsError);
+    expect(() => listAgentDir(root, "top/x")).toThrow(AgentFsError);
+    symlinkSync(outside, join(base, "rootlink"));
+    expect(() => listAgentDir(join(base, "rootlink"), "")).toThrow(AgentFsError);
+  });
+});
+
+describe("walkAgentFiles", () => {
+  it("lists regular files, never descending a symlinked directory or listing links, FIFOs or hard links", () => {
+    mkdirSync(join(root, "sub"));
+    writeFileSync(join(root, "a.md"), "A");
+    writeFileSync(join(root, "sub/b.md"), "B");
+    symlinkSync(outside, join(root, "leakdir"));
+    symlinkSync(join(outside, "secret"), join(root, "leak.md"));
+    mkfifo(join(root, "fifo"));
+    linkSync(join(outside, "secret"), join(root, "hard.md"));
+    expect([...walkAgentFiles(root, { maxFiles: 10 }).keys()]).toEqual(["a.md", "sub/b.md"]);
+  });
+
+  it("refuses a symlinked root and enforces the file cap", () => {
+    symlinkSync(outside, join(base, "rootlink"));
+    expect(() => walkAgentFiles(join(base, "rootlink"), { maxFiles: 10 })).toThrow(AgentFsError);
+    for (let i = 0; i < 3; i++) writeFileSync(join(root, `f${i}`), "x");
+    expect(() => walkAgentFiles(root, { maxFiles: 2 })).toThrow(/more than 2 files/);
   });
 });
 

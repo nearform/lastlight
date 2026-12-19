@@ -26,7 +26,7 @@
  * global exclude file.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { FactsError } from "./errors.js";
@@ -467,12 +467,15 @@ function walkFiles(root: string, accept: (path: string) => boolean): ListedFile[
       if (entry === ".git") continue;
       const full = join(dir, entry);
       const rel = relative(root, full).split(sep).join("/");
+      // `lstat`, like the tree listing: a symlink is never followed, so the
+      // walk cannot leave the checkout or loop through a link back into it.
       let stats;
       try {
-        stats = statSync(full);
+        stats = lstatSync(full);
       } catch {
         continue;
       }
+      if (stats.isSymbolicLink()) continue;
       if (stats.isDirectory()) {
         // The walk has no `.gitignore`, so the denylist is all it has. A
         // trailing separator is what makes the directory patterns match.

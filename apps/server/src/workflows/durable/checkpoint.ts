@@ -26,10 +26,11 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync, readdirSync, lstatSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { hostGitAsync, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
+import { AgentFsError, readAgentFile, walkAgentFiles } from "../../sandbox/agent-fs.js";
 import type { BlobStore } from "../../storage/blob-store.js";
 import { RunBlobs } from "../../storage/namespaces.js";
 
@@ -38,6 +39,7 @@ export const MANIFEST_PATH = join(".git", "lastlight-manifest.json");
 const ARTIFACT_DIR = ".lastlight";
 /** `.lastlight/` is build hand-off docs and screenshots, never a dependency tree. */
 const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
+const MAX_ARTIFACT_FILES = 50_000;
 
 export interface WorkspaceManifest {
   runId: string;
@@ -131,25 +133,46 @@ export function workspaceIsCurrent(dir: string, runId: string, latest: string | 
 
 // ── Take ─────────────────────────────────────────────────────────────────────
 
+/**
+ * The `.lastlight/` docs of the checkout at `dir`, by `/`-joined relative path.
+ * The checkout is the agent's, so the walk is agent-fs's: `.lastlight` itself
+ * must be a real directory (a symlinked one holds nothing of ours and is
+ * skipped, never followed out of the workspace), no symlinked subdirectory is
+ * descended, and only regular, singly-linked files are read, each through a
+ * no-follow open.
+ */
 function readArtifacts(dir: string): Record<string, Buffer> {
   const root = join(dir, ARTIFACT_DIR);
   const out: Record<string, Buffer> = {};
-  if (!existsSync(root)) return out;
+  let rootSt;
+  try {
+    rootSt = lstatSync(root);
+  } catch {
+    return out;
+  }
+  if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) return out;
+  let files;
+  try {
+    files = walkAgentFiles(root, { maxFiles: MAX_ARTIFACT_FILES });
+  } catch (err: unknown) {
+    if (err instanceof AgentFsError) throw new CheckpointError(`${ARTIFACT_DIR}/ could not be read: ${err.message}`);
+    throw err;
+  }
   let total = 0;
-  const walk = (d: string) => {
-    for (const name of readdirSync(d)) {
-      const p = join(d, name);
-      const st = lstatSync(p);
-      if (st.isSymbolicLink()) continue; // never follow out of the workspace
-      if (st.isDirectory()) walk(p);
-      else if (st.isFile()) {
-        total += st.size;
-        if (total > MAX_ARTIFACT_BYTES) throw new CheckpointError(`${ARTIFACT_DIR}/ is over ${MAX_ARTIFACT_BYTES} bytes`);
-        out[relative(root, p).split(sep).join("/")] = readFileSync(p);
-      }
+  for (const [rel, st] of files) {
+    if (total + st.size > MAX_ARTIFACT_BYTES) throw new CheckpointError(`${ARTIFACT_DIR}/ is over ${MAX_ARTIFACT_BYTES} bytes`);
+    let data: Buffer | undefined;
+    try {
+      data = readAgentFile(dir, `${ARTIFACT_DIR}/${rel}`, { maxBytes: MAX_ARTIFACT_BYTES - total });
+    } catch (err: unknown) {
+      if (!(err instanceof AgentFsError)) throw err;
+      if (err.code === "too_large") throw new CheckpointError(`${ARTIFACT_DIR}/ is over ${MAX_ARTIFACT_BYTES} bytes`);
+      continue; // swapped for a link or special file since the walk: skipped (agent-fs logged it)
     }
-  };
-  walk(root);
+    if (!data) continue;
+    total += data.length;
+    out[rel] = data;
+  }
   return out;
 }
 

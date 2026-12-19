@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { markRunLive } from "#src/workflows/live-runs.js";
 import { NO_ENGINE_ERROR } from "#src/workflows/durable/engine-less-runs.js";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -1828,6 +1828,32 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
   it("the auth-gated artifacts route still requires a token (contrast)", async () => {
     const res = await get(mount(dir), "/admin/api/artifacts/acme/widget/issue-1/plan.md");
     expect(res.status).toBe(401);
+  });
+
+  it("refuses a URL-encoded traversal in the doc name (`..%2f`)", async () => {
+    // A media file one level ABOVE the run dir: a decoded `../shot.png` would reach it.
+    const store = new BuildAssetStore(dir);
+    const above = join(store.dirFor({ owner: "acme", repo: "widget", issueKey: "issue-1" }), "..", "shot.png");
+    writeFileSync(above, "OUTSIDE-RUN");
+    for (const doc of ["..%2fshot.png", "..%2F..%2Fwidget%2Fshot.png", "%2e%2e%2fshot.png"]) {
+      const res = await get(mount(dir), `/admin/api/public/artifacts/acme/widget/issue-1/${doc}`);
+      expect(res.status).not.toBe(200);
+      expect(await res.text()).not.toContain("OUTSIDE-RUN");
+    }
+  });
+
+  it("404s a media name that is a symlink in the store (never followed)", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "ll-public-outside-"));
+    try {
+      writeFileSync(join(outside, "secret"), "HOST-SECRET");
+      const store = new BuildAssetStore(dir);
+      symlinkSync(join(outside, "secret"), join(store.dirFor({ owner: "acme", repo: "widget", issueKey: "issue-1" }), "leak.png"));
+      const res = await get(mount(dir), "/admin/api/public/artifacts/acme/widget/issue-1/leak.png");
+      expect(res.status).toBe(404);
+      expect(await res.text()).not.toContain("HOST-SECRET");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it("404s an .svg (not on the media list)", async () => {

@@ -34,6 +34,13 @@ const GUARDED: Record<string, Mode> = {
   "engine/executors/shared.ts": "strict",
   "engine/executors/orchestrator.ts": "mixed",
   "sandbox/host-git.ts": "strict",
+  "workflows/handlers/fanout.ts": "strict",
+  "workflows/handlers/post-review.ts": "strict",
+  "workflows/handlers/survey-units.ts": "strict",
+  "workflows/handlers/verdict-reader.ts": "strict",
+  "state/build-assets.ts": "strict",
+  // `.lastlight/` artifact walk only; the manifest and restore halves move onto agent-fs later.
+  "workflows/durable/checkpoint.ts": "mixed",
 };
 
 /** Justified raw calls: file → argument substrings that identify the call, each with why. */

@@ -14,21 +14,40 @@
  *
  * `root` defaults to `$STATE_DIR/build-assets` (override `BUILD_ASSETS_DIR`).
  * Every path segment is validated to stay inside `root` — the admin API serves
- * these by name, so traversal must be impossible.
+ * these by name, so traversal must be impossible. Every read, write and copy
+ * goes through `sandbox/agent-fs.ts`, so the store never holds a symlink and
+ * never reads or writes through one (or opens a FIFO), whatever a harvest was
+ * handed.
  */
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, type Stats } from "fs";
 import { targetKey, type RunTarget } from "../workflows/run-target.js";
 import { readdir, stat } from "fs/promises";
-import { dirname, join, relative, resolve, sep } from "path";
+import { join, resolve, sep } from "path";
+import {
+  AgentFsError,
+  copyAgentTree,
+  ensureAgentDir,
+  readAgentFile,
+  removeAgentPath,
+  walkAgentFiles,
+  writeAgentFile,
+} from "../sandbox/agent-fs.js";
+
+/**
+ * Caps on one doc set. A harvest copies a directory an agent wrote, so the
+ * store's own copies go through `sandbox/agent-fs.ts`: regular files only, no
+ * link followed or stored, within these caps.
+ */
+export const BUILD_ASSET_MAX_FILES = 2_000;
+export const BUILD_ASSET_MAX_BYTES = 256 * 1024 * 1024;
+
+function lstatOrUndefined(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch {
+    return undefined;
+  }
+}
 
 /** Identity of one run's doc set within the store. */
 export interface BuildAssetRef {
@@ -190,30 +209,63 @@ export class BuildAssetStore {
     return path;
   }
 
+  /** `<owner>/<repo>/<issueKey>` (validated), relative to the store root. */
+  private relDir(ref: BuildAssetRef): string {
+    this.dirFor(ref);
+    return `${ref.owner}/${ref.repo}/${ref.issueKey}`;
+  }
+
+  /** `<owner>/<repo>/<issueKey>/<file>` (validated), relative to the store root. */
+  private relFile(ref: BuildAssetRef, file: string): string {
+    this.fileFor(ref, file);
+    return `${this.relDir(ref)}/${file}`;
+  }
+
+  /** The store root, canonical (an operator may point it through a link), or undefined before anything was stored. */
+  private realRoot(): string | undefined {
+    try {
+      return realpathSync(this.root);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The store root, created if missing, canonical. */
+  private ensureRoot(): string {
+    mkdirSync(this.root, { recursive: true });
+    return realpathSync(this.root);
+  }
+
   /** Read one doc, or undefined when it does not exist. */
   read(ref: BuildAssetRef, file: string): string | undefined {
-    const path = this.fileFor(ref, file);
-    if (!existsSync(path)) return undefined;
-    return readFileSync(path, "utf-8");
+    return this.readBuffer(ref, file)?.toString("utf-8");
   }
 
   /**
    * Read one doc as raw bytes, or undefined when it does not exist. Same
    * traversal validation as {@link read}, but no text decoding — the admin
    * API uses this to serve binary artifacts (e.g. PNG screenshot evidence)
-   * intact, since `read()`'s utf-8 decode corrupts binary content.
+   * intact, since `read()`'s utf-8 decode corrupts binary content. A symlink
+   * (at the doc or any directory above it), a non-regular file or one over
+   * the cap is refused: logged by agent-fs and answered as missing, so no
+   * caller (the public media route included) ever serves or echoes it.
    */
   readBuffer(ref: BuildAssetRef, file: string): Buffer | undefined {
-    const path = this.fileFor(ref, file);
-    if (!existsSync(path)) return undefined;
-    return readFileSync(path);
+    const rel = this.relFile(ref, file);
+    const root = this.realRoot();
+    if (!root) return undefined;
+    try {
+      return readAgentFile(root, rel, { maxBytes: BUILD_ASSET_MAX_BYTES });
+    } catch (err: unknown) {
+      if (err instanceof AgentFsError) return undefined;
+      throw err;
+    }
   }
 
-  /** Write (create or overwrite) one doc, creating the run dir as needed. */
+  /** Write (create or overwrite) one doc, creating the run dir as needed. A link at the name is replaced, never written through. */
   write(ref: BuildAssetRef, file: string, content: string): void {
-    const path = this.fileFor(ref, file);
-    mkdirSync(this.dirFor(ref), { recursive: true });
-    writeFileSync(path, content);
+    const rel = this.relFile(ref, file);
+    writeAgentFile(this.ensureRoot(), rel, content);
     this.invalidate(ref.owner, ref.repo);
   }
 
@@ -248,21 +300,25 @@ export class BuildAssetStore {
   stageInto(ref: BuildAssetRef, localDir: string): void {
     mkdirSync(localDir, { recursive: true });
     const src = this.dirFor(ref);
-    if (!existsSync(src)) return;
-    cpSync(src, localDir, { recursive: true });
+    if (!lstatOrUndefined(src)?.isDirectory()) return;
+    copyAgentTree(src, localDir, { maxFiles: BUILD_ASSET_MAX_FILES, maxBytes: BUILD_ASSET_MAX_BYTES });
   }
 
   /**
    * Harvest docs written by a phase back into the store, replacing the stored
    * set with whatever the phase left in `localDir`. Last-harvest-wins; the
    * runner is sequential per workspace so there is no concurrent writer.
+   * Only regular files are copied: a symlink, FIFO or hard link in
+   * `localDir` is skipped, never stored or followed.
    */
   harvestFrom(ref: BuildAssetRef, localDir: string): void {
-    if (!existsSync(localDir) || !statSync(localDir).isDirectory()) return;
-    const dest = this.dirFor(ref);
-    rmSync(dest, { recursive: true, force: true });
-    mkdirSync(dest, { recursive: true });
-    cpSync(localDir, dest, { recursive: true });
+    const st = lstatOrUndefined(localDir);
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) return;
+    const rel = this.relDir(ref);
+    const root = this.ensureRoot();
+    removeAgentPath(root, rel);
+    const dest = ensureAgentDir(root, rel);
+    copyAgentTree(localDir, dest, { maxFiles: BUILD_ASSET_MAX_FILES, maxBytes: BUILD_ASSET_MAX_BYTES });
     this.invalidate(ref.owner, ref.repo);
   }
 
@@ -270,15 +326,27 @@ export class BuildAssetStore {
    * Add the files that changed in `localDir` since `before` (a
    * {@link snapshotFiles} of it) to the stored set. For a phase that had nothing
    * staged in: its `localDir` may lack stored docs or hold older copies, so
-   * {@link harvestFrom} would delete or revert them.
+   * {@link harvestFrom} would delete or revert them. Regular files only, as
+   * {@link harvestFrom}.
    */
   harvestChangedFrom(ref: BuildAssetRef, localDir: string, before: Map<string, number>): void {
     const changed = [...snapshotFiles(localDir)].filter(([file, ctime]) => before.get(file) !== ctime);
     if (changed.length === 0) return;
-    const dest = this.dirFor(ref);
+    const rel = this.relDir(ref);
+    const root = this.ensureRoot();
+    let bytes = 0;
     for (const [file] of changed) {
-      mkdirSync(dirname(join(dest, file)), { recursive: true });
-      cpSync(join(localDir, file), join(dest, file));
+      let data: Buffer | undefined;
+      try {
+        data = readAgentFile(localDir, file, { maxBytes: BUILD_ASSET_MAX_BYTES - bytes });
+      } catch (err: unknown) {
+        // Swapped for a link or special file since the walk: skipped (agent-fs logged it).
+        if (err instanceof AgentFsError && err.code !== "too_large") continue;
+        throw err;
+      }
+      if (!data) continue;
+      bytes += data.length;
+      writeAgentFile(root, `${rel}/${file}`, data);
     }
     this.invalidate(ref.owner, ref.repo);
   }
@@ -443,12 +511,7 @@ export class BuildAssetStore {
  * and not the modification time, which `mv` and `cp -p` carry over.
  */
 export function snapshotFiles(dir: string): Map<string, number> {
-  const files = new Map<string, number>();
-  if (!existsSync(dir)) return files;
-  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const path = join(entry.parentPath, entry.name);
-    files.set(relative(dir, path), statSync(path).ctimeMs);
-  }
-  return files;
+  if (!lstatOrUndefined(dir)?.isDirectory()) return new Map();
+  // An lstat walk: Node's recursive `readdirSync` follows a symlinked directory.
+  return new Map([...walkAgentFiles(dir, { maxFiles: BUILD_ASSET_MAX_FILES })].map(([rel, st]) => [rel, st.ctimeMs]));
 }

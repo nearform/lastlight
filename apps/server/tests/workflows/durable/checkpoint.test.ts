@@ -5,7 +5,7 @@
  * read back exactly the same.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -176,6 +176,22 @@ describe("workspace checkpoints", () => {
     // The planted keys are gone from the config.
     expect(readFileSync(join(work, ".git", "config"), "utf-8")).not.toMatch(/filter|fsmonitor/);
     expect(readFileSync(join(work, "a.txt"), "utf-8")).toBe("edit\n");
+  });
+
+  it("never follows a symlinked .lastlight root, a symlinked subdirectory or a symlinked doc out of the checkout", async () => {
+    const host = join(root, "host");
+    write(join(host, "secret.md"), "HOST-SECRET\n");
+    const linkedRoot = freshClone("linked-root");
+    symlinkSync(host, join(linkedRoot, ".lastlight"));
+    const cp1 = await takeCheckpoint(linkedRoot, { id: "c1", baseCommit: git(linkedRoot, "rev-parse", "HEAD") });
+    expect(cp1.artifacts).toEqual({});
+
+    const linkedInside = freshClone("linked-inside");
+    write(join(linkedInside, ".lastlight/issue-7/plan.md"), "# plan\n");
+    symlinkSync(host, join(linkedInside, ".lastlight/issue-7/sub"));
+    symlinkSync(join(host, "secret.md"), join(linkedInside, ".lastlight/issue-7/leak.md"));
+    const cp2 = await takeCheckpoint(linkedInside, { id: "c2", baseCommit: git(linkedInside, "rev-parse", "HEAD") });
+    expect(Object.keys(cp2.artifacts)).toEqual(["issue-7/plan.md"]);
   });
 
   it("refuses a checkout whose .git is a pointer file", async () => {

@@ -440,3 +440,56 @@ export function copyAgentTree(src: string, dst: string, opts: CopyAgentTreeOptio
   if (out.skipped.length > 0) log.warn("Skipped non-regular entries while copying an agent-writable tree", { src, skipped: out.skipped.slice(0, 20), count: out.skipped.length });
   return out;
 }
+
+/**
+ * The entry names in the directory `<root>/<rel>` (or `root` itself when `rel`
+ * is `""`), sorted, or `undefined` when it does not exist. Every component —
+ * the root and the listed directory included — must be a real directory, so
+ * a symlinked one is refused rather than listed through.
+ */
+export function listAgentDir(root: string, rel: string): string[] | undefined {
+  realRootOf(root);
+  if (rel === "") return readdirSync(root).sort();
+  const segs = assertSafeRelPath(rel);
+  let cur = root;
+  for (const seg of segs) {
+    cur = join(cur, seg);
+    const st = lstatOrUndefined(cur);
+    if (!st) return undefined;
+    if (st.isSymbolicLink()) refuse("symlink", cur);
+    if (!st.isDirectory()) refuse("not_directory", cur);
+  }
+  assertInsideRoot(root, cur);
+  return readdirSync(cur).sort();
+}
+
+export interface WalkAgentFilesOptions {
+  /** Most regular files listed; more is `too_many`. */
+  maxFiles: number;
+}
+
+/**
+ * Every regular, singly-linked file under `root` (which must not be a
+ * symlink), by `lstat` walk: a symlinked subdirectory is never descended —
+ * unlike Node's `readdirSync(dir, { recursive: true })`, which follows one —
+ * and links, FIFOs, sockets, devices and hard links are left out. Keys are
+ * `/`-joined paths relative to `root`, values the entry's `lstat`. Throws
+ * `too_many` past `maxFiles`.
+ */
+export function walkAgentFiles(root: string, opts: WalkAgentFilesOptions): Map<string, Stats> {
+  realRootOf(root);
+  const out = new Map<string, Stats>();
+  const walk = (abs: string, rel: string): void => {
+    for (const name of readdirSync(abs).sort()) {
+      const childRel = rel ? `${rel}/${name}` : name;
+      const st = lstatSync(join(abs, name));
+      if (st.isDirectory()) walk(join(abs, name), childRel);
+      else if (st.isFile() && st.nlink === 1) {
+        if (out.size >= opts.maxFiles) refuse("too_many", root, `refusing to list more than ${opts.maxFiles} files under ${root}`);
+        out.set(childRel, st);
+      }
+    }
+  };
+  walk(root, "");
+  return out;
+}

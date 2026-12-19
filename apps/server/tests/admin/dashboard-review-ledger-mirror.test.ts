@@ -87,7 +87,7 @@ describe("dashboard's review-coverage mirror", () => {
         units: [{ key: "k", file: "a.ts", lines: [1, 2], touched: 1, risk: "low", delta: null, surveyed: true, investigated: null }],
       }),
     );
-    const summary = readCoverageSummary(file)!;
+    const summary = readCoverageSummary(dir, "review-coverage.json")!;
     expect(summary).not.toBeNull();
     expectFields("ReviewCoverage", Object.keys(summary));
     expectFields("ReviewCoverageUnit", Object.keys((summary.units as Record<string, unknown>[])[0]));
