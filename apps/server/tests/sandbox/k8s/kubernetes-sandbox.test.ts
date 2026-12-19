@@ -965,7 +965,8 @@ describe("KubernetesSandbox (agent-context delivery — the stdin frame)", () =>
     expect(script).toContain("--stdin-secrets");
     expect(script).not.toContain("AGENTS.md");
     expect(Object.keys(creds).some((k) => k.includes("AGENT_CONTEXT"))).toBe(false);
-    expect((pod.spec.initContainers ?? []).map((c: any) => c.name)).toEqual(["clone"]);
+    // The clone, and the prompt-init copy of the prompt Secret; no agent-context fetch.
+    expect((pod.spec.initContainers ?? []).map((c: any) => c.name)).toEqual(["clone", "prompt-init"]);
   });
 
   it("frames the agent context beside the pi secrets in one line", async () => {
@@ -1285,6 +1286,45 @@ describe("KubernetesSandbox artifact upload", () => {
       expect(artifactStore.resolve(token)).toBeUndefined();
     },
   );
+
+  it("a later turn's token replaces the earlier one in the registry at once, and dispose leaves none", async () => {
+    const { apis, secretsCreated } = fakeApis();
+    const artifactStore = createArtifactStore(new LocalArtifactBackend(() => "/tmp/artifact-test"));
+    const skillRegistry = new SkillBundleRegistry();
+    const src = mkdtempSync(join(tmpdir(), "k8s-turn-skills-"));
+    const skillSrc = join(src, "pr-review");
+    mkdirSync(skillSrc, { recursive: true });
+    writeFileSync(join(skillSrc, "SKILL.md"), "# pr-review");
+    try {
+      const sbx = new KubernetesSandbox(factoryOpts, cfg(apis, { namespace: "ns-turns", artifactStore, skillRegistry }));
+      await sbx.provision();
+      const turn = async () => {
+        const dirs = sbx.stageSkills("pr-review", [skillSrc]);
+        await sbx.runAgent(
+          "t1",
+          "hello",
+          { model: "anthropic/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace", skillDirs: dirs } as any,
+          () => {},
+        );
+        const creds = secretsCreated.filter((x: any) => x.metadata.name.endsWith("-creds")).at(-1);
+        return { artifact: creds.stringData.LASTLIGHT_ARTIFACT_TOKEN, skill: creds.stringData.LASTLIGHT_SKILL_TOKEN };
+      };
+      const t1 = await turn();
+      const t2 = await turn();
+      expect(t2.artifact).not.toBe(t1.artifact);
+      expect(t2.skill).not.toBe(t1.skill);
+      expect(artifactStore.resolve(t1.artifact)).toBeUndefined();
+      expect(skillRegistry.get(t1.skill)).toBeUndefined();
+      expect(artifactStore.resolve(t2.artifact)).toBe("t1");
+      expect(skillRegistry.get(t2.skill)).toBeDefined();
+
+      await sbx.dispose();
+      expect(artifactStore.resolve(t2.artifact)).toBeUndefined();
+      expect(skillRegistry.get(t2.skill)).toBeUndefined();
+    } finally {
+      rmSync(src, { recursive: true, force: true });
+    }
+  });
 
   it("runCommand mints no artifact token: no LASTLIGHT_ARTIFACT_TOKEN in creds", async () => {
     const { apis, secretsCreated } = fakeApis();

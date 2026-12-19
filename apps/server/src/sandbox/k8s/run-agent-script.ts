@@ -89,8 +89,9 @@ function agentRunFlags(input: RunAgentScriptInput): string {
  * Builds the in-pod shell script for a `runAgent` run.
  *
  * Fixed shape, independent of the input flags:
- * 1. `agentic-pi run`, reading the prompt from stdin (`< PROMPT_FILE`, a
- *    mounted Secret file — never a CLI arg or inline env) with whichever
+ * 1. `agentic-pi run`, reading the prompt from stdin (piped from
+ *    `PROMPT_FILE`, which is unlinked before agentic-pi reads it — never a CLI
+ *    arg or inline env) with whichever
  *    flags {@link agentRunFlags} decided. Its real exit code is captured
  *    (`rc=$?`) rather than left to a bare `exec`, so step 2 can run
  *    afterwards without masking it. (The run's agent context reaches
@@ -115,9 +116,14 @@ export function buildRunAgentScript(input: RunAgentScriptInput): string {
     );
   }
   const flags = agentRunFlags(input);
+  // The prompt file opens with the stdin secrets frame. A subshell opens it as
+  // its stdin, unlinks it, then `cat`s the open descriptor into the pipe. The
+  // pipe reaches EOF only when that subshell has exited, and agentic-pi reads
+  // stdin to EOF before it starts the model, so by the time the model's shell
+  // can run anything the file is gone and no process holds it open.
   const runAgent =
-    `agentic-pi run --model "$1" --sandbox none --no-session ${flags} ` +
-    `< ${PROMPT_FILE} ; rc=$?`;
+    `{ rm -f ${PROMPT_FILE}; cat; } < ${PROMPT_FILE} | ` +
+    `agentic-pi run --model "$1" --sandbox none --no-session ${flags} ; rc=$?`;
   const uploadBlock = input.artifactUpload
     ? "\n" +
       `if [ -d .lastlight ]; then\n` +

@@ -1,4 +1,5 @@
 import type { V1Container } from "@kubernetes/client-node";
+import { HOST_GIT_SAFE_ARGS } from "../host-git.js";
 
 export interface CloneSpec {
   owner: string;
@@ -63,14 +64,83 @@ export interface CloneSpec {
 // under `.git/`, which git never walks, so neither can be committed into the PR
 // on this backend or any other. `git clean -fdx` cannot reach them either,
 // which is why this runs after the refresh rather than relying on it.
+/**
+ * Every `git` in the script is this shell function: the binary with
+ * {@link HOST_GIT_SAFE_ARGS} (hooks and fsmonitor off, no `ext::`, no credential
+ * helpers, no submodule recursion, no signing) — the same prefix host git runs
+ * with, because a reused PVC checkout's `.git/` was written by an agent.
+ */
+function safeGitFunction(): string {
+  for (const a of HOST_GIT_SAFE_ARGS) {
+    if (a.includes("'")) throw new Error(`HOST_GIT_SAFE_ARGS entry can't be single-quoted: ${a}`);
+  }
+  return `git() { command git ${HOST_GIT_SAFE_ARGS.map((a) => `'${a}'`).join(" ")} "$@"; }`;
+}
+
+// A reused checkout's git directory, the shell half of `sanitizeAgentGitDir`
+// (`sandbox/host-git.ts`), run before any git touches it:
+// - `gitdir_trusted` refuses a layout host git refuses: the checkout or `.git`
+//   a symlink or not a directory, a symlinked config / objects / refs / hooks /
+//   info, a config that is a directory, `commondir`, object alternates. The
+//   checkout is then discarded and cloned again.
+// - `sanitize_gitdir` rebuilds `.git/config` from a template (core basics,
+//   origin pinned to the plain GitHub URL, the plain `+refs/heads/<b>:
+//   refs/remotes/origin/<b>` refspecs it had, the head branch's clone-style
+//   tracking), empties `.git/hooks` and drops `.git/info/attributes`. The old
+//   config is read with `git config -f`, which never follows `include.*`, and
+//   only when it is a regular file (a FIFO would block the read).
+const SANITIZE_FUNCTIONS = [
+  "gitdir_trusted() {",
+  '  gd="$repo_dir/.git"',
+  '  [ ! -L "$repo_dir" ] && [ -d "$repo_dir" ] && [ ! -L "$gd" ] && [ -d "$gd" ] || return 1',
+  '  for p in config objects refs hooks info; do [ ! -L "$gd/$p" ] || return 1; done',
+  '  [ ! -d "$gd/config" ] || return 1',
+  '  for p in commondir objects/info/alternates objects/info/http-alternates; do',
+  '    if [ -e "$gd/$p" ] || [ -L "$gd/$p" ]; then return 1; fi',
+  "  done",
+  "  return 0",
+  "}",
+  "safe_refspec() {",
+  '  case "$1" in *[!A-Za-z0-9._/*:+-]*|*..*|*//*) return 1;; esac',
+  '  s="${1#+}"; src="${s%%:*}"; dst="${s#*:}"',
+  '  case "$src" in refs/heads/?*) ;; *) return 1;; esac',
+  '  [ "$dst" = "refs/remotes/origin/${src#refs/heads/}" ]',
+  "}",
+  "sanitize_gitdir() {",
+  '  gd="$repo_dir/.git"; new="$gd/config.lastlight-new"; old=""',
+  '  [ -f "$gd/config" ] && old="$gd/config"',
+  '  rm -rf "$new"',
+  '  git config -f "$new" core.repositoryformatversion 0',
+  '  git config -f "$new" core.filemode true',
+  '  git config -f "$new" core.bare false',
+  '  git config -f "$new" core.logallrefupdates true',
+  '  git config -f "$new" remote.origin.url "$url"',
+  '  if [ -n "$old" ]; then git config -f "$old" --get-all remote.origin.fetch 2>/dev/null || true; fi \\',
+  '    | while IFS= read -r spec; do',
+  '      if safe_refspec "$spec"; then git config -f "$new" --add remote.origin.fetch "$spec"; fi',
+  "    done",
+  '  merge=""',
+  '  if [ -n "$old" ]; then merge="$(git config -f "$old" --get "branch.$branch.merge" 2>/dev/null || true)"; fi',
+  '  if [ "$merge" = "refs/heads/$branch" ]; then',
+  '    git config -f "$new" "branch.$branch.remote" origin || true',
+  '    git config -f "$new" "branch.$branch.merge" "$merge" || true',
+  "  fi",
+  '  mv -f "$new" "$gd/config"',
+  '  rm -rf "$gd/hooks"; mkdir "$gd/hooks"',
+  '  rm -f "$gd/info/attributes" 2>/dev/null || true',
+  "}",
+];
+
 const CLONE_SCRIPT = [
   "set -eu",
+  safeGitFunction(),
   'owner="$1"; repo="$2"; branch="$3"; ws="$4"; base="$5"; run_id="$6"; recreate="$7"; fetch_ref="${8:-}"',
   // Where the head is FETCHED from: the branch, or a fork PR's pull ref.
   'head_src="${fetch_ref:-$branch}"',
   'repo_dir="$ws/$repo"',
   'marker="$ws/.lastlight-run"',
   'url="https://github.com/$owner/$repo.git"',
+  ...SANITIZE_FUNCTIONS,
   "reset_scratch() {",
   '  rm -f "$repo_dir/.git/lastlight-verify.sh" "$repo_dir/.git/lastlight-notes" || true',
   "}",
@@ -101,7 +171,15 @@ const CLONE_SCRIPT = [
   "  return 0",
   "}",
   'stamp() { [ -n "$run_id" ] && printf %s "$run_id" > "$marker" 2>/dev/null || true; }',
+  // An agent has had this checkout: refuse a tampered git directory (re-clone)
+  // and sanitize a plain one, before ANY git runs on it — the same-run preserve
+  // path included, since `ensure_base` fetches with the run's credentials.
+  'if { [ -e "$repo_dir/.git" ] || [ -L "$repo_dir/.git" ] || [ -L "$repo_dir" ]; } && ! gitdir_trusted; then',
+  '  echo "[clone] untrusted git directory layout — discarding checkout"',
+  '  rm -rf "$repo_dir"',
+  "fi",
   'if [ -d "$repo_dir/.git" ]; then',
+  "  sanitize_gitdir",
   '  last_run="$(cat "$marker" 2>/dev/null || true)"',
   '  if [ -z "$run_id" ] || [ "$last_run" = "$run_id" ]; then',
   // Preserve the checkout — but NOT the base ref. `origin/<base>` was fetched

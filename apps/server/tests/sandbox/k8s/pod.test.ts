@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   buildPodManifest,
   PROMPT_FILE,
+  PROMPT_INIT_CONTAINER,
   RUN_ID_LABEL,
   SANDBOX_INIT_REQUESTS,
 } from "#src/sandbox/k8s/pod.js";
@@ -67,7 +68,7 @@ describe("buildPodManifest creds via envFrom", () => {
 });
 
 describe("buildPodManifest prompt mount", () => {
-  it("mounts the prompt Secret's `prompt` key as a read-only file when set", () => {
+  it("copies the prompt Secret into a writable in-memory dir; the agent container never mounts the Secret", () => {
     const pod = buildPodManifest({
       name: "ll-x", namespace: "lastlight-sandboxes", image: "img",
       command: ["sh", "-c", "exec agentic-pi run --model m --sandbox none --no-session < " + PROMPT_FILE],
@@ -75,13 +76,22 @@ describe("buildPodManifest prompt mount", () => {
       cwd: "/home/agent/workspace", activeDeadlineSeconds: 1800, runAsUser: 10001,
       workspace: { kind: "emptyDir" }, egressPolicy: "strict",
     });
-    const vol = pod.spec?.volumes?.find((v) => v.name === "prompt");
-    expect(vol?.secret).toMatchObject({
-      secretName: "ll-x-prompt",
-      items: [{ key: "prompt", path: "prompt" }],
-    });
-    const mount = pod.spec?.containers[0].volumeMounts?.find((m) => m.name === "prompt");
-    expect(mount).toMatchObject({ mountPath: "/lastlight", readOnly: true });
+    const secretVol = pod.spec?.volumes?.find((v) => v.secret?.secretName === "ll-x-prompt");
+    expect(secretVol?.secret?.items).toEqual([{ key: "prompt", path: "prompt" }]);
+    const promptVol = pod.spec?.volumes?.find((v) => v.name === "prompt");
+    expect(promptVol?.emptyDir).toEqual({ medium: "Memory" });
+
+    const agent = pod.spec!.containers[0];
+    expect(agent.volumeMounts?.some((m) => m.name === secretVol!.name)).toBe(false);
+    const mount = agent.volumeMounts?.find((m) => m.name === "prompt");
+    expect(mount?.mountPath).toBe("/lastlight");
+    expect(mount?.readOnly).toBeFalsy();
+
+    const init = pod.spec?.initContainers?.find((c) => c.name === PROMPT_INIT_CONTAINER);
+    expect(init?.volumeMounts?.map((m) => m.name).sort()).toEqual([secretVol!.name, "prompt"].sort());
+    expect(init?.command?.join(" ")).toContain(PROMPT_FILE);
+    // It copies one file: no run credentials.
+    expect(init?.envFrom).toBeUndefined();
   });
 
   it("never projects an `agents` key onto the prompt volume (agent-context moved " +
@@ -93,7 +103,7 @@ describe("buildPodManifest prompt mount", () => {
       cwd: "/home/agent/workspace", activeDeadlineSeconds: 1800, runAsUser: 10001,
       workspace: { kind: "emptyDir" }, egressPolicy: "strict",
     });
-    const vol = pod.spec?.volumes?.find((v) => v.name === "prompt");
+    const vol = pod.spec?.volumes?.find((v) => v.secret?.secretName === "ll-x-prompt");
     expect(vol?.secret?.items).toEqual([{ key: "prompt", path: "prompt" }]);
   });
 

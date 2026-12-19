@@ -3,8 +3,17 @@ import { EGRESS_POLICY_LABEL, type EgressMode } from "./egress-policy.js";
 import { SKILLS_MOUNT_DIR } from "./skill-bundle.js";
 import type { RunId } from "./run-id.js";
 
+/**
+ * Where the agent container finds the prompt: an in-memory emptyDir, so the
+ * run script can unlink the file before agentic-pi reads it (a Secret volume
+ * is read-only). See {@link PROMPT_INIT_CONTAINER} and `run-agent-script.ts`.
+ */
 export const PROMPT_MOUNT_DIR = "/lastlight";
 export const PROMPT_FILE = `${PROMPT_MOUNT_DIR}/prompt`;
+/** Where the prompt Secret is mounted — in the prompt-init container ONLY. */
+export const PROMPT_SECRET_MOUNT_DIR = "/lastlight-secret";
+/** The init container that copies the prompt Secret into the emptyDir. */
+export const PROMPT_INIT_CONTAINER = "prompt-init";
 
 /**
  * Resource *requests* (no limits) stamped on every sandbox container so the pod
@@ -47,8 +56,14 @@ export interface PodSpecInput {
   cwd: string;
   activeDeadlineSeconds: number;
   runAsUser: number;
-  /** Name of the per-run prompt Secret; when set, mounts its `prompt` key as a file at
-   *  `PROMPT_FILE` so the entrypoint can pipe it into stdin (Task 6). */
+  /**
+   * Name of the per-run prompt Secret. When set, a `prompt-init` container
+   * copies its `prompt` key into an in-memory emptyDir at `PROMPT_FILE`, which
+   * the agent's run script unlinks before agentic-pi reads it from stdin. The
+   * agent container never mounts the Secret itself: the prompt opens with the
+   * stdin secrets frame (pi MCP / OAuth secrets), and the model's shell runs
+   * as the same user in that container.
+   */
   promptSecret?: string;
   /** PVC-backed (per-(repo,PR), pre-cloned by an initContainer) or emptyDir
    *  (ephemeral, no pre-clone) workspace. */
@@ -124,17 +139,18 @@ export function buildPodManifest(i: PodSpecInput): V1Pod {
         ...(i.promptSecret
           ? [
               {
-                name: "prompt",
+                name: "prompt-secret",
                 secret: {
                   secretName: i.promptSecret,
                   items: [{ key: "prompt", path: "prompt" }],
                 },
               },
+              { name: "prompt", emptyDir: { medium: "Memory" } },
             ]
           : []),
         ...(i.skillsMount ? [{ name: "skills", emptyDir: {} }] : []),
       ],
-      ...(i.initContainers?.length || i.services?.length
+      ...(i.initContainers?.length || i.services?.length || i.promptSecret
         ? {
             initContainers: [
               ...(i.initContainers ?? []).map((c) => ({
@@ -142,6 +158,8 @@ export function buildPodManifest(i: PodSpecInput): V1Pod {
                 envFrom: [{ secretRef: { name: i.envFromSecret } }],
                 resources: { requests: { ...SANDBOX_INIT_REQUESTS } },
               })),
+              // No creds Secret: it only copies the prompt file.
+              ...(i.promptSecret ? [promptInitContainer(i.image)] : []),
               // Appended after the map above so a service never receives the run's
               // credentials Secret, and keeps its own resource requests.
               ...(i.services ?? []),
@@ -159,7 +177,7 @@ export function buildPodManifest(i: PodSpecInput): V1Pod {
           envFrom: [{ secretRef: { name: i.envFromSecret } }],
           volumeMounts: [
             { name: "workspace", mountPath: WORKSPACE_DIR },
-            ...(i.promptSecret ? [{ name: "prompt", mountPath: PROMPT_MOUNT_DIR, readOnly: true }] : []),
+            ...(i.promptSecret ? [{ name: "prompt", mountPath: PROMPT_MOUNT_DIR }] : []),
             ...(i.skillsMount ? [{ name: "skills", mountPath: SKILLS_MOUNT_DIR }] : []),
           ],
           securityContext: {
@@ -168,6 +186,27 @@ export function buildPodManifest(i: PodSpecInput): V1Pod {
           },
         },
       ],
+    },
+  };
+}
+
+/**
+ * Copies the prompt Secret into the in-memory `prompt` emptyDir, mode 0600, so
+ * the agent container gets a file it can delete and never sees the Secret.
+ */
+function promptInitContainer(image: string): V1Container {
+  return {
+    name: PROMPT_INIT_CONTAINER,
+    image,
+    command: ["sh", "-c", `cp ${PROMPT_SECRET_MOUNT_DIR}/prompt ${PROMPT_FILE} && chmod 600 ${PROMPT_FILE}`],
+    resources: { requests: { ...SANDBOX_INIT_REQUESTS } },
+    volumeMounts: [
+      { name: "prompt-secret", mountPath: PROMPT_SECRET_MOUNT_DIR, readOnly: true },
+      { name: "prompt", mountPath: PROMPT_MOUNT_DIR },
+    ],
+    securityContext: {
+      allowPrivilegeEscalation: false,
+      capabilities: { drop: ["ALL"] },
     },
   };
 }

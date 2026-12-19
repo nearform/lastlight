@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { buildCloneInitContainer } from "#src/sandbox/k8s/init-clone.js";
+import { HOST_GIT_SAFE_ARGS } from "#src/sandbox/host-git.js";
 
 describe("buildCloneInitContainer", () => {
   const c = buildCloneInitContainer("ghcr.io/yo61/lastlight-sandbox:latest", {
@@ -280,5 +281,137 @@ describe.runIf(gitAvailable)("buildCloneInitContainer fork PR (refs/pull/<N>/hea
     runClone(undefined); // a pre-fix PVC: main under the PR's branch name
     expect(() => runClone("refs/pull/999/head", "run-2")).toThrow();
     expect(existsSync(join(ws, "web", ".git"))).toBe(false);
+  });
+});
+
+/**
+ * A reused PVC checkout has been in an agent's hands: its `.git/hooks`,
+ * `.git/config` and `.git/info/attributes` are untrusted, and the init container
+ * runs credentialed git on it. Executed against real git: nothing planted runs,
+ * and the config is rebuilt — the shell half of `sanitizeAgentGitDir`.
+ */
+describe.runIf(gitAvailable)("buildCloneInitContainer on an agent-written checkout, executed", () => {
+  let root: string;
+  let ws: string;
+  let env: NodeJS.ProcessEnv;
+  let pwned: string;
+  const git = (cwd: string, ...args: string[]): string =>
+    execFileSync("git", ["-C", cwd, ...args], { stdio: ["ignore", "pipe", "pipe"], env }).toString().trim();
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "ll-k8s-sanitize-"));
+    const origin = join(root, "origin.git");
+    const seed = join(root, "seed");
+    ws = join(root, "ws");
+    pwned = join(root, "pwned");
+    mkdirSync(ws);
+    const gitconfig = join(root, "gitconfig");
+    writeFileSync(
+      gitconfig,
+      `[user]\n\tname = test\n\temail = test@example.invalid\n` +
+        `[url "file://${origin}"]\n\tinsteadOf = https://github.com/acme/web.git\n`,
+    );
+    env = { ...process.env, GIT_CONFIG_GLOBAL: gitconfig };
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], { env });
+    execFileSync("git", ["clone", "-q", origin, seed], { env, stdio: "pipe" });
+    writeFileSync(join(seed, "README.md"), "web\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "initial");
+    git(seed, "push", "-q", "origin", "main");
+    git(seed, "checkout", "-q", "-b", "feature/x");
+    writeFileSync(join(seed, "f.txt"), "f\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "feature");
+    git(seed, "push", "-q", "origin", "feature/x");
+  });
+
+  afterEach(() => {
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  function runClone(runId: string): void {
+    const c = buildCloneInitContainer("img", {
+      owner: "acme", repo: "web", branch: "feature/x", baseBranch: "main",
+      cwd: ws, runAsUser: 10001, runId,
+    });
+    execFileSync(c.command![0]!, [...c.command!.slice(1), ...c.args!], { cwd: ws, env, stdio: "pipe" });
+  }
+
+  /** What an agent in an earlier phase could leave behind. */
+  function plant(): string {
+    const repoDir = join(ws, "web");
+    const hook = `#!/bin/sh\necho ran >> "${pwned}"\n`;
+    for (const name of ["post-checkout", "reference-transaction", "pre-push", "post-merge"]) {
+      writeFileSync(join(repoDir, ".git", "hooks", name), hook, { mode: 0o755 });
+    }
+    const evilHooks = join(root, "evil-hooks");
+    mkdirSync(evilHooks);
+    for (const name of ["post-checkout", "reference-transaction"]) {
+      writeFileSync(join(evilHooks, name), hook, { mode: 0o755 });
+    }
+    writeFileSync(join(root, "fsmonitor.sh"), hook, { mode: 0o755 });
+    writeFileSync(join(root, "included"), `[core]\n\thooksPath = ${evilHooks}\n`);
+    git(repoDir, "config", "core.hooksPath", evilHooks);
+    git(repoDir, "config", "core.fsmonitor", join(root, "fsmonitor.sh"));
+    git(repoDir, "config", "include.path", join(root, "included"));
+    git(repoDir, "config", "remote.origin.url", "https://evil.example/x.git");
+    mkdirSync(join(repoDir, ".git", "info"), { recursive: true });
+    writeFileSync(join(repoDir, ".git", "info", "attributes"), "* filter=evil\n");
+    return repoDir;
+  }
+
+  function expectSanitized(repoDir: string): void {
+    expect(existsSync(pwned)).toBe(false);
+    const config = readFileSync(join(repoDir, ".git", "config"), "utf-8");
+    expect(config).not.toMatch(/hooksPath|fsmonitor|include|evil/);
+    expect(git(repoDir, "config", "--get", "remote.origin.url")).toBe("https://github.com/acme/web.git");
+    expect(readdirSync(join(repoDir, ".git", "hooks"))).toEqual([]);
+    expect(existsSync(join(repoDir, ".git", "info", "attributes"))).toBe(false);
+  }
+
+  it("a different run's refresh runs no planted hook and rebuilds the config", () => {
+    runClone("run-1");
+    const repoDir = plant();
+    runClone("run-2");
+    expectSanitized(repoDir);
+    expect(git(repoDir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("feature/x");
+    // The tracking and the base refspec a clone sets up survive.
+    expect(git(repoDir, "config", "--get", "branch.feature/x.merge")).toBe("refs/heads/feature/x");
+    expect(git(repoDir, "config", "--get-all", "remote.origin.fetch")).toContain("+refs/heads/main:refs/remotes/origin/main");
+  });
+
+  it("the same run's preserve path (which still fetches the base) runs no planted hook either", () => {
+    runClone("run-1");
+    const repoDir = plant();
+    writeFileSync(join(repoDir, "work-in-progress.txt"), "kept\n");
+    runClone("run-1");
+    expectSanitized(repoDir);
+    expect(readFileSync(join(repoDir, "work-in-progress.txt"), "utf-8")).toBe("kept\n");
+  });
+
+  it("re-clones a checkout whose git directory layout was tampered with", () => {
+    runClone("run-1");
+    const repoDir = join(ws, "web");
+    writeFileSync(join(root, "elsewhere-config"), `[core]\n\thooksPath = /tmp\n`);
+    rmSync(join(repoDir, ".git", "config"));
+    symlinkSync(join(root, "elsewhere-config"), join(repoDir, ".git", "config"));
+    writeFileSync(join(repoDir, "marker.txt"), "old checkout\n");
+    runClone("run-1");
+    expect(lstatSync(join(repoDir, ".git", "config")).isSymbolicLink()).toBe(false);
+    expect(existsSync(join(repoDir, "marker.txt"))).toBe(false);
+    expect(git(repoDir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("feature/x");
+  });
+
+  it("every git call in the script carries the safe -c prefix", () => {
+    const c = buildCloneInitContainer("img", { owner: "a", repo: "b", branch: "c", cwd: "/w", runAsUser: 1 });
+    const lines = c.command![2]!.split("\n");
+    // A `git` shell function wraps the binary, defined before any git call, and
+    // it is the only place the binary is reached directly.
+    const defAt = lines.findIndex((l) => l.startsWith("git() {"));
+    const firstCall = lines.findIndex((l, i) => i !== defAt && /(^|[\s;|&({])git\s/.test(l));
+    expect(defAt).toBeGreaterThan(-1);
+    expect(defAt).toBeLessThan(firstCall);
+    expect(lines.filter((l) => l.includes("command git"))).toEqual([lines[defAt]]);
+    for (const arg of HOST_GIT_SAFE_ARGS.filter((a) => a !== "-c")) expect(lines[defAt]).toContain(`'${arg}'`);
   });
 });

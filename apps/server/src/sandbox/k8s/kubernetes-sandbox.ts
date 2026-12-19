@@ -205,6 +205,9 @@ export class KubernetesSandbox implements Sandbox {
   stageSkills(_phaseKey: string, skillPaths: string[] | undefined): string[] | undefined {
     const { tar, names } = buildSkillTar(skillPaths ?? []);
     if (!names.length) return undefined;
+    // A new bundle replaces the last one: its token goes at once, not at
+    // dispose, so no earlier turn's pod holds a token that still resolves.
+    if (this.skillToken) this.skillRegistry.evict(this.skillToken);
     this.skillToken = this.skillRegistry.register(tar);
     return [...new Set(names)].map((n) => `${SKILLS_MOUNT_DIR}/${n}`);
   }
@@ -268,6 +271,10 @@ export class KubernetesSandbox implements Sandbox {
     // `RunSecrets`), piped to stdin by the generated script — never as a CLI
     // arg (`ps`-visible) or inline env. The run's agent context rides the
     // same file's first line (the stdin frame), never a workspace file.
+    // One token per turn. The previous turn's pod could read its token from
+    // its env, so evict it before minting this one rather than leaving it to
+    // the registry's TTL.
+    if (this.artifactToken) this.artifactStore.evict(this.artifactToken);
     this.artifactToken = this.artifactStore.register(this.opts.taskId);
     const frame = { secrets: opts.piSecrets, agentContext: opts.agentContext };
 

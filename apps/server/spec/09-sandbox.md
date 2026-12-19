@@ -379,10 +379,16 @@ Pod (`RunSecrets.create`, `run-secrets.ts`) and consumed via `envFrom:
 [{ secretRef }]` on both the agent container and every init container — never
 inline pod-spec env, which is `kubectl get pod -o yaml`-visible (issue #223).
 A `runAgent` call also creates a second **prompt Secret** holding the prompt
-text (led by the pi secrets frame when the turn has a pi config — see "pi
-configuration"), mounted read-only as a file at `/lastlight/prompt` in the
-agent container only and piped into `agentic-pi run`'s stdin — never a CLI arg
-(`ps`-visible) or inline env.
+text (led by the stdin frame: the pi secrets and the agent context — see "pi
+configuration"), piped into `agentic-pi run`'s stdin — never a CLI arg
+(`ps`-visible) or inline env. The agent container never mounts that Secret: a
+`prompt-init` init container (no creds Secret) copies its `prompt` key into an
+in-memory emptyDir at `/lastlight/prompt` (mode 0600), and the run script opens
+the file, unlinks it, then pipes the open descriptor into agentic-pi
+(`{ rm -f /lastlight/prompt; cat; } < /lastlight/prompt | agentic-pi run …`).
+agentic-pi reads stdin to EOF before it starts the model, and EOF comes only
+once that subshell has exited, so by the time the model's shell (same user,
+same container) can run anything the file is gone and nothing holds it open.
 
 - **Cascade GC.** Once the Pod exists, `RunSecrets.patchOwnerRefs` patches
   each Secret's `ownerReferences` to the Pod's uid, so deleting the Pod
@@ -471,6 +477,20 @@ with no remote branch yet). Owner/repo/branch/cwd/base/runId — the branch name
 is attacker-controlled for an external PR — arrive as `sh` positional args
 (`$1`..`$7`) to a fixed script, never interpolated into shell text, the same
 command-injection-safe contract `run-agent-script.ts` uses.
+
+**A reused checkout is untrusted.** An earlier phase's agent (or the PR code it
+ran) could write the PVC checkout's `.git/`, and the init container runs git
+with the next phase's credentials. So every `git` in the script is a shell
+function adding `HOST_GIT_SAFE_ARGS` (`host-git.ts`: hooks and fsmonitor off,
+no `ext::`, no credential helpers, no submodule recursion, no signing), and,
+before any git touches an existing checkout (the same-run preserve path
+included), the script ports `sanitizeAgentGitDir`: a tampered layout (the
+checkout or `.git` a symlink or not a directory, symlinked config / objects /
+refs / hooks / info, `commondir`, object alternates) is discarded and cloned
+again; otherwise `.git/config` is rebuilt from a template (core basics, origin
+pinned to `https://github.com/<owner>/<repo>.git`, the plain
+`+refs/heads/<b>:refs/remotes/origin/<b>` refspecs it had, the head branch's
+tracking), `.git/hooks` is emptied and `.git/info/attributes` removed.
 
 **Reuse is marker-gated**, mirroring the host `prePopulateWorkspace`
 (`src/sandbox/index.ts`). When the PVC already holds a checkout (`.git`
@@ -605,9 +625,11 @@ grow unbounded on k8s.
 
 All three routes 401 on a missing/wrong/unregistered token and are otherwise
 backend-agnostic — with no k8s runs in flight, nothing is ever registered, so
-every request is rejected. `dispose()` evicts whichever tokens the run minted
-(skill, agent-context, artifact) from their registries regardless of
-success/failure. The `toEndpoints` egress rule (see Egress above) is what
+every request is rejected. Each turn's token replaces the last one: a new
+skill bundle evicts the previous bundle's token and a new `runAgent` evicts the
+previous turn's artifact token before minting its own, so an earlier turn's pod
+never holds a token that still resolves. `dispose()` evicts whichever tokens
+remain (skill, artifact) from their registries regardless of success/failure. The `toEndpoints` egress rule (see Egress above) is what
 makes all three channels reachable from inside either egress policy.
 
 #### Concurrency
@@ -804,9 +826,10 @@ an empty `env` when there are none), before the prompt; agentic-pi keeps the
 values in memory for `${VAR}` resolution. A turn without a pi config gets
 neither flag nor frame. The model credential stays in `credentialEnv`, and a
 name it carries is left out of the frame (it wins a clash). On kubernetes the
-frame rides the prompt Secret, which only the agent container mounts, never
-the creds Secret every container's env gets; the mounted file stays readable
-by the agent's UID for the pod's life. Commands never get the values. A stdio MCP server is refused on the in-process
+frame rides the prompt Secret, never the creds Secret every container's env
+gets; the agent container receives it as a copy the run script unlinks before
+agentic-pi reads it (see "Credentials" above), so the model's shell never finds
+it. Commands never get the values. A stdio MCP server is refused on the in-process
 backends at boot: it would be a process on the harness host. On the container
 backends an MCP server's host is on the strict allowlist (see "Egress
 firewall"); an http server on a private address is refused at load, and so is
