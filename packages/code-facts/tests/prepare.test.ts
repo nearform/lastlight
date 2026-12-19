@@ -13,7 +13,7 @@
  * ran and found nothing must never produce the same JSON.**
  */
 import { describe, expect, it, afterAll } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -304,12 +304,63 @@ describe("the environment stops an install from waiting on a human", () => {
   });
 });
 
-describe("typecheck — diagnostics, not a CI re-run", () => {
+describe("typecheck — an untrusted tree never runs its own compiler", () => {
+  /** A fork checkout that commits a `typescript` whose `tsc` would leave a marker if run. */
+  function plantedFork(): { repo: string; marker: string } {
+    const repo = tree({
+      "package.json": "{}",
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, noEmit: true }, include: ["src"] }),
+      "src/a.ts": "export const a: number = 1;\n",
+    });
+    const marker = join(repo, "PLANTED-TSC-RAN");
+    const tsc = join(repo, "node_modules", "typescript", "bin", "tsc");
+    mkdirSync(join(tsc, ".."), { recursive: true });
+    writeFileSync(tsc, `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`, "utf8");
+    chmodSync(tsc, 0o755);
+    writeFileSync(join(repo, "node_modules", "typescript", "package.json"), JSON.stringify({ name: "typescript", bin: { tsc: "./bin/tsc" } }));
+    return { repo, marker };
+  }
+
+  it("runs the shipped compiler, never the tree's node_modules/typescript (real exec)", () => {
+    const { repo, marker } = plantedFork();
+    const env = prepareTree({ repo, install: false, typecheck: true });
+
+    expect(existsSync(marker)).toBe(false);
+    expect(env.typecheck).toBe("clean");
+    expect(env.degraded.map((d) => d.reason).join(" ")).toMatch(/compiler this package ships/);
+  });
+
+  it("nothing it runs is a path inside the tree, and --trust-tree is overridden by the harness's untrusted flag", () => {
+    const { repo } = plantedFork();
+    const { exec, calls } = fakeExec([]);
+    prepareTree({ repo, install: false, typecheck: true, exec, vendoredCompiler: () => "/opt/vendored/tsc" });
+    process.env.LASTLIGHT_FACTS_UNTRUSTED_TREE = "1";
+    try {
+      prepareTree({ repo, install: false, typecheck: true, trustTree: true, exec, vendoredCompiler: () => "/opt/vendored/tsc" });
+    } finally {
+      delete process.env.LASTLIGHT_FACTS_UNTRUSTED_TREE;
+    }
+    expect(calls.map((c) => c.command)).toEqual(["/opt/vendored/tsc", "/opt/vendored/tsc"]);
+    for (const c of calls) expect(c.args.some((a) => a.includes("node_modules"))).toBe(false);
+  });
+
+  it("is `unavailable`, never `clean`, with no shipped compiler — and still runs nothing from the tree", () => {
+    const { repo, marker } = plantedFork();
+    const { exec, calls } = fakeExec([]);
+    const env = prepareTree({ repo, install: false, typecheck: true, exec, vendoredCompiler: () => null });
+
+    expect(calls).toHaveLength(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(env.typecheck).toBe("unavailable");
+  });
+});
+
+describe("typecheck — diagnostics, not a CI re-run (a trusted tree, its own compiler)", () => {
   it("is `unavailable`, never `clean`, when there is no compiler in the tree", () => {
     // The failure with money on it: an empty diagnostic list from a compiler
     // that never ran reads exactly like a clean typecheck.
     const repo = tree({ "package.json": "{}", "tsconfig.json": "{}", "node_modules/.keep": "" });
-    const env = prepareTree({ repo, install: false, typecheck: true, exec: fakeExec([]).exec });
+    const env = prepareTree({ repo, install: false, typecheck: true, trustTree: true, exec: fakeExec([]).exec });
 
     expect(env.typecheck).toBe("unavailable");
     expect(env.degraded.map((d) => d.reason).join(" ")).toMatch(/NOT a clean typecheck/);
@@ -320,7 +371,7 @@ describe("typecheck — diagnostics, not a CI re-run", () => {
       "package.json": "{}",
       "node_modules/typescript/bin/tsc": "",
     });
-    const env = prepareTree({ repo, install: false, typecheck: true, exec: fakeExec([]).exec });
+    const env = prepareTree({ repo, install: false, typecheck: true, trustTree: true, exec: fakeExec([]).exec });
     expect(env.typecheck).toBe("unavailable");
   });
 
@@ -342,7 +393,7 @@ describe("typecheck — diagnostics, not a CI re-run", () => {
         timedOut: false,
       },
     ]);
-    const env = prepareTree({ repo, install: false, typecheck: true, exec });
+    const env = prepareTree({ repo, install: false, typecheck: true, trustTree: true, exec });
 
     expect(env.typecheck).toBe("errors");
     expect(env.typecheckDiagnostics).toEqual([
@@ -361,7 +412,7 @@ describe("typecheck — diagnostics, not a CI re-run", () => {
       "node_modules/typescript/bin/tsc": "",
     });
     const { exec } = fakeExec([{ status: null, stdout: "", stderr: "", timedOut: true }]);
-    const env = prepareTree({ repo, install: false, typecheck: true, exec });
+    const env = prepareTree({ repo, install: false, typecheck: true, trustTree: true, exec });
 
     expect(env.typecheck).toBe("failed");
     expect(env.typecheckDiagnostics).toEqual([]);

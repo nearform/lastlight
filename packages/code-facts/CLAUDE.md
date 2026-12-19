@@ -771,8 +771,15 @@ Four things about it that are decisions, not implementation detail:
   (`git`, `script-shell`, `node-options`; npm and pnpm rank `npm_config_*`
   above a project `.npmrc`) and sets `COREPACK_ENV_FILE=0` +
   `COREPACK_ENABLE_UNSAFE_CUSTOM_URLS=0`, because corepack otherwise reads
-  `COREPACK_*` keys from a repo's `.corepack.env`. `--typecheck` still runs the
-  tree's own `node_modules/typescript` by design.
+  `COREPACK_*` keys from a repo's `.corepack.env`. `--typecheck` runs the
+  compiler this package ships (`compilerPaths()`, resolved from this module)
+  over the tree's `tsconfig.json`, never one out of the tree, and says so in
+  `degraded[]` (its diagnostics may differ from the repo's pinned
+  `typescript`). The tree's own `node_modules/typescript` runs only with
+  `--trust-tree` (`trustTree`: a head pushed by someone with write access to the
+  base repository — never a fork), and never while
+  `LASTLIGHT_FACTS_UNTRUSTED_TREE=1` is set. No compiler at all is
+  `typecheck: "unavailable"`, never `clean`.
 - **`--coverage` runs the repo's test suite**, which is the wall-clock item §D13
   deleted with `suite`. It is opt-in, it takes only a command the repo itself
   named (a `coverage` / `test:coverage` script, or `--coverage-cmd`), and it

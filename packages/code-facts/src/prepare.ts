@@ -56,6 +56,19 @@
  * the first thing in `pr-review` that could. Neither of the two reasons above
  * needs the scripts — an `extends` resolves off files on disk — so they are
  * disabled unless a caller asks, and the answer is recorded in `env.json`.
+ *
+ * ── The typecheck runs the vendored compiler unless the tree is trusted ──────
+ *
+ * `--typecheck` used to run `node_modules/typescript/bin/tsc` from the tree,
+ * which a pull request can commit: on a fork head that is the author's code
+ * running under the operator. By default it now runs the compiler this package
+ * ships (`compilerPaths()`, resolved from this module, never from the tree —
+ * the same rule the fact engine follows) against the tree's `tsconfig.json`,
+ * and records in `degraded[]` that the diagnostics are that compiler's, not
+ * the repo's pinned one. The repo's own `tsc` runs only for a caller that says
+ * the tree is trusted (`trustTree`, `--trust-tree`: a head pushed by someone
+ * with write access to the base repository), and never while
+ * `LASTLIGHT_FACTS_UNTRUSTED_TREE=1` is set, which a harness sets for a fork.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -65,6 +78,10 @@ import { DEFAULT_REPORT_CANDIDATES } from "./coverage.js";
 import { repoSlug } from "./git.js";
 import { noopLogger, type LoggerPort } from "./log.js";
 import { ProbeEnvSchema, type DegradedEntry, type ProbeEnv } from "./schema.js";
+import { compilerPaths } from "./tsgo.js";
+
+/** Set by a harness for a head that is not the base repository's own branch: forces {@link PrepareOptions.trustTree} off. */
+export const UNTRUSTED_TREE_ENV = "LASTLIGHT_FACTS_UNTRUSTED_TREE";
 
 /** How many `tsc` diagnostics reach `env.json` before the list is truncated. */
 export const MAX_TYPECHECK_DIAGNOSTICS = 100;
@@ -326,8 +343,17 @@ export interface PrepareOptions {
   install?: boolean;
   /** Let the tree's own `postinstall` etc. run. Off by default — see the header. */
   lifecycleScripts?: boolean;
-  /** Run the repo's `tsc --noEmit` for per-line diagnostics. */
+  /** Run `tsc --noEmit` over the tree for per-line diagnostics. */
   typecheck?: boolean;
+  /**
+   * The tree's head was pushed by someone with write access to the base
+   * repository, so its own `node_modules/typescript` may run. Off by default:
+   * the compiler this package ships runs instead. Ignored while
+   * {@link UNTRUSTED_TREE_ENV} is `1`.
+   */
+  trustTree?: boolean;
+  /** Test seam: the vendored compiler's executable (default: `compilerPaths().executable`). */
+  vendoredCompiler?: () => string | null;
   /** Run a coverage command so the `tests` family has an input. */
   coverage?: boolean;
   /** Explicit coverage command, run through `sh -c`. Beats script detection. */
@@ -439,7 +465,50 @@ export function prepareTree(options: PrepareOptions): ProbeEnv {
   // ── typecheck ──────────────────────────────────────────────────────────────
   let typecheck: ProbeEnv["typecheck"] = "skipped";
   const typecheckDiagnostics: ProbeEnv["typecheckDiagnostics"] = [];
-  if (options.typecheck === true) {
+  const trusted = options.trustTree === true && process.env[UNTRUSTED_TREE_ENV] !== "1";
+  if (options.typecheck === true && !trusted) {
+    // Never a compiler out of the tree: the one this package ships, over the
+    // tree's tsconfig. tsc reads type declarations under node_modules; it
+    // executes nothing from them.
+    const hasConfig = existsSync(join(repo, "tsconfig.json"));
+    const compiler = hasConfig ? (options.vendoredCompiler ?? (() => compilerPaths().executable))() : null;
+    if (!hasConfig || !compiler) {
+      typecheck = "unavailable";
+      degraded.push({
+        extractor: "prepare",
+        reason: !hasConfig
+          ? "no tsconfig.json at the repo root, so no local typecheck was run — this is NOT a clean typecheck"
+          : "the compiler this package ships could not be found, and the tree is not trusted to supply its own, so no local typecheck was run — this is NOT a clean typecheck",
+      });
+    } else {
+      const at = Date.now();
+      const result = exec(compiler, ["--noEmit", "--pretty", "false", "-p", join(repo, "tsconfig.json")], {
+        cwd: repo,
+        timeoutMs: options.typecheckTimeoutMs ?? DEFAULT_TYPECHECK_TIMEOUT_MS,
+        env: envFor(lifecycleScripts),
+      });
+      durations.typecheck = Date.now() - at;
+      degraded.push({
+        extractor: "prepare",
+        reason:
+          "the tree is not trusted to run its own compiler, so the typecheck ran the compiler this package ships — its diagnostics may differ from the repo's pinned typescript",
+      });
+      if (result.timedOut || result.spawnError) {
+        typecheck = "failed";
+        degraded.push({ extractor: "prepare", reason: `the local typecheck ${why(result)}` });
+      } else {
+        const all = parseTscDiagnostics(result.stdout + result.stderr);
+        typecheckDiagnostics.push(...all.slice(0, MAX_TYPECHECK_DIAGNOSTICS));
+        typecheck = all.length > 0 ? "errors" : "clean";
+        if (all.length > MAX_TYPECHECK_DIAGNOSTICS) {
+          degraded.push({
+            extractor: "prepare",
+            reason: `the local typecheck produced ${all.length} diagnostics and only the first ${MAX_TYPECHECK_DIAGNOSTICS} are recorded`,
+          });
+        }
+      }
+    }
+  } else if (options.typecheck === true) {
     const tsc = join(repo, "node_modules", "typescript", "bin", "tsc");
     const hasConfig = existsSync(join(repo, "tsconfig.json"));
     if (!existsSync(tsc) || !hasConfig) {
