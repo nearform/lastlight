@@ -25,6 +25,18 @@ variable "overlay_repo_name" {
   type        = string
 }
 
+# The deploy role trusts GitHub's immutable-id OIDC subject, so it needs both numeric ids:
+#   gh api repos/<owner>/<repo> --jq '.owner.id, .id'
+variable "overlay_repo_owner_id" {
+  description = "Numeric id of the overlay repository's owner (the first line of the gh command above)."
+  type        = string
+}
+
+variable "overlay_repo_id" {
+  description = "Numeric id of the overlay repository (the second line of the gh command above)."
+  type        = string
+}
+
 variable "alarm_topic_arn" {
   description = "SNS topic for the alarms. null: no notifications (the instance still self-recovers)."
   type        = string
