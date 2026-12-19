@@ -5,8 +5,9 @@
  *   POST https://api.tavily.com/search   — ranked links + optional content + optional answer
  *   POST https://api.tavily.com/extract  — bulk fetch + extracted text for a list of URLs
  *
- * API key passed as `api_key` in the JSON body (Tavily's documented
- * convention; the Bearer header is rejected on /search).
+ * Auth: `Authorization: Bearer <key>`. Never in the JSON body: a header is
+ * what a credential-swapping gateway in front of the API replaces (Last Light's
+ * model gateway holds the real key; the sandbox only has a placeholder).
  */
 
 import type {
@@ -21,7 +22,7 @@ import type {
 export interface TavilyOptions {
   apiKey: string;
   fetchImpl?: FetchImpl;
-  /** Override for tests. */
+  /** API base URL (default `https://api.tavily.com`); e.g. a credential gateway. */
   baseUrl?: string;
 }
 
@@ -49,7 +50,11 @@ interface TavilyExtractResponse {
 
 export function createTavilyProvider(options: TavilyOptions): Provider {
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as FetchImpl);
-  const baseUrl = options.baseUrl ?? "https://api.tavily.com";
+  const baseUrl = (options.baseUrl ?? "https://api.tavily.com").replace(/\/+$/, "");
+  const headers = {
+    "content-type": "application/json",
+    authorization: `Bearer ${options.apiKey}`,
+  };
 
   return {
     name: "tavily",
@@ -57,7 +62,6 @@ export function createTavilyProvider(options: TavilyOptions): Provider {
 
     async search(params: SearchParams): Promise<NormalizedSearchResult> {
       const body: Record<string, unknown> = {
-        api_key: options.apiKey,
         query: params.query,
         max_results: params.maxResults,
         search_depth: params.searchDepth === "advanced" ? "advanced" : "basic",
@@ -69,7 +73,7 @@ export function createTavilyProvider(options: TavilyOptions): Provider {
 
       const r = await fetchImpl(`${baseUrl}/search`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers,
         body: JSON.stringify(body),
       });
       if (!r.ok) {
@@ -95,9 +99,8 @@ export function createTavilyProvider(options: TavilyOptions): Provider {
     async fetch(params: FetchParams): Promise<NormalizedFetchResult> {
       const r = await fetchImpl(`${baseUrl}/extract`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers,
         body: JSON.stringify({
-          api_key: options.apiKey,
           urls: [params.url],
         }),
       });

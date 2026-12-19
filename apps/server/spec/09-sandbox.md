@@ -1305,7 +1305,8 @@ sandbox holds only the placeholder key `lastlight-model-gateway` and a base URL
 open); the gateway overwrites `Authorization` /
 `x-api-key` with the real key, sets a custom provider's literal headers, and
 forwards the model-call paths over verified TLS on `proxy-egress` (everything
-else gets a 404). For a built-in, each request family (`anthropic-messages`,
+else gets a 404). It carries the web-search keys of a `webSearch` step the same
+way (see [Web search](#web-search--opt-in-per-step)). For a built-in, each request family (`anthropic-messages`,
 `openai-completions`, `openai-responses`) goes to the upstream pi's own model
 catalogue gives it, since pi points every model of the provider at the one
 gateway URL; the catalogue is loaded at boot only when a built-in is gated. It streams (`proxy_buffering off`), accepts 64 MB request bodies and waits
@@ -1589,19 +1590,34 @@ agent's own `bash`.
 
 Three providers, auto-detected (Tavily > Exa > Brave). Keys are
 forwarded into the sandbox *only when* the agent step sets
-`webSearch: true`:
+`webSearch: true` (`prepareRun` in `agent-executor.ts`). A phase that
+doesn't opt in gets neither keys nor placeholders.
 
-```ts
-// agent-executor.ts:120–124
-if (config.webSearch === true) {
-  if (process.env.TAVILY_API_KEY)        env.TAVILY_API_KEY        = …
-  if (process.env.BRAVE_SEARCH_API_KEY)  env.BRAVE_SEARCH_API_KEY  = …
-  if (process.env.EXA_API_KEY)           env.EXA_API_KEY           = …
-}
-```
+**Through the model gateway.** When the gateway is on — the docker backend
+with at least one `sandboxGateway` provider — the search keys go through it
+too (`webSearchGatewayEnv` / `WEB_SEARCH_GATEWAY_APIS` in
+`src/sandbox/model-gateway.ts`). For each key the deployment has, the sandbox
+gets the placeholder `lastlight-model-gateway` under the key's env var and a
+base URL on the gateway's address on its own network under the provider's
+base-URL var, which agentic-pi reads:
 
-A phase that doesn't opt in cannot reach the search providers even if
-the operator set the keys.
+| Provider | Key var | Base-URL var (sandbox value) | Gateway forwards | Header the gateway sets |
+| --- | --- | --- | --- | --- |
+| Tavily | `TAVILY_API_KEY` | `TAVILY_API_BASE_URL` (`http://<gw>/web-search/tavily`) | `search`, `extract` → `https://api.tavily.com/…` | `Authorization: Bearer <key>` |
+| Brave | `BRAVE_SEARCH_API_KEY` | `BRAVE_SEARCH_API_BASE_URL` (`http://<gw>/web-search/brave`) | `web/search` → `https://api.search.brave.com/res/v1/web/search` | `X-Subscription-Token` |
+| Exa | `EXA_API_KEY` | `EXA_API_BASE_URL` (`http://<gw>/web-search/exa`) | `search`, `contents` → `https://api.exa.ai/…` | `x-api-key` |
+
+The gateway clears all three credential headers on every search request and
+sets only the API's own; agentic-pi sends Tavily's key in the header, never
+in the JSON body, so nothing else carries it. The gateway config renders a
+search API only when its key is set, and search keys alone never start the
+gateway. The search hosts are not on the strict allowlist in either case
+(the built-in search steps run `unrestrictedEgress`).
+
+**Without the gateway** (any other backend, or docker without a
+`sandboxGateway` provider) the real keys go into the sandbox env, readable by
+every process in it, and the executor logs a warning once per process on a
+container backend.
 
 ### Other built-ins
 
@@ -1948,14 +1964,15 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
 - **The harness writes no agent context into the workspace.** It travels
   as text (`run()` option or the stdin frame) on every backend.
 - **No secret reaches the sandbox by file.** It mounts its own workspace
-  and the package cache, never the rest of the data volume; the App PEM is
+  and the owner's package and repo's toolchain caches, never the rest of the data volume; the App PEM is
   never forwarded at all.
 - **A checkout's `.git/` is untrusted input to the harness.** Host git runs
   through `hostGit` only, and a reused checkout's git directory is rebuilt from
   a template (or the checkout re-cloned) before host git acts on it.
 - **A turn gets its own model's credential; web-search keys are gated.**
   The agent always needs to reason, but only with the model it is
-  running; it only sometimes needs the public web.
+  running; it only sometimes needs the public web. With the model gateway
+  on, a search key stays in the gateway like a model key.
 - **Pre-population is best-effort.** A pre-clone failure logs and
   proceeds; the agent will clone itself if needed.
 - **TLS is not terminated.** Hostname-based filtering only — see the

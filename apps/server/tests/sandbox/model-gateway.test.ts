@@ -17,6 +17,7 @@ import {
   MODEL_GATEWAY_KEY_PLACEHOLDER,
   modelGatewayBaseUrl,
   renderModelGatewayConf,
+  webSearchGatewayEnv,
   writeModelGatewayConfig,
 } from "#src/sandbox/model-gateway.js";
 
@@ -465,5 +466,76 @@ describe("model gateway: built-in providers", () => {
     const path = (await writeModelGatewayConfig(stateDir, env, "docker", (_m, f) => warnings.push(f)))!;
     expect(existsSync(path)).toBe(true);
     expect(warnings).toEqual([expect.objectContaining({ provider: "opencode", api: "google-generative-ai" })]);
+  });
+});
+
+describe("model gateway: web-search upstreams", () => {
+  const SEARCH = { TAVILY_API_KEY: "tvly-real", BRAVE_SEARCH_API_KEY: "brave-real", EXA_API_KEY: "exa-real" };
+  beforeEach(() => installProviderOverrides({ acme: { baseUrl: "https://gw.example/v1", sandboxGateway: true } }));
+  afterEach(() => resetProviderRegistry());
+
+  /** The body of `location = <path> { … }`. */
+  function block(conf: string, path: string): string {
+    const start = conf.indexOf(`location = ${path} {`);
+    expect(start, `no location for ${path}`).toBeGreaterThan(-1);
+    return conf.slice(start, conf.indexOf("}", start));
+  }
+
+  it("renders each search API's paths with its own auth header swapped in", () => {
+    const conf = renderModelGatewayConf({ ACME_API_KEY: REAL_KEY, ...SEARCH })!;
+    for (const p of ["/web-search/tavily/search", "/web-search/tavily/extract"]) {
+      const b = block(conf, p);
+      expect(b).toContain('proxy_set_header Authorization "Bearer tvly-real";');
+      expect(b).toContain('proxy_set_header x-api-key "";');
+      expect(b).toContain('proxy_set_header X-Subscription-Token "";');
+      expect(b).toContain('proxy_set_header Host "api.tavily.com";');
+      expect(b).toContain(`proxy_pass $upstream/${p.split("/").pop()}$is_args$args;`);
+    }
+    const brave = block(conf, "/web-search/brave/web/search");
+    expect(brave).toContain('proxy_set_header X-Subscription-Token "brave-real";');
+    expect(brave).toContain('proxy_set_header Authorization "";');
+    expect(brave).toContain('set $upstream "https://api.search.brave.com";');
+    expect(brave).toContain("proxy_pass $upstream/res/v1/web/search$is_args$args;");
+    for (const p of ["/web-search/exa/search", "/web-search/exa/contents"]) {
+      const b = block(conf, p);
+      expect(b).toContain('proxy_set_header x-api-key "exa-real";');
+      expect(b).toContain('proxy_set_header Authorization "";');
+      expect(b).toContain('proxy_set_header Host "api.exa.ai";');
+    }
+  });
+
+  it("renders only the search APIs whose key is set", () => {
+    const conf = renderModelGatewayConf({ ACME_API_KEY: REAL_KEY, TAVILY_API_KEY: "tvly-real" })!;
+    expect(conf).toContain("location = /web-search/tavily/search {");
+    expect(conf).not.toContain("/web-search/brave/");
+    expect(conf).not.toContain("/web-search/exa/");
+  });
+
+  it("renders nothing without a gateway provider: search keys alone do not start the gateway", () => {
+    resetProviderRegistry();
+    expect(renderModelGatewayConf(SEARCH)).toBeUndefined();
+  });
+
+  it("refuses a search key nginx can't carry, naming the variable and not the value", () => {
+    expect(() => renderModelGatewayConf({ ACME_API_KEY: REAL_KEY, EXA_API_KEY: 'bad"key' })).toThrow(/EXA_API_KEY/);
+    expect(() => renderModelGatewayConf({ ACME_API_KEY: REAL_KEY, EXA_API_KEY: 'bad"key' })).not.toThrow(/bad"key/);
+  });
+
+  it("webSearchGatewayEnv: placeholders and base URLs on the phase's network, only with the gateway on docker", () => {
+    expect(webSearchGatewayEnv(SEARCH, "docker", "strict")).toEqual({
+      TAVILY_API_KEY: MODEL_GATEWAY_KEY_PLACEHOLDER,
+      TAVILY_API_BASE_URL: "http://172.30.1.40/web-search/tavily",
+      BRAVE_SEARCH_API_KEY: MODEL_GATEWAY_KEY_PLACEHOLDER,
+      BRAVE_SEARCH_API_BASE_URL: "http://172.30.1.40/web-search/brave",
+      EXA_API_KEY: MODEL_GATEWAY_KEY_PLACEHOLDER,
+      EXA_API_BASE_URL: "http://172.30.1.40/web-search/exa",
+    });
+    expect(webSearchGatewayEnv({ EXA_API_KEY: "x" }, "docker", "open")).toEqual({
+      EXA_API_KEY: MODEL_GATEWAY_KEY_PLACEHOLDER,
+      EXA_API_BASE_URL: "http://172.30.2.40/web-search/exa",
+    });
+    expect(webSearchGatewayEnv(SEARCH, "kubernetes", "strict")).toBeUndefined();
+    resetProviderRegistry();
+    expect(webSearchGatewayEnv(SEARCH, "docker", "strict")).toBeUndefined();
   });
 });

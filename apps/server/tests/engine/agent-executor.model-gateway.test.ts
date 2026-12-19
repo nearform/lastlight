@@ -20,14 +20,14 @@ afterEach(() => {
   resetProviderRegistry();
 });
 
-async function runOn(backend: "docker" | "none", model = "acme/some-model", unrestrictedEgress = false) {
+async function runOn(backend: "docker" | "none", model = "acme/some-model", unrestrictedEgress = false, webSearch = false) {
   const stateDir = mkdtempSync(join(tmpdir(), "ll-exec-gw-"));
   const sessionsDir = join(stateDir, "agent-sessions");
   mkdirSync(join(sessionsDir, "projects"), { recursive: true });
   const fake = new FakeSandbox({ returnRunResult: { success: true } as any });
   await executeAgent(
     "noop",
-    { sandbox: backend, stateDir, sessionsDir, model, unrestrictedEgress },
+    { sandbox: backend, stateDir, sessionsDir, model, unrestrictedEgress, webSearch },
     { sandboxFactory: fake.asFactory() },
   );
   return fake;
@@ -136,5 +136,64 @@ describe("executor: model gateway on the command and session paths (docker)", ()
       async () => undefined,
     );
     expectGated(fake.env!);
+  });
+});
+
+describe("executor: web-search keys and the model gateway (docker)", () => {
+  const SEARCH_KEYS = {
+    TAVILY_API_KEY: "tvly-real-not-a-key",
+    BRAVE_SEARCH_API_KEY: "brave-real-not-a-key",
+    EXA_API_KEY: "exa-real-not-a-key",
+  };
+
+  function expectNoSearchKey(fake: InstanceType<typeof FakeSandbox>) {
+    for (const env of [fake.env ?? {}, fake.receivedAgentOpts?.credentialEnv ?? {}]) {
+      for (const [k, v] of Object.entries(env)) {
+        for (const real of Object.values(SEARCH_KEYS)) expect(`${k}=${v}`).not.toContain(real);
+      }
+    }
+  }
+
+  it("with the gateway on, a web-search step gets placeholders and gateway base URLs on its own network", async () => {
+    Object.assign(process.env, SEARCH_KEYS, { ACME_API_KEY: REAL_KEY });
+    installProviderOverrides({ acme: { baseUrl: "https://gw.example/v1", sandboxGateway: true } });
+    const fake = await runOn("docker", "acme/some-model", true, true);
+    const env = fake.env!;
+    expect(env.TAVILY_API_KEY).toBe("lastlight-model-gateway");
+    expect(env.BRAVE_SEARCH_API_KEY).toBe("lastlight-model-gateway");
+    expect(env.EXA_API_KEY).toBe("lastlight-model-gateway");
+    // An unrestricted-egress phase joins the open network: the gateway's .40 there.
+    expect(env.TAVILY_API_BASE_URL).toBe("http://172.30.2.40/web-search/tavily");
+    expect(env.BRAVE_SEARCH_API_BASE_URL).toBe("http://172.30.2.40/web-search/brave");
+    expect(env.EXA_API_BASE_URL).toBe("http://172.30.2.40/web-search/exa");
+    expectNoSearchKey(fake);
+  });
+
+  it("hands only the keys the deployment has", async () => {
+    Object.assign(process.env, { TAVILY_API_KEY: SEARCH_KEYS.TAVILY_API_KEY, ACME_API_KEY: REAL_KEY });
+    delete process.env.BRAVE_SEARCH_API_KEY;
+    delete process.env.EXA_API_KEY;
+    installProviderOverrides({ acme: { baseUrl: "https://gw.example/v1", sandboxGateway: true } });
+    const fake = await runOn("docker", "acme/some-model", false, true);
+    expect(fake.env!.TAVILY_API_KEY).toBe("lastlight-model-gateway");
+    expect(fake.env!.TAVILY_API_BASE_URL).toBe("http://172.30.1.40/web-search/tavily");
+    expect(fake.env!.BRAVE_SEARCH_API_KEY).toBeUndefined();
+    expect(fake.env!.EXA_API_BASE_URL).toBeUndefined();
+  });
+
+  it("without the gateway, keeps handing the keys to the sandbox env (and warns)", async () => {
+    Object.assign(process.env, SEARCH_KEYS, { ACME_API_KEY: REAL_KEY });
+    installProviderOverrides({ acme: { baseUrl: "https://gw.example/v1" } });
+    const fake = await runOn("docker", "acme/some-model", true, true);
+    expect(fake.env!.TAVILY_API_KEY).toBe(SEARCH_KEYS.TAVILY_API_KEY);
+    expect(fake.env!.TAVILY_API_BASE_URL).toBeUndefined();
+  });
+
+  it("a step without webSearch gets neither keys nor placeholders", async () => {
+    Object.assign(process.env, SEARCH_KEYS, { ACME_API_KEY: REAL_KEY });
+    installProviderOverrides({ acme: { baseUrl: "https://gw.example/v1", sandboxGateway: true } });
+    const fake = await runOn("docker", "acme/some-model", false, false);
+    expect(fake.env!.TAVILY_API_KEY).toBeUndefined();
+    expect(fake.env!.TAVILY_API_BASE_URL).toBeUndefined();
   });
 });

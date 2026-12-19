@@ -359,11 +359,17 @@ agentic-pi can register two native Pi tools — `web_search` and `web_fetch` —
 so the agent can do general-purpose research. Backed by a configurable
 provider:
 
-| Provider | API key env var | Native content extraction |
-| --- | --- | --- |
-| Tavily (default) | `TAVILY_API_KEY` | yes (search + extract) |
-| Exa | `EXA_API_KEY` | yes (search + contents) |
-| Brave Search | `BRAVE_SEARCH_API_KEY` | no — `web_fetch` falls back to a safe HTML→text extractor |
+| Provider | API key env var | Base URL env var | Auth header | Native content extraction |
+| --- | --- | --- | --- | --- |
+| Tavily (default) | `TAVILY_API_KEY` | `TAVILY_API_BASE_URL` | `Authorization: Bearer` | yes (search + extract) |
+| Exa | `EXA_API_KEY` | `EXA_API_BASE_URL` | `x-api-key` | yes (search + contents) |
+| Brave Search | `BRAVE_SEARCH_API_KEY` | `BRAVE_SEARCH_API_BASE_URL` | `X-Subscription-Token` | no — `web_fetch` falls back to a safe HTML→text extractor |
+
+**Base URL override.** The base URL env var (http or https, no credentials)
+moves a provider's API endpoint, for example onto a gateway that holds the
+real key and swaps it into the auth header; the key env var then holds a
+placeholder. The key is only ever sent in that header, never in a request
+body. An invalid base URL skips the extension with `invalid-config`.
 
 **Auto-enable.** When at least one API key env var is present, the
 extension is configured automatically. With multiple keys set, priority is

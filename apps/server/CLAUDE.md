@@ -1794,6 +1794,12 @@ Web search (optional, opt-in per agent step):
   (coredns-open + nginx-egress-open). explore's `publish` step sets
   neither — it stays on the strict allowlist for the only write
   moment of the workflow.
+- With the model gateway on (docker + a `sandboxGateway` provider), the
+  sandbox never holds these keys: it gets the placeholder and
+  `TAVILY_API_BASE_URL` / `BRAVE_SEARCH_API_BASE_URL` / `EXA_API_BASE_URL`
+  on the gateway (`webSearchGatewayEnv`, `src/sandbox/model-gateway.ts`),
+  which swaps in the real key. Without it the keys go into the sandbox env
+  and the executor warns once.
 
 Admin dashboard:
 

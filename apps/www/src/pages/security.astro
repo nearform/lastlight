@@ -318,7 +318,7 @@ const checklist = [
 	<!-- Credential gateway -->
 	<section id="model-gateway">
 		<h2>The credential gateway</h2>
-		<p class="section-desc">The agent has to call a model, so something in the sandbox has to authenticate. The model gateway, available on the Docker backend, moves that credential out of the sandbox.</p>
+		<p class="section-desc">The agent has to call a model, so something in the sandbox has to authenticate. The model gateway, available on the Docker backend, moves that credential out of the sandbox. Once it is on, it also holds the web-search keys (Tavily, Brave, Exa) of the steps that search the web.</p>
 		<div class="compare-grid">
 			<div class="compare-card">
 				<h4>Without the gateway</h4>
@@ -327,6 +327,7 @@ const checklist = [
 					<li>Each agent turn gets its own model's key, passed to that one process by name, never on a command line.</li>
 					<li>Shell commands, tests and script phases get no key at all.</li>
 					<li>The agent process still holds the key while its turn runs.</li>
+					<li>A web-search step's keys sit in the container's environment, where every process can read them.</li>
 				</ul>
 			</div>
 			<div class="compare-card recommended">
@@ -335,7 +336,8 @@ const checklist = [
 				<ul class="config-list">
 					<li>The sandbox holds the placeholder <code>lastlight-model-gateway</code> and calls the gateway on the internal network.</li>
 					<li>The gateway drops whatever credential arrived, adds the real key, and forwards over verified TLS.</li>
-					<li>It forwards only model-call paths. Everything else gets a 404.</li>
+					<li>It forwards only model-call and search-API paths. Everything else gets a 404.</li>
+					<li>Web-search keys get the same treatment: the step holds a placeholder and calls the search API through the gateway.</li>
 					<li>Its key file is mode 0600, and the sandbox sees an empty, root-only directory where that file lives.</li>
 					<li>The provider's host leaves the strict allowlist.</li>
 				</ul>

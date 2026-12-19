@@ -85,6 +85,119 @@ export function applyModelGateway(
 }
 
 /**
+ * The web-search APIs the gateway also carries (agentic-pi's `web_search` /
+ * `web_fetch` providers). When the gateway is on, a web-search step's sandbox
+ * gets the placeholder under each key's env var and a base URL on the gateway
+ * under the provider's base-URL var (both read by agentic-pi); the gateway
+ * strips every credential header the client sent and adds the real key in the
+ * API's own header. Only the paths agentic-pi calls are forwarded.
+ *
+ * `prefix` is the location prefix on the gateway; it has a `/`, which a
+ * provider prefix may not, so it can't collide with a model provider's.
+ */
+export interface WebSearchGatewayApi {
+  readonly envKey: string;
+  readonly baseUrlEnv: string;
+  readonly prefix: string;
+  /** Upstream origin + base path (no trailing slash). */
+  readonly upstream: string;
+  /** Paths agentic-pi appends to its base URL. */
+  readonly paths: readonly string[];
+  /** The header the real key goes in, and its value for `key`. */
+  readonly authHeader: string;
+  readonly authValue: (key: string) => string;
+}
+
+export const WEB_SEARCH_GATEWAY_APIS: readonly WebSearchGatewayApi[] = [
+  {
+    envKey: "TAVILY_API_KEY",
+    baseUrlEnv: "TAVILY_API_BASE_URL",
+    prefix: "web-search/tavily",
+    upstream: "https://api.tavily.com",
+    paths: ["search", "extract"],
+    authHeader: "Authorization",
+    authValue: (key) => `Bearer ${key}`,
+  },
+  {
+    envKey: "BRAVE_SEARCH_API_KEY",
+    baseUrlEnv: "BRAVE_SEARCH_API_BASE_URL",
+    prefix: "web-search/brave",
+    upstream: "https://api.search.brave.com/res/v1",
+    paths: ["web/search"],
+    authHeader: "X-Subscription-Token",
+    authValue: (key) => key,
+  },
+  {
+    envKey: "EXA_API_KEY",
+    baseUrlEnv: "EXA_API_BASE_URL",
+    prefix: "web-search/exa",
+    upstream: "https://api.exa.ai",
+    paths: ["search", "contents"],
+    authHeader: "x-api-key",
+    authValue: (key) => key,
+  },
+];
+
+/** Every credential header a search API reads; the gateway clears the ones it doesn't set. */
+const WEB_SEARCH_AUTH_HEADERS = ["Authorization", "x-api-key", "X-Subscription-Token"] as const;
+
+/**
+ * True when web-search keys go through the gateway: the docker backend with at
+ * least one `sandboxGateway` provider (the gateway exists only then).
+ */
+export function webSearchViaGateway(backend: SandboxBackend): boolean {
+  return backend === "docker" && gatewayEndpoints().length > 0;
+}
+
+/**
+ * The sandbox env for a web-search step when the gateway carries the search
+ * keys: for each key set in `env`, the placeholder and the gateway base URL on
+ * the phase's own network. `undefined` when the gateway is off, and the caller
+ * keeps handing the keys over directly.
+ */
+export function webSearchGatewayEnv(
+  env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  backend: SandboxBackend,
+  mode: SandboxEgressMode,
+): Record<string, string> | undefined {
+  if (!webSearchViaGateway(backend)) return undefined;
+  const out: Record<string, string> = {};
+  for (const api of WEB_SEARCH_GATEWAY_APIS) {
+    if (!env[api.envKey]) continue;
+    out[api.envKey] = MODEL_GATEWAY_KEY_PLACEHOLDER;
+    out[api.baseUrlEnv] = modelGatewayBaseUrl(api.prefix, mode);
+  }
+  return out;
+}
+
+function renderWebSearchLocations(env: NodeJS.ProcessEnv): string {
+  const blocks: string[] = [];
+  for (const api of WEB_SEARCH_GATEWAY_APIS) {
+    const key = env[api.envKey];
+    if (!key) continue;
+    assertNginxSafe(key, api.envKey);
+    const url = new URL(api.upstream);
+    const basePath = url.pathname.replace(/\/+$/, "");
+    const directives = [
+      `set $upstream "https://${url.host}";`,
+      `proxy_set_header Host "${url.host}";`,
+      `proxy_set_header Connection "";`,
+      `proxy_ssl_name "${url.hostname}";`,
+      ...WEB_SEARCH_AUTH_HEADERS.filter((h) => h !== api.authHeader).map((h) => `proxy_set_header ${h} "";`),
+      `proxy_set_header ${api.authHeader} "${api.authValue(key)}";`,
+    ];
+    for (const path of api.paths) {
+      blocks.push(`    location = /${api.prefix}/${path} {
+${directives.map((d) => `      ${d}`).join("\n")}
+      proxy_pass $upstream${basePath}/${path}$is_args$args;
+    }
+`);
+    }
+  }
+  return blocks.join("\n");
+}
+
+/**
  * The request families the gateway forwards, and the paths each appends to its
  * `baseUrl` — so the only paths it forwards. The OpenAI client posts
  * `chat/completions` or `responses`; the Anthropic SDK posts `/v1/messages`
@@ -240,6 +353,8 @@ function assertNginxSafe(value: string, what: string): void {
 
 /**
  * The gateway's nginx config, or `undefined` when no provider uses the gateway.
+ * When it renders, it also carries each web-search API whose key is set
+ * ({@link WEB_SEARCH_GATEWAY_APIS}); search keys alone never start a gateway.
  * Throws (naming the env var or header, never echoing a value) when a gateway
  * provider's key is missing or a key/header value can't be written safely,
  * which fails the boot instead of starting a gateway that can't authenticate.
@@ -250,9 +365,11 @@ export function renderModelGatewayConf(
 ): string | undefined {
   const gated = gatewayEndpoints();
   if (gated.length === 0) return undefined;
-  const servers = gated.map((e) => renderProviderLocations(e, env, gatewayRoutes(e, catalogue).routes)).join("\n");
+  const servers =
+    gated.map((e) => renderProviderLocations(e, env, gatewayRoutes(e, catalogue).routes)).join("\n") +
+    renderWebSearchLocations(env);
   return `# Generated by lastlight at harness boot. DO NOT EDIT BY HAND.
-# Model gateway: holds provider keys so docker sandboxes never do.
+# Model gateway: holds provider (and web-search) keys so docker sandboxes never do.
 # Source of truth: src/sandbox/model-gateway.ts. Mode 0600 — contains keys.
 
 error_log /dev/stderr warn;
@@ -291,7 +408,7 @@ http {
     proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
 
 ${servers}
-    # Anything else: not a model call.
+    # Anything else: not a model or search call.
     location / {
       return 404;
     }

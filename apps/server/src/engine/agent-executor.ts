@@ -10,7 +10,7 @@ import {
 } from "./github/profiles.js";
 import { getRuntimeConfig, type SandboxBackend } from "../config/config.js";
 import type { PrePopulateSpec, SandboxFactory } from "../sandbox/sandbox.js";
-import { applyModelGateway } from "../sandbox/model-gateway.js";
+import { applyModelGateway, webSearchGatewayEnv } from "../sandbox/model-gateway.js";
 import { sandboxEgressMode } from "../sandbox/sandbox-networks.js";
 import { getDockerSandboxOtelEnv, getOtelEnvForSandbox, safeSpanAttributes, withSpan } from "../telemetry/index.js";
 import { OI, SpanKind, splitProviderModel } from "../telemetry/openinference.js";
@@ -297,11 +297,33 @@ async function prepareRun(
   // web search (`webSearch: true` on a durable agent step or session —
   // `explore` and `answer` today). agentic-pi auto-detects the provider from
   // whichever key is present (Tavily > Exa > Brave by default).
+  //
+  // With the model gateway on (docker + a `sandboxGateway` provider) the
+  // sandbox gets only a placeholder per key and a base URL on the gateway, on
+  // the phase's own network; the gateway adds the real key. Without it the
+  // keys go into the sandbox env, where every process in it can read them.
   if (config.webSearch) {
     registerSecretsFromEnv(process.env, WEB_SEARCH_KEYS);
-    if (process.env.TAVILY_API_KEY) ghEnv.TAVILY_API_KEY = process.env.TAVILY_API_KEY;
-    if (process.env.BRAVE_SEARCH_API_KEY) ghEnv.BRAVE_SEARCH_API_KEY = process.env.BRAVE_SEARCH_API_KEY;
-    if (process.env.EXA_API_KEY) ghEnv.EXA_API_KEY = process.env.EXA_API_KEY;
+    const viaGateway = webSearchGatewayEnv(process.env, backend, netMode);
+    if (viaGateway) {
+      Object.assign(ghEnv, viaGateway);
+    } else {
+      let handed = false;
+      for (const k of WEB_SEARCH_KEYS) {
+        const v = process.env[k];
+        if (v) {
+          ghEnv[k] = v;
+          handed = true;
+        }
+      }
+      if (handed && backend !== "none" && backend !== "gondolin" && !webSearchKeysInEnvWarned) {
+        webSearchKeysInEnvWarned = true;
+        log.warn("Web-search keys are in the sandbox env, readable by every process in it", {
+          backend,
+          fix: "on docker, route a model provider through the model gateway (sandboxGateway) and the search keys go through it too",
+        });
+      }
+    }
   }
 
   // OTEL config for the agent runtime itself. On docker the agent runs
@@ -339,6 +361,7 @@ async function prepareRun(
 }
 
 const WEB_SEARCH_KEYS = ["TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY"] as const;
+let webSearchKeysInEnvWarned = false;
 
 /**
  * The env one agent turn needs to authenticate `model`, and nothing else.
