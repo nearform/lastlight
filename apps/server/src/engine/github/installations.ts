@@ -57,9 +57,9 @@ export interface InstallationDirectoryConfig {
    * Optional legacy seed: the single `GITHUB_APP_INSTALLATION_ID` an older
    * deployment configured. It carries no account login, so it can't answer
    * `resolve()` on its own — it's kept only as the last-resort answer when the
-   * App JWT lookup is unavailable (no network, a revoked PEM), so an existing
-   * single-installation deployment degrades to exactly its old behaviour rather
-   * than to no behaviour.
+   * listing fails, and then only for the owner GitHub says that installation
+   * belongs to (`GET /app/installations/{id}`). It still answers
+   * `soleInstallationId()` for an ownerless run.
    */
   fallbackInstallationId?: string;
 }
@@ -215,8 +215,9 @@ export class InstallationDirectory {
    * `undefined` means **we asked and the App is genuinely not installed there**,
    * so the caller can fail with an actionable "install the App on `<owner>`"
    * message instead of letting a mint 422 with GitHub's opaque wording. A
-   * lookup *failure* (network, bad PEM) is a different thing and falls back to
-   * the legacy single id rather than claiming the account isn't installed.
+   * lookup *failure* (network, bad PEM) is a different thing: it falls back to
+   * the legacy single id only when GitHub confirms that installation belongs
+   * to `owner`, and otherwise throws {@link InstallationLookupError}.
    */
   async resolve(owner: string): Promise<string | undefined> {
     if (!owner) return undefined;
@@ -237,7 +238,7 @@ export class InstallationDirectory {
         // Never cache a negative off a failed lookup — that would report a
         // perfectly good installation as missing for the next minute.
         log.warn("Installation lookup failed", { owner, err });
-        return this.config.fallbackInstallationId;
+        return this.fallbackFor(owner, err);
       }
       const found = this.byOwner.get(key);
       if (found) return found;
@@ -245,6 +246,48 @@ export class InstallationDirectory {
 
     this.negative.set(key, Date.now());
     return undefined;
+  }
+
+  /**
+   * The legacy installation id, after a failed lookup, but ONLY when GitHub
+   * confirms that installation is `owner`'s. The legacy id names no account,
+   * and a token minted against another account's installation for a repo name
+   * covers THAT account's same-named repo, so an unconfirmed fallback is
+   * refused with an {@link InstallationLookupError}, never guessed.
+   */
+  private async fallbackFor(owner: string, cause: unknown): Promise<string> {
+    const id = this.config.fallbackInstallationId;
+    const why = cause instanceof Error ? cause.message : String(cause);
+    if (!id) throw new InstallationLookupError(owner, `the installation lookup failed (${why})`);
+    let account: string | undefined;
+    try {
+      account = await this.fetchInstallationAccount(id);
+    } catch (err) {
+      throw new InstallationLookupError(
+        owner,
+        `the installation lookup failed (${why}) and GITHUB_APP_INSTALLATION_ID ${id} could not be confirmed as this account's (${err instanceof Error ? err.message : String(err)})`,
+      );
+    }
+    if (!account || account.toLowerCase() !== owner.toLowerCase()) {
+      throw new InstallationLookupError(
+        owner,
+        `the installation lookup failed (${why}) and GITHUB_APP_INSTALLATION_ID ${id} belongs to "${account ?? "an unknown account"}", not "${owner}"`,
+      );
+    }
+    log.warn("Using the legacy installation id, confirmed for this owner", { owner, installationId: id });
+    return id;
+  }
+
+  /** `GET /app/installations/{id}` → the installation's account login. */
+  private async fetchInstallationAccount(id: string): Promise<string | undefined> {
+    const jwt = appJwt(this.config.appId, this.config.privateKeyPath);
+    const base = (this.config.baseUrl ?? "https://api.github.com").replace(/\/+$/, "");
+    const res = await fetch(`${base}/app/installations/${encodeURIComponent(id)}`, {
+      headers: { Authorization: `Bearer ${jwt}`, Accept: "application/vnd.github+json" },
+    });
+    if (!res.ok) throw new Error(`GitHub App installation request failed (${res.status})`);
+    const body = (await res.json()) as { account?: { login?: string } | null };
+    return body.account?.login ?? undefined;
   }
 
   /**
@@ -315,6 +358,21 @@ export class InstallationDirectory {
       accounts: found.map((i) => `${i.account}=${i.id}`).join(","),
     });
     return found;
+  }
+}
+
+/**
+ * The installation for an owner could not be determined: the lookup failed and
+ * no fallback could be confirmed for that account. Distinct from "not
+ * installed" (`resolve()` answering `undefined`).
+ */
+export class InstallationLookupError extends Error {
+  constructor(
+    readonly owner: string,
+    detail: string,
+  ) {
+    super(`Could not determine the GitHub App installation for "${owner}": ${detail}.`);
+    this.name = "InstallationLookupError";
   }
 }
 

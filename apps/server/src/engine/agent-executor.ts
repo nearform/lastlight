@@ -182,11 +182,21 @@ async function prepareRun(
   // resolve against, so it falls back to the sole installation when there is
   // exactly one — see `soleInstallationId`.
   const directory = app ? getInstallationDirectory() : undefined;
+  let lookupError: string | undefined;
   const installationId = access?.owner
-    ? await directory?.resolve(access.owner)
+    ? await directory?.resolve(access.owner).catch((err: unknown) => {
+        // The lookup failed and no fallback could be confirmed as this
+        // owner's: fail the phase with that sentence, mint nothing.
+        lookupError = err instanceof Error ? err.message : String(err);
+        return undefined;
+      })
     : await directory?.soleInstallationId();
 
-  if (app && access?.owner && !installationId) {
+  if (app && access?.owner && lookupError) {
+    mintErrorKind = "mint-failed";
+    mintError = lookupError;
+    log.warn("Could not determine the GitHub App installation", { taskId, owner: access.owner, repo: access.repo || "none" });
+  } else if (app && access?.owner && !installationId) {
     mintErrorKind = "not-installed";
     mintError = `the GitHub App is not installed on "${access.owner}"`;
     log.warn("No GitHub App installation for owner", {

@@ -674,7 +674,7 @@ missing `GITHUB_APP_ID` is fine for a chat-only deployment.
 | Var | Required for | Default |
 |---|---|---|
 | `GITHUB_APP_ID` | GitHub integration | — (its presence is what gates the whole `githubApp` block) |
-| `GITHUB_APP_INSTALLATION_ID` | nothing — **optional legacy seed**. Installations are discovered from the App JWT and resolved per repo owner (see "Multi-installation GitHub Apps" below); this is only the last-resort answer when that lookup itself fails. | — |
+| `GITHUB_APP_INSTALLATION_ID` | nothing — **optional legacy seed**. Installations are discovered from the App JWT and resolved per repo owner (see "Multi-installation GitHub Apps" below); this is only the last-resort answer when that lookup itself fails, and then only for the owner GitHub confirms that installation belongs to (`GET /app/installations/{id}`); for any other owner, or when the confirmation fails too, the run fails with "Could not determine the GitHub App installation for …" and nothing is minted. | — |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | GitHub integration | — (**required** once `GITHUB_APP_ID` is set; the deploy stack points it at `./app.pem`, which the entrypoint copies from `instance/secrets/`) |
 | `GITHUB_TOKEN` | PAT **fallback** — read-only GitHub in chat + CLI-driven read-only workflows without the App. Ignored whenever a GitHub App is configured (App always wins). | — |
 | `WEBHOOK_SECRET` | webhook signature verification — **required** whenever a GitHub App is configured; must equal the secret saved in the App's webhook settings | — (empty or a placeholder value with an App configured exits `78`) |

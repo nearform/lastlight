@@ -1361,7 +1361,8 @@ Required:
   `GitHubClient` and the chat GitHub tools all go through. One instance
   therefore serves every account the App is installed on. The env var carries no
   account, so it's used only when that lookup itself fails (network, revoked
-  PEM), keeping an old single-installation deployment on its previous behaviour.
+  PEM), and only for the owner GitHub confirms that installation belongs to;
+  any other owner fails closed (`InstallationLookupError`).
   `GET /admin/api/managed-repos` lists the installations and any
   `uninstalledOwners`.
 - **Bot identity** (optional; defaults to `last-light`) — `botName` is the
