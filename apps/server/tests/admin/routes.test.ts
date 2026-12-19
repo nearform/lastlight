@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { createAdminRoutes, safeArtifactFilename, type AdminConfig } from "#src/admin/routes.js";
 import { mountAdmin, ADMIN_SECURITY_HEADERS } from "#src/admin/index.js";
-import { createToken } from "#src/admin/auth.js";
+import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import { JiraHealth } from "#src/engine/jira/health.js";
 import { BuildAssetStore } from "#src/state/build-assets.js";
 import { registerRunEngine, resetRunEnginesForTest, type StateDb } from "#src/state/db.js";
@@ -1756,7 +1756,7 @@ describe("unauthenticated routes are exactly the ones meant to be (auth enabled)
     // Regression: a suffix match let /admin/api/jira/health through unauthenticated.
     const a = app();
     expect((await get(a, "/admin/api/jira/health")).status).toBe(401);
-    expect((await get(a, "/admin/api/jira/health", createToken("test-secret"))).status).toBe(200);
+    expect((await get(a, "/admin/api/jira/health", testToken("test-secret", "password", undefined, { adminPassword: "secret" }))).status).toBe(200);
   });
 });
 

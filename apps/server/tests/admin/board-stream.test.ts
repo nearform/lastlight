@@ -16,7 +16,7 @@ import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
 import type { StateDb } from "#src/state/db.js";
 import type { SessionReader } from "#src/admin/sessions.js";
 import { makeTestDb } from "../helpers/state-db.js";
-import { createToken } from "#src/admin/auth.js";
+import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import { resetBoardCacheForTests } from "#src/admin/board-cache.js";
 import {
   boardSignature,
@@ -76,7 +76,7 @@ afterEach(() => {
 describe("GET /board/stream", () => {
   it("opens with a handshake frame carrying a revision and no repo names", async () => {
     const app = makeApp();
-    const token = createToken(SECRET, "password");
+    const token = testToken(SECRET, "password");
     const res = await app.fetch(
       new Request(`http://localhost/board/stream?token=${encodeURIComponent(token)}`),
     );

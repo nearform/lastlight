@@ -122,6 +122,11 @@ export const ACTIVITY_ACTIONS = [
   "mcp.login",
   "mcp.login.complete",
   "mcp.logout",
+  /**
+   * Every admin session signed out at once (`POST /admin/api/auth/revoke-all`,
+   * `lastlight auth revoke-all`): the session epoch was replaced.
+   */
+  "auth.revoke-all",
 ] as const;
 
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];

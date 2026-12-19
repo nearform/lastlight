@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync
 import { join } from "node:path";
 import type { LoggerPort } from "lastlight-workflow-engine";
 import { registerSecret } from "../security/secret-redaction.js";
+import type { SessionEpoch } from "./auth.js";
 
 /**
  * The admin session-signing key (`ADMIN_SECRET`) and the boot checks on the
@@ -101,17 +102,54 @@ export function resolveAdminSecret({ env, stateDir, log }: ResolveAdminSecretOpt
 
   const generated = randomBytes(32).toString("hex");
   mkdirSync(stateDir, { recursive: true });
+  writePrivateFileAtomic(path, generated + "\n");
+  registerSecret(generated, { pinned: true });
+  log.info("Admin session key loaded", { source: "generated", path });
+  return generated;
+}
+
+/** Write `content` to `path` atomically (temp file + rename) at mode 0600. */
+function writePrivateFileAtomic(path: string, content: string): void {
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    writeFileSync(tmp, generated + "\n", { mode: 0o600, flag: "wx" });
+    writeFileSync(tmp, content, { mode: 0o600, flag: "wx" });
     renameSync(tmp, path);
   } catch (err) {
     rmSync(tmp, { force: true });
     throw err;
   }
-  registerSecret(generated, { pinned: true });
-  log.info("Admin session key loaded", { source: "generated", path });
-  return generated;
+}
+
+/** File under `$STATE_DIR`, beside {@link ADMIN_SECRET_FILE}, holding the session epoch (mode 0600). */
+export const SESSION_EPOCH_FILE = "session-epoch";
+
+/**
+ * The persisted "revoke all sessions" epoch (see `SessionEpoch` in `auth.ts`).
+ * Read from `$STATE_DIR/session-epoch` once, or created with a random value;
+ * {@link SessionEpoch.bump} writes a new random value atomically at mode 0600
+ * and every token minted before it stops working. A random value rather than a
+ * counter, so deleting the file also signs everyone out instead of reviving
+ * tokens minted under a reset count.
+ */
+export function openSessionEpoch({ stateDir, log }: { stateDir: string; log: LoggerPort }): SessionEpoch {
+  const path = join(stateDir, SESSION_EPOCH_FILE);
+  let value = readPersisted(path);
+  if (!value) {
+    value = randomBytes(16).toString("hex");
+    mkdirSync(stateDir, { recursive: true });
+    writePrivateFileAtomic(path, value + "\n");
+    log.info("Session epoch created", { path });
+  }
+  return {
+    current: () => value!,
+    bump: () => {
+      const next = randomBytes(16).toString("hex");
+      writePrivateFileAtomic(path, next + "\n");
+      value = next;
+      log.info("Session epoch bumped: every admin session is signed out", { path });
+      return next;
+    },
+  };
 }
 
 function readPersisted(path: string): string | undefined {

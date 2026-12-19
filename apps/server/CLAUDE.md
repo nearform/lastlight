@@ -1774,6 +1774,16 @@ Admin dashboard:
   generated once into `$STATE_DIR/admin-secret` (mode 0600) and reused. If set
   it must be ≥ 16 characters and not a known placeholder, else boot exits 78.
   Changing it (or deleting the generated file) signs every session out.
+- **Session tokens** (`src/admin/auth.ts`) are stateless HMAC tokens: 12 h
+  lifetime, renewed through `POST /token/refresh` up to a 30-day ceiling
+  (`sessionStart` carried across). Each carries its login `method` (refused
+  unless that method is configured now; a method-less token only in
+  `disabled` mode) and the session epoch in `$STATE_DIR/session-epoch`
+  (`POST /admin/api/auth/revoke-all` / `lastlight auth revoke-all` replaces it).
+  Password tokens are signed with a key bound to `ADMIN_PASSWORD`; a refresh
+  re-checks GitHub org membership (the App's `GET /orgs/{org}/members/{user}`)
+  or the Slack user (`users.info`, bot token), failing closed
+  (`src/admin/session-recheck.ts`).
 - Body limits: artifact `PUT` 10 MiB; the rest of the admin API and `/api/*`
   25 MiB.
 - **GitHub App org permission `Members: read`** (setup step, issue #169) —

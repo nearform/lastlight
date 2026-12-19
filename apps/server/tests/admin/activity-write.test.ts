@@ -38,7 +38,7 @@ vi.mock("#src/admin/docker.js", () => ({
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
-import { createToken } from "#src/admin/auth.js";
+import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import { StateDb } from "#src/state/db.js";
 import type { SessionSource } from "#src/admin/sessions.js";
 import {
@@ -50,9 +50,9 @@ import { makeTestDb } from "../helpers/state-db.js";
 
 const SECRET = "test-secret";
 /** A GitHub-OAuth session for `octocat` — carries a verified login. */
-const GITHUB_TOKEN = createToken(SECRET, "github", "octocat");
+const GITHUB_TOKEN = testToken(SECRET, "github", "octocat");
 /** A password session — authenticated, but carries NO login. */
-const PASSWORD_TOKEN = createToken(SECRET, "password");
+const PASSWORD_TOKEN = testToken(SECRET, "password");
 
 let db: StateDb;
 let app: ReturnType<typeof createAdminRoutes>;
@@ -73,6 +73,7 @@ function build(config: Partial<AdminConfig> = {}) {
     adminSecret: SECRET,
     authDisabled: true,
     adminPassword: "hunter2",
+    ...GITHUB_OAUTH_TEST_CONFIG,
     ...config,
   } as AdminConfig);
 }
@@ -243,6 +244,7 @@ describe("activity log — the write side", () => {
       "POST /managed-repos/reset",
       "POST /managed-repos/autonomy",
       "POST /managed-repos/autonomy/reset",
+      "POST /auth/revoke-all",
     ]);
 
     /** Deliberately unlogged, with the reason. */

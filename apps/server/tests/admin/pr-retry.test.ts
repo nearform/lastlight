@@ -21,7 +21,7 @@ import type { StateDb } from "#src/state/db.js";
 import type { SessionReader } from "#src/admin/sessions.js";
 import { makeTestDb } from "../helpers/state-db.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
-import { createToken } from "#src/admin/auth.js";
+import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import { prTriggerId, type PrState } from "#src/engine/pr-state.js";
 import { HOLD_LABEL, REQUIRES_HUMAN_LABEL } from "#src/cron/dependabot-discovery.js";
 import { setRuntimeConfig, resetRuntimeConfigForTests, type LastLightConfig } from "#src/config/config.js";
@@ -236,10 +236,10 @@ describe("POST /prs/:owner/:repo/:number/retry", () => {
   it("attributes the retry to the authenticated session", async () => {
     await recordEscalation();
     const github = fakeGithub();
-    const { app } = makeApp({ github, adminPassword: "pw" });
+    const { app } = makeApp({ github, adminPassword: "pw", ...GITHUB_OAUTH_TEST_CONFIG });
 
     const { res, json } = await retry(app, {}, {
-      headers: { Authorization: `Bearer ${createToken(SECRET, "github", "alice")}` },
+      headers: { Authorization: `Bearer ${testToken(SECRET, "github", "alice")}` },
     });
 
     expect(res.status).toBe(200);

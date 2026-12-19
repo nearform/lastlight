@@ -1234,6 +1234,38 @@ value (`change-me…`, `<…>` template literals and similar); otherwise boot ex
 `/api/*`. Tokens are stateless, so changing `ADMIN_SECRET` — or deleting the
 generated file — signs every session out.
 
+**Session tokens** (`src/admin/auth.ts`) are stateless: an HMAC-signed payload
+`{ exp, sessionStart, epoch, method?, login?, slackUserId?, slackTeamId?,
+slackTeamDomain? }`, checked against one `TokenKeys` resolved at boot and shared
+by the admin API and `/api/*`. A token is accepted only while all of this holds:
+
+| Rule | Detail |
+|---|---|
+| Lifetime | `exp` is 12 h after minting (`TOKEN_TTL_SECONDS`) |
+| Key | password sessions are signed with `HMAC(ADMIN_SECRET, "pw:" + sha256(ADMIN_PASSWORD))`, every other token with a key derived from `ADMIN_SECRET` — so a password change ends every password session, and rotating the secret ends everything |
+| Method enabled now | the token's `method` (`password` / `github` / `slack`) must be configured at this boot; a method-less token is accepted only in `disabled` mode, never under `on` |
+| Session epoch | `epoch` must equal `$STATE_DIR/session-epoch` (random hex, mode `0600`, beside `admin-secret`; created on first boot) |
+| Ceiling | `now − sessionStart ≤ 30 days` (`SESSION_MAX_AGE_SECONDS`); no `exp` is minted past it |
+
+`POST /token/refresh` (public, so a lapsed token can renew) accepts a token up to
+7 days past `exp` (`REFRESH_GRACE_SECONDS`, never past the ceiling), then
+re-checks the identity (`src/admin/session-recheck.ts`) and mints a token with
+the same `sessionStart`, method and identity. GitHub sessions re-ask org
+membership with the App's installation token, `GET
+/orgs/{GITHUB_ALLOWED_ORG}/members/{login}` (`GitHubClient.isOrgMember`; needs
+the App's org **Members: read**, and is skipped for `GITHUB_ALLOWED_ORG=*`) —
+the user's OAuth token is never stored. Slack sessions are refused when
+`SLACK_ALLOWED_WORKSPACE` no longer matches the team they signed in from, then,
+when `SLACK_BOT_TOKEN` is set, `users.info` of the stored user id must return a
+user that is not deleted and is in the same team; with no bot token the session
+relies on the 12 h lifetime and the 30-day ceiling. Every error refuses (fails
+closed). A refusal is `401 { error, reloginRequired: true }`.
+
+`POST /admin/api/auth/revoke-all` (authenticated; `lastlight auth revoke-all`)
+replaces the session epoch, signing every session out — the caller's included —
+and is recorded as `auth.revoke-all`. Tokens minted by older versions (30-day,
+raw-secret signature, no epoch) are refused: their holders sign in again once.
+
 **Auth mode** (`resolveAuthMode`, `src/admin/auth.ts`) is resolved once at boot
 and applied to both the dashboard's admin API and the `/api/*` trigger routes:
 
@@ -1854,6 +1886,8 @@ $STATE_DIR/
 ├── lastlight.db           SQLite state DB (absent on the Postgres runtime) — see §10
 ├── admin-secret           generated session-signing key (mode 0600) when
 │                          ADMIN_SECRET is unset; delete it to sign everyone out
+├── session-epoch          "revoke all sessions" epoch every token carries (mode
+│                          0600); replaced by POST /admin/api/auth/revoke-all
 ├── logs/                  structured harness logs
 ├── sandboxes/             cloned repos, one dir per taskId
 ├── agent-sessions/        JSONL envelopes, one file per agent session.

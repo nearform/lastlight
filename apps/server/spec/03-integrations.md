@@ -350,7 +350,7 @@ concern — see [Chat](/spec/11-chat).
 | | |
 |---|---|
 | **Transport** | HTTP POST from `packages/cli/src/cli.ts` to the running harness. `POST /api/run` (generic workflow dispatch) or `POST /api/build` (build cycle on an issue URL). `lastlight pr retry` is the one trigger that goes to an **admin** route instead — `POST /admin/api/prs/:owner/:repo/:number/retry`, see below. |
-| **Auth** | `Authorization: Bearer <token>` header. The token is issued by `POST /admin/api/login` after the CLI submits `LASTLIGHT_TOKEN` (which the operator sets to match `ADMIN_PASSWORD`). HMAC-signed, 7-day TTL. Verified by `authMiddleware()` (`src/admin/auth.ts:35–65`). |
+| **Auth** | `Authorization: Bearer <token>` header — an admin session token (`lastlight login`, or a pasted `LASTLIGHT_TOKEN`). HMAC-signed, 12 h lifetime, renewable up to a 30-day session ceiling; the full rules are in `02-configuration.md` → "Session tokens". Verified by `authMiddleware()` (`src/admin/auth.ts`). |
 | **Normalize** | None — the CLI does not produce an EventEnvelope. The `/api/run` handler unpacks `{ workflow, context }` and calls `dispatchWorkflow()` directly (`src/server.ts:495–518`). Workflows triggered this way see `_triggerType: "api"` in their context. |
 | **Event types** | n/a |
 | **Reply** | HTTP 202 with `{ accepted: true, executionId, workflow }`. The CLI does not stream output — operators check the dashboard or server logs. |

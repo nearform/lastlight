@@ -76,7 +76,8 @@ export function CliAuthorize({
           <p className="text-sm text-strong">
             A command-line tool on this machine (<code className="text-xs">{host}</code>) is
             requesting access to this Last Light instance. Authorizing sends it a session token
-            valid for ~30 days (and the CLI keeps it renewed while you use it).
+            valid for 12 hours, which the CLI renews while you use it, for up to 30 days from
+            when you signed in here.
           </p>
           {error && <div className="alert alert-error text-sm">{error}</div>}
           <div className="card-actions justify-end mt-2">

@@ -91,6 +91,9 @@ lastlight use [server]                 # switch: a URL, its host, or a unique pa
                                        # With none named: pick from a list on a terminal (several servers);
                                        # piped, --json or one server: list them (* = current)
 lastlight logout [server]              # forget one server's token (default: the current one)
+lastlight auth revoke-all              # POST /admin/api/auth/revoke-all: bump the server's session
+                                       # epoch, signing EVERY session out (yours too). The other
+                                       # `auth …` subcommands are still the `oauth` alias
 lastlight status                       # instance URL, server health, token validity, auth mode
                                        # (on + methods | refuse — no login method set | disabled —
                                        # LASTLIGHT_AUTH_DISABLED; older servers: on/disabled)
@@ -129,6 +132,14 @@ lastlight mcp login <server> --public  # the instance's own public callback; pol
 lastlight mcp logout <server>          # forget the instance's tokens for that server
 lastlight setup                        # first-run wizard (asks: client | server)
 ```
+
+**Token lifetime.** A server token lasts 12 hours. `ensureFreshToken` (via
+`token-refresh.ts`) renews the SAVED token of the targeted server once fewer than
+`REFRESH_WHEN_UNDER_SECONDS` (6 h, half the lifetime) remain; the server refuses
+past a 30-day session ceiling, after a password change, a lost org / Slack
+membership or a revoke-all. A refused renewal of an expired token exits with a
+`lastlight login <url>` hint; of a live one it warns and proceeds. A pasted
+`--token` / `LASTLIGHT_TOKEN` is never renewed (12 h). `tests/token-refresh.test.ts`.
 
 Per-command help: `lastlight <cmd> help` (e.g. `lastlight cron help`) — the
 top-level `lastlight` / `--help` is a compact index; detail lives under each

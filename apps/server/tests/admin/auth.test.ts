@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import crypto from "node:crypto";
 import {
   createToken,
@@ -6,153 +6,195 @@ import {
   verifyTokenForRefresh,
   decodeToken,
   authIsEnabled,
+  isPublicAdminPath,
+  memorySessionEpoch,
+  tokenKeys,
   REFRESH_GRACE_SECONDS,
+  SESSION_MAX_AGE_SECONDS,
+  TOKEN_TTL_SECONDS,
+  type TokenKeys,
 } from "#src/admin/auth.js";
 
 const SECRET = "test-secret-key";
+const PASSWORD = "hunter2";
 
-/** Mint a signed token with an arbitrary payload — for crafting expired ones. */
-function signToken(payload: object): string {
-  const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const sig = crypto.createHmac("sha256", SECRET).update(payloadB64).digest("base64url");
-  return `${payloadB64}.${sig}`;
+/** Keys for an instance with password, Slack and GitHub login all enabled. */
+function allMethods(over: Partial<Parameters<typeof tokenKeys>[0]> = {}): TokenKeys {
+  return tokenKeys({
+    secret: SECRET,
+    adminPassword: PASSWORD,
+    slackOAuthClientId: "c",
+    slackOAuthClientSecret: "s",
+    githubOAuthClientId: "g",
+    githubOAuthClientSecret: "s",
+    githubAllowedOrg: "acme",
+    ...over,
+  });
 }
 
 const nowS = () => Math.floor(Date.now() / 1000);
+afterEach(() => vi.useRealTimers());
+
+/** Move the clock forward by `seconds`. */
+function advance(seconds: number) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + seconds * 1000);
+}
 
 describe("authIsEnabled", () => {
-  it("is off when nothing is configured", () => {
-    expect(authIsEnabled({})).toBe(false);
-  });
-
-  it("is on with an admin password", () => {
-    expect(authIsEnabled({ adminPassword: "pw" })).toBe(true);
-  });
-
-  it("is on with Slack OAuth (id + secret), no password", () => {
-    expect(authIsEnabled({ slackOAuthClientId: "C1", slackOAuthClientSecret: "s" })).toBe(true);
-  });
-
-  it("Slack OAuth needs BOTH id and secret", () => {
-    expect(authIsEnabled({ slackOAuthClientId: "C1" })).toBe(false);
-  });
-
-  it("is on with GitHub OAuth when an allowed-org is set", () => {
-    expect(
-      authIsEnabled({ githubOAuthClientId: "g", githubOAuthClientSecret: "s", githubAllowedOrg: "acme" }),
-    ).toBe(true);
-  });
-
-  it("GitHub OAuth without an allowed-org does NOT enable auth", () => {
+  it.each([
+    [{}, false],
+    [{ adminPassword: "pw" }, true],
+    [{ slackOAuthClientId: "C1", slackOAuthClientSecret: "s" }, true],
+    [{ slackOAuthClientId: "C1" }, false],
+    [{ githubOAuthClientId: "g", githubOAuthClientSecret: "s", githubAllowedOrg: "acme" }, true],
     // Mirrors the dashboard's githubOAuthEnabled gate — creds alone aren't enough.
-    expect(authIsEnabled({ githubOAuthClientId: "g", githubOAuthClientSecret: "s" })).toBe(false);
+    [{ githubOAuthClientId: "g", githubOAuthClientSecret: "s" }, false],
+  ] as const)("%j → %s", (opts, on) => {
+    expect(authIsEnabled(opts)).toBe(on);
   });
 });
 
-describe("createToken / verifyToken", () => {
-  it("creates a valid token and verifies it", () => {
-    const token = createToken(SECRET);
-    expect(verifyToken(token, SECRET)).toBe(true);
+describe("token rules", () => {
+  it("a valid token of each enabled method verifies and carries its identity", () => {
+    const keys = allMethods();
+    for (const method of ["password", "slack", "github"] as const) {
+      const payload = verifyToken(createToken(keys, method, "octocat"), keys);
+      expect(payload?.method).toBe(method);
+      expect(payload?.login).toBe("octocat");
+    }
   });
 
-  it("creates a token with method=password and verifies it", () => {
-    const token = createToken(SECRET, "password");
-    expect(verifyToken(token, SECRET)).toBe(true);
+  it("lives 12 hours", () => {
+    const keys = allMethods();
+    const token = createToken(keys, "password");
+    expect(decodeToken(token)!.exp - nowS()).toBe(TOKEN_TTL_SECONDS);
+    expect(TOKEN_TTL_SECONDS).toBe(12 * 60 * 60);
+    advance(TOKEN_TTL_SECONDS + 1);
+    expect(verifyToken(token, keys)).toBeNull();
   });
 
-  it("creates a token with method=slack and verifies it", () => {
-    const token = createToken(SECRET, "slack");
-    expect(verifyToken(token, SECRET)).toBe(true);
+  // Each row: a token minted under `mint`, checked under `check`.
+  it.each<[string, () => { token: string; check: TokenKeys }]>([
+    ["method no longer enabled (GitHub OAuth removed)", () => ({
+      token: createToken(allMethods(), "github", "octocat"),
+      check: allMethods({ githubOAuthClientId: undefined }),
+    })],
+    ["method no longer enabled (password cleared, Slack still on)", () => ({
+      token: createToken(allMethods(), "password"),
+      check: allMethods({ adminPassword: undefined }),
+    })],
+    ["method-less token while auth is on", () => ({
+      token: createToken(tokenKeys({ secret: SECRET, authDisabled: true })),
+      check: allMethods(),
+    })],
+    ["password changed", () => ({
+      token: createToken(allMethods(), "password"),
+      check: allMethods({ adminPassword: "a-new-password" }),
+    })],
+    ["ADMIN_SECRET rotated", () => ({
+      token: createToken(allMethods(), "github", "octocat"),
+      check: allMethods({ secret: "another-secret-key" }),
+    })],
+    ["session epoch bumped", () => {
+      const epoch = memorySessionEpoch();
+      const token = createToken(allMethods({ epoch }), "slack");
+      epoch.bump();
+      return { token, check: allMethods({ epoch }) };
+    }],
+    ["no login method configured (refuse)", () => ({
+      token: createToken(allMethods(), "password"),
+      check: tokenKeys({ secret: SECRET }),
+    })],
+  ])("refused: %s", (_name, make) => {
+    const { token, check } = make();
+    expect(verifyToken(token, check)).toBeNull();
+    expect(verifyTokenForRefresh(token, check)).toBeNull();
   });
 
-  it("rejects a token signed with a different secret", () => {
-    const token = createToken(SECRET, "slack");
-    expect(verifyToken(token, "wrong-secret")).toBe(false);
-  });
-
-  it("backward compat: tokens without method field still verify", async () => {
-    // Manually craft a token without method field (old format)
-    const crypto = await import("node:crypto");
-    const payload = JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 });
-    const payloadB64 = Buffer.from(payload).toString("base64url");
+  it("a token from before this format (raw-secret HMAC, no epoch) is refused", () => {
+    const payloadB64 = Buffer.from(JSON.stringify({ exp: nowS() + 3600, method: "password" })).toString("base64url");
     const sig = crypto.createHmac("sha256", SECRET).update(payloadB64).digest("base64url");
-    const token = `${payloadB64}.${sig}`;
-    expect(verifyToken(token, SECRET)).toBe(true);
+    const keys = allMethods();
+    expect(verifyToken(`${payloadB64}.${sig}`, keys)).toBeNull();
+    expect(verifyTokenForRefresh(`${payloadB64}.${sig}`, keys)).toBeNull();
   });
 
-  it("rejects a tampered token", () => {
-    const token = createToken(SECRET, "slack");
-    const tampered = token.slice(0, -2) + "xx";
-    expect(verifyToken(tampered, SECRET)).toBe(false);
+  it("a method-less token is accepted only in disabled mode", () => {
+    const open = tokenKeys({ secret: SECRET, authDisabled: true });
+    expect(verifyToken(createToken(open), open)).not.toBeNull();
   });
 
-  it("rejects a token with wrong part count", () => {
-    expect(verifyToken("notavalidtoken", SECRET)).toBe(false);
-  });
-});
-
-describe("decodeToken", () => {
-  it("returns exp and method for a valid token", () => {
-    const token = createToken(SECRET, "slack");
-    const decoded = decodeToken(token);
-    expect(decoded?.method).toBe("slack");
-    expect(typeof decoded?.exp).toBe("number");
-  });
-
-  it("decodes WITHOUT verifying the signature (tampered sig still decodes)", () => {
-    const token = createToken(SECRET, "password");
-    const tampered = token.slice(0, -2) + "xx";
-    expect(decodeToken(tampered)?.method).toBe("password");
-  });
-
-  it("drops an unrecognized method", () => {
-    expect(decodeToken(signToken({ exp: nowS() + 100, method: "evil" }))?.method).toBeUndefined();
-  });
-
-  it("carries a verified login and survives decode (issue #205)", () => {
-    const token = createToken(SECRET, "github", "octocat");
-    expect(verifyToken(token, SECRET)).toBe(true);
-    const decoded = decodeToken(token);
-    expect(decoded?.method).toBe("github");
-    expect(decoded?.login).toBe("octocat");
-  });
-
-  it("login is absent for 2-arg (signature-compatible) callers", () => {
-    expect(decodeToken(createToken(SECRET, "password"))?.login).toBeUndefined();
-    expect(decodeToken(createToken(SECRET))?.login).toBeUndefined();
-  });
-
-  it("drops a non-string login", () => {
-    expect(decodeToken(signToken({ exp: nowS() + 100, login: 123 }))?.login).toBeUndefined();
-  });
-
-  it("returns null when exp is missing", () => {
-    expect(decodeToken(signToken({ method: "slack" }))).toBeNull();
-  });
-
-  it("returns null for a malformed token", () => {
-    expect(decodeToken("nope")).toBeNull();
+  it("a tampered or malformed token is refused", () => {
+    const keys = allMethods();
+    const token = createToken(keys, "slack");
+    expect(verifyToken(token.slice(0, -2) + "xx", keys)).toBeNull();
+    expect(verifyToken("notavalidtoken", keys)).toBeNull();
+    // Re-labelling the method changes the key the signature is checked with.
+    const [, sig] = token.split(".");
+    const relabelled = Buffer.from(JSON.stringify({ ...decodeToken(token), method: "password" })).toString("base64url");
+    expect(verifyToken(`${relabelled}.${sig}`, keys)).toBeNull();
   });
 });
 
-describe("verifyTokenForRefresh", () => {
-  it("accepts a live token", () => {
-    expect(verifyTokenForRefresh(createToken(SECRET), SECRET)).toBe(true);
+describe("refresh window", () => {
+  it("an expired token refreshes within the grace window, not after it", () => {
+    const keys = allMethods();
+    const token = createToken(keys, "password");
+    advance(TOKEN_TTL_SECONDS + 60);
+    expect(verifyToken(token, keys)).toBeNull();
+    expect(verifyTokenForRefresh(token, keys)).not.toBeNull();
+    advance(REFRESH_GRACE_SECONDS);
+    expect(verifyTokenForRefresh(token, keys)).toBeNull();
   });
 
-  it("accepts a token expired within the grace window", () => {
-    const token = signToken({ exp: nowS() - REFRESH_GRACE_SECONDS + 60 });
-    expect(verifyToken(token, SECRET)).toBe(false); // strictly expired
-    expect(verifyTokenForRefresh(token, SECRET)).toBe(true); // but still refreshable
+  it("a refreshed token keeps its session start and never outlives the 30-day ceiling", () => {
+    const keys = allMethods();
+    const first = createToken(keys, "github", "octocat");
+    const start = decodeToken(first)!.sessionStart!;
+    advance(SESSION_MAX_AGE_SECONDS - 3600);
+    const refreshed = createToken(keys, "github", "octocat", { sessionStart: start });
+    expect(decodeToken(refreshed)!.sessionStart).toBe(start);
+    expect(decodeToken(refreshed)!.exp).toBe(start + SESSION_MAX_AGE_SECONDS);
+    expect(verifyToken(refreshed, keys)).not.toBeNull();
+    advance(3601);
+    expect(verifyToken(refreshed, keys)).toBeNull();
+    expect(verifyTokenForRefresh(refreshed, keys)).toBeNull();
+  });
+});
+
+describe("isPublicAdminPath matches exact paths only", () => {
+  it.each([
+    "/admin/api/login",
+    "/login",
+    "/admin/api/health",
+    "/admin/api/token/refresh",
+    "/token/refresh",
+    "/admin/api/auth-required",
+    "/admin/api/oauth/github/callback",
+    "/admin/api/oauth/slack/authorize",
+  ])("public: %s", (path) => {
+    expect(isPublicAdminPath(path)).toBe(true);
   });
 
-  it("rejects a token expired beyond the grace window", () => {
-    const token = signToken({ exp: nowS() - REFRESH_GRACE_SECONDS - 60 });
-    expect(verifyTokenForRefresh(token, SECRET)).toBe(false);
-  });
-
-  it("rejects a grace-window token signed with a different secret", () => {
-    const token = signToken({ exp: nowS() - 60 });
-    expect(verifyTokenForRefresh(token, "wrong-secret")).toBe(false);
+  it.each([
+    "/admin/api/login/../runs",
+    "/admin/api/login/..%2fruns",
+    "/admin/api/%2e%2e/login",
+    "/admin/api/login/%2e%2e/runs",
+    "/admin/api/login/",
+    "/admin/api/health/",
+    "/admin/api/token/refresh/",
+    "/admin/api/public/x",
+    "/admin/api/public/login",
+    "/admin/api/x/login",
+    "/admin/api/mcp/sentry/login",
+    "/admin/api/artifacts/a/b/token/refresh",
+    "/admin/api/auth/revoke-all",
+    "/health",
+    "/admin/api/LOGIN",
+    "//admin/api/login",
+  ])("not public: %s", (path) => {
+    expect(isPublicAdminPath(path)).toBe(false);
   });
 });

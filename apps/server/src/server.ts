@@ -61,8 +61,8 @@ import { writeEgressFirewallConfigs, writeOtelCollectorConfig } from "./sandbox/
 import { gatewayHostsStillAllowed, operatorAllowHosts } from "./sandbox/egress-allowlist.js";
 import { writeModelGatewayConfig } from "./sandbox/model-gateway.js";
 import { initTelemetry, shutdownTelemetry } from "./telemetry/index.js";
-import { authMiddleware, authDisabledFromEnv, resolveAuthMode, actorFromContext } from "./admin/auth.js";
-import { resolveAdminSecret, SecretConfigError, webhookSecretProblem } from "./admin/admin-secret.js";
+import { authMiddleware, authDisabledFromEnv, tokenKeys, actorFromContext } from "./admin/auth.js";
+import { openSessionEpoch, resolveAdminSecret, SecretConfigError, webhookSecretProblem } from "./admin/admin-secret.js";
 import { ADMIN_API_MAX_BODY_BYTES } from "./admin/routes.js";
 import { bodyLimit } from "hono/body-limit";
 import { recordActivity } from "./activity.js";
@@ -320,7 +320,16 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     githubAllowedOrg: process.env.GITHUB_ALLOWED_ORG,
   };
   const authDisabled = authDisabledFromEnv(process.env);
-  const authMode = resolveAuthMode({ ...loginMethods, authDisabled });
+  // Everything a session token is signed and checked against, including the
+  // "revoke all sessions" epoch kept beside the admin secret — one instance
+  // shared by the admin API and `/api/*`.
+  const adminTokenKeys = tokenKeys({
+    ...loginMethods,
+    authDisabled,
+    secret: adminSecret,
+    epoch: openSessionEpoch({ stateDir: config.stateDir, log: startupLog }),
+  });
+  const authMode = adminTokenKeys.mode;
   if (authMode === "disabled") {
     startupLog.warn(
       "LASTLIGHT_AUTH_DISABLED=true and no login method is configured — the admin API and /api/* are OPEN to anyone who can reach this server. Local development only.",
@@ -1636,6 +1645,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       buildAssets: config.buildAssets,
       adminPassword: loginMethods.adminPassword,
       adminSecret,
+      tokenKeys: adminTokenKeys,
+      slackBotToken: config.slack?.botToken,
       authDisabled,
       publicConfig: config.publicConfig,
       builtInRoot: config.builtInRoot,
@@ -1676,7 +1687,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // whether it checks a token (on), refuses (no login method), or is open
   // (the explicit LASTLIGHT_AUTH_DISABLED opt-out).
   const apiLog = logger("api");
-  app.use("/api/*", authMiddleware(authMode, adminSecret));
+  app.use("/api/*", authMiddleware(adminTokenKeys));
   app.use("/api/*", bodyLimit({ maxSize: ADMIN_API_MAX_BODY_BYTES, onError: (c) => c.json({ error: "request body too large" }, 413) }));
   apiLog.info("API endpoints gated", { authMode });
 

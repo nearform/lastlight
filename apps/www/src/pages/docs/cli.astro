@@ -36,7 +36,19 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 lastlight login https://ll.example.com
 lastlight login https://ll.example.com --password   # headless fallback (no browser)
 lastlight logout                      # forget the saved instance + token
-lastlight status                      # instance URL, server health, token validity, auth mode`} />
+lastlight status                      # instance URL, server health, token validity, auth mode
+lastlight auth revoke-all             # sign every session on the instance out (yours too)`} />
+
+	<p>
+		A session token lasts 12 hours. The CLI renews the saved one while you use
+		it, for up to 30 days from sign-in; after that, or once the instance refuses
+		a renewal (the admin password changed, you left the allowed GitHub org or
+		Slack workspace, or someone ran <code>lastlight auth revoke-all</code>), it
+		tells you to run <code>lastlight login</code> again. A token passed with
+		<code>--token</code> or <code>LASTLIGHT_TOKEN</code> is never renewed, so it
+		lasts 12 hours; for unattended use, sign in with
+		<code>lastlight login &lt;url&gt; --password</code> instead.
+	</p>
 
 	<p>
 		<strong>Target resolution</strong> for every command, highest priority

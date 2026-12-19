@@ -793,6 +793,25 @@ export class GitHubClient {
   }
 
   /**
+   * Whether `login` is a member of `org`, asked with the App's installation
+   * token for that org (`GET /orgs/{org}/members/{username}`) — the check an
+   * admin-token refresh re-runs for a GitHub session, since the user's own
+   * OAuth token is never kept. 204 is a member, 404 is not; anything else
+   * (no installation, no Members: read permission, network) throws, so the
+   * caller fails closed.
+   */
+  async isOrgMember(org: string, login: string): Promise<boolean> {
+    const kit = await this.kit(org);
+    try {
+      const res = await kit.request("GET /orgs/{org}/members/{username}", { org, username: login });
+      return (res.status as number) === 204;
+    } catch (err: unknown) {
+      if ((err as { status?: number })?.status === 404) return false;
+      throw err;
+    }
+  }
+
+  /**
    * The teams in `org` that `login` belongs to (issue #169).
    *
    * GraphQL rather than REST, for one reason: `Organization.teams` takes a

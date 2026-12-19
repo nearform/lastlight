@@ -2,87 +2,236 @@ import crypto from "node:crypto";
 import type { Context, Next } from "hono";
 import type { TriggerActorType } from "../state/db.js";
 
-const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
+/** How a session signed in. A token carries it; it must be enabled NOW to count. */
+export type LoginMethod = "password" | "slack" | "github";
+
+/** A token's lifetime. Short, so a refresh (which re-checks the identity) is frequent. */
+export const TOKEN_TTL_SECONDS = 60 * 60 * 12; // 12 hours
 
 /**
  * Grace window past `exp` in which a token can still be *refreshed* (but not
  * used to authenticate a normal request). Lets an active user whose token
  * lapsed briefly slide their session forward via the refresh route instead of
  * being bounced back through a full login. Beyond this, they must re-login.
+ * It never reaches past {@link SESSION_MAX_AGE_SECONDS}.
  */
 export const REFRESH_GRACE_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
+/**
+ * The absolute ceiling on a session: `sessionStart` is set at sign-in and
+ * carried unchanged across refreshes, and no token — fresh or refreshed —
+ * outlives it. Past it the user signs in again.
+ */
+export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
+
+/** Clock skew tolerated on a token's `sessionStart`. */
+const CLOCK_SKEW_SECONDS = 60;
+
+/**
+ * The "revoke all sessions" switch: an opaque value every token carries. A
+ * token whose epoch differs from {@link SessionEpoch.current} is dead. The
+ * production store (`openSessionEpoch`, `admin-secret.ts`) keeps it in
+ * `$STATE_DIR/session-epoch`; {@link memorySessionEpoch} serves tests.
+ */
+export interface SessionEpoch {
+  current(): string;
+  /** Replace the epoch, signing every session out. Returns the new value. */
+  bump(): string;
+}
+
+/** An in-memory {@link SessionEpoch}: deterministic start, so tests can mint against it. */
+export function memorySessionEpoch(initial = "0"): SessionEpoch {
+  let value = initial;
+  return {
+    current: () => value,
+    bump: () => (value = crypto.randomBytes(16).toString("hex")),
+  };
+}
+
+/**
+ * Everything a token is signed and checked against, resolved once at boot and
+ * shared by the admin API and `/api/*`. A token is valid only while all of it
+ * still agrees with the token: the key (`ADMIN_SECRET`, plus the current
+ * `ADMIN_PASSWORD` for password sessions), the login method still enabled, the
+ * auth mode, and the session epoch.
+ */
+export interface TokenKeys {
+  secret: string;
+  mode: AuthMode;
+  /** The login methods configured now. Empty unless mode is "on". */
+  methods: ReadonlySet<LoginMethod>;
+  adminPassword?: string;
+  epoch: SessionEpoch;
+}
+
+/** The login settings {@link authIsEnabled} and {@link resolveAuthMode} read. */
+export interface LoginMethodOptions {
+  adminPassword?: string;
+  slackOAuthClientId?: string;
+  slackOAuthClientSecret?: string;
+  githubOAuthClientId?: string;
+  githubOAuthClientSecret?: string;
+  githubAllowedOrg?: string;
+}
+
+/** The login methods configured — the same gates as {@link authIsEnabled}. */
+export function enabledLoginMethods(opts: LoginMethodOptions): Set<LoginMethod> {
+  const methods = new Set<LoginMethod>();
+  if (opts.adminPassword) methods.add("password");
+  if (opts.slackOAuthClientId && opts.slackOAuthClientSecret) methods.add("slack");
+  if (opts.githubOAuthClientId && opts.githubOAuthClientSecret && opts.githubAllowedOrg) methods.add("github");
+  return methods;
+}
+
+/** Build the {@link TokenKeys} for a boot. `epoch` defaults to an in-memory one (tests). */
+export function tokenKeys(
+  opts: LoginMethodOptions & { secret: string; authDisabled?: boolean; epoch?: SessionEpoch },
+): TokenKeys {
+  return {
+    secret: opts.secret,
+    mode: resolveAuthMode(opts),
+    methods: enabledLoginMethods(opts),
+    adminPassword: opts.adminPassword || undefined,
+    epoch: opts.epoch ?? memorySessionEpoch(),
+  };
+}
+
+/**
+ * The HMAC key a token of `method` is signed with, or null when none can be.
+ * Password sessions are bound to a hash of the current password, so changing
+ * `ADMIN_PASSWORD` ends them; every key derives from `ADMIN_SECRET`, so
+ * rotating it ends everything.
+ */
+function signingKey(keys: TokenKeys, method: LoginMethod | undefined): Buffer | null {
+  // An empty key signs nothing anyone couldn't sign; boot never resolves one,
+  // and this keeps a mis-wired caller from accepting such a token.
+  if (!keys.secret) return null;
+  if (method === "password") {
+    if (!keys.adminPassword) return null;
+    const pwHash = crypto.createHash("sha256").update(keys.adminPassword).digest("hex");
+    return crypto.createHmac("sha256", keys.secret).update(`pw:${pwHash}`).digest();
+  }
+  return crypto.createHmac("sha256", keys.secret).update("session:v2").digest();
+}
+
+/** What a Slack session carries so a refresh can re-check the user (see `session-recheck.ts`). */
+export interface SlackIdentity {
+  slackUserId?: string;
+  slackTeamId?: string;
+  slackTeamDomain?: string;
+}
+
+/**
+ * Mint a token. `sessionStart` defaults to now (a sign-in); a refresh passes
+ * the old token's so the 30-day ceiling holds. `exp` never passes the ceiling.
+ */
 export function createToken(
-  secret: string,
-  method?: "password" | "slack" | "github",
+  keys: TokenKeys,
+  method?: LoginMethod,
   login?: string,
+  extra: { sessionStart?: number } & SlackIdentity = {},
 ): string {
-  const payload: { exp: number; method?: string; login?: string } = {
-    exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS,
+  const key = signingKey(keys, method);
+  if (!key) throw new Error(`cannot sign a ${method ?? "method-less"} token: no signing key`);
+  const now = Math.floor(Date.now() / 1000);
+  const sessionStart = extra.sessionStart ?? now;
+  const payload: TokenPayload = {
+    exp: Math.min(now + TOKEN_TTL_SECONDS, sessionStart + SESSION_MAX_AGE_SECONDS),
+    sessionStart,
+    epoch: keys.epoch.current(),
   };
   if (method) payload.method = method;
   // The verified identity (issue #205) rides the token so actor-hardcoded
-  // routes can attribute an action to a real person. Additive and
-  // signature-compatible — existing 2-arg callers mint tokens without it.
+  // routes can attribute an action to a real person.
   if (login) payload.login = login;
+  if (extra.slackUserId) payload.slackUserId = extra.slackUserId;
+  if (extra.slackTeamId) payload.slackTeamId = extra.slackTeamId;
+  if (extra.slackTeamDomain) payload.slackTeamDomain = extra.slackTeamDomain;
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const sig = crypto.createHmac("sha256", secret).update(payloadB64).digest("base64url");
+  const sig = crypto.createHmac("sha256", key).update(payloadB64).digest("base64url");
   return `${payloadB64}.${sig}`;
 }
 
 /**
- * Verify the HMAC signature and return the decoded payload, or null if the
- * signature is invalid / the payload is unparseable. Does NOT check expiry —
- * that's the caller's job (strict for auth, lenient for refresh).
+ * Verify the HMAC signature (with the key the payload's method selects) and
+ * return the decoded payload, or null. Does NOT check expiry or claims.
  */
-function verifySignature(token: string, secret: string): TokenPayload | null {
-  // An empty key signs nothing anyone couldn't sign; boot never resolves one,
-  // and this keeps a mis-wired caller from accepting such a token.
-  if (!secret) return null;
+function verifySignature(token: string, keys: TokenKeys): TokenPayload | null {
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [payloadB64, sig] = parts as [string, string];
-  const expectedSig = crypto.createHmac("sha256", secret).update(payloadB64).digest("base64url");
+  const payload = decodeToken(token);
+  if (!payload) return null;
+  const key = signingKey(keys, payload.method);
+  if (!key) return null;
+  const expectedSig = crypto.createHmac("sha256", key).update(payloadB64).digest("base64url");
   if (
     expectedSig.length !== sig.length ||
     !crypto.timingSafeEqual(Buffer.from(expectedSig), Buffer.from(sig))
   ) {
     return null;
   }
-  return decodeToken(token);
+  return payload;
 }
 
-export function verifyToken(token: string, secret: string): boolean {
-  const payload = verifySignature(token, secret);
-  if (!payload) return false;
-  return Math.floor(Date.now() / 1000) < payload.exp;
+/**
+ * The checks every use of a token makes beyond its signature and `exp`: the
+ * method is enabled now (a method-less token only in "disabled" mode), the
+ * epoch is current, and the session is inside its 30-day ceiling.
+ */
+function claimsHold(payload: TokenPayload, keys: TokenKeys, now: number): boolean {
+  if (keys.mode === "refuse") return false;
+  if (payload.method === undefined) {
+    if (keys.mode !== "disabled") return false;
+  } else if (keys.mode !== "on" || !keys.methods.has(payload.method)) {
+    return false;
+  }
+  if (payload.epoch !== keys.epoch.current()) return false;
+  if (typeof payload.sessionStart !== "number") return false;
+  if (payload.sessionStart > now + CLOCK_SKEW_SECONDS) return false;
+  if (now - payload.sessionStart > SESSION_MAX_AGE_SECONDS) return false;
+  return true;
+}
+
+/** The verified payload of a token good for a request now, or null. */
+export function verifyToken(token: string, keys: TokenKeys): TokenPayload | null {
+  const payload = verifySignature(token, keys);
+  if (!payload) return null;
+  const now = Math.floor(Date.now() / 1000);
+  if (!claimsHold(payload, keys, now) || now >= payload.exp) return null;
+  return payload;
 }
 
 /**
  * Like `verifyToken`, but also accepts a token that expired within the last
- * `REFRESH_GRACE_SECONDS`. Used ONLY by the refresh route so a briefly-lapsed
- * session can be renewed. The signature must still be valid (we minted it), so
- * this can't be forged.
+ * `REFRESH_GRACE_SECONDS` (never past the session ceiling). Used ONLY by the
+ * refresh route, which re-checks the identity before minting. The signature
+ * must still be valid (we minted it), so this can't be forged.
  */
-export function verifyTokenForRefresh(token: string, secret: string): boolean {
-  const payload = verifySignature(token, secret);
-  if (!payload) return false;
-  return Math.floor(Date.now() / 1000) < payload.exp + REFRESH_GRACE_SECONDS;
+export function verifyTokenForRefresh(token: string, keys: TokenKeys): TokenPayload | null {
+  const payload = verifySignature(token, keys);
+  if (!payload) return null;
+  const now = Math.floor(Date.now() / 1000);
+  if (!claimsHold(payload, keys, now) || now >= payload.exp + REFRESH_GRACE_SECONDS) return null;
+  return payload;
 }
 
-export interface TokenPayload {
+export interface TokenPayload extends SlackIdentity {
   exp: number;
-  method?: "password" | "slack" | "github";
+  /** When the session signed in (unix seconds); unchanged across refreshes. */
+  sessionStart?: number;
+  /** The session epoch at sign-in; see {@link SessionEpoch}. */
+  epoch?: string;
+  method?: LoginMethod;
   /** Verified identity carried across refresh (issue #205) — GitHub login, or
    *  a Slack-matched login. Absent for password / unmatched-Slack sessions. */
   login?: string;
 }
 
 /**
- * Decode a token's payload WITHOUT verifying its signature or expiry — used to
- * carry the login `method` across a refresh. Callers that need authenticity
- * must still gate on `verifyToken` (the refresh route runs behind
- * `authMiddleware`, which does exactly that). Returns null if unparseable.
+ * Decode a token's payload WITHOUT verifying its signature or expiry. Callers
+ * that need authenticity use `verifyToken` / `verifyTokenForRefresh`, which
+ * return the verified payload. Returns null if unparseable.
  */
 export function decodeToken(token: string): TokenPayload | null {
   const parts = token.split(".");
@@ -91,11 +240,17 @@ export function decodeToken(token: string): TokenPayload | null {
     const payload = JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8"));
     if (typeof payload.exp !== "number") return null;
     const method = payload.method;
+    const str = (v: unknown) => (typeof v === "string" ? v : undefined);
     return {
       exp: payload.exp,
+      sessionStart: typeof payload.sessionStart === "number" ? payload.sessionStart : undefined,
+      epoch: str(payload.epoch),
       method:
         method === "password" || method === "slack" || method === "github" ? method : undefined,
-      login: typeof payload.login === "string" ? payload.login : undefined,
+      login: str(payload.login),
+      slackUserId: str(payload.slackUserId),
+      slackTeamId: str(payload.slackTeamId),
+      slackTeamDomain: str(payload.slackTeamDomain),
     };
   } catch {
     return null;
@@ -108,17 +263,8 @@ export function decodeToken(token: string): TokenPayload | null {
  * dashboard and the `/api/*` trigger routes so they can't drift. The GitHub
  * gate, like the OAuth route, also requires an allowed-org to be set.
  */
-export function authIsEnabled(opts: {
-  adminPassword?: string;
-  slackOAuthClientId?: string;
-  slackOAuthClientSecret?: string;
-  githubOAuthClientId?: string;
-  githubOAuthClientSecret?: string;
-  githubAllowedOrg?: string;
-}): boolean {
-  const slack = Boolean(opts.slackOAuthClientId && opts.slackOAuthClientSecret);
-  const github = Boolean(opts.githubOAuthClientId && opts.githubOAuthClientSecret && opts.githubAllowedOrg);
-  return Boolean(opts.adminPassword) || slack || github;
+export function authIsEnabled(opts: LoginMethodOptions): boolean {
+  return enabledLoginMethods(opts).size > 0;
 }
 
 /**
@@ -147,7 +293,7 @@ export function authDisabledFromEnv(env: NodeJS.ProcessEnv): boolean {
  * wins: the opt-out can open an instance that has no way to log in, never one
  * that does.
  */
-export function resolveAuthMode(opts: Parameters<typeof authIsEnabled>[0] & { authDisabled?: boolean }): AuthMode {
+export function resolveAuthMode(opts: LoginMethodOptions & { authDisabled?: boolean }): AuthMode {
   if (authIsEnabled(opts)) return "on";
   return opts.authDisabled ? "disabled" : "refuse";
 }
@@ -186,11 +332,13 @@ export function isPublicAdminPath(path: string): boolean {
 }
 
 /**
- * Gate the admin API (and `/api/*`) by the boot-resolved {@link AuthMode}.
- * Public routes always pass; their handlers know the mode (`/login` answers 503
- * under `"refuse"`, and mints an open token only under `"disabled"`).
+ * Gate the admin API (and `/api/*`) by the boot-resolved {@link AuthMode}
+ * (`keys.mode`). Public routes always pass; their handlers know the mode
+ * (`/login` answers 503 under `"refuse"`, and mints an open token only under
+ * `"disabled"`).
  */
-export function authMiddleware(mode: AuthMode, secret: string) {
+export function authMiddleware(keys: TokenKeys) {
+  const mode = keys.mode;
   return async (c: Context, next: Next) => {
     if (mode === "disabled") return next();
 
@@ -204,15 +352,15 @@ export function authMiddleware(mode: AuthMode, secret: string) {
     // EventSource can't set headers — allow token via query param
     if (!token) token = c.req.query("token") ?? undefined;
 
-    if (!token || !verifyToken(token, secret)) {
+    const payload = token ? verifyToken(token, keys) : null;
+    if (!payload) {
       return c.json({ error: "unauthorized" }, 401);
     }
     // Surface the verified identity to downstream routes (issue #205). The
     // single seam every actor-hardcoded route reads via {@link actorFromContext}.
-    const decoded = decodeToken(token);
-    c.set("actorLogin", decoded?.login);
+    c.set("actorLogin", payload.login);
     // How they authenticated, for the activity log's `actor_type` (issue #206).
-    c.set("actorMethod", decoded?.method);
+    c.set("actorMethod", payload.method);
     return next();
   };
 }

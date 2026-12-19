@@ -31,7 +31,8 @@ import {
   getContainerLogs,
   streamContainerLogs,
 } from "./docker.js";
-import { authMiddleware, createToken, verifyTokenForRefresh, decodeToken, actorFromContext, actorTypeFromContext, resolveAuthMode, NO_LOGIN_METHOD_ERROR } from "./auth.js";
+import { authMiddleware, createToken, verifyTokenForRefresh, actorFromContext, actorTypeFromContext, tokenKeys as buildTokenKeys, NO_LOGIN_METHOD_ERROR, type TokenKeys } from "./auth.js";
+import { recheckIdentity } from "./session-recheck.js";
 import { bodyLimit } from "hono/body-limit";
 import { Cron } from "croner";
 import type { CronScheduler } from "../cron/scheduler.js";
@@ -377,6 +378,14 @@ export interface AdminConfig {
   buildAssets?: BuildAssetsLocation;
   adminPassword: string;
   adminSecret: string;
+  /**
+   * The token keys resolved once at boot (`tokenKeys` in `auth.ts`), shared
+   * with `/api/*` so both check the same epoch. Absent (route tests): built
+   * here from the fields above with an in-memory session epoch.
+   */
+  tokenKeys?: TokenKeys;
+  /** The Slack bot token, for re-checking a Slack session at refresh (`users.info`). */
+  slackBotToken?: string;
   /**
    * `LASTLIGHT_AUTH_DISABLED=true`: with NO login method configured, run the
    * API open instead of refusing every request. Ignored when a login method is
@@ -870,18 +879,22 @@ export function createAdminRoutes(
   // The mode the whole API is gated by (see `AuthMode`): "on" when ANY login
   // method is configured — a password OR a working OAuth provider — "disabled"
   // only with the explicit opt-out, otherwise "refuse" (fail closed).
-  const authMode = resolveAuthMode({
-    adminPassword: config.adminPassword,
-    slackOAuthClientId: config.slackOAuthClientId,
-    slackOAuthClientSecret: config.slackOAuthClientSecret,
-    githubOAuthClientId: config.githubOAuthClientId,
-    githubOAuthClientSecret: config.githubOAuthClientSecret,
-    githubAllowedOrg: config.githubAllowedOrg,
-    authDisabled: config.authDisabled,
-  });
+  const keys: TokenKeys =
+    config.tokenKeys ??
+    buildTokenKeys({
+      secret: config.adminSecret,
+      adminPassword: config.adminPassword,
+      slackOAuthClientId: config.slackOAuthClientId,
+      slackOAuthClientSecret: config.slackOAuthClientSecret,
+      githubOAuthClientId: config.githubOAuthClientId,
+      githubOAuthClientSecret: config.githubOAuthClientSecret,
+      githubAllowedOrg: config.githubAllowedOrg,
+      authDisabled: config.authDisabled,
+    });
+  const authMode = keys.mode;
 
   // Auth middleware
-  app.use("/*", authMiddleware(authMode, config.adminSecret));
+  app.use("/*", authMiddleware(keys));
   // A ceiling on every request body the admin API reads; routes that take a
   // document set a tighter one of their own.
   app.use("/*", bodyLimit({ maxSize: ADMIN_API_MAX_BODY_BYTES, onError: (c) => c.json({ error: "request body too large" }, 413) }));
@@ -1381,7 +1394,7 @@ export function createAdminRoutes(
   app.post("/login", async (c) => {
     if (authMode === "refuse") return c.json({ error: NO_LOGIN_METHOD_ERROR }, 503);
     // The open-access token exists only under the explicit opt-out.
-    if (authMode === "disabled") return c.json({ token: createToken(config.adminSecret), authDisabled: true });
+    if (authMode === "disabled") return c.json({ token: createToken(keys), authDisabled: true });
     if (!config.adminPassword) {
       // OAuth is the active gate, so password login is simply unavailable —
       // never hand out a token here, or anyone could bypass OAuth.
@@ -1407,27 +1420,61 @@ export function createAdminRoutes(
     if (!ok) {
       return c.json({ error: "invalid password" }, 401);
     }
-    return c.json({ token: createToken(config.adminSecret, "password") });
+    return c.json({ token: createToken(keys, "password") });
   });
 
-  // Slide an active session forward: mint a fresh full-TTL token. Runs OUTSIDE
-  // the strict authMiddleware (it's on the pass-through list) so a token that
-  // lapsed within REFRESH_GRACE_SECONDS can still renew — we re-check the
-  // signature + grace here via verifyTokenForRefresh. The login `method` is
-  // carried across so refreshed tokens keep their provenance.
-  app.post("/token/refresh", (c) => {
+  // Slide an active session forward: mint a fresh token for the same session.
+  // Runs OUTSIDE the strict authMiddleware (it's on the pass-through list) so a
+  // token that lapsed within REFRESH_GRACE_SECONDS can still renew —
+  // verifyTokenForRefresh re-checks the signature, the claims (method enabled,
+  // epoch, 30-day ceiling) and the grace window. Then the identity is asked
+  // again (org membership / Slack user), failing closed: a refused refresh
+  // means sign in again. `sessionStart`, method and identity carry across.
+  app.post("/token/refresh", async (c) => {
     if (authMode === "refuse") return c.json({ error: NO_LOGIN_METHOD_ERROR }, 503);
     if (authMode === "disabled") {
       // The explicit opt-out — hand back the same open-access token login issues.
-      return c.json({ token: createToken(config.adminSecret), authDisabled: true });
+      return c.json({ token: createToken(keys), authDisabled: true });
     }
     const header = c.req.header("Authorization");
     const current = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
-    if (!current || !verifyTokenForRefresh(current, config.adminSecret)) {
-      return c.json({ error: "unauthorized" }, 401);
+    const payload = current ? verifyTokenForRefresh(current, keys) : null;
+    if (!payload) {
+      return c.json({ error: "unauthorized", reloginRequired: true }, 401);
     }
-    const decoded = decodeToken(current);
-    return c.json({ token: createToken(config.adminSecret, decoded?.method, decoded?.login) });
+    const recheck = await recheckIdentity(payload, {
+      githubAllowedOrg: config.githubAllowedOrg,
+      isOrgMember: config.github ? (org, login) => config.github!.isOrgMember(org, login) : undefined,
+      slackBotToken: config.slackBotToken,
+      slackAllowedWorkspace: config.slackAllowedWorkspace,
+    });
+    if (!recheck.ok) {
+      oauthLog.warn("Token refresh refused: identity re-check failed", {
+        method: payload.method,
+        login: payload.login,
+        reason: recheck.reason,
+      });
+      return c.json({ error: "session can no longer be renewed — sign in again", reloginRequired: true }, 401);
+    }
+    return c.json({
+      token: createToken(keys, payload.method, payload.login, {
+        sessionStart: payload.sessionStart,
+        slackUserId: payload.slackUserId,
+        slackTeamId: payload.slackTeamId,
+        slackTeamDomain: payload.slackTeamDomain,
+      }),
+    });
+  });
+
+  // "Revoke all sessions": bump the session epoch, so every token minted before
+  // now — the caller's own included — stops working at once.
+  app.post("/auth/revoke-all", async (c) => {
+    keys.epoch.bump();
+    await recordActivityFor(c, db, { action: "auth.revoke-all" });
+    return c.json({
+      revoked: true,
+      message: "Every session is signed out, including this one. Sign in again.",
+    });
   });
 
   // Slack OAuth routes (only active when Slack OAuth env vars are configured)
@@ -1536,7 +1583,11 @@ export function createAdminRoutes(
         }
       }
 
-      const token = createToken(config.adminSecret, "slack", matchedLogin);
+      const token = createToken(keys, "slack", matchedLogin, {
+        slackUserId,
+        slackTeamId: teamId,
+        slackTeamDomain: teamDomain,
+      });
       // `actorLogin` is the MATCHED GitHub login, or null when the email did not
       // resolve to a `users` row — the same degradation #205 documents for the
       // Slack connector, and the reason this column is nullable.
@@ -1711,7 +1762,7 @@ export function createAdminRoutes(
 
       // Carry the verified login in the token so actor-hardcoded routes
       // attribute to this person.
-      const token = createToken(config.adminSecret, "github", login);
+      const token = createToken(keys, "github", login);
       await recordActivity(db, {
         action: "login",
         actorLogin: login,
