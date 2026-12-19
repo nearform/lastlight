@@ -23,8 +23,12 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
+  DEFAULT_SANDBOX_DISK_SIZE,
   DEFAULT_SANDBOX_PIDS_LIMIT,
+  DEFAULT_SANDBOX_TMP_SIZE,
   DockerSandbox,
+  defaultSandboxCpus,
+  resetStorageQuotaProbe,
   SANDBOX_CAP_ADD,
   sandboxNetworkFor,
   type SandboxConfig,
@@ -47,7 +51,9 @@ describe("DockerSandbox.create — network, DNS and hardening", () => {
     for (const k of [
       "LASTLIGHT_SANDBOX_NETWORK", "LASTLIGHT_SANDBOX_NETWORK_STRICT", "LASTLIGHT_SANDBOX_NETWORK_OPEN",
       "LASTLIGHT_DNS_STRICT", "LASTLIGHT_DNS_OPEN", "SANDBOX_PIDS_LIMIT",
+      "SANDBOX_CPUS", "SANDBOX_DISK_SIZE", "SANDBOX_TMP_SIZE",
     ]) vi.stubEnv(k, "");
+    resetStorageQuotaProbe();
     mockExecFileSync.mockReturnValue("container-xyz\n");
     dir = mkdtempSync(join(tmpdir(), "ll-run-args-"));
   });
@@ -101,6 +107,50 @@ describe("DockerSandbox.create — network, DNS and hardening", () => {
     expect(flag(await runArgv(), "--pids-limit")).toBe("512");
     vi.stubEnv("SANDBOX_PIDS_LIMIT", "-1");
     expect(flag(await runArgv(), "--pids-limit")).toBe(String(DEFAULT_SANDBOX_PIDS_LIMIT));
+  });
+
+  it("caps CPU below the host's core count, or at SANDBOX_CPUS", async () => {
+    const def = defaultSandboxCpus();
+    expect(def).toBeGreaterThanOrEqual(1);
+    expect(flag(await runArgv(), "--cpus")).toBe(String(def));
+    vi.stubEnv("SANDBOX_CPUS", "1.5");
+    expect(flag(await runArgv(), "--cpus")).toBe("1.5");
+    vi.stubEnv("SANDBOX_CPUS", "lots");
+    expect(flag(await runArgv(), "--cpus")).toBe(String(def));
+  });
+
+  it("caps the container's writable layer with --storage-opt where the daemon supports it", async () => {
+    mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) =>
+      args[0] === "info" ? "overlay2\n" : "container-xyz\n") as never);
+    const argv = await runArgv();
+    expect(flag(argv, "--storage-opt")).toBe(`size=${DEFAULT_SANDBOX_DISK_SIZE}`);
+    expect(argv).not.toContain("--tmpfs");
+    // The probe ran once, as a throwaway `docker create` with the same option.
+    const probes = mockExecFileSync.mock.calls.filter(
+      (c) => Array.isArray(c[1]) && (c[1] as string[])[0] === "create" && (c[1] as string[]).includes("--storage-opt"),
+    );
+    expect(probes).toHaveLength(1);
+    await runArgv();
+    expect(
+      mockExecFileSync.mock.calls.filter((c) => Array.isArray(c[1]) && (c[1] as string[])[0] === "create"),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ["overlay2 off xfs/pquota, which refuses the option", "overlay2"],
+    ["the containerd snapshotter, which accepts the option and ignores it", "overlayfs"],
+  ])("without a quota-capable storage driver (%s), bounds /tmp with a sized tmpfs instead", async (_why, driver) => {
+    mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) => {
+      if (args[0] === "info") return `${driver}\n`;
+      if (args[0] === "create" && args.includes("--storage-opt")) {
+        throw new Error("--storage-opt is supported only for overlay over xfs with 'pquota' mount option");
+      }
+      return "container-xyz\n";
+    }) as never);
+    const argv = await runArgv();
+    expect(argv).not.toContain("--storage-opt");
+    expect(flag(argv, "--tmpfs")).toBe(`/tmp:rw,nosuid,nodev,size=${DEFAULT_SANDBOX_TMP_SIZE}`);
+    expect(argv.indexOf("--tmpfs")).toBeLessThan(argv.indexOf("img"));
   });
 
   it("the per-mode network and DNS env overrides apply to their own mode only", async () => {

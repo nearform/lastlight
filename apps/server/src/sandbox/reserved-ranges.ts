@@ -47,6 +47,45 @@ export const RESERVED_CIDRS_V6: readonly string[] = [
   "ff00::/8", // multicast
 ];
 
+function ipv4ToInt(ip: string): number {
+  return ip.split(".").reduce((n, o) => n * 256 + Number(o), 0);
+}
+
+function intToIpv4(n: number): string {
+  return [Math.floor(n / 2 ** 24) % 256, Math.floor(n / 2 ** 16) % 256, Math.floor(n / 256) % 256, n % 256].join(".");
+}
+
+/**
+ * The IPv4 space minus {@link RESERVED_CIDRS_V4}, as the fewest CIDR blocks.
+ * For a filter that only takes allow rules (smolvm's `--allow-cidr`): allowing
+ * exactly these blocks is the same as denying the reserved ranges.
+ */
+export function publicCidrsV4(): string[] {
+  const ranges = RESERVED_CIDRS_V4.map((c) => {
+    const [net, bits] = c.split("/");
+    const start = ipv4ToInt(net!);
+    return [start, start + 2 ** (32 - Number(bits)) - 1] as const;
+  }).sort((a, b) => a[0] - b[0]);
+  const out: string[] = [];
+  /** Cover [from, to] with aligned power-of-two blocks. */
+  const cover = (from: number, to: number) => {
+    let cur = from;
+    while (cur <= to) {
+      let size = 1;
+      while (cur % (size * 2) === 0 && cur + size * 2 - 1 <= to) size *= 2;
+      out.push(`${intToIpv4(cur)}/${32 - Math.log2(size)}`);
+      cur += size;
+    }
+  };
+  let next = 0;
+  for (const [start, end] of ranges) {
+    if (start > next) cover(next, start - 1);
+    next = Math.max(next, end + 1);
+  }
+  if (next <= 2 ** 32 - 1) cover(next, 2 ** 32 - 1);
+  return out;
+}
+
 function blockList(): BlockList {
   const list = new BlockList();
   for (const cidr of RESERVED_CIDRS_V4) {

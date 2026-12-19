@@ -47,6 +47,26 @@ export class ArtifactTooLarge extends Error {
 }
 
 /**
+ * An upload refused because the token already has one unpacking, or the
+ * harness already has {@link DEFAULT_MAX_CONCURRENT_UNPACKS} in flight. Each
+ * unpack can hold its decompressed cap twice in scratch space before the
+ * token is charged, so parallel uploads are refused rather than queued.
+ */
+export class ArtifactBusy extends Error {
+  constructor(scope: "token" | "harness") {
+    super(
+      scope === "token"
+        ? "an artifact upload for this token is already in progress"
+        : "too many artifact uploads in progress; retry later",
+    );
+    this.name = "ArtifactBusy";
+  }
+}
+
+/** Unpacks in flight across every token, by default. */
+export const DEFAULT_MAX_CONCURRENT_UNPACKS = 4;
+
+/**
  * Harness-owned authority over a run's `.lastlight/` artifacts. Sits above the
  * `ArtifactBackend` (Task 1): it mints the per-run bearer token a sandbox pod
  * presents, enforces the upload size cap, and guards every extracted tar entry
@@ -62,6 +82,8 @@ export interface ArtifactStore {
    *  enforcing the compressed + decompressed size caps and per-entry traversal
    *  guards. Throws (`ArtifactTooLarge` or a plain `Error`) on cap/traversal. */
   unpack(token: string, body: Readable): Promise<void>;
+  /** True while an upload for `token` is unpacking (one at a time per token). */
+  busy(token: string): boolean;
   /** Drop a run's token (called on dispose) — the bytes are GC'd separately. */
   evict(token: string): void;
   /** GC a run's artifacts (backend.remove) — called on run completion. */
@@ -321,8 +343,12 @@ export function createArtifactStore(
      *  (default 10000, env `LASTLIGHT_ARTIFACT_MAX_TOKEN_ENTRIES`). */
     maxRunEntries?: number;
     ttlMs?: number;
+    /** Unpacks in flight across every token (default {@link DEFAULT_MAX_CONCURRENT_UNPACKS}). */
+    maxConcurrentUnpacks?: number;
   },
 ): ArtifactStore {
+  const maxInFlight = opts?.maxConcurrentUnpacks ?? DEFAULT_MAX_CONCURRENT_UNPACKS;
+  const inFlight = new Set<string>();
   const maxBundleBytes = opts?.maxBundleBytes ?? DEFAULT_MAX_BUNDLE_BYTES;
   const maxDecompressedBytes = opts?.maxDecompressedBytes ?? DEFAULT_MAX_DECOMPRESSED_BYTES;
   const maxRunBytes =
@@ -341,12 +367,23 @@ export function createArtifactStore(
     evict(token) {
       registry.evict(token);
     },
+    busy(token) {
+      return inFlight.has(token);
+    },
     async unpack(token, body) {
       const runKey = registry.resolve(token);
       if (!runKey) throw new Error(`unknown artifact token`);
-      await unpackBundle(backend, runKey, body, maxBundleBytes, maxDecompressedBytes, (bytes, files) =>
-        registry.charge(token, bytes, files, maxRunBytes, maxRunEntries),
-      );
+      // Checked and taken in one synchronous step, before the first await.
+      if (inFlight.has(token)) throw new ArtifactBusy("token");
+      if (inFlight.size >= maxInFlight) throw new ArtifactBusy("harness");
+      inFlight.add(token);
+      try {
+        await unpackBundle(backend, runKey, body, maxBundleBytes, maxDecompressedBytes, (bytes, files) =>
+          registry.charge(token, bytes, files, maxRunBytes, maxRunEntries),
+        );
+      } finally {
+        inFlight.delete(token);
+      }
     },
     async gc(runKey) {
       await backend.remove(runKey);

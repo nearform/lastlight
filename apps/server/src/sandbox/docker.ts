@@ -2,6 +2,7 @@ import { execFileSync, execFile as execFileCb, spawn } from "child_process";
 import { promisify } from "util";
 import { join, resolve } from "path";
 import { createHash, randomUUID } from "crypto";
+import { availableParallelism } from "os";
 import { AGENTIC_PROFILES, type GitAccessProfile } from "../engine/github/profiles.js";
 import { logger } from "../logging/logger.js";
 import { CGROUP_USAGE_SCRIPT, parseUsageLine, type ResourceUsage } from "./resource-usage.js";
@@ -132,6 +133,102 @@ export function resolveSandboxPidsLimit(env: NodeJS.ProcessEnv = process.env): n
     log.warn("Ignoring SANDBOX_PIDS_LIMIT: not a positive integer", { value: raw, default: DEFAULT_SANDBOX_PIDS_LIMIT });
   }
   return DEFAULT_SANDBOX_PIDS_LIMIT;
+}
+
+/**
+ * Default `--cpus` for a sandbox: half the host's cores (at least one), so one
+ * run can never take every core from the harness and the other runs.
+ */
+export function defaultSandboxCpus(): number {
+  return Math.max(1, Math.floor(availableParallelism() / 2));
+}
+
+/** The `--cpus` for a sandbox: `SANDBOX_CPUS` when it is a positive number, else {@link defaultSandboxCpus}. */
+export function resolveSandboxCpus(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.SANDBOX_CPUS?.trim();
+  if (raw) {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return raw;
+    log.warn("Ignoring SANDBOX_CPUS: not a positive number", { value: raw, default: defaultSandboxCpus() });
+  }
+  return String(defaultSandboxCpus());
+}
+
+/** Default cap on a sandbox's writable layer (`--storage-opt size=`), where the storage driver supports it. */
+export const DEFAULT_SANDBOX_DISK_SIZE = "20g";
+/** Default size of the tmpfs `/tmp` a sandbox gets when the writable layer can't be capped. */
+export const DEFAULT_SANDBOX_TMP_SIZE = "2g";
+const SIZE_RE = /^[1-9][0-9]*[kmg]?$/i;
+
+function sizeFromEnv(name: string, fallback: string, env: NodeJS.ProcessEnv): string {
+  const raw = env[name]?.trim();
+  if (!raw) return fallback;
+  if (SIZE_RE.test(raw)) return raw;
+  log.warn(`Ignoring ${name}: not a size like 20g or 512m`, { value: raw, default: fallback });
+  return fallback;
+}
+
+/**
+ * Storage drivers that enforce `--storage-opt size=` (overlay2 only on xfs
+ * with `pquota`, where anything else refuses the option at create time). The
+ * containerd image store's `overlayfs` snapshotter accepts the option and
+ * ignores it, so it never counts.
+ */
+const QUOTA_DRIVERS = new Set(["overlay2", "btrfs", "zfs", "devicemapper", "windowsfilter"]);
+
+/**
+ * Whether the daemon caps a container's writable layer. Probed once per
+ * process: the storage driver must be one that enforces the option, and a
+ * throwaway `docker create` carrying it must succeed.
+ */
+let storageQuotaSupported: boolean | undefined;
+let storageQuotaWarned = false;
+
+/** Forget the probe result (tests). */
+export function resetStorageQuotaProbe(): void {
+  storageQuotaSupported = undefined;
+  storageQuotaWarned = false;
+}
+
+function probeStorageQuota(image: string, size: string): boolean {
+  if (storageQuotaSupported !== undefined) return storageQuotaSupported;
+  const opts = { encoding: "utf-8" as const, stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"], timeout: 30_000 };
+  let driver = "";
+  try {
+    driver = execFileSync("docker", ["info", "--format", "{{.Driver}}"], opts).trim();
+  } catch {
+    /* unknown: treat as unsupported */
+  }
+  if (!QUOTA_DRIVERS.has(driver)) return (storageQuotaSupported = false);
+  const name = `lastlight-quota-probe-${randomUUID().slice(0, 8)}`;
+  try {
+    execFileSync("docker", ["create", "--name", name, "--storage-opt", `size=${size}`, image, "true"], opts);
+    storageQuotaSupported = true;
+  } catch {
+    storageQuotaSupported = false;
+  } finally {
+    try { execFileSync("docker", ["rm", "-f", name], { stdio: "ignore" }); } catch { /* not created */ }
+  }
+  return storageQuotaSupported;
+}
+
+/**
+ * Disk bounds for one sandbox. With a quota-capable storage driver the
+ * writable layer is capped (`SANDBOX_DISK_SIZE`, default 20g). Without one,
+ * `/tmp` becomes a sized tmpfs (`SANDBOX_TMP_SIZE`, default 2g; its pages
+ * count against the memory cap), and the rest of the writable layer and the
+ * workspace (a subpath of the data volume) stay bounded only by the host disk.
+ */
+export function sandboxDiskArgs(image: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const disk = sizeFromEnv("SANDBOX_DISK_SIZE", DEFAULT_SANDBOX_DISK_SIZE, env);
+  if (probeStorageQuota(image, disk)) return ["--storage-opt", `size=${disk}`];
+  if (!storageQuotaWarned) {
+    storageQuotaWarned = true;
+    log.warn("The docker storage driver can't cap a container's disk: sandboxes get a sized tmpfs /tmp only", {
+      fix: "run the docker data root on xfs with pquota (overlay2) to cap each sandbox's writable layer",
+    });
+  }
+  return ["--tmpfs", `/tmp:rw,nosuid,nodev,size=${sizeFromEnv("SANDBOX_TMP_SIZE", DEFAULT_SANDBOX_TMP_SIZE, env)}`];
 }
 
 let legacyNetworkWarned = false;
@@ -411,6 +508,8 @@ export class DockerSandbox {
       "--name", containerName,
       "--memory", memoryLimit,
       "--memory-swap", memoryLimit,
+      "--cpus", resolveSandboxCpus(),
+      ...sandboxDiskArgs(this.config.imageName),
       ...sandboxHardeningArgs(this.config.pidsLimit ?? resolveSandboxPidsLimit()),
       ...networkArgs,
       ...dnsArgs,

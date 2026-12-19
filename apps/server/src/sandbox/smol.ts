@@ -7,6 +7,8 @@ import { randomUUID } from "crypto";
 import { logger } from "../logging/logger.js";
 import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
 import { STDIN_SECRETS_FLAG, agentStdin, hasStdinFrame, type StdinAgentContext } from "./stdin-secrets.js";
+import { createLineSplitter } from "./line-splitter.js";
+import { publicCidrsV4 } from "./reserved-ranges.js";
 
 const execFileAsync = promisify(execFileCb);
 const log = logger("smol");
@@ -48,8 +50,9 @@ const log = logger("smol");
  *    GITHUB_TOKEN) work; repo-write `git push` from the workspace is out of
  *    scope here.
  *  - The workload runs VM-grade (root) by default; workspace writes land as
- *    root on the host bind mount. No shared package-manager cache, no SSRF
- *    metadata floor in unrestricted mode, no in-network OTEL collector.
+ *    root on the host bind mount. No shared package-manager cache, no
+ *    in-network OTEL collector. Unrestricted mode allows only public IPv4
+ *    space (`--allow-cidr`, the complement of `reserved-ranges.ts`).
  *  - The image (`SMOLVM_IMAGE`) must be resolvable by smolvm (a registry ref,
  *    or a local image it can load) — see the spike plan's verification steps.
  */
@@ -147,9 +150,16 @@ export class SmolSandbox {
     const worktreePath = resolve(opts.worktreePath);
 
     //   smolvm machine create -n <name> -I <image> -v <host>:<guest> \
-    //     --net [--allow-host <h>]...
+    //     --net [--allow-host <h>]... | [--allow-cidr <public block>]...
     //   smolvm machine start --name <name>
-    const allowFlags = (await this.resolvableAllowHosts()).flatMap((h) => ["--allow-host", h]);
+    // Unrestricted egress is never a bare `--net`: smolvm's filter takes only
+    // allow rules, so the machine is allowed exactly the IPv4 space outside the
+    // reserved ranges (private, loopback, link-local and cloud metadata, CGNAT,
+    // multicast, …), the same floor the docker open firewall enforces.
+    const allowFlags =
+      this.config.allowHosts === null
+        ? publicCidrsV4().flatMap((c) => ["--allow-cidr", c])
+        : (await this.resolvableAllowHosts()).flatMap((h) => ["--allow-host", h]);
     const args = [
       "machine", "create",
       "-n", machineName,
@@ -359,7 +369,6 @@ export class SmolSandbox {
       child.stdin.write(stdin);
       child.stdin.end();
       let stderrTail = "";
-      let buf = "";
 
       const timer = setTimeout(() => {
         child.kill("SIGKILL");
@@ -372,18 +381,9 @@ export class SmolSandbox {
       });
 
       child.stdout.setEncoding("utf-8");
-      child.stdout.on("data", (chunk: string) => {
-        if (!opts?.onLine) return;
-        buf += chunk;
-        let nl: number;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl);
-          buf = buf.slice(nl + 1);
-          if (line.length > 0) {
-            try { opts.onLine(line); } catch { /* swallow listener errors */ }
-          }
-        }
-      });
+      // Lines are length-bounded: the guest controls every byte (I51).
+      const lines = opts?.onLine ? createLineSplitter(opts.onLine) : undefined;
+      child.stdout.on("data", (chunk: string) => lines?.push(chunk));
 
       child.stderr.setEncoding("utf-8");
       child.stderr.on("data", (chunk: string) => {
@@ -400,9 +400,7 @@ export class SmolSandbox {
       child.on("close", (code) => {
         clearTimeout(timer);
         detachAbort();
-        if (buf.length > 0 && opts?.onLine) {
-          try { opts.onLine(buf); } catch { /* ignore */ }
-        }
+        lines?.flush();
         if (code === 0) resolvePromise();
         else reject(new Error(`Smol agent failed (exit ${code}): ${stderrTail || "no output"}`));
       });
@@ -458,7 +456,7 @@ export class SmolSandbox {
       const child = spawn(smolBin(), argv, { stdio: ["ignore", "pipe", "pipe"], env: childEnv });
       let stdoutTail = "";
       let stderrTail = "";
-      let buf = "";
+      const lines = opts?.onLine ? createLineSplitter(opts.onLine) : undefined;
       let timedOut = false;
       let aborted = false;
 
@@ -475,16 +473,7 @@ export class SmolSandbox {
       child.stdout.on("data", (chunk: string) => {
         stdoutTail += chunk;
         if (stdoutTail.length > STDOUT_TAIL_BYTES) stdoutTail = stdoutTail.slice(-STDOUT_TAIL_BYTES);
-        if (!opts?.onLine) return;
-        buf += chunk;
-        let nl: number;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl);
-          buf = buf.slice(nl + 1);
-          if (line.length > 0) {
-            try { opts.onLine(line); } catch { /* swallow listener errors */ }
-          }
-        }
+        lines?.push(chunk);
       });
 
       child.stderr.setEncoding("utf-8");
@@ -502,9 +491,7 @@ export class SmolSandbox {
       child.on("close", (code) => {
         clearTimeout(timer);
         detachAbort();
-        if (buf.length > 0 && opts?.onLine) {
-          try { opts.onLine(buf); } catch { /* ignore */ }
-        }
+        lines?.flush();
         resolvePromise({
           exitCode: aborted ? ABORTED_EXIT_CODE : timedOut ? 124 : (code ?? 1),
           stdout: stdoutTail,

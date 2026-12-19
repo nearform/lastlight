@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import type { EgressPolicy } from "../sandbox.js";
 import { RESERVED_CIDRS_V4, RESERVED_CIDRS_V6 } from "../reserved-ranges.js";
 
@@ -52,7 +53,7 @@ interface CiliumPort {
 
 /** DNS-proxy activation attached to a `toPorts` entry (see `dnsEgressRule`). */
 interface CiliumDnsRules {
-  dns: Array<{ matchPattern: string }>;
+  dns: CiliumFqdnMatch[];
 }
 
 /** One `toPorts` entry: the allowed ports, plus optional DNS-proxy activation. */
@@ -91,18 +92,24 @@ export interface CiliumEgressRule {
 }
 
 /**
- * DNS egress rule shared by both policies: allow port 53 to kube-dns AND turn
- * on the DNS proxy (`rules.dns: [{ matchPattern: "*" }]`). WITHOUT this rule
- * `toFQDNs` never learns any IP and every connection is denied — Cilium only
- * permits connecting to an IP it was allowed to resolve. This is the mechanism
- * that closes the private-IP SSRF gap the docker SNI-peek admits it cannot.
+ * DNS egress rule: allow port 53 to kube-dns AND turn on the Cilium DNS proxy
+ * (`rules.dns`). WITHOUT the proxy `toFQDNs` never learns any IP and every
+ * connection is denied — Cilium only permits connecting to an IP it was allowed
+ * to resolve. This is the mechanism that closes the private-IP SSRF gap the
+ * docker SNI-peek admits it cannot.
+ *
+ * `names` is what the proxy lets through to kube-dns: the open policy passes
+ * every name (`*`); the strict one only the allowlisted hosts (and the
+ * harness's service name), so a lookup of `<data>.attacker.example` is refused
+ * at the proxy instead of reaching the attacker's nameserver through the
+ * cluster's upstream resolver — the docker strict sinkhole's rule (I28).
+ * Sandbox pods resolve with `ndots: 1` (`pod.ts`), so an allowlisted name is
+ * asked as-is first rather than with each cluster search domain appended.
  */
-function dnsEgressRule(): CiliumEgressRule {
+function dnsEgressRule(names: CiliumFqdnMatch[]): CiliumEgressRule {
   return {
     toEndpoints: [{ matchLabels: KUBE_DNS_SELECTOR }],
-    toPorts: [
-      { ports: [{ port: "53", protocol: "ANY" }], rules: { dns: [{ matchPattern: "*" }] } },
-    ],
+    toPorts: [{ ports: [{ port: "53", protocol: "ANY" }], rules: { dns: names } }],
   };
 }
 
@@ -111,6 +118,8 @@ export interface HarnessSelector {
   namespace: string;
   labels: Record<string, string>;
   port: number;
+  /** The harness endpoint's host name, which the strict DNS rule must answer (absent for an IP). */
+  host?: string;
 }
 
 /** Permit sandbox→harness only, by Cilium identity (namespace + labels), on the
@@ -168,8 +177,9 @@ export function renderStrictEgressPolicy(opts: {
   hosts: readonly string[];
   harness?: HarnessSelector;
 }): CiliumNetworkPolicy {
+  const harnessName = opts.harness?.host && !isIP(opts.harness.host) ? [{ matchName: opts.harness.host }] : [];
   const egress: CiliumEgressRule[] = [
-    dnsEgressRule(),
+    dnsEgressRule([...fqdnRulesFor(opts.hosts), ...harnessName]),
     { toFQDNs: fqdnRulesFor(opts.hosts), toPorts: [{ ports: [{ port: "443", protocol: "TCP" }] }] },
   ];
   if (opts.harness) egress.push(harnessEgressRule(opts.harness));
@@ -182,7 +192,7 @@ export function renderOpenEgressPolicy(opts: {
   harness?: HarnessSelector;
 }): CiliumNetworkPolicy {
   const egress: CiliumEgressRule[] = [
-    dnsEgressRule(),
+    dnsEgressRule([{ matchPattern: "*" }]),
     {
       toCIDRSet: [
         { cidr: "0.0.0.0/0", except: PRIVATE_CIDRS_V4 },

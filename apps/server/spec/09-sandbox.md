@@ -216,6 +216,17 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   [docker enforcement](#docker-enforcement--sni-peek)).
 - DNS: `--dns 172.30.1.10` (strict) or `--dns 172.30.2.11` (open).
 - Memory: `--memory 8g --memory-swap 8g` by default (`SANDBOX_MEMORY_LIMIT`).
+- CPU: `--cpus`, half the host's cores (at least one) by default
+  (`SANDBOX_CPUS`).
+- Disk: where the storage driver enforces it (overlay2 on xfs with `pquota`,
+  btrfs, zfs, devicemapper; probed once per process by `docker info` and a
+  throwaway `docker create`), `--storage-opt size=20g` caps the writable layer
+  (`SANDBOX_DISK_SIZE`). Elsewhere (overlay2 on ext4, the containerd image
+  store, which accepts the option and ignores it) `/tmp` is a sized tmpfs
+  instead (`--tmpfs /tmp:rw,nosuid,nodev,size=2g`, `SANDBOX_TMP_SIZE`; its pages
+  count against the memory cap), and the rest of the writable layer, the
+  workspace (a subpath of the data volume) and the cache volumes are bounded
+  only by the host disk.
 - Hardening: `--cap-drop ALL` plus only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
   `SETGID` and `SETUID` (the root entrypoint chowns the workspace and caches,
   clears a `.ready` an earlier phase may have left in a sticky directory, then
@@ -223,8 +234,12 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   `--security-opt no-new-privileges` (gosu works under it: it calls
   `setuid`/`setgid` as root rather than exec'ing a setuid binary), and
   `--pids-limit 4096` (`SANDBOX_PIDS_LIMIT`). Dependency service containers
-  and forwarders get `no-new-privileges` and `--pids-limit 1024`; forwarders
-  also `--cap-drop ALL` and a 64 MB memory cap.
+  and forwarders get `no-new-privileges`, `--pids-limit 1024` and
+  `--cap-drop ALL`; a service keeps only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
+  `SETGID`, `SETUID`, `SETPCAP` and `NET_BIND_SERVICE` (what a database
+  entrypoint needs to chown its data directory and drop to its own user; never
+  `NET_RAW` on the shared sandbox network), a forwarder none, and a 64 MB
+  memory cap.
 - Timeout: the phase's `timeout_seconds`, else `sandbox.agentTimeoutSeconds`
   (1800 in `config/default.yaml`; no code default); runs longer are killed.
 - Image: the lean `lastlight-sandbox:latest` (`sandbox.Dockerfile`) by
@@ -289,8 +304,12 @@ and doesn't expose the egress allowlist.
   are pre-resolved and dropped. The filter is therefore **IP-pinned, not
   apex+subdomain** like docker (SNI) / gondolin (`host` + `*.host`) — `--allow-host
   github.com` does not cover `api.github.com` or rotating CDN IPs. A faithful
-  policy would enumerate concrete subdomains; this is a known spike gap. There
-  is also no SSRF metadata floor in `unrestrictedEgress` mode.
+  policy would enumerate concrete subdomains; this is a known spike gap. An
+  `unrestrictedEgress` machine is never a bare `--net`: smolvm's filter takes
+  allow rules only, so it gets one `--allow-cidr` per block of the public IPv4
+  space (`publicCidrsV4`, the complement of `reserved-ranges.ts`), which keeps
+  it off private, loopback, link-local and metadata addresses.
+- **Output**: stdout lines are capped like docker's (`createLineSplitter`).
 - **Secrets** (`GITHUB_TOKEN`, and per agent turn its model credential)
   injected via `--secret-env GUEST=HOST` so values never appear on the argv.
 - `SMOLVM_BIN` overrides the binary path; `smolAvailable()` self-skips when
@@ -425,12 +444,17 @@ once per namespace per harness process). Each sandbox Pod is labeled
 intent-only `EgressPolicy.unrestricted`) — the label both policies'
 `endpointSelector` match against.
 
-- **Strict** = a DNS-proxy rule (port 53 to kube-dns, with `rules.dns:
-  [{matchPattern:"*"}]` — load-bearing: without it Cilium's `toFQDNs` never
-  learns an IP to allow) plus the allowlist's `toFQDNs` (apex `matchName` +
-  `*.`-prefixed `matchPattern` per host) on 443/TCP. Default-deny everything
-  else.
-- **Open** = the same DNS rule plus a broad `0.0.0.0/0`/`::/0` allow on
+- **Strict** = a DNS-proxy rule (port 53 to kube-dns, with `rules.dns` — the
+  proxy is load-bearing: without it Cilium's `toFQDNs` never learns an IP to
+  allow) plus the allowlist's `toFQDNs` (apex `matchName` + `*.`-prefixed
+  `matchPattern` per host) on 443/TCP. Default-deny everything else. The DNS
+  rule names exactly those allowlisted hosts plus the harness endpoint's host
+  name, never `*`: the proxy refuses any other lookup, so a strict pod can't
+  carry data out in a query kube-dns would forward upstream (the docker strict
+  sinkhole's rule). Sandbox Pods resolve with `dnsConfig` `ndots: 1`, so an
+  allowlisted name is asked as-is before any cluster search domain is
+  appended. Needs validation on a live Cilium cluster.
+- **Open** = a DNS rule passing every name (`matchPattern: "*"`) plus a broad `0.0.0.0/0`/`::/0` allow on
   80/443, **minus** an except-list of private, loopback, link-local,
   carrier-grade NAT (`100.64.0.0/10`) and other reserved CIDRs (`0.0.0.0/8`,
   `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4`, the documentation ranges,
@@ -631,7 +655,10 @@ harness's own Hono app.
   its uploads (`maxRunBytes` / `maxRunEntries`, env
   `LASTLIGHT_ARTIFACT_MAX_TOKEN_BYTES` / `LASTLIGHT_ARTIFACT_MAX_TOKEN_ENTRIES`).
   A breach is `ArtifactTooLarge` (HTTP 413) and nothing of that upload is
-  stored.
+  stored. Each unpack can hold up to twice the decompressed cap in harness
+  scratch space before the token is charged, so a token has at most one upload
+  unpacking and the harness at most four (`maxConcurrentUnpacks`); another is
+  refused with `ArtifactBusy` (HTTP 429) rather than queued.
 
 **Host-side artifact reclaim.** Because those bytes are host-local, three paths
 reclaim them: the admin cancel route calls `artifactStore.gc(taskId)`
@@ -1361,7 +1388,10 @@ zones, compose service names), so those never resolve there either. A refused
 connection is reset and logged (`egress-open: refused <name> -> [<ips>]`).
 
 Configs are generated by `src/sandbox/egress-firewall-config.ts` at
-harness boot and bind-mounted read-only into the firewall containers.
+harness boot. Every sidecar a sandbox can reach (the four firewall containers,
+the collector and the model gateway) mounts only `agent-data`'s `proxy/`
+directory, read-only (a compose `volume.subpath`), never the state DB,
+sessions, clones or credential store beside it.
 
 ### Model gateway — keys stay out of the sandbox
 

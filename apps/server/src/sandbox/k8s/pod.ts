@@ -155,6 +155,10 @@ export function buildPodManifest(i: PodSpecInput): V1Pod {
       restartPolicy: "Never",
       activeDeadlineSeconds: i.activeDeadlineSeconds,
       automountServiceAccountToken: false, // an agent needs no k8s API access
+      // Absolute-first lookups: the strict DNS policy answers only allowlisted
+      // names, so a name must not be asked with each search domain appended
+      // first (`egress-policy.ts` dnsEgressRule).
+      dnsConfig: { options: [{ name: "ndots", value: "1" }] },
       securityContext: {
         runAsNonRoot: true,
         runAsUser: i.runAsUser,

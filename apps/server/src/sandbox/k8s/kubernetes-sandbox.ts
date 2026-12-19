@@ -247,11 +247,13 @@ export class KubernetesSandbox implements Sandbox {
    *  so it warns ONCE and runs on Cilium's default-allow — no regression to
    *  the validated flows; the same code enforces the moment RBAC lands. */
   private ensureEgress(): Promise<void> {
-    const port = Number(new URL(this.harnessEndpoint).port) || 8644;
+    const url = new URL(this.harnessEndpoint);
+    const port = Number(url.port) || 8644;
     const harness: HarnessSelector = {
       namespace: this.harnessNamespace,
       labels: this.harnessPodLabels,
       port,
+      host: url.hostname,
     };
     return this.egressEnsurer.ensure(this.apis.custom, this.ns, this.strictHosts(), harness);
   }

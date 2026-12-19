@@ -1428,7 +1428,7 @@ dependencies:
 				<td><code>LASTLIGHT_OTEL_FORWARD_TO_SANDBOX</code></td>
 				<td>No</td>
 				<td><code>true</code></td>
-				<td>Emit telemetry from inside workflow sandboxes too. On the <code>docker</code> backend this routes through an in-network collector; on <code>gondolin</code>/<code>none</code> it forwards <code>OTEL_*</code> env directly. Set <code>false</code> to keep telemetry harness-only.</td>
+				<td>Emit telemetry from inside workflow sandboxes too. On the <code>docker</code> backend this routes through an in-network collector; on <code>kubernetes</code>/<code>smol</code> the sandbox gets labels only, plus <code>LASTLIGHT_SANDBOX_OTEL_ENDPOINT</code> when set (never the backend's endpoint or auth headers); on <code>gondolin</code>/<code>none</code> it forwards <code>OTEL_*</code> env directly. Set <code>false</code> to keep telemetry harness-only.</td>
 			</tr>
 			<tr>
 				<td><code>LASTLIGHT_OTEL_STRICT</code></td>

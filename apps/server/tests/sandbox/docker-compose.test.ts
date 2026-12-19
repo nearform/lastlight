@@ -263,22 +263,8 @@ describe("docker-compose egress topology", () => {
       expect(nets).not.toContain("internal");
     });
 
-    it("mounts only the proxy config directory, read-only — not the whole agent-data volume", () => {
-      // The gateway holds the provider key; it must not also see sessions,
-      // clones, or the credential store under /app/data.
-      const volumes = compose.services["model-gateway"]?.volumes ?? [];
-      expect(volumes).toHaveLength(1);
-      expect(volumes[0]).toMatchObject({
-        type: "volume",
-        source: "agent-data",
-        target: "/app/data/proxy",
-        read_only: true,
-        volume: { subpath: "proxy" },
-      });
-    });
-
-    it("is opt-in behind the model-gateway profile (no config to load without a gateway provider)", () => {
-      expect((compose.services["model-gateway"] as { profiles?: string[] })?.profiles).toEqual(["model-gateway"]);
+    it("runs by default, not behind a compose profile (docker keys go through it unless opted out)", () => {
+      expect((compose.services["model-gateway"] as { profiles?: string[] })?.profiles).toBeUndefined();
     });
 
     it("runs nginx with /app/data/proxy/model-gateway.conf", () => {
@@ -291,6 +277,23 @@ describe("docker-compose egress topology", () => {
       expect((compose.services["model-gateway"] as { image?: string })?.image).toBe("nginx:1.31-alpine");
     });
   });
+
+  // Every sandbox-reachable sidecar reads only its config: none may see the
+  // state DB, sessions, clones or the credential store under /app/data.
+  it.each(["model-gateway", "otel-collector", ...FIREWALL_SERVICES])(
+    "%s mounts only the proxy config directory, read-only — not the whole agent-data volume",
+    (svc) => {
+      const volumes = compose.services[svc]?.volumes ?? [];
+      expect(volumes).toHaveLength(1);
+      expect(volumes[0]).toMatchObject({
+        type: "volume",
+        source: "agent-data",
+        target: "/app/data/proxy",
+        read_only: true,
+        volume: { subpath: "proxy" },
+      });
+    },
+  );
 
   it("pins the nginx image the open firewall's njs guard was checked against", () => {
     expect((compose.services["nginx-egress-open"] as { image?: string })?.image).toBe("nginx:1.31-alpine");

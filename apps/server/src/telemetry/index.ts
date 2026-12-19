@@ -359,6 +359,35 @@ export function getDockerSandboxOtelEnv(
 }
 
 /**
+ * Env var naming an OTLP collector a kubernetes or smol sandbox may export to:
+ * one inside the sandbox's own network (an in-cluster collector Service) that
+ * holds the backend credentials itself, as the docker stack's sidecar does.
+ */
+export const SANDBOX_OTEL_ENDPOINT_ENV = "LASTLIGHT_SANDBOX_OTEL_ENDPOINT";
+
+/**
+ * OTEL env for the **kubernetes** and **smol** backends, where the agent runs
+ * in a pod or micro-VM the agent controls. Neither has a harness-written
+ * collector the way docker does, so the sandbox gets span/resource labels only
+ * — never the operator's backend endpoint or its auth headers (the agent can
+ * read its own env) — plus `LASTLIGHT_SANDBOX_OTEL_ENDPOINT` when the operator
+ * runs a credential-holding collector the sandbox can reach.
+ */
+export function getContainerSandboxOtelEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const out: Record<string, string> = {};
+  const endpoint = env[SANDBOX_OTEL_ENDPOINT_ENV]?.trim();
+  if (endpoint && !/[\r\n'\s]/.test(endpoint)) {
+    out.OTEL_EXPORTER_OTLP_ENDPOINT = endpoint;
+    out.OTEL_EXPORTER_OTLP_PROTOCOL = "http/protobuf";
+  }
+  for (const key of OTEL_SANDBOX_LABEL_ENV) {
+    const value = env[key];
+    if (value && !/[\r\n']/.test(value)) out[key] = value;
+  }
+  return out;
+}
+
+/**
  * OTEL env for the **in-process** backends (gondolin / none), where
  * pi-coding-agent runs in the harness process rather than a container —
  * its own telemetry already inherits the harness SDK. This forwards the

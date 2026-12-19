@@ -13,7 +13,7 @@ import { getRuntimeConfig, type SandboxBackend } from "../config/config.js";
 import type { PrePopulateSpec, SandboxFactory } from "../sandbox/sandbox.js";
 import { applyModelGateway, webSearchGatewayEnv } from "../sandbox/model-gateway.js";
 import { sandboxEgressMode } from "../sandbox/sandbox-networks.js";
-import { getDockerSandboxOtelEnv, getOtelEnvForSandbox, safeSpanAttributes, withSpan } from "../telemetry/index.js";
+import { getContainerSandboxOtelEnv, getDockerSandboxOtelEnv, getOtelEnvForSandbox, safeSpanAttributes, withSpan } from "../telemetry/index.js";
 import { OI, SpanKind, splitProviderModel } from "../telemetry/openinference.js";
 import { DEFAULT_MODEL } from "./executors/shared.js";
 import { providerByPrefix } from "lastlight-shared/providers";
@@ -354,11 +354,21 @@ async function prepareRun(
   // OTEL config for the agent runtime itself. On docker the agent runs
   // inside the container, so it reads this (the container env) and is
   // pointed at the in-network collector — never the real backend or its
-  // auth headers. On gondolin/none the agent runs in the harness process
-  // and inherits the harness SDK; forwarding the host's OTEL_* here just
-  // re-affirms that config for any child processes.
+  // auth headers. kubernetes and smol have no harness-written collector, so
+  // they get labels only (or the operator's credential-free in-network
+  // collector) — never the backend or its headers either. On gondolin/none the
+  // agent runs in the harness process and inherits the harness SDK;
+  // forwarding the host's OTEL_* here just re-affirms that config for any
+  // child processes.
   if (config.otel?.enabled && config.otel.forwardToSandbox) {
-    Object.assign(ghEnv, backend === "docker" ? getDockerSandboxOtelEnv(process.env, netMode) : getOtelEnvForSandbox());
+    Object.assign(
+      ghEnv,
+      backend === "docker"
+        ? getDockerSandboxOtelEnv(process.env, netMode)
+        : backend === "none" || backend === "gondolin"
+          ? getOtelEnvForSandbox()
+          : getContainerSandboxOtelEnv(process.env),
+    );
   }
 
   const prePopulate =

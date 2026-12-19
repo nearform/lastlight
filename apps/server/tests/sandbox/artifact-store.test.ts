@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { LocalArtifactBackend } from "#src/sandbox/artifact-backend.js";
-import { ArtifactTooLarge, createArtifactStore } from "#src/sandbox/artifact-store.js";
+import { ArtifactBusy, ArtifactTooLarge, createArtifactStore } from "#src/sandbox/artifact-store.js";
 
 /** Stage `entries` (relPath → content) under a scratch dir and tar up the
  *  `.lastlight` subtree via system `tar` — mirrors the brief's sketch. The
@@ -276,5 +276,42 @@ describe("ArtifactStore", () => {
     );
     await expect(store.unpack(token, createReadStream(tarPath))).rejects.toThrow(ArtifactTooLarge);
     expect(existsSync(join(root, ".lastlight"))).toBe(false);
+  });
+});
+
+describe("artifact store — concurrent uploads", () => {
+  /** An upload body that stays open until the test ends it. */
+  function openBody(): Readable {
+    return new Readable({ read() {} });
+  }
+
+  it("refuses a second upload on a token while its first is still unpacking", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ll-artifacts-busy-"));
+    const store = createArtifactStore(new LocalArtifactBackend(() => root));
+    const token = store.register("run-busy");
+    const body = openBody();
+    const first = store.unpack(token, body);
+    await expect(store.unpack(token, Readable.from([Buffer.alloc(0)]))).rejects.toBeInstanceOf(ArtifactBusy);
+    body.push(gzipSync(Buffer.from("not a tar")));
+    body.push(null);
+    await first.catch(() => undefined);
+    // Once the first settles the token takes uploads again.
+    await expect(store.unpack(token, Readable.from([gzipSync(Buffer.from("x"))]))).rejects.not.toBeInstanceOf(
+      ArtifactBusy,
+    );
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("bounds unpacks in flight across every token", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ll-artifacts-busy-"));
+    const store = createArtifactStore(new LocalArtifactBackend(() => root), { maxConcurrentUnpacks: 1 });
+    const a = store.register("run-a");
+    const b = store.register("run-b");
+    const body = openBody();
+    const first = store.unpack(a, body);
+    await expect(store.unpack(b, Readable.from([Buffer.alloc(0)]))).rejects.toBeInstanceOf(ArtifactBusy);
+    body.push(null);
+    await first.catch(() => undefined);
+    rmSync(root, { recursive: true, force: true });
   });
 });

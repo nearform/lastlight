@@ -151,7 +151,14 @@ services:
     restart: unless-stopped
     command: ["-conf", "/app/data/proxy/Corefile.strict"]
     volumes:
-      - agent-data:/app/data:ro
+      # Only the generated config directory, read-only: never the state DB,
+      # sessions, clones or credential store in the rest of agent-data.
+      - type: volume
+        source: agent-data
+        target: /app/data/proxy
+        read_only: true
+        volume:
+          subpath: proxy
     depends_on:
       egress-init:
         condition: service_completed_successfully
@@ -164,7 +171,14 @@ services:
     restart: unless-stopped
     command: ["-conf", "/app/data/proxy/Corefile.open"]
     volumes:
-      - agent-data:/app/data:ro
+      # Only the generated config directory, read-only: never the state DB,
+      # sessions, clones or credential store in the rest of agent-data.
+      - type: volume
+        source: agent-data
+        target: /app/data/proxy
+        read_only: true
+        volume:
+          subpath: proxy
     depends_on:
       egress-init:
         condition: service_completed_successfully
@@ -178,7 +192,14 @@ services:
     command:
       ["nginx", "-c", "/app/data/proxy/nginx-strict.conf", "-g", "daemon off;"]
     volumes:
-      - agent-data:/app/data:ro
+      # Only the generated config directory, read-only: never the state DB,
+      # sessions, clones or credential store in the rest of agent-data.
+      - type: volume
+        source: agent-data
+        target: /app/data/proxy
+        read_only: true
+        volume:
+          subpath: proxy
     depends_on:
       egress-init:
         condition: service_completed_successfully
@@ -198,7 +219,14 @@ services:
     command:
       ["nginx", "-c", "/app/data/proxy/nginx-open.conf", "-g", "daemon off;"]
     volumes:
-      - agent-data:/app/data:ro
+      # Only the generated config directory, read-only: never the state DB,
+      # sessions, clones or credential store in the rest of agent-data.
+      - type: volume
+        source: agent-data
+        target: /app/data/proxy
+        read_only: true
+        volume:
+          subpath: proxy
     depends_on:
       egress-init:
         condition: service_completed_successfully
@@ -216,15 +244,17 @@ services:
   # placeholder key; it swaps in the real key and forwards over HTTPS on
   # proxy-egress. Its config (mode 0600, written by the harness/egress-init)
   # holds the keys, so it mounts ONLY the proxy config directory — not the
-  # rest of agent-data. Not on `internal`, like the firewalls. Opt-in
-  # (`COMPOSE_PROFILES=model-gateway`): without a `sandboxGateway` provider
-  # there is no config for it to load. nginx reads the config (and so the
-  # keys) only at start: after rotating a key, recreate the agent with
-  # `lastlight server start agent` (a plain restart keeps the old env), then
-  # `docker compose restart model-gateway`.
+  # rest of agent-data. Not on `internal`, like the firewalls. Runs by
+  # default: on docker every provider whose key is set goes through it unless
+  # the operator opts out (`sandbox.modelGateway: false`); with nothing to
+  # carry, its config answers 404 to everything. Each request must carry the
+  # calling phase's own gateway token (its placeholder key), and only reaches
+  # the providers (and, on the open network, the web-search APIs) that phase
+  # was given. nginx reads the config (and so the keys) only at start: after
+  # rotating a key, recreate the agent with `lastlight server start agent` (a
+  # plain restart keeps the old env), then `docker compose restart model-gateway`.
   model-gateway:
     image: nginx:1.31-alpine
-    profiles: ["model-gateway"]
     restart: unless-stopped
     command:
       ["nginx", "-c", "/app/data/proxy/model-gateway.conf", "-g", "daemon off;"]
@@ -266,7 +296,14 @@ services:
     # move together if a future image changes its user.
     command: ["--config=/app/data/proxy/otel-collector.yaml"]
     volumes:
-      - agent-data:/app/data:ro
+      # Only the generated config directory, read-only: never the state DB,
+      # sessions, clones or credential store in the rest of agent-data.
+      - type: volume
+        source: agent-data
+        target: /app/data/proxy
+        read_only: true
+        volume:
+          subpath: proxy
     depends_on:
       egress-init:
         condition: service_completed_successfully

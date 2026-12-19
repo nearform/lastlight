@@ -26,6 +26,12 @@ describe("buildPodManifest", () => {
     expect(pod.spec?.restartPolicy).toBe("Never");
     expect(pod.spec?.activeDeadlineSeconds).toBe(1800);
   });
+  // With the default ndots:5 every allowlisted name is first looked up with the
+  // cluster search domains appended, which the strict DNS policy refuses.
+  it("resolves names as absolute first (ndots 1), so the strict DNS allowlist matches them", () => {
+    expect((pod.spec as any).dnsConfig).toEqual({ options: [{ name: "ndots", value: "1" }] });
+  });
+
   it("gives the sandbox pod no service-account token", () => {
     expect(pod.spec?.automountServiceAccountToken).toBe(false);
   });
