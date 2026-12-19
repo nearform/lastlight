@@ -7,7 +7,8 @@
  * false reassurance in the document.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   makeConstantFixture,
@@ -156,8 +157,8 @@ describe("coverage — istanbul, through the extractor", () => {
    * literal form: the file EXISTS, so nothing is missing, and a parser that
    * swallowed the error would emit `files: []` with `coverage: "full"`.
    */
-  it("degrades with the parser's own error when the artifact will not parse", () => {
-    writeIstanbul('{"src/config.ts": {"statementMap": {');
+  it("degrades with a short reason, never the artifact's content, when it will not parse", () => {
+    writeIstanbul('SECRET_TOKEN_abc123 {"statementMap": {');
     const document = run();
     expect(document.report).toBe("coverage/coverage-final.json");
     expect(document.files).toEqual([]);
@@ -165,11 +166,52 @@ describe("coverage — istanbul, through the extractor", () => {
     const entry = document.degraded.find((d) => /could not be parsed/.test(d.reason));
     expect(entry, "an unreadable report must never read as full coverage").toBeDefined();
     expect(entry?.reason).toContain("coverage/coverage-final.json");
+    expect(entry?.reason).not.toMatch(/SECRET|abc123|statementMap/);
     // The changed-line total is still true — it comes from the diff, not the
     // report — so the document says "2 changed lines, coverage unknown".
     expect(document.totals.changedLines).toBe(2);
     expect(document.totals.uncoveredChangedLines).toBe(0);
     rmSync(join(fixture.dir, "coverage"), { recursive: true, force: true });
+  });
+});
+
+describe("coverage — the artifact must be a regular file inside the checkout", () => {
+  let fixture: Fixture;
+  beforeAll(() => {
+    fixture = makeConstantFixture();
+  });
+  afterAll(() => fixture.cleanup());
+
+  it.each(["file", "dir"])("never reads through a symlinked artifact (%s link)", (kind) => {
+    const outside = mkdtempSync(join(tmpdir(), "ll-facts-cov-outside-"));
+    try {
+      const report = JSON.stringify({ [join(fixture.dir, "src/config.ts")]: {
+        path: join(fixture.dir, "src/config.ts"),
+        statementMap: { "0": { start: { line: 1 }, end: { line: 1 } } },
+        s: { "0": 9 },
+      } });
+      mkdirSync(join(outside, "coverage"), { recursive: true });
+      writeFileSync(join(outside, "coverage", "coverage-final.json"), report);
+      if (kind === "file") {
+        mkdirSync(join(fixture.dir, "coverage"), { recursive: true });
+        symlinkSync(join(outside, "coverage", "coverage-final.json"), join(fixture.dir, "coverage", "coverage-final.json"));
+      } else {
+        symlinkSync(join(outside, "coverage"), join(fixture.dir, "coverage"));
+      }
+      const document = runExtractor({
+        extractor: "coverage",
+        repo: fixture.dir,
+        base: fixture.base,
+        head: fixture.head,
+      }).document as unknown as CoverageDocument;
+      // The report says line 1 is covered; had it been read, `files` would say so.
+      expect(document.files).toEqual([]);
+      expect(document.coverage).toBe("degraded");
+      expect(document.degraded.some((d) => /not a regular file inside the checkout/.test(d.reason))).toBe(true);
+    } finally {
+      rmSync(join(fixture.dir, "coverage"), { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
 

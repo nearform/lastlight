@@ -240,7 +240,7 @@ function lstatOrUndefined(p: string): fs.Stats | undefined {
 function checkConfined(destAbs: string, confine: CopyConfine): fs.Stats | undefined {
   const root = path.resolve(confine.root);
   const rel = path.relative(root, path.resolve(destAbs));
-  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (rel === "" || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new UnsafeForkPathError(`Refusing to write ${destAbs}: it is outside ${root}.`);
   }
   let cur = root;

@@ -26,7 +26,8 @@
  *     — because the brief points a survey at that exact path and a 404 there is
  *     the least informative answer available.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -570,4 +571,35 @@ describe("the staged dir is created under the repo, not beside it", () => {
       fixture.cleanup();
     }
   });
+});
+
+describe("the staged diff — never through a link the checkout carries", () => {
+  // The PR head controls the checked-out tree, `.lastlight` included. A
+  // committed symlink there must never steer the recursive delete or the writes.
+  it.each([".lastlight", ".lastlight/pr-review", ".lastlight/pr-review/diff"])(
+    "refuses a symlink at %s: nothing outside the checkout is deleted or written",
+    (linkAt) => {
+      const fixture = makeStagingFixture();
+      const outside = mkdtempSync(join(tmpdir(), "ll-facts-outside-"));
+      try {
+        // The directory the stage path would resolve to through the link, with a sentinel in it.
+        const target = join(outside, "t");
+        const depth = linkAt.split("/").length;
+        const tail = DEFAULT_DIFF_STAGE_DIR.split("/").slice(depth);
+        mkdirSync(join(target, ...tail), { recursive: true });
+        writeFileSync(join(target, ...tail, "sentinel"), "KEEP");
+        mkdirSync(join(fixture.dir, linkAt, ".."), { recursive: true });
+        symlinkSync(target, join(fixture.dir, linkAt));
+
+        const result = stageInto(fixture);
+        expect(result.payload.files).toBeNull();
+        expect(result.degraded.join("\n")).toMatch(/symlink/);
+        expect(readFileSync(join(target, ...tail, "sentinel"), "utf8")).toBe("KEEP");
+        expect(readdirSync(join(target, ...tail))).toEqual(["sentinel"]);
+      } finally {
+        fixture.cleanup();
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
 });

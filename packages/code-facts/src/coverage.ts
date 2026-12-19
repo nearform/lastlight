@@ -25,8 +25,8 @@
  * never look the same — that is the rule with money on it, because the second
  * one reads as *"well tested"*.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { join, relative, sep, isAbsolute } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
+import { join, relative, resolve, sep, isAbsolute } from "node:path";
 import type { CoverageFormat, CoveragePayload, DegradedEntry } from "./schema.js";
 import type { ChangedFileIndex } from "./facts.js";
 
@@ -356,6 +356,32 @@ export interface ExtractCoverageResult {
   degraded: DegradedEntry[];
 }
 
+/**
+ * `missing` when nothing is at `rel` under `repo`; `file` only for a regular
+ * file inside `repo` whose every path component below `repo` is a real
+ * directory (lstat, never following a link); `unsafe` for anything else.
+ */
+function artifactState(repo: string, rel: string): "missing" | "file" | "unsafe" {
+  const root = resolve(repo);
+  const inside = relative(root, resolve(root, rel));
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return "unsafe";
+  let cur = root;
+  const parts = inside.split(sep);
+  for (let i = 0; i < parts.length; i++) {
+    cur = join(cur, parts[i]);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      return "missing";
+    }
+    if (st.isSymbolicLink()) return "unsafe";
+    if (i === parts.length - 1) return st.isFile() ? "file" : "unsafe";
+    if (!st.isDirectory()) return "missing";
+  }
+  return "missing";
+}
+
 export function extractCoverage(options: ExtractCoverageOptions): ExtractCoverageResult {
   const degraded: DegradedEntry[] = [];
   const changedTotal = [...options.hunkIndex.values()].reduce(
@@ -364,12 +390,31 @@ export function extractCoverage(options: ExtractCoverageOptions): ExtractCoverag
   );
 
   const candidates = options.reportPath ? [options.reportPath] : DEFAULT_REPORT_CANDIDATES;
-  const found = candidates.find((candidate) => existsSync(join(options.repo, candidate)));
+  const found = candidates.find((candidate) => artifactState(options.repo, candidate) !== "missing");
 
   if (!found) {
     degraded.push({
       extractor: "coverage",
       reason: `no coverage artifact found (looked for ${candidates.join(", ")}) — the tests family was NOT MEASURED. An empty uncovered-line list here would read as "well tested"`,
+    });
+    return {
+      payload: {
+        report: null,
+        reportFormat: null,
+        files: [],
+        totals: { changedLines: changedTotal, uncoveredChangedLines: 0 },
+      },
+      degraded,
+    };
+  }
+
+  // The checkout is the PR head's tree, so the artifact may be a committed
+  // symlink to anything on the host. Read it only as a regular file inside the
+  // checkout, reached through no symlinked directory.
+  if (artifactState(options.repo, found) !== "file") {
+    degraded.push({
+      extractor: "coverage",
+      reason: `the coverage artifact ${found} is not a regular file inside the checkout (a symlink, or under one, or a special file) and was not read — the tests family was NOT MEASURED`,
     });
     return {
       payload: {
@@ -389,9 +434,11 @@ export function extractCoverage(options: ExtractCoverageOptions): ExtractCoverag
     format = formatOf(found, raw);
     byFile = PARSERS[format](raw, options.repo);
   } catch (err) {
+    // The error's NAME only: a parser's message can quote the artifact's text
+    // (V8's JSON.parse does), and this reason reaches the model.
     degraded.push({
       extractor: "coverage",
-      reason: `the coverage artifact ${found} could not be parsed: ${err instanceof Error ? err.message : String(err)}`,
+      reason: `the coverage artifact ${found} could not be parsed as ${format} (${err instanceof Error ? err.name : "error"})`,
     });
     return {
       payload: {

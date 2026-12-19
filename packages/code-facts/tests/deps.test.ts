@@ -8,7 +8,7 @@
  * recognise. Both are pinned here.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import {
@@ -664,6 +664,57 @@ describe("deps — --stage, against a fake npm", () => {
     }).document as unknown as DepsDocument;
     expect(document.changes.every((c) => c.stagedAt === null)).toBe(true);
     expect(existsSync(join(stageDir, "eslint-plugin-require-extensions"))).toBe(false);
+  });
+});
+
+describe("deps — --stage keeps every dependency name inside the stage directory", () => {
+  const originalPath = process.env.PATH;
+  afterEach(() => {
+    process.env.PATH = originalPath;
+  });
+
+  it("refuses a manifest key that is not an npm package name, and stages nothing outside", () => {
+    const fixture = makeFixture(
+      "deps-escape",
+      { message: "base", files: { "package.json": JSON.stringify({ name: "x", version: "1.0.0", dependencies: {} }) } },
+      {
+        message: "head",
+        files: {
+          "package.json": JSON.stringify({
+            name: "x",
+            version: "1.0.0",
+            dependencies: { "../../escaped": "1.0.0", "@x/../../../up": "1.0.0", "fine-pkg": "1.0.0" },
+          }),
+        },
+      },
+    );
+    const tool = makeFakeTool("npm", NPM_PACK_OK);
+    const root = mkdtempSync(join(tmpdir(), "ll-facts-stage-root-"));
+    const stageDir = join(root, "a", "b");
+    mkdirSync(stageDir, { recursive: true });
+    try {
+      process.env.PATH = `${tool.dir}${delimiter}${originalPath ?? ""}`;
+      const document = runExtractor({
+        extractor: "deps",
+        repo: fixture.dir,
+        base: fixture.base,
+        head: fixture.head,
+        stage: true,
+        stageDir,
+      }).document as unknown as DepsDocument;
+      expect(existsSync(join(root, "escaped"))).toBe(false);
+      expect(readdirSync(root)).toEqual(["a"]);
+      for (const bad of ["../../escaped", "@x/../../../up"]) {
+        expect(document.changes.find((c) => c.name === bad)?.stagedAt ?? null).toBeNull();
+      }
+      expect(document.degraded.filter((d) => /not a valid npm package name/.test(d.reason))).toHaveLength(2);
+      // The control: a valid name still stages, inside the stage directory.
+      expect(document.changes.find((c) => c.name === "fine-pkg")?.stagedAt).toBe(join(stageDir, "fine-pkg"));
+    } finally {
+      fixture.cleanup();
+      rmSync(tool.dir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

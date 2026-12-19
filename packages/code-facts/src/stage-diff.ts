@@ -54,9 +54,9 @@
  * could not run and `[]` only when the range genuinely changed nothing. The
  * field being ABSENT from the envelope is the third fact — nobody asked.
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { reasonOf } from "./errors.js";
 import { unifiedDiff, type ChangedPath, type FileHunks } from "./git.js";
@@ -236,6 +236,31 @@ const STATUS_CODE: Record<ChangedPath["status"], string> = {
 };
 
 /**
+ * Throw when any path component from `repo` (exclusive) down to `dir` is a
+ * symlink (lstat, never following one). Components that do not exist yet end
+ * the walk. A `dir` outside the checkout is the caller's explicit choice and
+ * is not walked.
+ */
+function assertNoLinkInRepo(repo: string, dir: string): void {
+  const root = resolve(repo);
+  const inside = relative(root, resolve(root, dir));
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return;
+  let cur = root;
+  for (const part of inside.split(sep)) {
+    cur = join(cur, part);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      return;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`${relative(root, cur)} is a symlink in the checkout; the diff is not staged through it`);
+    }
+  }
+}
+
+/**
  * Stage it. NEVER THROWS — see the module header; a caught failure becomes a
  * `degraded[]` entry, a `files: null` payload and a loud index.
  */
@@ -256,6 +281,10 @@ export function stageDiff(options: StageDiffOptions): StageDiffResult {
     const chunks = splitPatches(raw);
     const byPath = new Map(chunks.map((c) => [c.path, c]));
     const hunksByPath = new Map(options.hunks.map((h) => [h.path, h]));
+
+    // The checkout is the PR head's tree: `.lastlight` (or anything under it)
+    // may be a committed symlink. Refuse one before the recursive delete.
+    assertNoLinkInRepo(options.repo, absDir);
 
     // A fresh directory per run. The workspace is REUSED across runs
     // (`workspace: per-target-reuse`) and the cross-run refresh is
@@ -368,6 +397,7 @@ export function stageDiff(options: StageDiffOptions): StageDiffResult {
     // informative failure available. If even this cannot be written the
     // `degraded[]` entry below is still in the envelope.
     try {
+      assertNoLinkInRepo(options.repo, absDir);
       mkdirSync(absDir, { recursive: true });
       writeFileSync(join(absDir, DIFF_INDEX_NAME), renderFailedIndex(reason), "utf8");
     } catch {

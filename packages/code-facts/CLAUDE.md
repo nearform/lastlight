@@ -631,6 +631,10 @@ covered only the JS half.
 - **`--stage` stays npm-only.** Everything else reports `stagedAt: null` plus
   ONE `degraded[]` entry per ecosystem — a degraded list with sixty identical
   lines in it is a list nobody reads.
+- **A staged name must be an npm package name** (`isNpmPackageName`) and its
+  version an exact semver: both come from the PR's manifest or lockfile and
+  become a path under the stage dir and an `npm pack` argument (passed after
+  `--`). Anything else is one `degraded[]` entry and `stagedAt: null`.
 - Two traps worth keeping: go.mod's `// indirect` lines are **excluded** (they
   are the toolchain's pins, and including them buries the one line a human
   typed), and Maven `${property}` versions are resolved one level, because that
@@ -648,7 +652,11 @@ also deleted `suite`, the longest wall-clock item in the pipeline. **If coverage
 shows the `tests` family converts at all, mutation seeding becomes a
 well-motivated follow-on** — a deferral with a trigger, not a rejection.
 
-`coverage` here READS an artifact; producing one is WP4's `prepare`.
+`coverage` here READS an artifact; producing one is WP4's `prepare`. The artifact
+is read only as a regular file inside the checkout reached through no symlink
+(the PR head can commit one pointing anywhere), and a parse failure is reported
+by format and error name only, never the parser's message (V8's JSON errors
+quote the input, and the reason reaches the model).
 
 ### `--stage-diff` — the range, written down once (lever f1)
 
@@ -666,6 +674,11 @@ the range two-dot, which is WP1b's bug 3 — the corpus number is 6,125 changed
 files against 3 (`tests/merge-base.test.ts`). Writing it down converts a repeated
 judgement into a read.
 
+- **Never through a link.** The checkout is the PR head's tree, so
+  `.lastlight` or any directory under it may be a committed symlink. Before the
+  recursive delete (and before the failure-path index write) every component
+  from the repo root down to the stage dir is lstat-checked; a symlink fails
+  staging into `degraded[]`, and nothing is deleted or written.
 - **The range is not re-derived here either.** `stageDiff` is handed the
   `changed`/`hunks` the run already computed and calls `git.unifiedDiff`, which
   goes through the same private `diffRange` as `changedPaths` and `diffHunks`.

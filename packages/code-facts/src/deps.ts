@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DegradedEntry, DepChange, DepsPayload, Ecosystem, ManifestRef } from "./schema.js";
 import { showFile } from "./git.js";
 import type { ChangedFileIndex } from "./facts.js";
@@ -337,8 +337,24 @@ function stage(
       unstageable.add(change.ecosystem);
       continue;
     }
+    // The name is a manifest key the PR wrote: it becomes a path under the
+    // stage directory and an argument to `npm pack`, so it must be a package name.
+    if (!isNpmPackageName(change.name)) {
+      degraded.push({
+        extractor: "deps",
+        reason: `a dependency key is not a valid npm package name and was NOT staged (${JSON.stringify(change.name.slice(0, 80))})`,
+      });
+      continue;
+    }
     const version = lockedVersion(options.repo, change.name, change.after);
     if (!version) continue;
+    if (!EXACT_VERSION.test(version)) {
+      degraded.push({
+        extractor: "deps",
+        reason: `${change.name} resolves to ${JSON.stringify(version.slice(0, 80))}, not an exact registry version, and was NOT staged`,
+      });
+      continue;
+    }
     const staged = stagePackage(stageDir, change.name, version);
     if (staged.path) {
       change.stagedAt = staged.path;
@@ -357,6 +373,21 @@ function stage(
 }
 
 /**
+ * npm's package-name rules (validate-npm-package-name, legacy upper case
+ * allowed): an optional `@scope/`, then URL-safe characters, never a leading
+ * `.` or `_`, at most 214 characters. A name that passes has no `..` segment
+ * and no `/` beyond the scope's. npm allows a leading `-`, so `npm pack` gets
+ * the spec after `--`.
+ */
+const NPM_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i;
+export function isNpmPackageName(name: string): boolean {
+  return name.length > 0 && name.length <= 214 && NPM_NAME.test(name);
+}
+
+/** An exact semver version: anything else (a git URL, `file:`, a tag) is not a registry tarball to fetch. */
+const EXACT_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
+
+/**
  * `npm pack <pkg>@<version>` into a temp dir, then unpack under `stageDir`.
  *
  * Registries are already on the sandbox's strict egress allowlist, so this
@@ -371,7 +402,7 @@ function stagePackage(
 ): { path: string | null; reason?: string } {
   const scratch = mkdtempSync(join(tmpdir(), "lastlight-facts-pack-"));
   try {
-    const packed = spawnSync("npm", ["pack", `${name}@${version}`, "--pack-destination", scratch], {
+    const packed = spawnSync("npm", ["pack", "--pack-destination", scratch, "--", `${name}@${version}`], {
       encoding: "utf8",
       timeout: 120_000,
     });
@@ -385,6 +416,10 @@ function stagePackage(
     if (!tarball) return { path: null, reason: `npm pack ${name}@${version} produced no tarball` };
 
     const target = join(stageDir, name);
+    const inside = relative(resolve(stageDir), resolve(target));
+    if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+      return { path: null, reason: `${name} would stage outside the stage directory and was NOT staged` };
+    }
     mkdirSync(target, { recursive: true });
     const extracted = spawnSync(
       "tar",
