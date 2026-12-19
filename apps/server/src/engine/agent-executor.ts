@@ -1,7 +1,7 @@
 import { resolve } from "path";
 import { MERGE_TARGETS_ENV } from "agentic-pi/dist/extensions/github/merge-targets.js";
 import { randomUUID } from "crypto";
-import { refreshGitAuth } from "./github/git-auth.js";
+import { refreshGitAuth, revokeInstallationToken } from "./github/git-auth.js";
 import { getInstallationDirectory } from "./github/installations.js";
 import {
   GITHUB_PERMISSION_PROFILES,
@@ -110,6 +110,12 @@ async function prepareRun(
   /** One agent turn's model credential — see {@link resolveModelCredentials}. */
   credentialsFor: (model: string) => Promise<Record<string, string>>;
   mintedToken?: string;
+  /**
+   * The App installation token minted for this phase, revoked when the phase
+   * ends ({@link revokePhaseToken}). Unset for a PAT, which is not ours to
+   * revoke.
+   */
+  phaseToken?: string;
   prePopulate?: PrePopulateSpec;
   /**
    * Set when a scoped GitHub token was expected (App configured + a github
@@ -166,9 +172,17 @@ async function prepareRun(
   // harness's own env any more; that blanking was issue #215).
   const ghEnv: Record<string, string> = {};
   let mintedToken: string | undefined;
+  let phaseToken: string | undefined;
   let mintError: string | undefined;
   let mintErrorKind: MintErrorKind | undefined;
-  const access = opts?.githubAccess;
+  // A run that names no repository gets no GitHub credential: a mint with no
+  // repository list covers every repo the installation can reach, managed or
+  // not, and there is nothing in one repo for the phase to act on.
+  const requested = opts?.githubAccess;
+  const access = requested && requested.owner && requested.repo ? requested : undefined;
+  if (requested && !access) {
+    log.info("No repository for this phase — no GitHub token minted", { taskId, profile: requested.profile });
+  }
   const app = resolveGithubApp(config);
 
   // WHICH installation to mint against is a function of the run's OWNER. A
@@ -177,20 +191,16 @@ async function prepareRun(
   // accessible to the parent installation") — which is precisely what every run
   // against a second org used to do. Resolved before the mint so an owner the
   // App simply isn't installed on fails with that sentence rather than GitHub's.
-  //
-  // A run with no owner at all (a repo-less Slack-scoped run) has nothing to
-  // resolve against, so it falls back to the sole installation when there is
-  // exactly one — see `soleInstallationId`.
   const directory = app ? getInstallationDirectory() : undefined;
   let lookupError: string | undefined;
-  const installationId = access?.owner
+  const installationId = access
     ? await directory?.resolve(access.owner).catch((err: unknown) => {
         // The lookup failed and no fallback could be confirmed as this
         // owner's: fail the phase with that sentence, mint nothing.
         lookupError = err instanceof Error ? err.message : String(err);
         return undefined;
       })
-    : await directory?.soleInstallationId();
+    : undefined;
 
   if (app && access?.owner && lookupError) {
     mintErrorKind = "mint-failed";
@@ -205,14 +215,11 @@ async function prepareRun(
       repo: access.repo || "none",
       profile: access.profile,
     });
-  } else if (app && access && !installationId) {
-    // Ownerless run, several installations — no defensible pick. Not fatal:
-    // there is no repo to act on, so the agent simply runs without a token.
-    log.warn("Ownerless run with multiple App installations — no token minted", { taskId });
   } else if (app && access && installationId) {
     try {
       const permissions = GITHUB_PERMISSION_PROFILES[access.profile];
-      const repositories = access.repo ? [access.repo] : undefined;
+      // Always exactly the run's repository (a repo-less run mints nothing above).
+      const repositories = [access.repo];
       // `task=` matters when runs overlap: several in-process runs interleave
       // their mints in one log, and without the task id you can't tell which
       // credential belongs to the run that later 403s (issue #215). `installation`
@@ -233,6 +240,7 @@ async function prepareRun(
         repositories,
       });
       mintedToken = token;
+      phaseToken = token;
       registerSecret(token);
       ghEnv.GITHUB_TOKEN = token;
       ghEnv.GIT_TOKEN = token;
@@ -374,7 +382,7 @@ async function prepareRun(
   // model key (`resolveModelCredentials`), so it never enters the container env.
   const sandboxEnv = claudeCode ? sandboxEnvForClaudeCode(ghEnv, providerRegistry().envKeys) : ghEnv;
 
-  return { taskId, stateDir, backend, ghEnv: sandboxEnv, credentialsFor, mintedToken, prePopulate, mintError, mintErrorKind };
+  return { taskId, stateDir, backend, ghEnv: sandboxEnv, credentialsFor, mintedToken, phaseToken, prePopulate, mintError, mintErrorKind };
 }
 
 const WEB_SEARCH_KEYS = ["TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY"] as const;
@@ -559,8 +567,33 @@ export async function executeAgent(
 ): Promise<ExecutionResult> {
   // A cancelled turn mints no token and provisions nothing.
   if (opts?.signal?.aborted) return abortedResult(opts.signal);
-  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind, setupError, mintedToken } =
-    await prepareRun(config, opts);
+  const prepared = await prepareRun(config, opts);
+  try {
+    return await executePreparedAgent(prompt, config, prepared, opts);
+  } finally {
+    await revokePhaseToken(prepared.phaseToken);
+  }
+}
+
+/**
+ * Revoke the phase's installation token once the phase is over: the turn and
+ * its host publish are done, or it failed or was cancelled. A copy the agent
+ * took then stops working at once instead of at GitHub's expiry.
+ */
+async function revokePhaseToken(token: string | undefined): Promise<void> {
+  if (!token) return;
+  // Same API base as the mint (an App mint never runs against a mocked GitHub).
+  const revoked = await revokeInstallationToken(token);
+  log.debug("Phase token revoked", { revoked });
+}
+
+async function executePreparedAgent(
+  prompt: string,
+  config: ExecutorConfig,
+  prepared: Awaited<ReturnType<typeof prepareRun>>,
+  opts: Parameters<typeof executeAgent>[2],
+): Promise<ExecutionResult> {
+  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind, setupError, mintedToken } = prepared;
   const access = opts?.githubAccess;
 
   if (setupError) {
@@ -641,8 +674,21 @@ export async function withAgentSession<T>(
   },
   fn: (session: SandboxSession) => Promise<T>,
 ): Promise<T> {
-  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind, setupError, mintedToken } =
-    await prepareRun(config, opts);
+  const prepared = await prepareRun(config, opts);
+  try {
+    return await withPreparedSession(config, prepared, opts, fn);
+  } finally {
+    await revokePhaseToken(prepared.phaseToken);
+  }
+}
+
+async function withPreparedSession<T>(
+  config: ExecutorConfig,
+  prepared: Awaited<ReturnType<typeof prepareRun>>,
+  opts: Parameters<typeof withAgentSession>[1],
+  fn: (session: SandboxSession) => Promise<T>,
+): Promise<T> {
+  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind, setupError, mintedToken } = prepared;
   const access = opts.githubAccess;
   if (setupError) throw new Error(setupError);
 
@@ -704,8 +750,21 @@ export async function executeCommand(
   },
 ): Promise<ExecutionResult> {
   if (opts?.signal?.aborted) return abortedResult(opts.signal);
-  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind } =
-    await prepareRun(config, opts, "command");
+  const prepared = await prepareRun(config, opts, "command");
+  try {
+    return await executePreparedCommand(spec, config, prepared, opts);
+  } finally {
+    await revokePhaseToken(prepared.phaseToken);
+  }
+}
+
+async function executePreparedCommand(
+  spec: CommandSpec,
+  config: ExecutorConfig,
+  prepared: Awaited<ReturnType<typeof prepareRun>>,
+  opts: Parameters<typeof executeCommand>[2],
+): Promise<ExecutionResult> {
+  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind } = prepared;
   const access = opts?.githubAccess;
 
   if (mintError) return mintFailureResult(access, mintError, mintErrorKind);
