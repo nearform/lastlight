@@ -27,6 +27,7 @@ const LOGIN = {
   githubAllowedOrg: "acme",
   slackOAuthClientId: "c",
   slackOAuthClientSecret: "s",
+  slackAllowedWorkspace: "T1",
 };
 
 function mounted(keys: TokenKeys, over: Partial<AdminConfig> = {}): Hono {
@@ -155,7 +156,7 @@ describe("recheckIdentity — Slack", () => {
       throw new Error("ECONNRESET");
     }) as unknown as typeof fetch, false],
   ])("%s → ok=%s", async (_name, fetchImpl, ok) => {
-    const result = await recheckIdentity(slack, { slackBotToken: "xoxb-1", fetch: fetchImpl });
+    const result = await recheckIdentity(slack, { slackBotToken: "xoxb-1", slackAllowedWorkspace: "T1", fetch: fetchImpl });
     expect(result.ok).toBe(ok);
   });
 
@@ -165,6 +166,6 @@ describe("recheckIdentity — Slack", () => {
   });
 
   it("without a bot token, relies on the token lifetime and ceiling", async () => {
-    expect(await recheckIdentity(slack, {})).toEqual({ ok: true, checked: false });
+    expect(await recheckIdentity(slack, { slackAllowedWorkspace: "acme" })).toEqual({ ok: true, checked: false });
   });
 });

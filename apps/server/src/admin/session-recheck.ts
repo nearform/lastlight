@@ -1,4 +1,4 @@
-import type { TokenPayload } from "./auth.js";
+import { slackWorkspaceAllowed, type TokenPayload } from "./auth.js";
 
 /**
  * Re-check, at token refresh, that the person behind a session may still sign
@@ -60,8 +60,7 @@ async function recheckGithub(payload: TokenPayload, deps: IdentityRecheckDeps): 
 }
 
 async function recheckSlack(payload: TokenPayload, deps: IdentityRecheckDeps): Promise<RecheckResult> {
-  const allowed = deps.slackAllowedWorkspace;
-  if (allowed && allowed !== payload.slackTeamId && allowed !== payload.slackTeamDomain) {
+  if (!slackWorkspaceAllowed(deps.slackAllowedWorkspace, payload.slackTeamId, payload.slackTeamDomain)) {
     return { ok: false, reason: "workspace_not_allowed" };
   }
   if (!deps.slackBotToken) return { ok: true, checked: false };

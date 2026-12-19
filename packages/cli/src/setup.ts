@@ -1069,6 +1069,20 @@ async function collectGatewayProvider(): Promise<{
   return { model, providerApiKey: { envKey, value: key }, providers: { [prefix]: override } };
 }
 
+/**
+ * The shortest admin password the server boots with — the server's
+ * `MIN_ADMIN_PASSWORD_LENGTH` (apps/server/src/admin/admin-secret.ts); the CLI
+ * has no edge to core, so the number is repeated here.
+ */
+export const MIN_ADMIN_PASSWORD_LENGTH = 16;
+
+/** The wizard's check on an entered admin password: an error message, or undefined. */
+export function adminPasswordError(value: string | undefined): string | undefined {
+  return value && value.length >= MIN_ADMIN_PASSWORD_LENGTH
+    ? undefined
+    : `Must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters.`;
+}
+
 async function collectAdminPassword(): Promise<string | undefined> {
   p.log.step(gold("Admin Dashboard"));
 
@@ -1098,8 +1112,7 @@ async function collectAdminPassword(): Promise<string | undefined> {
   const password = required(
     await p.password({
       message: "Admin password",
-      validate: (v) =>
-        v && v.length >= 8 ? undefined : "Must be at least 8 characters.",
+      validate: adminPasswordError,
     }),
   );
 

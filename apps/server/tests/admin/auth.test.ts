@@ -25,6 +25,7 @@ function allMethods(over: Partial<Parameters<typeof tokenKeys>[0]> = {}): TokenK
     adminPassword: PASSWORD,
     slackOAuthClientId: "c",
     slackOAuthClientSecret: "s",
+    slackAllowedWorkspace: "T1",
     githubOAuthClientId: "g",
     githubOAuthClientSecret: "s",
     githubAllowedOrg: "acme",
@@ -45,7 +46,10 @@ describe("authIsEnabled", () => {
   it.each([
     [{}, false],
     [{ adminPassword: "pw" }, true],
-    [{ slackOAuthClientId: "C1", slackOAuthClientSecret: "s" }, true],
+    [{ slackOAuthClientId: "C1", slackOAuthClientSecret: "s", slackAllowedWorkspace: "T1" }, true],
+    [{ slackOAuthClientId: "C1", slackOAuthClientSecret: "s", slackAllowedWorkspace: "*" }, true],
+    // Like GitHub without an allowed org — creds alone aren't enough.
+    [{ slackOAuthClientId: "C1", slackOAuthClientSecret: "s" }, false],
     [{ slackOAuthClientId: "C1" }, false],
     [{ githubOAuthClientId: "g", githubOAuthClientSecret: "s", githubAllowedOrg: "acme" }, true],
     // Mirrors the dashboard's githubOAuthEnabled gate — creds alone aren't enough.

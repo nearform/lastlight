@@ -351,7 +351,7 @@ npm install`} />
 			<p>Fill in your GitHub App credentials in <code>.env</code>:</p>
 			<CodeBlock lang="bash" code={`GITHUB_APP_ID=123456
 GITHUB_APP_PRIVATE_KEY_PATH=./your-app.private-key.pem
-WEBHOOK_SECRET=your-secret-here`} />
+WEBHOOK_SECRET=   # openssl rand -hex 32; the same value goes in the App's webhook settings`} />
 			<p>Then add your repos to <code>agent-context/rules.md</code>:</p>
 			<CodeBlock lang="markdown" code={`## Managed Repositories
 - yourname/your-repo

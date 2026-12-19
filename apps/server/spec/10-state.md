@@ -676,7 +676,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT,
   email TEXT,                             -- future email hook; indexed, NOT unique
   avatar_url TEXT,
-  slack_user_id TEXT UNIQUE,              -- U… id, linked lazily on Slack match
+  slack_user_id TEXT UNIQUE,              -- U… id; set on Slack-only rows
   is_blocked INTEGER NOT NULL DEFAULT 0,
   email_is_placeholder INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
@@ -690,10 +690,14 @@ CREATE INDEX idx_users_slack ON users(slack_user_id);
 
 The GitHub OAuth callback upserts on `github_id` (falling back to
 `GET /user/emails` for the primary+verified address when the profile hides it);
-the Slack OAuth callback and the Slack connector match a user's email to an
-existing row and link `slack_user_id` onto it (else create a Slack-only row).
-The verified GitHub `login` then rides the session HMAC token so actor-hardcoded
-routes attribute an action to a real person. **Actor semantics:** a run's
+the Slack OAuth callback upserts a Slack-only row on `slack_user_id` (no
+`login`, no `github_id`). A Slack identity is **never linked to a GitHub row by
+email** — a Slack profile email is not proof of owning the address (workspace
+admins can set it) — and a GitHub row that an older version linked is detached
+on the user's next Slack login. The verified GitHub `login` rides a GitHub
+session's HMAC token so actor-hardcoded routes attribute an action to a real
+person; a Slack session carries no `login`, and the Slack connector attributes
+a Slack-initiated run or approval to the Slack username. **Actor semantics:** a run's
 `triggered_by` is the ORIGINAL trigger; retry / cancel / approve actors land on
 the append-only `executions` ledger (and `workflow_approvals.responded_by`),
 never overwriting the run's origin value. See `src/state/user-store.ts`.
@@ -1418,7 +1422,7 @@ precisely because of that.
 | `ExecutionStore` — `executions` table + ops | `src/state/execution-store.ts` |
 | `ApprovalStore` — `workflow_approvals` | `src/state/approval-store.ts` |
 | `CronRunStore` — `cron_runs`, one row per cron fire (issues #341/#327) | `src/state/cron-run-store.ts` |
-| `UserStore` — `users` identity + Slack/email matching | `src/state/user-store.ts` |
+| `UserStore` — `users` identity (GitHub rows, Slack-only rows) | `src/state/user-store.ts` |
 | `ActivityStore` — `activity_log`, one row per user action (issue #206) | `src/state/activity-store.ts` |
 | `FeedbackStore` — `feedback_anchors` + `feedback_signals` (issue #255) | `src/state/feedback-store.ts` |
 | `TeamStore` — the four `github_team*` / `github_visibility_sync` tables (issue #169) | `src/state/team-store.ts` |

@@ -411,55 +411,18 @@ describe("SlackConnector webhook receiver", () => {
   });
 });
 
-// Slack → user identity matching (issue #205). resolveUsername prefers the
-// matched GitHub login so a Slack-initiated run attributes to the same person.
-describe("SlackConnector user identity matching", () => {
-  let db: StateDb;
-  let store: StateDb;
-  let conn: SlackConnector;
-
-  function makeConn(profileEmail?: string): SlackConnector {
-    const sm = new SessionManager(db.client);
-    const c = new SlackConnector(
-      { botToken: "xoxb-test", mode: "socket", appToken: "xapp-test", botIdentifier: "", users: store.users } as never,
-      sm,
+// A Slack actor is its Slack username: never matched to a GitHub login by the
+// profile email.
+describe("SlackConnector actor resolution", () => {
+  it("resolves a Slack user to their Slack username", async () => {
+    const db = await makeTestDb();
+    const conn = new SlackConnector(
+      { botToken: "xoxb-test", mode: "socket", appToken: "xapp-test", botIdentifier: "" } as never,
+      new SessionManager(db.client),
     );
-    (c as any).web = {
-      users: {
-        info: async () => ({ user: { name: "slackname", real_name: "Real Name", profile: profileEmail ? { email: profileEmail } : {} } }),
-      },
+    (conn as any).web = {
+      users: { info: async () => ({ user: { name: "slackname", real_name: "Real Name", profile: { email: "dev@corp.com" } } }) },
     };
-    return c;
-  }
-
-  beforeEach(async () => {
-    db = await makeTestDb();
-    store = await makeTestDb();
-  });
-
-  it("returns the GitHub login when the Slack email matches a users row + links the slack id", async () => {
-    await store.users.getOrCreateUserByGithub({ githubId: 5, login: "ghdev", email: "dev@corp.com" });
-    conn = makeConn("dev@corp.com");
-    const resolved = await (conn as any).resolveUsername("U555");
-    expect(resolved).toBe("ghdev");
-    expect((await store.users.findBySlackUserId("U555"))?.login).toBe("ghdev");
-  });
-
-  it("fast-paths an already-linked slack id without needing the email again", async () => {
-    const u = await store.users.getOrCreateUserByGithub({ githubId: 6, login: "linked", email: "l@corp.com" });
-    await store.users.linkSlackUser(u.id, "U666");
-    conn = makeConn(undefined); // no email scope
-    expect(await (conn as any).resolveUsername("U666")).toBe("linked");
-  });
-
-  it("falls back to the Slack username when there's no match", async () => {
-    conn = makeConn("stranger@corp.com");
-    expect(await (conn as any).resolveUsername("U000")).toBe("slackname");
-  });
-
-  it("falls back to the Slack username when the email scope is missing", async () => {
-    await store.users.getOrCreateUserByGithub({ githubId: 7, login: "hidden", email: "h@corp.com" });
-    conn = makeConn(undefined); // users:read.email not granted → no email
-    expect(await (conn as any).resolveUsername("U111")).toBe("slackname");
+    expect(await (conn as any).resolveUsername("U555")).toBe("slackname");
   });
 });

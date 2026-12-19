@@ -3,6 +3,7 @@ import { writeFileSync, mkdirSync, mkdtempSync, lstatSync, readlinkSync, existsS
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  adminPasswordError,
   isPositiveInt,
   isPemFile,
   isSlackBotToken,
@@ -407,5 +408,13 @@ describe("ensureOverrideSymlink", () => {
     ensureOverrideSymlink();
     expect(lstatSync("docker-compose.override.yml").isSymbolicLink()).toBe(false);
     expect(readFileSync("docker-compose.override.yml", "utf8")).toContain("# real file");
+  });
+});
+
+describe("adminPasswordError", () => {
+  it("requires the 16 characters the server boots with", () => {
+    expect(adminPasswordError("a".repeat(15))).toEqual(expect.any(String));
+    expect(adminPasswordError("")).toEqual(expect.any(String));
+    expect(adminPasswordError("a".repeat(16))).toBeUndefined();
   });
 });

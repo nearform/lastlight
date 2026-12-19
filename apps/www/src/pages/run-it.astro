@@ -64,9 +64,9 @@ printf 'managedRepos:\\n  - your-org/repo-one\\n' > instance/config.yaml`} />
 			<li><strong>Model overrides</strong> (optional) — <code>LASTLIGHT_MODELS</code> as JSON to route architect/executor/reviewer phases to different <code>provider/model</code> strings</li>
 			<li><strong>Reasoning effort</strong> (optional) — <code>LASTLIGHT_THINKING</code> as the default (<code>off</code> / <code>minimal</code> / <code>low</code> / <code>medium</code> / <code>high</code> / <code>xhigh</code>), or <code>LASTLIGHT_THINKINGS</code> JSON for per-phase overrides</li>
 			<li><strong>Approval gates</strong> (optional) — <code>APPROVAL_GATES=post_architect,post_reviewer</code> to pause at human-in-the-loop checkpoints</li>
-			<li><strong>Admin dashboard login</strong> (required) — <code>ADMIN_PASSWORD</code>, or Slack / GitHub OAuth. With no login method the dashboard and API refuse every request. <code>ADMIN_SECRET</code> is optional: left unset, a key is generated and kept in the data volume</li>
+			<li><strong>Admin dashboard login</strong> (required) — <code>ADMIN_PASSWORD</code> (at least 16 characters), or Slack / GitHub OAuth. With no login method the dashboard and API refuse every request. <code>ADMIN_SECRET</code> is optional: left unset, a key is generated and kept in the data volume</li>
 			<li><strong>Slack chat</strong> (optional) — <code>SLACK_BOT_TOKEN</code> and <code>SLACK_APP_TOKEN</code> for the in-process chat skill (Socket Mode)</li>
-			<li><strong>Slack OAuth login</strong> (optional) — <code>SLACK_OAUTH_CLIENT_ID</code>, <code>SLACK_OAUTH_CLIENT_SECRET</code>, <code>SLACK_OAUTH_REDIRECT_URI</code>, and optionally <code>SLACK_ALLOWED_WORKSPACE</code> to restrict login to one team</li>
+			<li><strong>Slack OAuth login</strong> (optional) — <code>SLACK_OAUTH_CLIENT_ID</code>, <code>SLACK_OAUTH_CLIENT_SECRET</code>, <code>SLACK_OAUTH_REDIRECT_URI</code>, and <code>SLACK_ALLOWED_WORKSPACE</code> (your team ID or domain, or <code>*</code> for any workspace; Slack login stays off without it)</li>
 		</ul>
 		<div class="db-choice">
 			<h4>Choose where state lives: SQLite or Postgres</h4>

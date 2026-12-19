@@ -695,8 +695,8 @@ every delivery while the secret is empty.
 | `SLACK_APP_TOKEN` | required for `socket` mode (Socket Mode) | — |
 | `SLACK_ALLOWED_USERS` | allowlist (comma-separated user IDs) for messages **and** approval button clicks — a click from anyone else gets an ephemeral notice and the buttons stay in place | empty = all allowed |
 | `SLACK_DELIVERY_CHANNEL` / `SLACK_HOME_CHANNEL` | last-resort channel for the repo digest, after a repo's own `notifications.slack.channel` and the operator's `slack.repoChannels` map | none |
-| `SLACK_OAUTH_CLIENT_ID` / `SLACK_OAUTH_CLIENT_SECRET` / `SLACK_OAUTH_REDIRECT_URI` | "Login with Slack" for dashboard | none |
-| `SLACK_ALLOWED_WORKSPACE` | restrict OAuth to one team | none |
+| `SLACK_OAUTH_CLIENT_ID` / `SLACK_OAUTH_CLIENT_SECRET` / `SLACK_OAUTH_REDIRECT_URI` | "Login with Slack" for dashboard (with `SLACK_ALLOWED_WORKSPACE`) | none |
+| `SLACK_ALLOWED_WORKSPACE` | **required** for Slack login: the team_id or domain the user signed in through (`https://slack.com/team_id` / `team_domain`), or `*` for any workspace. Unset, Slack login is disabled, boot logs an error, and Slack tokens stop verifying | none |
 | `CHAT_BATCH_DEBOUNCE_MS` | settle window to coalesce a bursty thread before classifying (see [Chat](/spec/11-chat)) | `700` (0 disables) |
 
 Presence of `SLACK_BOT_TOKEN` gates the `slack` config sub-object.
@@ -1218,11 +1218,28 @@ run's map. Missing names are *implicitly disabled* — there is no
 
 | Var | Purpose | Default |
 |---|---|---|
-| `ADMIN_PASSWORD` | enable password login | empty |
+| `ADMIN_PASSWORD` | enable password login. At least 16 characters (`MIN_ADMIN_PASSWORD_LENGTH`) and not a placeholder (`isPlaceholderSecret`), else boot exits 78 | empty |
 | `ADMIN_SECRET` | HMAC key that signs admin and `/api/*` session tokens | unset — generated and persisted to `$STATE_DIR/admin-secret` |
 | `LASTLIGHT_AUTH_DISABLED` | `true`/`1` runs the admin API and `/api/*` open when **no** login method is configured (local development only; boot warns). Ignored, with a warning, when a login method is set | unset |
 | `PUBLIC_URL` | absolute base URL for outbound links, and the base of the MCP OAuth redirect URI (`<PUBLIC_URL>/oauth/mcp/callback`) | derived from `DOMAIN` or unset (the MCP sign-in then uses the admin request's origin) |
 | `DOMAIN` | TLS domain, used to derive `PUBLIC_URL` as `https://<DOMAIN>` | unset |
+
+**Placeholder values.** `isPlaceholderSecret` (`src/admin/admin-secret.ts`) is
+the one list of published template values, read by the boot checks on
+`ADMIN_SECRET`, `ADMIN_PASSWORD` and `WEBHOOK_SECRET`: `lastlight-dev-secret`,
+`generate-a-strong-secret-here`, anything starting `change-me` / `change_me` /
+`changeme` / `your-` / `your_` (so `CHANGE_ME`, `your-secret-here`,
+`your-webhook-secret`), a `<…>` template literal, and `...`. Compared trimmed
+and lowercased.
+
+**Password login backoff** (`src/admin/password-backoff.ts`). One global,
+in-memory counter on `POST /login` with a password (not per address): after 5
+failures within 60 s it answers `429` with `Retry-After` for 60 s; each further
+failure once that lapses doubles the wait, capped at 15 minutes. A success
+resets it, as does 15 minutes without a failure after the last wait lapsed; it
+logs a `warn` each time it engages. GitHub and Slack sign-in and
+`/token/refresh` are unaffected, so an OAuth login still works while it is
+engaged.
 
 **`ADMIN_SECRET` is optional** and resolved once at boot (`resolveAdminSecret`,
 `src/admin/admin-secret.ts`). Unset or empty, the harness reads
@@ -1271,7 +1288,7 @@ and applied to both the dashboard's admin API and the `/api/*` trigger routes:
 
 | Mode | When | Behaviour |
 |---|---|---|
-| `on` | **any** login method is configured — `ADMIN_PASSWORD` **or** a working OAuth provider (Slack needs client id + secret; GitHub also needs `GITHUB_ALLOWED_ORG`) | every non-public route needs a valid token |
+| `on` | **any** login method is configured — `ADMIN_PASSWORD` **or** a working OAuth provider (Slack needs client id + secret + `SLACK_ALLOWED_WORKSPACE`; GitHub also needs `GITHUB_ALLOWED_ORG`) | every non-public route needs a valid token |
 | `refuse` | no login method, `LASTLIGHT_AUTH_DISABLED` unset | every non-public route answers `401` naming the settings to configure; `POST /login` and `POST /token/refresh` answer `503`; boot warns |
 | `disabled` | no login method and `LASTLIGHT_AUTH_DISABLED=true` | the API is open; boot warns. Local development only |
 
@@ -1282,7 +1299,8 @@ has not set it; any other start (`pnpm start`, the Docker image) does not.
 
 The routes that answer without a token are an **exact** path list (mounted under
 `/admin/api` or bare): `/login`, `/token/refresh`, `/auth-required`, the four
-Slack/GitHub OAuth `authorize`/`callback` routes, and `/admin/api/health`.
+Slack/GitHub OAuth `authorize`/`callback` routes, and `/admin/api/health`
+(which answers `{ status: "ok" }` and names no filesystem path).
 `GET /auth-required` returns `{ required, mode, error?, password, slackOAuth,
 githubOAuth }` — `mode` is `on` / `refuse` / `disabled`, and `error` is present
 under `refuse` — so the login screen shows the right methods (no dead password

@@ -1239,7 +1239,7 @@ dependencies:
 				<td><code>ADMIN_PASSWORD</code></td>
 				<td>One login method</td>
 				<td>—</td>
-				<td>Enables password login. You need at least one login method — this, or Slack or GitHub OAuth.</td>
+				<td>Enables password login. You need at least one login method — this, or Slack or GitHub OAuth. It must be at least 16 characters and not a placeholder such as <code>CHANGE_ME</code>, or the server refuses to start. After five failed password logins within a minute, <code>/login</code> answers 429 with <code>Retry-After</code>; the wait starts at a minute, doubles with each further failure up to 15 minutes, and a successful login resets it. Slack and GitHub sign-in are not affected.</td>
 			</tr>
 			<tr>
 				<td><code>ADMIN_SECRET</code></td>
@@ -1320,7 +1320,7 @@ dependencies:
 				<td><code>SLACK_OAUTH_CLIENT_ID</code></td>
 				<td>No</td>
 				<td>—</td>
-				<td>Enables "Login with Slack" on the dashboard.</td>
+				<td>With the secret, redirect URI and <code>SLACK_ALLOWED_WORKSPACE</code>, enables "Login with Slack" on the dashboard.</td>
 			</tr>
 			<tr>
 				<td><code>SLACK_OAUTH_CLIENT_SECRET</code></td>
@@ -1336,9 +1336,9 @@ dependencies:
 			</tr>
 			<tr>
 				<td><code>SLACK_ALLOWED_WORKSPACE</code></td>
-				<td>No</td>
+				<td>Yes (for Slack login)</td>
 				<td>—</td>
-				<td>Restrict OAuth login to a single Slack workspace (team ID or domain).</td>
+				<td>The Slack workspace allowed to sign in (team ID or domain), checked against the workspace the user signed in through. Set <code>*</code> to allow any workspace. Without it Slack login stays disabled and the server logs an error at startup. A Slack login is its own identity: it is never matched to a GitHub user by email.</td>
 			</tr>
 		</tbody>
 	</table>

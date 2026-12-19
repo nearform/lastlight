@@ -58,8 +58,9 @@ ANTHROPIC_API_KEY=sk-ant-...
 
 # ── Admin dashboard ──────────────────────────────────────
 # A login method is required: this, or Slack / GitHub OAuth. With none, the
-# dashboard and API refuse every request.
-ADMIN_PASSWORD=...
+# dashboard and API refuse every request. At least 16 characters; a shorter or
+# placeholder value refuses to boot.
+ADMIN_PASSWORD=<openssl rand -base64 24>
 # Optional — auto-generated into $STATE_DIR/admin-secret when unset. If set,
 # at least 16 random chars; changing it signs everyone out.
 # ADMIN_SECRET=<openssl rand -hex 32>

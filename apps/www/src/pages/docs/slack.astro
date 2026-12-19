@@ -264,12 +264,15 @@ Last Light
 	<CodeBlock lang="bash" code={`SLACK_OAUTH_CLIENT_ID=...
 SLACK_OAUTH_CLIENT_SECRET=...
 SLACK_OAUTH_REDIRECT_URI=https://your-host/admin/api/oauth/slack/callback
-SLACK_ALLOWED_WORKSPACE=T01ABCDEF   # Optional: restrict to one team_id or domain`} />
+SLACK_ALLOWED_WORKSPACE=T01ABCDEF   # Required: your team_id or domain, or * for any workspace`} />
 
 	<p>
 		With these set, the dashboard login page shows a "Login with Slack" button
 		alongside the password login (or instead of it, if you don't set
-		<code>ADMIN_PASSWORD</code>).
+		<code>ADMIN_PASSWORD</code>). Slack login stays off until
+		<code>SLACK_ALLOWED_WORKSPACE</code> is set, and only the workspace it names can
+		sign in. A Slack login is its own identity: it is never matched to a GitHub
+		user by email, so actions taken from it are recorded against the Slack user.
 	</p>
 
 	<div class="docs-next">

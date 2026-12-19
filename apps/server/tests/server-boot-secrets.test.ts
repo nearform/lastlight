@@ -103,7 +103,13 @@ describe("boot refuses insecure secrets", () => {
     },
   );
 
-  it.each([[""], ["CHANGE_ME"]])("a GitHub App with WEBHOOK_SECRET=%j exits 78", async (value) => {
+  it.each([["CHANGE_ME"], ["changeme"], ["short-password"]])("ADMIN_PASSWORD=%j exits 78", async (value) => {
+    process.env.ADMIN_PASSWORD = value;
+    expect(await bootExitCode()).toBe(78);
+    expect(existsSync(join(root, "state", "lastlight.db"))).toBe(false);
+  });
+
+  it.each([[""], ["CHANGE_ME"], ["your-secret-here"], ["your-webhook-secret"]])("a GitHub App with WEBHOOK_SECRET=%j exits 78", async (value) => {
     Object.assign(process.env, {
       GITHUB_APP_ID: "12345",
       GITHUB_APP_PRIVATE_KEY_PATH: pemPath,

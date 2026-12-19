@@ -34,16 +34,46 @@ export class SecretConfigError extends Error {
 }
 
 /**
- * Whether `value` is one of the placeholders shipped in templates, docs or
- * older code — values that are public, so they authenticate nothing.
+ * Placeholder values shipped in templates, docs and older code — public, so
+ * they authenticate nothing. The one list every boot check reads
+ * (`ADMIN_SECRET`, `ADMIN_PASSWORD`, `WEBHOOK_SECRET`). Compared lowercased.
  */
+const PLACEHOLDER_SECRETS = new Set([
+  "lastlight-dev-secret",
+  "generate-a-strong-secret-here",
+]);
+/** Prefixes of placeholder values: `change-me…`, `CHANGE_ME`, `your-secret-here`, `your-webhook-secret`, … */
+const PLACEHOLDER_PREFIXES = ["change-me", "change_me", "changeme", "your-", "your_"];
+
+/** Whether `value` is one of the placeholders in {@link PLACEHOLDER_SECRETS} / {@link PLACEHOLDER_PREFIXES}. */
 export function isPlaceholderSecret(value: string): boolean {
   const v = value.trim().toLowerCase();
-  if (v === "lastlight-dev-secret") return true;
-  if (v.startsWith("change-me") || v.startsWith("change_me") || v.startsWith("changeme")) return true;
+  if (PLACEHOLDER_SECRETS.has(v)) return true;
+  if (PLACEHOLDER_PREFIXES.some((p) => v.startsWith(p))) return true;
   // `<openssl rand -hex 32>` and any other `<fill me in>` template literal.
   if (v.startsWith("<") && v.endsWith(">")) return true;
+  // `...` and other elisions.
+  if (/^\.+$/.test(v)) return true;
   return false;
+}
+
+/** The shortest `ADMIN_PASSWORD` accepted at boot. */
+export const MIN_ADMIN_PASSWORD_LENGTH = 16;
+
+/**
+ * Why `ADMIN_PASSWORD` is refused at boot, or null. Unset or empty means no
+ * password login and is fine; a set value must not be a placeholder and must be
+ * at least {@link MIN_ADMIN_PASSWORD_LENGTH} characters.
+ */
+export function adminPasswordProblem(value: string | undefined): string | null {
+  if (!value) return null;
+  if (isPlaceholderSecret(value)) {
+    return "ADMIN_PASSWORD is a placeholder value — set it to a password of your own (e.g. `openssl rand -base64 24`), or unset it to use OAuth only.";
+  }
+  if (value.length < MIN_ADMIN_PASSWORD_LENGTH) {
+    return `ADMIN_PASSWORD is shorter than ${MIN_ADMIN_PASSWORD_LENGTH} characters — set a longer one (e.g. \`openssl rand -base64 24\`), or unset it to use OAuth only.`;
+  }
+  return null;
 }
 
 /** Why an operator-supplied admin key is refused, or null when it is acceptable. */

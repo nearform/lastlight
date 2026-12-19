@@ -69,6 +69,8 @@ export interface LoginMethodOptions {
   adminPassword?: string;
   slackOAuthClientId?: string;
   slackOAuthClientSecret?: string;
+  /** The Slack workspace (team id or domain) allowed to sign in, or `*` for any. */
+  slackAllowedWorkspace?: string;
   githubOAuthClientId?: string;
   githubOAuthClientSecret?: string;
   githubAllowedOrg?: string;
@@ -78,9 +80,29 @@ export interface LoginMethodOptions {
 export function enabledLoginMethods(opts: LoginMethodOptions): Set<LoginMethod> {
   const methods = new Set<LoginMethod>();
   if (opts.adminPassword) methods.add("password");
-  if (opts.slackOAuthClientId && opts.slackOAuthClientSecret) methods.add("slack");
+  if (slackLoginEnabled(opts)) methods.add("slack");
   if (opts.githubOAuthClientId && opts.githubOAuthClientSecret && opts.githubAllowedOrg) methods.add("github");
   return methods;
+}
+
+/**
+ * Whether Slack sign-in is enabled: the client id and secret AND an allowed
+ * workspace, which may be an explicit `*`. Like GitHub without an allowed org,
+ * Slack without one stays off rather than admitting every workspace.
+ */
+export function slackLoginEnabled(opts: LoginMethodOptions): boolean {
+  return Boolean(opts.slackOAuthClientId && opts.slackOAuthClientSecret && opts.slackAllowedWorkspace?.trim());
+}
+
+/**
+ * Whether a Slack identity signed in through the allowed workspace. `allowed`
+ * is a team id, a team domain, or `*` (any workspace); unset allows none.
+ */
+export function slackWorkspaceAllowed(allowed: string | undefined, teamId?: string, teamDomain?: string): boolean {
+  const want = allowed?.trim();
+  if (!want) return false;
+  if (want === "*") return true;
+  return (Boolean(teamId) && teamId === want) || (Boolean(teamDomain) && teamDomain === want);
 }
 
 /** Build the {@link TokenKeys} for a boot. `epoch` defaults to an in-memory one (tests). */

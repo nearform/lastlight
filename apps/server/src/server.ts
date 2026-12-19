@@ -62,7 +62,7 @@ import { gatewayHostsStillAllowed, operatorAllowHosts } from "./sandbox/egress-a
 import { writeModelGatewayConfig } from "./sandbox/model-gateway.js";
 import { initTelemetry, shutdownTelemetry } from "./telemetry/index.js";
 import { authMiddleware, authDisabledFromEnv, tokenKeys, actorFromContext } from "./admin/auth.js";
-import { openSessionEpoch, resolveAdminSecret, SecretConfigError, webhookSecretProblem } from "./admin/admin-secret.js";
+import { adminPasswordProblem, openSessionEpoch, resolveAdminSecret, SecretConfigError, webhookSecretProblem } from "./admin/admin-secret.js";
 import { ADMIN_API_MAX_BODY_BYTES } from "./admin/routes.js";
 import { bodyLimit } from "hono/body-limit";
 import { recordActivity } from "./activity.js";
@@ -311,6 +311,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     startupLog.fatal("Fix your .env and restart.");
     process.exit(78); // EX_CONFIG — sysexits.h convention
   }
+  const passwordProblem = adminPasswordProblem(process.env.ADMIN_PASSWORD);
+  if (passwordProblem) {
+    startupLog.fatal(passwordProblem);
+    startupLog.fatal("Fix your .env and restart.");
+    process.exit(78); // EX_CONFIG — sysexits.h convention
+  }
   const loginMethods = {
     adminPassword: process.env.ADMIN_PASSWORD ?? "",
     slackOAuthClientId: process.env.SLACK_OAUTH_CLIENT_ID,
@@ -318,6 +324,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     githubOAuthClientId: process.env.GITHUB_OAUTH_CLIENT_ID,
     githubOAuthClientSecret: process.env.GITHUB_OAUTH_CLIENT_SECRET,
     githubAllowedOrg: process.env.GITHUB_ALLOWED_ORG,
+    slackAllowedWorkspace: process.env.SLACK_ALLOWED_WORKSPACE,
   };
   const authDisabled = authDisabledFromEnv(process.env);
   // Everything a session token is signed and checked against, including the
@@ -1342,9 +1349,6 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         honoApp: app,
         allowedUsers: config.slack.allowedUsers,
         deliveryChannel: config.slack.deliveryChannel,
-        // Match a Slack user's email to a `users` row so a Slack-initiated
-        // run/approval attributes to their GitHub login (issue #205).
-        users: db.users,
         ...(testing.slackApiUrl ? { slackApiUrl: testing.slackApiUrl } : {}),
         botIdentifier: "", // Will be resolved from Slack API on connect
         // Every chat reply the bot posts becomes a reaction target (issue

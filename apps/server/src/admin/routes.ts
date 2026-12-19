@@ -31,7 +31,8 @@ import {
   getContainerLogs,
   streamContainerLogs,
 } from "./docker.js";
-import { authMiddleware, createToken, verifyTokenForRefresh, actorFromContext, actorTypeFromContext, tokenKeys as buildTokenKeys, NO_LOGIN_METHOD_ERROR, type TokenKeys } from "./auth.js";
+import { authMiddleware, createToken, verifyTokenForRefresh, actorFromContext, actorTypeFromContext, tokenKeys as buildTokenKeys, slackLoginEnabled, slackWorkspaceAllowed, NO_LOGIN_METHOD_ERROR, type TokenKeys } from "./auth.js";
+import { PasswordLoginBackoff } from "./password-backoff.js";
 import { recheckIdentity } from "./session-recheck.js";
 import { bodyLimit } from "hono/body-limit";
 import { Cron } from "croner";
@@ -471,8 +472,13 @@ export interface AdminConfig {
   slackOAuthClientId?: string;
   slackOAuthClientSecret?: string;
   slackOAuthRedirectUri?: string;
-  /** Restrict login to this Slack workspace team_id or team domain */
+  /**
+   * The Slack workspace (team_id or team domain) allowed to sign in, or `*`
+   * for any. Slack sign-in stays disabled until it is set.
+   */
   slackAllowedWorkspace?: string;
+  /** Failed-password backoff; absent, one is created per route set (tests inject a fake clock). */
+  passwordBackoff?: PasswordLoginBackoff;
   /** GitHub OAuth config (optional — enables "Login with GitHub" on dashboard) */
   githubOAuthClientId?: string;
   githubOAuthClientSecret?: string;
@@ -856,7 +862,15 @@ export function createAdminRoutes(
 ): Hono {
   const app = new Hono();
 
-  const slackOAuthEnabled = Boolean(config.slackOAuthClientId && config.slackOAuthClientSecret);
+  const slackOAuthEnabled = slackLoginEnabled(config);
+  if (config.slackOAuthClientId && config.slackOAuthClientSecret && !slackOAuthEnabled) {
+    oauthLog.error(
+      "Slack OAuth client id/secret are set but SLACK_ALLOWED_WORKSPACE is empty. " +
+      "Set it to your Slack team id (or domain) to restrict login to that workspace, or to \"*\" to " +
+      "explicitly allow any workspace. Slack OAuth is disabled until this is set.",
+    );
+  }
+  const passwordBackoff = config.passwordBackoff ?? new PasswordLoginBackoff({ log: oauthLog });
   const githubCredsSet = Boolean(config.githubOAuthClientId && config.githubOAuthClientSecret);
   const githubOAuthEnabled = githubCredsSet && Boolean(config.githubAllowedOrg);
   if (githubCredsSet && !config.githubAllowedOrg) {
@@ -886,6 +900,7 @@ export function createAdminRoutes(
       adminPassword: config.adminPassword,
       slackOAuthClientId: config.slackOAuthClientId,
       slackOAuthClientSecret: config.slackOAuthClientSecret,
+      slackAllowedWorkspace: config.slackAllowedWorkspace,
       githubOAuthClientId: config.githubOAuthClientId,
       githubOAuthClientSecret: config.githubOAuthClientSecret,
       githubAllowedOrg: config.githubAllowedOrg,
@@ -1404,9 +1419,19 @@ export function createAdminRoutes(
     if (typeof body.password !== "string") {
       return c.json({ error: "password required" }, 400);
     }
+    // Backoff after repeated failures (`password-backoff.ts`). The check, the
+    // compare and the count run with no await between them, so parallel
+    // attempts cannot all slip past an engaging lock.
+    const retryAfter = passwordBackoff.retryAfterSeconds();
+    if (retryAfter > 0) {
+      c.header("Retry-After", String(retryAfter));
+      return c.json({ error: "too many failed password attempts; try again later", retryAfterSeconds: retryAfter }, 429);
+    }
     const a = Buffer.from(body.password);
     const b = Buffer.from(config.adminPassword);
     const ok = a.length === b.length && timingSafeEqual(a, b);
+    if (ok) passwordBackoff.recordSuccess();
+    else passwordBackoff.recordFailure();
     // A failed password attempt is one of the few things an audit stream is
     // unambiguously for. `actorType` is passed explicitly because there is no
     // token yet — the context this route runs in carries no actor at all, and
@@ -1549,53 +1574,44 @@ export function createAdminRoutes(
       const teamId = userInfo["https://slack.com/team_id"];
       const teamDomain = userInfo["https://slack.com/team_domain"];
 
-      // Workspace restriction check
-      if (config.slackAllowedWorkspace) {
-        const allowed = config.slackAllowedWorkspace;
-        const matchesId = teamId === allowed;
-        const matchesDomain = teamDomain === allowed;
-        if (!matchesId && !matchesDomain) {
-          oauthLog.warn("Slack login rejected: workspace not in allowlist", {
-            workspace: teamDomain ?? teamId ?? "unknown",
-            allowed,
-          });
-          return c.json({ error: "workspace not allowed" }, 403);
-        }
+      // The workspace the user signed in through (`team_id`) must be the
+      // allowed one; `*` admits any.
+      if (!slackWorkspaceAllowed(config.slackAllowedWorkspace, teamId, teamDomain)) {
+        oauthLog.warn("Slack login rejected: workspace not in allowlist", {
+          workspace: teamDomain ?? teamId ?? "unknown",
+          allowed: config.slackAllowedWorkspace,
+        });
+        return c.json({ error: "workspace not allowed" }, 403);
       }
 
-      // Capture / match a first-class user identity (issue #205): match the
-      // Slack email to an existing (GitHub) `users` row and link the Slack id
-      // onto it, else create a Slack-only row. When matched, the person's
-      // GitHub login rides the token so a Slack dashboard session attributes to
-      // the same user. Best-effort — never block a valid login on it.
-      let matchedLogin: string | undefined;
+      // Record the Slack identity (issue #205) as its own `users` row. It is
+      // never linked to a GitHub identity by email — a Slack profile email is
+      // not proof of owning the address (workspace admins can set it) — so a
+      // Slack session carries no GitHub login. Best-effort: never block a
+      // valid login on it.
       const slackUserId = userInfo["https://slack.com/user_id"];
       if (slackUserId) {
         try {
-          const user = await db.users.upsertSlackUser({
+          await db.users.upsertSlackUser({
             slackUserId,
             name: userInfo.name ?? null,
             email: userInfo.email ?? null,
           });
-          matchedLogin = user.login;
         } catch (err: unknown) {
           oauthLog.warn("Failed to persist Slack user", { slackUserId, err });
         }
       }
 
-      const token = createToken(keys, "slack", matchedLogin, {
+      const token = createToken(keys, "slack", undefined, {
         slackUserId,
         slackTeamId: teamId,
         slackTeamDomain: teamDomain,
       });
-      // `actorLogin` is the MATCHED GitHub login, or null when the email did not
-      // resolve to a `users` row — the same degradation #205 documents for the
-      // Slack connector, and the reason this column is nullable.
       await recordActivity(db, {
         action: "login",
-        actorLogin: matchedLogin ?? null,
+        actorLogin: null,
         actorType: "slack",
-        detail: { method: "slack", matched: !!matchedLogin },
+        detail: { method: "slack" },
       });
       // Redirect to dashboard with token in URL; App.tsx strips it immediately.
       // Trailing slash matters: Vite serves the SPA with base "/admin/" so a
@@ -1778,7 +1794,9 @@ export function createAdminRoutes(
 
   // Health
   app.get("/health", (c) => {
-    return c.json({ status: "ok", stateDir: config.stateDir });
+    // Public (no token), so it names no filesystem path; the root `/health`
+    // keeps paths in the server log for the same reason.
+    return c.json({ status: "ok" });
   });
 
   // Jira credential failures that would otherwise look like Jira going quiet

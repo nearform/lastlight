@@ -176,6 +176,7 @@ describe("GET /auth-required", () => {
     const app = createAdminRoutes(mockDb, mockSessions, mockSessions, makeConfig({
       slackOAuthClientId: "C123",
       slackOAuthClientSecret: "secret",
+      slackAllowedWorkspace: "*",
     }));
     const res = await request(app, "/auth-required");
     const body = await res.json() as { required: boolean; slackOAuth: boolean };
@@ -204,6 +205,7 @@ describe("GET /oauth/slack/authorize", () => {
     const app = createAdminRoutes(mockDb, mockSessions, mockSessions, makeConfig({
       slackOAuthClientId: "C123",
       slackOAuthClientSecret: "secret",
+      slackAllowedWorkspace: "*",
       slackOAuthRedirectUri: "http://localhost/callback",
     }));
     const res = await request(app, "/oauth/slack/authorize");
@@ -224,6 +226,7 @@ describe("GET /oauth/slack/callback", () => {
     const app = createAdminRoutes(mockDb, mockSessions, mockSessions, makeConfig({
       slackOAuthClientId: "C123",
       slackOAuthClientSecret: "secret",
+      slackAllowedWorkspace: "*",
       slackOAuthRedirectUri: "http://localhost/callback",
     }));
     // No cookie set → state mismatch
@@ -285,7 +288,7 @@ describe("GET /oauth/slack/callback", () => {
     global.fetch = originalFetch;
   });
 
-  it("redirects with token when no workspace restriction set", async () => {
+  it("redirects with token for any workspace when the allowed workspace is \"*\"", async () => {
     const originalFetch = global.fetch;
     global.fetch = mockSlackFetch({
       sub: "UANY",
@@ -296,6 +299,7 @@ describe("GET /oauth/slack/callback", () => {
     const app = createAdminRoutes(mockDb, mockSessions, mockSessions, makeConfig({
       slackOAuthClientId: "C123",
       slackOAuthClientSecret: "secret",
+      slackAllowedWorkspace: "*",
       slackOAuthRedirectUri: "http://localhost/callback",
     }));
 
@@ -703,7 +707,7 @@ describe("OAuth identity capture (issue #205)", () => {
     global.fetch = originalFetch;
   });
 
-  it("Slack login whose email matches a GitHub row links slack_user_id + carries that login", async () => {
+  it("Slack login whose email matches a GitHub row stays a separate identity", async () => {
     // Seed a GitHub identity first.
     await realDb.users.getOrCreateUserByGithub({ githubId: 99, login: "dev", email: "dev@corp.com" });
 
@@ -720,6 +724,7 @@ describe("OAuth identity capture (issue #205)", () => {
     const app = createAdminRoutes(realDb, mockSessions, mockSessions, makeConfig({
       slackOAuthClientId: "C123",
       slackOAuthClientSecret: "secret",
+      slackAllowedWorkspace: "*",
       slackOAuthRedirectUri: "http://localhost/callback",
     }));
 
@@ -732,12 +737,11 @@ describe("OAuth identity capture (issue #205)", () => {
     expect(res.status).toBe(302);
     const location = res.headers.get("location") ?? "";
 
-    // The Slack id linked onto the existing GitHub row (same person).
-    const linked = await realDb.users.findBySlackUserId("U777");
-    expect(linked?.login).toBe("dev");
-    expect(linked?.githubId).toBe(99);
-    // The token carries the matched GitHub login.
-    expect(decodeToken(tokenFromRedirect(location))?.login).toBe("dev");
+    // A Slack-only row; the GitHub row is untouched and the token has no login.
+    const slackRow = await realDb.users.findBySlackUserId("U777");
+    expect(slackRow?.login).toBeUndefined();
+    expect((await realDb.users.findByGithubId(99))?.slackUserId).toBeUndefined();
+    expect(decodeToken(tokenFromRedirect(location))?.login).toBeUndefined();
 
     global.fetch = originalFetch;
   });

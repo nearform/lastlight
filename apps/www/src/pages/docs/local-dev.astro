@@ -33,7 +33,7 @@ npm install`} />
 
 	<CodeBlock lang="bash" code={`GITHUB_APP_ID=123456
 GITHUB_APP_PRIVATE_KEY_PATH=./your-app.private-key.pem
-WEBHOOK_SECRET=your-webhook-secret   # required with an App; same value as the App's webhook settings`} />
+WEBHOOK_SECRET=   # required with an App: openssl rand -hex 32, same value as the App's webhook settings`} />
 
 	<p>
 		Drop the <code>.pem</code> file into the project root (or wherever
@@ -203,8 +203,8 @@ lastlight stats --daily 14                      # cost / token rollups`} />
 	</p>
 
 	<p>
-		If you set <code>ADMIN_PASSWORD</code> in <code>.env</code>, the dashboard will
-		prompt for it. Otherwise <code>dev-local.sh</code> runs it open
+		If you set <code>ADMIN_PASSWORD</code> in <code>.env</code> (at least 16 characters),
+		the dashboard will prompt for it. Otherwise <code>dev-local.sh</code> runs it open
 		(<code>LASTLIGHT_AUTH_DISABLED=true</code>) — fine on a laptop, never on a reachable host.
 	</p>
 

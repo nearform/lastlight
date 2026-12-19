@@ -32,8 +32,9 @@ sudo bash deploy/native/install.sh
 # 4. install.sh scaffolds /etc/lastlight/lastlight.env from the example
 #    and refuses to (re)start the service while any CHANGE_ME placeholder
 #    remains. Edit it. WEBHOOK_SECRET is required (the same value as the
-#    App's webhook settings). The template ships ADMIN_PASSWORD=CHANGE_ME:
-#    set a real password, or — if you log in with Slack / GitHub OAuth only —
+#    App's webhook settings). The template ships ADMIN_PASSWORD=CHANGE_ME,
+#    which the service refuses to start with: set a real password (at least
+#    16 characters), or — if you log in with Slack / GitHub OAuth only —
 #    delete that line. ADMIN_SECRET can stay unset; the service generates
 #    one into /var/lib/lastlight/admin-secret.
 sudo $EDITOR /etc/lastlight/lastlight.env

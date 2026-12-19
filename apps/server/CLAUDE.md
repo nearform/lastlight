@@ -1758,7 +1758,13 @@ Web search (optional, opt-in per agent step):
 
 Admin dashboard:
 
-- `ADMIN_PASSWORD` — enables password login. Auth is on when a password
+- `ADMIN_PASSWORD` — enables password login. Must be at least 16 characters
+  and not a placeholder (`CHANGE_ME`, `your-…`; the one list is
+  `isPlaceholderSecret` in `src/admin/admin-secret.ts`), else boot exits 78.
+  Failed password logins back off globally (`src/admin/password-backoff.ts`):
+  5 failures within 60 s → `429` + `Retry-After` for 60 s, doubling per further
+  failure up to 15 min; a success resets it. OAuth sign-in and token refresh
+  are unaffected. Auth is on when a password
   **or** a working OAuth provider (Slack / GitHub) is configured. Clearing the
   password while OAuth is configured keeps auth on (OAuth-only). With **no**
   login method the admin API and `/api/*` refuse every request (401; `/login`
@@ -1829,18 +1835,19 @@ Slack (optional):
   **and** approval button clicks (a refused clicker gets an ephemeral notice and
   the buttons stay). Empty = everyone.
 - `SLACK_OAUTH_CLIENT_ID`, `SLACK_OAUTH_CLIENT_SECRET`,
-  `SLACK_OAUTH_REDIRECT_URI` — enables "Login with Slack" on the dashboard
-  (OIDC via arctic, uses `openid.connect.userInfo`; requests the `email` scope
-  so a Slack login matches a `users` row by email — issue #205)
-- `SLACK_ALLOWED_WORKSPACE` — restrict OAuth login to one team_id / domain
+  `SLACK_OAUTH_REDIRECT_URI` — with `SLACK_ALLOWED_WORKSPACE`, enable "Login
+  with Slack" on the dashboard (OIDC via arctic, uses
+  `openid.connect.userInfo`). A Slack login is a Slack-only `users` row and its
+  token carries no GitHub login: it is never matched to a GitHub user by email
+  (a Slack profile email is not proof of owning the address).
+- `SLACK_ALLOWED_WORKSPACE` — **required** for Slack login: the team_id or
+  domain the user must have signed in through, or `*` for any workspace. Unset,
+  Slack login is disabled (boot logs an error) and Slack tokens stop verifying,
+  like GitHub OAuth without `GITHUB_ALLOWED_ORG`.
 - **Slack bot scope `reactions:read`** (setup step, issue #255) — required for **feedback signals**: with it (plus the `reaction_added` / `reaction_removed` event subscriptions, both in `deploy/slack/slack-manifest.json`) a 👍/👎 on a message the bot posted is scored against the workflow run that produced it. Without it Slack never delivers the event and the feature is dormant — silently, and harmlessly. **Re-consent the Slack app after adding it.**
-- **Slack bot scope `users:read.email`** (setup step, issue #205) — required
-  for **Slack → user matching**: with it, `web.users.info` returns the user's
-  `profile.email` so a Slack-initiated run/approval attributes to the same
-  person as their GitHub login (matched by email, `slack_user_id` linked lazily).
-  Without it the address is omitted and matching silently degrades to the Slack
-  username fallback — never blocking the run. Re-consent the Slack app after
-  adding the scope.
+- A Slack-initiated run or approval is attributed to the **Slack username**.
+  The connector no longer matches Slack users to GitHub logins by email, so the
+  `users:read.email` bot scope is no longer used.
 - `CHAT_BATCH_DEBOUNCE_MS` — settle window (ms, default 700; 0 disables) the
   `MessageBatcher` waits to coalesce a bursty thread before routing, so a rapid
   multi-message burst is classified once and answered as one ordered turn

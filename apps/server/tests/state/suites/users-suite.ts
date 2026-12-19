@@ -8,7 +8,9 @@
  * `tests/state/trigger-actor-type.test.ts`.
  */
 import { describe, it, expect, beforeEach } from "vitest";
+import { eq } from "drizzle-orm";
 import type { StateDb } from "#src/state/db.js";
+import { tablesOf } from "#src/state/client.js";
 import type { MakeDb, SuiteOpts } from "../store-suite.js";
 
 export function runUsersSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
@@ -83,21 +85,35 @@ export function runUsersSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
     });
 
     describe("UserStore.upsertSlackUser", () => {
-      it("matches an existing GitHub row by email and links slack_user_id", async () => {
+      it("never links to a GitHub row with the same email", async () => {
         const gh = await db.users.getOrCreateUserByGithub({
           githubId: 42,
           login: "octocat",
           email: "octo@example.com",
         });
-        const matched = await db.users.upsertSlackUser({
+        const slack = await db.users.upsertSlackUser({
           slackUserId: "U123",
           name: "Octo",
           email: "octo@example.com",
         });
-        expect(matched.id).toBe(gh.id);
-        expect(matched.login).toBe("octocat"); // retains GitHub identity
-        expect(matched.slackUserId).toBe("U123");
-        expect((await db.users.findBySlackUserId("U123"))?.login).toBe("octocat");
+        expect(slack.id).not.toBe(gh.id);
+        expect(slack.login).toBeUndefined();
+        expect(slack.githubId).toBeUndefined();
+        expect((await db.users.findByGithubId(42))?.slackUserId).toBeUndefined();
+      });
+
+      it("detaches a Slack id an older version linked onto a GitHub row", async () => {
+        const gh = await db.users.getOrCreateUserByGithub({ githubId: 7, login: "linked", email: "l@example.com" });
+        const { users } = tablesOf(db.client);
+        await db.client.update(users).set({ slackUserId: "U-old" }).where(eq(users.id, gh.id));
+
+        const slack = await db.users.upsertSlackUser({ slackUserId: "U-old", name: "Someone", email: "other@example.com" });
+        expect(slack.id).not.toBe(gh.id);
+        expect(slack.login).toBeUndefined();
+        const ghAfter = await db.users.findByGithubId(7);
+        expect(ghAfter?.slackUserId).toBeUndefined();
+        expect(ghAfter?.email).toBe("l@example.com");
+        expect((await db.users.findBySlackUserId("U-old"))?.id).toBe(slack.id);
       });
 
       it("creates a Slack-only row when no email matches", async () => {
@@ -121,12 +137,5 @@ export function runUsersSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
       });
     });
 
-    describe("UserStore.linkSlackUser", () => {
-      it("links a slack id onto an existing user", async () => {
-        const gh = await db.users.getOrCreateUserByGithub({ githubId: 1, login: "a" });
-        await db.users.linkSlackUser(gh.id, "U-link");
-        expect((await db.users.findBySlackUserId("U-link"))?.id).toBe(gh.id);
-      });
-    });
   });
 }

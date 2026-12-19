@@ -47,7 +47,8 @@ describe("resolveAuthMode", () => {
   it.each([
     [{ adminPassword: "pw" }, "on"],
     [{ adminPassword: "pw", authDisabled: true }, "on"],
-    [{ slackOAuthClientId: "c", slackOAuthClientSecret: "s" }, "on"],
+    [{ slackOAuthClientId: "c", slackOAuthClientSecret: "s", slackAllowedWorkspace: "*" }, "on"],
+    [{ slackOAuthClientId: "c", slackOAuthClientSecret: "s" }, "refuse"],
     [{ githubOAuthClientId: "c", githubOAuthClientSecret: "s", githubAllowedOrg: "acme" }, "on"],
     [{ githubOAuthClientId: "c", githubOAuthClientSecret: "s" }, "refuse"],
     [{}, "refuse"],
@@ -136,7 +137,7 @@ describe("admin routes by mode", () => {
   });
 
   it("on (OAuth only): /login never mints a token without a password", async () => {
-    const a = mounted({ slackOAuthClientId: "c", slackOAuthClientSecret: "s", authDisabled: true });
+    const a = mounted({ slackOAuthClientId: "c", slackOAuthClientSecret: "s", slackAllowedWorkspace: "*", authDisabled: true });
     const login = await req(a, "POST", "/admin/api/login", { body: "{}" });
     expect(login.status).toBe(400);
     expect((await req(a, "GET", "/admin/api/config")).status).toBe(401);

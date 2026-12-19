@@ -759,7 +759,6 @@ export interface FeedbackDailyRow {
 
 export interface Health {
   status: string;
-  stateDir: string;
 }
 
 /** A Jira credential failure counted since the server started (#501 §11). */

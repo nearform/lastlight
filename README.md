@@ -114,8 +114,9 @@ GITHUB_APP_ID=123456
 GITHUB_APP_PRIVATE_KEY_PATH=./your-app.private-key.pem
 GITHUB_APP_INSTALLATION_ID=789012
 
-# Webhook secret (required for webhook mode)
-WEBHOOK_SECRET=your-secret-here
+# Webhook secret (required for webhook mode): a random value, e.g.
+# `openssl rand -hex 32`, saved in the App's webhook settings too
+WEBHOOK_SECRET=
 
 # Model + provider — the wizard surfaces pi-ai's 15+ providers. The
 # registry lives in packages/shared/src/providers.ts; pick any `provider/model` it lists.

@@ -102,10 +102,10 @@ const checklist = [
 	{
 		group: 'Dashboard and chat',
 		items: [
-			'Set ADMIN_PASSWORD, or configure Slack or GitHub OAuth login. With no login method set, the dashboard and API refuse every request.',
+			'Set ADMIN_PASSWORD (at least 16 characters; the server refuses placeholders and shorter values), or configure Slack or GitHub OAuth login. With no login method set, the dashboard and API refuse every request.',
 			'Leave ADMIN_SECRET unset to have a key generated and kept in the data volume, or set it to at least 16 random characters.',
 			'Set DOMAIN to the real public hostname. Left empty, Caddy falls back to localhost with a self-signed certificate.',
-			'With Slack login, set SLACK_ALLOWED_WORKSPACE to your team.',
+			'With Slack login, set SLACK_ALLOWED_WORKSPACE to your team. Slack login stays off until it is set; * allows any workspace.',
 			'Set SLACK_ALLOWED_USERS. Slack messages do not go through the GitHub maintainer gate, and an empty list allows everyone in the workspace.',
 		],
 	},
