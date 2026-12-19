@@ -1,0 +1,123 @@
+/**
+ * The harness-wide review guard: GitHub's `pull_request_review.submitted`
+ * delivery for a review by the bot's own account reaches `onOwnReview`, and a
+ * review the harness did not record posting is dismissed, whichever workflow
+ * or token submitted it.
+ */
+import { createHmac } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { GitHubWebhookConnector, ownReviewOf } from "#src/connectors/github-webhook.js";
+import { resetRuntimeConfigForTests, setRuntimeConfig, type LastLightConfig } from "#src/config/config.js";
+import { checkOwnReview, type OwnReview } from "#src/workflows/handlers/own-review-check.js";
+import { ROGUE_REVIEW_DISMISS_MESSAGE } from "#src/workflows/handlers/review-guard.js";
+import type { ReviewRecordStore } from "#src/workflows/handlers/review-record.js";
+
+const BOT = "last-light[bot]";
+const SECRET = "test-webhook-secret";
+
+function reviewPayload(login: string, state = "approved") {
+  return {
+    action: "submitted",
+    sender: { login, type: login.endsWith("[bot]") ? "Bot" : "User" },
+    repository: { full_name: "acme/widgets", owner: { login: "acme" } },
+    pull_request: { number: 12, title: "t", user: { login: "outsider" } },
+    review: { id: 9001, state, commit_id: "sha-1", user: { login }, body: "" },
+  };
+}
+
+async function deliver(conn: GitHubWebhookConnector, payload: unknown, id: string) {
+  const body = JSON.stringify(payload);
+  const res = await conn.honoApp.request("/webhooks/github", {
+    method: "POST",
+    headers: {
+      "x-hub-signature-256": "sha256=" + createHmac("sha256", SECRET).update(body).digest("hex"),
+      "x-github-event": "pull_request_review",
+      "x-github-delivery": id,
+      "content-type": "application/json",
+    },
+    body,
+  });
+  return res.json();
+}
+
+beforeEach(() => setRuntimeConfig({ managedRepos: ["acme/widgets"] } as unknown as LastLightConfig));
+afterEach(() => resetRuntimeConfigForTests());
+
+describe("the webhook hands the bot's own reviews to the guard", () => {
+  it("passes the bot's review on, and nobody else's", async () => {
+    const seen: OwnReview[] = [];
+    const conn = new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: BOT, onOwnReview: (r) => seen.push(r) });
+    expect(await deliver(conn, reviewPayload(BOT), "d1")).toEqual({ accepted: true, kind: "own-review-check" });
+    await deliver(conn, reviewPayload("alice"), "d2");
+    await deliver(conn, reviewPayload("other-app[bot]"), "d3");
+    expect(seen).toEqual([{ owner: "acme", repo: "widgets", prNumber: 12, reviewId: 9001, state: "approved", commitId: "sha-1" }]);
+  });
+
+  it("ownReviewOf matches the login case-insensitively and refuses a malformed payload", () => {
+    expect(ownReviewOf(reviewPayload("Last-Light[bot]"), BOT)?.reviewId).toBe(9001);
+    expect(ownReviewOf({ ...reviewPayload(BOT), review: { id: "x", user: { login: BOT } } }, BOT)).toBeUndefined();
+  });
+});
+
+/** A review record with these posted ids and open intents (of live runs). */
+function store(posted: number[][], intents: Array<{ runId: string; headSha: string }> = []): ReviewRecordStore {
+  let reads = 0;
+  return {
+    activity: {
+      record: async () => undefined as never,
+      list: async (q: { action?: string }) => {
+        if (q.action === "review.post") {
+          const ids = posted[Math.min(reads++, posted.length - 1)] ?? [];
+          return { activity: ids.map((id, i) => ({ id: `p${i}`, outcome: "ok", detail: { runId: "r-other", reviewId: id } })) } as never;
+        }
+        return { activity: intents.map((d, i) => ({ id: `i${i}`, detail: d })) } as never;
+      },
+    },
+    runs: { getRun: async () => ({ status: "running" }) },
+  };
+}
+
+function github() {
+  const dismissed: Array<[number, string]> = [];
+  return { dismissed, client: { dismissPullRequestReview: async (_o: string, _r: string, _p: number, id: number, msg: string) => void dismissed.push([id, msg]) } };
+}
+
+const REVIEW: OwnReview = { owner: "acme", repo: "widgets", prNumber: 12, reviewId: 9001, state: "approved", commitId: "sha-1" };
+
+describe("checkOwnReview", () => {
+  it("leaves a review the harness recorded posting alone", async () => {
+    const gh = github();
+    expect(await checkOwnReview({ github: gh.client, store: store([[9001]]) }, REVIEW)).toBe("recorded");
+    expect(gh.dismissed).toEqual([]);
+  });
+
+  it("dismisses an approval the harness did not post", async () => {
+    const gh = github();
+    expect(await checkOwnReview({ github: gh.client, store: store([[]]) }, REVIEW)).toBe("dismissed");
+    expect(gh.dismissed).toEqual([[9001, ROGUE_REVIEW_DISMISS_MESSAGE]]);
+  });
+
+  it("a plain comment review cannot be dismissed, and is only reported", async () => {
+    const gh = github();
+    expect(await checkOwnReview({ github: gh.client, store: store([[]]) }, { ...REVIEW, state: "commented" })).toBe("not-dismissable");
+    expect(gh.dismissed).toEqual([]);
+  });
+
+  it("reads again while another run's open intent covers the commit, and accepts the id once recorded", async () => {
+    const gh = github();
+    const waits: number[] = [];
+    const verdict = await checkOwnReview(
+      { github: gh.client, store: store([[], [9001]], [{ runId: "r-other", headSha: "sha-1" }]), wait: async (ms) => void waits.push(ms) },
+      REVIEW,
+    );
+    expect(verdict).toBe("recorded");
+    expect(waits).toHaveLength(1);
+    expect(gh.dismissed).toEqual([]);
+  });
+
+  it("an intent on another commit covers nothing", async () => {
+    const gh = github();
+    const verdict = await checkOwnReview({ github: gh.client, store: store([[]], [{ runId: "r-other", headSha: "sha-2" }]), wait: async () => {} }, REVIEW);
+    expect(verdict).toBe("dismissed");
+  });
+});

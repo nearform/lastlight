@@ -138,6 +138,7 @@ import { triggerActorTypeFor } from "./engine/trigger-actor.js";
 import { externalRunContext } from "./engine/api-run-context.js";
 import { runSettingsOf } from "./workflows/run-settings.js";
 import { JiraHealth } from "./engine/jira/health.js";
+import { checkOwnReview } from "./workflows/handlers/own-review-check.js";
 
 /**
  * Dispatch-context keys a caller may never supply to a run's vars. The
@@ -1341,6 +1342,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       // human labelling an issue on github.com moved nothing for up to the full
       // TTL. Synchronous by contract, like the hooks around it.
       onBoardChanged: (repo) => invalidateBoard(repo),
+      // The harness-wide review guard: a review by the bot's account that the
+      // harness did not post (`review-record.ts`) is dismissed, whichever
+      // phase's token submitted it.
+      onOwnReview: (review) => {
+        if (!github) return;
+        void checkOwnReview({ github, store: db }, review).catch((err: unknown) =>
+          logger("review-guard").error("The own-review check failed", { repo: `${review.owner}/${review.repo}`, prNumber: review.prNumber, err }),
+        );
+      },
       // Team/org membership changed — forget the affected slice of the
       // dashboard visibility cache (issue #169). Deleting rows is the whole
       // response: the cache is filled on demand per logged-in user, so the next

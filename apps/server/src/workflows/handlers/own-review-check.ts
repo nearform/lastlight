@@ -1,0 +1,80 @@
+/**
+ * The harness-wide review guard: every formal review the bot's account
+ * submits is checked against the harness's record of the reviews it posts
+ * (`review-record.ts`), whichever workflow, token or moment it came from.
+ *
+ * Only `post-review` posts a formal review. Every other agent turn that reads
+ * untrusted text runs with a `read` token, but build, the fix family,
+ * dependabot-pr-merge and security-feedback must hold `pull_requests:write`,
+ * and a copied token stays usable until it is revoked. So GitHub's own
+ * `pull_request_review.submitted` webhook for a review by the bot is the
+ * check point (the connector hands it here, `onOwnReview`): unlike a sweep
+ * after a phase, it sees a review on ANY pull request in the repo, at any
+ * time, from any phase.
+ *
+ * A review whose id the record holds is the harness's. One on a commit that
+ * another run's open intent covers may be that run's, its id not yet
+ * recorded: the check reads again after a pause, a bounded number of times.
+ * Anything else is logged as an error and, when GitHub allows it (APPROVED,
+ * CHANGES_REQUESTED), dismissed.
+ */
+import type { GitHubClient } from "../../engine/github/github.js";
+import { logger } from "../../logging/logger.js";
+import { readReviewRecord, type ReviewRecordStore } from "./review-record.js";
+import { ROGUE_REVIEW_DISMISS_MESSAGE } from "./review-guard.js";
+
+const log = logger("review-guard");
+
+export interface OwnReview {
+  owner: string;
+  repo: string;
+  prNumber: number;
+  reviewId: number;
+  /** GitHub's state, any case (`approved`, `CHANGES_REQUESTED`, …). */
+  state: string;
+  /** The commit the review is on. */
+  commitId: string | null;
+}
+
+export type OwnReviewVerdict = "recorded" | "dismissed" | "not-dismissable" | "dismiss-failed" | "still-pending";
+
+const DISMISSABLE = new Set(["APPROVED", "CHANGES_REQUESTED"]);
+
+export interface OwnReviewDeps {
+  github: Pick<GitHubClient, "dismissPullRequestReview">;
+  store: ReviewRecordStore;
+  /** Pause between reads while another run's intent covers the commit. */
+  wait?: (ms: number) => Promise<void>;
+  /** Reads before giving up on a covered review (default 6, 5 s apart). */
+  attempts?: number;
+  waitMs?: number;
+}
+
+export async function checkOwnReview(deps: OwnReviewDeps, review: OwnReview): Promise<OwnReviewVerdict> {
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const attempts = deps.attempts ?? 6;
+  const pr = { owner: review.owner, repo: review.repo, prNumber: review.prNumber };
+  const where = { repo: `${review.owner}/${review.repo}`, prNumber: review.prNumber, reviewId: review.reviewId };
+  for (let i = 0; i < attempts; i++) {
+    // No run of our own: every open intent of a live run counts.
+    const record = await readReviewRecord(deps.store, pr, "");
+    if (record.postedIds.has(review.reviewId)) return "recorded";
+    const covered = !!review.commitId && record.openIntents.some((intent) => intent.headSha === review.commitId);
+    if (!covered) break;
+    if (i === attempts - 1) {
+      log.warn("A review by the bot is still covered by another run's open intent; leaving it to that run's guard", where);
+      return "still-pending";
+    }
+    await wait(deps.waitMs ?? 5000);
+  }
+  const state = review.state.toUpperCase();
+  log.error("A formal review was submitted by the bot that the harness did not post", { ...where, state });
+  if (!DISMISSABLE.has(state)) return "not-dismissable";
+  try {
+    await deps.github.dismissPullRequestReview(review.owner, review.repo, review.prNumber, review.reviewId, ROGUE_REVIEW_DISMISS_MESSAGE);
+    return "dismissed";
+  } catch (err) {
+    log.error("Could not dismiss a review the harness did not post", { ...where, err });
+    return "dismiss-failed";
+  }
+}

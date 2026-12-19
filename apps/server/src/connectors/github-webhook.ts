@@ -128,6 +128,14 @@ export interface GitHubWebhookConfig {
    * side-effect, not a handler.
    */
   onBoardChanged?: (repo: string) => void;
+  /**
+   * A formal review the bot's own account submitted (`pull_request_review`
+   * `submitted`, reviewer = `botLogin`), from any repo the App is installed
+   * on. The harness-wide review guard (`handlers/own-review-check.ts`)
+   * dismisses one the harness did not post. Synchronous by contract: the
+   * hook starts its work and returns.
+   */
+  onOwnReview?: (review: { owner: string; repo: string; prNumber: number; reviewId: number; state: string; commitId: string | null }) => void;
 }
 
 /**
@@ -334,6 +342,21 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
         } catch (err: unknown) {
           // A cache that refuses to clear must not cost us the delivery.
           log.debug("Board invalidation hook failed", { repoFullName, err });
+        }
+      }
+
+      // A formal review by the bot's own account: checked against the
+      // harness's record of the reviews it posts, before the bot-sender
+      // filter drops the delivery. Nothing routes it to a workflow.
+      if (eventType === "pull_request_review" && action === "submitted") {
+        const own = ownReviewOf(payload, this.config.botLogin);
+        if (own) {
+          try {
+            this.config.onOwnReview?.(own);
+          } catch (err: unknown) {
+            log.error("The own-review check failed to start", { repo: repoFullName, err });
+          }
+          return c.json({ accepted: true, kind: "own-review-check" }, 200);
         }
       }
 
@@ -1049,6 +1072,22 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
  * login, or any `[bot]` login. The one classification both the connector's
  * bot filter and the envelope's `senderIsBot` use.
  */
+/** The review a `pull_request_review` payload carries, when the bot's account wrote it. */
+export function ownReviewOf(
+  payload: any,
+  botLogin: string,
+): { owner: string; repo: string; prNumber: number; reviewId: number; state: string; commitId: string | null } | undefined {
+  const login = String(payload?.review?.user?.login ?? "").toLowerCase();
+  const bot = botLogin.toLowerCase();
+  if (!login || !bot || login !== bot) return undefined;
+  const [owner, repo] = String(payload?.repository?.full_name ?? "").split("/");
+  const prNumber = Number(payload?.pull_request?.number);
+  const reviewId = Number(payload?.review?.id);
+  if (!owner || !repo || !Number.isSafeInteger(prNumber) || prNumber <= 0 || !Number.isSafeInteger(reviewId) || reviewId <= 0) return undefined;
+  const commitId = typeof payload.review.commit_id === "string" ? payload.review.commit_id : null;
+  return { owner, repo, prNumber, reviewId, state: String(payload.review.state ?? ""), commitId };
+}
+
 export function isBotSenderOf(payload: { sender?: { login?: string; type?: string } | null }, botLogin: string): boolean {
   const login = payload.sender?.login || "";
   return payload.sender?.type === "Bot" || login === botLogin || login.endsWith("[bot]");
