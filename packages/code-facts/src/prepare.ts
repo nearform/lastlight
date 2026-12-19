@@ -73,6 +73,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isAlias, isMap, isScalar, parseDocument, visit } from "yaml";
 
 import { DEFAULT_REPORT_CANDIDATES } from "./coverage.js";
 import { repoSlug } from "./git.js";
@@ -284,10 +285,49 @@ export function yarnRepoCodeReason(repo: string): string | null {
   } catch {
     return "its .yarnrc.yml could not be read, so whether it loads plugins is unknown";
   }
-  const match = /^["']?plugins["']?\s*:(.*)$/m.exec(text);
-  if (!match) return null;
-  const inline = match[1]!.replace(/#.*$/, "").trim();
-  if (inline === "[]") return null;
+  return yarnrcPluginsReason(text);
+}
+
+/** The largest `.yarnrc.yml` read; a bigger one is refused unread. */
+const MAX_YARNRC_BYTES = 64 * 1024;
+
+/**
+ * Yarn berry reads `.yarnrc.yml` with js-yaml (failsafe schema, last duplicate
+ * key wins), or with its legacy grammar when the file opens with the
+ * `# yarn lockfile v1` header. So the file is PARSED here, never matched line
+ * by line: a flow mapping, a quoted or escaped key, an explicit `? plugins`
+ * key all declare plugins to yarn. Anything this parse could read differently
+ * from yarn's, or cannot read at all, refuses: the legacy header, a parse
+ * error, a duplicate key, an anchor, alias or merge key, a top level that is
+ * not a mapping. Only a top-level `plugins` that is an empty list passes.
+ */
+export function yarnrcPluginsReason(text: string): string | null {
+  const unknown = (why: string) =>
+    `its .yarnrc.yml ${why}, so whether yarn loads plugins from it is unknown`;
+  if (Buffer.byteLength(text, "utf8") > MAX_YARNRC_BYTES) return unknown(`is over ${MAX_YARNRC_BYTES} bytes`);
+  if (/^(#.*(\r?\n))*?#\s+yarn\s+lockfile\s+v1\r?\n/i.test(text)) {
+    return unknown("uses yarn's legacy grammar");
+  }
+  const doc = parseDocument(text, { uniqueKeys: true, merge: false });
+  if (doc.errors.length > 0) return unknown("does not parse as YAML");
+  let tricky = false;
+  visit(doc, {
+    Node: (_key, node) => {
+      if (node.anchor || isAlias(node)) tricky = true;
+      if (isMap(node)) {
+        for (const pair of node.items) if (isScalar(pair.key) && pair.key.value === "<<") tricky = true;
+      }
+      return tricky ? visit.BREAK : undefined;
+    },
+  });
+  if (tricky) return unknown("uses anchors, aliases or merge keys");
+  const contents = doc.contents;
+  if (contents === null || (isScalar(contents) && contents.value === null)) return null;
+  if (!isMap(contents)) return unknown("is not a mapping at the top level");
+  const value: unknown = doc.toJS({ maxAliasCount: 0 });
+  const plugins = (value as Record<string, unknown>).plugins;
+  if (!Object.prototype.hasOwnProperty.call(value, "plugins")) return null;
+  if (Array.isArray(plugins) && plugins.length === 0) return null;
   return "its .yarnrc.yml declares `plugins:`, which yarn loads as code during the install";
 }
 

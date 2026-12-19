@@ -271,6 +271,51 @@ describe("scripts off means no repository-supplied code runs in the install", ()
     expect(env.degraded.map((d) => d.reason).join(" ")).toMatch(/plugins/);
   });
 
+  it("yarn: reads .yarnrc.yml as YAML, so any spelling of a plugins list refuses the install", () => {
+    // Yarn parses the file as YAML (js-yaml): every one of these declares
+    // plugins to it, whatever a line-based reading of the text sees.
+    const loading = [
+      '{"plugins": [{"path": "x.cjs"}]}\n',
+      "{plugins: [x.cjs]}\n",
+      "? plugins\n: - x.cjs\n",
+      '"plu\\x67ins":\n  - x.cjs\n',
+      "nodeLinker: node-modules\n'plugins': [x.cjs]\n",
+      "--- \nplugins:\n  - x.cjs\n",
+      "plugins: !!seq\n  - x.cjs\n",
+    ];
+    // Files yarn would read some other way than the parser here, or that this
+    // parser cannot read, refuse too: an unknown reading is not a clean one.
+    const unknown = [
+      "plugins: [x.cjs\n", // does not parse
+      "base: &b {plugins: [x.cjs]}\n<<: *b\n", // anchors and merge keys
+      "nodeLinker: a\nnodeLinker: b\n", // duplicate keys (yarn keeps the last)
+      "# yarn lockfile v1\nplugins x.cjs\n", // yarn's legacy grammar, not YAML
+      "- plugins\n", // not a mapping at the top
+    ];
+    for (const text of [...loading, ...unknown]) {
+      const repo = tree({
+        "package.json": JSON.stringify({ packageManager: "yarn@4.5.3" }),
+        "yarn.lock": "",
+        ".yarnrc.yml": text,
+      });
+      const { exec, calls } = recordingExec();
+      const env = prepareTree({ repo, install: true, exec });
+      expect(calls, text).toHaveLength(0);
+      expect(env.install, text).toBe("failed");
+    }
+    // And the files that load nothing still install.
+    for (const text of ["", "# comment only\n", "plugins: []\nnodeLinker: node-modules\n", "{nodeLinker: node-modules}\n"]) {
+      const repo = tree({
+        "package.json": JSON.stringify({ packageManager: "yarn@4.5.3" }),
+        "yarn.lock": "",
+        ".yarnrc.yml": text,
+      });
+      const { exec, calls } = recordingExec();
+      prepareTree({ repo, install: true, exec });
+      expect(calls, text).toHaveLength(1);
+    }
+  });
+
   it("the environment overrides the .npmrc and corepack settings that run code", () => {
     const env = envFor(false);
     expect(env.npm_config_git).toBe("git");

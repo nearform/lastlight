@@ -778,7 +778,11 @@ Four things about it that are decisions, not implementation detail:
   on either major — plus `YARN_IGNORE_PATH=1` against a repo `yarnPath` /
   `yarn-path`; a `.yarnrc.yml` that declares `plugins:` is refused outright
   (`install: "failed"`, said in `degraded[]`), since nothing turns plugin
-  loading off. The environment also overrides the `.npmrc` keys that run code
+  loading off. The file is PARSED as YAML (`yarnrcPluginsReason`), never
+  matched line by line, so a flow mapping or a quoted/escaped key cannot hide
+  the list; a file this parse might read differently from yarn (legacy
+  header, parse error, duplicate key, anchor/alias/merge key, non-mapping top
+  level) refuses too. The environment also overrides the `.npmrc` keys that run code
   (`git`, `script-shell`, `node-options`; npm and pnpm rank `npm_config_*`
   above a project `.npmrc`) and sets `COREPACK_ENV_FILE=0` +
   `COREPACK_ENABLE_UNSAFE_CUSTOM_URLS=0`, because corepack otherwise reads
@@ -1613,9 +1617,9 @@ error (`--never-fail` flattens that to 0).
 
 ## `toolchain.json` — the single source of truth
 
-Design review §D3. Three consumers: `sandbox-base.Dockerfile` reads it as build
-ARGs (WP2 — which also fixes the floating `pipx install semgrep` and
-`astral.sh/uv/install.sh`), this package probes and **stamps** what resolved into
+Design review §D3. Three consumers: the image builds read versions and
+digests from it (`sandbox-base.Dockerfile` and the agent `Dockerfile`, through
+`apps/server/deploy/fetch-pinned.sh`), this package probes and **stamps** what resolved into
 every envelope, and the eval preflight refuses on a mismatch.
 
 The npm-resolved engines are deliberately **not** in it: `package.json` +
@@ -1655,6 +1659,15 @@ manifest is at **schema version 2** because of the `source` → `sources` change
 
 `sandbox-base.Dockerfile` selects gitleaks on `TARGETARCH`, which is also what
 unbreaks an arm64 image build.
+
+**Every image download is pinned by digest here.** `sha256.<platform>` beside
+`sources` (linux rows only — no image fetches darwin) for gitleaks, opengrep and
+uv, and an `image` section for what the images download that this package never
+probes (fnm, Docker's apt key, the Docker CLI package version).
+`apps/server/deploy/fetch-pinned.sh` reads both and fails the build on a
+mismatch; the Dockerfiles read versions from this file instead of repeating them
+as ARGs. Bumping a version means replacing its digests in the same edit (the
+`$comment` says how).
 
 ## Rules
 
