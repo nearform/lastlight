@@ -196,6 +196,18 @@ YAML pipeline and definition diagrams (`WorkflowPipeline`,
 All of `lib/run-graph.ts` and `lib/run-phase-list.ts` is pure and tested
 (`tests/runGraph.test.ts` lays out every committed graph in node).
 
+## Rendering agent Markdown
+
+`timeline/markdown.ts` renders every transcript and artifact Markdown body
+(`components/timeline/Markdown.tsx`). That text quotes issues, comments and
+fetched pages, so the renderer emits only what Markdown produces: raw HTML is
+escaped as text, a remote image renders as a link ("image: <url>") rather than
+loading (only an image on this origin's artifact routes renders inline), a link
+keeps only an http(s) / mailto / relative target and always gets our own
+`rel="noopener noreferrer" target="_blank"`. DOMPurify runs after it with no
+`style`, forms or embedded documents (`MARKDOWN_PURIFY_CONFIG` + a hook). The
+pure step, `markdownToHtml`, is tested in `tests/markdown.test.ts`.
+
 ## Commands
 
 ```bash
