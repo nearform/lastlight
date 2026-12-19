@@ -16,8 +16,8 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	<div class="docs-callout warn">
 		<div class="docs-callout-body">
 			<strong>Deploy on an isolated host.</strong> Last Light runs arbitrary
-			agent-generated code inside per-phase sandboxes (gondolin VMs by default, or
-			Docker containers when <code>LASTLIGHT_SANDBOX=docker</code>). While that
+			agent-generated code inside per-phase sandboxes (Docker containers, the default
+			<code>docker</code> backend). While that
 			isolation is strong, it is early-stage software and may have undiscovered
 			weaknesses. Put it on a host that cannot reach your internal systems,
 			databases, or credentials beyond what it explicitly needs.
@@ -26,12 +26,13 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
-			<strong>Docker-free alternative.</strong> On a Linux host with
+			<strong>Not for production: the native gondolin deploy.</strong> On a Linux host with
 			<code>/dev/kvm</code> available, the
 			<a href="https://github.com/nearform/lastlight/blob/main/apps/server/deploy/native/README.md" target="_blank" rel="noopener">native systemd deploy</a>
-			runs the harness directly under systemd and uses gondolin for sandboxing —
-			no Docker required. Re-deploys are a <code>git pull</code> plus
-			<code>sudo bash deploy/native/install.sh</code>.
+			runs the harness directly under systemd and uses gondolin for sandboxing, with no
+			Docker. gondolin runs file search, the GitHub tools, host git and command phases on
+			the host, so it is for local development and trusted repositories only, not a
+			security boundary for untrusted ones.
 		</div>
 	</div>
 

@@ -214,7 +214,7 @@ const checklist = [
 				<path d="M635,398 L716,400" class="d-line" marker-end="url(#arrow)" />
 			</svg>
 		</figure>
-		<p class="section-note">The other backends make the same promises by other means. <strong>gondolin</strong> runs the agent in a QEMU micro-VM whose HTTP interceptor rejects off-list hosts, and makes the model call outside the VM, so the key never enters it. <strong>kubernetes</strong> runs a Pod per phase and enforces egress with a <code>CiliumNetworkPolicy</code>. Without Cilium, nothing enforces egress, so treat that combination as unfiltered.</p>
+		<p class="section-note">The other backends make some of the same promises by other means. <strong>gondolin</strong> runs the agent's shell and file tools in a QEMU micro-VM whose HTTP interceptor rejects off-list hosts, and makes the model call outside the VM, so the key never enters it. But file search, the GitHub tools, host git and command phases run on the harness host, so gondolin (and <code>none</code>) is for local development and evals only, not a security boundary for untrusted repositories; the harness warns at boot when it sees one in a production environment. <strong>kubernetes</strong> runs a Pod per phase and enforces egress with a <code>CiliumNetworkPolicy</code>. Without Cilium, nothing enforces egress, so treat that combination as unfiltered.</p>
 	</section>
 
 	<!-- Layers -->

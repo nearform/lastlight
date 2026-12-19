@@ -1067,7 +1067,7 @@ async function collectGatewayProvider(): Promise<{
       `secret, so it is safe to commit. The key stays in ${teal("instance/secrets/.env")}.\n\n` +
       dim("The sandbox egress firewall follows the URL automatically. A gateway on\n") +
       dim("localhost or a private IP is only reachable from the in-process sandbox\n") +
-      dim("backends (gondolin / none), where the model call runs on the host."),
+      dim("backends (gondolin / none — local development only), where the model call runs on the host."),
     "Gateway endpoint",
   );
   return { model, providerApiKey: { envKey, value: key }, providers: { [prefix]: override } };

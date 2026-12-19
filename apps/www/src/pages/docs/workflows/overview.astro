@@ -28,8 +28,8 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	<p>
 		These run a pipeline of phases, often with loops, approval gates or
 		parallel fan-out. Each agent phase is a fresh session in the sandbox
-		(a gondolin micro-VM by default; Docker, smolvm or Kubernetes if
-		configured), with a shared workspace so files persist between phases.
+		(a Docker container by default; Kubernetes, smolvm, or a gondolin
+		micro-VM for local development, if configured), with a shared workspace so files persist between phases.
 	</p>
 
 	<div class="workflow-card-grid">

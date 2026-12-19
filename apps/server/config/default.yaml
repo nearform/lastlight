@@ -136,7 +136,11 @@ otel:
   collectorHosts: []
 
 sandbox:
-  backend: gondolin
+  # docker is the production backend: boot refuses when the Docker daemon or the
+  # lastlight-sandbox image is missing. gondolin (QEMU micro-VM) and none run
+  # agent tooling on the harness host and are for local development and evals
+  # only: set LASTLIGHT_SANDBOX=gondolin (or none) to use one.
+  backend: docker
   maxTurns: 200
   # Wall-clock budgets (issue #385). This file is the ONLY place a timeout
   # default lives — code carries no numeric fallback, and a missing or invalid
@@ -746,9 +750,8 @@ review:
     # How many `site-review` investigators run AT ONCE.
     #
     # A CEILING the run clamps again per backend, never the effective value. On
-    # the shipped default backend (gondolin) each agent session is a QEMU
-    # micro-VM inside the harness process, so it pins to 1 and this key changes
-    # nothing at all until that is measured; `none` takes it up to 16 (a
+    # gondolin each agent session is a QEMU micro-VM inside the harness
+    # process, so it pins to 1 there until that is measured; `none` takes it up to 16 (a
     # paired top-8 fan-out) and `docker` up to 6. Lower it to bound provider rate-limit pressure or memory, NOT to
     # bound spend: the investigators cost the same in tokens either way.
     # `surveyConcurrency` is still read as its old name.

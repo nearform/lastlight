@@ -4,7 +4,7 @@
 # the `agent` service builds from this Dockerfile (see docker-compose.yml and
 # CLAUDE.md's Deployment section). The aspirational native/systemd model in
 # deploy/native/ is inactive. The same image is also used for local prod-like
-# smoke testing and the LASTLIGHT_SANDBOX=docker fallback path.
+# smoke testing; its sandbox backend is docker (the packaged default).
 #
 # Monorepo layout (Phase 2): the BUILD CONTEXT is the repo root; the server
 # package lives at apps/server/. A multi-stage pnpm workspace build compiles
@@ -73,7 +73,7 @@ RUN pnpm --filter lastlight-core deploy --prod /app
 
 # ── lastlight CLI build stage ────────────────────────────────────────────────
 # WHY THE AGENT IMAGE CARRIES THE CLI: on the in-process sandbox backends
-# (gondolin — the shipped default — and none), a workflow `type: bash` phase is
+# (gondolin and none, local development only), a workflow `type: bash` phase is
 # NOT executed in the sandbox image at all. `InProcessSandbox.runCommand`
 # (src/sandbox/sandbox.ts) spawns it on the host worktree via
 # `spawnSync("sh", ["-c", …])` — i.e. inside THIS container. pr-review.yaml's
@@ -199,7 +199,7 @@ RUN chmod +x /app/dist/workflows/overlay/check-cli.js \
 COPY --from=build /repo/apps/server/dashboard/dist /app/dashboard/dist
 # NOTE: `/app` must never hold an `AGENTS.md` or `CLAUDE.md`. `$STATE_DIR` is
 # `/app/data`, so every sandbox workspace lives UNDER this directory — and on the
-# in-process backends (gondolin, the shipped default, and none) pi's resource
+# in-process backends (gondolin and none, local development only) pi's resource
 # loader walks up from the agent's cwd to `/` collecting context files and
 # inlines each into the system prompt. A `/app/CLAUDE.md` (this package's
 # ~100 KB dev guide, which nothing at runtime reads) was therefore prepended to

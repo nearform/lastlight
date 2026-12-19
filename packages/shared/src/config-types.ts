@@ -417,8 +417,7 @@ export interface ReviewAnalysisConfig {
    * A CEILING, not a guarantee: the run clamps it to what the active sandbox
    * backend can actually hold. `none` and `docker` take the declared value;
    * `gondolin` boots a QEMU micro-VM per agent session inside the harness
-   * process and pins to 1, as does `smol` until measured. So on a stock
-   * deployment (gondolin) this key changes nothing at all today.
+   * process and pins to 1, as does `smol` until measured.
    *
    * Lower it to bound provider rate-limit pressure or memory, not to bound
    * spend: the investigators cost the same in tokens either way. Read from the

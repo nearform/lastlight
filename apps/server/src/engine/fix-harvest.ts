@@ -178,10 +178,9 @@ export function readHarvestedMarkers(
  *    local `.git/info/exclude`, and the kubernetes backend never got that code
  *    (#256). A guarantee that every new backend must re-implement is not a
  *    guarantee.
- * 2. **gondolin is the packaged default** (`sandbox.backend: gondolin`) and
- *    mounts only cwd, so a workspace-root sibling reached via `../` is simply
+ * 2. **gondolin** (the local-development backend) mounts only cwd, so a workspace-root sibling reached via `../` is simply
  *    unreachable inside the guest. A `../` journal would silently never be
- *    written on the default backend — the worst possible failure mode for a
+ *    written on that backend — the worst possible failure mode for a
  *    memory feature, because it looks like "the agent had nothing to say".
  *    `.git/` is inside cwd, so it is reachable there.
  * 3. **One uniform path is what makes the prompt and the harvest agree.** The

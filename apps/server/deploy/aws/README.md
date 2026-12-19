@@ -142,11 +142,7 @@ Certificate validation takes a few minutes. The ALB reports the target unhealthy
 ### 4. Wire up the overlay repository
 
 1. Copy `overlay/.github/workflows/deploy.yml` and `overlay/docker-compose.override.yml` into the overlay repository's root. Keep the override's port in step with `port`.
-2. In its `config.yaml`, use the docker sandbox backend. Ordinary EC2 instances have no `/dev/kvm`, which the default backend (gondolin) needs:
-   ```yaml
-   sandbox:
-     backend: docker
-   ```
+2. Keep the default docker sandbox backend (`sandbox.backend: docker`). gondolin is for local development only, and ordinary EC2 instances have no `/dev/kvm` for it anyway.
 3. *Settings → Actions → OIDC*: make the repository's OIDC subject claim use immutable ids (see **Immutable subjects** above), unless you set `deploy.github.subject = "name"`.
 4. *Settings → Environments*: create `production` (or whatever `deploy.github.environment` says). Add required reviewers if deploys should wait for an approval.
 5. *Settings → Secrets and variables → Actions → Variables*: add `AWS_DEPLOY_ROLE_ARN`, `AWS_DEPLOY_DOCUMENT`, `AWS_DEPLOY_INSTANCE` and `AWS_REGION` from `terraform output deploy` (the basic example prints them as `overlay_repo_variables`). These are not secrets: without a token from that repository's environment, the role can't be assumed.

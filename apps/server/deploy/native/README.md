@@ -1,8 +1,13 @@
 # Native deploy (systemd + gondolin)
 
-Production deploy for `lastlight` as a systemd service on a KVM-capable
-Linux host. Replaces the Docker compose deploy; the Dockerfiles in the
-repo root are kept only for local prod-like smoke testing.
+`lastlight` as a systemd service on a KVM-capable Linux host, with the
+gondolin sandbox backend.
+
+> **Local development and trusted repositories only.** gondolin runs file
+> search, the GitHub tools, host git and command phases on the host, so it is
+> not a security boundary for untrusted repositories, and the harness logs a
+> warning at boot when `NODE_ENV=production`. The production deploy is the
+> Docker compose stack with the docker sandbox backend (the packaged default).
 
 ## Why native
 

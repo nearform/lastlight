@@ -75,7 +75,8 @@ The terms used across this spec, in dependency order.
   installation token receives for a given workflow's sandbox. A triage
   run literally cannot push code.
 - **Sandbox** — the isolated environment one agent session runs in. Two
-  backends: `gondolin` (QEMU micro-VM, default) and `docker` container.
+  backends: `docker` container (the default, and the production backend) and
+  `gondolin` (QEMU micro-VM, local development only).
   Both apply a default-deny network egress policy and receive only a
   scoped GitHub token, never the App PEM. Last Light puts the agent
   runtime *itself* inside this boundary (the agent-in-sandbox model),

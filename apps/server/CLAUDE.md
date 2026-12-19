@@ -62,7 +62,7 @@ layer: one on-disk store (`$STATE_DIR/auth.json`, override `LASTLIGHT_AUTH_FILE`
 `packages/cli/src/oauth-cli.ts`) drives the browser flow. **Two seams, different reach:**
 the in-process **chat** path (`chat-runner.ts`) passes the token as a per-call
 `apiKey`, so all three work; on the **sandbox** path it depends on the backend.
-The **in-process backends** (`gondolin` — the default — and `none`) run the
+The **in-process backends** (`gondolin` and `none`, local development and evals only) run the
 model call host-side, so the orchestrator hands agentic-pi `authFile` and pi's
 AuthStorage resolves **every** OAuth provider from it, Codex included. The
 **container backends** (`docker` / `smol` / `kubernetes`) run it in-guest, where
@@ -70,8 +70,8 @@ that host path is unreadable, so `agent-executor.ts` hands the agent turn
 `ANTHROPIC_OAUTH_TOKEN` / `COPILOT_GITHUB_TOKEN` instead (per turn, like every
 model credential — see "Model credentials in the sandbox" below) — and Codex has no in-guest env route, so it
 cannot authenticate *there* (the executor warns and points at a host-side
-backend). Codex is **not** chat-only on a default install; it is unusable only
-on the container backends.
+backend). Codex is unusable on the container backends, which includes the
+default (docker).
 
 **Model credentials in the sandbox.** A container sandbox's own env holds
 **no** provider key: it is inherited by every process in the container (the
@@ -435,6 +435,16 @@ src/
                         (`provision` / `stageSkills` / `runAgent` / `runCommand`
                         / `dispose`). The orchestrator (engine/executors) drives
                         them. See CONTEXT.md → "Sandbox execution".
+    backend-preflight.ts
+                        The boot check of the configured backend: docker
+                        (the packaged default) refuses the boot (exit 78)
+                        without a reachable Docker daemon or the
+                        lastlight-sandbox image, naming LASTLIGHT_SANDBOX=
+                        gondolin for local dev; gondolin / none warn when
+                        the process runs in a container or with
+                        NODE_ENV=production (local dev and evals only — they
+                        run agent tooling on the host). Tests replace the
+                        probes with `startServer({ testing: { sandboxProbes } })`.
     abort.ts            Stopping a turn or command early (#435): the
                         `signal` each adapter wires into its own timeout's
                         kill path, `SandboxAbortedError`, exit 130. Only the
@@ -1291,7 +1301,9 @@ RUN_SANDBOX_IT=1 npx vitest run tests/sandbox/base-freshness.integration.test.ts
 # fork, skills install, oauth) lives in packages/cli — see packages/cli/CLAUDE.md
 # for the full command catalogue and the deploy flow.
 
-# Local dev with a real sandbox backend (gondolin by default; docker/none opt-in)
+# Local dev. The backend is the configured one — docker by default, which
+# needs Docker running and `pnpm sandbox:build` (boot refuses otherwise).
+# Without Docker: LASTLIGHT_SANDBOX=gondolin pnpm dev (or =none).
 ./scripts/dev-local.sh                 # sets up $STATE_DIR + secrets,
                                         # then starts the harness in watch mode
                                         # (sets LASTLIGHT_AUTH_DISABLED=true when
@@ -1514,7 +1526,7 @@ Sandbox (smolvm `smol` backend — experimental, opt-in):
   via Hypervisor.framework / KVM). Local-only: needs the `smolvm` CLI on PATH
   and a host hypervisor. Driven by `SmolSandbox` (`src/sandbox/smol.ts`) over
   the smolvm CLI — peer of the docker backend (runs `agentic-pi run --sandbox
-  none` inside the VM). Not the default; `config/default.yaml` stays `gondolin`.
+  none` inside the VM). Not the default; `config/default.yaml` ships `docker`.
 - `SMOLVM_BIN` — `smolvm` CLI path (default `smolvm`).
 - `SMOLVM_IMAGE` — OCI ref OR a local `docker save` archive / rootfs dir
   (default `lastlight-sandbox:latest`). The archive form loads offline (no
@@ -1535,7 +1547,7 @@ Sandbox (`kubernetes` backend — in development, opt-in):
   (`@kubernetes/client-node`), a structural peer of the docker/smol backends
   behind the same `Sandbox` port, driven by `KubernetesSandbox`
   (`src/sandbox/k8s/kubernetes-sandbox.ts`). Not the default;
-  `config/default.yaml` stays `gondolin`. See `deploy/k8s/README.md` for the
+  `config/default.yaml` ships `docker`. See `deploy/k8s/README.md` for the
   cluster prerequisites and a ready-to-apply `kubectl apply -k` manifest set,
   and `spec/09-sandbox.md` for the full contract (pod lifecycle, credentials,
   egress via `CiliumNetworkPolicy`, per-PR workspace PVCs, quota-based

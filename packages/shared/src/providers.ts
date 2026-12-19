@@ -808,8 +808,8 @@ export interface OAuthProviderSpec {
    *
    * `null` does NOT mean chat-only. It only bites on the **container** backends
    * (docker / smol), where the model call happens in-guest and cannot read the
-   * host credential store. On the in-process backends (`gondolin`, the default,
-   * and `none`) the orchestrator passes agentic-pi `authFile` and pi's
+   * host credential store. On the in-process backends (`gondolin` and `none`,
+   * local development only) the orchestrator passes agentic-pi `authFile` and pi's
    * AuthStorage resolves every OAuth provider from it, Codex included. See the
    * OAuth block in `apps/server/src/engine/agent-executor.ts`.
    */

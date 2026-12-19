@@ -13,10 +13,13 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	</p>
 
 	<p>
-		The default sandbox backend is <strong>gondolin</strong> — agentic-pi's QEMU
-		micro-VM, using HVF on macOS or KVM on Linux. No Docker needed. Switch to
-		<code>LASTLIGHT_SANDBOX=docker</code> if you'd rather run sibling Docker containers
-		(useful for prod-like smoke testing), or <code>none</code> for in-process dev runs.
+		The default sandbox backend is <strong>docker</strong> — a sibling Docker container
+		per phase, the same backend production runs. It needs Docker running and the sandbox
+		image built (step 3); without them the harness refuses to boot and says so. To develop
+		without Docker, set <code>LASTLIGHT_SANDBOX=gondolin</code> (agentic-pi's QEMU micro-VM,
+		using HVF on macOS or KVM on Linux) or <code>none</code> for in-process runs. Both run
+		agent tooling on your machine: they are for local development and evals only, not a
+		security boundary for untrusted repositories.
 	</p>
 
 	<h2>1. Clone and install</h2>
@@ -41,13 +44,13 @@ WEBHOOK_SECRET=   # required with an App: openssl rand -hex 32, same value as th
 		<code>.gitignore</code>, so you won't accidentally commit it.
 	</p>
 
-	<h2>3. (Docker mode only) Build the sandbox image</h2>
+	<h2>3. Build the sandbox image</h2>
 
 	<CodeBlock lang="bash" code={`docker compose --profile build-only build sandbox`} />
 
 	<p>
-		Only needed if you set <code>LASTLIGHT_SANDBOX=docker</code>. The default gondolin
-		sandbox runs from the harness directly and needs no image build. Rebuild when
+		Needed for the default docker backend; skip it if you develop with
+		<code>LASTLIGHT_SANDBOX=gondolin</code> or <code>none</code>. Rebuild when
 		<code>sandbox.Dockerfile</code> changes.
 	</p>
 
@@ -70,7 +73,7 @@ LASTLIGHT_MODEL=openai/gpt-5.5
 OPENROUTER_API_KEY=sk-or-v1-...
 LASTLIGHT_MODEL=openrouter/anthropic/claude-sonnet-4.5
 
-# Sandbox backend — gondolin (default), docker, or none
+# Sandbox backend — docker (default), or gondolin / none for local dev without Docker
 # LASTLIGHT_SANDBOX=gondolin`} />
 
 	<p>

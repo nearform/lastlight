@@ -55,7 +55,7 @@ re-exported through `src/engine/github/profiles.ts`) carries:
 | `cwd?` | Agent's working directory |
 | `model?` | Provider/model — e.g. `anthropic/claude-sonnet-5-5` |
 | `variant?` | Reasoning effort — `off | minimal | low | medium | high | xhigh` |
-| `sandbox?` | Backend — `gondolin` (default) / `docker` / `smol` / `none` / `kubernetes` |
+| `sandbox?` | Backend — `docker` (the packaged default) / `gondolin` / `smol` / `none` / `kubernetes` |
 | `sessionsDir?` | Where the JSONL event log lands |
 | `unrestrictedEgress?` | Opt out of the strict allowlist |
 | `webSearch?` | Enable agentic-pi's web tools for this phase |
@@ -127,7 +127,32 @@ once, over shared building blocks in `src/engine/executors/shared.ts`.
 the env, and delegate. (This replaced the per-backend `executeDocker` /
 `executeSmol` / `executeInProcess` twins.)
 
-### `gondolin` — default
+### Boot check of the backend
+
+`startServer` checks the configured backend before it opens the state
+database (`sandboxBackendPreflight`, `src/sandbox/backend-preflight.ts`):
+
+- **`docker`** — the Docker daemon must answer (`docker info`) and the
+  `lastlight-sandbox:latest` image must be on the host. Either missing fails
+  the boot (exit 78) with a message naming the fix and
+  `LASTLIGHT_SANDBOX=gondolin` as the local-development alternative (`none`
+  for evals), instead of failing every agent phase later.
+- **`gondolin`, `none`** — never refused, but a `warn` is logged when the
+  process runs inside a container (`/.dockerenv`) or with
+  `NODE_ENV=production`: these backends run agent tooling on the harness host
+  and are for local development and evals only.
+- `smol` and `kubernetes` are not checked here.
+
+The probes are replaceable in tests (`startServer({ testing: { sandboxProbes } })`).
+
+### `gondolin` — local development only
+
+> **Not a security boundary for untrusted repositories.** Only the agent's
+> `read` / `write` / `edit` / `bash` tools run in the VM. File search, the
+> GitHub tools (and the host git they run), `bash` / `script` command phases
+> and, with `pi.trustProject`, project extensions run in the harness process
+> on the host. Use gondolin (and `none`) for local development and evals;
+> production uses `docker`.
 
 Agentic-pi's QEMU micro-VM. Invoked in-process via the `agenticRun()`
 call inside `InProcessSandbox.runAgent` (`src/sandbox/sandbox.ts`,
@@ -137,7 +162,7 @@ isolation is at the VM layer — agentic-pi's HTTP interceptor 502s any
 outbound request whose host isn't on `allowedHttpHosts` (each allowlist
 host plus its `*.` form; see [gondolin enforcement](#gondolin-enforcement)).
 
-### `docker` — container backend
+### `docker` — container backend (default, production)
 
 Spawns a Docker container via `DockerSandbox` (`src/sandbox/docker.ts`).
 The container runs `agentic-pi run --sandbox none` internally — the
@@ -1585,7 +1610,7 @@ and `lastlight oauth login` writes the credential store at
 
 | Backend | Model call runs | How the OAuth credential arrives |
 |---|---|---|
-| `gondolin` (default), `none` | Host-side, in the harness process | The orchestrator passes agentic-pi `authFile` = the credential store, and pi's `AuthStorage` resolves **every** OAuth provider from it, Codex included. Nothing is injected. |
+| `gondolin`, `none` | Host-side, in the harness process | The orchestrator passes agentic-pi `authFile` = the credential store, and pi's `AuthStorage` resolves **every** OAuth provider from it, Codex included. Nothing is injected. |
 | `docker`, `smol`, `kubernetes` | In-guest | The host path is unreadable there, so the turn's `credentialEnv` carries the provider's `sandboxEnvVar` (`ANTHROPIC_OAUTH_TOKEN` / `COPILOT_GITHUB_TOKEN`), refreshed first. An explicit token in the harness env wins over the stored login. |
 
 **Invariant: an OAuth provider with `sandboxEnvVar: null` is unusable on the
@@ -1593,7 +1618,8 @@ container backends only.** Codex is the one such provider — its chatgpt.com
 backend has no in-guest env route — so a Codex model on `docker`/`smol` cannot
 authenticate, and the executor logs a warning pointing at a host-side backend
 rather than letting the run 401 mid-phase. It is **not** chat-only: on the
-default `gondolin` backend it runs sandboxed phases like any other provider.
+in-process `gondolin` / `none` backends (local development) it runs sandboxed
+phases like any other provider.
 `OAUTH_ONLY_PROVIDERS` (Codex, Copilot) additionally have no API-key fallback,
 so a missing login is warned about rather than silently degrading.
 

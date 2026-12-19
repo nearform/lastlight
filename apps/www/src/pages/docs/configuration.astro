@@ -251,8 +251,8 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 			<tr>
 				<td><code>LASTLIGHT_SANDBOX</code></td>
 				<td>No</td>
-				<td><code>gondolin</code></td>
-				<td>Workflow sandbox backend. <code>gondolin</code> (default) runs each phase in a QEMU micro-VM (HVF on macOS, KVM on Linux — no Docker needed). <code>docker</code> runs each phase in a sibling Docker container (requires the <code>lastlight-sandbox:latest</code> image). <code>smol</code> (experimental) runs each phase in a smolvm micro-VM via the <code>smolvm</code> CLI — stronger isolation, native per-host egress; local-only, needs a host hypervisor. <code>none</code> runs in-process with no isolation — dev only.</td>
+				<td><code>docker</code></td>
+				<td>Workflow sandbox backend. <code>docker</code> (default, production) runs each phase in a sibling Docker container; the harness refuses to boot when the Docker daemon is unreachable or the <code>lastlight-sandbox:latest</code> image is missing. <code>gondolin</code> runs each phase in a QEMU micro-VM (HVF on macOS, KVM on Linux — no Docker needed), but file search, the GitHub tools, host git and command phases run on the host: local development only, not a security boundary for untrusted repositories. <code>smol</code> (experimental) runs each phase in a smolvm micro-VM via the <code>smolvm</code> CLI — stronger isolation, native per-host egress; local-only, needs a host hypervisor. <code>none</code> runs in-process with no isolation — dev only.</td>
 			</tr>
 			<tr>
 				<td><code>MAX_TURNS</code></td>

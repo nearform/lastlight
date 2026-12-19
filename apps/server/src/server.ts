@@ -53,6 +53,7 @@ import { McpAuthStore } from "./engine/mcp-auth-store.js";
 import { MCP_CALLBACK_PATH, McpOAuthService } from "./engine/mcp-oauth.js";
 import { getMcpTokenProvider, setMcpTokenProvider } from "./engine/mcp-token-provider.js";
 import { cleanupOrphanedSandboxes } from "./sandbox/index.js";
+import { sandboxBackendPreflight, type SandboxHostProbes } from "./sandbox/backend-preflight.js";
 import { mountSkillBundle } from "./sandbox/k8s/skill-bundle-route.js";
 import { skillBundleRegistry } from "./sandbox/k8s/skill-bundle.js";
 import { mountArtifactUpload } from "./sandbox/k8s/artifact-upload-route.js";
@@ -232,6 +233,12 @@ export interface StartServerOptions {
      */
     skipOrphanedSandboxCleanup?: boolean;
     /**
+     * Stand-in host probes for the boot's sandbox backend check (Docker daemon
+     * reachable, sandbox image present, running in a container). The check
+     * itself still runs and still refuses; only what it reads is replaced.
+     */
+    sandboxProbes?: SandboxHostProbes;
+    /**
      * Called once per `dispatchWorkflow` after the PR dispatch gate decided. A
      * dropped dispatch writes nothing, so this is how a test knows it ran.
      */
@@ -301,6 +308,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     process.exit(78); // EX_CONFIG — sysexits.h convention
   }
   validateConfig(config);
+  // docker (the packaged backend) needs a reachable daemon and the sandbox
+  // image; without them every agent phase would fail later, one by one.
+  const sandboxCheck = sandboxBackendPreflight(config.sandbox, process.env, testing.sandboxProbes);
+  if (!sandboxCheck.ok) {
+    startupLog.fatal(sandboxCheck.error, { backend: config.sandbox });
+    process.exit(78); // EX_CONFIG — sysexits.h convention
+  } else if (sandboxCheck.warning) {
+    startupLog.warn(sandboxCheck.warning, { backend: config.sandbox });
+  }
   // The admin session-signing key and the auth mode, each resolved ONCE and
   // handed to both the admin API and `/api/*` so the two can never disagree.
   let adminSecret: string;
