@@ -58,6 +58,7 @@ import {
   builtinAgentContext,
   copyDir,
   copyFile,
+  type CopyConfine,
   hasBuiltins,
   builtInCoreRoot,
   isDir,
@@ -133,6 +134,13 @@ function resolveBuiltInRoot(opts: RepoOpts): string {
 // ── repo fork ──────────────────────────────────────────────────────────────
 
 /**
+ * Every repo-fork write is confined to the repository: `.lastlight/` is
+ * committed content, so no component of a destination (from `.lastlight`
+ * itself down) may be a symlink.
+ */
+const inRepo = (layerDir: string): CopyConfine => ({ root: path.dirname(layerDir) });
+
+/**
  * Copy the prompts + skills one workflow references into `.lastlight/`.
  *
  * NOT the workflow's code: a repo may retune what an agent is told, never which
@@ -145,7 +153,7 @@ function forkWorkflowAssets(coreRoot: string, layerDir: string, name: string, fo
   for (const rel of prompts) {
     const src = path.join(coreRoot, "workflows", rel);
     if (!fs.existsSync(src)) continue; // overlay-only prompt, nothing to fork
-    results.push(copyFile(src, path.join(layerDir, "workflows", rel), `workflows/${rel}`, force));
+    results.push(copyFile(src, path.join(layerDir, "workflows", rel), `workflows/${rel}`, force, inRepo(layerDir)));
   }
   for (const skill of skills) {
     let src: string;
@@ -154,7 +162,7 @@ function forkWorkflowAssets(coreRoot: string, layerDir: string, name: string, fo
     } catch {
       continue; // overlay-only or missing skill
     }
-    results.push(copyDir(src, path.join(layerDir, "skills", skill), `skills/${skill}/`, force));
+    results.push(copyDir(src, path.join(layerDir, "skills", skill), `skills/${skill}/`, force, inRepo(layerDir)));
   }
   return results;
 }
@@ -165,7 +173,7 @@ function forkClassifierPrompts(coreRoot: string, layerDir: string, force: boolea
   for (const rel of CLASSIFIER_PROMPTS) {
     const src = path.join(coreRoot, "workflows", rel);
     if (!fs.existsSync(src)) continue;
-    results.push(copyFile(src, path.join(layerDir, "workflows", rel), `workflows/${rel}`, force));
+    results.push(copyFile(src, path.join(layerDir, "workflows", rel), `workflows/${rel}`, force, inRepo(layerDir)));
   }
   return results;
 }
@@ -178,6 +186,7 @@ function forkAgentContext(coreRoot: string, layerDir: string, files: string[], f
       path.join(layerDir, "agent-context", file),
       `agent-context/${file}`,
       force,
+      inRepo(layerDir),
     ),
   );
 }

@@ -204,8 +204,72 @@ export interface CopyResult {
   action: Action;
 }
 
-/** Copy a single file, honouring skip-existing / `--force`. */
-export function copyFile(src: string, destAbs: string, rel: string, force: boolean): CopyResult {
+/**
+ * Where a copy must stay: every path component from `root` (exclusive) down to
+ * the destination must be a real directory, never a symlink. `lastlight repo
+ * fork` writes into a repository's committed `.lastlight/`, where anyone who
+ * can commit could leave a symlink pointing anywhere on the operator's disk.
+ */
+export interface CopyConfine {
+  root: string;
+}
+
+/** A destination that is, or sits under, a symlink: the fork refuses to write. */
+export class UnsafeForkPathError extends Error {}
+
+const symlinkRefusal = (p: string): UnsafeForkPathError =>
+  new UnsafeForkPathError(
+    `Refusing to write ${p}: it is a symlink, or under one. Remove the symlink (or replace it with a ` +
+      `real file or directory) and re-run.`,
+  );
+
+function lstatOrUndefined(p: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+}
+
+/**
+ * lstat each component between `confine.root` and `destAbs` (both ends
+ * included, the root itself excepted) and throw on a symlink. Returns the
+ * destination's own lstat, or `undefined` when it does not exist yet.
+ */
+function checkConfined(destAbs: string, confine: CopyConfine): fs.Stats | undefined {
+  const root = path.resolve(confine.root);
+  const rel = path.relative(root, path.resolve(destAbs));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new UnsafeForkPathError(`Refusing to write ${destAbs}: it is outside ${root}.`);
+  }
+  let cur = root;
+  let st: fs.Stats | undefined;
+  for (const part of rel.split(path.sep)) {
+    cur = path.join(cur, part);
+    st = lstatOrUndefined(cur);
+    if (!st) return undefined; // nothing below a missing component exists yet
+    if (st.isSymbolicLink()) throw symlinkRefusal(cur);
+  }
+  return st;
+}
+
+/** Throw on any symlink, or anything but a file or directory, inside an existing tree. */
+function checkTreeHasNoLinks(dir: string): void {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const abs = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) throw symlinkRefusal(abs);
+    if (entry.isDirectory()) checkTreeHasNoLinks(abs);
+    else if (!entry.isFile()) throw new UnsafeForkPathError(`Refusing to write ${abs}: it is not a regular file.`);
+  }
+}
+
+/** Copy a single file, honouring skip-existing / `--force`. With `confine`, refuses symlinks (see {@link CopyConfine}). */
+export function copyFile(src: string, destAbs: string, rel: string, force: boolean, confine?: CopyConfine): CopyResult {
+  if (confine) {
+    const st = checkConfined(destAbs, confine);
+    if (st && !st.isFile()) throw new UnsafeForkPathError(`Refusing to write ${destAbs}: it is not a regular file.`);
+  }
   const exists = fs.existsSync(destAbs);
   if (exists && !force) return { rel, action: "skipped" };
   fs.mkdirSync(path.dirname(destAbs), { recursive: true });
@@ -213,8 +277,13 @@ export function copyFile(src: string, destAbs: string, rel: string, force: boole
   return { rel, action: exists ? "overwritten" : "copied" };
 }
 
-/** Copy a directory tree, honouring skip-existing / `--force`. */
-export function copyDir(src: string, destAbs: string, rel: string, force: boolean): CopyResult {
+/** Copy a directory tree, honouring skip-existing / `--force`. With `confine`, refuses symlinks (see {@link CopyConfine}). */
+export function copyDir(src: string, destAbs: string, rel: string, force: boolean, confine?: CopyConfine): CopyResult {
+  if (confine) {
+    const st = checkConfined(destAbs, confine);
+    if (st && !st.isDirectory()) throw new UnsafeForkPathError(`Refusing to write ${destAbs}: it is not a directory.`);
+    if (st && force) checkTreeHasNoLinks(destAbs);
+  }
   const exists = fs.existsSync(destAbs);
   if (exists && !force) return { rel, action: "skipped" };
   fs.mkdirSync(path.dirname(destAbs), { recursive: true });

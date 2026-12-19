@@ -407,6 +407,10 @@ Three rules the commands enforce and explain in their output:
   home's `instance/` — it refuses outside a git repo. (The built-ins are the
   CLI's bundled copy, as for `fork`; `--home` points at a core checkout to read
   them from instead.)
+- **No writing through links.** `.lastlight/` is committed content, so every
+  repo-fork write lstat-checks each component from `.lastlight` down
+  (`CopyConfine` on `copyFile`/`copyDir`) and refuses a symlink, a non-regular
+  destination, or (with `--force`) a symlink inside an existing skill directory.
 
 `validate` runs the SAME pure validators the server runs
 (`lastlight-shared/repo-config-schema` — the schema, operator bounds and merger

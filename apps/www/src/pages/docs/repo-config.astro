@@ -160,7 +160,9 @@ Effective config overrides
 			workflow's prompts and skills into
 			<code>&lt;git repo root&gt;/.lastlight/</code>, so you start from the real
 			built-ins rather than a blank file. <code>lastlight repo fork</code> with
-			no argument lists what's forkable.
+			no argument lists what's forkable. It refuses to write through a symlink under
+			<code>.lastlight/</code> (or a symlinked <code>.lastlight</code> itself); replace the
+			link with a real file or directory and re-run.
 		</div>
 	</div>
 

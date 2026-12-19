@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, readdirSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { repoCommand } from "../src/repo-cli.js";
@@ -113,6 +113,39 @@ describe("repo-cli", () => {
 
     await repoCommand(["fork", "build"], { home: core, dir: repo, force: true });
     expect(readFileSync(prompt, "utf8")).toContain("architect (core)");
+  });
+
+  it("refuses to write through a symlink committed under .lastlight/", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "repo-cli-outside-"));
+    const victim = join(outside, "victim.txt");
+    writeFileSync(victim, "UNTOUCHED");
+
+    // A symlinked destination file, with --force (a live link) and without it (a dangling one).
+    mkdirSync(join(repo, ".lastlight", "agent-context"), { recursive: true });
+    symlinkSync(victim, join(repo, ".lastlight", "agent-context", "soul.md"));
+    await expect(repoCommand(["fork", "agent-context", "soul.md"], { home: core, dir: repo, force: true })).rejects.toThrow(/symlink/);
+    expect(readFileSync(victim, "utf8")).toBe("UNTOUCHED");
+    symlinkSync(join(outside, "planted.md"), join(repo, ".lastlight", "agent-context", "rules.md"));
+    await expect(repoCommand(["fork", "agent-context", "rules.md"], { home: core, dir: repo })).rejects.toThrow(/symlink/);
+    expect(existsSync(join(outside, "planted.md"))).toBe(false);
+
+    // A symlinked directory on the way down.
+    symlinkSync(outside, join(repo, ".lastlight", "workflows"));
+    await expect(repoCommand(["fork", "build"], { home: core, dir: repo })).rejects.toThrow(/symlink/);
+
+    // A symlinked `.lastlight` itself.
+    const repo2 = makeRepo();
+    symlinkSync(outside, join(repo2, ".lastlight"));
+    await expect(repoCommand(["fork", "all"], { home: core, dir: repo2 })).rejects.toThrow(/symlink/);
+
+    // A symlink inside an existing skill directory that --force would copy over.
+    const repo3 = makeRepo();
+    mkdirSync(join(repo3, ".lastlight", "skills", "building", "scripts"), { recursive: true });
+    symlinkSync(victim, join(repo3, ".lastlight", "skills", "building", "scripts", "run.sh"));
+    await expect(repoCommand(["fork", "build"], { home: core, dir: repo3, force: true })).rejects.toThrow(/symlink/);
+
+    expect(readFileSync(victim, "utf8")).toBe("UNTOUCHED");
+    expect(readdirSync(outside).sort()).toEqual(["victim.txt"]);
   });
 
   it("refuses to run outside a git repository", async () => {
