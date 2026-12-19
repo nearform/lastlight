@@ -167,16 +167,41 @@ describe("buildPodManifest resource requests", () => {
     egressPolicy: "strict",
   });
 
-  it("declares requests (no limits) on the agent container so a compute quota can meter it", () => {
+  it("declares requests and default memory + ephemeral-storage limits on the agent container", () => {
     const agent = pod.spec?.containers?.[0];
-    expect(agent?.resources?.requests).toEqual({ cpu: "250m", memory: "512Mi" });
-    expect(agent?.resources?.limits).toBeUndefined();
+    expect(agent?.resources?.requests).toEqual({ cpu: "250m", memory: "512Mi", "ephemeral-storage": "1Gi" });
+    // Memory matches the docker backend's default cap; no CPU limit by default, as on docker.
+    expect(agent?.resources?.limits).toEqual({ memory: "8Gi", "ephemeral-storage": "10Gi" });
   });
 
-  it("declares requests on init containers too (a compute quota meters every container)", () => {
+  it("declares requests on init containers and the same limits", () => {
     const init = pod.spec?.initContainers?.[0];
-    expect(init?.resources?.requests).toEqual({ cpu: "100m", memory: "128Mi" });
-    expect(init?.resources?.limits).toBeUndefined();
+    // An explicit zero, or the API server would default the request to the 10Gi limit.
+    expect(init?.resources?.requests).toEqual({ cpu: "100m", memory: "128Mi", "ephemeral-storage": "0" });
+    expect(init?.resources?.limits).toEqual({ memory: "8Gi", "ephemeral-storage": "10Gi" });
+  });
+
+  it("uses the configured requests and limits, CPU limit included", () => {
+    const configured = buildPodManifest({
+      name: "ll-x", namespace: "ns", image: "img", command: ["sh", "-c", "true"],
+      envFromSecret: "ll-x-creds", cwd: "/home/agent/workspace",
+      activeDeadlineSeconds: 1800, runAsUser: 10001,
+      workspace: { kind: "emptyDir" }, promptSecret: "ll-x-prompt",
+      services: [{ name: "svc-pg", image: "postgres", resources: { requests: { cpu: "100m", memory: "256Mi" } } }],
+      egressPolicy: "strict",
+      resources: {
+        requests: { cpu: "1", memory: "2Gi", ephemeralStorage: "2Gi" },
+        limits: { cpu: "4", memory: "6Gi", ephemeralStorage: "20Gi" },
+      },
+    });
+    const limits = { cpu: "4", memory: "6Gi", "ephemeral-storage": "20Gi" };
+    expect(configured.spec?.containers[0].resources).toEqual({
+      requests: { cpu: "1", memory: "2Gi", "ephemeral-storage": "2Gi" },
+      limits,
+    });
+    for (const c of configured.spec?.initContainers ?? []) expect(c.resources?.limits).toEqual(limits);
+    const svc = configured.spec?.initContainers?.find((c) => c.name === "svc-pg");
+    expect(svc?.resources?.requests).toEqual({ cpu: "100m", memory: "256Mi", "ephemeral-storage": "0" });
   });
 });
 
@@ -292,7 +317,7 @@ describe("buildPodManifest with dependency services", () => {
 
   it("keeps the service's own resource requests, not the init defaults", () => {
     const svcContainer = pod.spec?.initContainers?.find((c) => c.name === "svc-postgres");
-    expect(svcContainer?.resources?.requests).toEqual({ cpu: "100m", memory: "256Mi" });
+    expect(svcContainer?.resources?.requests).toEqual({ cpu: "100m", memory: "256Mi", "ephemeral-storage": "0" });
   });
 
   it("still stamps creds and init requests onto real init containers", () => {
@@ -303,7 +328,7 @@ describe("buildPodManifest with dependency services", () => {
     });
     const clone = both.spec?.initContainers?.find((c) => c.name === "clone");
     expect(clone?.envFrom?.[0]?.secretRef?.name).toBe("ll-x-creds");
-    expect(clone?.resources?.requests).toEqual({ ...SANDBOX_INIT_REQUESTS });
+    expect(clone?.resources?.requests).toEqual({ ...SANDBOX_INIT_REQUESTS, "ephemeral-storage": "0" });
   });
 
   it("emits no initContainers block when there are neither", () => {

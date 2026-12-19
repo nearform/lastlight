@@ -67,6 +67,7 @@ Not shipped, by design:
 | `ResourceQuota` pod count | `sandbox-quota.yaml` (`spec.hard.pods`) | `"4"` | Scale concurrency to your cluster's real capacity — this is the single concurrency knob (design §8), not an app-level setting. |
 | `managedRepos` | `configmap.yaml` | placeholder `your-org/your-repo` | Always — the bot won't act on any repo until this (or the GitHub App's installation-repo list) is set. |
 | `workspaceSize` | `configmap.yaml` (`sandbox.kubernetes.workspaceSize`) | `5Gi` | Your repos' checkouts (+ `node_modules` etc.) don't fit in 5Gi. |
+| Sandbox requests/limits | `configmap.yaml` (`sandbox.kubernetes.resources.{requests,limits}.{cpu,memory,ephemeralStorage}`) | requests `250m` / `512Mi` / `1Gi`; limits memory `8Gi`, ephemeral-storage `10Gi`, no CPU limit | Your builds need more memory or scratch disk, or you want a CPU cap. Init containers share the limits; the harness refuses a malformed quantity or a limit below its request. |
 
 Full env-var surface (each overrides the matching `sandbox.kubernetes.*` YAML
 key; see `resolveKubernetesConfig` in `apps/server/src/config/config.ts`):
@@ -81,6 +82,9 @@ key; see `resolveKubernetesConfig` in `apps/server/src/config/config.ts`):
 | `LASTLIGHT_K8S_HARNESS_ENDPOINT` | `sandbox.kubernetes.harnessEndpoint` |
 | `LASTLIGHT_K8S_HARNESS_NAMESPACE` | `sandbox.kubernetes.harnessNamespace` |
 | `LASTLIGHT_K8S_HARNESS_POD_LABELS` | `sandbox.kubernetes.harnessPodLabels` (`k=v,k=v` form) |
+| `LASTLIGHT_K8S_CPU_LIMIT` | `sandbox.kubernetes.resources.limits.cpu` |
+| `LASTLIGHT_K8S_MEMORY_LIMIT` | `sandbox.kubernetes.resources.limits.memory` |
+| `LASTLIGHT_K8S_EPHEMERAL_STORAGE_LIMIT` | `sandbox.kubernetes.resources.limits.ephemeralStorage` |
 
 ## Create the Secret
 

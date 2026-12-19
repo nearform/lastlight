@@ -54,7 +54,7 @@ interface LastLightConfig {
   maxTurns: number;
   sandbox: SandboxBackend;                // "gondolin" | "docker" | "smol" | "none" | "kubernetes"
   kubernetes?: Partial<KubernetesConfig>; // the `sandbox.kubernetes` block, normalized
-  sandboxEgress: { allowHosts: string[] }; // `sandbox.egress.allowHosts`, validated + normalised; [] = none
+  sandboxEgress: { allowHosts: string[]; openResolverUrl: string }; // `sandbox.egress.allowHosts` (validated + normalised; [] = none) + the open firewall's DoH resolver
   sandboxProfiles?: SandboxProfilesConfig; // `sandbox.profiles` / `defaultProfile` / `repoProfiles`, validated
   buildAssets: "repo" | "server";         // where build handoff docs live
   buildAssetsDir: string;                  // server-mode store root ($STATE_DIR/build-assets)
@@ -294,6 +294,10 @@ interface KubernetesConfig {              // resolved by resolveKubernetesConfig
   namespace: string; image: string; storageClassName: string; workspaceSize: string;
   runAsUser: number; harnessEndpoint: string; harnessNamespace: string;
   harnessPodLabels: Record<string, string>; forwarderImage: string;
+  resources: {                            // sandbox.kubernetes.resources; quantities validated at load
+    requests: { cpu: string; memory: string; ephemeralStorage: string };   // 250m / 512Mi / 1Gi
+    limits: { cpu?: string; memory: string; ephemeralStorage: string };    // none / 8Gi / 10Gi
+  };
 }
 ```
 
@@ -1087,6 +1091,9 @@ against that repo (see the per-repository layer above). Thinking values are pi-a
 | `SMOLVM_BIN` | smol only — `smolvm` CLI path | `smolvm` |
 | `SMOLVM_IMAGE` | smol only — OCI ref OR local `docker save` archive | `lastlight-sandbox:latest` |
 | `LASTLIGHT_K8S_NAMESPACE` / `K8S_SANDBOX_IMAGE` / `LASTLIGHT_K8S_STORAGE_CLASS` / `LASTLIGHT_K8S_WORKSPACE_SIZE` / `LASTLIGHT_K8S_RUN_AS_USER` / `LASTLIGHT_K8S_HARNESS_ENDPOINT` / `LASTLIGHT_K8S_HARNESS_NAMESPACE` / `LASTLIGHT_K8S_HARNESS_POD_LABELS` | kubernetes only — override the matching `sandbox.kubernetes.*` config key | see `K8S_DEFAULTS` in `src/config/config.ts` |
+| `LASTLIGHT_K8S_CPU_LIMIT` / `LASTLIGHT_K8S_MEMORY_LIMIT` / `LASTLIGHT_K8S_EPHEMERAL_STORAGE_LIMIT` | kubernetes only — override `sandbox.kubernetes.resources.limits.{cpu,memory,ephemeralStorage}`; a malformed quantity or a limit below its request throws | none / `8Gi` / `10Gi` |
+| `LASTLIGHT_EGRESS_DOH_URL` | overrides `sandbox.egress.openResolverUrl` (validated at load) | `https://cloudflare-dns.com/dns-query` |
+| `LASTLIGHT_ARTIFACT_MAX_TOKEN_BYTES` / `LASTLIGHT_ARTIFACT_MAX_TOKEN_ENTRIES` | kubernetes artifact uploads: total bytes / files one upload token may store | `268435456` / `10000` |
 
 Unknown `LASTLIGHT_SANDBOX` values log a warning and fall back to the
 file/default backend. `none` is for local dev only — no isolation. `smol`
@@ -1591,6 +1598,7 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `models` / `variants` | maps | Per-task model / reasoning-effort. | **yes** |
 | `sandbox.backend` / `sandbox.maxTurns` / `sandbox.kubernetes` | see Sandbox above | Backend selection + the k8s block. | no |
 | `sandbox.egress.allowHosts` | `string[]`, `[]` | Extra hosts the **strict** sandbox egress allowlist admits on top of the built-in list (GitHub, the resolved provider hosts, the public package registries) — a registry mirror, an internal artifact host. Each entry matches the host and every subdomain; a leading dot (`.artifacts.example.com`) is accepted and means the same. Appended last to `defaultAllowlist()` (`src/sandbox/egress-allowlist.ts`), de-duplicated, so every backend picks it up: gondolin / smol / none via the run's `EgressPolicy`, kubernetes via its `CiliumNetworkPolicy`, docker via the generated nginx + coredns configs (an operator host is never removed by the model-gateway filtering). **Validated at load**, failing the boot (exit 78) with an `Invalid config: sandbox.egress.allowHosts[i]` error naming the entry: not a list, a non-string or empty entry, any `*` (including the allow-all sentinel — allow-all stays the per-step `unrestrictedEgress`), an IP literal, a URL / port / path, a single-label name, `localhost` / `*.localhost`, or a cloud-metadata name (`169.254.169.254`, `metadata.google.internal`). Boot logs the added hosts once. Each host is somewhere the agent can send data, so add them deliberately. | no — the repo layer's `sandbox` key is a profile NAME (below); a repo's `sandbox: { egress: … }` is a non-string and is dropped with `invalid-value` |
+| `sandbox.egress.openResolverUrl` | `string`, `https://cloudflare-dns.com/dns-query` | The DNS-over-HTTPS resolver (JSON API, `application/dns-json`) the docker **open** firewall's guard resolves every client SNI through before it connects (`renderEgressOpenGuardJs`, `src/sandbox/egress-firewall-config.ts`). Env `LASTLIGHT_EGRESS_DOH_URL` overrides it. **Validated at load** (exit 78, `Invalid config: sandbox.egress.openResolverUrl …` or `… LASTLIGHT_EGRESS_DOH_URL …`): https only; no credentials, query or fragment (the guard appends `?type=A&name=…`); an IP literal only when it is not in a reserved range; not `localhost` / `*.localhost` / `metadata.google.internal`; a host with at least one dot. Installed by `loadConfig` (like `allowHosts`), so the harness and compose's `egress-init` write the same guard; nginx reads it at start, so a change needs `lastlight server update`. Privacy: in open mode every hostname an agent connects to is also sent to this resolver. | no |
 | `sandbox.profiles` / `sandbox.defaultProfile` / `sandbox.repoProfiles` | `{}` / `null` / `{}` | Named sandbox profiles — see "Sandbox profiles" below. | a repo picks one by name (`sandbox: <name>`), never defines one |
 | `sandbox.{agentTimeoutSeconds,commandTimeoutSeconds,untilBashTimeoutSeconds}` | `1800` / `300` / `30` | Default budgets when a step sets no `timeoutSeconds`: one agent turn (every backend — docker, smol, kubernetes `activeDeadlineSeconds`, gondolin), a bash step, and an `iterate` loop's `untilBash` check. | no |
 | `claudeCode.{tokenEnv,readyTimeoutSeconds,stallMinutes,pollSeconds}` | `CLAUDE_CODE_OAUTH_TOKEN` / `60` / `15` / `2` | The `claude-code` runtime ([Sandbox](09-sandbox.md#claude-code-runtime), `docs/claude-code-runtime.md`): the harness env var holding the operator's `claude setup-token` token, how long the CLI may take to show its input box, how long a quiet transcript may last before the phase is `error_stalled`, and the end-of-turn poll interval. Inert unless a `models.<role>` names `claude-code/<model>`. A malformed value stops the boot. | no |

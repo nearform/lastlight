@@ -2637,8 +2637,16 @@ export class GitHubClient {
           // read's failure is classified: it is the one the banner speaks about.
           const [log, job, path] = await Promise.all([
             kit.rest.actions
-              .downloadJobLogsForWorkflowRun({ owner, repo, job_id: jobId, request })
-              .then((res) => ({ ok: true as const, data: res.data as unknown }))
+              // Unparsed: the body comes back as a stream, read into a bounded
+              // tail (readJobLogTail) instead of a whole-log string.
+              .downloadJobLogsForWorkflowRun({
+                owner,
+                repo,
+                job_id: jobId,
+                request: { ...request, parseSuccessResponseBody: false },
+              })
+              .then((res) => readJobLogTail(res.data as unknown))
+              .then((text) => ({ ok: true as const, text }))
               .catch((err: unknown) => ({ ok: false as const, cause: logFetchCause(err) })),
             kit.rest.actions
               .getJobForWorkflowRun({ owner, repo, job_id: jobId, request })
@@ -2650,7 +2658,7 @@ export class GitHubClient {
           if (!log.ok) {
             cause = log.cause;
           } else {
-            const text = decodeJobLog(log.data);
+            const text = log.text;
             // A body in a shape we don't recognise is not evidence — and it is
             // specifically the shape that used to stringify to
             // "[object ArrayBuffer]" and pass for a real log. See decodeJobLog.
@@ -3050,6 +3058,68 @@ function decodeJobLog(data: unknown): string | null {
     return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("utf8");
   }
   return null;
+}
+
+/**
+ * Past this many downloaded bytes a job log read stops, keeping the tail it
+ * holds. GitHub bounds log size itself; this bounds the time and bandwidth one
+ * oversized log can take from the report's shared deadline.
+ */
+const MAX_CI_LOG_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Read a job-log response body into at most its last {@link MAX_CI_LOG_SCAN_BYTES}
+ * (the only part {@link extractErrorExcerpt} scans), or `null` for a body
+ * shape we don't recognise. A stream body (the request asks octokit not to
+ * parse it) is consumed chunk by chunk, holding only the tail, and cancelled
+ * past {@link MAX_CI_LOG_DOWNLOAD_BYTES}; an already-buffered body goes
+ * through {@link decodeJobLog}.
+ */
+export async function readJobLogTail(
+  data: unknown,
+  limits: { scanBytes?: number; downloadBytes?: number } = {},
+): Promise<string | null> {
+  const scanBytes = limits.scanBytes ?? MAX_CI_LOG_SCAN_BYTES;
+  const downloadBytes = limits.downloadBytes ?? MAX_CI_LOG_DOWNLOAD_BYTES;
+  // An unparsed response with no body is an empty log, not an unknown shape.
+  if (data === null) return "";
+  if (!isByteStream(data)) {
+    const text = decodeJobLog(data);
+    return text === null ? null : tailBytes(text, scanBytes);
+  }
+  const reader = data.getReader();
+  const held: Uint8Array[] = [];
+  let heldBytes = 0;
+  let read = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) return null;
+      held.push(value);
+      heldBytes += value.byteLength;
+      read += value.byteLength;
+      // Drop whole leading chunks the tail no longer needs.
+      while (held.length > 1 && heldBytes - held[0]!.byteLength >= scanBytes) {
+        heldBytes -= held.shift()!.byteLength;
+      }
+      if (read >= downloadBytes) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return tailBytes(Buffer.concat(held).toString("utf8"), scanBytes);
+}
+
+function isByteStream(data: unknown): data is ReadableStream<unknown> {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    typeof (data as { getReader?: unknown }).getReader === "function"
+  );
 }
 
 /**

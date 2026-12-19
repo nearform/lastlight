@@ -15,6 +15,7 @@ import {
 import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
 import { STDIN_SECRETS_FLAG, agentStdin, hasStdinFrame, type StdinAgentContext } from "./stdin-secrets.js";
 import { SANDBOX_NETWORKS, defaultSandboxNetworkName, type SandboxEgressMode } from "./sandbox-networks.js";
+import { createLineSplitter } from "./line-splitter.js";
 
 const execFileAsync = promisify(execFileCb);
 const log = logger("sandbox");
@@ -691,7 +692,7 @@ export class DockerSandbox {
       child.stdin.write(stdin);
       child.stdin.end();
       let stderrTail = "";
-      let buf = "";
+      const lines = opts?.onLine ? createLineSplitter(opts.onLine) : undefined;
       // Set once a timeout or abort starts stopping the run: the agent may exit
       // on the TERM below first, and that exit must not settle the promise.
       let stopping = false;
@@ -719,18 +720,8 @@ export class DockerSandbox {
 
       child.stdout.setEncoding("utf-8");
       child.stdout.on("data", (chunk: string) => {
-        if (!opts?.onLine) return;
-        // Emit complete lines to the caller as they arrive — keeps a partial
-        // tail in `buf` for the next chunk.
-        buf += chunk;
-        let nl: number;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl);
-          buf = buf.slice(nl + 1);
-          if (line.length > 0) {
-            try { opts.onLine(line); } catch { /* swallow listener errors */ }
-          }
-        }
+        // Emit complete (capped) lines to the caller as they arrive.
+        lines?.push(chunk);
       });
 
       child.stderr.setEncoding("utf-8");
@@ -753,10 +744,7 @@ export class DockerSandbox {
         clearTimeout(timer);
         detachAbort();
         // Flush any trailing partial line
-        if (buf.length > 0 && opts?.onLine) {
-          try { opts.onLine(buf); } catch { /* ignore */ }
-          buf = "";
-        }
+        lines?.flush();
         if (code === 0) {
           resolvePromise();
         } else {
@@ -835,19 +823,9 @@ export class DockerSandbox {
       stream: (argv, onLine) => {
         const child = spawn("docker", argsFor(argv), { stdio: ["pipe", "pipe", "pipe"] });
         child.stdin.end();
-        let buf = "";
+        const lines = createLineSplitter(onLine);
         child.stdout.setEncoding("utf-8");
-        child.stdout.on("data", (chunk: string) => {
-          buf += chunk;
-          let nl: number;
-          while ((nl = buf.indexOf("\n")) >= 0) {
-            const line = buf.slice(0, nl);
-            buf = buf.slice(nl + 1);
-            if (line.length > 0) {
-              try { onLine(line); } catch { /* a listener error must not end the stream */ }
-            }
-          }
-        });
+        child.stdout.on("data", (chunk: string) => lines.push(chunk));
         child.stderr.on("data", () => {});
         const done = new Promise<number>((r) => {
           child.on("close", (code) => r(code ?? 1));
@@ -912,7 +890,7 @@ export class DockerSandbox {
       const child = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
       let stdoutTail = "";
       let stderrTail = "";
-      let buf = "";
+      const lines = opts?.onLine ? createLineSplitter(opts.onLine) : undefined;
       let timedOut = false;
       let aborted = false;
 
@@ -929,16 +907,7 @@ export class DockerSandbox {
       child.stdout.on("data", (chunk: string) => {
         stdoutTail += chunk;
         if (stdoutTail.length > STDOUT_TAIL_BYTES) stdoutTail = stdoutTail.slice(-STDOUT_TAIL_BYTES);
-        if (!opts?.onLine) return;
-        buf += chunk;
-        let nl: number;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl);
-          buf = buf.slice(nl + 1);
-          if (line.length > 0) {
-            try { opts.onLine(line); } catch { /* swallow listener errors */ }
-          }
-        }
+        lines?.push(chunk);
       });
 
       child.stderr.setEncoding("utf-8");
@@ -956,9 +925,7 @@ export class DockerSandbox {
       child.on("close", (code) => {
         clearTimeout(timer);
         detachAbort();
-        if (buf.length > 0 && opts?.onLine) {
-          try { opts.onLine(buf); } catch { /* ignore */ }
-        }
+        lines?.flush();
         resolvePromise({
           exitCode: aborted ? ABORTED_EXIT_CODE : timedOut ? 124 : (code ?? 1),
           stdout: stdoutTail,

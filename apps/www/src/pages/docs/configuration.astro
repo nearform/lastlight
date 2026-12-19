@@ -1124,6 +1124,29 @@ dependencies:
 		that needs the open web, use that step's unrestricted egress instead.
 	</p>
 
+	<h3 id="sandbox-egress-resolver">Open-mode resolver — <code>sandbox.egress.openResolverUrl</code></h3>
+
+	<p>
+		On the <code>docker</code> backend, a step with unrestricted egress goes
+		through a firewall that resolves each hostname itself, over
+		DNS-over-HTTPS, and refuses private and reserved addresses. The default
+		resolver is Cloudflare's. Every hostname an open-mode step connects to is
+		also sent to that resolver, so if you would rather not share them, point
+		it at a DNS-over-HTTPS resolver you run (it must answer the JSON API,
+		<code>application/dns-json</code>):
+	</p>
+
+	<CodeBlock lang="yaml" code={`sandbox:
+  egress:
+    openResolverUrl: https://doh.internal.example.com/dns-query`} />
+
+	<p>
+		<code>LASTLIGHT_EGRESS_DOH_URL</code> overrides it. The URL is checked at
+		startup: it must be https, with no credentials, query string or
+		fragment, and not <code>localhost</code>, a cloud-metadata name or a
+		private address. Apply a change with <code>lastlight server update</code>.
+	</p>
+
 	<h2 id="sandbox-profiles">Sandbox profiles — <code>sandbox.profiles</code></h2>
 
 	<p>

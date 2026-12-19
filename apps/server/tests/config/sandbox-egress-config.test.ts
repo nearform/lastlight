@@ -17,6 +17,7 @@ vi.mock("#src/logging/logger.js", () => {
 
 import { loadConfig, resetRuntimeConfigForTests } from "#src/config/config.js";
 import { defaultAllowlist, operatorAllowHosts } from "#src/sandbox/egress-allowlist.js";
+import { renderEgressOpenGuardJs, resetEgressOpenResolverUrl } from "#src/sandbox/egress-firewall-config.js";
 import { defaultRepoConfigPolicy, sanitizeRepoConfigLayer } from "lastlight-shared/repo-config-schema";
 
 /**
@@ -123,5 +124,65 @@ describe("repo layer cannot set sandbox.egress.allowHosts", () => {
     const { layer, warnings } = sanitizeRepoConfigLayer(raw, policy, base, "o/r");
     expect(layer).not.toHaveProperty("sandbox");
     expect(warnings.map((w) => [w.code, w.path])).toContainEqual(["key-not-allowed", "sandbox"]);
+  });
+});
+
+describe("loadConfig — sandbox.egress.openResolverUrl", () => {
+  beforeEach(() => {
+    for (const k of ["GITHUB_APP_ID", "SLACK_BOT_TOKEN", "LASTLIGHT_MODEL", "LASTLIGHT_MODELS", "LASTLIGHT_EGRESS_DOH_URL"]) {
+      vi.stubEnv(k, "");
+    }
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetRuntimeConfigForTests();
+    resetEgressOpenResolverUrl();
+  });
+
+  it("defaults to Cloudflare's resolver, and the open guard queries it", () => {
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith("botName: test-bot\n"));
+    const cfg = loadConfig();
+    expect(cfg.sandboxEgress.openResolverUrl).toBe("https://cloudflare-dns.com/dns-query");
+    expect(renderEgressOpenGuardJs()).toContain('var DOH_URL = "https://cloudflare-dns.com/dns-query";');
+  });
+
+  it("installs the overlay's resolver into the rendered open guard", () => {
+    vi.stubEnv(
+      "LASTLIGHT_OVERLAY_DIR",
+      overlayWith("sandbox:\n  egress:\n    openResolverUrl: https://dns.example.com/dns-query\n"),
+    );
+    expect(loadConfig().sandboxEgress.openResolverUrl).toBe("https://dns.example.com/dns-query");
+    expect(renderEgressOpenGuardJs()).toContain('var DOH_URL = "https://dns.example.com/dns-query";');
+  });
+
+  it("lets LASTLIGHT_EGRESS_DOH_URL override the overlay", () => {
+    vi.stubEnv(
+      "LASTLIGHT_OVERLAY_DIR",
+      overlayWith("sandbox:\n  egress:\n    openResolverUrl: https://dns.example.com/dns-query\n"),
+    );
+    vi.stubEnv("LASTLIGHT_EGRESS_DOH_URL", "https://doh.example.org:8443/resolve");
+    expect(loadConfig().sandboxEgress.openResolverUrl).toBe("https://doh.example.org:8443/resolve");
+  });
+
+  for (const [bad, why] of [
+    ["http://dns.example.com/dns-query", /https/],
+    ["https://10.0.0.53/dns-query", /reserved/],
+    ["https://[::1]/dns-query", /reserved/],
+    ["https://localhost/dns-query", /internal/],
+    ["https://user:pw@dns.example.com/dns-query", /credentials/],
+    ["https://dns.example.com/dns-query?ct=json", /query/],
+    ["not a url", /URL/],
+  ] as const) {
+    it(`refuses ${bad} at load`, () => {
+      vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith(`sandbox:\n  egress:\n    openResolverUrl: "${bad}"\n`));
+      expect(() => loadConfig()).toThrow(why);
+    });
+  }
+
+  it("refuses a bad env value at load", () => {
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith("botName: test-bot\n"));
+    vi.stubEnv("LASTLIGHT_EGRESS_DOH_URL", "http://dns.example.com/dns-query");
+    expect(() => loadConfig()).toThrow(/LASTLIGHT_EGRESS_DOH_URL/);
   });
 });

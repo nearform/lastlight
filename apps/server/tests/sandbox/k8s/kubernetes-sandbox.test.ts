@@ -137,7 +137,7 @@ function fakeApis(opts: FakeOpts = {}) {
       },
       log: {
         log: vi.fn(async (_n: string, _p: string, _c: string, s: PassThrough) => {
-          for (const line of opts.logLines ?? ['{"type":"agent_end"}']) s.write(line + "\n");
+          for (const line of opts.logLines ?? ['{"type":"agent_end","sessionId":"s1"}']) s.write(line + "\n");
           s.end();
           return { abort() {} };
         }),
@@ -220,7 +220,7 @@ describe("KubernetesSandbox", () => {
       (e) => events.push(e),
     );
     expect(created).toHaveLength(1);
-    expect(events).toContainEqual({ type: "agent_end" });
+    expect(events).toContainEqual({ type: "agent_end", sessionId: "s1" });
 
     // Per-run creds arrive via the pod's own Secret, never as inline env
     // (kubectl-visible) on the pod spec.
@@ -420,6 +420,17 @@ describe("KubernetesSandbox", () => {
       expect(await sbx.usage()).toEqual({ cpuSeconds: 4, peakMemoryBytes: 300 });
     });
 
+    it("keeps only a bounded tail of a command's stdout", async () => {
+      const many = Array.from({ length: 600 }, (_, i) => `${String(i).padStart(4, "0")}${"y".repeat(1000)}`);
+      const { apis } = fakeApis({ logLines: [...many, marker(2_000_000, 300)] });
+      const sbx = new KubernetesSandbox(factoryOpts, cfg(apis));
+      await sbx.provision();
+      const res = await sbx.runCommand("t1", "true", { cwd: "/w", timeoutSeconds: 30 } as any);
+      expect(res.stdout.length).toBe(256 * 1024);
+      expect(res.stdout.endsWith(`0599${"y".repeat(1000)}\n`)).toBe(true);
+      expect(res.stdout).not.toContain("0000yyy");
+    });
+
     it("counts only a marker that ENDS the stream — an earlier one is the workload's output, passed through", async () => {
       const forged = marker(999_000_000, 1);
       const { apis } = fakeApis({ logLines: ["a", forged, "b", marker(2_000_000, 300)] });
@@ -460,7 +471,7 @@ describe("KubernetesSandbox", () => {
     });
 
     it("keeps the marker out of the agent's event stream", async () => {
-      const { apis } = fakeApis({ logLines: ['{"type":"agent_end"}', marker(1_000_000, 100)] });
+      const { apis } = fakeApis({ logLines: ['{"type":"agent_end","sessionId":"s1"}', marker(1_000_000, 100)] });
       const sbx = new KubernetesSandbox(factoryOpts, cfg(apis));
       await sbx.provision();
       const events: unknown[] = [];
@@ -470,7 +481,7 @@ describe("KubernetesSandbox", () => {
         { model: "anthropic/claude-sonnet-4-6", agentCwd: "/home/agent/workspace", timeoutSeconds: 60, gateTimeoutSeconds: 30 } as any,
         (e) => events.push(e),
       );
-      expect(events).toEqual([{ type: "agent_end" }]);
+      expect(events).toEqual([{ type: "agent_end", sessionId: "s1" }]);
       expect(await sbx.usage()).toEqual({ cpuSeconds: 1, peakMemoryBytes: 100 });
     });
   });
@@ -1056,7 +1067,7 @@ describe("KubernetesSandbox (creds + workspace + prompt)", () => {
         ]);
       }
 
-      expect(events).toContainEqual({ type: "agent_end" });
+      expect(events).toContainEqual({ type: "agent_end", sessionId: "s1" });
 
       await sbx.dispose();
       expect(deleted).toContain(pod.metadata.name);

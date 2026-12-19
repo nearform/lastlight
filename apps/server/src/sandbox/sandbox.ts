@@ -441,6 +441,7 @@ export function sandboxFor(backend: SandboxBackend, opts: SandboxFactoryOpts): S
         harnessNamespace: k.harnessNamespace,
         harnessPodLabels: k.harnessPodLabels,
         forwarderImage: k.forwarderImage,
+        resources: k.resources,
       });
     }
     default: {
@@ -1214,18 +1215,77 @@ function asError(e: Error | string): Error {
   return e instanceof Error ? e : new Error(e);
 }
 
+/** A session id: what agentic-pi mints (a UUID), never a path. */
+const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** An event type: lower snake case, as every emitter record uses. */
+const EVENT_TYPE_RE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** Every number in `v` (deep) is finite and non-negative. */
+function nonNegativeNumbers(v: unknown, depth = 0): boolean {
+  if (typeof v === "number") return Number.isFinite(v) && v >= 0;
+  if (depth > 4 || v === null || typeof v !== "object") return true;
+  return Object.values(v as Record<string, unknown>).every((x) => nonNegativeNumbers(x, depth + 1));
+}
+
 /**
  * Wrap an `onEvent(record)` consumer as an `onLine(line)` handler for the
- * subprocess (docker/smol) drivers: apply the cheap `{`-prefix guard, parse
- * JSON, and forward the parsed record. Non-JSON / malformed lines are dropped.
+ * subprocess (docker/smol/kubernetes) drivers.
+ *
+ * The stream is UNTRUSTED. It is agentic-pi's stdout, but a command the agent
+ * runs has the same UID and can reopen that pipe (`/proc/<pid>/fd/1`) and
+ * write records of its own. So each line must parse to a JSON object with a
+ * well-formed `type`, and the stream is pinned to ONE session: the id of the
+ * first record (agentic-pi's `session` header, or the `sessionId` of whatever
+ * came first). A later `session` header and any record with another (or no)
+ * `sessionId` are dropped, so a forged record can't switch the transcript file
+ * or the run's session id. Before any session, only a `fatal_error` (agentic-pi
+ * failing before it starts) is accepted.
+ *
+ * What a record can still drive once accepted, and why that is bounded:
+ * - `session`: pinned above (the transcript path and `executions.session_id`).
+ * - `message_end` / `agent_end`: the run's final text and message list, which
+ *   the model already controls; `message_end.message.usage` must be
+ *   non-negative, so a forged record can only ADD metered cost, never hide it.
+ * - `usage_snapshot`: fallback stats, same non-negative rule.
+ * - `fatal_error`, `max_steps_reached`, `tool_execution_end`: the stop reason
+ *   of this run only.
+ * - `extension_status`, `skills_status`, `command_policy`, `auto_retry_*` and
+ *   the rest: display, logs and telemetry only.
+ * No record carries a credential, a host path or an identity the harness acts on.
  */
 export function parseLine(onEvent: (record: SandboxEvent) => void): (line: string) => void {
+  let session: string | undefined;
   return (line: string) => {
     if (!line.startsWith("{")) return;
     let record: SandboxEvent;
     try {
       record = JSON.parse(line) as SandboxEvent;
     } catch {
+      return;
+    }
+    if (record === null || typeof record !== "object" || Array.isArray(record)) return;
+    const type = record.type;
+    if (typeof type !== "string" || !EVENT_TYPE_RE.test(type)) return;
+
+    if (type === "session") {
+      if (session !== undefined) return; // one session per stream
+      if (typeof record.id !== "string" || !SESSION_ID_RE.test(record.id)) return;
+      session = record.id;
+    } else {
+      const id = record.sessionId;
+      if (session === undefined) {
+        if (typeof id === "string" && SESSION_ID_RE.test(id)) session = id;
+        else if (!(type === "fatal_error" && id === undefined)) return;
+      } else if (id !== session) {
+        return;
+      }
+    }
+
+    if (type === "message_end") {
+      const message = record.message as { usage?: unknown } | undefined;
+      if (message !== undefined && (message === null || typeof message !== "object")) return;
+      if (message && !nonNegativeNumbers(message.usage)) return;
+    } else if (type === "usage_snapshot" && !nonNegativeNumbers(record.stats)) {
       return;
     }
     onEvent(record);

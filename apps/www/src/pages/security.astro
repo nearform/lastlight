@@ -303,6 +303,7 @@ const checklist = [
 			<div class="callout">
 				<h4>SSRF floor</h4>
 				<p>Even in open mode, the cloud metadata names <code>169.254.169.254</code> and <code>metadata.google.internal</code> never resolve, and the open firewall resolves each hostname itself and refuses any private, loopback, link-local, carrier-grade NAT (<code>100.64.0.0/10</code>) or other reserved address, including a public name that points at one. It connects only to the address it checked. No workflow setting can remove this floor.</p>
+				<p>Privacy note: the open firewall resolves those hostnames over DNS-over-HTTPS, by default through Cloudflare (<code>https://cloudflare-dns.com/dns-query</code>). So in open mode every hostname an agent connects to is also sent to that resolver. To keep them in-house, point <code>sandbox.egress.openResolverUrl</code> (or <code>LASTLIGHT_EGRESS_DOH_URL</code>) at a DNS-over-HTTPS resolver you control. The server checks the URL at startup and refuses anything that is not https, that carries credentials, or that points at a private address.</p>
 			</div>
 			<div class="callout warn">
 				<h4>What it doesn't do</h4>

@@ -340,7 +340,12 @@ functions:
    hands each line to a per-call callback: for `runAgent` that's agentic-pi's
    JSONL event stream (the container runs `agentic-pi run --sandbox none`),
    parsed through the same `parseLine` path the docker backend uses; for
-   `runCommand` it's the command's raw stdout, captured verbatim.
+   `runCommand` it's the command's raw stdout, of which the last 256 KiB is
+   kept (the docker adapter's `STDOUT_TAIL_BYTES`). Every backend splits
+   sandbox stdout with `createLineSplitter` (`src/sandbox/line-splitter.ts`):
+   a line past 1 MiB is cut there and marked `…[line truncated]`, the rest of
+   it dropped up to its newline, so neither the pending buffer nor a single
+   line grows without bound.
 4. **Reap** — `dispose()` deletes the Pod (Secrets cascade-GC via ownerRef —
    see Credentials), then `waitForPodGone` polls until the API 404s it
    (budget ~30×1s) before returning, so a sequential next-phase Pod reusing
@@ -613,6 +618,20 @@ harness's own Hono app.
   so the uploaded bytes land at `<sandboxDir>/<taskId>/.lastlight/` on the
   *harness*, not in-cluster — which is why they need harness-side reclaiming
   (see below), independent of the Pod/PVC teardown.
+- **Upload limits** (`artifact-store.ts`). Per request: 16 MiB compressed and
+  128 MiB decompressed, both counted on the stream. The decompressed tar's
+  headers are then walked before `tar -xf`: a sparse member (GNU `S`, or a PAX
+  header with `GNU.sparse.*` / `SCHILY.sparse*` / `SCHILY.realsize`) is
+  refused outright, as are devices and FIFOs: a sparse member declares a
+  logical size far past the bytes it carries, so the stream caps never see it,
+  and the upload script (`tar -czf - .lastlight`) never writes one. After
+  extraction the logical sizes of the extracted files (a hard link counted in
+  full) are summed against the decompressed cap again, and charged to the
+  token's running total: at most 256 MiB and 10,000 files per token across all
+  its uploads (`maxRunBytes` / `maxRunEntries`, env
+  `LASTLIGHT_ARTIFACT_MAX_TOKEN_BYTES` / `LASTLIGHT_ARTIFACT_MAX_TOKEN_ENTRIES`).
+  A breach is `ArtifactTooLarge` (HTTP 413) and nothing of that upload is
+  stored.
 
 **Host-side artifact reclaim.** Because those bytes are host-local, three paths
 reclaim them: the admin cancel route calls `artifactStore.gc(taskId)`
@@ -648,10 +667,19 @@ or tunes its value:
   `403 ... failed quota: ... must specify ...`); `isQuotaExceeded`
   (`src/sandbox/k8s/quota.ts`) matches both phrasings and `KubernetesSandbox`
   maps the rejection to a typed `QuotaExceededError`, distinct from every other
-  create failure. Sandbox pods (and their init containers) declare CPU/memory
-  **requests** (no limits — `SANDBOX_AGENT_REQUESTS` / `SANDBOX_INIT_REQUESTS`
-  in `pod.ts`) so a compute `ResourceQuota` can meter them and the scheduler can
-  bin-pack; the per-namespace concurrency ceiling stays the quota's job.
+  create failure. Sandbox pods declare **requests and limits** (`pod.ts`,
+  `sandbox.kubernetes.resources`): requests so a compute `ResourceQuota` can
+  meter them and the scheduler can bin-pack, limits so one run can't take a
+  shared node's memory or disk. Agent container defaults: requests `cpu 250m`,
+  `memory 512Mi`, `ephemeral-storage 1Gi`; limits `memory 8Gi` (the docker
+  backend's `--memory 8g`) and `ephemeral-storage 10Gi` (container layer, logs
+  and emptyDir volumes), no CPU limit unless configured (docker sets none).
+  Init containers (clone, skills, prompt) keep small requests
+  (`SANDBOX_INIT_REQUESTS`) and share the agent's limits; service sidecars keep
+  their own requests and get the same limits. Both get an explicit `0` request
+  for any limited resource they don't request (ephemeral storage), since the
+  API server would otherwise default that request to the limit. The per-namespace concurrency
+  ceiling stays the quota's job.
 - The orchestrator (`src/engine/executors/orchestrator.ts`) catches
   `QuotaExceededError` and stamps the phase result
   `stopReason: "error_quota"` instead of failing the run.
@@ -686,8 +714,8 @@ or tunes its value:
 
 Real enforcement needs a namespace `ResourceQuota` object to actually exist —
 see `deploy/k8s/sandbox-quota.yaml` for a ready-to-apply example (pod-count
-only, paired with a `LimitRange` so the harness's deliberately
-resource-request-only pod spec stays schedulable). Without one applied, the
+only, paired with a `LimitRange` that supplies defaults for any container
+the harness's pod spec leaves without them). Without one applied, the
 mechanism is still build- and unit-tested, plus validated against a quota
 staged manually via admin cluster credentials (the opt-in `KubernetesSandbox
 Plan 6 quota-backpressure` case in
@@ -903,7 +931,24 @@ no policy sets neither, and nothing is registered.
 
 The `onEvent` callback receives agentic-pi's `EmitterRecord` events —
 `session`, `message_end`, `tool_execution_end`, `usage_snapshot`,
-`fatal_error`. The shim (`src/engine/event-shim.ts`) translates them
+`fatal_error`.
+
+**The stream is untrusted.** On the container backends it is agentic-pi's
+stdout, and a command the agent runs has the same UID: it can reopen that pipe
+through `/proc/<pid>/fd/1` and write records of its own (verified in a
+`node:22-slim` container: a child with piped stdio writes a record into its
+parent's stdout pipe under `docker exec` and as a container's log). `parseLine`
+(`sandbox.ts`) therefore pins the stream to one session, the id of the first
+record (the `session` header, or the `sessionId` of whatever came first), and
+drops a second `session` header, any record with another or no `sessionId`
+(a pre-session `fatal_error` excepted), records without a well-formed `type`,
+and `message_end` / `usage_snapshot` records with a negative or non-finite
+usage number. Forging is not prevented within the session (its id can be
+learned), so no accepted record carries an identity, path or credential the
+harness acts on: the session id is pinned, usage can only add cost, and the
+rest set this run's final text and stop reason (which the model already
+controls) or feed display and telemetry. Running the agent's shell as a UID
+separate from agentic-pi's would close the channel; not done yet. The shim (`src/engine/event-shim.ts`) translates them
 into Claude-SDK-style JSONL envelopes — see [State §JSONL](/spec/10-state).
 
 ## Claude Code runtime
@@ -1303,7 +1348,10 @@ The open firewall resolves the client's SNI itself, so coredns-open's answer is
 not what it connects to. Its config therefore loads an njs preread guard
 (`egress-open-guard.js`, written beside `nginx-open.conf`): it parses the SNI out
 of the ClientHello (nginx runs njs before `ssl_preread`), resolves it over
-DNS-over-HTTPS (`cloudflare-dns.com`, reached over `proxy-egress`), refuses the
+DNS-over-HTTPS (`sandbox.egress.openResolverUrl` / `LASTLIGHT_EGRESS_DOH_URL`,
+default `https://cloudflare-dns.com/dns-query`, a JSON-API resolver; nginx's own
+`ngx.fetch` reaches it over `proxy-egress`, so the guard never sees that
+connection), refuses the
 connection when there is no answer or ANY answer is in a reserved range
 (`src/sandbox/reserved-ranges.ts`: private, loopback, link-local, CGNAT,
 benchmarking, multicast, reserved), refuses an IP-literal SNI in one, and
@@ -1416,7 +1464,13 @@ Even in open mode, no reserved address is reachable:
 TLS is not terminated, so the firewalls see the SNI, not the HTTP `Host`; an
 open-mode client may send any SNI and any request inside the tunnel, but the
 tunnel only ever reaches a public address on :443. The DNS-over-HTTPS lookup
-adds one HTTPS round trip per open-mode connection. In strict mode an operator's
+adds one HTTPS round trip per open-mode connection, and it is a privacy trade:
+every hostname an open-mode sandbox connects to is also sent to the configured
+resolver (Cloudflare by default). An operator who would rather not share that
+points `sandbox.egress.openResolverUrl` at a resolver they control. The URL is
+validated at load (https, no credentials, query or fragment, a public address
+if it is an IP literal, not `localhost` or a metadata name); `loadConfig`
+installs it, so the harness and compose's `egress-init` render the same guard. In strict mode an operator's
 `sandbox.egress.allowHosts` entry is tunnelled to whatever it resolves to through
 docker's DNS (that is the point of listing an internal mirror). The
 `nginx-egress-*` containers are not attached to any network reachable from the

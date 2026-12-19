@@ -11,6 +11,7 @@ import {
   setPiMcpHosts,
 } from "../sandbox/egress-allowlist.js";
 import { HOLD_LABEL } from "../cron/dependabot-discovery.js";
+import { parseEgressOpenResolverUrl, setEgressOpenResolverUrl } from "../sandbox/egress-firewall-config.js";
 import { resolveConfigLayers } from "./config-resolve.js";
 import {
   DEFAULT_REPO_CONFIG_ALLOW_KEYS,
@@ -421,7 +422,12 @@ export interface LastLightConfig {
    * `allowHosts` is validated and normalised at load and installed into
    * `src/sandbox/egress-allowlist.ts`, which every backend reads.
    */
-  sandboxEgress: { allowHosts: string[] };
+  sandboxEgress: {
+    allowHosts: string[];
+    /** DoH endpoint the docker open firewall resolves client SNIs through
+     *  (`sandbox.egress.openResolverUrl` / `LASTLIGHT_EGRESS_DOH_URL`). */
+    openResolverUrl: string;
+  };
   /**
    * `sandbox.profiles` / `defaultProfile` / `repoProfiles` (issue #179): the
    * named sandbox images a run is resolved onto at dispatch
@@ -575,6 +581,17 @@ export interface KubernetesConfig {
    * `repoConfig.allowedImages`, because a repo does not choose it.
    */
   forwarderImage: string;
+  /** Agent-container requests and limits (Kubernetes quantities). Init
+   *  containers and service sidecars get the same limits. */
+  resources: KubernetesResources;
+}
+
+/** A sandbox pod's resource requests and limits, as Kubernetes quantity
+ *  strings. `limits.cpu` is optional: like the docker backend, no CPU cap by
+ *  default. */
+export interface KubernetesResources {
+  requests: { cpu: string; memory: string; ephemeralStorage: string };
+  limits: { cpu?: string; memory: string; ephemeralStorage: string };
 }
 
 export interface SandboxCleanupConfig {
@@ -1464,6 +1481,9 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
   // here like the provider registry above, so `defaultAllowlist()` — and with
   // it every sandbox backend — includes them.
   setOperatorAllowHosts(fileCfg.sandboxEgress.allowHosts);
+  // The open firewall's DoH resolver, installed the same way: both guard
+  // writers (the harness at boot, compose's egress-init) render it from here.
+  setEgressOpenResolverUrl(fileCfg.sandboxEgress.openResolverUrl);
   // The MCP servers' hosts join the allowlist the same way — globally, since
   // the docker firewall is generated at boot — and every `${VAR}` they
   // reference is masked from boot, like a provider key.
@@ -1734,7 +1754,12 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   autonomy: AutonomyConfig;
   gate: GateConfig;
   sandboxTimeouts: SandboxTimeoutsConfig;
-  sandboxEgress: { allowHosts: string[] };
+  sandboxEgress: {
+    allowHosts: string[];
+    /** DoH endpoint the docker open firewall resolves client SNIs through
+     *  (`sandbox.egress.openResolverUrl` / `LASTLIGHT_EGRESS_DOH_URL`). */
+    openResolverUrl: string;
+  };
   sandboxProfiles: SandboxProfilesConfig;
   pi: PiConfig;
   fix: FixConfig;
@@ -1820,6 +1845,9 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   }
   const sandboxEgress = {
     allowHosts: parseOperatorAllowHosts(isPlainObject(sandboxEgressRaw) ? sandboxEgressRaw.allowHosts : undefined),
+    openResolverUrl: parseEgressOpenResolverUrl(
+      isPlainObject(sandboxEgressRaw) ? sandboxEgressRaw.openResolverUrl : undefined,
+    ),
   };
   const sandboxProfiles = parseSandboxProfiles(sandboxRaw);
   assertSandboxProfilesSupported(sandboxProfiles, backend);
@@ -2506,7 +2534,33 @@ function normalizeKubernetesFileConfig(raw: Record<string, unknown>): Partial<Ku
   if (isPlainObject(raw.harnessPodLabels)) {
     out.harnessPodLabels = stringRecord(raw.harnessPodLabels, "kubernetes.harnessPodLabels");
   }
+  if (raw.resources !== undefined) out.resources = normalizeKubernetesResources(raw.resources);
   return out;
+}
+
+/** `sandbox.kubernetes.resources`: each present quantity validated at load;
+ *  absent ones fall through to env/defaults in {@link resolveKubernetesConfig}. */
+function normalizeKubernetesResources(raw: unknown): KubernetesResources {
+  const base = "sandbox.kubernetes.resources";
+  if (!isPlainObject(raw)) throw new Error(`Invalid config: ${base} must be a mapping`);
+  const section = (name: "requests" | "limits"): Record<string, string> => {
+    const v = raw[name];
+    if (v === undefined) return {};
+    if (!isPlainObject(v)) throw new Error(`Invalid config: ${base}.${name} must be a mapping`);
+    const out: Record<string, string> = {};
+    for (const [key, q] of Object.entries(v)) {
+      if (key !== "cpu" && key !== "memory" && key !== "ephemeralStorage") {
+        throw new Error(`Invalid config: ${base}.${name}.${key} is not one of cpu, memory, ephemeralStorage`);
+      }
+      const text = typeof q === "number" ? String(q) : q;
+      if (typeof text !== "string") throw new Error(`Invalid config: ${base}.${name}.${key} must be a quantity`);
+      parseK8sQuantity(text, `${base}.${name}.${key}`);
+      out[key] = text.trim();
+    }
+    return out;
+  };
+  // Partial at this stage: the resolver fills the gaps.
+  return { requests: section("requests"), limits: section("limits") } as unknown as KubernetesResources;
 }
 
 function stringRecord(raw: Record<string, unknown>, path: string): Record<string, string> {
@@ -2946,7 +3000,52 @@ const K8S_DEFAULTS: KubernetesConfig = {
   harnessNamespace: "lastlight",
   harnessPodLabels: { "app.kubernetes.io/name": "lastlight" },
   forwarderImage: "alpine/socat:latest",
+  // Memory matches the docker backend's default `--memory 8g`; ephemeral
+  // storage bounds what one run can write to the node's disk (container
+  // layer, logs, emptyDir volumes).
+  resources: {
+    requests: { cpu: "250m", memory: "512Mi", ephemeralStorage: "1Gi" },
+    limits: { memory: "8Gi", ephemeralStorage: "10Gi" },
+  },
 };
+
+const K8S_QUANTITY_RE = /^([0-9]+(?:\.[0-9]+)?)(m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?$/;
+const K8S_QUANTITY_SCALE: Record<string, number> = {
+  "": 1, m: 1e-3, k: 1e3, M: 1e6, G: 1e9, T: 1e12, P: 1e15, E: 1e18,
+  Ki: 2 ** 10, Mi: 2 ** 20, Gi: 2 ** 30, Ti: 2 ** 40, Pi: 2 ** 50, Ei: 2 ** 60,
+};
+
+/** Parse a Kubernetes quantity ("250m", "8Gi", "2") to a number, or throw naming `path`. */
+function parseK8sQuantity(raw: string, path: string): number {
+  const m = K8S_QUANTITY_RE.exec(raw.trim());
+  if (!m) throw new Error(`Invalid config: ${path} must be a Kubernetes quantity (e.g. "500m", "8Gi"), got "${raw}"`);
+  return Number(m[1]) * K8S_QUANTITY_SCALE[m[2] ?? ""]!;
+}
+
+/** Check every quantity parses and no limit sits below its request (the API
+ *  server would refuse every pod). */
+function assertKubernetesResources(r: KubernetesResources): void {
+  for (const key of ["cpu", "memory", "ephemeralStorage"] as const) {
+    const request = parseK8sQuantity(r.requests[key], `sandbox.kubernetes.resources.requests.${key}`);
+    const limitRaw = r.limits[key];
+    if (limitRaw === undefined) continue;
+    const limit = parseK8sQuantity(limitRaw, `sandbox.kubernetes.resources.limits.${key}`);
+    if (limit < request) {
+      throw new Error(
+        `Invalid config: sandbox.kubernetes.resources ${key === "ephemeralStorage" ? "ephemeral-storage" : key} ` +
+          `limit ${limitRaw} is below its request ${r.requests[key]}`,
+      );
+    }
+  }
+}
+
+/** A quantity from the environment, validated, or undefined when unset. */
+function envQuantity(name: string): string | undefined {
+  const raw = process.env[name]?.trim();
+  if (!raw) return undefined;
+  parseK8sQuantity(raw, name);
+  return raw;
+}
 
 /** Parse a `k=v,k=v` env string into a label map; empty/malformed → `undefined`
  *  so callers fall through to the runtime block, then {@link K8S_DEFAULTS}. */
@@ -2992,7 +3091,27 @@ export function resolveKubernetesConfig(): KubernetesConfig {
       parseLabels(process.env.LASTLIGHT_K8S_HARNESS_POD_LABELS) ??
       k.harnessPodLabels ??
       K8S_DEFAULTS.harnessPodLabels,
+    resources: resolveKubernetesResources(k.resources),
   };
+}
+
+/** Merge the resources field-by-field: env (limits only) → YAML → defaults. */
+function resolveKubernetesResources(file: Partial<KubernetesResources> | undefined): KubernetesResources {
+  const d = K8S_DEFAULTS.resources;
+  const cpuLimit = envQuantity("LASTLIGHT_K8S_CPU_LIMIT") ?? file?.limits?.cpu ?? d.limits.cpu;
+  const resources: KubernetesResources = {
+    requests: { ...d.requests, ...file?.requests },
+    limits: {
+      ...(cpuLimit !== undefined ? { cpu: cpuLimit } : {}),
+      memory: envQuantity("LASTLIGHT_K8S_MEMORY_LIMIT") ?? file?.limits?.memory ?? d.limits.memory,
+      ephemeralStorage:
+        envQuantity("LASTLIGHT_K8S_EPHEMERAL_STORAGE_LIMIT") ??
+        file?.limits?.ephemeralStorage ??
+        d.limits.ephemeralStorage,
+    },
+  };
+  assertKubernetesResources(resources);
+  return resources;
 }
 
 /**

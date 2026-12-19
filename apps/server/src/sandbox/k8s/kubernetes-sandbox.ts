@@ -12,7 +12,7 @@ import type {
 } from "../sandbox.js";
 import { parseLine } from "../sandbox.js";
 import { agentStdin, hasStdinFrame } from "../stdin-secrets.js";
-import type { SandboxBackend } from "../../config/config.js";
+import type { KubernetesResources, SandboxBackend } from "../../config/config.js";
 import { artifactStore, type ArtifactStore } from "../artifact-store.js";
 import { makeK8sApis, type K8sApis } from "./client.js";
 import { buildPodManifest, WORKSPACE_DIR } from "./pod.js";
@@ -23,6 +23,7 @@ import { CGROUP_USAGE_SCRIPT, combineUsage, parseUsageLine, splitUsageTail, type
 import { podNameFor } from "./naming.js";
 import { RunId } from "./run-id.js";
 import { streamPodLog } from "./log-stream.js";
+
 import {
   awaitPodResult,
   reclaimStalePod,
@@ -45,6 +46,10 @@ import { WorkspaceProvisioner, type Provisioned } from "./workspace-provisioner.
 import { RunSecrets, type RunSecretsResult } from "./run-secrets.js";
 import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "../abort.js";
 import { AGENTIC_PROFILES } from "../../engine/github/profiles.js";
+
+/** `runCommand` keeps this much of a command's stdout (its tail), matching the
+ *  docker adapter's `STDOUT_TAIL_BYTES`. */
+const RUN_COMMAND_STDOUT_TAIL_CHARS = 256 * 1024;
 
 /** Valid `--thinking` reasoning-effort levels. Mirrors the docker backend's
  *  guard (`docker.ts`) — a shared-set consolidation (the same move F8 made
@@ -79,6 +84,8 @@ export interface K8sAdapterConfig {
   harnessPodLabels: Record<string, string>;
   /** Image for the port-remap forwarder sidecar. Operator config, never repo-chosen. */
   forwarderImage?: string;
+  /** Container requests and limits; `DEFAULT_SANDBOX_RESOURCES` (`pod.ts`) when omitted. */
+  resources?: KubernetesResources;
   /** Injectable fake `K8sApis` for tests; defaults to the real client. */
   apis?: K8sApis;
   /** Injectable registry for tests; defaults to the module singleton skillBundleRegistry. */
@@ -138,6 +145,7 @@ export class KubernetesSandbox implements Sandbox {
   private readonly harnessNamespace: string;
   private readonly harnessPodLabels: Record<string, string>;
   private readonly forwarderImage: string;
+  private readonly resources?: KubernetesResources;
   private readonly skillRegistry: SkillBundleRegistry;
   private readonly artifactStore: ArtifactStore;
   private readonly egressEnsurer: EgressEnsurer;
@@ -174,6 +182,7 @@ export class KubernetesSandbox implements Sandbox {
     this.harnessNamespace = cfg.harnessNamespace;
     this.harnessPodLabels = cfg.harnessPodLabels;
     this.forwarderImage = cfg.forwarderImage ?? "alpine/socat:latest";
+    this.resources = cfg.resources;
     this.skillRegistry = cfg.skillRegistry ?? skillBundleRegistry;
     this.artifactStore = cfg.artifactStore ?? artifactStore;
     this.egressEnsurer = cfg.egressEnsurer ?? egressEnsurer;
@@ -378,7 +387,10 @@ export class KubernetesSandbox implements Sandbox {
           env: { ...this.opts.env, ...opts.sandboxEnv },
           cwd: opts.cwd,
           onLine: (line) => {
+            // A bounded tail, as the docker adapter keeps: the output is the
+            // workload's, and a runaway command must not grow it unbounded.
             stdout += line + "\n";
+            if (stdout.length > RUN_COMMAND_STDOUT_TAIL_CHARS) stdout = stdout.slice(-RUN_COMMAND_STDOUT_TAIL_CHARS);
           },
           timeoutSeconds: opts.timeoutSeconds,
         }),
@@ -482,6 +494,7 @@ export class KubernetesSandbox implements Sandbox {
       egressPolicy: egressModeFor(this.opts.egress),
       skillsMount: this.skillToken !== undefined,
       runId: this.currentRunId(),
+      ...(this.resources ? { resources: this.resources } : {}),
     });
     const created = await this.createPodOrCleanupSecrets(manifest, secrets);
     // Attached once the pod exists (a delete before the create would 404 and

@@ -1174,7 +1174,9 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     searching third-party docs).
   - **SSRF floor**: `coredns-open` hard-NXDOMAINs the cloud-metadata
     literals (`169.254.169.254`, `metadata.google.internal`), and
-    `nginx-egress-open` resolves every SNI itself — over DNS-over-HTTPS, in
+    `nginx-egress-open` resolves every SNI itself — over DNS-over-HTTPS
+    (`sandbox.egress.openResolverUrl` / `LASTLIGHT_EGRESS_DOH_URL`, default
+    Cloudflare; validated at load and installed by `loadConfig`), in
     an njs preread guard (`egress-open-guard.js`, rendered by
     `renderEgressOpenGuardJs`) — and refuses any destination in a reserved
     range (`src/sandbox/reserved-ranges.ts`: private, loopback, link-local,

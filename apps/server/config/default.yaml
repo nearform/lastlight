@@ -157,6 +157,13 @@ sandbox:
   # listed is somewhere the agent can send data, so add them deliberately.
   egress:
     allowHosts: []
+    # The DNS-over-HTTPS resolver (JSON API) the docker OPEN-mode firewall
+    # resolves every hostname through before it connects. Default Cloudflare.
+    # Privacy: in open mode every hostname an agent connects to is also sent
+    # to this resolver; point it at one you control if that matters. https
+    # only, no credentials/query, never a private address. Env override:
+    # LASTLIGHT_EGRESS_DOH_URL.
+    # openResolverUrl: https://cloudflare-dns.com/dns-query
   # Sandbox PROFILES (issue #179): named images with the toolchains your repos
   # need, so a Rust/JVM/.NET repo doesn't install them on every phase. Docker
   # (and kubernetes, image: profiles only) — other backends warn and run stock.
