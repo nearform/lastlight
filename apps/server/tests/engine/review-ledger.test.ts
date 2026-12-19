@@ -456,6 +456,27 @@ describe("folding a review into the ledger", () => {
       ],
     });
     expect(truncatedHunk.findings[0]!.status).toBe("resolved");
+
+    // 5. An inline finding without an excerpt never closes on line alone when an
+    //    unmarked thread carries a different title.
+    const noExcerpt = fold({
+      dispositions: [row("inline", "src/a.ts", "", "Missing null check", { line: 13 })],
+    });
+    const noExcerptFolded = fold({
+      prior: noExcerpt,
+      head: "h2",
+      threads: [
+        {
+          path: "src/a.ts",
+          line: 13,
+          originalLine: 13,
+          isResolved: true,
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: "**[Minor] Unrelated earlier note**" }],
+        },
+      ],
+    });
+    expect(noExcerptFolded.findings[0]!.status).toBe("open");
   });
 
   it("full #600 lifecycle: withheld internal title → promoted inline → shifted & resolved → no Still open", () => {

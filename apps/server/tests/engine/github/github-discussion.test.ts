@@ -178,18 +178,24 @@ describe("GitHubClient.getPullRequestDiscussion — review thread paging", () =>
     });
   });
 
-  it("tail-slices oversized diffHunks cleanly on a newline boundary", async () => {
-    const padding = Array.from({ length: 120 }, (_, i) => ` line_${String(i).padStart(4, "0")}_xxxxxxxxxxxxxxxxxxxx`).join("\n");
-    const longHunk = `@@ -1,120 +1,121 @@\n${padding}\n+targetLine()`;
+  it("tail-slices oversized diffHunks cleanly on a newline boundary and skips reply diffHunks", async () => {
+    const padding = Array.from({ length: 160 }, (_, i) => ` line_${String(i).padStart(4, "0")}_xxxxxxxxxxxxxxxxxxxx`).join("\n");
+    const longHunk = `@@ -1,160 +1,161 @@\n${padding}\n+targetLine()`;
     const t = thread(1, {
-      comments: { nodes: [{ author: BOT, body: "**[Important] title**", diffHunk: longHunk }] },
+      comments: {
+        nodes: [
+          { author: BOT, body: "**[Important] title**", diffHunk: longHunk },
+          { author: { __typename: "User", login: "alice" }, body: "reply", diffHunk: longHunk },
+        ],
+      },
     });
     const { octokit } = pagedOctokit([t]);
     const d = await clientWith(octokit).getPullRequestDiscussion("o", "r", 1);
     const hunk = d.threads[0]!.comments[0]!.diffHunk!;
-    expect(hunk.length).toBeLessThanOrEqual(2000);
+    expect(hunk.length).toBeLessThanOrEqual(4000);
     expect(hunk.startsWith(" line_")).toBe(true);
     expect(hunk.endsWith("+targetLine()")).toBe(true);
+    expect(d.threads[0]!.comments[1]!.diffHunk).toBeUndefined();
   });
 });
 

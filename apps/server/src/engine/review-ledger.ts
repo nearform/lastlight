@@ -268,6 +268,9 @@ function lineMatchesThread(line: number | null, t: LedgerThread): boolean {
 function scoreUnmarkedThread(f: LedgerFinding, t: LedgerThread): number {
   const first = t.comments[0]!;
   const titleMatch = Boolean(f.title && first.body.includes(f.title));
+  // Without an excerpt or a matching title, an unmarked thread at the same line
+  // could belong to an unrelated comment from an earlier round.
+  if (!f.excerpt && !titleMatch) return 0;
   const lineMatch = f.tier === "inline" && lineMatchesThread(f.line, t);
   const hasHunk = Boolean(first.diffHunk && f.excerpt);
   const hunkScore =

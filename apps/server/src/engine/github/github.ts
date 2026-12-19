@@ -2255,7 +2255,7 @@ export class GitHubClient {
     const pr = res.repository?.pullRequest;
     const who = (a: GraphQlAuthor | null | undefined) => ({ author: a?.login ?? "ghost", isBot: a?.__typename === "Bot" });
     const cut = (b: string | null | undefined) => (b ?? "").slice(0, maxBody);
-    const sliceHunkTail = (hunk: string, max = 2000): string => {
+    const sliceHunkTail = (hunk: string, max = 4000): string => {
       if (hunk.length <= max) return hunk;
       const tail = hunk.slice(-max);
       const nl = tail.indexOf("\n");
@@ -2302,10 +2302,10 @@ export class GitHubClient {
         ...(typeof t.diffSide === "string" ? { diffSide: t.diffSide } : {}),
         isResolved: t.isResolved === true,
         isOutdated: t.isOutdated === true,
-        comments: nodes(t.comments).map((c) => ({
+        comments: nodes(t.comments).map((c, idx) => ({
           ...who(c.author),
           body: cut(c.body),
-          ...(typeof c.diffHunk === "string" && c.diffHunk ? { diffHunk: sliceHunkTail(c.diffHunk) } : {}),
+          ...(idx === 0 && typeof c.diffHunk === "string" && c.diffHunk ? { diffHunk: sliceHunkTail(c.diffHunk) } : {}),
         })),
       })),
       threadsTruncated: page?.hasNextPage === true,
