@@ -22,8 +22,27 @@ import { join } from "path";
  *   the scan matches by name.
  *
  * It is a name-and-token heuristic, not data-flow analysis: a workspace path
- * laundered through an unlisted variable in a `mixed` file is not caught. Add
- * a file here when it moves onto `agent-fs`; later hardening extends the list.
+ * laundered through an unlisted variable in a `mixed` file is not caught.
+ *
+ * Adding a file. Any host-side module that reads, writes, copies or deletes
+ * under a workspace, checkout or other agent-writable root belongs here:
+ * 1. Route its workspace IO through `agent-fs` (`readAgentFile`,
+ *    `writeAgentFile`, … in `src/sandbox/agent-fs.ts`).
+ * 2. Add it to GUARDED as `strict` when every raw call in it must be justified,
+ *    or `mixed` when it also handles harness-owned paths (under `$STATE_DIR`,
+ *    the harness state dir, its own mkdtemp scratch) that need no guard.
+ * 3. For each raw call that is safe anyway (an rm, which never follows a link;
+ *    an fd already opened O_NOFOLLOW and checked; the harness's own scratch),
+ *    add an EXCEPTIONS entry: the call's leading argument text and why it is safe.
+ * 4. If the file names the workspace through an identifier WORKSPACE_TOKENS
+ *    does not list, add the identifier there so a `mixed` scan sees it.
+ * The last test fails when a guarded file is renamed or deleted, and the
+ * stale-exception test when a listed call goes away.
+ *
+ * Out of scope here: the leaf packages that cannot import core
+ * (`packages/code-facts`, `packages/cli`), which do their own local lstat checks
+ * with their own tests; and the k8s backend, whose workspace lives on a PVC the
+ * harness never mounts.
  */
 const SRC = join(__dirname, "..", "..", "src");
 
@@ -42,6 +61,13 @@ const GUARDED: Record<string, Mode> = {
   "workflows/durable/checkpoint.ts": "strict",
   // Harness-owned state beside the sandboxes root; its legacy in-workspace reads go through agent-fs.
   "sandbox/workspace-state.ts": "mixed",
+  // Workspace provisioning, reuse and reaping: only recursive removals of a
+  // workspace or checkout, excepted below. No raw read or write may appear.
+  "sandbox/index.ts": "mixed",
+  "sandbox/reap.ts": "mixed",
+  "sandbox/sandbox.ts": "mixed",
+  "sandbox/docker.ts": "strict",
+  "workflows/durable/workspace.ts": "strict",
 };
 
 /** Justified raw calls: file → argument substrings that identify the call, each with why. */
@@ -57,6 +83,12 @@ const EXCEPTIONS: Record<string, { args: string; why: string }[]> = {
   "workflows/durable/checkpoint.ts": [
     { args: "file", why: "the bundle file in the harness's own mkdtemp scratch dir" },
     { args: "tmp, { recursive: true, force: true }", why: "removes the harness's own mkdtemp scratch dir" },
+  ],
+  "sandbox/index.ts": [
+    { args: "repoDir, { recursive: true, force: true }", why: "rm -r of a checkout: never follows a link (a symlinked repoDir is unlinked, not descended), and a fresh mkdir follows" },
+  ],
+  "sandbox/sandbox.ts": [
+    { args: "this.hostWorkspaceDir, { recursive: true, force: true }", why: "FakeSandbox disposes its own mkdtemp dir; rm -r never follows a link" },
   ],
   "sandbox/host-git.ts": [
     { args: "tmp, lines.join", why: "O_EXCL ('wx') temp file in a .git checked to be a plain dir, renamed over config" },
