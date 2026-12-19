@@ -73,6 +73,7 @@ export type { PhaseEvent, PhaseMessages } from "./durable/lib/phase-notes.js";
 export { phase, phaseIfAvailable, turnFailed } from "./durable/lib/phase.js";
 export type { PhaseOptions, PhaseTurn } from "./durable/lib/phase.js";
 export { githubAccess, isJiraRun, JIRA_POST_EFFECT } from "./durable/lib/jira.js";
+export { ISSUE_LABEL_EFFECT } from "./durable/lib/issue-label.js";
 export type { JiraPostResult } from "./durable/lib/jira.js";
 export { sandboxAvailable } from "./durable/lib/sandbox.js";
 export type { SandboxRequirement } from "./durable/lib/sandbox.js";

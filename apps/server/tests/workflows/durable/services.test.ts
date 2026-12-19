@@ -12,6 +12,7 @@ import { skillBundleKey } from "#src/engine/executors/shared.js";
 import { FakeSandbox } from "#src/sandbox/sandbox.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { durableGitAccess, durableTaskId, workspaceRepoKey } from "#src/workflows/durable/git-access.js";
+import { githubAuthEnvFrom } from "#src/engine/executors/shared.js";
 import { promptSnapshotKey, promptSnapshots, scriptSnapshotKey, scriptSnapshots } from "#src/workflows/durable/prompts.js";
 import { sandboxSessionPort } from "#src/workflows/durable/sessions.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
@@ -88,6 +89,26 @@ describe("durableGitAccess", () => {
     expect(access.profile).toBe("read");
     expect(access.shallow).toBe(true);
     expect(access.recreateFromBase).toBe(false);
+  });
+});
+
+describe("durableGitAccess — the bound pull request", () => {
+  it("binds the run's PR number, and nothing when the vars carry none or a malformed one", () => {
+    const policy = { gitAccess: "repo-write", workspace: "per-target-reuse" } as const;
+    const base = { owner: "acme", repo: "widgets" };
+    expect(durableGitAccess({ policy, runId: "r", vars: { ...base, prNumber: 42 } }).boundPullNumber).toBe(42);
+    expect(durableGitAccess({ policy, runId: "r", vars: { ...base, prNumber: "42" } }).boundPullNumber).toBe(42);
+    for (const prNumber of [0, -1, 1.5, "42 ", "x", ""]) {
+      expect(durableGitAccess({ policy, runId: "r", vars: { ...base, prNumber } }).boundPullNumber).toBeUndefined();
+    }
+    expect(durableGitAccess({ policy, runId: "r", vars: base }).boundPullNumber).toBeUndefined();
+  });
+
+  it("the merge-target list reaches an in-process agent with its credentials", () => {
+    expect(githubAuthEnvFrom({ GITHUB_TOKEN: "t", AGENTIC_PI_MERGE_TARGETS: "acme/widgets#42", OTHER: "x" })).toEqual({
+      GITHUB_TOKEN: "t",
+      AGENTIC_PI_MERGE_TARGETS: "acme/widgets#42",
+    });
   });
 });
 

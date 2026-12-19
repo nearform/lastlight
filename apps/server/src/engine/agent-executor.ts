@@ -1,4 +1,5 @@
 import { resolve } from "path";
+import { MERGE_TARGETS_ENV } from "agentic-pi/dist/extensions/github/merge-targets.js";
 import { randomUUID } from "crypto";
 import { refreshGitAuth } from "./github/git-auth.js";
 import { getInstallationDirectory } from "./github/installations.js";
@@ -267,6 +268,12 @@ async function prepareRun(
       ghEnv.GITHUB_TOKEN = pat;
       ghEnv.GIT_TOKEN = pat;
     }
+  }
+
+  // The merge tools act only on the run's own PR (or one the turn opens):
+  // agentic-pi reads the bound PR from the same env as the credentials.
+  if (ghEnv.GITHUB_TOKEN && access?.owner && access.repo && access.boundPullNumber) {
+    ghEnv[MERGE_TARGETS_ENV] = `${access.owner}/${access.repo}#${access.boundPullNumber}`;
   }
 
   // Provider credentials are NOT part of the sandbox env. The env is fixed when

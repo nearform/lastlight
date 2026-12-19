@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { MERGE_TARGETS_ENV } from "agentic-pi/dist/extensions/github/merge-targets.js";
 import { tmpdir } from "node:os";
 import { resolve, basename, join } from "path";
 import { cpSync, lstatSync, mkdtempSync, rmSync, symlinkSync } from "fs";
@@ -1103,6 +1104,9 @@ const GITHUB_CREDENTIAL_ENV_KEYS = [
   "GITHUB_APP_INSTALLATION_ID",
   "GITHUB_APP_PRIVATE_KEY_PATH",
   "GITHUB_TOKEN",
+  // Not a credential: the PRs this run's merge tools may act on. Carried with
+  // the credentials so an in-process run binds its merges to its own PRs.
+  MERGE_TARGETS_ENV,
 ] as const;
 
 /**

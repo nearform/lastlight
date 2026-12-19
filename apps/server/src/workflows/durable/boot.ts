@@ -45,6 +45,7 @@ import { DurableRuntime } from "./runtime.js";
 import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
 import { jiraEffects } from "./lib/jira.js";
+import { issueLabelEffects } from "./lib/issue-label.js";
 import { reapSucceededRunWorkspace } from "./reap.js";
 import { artifactStore } from "../../sandbox/artifact-store.js";
 import { closedTargetGuard, guardTarget } from "./target-guard.js";
@@ -204,7 +205,11 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
       // added before the guard wraps the effects, so they are guarded too.
       const withJira = {
         ...services,
-        effects: { ...services.effects, ...jiraEffects({ client: deps.transport.jiraClient, db }) },
+        effects: {
+          ...services.effects,
+          ...jiraEffects({ client: deps.transport.jiraClient, db }),
+          ...issueLabelEffects({ github: deps.transport.github, log }),
+        },
       };
       return {
         ...guardTarget(withJira, guard, run),

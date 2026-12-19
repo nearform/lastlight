@@ -39,7 +39,14 @@ export function durableGitAccess(req: {
     // needs history.
     shallow: profile !== "repo-write",
     recreateFromBase: policy.workspace === "per-target-recreate",
+    ...(boundPull(vars.prNumber) !== undefined ? { boundPullNumber: boundPull(vars.prNumber) } : {}),
   };
+}
+
+/** The run's PR number, when its vars carry a positive integer one. */
+function boundPull(v: Json | undefined): number | undefined {
+  const n = typeof v === "string" && /^[1-9][0-9]{0,9}$/.test(v) ? Number(v) : v;
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
 
 /**
