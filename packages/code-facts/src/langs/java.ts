@@ -59,8 +59,8 @@ const DECLARATIONS: DeclarationRule[] = [
 ];
 
 /**
- * `static final` on the enclosing `field_declaration` — both words, either
- * order, before the `=`. Unused while `constants` is scoped to `tsjs` (see
+ * `static final` on the enclosing `field_declaration` — both keywords in its
+ * `modifiers`, either order. Unused while `constants` is scoped to `tsjs` (see
  * `constants.ts`), but it is the row that extractor would read.
  */
 const CONSTANTS: ConstantRule[] = [
@@ -69,7 +69,8 @@ const CONSTANTS: ConstantRule[] = [
     nameField: "name",
     valueField: "value",
     enclosingKind: "field_declaration",
-    enclosingTextRe: /^[^=]*\bstatic\b[^=]*\bfinal\b|^[^=]*\bfinal\b[^=]*\bstatic\b/,
+    enclosingTextRe: null,
+    enclosingModifiers: { childKind: "modifiers", required: ["static", "final"] },
   },
 ];
 
@@ -81,9 +82,15 @@ function calleeOf(node: SyntaxNode): string | null {
   return object ? `${object}.${name}` : name;
 }
 
-/** The `modifiers` child of a declaration, when it has one. */
+/**
+ * The `modifiers` child of a declaration, when it has one. The grammar puts it
+ * FIRST on every declaration that can carry one, so this reads one child: a
+ * `children()` walk would list every declarator of a field declaration, once
+ * per declarator.
+ */
 function modifiersOf(node: SyntaxNode): SyntaxNode | null {
-  return node.children().find((child) => child.kind() === "modifiers") ?? null;
+  const first = node.child(0);
+  return first !== null && first.kind() === "modifiers" ? first : null;
 }
 
 /**

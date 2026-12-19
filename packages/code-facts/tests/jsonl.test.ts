@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { parseJsonl } from "../src/jsonl.js";
+import { JSONL_RECOVERY_SCAN_FACTOR, parseJsonl } from "../src/jsonl.js";
 
 describe("parseJsonl", () => {
   it("reads one object per line exactly as before", () => {
@@ -59,5 +59,23 @@ describe("parseJsonl", () => {
     const r = parseJsonl('```json\n{"n":1}\n```\nnot json\n');
     expect(r.rows).toEqual([{ n: 1 }]);
     expect(r.malformed).toBe(3);
+  });
+});
+
+describe("parseJsonl: bounded recovery work", () => {
+  it("scans a file of unclosed openers a bounded number of times its length", () => {
+    const text = "{\n".repeat(50_000);
+    const r = parseJsonl(text);
+    expect(r.rows).toEqual([]);
+    expect(r.malformed).toBe(50_000);
+    expect(r.scanned).toBeLessThanOrEqual(JSONL_RECOVERY_SCAN_FACTOR * text.length);
+  });
+
+  it("still recovers every pretty-printed row of an ordinary file, after a torn line", () => {
+    const pretty = JSON.stringify({ claim: "x", n: 2 }, null, 2);
+    const text = `{"claim": "torn\n${`${pretty}\n`.repeat(200)}`;
+    const r = parseJsonl(text);
+    expect(r.rows).toHaveLength(200);
+    expect(r.scanned).toBeLessThan(3 * text.length);
   });
 });

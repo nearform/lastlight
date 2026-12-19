@@ -44,6 +44,8 @@ export interface SyntaxNode {
   field(name: string): SyntaxNode | null;
   parent(): SyntaxNode | null;
   children(): SyntaxNode[];
+  /** The `nth` child, counting every child; `null` past the end. O(1), unlike `children()`. */
+  child(nth: number): SyntaxNode | null;
 }
 
 /** `SgNode` at the width above. The cast is checked by every test that runs the engine. */
@@ -158,6 +160,13 @@ export interface ConstantRule {
   enclosingKind: string | null;
   /** What that ancestor's text must start with. `null` = any. */
   enclosingTextRe: RegExp | null;
+  /**
+   * Keyword children the ancestor's `childKind` child must hold (Java's
+   * `static` + `final` under `modifiers`), checked on that child's own
+   * children instead of a regex over the ancestor's whole text, which for one
+   * declaration of many declarators is the whole list.
+   */
+  enclosingModifiers?: { childKind: string; required: string[] };
 }
 
 /** The literal node kinds, by the `valueKind` this package's documents use. */

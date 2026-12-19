@@ -136,7 +136,14 @@ Three rules, not negotiable:
 1. **`src/tsgo.ts` is the only module that may import `typescript/unstable/*`.**
    It owns the compiler LIFECYCLE and no policy — no file budget, no project
    cap, no tier. `project.ts` decides *which* tsconfigs and *which* orphan files
-   are worth opening; the seam is told and obeys.
+   are worth opening; the seam is told and obeys. The one bound it does own is
+   lifetime: a watchdog process (`armChildDeadline`) kills the compiler child
+   after `LASTLIGHT_FACTS_TSGO_TIMEOUT_MS` (default 5 min), because the API is
+   synchronous and no timer in this process can fire mid-request. The input
+   bounds a PR head cannot lift — a tsconfig read only as a regular file of at
+   most 1 MiB, at most 2,000 changed files / 64 MiB and 32 projects per
+   snapshot, never a symlinked changed file — live in `discoverTsgoTargets`
+   (`overBudget`, named in `degraded[]`).
 2. **Never resolve `typescript` from the repo under review.** Unchanged from
    WP1, and now the *more* important half, because the engine **is**
    `typescript`: a resolve that walked into the target repo would run an

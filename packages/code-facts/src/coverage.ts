@@ -51,6 +51,50 @@ export const DEFAULT_REPORT_CANDIDATES = [
   "coverage/.resultset.json",
 ];
 
+/**
+ * Bounds on what one coverage artifact can cost. The artifact is read from the
+ * PR head's checkout, so its byte size, its line numbers and its ranges are the
+ * PR author's to choose.
+ *
+ *  - {@link MAX_COVERAGE_REPORT_BYTES}: a larger artifact is not read.
+ *  - {@link MAX_COVERAGE_RANGE_LINES}: a block or statement spanning more lines
+ *    than this is not expanded (its lines read as not instrumented, never as
+ *    covered). No real function or statement is that long.
+ *  - {@link MAX_COVERAGE_LINE_ENTRIES}: the most line entries one parse expands
+ *    in total; past it the parse fails and the document says so.
+ */
+export const MAX_COVERAGE_REPORT_BYTES = 64 * 1024 * 1024;
+export const MAX_COVERAGE_RANGE_LINES = 20_000;
+export const MAX_COVERAGE_LINE_ENTRIES = 4_000_000;
+
+/** The bound a parse hit; reported by name in `degraded[]`. */
+export class CoverageBoundError extends Error {
+  override name = "CoverageBoundExceeded";
+}
+
+let coverageWork = 0;
+/** Test seam: line entries expanded plus XML body characters read, since the last reset. */
+export function coverageWorkForTests(reset = false): number {
+  const n = coverageWork;
+  if (reset) coverageWork = 0;
+  return n;
+}
+
+/** Per-parse budget of line entries, so a parser cannot expand past {@link MAX_COVERAGE_LINE_ENTRIES}. */
+function lineBudget(): { left: number } {
+  return { left: MAX_COVERAGE_LINE_ENTRIES };
+}
+
+/** Record `count` for every line of `[from, to]`, within the range and budget bounds. */
+function addRange(hits: Map<number, number>, from: number, to: number, count: number, budget: { left: number }): void {
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from) return;
+  if (to - from + 1 > MAX_COVERAGE_RANGE_LINES) return;
+  budget.left -= to - from + 1;
+  if (budget.left < 0) throw new CoverageBoundError("coverage report expands to too many lines");
+  coverageWork += to - from + 1;
+  for (let n = from; n <= to; n++) hits.set(n, Math.max(hits.get(n) ?? 0, count));
+}
+
 export interface LineHits {
   /** line → execution count. A line absent here was never instrumented. */
   hits: Map<number, number>;
@@ -67,6 +111,7 @@ export function parseIstanbul(raw: string, repo: string): Map<string, LineHits> 
     }
   >;
   const out = new Map<string, LineHits>();
+  const budget = lineBudget();
   for (const [key, entry] of Object.entries(parsed)) {
     const filePath = entry.path ?? key;
     const path = normalisePath(filePath, repo);
@@ -76,9 +121,7 @@ export function parseIstanbul(raw: string, repo: string): Map<string, LineHits> 
       const end = location.end?.line ?? start;
       if (start === undefined || end === undefined) continue;
       const count = entry.s?.[id] ?? 0;
-      for (let line = start; line <= end; line++) {
-        hits.set(line, Math.max(hits.get(line) ?? 0, count));
-      }
+      addRange(hits, start, end, count, budget);
     }
     out.set(path, { hits });
   }
@@ -130,14 +173,23 @@ interface XmlElement {
  * Sound for these two documents specifically because neither nests the elements
  * we ask for (`<class>` inside `<class>`, `<sourcefile>` inside `<sourcefile>`)
  * — which is the property that makes the lazy `[\s\S]*?` match the right body.
+ *
+ * Linear in `raw`: an opener inside the previous element's body (nesting the
+ * documents never have) is skipped, so every character is in at most one body,
+ * and once no closing tag is left the scan stops.
  */
 function* elements(raw: string, tag: string): Generator<XmlElement> {
   const open = new RegExp(`<${tag}\\b([^>]*)>`, "g");
+  const closeTag = `</${tag}>`;
+  let lastClose = -1;
   for (const match of raw.matchAll(open)) {
     if (match[1].trimEnd().endsWith("/")) continue; // `<class … />` — no body
     const from = match.index + match[0].length;
-    const close = raw.indexOf(`</${tag}>`, from);
-    if (close === -1) continue;
+    if (from <= lastClose) continue; // inside the previous body
+    const close = raw.indexOf(closeTag, from);
+    if (close === -1) return; // no closing tag left for any later opener either
+    lastClose = close;
+    coverageWork += close - from;
     yield { attrs: match[1], body: raw.slice(from, close) };
   }
 }
@@ -228,6 +280,7 @@ export function parseCobertura(raw: string, repo: string): Map<string, LineHits>
 export function parseGoCoverProfile(raw: string, repo: string): Map<string, LineHits> {
   const out = new Map<string, LineHits>();
   const line = /^(.+):(\d+)\.\d+,(\d+)\.\d+ \d+ (\d+)$/;
+  const budget = lineBudget();
   for (const text of raw.split("\n")) {
     const trimmed = text.trim();
     if (!trimmed || trimmed.startsWith("mode:")) continue;
@@ -239,7 +292,7 @@ export function parseGoCoverProfile(raw: string, repo: string): Map<string, Line
     const count = Number(match[4]);
     if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) continue;
     const hits = out.get(path)?.hits ?? new Map<number, number>();
-    for (let n = from; n <= to; n++) hits.set(n, Math.max(hits.get(n) ?? 0, count));
+    addRange(hits, from, to, count, budget);
     out.set(path, { hits });
   }
   return out;
@@ -349,6 +402,8 @@ export interface ExtractCoverageOptions {
   hunkIndex: Map<string, ChangedFileIndex>;
   /** Explicit artifact path; otherwise `DEFAULT_REPORT_CANDIDATES` are tried. */
   reportPath?: string;
+  /** Largest artifact read, in bytes (default {@link MAX_COVERAGE_REPORT_BYTES}). */
+  maxReportBytes?: number;
 }
 
 export interface ExtractCoverageResult {
@@ -415,6 +470,23 @@ export function extractCoverage(options: ExtractCoverageOptions): ExtractCoverag
     degraded.push({
       extractor: "coverage",
       reason: `the coverage artifact ${found} is not a regular file inside the checkout (a symlink, or under one, or a special file) and was not read — the tests family was NOT MEASURED`,
+    });
+    return {
+      payload: {
+        report: null,
+        reportFormat: null,
+        files: [],
+        totals: { changedLines: changedTotal, uncoveredChangedLines: 0 },
+      },
+      degraded,
+    };
+  }
+
+  const maxBytes = options.maxReportBytes ?? MAX_COVERAGE_REPORT_BYTES;
+  if (lstatSync(join(options.repo, found)).size > maxBytes) {
+    degraded.push({
+      extractor: "coverage",
+      reason: `the coverage artifact ${found} is larger than ${maxBytes} bytes and was not read — the tests family was NOT MEASURED`,
     });
     return {
       payload: {

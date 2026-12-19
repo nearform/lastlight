@@ -28,6 +28,10 @@ import {
   parseLcov,
   parseSimpleCov,
   resolveReportKey,
+  coverageWorkForTests,
+  extractCoverage,
+  MAX_COVERAGE_LINE_ENTRIES,
+  MAX_COVERAGE_RANGE_LINES,
 } from "../src/coverage.js";
 import type { CoverageDocument } from "../src/schema.js";
 
@@ -508,5 +512,50 @@ describe("coverage — format detection and the parsers in isolation", () => {
     expect(resolveReportKey(byFile, "util.go")).toBeNull();
     expect(resolveReportKey(byFile, "a/util.go")).toBe("a/util.go");
     expect(resolveReportKey(new Map([["x/y/a.go", { hits: new Map() }]]), "y/a.go")).toBe("x/y/a.go");
+  });
+});
+
+describe("coverage — bounded work on a report the PR supplies", () => {
+  it("does not expand a Go block or istanbul statement past MAX_COVERAGE_RANGE_LINES", () => {
+    coverageWorkForTests(true);
+    const go = parseGoCoverProfile(`mode: set\na.go:1.1,2000000000.1 1 1\nb.go:2.1,4.1 1 1\n`, "/repo");
+    expect(go.get("a.go")?.hits.size ?? 0).toBe(0);
+    expect(go.get("b.go")?.hits.get(3)).toBe(1);
+    const ist = parseIstanbul(
+      JSON.stringify({ "/repo/a.ts": { statementMap: { "0": { start: { line: 1 }, end: { line: MAX_COVERAGE_RANGE_LINES + 1 } } }, s: { "0": 1 } } }),
+      "/repo",
+    );
+    expect(ist.get("a.ts")?.hits.size ?? 0).toBe(0);
+    expect(coverageWorkForTests()).toBe(3);
+  });
+
+  it("refuses a report whose ranges expand past MAX_COVERAGE_LINE_ENTRIES in total", () => {
+    const per = MAX_COVERAGE_RANGE_LINES;
+    const blocks = Math.ceil(MAX_COVERAGE_LINE_ENTRIES / per) + 1;
+    let raw = "mode: set\n";
+    for (let i = 0; i < blocks; i++) raw += `p${i}.go:1.1,${per}.1 1 1\n`;
+    coverageWorkForTests(true);
+    expect(() => parseGoCoverProfile(raw, "/repo")).toThrow(/too many lines/);
+    expect(coverageWorkForTests()).toBeLessThanOrEqual(MAX_COVERAGE_LINE_ENTRIES);
+  });
+
+  it("reads XML element bodies once each, however many unclosed openers there are", () => {
+    coverageWorkForTests(true);
+    const raw = `<coverage>${'<class filename="a.py">'.repeat(20_000)}<lines><line number="2" hits="0"/></lines></class></coverage>`;
+    const parsed = parseCobertura(raw, "/repo");
+    expect(parsed.get("a.py")?.hits.get(2)).toBe(0);
+    expect(coverageWorkForTests()).toBeLessThanOrEqual(raw.length);
+  });
+
+  it("does not read an artifact over the byte cap", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cov-cap-"));
+    try {
+      writeFileSync(join(dir, "coverage.out"), "mode: set\n" + "a.go:1.1,2.1 1 1\n".repeat(100));
+      const result = extractCoverage({ repo: dir, hunkIndex: new Map(), maxReportBytes: 100 });
+      expect(result.payload.report).toBeNull();
+      expect(result.degraded.some((d) => /larger than 100 bytes/.test(d.reason))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

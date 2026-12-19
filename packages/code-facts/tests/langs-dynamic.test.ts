@@ -11,7 +11,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { makeFixture, TSCONFIG, type Fixture } from "./helpers.js";
 import { runExtractor } from "../src/run.js";
-import { scanDeclarations, scanImportLines, scanSource } from "../src/syntactic.js";
+import { immutabilityChecksForTests, scanDeclarations, scanImportLines, scanSource } from "../src/syntactic.js";
 import {
   descriptorForPath,
   forceGrammarUnavailable,
@@ -300,6 +300,27 @@ describe("the descriptor tables", () => {
     expect(by.get("A._p")?.exported).toBe(false);
     expect(by.get("LIMIT")).toMatchObject({ kind: "variable", exported: true });
     expect(by.get("_secret")?.exported).toBe(false);
+  });
+
+  it("java: a constant is static final from the modifiers, checked once per declaration", () => {
+    const sites = scanDeclarations(
+      "src/main/java/A.java",
+      `class A {\n  static final int X = 1;\n  final static String Y = "y";\n  static int Z = 2;\n  @Note(v = "static final") int W = 3;\n}\n`,
+    )!;
+    const by = new Map(sites.map((s) => [s.name, s]));
+    expect(by.get("A.X")?.valueText).toBe("1");
+    expect(by.get("A.Y")?.valueText).toBe('"y"');
+    expect(by.get("A.Z")?.valueText).toBeNull();
+    expect(by.get("A.W")?.valueText).toBeNull();
+
+    const n = 5_000;
+    immutabilityChecksForTests(true);
+    const many = scanDeclarations(
+      "src/main/java/B.java",
+      `class B {\n  static final int ${Array.from({ length: n }, (_, i) => `a${i} = ${i}`).join(",\n")};\n}\n`,
+    )!;
+    expect(many.filter((s) => s.valueText !== null)).toHaveLength(n);
+    expect(immutabilityChecksForTests()).toBe(1);
   });
 
   it("go: receiver-qualified methods, struct/interface kinds, capital-letter export", () => {
