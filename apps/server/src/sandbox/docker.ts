@@ -28,7 +28,8 @@ const log = logger("sandbox");
  *
  * Volumes mounted at runtime:
  * - Task worktree (/home/agent/workspace): per-task git repo
- * - Shared package-manager download cache (/cache)
+ * - The owner's package-manager download cache (/cache), when the phase is for
+ *   a trusted repo (see {@link pkgCacheVolume})
  * - Per-repo toolchain download cache (/repo-cache), when the phase is for one
  *   trusted repo (see {@link repoCacheVolume})
  *
@@ -194,7 +195,7 @@ export type WorkspaceMount =
   | { type: "volume-subpath"; volume: string; subpath: string };
 
 const WORKSPACE_DIR = "/home/agent/workspace";
-/** Shared package-manager download cache mount (issue #107). */
+/** The owner's package-manager download cache mount (issue #107). */
 const PKG_CACHE_DIR = "/cache";
 /** Per-repo toolchain download cache mount (Cargo, Go modules, Gradle, Maven). */
 const REPO_CACHE_DIR = "/repo-cache";
@@ -202,9 +203,8 @@ const REPO_CACHE_DIR = "/repo-cache";
 /**
  * The docker named volume holding one repo's toolchain download caches.
  *
- * These caches are NOT safe to share the way `/cache` is. npm / pnpm / yarn /
- * uv check every tarball against the lockfile's hash, so a poisoned entry is
- * rejected, but these hold content that runs: a Gradle user home executes every
+ * These caches are not shared even across one owner's repos the way `/cache`
+ * is ({@link pkgCacheVolume}), because they hold content that runs: a Gradle user home executes every
  * script in `init.d/`, a `CARGO_HOME/config.toml` can set `build.rustc-wrapper`,
  * and Maven's local repository is trusted without verification. On a shared
  * volume one repo's agent could plant code that runs in another repo's sandbox
@@ -220,9 +220,47 @@ export function repoCacheVolume(owner: string, repo: string): string {
   const full = `${owner}/${repo}`.toLowerCase();
   const slug = full.replace(/[^a-z0-9_.-]+/g, "-").slice(0, 80);
   const hash = createHash("sha256").update(full).digest("hex").slice(0, 10);
-  const prefix = process.env.LASTLIGHT_REPO_CACHE_VOLUME_PREFIX || "lastlight_repo-cache";
-  return `${prefix}-${slug}-${hash}`;
+  return `${repoCacheVolumePrefix()}-${slug}-${hash}`;
 }
+
+/** Default name prefix of the per-owner package cache volumes. */
+export const DEFAULT_PKG_CACHE_VOLUME_PREFIX = "lastlight_pkg-cache";
+/** Default name prefix of the per-repo toolchain cache volumes. */
+export const DEFAULT_REPO_CACHE_VOLUME_PREFIX = "lastlight_repo-cache";
+
+/** The per-owner package cache volume prefix (`LASTLIGHT_PKG_CACHE_VOLUME_PREFIX` override). */
+export function pkgCacheVolumePrefix(env: NodeJS.ProcessEnv = process.env): string {
+  return env.LASTLIGHT_PKG_CACHE_VOLUME_PREFIX || DEFAULT_PKG_CACHE_VOLUME_PREFIX;
+}
+
+/** The per-repo toolchain cache volume prefix (`LASTLIGHT_REPO_CACHE_VOLUME_PREFIX` override). */
+export function repoCacheVolumePrefix(env: NodeJS.ProcessEnv = process.env): string {
+  return env.LASTLIGHT_REPO_CACHE_VOLUME_PREFIX || DEFAULT_REPO_CACHE_VOLUME_PREFIX;
+}
+
+/**
+ * The docker named volume holding one GitHub owner's package-manager download
+ * caches (npm, pnpm, yarn, uv), mounted at `/cache`.
+ *
+ * One volume per OWNER, not one for the whole host. A sandbox runs repository
+ * code with write access to this cache, and the pnpm store and the yarn classic
+ * cache are trusted on read, so a volume shared across owners would let one
+ * owner's repository plant package content that another owner's sandbox
+ * installs and runs with that owner's token. Repos under one owner share it:
+ * they already share an App installation, and per-repo volumes would re-download
+ * every dependency once per repo.
+ *
+ * Same shape as {@link repoCacheVolume}: the lowercased owner slugged, plus a
+ * short hash so two owners that slug the same never share a volume.
+ */
+export function pkgCacheVolume(owner: string): string {
+  const key = owner.toLowerCase();
+  const slug = key.replace(/[^a-z0-9_.-]+/g, "-").slice(0, 80);
+  const hash = createHash("sha256").update(key).digest("hex").slice(0, 10);
+  return `${pkgCacheVolumePrefix()}-${slug}-${hash}`;
+}
+
+let legacyPkgCacheWarned = false;
 
 export class DockerSandbox {
   private config: SandboxConfig;
@@ -246,6 +284,13 @@ export class DockerSandbox {
      * {@link repoCacheVolume}.
      */
     repoCache?: { owner: string; repo: string };
+    /**
+     * The owner whose package-manager download cache this sandbox may use.
+     * Omitted under the same rule as `repoCache` (no repo, or a fork PR): the
+     * sandbox then keeps each package manager's default, per-container cache.
+     * See {@link pkgCacheVolume}.
+     */
+    pkgCache?: { owner: string };
   }): Promise<SandboxInfo> {
     const containerName = `lastlight-sandbox-${opts.taskId}-${randomUUID().slice(0, 8)}`;
     const worktreePath = resolve(opts.worktreePath);
@@ -268,37 +313,45 @@ export class DockerSandbox {
       );
     }
 
-    // Shared package-manager cache, mounted at /cache and shared across every
-    // sandbox (issue #107). Each ecosystem's download cache is content-
-    // addressed, so sharing across repos is safe and avoids re-fetching the
-    // same tarballs on every run. We point npm / pnpm / yarn at subdirs of it
-    // via env below; the entrypoint chowns them to the agent user. This is the
-    // *download* cache only — per-workspace `node_modules` stays per-workspace
-    // (a shared store can't hardlink across separate container mounts anyway).
+    // The owner's package-manager download cache, mounted at /cache (issue
+    // #107). One volume per GitHub owner (see pkgCacheVolume for why it is not
+    // shared across owners), never for a fork PR. We point npm / pnpm / yarn / uv
+    // at subdirs of it via env below; the entrypoint chowns them to the agent
+    // user. This is the *download* cache only — per-workspace `node_modules`
+    // stays per-workspace (a shared store can't hardlink across separate
+    // container mounts anyway). A Docker named volume, auto-created on first
+    // use; the sandbox sweep removes one unused for 30 days
+    // (cache-volume-prune.ts).
     //
-    // A Docker named volume (auto-created on first use); override the name with
-    // LASTLIGHT_PKG_CACHE_VOLUME. In local path-mode this is still a named
-    // volume — it needs no host-path view, so the volume/bind split that the
-    // workspace mount needs doesn't apply here.
-    const pkgCacheVolume = process.env.LASTLIGHT_PKG_CACHE_VOLUME || "lastlight_pkg-cache";
-    dockerArgs.push("-v", `${pkgCacheVolume}:${PKG_CACHE_DIR}`);
-    // Point each package manager at its shared subdir. npm reads npm_config_cache;
-    // pnpm reads npm-style env config (npm_config_store_dir → store-dir); yarn
-    // (classic + berry) reads YARN_CACHE_FOLDER; uv (python `type: script`
-    // phases) reads UV_CACHE_DIR. The agent already picks the PM from the repo's
-    // lockfile (see skills/pr-review/SKILL.md), so all are wired regardless of
-    // which one a given repo uses.
-    dockerArgs.push(
-      "-e", `npm_config_cache=${PKG_CACHE_DIR}/npm`,
-      "-e", `npm_config_store_dir=${PKG_CACHE_DIR}/pnpm`,
-      "-e", `YARN_CACHE_FOLDER=${PKG_CACHE_DIR}/yarn`,
-      "-e", `UV_CACHE_DIR=${PKG_CACHE_DIR}/uv`,
-      // uv resolves PEP 723 deps from PyPI (pypi.org / pythonhosted.org are in
-      // the strict egress allowlist). Pin it to the baked-in system python3 so
-      // it never tries to fetch a managed interpreter from astral.sh / GitHub
-      // (not guaranteed reachable under strict egress).
-      "-e", "UV_PYTHON_DOWNLOADS=never",
-    );
+    // The env is set only alongside the mount: without it the package managers
+    // keep their defaults in the agent's home, which the agent can write.
+    if (process.env.LASTLIGHT_PKG_CACHE_VOLUME && !legacyPkgCacheWarned) {
+      legacyPkgCacheWarned = true;
+      log.warn("LASTLIGHT_PKG_CACHE_VOLUME is no longer used; package caches are per owner", {
+        replacement: "LASTLIGHT_PKG_CACHE_VOLUME_PREFIX",
+        value: process.env.LASTLIGHT_PKG_CACHE_VOLUME,
+      });
+    }
+    if (opts.pkgCache) {
+      dockerArgs.push("-v", `${pkgCacheVolume(opts.pkgCache.owner)}:${PKG_CACHE_DIR}`);
+      // npm reads npm_config_cache; pnpm reads npm-style env config
+      // (npm_config_store_dir → store-dir); yarn (classic + berry) reads
+      // YARN_CACHE_FOLDER; uv (python `type: script` phases) reads UV_CACHE_DIR.
+      // The agent picks the PM from the repo's lockfile (see
+      // skills/pr-review/SKILL.md), so all are wired regardless of which one a
+      // given repo uses.
+      dockerArgs.push(
+        "-e", `npm_config_cache=${PKG_CACHE_DIR}/npm`,
+        "-e", `npm_config_store_dir=${PKG_CACHE_DIR}/pnpm`,
+        "-e", `YARN_CACHE_FOLDER=${PKG_CACHE_DIR}/yarn`,
+        "-e", `UV_CACHE_DIR=${PKG_CACHE_DIR}/uv`,
+      );
+    }
+    // uv resolves PEP 723 deps from PyPI (pypi.org / pythonhosted.org are in
+    // the strict egress allowlist). Pin it to the baked-in system python3 so
+    // it never tries to fetch a managed interpreter from astral.sh / GitHub
+    // (not guaranteed reachable under strict egress).
+    dockerArgs.push("-e", "UV_PYTHON_DOWNLOADS=never");
 
     // Toolchain download caches for the JVM, Rust and Go, on a volume of this
     // repo's own (see repoCacheVolume for why they can't join /cache). Without

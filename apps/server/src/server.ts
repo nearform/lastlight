@@ -37,6 +37,7 @@ import { CronScheduler, type WorkflowRunner } from "./cron/scheduler.js";
 import { getJobs } from "./cron/jobs.js";
 import { makeCronRunner, type CronDiscoverer } from "./cron/runner.js";
 import { sweepSandboxes } from "./cron/sandbox-sweep.js";
+import { pruneCacheVolumes } from "./sandbox/cache-volume-prune.js";
 import { sweepK8sSandboxes } from "./sandbox/k8s/sweep.js";
 import {
   discoverGreenDependencyPrs,
@@ -2008,6 +2009,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           retentionHours: sweepCfg.retentionHours,
           maxDirs: sweepCfg.maxDirs,
         });
+        // The docker backend's per-owner package and per-repo toolchain cache
+        // volumes: removed once unused for 30 days.
+        if (config.sandbox === "docker") pruneCacheVolumes({ stateDir: config.stateDir });
       },
     });
   }

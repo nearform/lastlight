@@ -26,9 +26,11 @@ chown agent:agent "$AGENT_HOME"
 mkdir -p "$AGENT_HOME/.config"
 chown agent:agent "$AGENT_HOME/.config"
 
-# ── Shared package-manager cache (issue #107) ──
-# /cache is a Docker named volume shared across every sandbox so npm / pnpm /
-# yarn reuse already-downloaded tarballs. A freshly-created volume is root-owned,
+# ── Package-manager cache (issue #107) ──
+# /cache is the target owner's own Docker named volume (one per GitHub owner;
+# see pkgCacheVolume in src/sandbox/docker.ts), shared by that owner's repos so
+# npm / pnpm / yarn / uv reuse already-downloaded tarballs. Mounted only for a
+# phase with one trusted repo (never a fork PR). A freshly-created volume is root-owned,
 # and a cache seeded by an older image (when `agent` had a different UID) leaves
 # children owned by the wrong UID — which blocks npm/pnpm/yarn writes (e.g.
 # /cache/npm/_logs). Self-heal: if the subdir OR any immediate child isn't
@@ -58,7 +60,7 @@ if [ -d /repo-cache ]; then
 fi
 
 # No secrets reach this container by file: the harness's data volume is not
-# mounted (only this task's workspace and the shared package cache are), and
+# mounted (only this task's workspace and the package caches are), and
 # the only GitHub credential is the minted, profile-scoped token in the env.
 
 # ── Agent context ──

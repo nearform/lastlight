@@ -347,13 +347,12 @@ services:
 
 volumes:
   agent-data:       # contains: lastlight.db, agent-sessions/, sandboxes/, secrets/, logs/, proxy/
-  # Shared package-manager download cache (npm/pnpm/yarn), mounted at /cache in
-  # every dynamically-created sandbox container by src/sandbox/docker.ts so
-  # repeated installs reuse already-fetched tarballs (issue #107). Declared
-  # here so the stack manages its lifecycle; the agent service does not mount
-  # it. Override the name with LASTLIGHT_PKG_CACHE_VOLUME (defaults to the
-  # compose-prefixed `lastlight_pkg-cache`).
-  pkg-cache:
+  # The sandboxes' package-manager caches are NOT declared here: they are one
+  # volume per GitHub owner (`lastlight_pkg-cache-<owner>-<hash>`, mounted at
+  # /cache) and one per repo (`lastlight_repo-cache-…`, /repo-cache), created on
+  # first use by src/sandbox/docker.ts and removed by the sandbox sweep after
+  # 30 idle days. The old shared `lastlight_pkg-cache` volume is no longer
+  # used; remove it with `docker volume rm lastlight_pkg-cache`.
   caddy-data:
   caddy-config:
   # Only ever populated when the `postgres` profile is up. Declared

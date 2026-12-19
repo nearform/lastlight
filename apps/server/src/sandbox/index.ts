@@ -1,7 +1,8 @@
 import { execFileSync } from "child_process";
 import { lstatSync, mkdirSync, rmSync } from "fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
-import { DockerSandbox, type WorkspaceMount } from "./docker.js";
+import { DockerSandbox, pkgCacheVolume, repoCacheVolume, type WorkspaceMount } from "./docker.js";
+import { stampCacheVolumeUse } from "./cache-volume-prune.js";
 import { SANDBOX_IMAGE, isSandboxAvailable } from "./images.js";
 import type { SandboxEgressMode } from "./sandbox-networks.js";
 import { githubBasicAuthB64, githubExtraheaderArgs } from "./git-http-auth.js";
@@ -82,6 +83,19 @@ export function repoCacheFor(
 ): { owner: string; repo: string } | undefined {
   if (!pre || pre.headFetchRef) return undefined;
   return { owner: pre.owner, repo: pre.repo };
+}
+
+/**
+ * Which owner's package-manager download cache a docker sandbox may mount, if
+ * any. The same rule as {@link repoCacheFor}: none for a repo-less phase and
+ * none for a fork PR, whose head is outside code that would otherwise seed the
+ * cache the owner's own repos install from. See `pkgCacheVolume`.
+ */
+export function pkgCacheFor(
+  pre: { owner: string; repo: string; headFetchRef?: string } | undefined,
+): { owner: string } | undefined {
+  const repo = repoCacheFor(pre);
+  return repo ? { owner: repo.owner } : undefined;
 }
 
 /**
@@ -207,12 +221,22 @@ export async function createTaskSandbox(opts: {
     egressMode: opts.egressMode,
   });
 
+  const repoCache = repoCacheFor(opts.prePopulate);
+  const pkgCache = pkgCacheFor(opts.prePopulate);
+  // Record the use of each cache volume, so the sweep's prune knows it is live
+  // (docker keeps no last-use time; see cache-volume-prune.ts).
+  stampCacheVolumeUse(opts.stateDir, [
+    ...(pkgCache ? [pkgCacheVolume(pkgCache.owner)] : []),
+    ...(repoCache ? [repoCacheVolume(repoCache.owner, repoCache.repo)] : []),
+  ]);
+
   try {
     await sandbox.create({
       taskId: opts.taskId,
       worktreePath: workDir,
       workspaceMount: resolveWorkspaceMount(opts.stateDir, workDir),
-      repoCache: repoCacheFor(opts.prePopulate),
+      repoCache,
+      pkgCache,
     });
     return {
       sandbox,

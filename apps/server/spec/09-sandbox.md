@@ -176,7 +176,19 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   the state DB, `auth.json`, `proxy/` or other runs' transcripts out. No mount
   is derived from anything inside the workspace — a `.git` file's `gitdir:`
   pointer included — so the workspace and the caches below are the only mounts.
-- `/cache` — the shared package-manager download cache.
+- `/cache` — the target OWNER's package-manager download cache, a named
+  volume per GitHub owner (`pkgCacheVolume`: `lastlight_pkg-cache-<slug>-<hash>`,
+  prefix overridable with `LASTLIGHT_PKG_CACHE_VOLUME_PREFIX`), with
+  `npm_config_cache`, `npm_config_store_dir` (pnpm), `YARN_CACHE_FOLDER` and
+  `UV_CACHE_DIR` pointed into it. Per owner rather than one for the host
+  because the sandbox writes it while running repository code and a package
+  manager trusts some of what it finds there (the pnpm store index, the yarn
+  classic cache): shared across owners, one owner's repository could plant
+  package content another owner's sandbox installs. Mounted, with its env,
+  under the same rule as `/repo-cache` below (`pkgCacheFor`: one pre-cloned
+  repo, not a fork PR); without it each package manager keeps its default
+  cache in the agent's home. The old shared `lastlight_pkg-cache` volume is no
+  longer mounted (`LASTLIGHT_PKG_CACHE_VOLUME` is ignored, with a warning).
 - `/repo-cache` — the target repo's OWN toolchain download cache, a named
   volume per repo (`repoCacheVolume`: `lastlight_repo-cache-<slug>-<hash>`,
   prefix overridable with `LASTLIGHT_REPO_CACHE_VOLUME_PREFIX`), with
@@ -189,8 +201,16 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   Mounted only when the phase pre-clones one repo and is not a fork PR
   (`repoCacheFor`): a fork's head runs in a workspace labelled with the base
   repo, so it would otherwise seed code into the base repo's later
-  `repo-write` phases. Volumes are not reaped; `docker volume rm` one to reset
-  a repo's cache.
+  `repo-write` phases. `docker volume rm` one to reset a repo's cache.
+- **Cache volume pruning** (`src/sandbox/cache-volume-prune.ts`). Docker keeps
+  no last-use time for a volume and its labels are fixed at creation, so
+  `createTaskSandbox` writes the time of each cache volume it mounts to
+  `$STATE_DIR/cache-volume-use/<volume>`. The hourly sandbox sweep (docker
+  backend) lists the volumes with either cache prefix and runs
+  `docker volume rm` on each whose stamp is older than 30 days; a volume with
+  no stamp (it predates the record) is stamped then, so it gets the full 30
+  days. Docker refuses to remove a volume a container uses, and such a volume
+  keeps its stamp for the next sweep.
 - Network: `lastlight_sandbox-strict`, or `lastlight_sandbox-open` for an
   `unrestrictedEgress` phase (both internal — no host route; see
   [docker enforcement](#docker-enforcement--sni-peek)).

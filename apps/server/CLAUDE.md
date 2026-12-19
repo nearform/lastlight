@@ -1258,8 +1258,8 @@ data/
 ```
 
 **A docker sandbox never mounts this directory** — only its own
-`sandboxes/<taskId>/` workspace (as a volume subpath) and the shared package
-cache. The sandbox `agent` user shares the harness's UID 10001, so file modes
+`sandboxes/<taskId>/` workspace (as a volume subpath) and the owner's package
+and repo's toolchain caches. The sandbox `agent` user shares the harness's UID 10001, so file modes
 could not keep `lastlight.db`, `auth.json`, `proxy/` or other runs' transcripts
 and workspaces out; leaving them unmounted is the only boundary. Nothing secret
 lives here by design: the App PEM is copied to `/app/app.pem` in the container
@@ -1515,18 +1515,20 @@ Sandbox egress (docker backend only):
   coredns sidecar passed to `docker run --dns ...` (defaults: `172.30.1.10`
   and `172.30.2.11`, matching the static IPs in docker-compose.yml).
 - `SANDBOX_PIDS_LIMIT` — per-sandbox `--pids-limit` (default 4096).
-- `LASTLIGHT_PKG_CACHE_VOLUME` — docker named volume mounted at `/cache` in
-  every sandbox as the shared package-manager download cache (issue #107).
-  Default `lastlight_pkg-cache` (declared in docker-compose.yml). The
-  sandbox env points `npm_config_cache` → `/cache/npm`,
-  `npm_config_store_dir` (pnpm) → `/cache/pnpm`, and `YARN_CACHE_FOLDER` →
-  `/cache/yarn`; the agent picks the package manager from the repo's
-  lockfile (see `skills/pr-review/SKILL.md`), so repeated installs reuse
-  already-fetched tarballs regardless of which one a repo uses. This is the
-  *download* cache only — per-workspace `node_modules` stays per-workspace
-  (a shared store can't hardlink across separate container mounts). Disk is
-  bounded instead by per-PR workspace reuse (`workspace: per-target-reuse`,
-  derived in `src/workflows/target-policy.ts`) plus #106's reaping.
+- `LASTLIGHT_PKG_CACHE_VOLUME_PREFIX` — prefix of the PER-OWNER
+  package-manager download cache volumes mounted at `/cache` (issue #107;
+  default `lastlight_pkg-cache`; one `<prefix>-<owner-slug>-<hash>` volume per
+  GitHub owner, `pkgCacheVolume` in `src/sandbox/docker.ts`, auto-created).
+  The sandbox env points `npm_config_cache` → `/cache/npm`,
+  `npm_config_store_dir` (pnpm) → `/cache/pnpm`, `YARN_CACHE_FOLDER` →
+  `/cache/yarn` and `UV_CACHE_DIR` → `/cache/uv`. Per owner, not one per host:
+  the pnpm store and yarn classic cache are trusted on read, so a shared
+  volume would let one owner's repository plant package content another
+  owner's sandbox installs. Fork PRs and repo-less phases get no `/cache` and
+  no cache env (`pkgCacheFor` in `src/sandbox/index.ts`). This is the
+  *download* cache only — per-workspace `node_modules` stays per-workspace.
+  The old `LASTLIGHT_PKG_CACHE_VOLUME` (one shared volume) is ignored with a
+  warning; remove the old `lastlight_pkg-cache` volume by hand.
 - `LASTLIGHT_REPO_CACHE_VOLUME_PREFIX` — prefix of the PER-REPO toolchain
   cache volumes mounted at `/repo-cache` (default `lastlight_repo-cache`; one
   `<prefix>-<slug>-<hash>` volume per target repo, auto-created). `CARGO_HOME`,
@@ -1535,7 +1537,11 @@ Sandbox egress (docker backend only):
   npm/pnpm/yarn/uv tarballs, they hold content that executes (Gradle `init.d`,
   Cargo `config.toml`), so sharing would let one repo's agent run code in
   another repo's sandbox. Fork PRs and repo-less phases get no `/repo-cache`
-  (`repoCacheFor` in `src/sandbox/index.ts`). Not reaped yet.
+  (`repoCacheFor` in `src/sandbox/index.ts`).
+- Both cache kinds are pruned by the hourly sandbox sweep (docker backend):
+  a volume unused for 30 days is `docker volume rm`ed. The harness records
+  each use in `$STATE_DIR/cache-volume-use/<volume>` (docker keeps no
+  last-use time); see `src/sandbox/cache-volume-prune.ts`.
 
 Sandbox (smolvm `smol` backend — experimental, opt-in):
 
