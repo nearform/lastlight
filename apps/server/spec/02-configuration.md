@@ -632,8 +632,11 @@ short-circuits with zero fetches and the operator's `crons.disable` is final.
   `REPO_CONFIG_MAX_BYTES` = 2 MiB. Symlinks and non-regular blobs are rejected on
   sight. `lastlight.yml` is parsed by `parseUntrustedYaml` (`lastlight-shared`),
   which refuses a file with more than 100 anchors and aliases before resolving
-  any (an `invalid-yaml` warning); the lockfile check parses repository
-  lockfiles the same way.
+  any (an `invalid-yaml` warning), a duplicate key (checked in one pass, with
+  the `yaml` library's quadratic `uniqueKeys` check off) or a `__proto__` key;
+  the lockfile check parses repository lockfiles the same way. A `services:`
+  entry is kept as only the keys its parser reads, and the merge never
+  descends into a `__proto__`, `constructor` or `prototype` key.
 - **Resolution** — once per dispatch, at the `dispatchWorkflow` choke point in
   `src/server.ts` (beside the unmanaged-repo guard), so webhook, router, cron,
   `/api/run` and `/api/build` all get the same answer.

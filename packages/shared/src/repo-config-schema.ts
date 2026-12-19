@@ -1536,7 +1536,28 @@ function sanitizeServices(
       );
       continue;
     }
-    out[name] = value;
+    out[name] = serviceDeclaration(value as Record<string, unknown>);
+  }
+  return out;
+}
+
+/**
+ * A FRESH copy of a validated `services:` entry holding only the keys
+ * {@link parseServiceSpec} reads, so nothing else the repo wrote (an own
+ * `__proto__` key, an unknown nested block) reaches the merge or the run.
+ * The raw shape is kept (not the parsed spec) because consumers re-parse it.
+ */
+function serviceDeclaration(value: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of ["image", "ports", "healthCmd", "command", "runAsUser"] as const) {
+    if (!Object.hasOwn(value, key) || value[key] === undefined) continue;
+    const v = value[key];
+    out[key] = Array.isArray(v) ? [...v] : v;
+  }
+  if (isPlainObject(value.env)) {
+    const env: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value.env)) if (!isPrototypeKey(k)) env[k] = v;
+    out.env = env;
   }
   return out;
 }
@@ -1692,9 +1713,14 @@ export function mergeLayer(
   source: ConfigSource,
 ): void {
   for (const [key, incoming] of Object.entries(layer)) {
+    // A layer's keys come from YAML/JSON a repo wrote, where `__proto__` is an
+    // own key; recursing into it would merge onto Object.prototype.
+    if (isPrototypeKey(key)) continue;
     if (isPlainObject(incoming)) {
-      const childValue = isPlainObject(value[key]) ? (value[key] as Record<string, unknown>) : {};
-      const childSources = isPlainObject(sources[key]) ? (sources[key] as Record<string, unknown>) : {};
+      const ownValue = Object.hasOwn(value, key) ? value[key] : undefined;
+      const ownSources = Object.hasOwn(sources, key) ? sources[key] : undefined;
+      const childValue = isPlainObject(ownValue) ? ownValue : {};
+      const childSources = isPlainObject(ownSources) ? ownSources : {};
       mergeLayer(childValue, childSources, incoming, source);
       value[key] = childValue;
       sources[key] = childSources;
@@ -1948,6 +1974,11 @@ function sourceMap(raw: unknown): Record<string, ConfigSource> {
 
 function stringList(raw: unknown): string[] {
   return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
+}
+
+/** Keys whose assignment reaches an object's prototype chain instead of the object. */
+function isPrototypeKey(key: string): boolean {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

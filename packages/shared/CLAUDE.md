@@ -40,7 +40,9 @@ config-types.ts       Shared config TypeScript types (the overlay/runtime config
                       hand-maintained copies.
 untrusted-yaml.ts     parseUntrustedYaml — `yaml`'s parse() for repository-supplied
                       text (`lastlight.yml`, core's lockfile check): refuses more
-                      than 100 anchors + aliases before any alias resolves.
+                      than 100 anchors + aliases before any alias resolves, a
+                      duplicate key (one linear pass; yaml's own `uniqueKeys`
+                      check is quadratic and is off) and any `__proto__` key.
                       Operator overlay YAML keeps the plain parser.
 repo-config-schema.ts The PURE half of the per-repository `.lastlight/` config
                       layer (issue #180): the operator bounds (RepoConfigPolicy,

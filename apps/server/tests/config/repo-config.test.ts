@@ -21,7 +21,7 @@ import {
   type RepoConfigBase,
   type RepoLayer,
 } from "#src/config/repo-config.js";
-import { resolveConfigLayers, resolveWithExtraLayer } from "#src/config/config-resolve.js";
+import { mergeLayer, resolveConfigLayers, resolveWithExtraLayer } from "#src/config/config-resolve.js";
 import {
   loadConfig,
   resetRuntimeConfigForTests,
@@ -1315,5 +1315,75 @@ describe("fetchRepoLayer", () => {
     expect(result.merged.models.triage).toBe("openai/gpt-5.5");
     expect(result.sources.models.triage).toBe("repo");
     expect(codes(result.warnings)).toContain("workflow-not-allowed");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Prototype keys and key-count work in repository YAML
+// ---------------------------------------------------------------------------
+
+describe("repo config: prototype keys never reach Object.prototype", () => {
+  afterEach(() => {
+    delete (Object.prototype as Record<string, unknown>).polluted;
+    delete (Object.prototype as Record<string, unknown>).shell;
+  });
+
+  it("a nested __proto__ key in a services entry stays out of Object.prototype", () => {
+    // JSON.parse, like yaml's toJS, makes `__proto__` an OWN key. (The YAML
+    // parse now refuses the key outright; this proves the layer below holds
+    // even for a config that reaches it some other way.)
+    const config = JSON.parse(
+      '{"services":{"pg":{"image":"docker.io/library/postgres:16","__proto__":{"polluted":"yes","shell":"/bin/sh"}}}}',
+    ) as Record<string, unknown>;
+    const layer: RepoLayer = layerWith(config);
+    const result = resolveRepoConfig(
+      base(),
+      policy({ allowKeys: [...POLICY.allowKeys, "services"], allowedImages: ["docker.io/library/postgres:*"] }),
+      layer,
+    );
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(({} as Record<string, unknown>).shell).toBeUndefined();
+    const pg = result.merged.services.pg as Record<string, unknown>;
+    expect(pg.image).toBe("docker.io/library/postgres:16");
+    expect(Object.hasOwn(pg, "__proto__")).toBe(false);
+  });
+
+  it("mergeLayer skips __proto__, constructor and prototype keys", () => {
+    const layerObj = JSON.parse('{"a":{"__proto__":{"polluted":"x"},"constructor":{"prototype":{"polluted":"y"}},"ok":1}}');
+    const value: Record<string, unknown> = {};
+    const sources: Record<string, unknown> = {};
+    mergeLayer(value, sources, layerObj, "repo");
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(value).toEqual({ a: { ok: 1 } });
+  });
+});
+
+describe("parseRepoConfigYaml: duplicate keys", () => {
+  // The `yaml` library's own duplicate check (uniqueKeys) scans every earlier
+  // pair of a mapping for each key: quadratic in the key count. The parse turns
+  // it off and checks duplicates itself with one set per mapping, so a refused
+  // duplicate carries OUR message, never the library's "Map keys must be unique".
+  it("refuses a duplicate key with the linear check, not the library's pairwise one", () => {
+    const parsed = parseRepoConfigYaml("models:\n  triage: a/b\n  triage: c/d\n", "acme/widget");
+    expect(parsed.config).toBeUndefined();
+    expect(parsed.warnings[0]?.code).toBe("invalid-yaml");
+    expect(parsed.warnings[0]?.message).toContain("duplicate YAML key");
+    expect(parsed.warnings[0]?.message).not.toContain("Map keys must be unique");
+  });
+
+  it("refuses a duplicate key in a flow mapping too", () => {
+    const parsed = parseRepoConfigYaml("models: { triage: a/b, triage: c/d }\n", "acme/widget");
+    expect(parsed.warnings[0]?.message).toContain("duplicate YAML key");
+  });
+
+  it("keeps keys that differ only in type apart, as the library does", () => {
+    const parsed = parseRepoConfigYaml("models:\n  1: a/b\n  \"1\": c/d\n", "acme/widget");
+    expect(parsed.warnings).toEqual([]);
+  });
+
+  it("refuses a __proto__ key anywhere in the file", () => {
+    const parsed = parseRepoConfigYaml("models:\n  __proto__:\n    x: y\n", "acme/widget");
+    expect(parsed.config).toBeUndefined();
+    expect(parsed.warnings[0]?.code).toBe("invalid-yaml");
   });
 });
