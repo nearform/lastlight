@@ -355,6 +355,14 @@ durable:
 # workflow_runs and admitted when a slot frees. Resumes/orphan restarts bypass
 # the cap (finish in-flight work first). Queued runs older than
 # maxQueueWaitMs are cancelled with a "waited too long" notice.
+# Rate limits on `answer` runs started by a newly-opened issue. Anyone who can
+# open an issue on a managed repo can start one (a classifier call, a paid model
+# turn, web searches), so they are capped per issue author per repo and per repo,
+# over the last hour. An engaged limit is logged, never commented. 0 = no limit.
+answerLimits:
+  perAuthorPerHour: 3
+  perRepoPerHour: 20
+
 concurrency:
   maxWorkflows: 4          # env override: MAX_CONCURRENT_WORKFLOWS
   maxQueueWaitMs: 3600000  # 1 hr; env override: MAX_QUEUE_WAIT_MS

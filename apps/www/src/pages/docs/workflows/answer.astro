@@ -50,7 +50,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	<h2>Triggers</h2>
 
 	<ul>
-		<li><strong>GitHub:</strong> a newly-opened issue classified as a question (route <code>issue_answer</code>)</li>
+		<li><strong>GitHub:</strong> a newly-opened issue classified as a question (route <code>issue_answer</code>), within <code>answerLimits</code>: by default at most 3 runs per issue author per repo and 20 per repo in an hour. A question over a limit is skipped and logged, with no comment.</li>
 		<li><strong>Slack:</strong> a message classified as a question (route <code>answer</code>)</li>
 	</ul>
 

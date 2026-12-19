@@ -8,7 +8,8 @@
  * Never import `workflows/catalog.ts` or the classifier here (see `./guard.ts`).
  */
 
-import { getBotLogin, getBotName, getDependencyBotLogins, isAutonomousRepo, stageWorkflow } from "../../config/config.js";
+import { getAnswerLimits, getBotLogin, getBotName, getDependencyBotLogins, isAutonomousRepo, stageWorkflow } from "../../config/config.js";
+import { logger } from "../../logging/logger.js";
 import { isManagedRepo } from "../../managed-repos.js";
 import { isDependencyPr } from "../../cron/dependabot-discovery.js";
 import type { EventEnvelope } from "../../connectors/types.js";
@@ -23,12 +24,48 @@ import {
   unmanagedRepoReply,
 } from "./policy.js";
 
+const log = logger("trigger-guards");
+
 // ── issue.opened: question or work (one memoised classifier call) ─────────
 
-/** `issue.opened` that the classifier reads as a pure question (→ `answer`). */
-export const issueIsQuestion: Guard = defineGuard("issueIsQuestion", async ({ facts }) =>
-  (await facts.issueIsQuestion()) ? { run: true } : { run: false, reason: "the issue is work, not a question" },
-);
+/**
+ * `issue.opened` that the classifier reads as a pure question (→ `answer`),
+ * within `answerLimits`: anyone who can open an issue can start one, so runs
+ * of this workflow are capped per issue author and per repo over the last
+ * hour (counted from `workflow_runs`). An engaged limit is logged, never
+ * commented: telling the author would only say when to try again.
+ */
+export const issueIsQuestion: Guard = defineGuard("issueIsQuestion", async ({ facts, event, workflow, deps }) => {
+  if (!(await facts.issueIsQuestion())) return { run: false, reason: "the issue is work, not a question" };
+  const limited = await answerRateLimited(workflow.name, event, deps.db);
+  if (limited) {
+    log.warn("Question run rate-limited", { workflow: workflow.name, repo: event.repo, author: event.sender, limit: limited });
+    return { run: false, reason: `rate limited: ${limited}` };
+  }
+  return { run: true };
+});
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/** Which `answerLimits` limit this event would exceed, if any. */
+async function answerRateLimited(
+  workflowName: string,
+  event: EventEnvelope,
+  db: GuardInput["deps"]["db"],
+): Promise<string | undefined> {
+  if (!db || !event.repo) return undefined;
+  const { perAuthorPerHour, perRepoPerHour } = getAnswerLimits();
+  const since = new Date(Date.now() - HOUR_MS).toISOString();
+  if (perRepoPerHour > 0) {
+    const n = await db.runs.countRunsForRepoSince(workflowName, event.repo, since);
+    if (n >= perRepoPerHour) return `${n} ${workflowName} runs on ${event.repo} in the last hour (answerLimits.perRepoPerHour: ${perRepoPerHour})`;
+  }
+  if (perAuthorPerHour > 0 && event.sender) {
+    const n = await db.runs.countRunsForRepoSince(workflowName, event.repo, since, event.sender);
+    if (n >= perAuthorPerHour) return `${n} ${workflowName} runs by this author in the last hour (answerLimits.perAuthorPerHour: ${perAuthorPerHour})`;
+  }
+  return undefined;
+}
 
 /**
  * `issue.opened` that is work (→ `issue-triage`): not a question — or, when no

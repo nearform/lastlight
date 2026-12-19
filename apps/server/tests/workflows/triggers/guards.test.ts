@@ -149,11 +149,55 @@ describe("event facts", () => {
   });
 });
 
-describe("issueIsQuestion", () =>
+describe("issueIsQuestion", () => {
   table(issueIsQuestion, [
     ["a question runs", { question: true }, { run: true }],
     ["work skips", { question: false }, { run: false, reason: "the issue is work, not a question" }],
-  ]));
+  ]);
+
+  /** A run store answering `byRepo` for the repo and `byAuthor` for one author's runs. */
+  const runs = (byRepo: number, byAuthor: number) => {
+    const asked: unknown[][] = [];
+    return {
+      asked,
+      deps: {
+        db: { runs: { countRunsForRepoSince: async (...a: unknown[]) => (asked.push(a), a[3] === undefined ? byRepo : byAuthor) } },
+      } as unknown as GuardDeps,
+    };
+  };
+  const question = (deps: GuardDeps): Probe => ({ question: true, workflow: "answer", event: { type: "issue.opened", sender: "stranger" }, deps });
+
+  it("caps question runs per author and per repo over the last hour, with the defaults 3 and 20", async () => {
+    for (const [byRepo, byAuthor, run] of [
+      [0, 0, true],
+      [19, 2, true],
+      [20, 0, false],
+      [5, 3, false],
+    ] as const) {
+      const r = runs(byRepo, byAuthor);
+      const verdict = await issueIsQuestion.evaluate(input(question(r.deps)));
+      expect(verdict.run, `${byRepo}/${byAuthor}`).toBe(run);
+      if (!run) expect((verdict as { reason: string }).reason).toMatch(/^rate limited: /);
+    }
+    const r = runs(0, 0);
+    await issueIsQuestion.evaluate(input(question(r.deps)));
+    const hourAgo = Date.parse(r.asked[0]![2] as string);
+    expect(Math.abs(Date.now() - 3_600_000 - hourAgo)).toBeLessThan(60_000);
+    expect(r.asked.map((a) => [a[0], a[1], a[3]])).toEqual([["answer", REPO, undefined], ["answer", REPO, "stranger"]]);
+  });
+
+  it("reads the limits from answerLimits; 0 turns one off", async () => {
+    setRuntimeConfig({ managedRepos: [REPO], answerLimits: { perAuthorPerHour: 0, perRepoPerHour: 1 } } as unknown as LastLightConfig);
+    expect((await issueIsQuestion.evaluate(input(question(runs(0, 99).deps)))).run).toBe(true);
+    expect((await issueIsQuestion.evaluate(input(question(runs(1, 0).deps)))).run).toBe(false);
+  });
+
+  it("asks the store nothing for work", async () => {
+    const r = runs(99, 99);
+    expect((await issueIsQuestion.evaluate(input({ ...question(r.deps), question: false }))).run).toBe(false);
+    expect(r.asked).toEqual([]);
+  });
+});
 
 describe("issueIsWork", () => {
   table(issueIsWork, [

@@ -458,6 +458,12 @@ export interface LastLightConfig {
    */
   fix: FixConfig;
   dependencies: DependenciesConfig;
+  /**
+   * Rate limits on `answer` runs started by a newly-opened issue (anyone who
+   * can open an issue can start one): runs per issue author per repo, and per
+   * repo, in the last hour. 0 turns a limit off.
+   */
+  answerLimits: AnswerLimitsConfig;
   concurrency: { maxWorkflows: number; maxQueueWaitMs: number };
   /**
    * Sandbox-workspace reaping (issue #106). The harness owns cleanup of the
@@ -1231,6 +1237,18 @@ function applySiteConcurrencyAlias(layer: Record<string, unknown> | null, label:
  * Operator-only: a repo's `.lastlight/` layer cannot set it, so this is the
  * whole answer for every repo.
  */
+/** `answerLimits` (see {@link LastLightConfig.answerLimits}). */
+export interface AnswerLimitsConfig {
+  perAuthorPerHour: number;
+  perRepoPerHour: number;
+}
+
+export const DEFAULT_ANSWER_LIMITS: AnswerLimitsConfig = { perAuthorPerHour: 3, perRepoPerHour: 20 };
+
+export function getAnswerLimits(): AnswerLimitsConfig {
+  return currentConfig?.answerLimits ?? DEFAULT_ANSWER_LIMITS;
+}
+
 export function getDependencyBotLogins(): readonly string[] {
   return currentConfig?.dependencies?.botLogins ?? DEFAULT_DEPENDENCY_BOT_LOGINS;
 }
@@ -1709,6 +1727,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     piExtensionFiles: piOverlay.extensionFiles,
     fix: fileCfg.fix,
     dependencies: fileCfg.dependencies,
+    answerLimits: fileCfg.answerLimits,
     concurrency: fileCfg.concurrency,
     cleanup: fileCfg.cleanup,
     feedback: fileCfg.feedback,
@@ -1764,6 +1783,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   pi: PiConfig;
   fix: FixConfig;
   dependencies: DependenciesConfig;
+  answerLimits: AnswerLimitsConfig;
   otel: OtelConfig;
   concurrency: { maxWorkflows: number; maxQueueWaitMs: number };
   cleanup: { sandbox: SandboxCleanupConfig };
@@ -2106,6 +2126,12 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
     budget: normalizeAutonomyBudget(autonomyRaw.budget),
   };
 
+  const answerLimitsRaw = isPlainObject(raw.answerLimits) ? raw.answerLimits : {};
+  const answerLimits: AnswerLimitsConfig = {
+    perAuthorPerHour: nonNegativeNumber(answerLimitsRaw.perAuthorPerHour) ?? DEFAULT_ANSWER_LIMITS.perAuthorPerHour,
+    perRepoPerHour: nonNegativeNumber(answerLimitsRaw.perRepoPerHour) ?? DEFAULT_ANSWER_LIMITS.perRepoPerHour,
+  };
+
   const maxWorkflows =
     typeof concurrencyRaw.maxWorkflows === "number" && concurrencyRaw.maxWorkflows > 0
       ? concurrencyRaw.maxWorkflows
@@ -2325,6 +2351,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
     pi,
     fix,
     dependencies,
+    answerLimits,
     otel: normalizeOtelFileConfig(otelRaw),
     concurrency: { maxWorkflows, maxQueueWaitMs },
     cleanup: { sandbox: sandboxCleanup },
