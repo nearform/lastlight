@@ -7,3 +7,5 @@ export type { Guard, GuardCatalog, GuardDeps, GuardInput, GuardVerdict } from ".
 export { createEventFacts } from "./facts.js";
 export type { EventFacts, FactClassifiers } from "./facts.js";
 export * from "./guards.js";
+export { RunRateLimiter, runRateLimiter, resetRunRateLimiterForTests } from "./run-limits.js";
+export type { RunLimits } from "./run-limits.js";

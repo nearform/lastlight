@@ -8,14 +8,17 @@ import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import { definition, parseTriageReport } from "#workflows/issue-triage.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { ISSUE_ACTIONS_EFFECT } from "#src/workflows/durable/lib/issue-actions.js";
 
 const vars = { owner: "acme", repo: "widgets", issueNumber: 7, taskId: "widgets-7-issue-triage-abc" };
+/** The harness's issue-actions effect, answering success. */
+const OK = { effects: { [ISSUE_ACTIONS_EFFECT]: (async () => ({ ok: true, applied: [] })) as never } };
 const DONE = "Labelled #7 as bug.\n\nTRIAGE_COMPLETE: repo=acme/widgets triaged=1 labelled=1 commented=1";
 
 describe("issue-triage port: run", () => {
-  it("runs one triage turn on the issue-triage skill, with an issues-write token, and succeeds on the sign-off", async () => {
+  it("runs one triage turn on the issue-triage skill, with a read-only token, and succeeds on the sign-off", async () => {
     let access: unknown;
-    const t = workflowTest(definition, {
+    const t = workflowTest(definition, { services: OK,
       vars,
       options: { model: "anthropic/claude-haiku-5-5", variant: "minimal" },
       agents: {
@@ -28,7 +31,7 @@ describe("issue-triage port: run", () => {
     const r = await t.run();
     expect(r.status).toBe("completed");
     expect(r.outcome).toEqual({ success: true, summary: "Triaged: 1 triaged, 1 labelled, 1 commented" });
-    expect(t.executed()).toEqual(["triage"]);
+    expect(t.executed()).toEqual(["triage", "apply"]);
     const [call] = t.calls;
     expect(call.config).toMatchObject({
       model: "anthropic/claude-haiku-5-5",
@@ -37,18 +40,46 @@ describe("issue-triage port: run", () => {
     });
     expect(call.text).toContain("**issue-triage** skill");
     expect(call.text).toContain("issueNumber: 7");
-    expect(access).toEqual({ owner: "acme", repo: "widgets", profile: "issues-write" });
+    expect(access).toEqual({ owner: "acme", repo: "widgets", profile: "read" });
+  });
+
+  it("the harness, not the agent, applies the turn's labels, state and comment to the run's issue", async () => {
+    const calls: unknown[] = [];
+    const services = { effects: { [ISSUE_ACTIONS_EFFECT]: (async ({ args }: { args: unknown }) => (calls.push(args), { ok: true, applied: [] })) as never } };
+    const output = [
+      "## Triage Notes",
+      "",
+      "We still need a repro.",
+      "",
+      "```issue-actions",
+      "add-label: bug",
+      "add-label: needs-info",
+      "remove-label: needs-triage",
+      "```",
+      "TRIAGE_COMPLETE: repo=acme/widgets triaged=1 labelled=2 commented=1",
+    ].join("\n");
+    const t = workflowTest(definition, { vars, services, agents: { triage: output } });
+    expect((await t.run()).outcome?.success).toBe(true);
+    expect(calls).toEqual([
+      { addLabels: ["bug", "needs-info"], removeLabels: ["needs-triage"], comment: "## Triage Notes\n\nWe still need a repro." },
+    ]);
+  });
+
+  it("fails the run when the harness could not apply the triage", async () => {
+    const services = { effects: { [ISSUE_ACTIONS_EFFECT]: (async () => ({ ok: false, error: "403", applied: [] })) as never } };
+    const t = workflowTest(definition, { vars, services, agents: { triage: DONE } });
+    expect((await t.run()).outcome).toEqual({ success: false, summary: "Could not apply the triage to the issue: 403" });
   });
 
   it("leaves model and variant to the executor when the options are empty", async () => {
-    const t = workflowTest(definition, { vars, agents: { triage: DONE } });
+    const t = workflowTest(definition, { services: OK, vars, agents: { triage: DONE } });
     await t.run();
     expect(t.calls[0].config.model).toBeUndefined();
     expect(t.calls[0].config.variant).toBeUndefined();
   });
 
   it("fails a turn that succeeds without the TRIAGE_COMPLETE marker (the YAML's requires_marker)", async () => {
-    const t = workflowTest(definition, { vars, agents: { triage: "I could not reach the github tools." } });
+    const t = workflowTest(definition, { services: OK, vars, agents: { triage: "I could not reach the github tools." } });
     const r = await t.run();
     expect(r.status).toBe("completed");
     expect(r.outcome?.success).toBe(false);
@@ -56,7 +87,7 @@ describe("issue-triage port: run", () => {
   });
 
   it("fails on a failed turn, with its error", async () => {
-    const t = workflowTest(definition, {
+    const t = workflowTest(definition, { services: OK,
       vars,
       agents: { triage: { success: false, output: "", error: "provider 500", stopReason: "error_agent" } },
     });
@@ -65,7 +96,7 @@ describe("issue-triage port: run", () => {
   });
 
   it("parks on a usage limit and resumes the turn under triage:resume:1", async () => {
-    const t = workflowTest(definition, {
+    const t = workflowTest(definition, { services: OK,
       vars,
       agents: {
         triage: { success: false, output: "", stopReason: "usage_limit", usageLimitResetAt: "2099-01-01T00:00:00Z" },
@@ -90,7 +121,7 @@ describe("issue-triage port: run", () => {
       },
     ];
     for (const agents of scenarios) {
-      const t = workflowTest(definition, { vars, agents });
+      const t = workflowTest(definition, { services: OK, vars, agents });
       await t.run();
       if (t.state().status === "parked") await t.admit("triage:usage-limit:1");
       const recorded = t.executed().map(graphStepName);
@@ -99,7 +130,7 @@ describe("issue-triage port: run", () => {
   });
 
   it("replays a finished run without re-running the turn", async () => {
-    const t = workflowTest(definition, { vars, agents: { triage: DONE } });
+    const t = workflowTest(definition, { services: OK, vars, agents: { triage: DONE } });
     await t.run();
     const r = await t.restart();
     expect(r.outcome?.success).toBe(true);

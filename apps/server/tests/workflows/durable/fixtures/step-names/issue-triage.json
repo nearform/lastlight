@@ -9,9 +9,16 @@
       "agent:triage"
     ]
   ],
+  "issue-triage port: run > fails the run when the harness could not apply the triage": [
+    [
+      "agent:triage",
+      "step:apply"
+    ]
+  ],
   "issue-triage port: run > leaves model and variant to the executor when the options are empty": [
     [
-      "agent:triage"
+      "agent:triage",
+      "step:apply"
     ]
   ],
   "issue-triage port: run > parks on a usage limit and resumes the turn under triage:resume:1": [
@@ -24,12 +31,14 @@
       "gate:admit:triage:usage-limit:1:park",
       "gate:admit:triage:usage-limit:1:check",
       "wait:admit:triage:usage-limit:1",
-      "agent:triage:resume:1"
+      "agent:triage:resume:1",
+      "step:apply"
     ]
   ],
   "issue-triage port: run > records only step names its committed graph has a node for (decision 10)": [
     [
-      "agent:triage"
+      "agent:triage",
+      "step:apply"
     ],
     [
       "agent:triage",
@@ -40,18 +49,28 @@
       "gate:admit:triage:usage-limit:1:park",
       "gate:admit:triage:usage-limit:1:check",
       "wait:admit:triage:usage-limit:1",
-      "agent:triage:resume:1"
+      "agent:triage:resume:1",
+      "step:apply"
     ]
   ],
   "issue-triage port: run > replays a finished run without re-running the turn": [
     [
       "agent:triage",
-      "agent:triage"
+      "step:apply",
+      "agent:triage",
+      "step:apply"
     ]
   ],
-  "issue-triage port: run > runs one triage turn on the issue-triage skill, with an issues-write token, and succeeds on the sign-off": [
+  "issue-triage port: run > runs one triage turn on the issue-triage skill, with a read-only token, and succeeds on the sign-off": [
     [
-      "agent:triage"
+      "agent:triage",
+      "step:apply"
+    ]
+  ],
+  "issue-triage port: run > the harness, not the agent, applies the turn's labels, state and comment to the run's issue": [
+    [
+      "agent:triage",
+      "step:apply"
     ]
   ]
 }

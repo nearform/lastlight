@@ -26,7 +26,7 @@
  */
 
 import { fileVerdictReader } from "../handlers/verdict-reader.js";
-import type { AgentPort, AgentRunOpts, AssetLoader, ExecutionResult, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
+import { noopLogger, type AgentPort, type AgentRunOpts, type AssetLoader, type ExecutionResult, type ExecutorConfig, type LoggerPort } from "lastlight-workflow-engine";
 import type { Json, SandboxSessionPort, WorkflowDefinition, WorkflowServices } from "lastlight-workflow-engine/durable";
 import { executeAgent, executeCommand } from "../../engine/agent-executor.js";
 import type { SandboxFactory } from "../../sandbox/sandbox.js";
@@ -50,6 +50,10 @@ import { dismissUnpostedReviews, reviewGuardBaseline, type ReviewGuardTarget } f
 import { readReviewRecord, reviewRecorder, type ReviewRecordStore } from "../handlers/review-record.js";
 import type { StateDb } from "../../state/db.js";
 import { getRuntimeConfig } from "../../config/config.js";
+import { issueActionEffects, type IssueActionsDeps } from "./lib/issue-actions.js";
+import { issueLabelEffects } from "./lib/issue-label.js";
+import { isManagedRepo } from "../../managed-repos.js";
+import type { GitHubClient } from "../../engine/github/github.js";
 import {
   REVIEW_FANOUT_PLAN_EFFECT,
   REVIEW_LEDGER_EFFECT,
@@ -192,6 +196,35 @@ export function observedPort<P extends Pick<AgentPort, "runAgent" | "runCommand"
     ...port,
     runAgent: (prompt, config, opts) => bracket(config, () => port.runAgent(prompt, config, opts)),
     runCommand: (spec, config, opts) => bracket(config, () => port.runCommand(spec, config, opts)),
+  };
+}
+
+/** {@link issueActionEffects} and {@link issueLabelEffects} on the run config's GitHub client. */
+function harnessIssueEffects(deps: { config: ExecutorConfig; store?: ProjectionStore; log?: LoggerPort }): Record<string, AppEffect> {
+  const log = deps.log ?? noopLogger;
+  // Built on first use: a run that never writes to GitHub never builds one.
+  let client: GitHubClient | undefined;
+  const gh = () => (client ??= resolveReviewGitHubClient(deps.config));
+  const lazy: IssueActionsDeps["github"] & Pick<GitHubClient, "addLabels"> = {
+    addLabels: (...a) => gh().addLabels(...a),
+    removeLabel: (...a) => gh().removeLabel(...a),
+    ensureLabel: (...a) => gh().ensureLabel(...a),
+    setIssueState: (...a) => gh().setIssueState(...a),
+    postComment: (...a) => gh().postComment(...a),
+    listIssueComments: (...a) => gh().listIssueComments(...a),
+    createIssue: (...a) => gh().createIssue(...a),
+    listIssuesCreatedSince: (...a) => gh().listIssuesCreatedSince(...a),
+  };
+  return {
+    ...issueLabelEffects({ github: lazy, log }),
+    ...issueActionEffects({
+      github: lazy,
+      log,
+      botLogin: getRuntimeConfig()?.botLogin ?? "last-light[bot]",
+      runStartedAt: async (id) => (deps.store ? ((await deps.store.runs.getRun(id))?.startedAt ?? undefined) : undefined),
+      // A mocked GitHub (an eval) has no managed list to consult and no real repo to protect.
+      isManagedRepo: deps.config.githubApiBaseUrl ? () => true : isManagedRepo,
+    }),
   };
 }
 
@@ -428,7 +461,13 @@ export function createWorkflowServices(
           },
         }
       : {}),
-    effects: reviewEffects({ ...deps, ...(prompts ? { prompts } : {}) }, run, (port) => observedPort(projection ? projection.port(port) : port, deps.observe)),
+    effects: {
+      ...reviewEffects({ ...deps, ...(prompts ? { prompts } : {}) }, run, (port) => observedPort(projection ? projection.port(port) : port, deps.observe)),
+      // The harness's writes for read-only turns (labels, close, a comment, a
+      // spec). Boot lays its own over these with the transport's client; this
+      // copy is what an eval run (a mocked GitHub) gets.
+      ...harnessIssueEffects(deps),
+    },
     ...(prompts ? { prompts } : {}),
     ...(scripts ? { scripts } : {}),
     sessions,

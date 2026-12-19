@@ -12,6 +12,7 @@ import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js
 import * as issueComment from "#workflows/issue-comment.js";
 import * as prComment from "#workflows/pr-comment.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { ISSUE_ACTIONS_EFFECT } from "#src/workflows/durable/lib/issue-actions.js";
 
 const vars = { owner: "acme", repo: "widget", issueNumber: 42, commentBody: "@last-light why is login slow?", taskId: "widget-42-x" };
 const REPLY = "It's the session lookup — `src/auth.ts:42` queries without an index.";
@@ -23,7 +24,7 @@ describe.each([
 ] as const)("%s port", (name, port) => {
   const { definition } = port;
 
-  it("runs one respond turn on its skill with an issues-write token, and posts the reply as exactly one message", async () => {
+  it("runs one respond turn on its skill with a read-only token, and posts the reply as exactly one message", async () => {
     let access: unknown;
     const t = workflowTest(definition, {
       vars,
@@ -40,7 +41,7 @@ describe.each([
     expect(t.notifications).toEqual([REPLY]);
     expect(t.calls[0].config).toMatchObject({ model: "m/comment", variant: "low", skillPaths: [`/skills/${name}`] });
     expect(t.calls[0].text).toContain(`**${name}** skill`);
-    expect(access).toEqual({ owner: "acme", repo: "widget", profile: "issues-write" });
+    expect(access).toEqual({ owner: "acme", repo: "widget", profile: "read" });
   });
 
   it("posts the reply as written, even when it contains template syntax", async () => {
@@ -104,6 +105,38 @@ describe.each([
     }
   });
 
+});
+
+describe("issue-comment port: the harness applies the actions the reply asks for", () => {
+  const { definition } = issueComment;
+  const ACTIONS = "Closing as a duplicate of #3.\n\n```issue-actions\nadd-label: duplicate\nclose: not_planned\n```";
+  const effect = () => {
+    const calls: unknown[] = [];
+    return { calls, services: { effects: { [ISSUE_ACTIONS_EFFECT]: (async ({ args }: { args: unknown }) => (calls.push(args), { ok: true, applied: [] })) as never } } };
+  };
+
+  it("strips the block from the reply and applies it to the run's issue", async () => {
+    const fx = effect();
+    const t = workflowTest(definition, { vars, services: fx.services, agents: { respond: ACTIONS } });
+    expect((await t.run()).outcome).toEqual({ success: true, summary: "Replied" });
+    expect(t.notifications).toEqual(["Closing as a duplicate of #3."]);
+    expect(fx.calls).toEqual([{ addLabels: ["duplicate"], removeLabels: [], state: { state: "closed", reason: "not_planned" }, comment: "" }]);
+  });
+
+  it("a reply with no block applies nothing; a Jira run never applies one", async () => {
+    const plain = effect();
+    await workflowTest(definition, { vars, services: plain.services, agents: { respond: REPLY } }).run();
+    expect(plain.calls).toEqual([]);
+    const jira = effect();
+    const t = workflowTest(definition, {
+      vars: { ...vars, issueNumber: 0, triggerId: "jira:acme.atlassian.net:KAN-1", jira: { key: "KAN-1", url: "https://acme.atlassian.net/browse/KAN-1" } },
+      services: jira.services,
+      agents: { respond: ACTIONS },
+    });
+    await t.run();
+    expect(jira.calls).toEqual([]);
+    expect(t.notifications).toEqual(["Closing as a duplicate of #3."]);
+  });
 });
 
 describe("issue-comment port on a Jira ticket (#501; was `ticket-comment`)", () => {

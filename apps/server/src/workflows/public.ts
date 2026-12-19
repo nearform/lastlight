@@ -40,6 +40,7 @@ export {
   dependencyPr,
   issueIsQuestion,
   issueIsWork,
+  issueRunLimited,
   notDependencyPr,
   oneExplorationPerTicket,
   reporterRetriage,
@@ -74,6 +75,8 @@ export { phase, phaseIfAvailable, turnFailed } from "./durable/lib/phase.js";
 export type { PhaseOptions, PhaseTurn } from "./durable/lib/phase.js";
 export { githubAccess, isJiraRun, JIRA_POST_EFFECT } from "./durable/lib/jira.js";
 export { ISSUE_LABEL_EFFECT } from "./durable/lib/issue-label.js";
+export { ISSUE_ACTIONS_EFFECT, PUBLISH_SPEC_EFFECT, parseIssueActions, hasIssueActions, issueActionsArgs } from "./durable/lib/issue-actions.js";
+export type { IssueActions, IssueActionsResult, PublishSpecResult } from "./durable/lib/issue-actions.js";
 export type { JiraPostResult } from "./durable/lib/jira.js";
 export { sandboxAvailable } from "./durable/lib/sandbox.js";
 export type { SandboxRequirement } from "./durable/lib/sandbox.js";

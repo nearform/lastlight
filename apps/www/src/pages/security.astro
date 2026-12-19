@@ -373,8 +373,8 @@ COMPOSE_PROFILES=model-gateway`} />
 					<tr><th>Profile</th><th>Contents</th><th>Issues</th><th>Pull requests</th><th>Used by</th></tr>
 				</thead>
 				<tbody>
-					<tr><td><code>read</code></td><td>read</td><td>read</td><td>read</td><td>Triage, health reports, anything that only reads</td></tr>
-					<tr><td><code>issues-write</code></td><td>read</td><td>write</td><td>write</td><td>Comments and labels. Cannot open PRs or submit reviews</td></tr>
+					<tr><td><code>read</code></td><td>read</td><td>read</td><td>read</td><td>Triage, comment replies, explore, demo, answer, health reports: every turn that reads text anyone can write</td></tr>
+					<tr><td><code>issues-write</code></td><td>read</td><td>write</td><td>write</td><td>Comments and labels. No tool to open PRs or submit reviews; a review submitted with the token by API is dismissed by the harness</td></tr>
 					<tr><td><code>review-write</code></td><td>read</td><td>write</td><td>write</td><td>PR review (the harness posts the review; the review agent's own steps run <code>read</code>). Gets the tool to open PRs; no profile can submit a review</td></tr>
 					<tr><td><code>repo-write</code></td><td class="hot-cell">write</td><td>write</td><td>write</td><td>Build, PR fix, security fix. The only profile that can publish a commit</td></tr>
 				</tbody>

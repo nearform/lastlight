@@ -924,7 +924,17 @@ exports[`router golden: today's routing, pinned > comment: a non-maintainer ment
 }
 `;
 
-exports[`router golden: today's routing, pinned > comment: a pending reply gate takes any comment → explore-reply 1`] = `
+exports[`router golden: today's routing, pinned > comment: a pending reply gate ignores a stranger's comment, which routes as usual 1`] = `
+{
+  "calls": [],
+  "route": {
+    "action": "ignore",
+    "reason": "no bot mention in comment",
+  },
+}
+`;
+
+exports[`router golden: today's routing, pinned > comment: a pending reply gate takes a maintainer's comment → explore-reply 1`] = `
 {
   "calls": [],
   "route": {
@@ -933,7 +943,24 @@ exports[`router golden: today's routing, pinned > comment: a pending reply gate 
       "issueNumber": 7,
       "reply": "my answer is 42",
       "repo": "acme/app",
-      "sender": "rando",
+      "sender": "maint",
+      "workflowRunId": "wr-reply-acme/app#7",
+    },
+    "handler": "explore-reply",
+  },
+}
+`;
+
+exports[`router golden: today's routing, pinned > comment: a pending reply gate takes the issue author's comment → explore-reply 1`] = `
+{
+  "calls": [],
+  "route": {
+    "action": "handler",
+    "context": {
+      "issueNumber": 7,
+      "reply": "my answer is 42",
+      "repo": "acme/app",
+      "sender": "reporter",
       "workflowRunId": "wr-reply-acme/app#7",
     },
     "handler": "explore-reply",

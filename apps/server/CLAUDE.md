@@ -1795,8 +1795,8 @@ Web search (optional, opt-in per agent step):
   `unrestrictedEgress: true` so provider API calls and any `web_fetch`
   to third-party docs sites flow through the open-mode firewall
   (coredns-open + nginx-egress-open). explore's `publish` step sets
-  neither — it stays on the strict allowlist for the only write
-  moment of the workflow.
+  neither. Every explore turn runs with a `read` token; the harness posts
+  the spec.
 - With the model gateway on (docker + a `sandboxGateway` provider), the
   sandbox never holds these keys: it gets the placeholder and
   `TAVILY_API_BASE_URL` / `BRAVE_SEARCH_API_BASE_URL` / `EXA_API_BASE_URL`

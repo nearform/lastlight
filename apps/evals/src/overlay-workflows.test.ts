@@ -76,8 +76,8 @@ describe("an evals workspace's forked and added workflows ($0, scripted model)",
     bootstrapAssets({ overlayDir: root });
     const script = registerScript("triage", [
       { toolCalls: [{ name: "github_get_issue", args: { owner, repo, issue_number } }] },
-      { toolCalls: [{ name: "github_add_labels", args: { owner, repo, issue_number, labels: ["bug", "ready-for-agent"] } }] },
-      { text: `Labelled it.\nTRIAGE_COMPLETE repo=${inst.repo} triaged=1 labelled=1 commented=0` },
+      // The turn's token only reads: it decides, and the harness applies the labels.
+      { text: `\`\`\`issue-actions\nadd-label: bug\nadd-label: ready-for-agent\n\`\`\`\nTRIAGE_COMPLETE repo=${inst.repo} triaged=1 labelled=1 commented=0` },
     ]);
     const r = await runInstance(inst, { arm: modelsArm("scripted/triage", "none", root), sandbox: "none" });
     expect(r.error).toBeUndefined();

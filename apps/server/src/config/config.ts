@@ -464,6 +464,11 @@ export interface LastLightConfig {
    * repo, in the last hour. 0 turns a limit off.
    */
   answerLimits: AnswerLimitsConfig;
+  /**
+   * The same caps on `issue-triage` runs anyone can start (an issue opened or
+   * reopened, a reporter's re-triage comment). 0 turns a limit off.
+   */
+  triageLimits: AnswerLimitsConfig;
   concurrency: { maxWorkflows: number; maxQueueWaitMs: number };
   /**
    * Sandbox-workspace reaping (issue #106). The harness owns cleanup of the
@@ -1249,6 +1254,13 @@ export function getAnswerLimits(): AnswerLimitsConfig {
   return currentConfig?.answerLimits ?? DEFAULT_ANSWER_LIMITS;
 }
 
+export const DEFAULT_TRIAGE_LIMITS: AnswerLimitsConfig = { perAuthorPerHour: 5, perRepoPerHour: 30 };
+
+/** `triageLimits` (see {@link LastLightConfig.triageLimits}). */
+export function getTriageLimits(): AnswerLimitsConfig {
+  return currentConfig?.triageLimits ?? DEFAULT_TRIAGE_LIMITS;
+}
+
 export function getDependencyBotLogins(): readonly string[] {
   return currentConfig?.dependencies?.botLogins ?? DEFAULT_DEPENDENCY_BOT_LOGINS;
 }
@@ -1728,6 +1740,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     fix: fileCfg.fix,
     dependencies: fileCfg.dependencies,
     answerLimits: fileCfg.answerLimits,
+    triageLimits: fileCfg.triageLimits,
     concurrency: fileCfg.concurrency,
     cleanup: fileCfg.cleanup,
     feedback: fileCfg.feedback,
@@ -1784,6 +1797,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   fix: FixConfig;
   dependencies: DependenciesConfig;
   answerLimits: AnswerLimitsConfig;
+  triageLimits: AnswerLimitsConfig;
   otel: OtelConfig;
   concurrency: { maxWorkflows: number; maxQueueWaitMs: number };
   cleanup: { sandbox: SandboxCleanupConfig };
@@ -2131,6 +2145,11 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
     perAuthorPerHour: nonNegativeNumber(answerLimitsRaw.perAuthorPerHour) ?? DEFAULT_ANSWER_LIMITS.perAuthorPerHour,
     perRepoPerHour: nonNegativeNumber(answerLimitsRaw.perRepoPerHour) ?? DEFAULT_ANSWER_LIMITS.perRepoPerHour,
   };
+  const triageLimitsRaw = isPlainObject(raw.triageLimits) ? raw.triageLimits : {};
+  const triageLimits: AnswerLimitsConfig = {
+    perAuthorPerHour: nonNegativeNumber(triageLimitsRaw.perAuthorPerHour) ?? DEFAULT_TRIAGE_LIMITS.perAuthorPerHour,
+    perRepoPerHour: nonNegativeNumber(triageLimitsRaw.perRepoPerHour) ?? DEFAULT_TRIAGE_LIMITS.perRepoPerHour,
+  };
 
   const maxWorkflows =
     typeof concurrencyRaw.maxWorkflows === "number" && concurrencyRaw.maxWorkflows > 0
@@ -2352,6 +2371,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
     fix,
     dependencies,
     answerLimits,
+    triageLimits,
     otel: normalizeOtelFileConfig(otelRaw),
     concurrency: { maxWorkflows, maxQueueWaitMs },
     cleanup: { sandbox: sandboxCleanup },

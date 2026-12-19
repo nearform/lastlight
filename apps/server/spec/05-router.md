@@ -181,8 +181,10 @@ deps.db.getPendingReplyGateByTrigger(triggerId)
 `"slack:${teamId}:${channelId}:${threadId}"` for Slack messages and
 `"jira:${site}:${key}"` for a Jira ticket comment. If a paused workflow is
 waiting on this conversation, the comment becomes the next loop
-iteration's input — no `@last-light` mention required, no maintainer
-check, no classifier call. On Jira only a comment in the waiting run's
+iteration's input — no `@last-light` mention required, no classifier call.
+On GitHub only the issue's author or a maintainer (`MAINTAINER_ROLES`) answers
+it, as only a maintainer could start the run; anyone else's comment skips the
+short-circuit, routes as any comment does, and leaves the gate waiting. On Jira only a comment in the waiting run's
 thread counts (a ticket can hold other threads); one elsewhere is routed as
 any comment is. This is the mechanism that lets the explore workflow have a
 natural back-and-forth with a human.
@@ -1462,8 +1464,8 @@ unchanged.
   `routeEvent`. Keeping it out is what lets the route playground run the
   real router with no DB and no GitHub client.
 - **Reply gate beats mention parsing.** If the DB says a workflow is
-  waiting on this thread, the comment goes there — regardless of
-  whether it mentions the bot, contains a slash command, or anything
+  waiting on this thread, the comment of the issue's author or a
+  maintainer goes there — regardless of whether it mentions the bot, contains a slash command, or anything
   else. The natural-language continuation is the point.
 - **Maintainer gate is a *router* decision.** Workflows assume their
   caller has been authorized. A re-implementation that lets non-

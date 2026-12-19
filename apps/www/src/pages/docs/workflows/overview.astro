@@ -317,13 +317,13 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 			</tr>
 			<tr>
 				<td><strong>issues-write</strong></td>
-				<td>issue-triage, issue-comment, pr-comment, explore, answer, security-review, verify, qa-test, demo</td>
+				<td>security-review (and the harness-run steps of answer, verify, qa-test)</td>
 				<td>Can read code, create/edit issues, post comments</td>
 			</tr>
 			<tr>
 				<td><strong>read</strong></td>
-				<td>repo-health</td>
-				<td>Read-only access to repo contents and metadata</td>
+				<td>repo-health, issue-triage, issue-comment, pr-comment, explore, demo; every agent turn of answer, verify and qa-test</td>
+				<td>Read-only access to repo contents and metadata. Every turn that reads text anyone can write runs here; the harness posts what it decides</td>
 			</tr>
 		</tbody>
 	</table>

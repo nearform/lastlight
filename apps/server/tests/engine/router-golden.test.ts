@@ -326,7 +326,9 @@ const CASES: Case[] = [
   { name: "pr.checks_passed with merge disabled → ignored, no workflow reacts", envelope: env({ type: "pr.checks_passed", prNumber: 10, headSha: "s2" }), without: ["dependabot-pr-merge"] },
 
   // ── comment.created: reply gate + reporter re-triage ─────────────────────
-  { name: "comment: a pending reply gate takes any comment → explore-reply", envelope: issueComment("my answer is 42", { authorAssociation: "NONE", sender: "rando" }), deps: { replyGates: [`${REPO}#7`] } },
+  { name: "comment: a pending reply gate takes the issue author's comment → explore-reply", envelope: issueComment("my answer is 42", { authorAssociation: "NONE", sender: "reporter" }), deps: { replyGates: [`${REPO}#7`] } },
+  { name: "comment: a pending reply gate takes a maintainer's comment → explore-reply", envelope: issueComment("my answer is 42", { sender: "maint" }), deps: { replyGates: [`${REPO}#7`] } },
+  { name: "comment: a pending reply gate ignores a stranger's comment, which routes as usual", envelope: issueComment("my answer is 42", { authorAssociation: "NONE", sender: "rando" }), deps: { replyGates: [`${REPO}#7`] } },
   { name: "comment: needs-info answered by the author → re-triage", envelope: issueComment("here are the logs", { sender: "reporter", authorAssociation: "NONE", labels: ["needs-info"] }) },
   { name: "comment: needs-info answered by a maintainer → re-triage", envelope: issueComment("repro steps: ...", { sender: "maint", labels: ["needs-info"] }) },
   { name: "comment: the author adds information → re-triage", envelope: issueComment("it also fails on linux", { sender: "reporter", authorAssociation: "NONE" }), addsInfo: true },

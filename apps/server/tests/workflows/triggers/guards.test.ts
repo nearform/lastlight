@@ -14,7 +14,9 @@ import {
   dependencyPr,
   issueIsQuestion,
   issueIsWork,
+  issueRunLimited,
   notDependencyPr,
+  resetRunRateLimiterForTests,
   reporterRetriage,
   requestedFromBot,
   retryDependency,
@@ -109,6 +111,7 @@ function table(guard: Guard, rows: Row[]): void {
 
 beforeEach(() => {
   modelCalls.length = 0;
+  resetRunRateLimiterForTests();
 });
 
 describe("defineGuard", () => {
@@ -177,16 +180,36 @@ describe("issueIsQuestion", () => {
       [20, 0, false],
       [5, 3, false],
     ] as const) {
+      resetRunRateLimiterForTests();
       const r = runs(byRepo, byAuthor);
       const verdict = await issueIsQuestion.evaluate(input(question(r.deps)));
       expect(ran(verdict), `${byRepo}/${byAuthor}`).toBe(run);
       if (!run) expect((verdict as { reason: string }).reason).toMatch(/^rate limited: /);
     }
+    resetRunRateLimiterForTests();
     const r = runs(0, 0);
     await issueIsQuestion.evaluate(input(question(r.deps)));
     const hourAgo = Date.parse(r.asked[0]![2] as string);
     expect(Math.abs(Date.now() - 3_600_000 - hourAgo)).toBeLessThan(60_000);
-    expect(r.asked.map((a) => [a[0], a[1], a[3]])).toEqual([["answer", REPO, undefined], ["answer", REPO, "stranger"]]);
+    expect(r.asked.map((a) => [a[0], a[1], a[3]])).toEqual([
+      ["answer", REPO, undefined],
+      ["answer", REPO, undefined],
+      ["answer", REPO, "stranger"],
+      ["answer", REPO, "stranger"],
+    ]);
+  });
+
+  it("a burst of questions read against one count admits only up to the cap", async () => {
+    // Every count reads 0: none of the burst's runs has a row yet.
+    const r = runs(0, 0);
+    const verdicts = await Promise.all(Array.from({ length: 10 }, () => issueIsQuestion.evaluate(input(question(r.deps)))));
+    expect(verdicts.filter((v) => ran(v)).length).toBe(3);
+  });
+
+  it("a failed count still limits a burst on the runs this process admitted", async () => {
+    const deps = { db: { runs: { countRunsForRepoSince: async () => { throw new Error("db down"); } } } } as unknown as GuardDeps;
+    const verdicts = await Promise.all(Array.from({ length: 6 }, () => issueIsQuestion.evaluate(input(question(deps)))));
+    expect(verdicts.filter((v) => ran(v)).length).toBe(3);
   });
 
   it("reads the limits from answerLimits; 0 turns one off", async () => {
@@ -211,6 +234,16 @@ describe("issueIsWork", () => {
   it("asks no model when no workflow takes questions", async () => {
     await issueIsWork.evaluate(input({ question: true }));
     expect(modelCalls).toEqual([]);
+  });
+  it("caps triage runs anyone can start, per author and per repo (triageLimits), in one burst", async () => {
+    const deps = { db: { runs: { countRunsForRepoSince: async () => 0 } } } as unknown as GuardDeps;
+    const work: Probe = { workflow: "issue-triage", event: { type: "issue.opened", sender: "stranger" }, deps };
+    const verdicts = await Promise.all(Array.from({ length: 8 }, () => issueIsWork.evaluate(input(work))));
+    expect(verdicts.filter((v) => "run" in v && v.run).length).toBe(5);
+    // Reopens count against the same cap.
+    expect(await issueRunLimited.evaluate(input({ ...work, event: { type: "issue.reopened", sender: "stranger" } }))).toMatchObject({ run: false });
+    setRuntimeConfig({ managedRepos: [REPO], triageLimits: { perAuthorPerHour: 0, perRepoPerHour: 0 } } as unknown as LastLightConfig);
+    expect(await issueRunLimited.evaluate(input(work))).toEqual({ run: true });
   });
 });
 

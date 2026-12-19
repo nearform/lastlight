@@ -8,13 +8,14 @@
  * Never import `workflows/catalog.ts` or the classifier here (see `./guard.ts`).
  */
 
-import { getAnswerLimits, getBotLogin, getBotName, getDependencyBotLogins, isAutonomousRepo, stageWorkflow } from "../../config/config.js";
+import { getAnswerLimits, getTriageLimits, getBotLogin, getBotName, getDependencyBotLogins, isAutonomousRepo, stageWorkflow } from "../../config/config.js";
 import { logger } from "../../logging/logger.js";
 import { isManagedRepo } from "../../managed-repos.js";
 import { isDependencyPr } from "../../cron/dependabot-discovery.js";
 import type { EventEnvelope } from "../../connectors/types.js";
 import { jiraThreadRootOf } from "../../notify/run-subject.js";
 import { defineGuard, type Guard, type GuardInput } from "./guard.js";
+import { runRateLimiter, type RunLimits } from "./run-limits.js";
 import {
   MAINTAINER_ROLES,
   botMatchers,
@@ -32,55 +33,58 @@ const log = logger("trigger-guards");
  * `issue.opened` that the classifier reads as a pure question (→ `answer`),
  * within `answerLimits`: anyone who can open an issue can start one, so runs
  * of this workflow are capped per issue author and per repo over the last
- * hour (counted from `workflow_runs`). An engaged limit is logged, never
- * commented: telling the author would only say when to try again.
+ * hour. The check reserves the slot in the same step (`run-limits.ts`), so a
+ * burst of issues cannot all pass one stale count. An engaged limit is
+ * logged, never commented: telling the author would only say when to try
+ * again.
  */
 export const issueIsQuestion: Guard = defineGuard("issueIsQuestion", async ({ facts, event, workflow, deps }) => {
   if (!(await facts.issueIsQuestion())) return { run: false, reason: "the issue is work, not a question" };
-  // A failed count admits the question: the limit bounds spend, and a read
-  // error must not silently drop an answer.
-  const limited = await answerRateLimited(workflow.name, event, deps.db).catch((err: unknown) => {
-    log.warn("Could not count question runs; not rate limiting", { workflow: workflow.name, repo: event.repo, err });
-    return undefined;
-  });
-  if (limited) {
-    log.warn("Question run rate-limited", { workflow: workflow.name, repo: event.repo, author: event.sender, limit: limited });
-    return { run: false, reason: `rate limited: ${limited}` };
-  }
-  return { run: true };
+  return withinLimits(workflow.name, event, deps.db, getAnswerLimits(), "answerLimits");
 });
 
-const HOUR_MS = 60 * 60 * 1000;
-
-/** Which `answerLimits` limit this event would exceed, if any. */
-async function answerRateLimited(
+/**
+ * Reserve a run of `workflowName` for this event's author and repo, or the
+ * skip naming the limit it would exceed. A failed count admits (the limit
+ * bounds spend; a read error must not silently drop the event), but the
+ * process's own reservations still cap a burst.
+ */
+async function withinLimits(
   workflowName: string,
   event: EventEnvelope,
   db: GuardInput["deps"]["db"],
-): Promise<string | undefined> {
-  if (!db || !event.repo) return undefined;
-  const { perAuthorPerHour, perRepoPerHour } = getAnswerLimits();
-  const since = new Date(Date.now() - HOUR_MS).toISOString();
-  if (perRepoPerHour > 0) {
-    const n = await db.runs.countRunsForRepoSince(workflowName, event.repo, since);
-    if (n >= perRepoPerHour) return `${n} ${workflowName} runs on ${event.repo} in the last hour (answerLimits.perRepoPerHour: ${perRepoPerHour})`;
+  limits: RunLimits,
+  label: string,
+): Promise<{ run: true } | { run: false; reason: string }> {
+  if (!event.repo) return { run: true };
+  const limited = await runRateLimiter().reserve(db, workflowName, event.repo, event.sender || undefined, limits, label, (err) =>
+    log.warn("Could not count runs; limiting on this process's own count", { workflow: workflowName, repo: event.repo, err }),
+  );
+  if (limited) {
+    log.warn("Run rate-limited", { workflow: workflowName, repo: event.repo, author: event.sender, limit: limited });
+    return { run: false, reason: `rate limited: ${limited}` };
   }
-  if (perAuthorPerHour > 0 && event.sender) {
-    const n = await db.runs.countRunsForRepoSince(workflowName, event.repo, since, event.sender);
-    if (n >= perAuthorPerHour) return `${n} ${workflowName} runs by this author in the last hour (answerLimits.perAuthorPerHour: ${perAuthorPerHour})`;
-  }
-  return undefined;
+  return { run: true };
 }
 
 /**
  * `issue.opened` that is work (→ `issue-triage`): not a question — or, when no
  * enabled workflow takes questions (`issueIsQuestion`), every issue, with no
- * classifier call.
+ * classifier call. Within `triageLimits`, as `issueIsQuestion` is within
+ * `answerLimits`: anyone can open an issue.
  */
-export const issueIsWork: Guard = defineGuard("issueIsWork", async ({ facts, catalog }) => {
-  if (!catalog.hasMatcher("issueIsQuestion")) return { run: true };
-  return (await facts.issueIsQuestion()) ? { run: false, reason: "the issue is a question" } : { run: true };
+export const issueIsWork: Guard = defineGuard("issueIsWork", async ({ facts, catalog, event, workflow, deps }) => {
+  if (catalog.hasMatcher("issueIsQuestion") && (await facts.issueIsQuestion())) return { run: false, reason: "the issue is a question" };
+  return withinLimits(workflow.name, event, deps.db, getTriageLimits(), "triageLimits");
 });
+
+/**
+ * Any other event anyone can cause on an issue (a reopen → `issue-triage`),
+ * within `triageLimits`.
+ */
+export const issueRunLimited: Guard = defineGuard("issueRunLimited", ({ event, workflow, deps }) =>
+  withinLimits(workflow.name, event, deps.db, getTriageLimits(), "triageLimits"),
+);
 
 // ── issue.labeled: the autonomy pipeline ──────────────────────────────────
 
@@ -186,7 +190,7 @@ export const retryNonDependency: Guard = defineGuard("retryNonDependency", (inpu
  * author or a maintainer) or when the author adds substantive information (one
  * memoised classifier call). Runs with `{ mode: "retriage", commentBody }`.
  */
-export const reporterRetriage: Guard = defineGuard("reporterRetriage", async ({ event, deps, facts }) => {
+export const reporterRetriage: Guard = defineGuard("reporterRetriage", async ({ event, deps, facts, workflow }) => {
   const skip = { run: false as const, reason: "not a reporter update before a build" };
   if (!deps.db || !event.issueNumber || event.prNumber) return skip;
   if (botMatchers(getBotName()).mention.test(event.body)) return skip;
@@ -198,7 +202,13 @@ export const reporterRetriage: Guard = defineGuard("reporterRetriage", async ({ 
   let retriage = false;
   if (hasNeedsInfo && (isAuthor || isMaintainer)) retriage = true;
   else if (isAuthor) retriage = await facts.addsInfo();
-  return retriage ? { run: true, context: { mode: "retriage", commentBody: event.body } } : skip;
+  if (!retriage) return skip;
+  // A maintainer's answer is not capped; the reporter's is, as an issue is.
+  if (!isMaintainer) {
+    const limited = await withinLimits(workflow.name, event, deps.db, getTriageLimits(), "triageLimits");
+    if (!limited.run) return limited;
+  }
+  return { run: true, context: { mode: "retriage", commentBody: event.body } };
 });
 
 /**

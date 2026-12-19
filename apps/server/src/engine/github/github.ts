@@ -733,6 +733,64 @@ export class GitHubClient {
   }
 
   /**
+   * Create a label with a colour, leaving an existing one as it is (GitHub's
+   * 422 `already_exists` is success). Used by the harness's issue actions
+   * (`workflows/durable/lib/issue-actions.ts`) so a canonical triage label
+   * lands with its colour rather than GitHub's arbitrary one.
+   */
+  async ensureLabel(owner: string, repo: string, name: string, color: string): Promise<void> {
+    const kit = await this.kit(owner);
+    try {
+      await kit.rest.issues.createLabel({ owner, repo, name, color });
+    } catch (err) {
+      if (httpStatus(err) === 422) return;
+      throw err;
+    }
+  }
+
+  /** Close or reopen an issue (`stateReason` only applies to a close). */
+  async setIssueState(
+    owner: string,
+    repo: string,
+    issueNumber: number,
+    state: "open" | "closed",
+    stateReason?: "completed" | "not_planned",
+  ): Promise<void> {
+    const kit = await this.kit(owner);
+    await kit.rest.issues.update({
+      owner,
+      repo,
+      issue_number: issueNumber,
+      state,
+      ...(state === "closed" && stateReason ? { state_reason: stateReason } : {}),
+    });
+  }
+
+  /** Open a new issue; answers its number and URL. */
+  async createIssue(owner: string, repo: string, title: string, body: string): Promise<{ number: number; url: string }> {
+    const kit = await this.kit(owner);
+    const { data } = await kit.rest.issues.create({ owner, repo, title, body: fitCommentBody(body) });
+    return { number: data.number, url: data.html_url };
+  }
+
+  /**
+   * Issues (not PRs) `creator` opened since `since`, newest first, at most
+   * 100: what an idempotent create reads before it opens another.
+   */
+  async listIssuesCreatedSince(
+    owner: string,
+    repo: string,
+    creator: string,
+    since: string,
+  ): Promise<Array<{ number: number; title: string; url: string; createdAt: string }>> {
+    const kit = await this.kit(owner);
+    const { data } = await kit.rest.issues.listForRepo({ owner, repo, creator, since, state: "all", sort: "created", direction: "desc", per_page: 100 });
+    return data
+      .filter((i) => !i.pull_request && i.created_at >= since)
+      .map((i) => ({ number: i.number, title: i.title, url: i.html_url, createdAt: i.created_at }));
+  }
+
+  /**
    * List every repository ONE installation can access, as `owner/repo` full
    * names. Paginated — handles installs with hundreds of repos.
    *
@@ -1156,13 +1214,13 @@ export class GitHubClient {
     owner: string,
     repo: string,
     issueNumber: number,
-    opts: { maxPages?: number } = {},
-  ): Promise<Array<{ user: string; body: string; createdAt: string }>> {
+    opts: { maxPages?: number; since?: string } = {},
+  ): Promise<Array<{ user: string; body: string; createdAt: string; id: number }>> {
     const kit = await this.kit(owner);
     let pages = 0;
     const data = await kit.paginate(
       kit.rest.issues.listComments,
-      { owner, repo, issue_number: issueNumber, per_page: 100 },
+      { owner, repo, issue_number: issueNumber, per_page: 100, ...(opts.since ? { since: opts.since } : {}) },
       (response, done) => {
         if (opts.maxPages !== undefined && ++pages >= opts.maxPages) done();
         return response.data;
@@ -1172,6 +1230,7 @@ export class GitHubClient {
       user: c.user?.login || "unknown",
       body: c.body || "",
       createdAt: c.created_at,
+      id: toSafeId(c.id),
     }));
   }
 

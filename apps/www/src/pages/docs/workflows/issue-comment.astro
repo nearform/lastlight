@@ -14,8 +14,10 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
-			<strong>Permission profile:</strong> <code>issues-write</code> — can read
-			repo contents and post issue comments.
+			<strong>Permission profile:</strong> <code>read</code> — the thread is
+			anyone's text, so the turn only reads. The harness posts the reply and
+			applies the labels, close or reopen the reply asks for in an
+			<code>issue-actions</code> block, to that issue alone.
 		</div>
 	</div>
 

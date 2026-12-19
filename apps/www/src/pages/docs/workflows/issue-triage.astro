@@ -13,8 +13,11 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
-			<strong>Permission profile:</strong> <code>issues-write</code> — can read
-			repo contents and create/edit issues and comments.
+			<strong>Permission profile:</strong> <code>read</code> — anyone can open the
+			issue, so the turn only reads. It ends on its decision (a comment and an
+			<code>issue-actions</code> block of labels and close/reopen), which the
+			harness applies to that issue alone. Runs anyone can start are capped by
+			<code>triageLimits</code> (default 5 per author and 30 per repo an hour).
 		</div>
 	</div>
 
@@ -33,15 +36,16 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	<ul>
 		<li>Reads the issue title, body, and any prior comments</li>
 		<li>Classifies the issue type (bug, feature, question, etc.)</li>
-		<li>Applies appropriate labels</li>
+		<li>Decides the labels (and, for a duplicate, the close) the issue needs</li>
 		<li>Checks for duplicates against open issues</li>
-		<li>Responds to the issue — asks for more info if the report is incomplete</li>
+		<li>Writes its comment — asks for more info if the report is incomplete</li>
+		<li>The harness then applies the labels, the comment and any close to that issue; the agent itself writes nothing</li>
 	</ul>
 
 	<h2>Triggers</h2>
 
 	<ul>
-		<li><strong>GitHub webhook:</strong> <code>issue.opened</code> and <code>issue.reopened</code> events</li>
+		<li><strong>GitHub webhook:</strong> <code>issue.opened</code> and <code>issue.reopened</code> events, and a reporter's re-triage comment, within <code>triageLimits</code></li>
 		<li><strong>Cron fallback:</strong> Every 15 minutes (only when webhooks are not configured)</li>
 		<li><strong>Slack:</strong> <code>triage cliftonc/repo</code></li>
 		<li><strong>CLI:</strong> <code>npm run cli -- owner/repo#N</code></li>

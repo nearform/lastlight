@@ -30,7 +30,8 @@ describe("e2e: issue vars on a CLI dispatch", () => {
     });
     triage = registerScript("triage", [
       {
-        text: `Read #${ISSUE.number}.\n\nTRIAGE_COMPLETE: repo=${h.fullName} triaged=1 labelled=0 commented=0`,
+        // Nothing to say on the issue: the final message is only the sign-off.
+        text: `TRIAGE_COMPLETE: repo=${h.fullName} triaged=1 labelled=0 commented=0`,
         usage: { input: 900, output: 30 },
         expect: (ctx) => {
           prompt = ctx.prompt;

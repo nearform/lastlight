@@ -363,6 +363,14 @@ answerLimits:
   perAuthorPerHour: 3
   perRepoPerHour: 20
 
+# The same caps on `issue-triage` runs anyone can start: an issue opened or
+# reopened, and a reporter's re-triage comment (a maintainer's is not capped).
+# Each admitted run is counted the moment the guard lets it through, so a burst
+# of issues cannot all pass one count. 0 = no limit.
+triageLimits:
+  perAuthorPerHour: 5
+  perRepoPerHour: 30
+
 concurrency:
   maxWorkflows: 4          # env override: MAX_CONCURRENT_WORKFLOWS
   maxQueueWaitMs: 3600000  # 1 hr; env override: MAX_QUEUE_WAIT_MS

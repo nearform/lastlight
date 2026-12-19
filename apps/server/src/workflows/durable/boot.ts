@@ -46,6 +46,8 @@ import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
 import { jiraEffects } from "./lib/jira.js";
 import { issueLabelEffects } from "./lib/issue-label.js";
+import { issueActionEffects } from "./lib/issue-actions.js";
+import { isManagedRepo } from "../../managed-repos.js";
 import { reapSucceededRunWorkspace } from "./reap.js";
 import { artifactStore } from "../../sandbox/artifact-store.js";
 import { closedTargetGuard, guardTarget } from "./target-guard.js";
@@ -209,6 +211,13 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
           ...services.effects,
           ...jiraEffects({ client: deps.transport.jiraClient, db }),
           ...issueLabelEffects({ github: deps.transport.github, log }),
+          ...issueActionEffects({
+            github: deps.transport.github,
+            log,
+            botLogin: getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`,
+            runStartedAt: async (id) => (await db.runs.getRun(id))?.startedAt ?? undefined,
+            isManagedRepo,
+          }),
         },
       };
       return {
