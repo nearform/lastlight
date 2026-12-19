@@ -1654,9 +1654,37 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    `tagopt = --no-tags`; and clone-style `branch.<b>.remote` / `.merge`
    tracking. Any other repo-local config an agent set does not carry over to the
    next run. A git directory that cannot be trusted — `.git` as a file or
-   symlink, a symlinked `config` / `objects` / `refs`, a `commondir`, or object
-   alternates — is refused: provisioning discards the checkout and re-clones, a
-   checkpoint fails, and `post-review` does not use the local checkout.
+   symlink, a symlinked `config` / `objects` / `refs`, a `commondir`, object
+   alternates, or a `config` that is not a regular, singly-linked file under
+   1 MiB (a FIFO is refused before it is opened) — is refused: provisioning
+   discards the checkout and re-clones, a checkpoint fails, and `post-review`
+   does not use the local checkout. A `.git/info/exclude` that is not a regular,
+   singly-linked file is removed.
+
+   **Agent-writable files: `src/sandbox/agent-fs.ts`.** Every other host-side
+   read, write, append, copy or delete under a workspace goes through this one
+   module (`readAgentFile` / `readAgentText`, `writeAgentFile`,
+   `appendAgentFile`, `removeAgentPath`, `copyAgentTree`, `ensureAgentDir`,
+   `assertInsideRoot`). It takes a trusted root plus a relative path checked
+   segment by segment (no `..`, `.`, empty segment, leading `/` or backslash),
+   refuses a symlink on any component (the root included), opens a leaf with
+   `O_NOFOLLOW | O_NONBLOCK` and decides on the fd's `fstat` (a regular file
+   with one link, inside the root by realpath), and reads at most a byte cap.
+   Writes replace the leaf by temp-file-and-rename, so a planted link is
+   replaced, never written through; copies take regular files and directories
+   only and skip (and count) everything else. A refusal throws `AgentFsError`
+   (with a `code`) and logs a `warn`; the caller decides whether that fails the
+   phase. Moved onto it so far: the fix-loop gate and PR journal reads
+   (`fix-harvest.ts`; a refused file reads as absent), `excludeFromGit`
+   (rewrites `.git/info/exclude`, replacing a non-regular one), script staging
+   (`.lastlight-scripts/<step>/`), the skill / extension bundle dirs, and
+   server-mode build-asset stage-in and harvest (a symlinked `.lastlight` or
+   `<issueKey>` is replaced on stage-in and never harvested from; the harvest
+   copies regular files into a private scratch dir first, capped at 2,000 files
+   / 256 MiB). `tests/sandbox/agent-fs-guard.test.ts` fails on a raw `fs` call
+   on a workspace path in those files. A Claude Code phase's published note
+   paths are built from the walked names and must be plain paths under the
+   run's notes dir; a name holding a backslash is refused.
 
    For a PR-diff workflow every path also runs `ensureBaseAvailable` — the fresh
    clone, the different-run refresh **and** the same-run preserve — so

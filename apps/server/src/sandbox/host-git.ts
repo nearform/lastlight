@@ -31,13 +31,13 @@ import { execFile, execFileSync } from "child_process";
 import {
   lstatSync,
   mkdirSync,
-  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "fs";
 import { dirname, join, resolve } from "path";
 import { promisify } from "util";
+import { AgentFsError, readAgentText } from "./agent-fs.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -238,6 +238,9 @@ function isSafeOriginUrl(url: string, allowFile: boolean): boolean {
   return allowFile && /^file:\/\/\/[A-Za-z0-9._/-]+$/.test(url) && !url.includes("/../");
 }
 
+/** Cap on the agent-written `.git/config` read back by {@link sanitizeAgentGitDir}. */
+const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
+
 /**
  * Make a checkout's `.git/` safe for host git: config from a template, empty
  * hooks, no `info/attributes`. Returns `{ ok: false }` (and changes nothing
@@ -281,8 +284,14 @@ export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {})
 
   let existing: Array<[string, string]> = [];
   try {
-    existing = parseGitConfig(readFileSync(configPath, "utf-8"));
-  } catch { /* no config: rebuilt from the template */ }
+    // Through agent-fs: a FIFO, device, hard link or oversize file at
+    // .git/config is refused before it is opened for a blocking read.
+    const text = readAgentText(repoDir, ".git/config", { maxBytes: MAX_GIT_CONFIG_BYTES });
+    if (text !== undefined) existing = parseGitConfig(text);
+  } catch (err: unknown) {
+    if (err instanceof AgentFsError) return { ok: false, reason: `.git/config refused (${err.code})` };
+    /* unreadable: rebuilt from the template */
+  }
   const get = (k: string): string[] => existing.filter(([key]) => key === k).map(([, v]) => v);
   const first = (k: string): string | undefined => get(k)[0];
 
@@ -356,7 +365,7 @@ export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {})
 
   // Replace, never edit in place: a rename swaps the directory entry.
   const tmp = join(gitDir, `config.lastlight-${process.pid}-${Date.now()}`);
-  writeFileSync(tmp, lines.join("\n") + "\n", { mode: 0o644 });
+  writeFileSync(tmp, lines.join("\n") + "\n", { mode: 0o644, flag: "wx" }); // O_EXCL: never through a planted link
   renameSync(tmp, configPath);
   rmSync(join(gitDir, "config.worktree"), { force: true });
 
@@ -369,5 +378,13 @@ export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {})
   if (lexists(info) && !isPlainDir(info)) rmSync(info, { recursive: true, force: true });
   mkdirSync(info, { recursive: true });
   rmSync(join(info, "attributes"), { force: true });
+  // `exclude` is kept (patterns only), but only as a regular, singly-linked
+  // file: a link, FIFO or hard link there would be followed by the next
+  // `excludeFromGit`, so it goes.
+  const exclude = join(info, "exclude");
+  try {
+    const st = lstatSync(exclude);
+    if (!st.isFile() || st.nlink > 1) rmSync(exclude, { force: true });
+  } catch { /* none */ }
   return { ok: true };
 }

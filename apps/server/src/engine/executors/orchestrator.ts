@@ -61,6 +61,7 @@ import { AgentSpanTree, recordPiEvent } from "../../telemetry/pi-events.js";
 import { OI, llmTokenAttributes } from "../../telemetry/openinference.js";
 import { logger } from "../../logging/logger.js";
 import { appendFileSync, chmodSync, readFileSync, rmSync } from "fs";
+import { ensureAgentDir, removeAgentPath, writeAgentFile } from "../../sandbox/agent-fs.js";
 import { gitAuthEnv } from "agentic-pi/dist/extensions/github/credentials.js";
 import {
   CLAUDE_CODE_DEFAULTS,
@@ -1357,6 +1358,18 @@ const SCRIPT_EXT: Record<"js" | "ts" | "python", string> = { js: "mjs", ts: "mts
  */
 const SCRIPT_BUNDLE_ROOT = ".lastlight-scripts";
 
+/**
+ * Clear and re-make `<workspace>/<dir>/inputs` for a script step: a reused
+ * per-PR workspace must not hand this run the last one's inputs. Every
+ * component is the harness's, so a link or file at one is replaced, never
+ * followed, and the clear never leaves the workspace.
+ */
+function stageScriptDir(workspace: string, dir: string): void {
+  ensureAgentDir(workspace, SCRIPT_BUNDLE_ROOT, { replace: true });
+  removeAgentPath(workspace, dir);
+  ensureAgentDir(workspace, `${dir}/inputs`, { replace: true });
+}
+
 /** Build the shell invocation + on-disk filename for a script spec. */
 function scriptInvocation(spec: Extract<CommandSpec, { kind: "script" }>): {
   fileName: string;
@@ -1414,13 +1427,14 @@ function stageShellFile(
     return { command: spec.source, env, display: `$ sh -c <${spec.path}>\n${note}`, toolInput: toolInput(`sh -c <${spec.path}>`) };
   }
   const dir = `${SCRIPT_BUNDLE_ROOT}/${spec.name}`;
-  const hostDir = join(prov.hostWorkspaceDir, dir);
-  rmSync(hostDir, { recursive: true, force: true });
-  mkdirSync(join(hostDir, "inputs"), { recursive: true });
   const file = basename(spec.path);
-  writeFileSync(join(hostDir, file), spec.source);
+  // The workspace is agent-writable (and reused per PR): `.lastlight-scripts`
+  // and `<name>` are the harness's, so whatever sits at either is replaced,
+  // never followed, and every file is written by replace-by-rename.
+  stageScriptDir(prov.hostWorkspaceDir, dir);
+  writeAgentFile(prov.hostWorkspaceDir, `${dir}/${file}`, spec.source);
   for (const [k, content] of Object.entries(inputs)) {
-    writeFileSync(join(hostDir, "inputs", k), content);
+    writeAgentFile(prov.hostWorkspaceDir, `${dir}/inputs/${k}`, content);
     env[k] = sandbox.sandboxPathFor(`${dir}/inputs/${k}`);
   }
   const command = `sh ${sandbox.sandboxPathFor(`${dir}/${file}`)}`;
@@ -1526,8 +1540,9 @@ export async function runCommandIn(
         displayPrompt = staged.display;
       } else {
         const { fileName, run } = scriptInvocation(spec);
-        mkdirSync(join(prov.hostWorkspaceDir, scriptDir), { recursive: true });
-        writeFileSync(join(prov.hostWorkspaceDir, scriptDir, fileName), spec.script);
+        ensureAgentDir(prov.hostWorkspaceDir, SCRIPT_BUNDLE_ROOT, { replace: true });
+        ensureAgentDir(prov.hostWorkspaceDir, scriptDir, { replace: true });
+        writeAgentFile(prov.hostWorkspaceDir, `${scriptDir}/${fileName}`, spec.script);
         command = run(sandbox.sandboxPathFor(`${scriptDir}/${fileName}`));
         toolInput = { command, runtime: spec.runtime };
       }

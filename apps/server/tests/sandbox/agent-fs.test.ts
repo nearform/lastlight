@@ -1,0 +1,330 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  AgentFsError,
+  appendAgentFile,
+  assertInsideRoot,
+  copyAgentTree,
+  ensureAgentDir,
+  isSafeRelPath,
+  readAgentFile,
+  readAgentText,
+  removeAgentPath,
+  writeAgentFile,
+} from "../../src/sandbox/agent-fs.js";
+
+/**
+ * Every case builds its fixture in a fresh temp dir: `root` is the
+ * agent-writable workspace, `outside` a host directory beside it holding a
+ * "secret". Nothing here proves a non-block by timing: a FIFO case asserts the
+ * refusal and that the FIFO is still a FIFO no writer ever opened.
+ */
+let base: string;
+let root: string;
+let outside: string;
+
+beforeEach(() => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), "agent-fs-")));
+  root = join(base, "ws");
+  outside = join(base, "host");
+  mkdirSync(root);
+  mkdirSync(outside);
+  writeFileSync(join(outside, "secret"), "host-secret");
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+const mkfifo = (p: string) => execFileSync("mkfifo", [p]);
+
+type Expect = { ok: string } | { missing: true } | { code: AgentFsError["code"] };
+interface Case {
+  name: string;
+  setup: () => void;
+  rel: string;
+  maxBytes?: number;
+  expect: Expect;
+}
+
+const readCases: Case[] = [
+  { name: "regular file", setup: () => writeFileSync(join(root, "a.txt"), "hello"), rel: "a.txt", expect: { ok: "hello" } },
+  { name: "missing file", setup: () => {}, rel: "nope.txt", expect: { missing: true } },
+  { name: "missing parent", setup: () => {}, rel: "no/such/file", expect: { missing: true } },
+  {
+    name: "symlink leaf to a file outside the root",
+    setup: () => symlinkSync(join(outside, "secret"), join(root, "a.txt")),
+    rel: "a.txt",
+    expect: { code: "symlink" },
+  },
+  {
+    name: "symlink leaf to a file inside the root",
+    setup: () => {
+      writeFileSync(join(root, "real.txt"), "x");
+      symlinkSync(join(root, "real.txt"), join(root, "a.txt"));
+    },
+    rel: "a.txt",
+    expect: { code: "symlink" },
+  },
+  {
+    name: "symlinked parent directory",
+    setup: () => symlinkSync(outside, join(root, "dir")),
+    rel: "dir/secret",
+    expect: { code: "symlink" },
+  },
+  {
+    name: "FIFO leaf",
+    setup: () => mkfifo(join(root, "fifo")),
+    rel: "fifo",
+    expect: { code: "not_regular" },
+  },
+  {
+    name: "hard link (link count 2)",
+    setup: () => linkSync(join(outside, "secret"), join(root, "a.txt")),
+    rel: "a.txt",
+    expect: { code: "hardlink" },
+  },
+  {
+    name: "oversize file",
+    setup: () => writeFileSync(join(root, "big"), "x".repeat(100)),
+    rel: "big",
+    maxBytes: 10,
+    expect: { code: "too_large" },
+  },
+  { name: ".. in rel", setup: () => {}, rel: "../host/secret", expect: { code: "bad_path" } },
+  { name: "absolute rel", setup: () => {}, rel: "/etc/passwd", expect: { code: "bad_path" } },
+  { name: "backslash in rel", setup: () => {}, rel: "a\\..\\b", expect: { code: "bad_path" } },
+  { name: "directory leaf", setup: () => mkdirSync(join(root, "d")), rel: "d", expect: { code: "not_regular" } },
+];
+
+describe("readAgentFile", () => {
+  for (const c of readCases) {
+    it(c.name, () => {
+      c.setup();
+      const run = () => readAgentText(root, c.rel, { maxBytes: c.maxBytes ?? 1024 });
+      if ("ok" in c.expect) expect(run()).toBe(c.expect.ok);
+      else if ("missing" in c.expect) expect(run()).toBeUndefined();
+      else {
+        let err: unknown;
+        try {
+          run();
+        } catch (e) {
+          err = e;
+        }
+        expect(err).toBeInstanceOf(AgentFsError);
+        expect((err as AgentFsError).code).toBe(c.expect.code);
+      }
+    });
+  }
+
+  it("leaves a refused FIFO a FIFO (it was never opened for a writer)", () => {
+    mkfifo(join(root, "fifo"));
+    expect(() => readAgentFile(root, "fifo", { maxBytes: 10 })).toThrow(AgentFsError);
+    expect(lstatSync(join(root, "fifo")).isFIFO()).toBe(true);
+  });
+
+  it("refuses a root that is itself a symlink", () => {
+    symlinkSync(outside, join(base, "link-root"));
+    expect(() => readAgentFile(join(base, "link-root"), "secret", { maxBytes: 100 })).toThrow(AgentFsError);
+  });
+
+  it("keeps the head or tail of an oversize file when asked", () => {
+    writeFileSync(join(root, "big"), "0123456789");
+    expect(readAgentText(root, "big", { maxBytes: 4, oversize: "head" })).toBe("0123");
+    expect(readAgentText(root, "big", { maxBytes: 4, oversize: "tail" })).toBe("6789");
+  });
+});
+
+describe("isSafeRelPath", () => {
+  it.each([
+    ["a/b.md", true],
+    [".git/info/exclude", true],
+    ["", false],
+    ["a//b", false],
+    ["a/./b", false],
+    ["a/../b", false],
+    ["/a", false],
+    ["a\\b", false],
+    ["a\0b", false],
+  ])("%j → %s", (rel, ok) => expect(isSafeRelPath(rel)).toBe(ok));
+});
+
+describe("writeAgentFile", () => {
+  it("creates missing parents and writes a regular file", () => {
+    writeAgentFile(root, "a/b/c.txt", "data");
+    expect(readFileSync(join(root, "a/b/c.txt"), "utf8")).toBe("data");
+  });
+
+  it("replaces a symlink leaf instead of writing through it", () => {
+    symlinkSync(join(outside, "secret"), join(root, "a.txt"));
+    writeAgentFile(root, "a.txt", "new");
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+    expect(lstatSync(join(root, "a.txt")).isFile()).toBe(true);
+    expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("new");
+  });
+
+  it("replaces a hard link instead of writing into the shared inode", () => {
+    linkSync(join(outside, "secret"), join(root, "a.txt"));
+    writeAgentFile(root, "a.txt", "new");
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+
+  it("replaces a FIFO leaf without opening it", () => {
+    mkfifo(join(root, "fifo"));
+    writeAgentFile(root, "fifo", "x");
+    expect(lstatSync(join(root, "fifo")).isFile()).toBe(true);
+  });
+
+  it("refuses a symlinked parent directory", () => {
+    symlinkSync(outside, join(root, "dir"));
+    expect(() => writeAgentFile(root, "dir/secret", "pwn")).toThrow(AgentFsError);
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+
+  it("refuses .. and absolute paths", () => {
+    expect(() => writeAgentFile(root, "../host/secret", "pwn")).toThrow(AgentFsError);
+    expect(() => writeAgentFile(root, join(outside, "secret"), "pwn")).toThrow(AgentFsError);
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+});
+
+describe("appendAgentFile", () => {
+  it("creates then appends to a regular file", () => {
+    appendAgentFile(root, "x/log", "a");
+    appendAgentFile(root, "x/log", "b");
+    expect(readFileSync(join(root, "x/log"), "utf8")).toBe("ab");
+  });
+
+  it.each([
+    ["symlink", () => symlinkSync(join(outside, "secret"), join(root, "log")), "symlink"],
+    ["FIFO", () => mkfifo(join(root, "log")), "not_regular"],
+    ["hard link", () => linkSync(join(outside, "secret"), join(root, "log")), "hardlink"],
+  ] as const)("refuses a %s leaf", (_n, setup, code) => {
+    setup();
+    let err: unknown;
+    try {
+      appendAgentFile(root, "log", "pwn");
+    } catch (e) {
+      err = e;
+    }
+    expect((err as AgentFsError).code).toBe(code);
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+
+  it("refuses a symlinked parent", () => {
+    symlinkSync(outside, join(root, "dir"));
+    expect(() => appendAgentFile(root, "dir/secret", "pwn")).toThrow(AgentFsError);
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+});
+
+describe("removeAgentPath", () => {
+  it("unlinks a symlink leaf, never its target", () => {
+    symlinkSync(outside, join(root, "link"));
+    expect(removeAgentPath(root, "link")).toBe(true);
+    expect(existsSync(join(outside, "secret"))).toBe(true);
+    expect(existsSync(join(root, "link"))).toBe(false);
+  });
+
+  it("removes a directory without descending into a symlinked subdirectory", () => {
+    mkdirSync(join(root, "d/e"), { recursive: true });
+    writeFileSync(join(root, "d/e/f"), "x");
+    symlinkSync(outside, join(root, "d/link"));
+    symlinkSync(join(outside, "secret"), join(root, "d/e/file-link"));
+    expect(removeAgentPath(root, "d")).toBe(true);
+    expect(existsSync(join(root, "d"))).toBe(false);
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+
+  it("refuses a symlinked parent component", () => {
+    symlinkSync(outside, join(root, "dir"));
+    expect(() => removeAgentPath(root, "dir/secret")).toThrow(AgentFsError);
+    expect(existsSync(join(outside, "secret"))).toBe(true);
+  });
+
+  it("answers false for a missing path", () => {
+    expect(removeAgentPath(root, "nope")).toBe(false);
+  });
+});
+
+describe("ensureAgentDir", () => {
+  it("refuses a symlinked component by default and replaces it on request", () => {
+    symlinkSync(outside, join(root, "d"));
+    expect(() => ensureAgentDir(root, "d/e")).toThrow(AgentFsError);
+    expect(existsSync(join(outside, "e"))).toBe(false);
+    ensureAgentDir(root, "d/e", { replace: true });
+    expect(lstatSync(join(root, "d")).isDirectory()).toBe(true);
+    expect(existsSync(join(outside, "e"))).toBe(false);
+  });
+});
+
+describe("copyAgentTree", () => {
+  it("copies regular files and directories, skipping links, FIFOs and hard links", () => {
+    const src = join(root, "src");
+    mkdirSync(join(src, "sub"), { recursive: true });
+    writeFileSync(join(src, "a.md"), "A");
+    writeFileSync(join(src, "sub/b.md"), "B");
+    symlinkSync(join(outside, "secret"), join(src, "leak.md"));
+    symlinkSync(outside, join(src, "leakdir"));
+    mkfifo(join(src, "fifo"));
+    linkSync(join(outside, "secret"), join(src, "hard.md"));
+    const dst = join(base, "dst");
+    const r = copyAgentTree(src, dst, { maxFiles: 10, maxBytes: 1024 });
+    expect(r.files).toBe(2);
+    expect(r.skipped.sort()).toEqual(["fifo", "hard.md", "leak.md", "leakdir"]);
+    expect(readFileSync(join(dst, "a.md"), "utf8")).toBe("A");
+    expect(readFileSync(join(dst, "sub/b.md"), "utf8")).toBe("B");
+    expect(existsSync(join(dst, "leak.md"))).toBe(false);
+    expect(lstatSync(join(src, "fifo")).isFIFO()).toBe(true);
+  });
+
+  it("replaces a symlink planted in the destination instead of writing through it", () => {
+    const src = join(base, "store");
+    mkdirSync(src);
+    writeFileSync(join(src, "secret"), "staged");
+    symlinkSync(join(outside, "secret"), join(root, "secret"));
+    copyAgentTree(src, root, { maxFiles: 10, maxBytes: 1024 });
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+    expect(readFileSync(join(root, "secret"), "utf8")).toBe("staged");
+  });
+
+  it("refuses a symlinked source or destination root", () => {
+    symlinkSync(outside, join(root, "src"));
+    expect(() => copyAgentTree(join(root, "src"), join(base, "dst"), { maxFiles: 10, maxBytes: 1024 })).toThrow(AgentFsError);
+    symlinkSync(outside, join(base, "dst2"));
+    mkdirSync(join(root, "s2"));
+    writeFileSync(join(root, "s2/x"), "x");
+    expect(() => copyAgentTree(join(root, "s2"), join(base, "dst2"), { maxFiles: 10, maxBytes: 1024 })).toThrow(AgentFsError);
+    expect(existsSync(join(outside, "x"))).toBe(false);
+  });
+
+  it("enforces the file and byte caps", () => {
+    const src = join(root, "src");
+    mkdirSync(src);
+    for (let i = 0; i < 3; i++) writeFileSync(join(src, `f${i}`), "12345");
+    expect(() => copyAgentTree(src, join(base, "d1"), { maxFiles: 2, maxBytes: 1024 })).toThrow(/more than 2 files/);
+    expect(() => copyAgentTree(src, join(base, "d2"), { maxFiles: 10, maxBytes: 12 })).toThrow(/more than 12 bytes/);
+  });
+});
+
+describe("assertInsideRoot", () => {
+  it("accepts a path under the root and refuses one that resolves outside", () => {
+    mkdirSync(join(root, "d"));
+    expect(assertInsideRoot(root, join(root, "d"))).toBe(join(root, "d"));
+    symlinkSync(outside, join(root, "out"));
+    expect(() => assertInsideRoot(root, join(root, "out"))).toThrow(AgentFsError);
+    expect(readlinkSync(join(root, "out"))).toBe(outside);
+  });
+});

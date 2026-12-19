@@ -42,12 +42,12 @@
  *   re-reads the namespace and merges into it.
  */
 
-import { closeSync, openSync, readFileSync, readSync, rmSync, statSync } from "fs";
-import { join, resolve, sep } from "path";
+import { resolve, sep } from "path";
 import type { StateDb } from "../state/db.js";
 import type { WorkflowRun } from "../state/workflow-run-store.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { sandboxRoot } from "../sandbox/reap.js";
+import { readAgentFile, readAgentText, removeAgentPath } from "../sandbox/agent-fs.js";
 import { isPrFixShaped } from "../workflows/target-policy.js";
 import {
   parseAttemptMarkers,
@@ -261,38 +261,23 @@ export function prNotesRepoDir(
  */
 const MAX_NOTES_FILE_BYTES = 64 * 1024;
 
-/** Read at most the last {@link MAX_NOTES_FILE_BYTES} of a file, or null. */
-function readTail(path: string): string | null {
-  let size: number;
+/**
+ * Read at most the last {@link MAX_NOTES_FILE_BYTES} of `<repoDir>/<rel>`, or
+ * null. The checkout is agent-written, so the read goes through `agent-fs`: a
+ * symlink anywhere on the path, a FIFO, a hard link or a non-regular file is
+ * refused (and logged there) rather than followed or blocked on.
+ */
+function readTail(repoDir: string, rel: string): string | null {
   try {
-    size = statSync(path).size;
-  } catch {
-    return null; // no journal — the overwhelmingly common case
-  }
-  if (size <= MAX_NOTES_FILE_BYTES) {
-    try {
-      return readFileSync(path, "utf8");
-    } catch {
-      return null;
-    }
-  }
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, "r");
-    const buf = Buffer.alloc(MAX_NOTES_FILE_BYTES);
-    const read = readSync(fd, buf, 0, MAX_NOTES_FILE_BYTES, size - MAX_NOTES_FILE_BYTES);
-    // Drop the first (probably partial) line rather than parsing half a note.
-    return buf.subarray(0, read).toString("utf8").replace(/^[^\n]*\n/, "");
+    // One byte over the cap tells a truncated file from one exactly at it.
+    const buf = readAgentFile(repoDir, rel, { maxBytes: MAX_NOTES_FILE_BYTES + 1, oversize: "tail" });
+    if (buf === undefined) return null; // no journal — the overwhelmingly common case
+    if (buf.length <= MAX_NOTES_FILE_BYTES) return buf.toString("utf8");
+    // A tail-truncated read starts mid-line: drop that partial line rather than
+    // parse half a note.
+    return buf.subarray(1).toString("utf8").replace(/^[^\n]*\n/, "");
   } catch {
     return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        /* nothing useful to do */
-      }
-    }
   }
 }
 
@@ -316,15 +301,16 @@ const MAX_VERIFY_SCRIPT_BYTES = 8 * 1024;
  * Never throws: a failed read must not fail the phase that produced it.
  */
 export function readVerifyScript(repoDir: string): string | null {
-  const path = join(repoDir, VERIFY_SCRIPT_NAME);
   try {
-    const body = readFileSync(path, "utf8");
-    if (!body.trim()) return null;
-    return body.length > MAX_VERIFY_SCRIPT_BYTES
-      ? `${body.slice(0, MAX_VERIFY_SCRIPT_BYTES)}\n… truncated at ${MAX_VERIFY_SCRIPT_BYTES} bytes`
+    // One byte over the cap tells a truncated script from one exactly at it;
+    // never more than that is read into the harness.
+    const body = readAgentText(repoDir, VERIFY_SCRIPT_NAME, { maxBytes: MAX_VERIFY_SCRIPT_BYTES + 1, oversize: "head" });
+    if (body === undefined || !body.trim()) return null; // no gate written yet — the state every run starts in
+    return Buffer.byteLength(body) > MAX_VERIFY_SCRIPT_BYTES
+      ? `${Buffer.from(body).subarray(0, MAX_VERIFY_SCRIPT_BYTES).toString("utf8")}\n… truncated at ${MAX_VERIFY_SCRIPT_BYTES} bytes`
       : body;
   } catch {
-    return null; // no gate written yet — the state every run starts in
+    return null; // refused (a link, a FIFO…): logged by agent-fs, recorded as no gate
   }
 }
 
@@ -340,11 +326,10 @@ export function readVerifyScript(repoDir: string): string | null {
  * Never throws: a failed drain must not fail the phase that produced it.
  */
 export function drainPrNotes(repoDir: string, provenance: NoteProvenance): PrNote[] {
-  const path = join(repoDir, PR_NOTES_FILE_NAME);
-  const body = readTail(path);
+  const body = readTail(repoDir, PR_NOTES_FILE_NAME);
   if (body === null) return [];
   try {
-    rmSync(path, { force: true });
+    removeAgentPath(repoDir, PR_NOTES_FILE_NAME);
   } catch {
     /* de-duplication covers a file we could not remove */
   }

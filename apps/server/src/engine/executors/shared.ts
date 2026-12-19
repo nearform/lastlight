@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { resolve, basename, join, sep } from "path";
-import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, type Stats } from "fs";
+import { tmpdir } from "node:os";
+import { resolve, basename, join } from "path";
+import { cpSync, lstatSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "fs";
 import type { RunResult, ThinkingLevel } from "agentic-pi";
 import {
   type ExecutorConfig,
@@ -9,9 +10,19 @@ import {
   type SkillsStatus,
 } from "../github/profiles.js";
 import { AgenticShim, truncateForLog, safeStringify } from "../event-shim.js";
-import { BuildAssetStore, snapshotFiles, type BuildAssetRef } from "../../state/build-assets.js";
+import { BuildAssetStore, type BuildAssetRef } from "../../state/build-assets.js";
 import { PR_NOTES_FILE_NAME, VERIFY_SCRIPT_NAME } from "../fix-scratch.js";
 import { logger } from "../../logging/logger.js";
+import {
+  AgentFsError,
+  copyAgentTree,
+  ensureAgentDir,
+  isSafeRelPath,
+  readAgentFile,
+  readAgentText,
+  removeAgentPath,
+  writeAgentFile,
+} from "../../sandbox/agent-fs.js";
 
 const log = logger("executor");
 
@@ -67,7 +78,7 @@ export { VERIFY_SCRIPT_NAME, PR_NOTES_FILE_NAME };
  */
 export function resetVerifyScript(repoDir: string): void {
   try {
-    rmSync(join(repoDir, VERIFY_SCRIPT_NAME), { force: true });
+    removeAgentPath(repoDir, VERIFY_SCRIPT_NAME);
   } catch (err: unknown) {
     log.warn(`Could not remove a stale ${VERIFY_SCRIPT_NAME}`, { err });
   }
@@ -92,7 +103,7 @@ export const PR_NOTES_FILE = PR_NOTES_FILE_NAME;
  */
 export function resetPrNotesJournal(repoDir: string): void {
   try {
-    rmSync(join(repoDir, PR_NOTES_FILE_NAME), { force: true });
+    removeAgentPath(repoDir, PR_NOTES_FILE_NAME);
   } catch (err: unknown) {
     log.warn(`Could not remove a stale ${PR_NOTES_FILE_NAME}`, { err });
   }
@@ -113,57 +124,13 @@ export class UnsafeBundlePathError extends Error {
   }
 }
 
-/** `lstat` that answers undefined for a missing path; never follows a link. */
-function lstatOrUndefined(path: string): Stats | undefined {
+/** Run an `agent-fs` operation, reporting a refusal as an {@link UnsafeBundlePathError}. */
+function asBundleError<T>(fn: () => T): T {
   try {
-    return lstatSync(path);
+    return fn();
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if (err instanceof AgentFsError) throw new UnsafeBundlePathError(`Refusing to stage into ${err.path}: ${err.message}`);
     throw err;
-  }
-}
-
-/**
- * Remove what sits at a path the harness owns: a real directory recursively
- * (`rmSync` never follows a link inside it), anything else — a symlink, a
- * file — with `unlink`, which removes the link itself and never its target.
- */
-function removeOwned(path: string, st: Stats): void {
-  if (st.isDirectory() && !st.isSymbolicLink()) rmSync(path, { recursive: true, force: true });
-  else unlinkSync(path);
-}
-
-/**
- * Make `path` a real directory the harness owns. A symlink or a file there
- * (committed in the checkout, or planted by an earlier turn) is unlinked —
- * never followed — and replaced, with a warning; a directory is kept. Throws
- * only when the path still isn't a real directory after that.
- */
-function ensureOwnedDir(path: string, clear: boolean): void {
-  const st = lstatOrUndefined(path);
-  if (st && (st.isSymbolicLink() || !st.isDirectory())) {
-    log.warn("Replacing a non-directory at a staging path", { path, kind: st.isSymbolicLink() ? "symlink" : "file" });
-    unlinkSync(path);
-  } else if (st && clear) {
-    removeOwned(path, st);
-  }
-  try {
-    mkdirSync(path);
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-  }
-  const after = lstatSync(path);
-  if (after.isSymbolicLink() || !after.isDirectory()) {
-    throw new UnsafeBundlePathError(`Refusing to stage into ${path}: it is still not a directory after it was replaced.`);
-  }
-}
-
-/** The bundle dir must resolve under the root (a link swapped in between the checks and the copy). */
-function assertBundleUnderRoot(root: string, dir: string): void {
-  const realRoot = realpathSync(root);
-  const real = realpathSync(dir);
-  if (real !== realRoot && !real.startsWith(realRoot + sep)) {
-    throw new UnsafeBundlePathError(`Refusing to stage into ${dir}: it resolves to ${real}, outside the workspace.`);
   }
 }
 
@@ -177,20 +144,25 @@ function assertBundleUnderRoot(root: string, dir: string): void {
  * file there holds nothing of ours.
  */
 function prepareBundleDir(root: string, bundleRoot: string, key: string, create: boolean): string {
-  const top = join(root, bundleRoot);
-  const dir = join(top, key);
+  const rel = `${bundleRoot}/${key}`;
+  const dir = join(root, bundleRoot, key);
   if (!create) {
-    const topSt = lstatOrUndefined(top);
-    if (topSt?.isDirectory() && !topSt.isSymbolicLink()) {
-      const st = lstatOrUndefined(dir);
-      if (st) removeOwned(dir, st);
+    // Only a previous bundle under a REAL `<bundleRoot>` is ours to remove; a
+    // link or file there holds nothing of ours and is left alone.
+    try {
+      removeAgentPath(root, rel);
+    } catch (err: unknown) {
+      if (!(err instanceof AgentFsError)) throw err;
     }
     return dir;
   }
-  ensureOwnedDir(top, false);
-  ensureOwnedDir(dir, true);
-  assertBundleUnderRoot(root, dir);
-  return dir;
+  return asBundleError(() => {
+    // Both components are the harness's: whatever sits there is replaced,
+    // never followed, then the step's dir is cleared and re-made.
+    ensureAgentDir(root, bundleRoot, { replace: true });
+    removeAgentPath(root, rel);
+    return ensureAgentDir(root, rel, { replace: true });
+  });
 }
 
 /**
@@ -297,17 +269,38 @@ export function skillBundleKey(config: ExecutorConfig): string {
  * nothing needs excluding. Every remaining caller registers a directory.
  */
 export function excludeFromGit(repoDir: string, entry: string): void {
-  const gitDir = join(repoDir, ".git");
-  if (!existsSync(gitDir)) return; // not a checkout — nothing to exclude
-  const infoDir = join(gitDir, "info");
-  const excludeFile = join(infoDir, "exclude");
+  // The checkout is agent-written: `.git`, `.git/info` and `info/exclude` may
+  // each be a symlink, a FIFO or a hard link to a host file. A `.git` that is
+  // not a real directory is not a checkout we stage into; the file is read
+  // through `agent-fs` (capped, never followed) and rewritten by
+  // replace-by-rename, so nothing is ever appended through a link.
+  let gitSt;
+  try {
+    gitSt = lstatSync(join(repoDir, ".git"));
+  } catch {
+    return; // not a checkout — nothing to exclude
+  }
+  if (gitSt.isSymbolicLink() || !gitSt.isDirectory()) {
+    log.warn("Not excluding from git: .git is not a plain directory", { repoDir, entry });
+    return;
+  }
+  const rel = ".git/info/exclude";
   const line = `/${entry}/`;
   let current = "";
-  try { current = readFileSync(excludeFile, "utf8"); } catch { /* may not exist yet */ }
+  try {
+    current = readAgentText(repoDir, rel, { maxBytes: MAX_GIT_EXCLUDE_BYTES }) ?? "";
+  } catch (err: unknown) {
+    if (!(err instanceof AgentFsError)) throw err;
+    // A link, FIFO, hard link or oversize file is not an exclude file we keep:
+    // it is replaced below with just our line (agent-fs logged the refusal).
+  }
   if (current.split(/\r?\n/).includes(line)) return;
-  mkdirSync(infoDir, { recursive: true });
-  appendFileSync(excludeFile, `${current.length && !current.endsWith("\n") ? "\n" : ""}${line}\n`);
+  ensureAgentDir(repoDir, ".git/info", { replace: true });
+  writeAgentFile(repoDir, rel, `${current}${current.length && !current.endsWith("\n") ? "\n" : ""}${line}\n`);
 }
+
+/** Cap on how much of a checkout's `.git/info/exclude` is read back. */
+const MAX_GIT_EXCLUDE_BYTES = 256 * 1024;
 
 // ── Server-mode build assets ────────────────────────────────────────
 //
@@ -353,17 +346,104 @@ export function serverArtifacts(config: ExecutorConfig, hostRepoDir: string): Se
   return { store, ref, dir: join(hostRepoDir, ARTIFACT_DIR_ROOT, ref.issueKey), repoDir: hostRepoDir };
 }
 
+/**
+ * Caps on one stage/harvest of a run's docs. The harvest side reads a
+ * directory the agent wrote, so "a handful of markdown files" is a hope, not a
+ * bound; screenshots are the largest thing legitimately there.
+ */
+const ARTIFACT_MAX_FILES = 2_000;
+const ARTIFACT_MAX_BYTES = 256 * 1024 * 1024;
+
+/** `.lastlight/<issueKey>` relative to `art.repoDir`, or undefined for a key that is not one plain segment. */
+function artifactRel(art: ServerArtifacts): string | undefined {
+  const rel = `${ARTIFACT_DIR_ROOT}/${art.ref.issueKey}`;
+  return isSafeRelPath(rel) && !art.ref.issueKey.includes("/") ? rel : undefined;
+}
+
+/**
+ * The artifact dir, every component a real directory inside `repoDir`, or
+ * undefined when it is missing or is not (a symlinked `.lastlight` or
+ * `<issueKey>` — committed in the PR head or planted by an earlier turn —
+ * holds nothing of ours and is never read through).
+ */
+function existingArtifactDir(art: ServerArtifacts): string | undefined {
+  const rel = artifactRel(art);
+  if (!rel) return undefined;
+  let cur = art.repoDir;
+  for (const seg of rel.split("/")) {
+    cur = join(cur, seg);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      return undefined;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      log.warn("Not reading build assets from a non-directory", { path: cur, kind: st.isSymbolicLink() ? "symlink" : "file" });
+      return undefined;
+    }
+  }
+  return cur;
+}
+
+/**
+ * `snapshotFiles` for a dir the agent wrote: relative path → ctime of every
+ * regular file, walked with `lstat` so a symlinked subdirectory is never
+ * descended (Node's recursive `readdir` follows one), capped at
+ * {@link ARTIFACT_MAX_FILES} entries.
+ */
+function snapshotAgentFiles(dir: string): Map<string, number> {
+  const files = new Map<string, number>();
+  const walk = (abs: string, rel: string): void => {
+    for (const name of readdirSync(abs).sort()) {
+      const childRel = rel ? `${rel}/${name}` : name;
+      const st = lstatSync(join(abs, name));
+      if (st.isDirectory()) walk(join(abs, name), childRel);
+      else if (st.isFile()) {
+        if (files.size >= ARTIFACT_MAX_FILES) throw new Error(`refusing to read more than ${ARTIFACT_MAX_FILES} build assets`);
+        files.set(childRel, st.ctimeMs);
+      }
+    }
+  };
+  walk(dir, "");
+  return files;
+}
+
+/** A fresh private directory the harvest copies the agent's docs into before the store sees them. */
+function withScratchDir<T>(fn: (dir: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "lastlight-assets-"));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** Stage stored docs into the workspace + exclude the dir from git (server mode). */
 export function stageArtifactsIn(art: ServerArtifacts | undefined): void {
   if (!art) return;
   try {
+    const rel = artifactRel(art);
+    if (!rel) throw new Error(`refusing build-asset key ${art.ref.issueKey}`);
     // Stage the run's stored docs into `<repoDir>/.lastlight/<issueKey>/`. This
     // is safe for every workflow shape here: pre-cloned workflows (build, pr-*)
     // already have the checkout at `repoDir`, and non-pre-cloned ones (explore)
     // clone the repo into a *subdir* — so `repoDir` is the workspace root and a
     // `.lastlight/` there never collides with the agent's clone. (A future
     // workflow that `git clone … .` into cwd would be the one exception.)
-    art.store.stageInto(art.ref, art.dir);
+    //
+    // Both components are the harness's, so a link or file at either is
+    // replaced, never followed; each staged file replaces whatever sits at its
+    // name (a planted link included) rather than being written through it.
+    const dir = ensureAgentDir(art.repoDir, rel, { replace: true });
+    const src = art.store.dirFor(art.ref);
+    let srcSt;
+    try {
+      srcSt = lstatSync(src);
+    } catch {
+      srcSt = undefined; // nothing stored yet: the first phase starts empty
+    }
+    if (srcSt?.isDirectory()) copyAgentTree(src, dir, { maxFiles: ARTIFACT_MAX_FILES, maxBytes: ARTIFACT_MAX_BYTES });
     // Backstop the prompt-level commit gate: when this is a real checkout, keep
     // the docs out of the agent's `git add -A` feature commit. No-op at the
     // workspace root (no `.git`), where the docs sit outside the repo subtree
@@ -374,11 +454,20 @@ export function stageArtifactsIn(art: ServerArtifacts | undefined): void {
   }
 }
 
-/** Persist docs the phase wrote back to the store (server mode). */
+/**
+ * Persist docs the phase wrote back to the store (server mode). The agent's
+ * dir is first copied — regular files only, no link followed, within caps —
+ * into a private scratch dir, and the store harvests from that.
+ */
 export function harvestArtifactsOut(art: ServerArtifacts | undefined): void {
   if (!art) return;
   try {
-    art.store.harvestFrom(art.ref, art.dir);
+    const dir = existingArtifactDir(art);
+    if (!dir) return;
+    withScratchDir((scratch) => {
+      copyAgentTree(dir, scratch, { maxFiles: ARTIFACT_MAX_FILES, maxBytes: ARTIFACT_MAX_BYTES });
+      art.store.harvestFrom(art.ref, scratch);
+    });
   } catch (err: unknown) {
     log.warn("Could not harvest build assets", { err });
   }
@@ -388,7 +477,8 @@ export function harvestArtifactsOut(art: ServerArtifacts | undefined): void {
 export function snapshotArtifacts(art: ServerArtifacts | undefined): Map<string, number> | undefined {
   if (!art) return undefined;
   try {
-    return snapshotFiles(art.dir);
+    const dir = existingArtifactDir(art);
+    return dir ? snapshotAgentFiles(dir) : new Map();
   } catch (err: unknown) {
     log.warn("Could not read build assets; this phase's changes won't be saved", { err });
     return undefined;
@@ -402,7 +492,32 @@ export function harvestChangedArtifactsOut(
 ): void {
   if (!art || !before) return;
   try {
-    art.store.harvestChangedFrom(art.ref, art.dir, before);
+    const dir = existingArtifactDir(art);
+    if (!dir) return;
+    const changed = [...snapshotAgentFiles(dir)].filter(([file, ctime]) => before.get(file) !== ctime);
+    if (changed.length === 0) return;
+    if (changed.length > ARTIFACT_MAX_FILES) throw new Error(`refusing to harvest ${changed.length} build assets`);
+    withScratchDir((scratch) => {
+      let bytes = 0;
+      for (const [file] of changed) {
+        const rel = file;
+        if (!isSafeRelPath(rel)) continue; // a name no plain path can carry is not a doc
+        // Each changed file is read through agent-fs (no link, FIFO or hard
+        // link; capped), so the store never copies from the agent's tree.
+        let data: Buffer | undefined;
+        try {
+          data = readAgentFile(dir, rel, { maxBytes: ARTIFACT_MAX_BYTES - bytes });
+        } catch (err: unknown) {
+          if (err instanceof AgentFsError && err.code !== "too_large") continue; // swapped since the walk: skipped, logged
+          throw err;
+        }
+        if (!data) continue;
+        bytes += data.length;
+        writeAgentFile(scratch, rel, data);
+      }
+      // Everything in scratch changed: an empty `before` harvests all of it.
+      art.store.harvestChangedFrom(art.ref, scratch, new Map());
+    });
   } catch (err: unknown) {
     log.warn("Could not harvest build assets", { err });
   }

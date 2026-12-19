@@ -11,12 +11,13 @@
  * files, within a size and count cap.
  */
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { join, sep } from "node:path";
 import { isBotOwnedBranch } from "agentic-pi/dist/bot-branches.js";
+import { isSafeRelPath } from "../../sandbox/agent-fs.js";
 
 const NOTES_DIR = ".lastlight";
 
-export type NotesRefusal = "symlink" | "hardlink" | "not_regular" | "too_large" | "too_many";
+export type NotesRefusal = "symlink" | "hardlink" | "not_regular" | "too_large" | "too_many" | "bad_name";
 
 /** A note held a secret: nothing was published. */
 export class NotesSecretError extends Error {
@@ -38,6 +39,16 @@ export class NotesRefusedError extends Error {
 export function isNotesDir(dir: string): boolean {
   const parts = dir.split("/");
   return parts[0] === NOTES_DIR && parts.every((p) => p !== "" && p !== "." && p !== "..");
+}
+
+/**
+ * A repo path a notes commit may write: a plain relative path ({@link isSafeRelPath}:
+ * no `..`, `.`, empty segment, leading `/` or backslash) strictly below `dir`.
+ * Checked on every walked name and again on every path handed to
+ * `createCommitOnBranch`.
+ */
+export function isNotesPath(path: string, dir: string = NOTES_DIR): boolean {
+  return isNotesDir(dir) && isSafeRelPath(path) && path.startsWith(`${dir}/`);
 }
 
 export interface NotesGitHub {
@@ -144,15 +155,22 @@ export async function readNotesDir(
     refused.push({ path: dirRel, reason: "symlink" });
     return { files, refused };
   }
-  const stack = [root];
+  // The repo path is built from the walked names, never by rewriting the host
+  // path: a name is one path segment, and one holding a backslash (which a
+  // rewrite would turn into `/`, so `..\..\x` escapes the notes dir) is refused.
+  const stack: { abs: string; rel: string }[] = [{ abs: root, rel: dirRel }];
   while (stack.length > 0) {
-    const dir = stack.pop()!;
+    const { abs: dir, rel: dirPath } = stack.pop()!;
     for (const name of readdirSync(dir).sort()) {
       const abs = join(dir, name);
-      const rel = relative(workspace, abs).split("\\").join("/");
+      const rel = `${dirPath}/${name}`;
+      if (!isNotesPath(rel, dirRel)) {
+        refused.push({ path: rel, reason: "bad_name" });
+        continue;
+      }
       const st = lstatSync(abs);
       if (st.isSymbolicLink()) refused.push({ path: rel, reason: "symlink" });
-      else if (st.isDirectory()) stack.push(abs);
+      else if (st.isDirectory()) stack.push({ abs, rel });
       else if (!st.isFile()) refused.push({ path: rel, reason: "not_regular" });
       else if (st.nlink > 1) refused.push({ path: rel, reason: "hardlink" });
       else if (st.size > maxBytes) refused.push({ path: rel, reason: "too_large" });
@@ -195,6 +213,12 @@ export async function publishClaudeNotes(opts: {
   if (files.length === 0) return { published: false, refused: [] };
   const secret = opts.holdsSecret && files.find((f) => opts.holdsSecret!(f.contents));
   if (secret) throw new NotesSecretError(secret.path);
+
+  // The commit is built server-side from these paths, so each one is checked
+  // here too, whatever produced it.
+  const scope = opts.notesDir ?? NOTES_DIR;
+  const outOfScope = files.filter((f) => !isNotesPath(f.path, scope)).map((f) => `${f.path} (bad_name)`);
+  if (outOfScope.length > 0) throw new NotesRefusedError(outOfScope);
 
   const { gh, owner, repo, branch } = opts;
   // Never the default branch, whatever the caller passed: notes belong on the

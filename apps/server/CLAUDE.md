@@ -421,6 +421,12 @@ src/
                         commondir, alternates) is refused and re-cloned.
                         tests/sandbox/host-git-guard.test.ts fails on any
                         direct git exec outside it and git-auth.ts.
+    agent-fs.ts         THE way host code touches a path under an
+                        agent-writable root (workspace, checkout, .git/):
+                        no link followed, no FIFO opened, byte-capped reads,
+                        replace-by-rename writes. Refusals throw AgentFsError
+                        and log a warn. tests/sandbox/agent-fs-guard.test.ts
+                        keeps adopted files off raw fs.
     sandbox.ts          The **Sandbox port** + `sandboxFor` factory + the four
                         adapters: `DockerSandbox`, `SmolSandbox`,
                         `InProcessSandbox` (`mode: gondolin | none`),
