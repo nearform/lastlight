@@ -58,3 +58,4 @@ export { isGitAccessProfile } from "./extensions/github/index.js";
 export type { GitAccessProfile } from "./extensions/github/index.js";
 /** Credential shape for `RunOptions.githubAuthEnv` (the per-run GitHub creds). */
 export type { GitHubAuthEnv } from "./extensions/github/auth.js";
+export { MERGE_TARGETS_ENV, parseMergeTargets } from "./extensions/github/merge-targets.js";

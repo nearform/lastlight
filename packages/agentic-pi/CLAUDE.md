@@ -132,7 +132,10 @@ src/
     client.ts             Octokit wrapper with retry/backoff (ported from mcp-github-app).
     credentials.ts        gitAuthEnv() — github.com-scoped http.extraheader (GIT_CONFIG_*), no on-disk file.
     profiles.ts           4 profile names → tool name allowlists.
-    tools.ts              36 defineTool() registrations, github_ prefix.
+    tools.ts              36 defineTool() registrations, github_ prefix. Every
+                          schema is closed (StrictObject); undeclared keys are
+                          refused. The merge tools take only the run's PRs.
+    merge-targets.ts      AGENTIC_PI_MERGE_TARGETS name + parser (dependency-free).
   extensions/web-search/  Optional web_search / web_fetch via Tavily/Brave/Exa,
                           with SSRF-safe fetch + rate limiting.
   extensions/file-search/ Bundles FFF (@ff-labs/pi-fff), a Rust-backed fuzzy

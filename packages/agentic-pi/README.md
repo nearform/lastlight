@@ -161,6 +161,17 @@ Tools outside the active profile are **never registered** — the LLM cannot see
 them in the system prompt and cannot call them. This is a stronger guarantee
 than a runtime "ask each time" gate.
 
+Two narrower rules apply inside a profile:
+
+- **Every tool's parameters are closed.** A call carrying a key its schema does
+  not declare is refused before any request is made, and each tool forwards
+  only the API parameters it names.
+- **The merge tools act only on the run's own pull requests.**
+  `github_merge_pull_request` and `github_enable_auto_merge` accept a PR this
+  run opened with `github_create_pull_request`, or one listed in
+  `AGENTIC_PI_MERGE_TARGETS` (comma-separated `owner/repo#number`, read from
+  `githubAuthEnv` when set, else the process env). Any other PR is refused.
+
 The extension is **safe by default** when credentials are missing or
 mis-configured:
 
