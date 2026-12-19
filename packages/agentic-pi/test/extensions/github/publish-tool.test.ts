@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, chmodSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, chmodSync, readFileSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -248,8 +248,10 @@ function fakeGitHubNewBranch(opts: { target: string; base: string; baseTip: stri
   });
 }
 
-async function callPublish(baseUrl: string, params: unknown, cwd?: string): Promise<any> {
-  const tool = buildGitHubTools(staticAuth, { baseUrl, ...(cwd ? { cwd } : {}) }).find(
+/** The run's workspace defaults to the temp dir every test repo is created in:
+ * a `path` outside the workspace is refused. */
+async function callPublish(baseUrl: string, params: unknown, cwd: string = tmpdir()): Promise<any> {
+  const tool = buildGitHubTools(staticAuth, { baseUrl, cwd }).find(
     (t) => t.name === "github_publish",
   );
   assert.ok(tool, "github_publish is not registered");
@@ -457,7 +459,8 @@ describe("github_publish", () => {
       const trace = existsSync(traceFile) ? readFileSync(traceFile, "utf8") : "";
       assert.match(
         trace,
-        /git fetch --depth=1 origin some-other-tip/,
+        // The safe `-c` prefix sits between `git` and `fetch`.
+        /git (?:-c \S+ )*fetch --depth=1 origin some-other-tip/,
         "expected the tool to actually invoke git fetch, not skip straight to refusing",
       );
       // The name of this test: it must fetch, never push, and never reach GitHub.
@@ -755,6 +758,57 @@ describe("github_publish", () => {
         [],
         `expected only GET requests, got: ${JSON.stringify(fake.requests)}`,
       );
+    } finally {
+      await fake.close();
+      r.cleanup();
+    }
+  });
+});
+
+describe("github_publish — workspace containment", () => {
+  test("refuses a path outside the run's workspace, before any request", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "publish-ws-"));
+    const r = repo(); // a sibling of the workspace, not inside it
+    const fake = await fakeGitHub(r.base);
+    try {
+      writeFileSync(join(r.dir, "a.txt"), "two\n");
+      for (const path of [r.dir, `../${r.dir.split("/").pop()}`, "/"]) {
+        const out = await callPublish(fake.url, { owner: "o", repo: "r", message: "m", path }, workspace);
+        assert.match(JSON.stringify(out), /outside the workspace/, path);
+      }
+      assert.equal(fake.requests.length, 0);
+    } finally {
+      await fake.close();
+      r.cleanup();
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses a symlink inside the workspace that points out of it", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "publish-ws-"));
+    const r = repo();
+    const fake = await fakeGitHub(r.base);
+    try {
+      symlinkSync(r.dir, join(workspace, "link"));
+      writeFileSync(join(r.dir, "a.txt"), "two\n");
+      const out = await callPublish(fake.url, { owner: "o", repo: "r", message: "m", path: "link" }, workspace);
+      assert.match(JSON.stringify(out), /outside the workspace/);
+      assert.equal(fake.requests.length, 0);
+    } finally {
+      await fake.close();
+      r.cleanup();
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  test("publishes a checkout inside the workspace", async () => {
+    const r = repo();
+    const fake = await fakeGitHub(r.base);
+    try {
+      writeFileSync(join(r.dir, "a.txt"), "two\n");
+      const parent = join(r.dir, "..");
+      const out = await callPublish(fake.url, { owner: "o", repo: "r", message: "m", path: r.dir.split("/").pop() }, parent);
+      assert.equal(out.published, true, JSON.stringify(out));
     } finally {
       await fake.close();
       r.cleanup();

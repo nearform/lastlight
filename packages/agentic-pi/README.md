@@ -95,7 +95,7 @@ to GitHub's GraphQL `createCommitOnBranch` mutation, which builds and signs
 the commit server-side under the App's bot identity. No signing key is held
 anywhere.
 
-Five things worth knowing:
+Six things worth knowing:
 
 - **The change set is scopeable.** By default it is the whole working tree
   (minus anything `.gitignore`d, since it stages with `git add -A`). `include`
@@ -130,6 +130,13 @@ Five things worth knowing:
   always fires with). It never re-diffs
   and retries on its own; a `STALE_DATA` failure names itself in the error and
   re-running the tool call is the fix.
+- **It stays inside the workspace and trusts nothing in `.git/`.** A `path`
+  (here and on `github_clone_repo`) that resolves outside the run's working
+  directory (or `LASTLIGHT_WORKSPACE`), symlinks included, is refused. Its git
+  commands run with hooks, fsmonitor, `ext::` transports and credential
+  helpers switched off on the command line and a short environment allowlist,
+  not the process environment. A change-set path that is not a plain
+  repository-relative path is refused before any request.
 - **There's a size ceiling.** GitHub caps the whole request at 45 MB — the sum
   of every addition in one publish, not a per-file limit. Ordinary publishes
   (source edits, a lockfile) are far under it.

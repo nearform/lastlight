@@ -196,6 +196,25 @@ export interface GitHubClientOptions {
   baseUrl?: string;
 }
 
+/**
+ * A path in a signed-commit change set must be a plain repository-relative
+ * path: `/`-separated segments, none empty, `.` or `..`, no backslash and no
+ * leading `/`. git's own diff output always has this shape; anything else did
+ * not come from the working tree and is refused before any request.
+ */
+export function assertRepoRelativePath(path: string): void {
+  const bad =
+    typeof path !== "string" ||
+    path.length === 0 ||
+    path.includes("\\") ||
+    path.includes("\0") ||
+    path.startsWith("/") ||
+    path.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
+  if (bad) {
+    throw new Error(`refusing to publish — ${JSON.stringify(path)} is not a plain repository-relative path. Nothing was published.`);
+  }
+}
+
 export class GitHubClient {
   private _octokit: Octokit | null = null;
   private _tokenUsed: string | null = null;
@@ -353,6 +372,7 @@ export class GitHubClient {
     additions: PublishAddition[];
     deletions: PublishDeletion[];
   }): Promise<SignedCommit> {
+    for (const { path } of [...opts.additions, ...opts.deletions]) assertRepoRelativePath(path);
     return this.withRetry(async () => {
       const ok = await this.octokit();
       try {

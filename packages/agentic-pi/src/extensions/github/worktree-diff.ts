@@ -11,7 +11,7 @@
  * the working tree here cannot disturb the index the agent is still using.
  */
 
-import { execFileSync } from "node:child_process";
+import { safeGit } from "./host-git.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,8 +67,7 @@ export interface WorktreeChangeSet {
 }
 
 function git(cwd: string, args: string[], indexFile?: string): Buffer {
-  const env = indexFile ? { ...process.env, GIT_INDEX_FILE: indexFile } : process.env;
-  return execFileSync("git", args, { cwd, env, stdio: "pipe", maxBuffer: 256 * 1024 * 1024 });
+  return safeGit(args, { cwd, ...(indexFile ? { extraEnv: { GIT_INDEX_FILE: indexFile } } : {}) });
 }
 
 function gitText(cwd: string, args: string[], indexFile?: string): string {

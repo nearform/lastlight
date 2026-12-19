@@ -11,8 +11,6 @@
  * instead of being thrown, so the agent can recover.
  */
 
-import { execFileSync } from "node:child_process";
-import { isAbsolute, join, resolve } from "node:path";
 
 import { Type, type Static, type TSchema } from "@sinclair/typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
@@ -27,6 +25,8 @@ import {
   type SignedCommit,
 } from "./client.js";
 import { gitAuthEnv } from "./credentials.js";
+import { safeGit } from "./host-git.js";
+import { resolveWithin } from "./paths.js";
 import { botKindForBranch, isBotOwnedBranch, type BotKind } from "../../bot-branches.js";
 import {
   DEFAULT_LOG_EXCERPT_BYTES,
@@ -205,13 +205,8 @@ async function syncLocalToPublished(
       return `skipped: published to ${target}, checked out on ${current}`;
     }
     const token = await auth.getToken();
-    execFileSync("git", ["fetch", "origin", target], {
-      cwd,
-      stdio: "pipe",
-      timeout: 120_000,
-      env: { ...process.env, ...gitAuthEnv(token), GIT_TERMINAL_PROMPT: "0" },
-    });
-    execFileSync("git", ["reset", "--mixed", oid], { cwd, stdio: "pipe" });
+    safeGit(["fetch", "origin", target], { cwd, timeout: 120_000, extraEnv: gitAuthEnv(token) });
+    safeGit(["reset", "--mixed", oid], { cwd });
     return "ok";
   } catch (err) {
     return `skipped: ${firstLineOfFailure(err)}`;
@@ -229,12 +224,7 @@ async function fetchIntoClone(
 ): Promise<void> {
   const token = await auth.getToken();
   try {
-    execFileSync("git", ["fetch", ...flags, "origin", ref], {
-      cwd,
-      stdio: "pipe",
-      timeout: 120_000,
-      env: { ...process.env, ...gitAuthEnv(token), GIT_TERMINAL_PROMPT: "0" },
-    });
+    safeGit(["fetch", ...flags, "origin", ref], { cwd, timeout: 120_000, extraEnv: gitAuthEnv(token) });
   } catch {
     // the caller reports the object it still cannot find
   }
@@ -253,7 +243,7 @@ async function fetchIntoClone(
  */
 function descendsFrom(cwd: string, oid: string): boolean {
   try {
-    execFileSync("git", ["merge-base", "--is-ancestor", oid, "HEAD"], { cwd, stdio: "pipe" });
+    safeGit(["merge-base", "--is-ancestor", oid, "HEAD"], { cwd });
     return true;
   } catch {
     return false;
@@ -265,7 +255,7 @@ function descendsFrom(cwd: string, oid: string): boolean {
 function mergeBaseWith(cwd: string, oid: string): string | null {
   try {
     return (
-      execFileSync("git", ["merge-base", "HEAD", oid], { cwd, stdio: "pipe" })
+      safeGit(["merge-base", "HEAD", oid], { cwd })
         .toString("utf8")
         .trim() || null
     );
@@ -412,19 +402,14 @@ export function buildGitHubTools(
       async ({ owner, repo, branch, path: clonePath }) => {
         const token = await auth.getToken();
         const baseDir = process.env.LASTLIGHT_WORKSPACE || workDir;
-        const requested = clonePath || repo;
-        const dest = isAbsolute(requested) ? requested : join(baseDir, requested);
+        const dest = resolveWithin([baseDir], clonePath || repo, "to clone");
         // Auth via a github.com-scoped http.extraheader on the child's env — no
         // token in the URL, no credentials file on disk. Subsequent push/pull
         // from the agent's bash pick up the same header from the sandbox's
         // ambient GIT_CONFIG_* env (or, standalone, the operator's git config).
         const url = `https://github.com/${owner}/${repo}.git`;
         const branchArgs = branch ? ["--branch", branch] : [];
-        execFileSync("git", ["clone", ...branchArgs, url, dest], {
-          stdio: "pipe",
-          timeout: 120_000,
-          env: { ...process.env, ...gitAuthEnv(token), GIT_TERMINAL_PROMPT: "0" },
-        });
+        safeGit(["clone", ...branchArgs, url, dest], { timeout: 120_000, extraEnv: gitAuthEnv(token) });
         // Deliberately do NOT write a repo-local user.name/user.email. Commit
         // identity comes from whatever is configured in the environment — the
         // ambient GIT_AUTHOR_*/GIT_COMMITTER_* env the harness injects (so
@@ -550,7 +535,10 @@ export function buildGitHubTools(
         ),
       }),
       async ({ owner, repo, message, branch, base_branch, path: repoPath, exclude, include }) => {
-        const cwd = repoPath ? resolve(workDir, repoPath) : workDir;
+        const workspaceRoots = process.env.LASTLIGHT_WORKSPACE
+          ? [workDir, process.env.LASTLIGHT_WORKSPACE]
+          : [workDir];
+        const cwd = repoPath ? resolveWithin(workspaceRoots, repoPath, "to publish") : workDir;
         // The tree must be a checkout of the repo we are publishing to (#504):
         // a wrong default cwd once pointed this at the HOST's own checkout,
         // and only a missing commit stopped it publishing that tree.
