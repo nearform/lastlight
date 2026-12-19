@@ -23,6 +23,7 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { sanitizeDeep, stripControl } from "./terminal-safe.js";
 import type { AddressInfo } from "node:net";
 import chalk from "chalk";
 import { table } from "./cli-format.js";
@@ -383,7 +384,9 @@ async function completeFromLoopback(server: string, listener: LoopbackListener, 
     );
     return 1;
   }
-  const refused = new URL(redirectUrl).searchParams.get("error");
+  // The redirect is the authorization server's: its error text is printed, so clean it.
+  const rawRefused = new URL(redirectUrl).searchParams.get("error");
+  const refused = rawRefused === null ? null : stripControl(rawRefused);
   const done = await opts.apiRequest("POST", `/admin/api/mcp/${encodeURIComponent(server)}/login/complete`, { redirectUrl });
   if (done.status === 200) {
     listener.answer(true, `Last Light is now signed in to the MCP server "${server}". You can close this tab.`);
@@ -428,7 +431,13 @@ async function logout(server: string, opts: McpOpts): Promise<number> {
   return 0;
 }
 
-export async function mcpCommand(argv: string[], opts: McpOpts): Promise<number> {
+export async function mcpCommand(argv: string[], rawOpts: McpOpts): Promise<number> {
+  // Everything the instance answers may be printed: clean it as it arrives.
+  const opts: McpOpts = {
+    ...rawOpts,
+    apiGet: async (path) => sanitizeDeep(await rawOpts.apiGet(path)),
+    apiRequest: async (...args: Parameters<McpOpts["apiRequest"]>) => sanitizeDeep(await rawOpts.apiRequest(...args)),
+  };
   if (argv[0] === "help" || argv.includes("--help")) {
     console.log(MCP_USAGE);
     return 0;

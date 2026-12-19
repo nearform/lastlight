@@ -35,6 +35,7 @@
  * server ever reads the layer from.
  */
 import fs from "node:fs";
+import { sanitizeDeep } from "./terminal-safe.js";
 import path from "node:path";
 import chalk from "chalk";
 import {
@@ -440,7 +441,8 @@ function repoConfigValidate(opts: RepoOpts): number {
     throw new Error(`No ${LAYER_DIR}/ directory in ${repoRoot}. Create one with: lastlight repo fork <workflow>`);
   }
 
-  const report = validateLayer(layerDir);
+  // File names and YAML keys are the repository's: clean them before they print.
+  const report = sanitizeDeep(validateLayer(layerDir));
   if (opts.json) {
     console.log(JSON.stringify(report, null, 2));
     return report.warnings.length > 0 ? 1 : 0;
@@ -569,10 +571,12 @@ async function repoConfigShow(ref: string | undefined, opts: RepoOpts): Promise<
   if (!opts.apiGet) throw new Error("repo config show needs an admin-API client (run it via the lastlight CLI).");
   const [owner, name] = ref.split("/");
 
-  const data = (await opts.apiGet(
-    `/admin/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/config` +
-      (opts.refresh ? "?refresh=1" : ""),
-  )) as RepoConfigShowResponse;
+  const data = sanitizeDeep(
+    await opts.apiGet(
+      `/admin/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/config` +
+        (opts.refresh ? "?refresh=1" : ""),
+    ),
+  ) as RepoConfigShowResponse;
 
   if (opts.json) {
     console.log(JSON.stringify(data, null, 2));

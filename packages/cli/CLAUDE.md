@@ -28,6 +28,14 @@ cli-server.ts     `lastlight server` lifecycle (docker compose wrappers). Single
                   source of truth for `server update` (pull/build/prune).
 cli-format.ts     Table / age / color helpers for CLI output.
 cli-timeline.ts   Session timeline renderer.
+terminal-safe.ts  stripControl / sanitizeDeep — every string the CLI didn't write
+                  (server, GitHub, Slack, Jira, MCP auth server, a repo's
+                  `.lastlight/`) loses its escape sequences and C0/C1 controls
+                  (but \n, \t) before it prints; chalk styles the cleaned text.
+                  Applied once at `handle()` / `apiRequestStatus()` / `followSSE`,
+                  and again where a module's data arrives (activity, mcp, repo,
+                  the timeline's unwrapped results). New output of outside text
+                  goes through it.
 setup.ts          First-run setup wizard (client | server). Its provider picker
                   also offers "Self-hosted / gateway endpoint" (issue #373) —
                   point a provider at your own LLM gateway, or declare one the

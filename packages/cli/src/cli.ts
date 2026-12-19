@@ -45,6 +45,7 @@ import { refreshSavedToken } from "./token-refresh.js";
 import { exchangeLoginCode, listenForLoginCode } from "./login-handoff.js";
 import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, authStatus, renderAuthStatus, type ServerHealth } from "./cli-format.js";
 import { renderTimeline, renderMessage, renderRaw } from "./cli-timeline.js";
+import { sanitizeDeep } from "./terminal-safe.js";
 
 // ── arg parsing ────────────────────────────────────────────────────────────
 
@@ -174,6 +175,8 @@ async function handle(res: Response, path: string): Promise<any> {
   } catch {
     data = { raw: text };
   }
+  // Every string in a response may reach the terminal: clean it once, here.
+  data = sanitizeDeep(data);
   if (!res.ok) {
     die(`Request failed (${res.status}) on ${path}: ${JSON.stringify(data)}`);
   }
@@ -270,7 +273,7 @@ async function apiRequestStatus(
   } catch {
     data = { raw: text };
   }
-  return { status: res.status, data };
+  return { status: res.status, data: sanitizeDeep(data) };
 }
 
 function num(flag: string | boolean | undefined, fallback: number): number {
@@ -799,7 +802,7 @@ async function cmdStatus(): Promise<void> {
   try {
     const res = await fetch(`${t.url}/health`);
     // The body on a 503 too: a degraded server answers with why.
-    health = await res.json().catch(() => null);
+    health = sanitizeDeep(await res.json().catch(() => null));
     server = serverHealth(res, health);
   } catch {
     server = serverHealth(null, null);
@@ -808,7 +811,7 @@ async function cmdStatus(): Promise<void> {
   let authMethods: unknown = null;
   try {
     const res = await fetch(`${t.url}/admin/api/auth-required`);
-    if (res.ok) authMethods = await res.json();
+    if (res.ok) authMethods = sanitizeDeep(await res.json());
   } catch { /* ignore */ }
 
   // Probe token validity against an authed endpoint.

@@ -285,6 +285,21 @@ describe("mcpCommand login — the loopback listener (default)", () => {
     expect(await listening(api.port())).toBe(false);
   });
 
+  it("prints an error= value and the instance's answer with their control characters removed", async () => {
+    const api = loopbackApi(() => ({ status: 400, data: { error: "no\x1b[2J good\x9b31m" } }));
+    const evil = encodeURIComponent("denied\x1b]0;evil\x07\x1b]52;c;eA==\x07");
+    const o = opts({
+      apiRequest: api.apiRequest,
+      openBrowser: () => {
+        void fetch(`http://127.0.0.1:${api.port()}/callback?error=${evil}&state=s1`).catch(() => {});
+      },
+    });
+    expect(await mcpCommand(["login", "tracker"], o)).toBe(1);
+    const text = errs.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+    expect(text).toContain("was refused (denied): no good");
+    expect(text).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
+  });
+
   it("times out with a clear message when the browser never comes back, completing nothing", async () => {
     const api = loopbackApi(() => {
       throw new Error("nothing to complete");

@@ -4,6 +4,7 @@
  * skipped when the caller passes `--json` (the command prints raw JSON itself).
  */
 import chalk from "chalk";
+import { sanitizeDeep, stripControl } from "./terminal-safe.js";
 
 /** Render an array of records as an aligned text table. */
 export function table(
@@ -124,9 +125,24 @@ export async function followSSE(
         .filter((l) => l.startsWith("data:"))
         .map((l) => l.slice(5).replace(/^ /, ""))
         .join("\n");
-      if (data) onEvent(data);
+      if (data) onEvent(terminalSafeEvent(data));
     }
   }
+}
+
+/**
+ * An SSE payload with every control character and escape sequence removed —
+ * inside a JSON payload's strings too, where an escaped `\u001b` would only
+ * become a real ESC once the caller parses it.
+ */
+export function terminalSafeEvent(data: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return stripControl(data);
+  }
+  return JSON.stringify(sanitizeDeep(parsed));
 }
 
 /**

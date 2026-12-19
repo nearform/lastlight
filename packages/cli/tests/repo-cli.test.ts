@@ -192,6 +192,16 @@ describe("repo-cli", () => {
     expect(text).toContain("models.screener");
   });
 
+  it("prints the layer's file names and YAML keys with their control characters removed", async () => {
+    layerFile(repo, "lastlight.yml", 'models:\n  "tri\\e]0;evil\\aage": openai/gpt-5.5\n"bad\\e[2Jkey": 1\n');
+    layerFile(repo, "workflows/prompts/x\x1b[2J\x1b]0;t\x07.md", "# p");
+    await repoCommand(["config", "validate"], { dir: repo });
+    const text = output().replace(/\x1b\[[0-9;]*m/g, "");
+    expect(text).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
+    expect(text).toContain("workflows/prompts/x.md");
+    expect(text).toContain("badkey");
+  });
+
   it("refuses dependencies.botLogins offline — it is operator-only", async () => {
     layerFile(repo, "lastlight.yml", "dependencies:\n  botLogins: [mallory]\n");
 
