@@ -9,7 +9,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { definition as answer, START_NOTE } from "#workflows/answer.js";
-import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
+import { BOT_NAME, defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { issueOpened } from "./payloads.js";
 import { twins } from "./twins.js";
 
@@ -40,7 +40,13 @@ for (const twin of twins("answer", answer)) {
           toolCalls: [{ name: "github_add_labels", args: { owner: h.owner, repo: h.repo, issue_number: ISSUE.number, labels: ["question"] } }],
           usage: { input: 2000, output: 40 },
           expect: (ctx) => {
-            for (const want of [`**Issue title:** ${ISSUE.title}`, ISSUE.body, `as a comment on issue #${ISSUE.number}`]) {
+            for (const want of [
+              `**Issue title:** ${ISSUE.title}`,
+              ISSUE.body,
+              `as a comment on issue #${ISSUE.number}`,
+              // The server's own handle, for the skill's suggested commands.
+              `botMention (this deployment's handle): \`@${BOT_NAME}\``,
+            ]) {
               if (!ctx.prompt.includes(want)) throw new Error(`prompt is missing ${JSON.stringify(want)}`);
             }
           },

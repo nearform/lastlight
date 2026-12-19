@@ -37,7 +37,7 @@ export function configLayer(cfg: DurableConfigView): Partial<SecurityReviewOptio
 export async function run(ctx: WorkflowContext<SecurityReviewOptions>, opts: SecurityReviewOptions = ctx.options): Promise<WorkflowOutcome> {
   const scan = await ctx.agent("scan", {
     skills: ["security-review"],
-    context: ["owner", "repo", "issueDir"],
+    context: ["owner", "repo", "issueDir", "botMention"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
     access: "issues-write",

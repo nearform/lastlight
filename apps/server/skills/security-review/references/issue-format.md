@@ -1,5 +1,7 @@
 # § Issue format
 
+`botMention` in your Context block is this deployment's handle; wherever this reference writes `<botMention>`, put that, never a hardcoded name.
+
 This is the **contract** between `security-review` (producer) and
 `security-feedback` (consumer). Every rule here is machine-parsed; do not
 deviate. `security-feedback` is staged into a separate workspace and cannot read
@@ -71,16 +73,16 @@ Verbatim, including the heading:
 
 **Preferred flow** — tick the boxes on the findings you want broken out, then comment:
 
-- `@last-light create issues` — files one issue per **ticked** finding (default)
+- `<botMention> create issues` — files one issue per **ticked** finding (default)
 
 **Other shortcuts:**
 
-- `@last-light create issues for the criticals` — every Critical finding (ticked or not)
-- `@last-light create issues for the highs` — same, for High
-- `@last-light create issues for items 1, 3, 5` — specific items by number (1-based, top to bottom)
-- `@last-light create issues for all` — every finding in this scan
-- `@last-light accept-risk for item N: <reason>` — suppress this finding in future scans
-- `@last-light false-positive for item N: <reason>` — suppress this finding in future scans
+- `<botMention> create issues for the criticals` — every Critical finding (ticked or not)
+- `<botMention> create issues for the highs` — same, for High
+- `<botMention> create issues for items 1, 3, 5` — specific items by number (1-based, top to bottom)
+- `<botMention> create issues for all` — every finding in this scan
+- `<botMention> accept-risk for item N: <reason>` — suppress this finding in future scans
+- `<botMention> false-positive for item N: <reason>` — suppress this finding in future scans
 - Comment freely to ask questions or discuss
 ```
 
@@ -199,7 +201,7 @@ Derived state (the feedback skill computes these from the captures):
 Rules:
 
 - `alreadyBrokenOut` ≡ `subIssueNumber != null`. Broken-out rows are immutable — the feedback skill never re-opens them, never touches their checkbox, never re-creates sub-issues from them.
-- `userTicked` ≡ `checkbox === "x" && subIssueNumber == null`. These are the candidates the default `@last-light create issues` command selects.
+- `userTicked` ≡ `checkbox === "x" && subIssueNumber == null`. These are the candidates the default `<botMention> create issues` command selects.
 - When creating sub-issues from ticked rows, the feedback skill transitions each row from **user-ticked** → **broken-out** by wrapping the visible text in `~~…~~` and appending ` → #{subIssueNumber}`. The checkbox stays `[x]`; the strikethrough + link is the canonical broken-out marker.
 - Un-ticking (moving a user-ticked row back to `[ ]`) is fine — the row just becomes pending again. The scanner doesn't police this.
 
@@ -238,12 +240,12 @@ Reviewing 3 commits since 2026-04-14 (a1b2c3d..f9e8d7c). Findings here focus on 
 
 ## How to respond
 
-- `@last-light create issues for the criticals` — file individual issues for every Critical finding
-- `@last-light create issues for the highs` — same, for High
-- `@last-light create issues for items 1, 3, 5` — file issues for specific items by number (1-based, top to bottom)
-- `@last-light create issues for all` — every finding in this scan
-- `@last-light accept-risk for item N: <reason>` — suppress this finding in future scans
-- `@last-light false-positive for item N: <reason>` — suppress this finding in future scans
+- `<botMention> create issues for the criticals` — file individual issues for every Critical finding
+- `<botMention> create issues for the highs` — same, for High
+- `<botMention> create issues for items 1, 3, 5` — file issues for specific items by number (1-based, top to bottom)
+- `<botMention> create issues for all` — every finding in this scan
+- `<botMention> accept-risk for item N: <reason>` — suppress this finding in future scans
+- `<botMention> false-positive for item N: <reason>` — suppress this finding in future scans
 - Comment freely to ask questions or discuss
 
 ## Summary

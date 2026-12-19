@@ -141,3 +141,14 @@ describe("issue-comment port on a Jira ticket (#501; was `ticket-comment`)", () 
     expect(t.calls[0].text).not.toMatch(/issueNumber|issueLabels/);
   });
 });
+
+describe("issue-comment port: the bot's handle", () => {
+  it.each([
+    ["an issue", { owner: "acme", repo: "widget", issueNumber: 42, taskId: "widget-42-x" }],
+    ["a Jira ticket", { owner: "acme", repo: "widget", issueNumber: 0, triggerId: "jira:acme.atlassian.net:KAN-1", jira: { key: "KAN-1", url: "https://acme.atlassian.net/browse/KAN-1" }, taskId: "widget-run-x" }],
+  ])("gives the agent this deployment's handle on %s", async (_name, base) => {
+    const t = workflowTest(issueComment.definition, { vars: { ...base, botMention: "@nearform-lastlight" }, agents: { respond: REPLY } });
+    await t.run();
+    expect(t.calls[0].text).toContain("botMention: @nearform-lastlight");
+  });
+});

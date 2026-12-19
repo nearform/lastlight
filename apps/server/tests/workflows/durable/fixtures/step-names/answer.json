@@ -18,6 +18,13 @@
       "notify:notify:post-answer"
     ]
   ],
+  "answer port: run > names this deployment's handle in the prompt, for the skill's suggested commands": [
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:post-answer"
+    ]
+  ],
   "answer port: run > parks on a usage limit and does not repeat the start note on resume or replay": [
     [
       "notify:notify:start-note",

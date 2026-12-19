@@ -7,6 +7,8 @@ tags: [github, issues, comments]
 
 # Issue Comment
 
+`botMention` in the Context block is this deployment's handle; use it in every command you suggest (written `<botMention>` below), never a hardcoded name.
+
 A maintainer @mentioned the bot on an issue or PR with a request that is **not**
 asking for code changes. Do the one bounded thing they asked, reply in one short
 message, and stop.
@@ -65,8 +67,8 @@ The classifier owns intent routing. If a request that needs *building* reached
 you anyway, the correct response is to **redirect, not do it** — even if the
 comment seems to greenlight the work, and even if the issue body describes a
 task. An issue titled "Security Review" asking you to "find and fix issues" is a
-build request: reply asking the maintainer to use `@last-light build` (or
-`@last-light explore`). Do **not** run the audit yourself from this skill.
+build request: reply asking the maintainer to use `<botMention> build` (or
+`<botMention> explore`). Do **not** run the audit yourself from this skill.
 
 If the request is unclear or out of scope, reply briefly asking them to clarify
 or to use the right command. Do nothing else.

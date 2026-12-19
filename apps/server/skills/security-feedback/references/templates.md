@@ -1,5 +1,7 @@
 # security-feedback templates
 
+`botMention` in your Context block is this deployment's handle; wherever this reference writes `<botMention>`, put that, never a hardcoded name.
+
 ## Sub-issue body (create-issues)
 
 `github_create_issue` with `title` = the finding's `title` (exactly as parsed, no
@@ -28,7 +30,7 @@ Broken out from security scan #{parentIssueNumber} on {today's date} at @{sender
 
 ---
 
-_To build a fix for this finding, comment `@last-light build` on this issue._
+_To build a fix for this finding, comment `<botMention> build` on this issue._
 ````
 
 ## SECURITY.md scaffold (accept-risk / false-positive)

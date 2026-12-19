@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript } from "agentic-pi/testing";
 import { definition as issueComment } from "#workflows/issue-comment.js";
 import { definition as prComment } from "#workflows/pr-comment.js";
-import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
+import { BOT_NAME, defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { issueComment as commentPayload } from "./payloads.js";
 import { twins } from "./twins.js";
 
@@ -66,7 +66,17 @@ for (const c of CASES) {
           models: { comment: "comment" },
           helperLlm: chatClassifier,
         });
-        registerScript("comment", [{ text: c.reply, usage: { input: 900, output: 60 } }]);
+        registerScript("comment", [
+          {
+            text: c.reply,
+            usage: { input: 900, output: 60 },
+            // The server's own handle reaches the skill's Context block (its
+            // suggested commands use it; never a hardcoded name).
+            expect: (ctx) => {
+              if (!ctx.prompt.includes(`botMention: @${BOT_NAME}`)) throw new Error("the prompt is missing botMention");
+            },
+          },
+        ]);
       });
 
       afterAll(async () => {
