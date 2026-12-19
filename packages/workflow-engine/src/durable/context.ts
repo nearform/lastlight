@@ -20,7 +20,7 @@
 import type { AgentPort, AgentRunOpts, AssetLoader, LoggerPort, StepStatus, VerdictArtifactReader } from "../ports/ports.js";
 import { noopLogger } from "../ports/ports.js";
 import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile, ShellFileSpec } from "../core/types.js";
-import { renderTemplate, type TemplateContext, type TemplateValueRenderer } from "../core/templates.js";
+import { renderShellCommand, renderTemplate, type TemplateContext, type TemplateValueRenderer } from "../core/templates.js";
 import { isSoftOutcome } from "../core/outcome.js";
 import { parseReviewerVerdict } from "../core/verdict.js";
 import type { WorkflowAssets, WorkflowInput } from "./define.js";
@@ -1026,7 +1026,9 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
           if (opts.deferPhaseRecord) config.telemetry = { ...config.telemetry, deferPhaseRecord: true };
           if (opts.condition) config.telemetry = { ...config.telemetry, conditionCheck: true };
           const spec: CommandSpec =
-            typeof command === "string" ? { kind: "bash", command: render(command, opts.vars) } : await scriptSpec(name, command);
+            typeof command === "string"
+              ? { kind: "bash", command: renderShellCommand(command, { ...input.vars, ...opts.vars } as unknown as TemplateContext) }
+              : await scriptSpec(name, command);
           const result = await exec.runCommand(spec, config, {
             taskId,
             timeoutSeconds: opts.timeoutSeconds,

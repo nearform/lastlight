@@ -329,6 +329,17 @@ refuses a newline, so the kernel throws `ScriptEnvError` for a value with
 `\n`, `\r` or NUL (or a bad name) before the step runs, on every backend and
 in `workflowTest`, naming the key. Multi-line data goes in `files:`.
 
+A template string is rendered by `renderShellCommand` (`core/templates.ts`):
+every `{{key}}` value becomes one shell word (`shellQuote`: kept as is when
+it holds only `[A-Za-z0-9_@%+=:,./-]`, else single-quoted with `'` as
+`'\''`), so a run var carrying event text (an issue title, a comment, a
+branch name) is never shell syntax. A placeholder is written bare
+(`git log {{branch}}`), never inside the author's own quotes (`"{{x}}"`
+keeps the added quotes as literal characters); an absent or empty value
+renders as nothing; `${phase.output}` is not substituted. This applies to
+`ctx.bash`, `session.bash` and a string `untilBash`. Prompts, gate and notify
+messages and `ctx.render` are rendered unquoted, as before.
+
 Exit 0 is `success: true`. stdout is the result's `output`. The command runs
 in the same workspace as the run's agent turns, with the run's minted
 `GITHUB_TOKEN`, and is mirrored to a session jsonl so it appears in the
