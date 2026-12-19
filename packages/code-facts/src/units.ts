@@ -62,7 +62,7 @@ import { descriptorForPath, TSJS_FAMILY } from "./langs/register.js";
 import { noopLogger, type LoggerPort } from "./log.js";
 import { baseUnitKey, classifyDelta, contentShaOf, lineHashesOf, numberKeys, readPriorReview, UnitDeltaSchema, type UnitDelta } from "./review-delta.js";
 import { readRiskRules, RiskTierSchema, unitRisk, type RiskRule, type RiskTier } from "./risk.js";
-import { astGrepLangFor, languageIdOf, looksMinified, MAX_SCANNED_FILE_BYTES } from "./project.js";
+import { astGrepLangFor, hasAnalysableExtension, languageIdOf, looksMinified, MAX_SCANNED_FILE_BYTES } from "./project.js";
 import { AllDocumentSchema, DegradedEntrySchema, type AllDocument, type DegradedEntry, type SymbolFact } from "./schema.js";
 import type { Obligation, ObligationsDocument } from "./seed.js";
 import { splitPatches } from "./stage-diff.js";
@@ -70,6 +70,8 @@ import { scanDeclarations, scanImportLines } from "./syntactic.js";
 import { unitResponseJsonSchema } from "./unit-response.js";
 import {
   ALWAYS_ASKED,
+  lineTagsDigest,
+  modelLineTags,
   renderUnitRequest,
   UNITS_PROMPT_VERSION,
   UNITS_SHARED_PREFIX,
@@ -185,6 +187,12 @@ export const UnitSchema = z.object({
   obligationIds: z.array(z.string()),
   request: z.string(),
   requestSha256: z.string(),
+  /**
+   * `lineTagsDigest` of the line tags the renderer emitted, built from the
+   * request's model. Ingest reads a request's tags only when they hash to this,
+   * so a tag that did not come from the renderer never becomes a quote.
+   */
+  tagsSha256: z.string().optional(),
   truncated: z.boolean(),
   /**
    * Set only on a unit split by family (`FAMILY_SPLIT_CHANGED_LINES`): the ONE
@@ -1434,6 +1442,13 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
   const head = new HeadReader(repo, headSha);
 
   const skipped: UnitsDocument["skipped"] = [];
+  // A changed SOURCE file skipped on its content — which the PR author controls
+  // — is a coverage gap, never a quiet skip: its changed lines are in no unit.
+  const uncovered = (path: string, why: string): void => {
+    if (hasAnalysableExtension(path) || descriptorForPath(path) !== null) {
+      note(`${path} changed but no unit covers it: ${why} — its changed lines were NOT surveyed`);
+    }
+  };
   const deleted: string[] = [];
   const contexts: FileCtx[] = [];
   const allFunctions = new Map<string, FunctionLike[]>();
@@ -1456,6 +1471,7 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     }
     if (text.includes("\0")) {
       skipped.push({ file: path, reason: "binary" });
+      uncovered(path, "it holds a NUL byte, so it was read as binary");
       continue;
     }
     if (Buffer.byteLength(text, "utf8") > MAX_SCANNED_FILE_BYTES) {
@@ -1465,6 +1481,7 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     }
     if (looksMinified(text)) {
       skipped.push({ file: path, reason: "minified / bundled" });
+      uncovered(path, "it has a line too long for hand-written source, so it was read as minified");
       continue;
     }
     const lines = text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n");
@@ -1570,7 +1587,7 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
       return {
         key: keys[i]!,
         contentSha: contentShaOf(d.ctx!.lines, cores(d)),
-        lineHashes: lineHashesOf(d.ctx!.lines, cores(d)),
+        lineHashes: lineHashesOf(d.ctx!.path, d.ctx!.lines, cores(d)),
         touched: touchedIn(d.ctx!, d.regions),
         risk: risk.tier,
         riskWhy: risk.why,
@@ -1748,7 +1765,8 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     const neighbours = d.kind === "pr" ? { callers: [], callees: [] } : neighboursFor(d);
     const input = { unitId: id, draft: d, neighbours, head, overview: d.kind === "pr" ? overview() : [] };
     const fit = fitLevel(input, budget);
-    const request = render({ ...input, level: fit.level });
+    const model = modelFor({ ...input, level: fit.level });
+    const request = renderUnitRequest(model);
     let truncated = d.truncated || fit.level > 0;
     const where = d.ctx ? `${d.ctx.path}:${d.lines![0]}-${d.lines![1]}` : "the pr unit";
     if (fit.level === 1) note(`${id} (${where}): neighbours trimmed to fit ${budget} chars`);
@@ -1769,11 +1787,19 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
       obligationIds: [...d.obligations.map((o) => o.id), ...(d.spec ?? []).map((o) => o.id)],
       request,
       requestSha256: sha256(request),
+      tagsSha256: lineTagsDigest(modelLineTags(model)),
       truncated,
       ...(d.split ? { family: d.split.family, splitOf: splitOf[i]! } : {}),
       ...identityFields(d, identityOf.get(d), prior !== null),
     };
   });
+
+  // The changed-file list is git's; every file with a changed head line must
+  // have landed in some unit, whatever happened on the way.
+  const unitFiles = new Set(units.map((u) => u.file));
+  for (const ctx of contexts) {
+    if (!unitFiles.has(ctx.path)) uncovered(ctx.path, "no unit was assembled for its changed lines");
+  }
 
   if (units.length === 0) {
     note(

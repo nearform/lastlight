@@ -432,6 +432,8 @@ export interface ReviewLedger {
   units: LedgerUnit[];
   /** Per file, line hashes of what the last review covered — the convergence gate's evidence. Absent on older ledgers. */
   lines?: Record<string, string>;
+  /** Which line-hash format `lines` holds; absent on older ledgers, whose lines the gate no longer reads. */
+  linesFormat?: number;
   findings: LedgerFinding[];
   truncated?: boolean;
 }

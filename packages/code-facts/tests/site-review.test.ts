@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runCli } from "../src/cli.js";
-import { lineHash } from "../src/review-delta.js";
+import { lineHashesOf } from "../src/review-delta.js";
 import { EXIT_DEGRADED, EXIT_OK } from "../src/errors.js";
 import { checkFindings } from "../src/findings.js";
 import {
@@ -34,6 +34,9 @@ const at = (path: string, line: number, unitId: string) => ({
   quotes: [{ path, line, text: "x" }],
   unitId,
 });
+
+/** `src/a.ts` as the prior review saw it: the head file's first 100 lines. */
+const fileA = Array.from({ length: 100 }, (_, i) => `const line${i + 1} = ${i + 1};`);
 
 /** A checkout with `src/a.ts` (60 lines) and a hypothesis set giving two sites in it. */
 function workspace(): { repo: string; dir: string } {
@@ -563,8 +566,8 @@ describe("re-review: scoping, the convergence gate and coverage", () => {
     const ws = workspace();
     writeUnits(ws.dir, units.map((u) => ({ ...u, risk })));
     if (withPrior) {
-      const lines = Array.from({ length: 100 }, (_, i) => lineHash(`const line${i + 1} = ${i + 1};`)).join("");
-      writeFileSync(join(ws.dir, "prior-review.json"), JSON.stringify({ version: 1, head: "prior", units: [], files: { "src/a.ts": lines } }));
+      const lines = lineHashesOf("src/a.ts", fileA, [[1, 100]]);
+      writeFileSync(join(ws.dir, "prior-review.json"), JSON.stringify({ version: 1, head: "prior", units: [], files: { "src/a.ts": lines }, lineHashFormat: 2 }));
     }
     writePlan(ws.dir);
     writeFindings(ws.dir, "site-001", [finding("site-001", 12, { importance })]);
@@ -616,8 +619,8 @@ describe("re-review: scoping, the convergence gate and coverage", () => {
     const only = (importance: string, risk: string) => {
       const ws = workspace();
       writeUnits(ws.dir, reached().map((u) => ({ ...u, risk })));
-      const lines = Array.from({ length: 100 }, (_, i) => lineHash(`const line${i + 1} = ${i + 1};`)).join("");
-      writeFileSync(join(ws.dir, "prior-review.json"), JSON.stringify({ version: 1, head: "prior", units: [], files: { "src/a.ts": lines } }));
+      const lines = lineHashesOf("src/a.ts", fileA, [[1, 100]]);
+      writeFileSync(join(ws.dir, "prior-review.json"), JSON.stringify({ version: 1, head: "prior", units: [], files: { "src/a.ts": lines }, lineHashFormat: 2 }));
       writePlan(ws.dir);
       writeFindings(ws.dir, "site-001", [finding("site-001", 12, { importance })]);
       writeFindings(ws.dir, "site-002", [provenNone(ws.dir, "site-002")]);

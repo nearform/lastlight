@@ -634,7 +634,9 @@ covered only the JS half.
 - **A staged name must be an npm package name** (`isNpmPackageName`) and its
   version an exact semver: both come from the PR's manifest or lockfile and
   become a path under the stage dir and an `npm pack` argument (passed after
-  `--`). Anything else is one `degraded[]` entry and `stagedAt: null`.
+  `--`). Anything else is one `degraded[]` entry and `stagedAt: null`. `npm
+  pack` runs with `--ignore-scripts` and from an empty scratch directory, so
+  the checkout's own `.npmrc` (registry, `git`, script settings) is never read.
 - Two traps worth keeping: go.mod's `// indirect` lines are **excluded** (they
   are the toolchain's pins, and including them buries the one line a human
   typed), and Maven `${property}` versions are resolved one level, because that
@@ -756,6 +758,21 @@ Four things about it that are decisions, not implementation detail:
   never installed anything, so this phase is the first thing that could. Neither
   reason to install needs the scripts: a package-extending `tsconfig` resolves
   off files. `--lifecycle-scripts` opts in, and `env.json` records which it was.
+  "Scripts off" means **no repository-supplied code runs in the install**, which
+  takes more than the scripts flag: pnpm gets `--ignore-pnpmfile` and
+  `--config.manage-package-manager-versions=false`; yarn gets
+  `--ignore-scripts` (yarn 1) or `--mode=skip-build` (berry, chosen only when
+  `packageManager` pins `yarn@2+`) — measured: neither `YARN_ENABLE_SCRIPTS`
+  nor `npm_config_ignore_scripts` stops the root package's own `postinstall`
+  on either major — plus `YARN_IGNORE_PATH=1` against a repo `yarnPath` /
+  `yarn-path`; a `.yarnrc.yml` that declares `plugins:` is refused outright
+  (`install: "failed"`, said in `degraded[]`), since nothing turns plugin
+  loading off. The environment also overrides the `.npmrc` keys that run code
+  (`git`, `script-shell`, `node-options`; npm and pnpm rank `npm_config_*`
+  above a project `.npmrc`) and sets `COREPACK_ENV_FILE=0` +
+  `COREPACK_ENABLE_UNSAFE_CUSTOM_URLS=0`, because corepack otherwise reads
+  `COREPACK_*` keys from a repo's `.corepack.env`. `--typecheck` still runs the
+  tree's own `node_modules/typescript` by design.
 - **`--coverage` runs the repo's test suite**, which is the wall-clock item §D13
   deleted with `suite`. It is opt-in, it takes only a command the repo itself
   named (a `coverage` / `test:coverage` script, or `--coverage-cmd`), and it
@@ -1223,7 +1240,11 @@ lastlight-facts units-ingest --dir .lastlight/pr-review          # → hypothese
   gone from 7 module units + 3 one-line helper units to 1). Lockfiles,
   binaries, minified bundles and files over `MAX_SCANNED_FILE_BYTES` are listed
   in `skipped[]` (the last one also in `degraded[]`, since its lines are then
-  in no unit).
+  in no unit). A changed **source** file (an analysable extension or a
+  language descriptor) skipped as binary or minified — both decided on content
+  the PR author writes — also lands in `degraded[]`, as does any changed file
+  with head lines that ended up in no unit: `coverage: "full"` means every
+  changed source file in git's changed list has a unit.
 - **Obligations attach by anchor**: the unit whose extent holds the symbol's
   `declaredAt` (a contract delta resolves to its symbol first), else its
   `introducedAt` line, else the first unit overlapping the symbol's changed
@@ -1235,6 +1256,13 @@ lastlight-facts units-ingest --dir .lastlight/pr-review          # → hypothese
   <path>`. The reply's `line` must be a tag; `requestLineTags` reads them back
   OUT of the request, so the ingest judges a reply against exactly what the
   model saw, and a row's quote text is the shown line — it always resolves.
+  Every rendered line passes through `oneLine` (line breaks escaped, a CRLF
+  `\r` dropped), so no PR-derived value — a constant's text, a path, a
+  criterion — can start a `FILE` or `L0042` line, and a tag belongs only to
+  the block it sits in. `units.json` records each unit's `tagsSha256`
+  (`lineTagsDigest` of `modelLineTags`, built from the model, not the text);
+  ingest uses a request's tags only when they hash to it, and otherwise
+  locates nothing and says so.
 - **The shrink cascade** holds each request to `--max-chars` (100 000): trim
   callers/callees/imports/candidates, then drop them, then — a module unit —
   spread its regions in order over as few units as fit at full context, then
@@ -1547,8 +1575,15 @@ signal: where many independent units pointed is where an investigator looks.
   Measured on lastlight#424's real heads, a unit gate would have posted 12 of
   16 late Minors (new files are one module unit; fix-induced findings come
   through cross-file data flow); the line gate withholds all 16, and the lines
-  it calls new per push track git's added lines. It also writes
-  `review-coverage.json` (`src/review-coverage.ts`).
+  it calls new per push track git's added lines. A line's hash is 132 bits of
+  sha256 over its path, its trimmed text and its nearest non-trivial
+  neighbours (never its number), because the line's text is the PR author's to
+  choose: a crafted or copied line must not read as reviewed. `prior-review.json`
+  carries `lineHashFormat: 2`; `files` without it (a ledger from before) are not
+  read, so they can never match and every finding on them reads as new. It also
+  writes `review-coverage.json` (`src/review-coverage.ts`). Risk globs (repo-
+  settable) are matched by `globMatch` — a regex-free, segment-wise port of
+  core's `generated-paths.ts`; a glob over 256 characters never matches.
 
 Exit codes: the two gates are loop conditions — 0 satisfied, 3 iterate again,
 never flattened by `--never-fail`. The three steps are 0, or 2 on a thrown

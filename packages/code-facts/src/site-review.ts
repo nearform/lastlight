@@ -464,6 +464,21 @@ function inside(root: string, candidate: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
+/**
+ * A checkout file's lines for the convergence gate, or `null` when the path is
+ * not a regular file inside the checkout (the gate then reads the finding as new).
+ */
+function headLines(repo: string, path: string): string[] | null {
+  try {
+    const repoReal = realpathSync(repo);
+    const abs = resolve(repo, path);
+    if (!existsSync(abs) || !statSync(abs).isFile() || !inside(repoReal, realpathSync(abs))) return null;
+    return fileLines(abs);
+  } catch {
+    return null;
+  }
+}
+
 function fileLines(file: string): string[] {
   const text = readFileSync(file, "utf8");
   if (!text) return [];
@@ -1069,7 +1084,12 @@ export function finalizeSiteFindings(opts: { dir: string; repo: string }): Final
     const members = item.findings.map((id) => byId.get(id)).filter((f): f is PooledFinding => !!f);
     // Recorded, never posted: trivia, and anything the PR's discussion already raised.
     const unit = locateUnit(units, primary.path, primary.line);
-    const anchorAge = anchorDelta(prior, primary.path, (primary.rangeText ?? primary.lineText).split("\n"), unit?.delta);
+    const anchorAge = anchorDelta(
+      prior,
+      primary.path,
+      { lines: prior ? headLines(opts.repo, primary.path) : null, from: primary.startLine ?? primary.line, to: primary.line },
+      unit?.delta,
+    );
     const verdict = convergenceVerdict(anchorAge, unit?.risk, item.importance);
     const nit = item.importance === "nit" || !!item.alreadyRaised;
     const withheld = !nit && verdict === "withhold";

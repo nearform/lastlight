@@ -53,17 +53,22 @@ export const MAX_LEDGER_FINDINGS = 80;
 /** Units kept at most — `units.json`'s own ceiling, plus the `pr` unit. */
 export const MAX_LEDGER_UNITS = 151;
 /**
- * Width of one line hash — code-facts' `LINE_HASH_CHARS` (6 base64url chars),
+ * Width of one line hash — code-facts' `LINE_HASH_CHARS` (22 base64url chars),
  * restated because core does not depend on code-facts.
  */
-export const LEDGER_LINE_HASH_CHARS = 6;
+export const LEDGER_LINE_HASH_CHARS = 22;
 /**
- * Line-hash characters kept at most (5,000 lines). Measured on lastlight#424,
- * a 2,000-line PR: ~4.5 KB. Over it the LARGEST files go first — a file with
- * no recorded lines is judged by its unit's delta instead (a softer gate,
- * never a missing one).
+ * code-facts' `LINE_HASH_FORMAT`: the hash `lines` holds. A ledger whose
+ * `linesFormat` is anything else (one written before it has none) hands the
+ * next review no line hashes, so they can never match a current hash.
  */
-export const MAX_LEDGER_LINE_CHARS = 30_000;
+export const LEDGER_LINE_HASH_FORMAT = 2;
+/**
+ * Line-hash characters kept at most (5,000 lines). Over it the LARGEST files
+ * go first — a file with no recorded lines is judged by its unit's delta
+ * instead (a softer gate, never a missing one).
+ */
+export const MAX_LEDGER_LINE_CHARS = 5_000 * LEDGER_LINE_HASH_CHARS;
 const MAX_EXCERPT = 160;
 const MAX_TITLE = 160;
 
@@ -105,12 +110,14 @@ export interface ReviewLedger {
   rounds: number;
   units: LedgerUnit[];
   /**
-   * Per file, the line hashes (code-facts' `lineHash`, 6 base64url chars each,
-   * concatenated) of every non-trivial line the last review's units covered —
-   * the convergence gate's evidence that a finding's code was already there.
-   * Replaced with `units`. Absent on a ledger written before it.
+   * Per file, the line hashes (code-facts' `lineHash`, {@link LEDGER_LINE_HASH_CHARS}
+   * base64url chars each, concatenated) of every non-trivial line the last
+   * review's units covered — the convergence gate's evidence that a finding's
+   * code was already there. Replaced with `units`. Absent on a ledger written before it.
    */
   lines?: Record<string, string>;
+  /** Which hash `lines` holds — {@link LEDGER_LINE_HASH_FORMAT}, or absent on an older ledger. */
+  linesFormat?: number;
   findings: LedgerFinding[];
   /** Set when a cap dropped entries. */
   truncated?: boolean;
@@ -208,6 +215,7 @@ export function coerceLedger(value: unknown): ReviewLedger | null {
     rounds: typeof v.rounds === "number" ? v.rounds : 0,
     units,
     ...(lines ? { lines } : {}),
+    ...(lines && typeof v.linesFormat === "number" ? { linesFormat: v.linesFormat } : {}),
     findings,
     ...(v.truncated === true ? { truncated: true } : {}),
   };
@@ -323,6 +331,8 @@ export function foldReviewLedger(input: FoldInput): ReviewLedger {
   const { findings, truncated } = bound([...carried, ...fresh]);
   const units = (input.units ?? input.prior?.units ?? []).slice(0, MAX_LEDGER_UNITS);
   const lineSource = input.units ? (input.lines ?? null) : (input.prior?.lines ?? null);
+  // Lines read with this review's units are current-format; carried lines keep their own.
+  const linesFormat = input.units ? LEDGER_LINE_HASH_FORMAT : input.prior?.linesFormat;
   const lines = lineSource ? boundLines(lineSource) : null;
   return {
     version: REVIEW_LEDGER_VERSION,
@@ -330,7 +340,7 @@ export function foldReviewLedger(input: FoldInput): ReviewLedger {
     at: input.now ?? new Date().toISOString(),
     rounds: (input.prior?.rounds ?? 0) + 1,
     units,
-    ...(lines ? { lines: lines.lines } : {}),
+    ...(lines ? { lines: lines.lines, ...(linesFormat !== undefined ? { linesFormat } : {}) } : {}),
     findings,
     ...(truncated || lines?.truncated || (input.units?.length ?? 0) > MAX_LEDGER_UNITS ? { truncated: true } : {}),
   };
@@ -383,9 +393,16 @@ export function openFingerprints(ledger: ReviewLedger | null): Set<string> {
 /** `prior-review.json` for code-facts' `units --prior`, or `null` with nothing to compare. */
 export function priorReviewOf(
   ledger: ReviewLedger | null,
-): { version: 1; head: string | null; units: LedgerUnit[]; files?: Record<string, string> } | null {
+): { version: 1; head: string | null; units: LedgerUnit[]; files?: Record<string, string>; lineHashFormat?: number } | null {
   if (!ledger || ledger.units.length === 0) return null;
-  return { version: 1, head: ledger.head, units: ledger.units, ...(ledger.lines ? { files: ledger.lines } : {}) };
+  // Line hashes of an older format are left out, never passed on to match by accident.
+  const current = ledger.lines && ledger.linesFormat === LEDGER_LINE_HASH_FORMAT;
+  return {
+    version: 1,
+    head: ledger.head,
+    units: ledger.units,
+    ...(current ? { files: ledger.lines, lineHashFormat: LEDGER_LINE_HASH_FORMAT } : {}),
+  };
 }
 
 function listTitles(fs: LedgerFinding[], max = 5): string {

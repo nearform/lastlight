@@ -710,8 +710,12 @@ it would make it read as having served the ask it was written to defer.
   at run time from the persisted snapshot (`reviewLedgerContext`) and never
   stored in `context` a second time; and the "Addressed / Still open" lines
   `post-review` opens the summary with. Bounded: 80 findings, 151 units, and
-  30 000 characters of line hashes (6 base64url characters per line; over
-  the cap the largest files drop out and fall back to the unit-level check).
+  110 000 characters of line hashes (5 000 lines at 22 base64url characters
+  per line — 132 bits of sha256 over the line's path, text and nearest
+  non-trivial neighbours; over the cap the largest files drop out and fall
+  back to the unit-level check). The ledger stamps the hash format
+  (`linesFormat`); line hashes from a ledger without the current format are
+  never handed to the next review, so they cannot match a current hash.
 
 - **`closes` and `changedFiles`** are the two fields that are *not* resolved
   with the rest of the snapshot, and the exception is deliberate. They feed

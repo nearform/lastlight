@@ -237,9 +237,22 @@ describe("storage — the ledger rides only where it is read (issue #429)", () =
 
   it("derives the template keys from the persisted snapshot, so none is stored in context", () => {
     const keys = reviewLedgerContext(state);
-    expect(JSON.parse(keys.priorReviewJson)).toEqual({ version: 1, head: "h1", units: ledger.units, files: { "src/a.ts": "AbCdEf" } });
+    expect(JSON.parse(keys.priorReviewJson)).toEqual({ version: 1, head: "h1", units: ledger.units, files: { "src/a.ts": "AbCdEf" }, lineHashFormat: 2 });
     expect(keys.priorLedger).toContain("Posted");
     expect(reviewLedgerContext(undefined)).toEqual({ priorReviewJson: "", priorLedger: "" });
+  });
+
+  it("never hands on line hashes from a ledger written by an older hash format", () => {
+    // A ledger persisted before the format marker: its lines carry no `linesFormat`.
+    const { linesFormat: _f, ...legacy } = ledger;
+    const old = coerceLedger(JSON.parse(JSON.stringify(legacy)));
+    expect(old?.lines).toEqual({ "src/a.ts": "AbCdEf" });
+    expect(priorReviewOf(old)).toEqual({ version: 1, head: "h1", units: ledger.units });
+    // Carried forward by a fold that cut no units, they stay unmarked — and unread.
+    const carried = fold({ prior: old, head: "h2" });
+    expect(priorReviewOf(carried)?.files).toBeUndefined();
+    // Read back with the marker, they are handed on.
+    expect(priorReviewOf(coerceLedger(JSON.parse(JSON.stringify(ledger))))?.lineHashFormat).toBe(2);
   });
 
   it("caps the line hashes, dropping the largest files first", () => {

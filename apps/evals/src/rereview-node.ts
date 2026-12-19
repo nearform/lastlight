@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 
-import { anchorDelta, LINE_HASH_CHARS, locateUnit, type PriorReview, type UnitDelta } from "lastlight-code-facts";
+import { anchorDelta, LINE_HASH_CHARS, LINE_HASH_FORMAT, locateUnit, type PriorReview, type UnitDelta } from "lastlight-code-facts";
 import { deriveReviewLedger, REVIEW_COVERAGE_SCRATCH_KEY, REVIEW_LEDGER_SCRATCH_KEY, type ReviewLedger } from "lastlight-core/evals";
 
 import type { SubmittedReview, ThreadAnchor } from "lastlight-shared/test-support";
@@ -226,6 +226,7 @@ export function priorReviewFromUnits(units: readonly RoundUnit[], head: string |
     head,
     units: [...keys].map(([key, contentSha]) => ({ key, contentSha })),
     files: Object.fromEntries([...byFile].map(([f, s]) => [f, [...s].join("")])),
+    lineHashFormat: LINE_HASH_FORMAT,
   };
 }
 
@@ -374,9 +375,10 @@ export function judgeComments(input: {
     if (c.line === undefined) return { ...c, verdict: null, unit: null, anchor: [] };
     if (!textCache.has(c.path)) textCache.set(c.path, input.fileText(c.path)?.split("\n") ?? null);
     const lines = textCache.get(c.path);
-    const anchor = lines ? lines.slice(Math.max(0, (c.start_line ?? c.line) - 1), c.line) : [];
+    const from = c.start_line ?? c.line;
+    const anchor = lines ? lines.slice(Math.max(0, from - 1), c.line) : [];
     const unit = locateUnit(input.units, c.path, c.line);
-    const verdict = anchorDelta(input.prior, c.path, anchor, unit?.delta);
+    const verdict = anchorDelta(input.prior, c.path, { lines: lines ?? null, from, to: c.line }, unit?.delta);
     return { ...c, verdict, unit: unit ? { ...(unit.key ? { key: unit.key } : {}), ...(unit.delta ? { delta: unit.delta } : {}) } : null, anchor };
   });
 }
