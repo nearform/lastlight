@@ -402,10 +402,14 @@ function stagePackage(
 ): { path: string | null; reason?: string } {
   const scratch = mkdtempSync(join(tmpdir(), "lastlight-facts-pack-"));
   try {
-    const packed = spawnSync("npm", ["pack", "--pack-destination", scratch, "--", `${name}@${version}`], {
-      encoding: "utf8",
-      timeout: 120_000,
-    });
+    // `--ignore-scripts`: a registry tarball needs no script to be packed.
+    // `cwd: scratch`: npm reads a project `.npmrc` (registry, `git`, script
+    // settings) from its working directory, and the checkout's is the PR's.
+    const packed = spawnSync(
+      "npm",
+      ["pack", "--ignore-scripts", "--pack-destination", scratch, "--", `${name}@${version}`],
+      { cwd: scratch, encoding: "utf8", timeout: 120_000 },
+    );
     if (packed.status !== 0) {
       return {
         path: null,

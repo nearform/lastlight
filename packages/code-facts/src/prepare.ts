@@ -155,7 +155,12 @@ export const PACKAGE_MANAGERS: PackageManagerSpec[] = [
     lockfiles: ["pnpm-lock.yaml"],
     strict: ["install", "--frozen-lockfile"],
     loose: ["install", "--no-frozen-lockfile"],
-    ignoreScripts: ["--ignore-scripts"],
+    // `--ignore-pnpmfile`: pnpm otherwise `require`s the repo's `.pnpmfile.cjs`
+    // (and any `pnpmfile` / `global-pnpmfile` a config names) during resolution.
+    // `manage-package-manager-versions=false`: pnpm otherwise downloads and
+    // runs the pnpm version `packageManager` names, from the registry the
+    // repo's `.npmrc` may point anywhere.
+    ignoreScripts: ["--ignore-scripts", "--ignore-pnpmfile", "--config.manage-package-manager-versions=false"],
   },
   {
     id: "yarn",
@@ -165,8 +170,11 @@ export const PACKAGE_MANAGERS: PackageManagerSpec[] = [
     // ignores the flag (it has no immutable mode to turn off), which is the
     // behaviour we want on that side too.
     loose: ["install", "--no-immutable"],
-    // Yarn 1 takes `--ignore-scripts`; Berry does not (it is `enableScripts`
-    // config). `envFor` sets `YARN_ENABLE_SCRIPTS=false`, which covers both.
+    // Per flavour — see {@link yarnScriptFlags}. Measured with yarn 1.22.22
+    // and 4.5.3: neither `YARN_ENABLE_SCRIPTS=false` nor
+    // `npm_config_ignore_scripts` stops the ROOT package's own `postinstall`
+    // on either; yarn 1 needs `--ignore-scripts` (which berry rejects) and
+    // berry needs `--mode=skip-build` (which yarn 1 silently ignores).
     ignoreScripts: [],
   },
   {
@@ -226,12 +234,53 @@ export function detectPackageManager(repo: string): PackageManagerId | null {
 }
 
 /**
+ * Yarn's "no scripts" flag depends on which yarn runs. Berry only when the repo
+ * pins `yarn@2+` in `packageManager` (corepack then runs berry); anything else
+ * gets yarn 1's flag. A wrong guess fails closed: berry REJECTS
+ * `--ignore-scripts`, so the install fails and says so, while the opposite
+ * mistake (yarn 1 given `--mode`) would run the scripts.
+ */
+export function yarnScriptFlags(repo: string): string[] {
+  try {
+    const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8")) as { packageManager?: unknown };
+    const match = typeof pkg.packageManager === "string" ? /^yarn@(\d+)\./.exec(pkg.packageManager.trim()) : null;
+    if (match && Number(match[1]) >= 2) return ["--mode=skip-build"];
+  } catch {
+    // Unreadable package.json: the classic flag, the fail-closed side.
+  }
+  return ["--ignore-scripts"];
+}
+
+/**
+ * Why the repo's yarn configuration would load its own code into the install,
+ * or `null`. Berry `require`s every `.yarnrc.yml` `plugins:` entry, and no
+ * flag or environment variable turns that off, so such a tree is not installed
+ * with scripts off. (`yarnPath` / yarn 1's `yarn-path` is neutralised by
+ * `YARN_IGNORE_PATH=1` in {@link envFor} instead, so it does not refuse.)
+ */
+export function yarnRepoCodeReason(repo: string): string | null {
+  const rc = join(repo, ".yarnrc.yml");
+  if (!existsSync(rc)) return null;
+  let text: string;
+  try {
+    text = readFileSync(rc, "utf8");
+  } catch {
+    return "its .yarnrc.yml could not be read, so whether it loads plugins is unknown";
+  }
+  const match = /^["']?plugins["']?\s*:(.*)$/m.exec(text);
+  if (!match) return null;
+  const inline = match[1]!.replace(/#.*$/, "").trim();
+  if (inline === "[]") return null;
+  return "its .yarnrc.yml declares `plugins:`, which yarn loads as code during the install";
+}
+
+/**
  * The install's environment.
  *
- * `npm_config_ignore_scripts` and `YARN_ENABLE_SCRIPTS` cover the two managers
- * whose flag form is missing or version-dependent, so the guarantee does not
- * rest on which yarn a repo pinned. `CI=1` stops interactive prompts from
- * hanging a phase to its timeout.
+ * `npm_config_ignore_scripts` and `YARN_ENABLE_SCRIPTS` back up the flags
+ * (they cover dependencies' scripts; the ROOT package's own `postinstall`
+ * needs yarn's flag, see `yarnScriptFlags`). `CI=1` stops interactive prompts
+ * from hanging a phase to its timeout.
  *
  * **`COREPACK_ENABLE_DOWNLOAD_PROMPT=0` was measured, not anticipated.** The
  * first corpus case this ran against — `cal-com-10600`, a yarn 3.4.1 monorepo —
@@ -256,6 +305,17 @@ export function envFor(lifecycleScripts: boolean): NodeJS.ProcessEnv {
   if (!lifecycleScripts) {
     env.npm_config_ignore_scripts = "true";
     env.YARN_ENABLE_SCRIPTS = "false";
+    // Repository config that runs code even with scripts off. npm and pnpm
+    // rank `npm_config_*` above a project `.npmrc`; yarn honours
+    // `YARN_IGNORE_PATH` over a repo's `yarnPath` / `yarn-path` (both majors,
+    // measured); corepack otherwise reads `COREPACK_*` keys from a repo's
+    // `.corepack.env`, which can allow a `packageManager` download URL.
+    env.npm_config_git = "git";
+    env.npm_config_script_shell = "/bin/sh";
+    env.npm_config_node_options = "";
+    env.YARN_IGNORE_PATH = "1";
+    env.COREPACK_ENV_FILE = "0";
+    env.COREPACK_ENABLE_UNSAFE_CUSTOM_URLS = "0";
   }
   return env;
 }
@@ -331,9 +391,15 @@ export function prepareTree(options: PrepareOptions): ProbeEnv {
     // `workspace: per-target-reuse` and the cross-run refresh is deliberately
     // `git clean -fdx -e node_modules`, so dependencies survive.
     install = "already-present";
+  } else if (!lifecycleScripts && packageManager === "yarn" && yarnRepoCodeReason(repo) !== null) {
+    install = "failed";
+    degraded.push({
+      extractor: "prepare",
+      reason: `the install was REFUSED with lifecycle scripts off: ${yarnRepoCodeReason(repo)} — dependencies are absent, so a package-extending tsconfig will not resolve. NOTHING downstream may read a thin result as "nothing to find"`,
+    });
   } else {
     const spec = PACKAGE_MANAGERS.find((candidate) => candidate.id === packageManager)!;
-    const scriptFlags = lifecycleScripts ? [] : spec.ignoreScripts;
+    const scriptFlags = lifecycleScripts ? [] : spec.id === "yarn" ? yarnScriptFlags(repo) : spec.ignoreScripts;
     const env = envFor(lifecycleScripts);
     const timeoutMs = options.installTimeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS;
     const at = Date.now();

@@ -8,7 +8,7 @@
  * recognise. Both are pinned here.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import {
@@ -714,6 +714,49 @@ describe("deps — --stage keeps every dependency name inside the stage director
       fixture.cleanup();
       rmSync(tool.dir, { recursive: true, force: true });
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("deps — --stage runs npm pack with no repository config and no scripts", () => {
+  const originalPath = process.env.PATH;
+  afterEach(() => {
+    process.env.PATH = originalPath;
+  });
+
+  it("passes --ignore-scripts and runs from an empty scratch directory, never the checkout", () => {
+    const fixture = makeDepsFixture();
+    const record = mkdtempSync(join(tmpdir(), "ll-facts-npm-record-"));
+    const log = join(record, "calls.log");
+    // Records where npm ran and what it was asked, then packs like NPM_PACK_OK.
+    const script = `#!/bin/sh\nprintf 'cwd=%s\\n' "$(pwd -P)" >> '${log}'\nfor a in "$@"; do printf 'arg=%s\\n' "$a" >> '${log}'; done\n${NPM_PACK_OK.replace("#!/bin/sh\n", "")}`;
+    const tool = makeFakeTool("npm", script);
+    const stageDir = mkdtempSync(join(tmpdir(), "ll-facts-stage-"));
+    try {
+      process.env.PATH = `${tool.dir}${delimiter}${originalPath ?? ""}`;
+      const document = runExtractor({
+        extractor: "deps",
+        repo: fixture.dir,
+        base: fixture.base,
+        head: fixture.head,
+        stage: true,
+        stageDir,
+      }).document as unknown as DepsDocument;
+      expect(document.changes.find((c) => c.name === "eslint-plugin-require-extensions")?.stagedAt).toBeTruthy();
+      const lines = readFileSync(log, "utf8").trim().split("\n");
+      const args = lines.filter((l) => l.startsWith("arg=")).map((l) => l.slice(4));
+      expect(args).toContain("--ignore-scripts");
+      // Every option comes before the end-of-options marker.
+      expect(args.indexOf("--ignore-scripts")).toBeLessThan(args.indexOf("--"));
+      const cwd = lines.find((l) => l.startsWith("cwd="))!.slice(4);
+      // npm reads a project .npmrc from its working directory: it must not be the checkout.
+      expect(cwd.startsWith(realpathSync(fixture.dir))).toBe(false);
+      expect(cwd.split("/").pop()).toMatch(/^lastlight-facts-pack-/);
+    } finally {
+      fixture.cleanup();
+      rmSync(tool.dir, { recursive: true, force: true });
+      rmSync(record, { recursive: true, force: true });
+      rmSync(stageDir, { recursive: true, force: true });
     }
   });
 });

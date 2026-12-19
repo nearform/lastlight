@@ -215,13 +215,78 @@ describe("lifecycle scripts are off unless asked for", () => {
     expect(env.lifecycleScripts).toBe(true);
   });
 
-  it("covers yarn through the environment, which has no reliable flag", () => {
-    // Yarn 1 takes `--ignore-scripts`; Berry does not. A guarantee that depends
-    // on which yarn a repo pinned is not a guarantee.
+  it("backs the flags up through the environment", () => {
     expect(envFor(false).YARN_ENABLE_SCRIPTS).toBe("false");
     expect(envFor(false).npm_config_ignore_scripts).toBe("true");
     expect(envFor(true).YARN_ENABLE_SCRIPTS).toBeUndefined();
     expect(envFor(true).npm_config_ignore_scripts).toBeUndefined();
+  });
+});
+
+describe("scripts off means no repository-supplied code runs in the install", () => {
+  /** Records the command, args and env of every call. */
+  function recordingExec(): { exec: ExecFn; calls: { command: string; args: string[]; env: NodeJS.ProcessEnv }[] } {
+    const calls: { command: string; args: string[]; env: NodeJS.ProcessEnv }[] = [];
+    return { exec: (command, args, opts) => (calls.push({ command, args, env: opts.env ?? {} }), ok), calls };
+  }
+
+  it("pnpm: skips .pnpmfile.cjs and never switches to a package-manager version the repo names", () => {
+    const repo = tree({ "package.json": "{}", "pnpm-lock.yaml": "", ".pnpmfile.cjs": "module.exports = {}" });
+    const { exec, calls } = recordingExec();
+    prepareTree({ repo, install: true, exec });
+    expect(calls[0].args).toEqual(expect.arrayContaining(["--ignore-scripts", "--ignore-pnpmfile", "--config.manage-package-manager-versions=false"]));
+  });
+
+  it("yarn classic: passes --ignore-scripts, which is the only switch it honours for the root package's own scripts", () => {
+    const repo = tree({ "package.json": "{}", "yarn.lock": "# yarn lockfile v1\n" });
+    const { exec, calls } = recordingExec();
+    prepareTree({ repo, install: true, exec });
+    expect(calls[0].args).toContain("--ignore-scripts");
+    expect(calls[0].env.YARN_IGNORE_PATH).toBe("1");
+  });
+
+  it("yarn berry: --mode=skip-build, and the repo's yarnPath is ignored", () => {
+    const repo = tree({
+      "package.json": JSON.stringify({ packageManager: "yarn@4.5.3" }),
+      "yarn.lock": "__metadata:\n",
+      ".yarnrc.yml": "yarnPath: .yarn/releases/yarn.cjs\nnodeLinker: node-modules\n",
+    });
+    const { exec, calls } = recordingExec();
+    prepareTree({ repo, install: true, exec });
+    expect(calls[0].args).toContain("--mode=skip-build");
+    expect(calls[0].args).not.toContain("--ignore-scripts");
+    expect(calls[0].env.YARN_IGNORE_PATH).toBe("1");
+  });
+
+  it("yarn: refuses to install when .yarnrc.yml loads plugins, and says so", () => {
+    const repo = tree({
+      "package.json": JSON.stringify({ packageManager: "yarn@4.5.3" }),
+      "yarn.lock": "",
+      ".yarnrc.yml": "plugins:\n  - path: .yarn/plugins/evil.cjs\n",
+    });
+    const { exec, calls } = recordingExec();
+    const env = prepareTree({ repo, install: true, exec });
+    expect(calls).toHaveLength(0);
+    expect(env.install).toBe("failed");
+    expect(env.degraded.map((d) => d.reason).join(" ")).toMatch(/plugins/);
+  });
+
+  it("the environment overrides the .npmrc and corepack settings that run code", () => {
+    const env = envFor(false);
+    expect(env.npm_config_git).toBe("git");
+    expect(env.npm_config_script_shell).toBe("/bin/sh");
+    expect(env.npm_config_node_options).toBe("");
+    expect(env.COREPACK_ENV_FILE).toBe("0");
+    expect(env.COREPACK_ENABLE_UNSAFE_CUSTOM_URLS).toBe("0");
+    expect(env.YARN_IGNORE_PATH).toBe("1");
+  });
+
+  it("leaves all of it off when a caller asks for lifecycle scripts", () => {
+    const repo = tree({ "package.json": "{}", "pnpm-lock.yaml": "", ".yarnrc.yml": "plugins: []\n" });
+    const { exec, calls } = recordingExec();
+    prepareTree({ repo, install: true, lifecycleScripts: true, exec });
+    expect(calls[0].args).not.toContain("--ignore-pnpmfile");
+    expect(calls[0].env.YARN_IGNORE_PATH).toBeUndefined();
   });
 });
 
