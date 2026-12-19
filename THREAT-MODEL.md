@@ -47,8 +47,8 @@ Least trusted first.
 ## Not wanted
 - N1 Network reachability between concurrent docker sandboxes on the same host: sandboxes of one egress mode share a network (`sandbox-strict` or `sandbox-open`), so a sandbox can reach its neighbours and the dependency service containers and forwarders (off by default) another run started in its own namespace. Reason: accepted risk; services are off by default, hold test data, and this is documented on `/security`. Source: owner decision 2026-12.
 - N2 One repo poisoning the package download cache of another repo of the same GitHub owner. Reason: accepted risk; the cache is intended to be shared per owner. Source: owner decision 2026-12. (Cross-owner cache effects stay under W2.)
-- N3 Replay of a captured, validly signed webhook delivery shortly after a harness restart. Reason: accepted risk; the delivery dedup cache is in memory. Source: owner decision 2026-12.
-- N4 A removed dashboard user keeping access until their current short-lived token expires. Reason: accepted design; tokens are stateless with no per-user revocation. Source: owner decision 2026-12.
+- N3 Replay of a captured, validly signed webhook delivery after a harness restart or more than 24 h later. Reason: accepted risk; the delivery dedup cache (I45) is in memory and time-bounded. Source: owner decision 2026-12.
+- N4 A removed password user keeping access until their current 12 h token expires. Reason: accepted design; tokens are stateless with no per-user revocation (a refresh re-checks OAuth identities, and revoke-all ends every session). Source: owner decision 2026-12.
 - N5 Anything that requires the gondolin or none sandbox backend in a deployment, or the kubernetes backend without Cilium. Reason: dev-only backends, or documented as unfiltered on `/security`. Source: owner decision 2026-12.
 - N6 A repository's own `AGENTS.md`/`CLAUDE.md` being loaded as agent context. Reason: intended feature; the content is still untrusted and authority escalation through it stays under W6. Source: owner decision 2026-12.
 - N7 Denial of service that needs a logged-in dashboard user (P7) or the operator (P8), and missing hardening headers on internal-only endpoints. Reason: trusted principal. Source: owner decision 2026-12.
@@ -74,23 +74,25 @@ Least trusted first.
   - I4 A delivery for a repository that is not managed is dropped before normalization. Enforced: `apps/server/src/connectors/github-webhook.ts` (`isManagedRepo` from `apps/server/src/managed-repos.ts`).
   - I5 Every GitHub @mention path, including approve/reject, requires OWNER/MEMBER/COLLABORATOR author association. Enforced: `apps/server/src/engine/router.ts` `MAINTAINER_ROLES` check.
   - I6 Slack button clicks are subject to the same `SLACK_ALLOWED_USERS` allowlist as messages. Enforced: `apps/server/src/connectors/slack/connector.ts` `isAllowedUser`.
+  - I45 Every webhook route refuses a body over its byte cap (413) while reading it, before it is buffered whole or hashed for the signature check. After the check, a GitHub delivery whose `X-GitHub-Delivery` id OR sha256 of the signed body was handled in the last 24 h is answered 200 and dropped; an unhandled delivery (non-2xx, throw) is forgotten under both keys. Jira events are deduped on signed fields. Enforced: `apps/server/src/connectors/webhook-ingress.ts` `webhookBodyLimit`, `ReplayCache.checkAndMarkAny`; `apps/server/src/connectors/github-webhook.ts` (`replayKeys`); `apps/server/src/connectors/jira/connector.ts`.
 - sinks: workflow dispatch, approval resolution, installation directory updates (`getInstallationDirectory().note`), managed-repo list updates.
 
 ### S2 Admin API, dashboard and `/api/*` auth
 - paths: `apps/server/src/admin/**`, `apps/server/src/server.ts`, `apps/server/src/engine/mcp-oauth.ts`, `apps/server/src/engine/oauth.ts`, `apps/server/dashboard/src/**`
 - reached by: P1, P7, P8
-- input: bearer tokens (header only; never a URL query), one-time SSE stream tickets (`?ticket=`), one-time login codes (OAuth return and CLI handoff), login passwords, OAuth callback `code`/`state`, JSON bodies to control routes (cancel, retry, approvals, managed repos, workflow toggles, containers).
+- input: bearer tokens (`Authorization` header only; no `?token=` is read anywhere), one-time SSE stream tickets (`?ticket=`), one-time login codes (OAuth return and CLI handoff), login passwords, OAuth callback `code`/`state`, JSON bodies to control routes (cancel, retry, approvals, managed repos, workflow toggles, containers).
 - invariants:
   - I7 Every `/admin/api/*` and `/api/*` route runs `authMiddleware`; the unauthenticated set is an exact-path list (health, login, token refresh, OAuth authorize/callback, login-code exchange), never a suffix match. Enforced: `apps/server/src/admin/auth.ts` `authMiddleware`, `isPublicAdminPath`.
   - I8 With no login method configured the API refuses every request; open access needs explicit `LASTLIGHT_AUTH_DISABLED`. Enforced: `apps/server/src/admin/auth.ts` `resolveAuthMode`.
-  - I9 Session tokens are HMAC-signed with `ADMIN_SECRET`, compared in constant time and expire after `TOKEN_TTL_SECONDS`; refresh accepts only a validly signed, recently expired token. Enforced: `apps/server/src/admin/auth.ts` `verifySignature`, `verifyToken`, `verifyTokenForRefresh`.
+  - I9 Session tokens are HMAC-signed (constant-time compare) with a key derived from `ADMIN_SECRET`, bound to `ADMIN_PASSWORD` for password logins; they live 12 h (`TOKEN_TTL_SECONDS`) and never past a 30-day session ceiling (`SESSION_MAX_AGE_SECONDS`). Every use requires the token's login method to be configured now and its epoch to match the current session epoch (revoke-all replaces it). Refresh accepts a token at most 7 days expired and re-checks GitHub org membership or the Slack user, failing closed. Enforced: `apps/server/src/admin/auth.ts` `TokenKeys`, `signingKey`, `claimsHold`, `verifyToken`, `verifyTokenForRefresh`; `apps/server/src/admin/session-recheck.ts`.
   - I10 GitHub OAuth login checks the `state` cookie and confirms org membership via the GitHub API before minting a token. Enforced: `apps/server/src/admin/routes.ts` `/oauth/github/callback` handler.
   - I11 Password login compares with `timingSafeEqual`; request bodies are capped. Enforced: `apps/server/src/admin/routes.ts` `/login`, `bodyLimit` with `ADMIN_API_MAX_BODY_BYTES`.
   - I43 A session token never travels in a URL: `authMiddleware` reads only the `Authorization` header, an SSE stream opens with a single-use 60 s ticket bound to the issuing session, and the OAuth return and CLI login handoff carry a single-use 60 s code redeemed by POST with the nonce it was bound to. Enforced: `apps/server/src/admin/auth.ts` `authMiddleware`, `apps/server/src/admin/one-time-codes.ts`, `apps/server/src/admin/routes.ts` `/stream-ticket`, `/auth/login-code`, `/auth/exchange`.
+  - I46 Dashboard Markdown (transcripts, artifacts) renders raw HTML as text, loads no remote image (only this origin's artifact routes render inline), keeps only http(s)/mailto/relative link targets with harness-set `rel`/`target`, then passes DOMPurify with no style, forms or embedded documents. Enforced: `apps/server/dashboard/src/timeline/markdown.ts` `markdownToHtml`, `isSafeHref`, `isOwnArtifactImage`, `MARKDOWN_PURIFY_CONFIG`, `renderMarkdown`.
 - sinks: transcripts and logs (A6), run cancel/retry, approval resolution, managed-repo approval, container deletion via the Docker socket.
 
 ### S3 Public artifact and media route
-- paths: `apps/server/src/admin/index.ts`, `apps/server/src/state/build-assets.ts`, `apps/server/src/sandbox/artifact-store.ts`, `apps/server/src/sandbox/artifact-backend.ts`
+- paths: `apps/server/src/admin/index.ts`, `apps/server/src/admin/artifact-url.ts`, `apps/server/src/admin/artifact-visibility.ts`, `apps/server/src/state/build-assets.ts`, `apps/server/src/sandbox/artifact-store.ts`, `apps/server/src/sandbox/artifact-backend.ts`
 - reached by: P1 (reads), P4 (writes what is harvested into the store)
 - input: `:owner/:repo/:key/:doc` URL segments, `Range` header; file contents and names the agent wrote under its handoff directory.
 - invariants:
@@ -100,13 +102,14 @@ Least trusted first.
 - sinks: host file reads (`BuildAssetStore.readBuffer`), host copies (`stageInto`, `harvestFrom`, `harvestChangedFrom`).
 
 ### S4 Workflow dispatch, admission and approval
-- paths: `apps/server/src/workflows/*.ts`, `apps/server/src/workflows/triggers/**`, `apps/server/src/workflows/handlers/**`, `apps/server/src/engine/dispatcher.ts`, `apps/server/src/engine/*-dispatch.ts`, `apps/server/src/engine/pr-decisions.ts`, `apps/server/src/engine/pr-state.ts`, `apps/server/src/managed-repos.ts`, `apps/server/src/managed-repo-approvals.ts`, `apps/server/src/cron/**`, `apps/server/workflows/*.ts`
+- paths: `apps/server/src/workflows/*.ts`, `apps/server/src/workflows/triggers/**`, `apps/server/src/workflows/handlers/**`, `apps/server/src/engine/dispatcher.ts`, `apps/server/src/engine/*-dispatch.ts`, `apps/server/src/engine/pr-decisions.ts`, `apps/server/src/engine/pr-state.ts`, `apps/server/src/managed-repos.ts`, `apps/server/src/managed-repo-approvals.ts`, `apps/server/src/engine/api-run-context.ts`, `apps/server/src/cron/**`, `apps/server/workflows/*.ts`
 - reached by: P2, P6, P7 (and P1 only through S1/S2)
 - input: trigger context (repo, issue/PR number, labels, comment body, sender), PR state (fork, head SHA, head ref), approval responses.
 - invariants:
   - I14 Every trigger path (webhook, router, cron, `/api/*`, resume) refuses a context naming an unmanaged repo. Enforced: `apps/server/src/server.ts` `dispatchWorkflow` (`unmanagedReposInContext`).
   - I15 A fork PR's head is fetched by `refs/pull/<n>/head` rather than as an origin branch. Enforced: `apps/server/src/engine/pr-dispatch.ts` (`prState.isFork` → `headFetchRef`).
   - I16 Approval gates are composed from workflow, overlay and repo layers in one place. Enforced: `apps/server/src/workflows/run-approval.ts` `composeRunApproval`.
+  - I47 A `POST /api/run` caller's context is cut to an allowlist of plain keys before any gate reads it, so it cannot set harness markers (`_prState`, `_autonomous`, `_autonomyGates`, `taskId`, `piConfig`, …). Enforced: `apps/server/src/engine/api-run-context.ts` `API_RUN_CONTEXT_KEYS`, `externalRunContext`; `apps/server/src/server.ts`.
 - sinks: starting agent phases with write profiles, resolving approvals, the `dependabot-pr-merge` workflow.
 
 ### S5 Agent prompt assembly from untrusted text
@@ -119,17 +122,20 @@ Least trusted first.
   - I19 Comments flagged by the injection screener carry a warning prefix. Enforced: `apps/server/src/engine/router.ts` (`flagPrefix` from `screen.ts`).
   - I20 A skill-only step lists only the run vars named in `context`, never unwrapped copies of user text. Enforced: `packages/workflow-engine/src/durable/context.ts` `AgentStepOptions.context`.
   - I21 Text inside untrusted blocks cannot enable or block a runtime choice keyed on prompt contents. Enforced: `apps/server/src/engine/executors/orchestrator.ts` `withoutUntrustedBlocks`.
+  - I48 The agent-prompt renderer wraps every `{{key}}` value as untrusted unless the key is classified trusted (and its value passes that key's format check) or harness-composed (its builder wraps the untrusted parts); a CI test fails on any prompt var left unclassified. Enforced: `apps/server/src/engine/screen/prompt-vars.ts` `PROMPT_VARS`, `renderPromptValue`, `renderPrompt`; `packages/workflow-engine/src/core/templates.ts` `renderTemplate` (`value` hook); `apps/server/tests/engine/prompt-vars.test.ts`.
 - sinks: the agent prompt and its system context (`agentContextFor`).
 
 ### S6 Host-side handling of the agent workspace
-- paths: `apps/server/src/sandbox/host-git.ts`, `apps/server/src/sandbox/sandbox.ts`, `apps/server/src/sandbox/index.ts`, `apps/server/src/workflows/durable/**`, `apps/server/src/engine/executors/**`, `apps/server/src/engine/agent-executor.ts`, `apps/server/src/engine/fix-*.ts`, `apps/server/src/engine/pr-notes.ts`, `apps/server/src/engine/claude-code/**`, `apps/server/src/storage/**`
+- paths: `apps/server/src/sandbox/host-git.ts`, `apps/server/src/sandbox/agent-fs.ts`, `apps/server/src/sandbox/workspace-state.ts`, `apps/server/src/sandbox/sandbox.ts`, `apps/server/src/sandbox/index.ts`, `apps/server/src/workflows/durable/**`, `apps/server/src/engine/executors/**`, `apps/server/src/engine/agent-executor.ts`, `apps/server/src/engine/fix-*.ts`, `apps/server/src/engine/pr-notes.ts`, `apps/server/src/engine/claude-code/**`, `apps/server/src/storage/**`
 - reached by: P4, P2 (repo contents)
 - input: workspace tree after a phase (files, symlinks, `.git/` config/hooks/attributes, notes journals, review/verdict JSON, handoff docs), agent stdout.
 - invariants:
-  - I22 Every host `git` invocation runs with hooks, fsmonitor, `ext::`, submodule recursion, credential helpers and signing programs disabled, system/global config off, and a minimal env without harness credentials. Enforced: `apps/server/src/sandbox/host-git.ts` `hostGit`, `hostGitAsync`, `HOST_GIT_SAFE_ARGS` (guarded by `tests/sandbox/host-git-guard.test.ts`).
+  - I22 Every host `git` invocation runs with hooks, fsmonitor, `ext::`, submodule recursion, credential helpers and signing programs disabled, system/global config off, and a minimal env without harness credentials. Enforced: `apps/server/src/sandbox/host-git.ts` `hostGit`, `hostGitAsync`, `HOST_GIT_SAFE_ARGS` (guarded by `apps/server/tests/sandbox/host-git-guard.test.ts`).
   - I23 Before credentialed host git on an agent-touched checkout, `.git/config` is rewritten from a template, hooks emptied, attributes dropped, and a non-directory `.git` refused. Enforced: `apps/server/src/sandbox/host-git.ts` `sanitizeAgentGitDir`.
-  - I24 Checkpointing never follows a symlink out of the workspace. Enforced: `apps/server/src/workflows/durable/checkpoint.ts` `readArtifacts`.
-  - I25 Host staging directories replace a symlink or file at the staging path instead of writing through it. Enforced: `apps/server/src/engine/executors/shared.ts` `ensureOwnedDir`.
+  - I24 Host code reads, writes, copies, lists or removes under an agent-writable root (workspace, checkout, `.git/`) only through `agent-fs`: the relative path is validated per segment, no component from the root down may be a symlink, a leaf is opened `O_NOFOLLOW|O_NONBLOCK` and accepted only as a regular, singly-linked file by `fstat`, its real path must be inside the root, reads are byte-capped and writes replace by rename. A guard test fails when a listed module (fix-harvest, publish-notes, executors, post-review and the other review handlers, build-assets, checkpoint, workspace provisioning and reaping, docker) calls raw `fs` on a workspace path without a recorded exception. Enforced: `apps/server/src/sandbox/agent-fs.ts` `readAgentFile`, `writeAgentFile`, `ensureAgentDir`, `copyAgentTree`, `walkAgentFiles`, `removeAgentPath`; `apps/server/tests/sandbox/agent-fs-guard.test.ts`.
+  - I25 Checkpoints read the checkout's `.lastlight/` docs through that walk (a symlinked `.lastlight` or subdirectory is skipped, never followed), and host staging directories (skill and extension bundles, `.git/info`) replace a symlink or file at their path instead of writing through it. Enforced: `apps/server/src/workflows/durable/checkpoint.ts` `readArtifacts`; `apps/server/src/engine/executors/shared.ts` (`ensureAgentDir` with `replace: true`).
+  - I49 What the harness records about a workspace (the run marker, checkpoint manifests) lives in `<sandboxes>-harness/<taskId>/`, a sibling of the sandboxes root that no backend mounts and no taskId can name; legacy in-workspace copies are read once through `agent-fs`, then removed. Enforced: `apps/server/src/sandbox/workspace-state.ts` `workspaceStateDir`, `readRunMarker`, `writeRunMarker`, `readManifestText`.
+  - I50 The composed persona and rules (`agent-context`) reach the agent as text (a `run()` option in process, the stdin frame on container backends) and are never written into the workspace, so a checkout's files cannot replace them. Enforced: `apps/server/src/sandbox/stdin-secrets.ts` `StdinFrame.agentContext`, `agentStdin`; `packages/agentic-pi/src/agent-context.ts` `withAgentContext`.
 - sinks: host filesystem writes/reads in the data volume, host git with credentials, blob store writes, GitHub publish.
 
 ### S7 Sandbox provisioning and egress (docker, kubernetes)
@@ -137,13 +143,14 @@ Least trusted first.
 - reached by: P4, P2 (code run by installs/tests), P5
 - input: anything the agent executes; DNS queries and TLS connections from the sandbox; files in shared cache volumes.
 - invariants:
-  - I26 A docker sandbox mounts only its own workspace, the package download cache and (when not a fork PR) its repo's toolchain cache; it gets a memory cap with no extra swap, a pids cap, `--cap-drop ALL` plus only the entrypoint's CHOWN/DAC_OVERRIDE/FOWNER/SETGID/SETUID, and `no-new-privileges`, and joins its egress mode's sandbox network with that network's sinkhole as its DNS. Enforced: `apps/server/src/sandbox/docker.ts` `DockerSandbox.create`, `sandboxHardeningArgs`, `repoCacheVolume`.
-  - I27 The two sandbox networks (`sandbox-strict` 172.30.1.0/24, `sandbox-open` 172.30.2.0/24) are `internal: true`; sandboxes take addresses only from each `.128/25`, never a sidecar's static IP; the open firewall pair is on `sandbox-open` only, so a strict sandbox has no route to it; only the collector and the model gateway are on both. Enforced: `apps/server/docker-compose.yml` `networks`; `apps/server/src/sandbox/sandbox-networks.ts`.
+  - I26 A docker sandbox mounts only its own workspace subpath, its owner's package download cache (one volume per GitHub owner) and its repo's toolchain cache (one per repo); a fork PR or a repo-less phase gets neither cache. It runs with a memory cap and `--memory-swap` equal to it, `--pids-limit`, `--cap-drop ALL` plus only the entrypoint's CHOWN/DAC_OVERRIDE/FOWNER/SETGID/SETUID, and `no-new-privileges`, and joins its egress mode's network with that network's sinkhole as its DNS. Enforced: `apps/server/src/sandbox/docker.ts` `DockerSandbox.create`, `sandboxHardeningArgs`, `pkgCacheVolume`, `repoCacheVolume`, `sandboxNetworkFor`, `sandboxDnsFor`; `apps/server/src/sandbox/index.ts` `pkgCacheFor`, `repoCacheFor`.
+  - I27 A strict sandbox sits on a network with no open firewall: the two sandbox networks (`sandbox-strict` 172.30.1.0/24, `sandbox-open` 172.30.2.0/24) are `internal: true`; sandboxes take addresses only from each `.128/25`, never a sidecar's static IP; the open DNS/firewall pair is on `sandbox-open` only; only the collector and the model gateway are on both. Enforced: `apps/server/docker-compose.yml` `networks`; `apps/server/src/sandbox/sandbox-networks.ts` `SANDBOX_NETWORKS`, `sandboxEgressMode`.
   - I28 Strict DNS answers only allowlisted names (to the strict firewall) and NXDOMAINs the rest; the strict firewall tunnels only allowlisted SNI. Enforced: `apps/server/src/sandbox/egress-firewall-config.ts` `renderCorefileStrict`, `renderNginxStrictConf`.
-  - I29 Open-mode DNS never resolves cloud metadata names, and the open firewall connects only to an address it resolved itself (DNS-over-HTTPS) and found outside every reserved range (private, loopback, link-local, CGNAT, …); the kubernetes open policy excepts the same ranges. Enforced: `apps/server/src/sandbox/egress-firewall-config.ts` `OPEN_MODE_HARD_DENY`, `renderCorefileOpen`, `renderNginxOpenConf`, `renderEgressOpenGuardJs`; `apps/server/src/sandbox/reserved-ranges.ts`; `apps/server/src/sandbox/k8s/egress-policy.ts`.
+  - I29 Open-mode DNS never resolves cloud metadata names, and the open firewall's njs guard resolves every SNI itself over DNS-over-HTTPS (the resolver URL is configurable, https only, validated at load), refuses a destination in any reserved range (private, loopback, link-local, CGNAT, …), whether an IP-literal SNI or a resolved address, and connects only to the address it checked; the kubernetes open policy excepts the same ranges. Enforced: `apps/server/src/config/config.ts` (`openResolverUrl`); `apps/server/src/sandbox/egress-firewall-config.ts` `OPEN_MODE_HARD_DENY`, `renderCorefileOpen`, `renderNginxOpenConf`, `renderEgressOpenGuardJs`; `apps/server/src/sandbox/reserved-ranges.ts`; `apps/server/src/sandbox/k8s/egress-policy.ts`.
   - I30 Operator allowlist entries are rejected at startup if wildcard, IP, localhost or a metadata name; providers behind the gateway leave the strict list. Enforced: `apps/server/src/sandbox/egress-allowlist.ts` `parseOperatorAllowHosts`, `dockerSandboxAllowlist`.
   - I31 With `sandboxGateway`, the sandbox holds only the placeholder key and the gateway forwards model paths only. Enforced: `apps/server/src/sandbox/model-gateway.ts` `applyModelGateway`, `renderModelGatewayConf`.
   - I32 Model keys reach the agent process over stdin, not env or argv; every minted token and known secret is registered for redaction. Enforced: `apps/server/src/sandbox/stdin-secrets.ts` `agentStdin`; `apps/server/src/security/secret-redaction.ts` `registerSecret`.
+  - I51 The agent event stream is pinned to one session: the first record's session id fixes the transcript file and `executions.session_id`, and a later record naming another session is dropped; output lines are length-bounded. Enforced: `apps/server/src/sandbox/sandbox.ts` `parseLine`; `apps/server/src/sandbox/line-splitter.ts`.
 - sinks: the Docker socket, shared volumes, firewall sidecars, the model gateway, the OTel collector on the sandbox network.
 
 ### S8 agentic-pi tools (GitHub, web search, file search, MCP)
@@ -151,25 +158,29 @@ Least trusted first.
 - reached by: P4, P3
 - input: tool-call arguments (owner, repo, PR number, file paths, merge method, review event), fetched web content, the project directory.
 - invariants:
-  - I33 The GitHub tools registered for a phase are exactly the profile's set; merge, publish and file-write tools exist only in `repo-write`. Enforced: `packages/agentic-pi/src/extensions/github/profiles.ts` `PROFILE_TOOLS`, `packages/agentic-pi/src/extensions/github/index.ts`.
+  - I33 The GitHub tools registered for a phase are exactly the profile's set; no profile has a tool that submits a pull request review; merge, publish and file-write tools exist only in `repo-write`, and the merge tools act only on the run's bound PR (or one the turn opened). Tool schemas are closed and only named API parameters are forwarded. Enforced: `packages/agentic-pi/src/extensions/github/profiles.ts` `PROFILE_TOOLS`; `packages/agentic-pi/src/extensions/github/index.ts`; `packages/agentic-pi/src/extensions/github/merge-targets.ts` `parseMergeTargets`; `packages/agentic-pi/src/extensions/github/tools.ts` (`mergeTargets`); `apps/server/src/engine/agent-executor.ts` (`MERGE_TARGETS_ENV` from `boundPullNumber`).
   - I34 The project directory is treated as untrusted unless the caller says otherwise. Enforced: `packages/agentic-pi/src/runner.ts`.
 - sinks: GitHub API writes (reviews, merges, commits), web fetches, the model call.
 
 ### S9 PR review pipeline and code-facts
-- paths: `apps/server/workflows/pr-review.ts`, `apps/server/src/workflows/handlers/post-review.ts`, `apps/server/src/engine/github/review-*.ts`, `apps/server/src/engine/review-*.ts`, `packages/code-facts/src/**`
+- paths: `apps/server/workflows/pr-review.ts`, `apps/server/src/workflows/handlers/post-review.ts`, `apps/server/src/workflows/handlers/review-guard.ts`, `apps/server/src/workflows/handlers/review-record.ts`, `apps/server/src/engine/github/review-*.ts`, `apps/server/src/engine/review-*.ts`, `apps/server/src/engine/generated-paths.ts`, `apps/server/src/engine/lockfile-delta.ts`, `packages/code-facts/src/**`
 - reached by: P2, P4
 - input: PR diff and head files, review JSON and verdicts written by the agent, code-facts output over attacker files.
 - invariants:
   - I35 A review document's APPROVE is downgraded when any verdict axis fails. Enforced: `apps/server/src/workflows/handlers/post-review.ts` (`worstAxis` from `apps/server/src/engine/github/review-poster.ts`).
-- sinks: `github_create_pull_request_review` (APPROVE), review posting, check runs.
+  - I52 Only the harness posts a formal review. pr-review's agent and bash steps hold `read` access; the run records the bot's reviews at start, and before posting lists them again: one that is neither in that baseline nor in the state-DB review record (written with an intent before each post and the id after) is logged, dismissed where GitHub allows, and fails the run. Enforced: `apps/server/src/workflows/handlers/review-guard.ts` `reviewGuardBaseline`, `dismissUnpostedReviews`; `apps/server/src/workflows/handlers/review-record.ts`; `apps/server/src/state/activity-store.ts` (`review.intent`, `review.post`).
+  - I53 A prior review carries over to a new head only when the reviewed SHA is an ancestor of it (compare status `ahead`), every changed path matches a full-path generated glob and none is CI config, a script, a Dockerfile, a Makefile or install config; an APPROVE carries a lockfile change only when every changed resolved URL stays on an origin the base lockfile used and every changed package also changed in a `package.json` in the delta. Enforced: `apps/server/src/engine/github/github.ts` `getChangedPathsBetween`; `apps/server/src/engine/generated-paths.ts` `isGeneratedPath`, `isNeverGeneratedPath`, `hasMaterialChange`; `apps/server/src/engine/lockfile-delta.ts` `verifyLockfileDelta`; `apps/server/src/engine/pr-state.ts`.
+  - I54 code-facts runs installs and `npm pack` with scripts, pnpmfiles and package-manager switching off, and typechecks with its vendored compiler unless the tree is marked trusted. Enforced: `packages/code-facts/src/prepare.ts` (`ignoreScripts`, `trustTree`); `packages/code-facts/src/deps.ts`.
+- sinks: review posting by the harness (`post-review`), check runs, the review record.
 
 ### S10 Repository config loading (`.lastlight/`, `lastlight.yml`)
-- paths: `apps/server/src/config/**`, `packages/shared/src/repo-config-schema.ts`, `packages/shared/src/config-types.ts`, `apps/server/src/workflows/repo-run-config.ts`, `apps/server/src/workflows/overlay/**`
+- paths: `apps/server/src/config/**`, `packages/shared/src/repo-config-schema.ts`, `packages/shared/src/untrusted-yaml.ts`, `packages/shared/src/config-types.ts`, `apps/server/src/workflows/repo-run-config.ts`, `apps/server/src/workflows/overlay/**`
 - reached by: P9, P2 (only if their content reaches the default branch), P8 (overlay)
 - input: YAML and asset files from a repo's default branch; overlay files.
 - invariants:
   - I36 The repo layer is fetched from the default branch only, never a PR head. Enforced: `apps/server/src/config/repo-config.ts` `fetchRepoLayer`.
   - I37 The repo layer is bounded (bytes, file count), limited to allowed keys, and cannot contribute workflows. Enforced: `packages/shared/src/repo-config-schema.ts` `REPO_CONFIG_MAX_BYTES`, `REPO_CONFIG_MAX_FILES`, `DEFAULT_REPO_CONFIG_ALLOW_KEYS`, `sanitizeRepoConfigLayer`, `sanitizeRepoFiles`, `isRepoWorkflowPath`.
+  - I55 YAML from a repository (the `.lastlight/` layer, a PR's lockfiles) is parsed with an alias-expansion cap, so an alias bomb fails the parse instead of the harness. Enforced: `packages/shared/src/untrusted-yaml.ts` `parseUntrustedYaml`, `UNTRUSTED_YAML_MAX_ALIAS_NODES`; callers `packages/shared/src/repo-config-schema.ts`, `apps/server/src/engine/lockfile-delta.ts`.
 - sinks: approval gates, budgets, agent-context files, prompts.
 
 ### S11 GitHub token minting and write-back
@@ -178,6 +189,7 @@ Least trusted first.
 - input: run owner/repo, workflow `policy.gitAccess` profile.
 - invariants:
   - I38 Each phase's token is minted against the installation of the run's owner, scoped to the single run repo and to the profile's permissions. Enforced: `apps/server/src/engine/agent-executor.ts` (mint block), `apps/server/src/engine/github/git-auth.ts` `getInstallationToken`, `apps/server/src/engine/github/profiles.ts` `GITHUB_PERMISSION_PROFILES`.
+  - I56 The agent turns of verify, qa-test and answer run with a `read` token: they run or read PR code, and the harness itself posts their comments and labels. Enforced: `apps/server/src/workflows/durable/lib/text-browser-synth.ts` (`access: "read"`); `apps/server/workflows/answer.ts` (agent step `access: "read"`); `apps/server/src/workflows/durable/lib/issue-label.ts` `issueLabelEffects`.
 - sinks: GitHub API writes under the bot identity.
 
 ### S12 Release and deploy pipelines
@@ -196,6 +208,7 @@ Least trusted first.
 - invariants:
   - I41 The stored CLI config (token) is written mode 0600 in a 0700 directory. Enforced: `packages/cli/src/cli-config.ts` `saveConfig`.
   - I42 Only http/https URLs are opened in a browser, as one argv entry without a shell. Enforced: `packages/cli/src/open-browser.ts` `browserCommand`, `openBrowser`.
+  - I57 Every string the CLI prints that it did not write (API responses, stream events, OAuth redirects, `.lastlight/` files) loses escape sequences and C0/C1 controls except tab and newline before printing. Enforced: `packages/cli/src/terminal-safe.ts` `stripControl`, `sanitizeDeep`; `packages/cli/src/cli.ts` `handle`, `apiRequestStatus`; `packages/cli/src/cli-format.ts` `followSSE`.
 - sinks: local file writes, process spawn, host `server` lifecycle commands.
 
 ## Global invariants
