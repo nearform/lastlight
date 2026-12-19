@@ -76,7 +76,18 @@ export interface SlackConnectorConfig extends MessagingConfig {
    * e2e harness's FakeSlack). Production passes nothing: `WebClient`'s default.
    */
   slackApiUrl?: string;
+  /**
+   * `SLACK_ALLOWED_WORKSPACE`: the workspace whose users may message the bot
+   * and click its buttons, beside the bot's own (from `auth.test`). A team or
+   * enterprise id (`T…` / `E…`) is matched; `*` admits every workspace; a
+   * domain, or unset, leaves the bot's own workspace only. See
+   * {@link SlackConnector.fromAllowedWorkspace}.
+   */
+  allowedWorkspace?: string;
 }
+
+/** A Slack team or enterprise id, as `SLACK_ALLOWED_WORKSPACE` may name one. */
+const SLACK_TEAM_ID_RE = /^[TE][A-Z0-9]+$/;
 
 /**
  * Slack connector. Two receive modes:
@@ -172,6 +183,7 @@ export class SlackConnector extends MessagingConnector {
 
   async start(): Promise<void> {
     await this.resolveBotIdentifier();
+    await this.homeWorkspace();
     if (this.bolt) {
       await this.bolt.start();
       log.info("Connected via Socket Mode");
@@ -198,6 +210,55 @@ export class SlackConnector extends MessagingConnector {
     } catch (err: unknown) {
       log.warn("Could not resolve the bot user id — un-mentioned thread replies in channels will be ignored", { err });
     }
+  }
+
+  /** The bot's own workspace, from `auth.test`; retried on the next event when it failed. */
+  private home: Promise<{ teamId?: string; enterpriseId?: string }> | null = null;
+
+  private homeWorkspace(): Promise<{ teamId?: string; enterpriseId?: string }> {
+    if (!this.home) {
+      this.home = (async () => {
+        try {
+          const res = await this.web.auth.test();
+          const teamId = typeof res.team_id === "string" && res.team_id ? res.team_id : undefined;
+          const enterpriseId = typeof res.enterprise_id === "string" && res.enterprise_id ? res.enterprise_id : undefined;
+          if (!teamId) throw new Error("auth.test named no team");
+          return { teamId, ...(enterpriseId ? { enterpriseId } : {}) };
+        } catch (err: unknown) {
+          log.warn("Could not resolve the bot's workspace — events are admitted only from a team id in SLACK_ALLOWED_WORKSPACE", { err });
+          this.home = null;
+          return {};
+        }
+      })();
+    }
+    return this.home;
+  }
+
+  /**
+   * Whether a sender's workspace may reach the bot. Slack delivers events and
+   * clicks from every member of a channel the bot is in, including Slack
+   * Connect users of other organisations, so an empty `SLACK_ALLOWED_USERS`
+   * ("everyone") must still mean everyone in OUR workspace: the sender's team
+   * (or enterprise) must be the bot's own or the configured team id, unless
+   * `SLACK_ALLOWED_WORKSPACE` is `*` or `SLACK_ALLOWED_USERS` names the user.
+   * Fails closed when neither the home workspace nor a team id is known.
+   */
+  private async fromAllowedWorkspace(
+    userId: string,
+    teamId: string | undefined,
+    enterpriseId: string | undefined,
+  ): Promise<boolean> {
+    if (userId && this.config.allowedUsers.includes(userId)) return true;
+    const want = this.slackConfig.allowedWorkspace?.trim();
+    if (want === "*") return true;
+    const accepted = new Set<string>();
+    if (want && SLACK_TEAM_ID_RE.test(want)) accepted.add(want);
+    const home = await this.homeWorkspace();
+    if (home.teamId) accepted.add(home.teamId);
+    if (home.enterpriseId) accepted.add(home.enterpriseId);
+    const ok = (Boolean(teamId) && accepted.has(teamId!)) || (Boolean(enterpriseId) && accepted.has(enterpriseId!));
+    if (!ok) log.info("Ignoring a Slack user from outside the allowed workspace", { platformUserId: userId, teamId, enterpriseId });
+    return ok;
   }
 
   async stop(): Promise<void> {
@@ -444,7 +505,9 @@ export class SlackConnector extends MessagingConnector {
     // rewritten, so a refused click leaves the buttons in place for someone
     // who is allowed to press them.
     const clickerId = typeof payload.user?.id === "string" ? payload.user.id : "";
-    if (!this.isAllowedUser(clickerId)) {
+    const clickerTeam = str(payload.user?.team_id) ?? str(payload.team?.id);
+    const clickerEnterprise = str(payload.user?.enterprise_id) ?? str(payload.enterprise?.id);
+    if (!this.isAllowedUser(clickerId) || !(await this.fromAllowedWorkspace(clickerId, clickerTeam, clickerEnterprise))) {
       log.info("Ignoring approval click from a user outside the allowlist", {
         platformUserId: clickerId,
         actionId,
@@ -636,6 +699,10 @@ export class SlackConnector extends MessagingConnector {
       if (!msg.thread_ts) return;
     }
 
+    // `user_team` is the sender's own workspace; `team` alone can name ours
+    // for a Slack Connect message.
+    if (!(await this.fromAllowedWorkspace(msg.user, str(msg.user_team) ?? str(msg.team), str(msg.enterprise)))) return;
+
     const username = await this.resolveUsername(msg.user);
 
     await this.handleIncomingMessage({
@@ -656,6 +723,7 @@ export class SlackConnector extends MessagingConnector {
   /** A raw Slack `app_mention` event (always a channel mention). */
   private async onAppMention(event: any): Promise<void> {
     if (!event.user || !event.text) return;
+    if (!(await this.fromAllowedWorkspace(event.user, str(event.user_team) ?? str(event.team), str(event.enterprise)))) return;
 
     const username = await this.resolveUsername(event.user);
 
@@ -691,6 +759,11 @@ export class SlackConnector extends MessagingConnector {
       return userId;
     }
   }
+}
+
+/** A non-empty string field, else undefined. */
+function str(v: unknown): string | undefined {
+  return typeof v === "string" && v ? v : undefined;
 }
 
 /**

@@ -1395,6 +1395,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         // Webhook mode mounts /webhooks/slack on the shared HTTP server.
         honoApp: app,
         allowedUsers: config.slack.allowedUsers,
+        // Events and clicks are admitted only from this workspace (or the
+        // bot's own), so a Slack Connect user of another org is not "everyone".
+        allowedWorkspace: process.env.SLACK_ALLOWED_WORKSPACE,
         deliveryChannel: config.slack.deliveryChannel,
         ...(testing.slackApiUrl ? { slackApiUrl: testing.slackApiUrl } : {}),
         botIdentifier: "", // Will be resolved from Slack API on connect

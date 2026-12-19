@@ -706,7 +706,7 @@ every delivery while the secret is empty.
 | `SLACK_MODE` | receive transport: `webhook` or `socket` | auto: `webhook` if `SLACK_SIGNING_SECRET` set, else `socket` |
 | `SLACK_SIGNING_SECRET` | required for `webhook` mode (Events API signature) | — |
 | `SLACK_APP_TOKEN` | required for `socket` mode (Socket Mode) | — |
-| `SLACK_ALLOWED_USERS` | allowlist (comma-separated user IDs) for messages **and** approval button clicks — a click from anyone else gets an ephemeral notice and the buttons stay in place | empty = all allowed |
+| `SLACK_ALLOWED_USERS` | allowlist (comma-separated user IDs) for messages **and** approval button clicks — a click from anyone else gets an ephemeral notice and the buttons stay in place. A listed user is admitted from any workspace | empty = everyone in the allowed workspace (the bot's own, or a team id in `SLACK_ALLOWED_WORKSPACE`; `*` = any) |
 | `SLACK_DELIVERY_CHANNEL` / `SLACK_HOME_CHANNEL` | last-resort channel for the repo digest, after a repo's own `notifications.slack.channel` and the operator's `slack.repoChannels` map | none |
 | `SLACK_OAUTH_CLIENT_ID` / `SLACK_OAUTH_CLIENT_SECRET` / `SLACK_OAUTH_REDIRECT_URI` | "Login with Slack" for dashboard (with `SLACK_ALLOWED_WORKSPACE`) | none |
 | `SLACK_ALLOWED_WORKSPACE` | **required** for Slack login: the team_id or domain the user signed in through (`https://slack.com/team_id` / `team_domain`), or `*` for any workspace. Unset, Slack login is disabled, boot logs an error, and Slack tokens stop verifying | none |
