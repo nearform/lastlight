@@ -94,7 +94,7 @@ dispatch helpers it calls (`src/engine/issue-dispatch.ts`,
 | `taskId` | `durableTaskId` (`src/workflows/durable/git-access.ts`) — see [Workflow Engine → taskId scoping](/spec/06-workflow-engine#taskid-scoping) |
 | `issueDir` | `.lastlight/issue-${issueNumber}` (`.lastlight/jira-kan-7` for a Jira ticket; or `../.lastlight/<key>` when server-mode build assets are relocated; `artifactIssueDir`) |
 | `bootstrapLabel` | From config; default `lastlight:bootstrap` |
-| `contextSnapshot` | Wrapped untrusted user content + branch + sender (`buildContextSnapshot`) |
+| `contextSnapshot` | Wrapped untrusted user content (title, comment, body) + branch + sender (`buildContextSnapshot`); a sender that is not a GitHub login or a branch that is not a strict ref is wrapped too |
 | `combinedContext` | The screened issue body + comment thread, for a workflow whose policy sets `enrichIssueThread` |
 | `fix`, `dependencies`, `gate`, `timeouts` | The **effective** policy blocks and budgets (repo layer already clamped in), so a prompt can render `{{fix.maxAttempts}}` and state the budget it is running under rather than a number frozen in prose |
 | `prePopulateBranch`, `baseBranch`, `externalizeArtifacts`, `publicUrl`, `artifactBaseUrl`, `botMention` | Run-scope facts resolved at dispatch |
@@ -128,12 +128,13 @@ a prompt string" (`packages/workflow-engine/src/durable/context.ts`):
    assets (the target repo's `.lastlight/` layer when there is one, then the
    overlay, then built-ins) and stored under `runs/<runId>/prompts/`; every
    later use, including after a release that edited it, reads the snapshot.
-3. The template is rendered over `{ ...input.vars, ...opts.vars }`. A
-   skill-only step (no `prompt`) instead gets a short generated prompt —
-   `Use the **<primary>** skill to handle this request.`, the other skills,
-   and a `Context:` block listing **only** the run vars named in
-   `opts.context`, so harness plumbing and unwrapped user text never reach
-   the model.
+3. The template is rendered over `{ ...input.vars, ...opts.vars }`, each
+   `{{key}}` value through `services.promptValue` (see "Untrusted values in
+   agent prompts" below). A skill-only step (no `prompt`) instead gets a
+   short generated prompt — `Use the **<primary>** skill to handle this
+   request.`, the other skills, and a `Context:` block listing **only** the
+   run vars named in `opts.context`, each value through the same hook, so
+   harness plumbing and unwrapped user text never reach the model.
 4. `appendPrompt(env)`, if set, runs inside the step and its text is
    appended last (pr-review's per-branch brief, a regate's gate output), so
    a shared prompt head stays cacheable.
@@ -149,6 +150,48 @@ a prompt string" (`packages/workflow-engine/src/durable/context.ts`):
    root if not pre-cloned).
 7. The result is recorded; `parse`, if set, reads the recorded output for
    the step's typed value or `parseError`.
+
+## Untrusted values in agent prompts
+
+An agent prompt wraps every var value in the untrusted-content markers
+(`<<<USER_CONTENT_UNTRUSTED source="var:<key>">>>` … `<<<END_USER_CONTENT_UNTRUSTED>>>`,
+the markers `agent-context/security.md` tells the agent to read as data)
+unless the key is on the one trusted list,
+`src/engine/screen/prompt-vars.ts`. Each entry there is one of:
+
+- **trusted, with a format** the value must match: integers (`prNumber`,
+  `issueNumber`, `fixCycle`, `iteration`, `maxIterations`, `attempt`,
+  `maxAttempts`, `flakyDeferrals`, `maxFlakyDeferrals`, `settledCheckCount`,
+  `gate.*`, `timeouts.*`, `fix.maxAttempts`, `dependencies.minSettledChecks`,
+  `review.cycles`), 40-hex shas (`headSha`, `priorReviewSha`), GitHub names
+  (`owner`, `repo`, `defaultRepo`, `newIssueRepo`, `sender`, `botMention`), a
+  strict git ref (`branch`, `baseBranch`: a fork's branch name is
+  author-chosen), harness paths (`issueDir`, `notesFile`, `verifyScript`,
+  `taskId`), enums (`checksState`, `baseChecksState`, `priorReviewState`,
+  `dependencies.autoMergeMaxImpact`, booleans), harness URLs
+  (`artifactBaseUrl`, `publicUrl`), the subject (`subjectRef`, `forSubject`),
+  harness decision reasons (`reason`, `mayMergeReason`) and `bootstrapLabel`.
+  A value that fails its format is wrapped (and logged at debug).
+- **harness-composed**: a block the harness builds whose builder wraps the
+  untrusted parts itself, so the renderer leaves it alone:
+  `contextSnapshot` (`buildContextSnapshot` wraps the title, comment, body,
+  and a sender or branch that is not a login / strict ref), `ciSection`
+  (the CI report inside it is wrapped), `priorNotes` (its own fence),
+  `subjectLink`, `riskRulesJson`, and the classifier / chat catalogue blocks
+  (`categories`, `examples`, `intentTokens`, `workflowTriggers`,
+  `triggerList`), which their own modules substitute.
+- **untrusted**: always wrapped — issue, PR and comment text (`issueTitle`,
+  `issueBody`, `commentBody`, `prTitle`, `prIntent`, `priorDiscussion`, …),
+  labels, changed paths, `priorAttempts`, and earlier steps' agent output
+  (`baseline`, `phaseOutputs.diagnosis`, `scratch.socratic.qa`, …).
+
+A key on no list is wrapped: unknown means untrusted. The test
+`tests/engine/prompt-vars.test.ts` walks every `{{key}}` in
+`workflows/prompts/**` and fails on one that is not classified, so a new
+var is a decision. A fork's prompt that uses a new var gets it wrapped until
+the list names it. Only agent prompts go through this: commands, gate and
+notify messages and `ctx.render` render values as they are, and so does the
+`${phase.output}` form.
 
 ## Prompt catalogue
 

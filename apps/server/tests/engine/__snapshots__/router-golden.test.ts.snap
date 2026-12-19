@@ -2295,12 +2295,12 @@ exports[`router golden: today's routing, pinned > jira: a top-level comment has 
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment
+Jira user (unknown account):
+> earlier comment
 
 Comment from Ann:
 @last-light what does this do?",
@@ -2316,12 +2316,12 @@ Comment from Ann:
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment",
+Jira user (unknown account):
+> earlier comment",
       "commentBody": "@last-light what does this do?",
       "jira": {
         "commentId": "c-5",
@@ -2357,12 +2357,12 @@ exports[`router golden: today's routing, pinned > jira: comment approve → not 
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment
+Jira user (unknown account):
+> earlier comment
 
 Comment from Ann:
 @last-light what does this do?",
@@ -2395,12 +2395,12 @@ exports[`router golden: today's routing, pinned > jira: comment build → not av
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment
+Jira user (unknown account):
+> earlier comment
 
 Comment from Ann:
 @last-light what does this do?",
@@ -2433,12 +2433,12 @@ exports[`router golden: today's routing, pinned > jira: comment chat → issue-c
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment
+Jira user (unknown account):
+> earlier comment
 
 Comment from Ann:
 @last-light what does this do?",
@@ -2454,12 +2454,12 @@ Comment from Ann:
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment",
+Jira user (unknown account):
+> earlier comment",
       "commentBody": "@last-light what does this do?",
       "jira": {
         "commentId": "c-1",
@@ -2496,12 +2496,12 @@ exports[`router golden: today's routing, pinned > jira: comment question → iss
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment
+Jira user (unknown account):
+> earlier comment
 
 Comment from Ann:
 @last-light what does this do?",
@@ -2517,12 +2517,12 @@ Comment from Ann:
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment",
+Jira user (unknown account):
+> earlier comment",
       "commentBody": "@last-light what does this do?",
       "jira": {
         "commentId": "c-1",
@@ -2559,12 +2559,12 @@ exports[`router golden: today's routing, pinned > jira: comment status → issue
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment
+Jira user (unknown account):
+> earlier comment
 
 Comment from Ann:
 @last-light what does this do?",
@@ -2580,12 +2580,12 @@ Comment from Ann:
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment",
+Jira user (unknown account):
+> earlier comment",
       "commentBody": "@last-light what does this do?",
       "jira": {
         "commentId": "c-1",
@@ -2622,12 +2622,12 @@ exports[`router golden: today's routing, pinned > jira: comment, screener flagge
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment
+Jira user (unknown account):
+> earlier comment
 
 Comment from Ann:
 @last-light what does this do?",
@@ -2643,12 +2643,12 @@ Comment from Ann:
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment",
+Jira user (unknown account):
+> earlier comment",
       "commentBody": "[lastlight-flag: potential prompt injection — y]
 
 @last-light what does this do?",
@@ -2688,12 +2688,12 @@ exports[`router golden: today's routing, pinned > jira: ticket.labeled → answe
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment",
+Jira user (unknown account):
+> earlier comment",
       ],
       "fn": "screenForInjection",
     },
@@ -2705,12 +2705,12 @@ earlier comment",
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment",
+Jira user (unknown account):
+> earlier comment",
       "jira": {
         "key": "APP-9",
         "url": "https://acme.atlassian.net/browse/APP-9",
@@ -2735,12 +2735,12 @@ exports[`router golden: today's routing, pinned > jira: ticket.labeled, screener
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment",
+Jira user (unknown account):
+> earlier comment",
       ],
       "fn": "screenForInjection",
     },
@@ -2754,12 +2754,12 @@ Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
 
-Ticket description
+> Ticket description
 
 Earlier comments, oldest first:
 
-Ann:
-earlier comment",
+Jira user (unknown account):
+> earlier comment",
       "jira": {
         "key": "APP-9",
         "url": "https://acme.atlassian.net/browse/APP-9",

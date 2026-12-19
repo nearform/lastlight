@@ -315,6 +315,15 @@ done < "$TERMS" | sort | uniq -c | sort -rn | head -n "\${MAX_FILES:-20}"`} />
 	</table>
 
 	<p>
+		In an agent prompt, every var that is not on Last Light's trusted list is
+		wrapped in untrusted-content markers, so the agent reads it as data. A
+		trusted var (a number, a sha, a repo name, a branch name in strict ref form)
+		goes in as it is only when its value has the expected format. A var of
+		your own is wrapped until it is added to that list:
+		<a href="/spec/07-phases-and-prompts#untrusted-values-in-agent-prompts">Untrusted values in agent prompts</a>.
+	</p>
+
+	<p>
 		The full list is in the spec: <a href="/spec/07-phases-and-prompts#variable-context">Variable context</a>.
 		The rest of the dispatch context (<code>title</code>, <code>body</code>,
 		<code>labels</code>, …) is in the vars too.

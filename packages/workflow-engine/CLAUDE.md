@@ -35,6 +35,9 @@ core/                The pieces of the retired YAML engine that outlive it (its
   outcome.ts         `isTerminated` / `isSoftOutcome` — the outcome classifiers the
                      durable context and `iterate` share.
   templates.ts       The `{{…}}` template engine used for prompts/models/variants.
+                     An optional value hook (`TemplateValueRenderer`) maps each
+                     `{{key}}` value; agent steps pass `services.promptValue`
+                     (core's untrusted-content wrapping) through it.
                      `lookupContextKey` is the one dotted-path walk over a run
                      context; both `{{a.b}}` and the budget resolver below use it.
   templated-number.ts  `resolveTemplatedNumber`: a budget that may be read from

@@ -243,3 +243,23 @@ describe("markdown → ADF → markdown round-trips", () => {
     expect(adfToMarkdown(markdownToAdf(md))).toBe(md);
   });
 });
+
+describe("markdownToAdf link schemes", () => {
+  const marks = (md: string) =>
+    JSON.stringify(markdownToAdf(md)).match(/"type":"link","attrs":\{"href":"[^"]*"\}/g) ?? [];
+
+  it("emits a link mark for http and https", () => {
+    expect(marks("[a](https://x.example/p) and [b](http://y.example)")).toHaveLength(2);
+  });
+
+  it.each(["javascript:alert(1)", "data:text/html,hi", "/relative", "ftp://x.example", "mailto:a@b.c"])(
+    "keeps a %s link as plain text",
+    (href) => {
+      const md = `see [here](${href}) now`;
+      expect(marks(md)).toEqual([]);
+      const text = (markdownToAdf(md).content[0] as { content: { text: string }[] }).content.map((n) => n.text).join("");
+      expect(text).toBe(md);
+    },
+  );
+});
+

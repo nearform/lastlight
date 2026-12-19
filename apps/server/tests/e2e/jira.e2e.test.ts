@@ -136,7 +136,7 @@ for (const twin of twins("jira-issue-comment", issueComment)) {
       // (A script key's `calls` span every session on it, so this run's turn is the last.)
       const prompt = turn.calls.at(-1)!.prompt;
       expect(prompt).toContain("Earlier comments, oldest first:");
-      expect(prompt).toContain(`Reply from You (Last Light):\n    ${REPLY}`);
+      expect(prompt).toContain(`Reply from You (Last Light):\n    > ${REPLY}`);
       expect(prompt).toContain("which table?");
       await eventually(
         () => expect(jira.botRepliesOn(ASKED.key).at(-1)).toEqual({ markdown: FOLLOW_UP, parentId: root }),

@@ -29,9 +29,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
-import { AgenticShim, configureWorkflowAssets, loadAgentContext } from "lastlight-core/evals";
+import { AgenticShim, configureWorkflowAssets, loadAgentContext, renderPrompt } from "lastlight-core/evals";
 import { readHypothesisSet } from "lastlight-code-facts";
-import { renderTemplate } from "lastlight-workflow-engine";
 
 import { gradeInternalRecall } from "./grade.js";
 import { readSessionLog } from "./metrics.js";
@@ -163,7 +162,7 @@ export function promptContext(inst: Instance | undefined, stored: Record<string,
 }
 
 export function renderPhasePrompt(path: string, ctx: Record<string, unknown>): { text: string; unrendered: boolean } {
-  const text = renderTemplate(readFileSync(path, "utf8"), ctx as never);
+  const text = renderPrompt(readFileSync(path, "utf8"), ctx);
   return { text, unrendered: /\{\{|\}\}/.test(text) };
 }
 

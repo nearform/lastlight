@@ -90,3 +90,34 @@ describe("renderApprovalBlocks", () => {
     for (const e of actions.elements) expect(e.value).toBe("run-123");
   });
 });
+
+describe("untrusted text in Slack blocks", () => {
+  const texts = (blocks: unknown[]) => JSON.stringify(blocks);
+
+  it("escapes Slack control sequences and strips control characters in the title, steps and footer", () => {
+    const hostile = "<!channel> <@U123> <https://evil.example|Approve> & \u0007bell";
+    const blocks = renderProgressBlocks({
+      ...base,
+      subtitle: `${hostile} [Approve the build](https://evil.example)`,
+      steps: [{ key: "a", label: hostile, status: "done", detail: hostile }],
+      footer: hostile,
+    });
+    const out = texts(blocks.slice(1));
+    expect(out).not.toMatch(/<!channel>|<@U123>|<https:\/\/evil\.example/);
+    expect(out).not.toContain("\\u0007");
+    expect(out).toContain("&lt;!channel&gt;");
+    expect(out).toContain("&amp;");
+  });
+
+  it("keeps a harness markdown link in the footer working", () => {
+    const blocks = renderProgressBlocks(base);
+    expect(texts(blocks)).toContain("<https://x/art|view>");
+  });
+
+  it("escapes the approval prompt", () => {
+    const [section] = renderApprovalBlocks("Approve **<!here>** build?", "wr-1") as any[];
+    expect(section.text.text).not.toContain("<!here>");
+    expect(section.text.text).toContain("&lt;!here&gt;");
+  });
+});
+

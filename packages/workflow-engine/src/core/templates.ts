@@ -162,10 +162,25 @@ export function lookupContextKey(ctx: TemplateContext, key: string): unknown {
 }
 
 /**
+ * How one `{{key}}` value reaches the rendered text. `text` is the default
+ * rendering (a string as is, an object as JSON); the hook returns what is
+ * substituted instead. Core's agent-prompt hook wraps every value that is not
+ * on its trusted list in untrusted-content markers
+ * (`apps/server/src/engine/screen/prompt-vars.ts`). Never called for an absent
+ * or empty value.
+ */
+export type TemplateValueRenderer = (key: string, value: unknown, text: string) => string;
+
+export interface RenderTemplateOptions {
+  /** Applied to every `{{key}}` substitution (step 5). Absent: the value as is. */
+  value?: TemplateValueRenderer;
+}
+
+/**
  * Render a template string with the given context.
  * Processes: {{#if}}, {{slugify}}, {{branchUrl}}, {{varName}}.
  */
-export function renderTemplate(template: string, ctx: TemplateContext): string {
+export function renderTemplate(template: string, ctx: TemplateContext, opts: RenderTemplateOptions = {}): string {
   let result = template;
 
   // 0. Maintainer notes: `<!-- … -->` is stripped and never reaches the model.
@@ -271,10 +286,11 @@ export function renderTemplate(template: string, ctx: TemplateContext): string {
   //    read it directly — and the socratic explore loop can read
   //    {{scratch.socratic.qa}}.
   //    Key segments allow hyphens (e.g. {{models.pr-fix}}) — see #1.
-  result = result.replace(/\{\{([\w-]+(?:\.[\w-]+)*)\}\}/g, (_match, key) => {
+  result = result.replace(/\{\{([\w-]+(?:\.[\w-]+)*)\}\}/g, (_match, key: string) => {
     const val = walkKey(key);
     if (val === undefined || val === null) return "";
-    return typeof val === "object" ? JSON.stringify(val) : String(val);
+    const text = typeof val === "object" ? JSON.stringify(val) : String(val);
+    return opts.value && text !== "" ? opts.value(key, val, text) : text;
   });
 
   return result;

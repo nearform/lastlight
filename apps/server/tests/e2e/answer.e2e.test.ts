@@ -41,7 +41,8 @@ for (const twin of twins("answer", answer)) {
           usage: { input: 2000, output: 40 },
           expect: (ctx) => {
             for (const want of [
-              `**Issue title:** ${ISSUE.title}`,
+              // The issue text arrives wrapped in the untrusted-content markers.
+              `**Issue title:** <<<USER_CONTENT_UNTRUSTED source="var:issueTitle">>>\n${ISSUE.title}\n<<<END_USER_CONTENT_UNTRUSTED>>>`,
               ISSUE.body,
               `as a comment on issue #${ISSUE.number}`,
               // The server's own handle, for the skill's suggested commands.

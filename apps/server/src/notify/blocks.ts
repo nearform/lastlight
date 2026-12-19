@@ -12,6 +12,7 @@
  */
 import type { KnownBlock } from "@slack/web-api";
 import { markdownToSlackMrkdwn } from "../connectors/slack/mrkdwn.js";
+import { escapeSlack } from "./digest-blocks.js";
 import { STATUS_EMOJI } from "./render.js";
 import type { ProgressModel, ProgressStep } from "./types.js";
 
@@ -41,11 +42,27 @@ function context(elements: string[]): KnownBlock {
   };
 }
 
+/**
+ * Text that did not come from the harness (an issue title, an agent's step
+ * detail or footer, a rendered approval prompt) made safe for mrkdwn BEFORE
+ * any markdown is converted: control characters dropped, `&` `<` `>` escaped
+ * so no `<!channel>`, `<@U…>` or `<url|label>` survives. `noLinks` also
+ * breaks the markdown link opener `](`, so the conversion cannot build a
+ * `<url|label>` out of it: for text where no link belongs (an issue title).
+ */
+export function slackSafe(text: string, opts: { noLinks?: boolean } = {}): string {
+  const out = escapeSlack(
+    // eslint-disable-next-line no-control-regex
+    text.replace(/[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/g, ""),
+  );
+  return opts.noLinks ? out.replace(/\]\(/g, "]\u200b(") : out;
+}
+
 /** One checklist line, e.g. "✅ *Architect* — done", matching render.ts content. */
 function stepLine(step: ProgressStep): string {
   const emoji = STATUS_EMOJI[step.status] ?? STATUS_EMOJI.pending;
-  const detail = step.detail ? ` — ${step.detail}` : "";
-  return markdownToSlackMrkdwn(`${emoji} **${step.label}**${detail}`);
+  const detail = step.detail ? ` — ${slackSafe(step.detail)}` : "";
+  return markdownToSlackMrkdwn(`${emoji} **${slackSafe(step.label)}**${detail}`);
 }
 
 /** Batch checklist lines into section-sized chunks (Slack's 3000-char limit). */
@@ -70,7 +87,7 @@ export function renderProgressBlocks(model: ProgressModel): KnownBlock[] {
   const blocks: KnownBlock[] = [headerBlock(`🤖 ${model.title}`)];
 
   if (model.subtitle?.trim()) {
-    blocks.push(section(markdownToSlackMrkdwn(`**${model.subtitle}**`)));
+    blocks.push(section(markdownToSlackMrkdwn(`**${slackSafe(model.subtitle, { noLinks: true })}**`)));
   }
 
   const meta = (model.meta ?? [])
@@ -99,7 +116,7 @@ export function renderProgressBlocks(model: ProgressModel): KnownBlock[] {
     blocks.push(section(`… _and ${foldedSteps} more steps_`));
   }
 
-  if (model.footer?.trim()) blocks.push(context([markdownToSlackMrkdwn(model.footer)]));
+  if (model.footer?.trim()) blocks.push(context([markdownToSlackMrkdwn(slackSafe(model.footer))]));
 
   return blocks;
 }
@@ -111,7 +128,7 @@ export function renderProgressBlocks(model: ProgressModel): KnownBlock[] {
  * a markdown-only surface would post (kept under Slack's section limit).
  */
 export function renderApprovalBlocks(prompt: string, workflowRunId: string): KnownBlock[] {
-  const text = markdownToSlackMrkdwn(prompt);
+  const text = markdownToSlackMrkdwn(slackSafe(prompt));
   const clamped =
     text.length > MAX_SECTION_CHARS ? text.slice(0, MAX_SECTION_CHARS - 1) + "…" : text;
   return [

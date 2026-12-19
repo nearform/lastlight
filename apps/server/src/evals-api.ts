@@ -177,6 +177,9 @@ export { buildSpecObligations } from "./engine/review-spec.js";
 // The site investigator's `{{prIntent}}` block — the replay's `--pr-context`
 // renders it from the case's PR with the same function the pipeline uses.
 export { renderPrIntent } from "./engine/pr-intent.js";
+// An agent prompt as the pipeline renders it: every untrusted var wrapped
+// (`engine/screen/prompt-vars.ts`), so a replay sends the same bytes.
+export { renderPrompt } from "./engine/screen/prompt-vars.js";
 export type { SpecObligationSet, SpecInputs } from "./engine/review-spec.js";
 
 // The event shim — the stream-json session jsonl every agent phase writes, and

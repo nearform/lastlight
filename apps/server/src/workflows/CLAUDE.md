@@ -297,6 +297,15 @@ sits `services.promptContext(model)` (`services.ts`): for a `claude-code`
 step, `skipAgentPublish` + `hostPublishesArtifacts`, the retired YAML
 runner's `promptContextFor`.
 
+In an agent prompt (a template or a skill step's context) every var value
+is wrapped in untrusted-content markers unless it is on the trusted list,
+`src/engine/screen/prompt-vars.ts` (`services.promptValue`): trusted vars
+carry a format and are wrapped when the value fails it, harness-composed
+blocks (`contextSnapshot`, `ciSection`, …) wrap their own untrusted parts,
+and an unknown key is wrapped. `tests/engine/prompt-vars.test.ts` fails on a
+prompt `{{key}}` that is not classified. Callers never wrap a var
+themselves.
+
 A run renders each prompt from the text it first read (`prompts.ts`:
 `runs/<runId>/prompts/<sha256(path)>`), and each shell script likewise
 (`runs/<runId>/scripts/…`), so a parked run never resumes under a newer

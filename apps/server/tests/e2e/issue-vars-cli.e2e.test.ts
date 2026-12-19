@@ -57,7 +57,7 @@ describe("e2e: issue vars on a CLI dispatch", () => {
     // body inside the untrusted markers. The scripted turn calls no tool, so
     // all of it came from the dispatch's read.
     expect(prompt).toContain(`Branch: lastlight/${ISSUE.number}-login-redirect-loops-on-expired-session`);
-    expect(prompt).toContain(`Issue title: ${ISSUE.title}`);
+    expect(prompt).toContain(`Issue title:\n${UNTRUSTED_OPEN} source="github-issue-title">>>\n${ISSUE.title}`);
     expect(prompt).toContain(`${UNTRUSTED_OPEN} source="github-issue-body">>>\n${ISSUE.body}`);
     // `issueLabels`.
     expect(prompt).toContain("needs-triage");

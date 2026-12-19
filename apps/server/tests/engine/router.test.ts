@@ -1970,7 +1970,7 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
 
   const ticketText =
     'Jira ticket KAN-1: Login is slow\nhttps://acme.atlassian.net/browse/KAN-1\nRepo: cliftonc/drizzle-cube\n\n' +
-    'Takes 10s on staging.';
+    '> Takes 10s on staging.';
   const replyContext = {
     ...base,
     _routeKey: 'jira.ticket_comment',
@@ -2003,8 +2003,8 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     const withComments = {
       ...ticket,
       comments: [
-        { id: '1', author: 'Grace', fromBot: false, body: 'Only on staging?' },
-        { id: '2', author: 'Last Light', fromBot: true, body: 'Looks like the session lookup.' },
+        { id: '1', author: 'Grace', accountId: 'acc-grace', fromBot: false, body: 'Only on staging?' },
+        { id: '2', author: 'Last Light', accountId: 'bot-1', fromBot: true, body: 'Looks like the session lookup.' },
       ],
     };
     const result = await routeEvent(jiraEnvelope({ jira: withComments }), makeDeps());
@@ -2012,7 +2012,7 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     expect(result.context.body).toBe(
       ticketText +
         '\n\nEarlier comments, oldest first:\n\n' +
-        'Grace:\nOnly on staging?\n\nYou (Last Light):\nLooks like the session lookup.',
+        'Jira user acc-grace:\n> Only on staging?\n\nYou (Last Light):\n> Looks like the session lookup.',
     );
   });
 

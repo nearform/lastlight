@@ -25,6 +25,7 @@
  * mock, no sandbox, no harness.
  */
 
+import { wrapUntrusted } from "./screen/untrusted.js";
 import { coerceLedger, priorReviewOf, renderLedgerForSelect } from "./review-ledger.js";
 import { renderPriorDiscussion } from "./pr-discussion.js";
 import { renderPrIntent } from "./pr-intent.js";
@@ -1610,7 +1611,7 @@ export function renderContext(
     // were evidence — `{{#if ciSection}}` is how the templates gate the block.
     ciSection:
       failedChecks && !failedChecks.includes("No failed checks")
-        ? `CI FAILURES (from GitHub Actions — fix these first):\n${failedChecks}`
+        ? `CI FAILURES (from GitHub Actions — fix these first):\n${wrapUntrusted(failedChecks, { source: "ci-failure-report" })}`
         : "",
     ciLogsAvailable: state.ciReport?.logsAvailable ?? false,
     // The BRANCHABLE half of the same fact, and not simply the negation of the

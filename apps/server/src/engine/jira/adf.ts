@@ -270,7 +270,10 @@ function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
     // only a link it sits in.
     nodes.push(textNode(m[1], [...marks.filter((mk) => mk.type === "link"), { type: "code" }]));
   } else if (best.kind === "link") {
-    nodes.push(...parseInline(m[1], [...marks, { type: "link", attrs: { href: m[2] } }]));
+    // Only a web link becomes a link mark; any other scheme (`javascript:`,
+    // `data:`, a relative path) keeps its markdown as plain text.
+    if (isWebHref(m[2])) nodes.push(...parseInline(m[1], [...marks, { type: "link", attrs: { href: m[2] } }]));
+    else nodes.push(textNode(m[0], marks));
   } else {
     nodes.push(...parseInline(m[1], [...marks, { type: best.kind }]));
   }
@@ -288,6 +291,16 @@ function firstOutsideCode(text: string, re: RegExp, inCode: (i: number) => boole
     if (!inCode(opens) && !inCode(closes)) return m;
   }
   return null;
+}
+
+/** An absolute `http:` / `https:` URL. */
+function isWebHref(href: string): boolean {
+  try {
+    const url = new URL(href.trim());
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 function textNode(text: string, marks: AdfMark[]): AdfNode {

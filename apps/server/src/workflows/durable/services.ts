@@ -64,7 +64,8 @@ import {
   type ReviewPlanArgs,
   type ReviewSurveyArgs,
 } from "./lib/review-effects.js";
-import { renderTemplate, type TemplateContext, type WorkflowStateStore } from "lastlight-workflow-engine";
+import { type WorkflowStateStore } from "lastlight-workflow-engine";
+import { renderPrompt, renderPromptValue } from "../../engine/screen/prompt-vars.js";
 import { assertDeclaredAsset, type AppEffect } from "lastlight-workflow-engine/durable";
 import { surveyUnitsBody, type UnitModelCall } from "../handlers/survey-units.js";
 
@@ -280,7 +281,7 @@ export function reviewEffects(
         const template = deps.prompts
           ? await deps.prompts.load(run.runId, a.prompt)
           : (deps.assets?.loadPromptTemplate(a.prompt) ?? "");
-        system = renderTemplate(template, run.vars as unknown as TemplateContext);
+        system = renderPrompt(template, run.vars);
       } catch (err) {
         promptError = err;
       }
@@ -445,6 +446,9 @@ export function createWorkflowServices(
     // publish its notes (repo mode: the orchestrator publishes them after the
     // turn). The retired YAML runner's `promptContextFor`, on the run's frozen
     // `externalizeArtifacts`.
+    // Every var an agent prompt renders is wrapped in untrusted-content markers
+    // unless it is on the trusted list (`engine/screen/prompt-vars.ts`).
+    promptValue: renderPromptValue,
     promptContext: (model) => claudeCodePromptContext(model, run.vars.externalizeArtifacts === true ? "server" : "repo"),
     baseConfig: () => ({
       ...deps.config,
