@@ -247,7 +247,9 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   (`sandbox-base.Dockerfile`: `node:24-slim` as the default Node, with `fnm` for
   on-demand version switches when a repo pins one via `.nvmrc` / `.node-version`
   (fetched from nodejs.org, on the egress allowlist) — no extra Node versions are
-  pre-baked — plus `python3`, `semgrep`/`gitleaks`, and `uv`). The base
+  pre-baked — plus `python3`, `semgrep`/`gitleaks`, and `uv`; every download is
+  pinned to a version and SHA-256 in `packages/code-facts/toolchain.json` and
+  checked by `deploy/fetch-pinned.sh`). The base
   holds the heavy, stable toolchain; each leaf image adds only a thin agentic-pi
   (vendored from the workspace via a `pnpm deploy` bundle built in the
   Dockerfile) + agent-context + entrypoint tail, so ordinary releases don't

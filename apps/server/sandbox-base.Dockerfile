@@ -50,8 +50,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 ENV FNM_DIR=/usr/local/share/fnm
 ENV PATH=$FNM_DIR/aliases/default/bin:$PATH
-RUN curl -fsSL https://fnm.vercel.app/install \
-      | bash -s -- --install-dir "$FNM_DIR" --skip-shell \
+
+# Every file this image downloads is pinned to a version AND a SHA-256 in
+# packages/code-facts/toolchain.json and fetched through deploy/fetch-pinned.sh,
+# which refuses a download whose digest differs from its pin. No installer
+# script is piped to a shell. To bump a tool, see the `$comment` in
+# toolchain.json. `TARGETARCH` is set by BuildKit and picks the linux row.
+ARG TARGETARCH
+ARG PINS=/usr/local/share/lastlight-pins
+COPY packages/code-facts/toolchain.json apps/server/deploy/fetch-pinned.sh $PINS/
+
+# fnm: the pinned release binary (it was the unpinned fnm.vercel.app installer).
+RUN case "${TARGETARCH:-amd64}" in \
+      arm64) P=linux-arm64 ;; \
+      amd64) P=linux-x64 ;; \
+      *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+ && sh $PINS/fetch-pinned.sh $PINS/toolchain.json image fnm "$P" /tmp/fnm.zip \
+ && mkdir -p "$FNM_DIR" \
+ && unzip -q /tmp/fnm.zip fnm -d "$FNM_DIR" \
+ && rm /tmp/fnm.zip \
+ && chmod 755 "$FNM_DIR/fnm" \
  && ln -s "$FNM_DIR/fnm" /usr/local/bin/fnm \
  && chmod -R a+rX "$FNM_DIR" \
  && mkdir -p "$FNM_DIR/multishells" "$FNM_DIR/node-versions" \
@@ -97,38 +116,31 @@ ENV BASH_ENV=/etc/bash.bashrc.fnm
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
 
-# Scanners, fetched per-ARCH and PINNED. The version defaults below MUST match
+# Scanners, fetched per-ARCH and PINNED by version and digest in
 # `packages/code-facts/toolchain.json` — the single source of truth the facts
 # envelope stamps and the eval preflight refuses on (WP2 of the retired
 # review-evidence-pipeline plan; see docs/plans/deterministic-pr-levers.md).
-# gitleaks was hardcoded to the linux_x64
-# asset, which made an arm64 build of this image either fail outright or bake an
-# x86 binary that cannot exec — gitleaks publishes linux_arm64 at this exact
-# version (as does opengrep, and as do both for darwin; see toolchain.json's
-# `sources` map). `TARGETARCH` is set for us by BuildKit.
+# Versions are read from it here, never repeated as Dockerfile ARGs, so the
+# image and the stamp cannot drift apart.
 #
 # Two scanners on purpose: semgrep belongs to the separate `security-review`
 # workflow; OPENGREP is the engine slot for the pr-review `patterns` family
 # (locked decision 7 — Semgrep's registry-rules licence plausibly excludes a
 # review product; the `opengrep` npm name is an empty stub, so it is fetched as
-# a release binary, never from npm). semgrep used to float
-# (`pipx install semgrep`) — now pinned so the image stops drifting (§D3/§E4).
-ARG TARGETARCH
-ARG SEMGREP_VERSION=1.174.0
-ARG GITLEAKS_VERSION=8.21.2
-ARG OPENGREP_VERSION=1.27.1
+# a release binary, never from npm). semgrep is pinned to the manifest version.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-pip pipx \
+    && SEMGREP_VERSION="$(jq -er '.binaries.semgrep.version' $PINS/toolchain.json)" \
     && PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install "semgrep==${SEMGREP_VERSION}" \
     && case "${TARGETARCH:-amd64}" in \
-         arm64) GITLEAKS_ARCH=arm64; OPENGREP_ARCH=aarch64 ;; \
-         amd64|"") GITLEAKS_ARCH=x64; OPENGREP_ARCH=x86 ;; \
-         *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
-       esac \
-    && curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GITLEAKS_ARCH}.tar.gz" \
-       | tar -xz -C /usr/local/bin gitleaks \
-    && curl -sSfL -o /usr/local/bin/opengrep \
-       "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_manylinux_${OPENGREP_ARCH}" \
+      arm64) P=linux-arm64 ;; \
+      amd64) P=linux-x64 ;; \
+      *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && sh $PINS/fetch-pinned.sh $PINS/toolchain.json binaries gitleaks "$P" /tmp/gitleaks.tgz \
+    && tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks \
+    && rm /tmp/gitleaks.tgz \
+    && sh $PINS/fetch-pinned.sh $PINS/toolchain.json binaries opengrep "$P" /usr/local/bin/opengrep \
     && chmod +x /usr/local/bin/opengrep \
     && gitleaks version && opengrep --version \
     && apt-get purge -y python3-pip \
@@ -140,9 +152,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Single static binary; `uv run script.py` honours PEP 723 inline dependency
 # blocks and resolves them into a cached venv (UV_CACHE_DIR is pointed at the
 # shared /cache volume at runtime, mirroring the npm/pnpm/yarn cache wiring).
-# Pinned via the versioned install URL — default matches toolchain.json.
-ARG UV_VERSION=0.12.5
-RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | env UV_INSTALL_DIR=/usr/local/bin sh \
+# The pinned release tarball (uv + uvx), checked against its digest.
+RUN case "${TARGETARCH:-amd64}" in \
+      arm64) P=linux-arm64 ;; \
+      amd64) P=linux-x64 ;; \
+      *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+ && sh $PINS/fetch-pinned.sh $PINS/toolchain.json binaries uv "$P" /tmp/uv.tgz \
+ && tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 --wildcards '*/uv' '*/uvx' \
+ && rm /tmp/uv.tgz \
  && uv --version
 
 # Create non-root agent user, UID/GID pinned to 10001 to MATCH the harness

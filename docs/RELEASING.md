@@ -185,6 +185,23 @@ a `workflow_dispatch` from another branch is refused before the job starts. The
 and need no environment. If a new package joins the npm list, its
 trusted-publisher entry must name the `npm-release` environment too.
 
+Every release workflow checks out the release tag by its full name
+(`refs/tags/<tag>`) or a commit SHA, never the short name: `actions/checkout`
+given `v1.2.3` takes a branch named `v1.2.3` over the tag. `publish.yml`'s
+`resolve` job decides the ref once (a release tag held to
+`v<major>.<minor>.<patch>[-pre]`; a dispatch `tag` input of that shape or a full
+40-character SHA; no input builds the dispatched commit) and every other job,
+the reused `ci.yml` gate included, checks out its output. The agentic-pi
+workflows hold their tag to `agentic-pi-v*` / `image-v*` the same way.
+
+Every file an image build downloads (gitleaks, opengrep, uv, fnm, Docker's apt
+key) is pinned to a version and a SHA-256 in `packages/code-facts/toolchain.json`
+and fetched through `apps/server/deploy/fetch-pinned.sh`, which fails the build
+on a digest mismatch; the Docker CLI comes from Docker's signed apt repository
+at the version pinned there. To bump one, change its `version`, replace each
+linux `sha256` with the new release asset's digest (from the project's checksum
+file, cross-checked with `sha256sum` of the download), and rebuild.
+
 Every third-party action is pinned to a full commit SHA, with its release in a
 trailing comment (`uses: actions/checkout@<sha> # v7.0.1`). To upgrade one,
 resolve the new tag's commit (`gh api repos/<owner>/<repo>/git/ref/tags/<tag>`,
