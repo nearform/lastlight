@@ -37,7 +37,12 @@ const log = logger("trigger-guards");
  */
 export const issueIsQuestion: Guard = defineGuard("issueIsQuestion", async ({ facts, event, workflow, deps }) => {
   if (!(await facts.issueIsQuestion())) return { run: false, reason: "the issue is work, not a question" };
-  const limited = await answerRateLimited(workflow.name, event, deps.db);
+  // A failed count admits the question: the limit bounds spend, and a read
+  // error must not silently drop an answer.
+  const limited = await answerRateLimited(workflow.name, event, deps.db).catch((err: unknown) => {
+    log.warn("Could not count question runs; not rate limiting", { workflow: workflow.name, repo: event.repo, err });
+    return undefined;
+  });
   if (limited) {
     log.warn("Question run rate-limited", { workflow: workflow.name, repo: event.repo, author: event.sender, limit: limited });
     return { run: false, reason: `rate limited: ${limited}` };
