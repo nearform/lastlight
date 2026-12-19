@@ -38,7 +38,7 @@
  */
 
 import { join, resolve, sep } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { parseUntrustedYaml } from "./untrusted-yaml.js";
 import { providerByPrefix, oauthProviderByModelPrefix } from "./providers.js";
 import {
   DIAGNOSIS_CLASSES,
@@ -595,7 +595,7 @@ export function parseRepoConfigYaml(
 ): { config?: Record<string, unknown>; warnings: RepoConfigWarning[] } {
   let parsed: unknown;
   try {
-    parsed = parseYaml(raw);
+    parsed = parseUntrustedYaml(raw);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return {

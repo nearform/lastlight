@@ -3,6 +3,7 @@ import {
   checkLockfileDelta,
   isLockfilePath,
   lockfileKind,
+  parseLockfile,
   manifestChangedNames,
   verifyLockfileDelta,
   type FileAtRef,
@@ -248,5 +249,13 @@ describe("verifyLockfileDelta", () => {
     const v = await verifyLockfileDelta(r, "o", "r", "old", "new", ["go.sum"]);
     expect(v.ok).toBe(false);
     expect(r.calls).toEqual([]);
+  });
+});
+
+describe("parseLockfile on a lockfile full of YAML aliases", () => {
+  it("fails closed (null) rather than resolving them", () => {
+    const pnpm = "lockfileVersion: '9.0'\npackages:\n  a@1.0.0: &x {}\n" +
+      Array.from({ length: 5_000 }, (_, i) => `  p${i}@1.0.0: *x\n`).join("");
+    expect(parseLockfile("pnpm", pnpm)).toBeNull();
   });
 });

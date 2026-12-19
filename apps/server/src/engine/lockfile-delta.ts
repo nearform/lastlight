@@ -27,7 +27,7 @@
  *
  * Core cannot import `lastlight-code-facts`, hence this small parser here.
  */
-import { parse as parseYaml } from "yaml";
+import { parseUntrustedYaml as parseYaml } from "lastlight-shared";
 
 /** The lockfile formats {@link checkLockfileDelta} can read. */
 export type LockfileKind = "npm" | "pnpm" | "yarn";

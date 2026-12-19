@@ -978,6 +978,20 @@ describe("parseRepoConfigYaml", () => {
     expect(parsed.config).toEqual({ models: { triage: "openai/gpt-5.5" } });
   });
 
+  it("refuses a file with more anchors and aliases than the cap, before resolving any", () => {
+    // Aliases of an empty collection: `yaml`'s own maxAliasCount never counts them.
+    const raw = "x:\n  - &a []\n" + "  - *a\n".repeat(5_000);
+    const parsed = parseRepoConfigYaml(raw, "acme/widget");
+    expect(parsed.config).toBeUndefined();
+    expect(parsed.warnings[0]?.code).toBe("invalid-yaml");
+    expect(parsed.warnings[0]?.message).toContain("too many YAML anchors and aliases");
+  });
+
+  it("still reads a file with a few anchors and aliases", () => {
+    const parsed = parseRepoConfigYaml("a: &m openai/gpt-5.5\nmodels:\n  triage: *m\n");
+    expect(parsed.config).toEqual({ a: "openai/gpt-5.5", models: { triage: "openai/gpt-5.5" } });
+  });
+
   it("a malformed file leaves the whole config untouched end-to-end", () => {
     const parsed = parseRepoConfigYaml("models: [unclosed", "acme/widget");
     const result = resolveRepoConfig(base(), policy(), { ...layerWith(parsed.config), warnings: parsed.warnings });

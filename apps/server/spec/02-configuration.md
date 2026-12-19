@@ -629,7 +629,10 @@ short-circuits with zero fetches and the operator's `crons.disable` is final.
   request goes out (etag / tree sha), so a cron fanning out over N repos costs N
   conditional requests and zero downloads. Caps: `REPO_CONFIG_MAX_FILES` = 200,
   `REPO_CONFIG_MAX_BYTES` = 2 MiB. Symlinks and non-regular blobs are rejected on
-  sight.
+  sight. `lastlight.yml` is parsed by `parseUntrustedYaml` (`lastlight-shared`),
+  which refuses a file with more than 100 anchors and aliases before resolving
+  any (an `invalid-yaml` warning); the lockfile check parses repository
+  lockfiles the same way.
 - **Resolution** — once per dispatch, at the `dispatchWorkflow` choke point in
   `src/server.ts` (beside the unmanaged-repo guard), so webhook, router, cron,
   `/api/run` and `/api/build` all get the same answer.
