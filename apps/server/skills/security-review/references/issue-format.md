@@ -118,13 +118,13 @@ Set each count to 0 when N/A. Emit the line unconditionally so the structure is 
 
 ### Block 6 — scope note
 
-Always emit, immediately after the suppression note. Lists the human (non-bot) commits actually reviewed, so a maintainer can see what diff produced these findings:
+Always emit, immediately after the suppression note. Lists the commits whose changes survived the § 1.5 churn filter, so a maintainer can see what diff produced these findings:
 
 ```
 > Commits reviewed: {short-sha-1} {subject-1}, {short-sha-2} {subject-2}, …
 ```
 
-Cap at 10 entries; if there are more, append ` +{N} more` after the last item. Subjects are truncated to 60 chars with `…` if longer. Renovate/Dependabot commits are filtered out at § 1.5 and never appear here.
+Cap at 10 entries; if there are more, append ` +{N} more` after the last item. Subjects are truncated to 60 chars with `…` if longer. A commit whose only changes were version bumps and same-origin lockfile updates is filtered out at § 1.5 and does not appear here; no commit is filtered by its author or subject.
 
 ### Block 7 — overflow note
 

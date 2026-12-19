@@ -45,21 +45,38 @@ exactly when composing the issue (§9).
 
 ### 1.5. Compute the changeset
 
-Most weeks the diff is dominated by Renovate/Dependabot churn — strip it so the
-scope is what humans wrote.
+Most weeks the diff is dominated by Renovate/Dependabot churn — version bumps in
+manifests and the lockfile entries that follow them. Strip that churn **by what
+changed, never by who claims to have changed it**: a commit's author name,
+author email and subject are set by whoever made the commit and nothing verifies
+them, so a commit is never dropped for looking like a bot's. A real bot commit
+that only bumps versions simply leaves nothing behind after step 3.
 
-1. `git log --since="${priorScanTs}" --pretty=format:'%H|%an|%ae|%s'`.
-2. Drop a commit when **either**: author email matches
-   `*[bot]@users.noreply.github.com` and name is `dependabot[bot]` /
-   `renovate[bot]` / `github-actions[bot]`; OR the subject starts with
-   `chore(deps)`, `chore(deps-dev)`, `build(deps)`, `build(deps-dev)`, `fix(deps)`.
-3. Accumulate changed files from the surviving commits
+1. `git log --since="${priorScanTs}" --pretty=format:'%H|%s'`. Every commit in
+   the range is in scope.
+2. Accumulate changed files from every commit
    (`git diff-tree --no-commit-id --name-only -r ${sha}`) into a deduped
    `changedFiles` set.
-4. Drop entries that are **only** lockfiles (`package-lock.json`, `pnpm-lock.yaml`,
-   `yarn.lock`, `bun.lockb`, `Gemfile.lock`, `poetry.lock`, `uv.lock`,
-   `Cargo.lock`, `composer.lock`) — catches lockfile changes mixed into human commits.
-5. Build `commitsReviewed` = surviving commits as `{ shortSha, subject }` (used in the scope note).
+3. Drop only churn, file by file, judged on the diff over the whole range
+   (`git diff ${baseSha}..HEAD -- <file>`, where `baseSha` is
+   `git rev-list -1 --before="${priorScanTs}" HEAD`; with no such commit, keep
+   the file):
+   - **Manifest** (`package.json`, `pyproject.toml`, `Cargo.toml`, `Gemfile`,
+     `go.mod`, `composer.json`): drop it only when **every** changed line is a
+     version change of an entry that already existed. Any added or removed
+     dependency, any changed `scripts`, `bin`, `publishConfig`, registry, source,
+     git/URL/file dependency, or any other field keeps it in `changedFiles`.
+   - **Lockfile** (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`,
+     `bun.lockb`, `Gemfile.lock`, `poetry.lock`, `uv.lock`, `Cargo.lock`,
+     `composer.lock`, `go.sum`): drop it only when every changed `resolved` /
+     `tarball` / `source` / registry URL stays on a host the lockfile already
+     used before the range, no entry gains a `git+`, `http:`, `file:` or
+     `link:` source, and no `integrity` / checksum changes without its version
+     changing with it. Otherwise keep it, and review it under **Supply-chain
+     churn** below. A binary lockfile you cannot read (`bun.lockb`) is kept.
+   - Every other path is kept, whatever commit it came from.
+4. Build `commitsReviewed` = every commit in the range that touched a file still
+   in `changedFiles`, as `{ shortSha, subject }` (used in the scope note).
 
 **Early exit.** If `changedFiles` is empty after filtering, **stop**: run no
 scanner, create no issue, emit no Slack message. Write the run summary file (§10)
@@ -112,8 +129,11 @@ drowns the signal).
     hardcoded key/URL-shaped literals gitleaks missed.
   - **Shell exec on attacker-influenced args**: new `execSync`/`exec`/`spawn` where
     any argument is non-static (concatenation, interpolation, request-derived).
-  - **Supply-chain churn** (`package.json` diff): **new** top-level
-    `dependencies`/`devDependencies` entries (not version bumps — filtered at §1.5);
+  - **Supply-chain churn** (manifest and lockfile diffs kept at §1.5): **new**
+    top-level `dependencies`/`devDependencies` entries (not version bumps —
+    filtered at §1.5); a lockfile entry whose download URL moved to a new host,
+    gained a git/http/file source, or changed its integrity hash without a
+    version change;
     flag package name + publisher, higher severity for typosquat-shaped names;
     removed integrity controls (`npm ci` → `npm install`, dropped `--ignore-scripts`
     or provenance flags).
@@ -184,7 +204,7 @@ Write `{issueDir}/security-summary.md`:
 
 **Date**: {YYYY-MM-DD}
 **Prior scan anchor**: {priorScanTs} (issue #{priorScanIssueNumber} or "bootstrap floor")
-**Commits reviewed**: {N} (after filtering Renovate/Dependabot/lockfile-only)
+**Commits reviewed**: {N} (commits whose changes survived the §1.5 churn filter)
 **Changed files**: {nFiles}
 **Summary issue**: #{summaryIssueNumber} (or "none — no findings")
 
