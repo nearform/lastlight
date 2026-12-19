@@ -207,19 +207,42 @@ export const slackRepoOptional: Guard = defineGuard("slackRepoOptional", ({ clas
 });
 
 /**
- * One exploration per Jira ticket at a time (#501, 2b): asked for another while
- * one is in progress, the requester is pointed at the running one's thread.
- * The reply gate's lookup takes a ticket's newest waiting gate, so a second
- * exploration would take the first one's answers.
+ * One active run of a workflow per Jira ticket (#501): asked for another while
+ * one is in progress, the requester is pointed at the running one's thread
+ * (`message` gets the "in [its thread](…)" / "on this ticket" phrase). Each
+ * workflow gets its own named guard from this, so the trigger table and the
+ * manifest say which one guards what.
  */
-export const oneExplorationPerTicket: Guard = defineGuard("oneExplorationPerTicket", async ({ event, workflow, deps }) => {
-  const jira = event.jira;
-  if (!jira || !deps.db) return { run: true };
-  const active = await deps.db.runs.activeForTrigger([workflow.name], `jira:${jira.site}:${jira.key}`);
-  if (!active) return { run: true };
-  const root = jiraThreadRootOf(active);
-  const where = root ? `in [its thread](${jira.url}?focusedCommentId=${root})` : "on this ticket";
-  return {
-    reply: `An exploration is already in progress on this ticket: answer its latest question ${where}. I can start another once it's done.`,
-  };
-});
+function onePerTicket(name: string, message: (where: string) => string): Guard {
+  return defineGuard(name, async ({ event, workflow, deps }) => {
+    const jira = event.jira;
+    if (!jira || !deps.db) return { run: true };
+    const active = await deps.db.runs.activeForTrigger([workflow.name], `jira:${jira.site}:${jira.key}`);
+    if (!active) return { run: true };
+    const root = jiraThreadRootOf(active);
+    return { reply: message(root ? `in [its thread](${jira.url}?focusedCommentId=${root})` : "on this ticket") };
+  });
+}
+
+/**
+ * One exploration per Jira ticket at a time (#501, 2b). The reply gate's lookup
+ * takes a ticket's newest waiting gate, so a second exploration would take the
+ * first one's answers.
+ */
+export const oneExplorationPerTicket: Guard = onePerTicket(
+  "oneExplorationPerTicket",
+  (where) => `An exploration is already in progress on this ticket: answer its latest question ${where}. I can start another once it's done.`,
+);
+
+/**
+ * One build per Jira ticket at a time (#501, phase 3). Nothing else keeps a
+ * second build off a ticket: the PR run lock covers only PR-scoped workflows,
+ * the build gate only autonomy stages, and the dispatcher's generic "already
+ * running" check never matches a durable run. And a second build would delete
+ * the first one's checkout (`build`'s workspace is `per-target-recreate`, keyed
+ * on the ticket) and push to the same branch.
+ */
+export const oneBuildPerTicket: Guard = onePerTicket(
+  "oneBuildPerTicket",
+  (where) => `A build is already in progress on this ticket: follow it ${where}. I can start another once it's done.`,
+);

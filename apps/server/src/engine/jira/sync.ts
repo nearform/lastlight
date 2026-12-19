@@ -1,0 +1,158 @@
+/**
+ * The ticket follows its build (#501 plan §8): a build started from a Jira
+ * ticket moves the ticket through the operator's statuses and links it to
+ * the run and to the PR the build opens.
+ *
+ * - **Run start** (the bridge's `onStart`, a run's first admission): the ticket
+ *   moves to `transitions.started`, and gets a remote link to the run.
+ * - **PR opened** (the GitHub connector's `onPullRequestLifecycle`, ahead of the
+ *   bot-PR filter, since every PR Last Light opens is bot-authored): a remote
+ *   link to the PR, and `transitions.prOpened`.
+ * - **PR merged:** `transitions.merged`. No comment: Jira emails watchers about
+ *   the status change.
+ * - **PR closed without merging:** one comment in the build's thread, so the
+ *   ticket isn't left looking "In Review" for a PR that no longer exists. No
+ *   transition: which status it goes back to is the team's call.
+ *
+ * A PR's ticket comes from the `<!-- lastlight:jira KEY -->` marker its body
+ * carries (`subject-vars.ts`), else from its `lastlight/jira-<key>` branch.
+ *
+ * A status is named, not a transition: transition names differ between
+ * workflows, status names are what a board shows. A move is made only when the
+ * ticket's workflow offers a transition straight to that status from where the
+ * ticket is; otherwise it is logged and skipped, never guessed at. Every step
+ * is best effort: a sync failure never fails a build or drops a PR event.
+ */
+import type { JiraClient } from "./client.js";
+import { markdownToAdf } from "./adf.js";
+import type { StateDb } from "../../state/db.js";
+import type { WorkflowRun } from "../../state/workflow-run-store.js";
+import { jiraThreadRootOf, parseJiraTrigger } from "../../notify/run-subject.js";
+import { runDashboardUrl } from "../../notify/model.js";
+import { logger } from "../../logging/logger.js";
+
+const log = logger("jira-sync");
+
+/** The workflow whose runs the ticket follows. */
+const BUILD = "build";
+
+export interface JiraTransitionNames {
+  started?: string;
+  prOpened?: string;
+  merged?: string;
+}
+
+export interface JiraSyncDeps {
+  client: JiraClient;
+  /** The site's host, as a Jira trigger id carries it (`jira:{site}:{KEY}`). */
+  site: string;
+  /** Target status names; an absent one is no move. */
+  transitions: JiraTransitionNames;
+  db: StateDb;
+  /** For the remote link to a run; none without it. */
+  publicUrl?: string;
+}
+
+/** The parts of a `pull_request` webhook payload the sync reads. */
+export interface PullRequestEvent {
+  action: string;
+  pull_request?: {
+    number?: number;
+    title?: string;
+    body?: string | null;
+    html_url?: string;
+    merged?: boolean;
+    head?: { ref?: string };
+  };
+  repository?: { full_name?: string };
+}
+
+const MARKER = /<!--\s*lastlight:jira\s+([A-Z][A-Z0-9_]*-\d+)\s*-->/;
+const BRANCH = /^lastlight\/jira-([a-z][a-z0-9_]*-\d+)$/i;
+
+/** The ticket a PR belongs to: its body's marker, else its branch. */
+export function ticketOfPullRequest(pr: PullRequestEvent["pull_request"]): string | undefined {
+  const marked = MARKER.exec(pr?.body ?? "")?.[1];
+  if (marked) return marked;
+  const branch = BRANCH.exec(pr?.head?.ref ?? "")?.[1];
+  return branch ? branch.toUpperCase() : undefined;
+}
+
+export class JiraSync {
+  constructor(private readonly deps: JiraSyncDeps) {}
+
+  /** A run's first admission: a build on this site's ticket moves it and links the run. */
+  async onRunStart(run: WorkflowRun): Promise<void> {
+    if (run.workflowName !== BUILD) return;
+    const ticket = parseJiraTrigger(run.triggerId);
+    if (!ticket || ticket.site !== this.deps.site) return;
+    await this.step("link the run", ticket.key, async () => {
+      const url = runDashboardUrl(this.deps.publicUrl, run.id, run.workflowName);
+      if (!url) return;
+      await this.deps.client.addRemoteLink(ticket.key, {
+        globalId: `lastlight-run:${run.id}`,
+        url,
+        title: `Last Light build run`,
+      });
+    });
+    await this.moveTo(ticket.key, this.deps.transitions.started);
+  }
+
+  /** A PR opened or closed in a managed repo: follow it on its ticket, if it has one. */
+  async onPullRequest(event: PullRequestEvent): Promise<void> {
+    const pr = event.pull_request;
+    const key = ticketOfPullRequest(pr);
+    if (!pr || !key) return;
+    const repo = event.repository?.full_name ?? "";
+    if (event.action === "opened") {
+      await this.step("link the PR", key, async () => {
+        if (!pr.html_url) return;
+        await this.deps.client.addRemoteLink(key, {
+          globalId: `lastlight-pr:${repo}#${pr.number}`,
+          url: pr.html_url,
+          title: `PR #${pr.number}: ${pr.title ?? ""}`.trim(),
+        });
+      });
+      await this.moveTo(key, this.deps.transitions.prOpened);
+    } else if (event.action === "closed" && pr.merged) {
+      await this.moveTo(key, this.deps.transitions.merged);
+    } else if (event.action === "closed") {
+      await this.step("note the closed PR", key, async () => {
+        const build = await this.deps.db.runs.latestForTrigger([BUILD], `jira:${this.deps.site}:${key}`);
+        const parentId = build ? jiraThreadRootOf(build) : undefined;
+        const link = pr.html_url ? `[PR #${pr.number}](${pr.html_url})` : `PR #${pr.number}`;
+        await this.deps.client.addComment(key, markdownToAdf(`${link} was closed without merging.`), { parentId });
+      });
+    }
+  }
+
+  /**
+   * Move the ticket to the status named `status`: nothing when none is
+   * configured or it's already there; the first transition the ticket's
+   * workflow offers straight to it (names compared without case); otherwise
+   * logged and skipped.
+   */
+  async moveTo(key: string, status: string | undefined): Promise<void> {
+    if (!status) return;
+    await this.step(`move to "${status}"`, key, async () => {
+      const want = status.toLowerCase();
+      const current = (await this.deps.client.getIssue(key)).status;
+      if (current?.toLowerCase() === want) return;
+      const transition = (await this.deps.client.getTransitions(key)).find((t) => t.toStatus?.toLowerCase() === want);
+      if (!transition) {
+        log.warn("No transition to that status from where the ticket is; leaving it", { key, from: current, to: status });
+        return;
+      }
+      await this.deps.client.transition(key, transition.id);
+    });
+  }
+
+  /** One best-effort step: a failure is logged, never thrown. */
+  private async step(what: string, key: string, fn: () => Promise<void>): Promise<void> {
+    try {
+      await fn();
+    } catch (err) {
+      log.warn(`Jira sync couldn't ${what}`, { key, err });
+    }
+  }
+}

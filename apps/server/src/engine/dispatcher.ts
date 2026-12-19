@@ -935,9 +935,13 @@ async function handleApprovalResponse(
   const decision = context.decision as "approved" | "rejected";
   const sender = (context.sender as string) || "unknown";
   const reason = context.reason as string | undefined;
+  // An issue's gate is keyed `owner/repo#N`; a Jira ticket's on its own
+  // `jira:` trigger id, which the router passes as it is.
   const triggerId = context.repo && context.issueNumber
     ? `${context.repo}#${context.issueNumber}`
-    : undefined;
+    : typeof context.triggerId === "string" && context.triggerId.startsWith("jira:")
+      ? context.triggerId
+      : undefined;
 
   // A Slack text `approve` / `reject` names only its thread: the gate is the
   // one of a run reporting there (keyed on the thread, or on an issue with the
@@ -1012,9 +1016,9 @@ async function handleApprovalResponse(
 }
 
 /**
- * The activity log's Slack + GitHub approval seam (issue #206): one row per
- * resolved gate. Both external routes land in `approval-response`, so one call
- * covers them, complementing the dashboard's own route in `admin/routes.ts`.
+ * The activity log's Slack + GitHub + Jira approval seam (issue #206): one row
+ * per resolved gate. Every external route lands in `approval-response`, so one
+ * call covers them, complementing the dashboard's own route in `admin/routes.ts`.
  */
 async function recordApprovalActivity(
   envelope: EventEnvelope,
@@ -1026,7 +1030,7 @@ async function recordApprovalActivity(
 ): Promise<DispatchOutcome> {
   await recordActivity(deps.db, {
     actorLogin: sender === "unknown" ? null : sender,
-    actorType: envelope.type === "message" ? "slack" : "github",
+    actorType: envelope.source === "jira" ? "jira" : envelope.type === "message" ? "slack" : "github",
     action: decision === "rejected" ? "approval.reject" : "approval.approve",
     targetType: "approval",
     targetId: approval.id,

@@ -86,6 +86,11 @@ export interface DurableBoot {
 
 export interface DurableBootDeps {
   db: StateDb;
+  /**
+   * A Jira ticket's sync (#501 plan §8), told when a run first starts, after
+   * its checklist (so the run's thread exists). Best effort: it never throws.
+   */
+  ticketSync?: { onRunStart(run: WorkflowRun): Promise<void> };
   config: DurableConfig;
   executorConfig: ExecutorConfig;
   blobs: BlobStore;
@@ -226,6 +231,7 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     // GitHub, which this run's fresh-from-base checkout could not publish over.
     if (def.policy?.workspace === "per-target-recreate") await clearLeftoverBranch(run);
     await checklist.start(run, def);
+    await deps.ticketSync?.onRunStart(run);
   };
   const clearLeftoverBranch = async (run: WorkflowRun): Promise<void> => {
     const github = deps.transport.github;

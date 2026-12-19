@@ -57,7 +57,7 @@ A **guard** (`defineGuard`, `src/workflows/triggers/`) narrows a matcher with
 policy the event alone cannot express — `issueIsQuestion` / `issueIsWork`,
 `autonomyStage`, `reviewRequestLabel`, `requestedFromBot`, `dependencyPr` /
 `notDependencyPr`, the retry pair, `reporterRetriage`, `securityScanSummary`,
-the Slack repo-target guards, `oneExplorationPerTicket` (Jira) — and returns run (with extra context), skip with
+the Slack repo-target guards, `oneExplorationPerTicket` and `oneBuildPerTicket` (Jira: one active run of the workflow per ticket) — and returns run (with extra context), skip with
 a reason, or a reply. Guards share one memoised `EventFacts` per event, so a
 classifier call is made at most once whatever number of guards ask. A guard
 that **throws** skips its own candidate only (logged at warn with the
@@ -161,6 +161,8 @@ instead. Only the configured handle matches — there is no legacy fallback (see
 | `pr_review.submitted` / `pr_review_comment.created` | `ignore` | "not yet handled" — placeholder |
 | `ticket.comment` with pending reply gate, in the waiting run's thread | `skill: explore-reply` | Same short-circuit as GitHub, with no mention needed; a comment elsewhere on the ticket is routed as any comment is |
 | `ticket.comment` without a bot mention | `ignore` | reason: "comment doesn't mention the bot". The connector passes such a comment on only while the ticket has a pending reply gate |
+| `ticket.comment` matching `@last-light approve\|reject [reason]` | `skill: approval-response` | A typed command, as on GitHub: the mention directly followed by the verb (the connector writes Jira's account mention as `@<handle>`), anywhere on the ticket, ahead of screening and classification. The gate is found by the ticket's `jira:` trigger id (`getPendingByTrigger`, which returns only `approve` gates, never an exploration's question), and the activity log records the decision as made from Jira. Nothing else is a decision: "looks good, go ahead" is classified like any mention |
+| `ticket.comment` classified BUILD | `skill: build`, or a reply | `build`'s `intent build in=jira`, guarded by `oneBuildPerTicket`: with a build live on the ticket, a reply linking its thread instead. No issue number, so the dispatcher's generic path, not `handleBuild`. The ticket follows the build (`engine/jira/sync.ts`, plan §8) |
 | `ticket.comment` classified EXPLORE | `skill: explore`, or a reply | `explore`'s `intent explore in=jira`, guarded by `oneExplorationPerTicket`: with one in progress on the ticket, a reply linking its thread instead (the reply gate's lookup takes a ticket's newest gate) |
 | `ticket.comment` classified CHAT / QUESTION / STATUS | `skill: issue-comment` | The shared reply process (`docs/plans/jira-connector.md` §10a), with read-only GitHub access on a Jira run |
 | `ticket.comment`, any other intent | `reply` | "`<intent>` isn't available from Jira yet" |

@@ -15,6 +15,8 @@ import {
   issueIsQuestion,
   issueIsWork,
   notDependencyPr,
+  oneBuildPerTicket,
+  oneExplorationPerTicket,
   reporterRetriage,
   requestedFromBot,
   retryDependency,
@@ -302,3 +304,40 @@ describe("slackRepoOptional", () =>
     ["a managed repo", { classified: { repo: REPO } }, { run: true }],
     ["an unmanaged repo", { classified: { repo: "evil/x" } }, { reply: "❌ I'm not configured to work on `evil/x`.\nManaged repos: `acme/app`.\nAsk cliftonc to add it." }],
   ]));
+
+describe("one active run per Jira ticket (#501)", () => {
+  const jira = { site: "acme.atlassian.net", key: "KAN-7", url: "https://acme.atlassian.net/browse/KAN-7" } as EventEnvelope["jira"];
+  const lookups: Array<[string[], string]> = [];
+  const db = (active: unknown) =>
+    ({
+      runs: {
+        activeForTrigger: async (names: string[], triggerId: string) => {
+          lookups.push([names, triggerId]);
+          return active;
+        },
+      },
+    }) as unknown as GuardDeps["db"];
+
+  it.each([
+    ["oneExplorationPerTicket", oneExplorationPerTicket, "explore", "An exploration is already in progress on this ticket: answer its latest question"],
+    ["oneBuildPerTicket", oneBuildPerTicket, "build", "A build is already in progress on this ticket: follow it"],
+  ] as const)("%s runs when no run of its workflow is live on the ticket, and replies with that run's thread when one is", async (name, guard, workflow, says) => {
+    expect(guard.guardName).toBe(name);
+    lookups.length = 0;
+    expect(await guard.evaluate(input({ workflow, event: { source: "jira", jira }, deps: { db: db(null) } }))).toEqual({ run: true });
+    expect(lookups).toEqual([[[workflow], "jira:acme.atlassian.net:KAN-7"]]);
+
+    const live = { id: "run-1", context: { jira: { threadRootId: "10500" } } };
+    const busy = (await guard.evaluate(input({ workflow, event: { source: "jira", jira }, deps: { db: db(live) } }))) as { reply: string };
+    expect(busy.reply).toBe(`${says} in [its thread](https://acme.atlassian.net/browse/KAN-7?focusedCommentId=10500). I can start another once it's done.`);
+
+    // No thread yet (a run the label started, before its checklist posted): the ticket.
+    const unthreaded = (await guard.evaluate(input({ workflow, event: { source: "jira", jira }, deps: { db: db({ id: "run-2", context: {} }) } }))) as { reply: string };
+    expect(unthreaded.reply).toBe(`${says} on this ticket. I can start another once it's done.`);
+  });
+
+  it("lets anything off Jira through, and runs when it can't look", async () => {
+    expect(await oneBuildPerTicket.evaluate(input({ workflow: "build", deps: { db: db({ id: "x" }) } }))).toEqual({ run: true });
+    expect(await oneBuildPerTicket.evaluate(input({ workflow: "build", event: { source: "jira", jira } }))).toEqual({ run: true });
+  });
+});

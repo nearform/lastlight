@@ -1979,6 +1979,47 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     commentBody: '@last-light why is login slow?',
   };
 
+  describe('approve / reject, typed commands (#501, phase 3)', () => {
+    it.each([
+      ['@last-light approve', 'approved', undefined],
+      ['@last-light reject the plan skips the cache', 'rejected', 'the plan skips the cache'],
+      ['@last-light reject', 'rejected', undefined],
+      ['Read it twice. @last-light approve', 'approved', undefined],
+      // Formatting is markup, not words: italic or bold, or a command copied in code formatting.
+      ['@last-light *approve*', 'approved', undefined],
+      ['`@last-light approve`', 'approved', undefined],
+      ['_@last-light reject_ the **cache_key** is wrong', 'rejected', 'the cache_key is wrong'],
+    ])('takes "%s" as the gate decision, keyed to the ticket, without classifying it', async (body, decision, reason) => {
+      mockClassifyComment.mockClear();
+      const result = await routeEvent(jiraEnvelope({ body }), makeDeps());
+      expect(result).toEqual({
+        action: 'handler',
+        handler: 'approval-response',
+        context: {
+          repo: 'cliftonc/drizzle-cube',
+          sender: 'Ada',
+          source: 'jira',
+          triggerId: 'jira:acme.atlassian.net:KAN-1',
+          decision,
+          reason,
+        },
+      });
+      expect(mockClassifyComment).not.toHaveBeenCalled();
+    });
+
+    it("never takes a comment's meaning as a decision: \"looks good, go ahead\" is classified like any mention", async () => {
+      mockClassifyComment.mockResolvedValue({ intent: 'chat' });
+      const result = await routeEvent(jiraEnvelope({ body: '@last-light looks good, go ahead' }), makeDeps());
+      expect(result).toMatchObject({ action: 'handler', handler: 'issue-comment' });
+    });
+
+    it('is no decision without the mention right before the verb', async () => {
+      mockClassifyComment.mockResolvedValue({ intent: 'chat' });
+      const result = await routeEvent(jiraEnvelope({ body: '@last-light I approve of this direction' }), makeDeps());
+      expect(result).toMatchObject({ action: 'handler', handler: 'issue-comment' });
+    });
+  });
+
   it.each(['chat', 'question', 'status'])(
     'gives a %s comment one reply from the shared reply process, keyed to the ticket and its mapped repo',
     async (intent) => {
@@ -2016,7 +2057,7 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     );
   });
 
-  it.each(['build', 'triage', 'review', 'approve', 'reset'])(
+  it.each(['triage', 'review', 'approve', 'reset'])(
     'refuses %s with one comment saying it is not available from Jira yet',
     async (intent) => {
       mockClassifyComment.mockResolvedValue({ intent });
@@ -2129,6 +2170,27 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     const result = await routeEvent(jiraEnvelope({ body: 'looks good to me' }), makeDeps());
     expect(result).toEqual({ action: 'ignore', reason: "comment doesn't mention the bot" });
   });
+  it('starts a build from a mention, keyed to the ticket, with the ticket as its body (#501, phase 3)', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'build' });
+    const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(null) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };
+    const result = await routeEvent(jiraEnvelope({}), deps);
+    // No issue number, so the dispatcher's generic path, not handleBuild.
+    expect(result).toEqual({ action: 'handler', handler: 'build', context: replyContext });
+    expect(deps.db!.runs.activeForTrigger).toHaveBeenCalledWith(['build'], 'jira:acme.atlassian.net:KAN-1');
+  });
+
+  it('points at the build already in progress on the ticket rather than starting a second', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'build' });
+    const active = { id: 'run-b', context: { jira: { threadRootId: '310' } } };
+    const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(active) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };
+    const result = await routeEvent(jiraEnvelope({}), deps);
+    expect(result).toEqual({
+      action: 'reply',
+      message:
+        "A build is already in progress on this ticket: follow it in [its thread](https://acme.atlassian.net/browse/KAN-1?focusedCommentId=310). I can start another once it's done.",
+    });
+  });
+
   it('starts explore from a mention, with the ticket as its body and the mention as what was asked (#501, 2b)', async () => {
     mockClassifyComment.mockResolvedValue({ intent: 'explore' });
     const deps = { db: { runs: { activeForTrigger: vi.fn().mockResolvedValue(null) }, approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] };

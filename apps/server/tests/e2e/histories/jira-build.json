@@ -1,0 +1,133 @@
+{
+  "scenario": "jira-build",
+  "runs": [
+    {
+      "workflow": "build",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "build:guardrails",
+          "success": true
+        },
+        {
+          "skill": "build:guardrails_gate",
+          "success": true
+        },
+        {
+          "skill": "build:architect",
+          "success": true
+        },
+        {
+          "skill": "build:executor",
+          "success": true
+        },
+        {
+          "skill": "build:reviewer",
+          "success": true
+        },
+        {
+          "skill": "build:pr",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "guardrails",
+          "success": true
+        },
+        {
+          "phase": "guardrails_gate",
+          "success": true
+        },
+        {
+          "phase": "waiting_approval",
+          "success": true
+        },
+        {
+          "phase": "architect",
+          "success": true
+        },
+        {
+          "phase": "executor",
+          "success": true
+        },
+        {
+          "phase": "reviewer",
+          "success": true
+        },
+        {
+          "phase": "pr",
+          "success": true
+        },
+        {
+          "phase": "complete",
+          "success": true
+        }
+      ],
+      "approvals": [
+        {
+          "gate": "post_architect",
+          "status": "approved"
+        }
+      ]
+    }
+  ],
+  "github": [
+    "DELETE /repos/acme/widgets/git/refs/heads%2Flastlight%2Fjira-kan-12",
+    "POST /repos/acme/widgets/git/refs",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /repos/acme/widgets/pulls"
+  ],
+  "jira": [
+    {
+      "key": "KAN-12",
+      "movedTo": [
+        "In Progress",
+        "In Review",
+        "Done"
+      ],
+      "links": {
+        "lastlight-run:<id>": "Last Light build run",
+        "lastlight-pr:acme/widgets#1": "PR #1: Add multiply helper (KAN-12)"
+      },
+      "comments": [
+        {
+          "from": "acct-alice",
+          "markdown": "[~accountid:acct-bot] please build this"
+        },
+        {
+          "from": "bot",
+          "markdown": "### 🤖 build for KAN-12\n\n**Add a multiply helper**\n\nBranch: [`lastlight/jira-kan-12`](https://github.com/acme/widgets/tree/lastlight/jira-kan-12) Live run: [watch on the dashboard](http://127.0.0.1/admin/?run=<id>&tab=runs&wf=build)\n\n- ✅ **Guardrails · setup** — Setup verified (install, typecheck, lint) — running the full test suite next\n- ✅ **Guardrails · full test suite** — READY — full test suite passed — [guardrails-report.md](https://github.com/acme/widgets/blob/lastlight%2Fjira-kan-12/.lastlight/jira-kan-12/guardrails-report.md)\n- ✅ **Architect**\n- ✅ **Executor** — Implemented — [executor-summary.md](https://github.com/acme/widgets/blob/lastlight%2Fjira-kan-12/.lastlight/jira-kan-12/executor-summary.md)\n- ✅ **Reviewer** — Approved — [reviewer-verdict.md](https://github.com/acme/widgets/blob/lastlight%2Fjira-kan-12/.lastlight/jira-kan-12/reviewer-verdict.md)\n- ✅ **PR** — [PR #1](https://github.com/acme/widgets/pull/1)\n\n✅ **build complete** — PR #1.",
+          "inThread": 0
+        },
+        {
+          "from": "bot",
+          "markdown": "**Architect analysis complete** — approval required before implementation.\n\n- Branch: `lastlight/jira-kan-12`\n- Plan: `.lastlight/jira-kan-12/architect-plan.md`\n\n**Review & decide:** http://127.0.0.1/admin/?approval=<id> **Or comment:** `@last-light approve` / `@last-light reject [reason]`",
+          "inThread": 0
+        },
+        {
+          "from": "acct-alice",
+          "markdown": "[~accountid:acct-bot] build it again"
+        },
+        {
+          "from": "bot",
+          "markdown": "A build is already in progress on this ticket: follow it in [its thread](http://<jira>/browse/KAN-12?focusedCommentId=20000). I can start another once it's done.",
+          "inThread": 3
+        },
+        {
+          "from": "acct-alice",
+          "markdown": "[~accountid:acct-bot] approve"
+        },
+        {
+          "from": "bot",
+          "markdown": "Approved by Alice Example. Resuming `build`...",
+          "inThread": 5
+        }
+      ]
+    }
+  ]
+}

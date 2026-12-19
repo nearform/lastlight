@@ -756,8 +756,30 @@ async function routeJiraTicket(scope: Scope): Promise<Routing> {
   }
   // Only an answer may skip the mention (the connector lets such a comment
   // through only while a run waits); anything else needs one.
-  if (isComment && !botMatchers(getBotName()).mention.test(comment)) {
+  const bot = botMatchers(getBotName());
+  if (isComment && !bot.mention.test(comment)) {
     return { action: "ignore", reason: "comment doesn't mention the bot" };
+  }
+  // The harness's own gate commands, as on GitHub: `@<bot> approve` /
+  // `@<bot> reject [reason]` (the connector writes Jira's account mention as
+  // `@<handle>`), typed and matched exactly, anywhere on the ticket, ahead of
+  // screening and classification. Nothing else is ever taken as a decision.
+  // A Jira comment is rich text, so formatting around the words (`*approve*`,
+  // a command copied in code formatting) is markup, not part of the command:
+  // matched with emphasis and code markers dropped, `_` only at a word's edge
+  // (a snake_case word in a reason keeps its underscores).
+  const plain = isComment ? comment.replace(/[*`~]+/g, "").replace(/(^|\s)_+|_+(?=[\s.,!?]|$)/g, "$1") : "";
+  const approveMatch = isComment ? plain.match(bot.command("approve\\b")) : null;
+  const rejectMatch = isComment ? plain.match(bot.command("reject\\b(.*)")) : null;
+  if (approveMatch || rejectMatch) {
+    return one("approval-response", {
+      repo: gate.repo,
+      sender: envelope.sender,
+      source: envelope.source,
+      triggerId,
+      decision: approveMatch ? "approved" : "rejected",
+      reason: rejectMatch ? rejectMatch[1]!.trim() || undefined : undefined,
+    });
   }
   // The ticket as the reader sees it. The run gets no Jira tools, so this is all
   // it knows of the ticket; all of it is screened along with the comment.

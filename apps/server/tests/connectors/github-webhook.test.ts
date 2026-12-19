@@ -1409,3 +1409,50 @@ describe("GitHubWebhookConnector — board invalidation", () => {
     expect(emitted?.type).toBe("issue.labeled");
   });
 });
+
+/**
+ * The PR a Jira ticket follows (#501 plan §8). Like the board hook, it sits
+ * above the filters, because Last Light's own PRs are what a ticket follows
+ * (the bot-PR filter drops them) and `closed` never reaches the filters; and it
+ * must not change what happens to the delivery.
+ */
+describe("GitHubWebhookConnector — pull-request lifecycle hook", () => {
+  beforeEach(() => {
+    setRuntimeConfig({ managedRepos: [REPO] } as unknown as LastLightConfig);
+  });
+  afterEach(() => resetRuntimeConfigForTests());
+
+  const hooked = (onPullRequestLifecycle: (e: { action: string }) => void) =>
+    new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: BOT_LOGIN, onPullRequestLifecycle });
+
+  it.each(["opened", "closed"])("hears the bot's own PR %s, and the delivery is filtered as before", async (action) => {
+    const hook = vi.fn();
+    const { json } = await postPullRequest(hooked(hook), { action, authorLogin: BOT_LOGIN, senderLogin: BOT_LOGIN });
+    await new Promise((r) => setImmediate(r));
+    expect(hook).toHaveBeenCalledWith(expect.objectContaining({ action, pull_request: expect.objectContaining({ number: 109 }) }));
+    expect(json.filtered).toBe(true);
+  });
+
+  it("is not told about other PR actions", async () => {
+    const hook = vi.fn();
+    await postPullRequest(hooked(hook), { action: "ready_for_review", authorLogin: "alice", senderLogin: "alice" });
+    await new Promise((r) => setImmediate(r));
+    expect(hook).not.toHaveBeenCalled();
+  });
+
+  it("is not told about an unmanaged repo, and a hook that throws costs nothing", async () => {
+    setRuntimeConfig({ managedRepos: ["someone-else/other"] } as unknown as LastLightConfig);
+    const quiet = vi.fn();
+    await postPullRequest(hooked(quiet), { action: "opened", authorLogin: "alice", senderLogin: "alice" });
+    expect(quiet).not.toHaveBeenCalled();
+
+    setRuntimeConfig({ managedRepos: [REPO] } as unknown as LastLightConfig);
+    const { status } = await postPullRequest(hooked(() => { throw new Error("jira down"); }), {
+      action: "opened",
+      authorLogin: BOT_LOGIN,
+      senderLogin: BOT_LOGIN,
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(status).toBe(200);
+  });
+});

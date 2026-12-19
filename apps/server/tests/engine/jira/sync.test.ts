@@ -1,0 +1,143 @@
+/** The ticket follows its build (#501 plan §8): statuses, links, and a closed PR's note. */
+import { describe, expect, it, vi } from "vitest";
+import { JiraSync, ticketOfPullRequest, type PullRequestEvent } from "#src/engine/jira/sync.js";
+import type { JiraClient } from "#src/engine/jira/client.js";
+import { adfToMarkdown } from "#src/engine/jira/adf.js";
+import type { WorkflowRun } from "#src/state/workflow-run-store.js";
+
+const SITE = "acme.atlassian.net";
+
+/** A ticket in `status`, whose workflow offers `moves` (target statuses) from there. */
+function fakeJira(status: string, moves: string[]) {
+  const calls: string[] = [];
+  const client = {
+    getIssue: vi.fn(async () => ({ status })),
+    getTransitions: vi.fn(async () => moves.map((to, i) => ({ id: String(31 + i), name: `go ${to}`, toStatus: to }))),
+    transition: vi.fn(async (key: string, id: string) => {
+      calls.push(`transition ${key} ${id}`);
+    }),
+    addRemoteLink: vi.fn(async (key: string, link: { globalId: string; url: string; title: string }) => {
+      calls.push(`link ${key} ${link.globalId} ${link.url} "${link.title}"`);
+    }),
+    addComment: vi.fn(async (key: string, body: unknown, opts?: { parentId?: string }) => {
+      calls.push(`comment ${key}${opts?.parentId ? ` in ${opts.parentId}` : ""}: ${adfToMarkdown(body as never)}`);
+      return "10900";
+    }),
+  };
+  return { client, calls };
+}
+
+function sync(client: object, latestBuild: Partial<WorkflowRun> | null = null) {
+  const db = { runs: { latestForTrigger: vi.fn(async () => latestBuild) } };
+  return new JiraSync({
+    client: client as unknown as JiraClient,
+    site: SITE,
+    transitions: { started: "In Progress", prOpened: "In Review", merged: "Done" },
+    db: db as never,
+    publicUrl: "https://ll.example",
+  });
+}
+
+const run = (over: Partial<WorkflowRun> = {}) =>
+  ({ id: "run-1", workflowName: "build", triggerId: `jira:${SITE}:KAN-7`, ...over }) as WorkflowRun;
+
+const pr = (action: string, over: Partial<NonNullable<PullRequestEvent["pull_request"]>> = {}): PullRequestEvent => ({
+  action,
+  repository: { full_name: "acme/widget" },
+  pull_request: {
+    number: 42,
+    title: "Single sign-on",
+    body: "Jira: [KAN-7](https://acme.atlassian.net/browse/KAN-7)\n\n<!-- lastlight:jira KAN-7 -->",
+    html_url: "https://github.com/acme/widget/pull/42",
+    head: { ref: "lastlight/jira-kan-7" },
+    ...over,
+  },
+});
+
+describe("ticketOfPullRequest", () => {
+  it("reads the marker, else the jira- branch, else nothing", () => {
+    expect(ticketOfPullRequest(pr("opened").pull_request)).toBe("KAN-7");
+    expect(ticketOfPullRequest(pr("opened", { body: "no marker" }).pull_request)).toBe("KAN-7");
+    expect(ticketOfPullRequest(pr("opened", { body: "", head: { ref: "lastlight/42-sso" } }).pull_request)).toBeUndefined();
+    expect(ticketOfPullRequest(pr("opened", { body: null, head: { ref: "feature/x" } }).pull_request)).toBeUndefined();
+  });
+});
+
+describe("JiraSync.moveTo", () => {
+  it("takes the transition straight to the named status, names compared without case", async () => {
+    const { client, calls } = fakeJira("To Do", ["In Progress", "Done"]);
+    await sync(client).moveTo("KAN-7", "in progress");
+    expect(calls).toEqual(["transition KAN-7 31"]);
+  });
+
+  it("does nothing when no status is configured, or the ticket is already there", async () => {
+    const { client, calls } = fakeJira("In Progress", ["Done"]);
+    await sync(client).moveTo("KAN-7", undefined);
+    await sync(client).moveTo("KAN-7", "In Progress");
+    expect(calls).toEqual([]);
+    expect(client.getTransitions).not.toHaveBeenCalled();
+  });
+
+  it("leaves the ticket where it is when its workflow offers no move to that status", async () => {
+    const { client, calls } = fakeJira("To Do", ["In Progress"]);
+    await sync(client).moveTo("KAN-7", "In Review");
+    expect(calls).toEqual([]);
+  });
+
+  it("never throws: a refused transition is logged and skipped", async () => {
+    const { client } = fakeJira("To Do", ["In Progress"]);
+    client.transition.mockRejectedValueOnce(new Error("Jira 400: a field is required"));
+    await expect(sync(client).moveTo("KAN-7", "In Progress")).resolves.toBeUndefined();
+  });
+});
+
+describe("JiraSync.onRunStart", () => {
+  it("links a build's run on its ticket and moves the ticket to started", async () => {
+    const { client, calls } = fakeJira("To Do", ["In Progress"]);
+    await sync(client).onRunStart(run());
+    expect(calls).toEqual([
+      'link KAN-7 lastlight-run:run-1 https://ll.example/admin/?run=run-1&tab=runs&wf=build "Last Light build run"',
+      "transition KAN-7 31",
+    ]);
+  });
+
+  it("leaves every other run alone: another workflow, a GitHub issue, another site", async () => {
+    const { client, calls } = fakeJira("To Do", ["In Progress"]);
+    const s = sync(client);
+    await s.onRunStart(run({ workflowName: "explore" }));
+    await s.onRunStart(run({ triggerId: "acme/widget#7" }));
+    await s.onRunStart(run({ triggerId: "jira:other.atlassian.net:KAN-7" }));
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("JiraSync.onPullRequest", () => {
+  it("opened: links the PR on the ticket and moves it to prOpened", async () => {
+    const { client, calls } = fakeJira("In Progress", ["In Review"]);
+    await sync(client).onPullRequest(pr("opened"));
+    expect(calls).toEqual([
+      'link KAN-7 lastlight-pr:acme/widget#42 https://github.com/acme/widget/pull/42 "PR #42: Single sign-on"',
+      "transition KAN-7 31",
+    ]);
+  });
+
+  it("merged: moves the ticket to merged, and says nothing", async () => {
+    const { client, calls } = fakeJira("In Review", ["Done"]);
+    await sync(client).onPullRequest(pr("closed", { merged: true }));
+    expect(calls).toEqual(["transition KAN-7 31"]);
+  });
+
+  it("closed without merging: one comment in the build's thread, no transition", async () => {
+    const { client, calls } = fakeJira("In Review", ["To Do"]);
+    await sync(client, { id: "run-1", context: { jira: { threadRootId: "10500" } } } as never).onPullRequest(
+      pr("closed", { merged: false }),
+    );
+    expect(calls).toEqual(["comment KAN-7 in 10500: [PR #42](https://github.com/acme/widget/pull/42) was closed without merging."]);
+  });
+
+  it("does nothing for a PR with no ticket", async () => {
+    const { client, calls } = fakeJira("To Do", ["In Progress"]);
+    await sync(client).onPullRequest(pr("opened", { body: "", head: { ref: "lastlight/42-sso" } }));
+    expect(calls).toEqual([]);
+  });
+});

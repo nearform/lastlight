@@ -131,7 +131,7 @@ interface JiraConfig {                      // the Jira connector (#501); presen
   triggerLabel: string;                    // Jira label that opts a ticket in (default `lastlight`)
   allowedAccountIds: string[];             // accountIds allowed to trigger/comment/approve; EMPTY = nobody
   projects: Record<string, { repo: string; components?: Record<string, string> }>;
-  transitions: { started?: string; prOpened?: string; merged?: string };  // target status names
+  transitions: { started?: string; prOpened?: string; merged?: string };  // target STATUS names a build's ticket moves to (engine/jira/sync.ts); each optional
   webhook: { url: string | null; name: string | null };  // the webhook `jira webhook sync` manages; both or neither
 }
 
@@ -738,6 +738,15 @@ container by name; it is not read from `secrets/.env`:
 | Var | Purpose | Default |
 |---|---|---|
 | `JIRA_ADMIN_EMAIL` / `JIRA_ADMIN_TOKEN` | classic API token of a Jira site admin, used against the site URL. Set both or neither; neither falls back to the runtime credential, which only works if that account is itself an admin | none |
+
+`jira.transitions` names the statuses a ticket built from moves to (#501 phase
+3, `src/engine/jira/sync.ts`): `started` when the build first starts (with a
+remote link to the run), `prOpened` when its PR opens (with a link to the PR),
+`merged` when the PR merges. They are target *status* names, not transition
+names, which differ between workflows: the ticket moves only when its workflow
+offers a transition straight to that status from where it is; otherwise the
+move is logged at `warn` and skipped. An unset key is no move, and a PR closed
+without merging moves nothing (one comment in the build's thread says so).
 
 Which workflow a Jira ticket reaches is each workflow's own `on:` (#435
 Phase 6): an intent matcher with `in: ["jira"]`, or a `ticket.labeled` event.
