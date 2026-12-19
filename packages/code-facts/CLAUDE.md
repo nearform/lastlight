@@ -637,6 +637,10 @@ covered only the JS half.
   `--`). Anything else is one `degraded[]` entry and `stagedAt: null`. `npm
   pack` runs with `--ignore-scripts` and from an empty scratch directory, so
   the checkout's own `.npmrc` (registry, `git`, script settings) is never read.
+  The default stage dir lives inside the PR's checkout, so every component
+  from the checkout root down to `<stage>/<name>` must be a real directory (a
+  symlink anywhere is one `degraded[]` entry and nothing staged), and the
+  unpack target's realpath must be the stage dir's own.
 - Two traps worth keeping: go.mod's `// indirect` lines are **excluded** (they
   are the toolchain's pins, and including them buries the one line a human
   typed), and Maven `${property}` versions are resolved one level, because that

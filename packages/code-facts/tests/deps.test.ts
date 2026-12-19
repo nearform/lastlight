@@ -8,7 +8,7 @@
  * recognise. Both are pinned here.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import {
@@ -716,6 +716,41 @@ describe("deps — --stage keeps every dependency name inside the stage director
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+describe("deps — --stage never follows a link in the checkout", () => {
+  const originalPath = process.env.PATH;
+  afterEach(() => {
+    process.env.PATH = originalPath;
+  });
+
+  for (const linked of [".lastlight", ".lastlight/pr-review", ".lastlight/pr-review/deps", ".lastlight/pr-review/deps/eslint-plugin-require-extensions"]) {
+    it(`refuses a symlinked ${linked} in the default stage directory and writes nothing through it`, () => {
+      const fixture = makeDepsFixture();
+      const tool = makeFakeTool("npm", NPM_PACK_OK);
+      const outside = mkdtempSync(join(tmpdir(), "ll-facts-outside-"));
+      try {
+        const parent = join(fixture.dir, linked, "..");
+        mkdirSync(parent, { recursive: true });
+        symlinkSync(outside, join(fixture.dir, linked));
+        process.env.PATH = `${tool.dir}${delimiter}${originalPath ?? ""}`;
+        const document = runExtractor({
+          extractor: "deps",
+          repo: fixture.dir,
+          base: fixture.base,
+          head: fixture.head,
+          stage: true,
+        }).document as unknown as DepsDocument;
+        expect(readdirSync(outside)).toEqual([]);
+        expect(document.changes.every((c) => (c.stagedAt ?? null) === null)).toBe(true);
+        expect(document.degraded.some((d) => /symlink|not a plain directory/.test(d.reason))).toBe(true);
+      } finally {
+        fixture.cleanup();
+        rmSync(tool.dir, { recursive: true, force: true });
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+  }
 });
 
 describe("deps — --stage runs npm pack with no repository config and no scripts", () => {

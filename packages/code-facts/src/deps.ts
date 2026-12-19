@@ -18,7 +18,7 @@
  *  2. **The import scan must recognise `createRequire(...)("pkg")`**, which is
  *     how the `1641-r2` plugin was actually loaded.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -330,6 +330,13 @@ function stage(
 ): void {
   const stageDir = options.stageDir ?? join(options.repo, DEFAULT_STAGE_DIR);
   const unstageable = new Set<Ecosystem>();
+  // The checkout is the PR's: a link anywhere on the way to the stage
+  // directory would carry every unpack outside it.
+  const refused = prepareStageDir(options.repo, stageDir);
+  if (refused) {
+    degraded.push({ extractor: "deps", reason: `${refused}; nothing was staged` });
+    return;
+  }
 
   for (const change of changes) {
     if (change.scope !== "dependencies" || change.change === "removed") continue;
@@ -369,6 +376,51 @@ function stage(
       extractor: "deps",
       reason: `--stage is npm-only: ${ecosystem} dependencies were NOT staged (stagedAt: null), so "open the library source" is still structurally impossible for them in the review workspace`,
     });
+  }
+}
+
+/**
+ * Make `<base>/<segs>` real directories, creating missing ones, refusing a
+ * symlink or non-directory at any component. Returns the refusal, or null.
+ */
+function ensurePlainDirs(base: string, segs: string[]): string | null {
+  let cur = base;
+  for (const seg of segs) {
+    cur = join(cur, seg);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      mkdirSync(cur);
+      st = lstatSync(cur);
+    }
+    if (st.isSymbolicLink()) return `${cur} is a symlink`;
+    if (!st.isDirectory()) return `${cur} is not a plain directory`;
+  }
+  return null;
+}
+
+/**
+ * Ready the stage directory. One inside the checkout (the default) must be
+ * reached through real directories only, from the checkout root down, and
+ * resolve inside the checkout. One the caller named outside it is theirs.
+ * Returns why it was refused, or null.
+ */
+function prepareStageDir(repo: string, stageDir: string): string | null {
+  const rel = relative(resolve(repo), resolve(stageDir));
+  const insideRepo = rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  try {
+    if (!insideRepo) {
+      mkdirSync(stageDir, { recursive: true });
+      return null;
+    }
+    const refused = ensurePlainDirs(resolve(repo), rel.split(sep));
+    if (refused) return `--stage: ${refused}`;
+    const realRepo = realpathSync(repo);
+    if (realpathSync(stageDir) !== join(realRepo, ...rel.split(sep))) return "--stage: the stage directory resolves outside the checkout";
+    return null;
+  } catch (err) {
+    return `--stage: the stage directory could not be made: ${err instanceof Error ? err.message : String(err)}`;
   }
 }
 
@@ -424,7 +476,14 @@ function stagePackage(
     if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
       return { path: null, reason: `${name} would stage outside the stage directory and was NOT staged` };
     }
-    mkdirSync(target, { recursive: true });
+    // `@scope/` and the package dir itself: real directories, never links
+    // (a PR can commit `.lastlight/pr-review/deps/<name>` as one).
+    const refused = ensurePlainDirs(stageDir, name.split("/"));
+    if (refused) return { path: null, reason: `${name}: ${refused} and was NOT staged` };
+    const realStage = realpathSync(stageDir);
+    if (realpathSync(target) !== join(realStage, ...name.split("/"))) {
+      return { path: null, reason: `${name} resolves outside the stage directory and was NOT staged` };
+    }
     const extracted = spawnSync(
       "tar",
       ["-xzf", join(scratch, tarball), "-C", target, "--strip-components=1"],
