@@ -173,6 +173,27 @@ export function resetPiMcpHosts(): void {
   piMcpHostList = [];
 }
 
+/** The host the claude-code runtime calls, with its own token, from inside the sandbox. */
+export const CLAUDE_CODE_API_HOST = "anthropic.com";
+
+/**
+ * Hosts a sandbox runtime calls directly even when a gateway provider also
+ * uses them: today the claude-code runtime's {@link CLAUDE_CODE_API_HOST}, set
+ * by `loadConfig()` only when that runtime's token is configured. Appended in
+ * {@link defaultAllowlist} and never stripped by {@link dockerSandboxAllowlist}.
+ */
+let claudeCodeHostList: readonly string[] = [];
+
+/** Install the claude-code runtime's hosts. Called by `loadConfig()`; exported for tests. */
+export function setClaudeCodeHosts(hosts: readonly string[]): void {
+  claudeCodeHostList = [...hosts];
+}
+
+/** Clear them (test teardown). */
+export function resetClaudeCodeHosts(): void {
+  claudeCodeHostList = [];
+}
+
 /** Names that never belong on an allowlist, whatever {@link normalizeAllowlistHost} says. */
 const OPERATOR_DENIED_HOSTS = new Set(["localhost", "metadata.google.internal", "169.254.169.254"]);
 
@@ -231,7 +252,16 @@ export function parseOperatorAllowHosts(raw: unknown, path = "sandbox.egress.all
  * an operator host that repeats a built-in keeps its built-in position.
  */
 export function defaultAllowlist(): readonly string[] {
-  return [...new Set([...GITHUB_HOSTS, ...providerHosts(), ...PACKAGE_REGISTRY_HOSTS, ...operatorHosts, ...piMcpHostList])];
+  return [
+    ...new Set([
+      ...GITHUB_HOSTS,
+      ...providerHosts(),
+      ...PACKAGE_REGISTRY_HOSTS,
+      ...operatorHosts,
+      ...piMcpHostList,
+      ...claudeCodeHostList,
+    ]),
+  ];
 }
 
 /**
@@ -247,7 +277,7 @@ export function dockerSandboxAllowlist(): readonly string[] {
   if (gatewayOnly.size === 0) return defaultAllowlist();
   // An operator host is never stripped: listing it in `sandbox.egress.allowHosts`
   // is an explicit decision that the sandbox may reach it directly.
-  const operator = new Set([...operatorHosts, ...piMcpHostList]);
+  const operator = new Set([...operatorHosts, ...piMcpHostList, ...claudeCodeHostList]);
   return defaultAllowlist().filter((h) => !gatewayOnly.has(h) || operator.has(h));
 }
 

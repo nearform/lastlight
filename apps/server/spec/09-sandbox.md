@@ -1399,15 +1399,46 @@ sessions, clones or credential store beside it.
 model-gateway        172.30.1.40 / 172.30.2.40   :80 on each, key-injecting nginx for `sandboxGateway` providers
 ```
 
-A provider with `sandboxGateway: true` ([Configuration](/spec/02-configuration)),
-built-in or custom, is reached through this sidecar instead of directly. The
-sandbox holds only the placeholder key `lastlight-model-gateway` and a base URL
-`http://<gateway IP on its network>/<prefix>` (`172.30.1.40` strict, `172.30.2.40`
-open); the gateway overwrites `Authorization` /
+On docker every provider whose key is set (built-in or custom) is reached
+through this sidecar instead of directly, unless the operator opts out
+([Configuration](/spec/02-configuration): `sandbox.modelGateway`,
+`sandboxGateway`). The sandbox holds only its phase's gateway token and a base
+URL `http://<gateway IP on its network>/<prefix>` (`172.30.1.40` strict,
+`172.30.2.40` open).
+
+**Per-phase grants.** The gateway sits on both sandbox networks, so every
+sandbox on the host can reach it; reachability is not authority. `prepareRun`
+mints one token per phase (`grantGatewayAccess`: `llgw_` + 64 random hex
+digits, registered for redaction) and records its grant as
+`$STATE_DIR/proxy/gateway-tokens/<sha256(token)>`, mode 0644 in a 0755
+directory, holding only an expiry (24 h) and the granted scopes. A turn that
+resolves a gated provider's model adds that provider's prefix
+(`resolveModelCredentials`); an open web-search step adds `web-search`. The
+phase's end deletes the grant (`endPhase`, beside the GitHub token's
+revocation), and harness boot deletes every grant left by an earlier process.
+Every forwarding location first sets `$gw_scope` and answers 403 unless
+`$gw_allowed` is `1`: an njs check (`model-gateway.js`, written beside the
+config) takes a token shaped `llgw_<64 hex>` from `Authorization: Bearer`,
+`x-api-key` or `X-Subscription-Token`, reads the grant file named by its
+hash, and passes only an unexpired grant holding the location's scope. So one
+phase's sandbox cannot spend another provider's key, or another tenant's
+grant, by dialing the shared gateway, and a sandbox that only knows the
+address gets nothing. Then the gateway overwrites `Authorization` /
 `x-api-key` with the real key, sets a custom provider's literal headers, and
 forwards the model-call paths over verified TLS on `proxy-egress` (everything
-else gets a 404). It carries the web-search keys of a `webSearch` step the same
-way (see [Web search](#web-search--opt-in-per-step)). For a built-in, each request family (`anthropic-messages`,
+else gets a 404).
+
+**Per-network listeners.** One server block per sandbox network address. Both
+carry the model-call routes; only the open one carries the web-search routes
+(see [Web search](#web-search--opt-in-per-step)), so a strict sandbox has no
+route to an API that fetches arbitrary URLs whatever its grant says.
+
+**Limits.** `worker_processes auto`, `worker_connections 4096`,
+`worker_rlimit_nofile 16384`; each client address may hold at most 64
+connections (`limit_conn`, 429 past it), and slow clients are cut off by
+`client_header_timeout 15s` / `client_body_timeout 60s` /
+`keepalive_timeout 30s`, so one sandbox can't hold every connection the
+gateway has. For a built-in, each request family (`anthropic-messages`,
 `openai-completions`, `openai-responses`) goes to the upstream pi's own model
 catalogue gives it, since pi points every model of the provider at the one
 gateway URL; the catalogue is loaded at boot only when a built-in is gated. It streams (`proxy_buffering off`), accepts 64 MB request bodies and waits
@@ -1415,7 +1446,8 @@ up to 600 s for a response.
 
 Its config (`src/sandbox/model-gateway.ts`) holds the key: mode 0600 in
 `$STATE_DIR/proxy/`, written at harness boot and by `egress-init` on the docker
-backend only, removed when no provider uses the gateway. The compose service
+backend only; with no gateway provider it is a key-free stub answering 404
+(the compose service always runs), and on other backends it is removed. The compose service
 mounts only `agent-data`'s `proxy/` directory, read-only, and like the firewalls
 it is not on `internal`. It listens only on its two sandbox-network addresses,
 not on `proxy-egress`. Sandboxes never mount the data volume beyond their own
@@ -1456,19 +1488,22 @@ dynamic addresses from the new `ip_range`. Sandboxes keep dialing
 `--dns 172.30.1.10`, every lookup hangs, and each model call ends in "Request
 timed out" while `/health` stays green. v0.41.0 shipped exactly this to both
 production hosts for two days. So `server update` force-*recreates* the five
-sidecars (`up -d --no-deps --force-recreate`, never `restart`, which keeps the
-drifted address) and then checks that each is on its compose `ipv4_address` on
+sidecars and the model gateway (`up -d --no-deps --force-recreate`, never
+`restart`, which keeps the drifted address) and then checks that each is on its compose `ipv4_address` on
 every sandbox network it is pinned on, exiting non-zero and naming the sidecar
 and network when one isn't. `server start` runs the
 same check. By hand: `docker compose up -d --no-deps --force-recreate
-coredns-strict coredns-open nginx-egress-strict nginx-egress-open otel-collector`.
+coredns-strict coredns-open nginx-egress-strict nginx-egress-open otel-collector
+model-gateway`.
 
 The strict allowlist the docker firewalls render is `dockerSandboxAllowlist()`:
 the default allowlist minus every host that only gateway providers use. An entry
 that still covers that host (an apex like `deepseek.com` covers
 `api.deepseek.com`) keeps it reachable, and boot logs a warning naming both
-(`gatewayHostsStillAllowed()`); the sandbox then still holds only the
-placeholder. The open pair is unchanged: an `unrestrictedEgress` step can still
+(`gatewayHostsStillAllowed()`); the sandbox then still holds only its gateway
+token. The claude-code runtime's `anthropic.com` is kept whenever that
+runtime's token is set (`setClaudeCodeHosts`), since it calls the API directly.
+The open pair is unchanged: an `unrestrictedEgress` step can still
 reach the host, without a key.
 
 ### Strict vs open
@@ -1730,12 +1765,16 @@ forwarded into the sandbox *only when* the agent step sets
 doesn't opt in gets neither keys nor placeholders.
 
 **Through the model gateway.** When the gateway is on — the docker backend
-with at least one `sandboxGateway` provider — the search keys go through it
+with at least one gateway provider, the default — the search keys go through it
 too (`webSearchGatewayEnv` / `WEB_SEARCH_GATEWAY_APIS` in
-`src/sandbox/model-gateway.ts`). For each key the deployment has, the sandbox
-gets the placeholder `lastlight-model-gateway` under the key's env var and a
-base URL on the gateway's address on its own network under the provider's
-base-URL var, which agentic-pi reads:
+`src/sandbox/model-gateway.ts`), for an **open-egress** step only. Tavily
+`extract` and Exa `contents` fetch any URL from the provider's side, so the
+search routes exist only on the gateway's open-network listener: a strict
+step's sandbox gets no search env and has no route to them. For each key the
+deployment has, an open step's sandbox gets its phase's gateway token under the
+key's env var (and the grant gains the `web-search` scope) and a base URL on
+the gateway's open address under the provider's base-URL var, which agentic-pi
+reads:
 
 | Provider | Key var | Base-URL var (sandbox value) | Gateway forwards | Header the gateway sets |
 | --- | --- | --- | --- | --- |
@@ -1750,10 +1789,9 @@ search API only when its key is set, and search keys alone never start the
 gateway. The search hosts are not on the strict allowlist in either case
 (the built-in search steps run `unrestrictedEgress`).
 
-**Without the gateway** (any other backend, or docker without a
-`sandboxGateway` provider) the real keys go into the sandbox env, readable by
-every process in it, and the executor logs a warning once per process on a
-container backend.
+**Without the gateway** (any other backend, or docker with the gateway opted
+out) the real keys go into the sandbox env, readable by every process in it,
+and the executor logs a warning once per process on a container backend.
 
 ### Other built-ins
 
@@ -1789,7 +1827,7 @@ Instead each agent **turn** resolves the credential for its own model
 | Model | `credentialEnv` |
 |---|---|
 | API-key provider | that provider's `envKey`, from the **resolved** registry (custom providers included) |
-| `sandboxGateway` provider on docker (built-in or custom) | only the `envKey` set to the gateway placeholder — never a real key or an OAuth token |
+| Gateway provider on docker (built-in or custom; the default for every keyed provider) | only the `envKey` set to the phase's gateway token, granted that provider — never a real key or an OAuth token |
 | OAuth-backed model | its `sandboxEnvVar` token, refreshed first (see below) |
 | any model on `gondolin` / `none` | nothing — the model call runs host-side |
 

@@ -61,7 +61,7 @@ import { mountArtifactUpload } from "./sandbox/k8s/artifact-upload-route.js";
 import { artifactStore } from "./sandbox/artifact-store.js";
 import { writeEgressFirewallConfigs, writeOtelCollectorConfig } from "./sandbox/egress-firewall-config.js";
 import { gatewayHostsStillAllowed, operatorAllowHosts } from "./sandbox/egress-allowlist.js";
-import { writeModelGatewayConfig } from "./sandbox/model-gateway.js";
+import { clearGatewayTokens, gatewayEndpoints, writeModelGatewayConfig } from "./sandbox/model-gateway.js";
 import { initTelemetry, shutdownTelemetry } from "./telemetry/index.js";
 import { authMiddleware, authDisabledFromEnv, tokenKeys, actorFromContext } from "./admin/auth.js";
 import { artifactUrlKey } from "./admin/artifact-url.js";
@@ -440,13 +440,19 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   }
 
   // Model gateway (docker backend): the nginx config that holds the keys of
-  // `sandboxGateway` providers, mode 0600. Removed again when no provider uses
-  // it. Throws on a missing key or one nginx can't carry — fail the boot
-  // rather than start runs that can't authenticate.
+  // `sandboxGateway` providers, mode 0600 (a key-free stub when none is
+  // gated; removed on other backends). Throws on a missing key or one nginx
+  // can't carry — fail the boot rather than start runs that can't
+  // authenticate. No phase of an earlier process is still running, so every
+  // gateway grant it left behind is deleted.
   const modelGatewayPath = await writeModelGatewayConfig(config.stateDir, process.env, config.sandbox, (msg, fields) =>
     configLog.warn(msg, fields),
   );
-  configLog.info("Model gateway config", { path: modelGatewayPath ?? "none (no sandboxGateway provider)" });
+  clearGatewayTokens(config.stateDir);
+  configLog.info("Model gateway config", {
+    path: modelGatewayPath ?? "none (not the docker backend)",
+    providers: gatewayEndpoints().map((e) => e.prefix),
+  });
 
   // Generate the in-network OTEL collector config (docker backend). Derived
   // from the harness's OTEL_* backend env so the collector re-exports to the

@@ -18,6 +18,7 @@ import {
   IMAGE_REGISTRY,
   PUBLISHED_IMAGES,
   SIDECARS,
+  OPTIONAL_PINNED_SIDECARS,
   SANDBOX_NETWORK_KEYS,
   LEGACY_SANDBOX_NETWORK_KEY,
   legacySandboxNetworkVerdict,
@@ -66,11 +67,9 @@ describe("cli-server argv builders", () => {
 
   it("recreate sidecars: force-recreates (a restart keeps a drifted address), sidecars only", () => {
     expect(recreateSidecarsArgv()).toEqual(["up", "-d", "--no-deps", "--force-recreate", ...SIDECARS]);
-    // A running opt-in sidecar (model-gateway) is recreated with them, never started by default.
-    expect(recreateSidecarsArgv(["model-gateway"])).toEqual([
-      "up", "-d", "--no-deps", "--force-recreate", ...SIDECARS, "model-gateway",
-    ]);
-    expect(SIDECARS).not.toContain("model-gateway");
+    // The model gateway is a default sidecar: recreated (re-reading its keys) with the rest.
+    expect(SIDECARS).toContain("model-gateway");
+    expect(OPTIONAL_PINNED_SIDECARS).toEqual([]);
     expect(SIDECARS).toContain("coredns-strict");
     expect(SIDECARS).toContain("otel-collector");
   });
@@ -233,11 +232,8 @@ describe("sidecarConfigArgv", () => {
     expect(sidecarConfigArgv(SIDECARS)).toEqual(["config", "--format", "json"]);
   });
 
-  it("activates the profile of an opt-in sidecar so its pin is in the config", () => {
-    expect(sidecarConfigArgv([...SIDECARS, "model-gateway"])).toEqual([
-      "--profile", "model-gateway", "config", "--format", "json",
-    ]);
-    expect(sidecarConfigArgv(["model-gateway"])).toEqual(["--profile", "model-gateway", "config", "--format", "json"]);
+  it("needs no profile for the model gateway, a default sidecar", () => {
+    expect(sidecarConfigArgv(["model-gateway"])).toEqual(["config", "--format", "json"]);
   });
 });
 

@@ -213,6 +213,8 @@ export function buildEnvContent(config: SetupConfig): string {
     "# openrouter, google, mistral, groq, cerebras, xai, huggingface,",
     "# moonshotai, nvidia, fireworks, together, deepseek, zai, opencode,",
     "# kimi-coding, minimax).",
+    "# On the docker backend the key never enters a sandbox: the model-gateway",
+    "# sidecar holds it (on by default; sandbox.modelGateway: false opts out).",
   );
   if (config.providerApiKey) {
     lines.push(`${config.providerApiKey.envKey}=${config.providerApiKey.value}`);

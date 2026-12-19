@@ -6,10 +6,14 @@ import {
   normalizeAllowlistHost,
   parseOperatorAllowHosts,
   resetOperatorAllowHosts,
+  resetClaudeCodeHosts,
   resetPiMcpHosts,
+  setClaudeCodeHosts,
   setOperatorAllowHosts,
   setPiMcpHosts,
+  CLAUDE_CODE_API_HOST,
 } from "../sandbox/egress-allowlist.js";
+import { withDefaultSandboxGateway } from "../sandbox/model-gateway.js";
 import { HOLD_LABEL } from "../cron/dependabot-discovery.js";
 import { parseEgressOpenResolverUrl, setEgressOpenResolverUrl } from "../sandbox/egress-firewall-config.js";
 import { resolveConfigLayers } from "./config-resolve.js";
@@ -418,6 +422,13 @@ export interface LastLightConfig {
   /** The sandbox's default wall-clock budgets (issue #385), from `sandbox:`. */
   sandboxTimeouts: SandboxTimeoutsConfig;
   /**
+   * `sandbox.modelGateway` (env `LASTLIGHT_MODEL_GATEWAY`, default true): on
+   * docker, route every provider whose key is set through the model gateway.
+   * `false` is the opt-out; boot warns about every key it leaves in reach of
+   * the sandbox. Optional so a hand-built config (tests) needs none.
+   */
+  sandboxModelGateway?: boolean;
+  /**
    * `sandbox.egress` — operator-only additions to the strict egress allowlist.
    * `allowHosts` is validated and normalised at load and installed into
    * `src/sandbox/egress-allowlist.ts`, which every backend reads.
@@ -765,6 +776,7 @@ export function resetRuntimeConfigForTests(): void {
   autonomyReposOverride = null;
   resetOperatorAllowHosts();
   resetPiMcpHosts();
+  resetClaudeCodeHosts();
 }
 
 export function getPublicConfig(): PublicConfigBundle {
@@ -1493,9 +1505,31 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
   // resolved registry rather than the shipped constants, so a deployment can
   // point any provider at its own gateway. Throws on a malformed override:
   // booting anyway would quietly send the traffic to the vendor instead.
-  const registry = installProviderOverrides(fileCfg.providers, {
+  //
+  // On docker the model gateway is the default for every provider whose key is
+  // set (`withDefaultSandboxGateway`): no provider key enters a sandbox's
+  // environment unless the operator opts out, which is warned about below.
+  const gatewayDefault = withDefaultSandboxGateway(fileCfg.providers, {
+    backend: fileCfg.sandbox.backend,
+    env: process.env,
+    enabled: fileCfg.sandbox.modelGateway,
+  });
+  const registry = installProviderOverrides(gatewayDefault.overrides, {
     allowInsecure: parseBool(process.env.LASTLIGHT_ALLOW_INSECURE_PROVIDER_URLS),
   });
+  if (gatewayDefault.direct.length > 0 && opts.requireSecrets !== false) {
+    log.warn(
+      "Provider keys outside the model gateway: on docker each is handed to the agent process of every turn on that " +
+        "provider, where it is readable by the model's shell and anything it runs",
+      {
+        providers: gatewayDefault.direct,
+        modelGateway: fileCfg.sandbox.modelGateway,
+        fix: fileCfg.sandbox.modelGateway
+          ? "remove `sandboxGateway: false` from these providers, or move them to an https endpoint in a dialect the gateway forwards"
+          : "remove `sandbox.modelGateway: false` (LASTLIGHT_MODEL_GATEWAY)",
+      },
+    );
+  }
   // Every model credential this deployment holds is masked in logs and
   // transcripts from boot, not only once a run first uses it.
   registerSecretsFromEnv(process.env, [
@@ -1518,6 +1552,10 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
   // the docker firewall is generated at boot — and every `${VAR}` they
   // reference is masked from boot, like a provider key.
   setPiMcpHosts(piMcpEgressHosts(fileCfg.pi, fileCfg.sandbox.backend));
+  // The claude-code runtime calls the Anthropic API directly with its own
+  // token, so that host stays on the strict list when the runtime is set up,
+  // even with the anthropic provider behind the gateway.
+  setClaudeCodeHosts(process.env[fileCfg.claudeCode.tokenEnv] ? [CLAUDE_CODE_API_HOST] : []);
   registerSecretsFromEnv(process.env, piEnvVarNames(fileCfg.pi));
   const unsetPiVars = unsetPiEnvVars(fileCfg.pi, process.env);
   if (unsetPiVars.length > 0 && opts.requireSecrets !== false) {
@@ -1734,6 +1772,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     gate: fileCfg.gate,
     sandboxTimeouts: fileCfg.sandboxTimeouts,
     sandboxEgress: fileCfg.sandboxEgress,
+    sandboxModelGateway: fileCfg.sandbox.modelGateway,
     sandboxProfiles: fileCfg.sandboxProfiles,
     pi: fileCfg.pi,
     piExtensionFiles: piOverlay.extensionFiles,
@@ -1771,7 +1810,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   models: ModelConfig;
   providers: ProviderOverrides;
   variants: VariantConfig;
-  sandbox: { backend: SandboxBackend; maxTurns: number };
+  sandbox: { backend: SandboxBackend; maxTurns: number; modelGateway: boolean };
   kubernetes?: Partial<KubernetesConfig>;
   buildAssets: BuildAssetsLocation;
   claudeCode: ClaudeCodeConfig;
@@ -1865,6 +1904,10 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
 
   const backend = sandboxBackend(sandboxRaw.backend, "sandbox.backend");
   const maxTurns = typeof sandboxRaw.maxTurns === "number" ? sandboxRaw.maxTurns : 200;
+  const modelGateway = sandboxRaw.modelGateway ?? true;
+  if (typeof modelGateway !== "boolean") {
+    throw new Error(`Invalid config: sandbox.modelGateway must be true or false (got ${JSON.stringify(modelGateway)}).`);
+  }
   // ── Timeouts (issue #385): required, no fallback. Strict where the policy
   // leaves above are lenient, on purpose: a timeout with a silent fallback is
   // exactly how `1800` ended up buried in three backends with no config key.
@@ -2350,7 +2393,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
     models,
     providers,
     variants,
-    sandbox: { backend, maxTurns },
+    sandbox: { backend, maxTurns, modelGateway },
     kubernetes,
     buildAssets,
     claudeCode: parseClaudeCodeConfig(raw.claudeCode),
@@ -2836,6 +2879,8 @@ function buildEnvConfigLayer(env: NodeJS.ProcessEnv): Record<string, unknown> {
     log.warn("Unknown LASTLIGHT_SANDBOX value — using the file/default backend", { value: backend });
   }
   if (env.MAX_TURNS) sandbox.maxTurns = parseInt(env.MAX_TURNS, 10);
+  const modelGateway = (env.LASTLIGHT_MODEL_GATEWAY || "").trim();
+  if (modelGateway) sandbox.modelGateway = parseBool(modelGateway);
   if (Object.keys(sandbox).length) layer.sandbox = sandbox;
 
   const buildAssetsLoc = (env.LASTLIGHT_BUILD_ASSETS || "").trim().toLowerCase();

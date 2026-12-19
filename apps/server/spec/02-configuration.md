@@ -830,18 +830,32 @@ environment — so both are refused at boot rather than left to run inside the
 sandbox. So are control characters and anything above U+00FF, which `fetch`
 would reject on every request.
 
-**Keeping the key out of the sandbox (`sandboxGateway`, docker backend).** By
-default an agent turn in a container sandbox holds its own model's provider key
-(only that one, and never in the container's env — see
-[Sandbox §LLM provider routing](/spec/09-sandbox#llm-provider-routing)), because
-the model call runs inside it. Any provider, built-in or your own, can opt out:
+**Keeping the key out of the sandbox (`sandboxGateway`, docker backend).** The
+model call runs inside the sandbox, so without the gateway an agent turn holds
+its own model's provider key in its agent process (only that one, never in the
+container's env — see
+[Sandbox §LLM provider routing](/spec/09-sandbox#llm-provider-routing)), where
+the model's shell can read it. **On docker the gateway is the default**
+(`withDefaultSandboxGateway`, applied at config load): every provider whose key
+env var is set goes through it, built-in or your own, unless:
+
+- it sets `sandboxGateway: false` (an explicit opt-out);
+- the deployment sets `sandbox.modelGateway: false` (env
+  `LASTLIGHT_MODEL_GATEWAY=false`), which turns the default off;
+- the gateway can't carry it: a built-in all of whose models speak a dialect the
+  gateway doesn't forward (`google`, `mistral`), a provider on a plain-http URL
+  or in another dialect, or one sharing its key env var with a provider that
+  stays direct.
+
+Boot warns, naming the providers, about every key the gateway doesn't carry on
+docker. Setting `sandboxGateway: true` explicitly still works, and is required
+for nothing on docker; a provider given it explicitly fails the boot where the
+gateway can't carry it, as before:
 
 ```yaml
 providers:
-  anthropic:
-    sandboxGateway: true       # a built-in: nothing else to set
   openai:
-    sandboxGateway: true
+    sandboxGateway: false      # opt out: the key reaches the turn's agent process (warned)
   commandcode:
     baseUrl: https://api.commandcode.ai/provider/v1
     api: openai-completions
@@ -851,14 +865,18 @@ providers:
     sandboxGateway: true
 ```
 
-With `sandboxGateway: true`, a docker run gets the placeholder
-`lastlight-model-gateway` in `COMMANDCODE_API_KEY` and calls the provider at
+Through the gateway, a docker run's turn gets its **phase's gateway token**
+(`llgw_` and 64 hex digits) in `COMMANDCODE_API_KEY` and calls the provider at
 `http://172.30.1.40/commandcode` (`172.30.2.40` for an `unrestrictedEgress`
 step, whose sandbox is on the open network), the **model gateway** sidecar. The gateway
 holds the real key in a mode-0600 nginx config the harness writes at boot
-(`$STATE_DIR/proxy/model-gateway.conf`, removed again when no provider uses the
-gateway). It drops the credential the sandbox sent, adds the real key and a
-custom provider's `headers`, and forwards over verified TLS. It forwards only the
+(`$STATE_DIR/proxy/model-gateway.conf`; a key-free stub that answers 404 when no
+provider uses the gateway). It forwards a request only when its credential
+header carries a live token granted that provider: each phase gets its own
+token, granted each provider its turns resolve (and web search on an open
+phase), and revoked when the phase ends; any other sandbox's request gets 403.
+It then drops the credential the sandbox sent, adds the real key and a custom
+provider's `headers`, and forwards over verified TLS. It forwards only the
 model calls (`chat/completions` and `models` for `openai-completions`;
 `responses` and `models` for `openai-responses`; `v1/messages` and `v1/models`
 for `anthropic-messages`) and answers 404 to everything else.
@@ -876,22 +894,28 @@ does. The registry's own family is routed too, at the registry's URL, for a mode
 id pi's catalogue doesn't know yet. Three consequences:
 
 - **Families the gateway doesn't speak.** Google's `generateContent` and
-  Mistral's conversations dialects aren't forwarded. A gated provider *all* of
-  whose models need one (`google`, `mistral`) fails the boot; one with only some
+  Mistral's conversations dialects aren't forwarded. A provider *all* of whose
+  models need one (`google`, `mistral`) is left out of the default (and warned
+  about) and fails the boot when gated explicitly; one with only some
   (`opencode`'s Gemini models) boots with a warning naming the family and the
   model count, and a docker run on one of those models fails at the gateway.
 - **Anthropic message threads stay on.** pi enables them only for a URL naming
   `api.anthropic.com`, because some proxies drop the request's `thread` field.
   The gateway forwards the body untouched, so for a gated `anthropic` whose
   endpoint wasn't moved the sandbox is told to keep them on.
-- **No subscription token.** A gated provider's turn gets only the placeholder,
-  so an `anthropic` OAuth login is never used on docker for it: the gateway needs
-  `ANTHROPIC_API_KEY`, and the boot fails without it. The provider's host also leaves the docker strict egress
+- **No subscription token.** A gated provider's turn gets only its gateway
+  token, so an `anthropic` OAuth login is never used on docker for it: the
+  gateway needs `ANTHROPIC_API_KEY`, and the default gates only a provider whose
+  key is set (an OAuth-only `anthropic` stays direct, with its refreshed token
+  in the turn's agent process). The provider's host also leaves the docker strict egress
 allowlist, so the sandbox can't call it directly, unless another allowlist entry
 still covers it (entries match the apex and every subdomain, so a gateway
 provider on `api.deepseek.com` stays reachable through the built-in
 `deepseek.com`; boot logs a warning naming the host and the covering entry).
-Either way the sandbox has only the placeholder ([Sandbox](/spec/09-sandbox)).
+Either way the sandbox has only its gateway token ([Sandbox](/spec/09-sandbox)).
+The claude-code runtime is the exception: it calls the Anthropic API directly
+with its own token, so `anthropic.com` stays on the strict list whenever that
+runtime's token (`claudeCode.tokenEnv`) is set.
 
 - **Docker only.** `smol` and `kubernetes` have no gateway and refuse the flag at
   boot rather than hand the sandbox the key anyway. `gondolin` and `none` call
@@ -903,8 +927,9 @@ Either way the sandbox has only the placeholder ([Sandbox](/spec/09-sandbox)).
   names must be letters, digits and `-` (and not `Host`, `Content-Length`,
   `Connection` or another header the gateway sets itself).
 - **The key env var must be the gateway provider's own.** If a provider that
-  calls its vendor directly reads the same var, the boot fails: that provider
-  would otherwise get the placeholder too.
+  calls its vendor directly reads the same var, the boot fails for an explicit
+  `sandboxGateway: true` (that provider would otherwise get the token too); the
+  default leaves both direct instead.
 - **The `baseUrl` is `https://`, origin and path only**: plain `http://` fails
   config load even for loopback or with `LASTLIGHT_ALLOW_INSECURE_PROVIDER_URLS`,
   since the gateway adds the real key to every request. A query string, fragment
@@ -915,9 +940,10 @@ Either way the sandbox has only the placeholder ([Sandbox](/spec/09-sandbox)).
   and then a restart of the `model-gateway` service, which reads its config only
   at start.
 - **A step with `unrestrictedEgress`** can still resolve and reach the
-  provider's host through the open egress pair, but it only has the placeholder.
-- **The gateway down means model calls fail** for that provider. In compose it is
-  opt-in: set `COMPOSE_PROFILES=model-gateway`.
+  provider's host through the open egress pair, but it only has its token.
+- **The gateway down means model calls fail** for that provider. In compose it
+  runs by default (no profile); `lastlight server update` recreates it with the
+  egress sidecars.
 
 Three rules about which fields a **built-in** override may carry (beyond
 `sandboxGateway`, above), and all exist so the four paths below cannot disagree:
@@ -1097,6 +1123,11 @@ against that repo (see the per-repository layer above). Thinking values are pi-a
 | `LASTLIGHT_SANDBOX` | backend: `docker` / `gondolin` / `smol` / `none` / `kubernetes`. `gondolin` and `none` run agent tooling on the harness host and are for local development and evals only; docker refuses the boot without a reachable Docker daemon and the sandbox image (`spec/09-sandbox.md` → "Boot check of the backend") | `docker` (config `sandbox.backend`) |
 | `MAX_TURNS` | agent loop budget per session | `200` (config `sandbox.maxTurns`) |
 | `SANDBOX_MEMORY_LIMIT` | docker only — per-sandbox `--memory`/`--memory-swap`. Raised from `2g` because a type-aware `lastlight facts` pass peaks at 2.4–3.0 GB on a bare tree and 3.5–4.4 GB on an installed one; an OOM there exits 134 with no envelope, which a review cron then re-dispatches every 30 min. Lower it on a small host — the cost is n × this per concurrent sandbox. | `8g` |
+| `SANDBOX_CPUS` | docker only — per-sandbox `--cpus`. A positive number; anything else is ignored with a warning. | half the host's cores, at least 1 |
+| `SANDBOX_DISK_SIZE` | docker only — `--storage-opt size=` cap on a sandbox's writable layer, used only where the storage driver enforces it (overlay2 on xfs with `pquota`, btrfs, zfs, devicemapper; probed once). | `20g` |
+| `SANDBOX_TMP_SIZE` | docker only — size of the tmpfs `/tmp` a sandbox gets where the writable layer can't be capped. Its pages count against `SANDBOX_MEMORY_LIMIT`. | `2g` |
+| `LASTLIGHT_MODEL_GATEWAY` | docker only — `false` turns off the model-gateway default (`sandbox.modelGateway`). | `true` |
+| `LASTLIGHT_SANDBOX_OTEL_ENDPOINT` | kubernetes / smol — an OTLP collector the sandbox may export to (one that holds the backend credentials itself). Without it those sandboxes get OTEL labels only, never the backend endpoint or its headers. | unset |
 | `SANDBOX_DATA_VOLUME` | docker only — named volume or bind-mount path | `lastlight_agent-data` |
 | `SANDBOX_PIDS_LIMIT` | docker only — per-sandbox `--pids-limit` (a positive integer; anything else warns and uses the default) | `4096` |
 | `LASTLIGHT_SANDBOX_NETWORK_STRICT` / `LASTLIGHT_SANDBOX_NETWORK_OPEN` | docker only — the networks strict and `unrestrictedEgress` sandboxes join; `default` = docker's default bridge (harness outside compose) | `lastlight_sandbox-strict` / `lastlight_sandbox-open` |
@@ -1612,6 +1643,7 @@ These have no env var — they're set in `config/default.yaml` or the overlay's
 | `approval` | `Record<string, boolean>`, `{}` | Gate name → enabled, for every run. `APPROVAL_GATES` replaces this wholesale. | **yes**, both ways |
 | `models` / `variants` | maps | Per-task model / reasoning-effort. | **yes** |
 | `sandbox.backend` / `sandbox.maxTurns` / `sandbox.kubernetes` | see Sandbox above | Backend selection + the k8s block. | no |
+| `sandbox.modelGateway` | `boolean`, `true` | Docker backend: route every provider whose key env var is set through the model gateway sidecar, so no provider key reaches a sandbox (see `sandboxGateway` above). `false` turns the default off; a provider's own `sandboxGateway` still wins. Boot warns, naming them, about every keyed provider left outside the gateway. Env: `LASTLIGHT_MODEL_GATEWAY`. A non-boolean fails the boot. | no |
 | `sandbox.egress.allowHosts` | `string[]`, `[]` | Extra hosts the **strict** sandbox egress allowlist admits on top of the built-in list (GitHub, the resolved provider hosts, the public package registries) — a registry mirror, an internal artifact host. Each entry matches the host and every subdomain; a leading dot (`.artifacts.example.com`) is accepted and means the same. Appended last to `defaultAllowlist()` (`src/sandbox/egress-allowlist.ts`), de-duplicated, so every backend picks it up: gondolin / smol / none via the run's `EgressPolicy`, kubernetes via its `CiliumNetworkPolicy`, docker via the generated nginx + coredns configs (an operator host is never removed by the model-gateway filtering). **Validated at load**, failing the boot (exit 78) with an `Invalid config: sandbox.egress.allowHosts[i]` error naming the entry: not a list, a non-string or empty entry, any `*` (including the allow-all sentinel — allow-all stays the per-step `unrestrictedEgress`), an IP literal, a URL / port / path, a single-label name, `localhost` / `*.localhost`, or a cloud-metadata name (`169.254.169.254`, `metadata.google.internal`). Boot logs the added hosts once. Each host is somewhere the agent can send data, so add them deliberately. | no — the repo layer's `sandbox` key is a profile NAME (below); a repo's `sandbox: { egress: … }` is a non-string and is dropped with `invalid-value` |
 | `sandbox.egress.openResolverUrl` | `string`, `https://cloudflare-dns.com/dns-query` | The DNS-over-HTTPS resolver (JSON API, `application/dns-json`) the docker **open** firewall's guard resolves every client SNI through before it connects (`renderEgressOpenGuardJs`, `src/sandbox/egress-firewall-config.ts`). Env `LASTLIGHT_EGRESS_DOH_URL` overrides it. **Validated at load** (exit 78, `Invalid config: sandbox.egress.openResolverUrl …` or `… LASTLIGHT_EGRESS_DOH_URL …`): https only; no credentials, query or fragment (the guard appends `?type=A&name=…`); an IP literal only when it is not in a reserved range; not `localhost` / `*.localhost` / `metadata.google.internal`; a host with at least one dot. Installed by `loadConfig` (like `allowHosts`), so the harness and compose's `egress-init` write the same guard; nginx reads it at start, so a change needs `lastlight server update`. Privacy: in open mode every hostname an agent connects to is also sent to this resolver. | no |
 | `sandbox.profiles` / `sandbox.defaultProfile` / `sandbox.repoProfiles` | `{}` / `null` / `{}` | Named sandbox profiles — see "Sandbox profiles" below. | a repo picks one by name (`sandbox: <name>`), never defines one |

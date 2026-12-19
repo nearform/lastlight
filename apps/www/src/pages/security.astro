@@ -43,8 +43,8 @@ const layers = [
 	},
 	{
 		title: 'Model keys stay out of the container',
-		body: 'A container\'s environment holds no provider key. Each agent turn gets only its own model\'s key, never the shell or test processes. Turn on the model gateway and the sandbox holds only a placeholder.',
-		config: 'providers.<name>.sandboxGateway',
+		body: 'On Docker the model gateway holds every provider key by default: a sandbox holds only a token for its own phase, scoped to the providers that phase uses and revoked when it ends.',
+		config: 'sandbox.modelGateway (default true)',
 	},
 	{
 		title: 'Known secrets are masked everywhere',
@@ -94,7 +94,7 @@ const checklist = [
 	{
 		group: 'Model keys',
 		items: [
-			'Set sandboxGateway: true on every provider that supports it.',
+			'Leave the model gateway on (the Docker default), and check the boot log for providers it does not carry.',
 			'Use a dedicated key per deployment, with a spend limit set at the provider.',
 			'Route through your own LLM gateway with providers: if you need retention or audit controls. The egress allowlist follows the URL.',
 		],
@@ -319,10 +319,10 @@ const checklist = [
 	<!-- Credential gateway -->
 	<section id="model-gateway">
 		<h2>The credential gateway</h2>
-		<p class="section-desc">The agent has to call a model, so something in the sandbox has to authenticate. The model gateway, available on the Docker backend, moves that credential out of the sandbox. Once it is on, it also holds the web-search keys (Tavily, Brave, Exa) of the steps that search the web.</p>
+		<p class="section-desc">The agent has to call a model, so something in the sandbox has to authenticate. On the Docker backend the model gateway moves that credential out of the sandbox, and it is on by default for every provider whose key is set. It also holds the web-search keys (Tavily, Brave, Exa) of the open-egress steps that search the web.</p>
 		<div class="compare-grid">
 			<div class="compare-card">
-				<h4>Without the gateway</h4>
+				<h4>Opted out (<code>sandbox.modelGateway: false</code>)</h4>
 				<ul class="config-list">
 					<li>The container's environment holds no provider key.</li>
 					<li>Each agent turn gets its own model's key, passed to that one process by name, never on a command line.</li>
@@ -332,35 +332,27 @@ const checklist = [
 				</ul>
 			</div>
 			<div class="compare-card recommended">
-				<span class="badge">Recommended</span>
-				<h4>With <code>sandboxGateway: true</code></h4>
+				<span class="badge">Default</span>
+				<h4>With the gateway</h4>
 				<ul class="config-list">
-					<li>The sandbox holds the placeholder <code>lastlight-model-gateway</code> and calls the gateway on the internal network.</li>
+					<li>The sandbox holds a token for its own phase and calls the gateway on the internal network.</li>
+					<li>The token works only for the providers that phase uses, and stops working when the phase ends. Another sandbox on the same network gets a 403.</li>
 					<li>The gateway drops whatever credential arrived, adds the real key, and forwards over verified TLS.</li>
 					<li>It forwards only model-call and search-API paths. Everything else gets a 404.</li>
-					<li>Web-search keys get the same treatment: the step holds a placeholder and calls the search API through the gateway.</li>
+					<li>Web-search keys get the same treatment, for open-egress steps only: a strict sandbox has no route to the search APIs, some of which fetch any URL.</li>
 					<li>Its key file is mode 0600, and the sandbox sees an empty, root-only directory where that file lives.</li>
 					<li>The provider's host leaves the strict allowlist.</li>
 				</ul>
 			</div>
 		</div>
-		<p class="step-detail">Turn it on per provider in your overlay's <code>config.yaml</code>, keep the key in <code>instance/secrets/.env</code> as usual, and start the sidecar with the <code>model-gateway</code> compose profile:</p>
+		<p class="step-detail">Nothing to turn on: keep each key in <code>instance/secrets/.env</code> as usual and the sidecar, which runs by default, carries it. Your own https provider is carried too. To opt out, for every provider or one:</p>
 		<CodeBlock lang="yaml" code={`# instance/config.yaml
+sandbox:
+  modelGateway: false        # every provider: keys reach the agent process (warned at boot)
 providers:
-  anthropic:
-    sandboxGateway: true
   openai:
-    sandboxGateway: true
-  # your own gateway or provider works too
-  acme:
-    baseUrl: https://llm.corp.example/v1
-    api: openai-completions
-    envKey: ACME_API_KEY
-    sandboxGateway: true
-
-# the host environment for docker compose
-COMPOSE_PROFILES=model-gateway`} />
-		<p class="section-note">The gateway speaks the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses dialects. If every model of a gated provider needs some other dialect, the boot fails rather than leaking the key. nginx reads the key once at start, so after rotating it run <code>lastlight server start agent</code>, then <code>docker compose restart model-gateway</code>. See <a href="/spec/09-sandbox#model-gateway--keys-stay-out-of-the-sandbox">the sandbox spec</a> for the full contract.</p>
+    sandboxGateway: false    # just this one`} />
+		<p class="section-note">The gateway speaks the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses dialects. A provider whose every model needs some other dialect (Google, Mistral) stays outside it, and the boot log says so. nginx reads the key once at start, so after rotating it run <code>lastlight server start agent</code>, then <code>docker compose restart model-gateway</code>. See <a href="/spec/09-sandbox#model-gateway--keys-stay-out-of-the-sandbox">the sandbox spec</a> for the full contract.</p>
 	</section>
 
 	<!-- Tokens -->

@@ -58,8 +58,9 @@ export const OVERRIDE_FILE = "docker-compose.override.yml";
 export function serverDir(home: string): string {
   return path.join(home, "apps", "server");
 }
-/** Egress firewall + collector sidecars force-RECREATED after an update so they
- *  re-read any regenerated nginx/coredns/collector configs AND come back on their
+/** Egress firewall, collector and model-gateway sidecars force-RECREATED after an
+ *  update so they re-read any regenerated nginx/coredns/collector/gateway configs
+ *  (the gateway reads its keys only at start) AND come back on their
  *  static `ipv4_address` on the sandbox networks. A `restart` would keep whatever
  *  address they hold: when compose recreates the network (an IPAM change, as
  *  v0.41.0's `ip_range` did) it reattaches them WITHOUT the pin, docker hands out
@@ -70,6 +71,9 @@ export const SIDECARS = [
   "nginx-egress-strict",
   "nginx-egress-open",
   "otel-collector",
+  // Runs by default since the gateway became the docker default for every
+  // provider whose key is set (it serves a key-free 404 stub otherwise).
+  "model-gateway",
 ];
 /** The compose keys of the two sandbox networks (strict = default phases,
  *  open = `unrestrictedEgress` phases). Each sidecar is pinned on one or both. */
@@ -238,19 +242,19 @@ export function recreateSidecarsArgv(extra: readonly string[] = []): string[] {
 }
 
 /**
- * Pinned sandbox-network services behind an opt-in compose profile — today
- * only `model-gateway` (.40 on both sandbox networks; sandboxes dial it by IP). Recreated and
- * address-checked only when already running: naming a profiled service on the
- * command line activates its profile, which would start it on a host that has
- * no `sandboxGateway` provider (and no config for it to read).
+ * Pinned sandbox-network services behind an opt-in compose profile — none
+ * today (`model-gateway` was one until it became a default sidecar). Recreated
+ * and address-checked only when already running: naming a profiled service on
+ * the command line activates its profile, which would start it where nothing
+ * needs it.
  */
-export const OPTIONAL_PINNED_SIDECARS = ["model-gateway"];
+export const OPTIONAL_PINNED_SIDECARS: readonly string[] = [];
 
 /**
  * `docker compose config` args that can see every sidecar in `services`.
  * `config` omits a profile-gated service unless its profile is active, and the
  * CLI's own env rarely sets `COMPOSE_PROFILES`, so without `--profile` the
- * model-gateway pin is never found and the check passes it blind.
+ * pin of a profiled sidecar is never found and the check passes it blind.
  */
 export function sidecarConfigArgv(services: readonly string[]): string[] {
   const profiles = services.filter((s) => OPTIONAL_PINNED_SIDECARS.includes(s));

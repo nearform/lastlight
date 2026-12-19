@@ -11,7 +11,14 @@ import {
 } from "./github/profiles.js";
 import { getRuntimeConfig, type SandboxBackend } from "../config/config.js";
 import type { PrePopulateSpec, SandboxFactory } from "../sandbox/sandbox.js";
-import { applyModelGateway, webSearchGatewayEnv } from "../sandbox/model-gateway.js";
+import {
+  WEB_SEARCH_SCOPE,
+  applyModelGateway,
+  gatewayEndpoints,
+  grantGatewayAccess,
+  webSearchGatewayEnv,
+  type GatewayGrant,
+} from "../sandbox/model-gateway.js";
 import { sandboxEgressMode } from "../sandbox/sandbox-networks.js";
 import { getContainerSandboxOtelEnv, getDockerSandboxOtelEnv, getOtelEnvForSandbox, safeSpanAttributes, withSpan } from "../telemetry/index.js";
 import { OI, SpanKind, splitProviderModel } from "../telemetry/openinference.js";
@@ -116,6 +123,12 @@ async function prepareRun(
    * revoke.
    */
   phaseToken?: string;
+  /**
+   * The phase's model-gateway grant (docker with a gateway provider): its token
+   * is the phase's placeholder key, scoped to the providers its turns resolve
+   * (and web search on an open phase). Revoked when the phase ends.
+   */
+  gatewayGrant?: GatewayGrant;
   prePopulate?: PrePopulateSpec;
   /**
    * Set when a scoped GitHub token was expected (App configured + a github
@@ -316,7 +329,12 @@ async function prepareRun(
   const netMode = sandboxEgressMode(!!config.unrestrictedEgress);
   const endpointOverrides = applyModelGateway({}, providerEndpointOverrides(), backend, netMode).wire;
   if (endpointOverrides) ghEnv[PROVIDER_OVERRIDES_ENV] = JSON.stringify(endpointOverrides);
-  const credentialsFor = (model: string) => resolveModelCredentials(model, backend, stateDir);
+  // The phase's own gateway token: the gateway forwards a request only for a
+  // scope this grant holds, so one phase's sandbox can't spend another
+  // provider's key, or reach web search, by dialing the shared gateway.
+  const gatewayGrant = backend === "docker" && gatewayEndpoints().length > 0 ? grantGatewayAccess(stateDir) : undefined;
+  if (gatewayGrant) registerSecret(gatewayGrant.token);
+  const credentialsFor = (model: string) => resolveModelCredentials(model, backend, stateDir, gatewayGrant);
 
   // Web-search provider keys. Forwarded only when the step opted into
   // web search (`webSearch: true` on a durable agent step or session —
@@ -329,8 +347,12 @@ async function prepareRun(
   // keys go into the sandbox env, where every process in it can read them.
   if (config.webSearch) {
     registerSecretsFromEnv(process.env, WEB_SEARCH_KEYS);
-    const viaGateway = webSearchGatewayEnv(process.env, backend, netMode);
+    // Only an open-egress phase gets search through the gateway (its search
+    // routes exist on the open listener only); a strict phase gets none.
+    const viaGateway = webSearchGatewayEnv(process.env, backend, netMode, gatewayGrant?.token);
     if (viaGateway) {
+      if (Object.keys(viaGateway).length > 0) gatewayGrant?.allow(WEB_SEARCH_SCOPE);
+      else if (netMode === "strict") log.debug("Web search is not available to a strict-egress phase on docker", { taskId });
       Object.assign(ghEnv, viaGateway);
     } else {
       let handed = false;
@@ -392,7 +414,19 @@ async function prepareRun(
   // model key (`resolveModelCredentials`), so it never enters the container env.
   const sandboxEnv = claudeCode ? sandboxEnvForClaudeCode(ghEnv, providerRegistry().envKeys) : ghEnv;
 
-  return { taskId, stateDir, backend, ghEnv: sandboxEnv, credentialsFor, mintedToken, phaseToken, prePopulate, mintError, mintErrorKind };
+  return {
+    taskId,
+    stateDir,
+    backend,
+    ghEnv: sandboxEnv,
+    credentialsFor,
+    mintedToken,
+    phaseToken,
+    gatewayGrant,
+    prePopulate,
+    mintError,
+    mintErrorKind,
+  };
 }
 
 const WEB_SEARCH_KEYS = ["TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY"] as const;
@@ -420,6 +454,8 @@ export async function resolveModelCredentials(
   model: string,
   backend: SandboxBackend,
   stateDir: string,
+  /** The phase's gateway grant: a gated provider's turn gets its token, and the grant this provider. */
+  gatewayGrant?: GatewayGrant,
 ): Promise<Record<string, string>> {
   if (backend === "none" || backend === "gondolin") return {};
   // A claude-code phase authenticates the Claude Code CLI with the operator's
@@ -436,8 +472,13 @@ export async function resolveModelCredentials(
   if (spec) {
     const gated = applyModelGateway({}, undefined, backend).env[spec.envKey];
     // The gateway holds this provider's credential: the turn gets only the
-    // placeholder, never a subscription token either.
-    if (gated) return { [spec.envKey]: gated };
+    // phase's gateway token (granted this provider), never a subscription
+    // token either.
+    if (gated) {
+      if (!gatewayGrant) return { [spec.envKey]: gated };
+      gatewayGrant.allow(spec.prefix);
+      return { [spec.envKey]: gatewayGrant.token };
+    }
     const value = process.env[spec.envKey];
     if (value) {
       registerSecret(value, { pinned: true });
@@ -581,8 +622,18 @@ export async function executeAgent(
   try {
     return await executePreparedAgent(prompt, config, prepared, opts);
   } finally {
-    await revokePhaseToken(prepared.phaseToken);
+    await endPhase(prepared);
   }
+}
+
+/** The phase is over: revoke its GitHub token and its model-gateway grant. */
+async function endPhase(prepared: { phaseToken?: string; gatewayGrant?: GatewayGrant }): Promise<void> {
+  try {
+    prepared.gatewayGrant?.revoke();
+  } catch (err) {
+    log.warn("Could not revoke the phase's model-gateway grant", { err });
+  }
+  await revokePhaseToken(prepared.phaseToken);
 }
 
 /**
@@ -688,7 +739,7 @@ export async function withAgentSession<T>(
   try {
     return await withPreparedSession(config, prepared, opts, fn);
   } finally {
-    await revokePhaseToken(prepared.phaseToken);
+    await endPhase(prepared);
   }
 }
 
@@ -764,7 +815,7 @@ export async function executeCommand(
   try {
     return await executePreparedCommand(spec, config, prepared, opts);
   } finally {
-    await revokePhaseToken(prepared.phaseToken);
+    await endPhase(prepared);
   }
 }
 

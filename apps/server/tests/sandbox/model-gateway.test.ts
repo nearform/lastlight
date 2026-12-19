@@ -3,7 +3,7 @@
  * the gateway's URL for a `sandboxGateway` provider; the real key stays with
  * the gateway sidecar.
  */
-import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -113,7 +113,8 @@ describe("model gateway nginx config", () => {
     // openai-completions never needs the anthropic paths
     expect(conf).not.toContain("location = /acme/v1/messages");
     expect(conf).toMatch(/location \/ \{\s*return 404;\s*\}/);
-    expect(conf.match(/location = /g)).toHaveLength(2);
+    // Two paths, rendered once on each network's listener.
+    expect(conf.match(/location = /g)).toHaveLength(4);
   });
 
   it("anthropic-messages: forwards the paths the Anthropic SDK appends (v1/messages, v1/models)", () => {
@@ -170,8 +171,8 @@ describe("model gateway nginx config", () => {
   it('clears Connection in every forwarding location (a location-level proxy_set_header drops the server-level ones)', () => {
     install();
     const conf = renderModelGatewayConf(env)!;
-    const blocks = conf.match(/location = [^{]*\{[^}]*\}/g)!;
-    expect(blocks).toHaveLength(2);
+    const blocks = conf.split("location = ").slice(1).map((b) => b.slice(0, b.indexOf("proxy_pass")));
+    expect(blocks).toHaveLength(4);
     for (const block of blocks) expect(block).toContain('proxy_set_header Connection "";');
     // not left at server level, where nginx would ignore it
     expect(conf.match(/proxy_set_header Connection "";/g)).toHaveLength(blocks.length);
@@ -298,14 +299,14 @@ describe("model gateway nginx config", () => {
     }
   });
 
-  it("writer: removes a stale model-gateway.conf when no provider uses the gateway", async () => {
+  it("writer: replaces a config holding a key with the key-free stub when no provider uses the gateway", async () => {
     install();
     const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-"));
     const path = (await writeModelGatewayConfig(stateDir, env))!;
     resetProviderRegistry();
     installProviderOverrides({ acme: { baseUrl: "https://gw.example/v1" } });
-    expect(await writeModelGatewayConfig(stateDir, env)).toBeUndefined();
-    expect(existsSync(path)).toBe(false);
+    expect(await writeModelGatewayConfig(stateDir, env)).toBe(path);
+    expect(readFileSync(path, "utf8")).not.toContain(REAL_KEY);
   });
 
   it("throws on a header name nginx would misread or that would corrupt the request", () => {
@@ -388,9 +389,9 @@ describe("model gateway: built-in providers", () => {
     expect(conf).toContain("proxy_pass $upstream/inference/openai/v1/chat/completions$is_args$args;");
     expect(conf).toContain("proxy_pass $upstream/inference/openai/v1/responses$is_args$args;");
     // `models` is on both OpenAI shapes: rendered once (nginx refuses a duplicate location).
-    expect(conf.match(/location = \/opencode\/models \{/g)).toHaveLength(1);
+    expect(conf.match(/location = \/opencode\/models \{/g)).toHaveLength(2); // once per listener
     const messages = conf.slice(conf.indexOf("location = /opencode/v1/messages"));
-    expect(messages.slice(0, messages.indexOf("}"))).toContain(`x-api-key "${REAL_KEY}"`);
+    expect(messages.slice(0, messages.indexOf("proxy_pass"))).toContain(`x-api-key "${REAL_KEY}"`);
   });
 
   it("reports families it can't forward, and refuses a provider with none it can", () => {
@@ -478,7 +479,7 @@ describe("model gateway: web-search upstreams", () => {
   function block(conf: string, path: string): string {
     const start = conf.indexOf(`location = ${path} {`);
     expect(start, `no location for ${path}`).toBeGreaterThan(-1);
-    return conf.slice(start, conf.indexOf("}", start));
+    return conf.slice(start, conf.indexOf("proxy_pass", start) + 200);
   }
 
   it("renders each search API's paths with its own auth header swapped in", () => {
@@ -521,15 +522,18 @@ describe("model gateway: web-search upstreams", () => {
     expect(() => renderModelGatewayConf({ ACME_API_KEY: REAL_KEY, EXA_API_KEY: 'bad"key' })).not.toThrow(/bad"key/);
   });
 
-  it("webSearchGatewayEnv: placeholders and base URLs on the phase's network, only with the gateway on docker", () => {
-    expect(webSearchGatewayEnv(SEARCH, "docker", "strict")).toEqual({
-      TAVILY_API_KEY: MODEL_GATEWAY_KEY_PLACEHOLDER,
-      TAVILY_API_BASE_URL: "http://172.30.1.40/web-search/tavily",
-      BRAVE_SEARCH_API_KEY: MODEL_GATEWAY_KEY_PLACEHOLDER,
-      BRAVE_SEARCH_API_BASE_URL: "http://172.30.1.40/web-search/brave",
-      EXA_API_KEY: MODEL_GATEWAY_KEY_PLACEHOLDER,
-      EXA_API_BASE_URL: "http://172.30.1.40/web-search/exa",
+  it("webSearchGatewayEnv: the phase token and open-listener base URLs, for an open phase only, only with the gateway on docker", () => {
+    const token = `llgw_${"0".repeat(64)}`;
+    expect(webSearchGatewayEnv(SEARCH, "docker", "open", token)).toEqual({
+      TAVILY_API_KEY: token,
+      TAVILY_API_BASE_URL: "http://172.30.2.40/web-search/tavily",
+      BRAVE_SEARCH_API_KEY: token,
+      BRAVE_SEARCH_API_BASE_URL: "http://172.30.2.40/web-search/brave",
+      EXA_API_KEY: token,
+      EXA_API_BASE_URL: "http://172.30.2.40/web-search/exa",
     });
+    // The strict listener has no search route: a strict phase gets nothing.
+    expect(webSearchGatewayEnv(SEARCH, "docker", "strict", token)).toEqual({});
     expect(webSearchGatewayEnv({ EXA_API_KEY: "x" }, "docker", "open")).toEqual({
       EXA_API_KEY: MODEL_GATEWAY_KEY_PLACEHOLDER,
       EXA_API_BASE_URL: "http://172.30.2.40/web-search/exa",

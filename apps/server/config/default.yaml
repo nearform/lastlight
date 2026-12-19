@@ -148,6 +148,12 @@ sandbox:
   agentTimeoutSeconds: 1800     # one agent phase run, when the phase sets no timeout_seconds
   commandTimeoutSeconds: 300    # a type: bash / type: script phase with no timeout_seconds
   untilBashTimeoutSeconds: 30   # a generic_loop until_bash check with no timeout_seconds
+  # Docker: every provider whose key is set reaches the sandbox only through
+  # the model-gateway sidecar, which holds the key; a sandbox holds a per-phase
+  # token scoped to the providers that phase uses. `false` hands each turn's
+  # agent process its provider key instead (readable by the model's shell);
+  # boot warns. A provider's own `sandboxGateway` wins. Env: LASTLIGHT_MODEL_GATEWAY.
+  modelGateway: true
   # Extra hosts the strict sandbox egress allowlist admits, on top of the
   # built-in list (GitHub, the configured model providers, public package
   # registries) — e.g. a registry mirror or an internal artifact host. Each

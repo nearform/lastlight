@@ -80,10 +80,14 @@ credential for its own model (`resolveModelCredentials`, via
 `SandboxRunContext.credentialsFor`) and the adapter attaches it to that one
 `agentic-pi` process as `RunAgentOpts.credentialEnv`, off the argv (docker bare
 `exec -e NAME`, smol `--secret-env`, the k8s pod creds Secret). Fan-out branches
-resolve per turn; commands get nothing. A `sandboxGateway` provider (built-in or
-custom, docker only) gets only a placeholder: the model-gateway sidecar holds the
-key and, for a built-in, routes each request family to the upstream pi's own
-catalogue gives it (`src/sandbox/model-gateway.ts`). And every known credential VALUE is
+resolve per turn; commands get nothing. On docker the model gateway is the
+DEFAULT for every provider whose key is set (`withDefaultSandboxGateway`;
+`sandbox.modelGateway: false` or a provider's `sandboxGateway: false` opts out,
+with a boot warning): the turn gets only its phase's gateway token
+(`grantGatewayAccess`, scoped to the providers its turns resolve, revoked when
+the phase ends), and the model-gateway sidecar holds the key and, for a
+built-in, routes each request family to the upstream pi's own catalogue gives
+it (`src/sandbox/model-gateway.ts`). And every known credential VALUE is
 registered in `src/security/secret-redaction.ts` and masked (`[REDACTED]`) in the
 log stream, the agent event stream (transcripts, OTel, run output), failed-turn
 errors and command output. Contract: `spec/09-sandbox.md` → "LLM provider
@@ -1802,12 +1806,14 @@ Web search (optional, opt-in per agent step):
   (coredns-open + nginx-egress-open). explore's `publish` step sets
   neither. Every explore turn runs with a `read` token; the harness posts
   the spec.
-- With the model gateway on (docker + a `sandboxGateway` provider), the
-  sandbox never holds these keys: it gets the placeholder and
-  `TAVILY_API_BASE_URL` / `BRAVE_SEARCH_API_BASE_URL` / `EXA_API_BASE_URL`
-  on the gateway (`webSearchGatewayEnv`, `src/sandbox/model-gateway.ts`),
-  which swaps in the real key. Without it the keys go into the sandbox env
-  and the executor warns once.
+- With the model gateway on (docker + a gateway provider, the default), the
+  sandbox never holds these keys: an OPEN-egress step gets its phase's gateway
+  token and `TAVILY_API_BASE_URL` / `BRAVE_SEARCH_API_BASE_URL` /
+  `EXA_API_BASE_URL` on the gateway's open listener (`webSearchGatewayEnv`,
+  `src/sandbox/model-gateway.ts`), which swaps in the real key. The search
+  routes (Tavily extract and Exa contents fetch any URL) exist only on the
+  open listener, so a strict step gets no search at all. With the gateway
+  opted out the keys go into the sandbox env and the executor warns once.
 
 Admin dashboard:
 
