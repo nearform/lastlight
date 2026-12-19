@@ -3,7 +3,6 @@ import { currentUsage, listUsageWaiting } from "../engine/usage-runtime.js";
 import type { Context } from "hono";
 import path from "node:path";
 import { timingSafeEqual, randomBytes, randomUUID } from "node:crypto";
-import { streamSSE } from "hono/streaming";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { Slack, GitHub } from "arctic";
 import type { SessionSource, SessionMeta } from "./sessions.js";
@@ -31,7 +30,7 @@ import {
   getContainerLogs,
   streamContainerLogs,
 } from "./docker.js";
-import { authMiddleware, createToken, verifyTokenForRefresh, actorFromContext, actorTypeFromContext, tokenKeys as buildTokenKeys, slackLoginEnabled, slackWorkspaceAllowed, NO_LOGIN_METHOD_ERROR, type TokenKeys } from "./auth.js";
+import { authMiddleware, createToken, StaleSessionEpochError, verifyTokenForRefresh, actorFromContext, actorTypeFromContext, tokenKeys as buildTokenKeys, slackLoginEnabled, slackWorkspaceAllowed, NO_LOGIN_METHOD_ERROR, type TokenKeys } from "./auth.js";
 import { PasswordLoginBackoff } from "./password-backoff.js";
 import { OneTimeCodes, STREAM_TICKET_TTL_MS, LOGIN_CODE_TTL_MS } from "./one-time-codes.js";
 import { recheckIdentity } from "./session-recheck.js";
@@ -228,6 +227,7 @@ import { getBoardItems, invalidateBoard, onBoardRevisionChange, BOARD_TTL_MS } f
 import { AUTONOMY_REPOS_SETTING_KEY, getAutonomyReposState, yamlAutonomyRepos } from "../autonomy-repos.js";
 import { boardSignature, BOARD_HEARTBEAT_MS } from "./board-stream.js";
 import { runChangeDrivenStream } from "./change-stream.js";
+import { sessionBoundSSE } from "./session-stream.js";
 import { reapSandboxWorkspace } from "../sandbox/reap.js";
 import { artifactStore } from "../sandbox/artifact-store.js";
 import { reclaimSandbox } from "../sandbox/k8s/reclaim.js";
@@ -612,7 +612,7 @@ function mountSessionRoutes(
   app.get(`${prefix}/stream`, (c) => {
     const limit = Number(c.req.query("limit") ?? 200);
 
-    return streamSSE(c, async (stream) => {
+    return sessionBoundSSE(c, async (stream) => {
       let prevSig: string | null = null; // null = nothing sent yet (covers empty-list initial push)
       await runChangeDrivenStream(stream, {
         subscribe,
@@ -674,7 +674,7 @@ function mountSessionRoutes(
       return c.json({ error: "session file not found" }, 404);
     }
 
-    return streamSSE(c, async (stream) => {
+    return sessionBoundSSE(c, async (stream) => {
       let sentReady = false;
       let lastId = sinceIndex;
       let stopped = false;
@@ -706,8 +706,9 @@ function mountSessionRoutes(
         await stream.writeSSE({ event: "ready", data: JSON.stringify({ last_id: sinceIndex, source: "jsonl" }) });
       }
 
-      // Keep connection alive until client disconnects
-      while (!stopped) {
+      // Keep connection alive until the client disconnects or the session ends
+      // (`stream.aborted` covers an abort that landed before onAbort was set).
+      while (!stopped && !stream.aborted) {
         await stream.sleep(15000);
       }
       tailer.stop();
@@ -1525,14 +1526,25 @@ export function createAdminRoutes(
       });
       return c.json({ error: "session can no longer be renewed — sign in again", reloginRequired: true }, 401);
     }
-    return c.json({
-      token: createToken(keys, payload.method, payload.login, {
+    // The re-check awaited the network: a revoke-all may have landed since the
+    // token was verified. `expectEpoch` makes the mint refuse unless the
+    // renewed token's epoch is still current — checked and stamped in one
+    // synchronous step, so no bump can fall between them.
+    let token: string;
+    try {
+      token = createToken(keys, payload.method, payload.login, {
         sessionStart: payload.sessionStart,
+        expectEpoch: payload.epoch,
         slackUserId: payload.slackUserId,
         slackTeamId: payload.slackTeamId,
         slackTeamDomain: payload.slackTeamDomain,
-      }),
-    });
+      });
+    } catch (err) {
+      if (!(err instanceof StaleSessionEpochError)) throw err;
+      oauthLog.warn("Token refresh refused: sessions were revoked during the re-check", { method: payload.method, login: payload.login });
+      return c.json({ error: "unauthorized", reloginRequired: true }, 401);
+    }
+    return c.json({ token });
   });
 
   // A one-time stream ticket for the caller's session: `EventSource` cannot
@@ -2016,7 +2028,7 @@ export function createAdminRoutes(
   });
 
   app.get("/server/logs/stream", (c) => {
-    return streamSSE(c, async (stream) => {
+    return sessionBoundSSE(c, async (stream) => {
       const name = await resolveServerContainer(c.req.query("container"));
       if (!name) {
         await stream.writeSSE({ data: JSON.stringify({ error: "no matching lastlight container" }) });
@@ -2028,8 +2040,9 @@ export function createAdminRoutes(
         if (!stopped) void stream.writeSSE({ data: line });
       });
       stream.onAbort(() => { stopped = true; stop(); });
-      // Hold the SSE open until the client disconnects.
-      while (!stopped) {
+      // Hold the SSE open until the client disconnects or the session ends
+      // (`stream.aborted` covers an abort before the handler subscribed).
+      while (!stopped && !stream.aborted) {
         await stream.sleep(15000);
       }
       stop();
@@ -3008,7 +3021,7 @@ export function createAdminRoutes(
    * cannot set headers.
    */
   app.get("/board/stream", (c) => {
-    return streamSSE(c, async (stream) => {
+    return sessionBoundSSE(c, async (stream) => {
       let prev: string | null = null; // null = nothing sent yet
       const send = async (revision: string, changed: boolean) => {
         await stream.writeSSE({

@@ -122,6 +122,36 @@ describe("stream tickets", () => {
   });
 });
 
+describe("an open stream", () => {
+  const token = () => testToken(SECRET, "password", undefined, { adminPassword: PASSWORD });
+
+  /** Read the stream until it ends; resolves with what it carried. */
+  async function drain(res: Response): Promise<string> {
+    const reader = res.body!.getReader();
+    const dec = new TextDecoder();
+    let out = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return out;
+      out += dec.decode(value);
+    }
+  }
+
+  it("ends when every session is revoked", async () => {
+    const app = makeApp();
+    const t = token();
+    const res = await app.fetch(new Request(`http://localhost/board/stream?ticket=${await ticketFor(app, t)}`));
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    // The handshake frame: the stream is live.
+    expect((await reader.read()).done).toBe(false);
+    reader.releaseLock();
+    expect((await post(app, "/auth/revoke-all", undefined, bearer(t))).status).toBe(200);
+    // The stream ends on its own — no client disconnect.
+    await drain(res);
+  });
+});
+
 describe("login-handoff codes", () => {
   const token = () => testToken(SECRET, "password", undefined, { adminPassword: PASSWORD });
 

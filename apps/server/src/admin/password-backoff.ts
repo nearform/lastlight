@@ -14,12 +14,19 @@ import { noopLogger, type LoggerPort } from "lastlight-workflow-engine";
  * Only password login uses it: GitHub and Slack sign-in and token refresh stay
  * available while it is engaged, so an operator with OAuth is never locked out.
  * In memory: a restart clears it.
+ *
+ * The delay is capped at one minute. Being global, the backoff lets anyone who
+ * can reach `/login` keep password login closed (there is no username to key a
+ * narrower counter on, and no trustworthy client address); the low cap bounds
+ * how long the operator waits once that stops. With a 16-character minimum
+ * password, one guess per 15–60 s is still no brute-force budget. Accepted in
+ * THREAT-MODEL.md (Not wanted).
  */
 export const PASSWORD_BACKOFF = {
   threshold: 5,
   windowMs: 60_000,
-  baseMs: 60_000,
-  maxMs: 15 * 60_000,
+  baseMs: 15_000,
+  maxMs: 60_000,
 } as const;
 
 export interface PasswordBackoffOptions {

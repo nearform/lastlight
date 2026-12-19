@@ -168,6 +168,15 @@ describe("MCP admin routes", () => {
     for (const t of fake.accessTokens) for (const b of bodies) expect(b).not.toContain(t);
   });
 
+  it("a sign-in started by a session revoked since cannot complete on the public callback", async () => {
+    const start = await send("POST", "/admin/api/mcp/tracker/login", { body: {} });
+    const back = await authorize(start.body.authorizationUrl);
+    expect((await send("POST", "/admin/api/auth/revoke-all")).status).toBe(200);
+    const cb = await send("GET", `${back.pathname}${back.search}`, { token: null });
+    expect(cb.status).toBe(400);
+    expect(fake.tokenGrants).toEqual([]);
+  });
+
   it("completes a paste sign-in from the pasted redirect URL", async () => {
     const start = await send("POST", "/admin/api/mcp/tracker/login", { body: { paste: true } });
     expect(start.body.redirectUrl).toBe("http://127.0.0.1/callback");

@@ -38,15 +38,59 @@ export interface SessionEpoch {
   current(): string;
   /** Replace the epoch, signing every session out. Returns the new value. */
   bump(): string;
+  /**
+   * Call `listener` after every {@link bump} (the new value is already
+   * current). Open streams use it to end at once on revoke-all. Returns the
+   * unsubscribe.
+   */
+  onBump(listener: () => void): () => void;
+}
+
+/** Listeners for {@link SessionEpoch.onBump}; shared by both epoch stores. */
+export function epochBumpListeners(): { add(listener: () => void): () => void; notify(): void } {
+  const listeners = new Set<() => void>();
+  return {
+    add: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    notify: () => {
+      for (const l of [...listeners]) {
+        try {
+          l();
+        } catch {
+          /* one listener's failure must not stop the others */
+        }
+      }
+    },
+  };
 }
 
 /** An in-memory {@link SessionEpoch}: deterministic start, so tests can mint against it. */
 export function memorySessionEpoch(initial = "0"): SessionEpoch {
   let value = initial;
+  const bumps = epochBumpListeners();
   return {
     current: () => value,
-    bump: () => (value = crypto.randomBytes(16).toString("hex")),
+    bump: () => {
+      value = crypto.randomBytes(16).toString("hex");
+      bumps.notify();
+      return value;
+    },
+    onBump: bumps.add,
   };
+}
+
+/**
+ * Thrown by {@link createToken} when the session being renewed carries an
+ * epoch other than the current one: a revoke-all landed while the refresh was
+ * re-checking the identity, so the session is dead and is not renewed.
+ */
+export class StaleSessionEpochError extends Error {
+  constructor() {
+    super("the session was revoked while it was being renewed");
+    this.name = "StaleSessionEpochError";
+  }
 }
 
 /**
@@ -147,15 +191,19 @@ export interface SlackIdentity {
 /**
  * Mint a token. `sessionStart` defaults to now (a sign-in); a refresh passes
  * the old token's so the 30-day ceiling holds. `exp` never passes the ceiling.
+ * A refresh also passes the renewed token's epoch as `expectEpoch`: the new
+ * token is stamped with the current epoch, so a mismatch (a revoke-all landed
+ * meanwhile) throws {@link StaleSessionEpochError} instead of minting.
  */
 export function createToken(
   keys: TokenKeys,
   method?: LoginMethod,
   login?: string,
-  extra: { sessionStart?: number } & SlackIdentity = {},
+  extra: { sessionStart?: number; expectEpoch?: string } & SlackIdentity = {},
 ): string {
   const key = signingKey(keys, method);
   if (!key) throw new Error(`cannot sign a ${method ?? "method-less"} token: no signing key`);
+  if ("expectEpoch" in extra && extra.expectEpoch !== keys.epoch.current()) throw new StaleSessionEpochError();
   const now = Math.floor(Date.now() / 1000);
   const sessionStart = extra.sessionStart ?? now;
   const payload: TokenPayload = {
@@ -394,10 +442,33 @@ export function authMiddleware(keys: TokenKeys, opts: { streamTickets?: OneTimeC
     // Surface the verified identity to downstream routes (issue #205). The
     // single seam every actor-hardcoded route reads via {@link actorFromContext}.
     c.set("actorLogin", payload.login);
+    // How a long-lived request (an SSE stream, a pending MCP sign-in) asks
+    // whether the session that opened it still holds — see `sessionWatchFromContext`.
+    const verified = token!;
+    const watch: SessionWatch = {
+      stillValid: () => verifyToken(verified, keys) !== null,
+      onRevoke: (listener) => keys.epoch.onBump(listener),
+    };
+    c.set("sessionWatch", watch);
     // How they authenticated, for the activity log's `actor_type` (issue #206).
     c.set("actorMethod", payload.method);
     return next();
   };
+}
+
+/**
+ * The session behind a request, for work that outlives the request's own auth
+ * check: `stillValid()` re-verifies the token that opened it (signature, method,
+ * epoch, `exp`, the 30-day ceiling), and `onRevoke` fires on every revoke-all.
+ */
+export interface SessionWatch {
+  stillValid(): boolean;
+  onRevoke(listener: () => void): () => void;
+}
+
+/** The {@link SessionWatch} `authMiddleware` set, or undefined (auth disabled, or a public route). */
+export function sessionWatchFromContext(c: Context): SessionWatch | undefined {
+  return c.get("sessionWatch") as SessionWatch | undefined;
 }
 
 /**

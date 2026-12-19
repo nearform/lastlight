@@ -83,6 +83,23 @@ describe("POST /token/refresh", () => {
     expect((await refresh(mounted(keys), createToken(keys, "github", "octocat"))).status).toBe(401);
   });
 
+  it("refuses a session revoked while its identity re-check was in flight", async () => {
+    const keys = tokenKeys({ secret: SECRET, ...LOGIN });
+    // The membership check is the await a revoke-all can land in.
+    const app = mounted(keys, { github: github(async () => (keys.epoch.bump(), true)) });
+    const res = await refresh(app, createToken(keys, "github", "octocat"));
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ reloginRequired: true });
+  });
+
+  it("refuses a Slack session when no bot token can re-check the user", async () => {
+    const keys = tokenKeys({ secret: SECRET, ...LOGIN });
+    const token = createToken(keys, "slack", undefined, { slackUserId: "U1", slackTeamId: "T1" });
+    const res = await refresh(mounted(keys), token);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ reloginRequired: true });
+  });
+
   it("refuses a token minted before the epoch was bumped", async () => {
     const keys = tokenKeys({ secret: SECRET, ...LOGIN });
     const app = mounted(keys);
@@ -165,7 +182,7 @@ describe("recheckIdentity — Slack", () => {
     expect(result).toEqual({ ok: false, reason: "workspace_not_allowed" });
   });
 
-  it("without a bot token, relies on the token lifetime and ceiling", async () => {
-    expect(await recheckIdentity(slack, { slackAllowedWorkspace: "acme" })).toEqual({ ok: true, checked: false });
+  it("without a bot token, refuses: the user cannot be re-checked", async () => {
+    expect(await recheckIdentity(slack, { slackAllowedWorkspace: "acme" })).toEqual({ ok: false, reason: "slack_recheck_unavailable" });
   });
 });

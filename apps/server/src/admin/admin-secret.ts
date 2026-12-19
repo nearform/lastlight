@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync
 import { join } from "node:path";
 import type { LoggerPort } from "lastlight-workflow-engine";
 import { registerSecret } from "../security/secret-redaction.js";
-import type { SessionEpoch } from "./auth.js";
+import { epochBumpListeners, type SessionEpoch } from "./auth.js";
 
 /**
  * The admin session-signing key (`ADMIN_SECRET`) and the boot checks on the
@@ -170,6 +170,7 @@ export function openSessionEpoch({ stateDir, log }: { stateDir: string; log: Log
     writePrivateFileAtomic(path, value + "\n");
     log.info("Session epoch created", { path });
   }
+  const bumps = epochBumpListeners();
   return {
     current: () => value!,
     bump: () => {
@@ -177,8 +178,10 @@ export function openSessionEpoch({ stateDir, log }: { stateDir: string; log: Log
       writePrivateFileAtomic(path, next + "\n");
       value = next;
       log.info("Session epoch bumped: every admin session is signed out", { path });
+      bumps.notify();
       return next;
     },
+    onBump: bumps.add,
   };
 }
 

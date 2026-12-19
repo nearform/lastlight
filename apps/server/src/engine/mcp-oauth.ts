@@ -18,7 +18,7 @@ import {
 import type { PiMcpOAuthConfig, PiMcpServerConfig } from "lastlight-shared/pi-config";
 import { logger } from "../logging/logger.js";
 import { redactSecrets, registerSecret } from "../security/secret-redaction.js";
-import { McpAuthStore, mcpAuthKey } from "./mcp-auth-store.js";
+import { McpAuthStore, mcpAuthKey, mcpOAuthFingerprint } from "./mcp-auth-store.js";
 import type { McpOAuthServer, McpTokenProvider } from "./mcp-token-provider.js";
 
 /**
@@ -146,6 +146,14 @@ interface PendingSignIn {
   expiresAt: number;
   /** The server's sign-out generation when this sign-in started; a logout since then voids it. */
   generation: number;
+  /** The oauth block's fingerprint when this sign-in started; a change since then voids it. */
+  fingerprint: string | undefined;
+  /**
+   * Whether the admin session that started this sign-in still holds. Checked
+   * when it completes, so a sign-in started by a session since revoked (or
+   * expired) cannot finish on the public callback. Absent with auth disabled.
+   */
+  sessionAlive?: () => boolean;
 }
 
 export interface McpOAuthServiceOptions {
@@ -206,7 +214,7 @@ export class McpOAuthService {
           enabled: s.enabled !== false,
         };
         if (!oauth) return out;
-        const state = this.store.get(name, s.url!);
+        const state = this.store.get(name, s.url!, mcpOAuthFingerprint(s.oauth));
         out.signedIn = Boolean(state?.tokens?.access_token);
         out.refreshable = Boolean(state?.tokens?.refresh_token);
         if (state?.tokens && state.tokensExpireAt !== undefined) out.expiresAt = new Date(state.tokensExpireAt).toISOString();
@@ -235,12 +243,13 @@ export class McpOAuthService {
         ? !s!.tokens!.refresh_token
         : s!.tokensExpireAt - this.now() > requiredValidityMs(s!, opts.minValiditySeconds));
 
-    let state = this.store.get(name, cfg.url);
+    const fp = mcpOAuthFingerprint(cfg.oauth);
+    let state = this.store.get(name, cfg.url, fp);
     if (!state?.tokens?.access_token) return undefined;
     if (!fresh(state)) {
       state = await this.withLock(mcpAuthKey(name, cfg.url), async () => {
         // Another turn may have refreshed while this one waited for the lock.
-        const current = this.store.get(name, cfg.url);
+        const current = this.store.get(name, cfg.url, fp);
         if (!current?.tokens?.access_token) return undefined;
         if (fresh(current)) return current;
         return this.refresh(name, cfg.url, cfg.oauth, current);
@@ -279,7 +288,10 @@ export class McpOAuthService {
    * grant, the new sign-in's `oauthState` / `codeVerifier`) never interleave
    * with a turn's refresh.
    */
-  async startLogin(name: string, o: { baseUrl: string; paste?: boolean; loopbackPort?: number }): Promise<McpLoginStart> {
+  async startLogin(
+    name: string,
+    o: { baseUrl: string; paste?: boolean; loopbackPort?: number; sessionAlive?: () => boolean },
+  ): Promise<McpLoginStart> {
     const { url, oauth } = this.oauthServer(name);
     this.sweepPending();
     const base = (this.opts.publicUrl || o.baseUrl).replace(/\/+$/, "");
@@ -308,6 +320,8 @@ export class McpOAuthService {
             authorization: s,
             expiresAt: this.now() + this.pendingTtlMs,
             generation: this.generations.get(name) ?? 0,
+            fingerprint: mcpOAuthFingerprint(oauth),
+            ...(o.sessionAlive ? { sessionAlive: o.sessionAlive } : {}),
           });
         }
         return s;
@@ -411,6 +425,13 @@ export class McpOAuthService {
     if (current.url !== pending.url) {
       throw new McpOAuthRequestError(400, `MCP server "${pending.server}" moved to another URL since the sign-in started. Start it again.`);
     }
+    if (mcpOAuthFingerprint(current.oauth) !== pending.fingerprint) {
+      throw new McpOAuthRequestError(400, `MCP server "${pending.server}" changed its oauth settings since the sign-in started. Start it again.`);
+    }
+    if (pending.sessionAlive && !pending.sessionAlive()) {
+      log.warn("MCP sign-in refused: the session that started it has ended", { server: pending.server });
+      throw new McpOAuthRequestError(400, "The dashboard session that started this sign-in has ended. Sign in to the dashboard and start it again.");
+    }
     try {
       // Under the server's lock: the new grant is saved after any refresh of
       // the old one has written, never before it (the refresh would overwrite it).
@@ -431,7 +452,7 @@ export class McpOAuthService {
       throw this.failure(pending.server, "sign-in failed", err);
     }
     this.lastErrors.delete(pending.server);
-    const state = this.store.get(pending.server, current.url);
+    const state = this.store.get(pending.server, current.url, pending.fingerprint);
     if (state?.tokens?.access_token) registerSecret(state.tokens.access_token);
     log.info("MCP server signed in", { server: pending.server });
   }
@@ -440,7 +461,7 @@ export class McpOAuthService {
     const clientSecret = this.clientSecret(name, oauth);
     return {
       serverUrl: url,
-      store: this.serverStore(name, url),
+      store: this.serverStore(name, url, mcpOAuthFingerprint(oauth)),
       clientName: MCP_CLIENT_NAME,
       redirectUrl,
       settings: {
@@ -459,10 +480,10 @@ export class McpOAuthService {
    * pi-mcp's refresh lock: `withRefreshLock` runs `fn` directly (taking the
    * non-reentrant lock again would deadlock).
    */
-  private serverStore(name: string, url: string): McpOAuthServerStore {
+  private serverStore(name: string, url: string, fingerprint: string | undefined): McpOAuthServerStore {
     return {
-      load: () => this.store.get(name, url),
-      save: (state) => this.store.put(name, url, state),
+      load: () => this.store.get(name, url, fingerprint),
+      save: (state) => this.store.put(name, url, state, fingerprint),
       withRefreshLock: (fn) => fn(),
     };
   }
@@ -536,14 +557,15 @@ export class McpOAuthService {
       if (merged.expires_in === undefined) merged.expires_in = state.tokens?.expires_in ?? ASSUMED_TOKEN_LIFETIME_SECONDS;
       // A refresh keeps the granted scope; a response naming none means that one.
       if (merged.scope === undefined && state.tokens?.scope !== undefined) merged.scope = state.tokens.scope;
-      const latest = this.store.get(name, url);
+      const fp = mcpOAuthFingerprint(oauth);
+      const latest = this.store.get(name, url, fp);
       if (latest?.tokens?.refresh_token !== refreshToken) {
         log.info("MCP sign-in changed during a token refresh; keeping the newer state", { server: name });
         return latest;
       }
       const next: McpOAuthState = { ...latest, tokens: merged };
       next.tokensExpireAt = this.now() + merged.expires_in! * 1000;
-      this.store.put(name, url, next);
+      this.store.put(name, url, next, fp);
       registerSecret(merged.access_token);
       if (merged.refresh_token) registerSecret(merged.refresh_token);
       this.lastErrors.delete(name);
@@ -553,12 +575,13 @@ export class McpOAuthService {
       if (err instanceof OAuthError && err.code === "invalid_grant") {
         // The grant is gone (revoked, or the refresh token expired): the stored
         // tokens are dead, so the server reads as signed out.
-        const latest = this.store.get(name, url);
+        const fp = mcpOAuthFingerprint(oauth);
+        const latest = this.store.get(name, url, fp);
         if (latest?.tokens?.refresh_token === refreshToken) {
           const cleared: McpOAuthState = { ...latest };
           delete cleared.tokens;
           delete cleared.tokensExpireAt;
-          this.store.put(name, url, cleared);
+          this.store.put(name, url, cleared, fp);
         }
       }
       const why = `token refresh failed: ${describeError(err)}`;

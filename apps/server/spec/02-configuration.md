@@ -1291,12 +1291,13 @@ and lowercased.
 
 **Password login backoff** (`src/admin/password-backoff.ts`). One global,
 in-memory counter on `POST /login` with a password (not per address): after 5
-failures within 60 s it answers `429` with `Retry-After` for 60 s; each further
-failure once that lapses doubles the wait, capped at 15 minutes. A success
-resets it, as does 15 minutes without a failure after the last wait lapsed; it
-logs a `warn` each time it engages. GitHub and Slack sign-in and
-`/token/refresh` are unaffected, so an OAuth login still works while it is
-engaged.
+failures within 60 s it answers `429` with `Retry-After` for 15 s; each further
+failure once that lapses doubles the wait, capped at 60 s. A success resets it,
+as does 60 s without a failure after the last wait lapsed; it logs a `warn` each
+time it engages. GitHub and Slack sign-in and `/token/refresh` are unaffected, so
+an OAuth login still works while it is engaged. Being global, anyone who can
+reach `/login` can keep password login closed; the low cap bounds the wait once
+they stop (accepted in `THREAT-MODEL.md`, Not wanted).
 
 **`ADMIN_SECRET` is optional** and resolved once at boot (`resolveAdminSecret`,
 `src/admin/admin-secret.ts`). Unset or empty, the harness reads
@@ -1331,13 +1332,23 @@ the App's org **Members: read**, and is skipped for `GITHUB_ALLOWED_ORG=*`) —
 the user's OAuth token is never stored. Slack sessions are refused when
 `SLACK_ALLOWED_WORKSPACE` no longer matches the team they signed in from, then,
 when `SLACK_BOT_TOKEN` is set, `users.info` of the stored user id must return a
-user that is not deleted and is in the same team; with no bot token the session
-relies on the 12 h lifetime and the 30-day ceiling. Every error refuses (fails
-closed). A refusal is `401 { error, reloginRequired: true }`.
+user that is not deleted and is in the same team; with no bot token the user
+cannot be re-checked, so a Slack session is not renewed (`slack_recheck_unavailable`):
+it lasts one 12 h token and the user signs in again. Every error refuses (fails
+closed). A refusal is `401 { error, reloginRequired: true }`. The new token is
+minted only while the renewed token's epoch is still current — checked in the
+same synchronous step that stamps it (`createToken`'s `expectEpoch`), after the
+re-check's network call — so a revoke-all that lands during a refresh is not
+outlived.
 
 `POST /admin/api/auth/revoke-all` (authenticated; `lastlight auth revoke-all`)
 replaces the session epoch, signing every session out — the caller's included —
-and is recorded as `auth.revoke-all`. Tokens minted by older versions (30-day,
+and is recorded as `auth.revoke-all`. Open SSE streams end with it: every admin
+stream (`sessionBoundSSE`, `src/admin/session-stream.ts`) re-verifies the token
+that opened it every 30 s (`STREAM_SESSION_RECHECK_MS`) and at once on an epoch
+bump, and the first failed check closes the response — so expiry, the 30-day
+ceiling and a disabled login method end a stream too. The dashboard reconnects
+with a ticket from its refreshed session. Tokens minted by older versions (30-day,
 raw-secret signature, no epoch) are refused: their holders sign in again once.
 
 **A token never rides a URL** (where proxy and access logs keep it).

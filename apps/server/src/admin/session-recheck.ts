@@ -15,8 +15,9 @@ import { slackWorkspaceAllowed, type TokenPayload } from "./auth.js";
  *   there is no membership to check.
  * - **slack** — `users.info` of the stored user id with the bot token: the user
  *   must exist, not be deleted, and belong to the team they signed in from.
- *   With no bot token configured the check cannot run, and the session relies
- *   on the 12-hour token lifetime plus the 30-day ceiling instead.
+ *   With no bot token configured the check cannot run, so the refresh is
+ *   refused: a Slack session then lasts one token (12 hours) and the user
+ *   signs in again, which re-checks the workspace at the OAuth callback.
  *
  * Fails closed: any error, missing client or missing identity refuses.
  */
@@ -63,7 +64,7 @@ async function recheckSlack(payload: TokenPayload, deps: IdentityRecheckDeps): P
   if (!slackWorkspaceAllowed(deps.slackAllowedWorkspace, payload.slackTeamId, payload.slackTeamDomain)) {
     return { ok: false, reason: "workspace_not_allowed" };
   }
-  if (!deps.slackBotToken) return { ok: true, checked: false };
+  if (!deps.slackBotToken) return { ok: false, reason: "slack_recheck_unavailable" };
   if (!payload.slackUserId || !payload.slackTeamId) return { ok: false, reason: "no_slack_identity" };
   const doFetch = deps.fetch ?? fetch;
   try {

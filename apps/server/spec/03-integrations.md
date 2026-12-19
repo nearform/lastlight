@@ -729,7 +729,11 @@ authorization URL. The redirect URI is `<PUBLIC_URL>/oauth/mcp/callback`, else
 the admin request's own origin. The pending sign-in — its `state`, PKCE verifier
 and redirect URI — is held in memory for ten minutes, keyed by `state`. The
 callback completes only a `state` this process issued and has not used, then
-forgets it, so a replayed or forged callback is a 400.
+forgets it, so a replayed or forged callback is a 400. A pending sign-in is
+also bound to the admin session that started it and to the server's `oauth`
+block: if that session no longer verifies when the sign-in completes (a
+revoke-all, expiry) or the block changed, completing it is a 400 and nothing is
+stored.
 
 Two loopback redirects replace the public callback, both completed by posting
 the URL the browser landed on to `login/complete` (checked against the pending
@@ -763,7 +767,13 @@ A sign-in whose refresh token still works never reaches that point.
 
 **The store.** `$STATE_DIR/mcp-auth.json`, mode 0600, written atomically (temp
 file + rename), keyed `"<name>|<url>"` so repointing a server at another URL
-strands the old tokens rather than sending them to the new server. Each entry is
+strands the old tokens rather than sending them to the new server. When the
+`oauth` block sets `scope`, `clientId` or `authServerMetadataUrl`, a hash of
+those three is a third key part (`"<name>|<url>|<hash>"`, `mcpOAuthFingerprint`),
+so changing any of them — narrowing the scope, say — leaves the server signed
+out: the next turn gets no token and a new login goes through the browser
+rather than refreshing the old grant. Logout deletes every entry of the server
+at its URL, whatever block it was made under. Each entry is
 pi-mcp's `McpOAuthState` (client information, tokens, `tokensExpireAt`,
 discovery).
 

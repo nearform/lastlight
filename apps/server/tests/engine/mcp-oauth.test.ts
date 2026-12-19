@@ -408,6 +408,56 @@ describe("McpOAuthService — sign-in", () => {
     expect(fake.tokenGrants).toEqual(["authorization_code", "refresh_token"]);
   });
 
+  it("a sign-in whose starting session has ended cannot complete, on the callback or the paste path", async () => {
+    const svc = service();
+    const alive = { now: true };
+    const start = await svc.startLogin("tracker", { baseUrl: "x", sessionAlive: () => alive.now });
+    if (start.signedIn) throw new Error("expected a browser step");
+    const back = await authorize(start.authorizationUrl);
+    alive.now = false; // revoke-all, or the session expired
+    await expect(
+      svc.completeFromCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(fake.tokenGrants).toEqual([]);
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+
+    const paste = await svc.startLogin("tracker", { baseUrl: "x", paste: true, sessionAlive: () => false });
+    if (paste.signedIn) throw new Error("expected a browser step");
+    const landed = await authorize(paste.authorizationUrl);
+    await expect(svc.completeFromRedirectUrl("tracker", landed.toString())).rejects.toMatchObject({ status: 400 });
+    expect(fake.tokenGrants).toEqual([]);
+  });
+
+  it("a changed oauth block (scope, client, metadata URL) leaves the server signed out", async () => {
+    servers.tracker = { url: fake.url, oauth: { scope: "read write" } };
+    const svc = service();
+    await signIn(svc);
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(true);
+    servers.tracker = { url: fake.url, oauth: { scope: "read" } };
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+    expect(await svc.accessToken("tracker", { url: fake.url, oauth: { scope: "read" } }, { minValiditySeconds: 60 })).toBeUndefined();
+    // A new sign-in goes through the browser: the old refresh token is not reused.
+    const again = await svc.startLogin("tracker", { baseUrl: "x" });
+    expect(again.signedIn).toBe(false);
+    expect(fake.tokenGrants).toEqual(["authorization_code"]);
+    // Logout forgets every grant of the server, whatever oauth block it was made under.
+    expect(await svc.logout("tracker")).toBe(true);
+    expect(Object.keys(McpAuthStore.inStateDir(dir).load())).toEqual([]);
+  });
+
+  it("a sign-in started under another oauth block cannot complete", async () => {
+    servers.tracker = { url: fake.url, oauth: { scope: "read write" } };
+    const svc = service();
+    const start = await svc.startLogin("tracker", { baseUrl: "x" });
+    if (start.signedIn) throw new Error("expected a browser step");
+    const back = await authorize(start.authorizationUrl);
+    servers.tracker = { url: fake.url, oauth: { scope: "read" } };
+    await expect(
+      svc.completeFromCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(fake.tokenGrants).toEqual([]);
+  });
+
   it("logout forgets the server's tokens", async () => {
     const svc = service();
     await signIn(svc);

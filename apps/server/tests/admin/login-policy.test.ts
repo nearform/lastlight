@@ -137,8 +137,9 @@ describe("Slack sign-in needs an allowed workspace", () => {
 
   it("refresh accepts any workspace under `*` and refuses when none is allowed", async () => {
     const payload = { method: "slack" as const, slackUserId: "U1", slackTeamId: "T1", exp: 0 };
-    expect((await recheckIdentity(payload, { slackAllowedWorkspace: "*" })).ok).toBe(true);
-    expect((await recheckIdentity(payload, {})).ok).toBe(false);
+    const slackApi = { slackBotToken: "xoxb-1", fetch: (async () => new Response(JSON.stringify({ ok: true, user: { team_id: "T1" } }))) as typeof fetch };
+    expect((await recheckIdentity(payload, { slackAllowedWorkspace: "*", ...slackApi })).ok).toBe(true);
+    expect((await recheckIdentity(payload, slackApi)).ok).toBe(false);
   });
 });
 
@@ -148,7 +149,7 @@ describe("password login backoff", () => {
     return { now: () => t, advance: (ms: number) => (t += ms) };
   };
 
-  it("engages after 5 failures within 60 s, doubles per further failure, and caps at 15 minutes", () => {
+  it("engages after 5 failures within 60 s, doubles per further failure, and caps at 60 s", () => {
     const c = clock();
     const warn = vi.fn();
     const b = new PasswordLoginBackoff({ now: c.now, log: { ...noopLogger, warn } });
@@ -164,7 +165,7 @@ describe("password login backoff", () => {
       b.recordFailure();
       seen.push(b.retryAfterSeconds());
     }
-    expect(seen).toEqual([60, 120, 240, 480, 900, 900, 900]);
+    expect(seen).toEqual([15, 30, 60, 60, 60, 60, 60]);
   });
 
   it("does not engage on failures spread wider than the window", () => {
@@ -208,17 +209,17 @@ describe("password login backoff", () => {
     for (let i = 0; i < 5; i++) expect((await login("wrong")).status).toBe(401);
     const blocked = await login(password);
     expect(blocked.status).toBe(429);
-    expect(blocked.headers.get("Retry-After")).toBe("60");
+    expect(blocked.headers.get("Retry-After")).toBe("15");
 
     expect((await app.fetch(new Request("http://localhost/oauth/slack/authorize?nonce=dashboard-nonce-0123456789"))).status).toBe(302);
     expect((await app.fetch(new Request("http://localhost/oauth/github/authorize?nonce=dashboard-nonce-0123456789"))).status).toBe(302);
-    const slackToken = createToken(keys, "slack", undefined, { slackUserId: "U1", slackTeamId: "T1" });
+    const githubToken = createToken(keys, "github", "octocat");
     const refreshed = await app.fetch(
-      new Request("http://localhost/token/refresh", { method: "POST", headers: { Authorization: `Bearer ${slackToken}` } }),
+      new Request("http://localhost/token/refresh", { method: "POST", headers: { Authorization: `Bearer ${githubToken}` } }),
     );
     expect(refreshed.status).toBe(200);
 
-    c.advance(60_000);
+    c.advance(15_000);
     expect((await login(password)).status).toBe(200);
     expect((await login("wrong")).status).toBe(401);
   });
