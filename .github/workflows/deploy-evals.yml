@@ -18,8 +18,9 @@ name: Deploy evals
 #   lands AFTER a manual data deploy resets /data back to the sample — but only
 #   at release time now, not on every push.
 #
-# Requires the CLOUDFLARE_API_TOKEN repo secret (scoped to Workers deploys on
-# the lastlight.dev zone account) — set by a human, referenced here.
+# Requires the CLOUDFLARE_API_TOKEN secret of the `cloudflare-deploy` environment
+# (scoped to Workers deploys on the lastlight.dev zone account) — set by a human,
+# referenced here.
 on:
   release:
     types: [published]
@@ -35,6 +36,9 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # CLOUDFLARE_API_TOKEN is an environment secret of `cloudflare-deploy`, whose
+    # deployment policy limits which refs may run this job.
+    environment: cloudflare-deploy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

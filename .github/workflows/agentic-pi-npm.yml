@@ -18,7 +18,9 @@ name: Publish agentic-pi (npm)
 # same mechanism as publish.yml. npm ties a trusted-publisher entry to the repo
 # AND the workflow filename, so this file needs its own trusted-publisher entry
 # for the `agentic-pi` package on npmjs.com (repo nearform/lastlight, workflow
-# agentic-pi-npm.yml). Without it the publish step 403s.
+# agentic-pi-npm.yml, environment npm-release). Without it the publish step 403s.
+# The job runs in the `npm-release` environment, whose deployment policy limits
+# which refs may publish (a dispatch from any other branch is refused).
 on:
   push:
     tags:
@@ -40,6 +42,7 @@ permissions:
 jobs:
   npm:
     runs-on: ubuntu-latest
+    environment: npm-release
     permissions:
       contents: read
       id-token: write # OIDC trusted publishing + provenance — no NPM_TOKEN secret

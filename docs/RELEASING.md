@@ -168,6 +168,29 @@ npm view lastlight-core@X.Y.Z version --prefer-online
 # …etc for each package you bumped.
 ```
 
+## Release environments and who can publish
+
+The jobs that hold publish or deploy credentials run in GitHub deployment
+environments, so the repository settings decide which refs may run them:
+
+| Environment | Jobs | What it guards |
+|---|---|---|
+| `npm-release` | `publish.yml` → `npm`, `agentic-pi-npm.yml` → `npm` | the npm OIDC token. Each package's trusted-publisher entry on npmjs.com names the workflow **and** this environment, so a token minted from any other job cannot publish. |
+| `cloudflare-deploy` | `deploy-www.yml`, `deploy-evals.yml` | `CLOUDFLARE_API_TOKEN`, stored as this environment's secret (not a repository secret). |
+
+Both environments allow only `main` and the release tag patterns (`v*`,
+`agentic-pi-v*`), and a repository ruleset limits who may create those tags. So
+a `workflow_dispatch` from another branch is refused before the job starts. The
+`images` job and `agentic-pi-image.yml` hold only the run's own `GITHUB_TOKEN`
+and need no environment. If a new package joins the npm list, its
+trusted-publisher entry must name the `npm-release` environment too.
+
+Every third-party action is pinned to a full commit SHA, with its release in a
+trailing comment (`uses: actions/checkout@<sha> # v7.0.1`). To upgrade one,
+resolve the new tag's commit (`gh api repos/<owner>/<repo>/git/ref/tags/<tag>`,
+following an annotated tag through `git/tags/<sha>`) and update both the SHA and
+the comment.
+
 ## Images before npm (enforced by job-chaining)
 
 `publish.yml` chains the `npm` job **after** `images` (`npm` needs `images`), so
@@ -189,7 +212,7 @@ but stays a public npm package. Three things are unique to it:
 - **Publishes from its OWN workflow, `agentic-pi-npm.yml` (not `publish.yml`).**
   OIDC trusted publishing is scoped to a repo **+ workflow filename**.
   `agentic-pi`'s trusted-publisher entry on npmjs.com is `nearform/lastlight` +
-  `agentic-pi-npm.yml`, so **only** that workflow can publish it — `publish.yml`
+  `agentic-pi-npm.yml` + environment `npm-release`, so **only** that workflow can publish it — `publish.yml`
   is deliberately *not* in the loop (it would 403/404). To ship an agentic-pi
   bump to npm, push an **`agentic-pi-vA.B.C` tag** (matching
   `packages/agentic-pi/package.json`); that fires `agentic-pi-npm.yml`. Because

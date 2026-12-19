@@ -9,8 +9,9 @@ name: Deploy www
 # a spec edit ships with the release that carries it. `workflow_dispatch` is the
 # manual escape hatch for an out-of-band docs deploy between releases.
 #
-# Requires the CLOUDFLARE_API_TOKEN repo secret (a token scoped to Workers
-# deploys on the lastlight.dev zone account) — set by a human, referenced here.
+# Requires the CLOUDFLARE_API_TOKEN secret of the `cloudflare-deploy` environment
+# (a token scoped to Workers deploys on the lastlight.dev zone account) — set by
+# a human, referenced here.
 on:
   release:
     types: [published]
@@ -27,6 +28,9 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # CLOUDFLARE_API_TOKEN is an environment secret of `cloudflare-deploy`, whose
+    # deployment policy limits which refs may run this job.
+    environment: cloudflare-deploy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

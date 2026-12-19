@@ -9,7 +9,7 @@ name: Publish release
 # shared → code-facts → core → cli → evals) via npm OIDC TRUSTED PUBLISHING — no NPM_TOKEN
 # secret, provenance attestations on. It needs `id-token: write` (set on the job)
 # and a trusted-publisher entry configured on npmjs.com for EACH package (repo
-# nearform/lastlight, workflow publish.yml). `agentic-pi` is DELIBERATELY NOT
+# nearform/lastlight, workflow publish.yml, environment npm-release). `agentic-pi` is DELIBERATELY NOT
 # published here — it has its own independent npm stream (`agentic-pi-npm.yml`,
 # fired by an `agentic-pi-v*` tag), and its trusted-publisher entry is scoped to
 # that workflow, so publishing it from here would 403/404. The sandbox vendors
@@ -179,6 +179,12 @@ jobs:
     needs: images
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    # The deployment environment gates the publish: its deployment-branch/tag
+    # policy limits which refs may run this job, and each package's npm
+    # trusted-publisher entry names this environment, so an OIDC token minted
+    # outside it cannot publish. The images job needs no environment: it holds
+    # only the run's own GITHUB_TOKEN (packages: write), no stored secret.
+    environment: npm-release
     permissions:
       contents: read
       id-token: write # OIDC trusted publishing + provenance — no NPM_TOKEN secret
@@ -226,7 +232,7 @@ jobs:
           # version — which has to exist on npm before the CLI that pins it.
           # FIRST PUBLISH NEEDS A TRUSTED-PUBLISHER ENTRY on npmjs.com for
           # `lastlight-code-facts` (repo nearform/lastlight, workflow
-          # publish.yml), like every other package in this list; without it this
+          # publish.yml, environment npm-release), like every other package in this list; without it this
           # step 404s on that one package.
           for pkg in lastlight-workflow-engine lastlight-shared lastlight-code-facts lastlight-core lastlight lastlight-evals; do
             echo "::group::publish $pkg"
