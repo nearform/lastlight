@@ -135,6 +135,7 @@ import { createStorageGuard } from "./state/storage-guard.js";
 import { indexTranscripts } from "./admin/transcript-index.js";
 import { SessionLog } from "./session-log.js";
 import { triggerActorTypeFor } from "./engine/trigger-actor.js";
+import { externalRunContext } from "./engine/api-run-context.js";
 import { JiraHealth } from "./engine/jira/health.js";
 
 /**
@@ -1721,7 +1722,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // for the four agent skills (issue-triage, pr-review, repo-health,
     // issue-comment) which are now backed by single-phase YAML workflows.
     const workflowName = (body.workflow ?? body.skill) as string | undefined;
-    const context = (body.context ?? {}) as Record<string, unknown>;
+    // Only the keys an external caller may set (`API_RUN_CONTEXT_KEYS`): the
+    // harness's own markers (`_prState`, `_autonomyGates`, `taskId`, …) never
+    // come from here.
+    const { context, dropped } = externalRunContext(body.context ?? {});
+    if (dropped.length > 0) apiLog.warn("Ignored /api/run context keys", { workflowName, keys: dropped });
 
     if (!workflowName) {
       return c.json({ error: "Missing 'workflow' (or 'skill') field" }, 400);
@@ -1739,11 +1744,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // dispatch below is fire-and-forget, so without this the caller gets
     // `{accepted: true}` and an execution id for a run that dies moments later
     // in the harness log — indistinguishable, from the CLI, from success.
-    // Mirrors `dispatchWorkflow`'s own condition exactly, Slack exemption
-    // included: a `slack:`-prefixed triggerId legitimately carries no repo.
-    const hasSlackTrigger =
-      typeof context.triggerId === "string" && context.triggerId.startsWith("slack:");
-    if (typeof context.repo !== "string" && !hasSlackTrigger) {
+    // A `triggerId` is not an external key, so the Slack exemption
+    // `dispatchWorkflow` has never applies here: a repo is required.
+    if (typeof context.repo !== "string") {
       return c.json(
         { error: `Missing 'repo' in context for workflow '${workflowName}'` },
         400,
@@ -1767,7 +1770,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       apiLog.error("Workflow failed", { workflowName, err });
     });
 
-    return c.json({ accepted: true, executionId, workflow: workflowName }, 202);
+    return c.json({ accepted: true, executionId, workflow: workflowName, ...(dropped.length > 0 ? { ignoredContextKeys: dropped } : {}) }, 202);
   });
 
   // API endpoint for build cycle triggers (issue URL)
