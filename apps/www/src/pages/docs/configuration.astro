@@ -657,9 +657,7 @@ review:
     - "**/package-lock.json"
     - "**/pnpm-lock.yaml"
     - "**/go.sum"
-    - "**/*.min.js"
-    - "**/*.generated.*"
-    - "**/__generated__/**"
+    - "**/*.min.css"
   skipUnchangedDiff: true      # skip a re-review whose own diff did not move
   triage:                      # how much review a RE-review is owed
     enabled: true
@@ -846,7 +844,12 @@ dependencies:
 		<code>*.Dockerfile</code>, Makefiles, other CI config
 		(<code>.gitlab-ci.yml</code>, <code>Jenkinsfile</code>, …) and install
 		config (<code>.npmrc</code>, <code>.yarnrc.yml</code>,
-		<code>.pnpmfile.cjs</code>). The delta only counts when the commit we
+		<code>.pnpmfile.cjs</code>), and any source, markup or compiled file by
+		extension (<code>.ts</code>, <code>.js</code>, <code>.py</code>,
+		<code>.go</code>, <code>.html</code>, <code>.wasm</code>, …) whatever its
+		name says — so <code>api.generated.ts</code> or <code>app.min.js</code>
+		always earns a review, because nothing checks that its content really is
+		derived. A rename counts its old path too. The delta only counts when the commit we
 		reviewed is still an ancestor of the new head; after a force-push that
 		rewrote history, the review runs again. And an <strong>APPROVE</strong>
 		carries over a lockfile change only when a deterministic check of

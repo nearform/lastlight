@@ -1170,7 +1170,7 @@ describe("resolveReviewTrigger — nothing new to say", () => {
     });
 
     it("needs no lockfile check for a delta with no lockfile in it", () => {
-      const d = resolveReviewTrigger(moved(["static/app.min.js"], { lockfileDeltaCheck: null }), eager);
+      const d = resolveReviewTrigger(moved(["static/app.min.css"], { lockfileDeltaCheck: null }), eager);
       expect(d.decision).toBe("skip");
     });
   });
@@ -1458,10 +1458,14 @@ describe("isGeneratedPath", () => {
     ["deep/nested/dir/yarn.lock", true],
     ["Cargo.lock", true],
     ["go.sum", true],
-    ["static/app.min.js", true],
-    ["src/api/types.generated.ts", true],
-    ["src/__generated__/schema.ts", true],
-    ["__generated__/schema.ts", true],
+    ["static/app.min.css", true],
+    // Code named like generator output is still code: nothing checks that its
+    // content is derived, so it is never generated, and the shipped defaults
+    // no longer list generator globs at all.
+    ["static/app.min.js", false],
+    ["src/api/types.generated.ts", false],
+    ["src/__generated__/schema.ts", false],
+    ["__generated__/schema.ts", false],
     // Hand-written code that merely LOOKS adjacent to the patterns.
     ["src/auth.ts", false],
     ["src/lock.ts", false],
@@ -1479,11 +1483,11 @@ describe("isGeneratedPath", () => {
   });
 
   it("matches full paths only — a pattern with no `/` is a root-level name", () => {
-    expect(isGeneratedPath("a/b/c.pb.go", ["*.pb.go"])).toBe(false);
-    expect(isGeneratedPath("c.pb.go", ["*.pb.go"])).toBe(true);
+    expect(isGeneratedPath("a/b/c.pb.bin", ["*.pb.bin"])).toBe(false);
+    expect(isGeneratedPath("c.pb.bin", ["*.pb.bin"])).toBe(true);
     expect(isGeneratedPath("packages/a/yarn.lock", ["yarn.lock"])).toBe(false);
     expect(isGeneratedPath("packages/a/yarn.lock", ["**/yarn.lock"])).toBe(true);
-    expect(isGeneratedPath("deep/a/b/c.pb.go", ["**/*.pb.go"])).toBe(true);
+    expect(isGeneratedPath("deep/a/b/c.pb.bin", ["**/*.pb.bin"])).toBe(true);
   });
 
   it("never treats CI config, scripts or build files as generated, whatever the config", () => {
@@ -1505,7 +1509,28 @@ describe("isGeneratedPath", () => {
     ]) {
       expect(isGeneratedPath(path, everything), path).toBe(false);
     }
-    expect(isGeneratedPath("src/api.generated.ts", everything)).toBe(true);
+    expect(isGeneratedPath("src/api.generated.json", everything)).toBe(true);
+  });
+
+  it("never treats source, markup or compiled code as generated, whatever its name or the config", () => {
+    const everything = ["**", "**/*.generated.*", "**/__generated__/**", "**/*.min.js"];
+    for (const path of [
+      "src/api.generated.ts",
+      "lib/x.generated.js",
+      "src/__generated__/client.ts",
+      "public/app.min.js",
+      "pkg/a.pb.go",
+      "gen/models_pb2.py",
+      "src/lib.rs",
+      "web/index.html",
+      "dist/app.wasm",
+      "infra/main.tf",
+      "x/.eslintrc.cjs",
+      "SRC/API.GENERATED.TSX",
+    ]) {
+      expect(isGeneratedPath(path, everything), path).toBe(false);
+      expect(hasMaterialChange([path], everything), path).toBe(true);
+    }
   });
 
   it("matches a pathological pattern without backtracking blow-up", () => {
@@ -1521,10 +1546,10 @@ describe("isGeneratedPath", () => {
   });
 
   it("keeps `*` inside one path segment and lets `**` cross", () => {
-    expect(isGeneratedPath("a/b/c.pb.go", ["gen/*.pb.go"])).toBe(false);
-    expect(isGeneratedPath("gen/c.pb.go", ["gen/*.pb.go"])).toBe(true);
-    expect(isGeneratedPath("gen/deep/c.pb.go", ["gen/*.pb.go"])).toBe(false);
-    expect(isGeneratedPath("gen/deep/c.pb.go", ["gen/**"])).toBe(true);
+    expect(isGeneratedPath("a/b/c.pb.bin", ["gen/*.pb.bin"])).toBe(false);
+    expect(isGeneratedPath("gen/c.pb.bin", ["gen/*.pb.bin"])).toBe(true);
+    expect(isGeneratedPath("gen/deep/c.pb.bin", ["gen/*.pb.bin"])).toBe(false);
+    expect(isGeneratedPath("gen/deep/c.pb.bin", ["gen/**"])).toBe(true);
   });
 
   // The two predicates are mirrors, not negations: both refuse to answer `true`

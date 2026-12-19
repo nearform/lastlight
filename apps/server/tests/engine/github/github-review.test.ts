@@ -193,6 +193,16 @@ describe("GitHubClient.getChangedPathsBetween — ancestry", () => {
     expect(paths).toEqual(["pnpm-lock.yaml"]);
   });
 
+  it("lists a renamed or copied file under its old path as well as its new one", async () => {
+    const renamed = [
+      { filename: "src/__generated__/auth.json", previous_filename: "src/auth-policy.json", status: "renamed" },
+      { filename: "b.lock", previous_filename: "a.lock", status: "copied" },
+      { filename: "pnpm-lock.yaml", status: "modified" },
+    ];
+    const paths = await clientWith(compareOctokit("ahead", renamed)).getChangedPathsBetween("o", "r", "a", "b");
+    expect(paths).toEqual(["src/__generated__/auth.json", "src/auth-policy.json", "b.lock", "a.lock", "pnpm-lock.yaml"]);
+  });
+
   it.each(["diverged", "behind", "identical"])("returns null after a history rewrite (status %s)", async (status) => {
     const paths = await clientWith(compareOctokit(status, files)).getChangedPathsBetween("o", "r", "a", "b");
     expect(paths).toBeNull();

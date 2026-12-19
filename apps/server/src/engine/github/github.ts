@@ -2170,6 +2170,9 @@ export class GitHubClient {
    * longer contains `baseSha` (`diverged`, `behind`, `identical`), the
    * three-dot diff would start from an older merge base and leave out commits
    * the reviewed tree had, so the answer is `null` and a full review runs.
+   *
+   * RENAMES: a renamed or copied entry contributes its old path
+   * (`previous_filename`) as well as its new one.
    */
   async getChangedPathsBetween(
     owner: string,
@@ -2186,7 +2189,13 @@ export class GitHubClient {
     if (res.data.status !== "ahead") return null;
     const files = res.data.files;
     if (!files || files.length >= 300) return null;
-    return files.map((f) => f.filename);
+    // A renamed or copied file is one entry with the new path in `filename`
+    // and the old one in `previous_filename`. Both count: a rename moves code
+    // out of a reviewed path, so judging only the new path would let a move
+    // into a generated-looking name pass as generated.
+    return files.flatMap((f) =>
+      f.previous_filename && f.previous_filename !== f.filename ? [f.filename, f.previous_filename] : [f.filename],
+    );
   }
 
   /**

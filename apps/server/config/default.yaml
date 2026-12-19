@@ -616,8 +616,12 @@ review:
   # whole `**` segment matches any number of directories, so a pattern meant
   # to match at any depth starts with `**/`. Some paths are never generated,
   # whatever is listed: anything under `.github/`, shell/batch/PowerShell
-  # scripts, Dockerfiles, Makefiles and other CI or install config
-  # (`isNeverGeneratedPath`, src/engine/generated-paths.ts). An APPROVE carries
+  # scripts, Dockerfiles, Makefiles, other CI or install config, and any
+  # source, markup or compiled file by extension (`.ts`, `.js`, `.py`, `.go`,
+  # `.html`, `.wasm`, …) whatever its name says, since only the name marks a
+  # path as generated (`isNeverGeneratedPath`,
+  # src/engine/generated-paths.ts). The defaults are lockfiles and minified
+  # CSS only. An APPROVE carries
   # over a lockfile change only when a deterministic check of the lockfile
   # passes (src/engine/lockfile-delta.ts); other verdicts always carry over.
   #
@@ -631,10 +635,7 @@ review:
     - "**/yarn.lock"
     - "**/bun.lockb"
     - "**/go.sum"
-    - "**/*.min.js"
     - "**/*.min.css"
-    - "**/*.generated.*"
-    - "**/__generated__/**"
   # Skip a re-review whose EFFECTIVE DIFF is unchanged (issue #378).
   #
   # `generatedPaths` above asks "is the delta since our last review all derived

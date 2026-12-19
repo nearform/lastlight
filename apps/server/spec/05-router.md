@@ -1111,13 +1111,15 @@ Two consequences worth stating outright:
   run is the one place this skip is not silent — see `carried-over` below.
   Three further limits keep the skip honest. **Ancestry:** the delta counts
   only when the reviewed SHA is an ancestor of the new head (compare `status`
-  `ahead`, `GitHubClient.getChangedPathsBetween`); a force-push to a diverged
-  history yields `null` and a full review. **Never generated:** patterns match
+  `ahead`, `GitHubClient.getChangedPathsBetween`, which lists a renamed or
+  copied file under its old path as well as its new one); a force-push to a
+  diverged history yields `null` and a full review. **Never generated:** patterns match
   full repo-relative paths only (a linear segment-wise matcher,
   `src/engine/generated-paths.ts`), and `isNeverGeneratedPath` excludes
   `.github/`, scripts (`*.sh`, `*.ps1`, `*.bat`, …), `Dockerfile*`,
-  `*.Dockerfile`, Makefiles and other CI/install config whatever the config
-  says. **Lockfiles under an APPROVE:** when the prior review is an APPROVE
+  `*.Dockerfile`, Makefiles, other CI/install config and any source,
+  markup or compiled file by extension (`.ts`, `.js`, `.py`, `.go`,
+  `.html`, `.wasm`, …) whatever the config says or the file name claims. **Lockfiles under an APPROVE:** when the prior review is an APPROVE
   and the delta holds a lockfile, `resolvePrState` runs the deterministic
   check in `src/engine/lockfile-delta.ts` (npm v2/v3, pnpm v6+, yarn classic
   and berry; base and head blobs read through `GitHubClient.getFileAtRef`,

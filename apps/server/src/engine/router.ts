@@ -601,7 +601,9 @@ async function routeComment(scope: Scope, bot: ReturnType<typeof botMatchers>): 
       isPullRequest: !!envelope.prNumber,
       ...depSignals,
     }),
-    screenForInjection(envelope.body),
+    // The title is the issue/PR author's text and reaches the classifier, so
+    // the screener reads it too.
+    screenForInjection(envelope.title ? `${envelope.title}\n\n${envelope.body}` : envelope.body),
   ]);
   const { intent } = classification;
   log.info("Comment classified", {

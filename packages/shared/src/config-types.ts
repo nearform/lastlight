@@ -883,6 +883,10 @@ export function defaultReviewPolicy(): ReviewPolicy {
     // the same diff. `dist/` and `build/` are not here — plenty of repos keep
     // hand-written source under those names, and a wrong entry here silently
     // suppresses real reviews. Operators add their own generator output.
+    // Generator globs over code (`*.generated.*`, `__generated__/**`,
+    // `*.min.js`) are not here either: a source or compiled file is never
+    // generated whatever its name (`isNeverGeneratedPath`), because nothing
+    // checks that its content is derived.
     // Patterns match the FULL repo-relative path, so each one that should
     // match at any depth says so with `**/`.
     generatedPaths: [
@@ -893,10 +897,7 @@ export function defaultReviewPolicy(): ReviewPolicy {
       "**/yarn.lock",
       "**/bun.lockb",
       "**/go.sum",
-      "**/*.min.js",
       "**/*.min.css",
-      "**/*.generated.*",
-      "**/__generated__/**",
     ],
     // ON, and it is the conservative direction: the gate fires only where the
     // PR's own patch is byte-identical to the one we already reviewed, and

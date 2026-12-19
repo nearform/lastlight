@@ -8,9 +8,12 @@
  *    path, never a basename. A pattern meant to match at any depth says so with
  *    a leading `**​/` (`**​/package-lock.json`).
  * 2. **Some paths are never generated**, whatever the config says — see
- *    {@link isNeverGeneratedPath}. Every one of them is either executed by CI or
- *    changes what an install fetches, so a push touching one always earns a
- *    review.
+ *    {@link isNeverGeneratedPath}. Every one of them is executed by CI, is
+ *    source or markup an application imports, runs or ships, or changes what
+ *    an install fetches, so a push touching one always earns a review. Only
+ *    the NAME says a path is generated and nothing checks that its content is
+ *    derived (lockfiles excepted, see `lockfile-delta.ts`), so a name such as
+ *    `api.generated.ts` or `app.min.js` cannot buy executable code a pass.
  *
  * The matcher is segment-wise and runs in polynomial time with no regex, so a
  * pattern supplied by a repository's `.lastlight/` layer cannot stall the event
@@ -70,6 +73,27 @@ const NEVER_GENERATED_SUFFIXES = [
   ".containerfile",
 ];
 
+/**
+ * Basename extensions (lowercased, with the dot) of source, markup and
+ * compiled code that something imports, executes or ships. A file with one of
+ * these is code whatever its name claims, so it is never generated.
+ */
+const SOURCE_EXTENSIONS = new Set([
+  // JavaScript / TypeScript and the frameworks' single-file components
+  ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".vue", ".svelte", ".astro",
+  // Web markup that can carry script
+  ".html", ".htm", ".xhtml", ".svg",
+  // Other languages
+  ".py", ".pyw", ".pyi", ".rb", ".go", ".java", ".kt", ".kts", ".scala", ".groovy", ".gradle",
+  ".rs", ".php", ".cs", ".fs", ".vb", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".m", ".mm",
+  ".swift", ".dart", ".lua", ".pl", ".pm", ".r", ".ex", ".exs", ".erl", ".hrl", ".hs", ".clj",
+  ".cljs", ".elm", ".zig", ".nim", ".jl", ".sql", ".ipynb",
+  // Infrastructure as code
+  ".tf", ".hcl", ".nix",
+  // Compiled or loadable artefacts
+  ".wasm", ".so", ".dylib", ".dll", ".jar", ".class", ".node", ".pyc", ".exe",
+]);
+
 /** Directory names (lowercased): any path with one of these as a segment. */
 const NEVER_GENERATED_DIRS = new Set([".github", ".circleci", ".buildkite", ".husky", ".devcontainer", ".gitlab"]);
 
@@ -77,7 +101,8 @@ const NEVER_GENERATED_DIRS = new Set([".github", ".circleci", ".buildkite", ".hu
  * Is this path excluded from `review.generatedPaths` whatever the config says?
  *
  * The single list of paths a push may never slip past a review by calling them
- * generated: CI configuration, scripts, container and make files, and the
+ * generated: CI configuration, scripts, container and make files, source and
+ * compiled code (by extension, {@link SOURCE_EXTENSIONS}), and the
  * package-manager config that decides where an install fetches from.
  */
 export function isNeverGeneratedPath(path: string): boolean {
@@ -86,6 +111,8 @@ export function isNeverGeneratedPath(path: string): boolean {
   if (segments.slice(0, -1).some((s) => NEVER_GENERATED_DIRS.has(s))) return true;
   if (NEVER_GENERATED_BASENAMES.has(base)) return true;
   if (NEVER_GENERATED_PREFIXES.some((p) => base.startsWith(p))) return true;
+  const dot = base.lastIndexOf(".");
+  if (dot >= 0 && SOURCE_EXTENSIONS.has(base.slice(dot))) return true;
   return NEVER_GENERATED_SUFFIXES.some((s) => base.endsWith(s));
 }
 
