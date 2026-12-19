@@ -1095,6 +1095,21 @@ Two promotion paths:
    enqueue re-stamps — expired runs go to `cancelled` with a "dropped from
    queue after waiting too long" reason — then an admit pass.
 
+**Settings tightened since queuing cancel the run.** Before admitting a
+queued row (a fresh one, or a parked one a gate decision or usage park
+requeued, so every resume), admission asks `tightenedRunSettings`
+(`src/workflows/run-settings.ts`): the repo is no longer managed (only once an
+installation-scoped list has loaded); an autonomous run's repo has Builds off;
+or a setting in `SETTING_RULES` is stricter than the run's stored
+`context.runSettings` (a gate newly required, a lower fix budget or cost
+ceiling, a narrower `retryableClasses`, a lower `autoMergeMaxImpact`, settled
+checks newly required or more of them, a less automated `review.trigger`,
+drafts newly skipped, more generated paths). Such a run is cancelled with
+error `repo settings changed: <which>`, logged, with no GitHub comment (its
+queued ack, if any, is deleted). A setting that only loosened changes
+nothing: the run continues under its stored values. A check that throws
+admits the run.
+
 **The enqueue ack is transient.** A queued dispatch may post "…is queued —
 it'll start automatically when a slot frees" and store where it landed (a
 GitHub or Jira comment) in `scratch.queuedAck`. Whichever way the run leaves

@@ -136,6 +136,7 @@ import { indexTranscripts } from "./admin/transcript-index.js";
 import { SessionLog } from "./session-log.js";
 import { triggerActorTypeFor } from "./engine/trigger-actor.js";
 import { externalRunContext } from "./engine/api-run-context.js";
+import { runSettingsOf } from "./workflows/run-settings.js";
 import { JiraHealth } from "./engine/jira/health.js";
 
 /**
@@ -923,6 +924,16 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       const fixShaped = durableDef.policy.prFixShaped === true;
       const priorAttempts = Array.isArray(prProjection.priorAttempts) ? prProjection.priorAttempts.length : undefined;
       const flakyDeferrals = typeof prProjection.flakyDeferrals === "number" ? prProjection.flakyDeferrals : undefined;
+      const runApproval = effectiveRunApproval(repoConfig?.approval ?? config.approval, context, repoConfig?.autonomyGates);
+      // The ceilings this run is held to, on its row: admission compares them
+      // with the repo's current settings before it admits (or resumes) the run
+      // and cancels it if they tightened (`run-settings.ts`).
+      const runSettings = runSettingsOf({
+        approval: runApproval,
+        fix: runFix,
+        dependencies: repoConfig?.dependencies ?? config.dependencies,
+        review: repoConfig?.review ?? config.review,
+      });
       const configLayer = configOptionLayer(workflowName, {
         models:
           escalateFixModel(workflowName, repoConfig?.models ?? config.models, priorAttempts, runFix, fixShaped) ??
@@ -930,7 +941,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         fix: runFix,
         flakyPromoted: isFlakyPromoted(flakyDeferrals, runFix),
         variants: repoConfig?.variants ?? config.variants,
-        approval: effectiveRunApproval(repoConfig?.approval ?? config.approval, context, repoConfig?.autonomyGates),
+        approval: runApproval,
         gate: runGate,
         autonomous: context._autonomous === true,
         autonomyMerge,
@@ -1164,6 +1175,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             // form the YAML row records (`repoConfigRunRecord`): its tree sha
             // is what every execution restores the run's assets from.
             ...(repoConfig ? { repoConfig: repoConfigRunRecord(repoConfig) } : {}),
+            runSettings,
             // The sandbox profile the run uses, and why (issue #179).
             ...(sandboxProfile ? { sandboxProfile } : {}),
             ...(sandboxProfileWarning ? { sandboxProfileWarning } : {}),

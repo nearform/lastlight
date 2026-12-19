@@ -155,6 +155,9 @@ describe("issueIsQuestion", () => {
     ["work skips", { question: false }, { run: false, reason: "the issue is work, not a question" }],
   ]);
 
+  /** The verdict's `run`, absent for a reply verdict. */
+  const ran = (v: GuardVerdict) => ("run" in v ? v.run : undefined);
+
   /** A run store answering `byRepo` for the repo and `byAuthor` for one author's runs. */
   const runs = (byRepo: number, byAuthor: number) => {
     const asked: unknown[][] = [];
@@ -176,7 +179,7 @@ describe("issueIsQuestion", () => {
     ] as const) {
       const r = runs(byRepo, byAuthor);
       const verdict = await issueIsQuestion.evaluate(input(question(r.deps)));
-      expect(verdict.run, `${byRepo}/${byAuthor}`).toBe(run);
+      expect(ran(verdict), `${byRepo}/${byAuthor}`).toBe(run);
       if (!run) expect((verdict as { reason: string }).reason).toMatch(/^rate limited: /);
     }
     const r = runs(0, 0);
@@ -188,13 +191,13 @@ describe("issueIsQuestion", () => {
 
   it("reads the limits from answerLimits; 0 turns one off", async () => {
     setRuntimeConfig({ managedRepos: [REPO], answerLimits: { perAuthorPerHour: 0, perRepoPerHour: 1 } } as unknown as LastLightConfig);
-    expect((await issueIsQuestion.evaluate(input(question(runs(0, 99).deps)))).run).toBe(true);
-    expect((await issueIsQuestion.evaluate(input(question(runs(1, 0).deps)))).run).toBe(false);
+    expect(ran(await issueIsQuestion.evaluate(input(question(runs(0, 99).deps))))).toBe(true);
+    expect(ran(await issueIsQuestion.evaluate(input(question(runs(1, 0).deps))))).toBe(false);
   });
 
   it("asks the store nothing for work", async () => {
     const r = runs(99, 99);
-    expect((await issueIsQuestion.evaluate(input({ ...question(r.deps), question: false }))).run).toBe(false);
+    expect(ran(await issueIsQuestion.evaluate(input({ ...question(r.deps), question: false })))).toBe(false);
     expect(r.asked).toEqual([]);
   });
 });

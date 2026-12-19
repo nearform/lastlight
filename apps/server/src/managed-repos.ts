@@ -249,6 +249,18 @@ export function sameRepo(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
+/**
+ * Whether the managed list is fully known: an explicit (approved) list always
+ * is; an installation-scoped one only once the installations' repos have
+ * loaded and none failed to. Until then a repo missing from the list may
+ * simply not be loaded yet, so "not managed" must not be read as a revocation
+ * (`run-settings.ts`).
+ */
+export function isManagedRepoListSettled(): boolean {
+  if (!isInstallationScopedRepoList()) return true;
+  return installationReposRefreshedAt !== null && discoveryFailures.size === 0;
+}
+
 export function isManagedRepo(repo: string | undefined | null): boolean {
   if (!repo) return false;
   return getManagedRepos().some((r) => sameRepo(r, repo));

@@ -199,10 +199,15 @@ layer applied, `context.repoConfig` additionally carries a `RepoConfigRunRecord`
 `repo`, `defaultBranch`, `treeSha`, `fetchedAt`, `applied` (only the leaves whose
 provenance is `repo` — models / variants / approval / disabled, plus the clamped
 leaves it won in the `fix` / `dependencies` / `review` policy blocks), `assets`,
-and `warnings`. The policy leaves are recorded already clamped, so a resume
-re-applies them over whatever the operator's block says *today*: a budget the
-operator has since tightened still binds the resumed run, and one they have
-loosened doesn't retroactively widen it. It is *persisted* rather than re-derived on read because the layer is
+and `warnings`. A resume re-clamps the recorded policy leaves against the
+operator's blocks *today* (`clampRepoPolicyLeaves`, the dispatch sanitizers):
+a leaf still within bounds is kept, so a budget the operator has since
+loosened doesn't retroactively widen the run, and a leaf the operator's new
+ceiling undercuts is dropped, so the tighter operator value binds the resumed
+run. `context.runSettings` (`run-settings.ts`) records the ceilings the run was
+dispatched under (effective approval map, fix budgets, dependency merge
+bounds, review trigger / drafts / generated paths); admission compares them
+with the repo's current settings (see [Workflow engine](/spec/06-workflow-engine)). It is *persisted* rather than re-derived on read because the layer is
 TTL-cached and mutable: by the time anyone asks why a run picked a model, the
 repo's default branch may have moved on. **Resume reads this record instead of
 re-resolving**, so an edit made while a run was paused/queued/dead can't
