@@ -108,6 +108,13 @@ describe("SlackConnector webhook receiver", () => {
     expect(await res.json()).toEqual({ challenge: "abc123" });
   });
 
+  it("answers 413 to a correctly signed body over the cap, on both routes", async () => {
+    const body = JSON.stringify({ type: "url_verification", challenge: "x".repeat(1024 * 1024) });
+    expect((await post(body)).status).toBe(413);
+    const res = await app.request("/webhooks/slack/interactions", { method: "POST", headers: headers(body), body });
+    expect(res.status).toBe(413);
+  });
+
   it("rejects a request with a bad signature", async () => {
     const body = JSON.stringify({ type: "url_verification", challenge: "x" });
     const res = await post(body, {

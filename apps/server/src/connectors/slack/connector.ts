@@ -9,6 +9,7 @@ import type { EventEnvelope } from "../types.js";
 import type { SlackReactionEvent } from "../../engine/feedback/slack.js";
 import { hasMarkdownImage, markdownToSlackBlocks, markdownToSlackMrkdwn } from "./mrkdwn.js";
 import { logger } from "../../logging/logger.js";
+import { SMALL_WEBHOOK_MAX_BODY_BYTES, webhookBodyLimit, webhookMaxBodyBytes } from "../webhook-ingress.js";
 
 const log = logger("slack");
 
@@ -339,7 +340,9 @@ export class SlackConnector extends MessagingConnector {
    * acks fast while processing the event asynchronously.
    */
   private mountWebhookRoute(app: Hono): void {
-    app.post("/webhooks/slack", async (c) => {
+    // Slack payloads are small: refuse a large body before it is buffered or hashed.
+    const limit = webhookBodyLimit(webhookMaxBodyBytes(SMALL_WEBHOOK_MAX_BODY_BYTES));
+    app.post("/webhooks/slack", limit, async (c) => {
       const body = await c.req.text();
       const timestamp = c.req.header("x-slack-request-timestamp") || "";
       const signature = c.req.header("x-slack-signature") || "";
@@ -382,7 +385,7 @@ export class SlackConnector extends MessagingConnector {
     // Interactivity endpoint — Slack POSTs button clicks here as a
     // form-encoded `payload=<json>` body (a DIFFERENT Request URL from the
     // Events API above, configured under the app's Interactivity settings).
-    app.post("/webhooks/slack/interactions", async (c) => {
+    app.post("/webhooks/slack/interactions", limit, async (c) => {
       const body = await c.req.text();
       const timestamp = c.req.header("x-slack-request-timestamp") || "";
       const signature = c.req.header("x-slack-signature") || "";

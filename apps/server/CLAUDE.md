@@ -1844,7 +1844,9 @@ Admin dashboard:
   The dashboard renews its token in the background once under 6 h remain
   (`dashboard/src/lib/session-auth.ts`).
 - Body limits: artifact `PUT` 10 MiB; the rest of the admin API and `/api/*`
-  25 MiB.
+  25 MiB. Inbound webhooks: `/webhooks/github` 25 MiB, the Slack and
+  Jira routes 1 MiB (`WEBHOOK_MAX_BODY_BYTES` overrides all of them; refused
+  with 413 while the body is read, before the signature check).
 - **GitHub App org permission `Members: read`** (setup step, issue #169) —
   required for **per-repo dashboard visibility**: with it (plus the `team` /
   `membership` / `organization` webhook subscriptions and

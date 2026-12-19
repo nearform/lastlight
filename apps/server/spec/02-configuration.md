@@ -682,6 +682,7 @@ missing `GITHUB_APP_ID` is fine for a chat-only deployment.
 | `GITHUB_APP_PRIVATE_KEY_PATH` | GitHub integration | — (**required** once `GITHUB_APP_ID` is set; the deploy stack points it at `./app.pem`, which the entrypoint copies from `instance/secrets/`) |
 | `GITHUB_TOKEN` | PAT **fallback** — read-only GitHub in chat + CLI-driven read-only workflows without the App. Ignored whenever a GitHub App is configured (App always wins). | — |
 | `WEBHOOK_SECRET` | webhook signature verification — **required** whenever a GitHub App is configured; must equal the secret saved in the App's webhook settings | — (empty or a placeholder value with an App configured exits `78`) |
+| `WEBHOOK_MAX_BODY_BYTES` | largest request body (bytes) the inbound webhook routes accept; a larger one is answered `413` while it is read, before it is buffered or its signature checked. Applies to `/webhooks/github`, `/webhooks/slack`, `/webhooks/slack/interactions` and `/webhooks/jira` | 25 MiB for GitHub (its documented payload cap), 1 MiB for Slack and Jira |
 | `GITHUB_APP_BOT_NAME` | bot slug — `@mention` handle + `botLogin` + git author (also overlay `botName`) | `last-light` |
 | `BOT_LOGIN` | self-event filtering (overrides the `<botName>[bot]` derivation) | `<botName>[bot]` |
 
@@ -725,6 +726,12 @@ required and a missing one fails the boot.
 
 `jira.enabled` gates the `jira` config sub-object; with it off, no
 `/webhooks/jira` route is mounted and no Jira API call is made.
+
+A delivery is deduplicated on fields inside its signed body (the event, its
+`timestamp`, the issue and comment ids, the comment's or issue's `updated` time
+and the changelog id), never on the unsigned `x-atlassian-webhook-identifier`
+header, which only labels the delivery in logs. Keys are kept in memory for
+24 hours (at most 10,000); a restart clears them.
 
 `jira.webhook` is for `lastlight jira webhook sync|status`, which reconciles the
 Jira admin webhook from config. `sync` shows its plan, then asks before writing

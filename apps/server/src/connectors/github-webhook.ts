@@ -1,5 +1,5 @@
 import { EventEmitter } from "events";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { createHmac, timingSafeEqual } from "crypto";
 import type { Connector, EventEnvelope, EventType } from "./types.js";
 import {
@@ -11,8 +11,18 @@ import {
 } from "../managed-repos.js";
 import { getInstallationDirectory } from "../engine/github/installations.js";
 import { logger } from "../logging/logger.js";
+import {
+  GITHUB_WEBHOOK_MAX_BODY_BYTES,
+  ReplayCache,
+  webhookBodyLimit,
+  webhookMaxBodyBytes,
+} from "./webhook-ingress.js";
 
 const log = logger("github");
+
+/** How long a delivery id is remembered, and how many are kept at most. */
+const DELIVERY_TTL_MS = 24 * 60 * 60 * 1000;
+const DELIVERY_CACHE_MAX = 10_000;
 
 export interface GitHubWebhookConfig {
   /**
@@ -30,6 +40,14 @@ export interface GitHubWebhookConfig {
    * `honoApp.request(...)` standalone).
    */
   app?: Hono;
+  /**
+   * Largest request body accepted, in bytes; a larger one is answered 413
+   * before it is buffered or hashed. Default: `WEBHOOK_MAX_BODY_BYTES`, else
+   * GitHub's documented 25 MB payload cap.
+   */
+  maxBodyBytes?: number;
+  /** Test seam: the clock the delivery-id replay cache reads. */
+  now?: () => number;
   /** GitHub App MCP client for posting replies */
   replyFn?: (owner: string, repo: string, issueNumber: number, body: string) => Promise<void>;
   /**
@@ -185,10 +203,13 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
   readonly name = "github";
   private app: Hono;
   private config: GitHubWebhookConfig;
+  /** `X-GitHub-Delivery` ids handled in the last 24 h (in memory; a restart clears it). */
+  private deliveries: ReplayCache;
 
   constructor(config: GitHubWebhookConfig) {
     super();
     this.config = config;
+    this.deliveries = new ReplayCache(DELIVERY_TTL_MS, DELIVERY_CACHE_MAX, config.now);
     // Register onto the shared app when given one; otherwise self-create (tests).
     this.app = config.app ?? new Hono();
     this.setupRoutes();
@@ -205,7 +226,8 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
   private setupRoutes() {
     // GitHub webhook endpoint. (`/health` is owned by main()'s shared app so it
     // exists in chat-only mode too — see src/server.ts.)
-    this.app.post("/webhooks/github", async (c) => {
+    const maxBody = this.config.maxBodyBytes ?? webhookMaxBodyBytes(GITHUB_WEBHOOK_MAX_BODY_BYTES);
+    this.app.post("/webhooks/github", webhookBodyLimit(maxBody), async (c) => {
       const body = await c.req.text();
 
       // Verify webhook signature
@@ -215,8 +237,36 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       }
 
       const eventType = c.req.header("x-github-event");
-      const deliveryId = c.req.header("x-github-delivery") || crypto.randomUUID();
+      const headerDeliveryId = c.req.header("x-github-delivery");
+      const deliveryId = headerDeliveryId || crypto.randomUUID();
 
+      // A delivery id handled in the last 24 h is a replay or a redelivery of
+      // work already done: acknowledge it and do nothing. A delivery that
+      // wasn't handled (a non-2xx answer, or a throw) is forgotten again, so
+      // redelivering it from GitHub still works.
+      if (headerDeliveryId && this.deliveries.checkAndMark(headerDeliveryId)) {
+        log.info("Dropped a repeated GitHub delivery", { deliveryId, eventType });
+        return c.json({ duplicate: true, id: deliveryId }, 200);
+      }
+      try {
+        const res = await this.handleVerifiedDelivery(c, body, eventType, deliveryId);
+        if (headerDeliveryId && res.status >= 300) this.deliveries.forget(headerDeliveryId);
+        return res;
+      } catch (err) {
+        if (headerDeliveryId) this.deliveries.forget(headerDeliveryId);
+        throw err;
+      }
+    });
+  }
+
+  /** Everything after the signature and replay checks. */
+  private async handleVerifiedDelivery(
+    c: Context,
+    body: string,
+    eventType: string | undefined,
+    deliveryId: string,
+  ): Promise<Response> {
+    {
       let payload: any;
       try {
         payload = JSON.parse(body);
@@ -389,7 +439,7 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       setImmediate(() => this.emit("event", envelope));
 
       return c.json({ accepted: true, id: deliveryId }, 202);
-    });
+    }
   }
 
   /**
