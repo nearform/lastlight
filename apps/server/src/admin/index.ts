@@ -7,6 +7,8 @@ import { createAdminRoutes, binaryMimeForArtifact, rangeResponse, type AdminConf
 import { SessionLog } from "../session-log.js";
 import { BuildAssetStore } from "../state/build-assets.js";
 import { artifactUrlKey, verifyArtifactSig } from "./artifact-url.js";
+import { createUnsignedArtifactGate } from "./artifact-visibility.js";
+import { isManagedRepo } from "../managed-repos.js";
 
 export { type AdminConfig } from "./routes.js";
 
@@ -54,20 +56,33 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
   // (architect-plan.md, status.md, …) are NEVER exposed here — they stay behind
   // auth at `/admin/api/artifacts/*`. `BuildAssetStore`'s per-segment validation
   // blocks path traversal on every param.
-  // Every URL must carry `?sig=`, an HMAC over owner/repo/key/doc the harness
-  // adds when it posts a run's message (artifact-url.ts); a missing or wrong
-  // signature is a plain 404, so the route says nothing about what exists.
+  // A URL needs `?sig=`, an HMAC over owner/repo/key/doc the harness adds when
+  // it posts a run's message (artifact-url.ts). The one exception: a URL with
+  // NO signature (an embed posted before signing existed) is served when the
+  // repo is managed and PUBLIC on GitHub (artifact-visibility.ts) — anything
+  // else, or a lookup that fails, needs the signature. A wrong signature is a
+  // 404 everywhere. Every refusal is a plain 404, so the route says nothing
+  // about what exists.
   const publicArtifactStore = config.buildAssetsDir
     ? new BuildAssetStore(config.buildAssetsDir)
     : null;
   const urlKey = config.adminSecret ? artifactUrlKey(config.adminSecret) : null;
-  app.get("/admin/api/public/artifacts/:owner/:repo/:key/:doc", (c) => {
+  const github = config.github;
+  const mayServeUnsigned = createUnsignedArtifactGate({
+    lookup: github ? (owner, repo) => github.getRepoVisibility(owner, repo) : null,
+    isManaged: isManagedRepo,
+  });
+  app.get("/admin/api/public/artifacts/:owner/:repo/:key/:doc", async (c) => {
     const { owner, repo, key, doc } = c.req.param();
-    if (!publicArtifactStore || !urlKey || !verifyArtifactSig(urlKey, { owner, repo, key, doc }, c.req.query("sig"))) {
-      return c.json({ error: "not found" }, 404);
-    }
+    if (!publicArtifactStore || !urlKey) return c.json({ error: "not found" }, 404);
     const mime = binaryMimeForArtifact(doc);
     if (!mime) return c.json({ error: `not found: ${doc}` }, 404); // media-only gate
+    const sig = c.req.query("sig");
+    const allowed =
+      sig === undefined
+        ? await mayServeUnsigned(owner, repo)
+        : verifyArtifactSig(urlKey, { owner, repo, key, doc }, sig);
+    if (!allowed) return c.json({ error: "not found" }, 404);
     try {
       const buf = publicArtifactStore.readBuffer({ owner, repo, issueKey: key }, doc);
       if (buf === undefined) return c.json({ error: `not found: ${doc}` }, 404);

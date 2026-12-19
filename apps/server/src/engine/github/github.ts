@@ -1747,6 +1747,18 @@ export class GitHubClient {
   }
 
   /**
+   * Whether a repo is public on GitHub: `"public"`, `"private"` or
+   * `"internal"` (an enterprise repo visible to the enterprise only). Throws
+   * when the repo can't be read (no installation, 404, network error).
+   */
+  async getRepoVisibility(owner: string, repo: string): Promise<"public" | "private" | "internal"> {
+    const kit = await this.kit(owner);
+    const { data } = await kit.rest.repos.get({ owner, repo });
+    if (data.private) return data.visibility === "internal" ? "internal" : "private";
+    return data.visibility === "internal" || data.visibility === "private" ? data.visibility : "public";
+  }
+
+  /**
    * Fetch a repo's committed `.lastlight/` subtree — its per-repo configuration
    * layer (issue #180) — from the repo's **default branch**.
    *

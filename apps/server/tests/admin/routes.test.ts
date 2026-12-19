@@ -20,6 +20,8 @@ import {
   type LastLightConfig,
 } from "#src/config/config.js";
 import { RunId } from "#src/sandbox/k8s/run-id.js";
+import { setStoredRepoApproval } from "#src/managed-repos.js";
+import type { GitHubClient } from "#src/engine/github/github.js";
 
 // The dashboard bundle (dashboard/dist) is not built for unit tests, so the
 // static handler stands in: the SPA-fallback registrations (which pass `path`)
@@ -1921,6 +1923,80 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
     expect([full.status, partial.status, unsatisfiable.status]).toEqual([200, 206, 416]);
     for (const res of [full, partial, unsatisfiable]) {
       expectArtifactHeaders(res, "demo.mp4");
+    }
+  });
+});
+
+describe("public artifact route: unsigned URLs on public repos", () => {
+  let dir: string;
+  const base = "/admin/api/public/artifacts/acme/widget/issue-1/home.png";
+  const goodSig = () =>
+    artifactSig(artifactUrlKey("test-secret"), { owner: "acme", repo: "widget", key: "issue-1", doc: "home.png" });
+  // A GitHub client whose only used method is the visibility read, counted.
+  const fakeGithub = (answer: () => Promise<"public" | "private" | "internal">) => {
+    const getRepoVisibility = vi.fn(async (_owner: string, _repo: string) => answer());
+    return { client: { getRepoVisibility } as unknown as GitHubClient, getRepoVisibility };
+  };
+  const mount = (github: GitHubClient) => {
+    const app = new Hono();
+    mountAdmin(app, mockDb, makeConfig({ adminPassword: "secret", buildAssetsDir: dir, github }));
+    return app;
+  };
+  const get = (app: Hono, path: string) => app.fetch(new Request(`http://localhost${path}`));
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ll-public-unsigned-"));
+    new BuildAssetStore(dir).write({ owner: "acme", repo: "widget", issueKey: "issue-1" }, "home.png", "PNG-BYTES");
+    new BuildAssetStore(dir).write({ owner: "other", repo: "thing", issueKey: "issue-1" }, "home.png", "PNG-BYTES");
+    setStoredRepoApproval({ requireApproval: false, approved: ["acme/widget"] });
+  });
+  afterEach(() => {
+    setStoredRepoApproval(null);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("serves a valid signature without asking GitHub", async () => {
+    const gh = fakeGithub(async () => "private");
+    const res = await get(mount(gh.client), `${base}?sig=${goodSig()}`);
+    expect(res.status).toBe(200);
+    expect(gh.getRepoVisibility).not.toHaveBeenCalled();
+  });
+
+  it("serves an unsigned URL on a public managed repo, and caches the answer", async () => {
+    const gh = fakeGithub(async () => "public");
+    const app = mount(gh.client);
+    for (let i = 0; i < 3; i++) {
+      const res = await get(app, base);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("PNG-BYTES");
+    }
+    expect(gh.getRepoVisibility).toHaveBeenCalledTimes(1);
+  });
+
+  it("404s an unsigned URL on a private or internal repo", async () => {
+    for (const answer of ["private", "internal"] as const) {
+      const res = await get(mount(fakeGithub(async () => answer).client), base);
+      expect(res.status).toBe(404);
+      expect(await res.text()).not.toContain("PNG-BYTES");
+    }
+  });
+
+  it("404s an unsigned URL when the visibility lookup fails", async () => {
+    const res = await get(mount(fakeGithub(async () => Promise.reject(new Error("boom"))).client), base);
+    expect(res.status).toBe(404);
+  });
+
+  it("404s an unsigned URL on an unmanaged repo without asking GitHub", async () => {
+    const gh = fakeGithub(async () => "public");
+    const res = await get(mount(gh.client), "/admin/api/public/artifacts/other/thing/issue-1/home.png");
+    expect(res.status).toBe(404);
+    expect(gh.getRepoVisibility).not.toHaveBeenCalled();
+  });
+
+  it("404s a wrong signature even on a public repo", async () => {
+    const app = mount(fakeGithub(async () => "public").client);
+    for (const path of [`${base}?sig=AAAA`, `${base}?sig=`]) {
+      expect((await get(app, path)).status).toBe(404);
     }
   });
 });

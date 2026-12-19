@@ -6,7 +6,8 @@ import crypto from "node:crypto";
  *
  * The route answers without a login because GitHub's image proxy (and a
  * viewer's browser, for `<video>`) fetches what a PR or issue comment embeds.
- * So a URL is only served with `?sig=`: a base64url HMAC-SHA256 over the
+ * So a URL is served with `?sig=` (or, with no `sig` at all, only for a
+ * managed public repo — see artifact-visibility.ts): a base64url HMAC-SHA256 over the
  * decoded `owner/repo/key/doc`, keyed by a key derived from `ADMIN_SECRET`
  * under its own label. There is no expiry — an old comment must keep
  * rendering — so rotating `ADMIN_SECRET` is the way to revoke every URL.

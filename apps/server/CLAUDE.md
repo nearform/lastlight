@@ -1463,7 +1463,9 @@ Runtime:
   an inline `Content-Disposition`; `.svg` is not served as an image (text/plain
   on the authenticated route, 404 on the public media route). The public media
   route needs a `?sig=` the harness adds when it posts a run's message
-  (`src/admin/artifact-url.ts`; HMAC from `ADMIN_SECRET`, no expiry). Equivalent config:
+  (`src/admin/artifact-url.ts`; HMAC from `ADMIN_SECRET`, no expiry); a URL
+  with no `sig` is served only for a managed repo GitHub reports public
+  (`src/admin/artifact-visibility.ts`, fail closed). Equivalent config:
   `buildAssets.location`.
 - `BUILD_ASSETS_DIR` — server-mode build-asset store root
   (default `$STATE_DIR/build-assets`; layout
